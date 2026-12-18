@@ -344,6 +344,93 @@ public final class LANDiscoveryBrowser: NSObject {
     public var peers: [LANDiscoveredPeer] = []
     public var isScanning: Bool = false
 
+    @ObservationIgnored public nonisolated static let defaultCacheDefaultsKey = "pebble.lanDiscoveryCache.v1"
+
+    /// Zero-wait snapshot of persisted LAN Bonjour peers from `UserDefaults` (no `NWBrowser` spin-up),
+    /// safe to call at t=0ms during cold-start or foreground reconnect racing.
+    public nonisolated static func cachedPeersSnapshot(
+        defaultsKey: String = defaultCacheDefaultsKey,
+        userDefaults: UserDefaults = .standard
+    ) -> [LANDiscoveredPeer] {
+        guard let data = userDefaults.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([LANDiscoveredPeer].self, from: data),
+              !decoded.isEmpty else {
+            return []
+        }
+        let localIdentity = LocalNetworkIdentity.cachedIdentity()
+        return decoded.filter {
+            !LocalNetworkIdentity.isLocalHost($0.host, localIPs: localIdentity.ips, localHosts: localIdentity.hosts)
+        }
+    }
+
+    /// Extracts peer IDs referenced by `mesh://<peerID>@...` addresses and returns matching
+    /// reachable LAN HTTP URLs (`http://<ip>:<port>`) from `cachedPeers`, deduplicated with
+    /// private IPv4 addresses prioritized first.
+    public nonisolated static func matchingLANURLs(
+        forProfileAddresses addresses: [String],
+        cachedPeers: [LANDiscoveredPeer]
+    ) -> [String] {
+        guard !cachedPeers.isEmpty else { return [] }
+        var targetPeerIds = Set<String>()
+        var targetMeshIds = Set<String>()
+        var targetHosts = Set<String>()
+
+        for raw in addresses {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("mesh://") {
+                let afterScheme = trimmed.dropFirst(7)
+                if let atIdx = afterScheme.firstIndex(of: "@") {
+                    let pid = String(afterScheme[..<atIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !pid.isEmpty { targetPeerIds.insert(pid) }
+                }
+            } else if let u = URL(string: trimmed), let host = u.host?.lowercased(), !host.isEmpty {
+                targetHosts.insert(host)
+            }
+        }
+
+        // First collect any meshId associated with matched peer IDs or hosts so sibling LAN mesh nodes
+        // (e.g., Mac Mini when MacBook is asleep) can also be raced immediately.
+        for peer in cachedPeers {
+            let pid = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let host = peer.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if (!pid.isEmpty && targetPeerIds.contains(pid)) || (!host.isEmpty && targetHosts.contains(host)) {
+                if let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !mid.isEmpty {
+                    targetMeshIds.insert(mid)
+                }
+            }
+        }
+
+        var exactMatches: [String] = []
+        var meshMatches: [String] = []
+        var seen = Set<String>()
+
+        func appendURLs(from peer: LANDiscoveredPeer, to bucket: inout [String]) {
+            let candidates = [peer.urlString] + peer.alternateURLs
+            for urlStr in candidates {
+                let clean = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                let key = clean.lowercased()
+                if seen.insert(key).inserted {
+                    bucket.append(clean)
+                }
+            }
+        }
+
+        for peer in cachedPeers {
+            let pid = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if !pid.isEmpty && targetPeerIds.contains(pid) {
+                appendURLs(from: peer, to: &exactMatches)
+            } else if !mid.isEmpty && targetMeshIds.contains(mid) {
+                appendURLs(from: peer, to: &meshMatches)
+            }
+        }
+
+        return exactMatches + meshMatches
+    }
+
     @ObservationIgnored public nonisolated static let defaultServiceTypes = [
         "_pebble._tcp",
         "_pebble-remote._tcp",

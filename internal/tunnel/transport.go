@@ -130,26 +130,61 @@ func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions)
 	if merr != nil {
 		return nil, nil, merr
 	}
-	if _, derr := tr.Node().DialTarget(ctx, cleanLink); derr != nil {
-		recovered := false
-		if ctx.Err() == nil && parsed.Peer != nil && !parsed.Peer.IsZero() && isPrivateNonLoopbackAddr(parsed.Addr) {
-			if lanPeers, berr := mesh.BrowseLANPeers(ctx, 600*time.Millisecond, tr.PeerID().String()); berr == nil {
-				want := parsed.Peer.String()
-				for _, lp := range lanPeers {
-					if strings.EqualFold(strings.TrimSpace(lp.PeerID), want) && len(lp.Addrs) > 0 {
-						tr.Node().AddPeer(*parsed.Peer, lp.Addrs...)
-						if _, rerr := tr.Node().DialPeer(ctx, *parsed.Peer); rerr == nil {
-							recovered = true
-						}
-						break
-					}
+	// When dialing a private LAN mesh target, race a staggered parallel mDNS lookup (80ms head-start)
+	// so a stale DHCP IP recovers immediately instead of waiting for DialTarget's full timeout.
+	if parsed.Peer != nil && !parsed.Peer.IsZero() && isPrivateNonLoopbackAddr(parsed.Addr) {
+		raceCtx, raceCancel := context.WithCancel(ctx)
+		defer raceCancel()
+		errCh := make(chan error, 2)
+		go func() {
+			_, derr := tr.Node().DialTarget(raceCtx, cleanLink)
+			errCh <- derr
+		}()
+		go func() {
+			timer := time.NewTimer(80 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-raceCtx.Done():
+				timer.Stop()
+				errCh <- raceCtx.Err()
+				return
+			}
+			lanPeers, berr := mesh.BrowseLANPeers(raceCtx, 450*time.Millisecond, tr.PeerID().String())
+			if berr != nil || len(lanPeers) == 0 {
+				errCh <- errors.New("mdns no matching lan peer")
+				return
+			}
+			want := parsed.Peer.String()
+			for _, lp := range lanPeers {
+				if strings.EqualFold(strings.TrimSpace(lp.PeerID), want) && len(lp.Addrs) > 0 {
+					tr.Node().AddPeer(*parsed.Peer, lp.Addrs...)
+					_, rerr := tr.Node().DialPeer(raceCtx, *parsed.Peer)
+					errCh <- rerr
+					return
 				}
 			}
+			errCh <- errors.New("mdns peer not found")
+		}()
+		var firstErr error
+		won := false
+		for range 2 {
+			rerr := <-errCh
+			if rerr == nil {
+				won = true
+				raceCancel()
+				break
+			}
+			if firstErr == nil {
+				firstErr = rerr
+			}
 		}
-		if !recovered {
+		if !won {
 			_ = tr.Close()
-			return nil, nil, derr
+			return nil, nil, firstErr
 		}
+	} else if _, derr := tr.Node().DialTarget(ctx, cleanLink); derr != nil {
+		_ = tr.Close()
+		return nil, nil, derr
 	}
 	return tr.DialFunc(cleanLink), tr.Close, nil
 }

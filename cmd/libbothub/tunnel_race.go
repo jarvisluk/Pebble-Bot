@@ -84,19 +84,24 @@ var (
 	meshRaceTransportFn = func() (*tunnel.MeshTransport, error) {
 		return tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Identity: sharedMeshIdentity(), StreamKind: mesh.StreamHTTP})
 	}
-	lastFastPeerMu sync.Mutex
-	lastFastPeerID mesh.PeerID
-	lastFastPeerAt time.Time
+	browseLANPeersForRaceFn = mesh.BrowseLANPeers
+	lastFastPeerMu          sync.Mutex
+	lastFastPeerID          mesh.PeerID
+	lastFastPeerAddr        string
+	lastFastPeerAt          time.Time
 )
 
 const lastFastPeerTTL = 10 * time.Minute
 
-func rememberLastFastPeer(pid mesh.PeerID) {
+func rememberLastFastPeer(pid mesh.PeerID, addr ...string) {
 	if pid.IsZero() {
 		return
 	}
 	lastFastPeerMu.Lock()
 	lastFastPeerID = pid
+	if len(addr) > 0 && strings.TrimSpace(addr[0]) != "" {
+		lastFastPeerAddr = strings.TrimSpace(addr[0])
+	}
 	lastFastPeerAt = time.Now()
 	lastFastPeerMu.Unlock()
 }
@@ -110,9 +115,22 @@ func currentLastFastPeer() mesh.PeerID {
 	return lastFastPeerID
 }
 
+func currentLastFastPeerAddr(pid mesh.PeerID) string {
+	if pid.IsZero() {
+		return ""
+	}
+	lastFastPeerMu.Lock()
+	defer lastFastPeerMu.Unlock()
+	if lastFastPeerID != pid || time.Since(lastFastPeerAt) > lastFastPeerTTL {
+		return ""
+	}
+	return lastFastPeerAddr
+}
+
 func resetLastFastPeerForTest() {
 	lastFastPeerMu.Lock()
 	lastFastPeerID = mesh.PeerID{}
+	lastFastPeerAddr = ""
 	lastFastPeerAt = time.Time{}
 	lastFastPeerMu.Unlock()
 }
@@ -273,22 +291,22 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 		}
 	}
 
-	directTimeout := 1000 * time.Millisecond
+	directTimeout := 600 * time.Millisecond
 	if spec.DirectTimeoutMs > 0 {
 		ms := spec.DirectTimeoutMs
-		if ms < 200 {
-			ms = 200
+		if ms < 150 {
+			ms = 150
 		}
 		if ms > 15000 {
 			ms = 15000
 		}
 		directTimeout = time.Duration(ms) * time.Millisecond
 	}
-	stagger := 150 * time.Millisecond
+	stagger := 80 * time.Millisecond
 	if spec.StaggerMs > 0 {
 		ms := spec.StaggerMs
-		if ms < 50 {
-			ms = 50
+		if ms < 25 {
+			ms = 25
 		}
 		if ms > 5000 {
 			ms = 5000
@@ -310,11 +328,11 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	if probePath != "" && !strings.HasPrefix(probePath, "/") {
 		probePath = "/" + probePath
 	}
-	probeTimeout := 1500 * time.Millisecond
+	probeTimeout := 800 * time.Millisecond
 	if spec.ProbeTimeoutMs > 0 {
 		ms := spec.ProbeTimeoutMs
-		if ms < 200 {
-			ms = 200
+		if ms < 150 {
+			ms = 150
 		}
 		if ms > 5000 {
 			ms = 5000
@@ -359,9 +377,9 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	tunnelOpMu.Lock()
 	defer tunnelOpMu.Unlock()
 	var matchedPeerID string
-	if pid, _, perr := tunnel.ParseMeshLink(outcome.matchedLink); perr == nil && pid != nil && !pid.IsZero() {
-		matchedPeerID = pid.String()
-		rememberLastFastPeer(*pid)
+	if parsed, perr := tunnel.ParseMeshLinkFull(outcome.matchedLink); perr == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+		matchedPeerID = parsed.Peer.String()
+		rememberLastFastPeer(*parsed.Peer, parsed.Addr)
 	}
 	localURL, tok, err := startTunnelServerForGenLocked(myGen, ctx, cancel, outcome.dial, outcome.closeClient, outcome.token, outcome.isTailscale, matchedPeerID, outcome.matchedLink)
 	if err != nil {
@@ -431,6 +449,9 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 		if err == nil {
 			sharedTr = tr
 			for _, mp := range directPeers {
+				if fastAddr := currentLastFastPeerAddr(mp.peerID); fastAddr != "" {
+					sharedTr.Node().AddPeerHint(mp.peerID, fastAddr)
+				}
 				sharedTr.Node().AddPeerHint(mp.peerID, mp.directAddrs...)
 			}
 		} else if len(underlayPeers) == 0 && len(others) == 0 {
@@ -440,7 +461,11 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 		}
 	}
 
+	enableMDNSRecovery := len(directPeers) > 0 && sharedTr != nil && browseLANPeersForRaceFn != nil
 	totalWorkers := len(directPeers) + len(underlayPeers) + len(others)
+	if enableMDNSRecovery {
+		totalWorkers++
+	}
 	if totalWorkers == 0 {
 		closeShared()
 		return raceDialOutcome{err: errors.New("no dialable tunnel candidates")}
@@ -478,6 +503,70 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					return
 				}
 				resCh <- cand
+			}()
+		}
+		if enableMDNSRecovery {
+			browseFn := browseLANPeersForRaceFn
+			peersByID := make(map[string]*raceMeshPeer, len(directPeers))
+			for _, mp := range directPeers {
+				peersByID[strings.ToLower(mp.peerID.String())] = mp
+			}
+			go func() {
+				// Give cached direct IPs an 80ms head-start; if they fail or stall (stale DHCP IP),
+				// run mDNS LAN discovery in parallel rather than waiting for full timeout.
+				headStart := time.NewTimer(80 * time.Millisecond)
+				select {
+				case <-headStart.C:
+				case <-directDone:
+					headStart.Stop()
+				case <-raceCtx.Done():
+					headStart.Stop()
+					resCh <- raceDialOutcome{err: raceCtx.Err()}
+					return
+				}
+				if raceCtx.Err() != nil {
+					resCh <- raceDialOutcome{err: raceCtx.Err()}
+					return
+				}
+				lanPeers, berr := browseFn(raceCtx, 450*time.Millisecond, sharedTr.PeerID().String())
+				if berr != nil || len(lanPeers) == 0 || raceCtx.Err() != nil {
+					resCh <- raceDialOutcome{err: cmp.Or(berr, raceCtx.Err(), errors.New("mdns no matching lan peer"))}
+					return
+				}
+				var lastErr error
+				for _, lp := range lanPeers {
+					mp, ok := peersByID[strings.ToLower(strings.TrimSpace(lp.PeerID))]
+					if !ok || len(lp.Addrs) == 0 {
+						continue
+					}
+					sharedTr.Node().AddPeer(mp.peerID, lp.Addrs...)
+					dctx, dcancel := context.WithTimeout(raceCtx, directTimeout)
+					_, derr := sharedTr.Node().DialPeerDirect(dctx, mp.peerID)
+					dcancel()
+					if derr != nil {
+						lastErr = derr
+						continue
+					}
+					recoveredLink := tunnel.FormatMeshLinkWithOptions(mp.peerID, lp.Addrs[0], mesh.PeerLinkOptions{
+						Relay:       mp.relay,
+						TailcatAddr: mp.tailcatAddr,
+						ExtraAddrs:  lp.Addrs[1:],
+					})
+					cand := raceDialOutcome{
+						dial:           sharedTr.DialFunc(recoveredLink),
+						closeClient:    sharedTr.Close,
+						token:          mp.token,
+						matchedLink:    recoveredLink,
+						usesSharedMesh: true,
+					}
+					if perr := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); perr != nil {
+						lastErr = perr
+						continue
+					}
+					resCh <- cand
+					return
+				}
+				resCh <- raceDialOutcome{err: cmp.Or(lastErr, errors.New("mdns lan recovery failed"))}
 			}()
 		}
 	} else {

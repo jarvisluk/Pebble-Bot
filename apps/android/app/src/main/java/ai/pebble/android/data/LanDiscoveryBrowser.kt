@@ -515,6 +515,104 @@ class LanDiscoveryBrowser(private val context: Context) {
         private const val CACHE_KEY = "pebble.lanDiscovery.cache.v1"
         private const val CACHE_TTL_MS = 24L * 3600L * 1000L
         private const val CACHE_PRUNE_DELAY_MS = 3500L
+
+        /**
+         * 0ms cold-start snapshot of recently discovered LAN peers persisted by LanDiscoveryBrowser.
+         */
+        fun cachedPeersSnapshot(context: Context, maxAgeMs: Long = CACHE_TTL_MS): List<LANDiscoveredPeer> {
+            val prefs = runCatching {
+                context.applicationContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+            }.getOrNull() ?: return emptyList()
+            val raw = prefs.getString(CACHE_KEY, null) ?: return emptyList()
+            val payload = runCatching { HubJson.decodeFromString<CachedLanDiscoveryPayload>(raw) }.getOrNull() ?: return emptyList()
+            if (System.currentTimeMillis() - payload.savedAtMs > maxAgeMs) return emptyList()
+            val localIPs = localInterfaceIPAddresses()
+            return deduplicateLanPeers(
+                payload.peers.filter { peer ->
+                    val pid = peer.peerId.trim().lowercase()
+                    isValidFullPeerId(pid) &&
+                        peer.addrs.isNotEmpty() &&
+                        peer.meshPort > 0 &&
+                        peer.meshLink.trim().startsWith("mesh://") &&
+                        !isLocalSelfPeerAddrs(peer.addrs, localIPs)
+                },
+            )
+        }
+
+        private fun extractKnownPeerIds(profileAddresses: List<String>): Set<String> {
+            val known = HashSet<String>()
+            for (raw in profileAddresses) {
+                val trimmed = raw.trim()
+                if (!trimmed.regionMatches(0, "mesh://", 0, 7, ignoreCase = true)) continue
+                val rest = trimmed.substring(7)
+                val endIdx = rest.indexOfAny(charArrayOf('@', '?', '#', '/')).let { if (it < 0) rest.length else it }
+                val pid = rest.substring(0, endIdx).trim().lowercase()
+                if (pid.isNotEmpty()) known.add(pid)
+            }
+            return known
+        }
+
+        private fun matchingCachedPeers(
+            profileAddresses: List<String>,
+            cachedPeers: List<LANDiscoveredPeer>,
+        ): List<LANDiscoveredPeer> {
+            if (cachedPeers.isEmpty()) return emptyList()
+            val knownPeerIds = extractKnownPeerIds(profileAddresses)
+            if (knownPeerIds.isEmpty()) return emptyList()
+            val matchedMeshIds = HashSet<String>()
+            for (peer in cachedPeers) {
+                if (peer.peerId.lowercase() in knownPeerIds && peer.meshId.isNotBlank()) {
+                    matchedMeshIds.add(peer.meshId)
+                }
+            }
+            return cachedPeers.filter { peer ->
+                peer.peerId.lowercase() in knownPeerIds ||
+                    (peer.meshId.isNotBlank() && peer.meshId in matchedMeshIds)
+            }
+        }
+
+        /**
+         * Returns candidate LAN direct HTTP URLs (`http://<ip>:<httpPort>`) from cached NSD peers
+         * that belong to the same PeerID or MeshID as the profile's known addresses.
+         */
+        fun matchingLanHttpUrls(
+            profileAddresses: List<String>,
+            cachedPeers: List<LANDiscoveredPeer>,
+        ): List<String> {
+            val matched = matchingCachedPeers(profileAddresses, cachedPeers)
+            if (matched.isEmpty()) return emptyList()
+            val urls = mutableListOf<String>()
+            val seen = HashSet<String>()
+            for (peer in matched) {
+                if (peer.httpPort <= 0) continue
+                for (addr in peer.addrs) {
+                    val host = extractHostIp(addr)
+                    if (host.isEmpty()) continue
+                    val url = "http://$host:${peer.httpPort}"
+                    if (seen.add(url)) urls.add(url)
+                }
+            }
+            return urls
+        }
+
+        /**
+         * Returns candidate LAN `mesh://` multi-addr links from cached NSD peers matching
+         * the profile's PeerID or MeshID.
+         */
+        fun matchingLanMeshLinks(
+            profileAddresses: List<String>,
+            cachedPeers: List<LANDiscoveredPeer>,
+        ): List<String> {
+            val matched = matchingCachedPeers(profileAddresses, cachedPeers)
+            if (matched.isEmpty()) return emptyList()
+            val links = mutableListOf<String>()
+            val seen = HashSet<String>()
+            for (peer in matched) {
+                val link = peer.multiAddrMeshLink.trim()
+                if (link.startsWith("mesh://") && seen.add(link)) links.add(link)
+            }
+            return links
+        }
     }
 }
 

@@ -122,10 +122,54 @@ extension HubStore {
             saveDirectMeshHint(directLink, for: profileDirectHintKey(profile))
         }
     }
+    private struct RacedEndpointWinner: @unchecked Sendable {
+        let norm: NormalizedAddress
+        let url: String
+        let token: String
+        let isStandby: Bool
+        let usesTunnel: Bool
+        let matchedLink: String
+        let data: BotsResp
+        let boot: BootstrapResp?
+        let routeEndpoint: String
+    }
+
+    private func fetchBootstrapSnapshotForRace(
+        base: String,
+        token: String,
+        activeBot: String?,
+        etag: String,
+        afterId: String,
+        timeout: TimeInterval
+    ) async throws -> (BotsResp, BootstrapResp?) {
+        let client = APIClient(base: base, token: token)
+        do {
+            let res = try await client.fetchBootstrapConditional(
+                activeBot: activeBot,
+                messagesLimit: 200,
+                activeBotEtag: etag,
+                activeBotAfterId: afterId,
+                ifNoneMatch: "",
+                timeout: timeout
+            )
+            switch res {
+            case .modified(let boot, _):
+                return (BotsResp(bots: boot.bots, server: boot.server, botPreviewsIncluded: boot.botPreviewsIncluded), boot)
+            case .notModified:
+                let d: BotsResp = try await client.call("/api/bots", timeout: timeout)
+                return (d, nil)
+            }
+        } catch let e as HubError where e.isUnsupportedCapability {
+            let d: BotsResp = try await client.call("/api/bots", timeout: timeout)
+            return (d, nil)
+        }
+    }
+
     private func appendDirectTimeout(_ meshLink: String, ms: Int) -> String {
         meshLink.contains("?") ? "\(meshLink)&directTimeoutMs=\(ms)" : "\(meshLink)?directTimeoutMs=\(ms)"
     }
     func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil) async {
+        let connectStartedAt = CFAbsoluteTimeGetCurrent()
         connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false; let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         if targetScope != activeCacheScope { cancelAllPersistTasks(); derivedCache.resetAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
         connState = .connecting; connError = ""; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; meshStatus = nil; clusterStatus = nil
@@ -145,7 +189,7 @@ extension HubStore {
                     saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: matchedNorm.cleanAddress, isPrimaryOrStandby: true)
                 }
                 saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
-                await finishConnectedProfile(profile: profile, norm: matchedNorm, url: reused.url, tok: profile.token, isStandby: false, data: data, boot: boot, nextScope: targetScope, seq: seq)
+                await finishConnectedProfile(profile: profile, norm: matchedNorm, url: reused.url, tok: profile.token, isStandby: false, data: data, boot: boot, nextScope: targetScope, seq: seq, connectStartedAt: connectStartedAt)
                 return
             } catch {
                 guard seq == connSeq else { return }
@@ -154,41 +198,197 @@ extension HubStore {
         }
         var candidates: [(String, String)] = []; let sbAddr = (profile.standbyAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sbAddr.isEmpty { candidates.append((sbAddr, profile.standbyToken ?? "")) }
         for fb in (profile.fallbackHosts ?? []) { let addr = fb.address.trimmingCharacters(in: .whitespacesAndNewlines); if !addr.isEmpty && addr != sbAddr { candidates.append((addr, fb.token ?? "")) } }
-        var raceTriedDirectHint = false
-        #if os(iOS)
+
+        // Unified multi-tier Happy Eyeballs parallel race:
+        // Tier 0 (0ms): last-known-good cached route winner for this profile
+        // Tier 1 (0ms / 25ms): all private LAN HTTP endpoints + cached Bonjour LAN mesh peers + direct LAN mesh QUIC
+        // Tier 2 (60ms stagger / immediate early-advance): WAN HTTP endpoints + full mesh/relay/tailcat/tailscale tunnel race
         let primaryNorm = normalizeAddress(profile.address)
-        let raceCandidates = buildRaceCandidates(profile: profile, fallbackCandidates: candidates)
         let isTunnelPrimary = primaryNorm.isMesh || primaryNorm.isTailcat || primaryNorm.isTailscale
-        if isTunnelPrimary && (raceCandidates.count > 1 || hasDualPathMeshLink(primaryNorm.cleanAddress)) {
-            if await tryConnectRace(profile: profile, candidates: raceCandidates, directOnly: false, seq: seq) {
-                return
-            }
-            guard seq == connSeq else { return }
-            raceTriedDirectHint = true
-        } else if isPrivateLANHTTPAddress(primaryNorm.cleanAddress) {
-            let meshOnly = raceCandidates.filter { $0.link.lowercased().hasPrefix("mesh://") }
-            if !meshOnly.isEmpty {
-                if await tryConnectRace(profile: profile, candidates: meshOnly, directOnly: true, seq: seq) {
-                    return
+        let routeKey = profileDirectHintKey(profile)
+        let cachedRoute = ephemeralPrefs ? nil : PebbleLANRouteCache.shared.load(forKey: routeKey)
+        let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
+        let sameCachedScope = targetScope != nil && targetScope == activeCacheScope
+        let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
+        let msgEtag = (activeBot != nil && sameCachedScope && !hasSyncGap) ? (messageEtags[activeBot!] ?? "") : ""
+        let msgAfterId = activeBot.map { bid in
+            sameCachedScope
+                ? resolveMessageDeltaAfterId(etag: msgEtag, isHydrated: hydratedMessageBots.contains(bid), hasSyncGap: hasSyncGap, messages: msgs[bid] ?? [])
+                : ""
+        } ?? ""
+
+        let raceCandidates = buildRaceCandidates(profile: profile, fallbackCandidates: candidates)
+        let allKnownAddrs = [profile.address] + candidates.map(\.0) + raceCandidates.map(\.link)
+        let bonjourLANURLs = ephemeralPrefs ? [] : LANDiscoveryBrowser.matchingLANURLs(
+            forProfileAddresses: allKnownAddrs,
+            cachedPeers: LANDiscoveryBrowser.cachedPeersSnapshot()
+        )
+
+        var mixedCandidates: [PebbleEndpointRaceCandidate<RacedEndpointWinner>] = []
+        var seenHTTP = Set<String>()
+
+        func appendHTTPCandidate(id: String, rawAddr: String, rawToken: String, isStandby: Bool, forceCachedPriority: Bool = false) {
+            let norm = normalizeAddress(rawAddr)
+            guard !norm.cleanAddress.isEmpty, !(norm.isMesh || norm.isTailcat || norm.isTailscale) else { return }
+            let dedupKey = norm.cleanAddress.lowercased()
+            guard seenHTTP.insert(dedupKey).inserted else { return }
+            let isLan = isPrivateLANHTTPAddress(norm.cleanAddress)
+            let priority: PebbleEndpointRacePriority = forceCachedPriority
+                ? .cachedWinner
+                : (isLan ? .lanDirect : .remoteFallback)
+            let effTok = rawToken.isEmpty ? (norm.token.isEmpty ? profile.token : norm.token) : rawToken
+            let probeTimeout: TimeInterval = isLan ? PebbleEndpointRacer.defaultLanProbeTimeoutSec : 10
+            mixedCandidates.append(
+                PebbleEndpointRaceCandidate(id: id, priority: priority) {
+                    let (data, boot) = try await self.fetchBootstrapSnapshotForRace(
+                        base: norm.cleanAddress,
+                        token: effTok,
+                        activeBot: activeBot,
+                        etag: msgEtag,
+                        afterId: msgAfterId,
+                        timeout: probeTimeout
+                    )
+                    return RacedEndpointWinner(
+                        norm: norm,
+                        url: norm.cleanAddress,
+                        token: effTok,
+                        isStandby: isStandby,
+                        usesTunnel: false,
+                        matchedLink: "",
+                        data: data,
+                        boot: boot,
+                        routeEndpoint: norm.cleanAddress
+                    )
                 }
-                guard seq == connSeq else { return }
-                raceTriedDirectHint = true
-            }
+            )
+        }
+
+        // Tier 0: cached last-winning HTTP route gets instant 0ms head-start.
+        if let cachedRoute, !cachedRoute.isTunnel, !cachedRoute.endpoint.isEmpty {
+            appendHTTPCandidate(
+                id: "cached:\(cachedRoute.endpoint)",
+                rawAddr: cachedRoute.endpoint,
+                rawToken: profile.token,
+                isStandby: cachedRoute.isStandby,
+                forceCachedPriority: true
+            )
+        }
+
+        // Primary HTTP endpoint (if not tunnel).
+        if !isTunnelPrimary {
+            appendHTTPCandidate(id: "primary:\(primaryNorm.cleanAddress)", rawAddr: profile.address, rawToken: profile.token, isStandby: false)
+        }
+
+        // Standby & fallback HTTP endpoints in parallel (no serial timeout loop).
+        for (idx, item) in candidates.enumerated() {
+            appendHTTPCandidate(id: "fallback:\(idx):\(item.0)", rawAddr: item.0, rawToken: item.1, isStandby: true)
+        }
+
+        // Cached Bonjour LAN peers matching this profile's mesh/peer IDs (0ms lookup).
+        for (idx, lanURL) in bonjourLANURLs.enumerated() {
+            appendHTTPCandidate(id: "bonjour:\(idx):\(lanURL)", rawAddr: lanURL, rawToken: profile.token, isStandby: true)
+        }
+
+        #if os(iOS)
+        if !raceCandidates.isEmpty {
+            let tunnelPriority: PebbleEndpointRacePriority = (cachedRoute?.isTunnel == true && seenHTTP.isEmpty)
+                ? .cachedWinner
+                : (isTunnelPrimary ? .lanDirect : .remoteFallback)
+            let directTimeoutMs = PebbleEndpointRacer.defaultDirectTimeoutMs
+            let staggerMs = Int(PebbleEndpointRacer.defaultLanStaggerMs)
+            mixedCandidates.append(
+                PebbleEndpointRaceCandidate(id: "tunnel-race", priority: tunnelPriority) {
+                    let r = try await Tunnel.startRace(
+                        candidates: raceCandidates,
+                        defaultToken: profile.token,
+                        directTimeoutMs: directTimeoutMs,
+                        staggerMs: staggerMs,
+                        directOnly: false,
+                        probePath: "/api/health"
+                    )
+                    let tok = r.token.isEmpty ? profile.token : r.token
+                    let (data, boot) = try await self.fetchBootstrapSnapshotForRace(
+                        base: r.url,
+                        token: tok,
+                        activeBot: activeBot,
+                        etag: msgEtag,
+                        afterId: msgAfterId,
+                        timeout: 10
+                    )
+                    let matchedLink = r.matchedLink.isEmpty ? profile.address : r.matchedLink
+                    let matchedNorm = normalizeAddress(matchedLink)
+                    return RacedEndpointWinner(
+                        norm: matchedNorm,
+                        url: r.url,
+                        token: tok,
+                        isStandby: !isTunnelPrimary,
+                        usesTunnel: true,
+                        matchedLink: r.matchedLink,
+                        data: data,
+                        boot: boot,
+                        routeEndpoint: matchedLink
+                    )
+                }
+            )
         }
         #endif
-        do { try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, hasFallback: !candidates.isEmpty, skipDirectHint: raceTriedDirectHint, seq: seq) } catch {
-            guard seq == connSeq else { return }; if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
-            #if os(iOS)
-            if !isTunnelPrimary && raceCandidates.count > 1 {
-                if await tryConnectRace(profile: profile, candidates: raceCandidates, directOnly: false, seq: seq) {
-                    return
-                }
+
+        if mixedCandidates.count > 1 || (mixedCandidates.count == 1 && (isTunnelPrimary || !bonjourLANURLs.isEmpty || cachedRoute != nil)) {
+            do {
+                let winner = try await PebbleEndpointRacer.race(
+                    candidates: mixedCandidates,
+                    cachedHeadStartMs: PebbleEndpointRacer.defaultCachedHeadStartMs,
+                    lanStaggerMs: PebbleEndpointRacer.defaultLanStaggerMs,
+                    shouldAbortImmediately: { ($0 as? HubError)?.unauthorized == true }
+                )
                 guard seq == connSeq else { return }
+                if !winner.usesTunnel {
+                    await Tunnel.stop()
+                }
+                if !ephemeralPrefs, !routeKey.isEmpty {
+                    PebbleLANRouteCache.shared.record(
+                        endpoint: winner.routeEndpoint,
+                        isStandby: winner.isStandby,
+                        isTunnel: winner.usesTunnel,
+                        forKey: routeKey
+                    )
+                }
+                if let learnedDirect = winner.boot?.directMeshLink, !learnedDirect.isEmpty {
+                    saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: winner.norm.cleanAddress, isPrimaryOrStandby: true)
+                }
+                saveMeshEntryHints(winner.boot?.meshEntryLinks, fallbackDirect: winner.boot?.directMeshLink, for: profile)
+                if !winner.matchedLink.isEmpty {
+                    promoteMeshEntryHint(winner.matchedLink, for: profile)
+                }
+                await finishConnectedProfile(
+                    profile: profile,
+                    norm: winner.norm,
+                    url: winner.url,
+                    tok: winner.token,
+                    isStandby: winner.isStandby,
+                    data: winner.data,
+                    boot: winner.boot,
+                    nextScope: targetScope,
+                    seq: seq,
+                    connectStartedAt: connectStartedAt
+                )
+                return
+            } catch {
+                guard seq == connSeq else { return }
+                if !ephemeralPrefs, !routeKey.isEmpty {
+                    PebbleLANRouteCache.shared.invalidate(forKey: routeKey)
+                }
+                if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
+                // All parallel candidates already raced; report error directly without redundant serial timeouts.
+                handleConnectError(error)
+                return
             }
-            #endif
-            var lastErr: Error = error
-            for (idx, item) in candidates.enumerated() { do { try await connectEndpoint(profile: profile, rawAddress: item.0, rawToken: item.1, isStandby: true, hasFallback: idx + 1 < candidates.count, skipDirectHint: raceTriedDirectHint, seq: seq); return } catch { guard seq == connSeq else { return }; lastErr = error; if (error as? HubError)?.unauthorized == true { break } } }
-            handleConnectError(lastErr)
+        }
+
+        // Single-endpoint fallback (no standby/fallback/Bonjour/mesh candidates).
+        do { try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, hasFallback: false, skipDirectHint: false, seq: seq) } catch {
+            guard seq == connSeq else { return }
+            handleConnectError(error)
         }
     }
     #if os(iOS)
@@ -427,7 +627,8 @@ extension HubStore {
         let seq = connSeq
         do {
             let client = APIClient(base: baseURL, token: authToken)
-            let timeout: TimeInterval = managedMode ? 10 : 4
+            let isLoopbackTunnel = baseURL.hasPrefix("http://127.0.0.1:") || baseURL.hasPrefix("http://localhost:")
+            let timeout: TimeInterval = managedMode ? 10 : ((isLoopbackTunnel && !online) ? 0.8 : 1.5)
             let d: BotsResp
             let boot: BootstrapResp?
             if !bots.isEmpty, !bootstrapEtag.isEmpty {

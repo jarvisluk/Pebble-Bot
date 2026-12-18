@@ -29,6 +29,7 @@ fun pairingPhaseSubtitleKey(phase: PairingPhase): String = when (phase) {
 data class RaceCandidate<T>(
     val id: String,
     val isLanLocal: Boolean,
+    val isCachedWinner: Boolean = false,
     val action: suspend () -> T,
 )
 
@@ -38,8 +39,9 @@ private sealed interface RaceOutcome<out T> {
 }
 
 object EndpointRacer {
-    const val DEFAULT_LAN_STAGGER_MS: Long = 100L
-    const val DEFAULT_DIRECT_TIMEOUT_MS: Int = 900
+    const val DEFAULT_CACHED_HEAD_START_MS: Long = 25L
+    const val DEFAULT_LAN_STAGGER_MS: Long = 60L
+    const val DEFAULT_DIRECT_TIMEOUT_MS: Int = 500
 
     fun isAbortImmediatelyError(error: Throwable): Boolean {
         val hub = error as? HubException
@@ -51,6 +53,7 @@ object EndpointRacer {
     suspend fun <T> race(
         candidates: List<RaceCandidate<T>>,
         staggerMs: Long = DEFAULT_LAN_STAGGER_MS,
+        cachedHeadStartMs: Long = DEFAULT_CACHED_HEAD_START_MS,
         shouldAbortImmediately: (Throwable) -> Boolean = ::isAbortImmediatelyError,
     ): T {
         require(candidates.isNotEmpty()) { "No candidates to race" }
@@ -58,19 +61,23 @@ object EndpointRacer {
             return candidates[0].action()
         }
 
-        val lanCandidates = candidates.filter { it.isLanLocal }
-        val remoteCandidates = candidates.filter { !it.isLanLocal }
+        val cachedCandidates = candidates.filter { it.isCachedWinner }
+        val lanCandidates = candidates.filter { !it.isCachedWinner && it.isLanLocal }
+        val remoteCandidates = candidates.filter { !it.isCachedWinner && !it.isLanLocal }
         val parentCtx = currentCoroutineContext()
         val workersJob = Job(parentCtx[Job])
         val workersScope = CoroutineScope(parentCtx + workersJob)
         val channel = Channel<RaceOutcome<T>>(Channel.UNLIMITED)
+
+        val cachedDone = CompletableDeferred<Unit>()
+        if (cachedCandidates.isEmpty()) cachedDone.complete(Unit)
+        val remainingCached = AtomicInteger(cachedCandidates.size)
+
         val lanDone = CompletableDeferred<Unit>()
-        if (lanCandidates.isEmpty()) {
-            lanDone.complete(Unit)
-        }
+        if (lanCandidates.isEmpty()) lanDone.complete(Unit)
         val remainingLan = AtomicInteger(lanCandidates.size)
 
-        fun launchCandidate(cand: RaceCandidate<T>, countLan: Boolean) {
+        fun launchCandidate(cand: RaceCandidate<T>, tier: Int) {
             workersScope.launch {
                 try {
                     val result = cand.action()
@@ -78,7 +85,9 @@ object EndpointRacer {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
-                    if (countLan && remainingLan.decrementAndGet() == 0) {
+                    if (tier == 0 && remainingCached.decrementAndGet() == 0) {
+                        cachedDone.complete(Unit)
+                    } else if (tier == 1 && remainingLan.decrementAndGet() == 0) {
                         lanDone.complete(Unit)
                     }
                     channel.trySend(RaceOutcome.Failure(cand.id, t, shouldAbortImmediately(t)))
@@ -87,16 +96,43 @@ object EndpointRacer {
         }
 
         try {
-            for (cand in lanCandidates) {
-                launchCandidate(cand, countLan = true)
+            // Tier 0: last-known-good cached LAN winner starts at 0ms.
+            for (cand in cachedCandidates) {
+                launchCandidate(cand, tier = 0)
             }
+
+            // Tier 1: parallel LAN direct / Bonjour peers start after brief cached head-start
+            // (or immediately if Tier 0 is empty / fails early).
+            if (lanCandidates.isNotEmpty()) {
+                if (cachedCandidates.isEmpty() || cachedHeadStartMs <= 0L) {
+                    for (cand in lanCandidates) {
+                        launchCandidate(cand, tier = 1)
+                    }
+                } else {
+                    workersScope.launch {
+                        withTimeoutOrNull(cachedHeadStartMs) { cachedDone.await() }
+                        for (cand in lanCandidates) {
+                            launchCandidate(cand, tier = 1)
+                        }
+                    }
+                }
+            }
+
+            // Tier 2: remote/relay fallbacks start after cached+LAN stagger (or immediately when earlier tiers fail).
             if (remoteCandidates.isNotEmpty()) {
                 workersScope.launch {
-                    if (lanCandidates.isNotEmpty() && staggerMs > 0L) {
-                        withTimeoutOrNull(staggerMs) { lanDone.await() }
+                    if (cachedCandidates.isNotEmpty() && cachedHeadStartMs > 0L) {
+                        withTimeoutOrNull(cachedHeadStartMs) { cachedDone.await() }
+                    }
+                    if ((lanCandidates.isNotEmpty() || cachedCandidates.isNotEmpty()) && staggerMs > 0L) {
+                        if (lanCandidates.isNotEmpty()) {
+                            withTimeoutOrNull(staggerMs) { lanDone.await() }
+                        } else {
+                            withTimeoutOrNull(staggerMs) { cachedDone.await() }
+                        }
                     }
                     for (cand in remoteCandidates) {
-                        launchCandidate(cand, countLan = false)
+                        launchCandidate(cand, tier = 2)
                     }
                 }
             }
