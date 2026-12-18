@@ -202,7 +202,7 @@ final class HubStore {
             #if os(macOS)
             if !ephemeralPrefs && managedMode {
                 if !DesktopHostManager.shared.ready && DesktopHostManager.shared.isStarting {
-                    _ = await DesktopHostManager.shared.waitUntilReady(timeoutSeconds: 3.0)
+                    _ = await DesktopHostManager.shared.waitUntilReady(maxWaitMs: 3000)
                 }
                 if DesktopHostManager.shared.ready {
                     await DesktopHostManager.shared.refreshStatus()
