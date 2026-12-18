@@ -111,11 +111,20 @@ type piEventMessage struct {
 	Stop     string          `json:"stopReason"`
 	ErrMsg   string          `json:"errorMessage"`
 	Usage    *struct {
-		Input      int `json:"input"`
-		Output     int `json:"output"`
-		CacheRead  int `json:"cacheRead"`
-		CacheWrite int `json:"cacheWrite"`
-		Cost       struct {
+		Input             int `json:"input"`
+		Output            int `json:"output"`
+		CacheRead         int `json:"cacheRead"`
+		CacheWrite        int `json:"cacheWrite"`
+		CacheWrite1h      int `json:"cacheWrite1h"`
+		CacheWrite1hSnake int `json:"cache_write_1h"`
+		Ephemeral1h       int `json:"ephemeral_1h_input_tokens"`
+		CacheCreation     *struct {
+			Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
+			Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
+		} `json:"cache_creation"`
+		TotalTokens int `json:"totalTokens"`
+		Total       int `json:"total"`
+		Cost        struct {
 			Total float64 `json:"total"`
 		} `json:"cost"`
 	} `json:"usage"`
@@ -667,18 +676,22 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
 			return nil, err
 		}
-		if !ephemeral && !opts.ProbeMode && lookupConfigDirOverride([]string{"PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"}, opts) == "" {
-			sessDir := h.resolveSessionDir(opts)
+	} else if strict || (!textOnly && len(opts.MCPCommand) > 0) {
+		var removeIsoDir bool
+		var err error
+		if isoAgentDir, isoSessionDir, removeIsoDir, err = buildIsolatedPiAgentDir(opts, ephemeral, strict, h.stateDir); err != nil {
+			return nil, err
+		}
+		if removeIsoDir {
+			tempDir = isoAgentDir
+		}
+	}
+	if !ephemeral && !opts.ProbeMode && isoSessionDir == "" && lookupConfigDirOverride([]string{"PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"}, opts) == "" {
+		if sessDir := h.resolveSessionDir(opts); sessDir != "" {
 			if err := os.MkdirAll(sessDir, 0o700); err == nil {
 				isoSessionDir = sessDir
 			}
 		}
-	} else if strict || (!textOnly && len(opts.MCPCommand) > 0) {
-		var err error
-		if isoAgentDir, isoSessionDir, err = buildIsolatedPiAgentDir(opts, ephemeral, strict, h.stateDir); err != nil {
-			return nil, err
-		}
-		tempDir = isoAgentDir
 	}
 	role := strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"])
 	if role == "" {
@@ -695,18 +708,31 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		args = append(args, "--approve")
 	}
 	if !textOnly && permMode != config.PermissionModeAuto {
-		extDir := tempDir
+		extDir := isoAgentDir
 		if extDir == "" {
-			var mkErr error
-			if extDir, mkErr = os.MkdirTemp("", "pebble-pi-perm-*"); mkErr != nil {
-				return nil, fmt.Errorf("create pi permission extension dir: %w", mkErr)
+			if !ephemeral && !opts.ProbeMode {
+				extDir = filepath.Join(effectiveHarnessStateDir(h.stateDir, "pi"), "extensions")
+				if mkErr := os.MkdirAll(extDir, 0o700); mkErr != nil {
+					if tempDir != "" {
+						_ = os.RemoveAll(tempDir)
+					}
+					return nil, fmt.Errorf("create pi permission extension dir: %w", mkErr)
+				}
+				_ = os.Chmod(extDir, 0o700)
+			} else {
+				var mkErr error
+				if extDir, mkErr = os.MkdirTemp("", "pebble-pi-perm-*"); mkErr != nil {
+					return nil, fmt.Errorf("create pi permission extension dir: %w", mkErr)
+				}
+				_ = os.Chmod(extDir, 0o700)
+				tempDir = extDir
 			}
-			_ = os.Chmod(extDir, 0o700)
-			tempDir = extDir
 		}
 		extPath := filepath.Join(extDir, "pebble-permission-gate.js")
-		if wErr := os.WriteFile(extPath, []byte(piPermGateExtensionJS), 0o600); wErr != nil {
-			_ = os.RemoveAll(tempDir)
+		if wErr := writeFileIfChanged(extPath, []byte(piPermGateExtensionJS), 0o600); wErr != nil {
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
+			}
 			return nil, fmt.Errorf("write pi permission extension: %w", wErr)
 		}
 		args = append(args, "--extension", extPath)
@@ -781,15 +807,47 @@ func piWorkspaceDefinesPebbleMCP(workspace string) bool {
 	}
 	return doc.MCPServers[config.MCPServerName] != nil || doc.MCPServers[config.LegacyMCPServerName] != nil
 }
-func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir string) (tmpDir, sessionDir string, err error) {
-	if tmpDir, err = os.MkdirTemp("", "pebble-pi-iso-*"); err != nil {
-		return "", "", fmt.Errorf("create isolated pi agent dir: %w", err)
+func piDeterministicIsoAgentDir(opts RunOptions, strict bool, stateDir, baseAgentDir string) string {
+	role := strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"])
+	if role == "" {
+		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
-	if chmodErr := os.Chmod(tmpDir, 0o700); chmodErr != nil {
-		_ = os.RemoveAll(tmpDir)
-		return "", "", chmodErr
+	keyInput := fmt.Sprintf("%s\x00%s\x00%t\x00%s\x00%s", strings.TrimSpace(opts.Bot.ID), filepath.Clean(strings.TrimSpace(opts.Bot.Workspace)), strict, role, baseAgentDir)
+	digest := stringDigest(keyInput)
+	if len(digest) > 16 {
+		digest = digest[:16]
 	}
+	return filepath.Join(effectiveHarnessStateDir(stateDir, "pi"), "iso", digest)
+}
+func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir string) (tmpDir, sessionDir string, removeDir bool, err error) {
 	baseAgentDir, hasSessionsLink := piAgentDir(opts), false
+	if !ephemeral && !opts.ProbeMode {
+		removeDir = opts.NoPool
+		tmpDir = piDeterministicIsoAgentDir(opts, strict, stateDir, baseAgentDir)
+		if err = os.MkdirAll(tmpDir, 0o700); err != nil {
+			return "", "", false, fmt.Errorf("create isolated pi agent dir: %w", err)
+		}
+		if chmodErr := os.Chmod(tmpDir, 0o700); chmodErr != nil {
+			if removeDir {
+				_ = os.RemoveAll(tmpDir)
+			}
+			return "", "", false, chmodErr
+		}
+	} else {
+		removeDir = true
+		if tmpDir, err = os.MkdirTemp("", "pebble-pi-iso-*"); err != nil {
+			return "", "", false, fmt.Errorf("create isolated pi agent dir: %w", err)
+		}
+		if chmodErr := os.Chmod(tmpDir, 0o700); chmodErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return "", "", false, chmodErr
+		}
+	}
+	cleanupOnErr := func() {
+		if removeDir {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}
 	if baseAgentDir != "" {
 		if strict {
 			for _, name := range []string{"auth.json", "models.json"} {
@@ -801,7 +859,14 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 				if name == "mcp.json" {
 					continue
 				}
-				if serr := os.Symlink(filepath.Join(baseAgentDir, name), filepath.Join(tmpDir, name)); serr == nil && name == "sessions" {
+				src, dst := filepath.Join(baseAgentDir, name), filepath.Join(tmpDir, name)
+				if existingTarget, lerr := os.Readlink(dst); lerr == nil && existingTarget == src {
+					if name == "sessions" {
+						hasSessionsLink = true
+					}
+					continue
+				}
+				if serr := os.Symlink(src, dst); serr == nil && name == "sessions" {
 					hasSessionsLink = true
 				}
 			}
@@ -877,19 +942,19 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 	doc["mcpServers"] = servers
 	b, merr := json.MarshalIndent(doc, "", "  ")
 	if merr != nil {
-		_ = os.RemoveAll(tmpDir)
-		return "", "", merr
+		cleanupOnErr()
+		return "", "", false, merr
 	}
 	mcpPath := filepath.Join(tmpDir, "mcp.json")
-	if werr := os.WriteFile(mcpPath, append(b, '\n'), 0o600); werr != nil {
-		_ = os.RemoveAll(tmpDir)
-		return "", "", werr
+	if werr := writeFileIfChanged(mcpPath, append(b, '\n'), 0o600); werr != nil {
+		cleanupOnErr()
+		return "", "", false, werr
 	}
 	if cerr := os.Chmod(mcpPath, 0o600); cerr != nil {
-		_ = os.RemoveAll(tmpDir)
-		return "", "", cerr
+		cleanupOnErr()
+		return "", "", false, cerr
 	}
-	return tmpDir, sessionDir, nil
+	return tmpDir, sessionDir, removeDir, nil
 }
 func (h *PiHarness) writePiMCPConfig(workspace string, opts RunOptions) error {
 	if shouldAvoidWorkspaceMutation(opts) {
@@ -1357,7 +1422,26 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 				if u := m.Usage; u != nil {
 					if m.Stop != "error" && m.Stop != "aborted" && (u.Input > 0 || u.CacheRead > 0 || u.CacheWrite > 0) {
-						usage.RecordStep(u.Input, u.Output, u.CacheRead, u.CacheWrite)
+						prov, mod := strings.TrimSpace(m.Provider), strings.TrimSpace(m.Model)
+						if prov == "" {
+							prov = partial.Provider
+						}
+						if mod == "" {
+							mod = partial.Model
+						}
+						totalTok := u.TotalTokens
+						if totalTok <= 0 {
+							totalTok = u.Total
+						}
+						if openCodeTokensInputIncludesCache(prov, mod, totalTok, u.Input, u.Output, u.CacheRead, u.CacheWrite, 0) {
+							usage.InputIncludesCache = true
+						}
+						var cc1h int
+						if u.CacheCreation != nil {
+							cc1h = u.CacheCreation.Ephemeral1h
+						}
+						w1h := clampCacheWrite1h(u.CacheWrite, u.CacheWrite1h, u.CacheWrite1hSnake, u.Ephemeral1h, cc1h)
+						usage.RecordStepWithCacheTTL(u.Input, u.Output, u.CacheRead, u.CacheWrite, w1h)
 					}
 					if u.Cost.Total > 0 {
 						usage.CostUSD += u.Cost.Total

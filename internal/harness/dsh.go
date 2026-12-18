@@ -1217,7 +1217,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			partial.Model = mod
 		}
 	}
-	usage := acc.usage.toUsage(combined, len(acc.tools) > 0)
+	usage := acc.usage.toUsageForModel(combined, len(acc.tools) > 0, partial.Provider, partial.Model)
 	return finish(partial, text, usage, started), nil
 }
 func (h *DshHarness) CleanupSession(ctx context.Context, sessionID string) error {

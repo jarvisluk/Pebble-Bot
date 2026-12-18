@@ -118,7 +118,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	var textTracker stepTextTracker
 	var lastStepIdx int
 	var lastStepID string
-	seenToolSteps, sawTool, resumedWithoutBaseline, steerCh := make(map[int]bool), false, strings.TrimSpace(opts.SessionID) != "" && p.prevInput == 0 && p.prevOutput == 0 && p.prevCacheRead == 0 && p.prevCacheWrite == 0, opts.SteerCh
+	seenToolSteps, sawTool, resumedWithoutBaseline, steerCh := make(map[int]bool), false, strings.TrimSpace(opts.SessionID) != "" && !p.hasUsageBaseline && p.prevInput == 0 && p.prevOutput == 0 && p.prevCacheRead == 0 && p.prevCacheWrite == 0, opts.SteerCh
 	for {
 		select {
 		case <-ctx.Done():
@@ -219,10 +219,27 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 				}
 				var usage Usage
 				if res.Usage != nil {
-					usage.InputTokens = deltaCounter(res.Usage.InputTokens, &p.prevInput)
-					usage.OutputTokens = deltaCounter(res.Usage.OutputTokens, &p.prevOutput)
-					usage.CacheReadTokens = deltaCounter(res.Usage.CacheReadTokens, &p.prevCacheRead)
-					usage.CacheWriteTokens = deltaCounter(res.Usage.CacheWriteTokens, &p.prevCacheWrite)
+					if resumedWithoutBaseline {
+						p.prevInput = res.Usage.InputTokens
+						p.prevOutput = res.Usage.OutputTokens
+						p.prevCacheRead = res.Usage.CacheReadTokens
+						p.prevCacheWrite = res.Usage.CacheWriteTokens
+						p.hasUsageBaseline = true
+						usage.AggregatedOnly = true
+					} else {
+						usage.InputTokens = deltaCounter(res.Usage.InputTokens, &p.prevInput)
+						usage.OutputTokens = deltaCounter(res.Usage.OutputTokens, &p.prevOutput)
+						usage.CacheReadTokens = deltaCounter(res.Usage.CacheReadTokens, &p.prevCacheRead)
+						usage.CacheWriteTokens = deltaCounter(res.Usage.CacheWriteTokens, &p.prevCacheWrite)
+						p.hasUsageBaseline = true
+						prov := partial.Provider
+						if prov == "" {
+							prov = inferAgyProvider(partial.Model)
+						}
+						if openCodeTokensInputIncludesCache(prov, partial.Model, 0, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, 0) {
+							usage.InputIncludesCache = true
+						}
+					}
 				}
 				zzIf((sawTool || len(seenToolSteps) > 0 || resumedWithoutBaseline) && usage.FirstStep == nil, func() { usage.AggregatedOnly = true })
 				timing.applyTo(ctx, partial)

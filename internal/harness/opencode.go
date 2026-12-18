@@ -291,12 +291,35 @@ func CleanupOpenCodeTaskConfig(taskID string) {
 func isPersistentOpenCodeTaskDir(opts RunOptions) bool {
 	return opencodeTaskIDFromOpts(opts) != "" && !opts.Ephemeral && !opts.ProbeMode && !opts.isTextOnly()
 }
+func isPersistentOpenCodeIsoDir(opts RunOptions) bool {
+	return !opts.Ephemeral && !opts.ProbeMode && !opts.isTextOnly()
+}
+func openCodeDeterministicIsoConfigDir(opts RunOptions) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\x00%t\x00%s",
+		strings.TrimSpace(opts.Bot.ID),
+		filepath.Clean(strings.TrimSpace(opts.Bot.Workspace)),
+		filepath.Clean(strings.TrimSpace(opts.ConfigWorkspace)),
+		opts.isComputerUseRole(),
+		strings.TrimSpace(opts.SystemPromptAppend),
+	)
+	sum := h.Sum(nil)
+	return filepath.Join(os.TempDir(), "pebble-oc-iso", fmt.Sprintf("%x", sum[:8]))
+}
 func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJSON []byte, err error) {
-	persistentDir := isPersistentOpenCodeTaskDir(opts)
-	if persistentDir {
+	persistentDir := isPersistentOpenCodeIsoDir(opts)
+	if isPersistentOpenCodeTaskDir(opts) {
 		tmpDir = OpenCodeTaskConfigDir(opencodeTaskIDFromOpts(opts))
 		if err = os.MkdirAll(tmpDir, 0o700); err != nil {
 			return "", "", nil, fmt.Errorf("create persistent opencode task dir: %w", err)
+		}
+		if chmodErr := os.Chmod(tmpDir, 0o700); chmodErr != nil {
+			return "", "", nil, chmodErr
+		}
+	} else if persistentDir {
+		tmpDir = openCodeDeterministicIsoConfigDir(opts)
+		if err = os.MkdirAll(tmpDir, 0o700); err != nil {
+			return "", "", nil, fmt.Errorf("create deterministic isolated opencode dir: %w", err)
 		}
 		if chmodErr := os.Chmod(tmpDir, 0o700); chmodErr != nil {
 			return "", "", nil, chmodErr
@@ -340,11 +363,9 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	if externalOrIsolated := shouldAvoidWorkspaceMutation(opts); !textOnly && (sysAppend != "" || hasTaskID) {
 		if sysAppend != "" {
 			instrPath, wantContent := filepath.Join(tmpDir, "instructions.md"), []byte(sysAppend+"\n")
-			if existing, rerr := os.ReadFile(instrPath); rerr != nil || string(existing) != string(wantContent) {
-				if werr := os.WriteFile(instrPath, wantContent, 0o600); werr != nil {
-					cleanupOnErr()
-					return "", "", nil, fmt.Errorf("write isolated opencode instructions: %w", werr)
-				}
+			if werr := writeFileIfChanged(instrPath, wantContent, 0o600); werr != nil {
+				cleanupOnErr()
+				return "", "", nil, fmt.Errorf("write isolated opencode instructions: %w", werr)
 			}
 			doc["instructions"] = []string{instrPath}
 		} else {
@@ -443,7 +464,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		return "", "", nil, err
 	}
 	cfgPath = filepath.Join(tmpDir, "opencode.json")
-	if err := os.WriteFile(cfgPath, append(append([]byte(nil), cfgJSON...), '\n'), 0o600); err != nil {
+	if err := writeFileIfChanged(cfgPath, append(append([]byte(nil), cfgJSON...), '\n'), 0o600); err != nil {
 		cleanupOnErr()
 		return "", "", nil, err
 	}
@@ -894,7 +915,7 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	if err != nil {
 		return nil, nil, err
 	}
-	removeTmpDir := !isPersistentOpenCodeTaskDir(opts)
+	removeTmpDir := !isPersistentOpenCodeIsoDir(opts)
 	port, err := freePort()
 	if err != nil {
 		if removeTmpDir {

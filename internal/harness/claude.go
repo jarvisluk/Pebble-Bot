@@ -661,7 +661,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		}
 	}
 	cmd.Env = procEnv(cmd, opts)
-	if !ephemeral && opts.SessionID != "" {
+	if !textOnly && ((!ephemeral && opts.SessionID != "") || len(opts.MCPCommand) > 0) {
 		if _, ok := lookupEnvSlice(cmd.Env, "MCP_CONNECTION_NONBLOCKING"); !ok {
 			cmd.Env = setEnvVar(cmd.Env, "MCP_CONNECTION_NONBLOCKING", "0")
 		}
@@ -802,6 +802,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	defer cancelAllPerms()
 	var planTracker claudePlanTracker
 	var steerTracker steerReadTracker
+	sawSidechain := false
 	steerCh := opts.SteerCh
 	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
 	for {
@@ -1171,6 +1172,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					continue
 				}
 				if strings.TrimSpace(evt.ParentToolUseID) != "" || evt.IsSidechain {
+					sawSidechain = true
 					continue
 				}
 				steerTracker.onAgentActivity(evt.Message.ID, opts.OnSteerConsumed)
@@ -1267,10 +1269,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					su := stepUsages[id]
 					usage.RecordStepWithCacheTTL(su.InputTokens, su.OutputTokens, su.CacheReadTokens, su.CacheWriteTokens, su.CacheWrite1hTokens)
 				}
-				if evt.Usage != nil {
+				if evt.Usage != nil && (!sawSidechain || len(stepOrder) == 0) {
 					usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens = evt.Usage.InputTokens, evt.Usage.OutputTokens, evt.Usage.CacheRead, evt.Usage.CacheWrite
 					if w1h := evt.Usage.cacheWrite1h(); w1h > 0 {
 						usage.CacheWrite1hTokens = w1h
+					} else if usage.CacheWriteTokens > 0 && usage.CacheWrite1hTokens > usage.CacheWriteTokens {
+						usage.CacheWrite1hTokens = usage.CacheWriteTokens
 					}
 				}
 				if w := extractClaudeContextWindow(evt.ModelUsage, runtimeModel, bot.Model); w > 0 {
