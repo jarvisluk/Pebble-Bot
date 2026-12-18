@@ -12,4 +12,6 @@
 .lan-sas-box { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 18px 16px; border-radius: var(--r-row); background: var(--s1); border: 1px solid var(--s2); }
 .lan-sas-label { font-size: var(--fs-xs); color: var(--text-2); letter-spacing: 0.02em; }
 .lan-sas-code { font-family: var(--mono); font-size: var(--fs-xl); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 0.16em; color: var(--text); }
+.lan-sas-expiry { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--text-2); }
+.lan-sas-expiry.is-urgent { color: var(--danger); font-weight: 600; }
 .lan-auth-note { margin: 12px 0 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-2); }

@@ -652,3 +652,75 @@ func TestMeshPullEnrollSingleUseAndDirectionPullApprove(t *testing.T) {
 	tbMustf(t, err, "expected pre-pull vault backup at %s: %v", backedUpVault, err)
 	tbFailIf(t, string(rawBackup) != `{"origin":"srvNew"}`, "unexpected backed up vault content: %q", string(rawBackup))
 }
+
+func TestLANJoinRequestNotFoundAndExpiryBroadcast(t *testing.T) {
+	srv, h := newMeshOnboardingTestServer(t, "lan-expiry-tok")
+	handler := srv.srv.Handler
+	subID, subCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	// 1. Missing join request returns 404 with structured join_request_not_found code for both approve & reject.
+	for _, action := range []string{"approve", "reject"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests/ljr_missing/"+action, nil)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer lan-expiry-tok")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		tbFailIf(t, rec.Code != http.StatusNotFound, "%s missing request: expected 404, got %d %s", action, rec.Code, rec.Body.String())
+		var errBody struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		tbMustf(t, json.Unmarshal(rec.Body.Bytes(), &errBody), "decode %s 404 body: %v", action)
+		tbFailIf(t, errBody.Code != "join_request_not_found", "%s missing request: expected code join_request_not_found, got %q", action, errBody.Code)
+	}
+
+	// 2. Expiring a pending join request broadcasts mesh_join_request_resolved and rejects subsequent actions with 409 join_request_expired.
+	now := time.Now().UTC()
+	expRec := &lanJoinRequestRecord{
+		ID:        "ljr_fast_expire",
+		PeerID:    "peer-fast-expire",
+		Name:      "iPhone",
+		OS:        "ios",
+		Role:      "client_only",
+		SASCode:   "945325",
+		Status:    "pending",
+		CreatedAt: now,
+		ExpiresAt: now.Add(40 * time.Millisecond),
+		nonce:     "nonce-fast-expire",
+		notifyCh:  make(chan struct{}),
+	}
+	srv.meshOnboard.mu.Lock()
+	if srv.meshOnboard.joinReqs == nil {
+		srv.meshOnboard.joinReqs = make(map[string]*lanJoinRequestRecord)
+	}
+	srv.meshOnboard.joinReqs[expRec.ID] = expRec
+	srv.scheduleLANJoinRequestExpiryLocked(expRec)
+	srv.meshOnboard.mu.Unlock()
+
+	deadline := time.After(2 * time.Second)
+	gotResolved := false
+	for !gotResolved {
+		select {
+		case ev := <-subCh:
+			if ev.Type == "mesh_join_request_resolved" {
+				gotResolved = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for mesh_join_request_resolved expiry broadcast")
+		}
+	}
+
+	rejReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests/"+expRec.ID+"/reject", nil)
+	rejReq.Host = "127.0.0.1:3789"
+	rejReq.Header.Set("Authorization", "Bearer lan-expiry-tok")
+	rejRec := httptest.NewRecorder()
+	handler.ServeHTTP(rejRec, rejReq)
+	tbFailIf(t, rejRec.Code != http.StatusConflict, "expected 409 for expired reject, got %d %s", rejRec.Code, rejRec.Body.String())
+	var conflictBody struct {
+		Code   string `json:"code"`
+		Status string `json:"status"`
+	}
+	tbMustf(t, json.Unmarshal(rejRec.Body.Bytes(), &conflictBody), "decode conflict body: %v")
+	tbFailIf(t, conflictBody.Code != "join_request_expired" || conflictBody.Status != "expired", "unexpected conflict body: %+v", conflictBody)
+}

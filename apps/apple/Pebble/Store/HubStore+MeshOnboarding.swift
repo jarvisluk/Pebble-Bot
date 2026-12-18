@@ -161,6 +161,23 @@ extension HubStore {
         }
         return errText(error, fallback)
     }
+    private func isStaleJoinRequestError(_ error: Error) -> Bool {
+        if let hubErr = error as? HubError {
+            if hubErr.status == 404 || hubErr.status == 409 {
+                return true
+            }
+            if hubErr.code == "join_request_not_found" || hubErr.code == "join_request_expired" || hubErr.code == "join_request_already_resolved" {
+                return true
+            }
+        }
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("join request not found") || lower.contains("join request already")
+    }
+    func expireLANJoinRequest(_ req: LANJoinRequestView) {
+        guard lanJoinRequests.contains(where: { $0.id == req.id }) else { return }
+        lanJoinRequests.removeAll { $0.id == req.id }
+        showToast(t("lanApproveExpired"))
+    }
     func refreshLANJoinRequests() async { struct ListResp: Codable { var requests: [LANJoinRequestView]? }; if let resp: ListResp = try? await api.call("/api/mesh/join-requests") { lanJoinRequests = resp.requests ?? [] } }
     @discardableResult
     func approveLANJoinRequest(_ req: LANJoinRequestView) async -> String? {
@@ -175,12 +192,30 @@ extension HubStore {
             }
             return nil
         } catch {
+            if isStaleJoinRequestError(error) {
+                lanJoinRequests.removeAll { $0.id == req.id }
+                showToast(t("lanApproveExpired"))
+                return nil
+            }
             let msg = ownerAuthErrorText(error, fallback: t("opFailed"))
             showToast(msg)
             return msg
         }
     }
-    func rejectLANJoinRequest(_ req: LANJoinRequestView) async { do { let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/reject", method: "POST", body: [:]); lanJoinRequests.removeAll { $0.id == req.id }; showToast(t("lanRejectDone", ["name": req.name])) } catch { showToast(errText(error, t("opFailed"))) } }
+    func rejectLANJoinRequest(_ req: LANJoinRequestView) async {
+        do {
+            let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/reject", method: "POST", body: [:])
+            lanJoinRequests.removeAll { $0.id == req.id }
+            showToast(t("lanRejectDone", ["name": req.name]))
+        } catch {
+            if isStaleJoinRequestError(error) {
+                lanJoinRequests.removeAll { $0.id == req.id }
+                showToast(t("lanApproveExpired"))
+                return
+            }
+            showToast(errText(error, t("opFailed")))
+        }
+    }
     func completeLocalOnboarding(deviceName: String, priorityTier: String, defaultHarness: String? = nil, defaultModel: String? = nil) async throws { var body: [String: Any] = ["onboardingCompleted": true, "localSetupCompleted": true]; var nodePatch: [String: Any] = [:]; let cleanName = deviceName.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanName.isEmpty { nodePatch["name"] = cleanName }; let cleanTier = priorityTier.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanTier.isEmpty { nodePatch["priorityTier"] = cleanTier }; if !nodePatch.isEmpty { body["node"] = nodePatch }; if let dh = defaultHarness, !dh.isEmpty { body["defaultHarness"] = dh }; if let dm = defaultModel { body["defaultModel"] = dm }; let updated: SettingsData = try await api.call("/api/settings", method: "PUT", body: body); settings = updated }
     func joinMeshViaInvite(rawInvite: String, label: String = "", onPending: ((LANJoinPending) -> Void)? = nil) async throws {
         guard let parsed = parseMeshInviteURI(rawInvite) else { throw HubError(message: t("invalidQr")) }; let candidates = parsed.candidateMeshLinks; guard !candidates.isEmpty else { throw HubError(message: t("connFailed")) }; let devName = mobileClientDeviceName(); let bodyObj: [String: Any] = ["enrollToken": parsed.enrollToken, "name": devName, "os": "ios", "role": "client_only", "priorityTier": "client_only", "includeBootstrap": true]

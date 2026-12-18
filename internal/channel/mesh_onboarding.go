@@ -101,10 +101,18 @@ type lanJoinRequestRecord struct {
 	appBootstrap      any
 	bootstrapConsumed bool
 	notifyCh          chan struct{}
+	expireTimer       *time.Timer
 }
 
 func (r *lanJoinRequestRecord) signalResolvedLocked() {
-	if r == nil || r.notifyCh == nil {
+	if r == nil {
+		return
+	}
+	if r.expireTimer != nil {
+		r.expireTimer.Stop()
+		r.expireTimer = nil
+	}
+	if r.notifyCh == nil {
 		return
 	}
 	select {
@@ -112,6 +120,40 @@ func (r *lanJoinRequestRecord) signalResolvedLocked() {
 	default:
 		close(r.notifyCh)
 	}
+}
+
+func joinRequestConflictCode(status string) string {
+	if status == "expired" {
+		return "join_request_expired"
+	}
+	return "join_request_already_resolved"
+}
+
+func (s *HTTPServer) scheduleLANJoinRequestExpiryLocked(rec *lanJoinRequestRecord) {
+	if rec == nil {
+		return
+	}
+	ttl := time.Until(rec.ExpiresAt)
+	if ttl < 0 {
+		ttl = 0
+	}
+	id := rec.ID
+	rec.expireTimer = time.AfterFunc(ttl, func() {
+		s.meshOnboard.mu.Lock()
+		cur := s.meshOnboard.joinReqs[id]
+		if cur != rec || cur.Status != "pending" {
+			s.meshOnboard.mu.Unlock()
+			return
+		}
+		cur.Status = "expired"
+		cur.expireTimer = nil
+		cur.signalResolvedLocked()
+		view := toLANJoinRequestView(cur)
+		s.meshOnboard.mu.Unlock()
+		if s.hub != nil {
+			s.hub.BroadcastEvent("mesh_join_request_resolved", "", view)
+		}
+	})
 }
 type lanJoinRequestView struct {
 	ID           string `json:"id"`
@@ -1154,6 +1196,7 @@ func (s *HTTPServer) handleMeshJoinRequestCreate(w http.ResponseWriter, r *http.
 	}
 	rec := &lanJoinRequestRecord{ID: "ljr_" + reqTok, PeerID: peerIDStr, Name: name, OS: strings.TrimSpace(body.OS), Arch: strings.TrimSpace(body.Arch), Role: role, PriorityTier: tier, ListenAddrs: append([]string(nil), body.ListenAddrs...), SASCode: sas, Status: "pending", SourceAddr: strings.Join(srcKeys, ","), CreatedAt: now, ExpiresAt: now.Add(defaultLANJoinRequestTTL), nonce: nonce, notifyCh: make(chan struct{})}
 	s.meshOnboard.joinReqs[rec.ID] = rec
+	s.scheduleLANJoinRequestExpiryLocked(rec)
 	for _, k := range srcKeys {
 		s.meshOnboard.rateByIP[k] = append(s.meshOnboard.rateByIP[k], now)
 	}
@@ -1265,13 +1308,13 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 	rec := s.meshOnboard.joinReqs[id]
 	if rec == nil {
 		s.meshOnboard.mu.Unlock()
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "join request not found"})
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "join request not found or expired", "code": "join_request_not_found"})
 		return
 	}
 	if rec.Status != "pending" {
 		st := rec.Status
 		s.meshOnboard.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st})
+		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st, "code": joinRequestConflictCode(st)})
 		return
 	}
 	recName, recSAS, recPeerID, recOS, recRole, recIncludeBoot := rec.Name, rec.SASCode, rec.PeerID, rec.OS, rec.Role, rec.includeBootstrap
@@ -1343,7 +1386,7 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 				st = rec.Status
 			}
 			s.meshOnboard.mu.Unlock()
-			writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st})
+			writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st, "code": joinRequestConflictCode(st)})
 			return
 		}
 		rec.Status, rec.bootstrap = "approved", pullBoot
@@ -1404,7 +1447,7 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 		if s.hub != nil {
 			_, _, _ = s.hub.RevokeDeviceToken(mintedDT.ID)
 		}
-		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st})
+		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st, "code": joinRequestConflictCode(st)})
 		return
 	}
 	rec.Status, rec.bootstrap, rec.appBootstrap = "approved", &bs, appBoot
@@ -1424,13 +1467,13 @@ func (s *HTTPServer) handleMeshJoinRequestReject(w http.ResponseWriter, r *http.
 	rec := s.meshOnboard.joinReqs[id]
 	if rec == nil {
 		s.meshOnboard.mu.Unlock()
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "join request not found"})
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "join request not found or expired", "code": "join_request_not_found"})
 		return
 	}
 	if rec.Status != "pending" {
 		st := rec.Status
 		s.meshOnboard.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st})
+		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st, "code": joinRequestConflictCode(st)})
 		return
 	}
 	rec.Status = "rejected"
@@ -1645,6 +1688,7 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			notifyCh:         make(chan struct{}),
 		}
 		s.meshOnboard.joinReqs[rec.ID] = rec
+		s.scheduleLANJoinRequestExpiryLocked(rec)
 		view := toLANJoinRequestView(rec)
 		s.meshOnboard.mu.Unlock()
 

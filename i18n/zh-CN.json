@@ -1681,6 +1681,8 @@
     "lanApproveAllow": "允许加入",
     "lanApproveDesc": "局域网内的「{name}」（{role}）请求加入你的网格，请确认核对码一致。",
     "lanApproveDone": "{name} 已加入网格",
+    "lanApproveExpired": "该配对请求已过期或已处理。",
+    "lanApproveExpiresIn": "{time} 后过期",
     "lanApproveInviteDesc": "「{name}」（{role}）通过邀请码请求加入你的网格，请确认核对码一致。",
     "lanApproveOwnerAuthHint": "允许加入前需通过本机机主验证（Touch ID、系统密码或 PIN）。",
     "lanApprovePullAllow": "同意加入",

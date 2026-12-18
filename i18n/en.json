@@ -1627,6 +1627,8 @@
     "lanApproveAllow": "Allow Join",
     "lanApproveDesc": "{name} ({role}) on your local network wants to join. Confirm the verification code matches.",
     "lanApproveDone": "{name} joined your mesh",
+    "lanApproveExpired": "This pairing request has expired or was already handled.",
+    "lanApproveExpiresIn": "Expires in {time}",
     "lanApproveInviteDesc": "{name} ({role}) scanned your invite and wants to join. Confirm the verification code matches.",
     "lanApproveOwnerAuthHint": "Approving requires verifying this device’s owner (Touch ID, password, or PIN).",
     "lanApprovePullAllow": "Join Mesh",

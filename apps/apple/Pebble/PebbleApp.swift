@@ -1226,6 +1226,27 @@ private struct LANJoinApprovalSheetView: View {
     let request: LANJoinRequestView
     @State private var busy = false
     @State private var err = ""
+    @State private var remainingSeconds: Int = 90
+
+    private static let fallbackTTL: TimeInterval = 90
+
+    private func resolvedDeadline(fallbackNow: Date) -> Date {
+        if let exp = PebbleMeshDateParser.parse(request.expiresAt) {
+            return exp
+        }
+        if let created = PebbleMeshDateParser.parse(request.createdAt) {
+            return created.addingTimeInterval(Self.fallbackTTL)
+        }
+        return fallbackNow.addingTimeInterval(Self.fallbackTTL)
+    }
+
+    private func formatCountdown(_ secs: Int) -> String {
+        let clamped = max(0, secs)
+        if clamped >= 60 {
+            return String(format: "%d:%02d", clamped / 60, clamped % 60)
+        }
+        return "\(clamped)s"
+    }
 
     var body: some View {
         let isInvite = request.source == "invite"
@@ -1286,6 +1307,12 @@ private struct LANJoinApprovalSheetView: View {
                             .font(AppFont.font(.hero, weight: .bold, design: .monospaced))
                             .foregroundStyle(p.text)
                             .tracking(4)
+                        if remainingSeconds > 0 {
+                            Text(hub.t("lanApproveExpiresIn", ["time": formatCountdown(remainingSeconds)]))
+                                .font(AppFont.font(.caption, weight: remainingSeconds <= 15 ? .semibold : .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(remainingSeconds <= 15 ? p.danger : p.text2)
+                        }
                     }
                     .padding(.vertical, 16)
                     .padding(.horizontal, 20)
@@ -1308,6 +1335,20 @@ private struct LANJoinApprovalSheetView: View {
         .onChange(of: request.id) { _, _ in
             err = ""
             busy = false
+        }
+        .task(id: "\(request.id)|\(request.expiresAt)") {
+            let deadline = resolvedDeadline(fallbackNow: Date())
+            while !Task.isCancelled {
+                let rem = Int(ceil(deadline.timeIntervalSinceNow))
+                remainingSeconds = max(0, rem)
+                if rem <= 0 {
+                    if !busy {
+                        hub.expireLANJoinRequest(request)
+                        break
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
         }
     }
 
@@ -1336,7 +1377,7 @@ private struct LANJoinApprovalAlertModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(item: sheetBinding) { req in
             LANJoinApprovalSheetView(request: req)
-                .hubSheetFrame(width: 440, height: 360)
+                .hubSheetFrame(width: 440, height: 380)
                 .presentationDetents([.medium])
         }
     }
