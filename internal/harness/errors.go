@@ -1,11 +1,11 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 )
 
@@ -70,9 +70,369 @@ func WrapSessionResumeUnavailable(harnessKind, sessionID, reason string, cause e
 	}
 }
 
-var http429Regex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*429\b|"(?:status(?:_?code)?|code)"\s*:\s*429\b|\b429\s+(?:too many|rate|quota|resource_exhausted|overloaded)\b|[([]429[)\]])`)
-var http529Regex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*529\b|"(?:status(?:_?code)?|code)"\s*:\s*529\b|\b529\s+(?:overloaded|service|too many)\b|[([]529[)\]])`)
-var httpTransient5xxRegex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*(?:502|503|504)\b|"(?:status(?:_?code)?|code)"\s*:\s*(?:502|503|504)\b|\b(?:502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+time[- ]?out)\b|[([]50[234][)\]])`)
+const (
+	clsUsageLimit uint8 = 1 << iota
+	clsAuthRequired
+	clsTransient
+	clsTimeout
+	clsCancelled
+)
+
+func isWordByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+func isRegexSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+func hasWordEndingAt(b []byte, end int, word string) bool {
+	n := len(word)
+	if end < n {
+		return false
+	}
+	start := end - n
+	if start > 0 && isWordByte(b[start-1]) {
+		return false
+	}
+	return string(b[start:end]) == word
+}
+
+func hasWordPrefixAt(b []byte, start int, word string) bool {
+	end := start + len(word)
+	if end > len(b) {
+		return false
+	}
+	if string(b[start:end]) != word {
+		return false
+	}
+	return end == len(b) || !isWordByte(b[end])
+}
+
+func matchHTTPCodeCommon(b []byte, idx int) bool {
+	end := idx + 3
+	// [([]<code>[)\]]
+	if idx > 0 && end < len(b) && (b[idx-1] == '(' || b[idx-1] == '[') && (b[end] == ')' || b[end] == ']') {
+		return true
+	}
+	// Remaining branches require word boundary after <code>.
+	if end < len(b) && isWordByte(b[end]) {
+		return false
+	}
+	// JSON form: "(?:status(?:_?code)?|code)"\s*:\s*<code>\b
+	p := idx
+	for p > 0 && isRegexSpace(b[p-1]) {
+		p--
+	}
+	if p > 0 && b[p-1] == ':' {
+		q := p - 1
+		for q > 0 && isRegexSpace(b[q-1]) {
+			q--
+		}
+		if q > 0 && b[q-1] == '"' {
+			if (q >= 8 && string(b[q-8:q]) == `"status"`) ||
+				(q >= 13 && string(b[q-13:q]) == `"status_code"`) ||
+				(q >= 12 && string(b[q-12:q]) == `"statuscode"`) ||
+				(q >= 6 && string(b[q-6:q]) == `"code"`) {
+				return true
+			}
+		}
+	}
+	// Prefix form: \b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*<code>\b
+	if p > 0 && (b[p-1] == ':' || b[p-1] == '=') {
+		p--
+		for p > 0 && isRegexSpace(b[p-1]) {
+			p--
+		}
+	}
+	if hasWordEndingAt(b, p, "error") ||
+		hasWordEndingAt(b, p, "code") ||
+		hasWordEndingAt(b, p, "status") ||
+		hasWordEndingAt(b, p, "status_code") ||
+		hasWordEndingAt(b, p, "status code") ||
+		hasWordEndingAt(b, p, "statuscode") ||
+		hasWordEndingAt(b, p, "http") {
+		return true
+	}
+	// http/[0-9.]+
+	q := p
+	for q > 0 && ((b[q-1] >= '0' && b[q-1] <= '9') || b[q-1] == '.') {
+		q--
+	}
+	if q < p && q > 0 && b[q-1] == '/' && hasWordEndingAt(b, q-1, "http") {
+		return true
+	}
+	return false
+}
+
+func matchHTTP429At(b []byte, idx int) bool {
+	if matchHTTPCodeCommon(b, idx) {
+		return true
+	}
+	if idx > 0 && isWordByte(b[idx-1]) {
+		return false
+	}
+	q := idx + 3
+	if q >= len(b) || !isRegexSpace(b[q]) {
+		return false
+	}
+	for q < len(b) && isRegexSpace(b[q]) {
+		q++
+	}
+	return hasWordPrefixAt(b, q, "too many") ||
+		hasWordPrefixAt(b, q, "rate") ||
+		hasWordPrefixAt(b, q, "quota") ||
+		hasWordPrefixAt(b, q, "resource_exhausted") ||
+		hasWordPrefixAt(b, q, "overloaded")
+}
+
+func matchHTTP529At(b []byte, idx int) bool {
+	if matchHTTPCodeCommon(b, idx) {
+		return true
+	}
+	if idx > 0 && isWordByte(b[idx-1]) {
+		return false
+	}
+	q := idx + 3
+	if q >= len(b) || !isRegexSpace(b[q]) {
+		return false
+	}
+	for q < len(b) && isRegexSpace(b[q]) {
+		q++
+	}
+	return hasWordPrefixAt(b, q, "overloaded") ||
+		hasWordPrefixAt(b, q, "service") ||
+		hasWordPrefixAt(b, q, "too many")
+}
+
+func matchHTTPTransient5xxAt(b []byte, idx int) bool {
+	if matchHTTPCodeCommon(b, idx) {
+		return true
+	}
+	if idx > 0 && isWordByte(b[idx-1]) {
+		return false
+	}
+	q := idx + 3
+	if q >= len(b) || !isRegexSpace(b[q]) {
+		return false
+	}
+	for q < len(b) && isRegexSpace(b[q]) {
+		q++
+	}
+	switch b[idx+2] {
+	case '2':
+		if q+3 <= len(b) && string(b[q:q+3]) == "bad" {
+			r := q + 3
+			if r < len(b) && isRegexSpace(b[r]) {
+				for r < len(b) && isRegexSpace(b[r]) {
+					r++
+				}
+				return hasWordPrefixAt(b, r, "gateway")
+			}
+		}
+	case '3':
+		if q+7 <= len(b) && string(b[q:q+7]) == "service" {
+			r := q + 7
+			if r < len(b) && isRegexSpace(b[r]) {
+				for r < len(b) && isRegexSpace(b[r]) {
+					r++
+				}
+				return hasWordPrefixAt(b, r, "unavailable")
+			}
+		}
+	case '4':
+		if q+7 <= len(b) && string(b[q:q+7]) == "gateway" {
+			r := q + 7
+			if r < len(b) && isRegexSpace(b[r]) {
+				for r < len(b) && isRegexSpace(b[r]) {
+					r++
+				}
+				return hasWordPrefixAt(b, r, "timeout") ||
+					hasWordPrefixAt(b, r, "time-out") ||
+					hasWordPrefixAt(b, r, "time out")
+			}
+		}
+	}
+	return false
+}
+
+func appendLowerASCII(dst []byte, s string) ([]byte, bool) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return nil, false
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst = append(dst, c)
+	}
+	return dst, true
+}
+
+func classifyLowerBytes(b []byte) uint8 {
+	var mask uint8
+	n := len(b)
+	for i := 0; i < n; i++ {
+		rest := b[i:]
+		switch b[i] {
+		case '4':
+			if len(rest) >= 3 && rest[1] == '2' && rest[2] == '9' && matchHTTP429At(b, i) {
+				return clsUsageLimit
+			}
+			if len(rest) >= 16 && string(rest[:16]) == "401 unauthorized" {
+				mask |= clsAuthRequired
+			}
+		case '5':
+			if len(rest) >= 3 {
+				if rest[1] == '2' && rest[2] == '9' && matchHTTP529At(b, i) {
+					return clsUsageLimit
+				}
+				if rest[1] == '0' && (rest[2] == '2' || rest[2] == '3' || rest[2] == '4') && matchHTTPTransient5xxAt(b, i) {
+					mask |= clsTransient
+				}
+			}
+		case 'a':
+			if len(rest) >= 14 && string(rest[:14]) == "api overloaded" {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("authentication failed")) ||
+				bytes.HasPrefix(rest, []byte("authentication required")) ||
+				bytes.HasPrefix(rest, []byte("authentication_error")) ||
+				bytes.HasPrefix(rest, []byte("api key is required")) ||
+				bytes.HasPrefix(rest, []byte("auth required")) {
+				mask |= clsAuthRequired
+			}
+		case 'b':
+			if bytes.HasPrefix(rest, []byte("bad gateway")) || bytes.HasPrefix(rest, []byte("broken pipe")) {
+				mask |= clsTransient
+			}
+		case 'c':
+			if bytes.HasPrefix(rest, []byte("code 429")) ||
+				bytes.HasPrefix(rest, []byte("code 529")) ||
+				bytes.HasPrefix(rest, []byte("credit balance is too low")) {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("connection reset")) || bytes.HasPrefix(rest, []byte("connection refused")) {
+				mask |= clsTransient
+			}
+			if bytes.HasPrefix(rest, []byte("context canceled")) ||
+				bytes.HasPrefix(rest, []byte("cancelled")) ||
+				bytes.HasPrefix(rest, []byte("canceled")) {
+				mask |= clsCancelled
+			}
+		case 'd':
+			if bytes.HasPrefix(rest, []byte("deadline exceeded")) {
+				mask |= clsTimeout
+			}
+		case 'e':
+			if bytes.HasPrefix(rest, []byte("exceeded your current quota")) {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("expired token")) {
+				mask |= clsAuthRequired
+			}
+			if bytes.HasPrefix(rest, []byte("econnreset")) ||
+				bytes.HasPrefix(rest, []byte("econnrefused")) ||
+				bytes.HasPrefix(rest, []byte("epipe")) {
+				mask |= clsTransient
+			}
+		case 'g':
+			if bytes.HasPrefix(rest, []byte("gateway timeout")) || bytes.HasPrefix(rest, []byte("gateway time-out")) {
+				mask |= clsTransient
+			}
+		case 'h':
+			if bytes.HasPrefix(rest, []byte("http 429")) ||
+				bytes.HasPrefix(rest, []byte("http 529")) ||
+				bytes.HasPrefix(rest, []byte("hit your limit")) {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("http 401")) {
+				mask |= clsAuthRequired
+			}
+		case 'i':
+			if bytes.HasPrefix(rest, []byte("insufficient_quota")) || bytes.HasPrefix(rest, []byte("is overloaded")) {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("invalid api key")) || bytes.HasPrefix(rest, []byte("invalid_api_key")) {
+				mask |= clsAuthRequired
+			}
+			if bytes.HasPrefix(rest, []byte("interrupted")) {
+				mask |= clsCancelled
+			}
+		case 'l':
+			if bytes.HasPrefix(rest, []byte("login required")) {
+				mask |= clsAuthRequired
+			}
+		case 'm':
+			if bytes.HasPrefix(rest, []byte("missing api key")) {
+				mask |= clsAuthRequired
+			}
+		case 'n':
+			if bytes.HasPrefix(rest, []byte("not logged in")) {
+				mask |= clsAuthRequired
+			}
+		case 'o':
+			if bytes.HasPrefix(rest, []byte("overloaded_error")) {
+				return clsUsageLimit
+			}
+		case 'p':
+			if bytes.HasPrefix(rest, []byte("please login")) || bytes.HasPrefix(rest, []byte("please run login")) {
+				mask |= clsAuthRequired
+			}
+		case 'q':
+			if bytes.HasPrefix(rest, []byte("quota exceeded")) {
+				return clsUsageLimit
+			}
+		case 'r':
+			if bytes.HasPrefix(rest, []byte("rate limit")) ||
+				bytes.HasPrefix(rest, []byte("rate_limit")) ||
+				bytes.HasPrefix(rest, []byte("ratelimit")) ||
+				bytes.HasPrefix(rest, []byte("resource_exhausted")) {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("reauthenticate")) {
+				mask |= clsAuthRequired
+			}
+		case 's':
+			if bytes.HasPrefix(rest, []byte("status 429")) ||
+				bytes.HasPrefix(rest, []byte("status: 429")) ||
+				bytes.HasPrefix(rest, []byte("status 529")) ||
+				bytes.HasPrefix(rest, []byte("status: 529")) ||
+				bytes.HasPrefix(rest, []byte("server overloaded")) ||
+				bytes.HasPrefix(rest, []byte("service overloaded")) {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("status 401")) || bytes.HasPrefix(rest, []byte("status: 401")) {
+				mask |= clsAuthRequired
+			}
+			if bytes.HasPrefix(rest, []byte("service unavailable")) {
+				mask |= clsTransient
+			}
+		case 't':
+			if bytes.HasPrefix(rest, []byte("too many requests")) || bytes.HasPrefix(rest, []byte("temporarily overloaded")) {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("token expired")) {
+				mask |= clsAuthRequired
+			}
+			if bytes.HasPrefix(rest, []byte("timed out")) || bytes.HasPrefix(rest, []byte("timeout")) {
+				mask |= clsTimeout
+			}
+		case 'u':
+			if bytes.HasPrefix(rest, []byte("usage limit")) || bytes.HasPrefix(rest, []byte("usage_limit")) {
+				return clsUsageLimit
+			}
+			if bytes.HasPrefix(rest, []byte("unauthorized")) {
+				mask |= clsAuthRequired
+			}
+			if bytes.HasPrefix(rest, []byte("unexpected eof")) {
+				mask |= clsTransient
+			}
+		}
+	}
+	return mask
+}
 
 type ErrorKind string
 
@@ -125,36 +485,57 @@ func ClassifyError(err error, stderr string) ClassifiedError {
 	if errors.Is(err, context.Canceled) {
 		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
 	}
-	var combined string
+	var stackBuf [512]byte
+	var combined []byte
+	totalLen := len(errMsg) + len(stderrTrim)
+	if errMsg != "" && stderrTrim != "" {
+		totalLen++
+	}
+	if totalLen <= len(stackBuf) {
+		combined = stackBuf[:0]
+	} else {
+		combined = make([]byte, 0, totalLen)
+	}
+	var asciiOK bool
 	switch {
 	case errMsg == "":
-		combined = strings.ToLower(stderrTrim)
+		combined, asciiOK = appendLowerASCII(combined, stderrTrim)
+		if !asciiOK {
+			combined = []byte(strings.ToLower(stderrTrim))
+		}
 	case stderrTrim == "":
-		combined = strings.ToLower(errMsg)
+		combined, asciiOK = appendLowerASCII(combined, errMsg)
+		if !asciiOK {
+			combined = []byte(strings.ToLower(errMsg))
+		}
 	default:
-		combined = strings.ToLower(errMsg + "\n" + stderrTrim)
+		if combined, asciiOK = appendLowerASCII(combined, errMsg); asciiOK {
+			combined = append(combined, '\n')
+			combined, asciiOK = appendLowerASCII(combined, stderrTrim)
+		}
+		if !asciiOK {
+			combined = []byte(strings.ToLower(errMsg + "\n" + stderrTrim))
+		}
 	}
-	if containsAny(combined, "rate limit", "rate_limit", "ratelimit", "too many requests", "http 429", "status 429", "status: 429", "code 429", "usage limit", "usage_limit", "hit your limit", "quota exceeded", "exceeded your current quota", "insufficient_quota", "credit balance is too low", "resource_exhausted", "overloaded_error", "is overloaded", "server overloaded", "api overloaded", "service overloaded", "temporarily overloaded", "http 529", "status 529", "status: 529", "code 529") ||
-		(strings.Contains(combined, "429") && http429Regex.MatchString(combined)) ||
-		(strings.Contains(combined, "529") && http529Regex.MatchString(combined)) {
+	mask := classifyLowerBytes(combined)
+	if mask&clsUsageLimit != 0 {
 		return ClassifiedError{Kind: ErrorKindUsageLimit, Message: msg, Retryable: true, Err: err}
 	}
-	if containsAny(combined, "unauthorized", "authentication failed", "authentication required", "authentication_error", "invalid api key", "invalid_api_key", "missing api key", "api key is required", "not logged in", "login required", "please login", "please run login", "auth required", "reauthenticate", "http 401", "status 401", "status: 401", "401 unauthorized", "token expired", "expired token") {
+	if mask&clsAuthRequired != 0 {
 		return ClassifiedError{Kind: ErrorKindAuthRequired, Message: msg, Retryable: false, Err: err}
 	}
-	if errors.Is(err, io.ErrUnexpectedEOF) ||
-		containsAny(combined, "bad gateway", "service unavailable", "gateway timeout", "gateway time-out", "connection reset", "econnreset", "connection refused", "econnrefused", "unexpected eof", "broken pipe", "epipe") ||
-		((strings.Contains(combined, "502") || strings.Contains(combined, "503") || strings.Contains(combined, "504")) && httpTransient5xxRegex.MatchString(combined)) {
+	if errors.Is(err, io.ErrUnexpectedEOF) || mask&clsTransient != 0 {
 		return ClassifiedError{Kind: ErrorKindTransient, Message: msg, Retryable: true, Err: err}
 	}
-	if containsAny(combined, "timed out", "timeout", "deadline exceeded") {
+	if mask&clsTimeout != 0 {
 		return ClassifiedError{Kind: ErrorKindTimeout, Message: msg, Retryable: true, Err: err}
 	}
-	if containsAny(combined, "interrupted", "context canceled", "cancelled", "canceled") {
+	if mask&clsCancelled != 0 {
 		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
 	}
 	return ClassifiedError{Kind: ErrorKindRuntime, Message: msg, Retryable: false, Err: err}
 }
+
 func containsAny(haystack string, needles ...string) bool {
 	for _, needle := range needles {
 		if strings.Contains(haystack, needle) {

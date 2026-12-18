@@ -47,10 +47,12 @@ func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview
 		if err != nil {
 			return "", size, mtime
 		}
-		raw, err := io.ReadAll(io.LimitReader(f, maxConflictPreviewBytes))
-		if _ = f.Close(); err != nil {
+		var previewBuf [maxConflictPreviewBytes]byte
+		n, err := io.ReadFull(f, previewBuf[:])
+		if _ = f.Close(); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return "", size, mtime
 		}
+		raw := previewBuf[:n]
 		if size > int64(len(raw)) {
 			for trim := 1; trim <= 3 && trim <= len(raw); trim++ {
 				if tail := raw[len(raw)-trim:]; utf8.RuneStart(tail[0]) {

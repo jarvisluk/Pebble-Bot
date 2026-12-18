@@ -75,7 +75,7 @@ func detectAttachmentKindAndMIME(filename string, head []byte) (kind, mimeType, 
 		return "image", detected, imgExt
 	}
 	rawExt := strings.ToLower(filepath.Ext(filename))
-	zzIf(safeFileExtRe.MatchString(rawExt), func() { ext = rawExt })
+	zzIf(isSafeFileExt(rawExt), func() { ext = rawExt })
 	zzIf(ext != "", func() { mimeType = mime.TypeByExtension(ext) })
 	mimeType = cmp.Or(mimeType, detected)
 	mimeType = cmp.Or(mimeType, "application/octet-stream")
@@ -322,7 +322,7 @@ func (h *Hub) DeleteStagedAttachment(botID, attID string) error {
 	return nil
 }
 func (h *Hub) removeUnreferencedMediaFile(storageID string) {
-	if storageID = strings.TrimSpace(storageID); storageID == "" || !validMediaIDRe.MatchString(storageID) {
+	if storageID = strings.TrimSpace(storageID); storageID == "" || !isValidMediaID(storageID) {
 		return
 	}
 	if h.store != nil {

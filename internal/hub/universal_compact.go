@@ -13,7 +13,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -246,10 +245,23 @@ func isValidCompactionBlockID(id string) bool {
 const pebbleCompactionSystemDoctrine = `Compacted blocks (<pebble_compacted_block>) summarize archived turns.
 Whenever you need exact code, stack traces, config values, or verbatim quotes, locate them with search_history and read the source via expand_compacted_block(blockId="...", mode="file") or recall_session.`
 
-var (
-	validCompactionBlockIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-	pebbleCompactTagRe       = regexp.MustCompile(`(?s)<pebble_compact_summary>\s*(.*?)\s*</pebble_compact_summary>`)
+const (
+	pebbleCompactOpenTag  = "<pebble_compact_summary>"
+	pebbleCompactCloseTag = "</pebble_compact_summary>"
 )
+
+func extractPebbleCompactTag(s string) (string, bool) {
+	openIdx := strings.Index(s, pebbleCompactOpenTag)
+	if openIdx < 0 {
+		return "", false
+	}
+	rest := s[openIdx+len(pebbleCompactOpenTag):]
+	closeIdx := strings.Index(rest, pebbleCompactCloseTag)
+	if closeIdx < 0 {
+		return "", false
+	}
+	return strings.TrimSpace(rest[:closeIdx]), true
+}
 
 // CompactionGateResult holds the dual-gate evaluation state and token metrics.
 type CompactionGateResult struct {
@@ -775,8 +787,8 @@ func parsePebbleCompactOutput(raw string) parsedCompactionSummary {
 		}
 	}
 	candidate := trimmed
-	if m := pebbleCompactTagRe.FindStringSubmatch(trimmed); len(m) == 2 {
-		candidate = strings.TrimSpace(m[1])
+	if inner, ok := extractPebbleCompactTag(trimmed); ok {
+		candidate = inner
 	}
 	// Strip markdown json fences if present.
 	candidate = strings.TrimPrefix(candidate, "```json")

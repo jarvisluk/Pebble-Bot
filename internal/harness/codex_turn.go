@@ -608,6 +608,30 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				timing.applyTo(ctx, partial)
 				return partial, false, fmt.Errorf("codex failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
+			if method, threadID, itemID, delta, fastOK := decodeCodexStreamLineFast(line); fastOK {
+				if delta != "" && (threadID == "" || threadID == p.threadID) {
+					if method == "item/agentMessage/delta" {
+						timing.markFirstEvent()
+						if id := strings.TrimSpace(itemID); id != "" {
+							lastItemID = id
+						}
+						steerTracker.onAgentActivity(itemID, opts.OnSteerConsumed)
+						if textTracker.appendChunk(itemID, delta) && opts.OnTextBreak != nil {
+							opts.OnTextBreak()
+						}
+						if opts.OnText != nil {
+							opts.OnText(delta)
+						}
+					} else {
+						timing.markFirstEvent()
+						steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+						if opts.OnThought != nil {
+							opts.OnThought(delta)
+						}
+					}
+				}
+				continue
+			}
 			var msg rpcMessage
 			if json.Unmarshal(line, &msg) != nil {
 				continue

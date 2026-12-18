@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const defaultEmbeddingTimeout, localEmbeddingTimeout, embeddingBatchSize, queryCacheMaxEntries, queryCacheTTL, defaultEmbedMaxInputRunes = 15 * time.Second, 60 * time.Second, 32, 64, 5 * time.Minute, 4000
@@ -119,14 +120,23 @@ func (c *EmbeddingClient) Ready() bool {
 	return c.cfg.Enabled && c.endpoint != "" && c.Model() != ""
 }
 func truncateEmbedInput(s string, maxRunes int) string {
-	if maxRunes <= 0 {
+	if maxRunes <= 0 || len(s) <= maxRunes {
 		return s
 	}
-	r := []rune(s)
-	if len(r) <= maxRunes {
-		return s
+	count := 0
+	for i := 0; i < len(s); {
+		if count == maxRunes {
+			return s[:i]
+		}
+		if s[i] < utf8.RuneSelf {
+			i++
+		} else {
+			_, sz := utf8.DecodeRuneInString(s[i:])
+			i += sz
+		}
+		count++
 	}
-	return string(r[:maxRunes])
+	return s
 }
 func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
 	if !c.Ready() {

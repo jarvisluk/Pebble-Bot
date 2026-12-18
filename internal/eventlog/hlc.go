@@ -3,10 +3,10 @@ package eventlog
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -52,9 +52,33 @@ func (h HLC) EncodeBytes() [HLCEncodedSize]byte {
 	copy(buf[12:44], h.Peer[:])
 	return buf
 }
+const hlcHexDigits = "0123456789abcdef"
+
+var hlcReverseHexTable [256]byte
+
+func init() {
+	for i := range hlcReverseHexTable {
+		hlcReverseHexTable[i] = 0xff
+	}
+	for i := byte('0'); i <= '9'; i++ {
+		hlcReverseHexTable[i] = i - '0'
+	}
+	for i := byte('a'); i <= 'f'; i++ {
+		hlcReverseHexTable[i] = i - 'a' + 10
+	}
+	for i := byte('A'); i <= 'F'; i++ {
+		hlcReverseHexTable[i] = i - 'A' + 10
+	}
+}
+
 func (h HLC) EncodeSortableHex() string {
 	b := h.EncodeBytes()
-	return hex.EncodeToString(b[:])
+	var dst [HLCEncodedSize * 2]byte
+	for i, v := range b {
+		dst[i*2] = hlcHexDigits[v>>4]
+		dst[i*2+1] = hlcHexDigits[v&0x0f]
+	}
+	return string(dst[:])
 }
 func (h HLC) MarshalBinary() ([]byte, error) {
 	b, out := h.EncodeBytes(), make([]byte, HLCEncodedSize)
@@ -80,14 +104,37 @@ func DecodeHLCBytes(data []byte) (HLC, error) {
 	return HLC{PhysicalMs: physMs, Logical: logical, Peer: peer}, nil
 }
 func DecodeHLCHex(s string) (HLC, error) {
-	raw, err := hex.DecodeString(s)
-	if err != nil {
-		return HLC{}, fmt.Errorf("%w: %v", ErrInvalidHLCBytes, err)
+	if len(s) != HLCEncodedSize*2 {
+		if len(s)%2 != 0 {
+			return HLC{}, fmt.Errorf("%w: odd length hex string", ErrInvalidHLCBytes)
+		}
+		return HLC{}, fmt.Errorf("%w: got %d bytes, want %d", ErrInvalidHLCBytes, len(s)/2, HLCEncodedSize)
 	}
-	return DecodeHLCBytes(raw)
+	var raw [HLCEncodedSize]byte
+	for i := 0; i < HLCEncodedSize; i++ {
+		hi := hlcReverseHexTable[s[i*2]]
+		lo := hlcReverseHexTable[s[i*2+1]]
+		if (hi | lo) == 0xff {
+			if hi == 0xff {
+				return HLC{}, fmt.Errorf("%w: invalid byte: %#U", ErrInvalidHLCBytes, rune(s[i*2]))
+			}
+			return HLC{}, fmt.Errorf("%w: invalid byte: %#U", ErrInvalidHLCBytes, rune(s[i*2+1]))
+		}
+		raw[i] = (hi << 4) | lo
+	}
+	return DecodeHLCBytes(raw[:])
 }
 func (h HLC) String() string {
-	return fmt.Sprintf("%d:%d:%s", h.PhysicalMs, h.Logical, hex.EncodeToString(h.Peer[:4]))
+	var buf [64]byte
+	out := strconv.AppendInt(buf[:0], h.PhysicalMs, 10)
+	out = append(out, ':')
+	out = strconv.AppendUint(out, uint64(h.Logical), 10)
+	out = append(out, ':')
+	for i := 0; i < 4; i++ {
+		v := h.Peer[i]
+		out = append(out, hlcHexDigits[v>>4], hlcHexDigits[v&0x0f])
+	}
+	return string(out)
 }
 
 type ClockOption func(*Clock)

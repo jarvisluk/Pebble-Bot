@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,9 +42,83 @@ func isInternalSystemWakeupSource(opts SendOptions) bool {
 	return src == "ripple" || strings.HasPrefix(src, "ripple:") || src == "task" || strings.HasPrefix(src, "task:") || src == "routine" || strings.HasPrefix(src, "routine:") || src == "system" || strings.HasPrefix(src, "system:") || src == "card" || strings.HasPrefix(src, "card:") || src == "terminal" || strings.HasPrefix(src, "terminal:")
 }
 
-var askCmdRe = regexp.MustCompile(`(?s)^/ask\s+([a-zA-Z0-9_-]+)\s+(.+)$`)
-var rippleCmdRe = regexp.MustCompile(`(?s)^/ripple(?:\s+(.+))?$`)
-var mentionBotRe = regexp.MustCompile(`(?s)^@([A-Za-z0-9_.-]+)\s+(.+)$`)
+func isASCIIWhitespace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+// parseRippleCmd matches `(?s)^/ripple\s+(.+)$` with non-empty trimmed goal.
+func parseRippleCmd(input string) (string, bool) {
+	if !strings.HasPrefix(input, "/ripple") || len(input) <= 7 || !isASCIIWhitespace(input[7]) {
+		return "", false
+	}
+	i := 8
+	for i < len(input) && isASCIIWhitespace(input[i]) {
+		i++
+	}
+	goal := strings.TrimSpace(input[i:])
+	if goal == "" {
+		return "", false
+	}
+	return goal, true
+}
+
+// parseAskCmd matches `(?s)^/ask\s+([a-zA-Z0-9_-]+)\s+(.+)$`.
+func parseAskCmd(input string) (string, string, bool) {
+	if !strings.HasPrefix(input, "/ask") || len(input) <= 4 || !isASCIIWhitespace(input[4]) {
+		return "", "", false
+	}
+	i := 5
+	for i < len(input) && isASCIIWhitespace(input[i]) {
+		i++
+	}
+	idStart := i
+	for i < len(input) {
+		c := input[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			i++
+			continue
+		}
+		break
+	}
+	if i == idStart || i >= len(input) || !isASCIIWhitespace(input[i]) {
+		return "", "", false
+	}
+	targetID := input[idStart:i]
+	for i < len(input) && isASCIIWhitespace(input[i]) {
+		i++
+	}
+	if i >= len(input) {
+		return "", "", false
+	}
+	return targetID, input[i:], true
+}
+
+// parseMentionBot matches `(?s)^@([A-Za-z0-9_.-]+)\s+(.+)$`.
+func parseMentionBot(input string) (string, string, bool) {
+	if len(input) < 3 || input[0] != '@' {
+		return "", "", false
+	}
+	i := 1
+	for i < len(input) {
+		c := input[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' {
+			i++
+			continue
+		}
+		break
+	}
+	if i == 1 || i >= len(input) || !isASCIIWhitespace(input[i]) {
+		return "", "", false
+	}
+	targetID := input[1:i]
+	for i < len(input) && isASCIIWhitespace(input[i]) {
+		i++
+	}
+	if i >= len(input) {
+		return "", "", false
+	}
+	return targetID, input[i:], true
+}
 
 type callerTaskIDCtxKey struct{}
 type callerBotIDCtxKey struct{}
@@ -941,8 +1014,7 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 			}
 		}
 	}
-	if m := rippleCmdRe.FindStringSubmatch(input); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
-		goal := strings.TrimSpace(m[1])
+	if goal, ok := parseRippleCmd(input); ok {
 		r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: botID, Goal: goal})
 		if err != nil {
 			return nil, err
@@ -951,8 +1023,7 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 		sendOpts.displayText = input
 		return h.Send(ctx, botID, buildCoordinatorDirectivePrompt(*r, goal), sendOpts)
 	}
-	if m := askCmdRe.FindStringSubmatch(input); len(m) == 3 {
-		targetID, forwarded := m[1], m[2]
+	if targetID, forwarded, ok := parseAskCmd(input); ok {
 		res, err := h.MessageBot(ctx, botID, targetID, forwarded, opts.Hop)
 		if err != nil {
 			return nil, err
@@ -960,8 +1031,7 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 		res.Text = fmt.Sprintf("[%s]\n%s", targetID, res.Text)
 		return res, nil
 	}
-	if m := mentionBotRe.FindStringSubmatch(input); len(m) == 3 {
-		targetID, forwarded := m[1], m[2]
+	if targetID, forwarded, ok := parseMentionBot(input); ok {
 		if targetID != botID {
 			if _, exists := h.GetBot(targetID); exists {
 				res, err := h.MessageBot(ctx, botID, targetID, forwarded, opts.Hop)
@@ -1033,8 +1103,7 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 		}()
 		return nil
 	}
-	if m := rippleCmdRe.FindStringSubmatch(input); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
-		goal := strings.TrimSpace(m[1])
+	if goal, ok := parseRippleCmd(input); ok {
 		r, err := h.CreateRipple(h.TurnContext(), RippleCreateRequest{BotID: botID, Goal: goal})
 		if err != nil {
 			return nil, SendReceipt{}, false, err
@@ -1047,14 +1116,13 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 		}
 		return nil, receipt, true, nil
 	}
-	if m := askCmdRe.FindStringSubmatch(input); len(m) == 3 {
-		if err := dispatchAsk(m[1], m[2]); err != nil {
+	if targetID, forwarded, ok := parseAskCmd(input); ok {
+		if err := dispatchAsk(targetID, forwarded); err != nil {
 			return nil, SendReceipt{}, false, err
 		}
 		return nil, SendReceipt{AppliedMode: AppliedDeliveryQueued}, true, nil
 	}
-	if m := mentionBotRe.FindStringSubmatch(input); len(m) == 3 {
-		targetID, forwarded := m[1], m[2]
+	if targetID, forwarded, ok := parseMentionBot(input); ok {
 		if targetID != botID {
 			if _, exists := h.GetBot(targetID); exists {
 				if err := dispatchAsk(targetID, forwarded); err != nil {

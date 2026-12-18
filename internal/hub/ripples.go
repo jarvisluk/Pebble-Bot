@@ -15,7 +15,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +39,65 @@ func generateRippleID() string {
 	return fmt.Sprintf("rpl_%d_%s", time.Now().UTC().UnixMilli(), hex.EncodeToString(buf[:]))
 }
 
-var rippleAliasRe, rippleMentionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`), regexp.MustCompile(`(?:^|[^a-zA-Z0-9_@.-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,23})`)
+// isValidRippleAlias matches `^[a-z0-9][a-z0-9_-]{0,23}$`.
+func isValidRippleAlias(s string) bool {
+	if len(s) == 0 || len(s) > 24 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isRippleMentionPreBlocked(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '@' || c == '.' || c == '-'
+}
+
+func isRippleMentionFirst(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func isRippleMentionRest(c byte) bool {
+	return isRippleMentionFirst(c) || c == '_' || c == '-'
+}
+
+// scanRippleMentions matches `(?:^|[^a-zA-Z0-9_@.-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,23})`.
+func scanRippleMentions(s string, add func(string)) {
+	for off := 0; off < len(s); {
+		rel := strings.IndexByte(s[off:], '@')
+		if rel < 0 {
+			return
+		}
+		at := off + rel
+		if at > 0 && isRippleMentionPreBlocked(s[at-1]) {
+			off = at + 1
+			continue
+		}
+		start := at + 1
+		if start >= len(s) || !isRippleMentionFirst(s[start]) {
+			off = start
+			continue
+		}
+		end := start + 1
+		limit := start + 24
+		if limit > len(s) {
+			limit = len(s)
+		}
+		for end < limit && isRippleMentionRest(s[end]) {
+			end++
+		}
+		add(s[start:end])
+		off = end
+	}
+}
 
 type RippleCreateRequest struct {
 	BotID           string `json:"botId"`
@@ -117,7 +174,7 @@ func validateRippleAlias(alias string) (string, error) {
 	if isReservedRippleAlias(norm) {
 		return "", fmt.Errorf("alias %q is reserved", alias)
 	}
-	if !rippleAliasRe.MatchString(norm) {
+	if !isValidRippleAlias(norm) {
 		return "", fmt.Errorf("invalid alias %q (use 1-24 chars of a-z, 0-9, -, _)", alias)
 	}
 	return norm, nil
@@ -209,11 +266,28 @@ func stripMarkdownCodeForMentions(s string) string {
 	return out.String()
 }
 func parseRippleMentions(body string, extra []string) []string {
-	seen := make(map[string]bool)
+	hasAt := strings.IndexByte(body, '@') >= 0
+	if !hasAt && len(extra) == 0 {
+		return nil
+	}
+	var seen map[string]bool
 	var out []string
 	add := func(raw string) {
 		m := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "@")))
-		if m == "" || seen[m] {
+		if m == "" {
+			return
+		}
+		if len(out) == 0 {
+			out = append(out, m)
+			return
+		}
+		if seen == nil {
+			if out[0] == m {
+				return
+			}
+			seen = make(map[string]bool, 4)
+			seen[out[0]] = true
+		} else if seen[m] {
 			return
 		}
 		seen[m], out = true, append(out, m)
@@ -221,11 +295,9 @@ func parseRippleMentions(body string, extra []string) []string {
 	for _, e := range extra {
 		add(e)
 	}
-	cleaned := stripMarkdownCodeForMentions(body)
-	for _, match := range rippleMentionRe.FindAllStringSubmatch(cleaned, -1) {
-		if len(match) >= 2 {
-			add(match[1])
-		}
+	if hasAt {
+		cleaned := stripMarkdownCodeForMentions(body)
+		scanRippleMentions(cleaned, add)
 	}
 	return out
 }

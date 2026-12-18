@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -390,7 +389,18 @@ func closeBotBrowserSession(botID string) {
 	}
 	closeBrowserSession("bot-" + botID)
 }
-var validRemoteBrowserSessionRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+func isValidRemoteBrowserSession(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 func (h *Hub) trackBrowserSession(name string) {
 	if h == nil {
@@ -500,7 +510,7 @@ func (h *Hub) closeRemoteBrowserSessionAsync(deviceID, session string) {
 	}
 	deviceID = strings.TrimSpace(deviceID)
 	session = strings.TrimSpace(session)
-	if deviceID == "" || session == "" || !validRemoteBrowserSessionRe.MatchString(session) {
+	if deviceID == "" || session == "" || !isValidRemoteBrowserSession(session) {
 		return
 	}
 	if h.closeRemoteBrowserSessionFn != nil {

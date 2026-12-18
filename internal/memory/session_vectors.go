@@ -381,6 +381,9 @@ func scanSessionVecCache(snap *sessionVecCacheSnapshot, qVec []float32, qNorm fl
 	hasSQLFilters := botID != "" || len(opts.ExcludedBotIDs) > 0 || sid != "" || exSid != "" || after != "" || before != ""
 	excludedBots := toStringSet(opts.ExcludedBotIDs, false)
 	var hits []SessionVectorHit
+	if limit > 0 {
+		hits = make([]SessionVectorHit, 0, min(limit, 64))
+	}
 	matched := 0
 	for i := range snap.entries {
 		e := &snap.entries[i]
@@ -418,7 +421,18 @@ func scanSessionVecCache(snap *sessionVecCacheSnapshot, qVec []float32, qNorm fl
 		}
 		if len(e.vec) == len(qVec) && e.norm > 0 {
 			if sim := cosineSimilarityWithNorms(qVec, qNorm, e.vec, e.norm); sim >= minScore {
-				hits = append(hits, SessionVectorHit{MessageID: e.messageID, SessionID: e.sessionID, BotID: e.botID, Turn: e.turn, Excerpt: e.excerpt, Score: math.Round(sim*10000) / 10000, CreatedAt: e.createdAt})
+				score := math.Round(sim*10000) / 10000
+				if limit > 0 {
+					if len(hits) == limit && !sessionHitBetter(score, e.createdAt, hits[limit-1]) {
+						if matched >= sessionTurnEmbedScanCap {
+							break
+						}
+						continue
+					}
+					hits = insertTopKSessionHit(hits, limit, SessionVectorHit{MessageID: e.messageID, SessionID: e.sessionID, BotID: e.botID, Turn: e.turn, Excerpt: e.excerpt, Score: score, CreatedAt: e.createdAt})
+				} else {
+					hits = append(hits, SessionVectorHit{MessageID: e.messageID, SessionID: e.sessionID, BotID: e.botID, Turn: e.turn, Excerpt: e.excerpt, Score: score, CreatedAt: e.createdAt})
+				}
 			}
 		}
 		if matched >= sessionTurnEmbedScanCap {
@@ -428,7 +442,35 @@ func scanSessionVecCache(snap *sessionVecCacheSnapshot, qVec []float32, qNorm fl
 	if !snap.complete && hasSQLFilters && matched < sessionTurnEmbedScanCap {
 		return nil, false
 	}
+	if limit > 0 {
+		return hits, true
+	}
 	return sortAndCapSessionHits(hits, limit), true
+}
+
+func sessionHitBetter(score float64, createdAt string, other SessionVectorHit) bool {
+	if score != other.Score {
+		return score > other.Score
+	}
+	return createdAt > other.CreatedAt
+}
+
+func insertTopKSessionHit(hits []SessionVectorHit, limit int, cand SessionVectorHit) []SessionVectorHit {
+	// hits is kept sorted descending by (Score, CreatedAt) with len(hits) <= limit.
+	pos := len(hits)
+	for pos > 0 && sessionHitBetter(cand.Score, cand.CreatedAt, hits[pos-1]) {
+		pos--
+	}
+	if len(hits) < limit {
+		hits = append(hits, SessionVectorHit{})
+	} else if pos >= limit {
+		return hits
+	}
+	if pos < len(hits)-1 {
+		copy(hits[pos+1:], hits[pos:len(hits)-1])
+	}
+	hits[pos] = cand
+	return hits
 }
 func (s *Store) searchHistoryVectorSQL(ctx context.Context, model string, qVec []float32, qNorm float64, opts SessionVectorSearchOpts, limit int, minScore float64) ([]SessionVectorHit, error) {
 	where, args := []string{"e.model = ?"}, []any{model}
@@ -512,9 +554,22 @@ func sortAndCapSessionHits(hits []SessionVectorHit, limit int) []SessionVectorHi
 }
 func PreRecallMinScore() float64 { return sessionTurnPreRecallMinSim }
 func trimRunesCompact(s string, maxRunes int) string {
-	if s = strings.TrimSpace(s); maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 || len(s) <= maxRunes {
 		return s
 	}
-	runes := []rune(s)
-	return strings.TrimSpace(string(runes[:maxRunes])) + "..."
+	count := 0
+	for i := 0; i < len(s); {
+		if count == maxRunes {
+			return strings.TrimSpace(s[:i]) + "..."
+		}
+		if s[i] < utf8.RuneSelf {
+			i++
+		} else {
+			_, sz := utf8.DecodeRuneInString(s[i:])
+			i += sz
+		}
+		count++
+	}
+	return s
 }

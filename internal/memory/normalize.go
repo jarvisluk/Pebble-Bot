@@ -7,14 +7,36 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
-var memoryProjectIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+// isValidMemoryProjectID matches `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`.
+func isValidMemoryProjectID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	c0 := id[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func hasFoldSuffix(s, lowerSuffix string) bool {
+	if len(s) < len(lowerSuffix) {
+		return false
+	}
+	return strings.EqualFold(s[len(s)-len(lowerSuffix):], lowerSuffix)
+}
 
 func NormalizeScope(scope, botID string) (string, error) {
 	return NormalizeScopeWithProject(scope, botID, "")
@@ -256,7 +278,7 @@ func validateProjectID(projectID string) error {
 	if id == "" {
 		return fmt.Errorf("%w: projectId is required for project scope", ErrInvalidRequest)
 	}
-	if id != projectID || !memoryProjectIDRe.MatchString(id) || strings.Contains(id, "..") || strings.HasSuffix(id, ".") || strings.HasSuffix(strings.ToLower(id), ".git") || strings.HasSuffix(strings.ToLower(id), ".lock") {
+	if id != projectID || !isValidMemoryProjectID(id) || strings.Contains(id, "..") || strings.HasSuffix(id, ".") || hasFoldSuffix(id, ".git") || hasFoldSuffix(id, ".lock") {
 		return fmt.Errorf("%w: invalid projectId %q", ErrInvalidRequest, projectID)
 	}
 	return nil
