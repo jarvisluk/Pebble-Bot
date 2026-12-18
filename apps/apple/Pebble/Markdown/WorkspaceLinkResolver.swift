@@ -50,11 +50,26 @@ enum WorkspaceLinkResolver {
         if colonBeforeDelim { return .unsafe }
         return .file
     }
+    private static let filePrefixLower: [UInt8] = [0x66, 0x69, 0x6C, 0x65, 0x3A, 0x2F, 0x2F] // "file://"
+    private static let localhostSlashLower: [UInt8] = [0x6C, 0x6F, 0x63, 0x61, 0x6C, 0x68, 0x6F, 0x73, 0x74, 0x2F] // "localhost/"
+    @inline(__always)
+    private static func hasASCIIPrefixIgnoreCase(_ s: String, _ lower: [UInt8]) -> Bool {
+        let utf8 = s.utf8
+        guard utf8.count >= lower.count else { return false }
+        var idx = utf8.startIndex
+        for target in lower {
+            var b = utf8[idx]
+            if b >= 0x41 && b <= 0x5A { b &+= 32 }
+            if b != target { return false }
+            idx = utf8.index(after: idx)
+        }
+        return true
+    }
     static func parseLinkTarget(_ rawInsideParens: String) -> String {
-        let trimmed = rawInsideParens.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return "" }; if trimmed.hasPrefix("<"), let endAngle = trimmed.firstIndex(of: ">"), endAngle > trimmed.index(after: trimmed.startIndex) { return String(trimmed[trimmed.index(after: trimmed.startIndex)..<endAngle]).trimmingCharacters(in: .whitespacesAndNewlines) }; let withoutTitle = stripOptionalTitle(trimmed); if withoutTitle.lowercased().hasPrefix("file://") { return withoutTitle }; if let ws = withoutTitle.firstIndex(where: { $0.isWhitespace }) { return String(withoutTitle[..<ws]) }; return withoutTitle
+        let trimmed = fastTrimWhitespace(rawInsideParens); guard !trimmed.isEmpty else { return "" }; if trimmed.hasPrefix("<"), let endAngle = trimmed.firstIndex(of: ">"), endAngle > trimmed.index(after: trimmed.startIndex) { return fastTrimWhitespace(String(trimmed[trimmed.index(after: trimmed.startIndex)..<endAngle])) }; let withoutTitle = stripOptionalTitle(trimmed); if hasASCIIPrefixIgnoreCase(withoutTitle, filePrefixLower) { return withoutTitle }; if let ws = withoutTitle.firstIndex(where: { $0.isWhitespace }) { return String(withoutTitle[..<ws]) }; return withoutTitle
     }
     static func makeExternalURL(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return nil }; if let direct = URL(string: trimmed) { return direct }
+        let trimmed = fastTrimWhitespace(raw); guard !trimmed.isEmpty else { return nil }; if let direct = URL(string: trimmed) { return direct }
         if #available(iOS 17.0, macOS 14.0, *) {
             if let encoded = URL(string: trimmed, encodingInvalidCharacters: true) { return encoded }
         }
@@ -65,7 +80,7 @@ enum WorkspaceLinkResolver {
         guard url.scheme?.lowercased() == internalScheme else { return nil }; guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }; return comps.queryItems?.first(where: { $0.name == "href" })?.value
     }
     static func resolve(_ rawHref: String, botId: String?, botWorkspace: String?, currentFilePath: String? = nil) -> ResolvedWorkspaceLink? {
-        let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty, classifyHref(trimmed, allowMailto: true) == .file else { return nil }; let isFileURL = trimmed.lowercased().hasPrefix("file://")
+        let trimmed = fastTrimWhitespace(rawHref); guard !trimmed.isEmpty, classifyHref(trimmed, allowMailto: true) == .file else { return nil }; let isFileURL = hasASCIIPrefixIgnoreCase(trimmed, filePrefixLower)
         if !isFileURL {
             let rawPath = safePercentDecode(stripQueryAndHash(trimmed)); let isExplicitDir = rawPath.hasSuffix("/") || rawPath == "." || rawPath == "./"; let baseDir: String; if let cur = currentFilePath, let slash = cur.lastIndex(of: "/") { baseDir = String(cur[..<slash]) } else { baseDir = "" }; let joined: String
             if rawPath.hasPrefix("/") || baseDir.isEmpty {
@@ -75,10 +90,8 @@ enum WorkspaceLinkResolver {
             }
             guard let cleanRel = normalizePathSegments(normalizeSlashes(joined)) else { return .unmappedFile(rawPath) }; if cleanRel.isEmpty || isExplicitDir { return .files(cleanRel) }; return .file(cleanRel)
         }
-        let decoded = extractFileURLPath(trimmed); let isExplicitDir = decoded.hasSuffix("/"); let cleanAbs = trimTrailingSlash(decoded); let wsNorm = (botWorkspace ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? ""
-            : trimTrailingSlash(normalizeSlashes((botWorkspace ?? "").trimmingCharacters(in: .whitespacesAndNewlines)))
-        let cleanBotId = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); var mappedRel: String? = nil
+        let decoded = extractFileURLPath(trimmed); let isExplicitDir = decoded.hasSuffix("/"); let cleanAbs = trimTrailingSlash(decoded); let rawWs = fastTrimWhitespace(botWorkspace ?? ""); let wsNorm = rawWs.isEmpty ? "" : trimTrailingSlash(normalizeSlashes(rawWs))
+        let cleanBotId = fastTrimWhitespace(botId ?? ""); var mappedRel: String? = nil
         if !wsNorm.isEmpty {
             if cleanAbs == wsNorm { mappedRel = "" } else if cleanAbs.hasPrefix(wsNorm + "/") { mappedRel = String(cleanAbs.dropFirst(wsNorm.count + 1)) } else {
                 let wsParent = parentDirOf(wsNorm); let sharedRoot = wsParent.isEmpty ? "" : "\(wsParent)/_shared"
@@ -152,9 +165,23 @@ enum WorkspaceLinkResolver {
         return String(decoding: out, as: UTF8.self)
     }
     private static func extractFileURLPath(_ rawHref: String) -> String {
-        var rest = rawHref.trimmingCharacters(in: .whitespacesAndNewlines); if rest.lowercased().hasPrefix("file://") { rest = String(rest.dropFirst(7)) }; if rest.lowercased().hasPrefix("localhost/") { rest = String(rest.dropFirst(9)) }; rest = stripQueryAndHash(rest); rest = safePercentDecode(rest); rest = normalizeSlashes(rest)
-        if rest.count >= 4 {
-            let chars = Array(rest); if chars[0] == "/", chars[1].isLetter, chars[2] == ":", chars[3] == "/" { rest = String(rest.dropFirst()) }
+        var rest = fastTrimWhitespace(rawHref)
+        if hasASCIIPrefixIgnoreCase(rest, filePrefixLower) { rest = String(rest.dropFirst(7)) }
+        if hasASCIIPrefixIgnoreCase(rest, localhostSlashLower) { rest = String(rest.dropFirst(9)) }
+        rest = stripQueryAndHash(rest)
+        rest = safePercentDecode(rest)
+        rest = normalizeSlashes(rest)
+        let utf8 = rest.utf8
+        if utf8.count >= 4 {
+            let i0 = utf8.startIndex
+            let i1 = utf8.index(after: i0)
+            let i2 = utf8.index(after: i1)
+            let i3 = utf8.index(after: i2)
+            let b1 = utf8[i1]
+            let isLetter = (b1 >= 0x41 && b1 <= 0x5A) || (b1 >= 0x61 && b1 <= 0x7A)
+            if utf8[i0] == 0x2F && isLetter && utf8[i2] == 0x3A && utf8[i3] == 0x2F {
+                rest = String(rest[i1...])
+            }
         }
         return rest
     }
@@ -165,14 +192,36 @@ enum WorkspaceLinkResolver {
         let clean = trimTrailingSlash(p); guard let idx = clean.lastIndex(of: "/"), idx > clean.startIndex else { return "" }; return String(clean[..<idx])
     }
     private static func normalizePathSegments(_ rel: String) -> String? {
-        var out: [String] = []
-        for rawPart in rel.split(separator: "/", omittingEmptySubsequences: true) {
-            let part = String(rawPart); if part == "." { continue }
-            if part == ".." {
-                if out.isEmpty { return nil }; out.removeLast(); continue
+        guard !rel.isEmpty else { return "" }
+        var out: [Substring] = []
+        var modified = false
+        let utf8 = rel.utf8
+        var segStart = utf8.startIndex
+        let end = utf8.endIndex
+        var idx = segStart
+        while true {
+            let atEnd = (idx == end)
+            if atEnd || utf8[idx] == 0x2F {
+                let seg = rel[segStart..<idx]
+                if seg.isEmpty {
+                    modified = true
+                } else if seg == "." {
+                    modified = true
+                } else if seg == ".." {
+                    if out.isEmpty { return nil }
+                    out.removeLast()
+                    modified = true
+                } else {
+                    out.append(seg)
+                }
+                if atEnd { break }
+                idx = utf8.index(after: idx)
+                segStart = idx
+            } else {
+                idx = utf8.index(after: idx)
             }
-            out.append(part)
         }
+        if !modified { return rel }
         return out.joined(separator: "/")
     }
 }

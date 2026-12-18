@@ -695,15 +695,112 @@ private func formatHHMMFromEpochSec(_ epochSec: Int64, isEn: Bool, tzOffsetSec: 
     let h1 = hour % 10
     return "\(h10)\(h1):\(m10)\(m1)"
 }
+private let localDayLock = NSLock()
+private var cachedDayTzId: String = ""
+private var cachedDayTzOffset: Int = 0
+private var cachedYesterdayStartSec: Int64 = 0
+private var cachedTodayStartSec: Int64 = 0
+private var cachedTomorrowStartSec: Int64 = 0
+private var cachedWindowHasDST: Bool = true
+@inline(__always)
+func civilMonthDay(fromLocalEpochSec localSec: Int64) -> (month: Int, day: Int) {
+    let days = localSec >= 0 ? (localSec / 86_400) : ((localSec - 86_399) / 86_400)
+    let z = days + 719_468
+    let era = (z >= 0 ? z : z - 146_096) / 146_097
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = Int(doy - (153 * mp + 2) / 5 + 1)
+    let m = Int(mp < 10 ? mp + 3 : mp - 9)
+    return (m, d)
+}
+private func currentLocalDayWindow() -> (yesterdayStart: Int64, todayStart: Int64, tomorrowStart: Int64, tzOffset: Int, hasDST: Bool) {
+    let now = Date()
+    let nowSec = Int64(floor(now.timeIntervalSince1970))
+    let tz = TimeZone.current
+    let tzId = tz.identifier
+    let tzOffNow = tz.secondsFromGMT(for: now)
+    localDayLock.lock()
+    defer { localDayLock.unlock() }
+    if nowSec >= cachedTodayStartSec && nowSec < cachedTomorrowStartSec && tzId == cachedDayTzId && tzOffNow == cachedDayTzOffset {
+        return (cachedYesterdayStartSec, cachedTodayStartSec, cachedTomorrowStartSec, cachedDayTzOffset, cachedWindowHasDST)
+    }
+    var cal = Calendar.current
+    cal.timeZone = tz
+    let todayStartDate = cal.startOfDay(for: now)
+    let tomorrowStartDate = cal.date(byAdding: .day, value: 1, to: todayStartDate) ?? todayStartDate.addingTimeInterval(86_400)
+    let yesterdayStartDate = cal.date(byAdding: .day, value: -1, to: todayStartDate) ?? todayStartDate.addingTimeInterval(-86_400)
+    let yStart = Int64(floor(yesterdayStartDate.timeIntervalSince1970))
+    let tStart = Int64(floor(todayStartDate.timeIntervalSince1970))
+    let tmStart = Int64(floor(tomorrowStartDate.timeIntervalSince1970))
+    let offY = tz.secondsFromGMT(for: yesterdayStartDate)
+    let offT = tz.secondsFromGMT(for: todayStartDate)
+    let offTm = tz.secondsFromGMT(for: tomorrowStartDate)
+    let hasDST = (offY != tzOffNow) || (offT != tzOffNow) || (offTm != tzOffNow) || (tStart - yStart != 86_400) || (tmStart - tStart != 86_400)
+    cachedDayTzId = tzId
+    cachedDayTzOffset = tzOffNow
+    cachedYesterdayStartSec = yStart
+    cachedTodayStartSec = tStart
+    cachedTomorrowStartSec = tmStart
+    cachedWindowHasDST = hasDST
+    return (yStart, tStart, tmStart, tzOffNow, hasDST)
+}
+private func formatShortTimeFromEpochSec(_ sec: Int64) -> String {
+    let w = currentLocalDayWindow()
+    if sec >= w.todayStart && sec < w.tomorrowStart {
+        let tzOff = w.hasDST ? TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(sec))) : w.tzOffset
+        return formatHHMMFromEpochSec(sec, isEn: L.lang == "en", tzOffsetSec: tzOff)
+    }
+    if sec >= w.yesterdayStart && sec < w.todayStart {
+        return L.t("yesterday")
+    }
+    let tzOff = TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(sec)))
+    let (m, d) = civilMonthDay(fromLocalEpochSec: sec + Int64(tzOff))
+    return "\(m)/\(d)"
+}
+private func formatStampFromEpochSec(_ sec: Int64) -> String {
+    let w = currentLocalDayWindow()
+    let isEn = L.lang == "en"
+    if sec >= w.todayStart && sec < w.tomorrowStart {
+        let tzOff = w.hasDST ? TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(sec))) : w.tzOffset
+        let t = formatHHMMFromEpochSec(sec, isEn: isEn, tzOffsetSec: tzOff)
+        return "\(L.t("today")) \(t)"
+    }
+    if sec >= w.yesterdayStart && sec < w.todayStart {
+        let tzOff = w.hasDST ? TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(sec))) : w.tzOffset
+        let t = formatHHMMFromEpochSec(sec, isEn: isEn, tzOffsetSec: tzOff)
+        return "\(L.t("yesterday")) \(t)"
+    }
+    let tzOff = TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(sec)))
+    let t = formatHHMMFromEpochSec(sec, isEn: isEn, tzOffsetSec: tzOff)
+    let (m, d) = civilMonthDay(fromLocalEpochSec: sec + Int64(tzOff))
+    return isEn ? "\(m)/\(d) \(t)" : "\(m)月\(d)日 \(t)" // i18n:allow-cjk
+}
 private func hhmm(_ d: Date) -> String {
     let sec = Int64(floor(d.timeIntervalSince1970))
     return formatHHMMFromEpochSec(sec, isEn: L.lang == "en", tzOffsetSec: TimeZone.current.secondsFromGMT(for: d))
 }
-func formatShortTime(_ date: Date?) -> String { guard let d = date else { return "" }; let cal = Calendar.current; if cal.isDateInToday(d) { return hhmm(d) }; if cal.isDateInYesterday(d) { return L.t("yesterday") }; let c = cal.dateComponents([.month, .day], from: d); return "\(c.month ?? 0)/\(c.day ?? 0)" }
-func formatShortTime(_ iso: String?) -> String { formatShortTime(parseISO(iso)) }
+func formatShortTime(_ date: Date?) -> String {
+    guard let d = date else { return "" }
+    return formatShortTimeFromEpochSec(Int64(floor(d.timeIntervalSince1970)))
+}
+func formatShortTime(_ iso: String?) -> String {
+    guard let iso, !iso.isEmpty else { return "" }
+    if let ms = parseFastRFC3339EpochMs(iso) {
+        let sec = ms >= 0 ? (ms / 1000) : ((ms - 999) / 1000)
+        return formatShortTimeFromEpochSec(sec)
+    }
+    return formatShortTime(parseISO(iso))
+}
 func formatStamp(_ iso: String?) -> String {
-    guard let d = parseISO(iso) else { return "" }; let cal = Calendar.current; let t = hhmm(d); if cal.isDateInToday(d) { return "\(L.t("today")) \(t)" }; if cal.isDateInYesterday(d) { return "\(L.t("yesterday")) \(t)" }; let c = cal.dateComponents([.month, .day], from: d)
-    return L.lang == "en" ? "\(c.month ?? 0)/\(c.day ?? 0) \(t)" : "\(c.month ?? 0)月\(c.day ?? 0)日 \(t)" // i18n:allow-cjk
+    guard let iso, !iso.isEmpty else { return "" }
+    if let ms = parseFastRFC3339EpochMs(iso) {
+        let sec = ms >= 0 ? (ms / 1000) : ((ms - 999) / 1000)
+        return formatStampFromEpochSec(sec)
+    }
+    guard let d = parseISO(iso) else { return "" }
+    return formatStampFromEpochSec(Int64(floor(d.timeIntervalSince1970)))
 }
 private final class PreviewCacheKey: NSObject {
     let lang: String
@@ -1474,13 +1571,95 @@ func formatToolSummary(_ tools: [String]?, t: (String, [String: String]) -> Stri
     }
     var parts: [String] = []; if readCount > 0 { parts.append(readCount == 1 ? t("toolSummaryReadOne", [:]) : t("toolSummaryRead", ["count": "\(readCount)"])) }; if editCount > 0 { parts.append(editCount == 1 ? t("toolSummaryEditOne", [:]) : t("toolSummaryEdit", ["count": "\(editCount)"])) }; if runCount > 0 { parts.append(runCount == 1 ? t("toolSummaryRunOne", [:]) : t("toolSummaryRun", ["count": "\(runCount)"])) }; if searchCount > 0 { parts.append(searchCount == 1 ? t("toolSummarySearchOne", [:]) : t("toolSummarySearch", ["count": "\(searchCount)"])) }; if otherCount > 0 { parts.append(otherCount == 1 ? t("toolSummaryOtherOne", [:]) : t("toolSummaryOther", ["count": "\(otherCount)"])) }; guard !parts.isEmpty else { return "" }; let joined = parts.joined(separator: t("toolSummaryListSep", [:])); guard let first = joined.first else { return joined }; return String(first).uppercased() + joined.dropFirst()
 }
-func formatDurationMs(_ ms: Double?) -> String { guard let ms, ms > 0 else { return "" }; let sec = ms / 1000.0; if sec < 60 { return String(format: "%.1fs", sec) }; var mins = Int(sec / 60.0); var rem = Int((sec.truncatingRemainder(dividingBy: 60.0)).rounded()); if rem == 60 { mins += 1; rem = 0 }; return "\(mins)m \(rem)s" }
-func formatTokenSpeed(outputTokens: Int?, durationMs: Double?) -> String { guard let out = outputTokens, out > 0, let ms = durationMs, ms > 0 else { return "" }; let tps = Double(out) / (ms / 1000.0); guard tps.isFinite, tps >= 0.1 else { return "" }; return tps >= 100.0 ? String(format: "%.0f", tps.rounded()) : String(format: "%.1f", tps) }
+@inline(__always)
+func formatFixed1(_ value: Double) -> String {
+    let tenths = Int64((value * 10.0).rounded(.toNearestOrEven))
+    if tenths < 0 {
+        let absT = -tenths
+        return "-\(absT / 10).\(absT % 10)"
+    }
+    return "\(tenths / 10).\(tenths % 10)"
+}
+@inline(__always)
+func formatCostUSD4(_ value: Double) -> String {
+    let scaled = Int64((value * 10_000.0).rounded())
+    let neg = scaled < 0
+    let absS = neg ? -scaled : scaled
+    let whole = absS / 10_000
+    let frac = absS % 10_000
+    let d1 = frac / 1000
+    let d2 = (frac / 100) % 10
+    let d3 = (frac / 10) % 10
+    let d4 = frac % 10
+    return neg ? "-$\(whole).\(d1)\(d2)\(d3)\(d4)" : "$\(whole).\(d1)\(d2)\(d3)\(d4)"
+}
+func fastBotSlug(_ s: String) -> String {
+    guard !s.isEmpty else { return "" }
+    var out: [UInt8] = []
+    out.reserveCapacity(s.utf8.count)
+    var inInvalidRun = false
+    for b in s.utf8 {
+        if (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) || b == 0x5F || b == 0x2D {
+            inInvalidRun = false
+            out.append(b)
+        } else if b >= 0x41 && b <= 0x5A {
+            inInvalidRun = false
+            out.append(b &+ 32)
+        } else {
+            if !inInvalidRun {
+                out.append(0x2D)
+                inInvalidRun = true
+            }
+        }
+    }
+    var start = 0
+    let count = out.count
+    while start < count && out[start] == 0x2D { start += 1 }
+    var end = count
+    while end > start && out[end - 1] == 0x2D { end -= 1 }
+    guard start < end else { return "" }
+    if start == 0 && end == count {
+        return String(decoding: out, as: UTF8.self)
+    }
+    return String(decoding: out[start..<end], as: UTF8.self)
+}
+func isValidBotId(_ s: String) -> Bool {
+    let utf8 = s.utf8
+    guard let first = utf8.first else { return false }
+    let firstOK = (first >= 0x61 && first <= 0x7A) || (first >= 0x41 && first <= 0x5A) || (first >= 0x30 && first <= 0x39)
+    guard firstOK else { return false }
+    for b in utf8.dropFirst() {
+        let ok = (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) || (b >= 0x30 && b <= 0x39) || b == 0x5F || b == 0x2D
+        if !ok { return false }
+    }
+    return true
+}
+func fastStripNewlines(_ s: String) -> String {
+    var hasNL = false
+    for b in s.utf8 {
+        if b == 0x0A || b == 0x0D { hasNL = true; break }
+    }
+    guard hasNL else { return s }
+    var out: [UInt8] = []
+    out.reserveCapacity(s.utf8.count)
+    for b in s.utf8 where b != 0x0A && b != 0x0D {
+        out.append(b)
+    }
+    return String(decoding: out, as: UTF8.self)
+}
+func formatDurationMs(_ ms: Double?) -> String { guard let ms, ms > 0 else { return "" }; let sec = ms / 1000.0; if sec < 60 { return "\(formatFixed1(sec))s" }; var mins = Int(sec / 60.0); var rem = Int((sec.truncatingRemainder(dividingBy: 60.0)).rounded()); if rem == 60 { mins += 1; rem = 0 }; return "\(mins)m \(rem)s" }
+func formatTokenSpeed(outputTokens: Int?, durationMs: Double?) -> String { guard let out = outputTokens, out > 0, let ms = durationMs, ms > 0 else { return "" }; let tps = Double(out) / (ms / 1000.0); guard tps.isFinite, tps >= 0.1 else { return "" }; return tps >= 100.0 ? "\(Int64(tps.rounded()))" : formatFixed1(tps) }
 func isSameTurnAssistant(_ candidate: ChatMessage, for agentReply: ChatMessage) -> Bool { guard agentReply.role == "agent_reply", candidate.role == "assistant" else { return false }; guard let turn = agentReply.turn, turn > 0, candidate.turn == turn else { return false }; let sidA = (agentReply.sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let sidB = (candidate.sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sidA.isEmpty || !sidB.isEmpty { return sidA == sidB }; return true }
 func hasSameAttemptAssistant(_ msg: ChatMessage, in list: [ChatMessage], beforeIndex: Int? = nil) -> Bool { guard !list.isEmpty else { return false }; let start = min(beforeIndex ?? (list.count - 1), list.count - 1); guard start >= 0 else { return false }; for i in stride(from: start, through: 0, by: -1) { let other = list[i]; if !other.id.isEmpty && other.id == msg.id { continue }; if other.role == "user" || other.role == "system" || other.role == "context_rotation" { break }; if isSameTurnAssistant(other, for: msg) { return true } }; return false }
 func isRedundantAgentReply(_ msg: ChatMessage, in list: [ChatMessage], currentLast: ChatMessage? = nil) -> Bool { msg.role == "agent_reply" || msg.role == "internal" }
 func pickLastPreviewMessage(from list: [ChatMessage]) -> ChatMessage? { for i in stride(from: list.count - 1, through: 0, by: -1) { let msg = list[i]; if msg.role == "context_rotation" || msg.role == "system" || msg.role == "agent_reply" || msg.role == "internal" { continue }; return msg }; return nil }
 func orderMessagesForDisplay(_ messages: [ChatMessage]) -> [ChatMessage] {
+    var hasAgentReply = false
+    for m in messages where m.role == "agent_reply" {
+        hasAgentReply = true
+        break
+    }
+    if !hasAgentReply { return messages }
     var out: [ChatMessage] = []; out.reserveCapacity(messages.count)
     func hasEarlierSameTurn(before beforeIdx: Int, turn: Int, session: String) -> Bool { var i = beforeIdx - 1; while i >= 0 { let m = out[i]; guard m.role == "user" || m.role == "assistant" || m.role == "stage" || m.role == "card" || m.role == "bot_out" || m.role == "bot_in" else { return false }; let ms = m.sessionId ?? ""; if !session.isEmpty && !ms.isEmpty && ms != session { return false }; let mt = m.turn ?? 0; if mt == turn && (session.isEmpty || ms == session || m.role == "user") { return true }; if m.role == "user" && (mt > turn || mt == 0) { i -= 1; continue }; return false }; return false }
     for m in messages {

@@ -1253,7 +1253,7 @@ final class H264StreamController {
     }
     func sendInput(_ event: [String: Any]) {
         guard !isV2Mode, let ws = task else { return }
-        if let data = try? JSONSerialization.data(withJSONObject: ["type": "input", "event": event]), let txt = String(data: data, encoding: .utf8) {
+        if let txt = DesktopControlClient.encodeControlJSON(["type": "input", "event": event]) {
             ws.send(.string(txt)) { _ in }
         }
     }

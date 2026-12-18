@@ -103,17 +103,114 @@ final class IntranetLoopbackProxy: @unchecked Sendable {
             }
         }
     }
-    private static func rewriteHTTPRequestHeaders(_ headerData: Data, localPort: Int, remotePort: Int) -> Data {
-        guard let raw = String(data: headerData, encoding: .isoLatin1) else { return headerData }; let lines = raw.components(separatedBy: "\r\n"); guard lines.count >= 2 else { return headerData }; let localA = "127.0.0.1:\(localPort)"; let localB = "localhost:\(localPort)"; let remoteHost = "localhost:\(remotePort)"; var outLines: [String] = []; outLines.reserveCapacity(lines.count)
-        for (idx, line) in lines.enumerated() {
-            if idx == 0 { outLines.append(line); continue }; let lower = line.lowercased()
-            if lower.hasPrefix("host:") || lower.hasPrefix("origin:") || lower.hasPrefix("referer:") {
-                let replaced = line
-                    .replacingOccurrences(of: localA, with: remoteHost).replacingOccurrences(of: localB, with: remoteHost)
-                outLines.append(replaced)
-            } else { outLines.append(line) }
+    private static let hostPrefixBytes: [UInt8] = [0x68, 0x6F, 0x73, 0x74, 0x3A] // "host:"
+    private static let originPrefixBytes: [UInt8] = [0x6F, 0x72, 0x69, 0x67, 0x69, 0x6E, 0x3A] // "origin:"
+    private static let refererPrefixBytes: [UInt8] = [0x72, 0x65, 0x66, 0x65, 0x72, 0x65, 0x72, 0x3A] // "referer:"
+    @inline(__always)
+    private static func hasASCIIPrefixCI(_ buf: UnsafeBufferPointer<UInt8>, at start: Int, end: Int, lower: [UInt8]) -> Bool {
+        let len = lower.count
+        guard end - start >= len else { return false }
+        for k in 0..<len {
+            var b = buf[start + k]
+            if b >= 0x41 && b <= 0x5A { b &+= 32 }
+            if b != lower[k] { return false }
         }
-        let joined = outLines.joined(separator: "\r\n"); return joined.data(using: .isoLatin1) ?? headerData
+        return true
+    }
+    @inline(__always)
+    private static func matchBytes(_ buf: UnsafeBufferPointer<UInt8>, at pos: Int, end: Int, needle: [UInt8]) -> Bool {
+        let len = needle.count
+        guard end - pos >= len else { return false }
+        for k in 0..<len {
+            if buf[pos + k] != needle[k] { return false }
+        }
+        return true
+    }
+    static func rewriteHTTPRequestHeaders(_ headerData: Data, localPort: Int, remotePort: Int) -> Data {
+        let localABytes = Array("127.0.0.1:\(localPort)".utf8)
+        let localBBytes = Array("localhost:\(localPort)".utf8)
+        let remoteBytes = Array("localhost:\(remotePort)".utf8)
+        return headerData.withUnsafeBytes { rawBuf -> Data in
+            let buf = rawBuf.bindMemory(to: UInt8.self)
+            let count = buf.count
+            guard count >= 2 else { return headerData }
+            // Locate first \r\n (request line boundary). If absent, fewer than 2 lines.
+            var firstCRLF = -1
+            var scan = 0
+            while scan + 1 < count {
+                if buf[scan] == 0x0D && buf[scan + 1] == 0x0A {
+                    firstCRLF = scan
+                    break
+                }
+                scan += 1
+            }
+            guard firstCRLF >= 0 else { return headerData }
+            var out: [UInt8]? = nil
+            var lineStart = firstCRLF + 2
+            var i = lineStart
+            func processLine(start: Int, end: Int, trailingCRLF: Bool) {
+                let isTargetHeader =
+                    hasASCIIPrefixCI(buf, at: start, end: end, lower: hostPrefixBytes) ||
+                    hasASCIIPrefixCI(buf, at: start, end: end, lower: originPrefixBytes) ||
+                    hasASCIIPrefixCI(buf, at: start, end: end, lower: refererPrefixBytes)
+                if isTargetHeader {
+                    var p = start
+                    var lastCopy = start
+                    let lenA = localABytes.count
+                    let lenB = localBBytes.count
+                    while p < end {
+                        let b = buf[p]
+                        if b == 0x31 /* '1' */ && matchBytes(buf, at: p, end: end, needle: localABytes) {
+                            if out == nil {
+                                var arr: [UInt8] = []
+                                arr.reserveCapacity(count + 16)
+                                arr.append(contentsOf: buf[0..<start])
+                                out = arr
+                            }
+                            if p > lastCopy { out!.append(contentsOf: buf[lastCopy..<p]) }
+                            out!.append(contentsOf: remoteBytes)
+                            p += lenA
+                            lastCopy = p
+                            continue
+                        } else if b == 0x6C /* 'l' */ && matchBytes(buf, at: p, end: end, needle: localBBytes) {
+                            if localPort != remotePort {
+                                if out == nil {
+                                    var arr: [UInt8] = []
+                                    arr.reserveCapacity(count + 16)
+                                    arr.append(contentsOf: buf[0..<start])
+                                    out = arr
+                                }
+                                if p > lastCopy { out!.append(contentsOf: buf[lastCopy..<p]) }
+                                out!.append(contentsOf: remoteBytes)
+                                p += lenB
+                                lastCopy = p
+                                continue
+                            }
+                        }
+                        p += 1
+                    }
+                    if out != nil {
+                        if lastCopy < end { out!.append(contentsOf: buf[lastCopy..<end]) }
+                        if trailingCRLF { out!.append(0x0D); out!.append(0x0A) }
+                    }
+                } else if out != nil {
+                    if start < end { out!.append(contentsOf: buf[start..<end]) }
+                    if trailingCRLF { out!.append(0x0D); out!.append(0x0A) }
+                }
+            }
+            while i < count {
+                if i + 1 < count && buf[i] == 0x0D && buf[i + 1] == 0x0A {
+                    processLine(start: lineStart, end: i, trailingCRLF: true)
+                    i += 2
+                    lineStart = i
+                } else {
+                    i += 1
+                }
+            }
+            processLine(start: lineStart, end: count, trailingCRLF: false)
+            if let out { return Data(out) }
+            return headerData
+        }
     }
     private static func writeAll(fd: Int32, data: Data) -> Bool {
         data.withUnsafeBytes { rawBuf in

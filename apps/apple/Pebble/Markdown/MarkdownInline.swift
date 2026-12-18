@@ -354,30 +354,52 @@ extension MarkdownText {
         return nil
     }
     private static func findClosingDelim(_ chars: [Character], from: Int, delim: Character, count: Int, checkWord: Bool) -> Int? { var i = from; while i <= chars.count - count { if chars[i] == "\\", i + 1 < chars.count { i += 2; continue }; if chars[i] == "`" { var ticks = 0; while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }; if let end = findCharRun(chars, from: i + ticks, char: "`", count: ticks) { i = end + ticks; continue } }; var ok = true; for k in 0..<count { if chars[i + k] != delim { ok = false; break } }; if ok { let prev: Character? = i > 0 ? chars[i - 1] : nil; if let prev, !prev.isWhitespace { let next: Character? = (i + count < chars.count) ? chars[i + count] : nil; if !checkWord || !isWordChar(next) { return i } } }; i += 1 }; return nil }
-    private static func splitTrailingPunct(_ url: String) -> (String, String) {
-        var u = url
-        var trailing = ""
-        while let last = u.last {
-            if bareURLTrailingPunct.contains(last) {
-                trailing = String(last) + trailing
-                u.removeLast()
-            } else if last == ")" {
-                var opens = 0
-                var closes = 0
-                for b in u.utf8 {
-                    if b == 0x28 /* ( */ { opens &+= 1 }
-                    else if b == 0x29 /* ) */ { closes &+= 1 }
-                }
-                if closes > opens {
-                    trailing = ")" + trailing
-                    u.removeLast()
-                } else {
+    static func splitTrailingPunct(_ url: String) -> (String, String) {
+        let utf8 = url.utf8
+        var cutIdx = utf8.endIndex
+        let start = utf8.startIndex
+        var parenBalanceComputed = false
+        var opens = 0
+        var closes = 0
+        while cutIdx > start {
+            let prevByteIdx = utf8.index(before: cutIdx)
+            let b = utf8[prevByteIdx]
+            if b < 0x80 {
+                switch b {
+                case 0x2E, 0x2C, 0x3B, 0x3A, 0x21, 0x3F, 0x22, 0x27: // . , ; : ! ? " '
+                    cutIdx = prevByteIdx
+                    continue
+                case 0x29: // )
+                    if !parenBalanceComputed {
+                        parenBalanceComputed = true
+                        var p = start
+                        while p < cutIdx {
+                            let c = utf8[p]
+                            if c == 0x28 { opens &+= 1 }
+                            else if c == 0x29 { closes &+= 1 }
+                            p = utf8.index(after: p)
+                        }
+                    }
+                    if closes > opens {
+                        closes -= 1
+                        cutIdx = prevByteIdx
+                        continue
+                    }
+                    break
+                default:
                     break
                 }
+                break
             } else {
+                let prevCharIdx = url.index(before: cutIdx)
+                if bareURLTrailingPunct.contains(url[prevCharIdx]) {
+                    cutIdx = prevCharIdx
+                    continue
+                }
                 break
             }
         }
-        return (u, trailing)
+        if cutIdx == utf8.endIndex { return (url, "") }
+        return (String(url[..<cutIdx]), String(url[cutIdx...]))
     }
 }
