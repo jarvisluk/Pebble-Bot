@@ -57,6 +57,47 @@ export function readCachedBotsSnapshot(
     return null;
   }
 }
+function areBotPersistedFieldsEqual(a: BotStatus, b: BotStatus): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const recA = a as unknown as Record<string, unknown>;
+  const recB = b as unknown as Record<string, unknown>;
+  for (const k in recA) {
+    if (k === 'busy' || k === 'compacting' || k === 'queued' || k === 'liveTurn') continue;
+    if (recA[k] !== recB[k]) return false;
+  }
+  for (const k in recB) {
+    if (k === 'busy' || k === 'compacting' || k === 'queued' || k === 'liveTurn') continue;
+    if (!(k in recA)) return false;
+  }
+  return true;
+}
+function areBotsSnapshotInputsEquivalent(
+  prevBots: BotStatus[],
+  nextBots: BotStatus[],
+  prevLast: Record<string, ChatMessage>,
+  nextLast: Record<string, ChatMessage>
+): boolean {
+  if (prevBots !== nextBots) {
+    if (!Array.isArray(prevBots) || !Array.isArray(nextBots) || prevBots.length !== nextBots.length) return false;
+    for (let i = 0; i < nextBots.length; i += 1) {
+      const a = prevBots[i];
+      const b = nextBots[i];
+      if (!a || !b || typeof a.id !== 'string' || !a.id || typeof b.id !== 'string' || !b.id) return false;
+      if (!areBotPersistedFieldsEqual(a, b)) return false;
+    }
+  }
+  if (prevLast !== nextLast) {
+    if (!prevLast || !nextLast) return false;
+    for (const k in prevLast) {
+      if (prevLast[k] !== nextLast[k]) return false;
+    }
+    for (const k in nextLast) {
+      if (!(k in prevLast)) return false;
+    }
+  }
+  return true;
+}
 export function writeCachedBotsSnapshot(bots: BotStatus[], last: Record<string, ChatMessage>, origin?: string, storage?: Pick<Storage, 'setItem'>): void {
   const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
   if (!store) return;
@@ -64,7 +105,13 @@ export function writeCachedBotsSnapshot(bots: BotStatus[], last: Record<string, 
   const key = resolveSnapshotStorageKey(resolved);
   const refMap = getStorageSnapshotRefMap(store);
   const prevRefs = refMap.get(key);
-  if (prevRefs && prevRefs.bots === bots && prevRefs.last === last) return;
+  if (prevRefs) {
+    if (prevRefs.bots === bots && prevRefs.last === last) return;
+    if (areBotsSnapshotInputsEquivalent(prevRefs.bots, bots, prevRefs.last, last)) {
+      refMap.set(key, { bots, last });
+      return;
+    }
+  }
   const cleanBots = sanitizeCachedBots(bots);
   const validIds = new Set(cleanBots.map((b) => b.id));
   const cleanLast: Record<string, ChatMessage> = {};
@@ -84,7 +131,27 @@ export function writeCachedBotsSnapshot(bots: BotStatus[], last: Record<string, 
     cacheMap.set(key, canonical);
     refMap.set(key, { bots, last });
   } catch {}
-} export interface CachedBotHistory { key: string; scope: string; botId: string; etag: string; messages: ChatMessage[]; updatedAt: number; } export function resolveWebCacheScope(serverInfo?: ServerInfo | null, fallbackOrigin?: string): string { const hostId = serverInfo?.hostId?.trim(); if (hostId) return `hub:${hostId}`; const origin = fallbackOrigin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local'); return `origin:${origin}`; } export function makeCacheKey(scope: string, botId: string): string { return `${scope}::${botId}`; } export function prepareMessagesForCache(messages: ChatMessage[], limit = MAX_CACHED_MESSAGES): ChatMessage[] { if (!Array.isArray(messages) || messages.length === 0) return []; const durable = messages.filter((m) => m && m.id && !isSyntheticLocalMessage(m)); if (durable.length <= limit) return durable; return durable.slice(durable.length - limit); }
+} export interface CachedBotHistory { key: string; scope: string; botId: string; etag: string; messages: ChatMessage[]; updatedAt: number; } export function resolveWebCacheScope(serverInfo?: ServerInfo | null, fallbackOrigin?: string): string { const hostId = serverInfo?.hostId?.trim(); if (hostId) return `hub:${hostId}`; const origin = fallbackOrigin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local'); return `origin:${origin}`; } export function makeCacheKey(scope: string, botId: string): string { return `${scope}::${botId}`; } export function prepareMessagesForCache(messages: ChatMessage[], limit = MAX_CACHED_MESSAGES): ChatMessage[] {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  const len = messages.length;
+  let allDurable = true;
+  for (let i = 0; i < len; i += 1) {
+    const m = messages[i];
+    if (!m || !m.id || isSyntheticLocalMessage(m)) {
+      allDurable = false;
+      break;
+    }
+  }
+  if (allDurable) {
+    return len <= limit ? messages : messages.slice(len - limit);
+  }
+  const durable: ChatMessage[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const m = messages[i];
+    if (m && m.id && !isSyntheticLocalMessage(m)) durable.push(m);
+  }
+  return durable.length <= limit ? durable : durable.slice(durable.length - limit);
+}
 function insertMessageOrdered(list: ChatMessage[], msg: ChatMessage): void { if (msg.role === 'context_rotation' && msg.sessionId && (msg.turn ?? 0) === 0) { const insertAt = list.findIndex((x) => x.sessionId === msg.sessionId && x.role !== 'context_rotation'); if (insertAt >= 0) { list.splice(insertAt, 0, msg); return; } } list.push(msg); }
 export function mergeCachedWithInMemory(cached: ChatMessage[], inMemory: ChatMessage[]): { messages: ChatMessage[]; dirty: boolean; } { if (inMemory.length === 0) { return { messages: cached, dirty: false }; } if (cached.length === 0) { const dirty = inMemory.some((m) => !isSyntheticLocalMessage(m)); return { messages: inMemory, dirty }; } const liveById = new Map<string, ChatMessage>(); for (const m of inMemory) { if (m.id) liveById.set(m.id, m); } let dirty = false; const seen = new Set<string>(); const out: ChatMessage[] = []; for (const m of cached) { if (m.id) seen.add(m.id); const live = m.id ? liveById.get(m.id) : undefined; if (live) { const merged = mergeMessageUpdate(m, live); if (!areMessagesEquivalent(m, merged) && !isSyntheticLocalMessage(merged)) { dirty = true; } out.push(merged); } else { out.push(m); } } for (const m of inMemory) { if (!m.id || seen.has(m.id)) continue; seen.add(m.id); insertMessageOrdered(out, m); if (!isSyntheticLocalMessage(m)) { dirty = true; } } return { messages: out, dirty }; }
 export function areMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {

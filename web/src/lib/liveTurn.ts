@@ -559,7 +559,20 @@ export function applyToolUseEvent(
     ) {
       return map;
     }
-    const steps = tool && !dupStep ? mergeStepsMonotonic(existing.steps, [step]) : existing.steps;
+    let steps = existing.steps;
+    if (tool && !dupStep) {
+      const exLen = existing.steps.length;
+      if (exLen === 0) {
+        steps = [step];
+      } else if (seq > existing.steps[exLen - 1].seq) {
+        steps =
+          exLen < MAX_LIVE_STEPS
+            ? [...existing.steps, step]
+            : [...existing.steps.slice(exLen - MAX_LIVE_STEPS + 1), step];
+      } else {
+        steps = mergeStepsMonotonic(existing.steps, [step]);
+      }
+    }
     const toolCount = Math.max(existing.toolCount, num(p.toolCount, 0), steps.length);
     return {
       ...map,
@@ -869,27 +882,80 @@ function compareRawTimelineEntries(
   return a.seq - b.seq;
 }
 
-function makeUniqueTimelineId(usedIds: Set<string>, base: string): string {
-  if (!usedIds.has(base)) {
-    usedIds.add(base);
-    return base;
+function trimIfNeeded(s: string): string {
+  const len = s.length;
+  if (len === 0) return '';
+  const first = s.charCodeAt(0);
+  const last = s.charCodeAt(len - 1);
+  if (first > 32 && first < 127 && last > 32 && last < 127) return s;
+  return s.trim();
+}
+
+function makeUniqueTimelineId(
+  out: LinearTimelineItem[],
+  usedIds: Set<string> | null,
+  base: string
+): { id: string; usedIds: Set<string> | null } {
+  if (!usedIds && out.length < 6) {
+    let dup = false;
+    for (let i = 0; i < out.length; i += 1) {
+      if (out[i].id === base) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) return { id: base, usedIds: null };
+    const set = new Set<string>();
+    for (let i = 0; i < out.length; i += 1) set.add(out[i].id);
+    let n = 2;
+    while (set.has(`${base}-${n}`)) n += 1;
+    const unique = `${base}-${n}`;
+    set.add(unique);
+    return { id: unique, usedIds: set };
+  }
+  let set = usedIds;
+  if (!set) {
+    set = new Set<string>();
+    for (let i = 0; i < out.length; i += 1) set.add(out[i].id);
+  }
+  if (!set.has(base)) {
+    set.add(base);
+    return { id: base, usedIds: set };
   }
   let n = 2;
-  while (usedIds.has(`${base}-${n}`)) n += 1;
+  while (set.has(`${base}-${n}`)) n += 1;
   const unique = `${base}-${n}`;
-  usedIds.add(unique);
-  return unique;
+  set.add(unique);
+  return { id: unique, usedIds: set };
 }
 
 export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem[] {
   const segLen = liveTurn.segments.length;
   const stepLen = liveTurn.steps.length;
+  if (segLen === 0 && stepLen === 0) {
+    const activeText = trimIfNeeded(liveTurn.interimText);
+    const tailText = activeText || trimIfNeeded(liveTurn.text);
+    if (!tailText) return [];
+    const tailKind: 'prose' | 'thought' = activeText ? liveTurn.interimKind || 'prose' : 'prose';
+    const tailSeq = liveTurn.segmentSeq > 0 ? liveTurn.segmentSeq : 1;
+    return [
+      {
+        id: `${tailKind}-${tailSeq}`,
+        kind: tailKind,
+        seq: tailSeq,
+        order: posNum(liveTurn.interimOrder) ?? 0,
+        createdAt: liveTurn.startedAt || 0,
+        text: tailText,
+        isActive: true,
+      },
+    ];
+  }
   const raw: RawTimelineEntry[] = [];
   let archivedIdxBySeq: Map<number, number> | null = null;
 
   for (let i = 0; i < segLen; i += 1) {
     const seg = liveTurn.segments[i];
-    const text = seg.text.trim();
+    const text = trimIfNeeded(seg.text);
     if (!text) continue;
     const idx = raw.length;
     raw.push({
@@ -907,8 +973,8 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
   }
 
   const segRawCount = raw.length;
-  const activeText = liveTurn.interimText.trim();
-  const fallbackText = !activeText && segRawCount === 0 ? liveTurn.text.trim() : '';
+  const activeText = trimIfNeeded(liveTurn.interimText);
+  const fallbackText = !activeText && segRawCount === 0 ? trimIfNeeded(liveTurn.text) : '';
   const tailText = activeText || fallbackText;
   const tailKind: '' | 'prose' | 'thought' = activeText
     ? liveTurn.interimKind || 'prose'
@@ -953,7 +1019,7 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
 
   for (let i = 0; i < stepLen; i += 1) {
     const step = liveTurn.steps[i];
-    if (!step.tool.trim()) continue;
+    if (!trimIfNeeded(step.tool)) continue;
     raw.push({
       kind: 'tool',
       seq: step.seq,
@@ -1056,7 +1122,7 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
   }
 
   const out: LinearTimelineItem[] = [];
-  const usedIds = new Set<string>();
+  let usedIds: Set<string> | null = null;
 
   for (let i = 0; i < rawLen; i += 1) {
     const entry = raw[i];
@@ -1065,8 +1131,10 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
       if (prev && prev.kind === 'tool_burst') {
         prev.steps.push(entry.step);
       } else {
+        const u = makeUniqueTimelineId(out, usedIds, `tool-${entry.seq}`);
+        usedIds = u.usedIds;
         out.push({
-          id: makeUniqueTimelineId(usedIds, `tool-${entry.seq}`),
+          id: u.id,
           kind: 'tool_burst',
           order: entry.order,
           createdAt: entry.createdAt,
@@ -1075,8 +1143,10 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
       }
       continue;
     }
+    const u = makeUniqueTimelineId(out, usedIds, `${entry.kind}-${entry.seq}`);
+    usedIds = u.usedIds;
     out.push({
-      id: makeUniqueTimelineId(usedIds, `${entry.kind}-${entry.seq}`),
+      id: u.id,
       kind: entry.kind,
       seq: entry.seq,
       order: entry.order,
