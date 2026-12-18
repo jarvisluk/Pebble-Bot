@@ -18,6 +18,16 @@ func TestSupportsSteerCapabilities(t *testing.T) {
 	tbFailNowIf(t, !SupportsSteer(NewDshHarness()), "dsh should support mid-turn steering")
 	tbFailNowIf(t, !SupportsSteer(NewCodeBuddyHarness()), "generic ACP harness should support mid-turn steering")
 	tbFailNowIf(t, !SupportsSteer(NewAgyHarness()), "agy should support mid-turn steering")
+
+	dir := t.TempDir()
+	fakeLegacy := filepath.Join(dir, "legacy-agy")
+	fakeACP := filepath.Join(dir, "acp-agy")
+	tbMust(t, os.WriteFile(fakeLegacy, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	tbMust(t, os.WriteFile(fakeACP, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	agyLegacy := &AgyHarness{binary: fakeLegacy, acpSupported: map[string]bool{fakeLegacy: false}}
+	tbFailNowIf(t, SupportsSteer(agyLegacy), "agy in legacy stream-json fallback must report SupportsSteer=false")
+	agyACP := &AgyHarness{binary: fakeACP, acpSupported: map[string]bool{fakeACP: true}}
+	tbFailNowIf(t, !SupportsSteer(agyACP), "agy with ACP supported must report SupportsSteer=true")
 }
 func TestPiHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()

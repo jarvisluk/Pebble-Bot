@@ -1891,6 +1891,8 @@ export const en: Record<string, string> = {
   sessionContextFallbackTtlSec: 'Fallback cache TTL (s)',
   sessionContextHint: 'Auto-rotation (after cache expiry) and pre-expiry warm compaction only trigger once context reaches the min token threshold. Set recent messages to 0 to start fresh without seeding.',
   sessionContextMinRotateTokens: 'Min tokens (rotate & warm compact)',
+  sessionContextPreExpiryWarmCompact: 'Pre-expiry warm compaction',
+  sessionContextPreExpiryWarmCompactDesc: 'Proactively compact long sessions right before the prompt cache expires while the cache is still warm.',
   sessionContextRecentMessages: 'Recent messages to carry',
   sessionContextRecentRangeErr: 'Recent messages must be an integer between 0 and 100.',
   sessionContextShowStats: 'Show context stats in chat',

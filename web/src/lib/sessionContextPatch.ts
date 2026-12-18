@@ -45,7 +45,7 @@ export function resolveSessionContextBaseline(
   return {
     scAutoRotate: sc?.autoRotate === true,
     scShowContextStats: sc?.showContextStats === true,
-    scPreExpiryWarmCompact: sc?.preExpiryWarmCompact !== false,
+    scPreExpiryWarmCompact: sc?.preExpiryWarmCompact === true,
     scRecentMessages:
       typeof sc?.recentMessages === 'number'
         ? String(sc.recentMessages)

@@ -110,6 +110,13 @@ test('buildSessionContextSettingsPatch emits only changed scalar fields', () => 
   });
 });
 
+test('resolveSessionContextBaseline defaults preExpiryWarmCompact to false to match backend', () => {
+  const empty = resolveSessionContextBaseline(undefined);
+  assert.equal(empty.scPreExpiryWarmCompact, false);
+  const enabled = resolveSessionContextBaseline({ preExpiryWarmCompact: true });
+  assert.equal(enabled.scPreExpiryWarmCompact, true);
+});
+
 test('buildSessionContextSettingsPatch validates only modified numeric fields', () => {
   const baseline = resolveSessionContextBaseline({
     recentMessages: 16,

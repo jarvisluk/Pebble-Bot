@@ -39,7 +39,13 @@ private struct ContextFillPopoverContent: View {
             Button {
                 showPopover = false
                 let targetBotId = botId
-                Task { _ = try? await hub.sendMessage(targetBotId, "/compact") }
+                Task {
+                    do {
+                        _ = try await hub.sendMessage(targetBotId, "/compact")
+                    } catch {
+                        hub.showToast(errText(error, hub.t("sendFailed")))
+                    }
+                }
             } label: {
                 Label(hub.t(isCompacting ? "ctxCompactingStatus" : "ctxCompactNow"), systemImage: "arrow.down.right.and.arrow.up.left")
                     .frame(maxWidth: .infinity)

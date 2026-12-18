@@ -130,7 +130,19 @@ func (h *AgyHarness) setOptionDescriptors(descs []ModelOptionDescriptor) {
 	h.optionsMu.Unlock()
 }
 func (h *AgyHarness) SupportsCompact() bool { return true }
-func (h *AgyHarness) SupportsSteer() bool   { return true }
+func (h *AgyHarness) SupportsSteer() bool {
+	if h == nil {
+		return false
+	}
+	bin := h.effectiveBinary()
+	h.acpProbeMu.Lock()
+	supported, cached := h.acpSupported[bin]
+	h.acpProbeMu.Unlock()
+	if cached && !supported {
+		return false
+	}
+	return true
+}
 func (h *AgyHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }

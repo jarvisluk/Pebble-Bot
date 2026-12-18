@@ -94,6 +94,17 @@ func drainSetupPipe(r io.Reader, onLine func(string)) {
 }
 func taskKey(target, kind string) string { return kind + ":" + target }
 func installCommandForTarget(target string) ([]string, error) {
+	return installCommandForTargetOS(target, runtime.GOOS)
+}
+
+func installCommandForTargetOS(target, goos string) ([]string, error) {
+	if goos == "windows" && isBashCurlAutoInstallTarget(target) {
+		info := harnessInstallMetaForOS(target, goos)
+		if info.URL != "" {
+			return nil, fmt.Errorf("auto-install is not supported on Windows for %q; install manually via %s", target, info.URL)
+		}
+		return nil, fmt.Errorf("auto-install is not supported on Windows for %q", target)
+	}
 	switch target {
 	case "opencode":
 		return []string{"bash", "-lc", "curl -fsSL https://opencode.ai/install | bash"}, nil
@@ -113,7 +124,7 @@ func installCommandForTarget(target string) ([]string, error) {
 		if npmPath, ok := findBinary("npm"); ok {
 			return []string{npmPath, "install", "-g", "@openai/codex"}, nil
 		}
-		if runtime.GOOS == "darwin" {
+		if goos == "darwin" {
 			if brewPath, ok := findBinary("brew"); ok {
 				return []string{brewPath, "install", "--cask", "codex"}, nil
 			}

@@ -1891,6 +1891,8 @@ export const zhCN: Record<string, string> = {
   sessionContextFallbackTtlSec: '兜底缓存时长（秒）',
   sessionContextHint: '仅当上下文达到最小触发 Token 数时，才会触发缓存过期自动轮转或到期前趁热压缩；将近期消息数设为 0 可不带入历史。',
   sessionContextMinRotateTokens: '最小轮转 / 热压缩 Token 数',
+  sessionContextPreExpiryWarmCompact: '缓存过期前主动热压缩',
+  sessionContextPreExpiryWarmCompactDesc: '在提示词缓存即将过期前，趁缓存仍热时主动压缩较长会话以降低下次冷启动成本。',
   sessionContextRecentMessages: '带入近期消息数',
   sessionContextRecentRangeErr: '近期消息数须为 0 到 100 之间的整数。',
   sessionContextShowStats: '在聊天中显示上下文与轮转状态',

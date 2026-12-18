@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -96,11 +97,27 @@ var harnessInstallMeta = map[string]HarnessInstallInfo{
 	"minimax":   {Binary: "mcode", Binaries: []string{"mcode", "minimax-code", "minimax"}, Command: "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash", URL: "https://github.com/MiniMax-AI/minimax-code", CanAutoInstall: true, RequiresLogin: true, Category: "advanced", Summary: "MiniMax Code ACP"},
 }
 
-func HarnessInstallMeta(kind string) HarnessInstallInfo {
+func isBashCurlAutoInstallTarget(kind string) bool {
+	switch kind {
+	case "opencode", "qoder", "claude", "grok", "kimi", "minimax":
+		return true
+	default:
+		return false
+	}
+}
+
+func harnessInstallMetaForOS(kind, goos string) HarnessInstallInfo {
 	if info, ok := harnessInstallMeta[kind]; ok {
+		if goos == "windows" && isBashCurlAutoInstallTarget(kind) {
+			info.CanAutoInstall = false
+		}
 		return info
 	}
 	return HarnessInstallInfo{Binary: kind, Category: "advanced"}
+}
+
+func HarnessInstallMeta(kind string) HarnessInstallInfo {
+	return harnessInstallMetaForOS(kind, runtime.GOOS)
 }
 func defaultExtraBinDirs() []string {
 	dirs, _ := defaultExtraBinDirsCached()
