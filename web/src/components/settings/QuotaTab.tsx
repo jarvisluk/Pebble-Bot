@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import type { HarnessQuota, HarnessQuotasResponse, NodeInfo, QuotaBucket, QuotaCreditBalance, ResolvedLang } from '../../types';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ClusterStatus, HarnessQuota, HarnessQuotasResponse, NodeInfo, QuotaBucket, QuotaCreditBalance, ResolvedLang } from '../../types';
 import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { formatClockTimeWithSeconds24, formatShortMonthDayTime24 } from '../../lib/theme';
@@ -9,6 +9,7 @@ interface QuotaTabProps {
   selfHostId?: string;
   selfDeviceName?: string;
   nodes: NodeInfo[];
+  clusterRefreshSeq?: number;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onOpenModels?: () => void;
@@ -350,9 +351,10 @@ const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, t }) => {
   );
 };
 
-export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDeviceName, nodes, lang, onToast, onOpenModels }) => {
+export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDeviceName, nodes, clusterRefreshSeq = 0, lang, onToast, onOpenModels }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [byNode, setByNode] = useState<Record<string, HarnessQuotasResponse>>(() => ({ ...readQuotaCache() }));
+  const [clusterStatus, setClusterStatus] = useState<ClusterStatus | null>(null);
   const [nodeErrors, setNodeErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -360,30 +362,70 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
   const [hoveredBucket, setHoveredBucket] = useState<string | null>(null);
   const [pinnedBuckets, setPinnedBuckets] = useState<Record<string, boolean>>({});
 
-  const machines = useMemo<QuotaMachineTarget[]>(() => {
-    const byId = new Map<string, QuotaMachineTarget>();
-    for (const n of nodes) {
-      if (!n.connected || !n.id) continue;
-      const key = n.id.toLowerCase();
-      if (byId.has(key)) continue;
-      byId.set(key, {
-        peerId: n.id,
-        name: n.name || byNode[n.id]?.peerName || n.id,
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    void api<ClusterStatus>('/api/cluster/status')
+      .then((st) => {
+        if (!cancelled) setClusterStatus(st);
+      })
+      .catch(() => {
+        // ignore cluster status probe failures; fallback to nodes + selfHostId
       });
-    }
-    if (selfHostId && !byId.has(selfHostId.toLowerCase())) {
-      const selfNode = nodes.find((n) => n.id.toLowerCase() === selfHostId.toLowerCase());
-      byId.set(selfHostId.toLowerCase(), {
-        peerId: selfHostId,
-        name: selfNode?.name || selfDeviceName || byNode[selfHostId]?.peerName || selfHostId,
-      });
-    }
-    return Array.from(byId.values()).sort((a, b) => (a.name || a.peerId).localeCompare(b.name || b.peerId));
-  }, [nodes, selfHostId, selfDeviceName, byNode]);
+    return () => {
+      cancelled = true;
+    };
+  }, [active, clusterRefreshSeq]);
+
+  const buildMachines = useCallback(
+    (cs: ClusterStatus | null): QuotaMachineTarget[] => {
+      const byId = new Map<string, QuotaMachineTarget>();
+      const appendTarget = (rawId: string | undefined, rawName: string | undefined) => {
+        const id = (rawId || '').trim();
+        if (!id) return;
+        const key = id.toLowerCase();
+        if (byId.has(key)) return;
+        const name = (rawName || '').trim() || byNode[id]?.peerName || id;
+        byId.set(key, { peerId: id, name });
+      };
+      for (const peer of cs?.peers || []) {
+        if (!peer.online || peer.isClientDevice || peer.scheduleMode === 'client_only') continue;
+        appendTarget(peer.id, peer.name);
+      }
+      for (const host of cs?.hosts || []) {
+        if (!host.online || host.priorityTier === 'client_only') continue;
+        appendTarget(host.hostId, host.name);
+      }
+      for (const n of nodes) {
+        if (!n.connected || !n.id) continue;
+        appendTarget(n.id, n.name);
+      }
+      if (selfHostId && !byId.has(selfHostId.toLowerCase())) {
+        const selfHost = cs?.hosts?.find((h) => h.hostId.toLowerCase() === selfHostId.toLowerCase());
+        const selfPeer = cs?.peers?.find((p) => p.id.toLowerCase() === selfHostId.toLowerCase());
+        const selfNode = nodes.find((n) => n.id.toLowerCase() === selfHostId.toLowerCase());
+        appendTarget(selfHostId, selfHost?.name || selfPeer?.name || selfNode?.name || selfDeviceName || byNode[selfHostId]?.peerName || selfHostId);
+      }
+      return Array.from(byId.values()).sort((a, b) => (a.name || a.peerId).localeCompare(b.name || b.peerId));
+    },
+    [nodes, selfHostId, selfDeviceName, byNode],
+  );
+
+  const machines = useMemo<QuotaMachineTarget[]>(() => buildMachines(clusterStatus), [buildMachines, clusterStatus]);
 
   const loadAll = useCallback(async (fresh = false) => {
-    if (machines.length === 0) return;
-    const hasAnyCached = machines.some((m) => Boolean(readQuotaCache()[m.peerId]));
+    let effectiveCluster = clusterStatus;
+    if (fresh) {
+      try {
+        effectiveCluster = await api<ClusterStatus>('/api/cluster/status');
+        setClusterStatus(effectiveCluster);
+      } catch {
+        // keep last known clusterStatus
+      }
+    }
+    const targets = buildMachines(effectiveCluster);
+    if (targets.length === 0) return;
+    const hasAnyCached = targets.some((m) => Boolean(readQuotaCache()[m.peerId]));
     if (fresh) {
       setRefreshing(true);
     } else if (!hasAnyCached) {
@@ -391,7 +433,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
     }
     try {
       const results = await Promise.allSettled(
-        machines.map(async (m) => {
+        targets.map(async (m) => {
           const params = new URLSearchParams();
           if (fresh) params.set('fresh', '1');
           params.set('peerId', m.peerId);
@@ -404,7 +446,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
       let firstErr = '';
       for (let i = 0; i < results.length; i += 1) {
         const res = results[i];
-        const m = machines[i];
+        const m = targets[i];
         if (res.status === 'fulfilled') {
           nextCache[m.peerId] = res.value.resp;
         } else {
@@ -425,12 +467,16 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
       setLoading(false);
       setRefreshing(false);
     }
-  }, [machines, onToast]);
+  }, [buildMachines, clusterStatus, onToast]);
+
+  const machinesSig = useMemo(() => machines.map((m) => m.peerId).join(','), [machines]);
+  const loadAllRef = useRef(loadAll);
+  loadAllRef.current = loadAll;
 
   useEffect(() => {
-    if (!active) return;
-    void loadAll(false);
-  }, [active, loadAll]);
+    if (!active || !machinesSig) return;
+    void loadAllRef.current(false);
+  }, [active, machinesSig]);
 
   const latestFetchedAt = useMemo(() => {
     let best = '';

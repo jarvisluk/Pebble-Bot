@@ -126,40 +126,58 @@ fun QuotaSettingsTab(
     var refreshing by remember { mutableStateOf(false) }
 
     val selfId = store.effectiveSelfHostId
-    val machines = remember(store.nodes, store.clusterStatus, store.settings?.node, selfId, byNode) {
+    fun resolveMachines(): List<QuotaMachineTarget> {
         val byPeer = LinkedHashMap<String, QuotaMachineTarget>()
+        fun appendTarget(rawId: String, rawName: String?) {
+            val id = rawId.trim()
+            if (id.isEmpty()) return
+            val key = id.lowercase(Locale.US)
+            if (byPeer.containsKey(key)) return
+            val cleanName = rawName?.trim()?.ifBlank { null }
+                ?: byNode[id]?.peerName?.trim()?.ifBlank { null }
+                ?: id
+            byPeer[key] = QuotaMachineTarget(peerId = id, name = cleanName)
+        }
+        store.clusterStatus?.peers.orEmpty()
+            .filter { it.online && it.isClientDevice != true && it.scheduleMode != "client_only" && it.id.isNotBlank() }
+            .forEach { peer -> appendTarget(peer.id, peer.name) }
+        store.clusterStatus?.hosts.orEmpty()
+            .filter { it.online && it.priorityTier != "client_only" && it.hostId.isNotBlank() }
+            .forEach { host -> appendTarget(host.hostId, host.name) }
         store.nodes
             .filter { it.connected == true && it.id.isNotBlank() }
-            .forEach { node ->
-                byPeer[node.id] = QuotaMachineTarget(
-                    peerId = node.id,
-                    name = node.name?.ifBlank { null }
-                        ?: byNode[node.id]?.peerName?.ifBlank { null }
-                        ?: node.id,
-                )
-            }
-        if (selfId.isNotEmpty() && !byPeer.containsKey(selfId)) {
-            val selfName = store.effectiveSelfDeviceName.ifBlank { null }
+            .forEach { node -> appendTarget(node.id, node.name) }
+        if (selfId.isNotEmpty() && !byPeer.containsKey(selfId.lowercase(Locale.US))) {
+            val selfName = store.clusterStatus?.hosts.orEmpty()
+                .firstOrNull { it.hostId.equals(selfId, ignoreCase = true) }?.name?.ifBlank { null }
+                ?: store.clusterStatus?.peers.orEmpty()
+                    .firstOrNull { it.id.equals(selfId, ignoreCase = true) }?.name?.ifBlank { null }
+                ?: store.effectiveSelfDeviceName.ifBlank { null }
                 ?: byNode[selfId]?.peerName?.ifBlank { null }
                 ?: selfId
-            byPeer[selfId] = QuotaMachineTarget(
-                peerId = selfId,
-                name = selfName,
-            )
+            appendTarget(selfId, selfName)
         }
-        byPeer.values.sortedBy { it.name.lowercase(Locale.US) }
+        return byPeer.values.sortedBy { it.name.lowercase(Locale.US) }
+    }
+
+    val machines = remember(store.nodes, store.clusterStatus, store.settings?.node, selfId, byNode) {
+        resolveMachines()
     }
 
     val nodesSig = remember(machines) { machines.joinToString(",") { it.peerId } }
 
     suspend fun loadAll(fresh: Boolean) {
         if (!store.isConnected) return
-        val hasAnyCached = machines.any { byNode.containsKey(it.peerId) }
+        if (fresh || store.clusterStatus == null) {
+            runCatching { store.fetchClusterStatus() }
+        }
+        val targets = resolveMachines()
+        val hasAnyCached = targets.any { byNode.containsKey(it.peerId) }
         if (fresh) refreshing = true else if (!hasAnyCached) loading = true
         onError("")
         try {
             val results = coroutineScope {
-                machines.map { m ->
+                targets.map { m ->
                     async {
                         m.peerId to runCatching {
                             store.loadHarnessQuotas(fresh = fresh, peerId = m.peerId)

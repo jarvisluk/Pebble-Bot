@@ -83,22 +83,35 @@ struct SettingsQuotaTab: View {
     private var machines: [QuotaMachineTarget] {
         var list: [QuotaMachineTarget] = []
         var seen: Set<String> = []
+        func appendTarget(id rawId: String, name rawName: String?) {
+            let trimmedId = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedId.isEmpty else { return }
+            guard seen.insert(trimmedId.lowercased()).inserted else { return }
+            let cleanName = (rawName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = (byNode[trimmedId]?.peerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = !cleanName.isEmpty ? cleanName : (!fallbackName.isEmpty ? fallbackName : trimmedId)
+            list.append(QuotaMachineTarget(peerId: trimmedId, name: title))
+        }
+        for peer in hub.clusterStatus?.peers ?? [] where peer.online && peer.isClientDevice != true && peer.scheduleMode != "client_only" {
+            appendTarget(id: peer.id, name: peer.name)
+        }
+        for host in hub.clusterStatus?.hosts ?? [] where host.online && host.priorityTier != "client_only" {
+            appendTarget(id: host.hostId, name: host.name)
+        }
         for node in hub.nodes where node.connected == true {
-            guard seen.insert(node.id).inserted else { continue }
-            let rawName = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let fallbackName = (byNode[node.id]?.peerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = !rawName.isEmpty ? rawName : (!fallbackName.isEmpty ? fallbackName : node.id)
-            list.append(QuotaMachineTarget(peerId: node.id, name: title))
+            appendTarget(id: node.id, name: node.name)
         }
         let selfId = (hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !selfId.isEmpty && !seen.contains(selfId) {
+        if !selfId.isEmpty && !seen.contains(selfId.lowercased()) {
             let selfName: String = {
-                if let n = hub.nodes.first(where: { $0.id == selfId })?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+                if let h = hub.clusterStatus?.hosts.first(where: { $0.hostId.caseInsensitiveCompare(selfId) == .orderedSame })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { return h }
+                if let p = hub.clusterStatus?.peers?.first(where: { $0.id.caseInsensitiveCompare(selfId) == .orderedSame })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return p }
+                if let n = hub.nodes.first(where: { $0.id.caseInsensitiveCompare(selfId) == .orderedSame })?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
                 if let pn = byNode[selfId]?.peerName?.trimmingCharacters(in: .whitespacesAndNewlines), !pn.isEmpty { return pn }
                 let resolved = hub.selfDeviceDisplayName
                 return resolved.isEmpty ? selfId : resolved
             }()
-            list.append(QuotaMachineTarget(peerId: selfId, name: selfName))
+            appendTarget(id: selfId, name: selfName)
         }
         return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -182,6 +195,9 @@ struct SettingsQuotaTab: View {
             if !hydratedCache {
                 byNode = hub.cachedHarnessQuotas()
                 hydratedCache = true
+            }
+            if hub.isConnected && hub.clusterStatus == nil {
+                _ = try? await hub.fetchClusterStatus()
             }
             await loadAll(fresh: false)
         }
@@ -775,6 +791,9 @@ struct SettingsQuotaTab: View {
 
     private func loadAll(fresh: Bool) async {
         guard hub.isConnected else { return }
+        if fresh || hub.clusterStatus == nil {
+            _ = try? await hub.fetchClusterStatus()
+        }
         let targets = machines
         let hasAnyCached = targets.contains { byNode[$0.peerId] != nil }
         if fresh {
