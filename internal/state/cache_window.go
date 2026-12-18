@@ -100,35 +100,44 @@ func (s *Store) ListCacheWindowProfiles() ([]CacheWindowProfile, error) {
 	copy(out, snap.list)
 	return out, nil
 }
+const cacheWindowProfileUpsertSQL = `
+	INSERT INTO cache_window_profiles(
+		profile_key, harness, provider, model, status,
+		lower_bound_sec, upper_bound_sec, estimated_ttl_sec,
+		confidence, sample_count, last_probed_at, last_observed_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(profile_key) DO UPDATE SET
+		harness = excluded.harness,
+		provider = excluded.provider,
+		model = excluded.model,
+		status = excluded.status,
+		lower_bound_sec = excluded.lower_bound_sec,
+		upper_bound_sec = excluded.upper_bound_sec,
+		estimated_ttl_sec = excluded.estimated_ttl_sec,
+		confidence = excluded.confidence,
+		sample_count = excluded.sample_count,
+		last_probed_at = excluded.last_probed_at,
+		last_observed_at = excluded.last_observed_at,
+		updated_at = excluded.updated_at
+`
+
 func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
 	if p.ProfileKey = strings.TrimSpace(p.ProfileKey); p.ProfileKey == "" {
 		return errors.New("profileKey is required")
 	}
 	zzIf(strings.TrimSpace(p.Status) == "", func() { p.Status = "unknown" })
 	zzIf(strings.TrimSpace(p.UpdatedAt) == "", func() { p.UpdatedAt = time.Now().UTC().Format(time.RFC3339) })
-	_, err := s.db.Exec(
-		`
-		INSERT INTO cache_window_profiles(
-			profile_key, harness, provider, model, status,
-			lower_bound_sec, upper_bound_sec, estimated_ttl_sec,
-			confidence, sample_count, last_probed_at, last_observed_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(profile_key) DO UPDATE SET
-			harness = excluded.harness,
-			provider = excluded.provider,
-			model = excluded.model,
-			status = excluded.status,
-			lower_bound_sec = excluded.lower_bound_sec,
-			upper_bound_sec = excluded.upper_bound_sec,
-			estimated_ttl_sec = excluded.estimated_ttl_sec,
-			confidence = excluded.confidence,
-			sample_count = excluded.sample_count,
-			last_probed_at = excluded.last_probed_at,
-			last_observed_at = excluded.last_observed_at,
-			updated_at = excluded.updated_at
-	`,
-		p.ProfileKey, p.Harness, p.Provider, p.Model, p.Status, p.LowerBoundSec, p.UpperBoundSec, p.EstimatedTTLSec, p.Confidence, p.SampleCount, p.LastProbedAt, p.LastObservedAt, p.UpdatedAt,
-	)
+	var err error
+	if s.stmtUpsertCacheWindowProfile != nil {
+		_, err = s.stmtUpsertCacheWindowProfile.Exec(
+			p.ProfileKey, p.Harness, p.Provider, p.Model, p.Status, p.LowerBoundSec, p.UpperBoundSec, p.EstimatedTTLSec, p.Confidence, p.SampleCount, p.LastProbedAt, p.LastObservedAt, p.UpdatedAt,
+		)
+	} else {
+		_, err = s.db.Exec(
+			cacheWindowProfileUpsertSQL,
+			p.ProfileKey, p.Harness, p.Provider, p.Model, p.Status, p.LowerBoundSec, p.UpperBoundSec, p.EstimatedTTLSec, p.Confidence, p.SampleCount, p.LastProbedAt, p.LastObservedAt, p.UpdatedAt,
+		)
+	}
 	if err == nil {
 		s.cacheWindowProfilesCache.bump()
 	}

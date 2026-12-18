@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -24,9 +23,57 @@ import (
 )
 
 var (
-	ErrSessionNotFound   = errors.New("session not found")
-	legacyResetSessionRe = regexp.MustCompile(`(?:旧 Session:|previous:)\s*([^\s）)]+)`) // i18n:allow-cjk
+	ErrSessionNotFound = errors.New("session not found")
 )
+
+// extractLegacyResetSessionID matches `(?:旧 Session:|previous:)\s*([^\s）)]+)`
+// without regexp overhead.
+func extractLegacyResetSessionID(text string) string {
+	const (
+		cjkPrefix = "旧 Session:" // i18n:allow-cjk
+		enPrefix  = "previous:"
+	)
+	idxCJK := strings.Index(text, cjkPrefix)
+	idxEN := strings.Index(text, enPrefix)
+	start := -1
+	switch {
+	case idxCJK >= 0 && (idxEN < 0 || idxCJK < idxEN):
+		start = idxCJK + len(cjkPrefix)
+	case idxEN >= 0:
+		start = idxEN + len(enPrefix)
+	default:
+		return ""
+	}
+	i := start
+	for i < len(text) {
+		c := text[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			i++
+			continue
+		}
+		break
+	}
+	valStart := i
+	for i < len(text) {
+		c := text[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || c == ')' {
+			break
+		}
+		if c >= utf8.RuneSelf {
+			r, sz := utf8.DecodeRuneInString(text[i:])
+			if r == '）' { // i18n:allow-cjk
+				break
+			}
+			i += sz
+			continue
+		}
+		i++
+	}
+	if i == valStart {
+		return ""
+	}
+	return text[valStart:i]
+}
 
 const defaultRecallMaxChars = 2000
 const schemaSQL = `
@@ -1415,8 +1462,8 @@ func splitLegacySegments(msgs []ChatMessage) []legacySegment {
 	for _, m := range msgs {
 		msgRuntime, isReset := strings.TrimSpace(m.SessionID), m.Role == "system" && (strings.HasPrefix(m.Text, "Session reset") || strings.HasPrefix(m.Text, "Session 已重置")) // i18n:allow-cjk
 		if isReset && msgRuntime == "" {
-			if match := legacyResetSessionRe.FindStringSubmatch(m.Text); len(match) == 2 {
-				msgRuntime = strings.TrimSpace(match[1])
+			if extracted := extractLegacyResetSessionID(m.Text); extracted != "" {
+				msgRuntime = strings.TrimSpace(extracted)
 			}
 		}
 		if msgRuntime != "" && curRuntime != "" && msgRuntime != curRuntime {

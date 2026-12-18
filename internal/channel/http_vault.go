@@ -23,7 +23,12 @@ func requireVaultOwnerPrincipal(w http.ResponseWriter, r *http.Request) bool {
 	}
 	return true
 }
-var mirroredVaultTokenPaths sync.Map
+var (
+	mirroredVaultTokenPaths sync.Map
+	syncVaultPostBufPool    = sync.Pool{
+		New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
+	}
+)
 
 func (s *HTTPServer) ensureVault() (*vault.Service, error) {
 	if s == nil || s.hub == nil {
@@ -462,8 +467,32 @@ func (s *HTTPServer) handleSyncVaultPost(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
 	}
+	buf := syncVaultPostBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 512<<10 {
+			buf.Reset()
+			syncVaultPostBufPool.Put(buf)
+		}
+	}()
+	if r.ContentLength > 0 && r.ContentLength <= 16<<20 {
+		buf.Grow(int(r.ContentLength))
+	}
+	clearDeadline := setBodyReadDeadline(w, syncVaultBodyTimeout)
+	_, readErr := buf.ReadFrom(http.MaxBytesReader(w, r.Body, 16<<20))
+	if readErr != nil {
+		w.Header().Set("Connection", "close")
+		if isReadTimeoutErr(readErr) {
+			writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "vault sync body read timeout"})
+			return
+		}
+		clearDeadline()
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	clearDeadline()
 	var incoming vault.SyncBundle
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&incoming); err != nil {
+	if err := json.Unmarshal(buf.Bytes(), &incoming); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}

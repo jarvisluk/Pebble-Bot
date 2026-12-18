@@ -14,8 +14,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -87,11 +89,43 @@ const (
 )
 
 var (
-	portableUnchangedJSON = []byte("{\"ok\":true,\"changed\":false}\n")
-	portablePostBufPool   = sync.Pool{
+	portableUnchangedJSON      = []byte("{\"ok\":true,\"changed\":false}\n")
+	portablePostBufPool        = sync.Pool{
 		New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
 	}
+	syncPortableBodyTimeout    = 15 * time.Second
+	syncLiveBodyTimeout        = 10 * time.Second
+	syncVaultBodyTimeout       = 20 * time.Second
+	syncFilePutBodyTimeout     = 30 * time.Second
 )
+
+// setBodyReadDeadline bounds request body reads on non-streaming endpoints so
+// stalled peer/mesh/Tailscale uploads fail fast instead of hanging for minutes
+// until OS TCP timeouts expire. The returned cleanup resets the deadline so
+// HTTP/1.1 keep-alive connections remain healthy.
+func setBodyReadDeadline(w http.ResponseWriter, timeout time.Duration) func() {
+	if w == nil || timeout <= 0 {
+		return func() {}
+	}
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return func() {}
+	}
+	return func() {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
+}
+
+func isReadTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
 
 type portableExportCacheEntry struct {
 	snap       syncer.PortableExportSnapshot
@@ -474,10 +508,19 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 	if r.ContentLength > 0 && r.ContentLength <= maxPortablePostBytes {
 		buf.Grow(int(r.ContentLength))
 	}
-	if _, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, maxPortablePostBytes)); err != nil {
+	clearDeadline := setBodyReadDeadline(w, syncPortableBodyTimeout)
+	_, readErr := buf.ReadFrom(http.MaxBytesReader(w, r.Body, maxPortablePostBytes))
+	if readErr != nil {
+		w.Header().Set("Connection", "close")
+		if isReadTimeoutErr(readErr) {
+			writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "portable bundle body read timeout"})
+			return
+		}
+		clearDeadline()
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid portable bundle body"})
 		return
 	}
+	clearDeadline()
 	rawBody := buf.Bytes()
 	payloadHash := fnv64aBytes(rawBody)
 	if s.hub.IsUnchangedPortablePayloadHash(payloadHash) {
@@ -690,18 +733,27 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength > 0 && r.ContentLength <= syncer.MaxSyncFileSize {
 			buf.Grow(int(r.ContentLength))
 		}
+		clearDeadline := setBodyReadDeadline(w, syncFilePutBodyTimeout)
 		bufPtr := syncFileCopyBufPool.Get().(*[]byte)
 		_, rErr := io.CopyBuffer(&buf, io.TeeReader(io.LimitReader(limited, syncer.MaxSyncFileSize+1), hasher), *bufPtr)
 		syncFileCopyBufPool.Put(bufPtr)
 		if rErr != nil {
+			w.Header().Set("Connection", "close")
 			var maxErr *http.MaxBytesError
 			if errors.As(rErr, &maxErr) {
+				clearDeadline()
 				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds max sync size"})
 				return
 			}
+			if isReadTimeoutErr(rErr) {
+				writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "sync file body read timeout"})
+				return
+			}
+			clearDeadline()
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": rErr.Error()})
 			return
 		}
+		clearDeadline()
 		data = buf.Bytes()
 		if len(data) > syncer.MaxSyncFileSize {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds max sync size"})

@@ -81,6 +81,38 @@ func getHarnessBindingQuery(q sqlRowQuerier, ownerKind, ownerID, harness string)
 	}
 	return b, true, nil
 }
+const harnessBindingUpsertSQL = `
+	INSERT INTO harness_bindings(
+		owner_kind, owner_id, harness, runtime_session_id,
+		last_synced_seq, last_provider, last_model,
+		last_context_tokens, last_context_window_tokens,
+		last_cache_touch_at, last_cache_ttl_sec,
+		host_id, injected_project_target, injected_project_digest, injected_projects_digest,
+		last_cold_reason, last_compact_turn, last_compact_at, last_compact_after_tokens,
+		compact_failures, compact_low_gain, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(owner_kind, owner_id, harness) DO UPDATE SET
+		runtime_session_id         = excluded.runtime_session_id,
+		last_synced_seq            = excluded.last_synced_seq,
+		last_provider              = excluded.last_provider,
+		last_model                 = excluded.last_model,
+		last_context_tokens        = excluded.last_context_tokens,
+		last_context_window_tokens = excluded.last_context_window_tokens,
+		last_cache_touch_at        = excluded.last_cache_touch_at,
+		last_cache_ttl_sec         = excluded.last_cache_ttl_sec,
+		host_id                    = excluded.host_id,
+		injected_project_target    = excluded.injected_project_target,
+		injected_project_digest    = excluded.injected_project_digest,
+		injected_projects_digest   = excluded.injected_projects_digest,
+		last_cold_reason           = excluded.last_cold_reason,
+		last_compact_turn          = excluded.last_compact_turn,
+		last_compact_at            = excluded.last_compact_at,
+		last_compact_after_tokens  = excluded.last_compact_after_tokens,
+		compact_failures           = excluded.compact_failures,
+		compact_low_gain           = excluded.compact_low_gain,
+		updated_at                 = excluded.updated_at
+`
+
 func (s *Store) GetHarnessBinding(ownerKind, ownerID, harness string) (HarnessBinding, bool, error) {
 	if s == nil || s.reader() == nil {
 		return HarnessBinding{}, false, nil
@@ -94,7 +126,21 @@ func (s *Store) GetHarnessBinding(ownerKind, ownerID, harness string) (HarnessBi
 	if hit {
 		return cached.val, cached.ok, nil
 	}
-	b, ok, err := getHarnessBindingQuery(s.reader(), ownerKind, ownerID, harness)
+	var (
+		b   HarnessBinding
+		ok  bool
+		err error
+	)
+	if s.stmtGetHarnessBinding != nil {
+		b, err = scanHarnessBinding(s.stmtGetHarnessBinding.QueryRow(ownerKind, ownerID, harness))
+		if errors.Is(err, sql.ErrNoRows) {
+			b, ok, err = HarnessBinding{}, false, nil
+		} else if err == nil {
+			ok = true
+		}
+	} else {
+		b, ok, err = getHarnessBindingQuery(s.reader(), ownerKind, ownerID, harness)
+	}
 	if err != nil {
 		return HarnessBinding{}, false, err
 	}
@@ -114,37 +160,7 @@ func upsertHarnessBindingExec(exec sqlExecutor, b HarnessBinding) error {
 		return err
 	}
 	_, err = exec.Exec(
-		`
-		INSERT INTO harness_bindings(
-			owner_kind, owner_id, harness, runtime_session_id,
-			last_synced_seq, last_provider, last_model,
-			last_context_tokens, last_context_window_tokens,
-			last_cache_touch_at, last_cache_ttl_sec,
-			host_id, injected_project_target, injected_project_digest, injected_projects_digest,
-			last_cold_reason, last_compact_turn, last_compact_at, last_compact_after_tokens,
-			compact_failures, compact_low_gain, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(owner_kind, owner_id, harness) DO UPDATE SET
-			runtime_session_id         = excluded.runtime_session_id,
-			last_synced_seq            = excluded.last_synced_seq,
-			last_provider              = excluded.last_provider,
-			last_model                 = excluded.last_model,
-			last_context_tokens        = excluded.last_context_tokens,
-			last_context_window_tokens = excluded.last_context_window_tokens,
-			last_cache_touch_at        = excluded.last_cache_touch_at,
-			last_cache_ttl_sec         = excluded.last_cache_ttl_sec,
-			host_id                    = excluded.host_id,
-			injected_project_target    = excluded.injected_project_target,
-			injected_project_digest    = excluded.injected_project_digest,
-			injected_projects_digest   = excluded.injected_projects_digest,
-			last_cold_reason           = excluded.last_cold_reason,
-			last_compact_turn          = excluded.last_compact_turn,
-			last_compact_at            = excluded.last_compact_at,
-			last_compact_after_tokens  = excluded.last_compact_after_tokens,
-			compact_failures           = excluded.compact_failures,
-			compact_low_gain           = excluded.compact_low_gain,
-			updated_at                 = excluded.updated_at
-	`,
+		harnessBindingUpsertSQL,
 		b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID,
 		b.LastSyncedSeq, b.LastProvider, b.LastModel,
 		b.LastContextTokens, b.LastContextWindowTokens,
@@ -162,7 +178,24 @@ func (s *Store) UpsertHarnessBinding(b HarnessBinding) error {
 	if strings.TrimSpace(b.HostID) == "" {
 		b.HostID = s.HostID()
 	}
-	err := upsertHarnessBindingExec(s.db, b)
+	var err error
+	if s.stmtUpsertHarnessBinding != nil {
+		b, err = normalizeHarnessBinding(b)
+		if err != nil {
+			return err
+		}
+		_, err = s.stmtUpsertHarnessBinding.Exec(
+			b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID,
+			b.LastSyncedSeq, b.LastProvider, b.LastModel,
+			b.LastContextTokens, b.LastContextWindowTokens,
+			b.LastCacheTouchAt, b.LastCacheTTLSec,
+			b.HostID, b.InjectedProjectTarget, b.InjectedProjectDigest, b.InjectedProjectsDigest,
+			string(b.LastColdReason), b.LastCompactTurn, b.LastCompactAt, b.LastCompactAfterTokens,
+			b.CompactFailures, b.CompactLowGain, b.UpdatedAt,
+		)
+	} else {
+		err = upsertHarnessBindingExec(s.db, b)
+	}
 	if err == nil {
 		s.bindingCache.bump()
 	}

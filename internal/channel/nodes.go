@@ -18,16 +18,36 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
 )
 
-var (
-	ephemeralBotSessionHexRe = regexp.MustCompile(`^[0-9a-f]{6,32}$`)
-	ephemeralTaskSessionIDRe = regexp.MustCompile(`^task-[a-zA-Z0-9._-]+$`)
-)
+func isEphemeralBotSessionHex(s string) bool {
+	if len(s) < 6 || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isEphemeralTaskSessionID(s string) bool {
+	if len(s) <= 5 || !strings.HasPrefix(s, "task-") {
+		return false
+	}
+	for i := 5; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 func sanitizeBrowserTaskSegment(id string) string {
 	var b strings.Builder
@@ -58,10 +78,10 @@ func isAllowedScopedEphemeralBrowserSession(botID, taskID, raw string) bool {
 	if botID = strings.TrimSpace(botID); botID != "" {
 		prefix := "bot-" + botID + "-"
 		if strings.HasPrefix(sess, prefix) {
-			return ephemeralBotSessionHexRe.MatchString(sess[len(prefix):])
+			return isEphemeralBotSessionHex(sess[len(prefix):])
 		}
 	}
-	if ephemeralTaskSessionIDRe.MatchString(sess) {
+	if isEphemeralTaskSessionID(sess) {
 		if tid := strings.TrimSpace(taskID); tid != "" {
 			return sess == "task-"+tid || sess == "task-"+sanitizeBrowserTaskSegment(tid)
 		}

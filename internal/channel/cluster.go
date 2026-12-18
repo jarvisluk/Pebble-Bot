@@ -29,8 +29,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1818,8 +1818,8 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 		s.persistManifestLocked(m)
 		return m, nil
 	}
-	if reflect.DeepEqual(cur.Hosts, nextHosts) &&
-		reflect.DeepEqual(cur.RevokedHostIDs, nextRevoked) &&
+	if manifestHostsEqual(cur.Hosts, nextHosts) &&
+		slices.Equal(cur.RevokedHostIDs, nextRevoked) &&
 		strings.TrimSpace(cur.Signature) != "" {
 		s.manifestState = &cur
 		s.rebuildManifestTrustSnapshotLocked(&cur)
@@ -1835,6 +1835,24 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 	}
 	s.persistManifestLocked(next)
 	return next, nil
+}
+func manifestHostsEqual(a, b []cluster.ManifestHost) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].HostID != b[i].HostID ||
+			a[i].Name != b[i].Name ||
+			a[i].OS != b[i].OS ||
+			a[i].Arch != b[i].Arch ||
+			a[i].Priority != b[i].Priority ||
+			a[i].URL != b[i].URL ||
+			a[i].PubKey != b[i].PubKey ||
+			!slices.Equal(a[i].Addresses, b[i].Addresses) {
+			return false
+		}
+	}
+	return true
 }
 func (s *HTTPServer) persistManifestLocked(m cluster.ClusterManifest) {
 	cp := m

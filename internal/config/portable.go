@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"maps"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -157,18 +156,33 @@ func sanitizePortableStringList(in []string, valid func(string) bool, maxLen int
 	if len(in) == 0 {
 		return nil
 	}
-	seen, out := make(map[string]struct{}, len(in)), make([]string, 0, len(in))
-	for _, raw := range in {
-		v := strings.TrimSpace(raw)
-		if v == "" || !valid(v) {
-			continue
+	out := make([]string, 0, len(in))
+	if len(in) <= 8 {
+		// Small-slice fast path: linear dedup avoids heap-allocating a map.
+		for _, raw := range in {
+			v := strings.TrimSpace(raw)
+			if v == "" || !valid(v) || slices.Contains(out, v) {
+				continue
+			}
+			out = append(out, v)
+			if maxLen > 0 && len(out) >= maxLen {
+				break
+			}
 		}
-		if _, dup := seen[v]; dup {
-			continue
-		}
-		seen[v], out = struct{}{}, append(out, v)
-		if maxLen > 0 && len(out) >= maxLen {
-			break
+	} else {
+		seen := make(map[string]struct{}, len(in))
+		for _, raw := range in {
+			v := strings.TrimSpace(raw)
+			if v == "" || !valid(v) {
+				continue
+			}
+			if _, dup := seen[v]; dup {
+				continue
+			}
+			seen[v], out = struct{}{}, append(out, v)
+			if maxLen > 0 && len(out) >= maxLen {
+				break
+			}
 		}
 	}
 	if len(out) == 0 {
@@ -221,6 +235,175 @@ func boolPtrEqual(a, b *bool) bool {
 		return a == b
 	}
 	return *a == *b
+}
+func intPtrEqual(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+func memoryDreamEqual(a, b *MemoryDreamConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return boolPtrEqual(a.Enabled, b.Enabled) &&
+		a.DailyAt == b.DailyAt &&
+		a.Model == b.Model &&
+		a.MinNewMessages == b.MinNewMessages
+}
+func memoryEmbedEqual(a, b *MemoryEmbedConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+func memoryConfigEqual(a, b *MemoryConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return boolPtrEqual(a.Enabled, b.Enabled) &&
+		a.Coexistence == b.Coexistence &&
+		a.SnapshotMaxChars == b.SnapshotMaxChars &&
+		boolPtrEqual(a.DisableClaudeAutoMemory, b.DisableClaudeAutoMemory) &&
+		memoryDreamEqual(a.Dream, b.Dream) &&
+		memoryEmbedEqual(a.Embedding, b.Embedding) &&
+		a.UpdatedAt == b.UpdatedAt
+}
+func sessionContextEqual(a, b *SessionContextConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if !boolPtrEqual(a.AutoRotate, b.AutoRotate) ||
+		a.ClearHarnessAutoRotate != b.ClearHarnessAutoRotate ||
+		!boolPtrEqual(a.PreExpiryWarmCompact, b.PreExpiryWarmCompact) ||
+		!intPtrEqual(a.RecentMessages, b.RecentMessages) ||
+		a.MinRotateTokens != b.MinRotateTokens ||
+		a.SeedMaxChars != b.SeedMaxChars ||
+		a.FallbackTTLSec != b.FallbackTTLSec ||
+		a.ClearHarnessDefaultTTL != b.ClearHarnessDefaultTTL ||
+		!boolPtrEqual(a.ShowContextStats, b.ShowContextStats) ||
+		a.ContextWindowTokens != b.ContextWindowTokens ||
+		a.ClearContextWindow != b.ClearContextWindow ||
+		a.AutoCompactThresholdPct != b.AutoCompactThresholdPct ||
+		a.CompactionMode != b.CompactionMode ||
+		a.MinCompactGrowthTokens != b.MinCompactGrowthTokens ||
+		a.SoftCompactThresholdPct != b.SoftCompactThresholdPct ||
+		a.IdleCompactGraceSec != b.IdleCompactGraceSec ||
+		a.UpdatedAt != b.UpdatedAt {
+		return false
+	}
+	if !slices.Equal(a.PreExpiryWarmHarnesses, b.PreExpiryWarmHarnesses) {
+		return false
+	}
+	if (a.HarnessAutoRotate == nil) != (b.HarnessAutoRotate == nil) || !maps.Equal(a.HarnessAutoRotate, b.HarnessAutoRotate) {
+		return false
+	}
+	if (a.HarnessDefaultTTLSec == nil) != (b.HarnessDefaultTTLSec == nil) || !maps.Equal(a.HarnessDefaultTTLSec, b.HarnessDefaultTTLSec) {
+		return false
+	}
+	return true
+}
+func customHarnessesEqual(a, b []CustomHarnessConfig) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Label != b[i].Label ||
+			a[i].Command != b[i].Command ||
+			a[i].ConfigDirFlag != b[i].ConfigDirFlag ||
+			a[i].ConfigDir != b[i].ConfigDir ||
+			a[i].Summary != b[i].Summary ||
+			(a[i].Args == nil) != (b[i].Args == nil) ||
+			!slices.Equal(a[i].Args, b[i].Args) ||
+			(a[i].DefaultModels == nil) != (b[i].DefaultModels == nil) ||
+			!slices.Equal(a[i].DefaultModels, b[i].DefaultModels) ||
+			(a[i].Env == nil) != (b[i].Env == nil) ||
+			!maps.Equal(a[i].Env, b[i].Env) {
+			return false
+		}
+	}
+	return true
+}
+func schedulesEqual(a, b []ScheduleConfig) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	for i := range a {
+		x, y := &a[i], &b[i]
+		if x.ID != y.ID ||
+			x.Name != y.Name ||
+			x.EveryMinutes != y.EveryMinutes ||
+			x.DailyAt != y.DailyAt ||
+			x.Cron != y.Cron ||
+			x.RunAt != y.RunAt ||
+			x.WebhookTrigger != y.WebhookTrigger ||
+			x.WebhookSecret != y.WebhookSecret ||
+			x.WebhookURL != y.WebhookURL ||
+			x.WatchCommand != y.WatchCommand ||
+			x.WatchTimeoutSec != y.WatchTimeoutSec ||
+			x.Prompt != y.Prompt ||
+			x.Harness != y.Harness ||
+			x.Model != y.Model ||
+			x.MainDelivery != y.MainDelivery ||
+			x.TargetDevice != y.TargetDevice ||
+			x.FailoverPolicy != y.FailoverPolicy ||
+			x.OfflinePolicy != y.OfflinePolicy ||
+			x.OnError != y.OnError ||
+			x.Timezone != y.Timezone ||
+			x.PermissionMode != y.PermissionMode ||
+			x.SetupCommand != y.SetupCommand ||
+			x.WorkloadKey != y.WorkloadKey ||
+			!boolPtrEqual(x.Enabled, y.Enabled) ||
+			(x.EnvRefs == nil) != (y.EnvRefs == nil) ||
+			!slices.Equal(x.EnvRefs, y.EnvRefs) ||
+			(x.RequiresBins == nil) != (y.RequiresBins == nil) ||
+			!slices.Equal(x.RequiresBins, y.RequiresBins) {
+			return false
+		}
+	}
+	return true
+}
+func projectConfigEqual(a, b project.ProjectConfig) bool {
+	if a.ID != b.ID ||
+		a.Name != b.Name ||
+		a.Description != b.Description ||
+		a.DefaultBranch != b.DefaultBranch ||
+		a.RootCommit != b.RootCommit ||
+		a.CanonicalOrigin != b.CanonicalOrigin ||
+		a.Relay != b.Relay ||
+		a.CreatedAt != b.CreatedAt ||
+		a.UpdatedAt != b.UpdatedAt ||
+		(a.BackupPeers == nil) != (b.BackupPeers == nil) ||
+		!slices.Equal(a.BackupPeers, b.BackupPeers) {
+		return false
+	}
+	if (a.Upstream == nil) != (b.Upstream == nil) {
+		return false
+	}
+	if a.Upstream != nil {
+		if a.Upstream.URL != b.Upstream.URL ||
+			!boolPtrEqual(a.Upstream.MirrorFetch, b.Upstream.MirrorFetch) ||
+			a.Upstream.IntervalSec != b.Upstream.IntervalSec ||
+			a.Upstream.CredEnvVar != b.Upstream.CredEnvVar {
+			return false
+		}
+	}
+	if !boolPtrEqual(a.Sync.AutoPush, b.Sync.AutoPush) ||
+		!boolPtrEqual(a.Sync.AutoFetch, b.Sync.AutoFetch) ||
+		a.Sync.IntervalSec != b.Sync.IntervalSec ||
+		a.Sync.ShadowWIP != b.Sync.ShadowWIP ||
+		!boolPtrEqual(a.Sync.ShadowWIPUntracked, b.Sync.ShadowWIPUntracked) ||
+		a.Sync.AutoFastForward != b.Sync.AutoFastForward {
+		return false
+	}
+	return true
 }
 func portableBotTimeoutSec(b BotConfig) int {
 	if b.TimeoutInherited || b.TimeoutSec <= 0 {
@@ -1199,7 +1382,7 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig, remoteHos
 			next.Embedding = &MemoryEmbedConfig{Enabled: src.Embedding.Enabled, Provider: strings.TrimSpace(src.Embedding.Provider), LocalModel: strings.TrimSpace(src.Embedding.LocalModel), IdleTimeoutSec: existingIdle, MirrorURL: existingMirror, BaseURL: baseURL, APIKey: existingKey, Model: model, UpdatedAt: updatedAt}
 		}
 	}
-	if reflect.DeepEqual(dst, next) {
+	if memoryConfigEqual(dst, next) {
 		return dst, false
 	}
 	return next, true
@@ -1225,7 +1408,7 @@ func applyPortableSessionContext(dst, src *SessionContextConfig, remoteHost, loc
 	} else if cur != nil && remAt == "" {
 		return dst, false
 	}
-	if reflect.DeepEqual(cur, cleanSrc) {
+	if sessionContextEqual(cur, cleanSrc) {
 		return dst, false
 	}
 	return cleanSrc, true
@@ -1349,7 +1532,7 @@ func applyPortableCustomHarnesses(localList []CustomHarnessConfig, localAt strin
 	} else if len(curNorm) > 0 && remAt == "" {
 		return localList, curAt, false
 	}
-	changed := !reflect.DeepEqual(curNorm, remNorm) || curAt != remAt
+	changed := !customHarnessesEqual(curNorm, remNorm) || curAt != remAt
 	return remNorm, remAt, changed
 }
 func applyPortableDefaultModels(localModel string, localModels map[string]string, localAt string, remoteModel *string, remoteModels *map[string]string, remoteAt, remoteHost, localHost string) (string, map[string]string, string, bool) {
@@ -1505,13 +1688,15 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			byID[b.ID] = i
 		}
 		defHarness := cmp.Or(strings.TrimSpace(cfg.DefaultHarness), "opencode")
-		skippedBots, deletedBots, resolvedBots, appliedRemoteBots = make(map[string]bool), make(map[string]bool), make(map[string]BotConfig), make(map[string]PortableBotConfig)
 		for _, pb := range bundle.Bots {
 			id := strings.TrimSpace(pb.ID)
 			if id == "" || !isBotIDValid(id) {
 				continue
 			}
 			if opts.SkipBots[id] {
+				if skippedBots == nil {
+					skippedBots = make(map[string]bool)
+				}
 				skippedBots[id], res.SkippedBots = true, append(res.SkippedBots, id)
 				continue
 			}
@@ -1519,6 +1704,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			if pb.Deleted {
 				if idx, exists := byID[id]; exists {
 					if !forceRemote && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
+						if skippedBots == nil {
+							skippedBots = make(map[string]bool)
+						}
 						skippedBots[id], res.SkippedBots = true, append(res.SkippedBots, id)
 						continue
 					}
@@ -1526,6 +1714,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					delete(byID, id)
 					for i, b := range cfg.Bots {
 						byID[b.ID] = i
+					}
+					if deletedBots == nil {
+						deletedBots = make(map[string]bool)
 					}
 					deletedBots[id] = true
 					res.Changed = true
@@ -1556,6 +1747,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			}
 			if idx, exists := byID[id]; exists {
 				if !forceRemote && !mergeMode && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
+					if skippedBots == nil {
+						skippedBots = make(map[string]bool)
+					}
 					skippedBots[id], res.SkippedBots = true, append(res.SkippedBots, id)
 					continue
 				}
@@ -1644,7 +1838,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					}
 				}
 				runtimeChanged := curRawHarness != nextRawHarness || cur.Harness != nextHarness || cur.HarnessInherited != nextHarnessInherited || curRawModel != nextRawModel || cur.Model != nextModel || cur.ModelInherited != nextModelInherited || !maps.Equal(curModelOpts, nextModelOpts) || curDeskTarget != nextDeskTarget
-				if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !reflect.DeepEqual(curSessionCtx, nextSessionCtx) || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
+				if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !sessionContextEqual(curSessionCtx, nextSessionCtx) || !schedulesEqual(cur.Schedules, mergedScheds) {
 					if cur.Harness != nextHarness {
 						res.NeedsWorkspaceGlue = true
 					}
@@ -1668,6 +1862,10 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					cur.SessionContext = ExportPortableSessionContext(nextSessionCtx)
 					cur.Schedules = mergedScheds
 					cfg.Bots[idx] = cur
+					if resolvedBots == nil {
+						resolvedBots = make(map[string]BotConfig)
+						appliedRemoteBots = make(map[string]PortableBotConfig)
+					}
 					resolvedBots[id] = cur
 					appliedRemoteBots[id] = pb
 					res.Changed = true
@@ -1676,6 +1874,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				continue
 			}
 			if !forceRemote && localMeta.Deleted && !isRemoteStrictlyNewer(localMeta.UpdatedAt, pb.UpdatedAt) {
+				if skippedBots == nil {
+					skippedBots = make(map[string]bool)
+				}
 				skippedBots[id], res.SkippedBots = true, append(res.SkippedBots, id)
 				continue
 			}
@@ -1711,6 +1912,10 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: nbHarness, HarnessInherited: nbHarnessInherited, Model: nbModel, ModelInherited: nbModelInherited, ModelOptions: nbModelOpts, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, DesktopTarget: nbDeskTarget, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), RequiresBins: CloneStringSlice(remoteBins), SetupCommand: remoteSetupCmd, AutoApprove: cloneBoolPtr(remoteAutoApprove), PermissionMode: remotePermMode, TimeoutSec: nbTimeout, TimeoutInherited: nbTimeoutInherited, BrowserMode: remoteBrowserMode, CoordinatorCanApprove: cloneBoolPtr(remoteCoordApprove), SessionContext: ExportPortableSessionContext(remoteSessionCtx), Schedules: scheds}
 			byID[id] = len(cfg.Bots)
 			cfg.Bots = append(cfg.Bots, nb)
+			if resolvedBots == nil {
+				resolvedBots = make(map[string]BotConfig)
+				appliedRemoteBots = make(map[string]PortableBotConfig)
+			}
 			resolvedBots[id] = nb
 			appliedRemoteBots[id] = pb
 			res.Changed = true
@@ -2088,7 +2293,7 @@ func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, rem
 			}
 			cand.CreatedAt = cmp.Or(cand.CreatedAt, cur.CreatedAt)
 			cand.RootCommit = cmp.Or(cand.RootCommit, cur.RootCommit)
-			if cand.CanonicalOrigin = cmp.Or(cand.CanonicalOrigin, cur.CanonicalOrigin); !reflect.DeepEqual(cur, cand) {
+			if cand.CanonicalOrigin = cmp.Or(cand.CanonicalOrigin, cur.CanonicalOrigin); !projectConfigEqual(cur, cand) {
 				out[idx], changed = cand, true
 			}
 		} else {

@@ -19,13 +19,18 @@ func (s *Store) Get(botID string) (SessionRecord, bool) {
 	if cached, ver, hit := s.activeSessionCache.get(botID); hit {
 		return cached.val, cached.ok
 	} else {
-		row := s.reader().QueryRow(`
-			SELECT `+sessionSelectCols+`
-			FROM sessions
-			WHERE bot_id = ? AND status = 'active'
-			ORDER BY `+activeSessionOrderSQL+`
-			LIMIT 1
-		`, botID)
+		var row *sql.Row
+		if s.stmtGetActiveSession != nil {
+			row = s.stmtGetActiveSession.QueryRow(botID)
+		} else {
+			row = s.reader().QueryRow(`
+				SELECT `+sessionSelectCols+`
+				FROM sessions
+				WHERE bot_id = ? AND status = 'active'
+				ORDER BY `+activeSessionOrderSQL+`
+				LIMIT 1
+			`, botID)
+		}
 		rec, err := scanSessionRow(row)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -41,36 +46,49 @@ func (s *Store) GetSessionByID(sessionID string) (SessionRecord, bool) {
 	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
 		return SessionRecord{}, false
 	}
-	row := s.reader().QueryRow(`
-		SELECT `+sessionSelectCols+`
-		FROM sessions
-		WHERE id = ?
-		LIMIT 1
-	`, sessionID)
+	var row *sql.Row
+	if s.stmtGetSessionByID != nil {
+		row = s.stmtGetSessionByID.QueryRow(sessionID)
+	} else {
+		row = s.reader().QueryRow(`
+			SELECT `+sessionSelectCols+`
+			FROM sessions
+			WHERE id = ?
+			LIMIT 1
+		`, sessionID)
+	}
 	if rec, err := scanSessionRow(row); err == nil {
 		return rec, true
 	}
-	row = s.reader().QueryRow(`
-		SELECT `+sessionSelectCols+`
-		FROM sessions
-		WHERE runtime_session_id = ?
-		ORDER BY `+runtimeSessionOrderSQL+`
-		LIMIT 1
-	`, sessionID)
+	if s.stmtGetSessionByRuntimeID != nil {
+		row = s.stmtGetSessionByRuntimeID.QueryRow(sessionID)
+	} else {
+		row = s.reader().QueryRow(`
+			SELECT `+sessionSelectCols+`
+			FROM sessions
+			WHERE runtime_session_id = ?
+			ORDER BY `+runtimeSessionOrderSQL+`
+			LIMIT 1
+		`, sessionID)
+	}
 	if rec, err := scanSessionRow(row); err == nil {
 		return rec, true
 	}
-	row = s.reader().QueryRow(`
-		SELECT `+sessionSelectCols+`
-		FROM sessions
-		WHERE id = (
-			SELECT owner_id
-			FROM harness_bindings
-			WHERE owner_kind = ? AND runtime_session_id = ?
-			ORDER BY updated_at DESC LIMIT 1
-		)
-		LIMIT 1
-	`, HarnessBindingOwnerSession, sessionID)
+	if s.stmtGetSessionByBindingRuntimeID != nil {
+		row = s.stmtGetSessionByBindingRuntimeID.QueryRow(HarnessBindingOwnerSession, sessionID)
+	} else {
+		row = s.reader().QueryRow(`
+			SELECT `+sessionSelectCols+`
+			FROM sessions
+			WHERE id = (
+				SELECT owner_id
+				FROM harness_bindings
+				WHERE owner_kind = ? AND runtime_session_id = ?
+				ORDER BY updated_at DESC LIMIT 1
+			)
+			LIMIT 1
+		`, HarnessBindingOwnerSession, sessionID)
+	}
 	if rec, err := scanSessionRow(row); err == nil {
 		return rec, true
 	}

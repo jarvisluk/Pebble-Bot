@@ -202,6 +202,13 @@ type Store struct {
 	stmtRecordRoutineRun                          *sql.Stmt
 	stmtGetRoutineRun                             *sql.Stmt
 	stmtLatestRoutineRun                          *sql.Stmt
+	stmtGetActiveSession                          *sql.Stmt
+	stmtGetSessionByID                            *sql.Stmt
+	stmtGetSessionByRuntimeID                     *sql.Stmt
+	stmtGetSessionByBindingRuntimeID              *sql.Stmt
+	stmtGetHarnessBinding                         *sql.Stmt
+	stmtUpsertHarnessBinding                      *sql.Stmt
+	stmtUpsertCacheWindowProfile                  *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -579,6 +586,45 @@ func NewStore(filePath string) (*Store, error) {
 		ORDER BY started_at DESC, rowid DESC
 		LIMIT 1
 	`)
+	s.stmtGetActiveSession, _ = s.reader().Prepare(`
+		SELECT ` + sessionSelectCols + `
+		FROM sessions
+		WHERE bot_id = ? AND status = 'active'
+		ORDER BY ` + activeSessionOrderSQL + `
+		LIMIT 1
+	`)
+	s.stmtGetSessionByID, _ = s.reader().Prepare(`
+		SELECT ` + sessionSelectCols + `
+		FROM sessions
+		WHERE id = ?
+		LIMIT 1
+	`)
+	s.stmtGetSessionByRuntimeID, _ = s.reader().Prepare(`
+		SELECT ` + sessionSelectCols + `
+		FROM sessions
+		WHERE runtime_session_id = ?
+		ORDER BY ` + runtimeSessionOrderSQL + `
+		LIMIT 1
+	`)
+	s.stmtGetSessionByBindingRuntimeID, _ = s.reader().Prepare(`
+		SELECT ` + sessionSelectCols + `
+		FROM sessions
+		WHERE id = (
+			SELECT owner_id
+			FROM harness_bindings
+			WHERE owner_kind = ? AND runtime_session_id = ?
+			ORDER BY updated_at DESC LIMIT 1
+		)
+		LIMIT 1
+	`)
+	s.stmtGetHarnessBinding, _ = s.reader().Prepare(`
+		SELECT ` + harnessBindingSelectCols + `
+		FROM harness_bindings
+		WHERE owner_kind = ? AND owner_id = ? AND harness = ?
+		LIMIT 1
+	`)
+	s.stmtUpsertHarnessBinding, _ = db.Prepare(harnessBindingUpsertSQL)
+	s.stmtUpsertCacheWindowProfile, _ = db.Prepare(cacheWindowProfileUpsertSQL)
 	return s, nil
 }
 func (s *Store) reader() *sql.DB {
@@ -668,6 +714,13 @@ func (s *Store) Close() error {
 		s.stmtRecordRoutineRun,
 		s.stmtGetRoutineRun,
 		s.stmtLatestRoutineRun,
+		s.stmtGetActiveSession,
+		s.stmtGetSessionByID,
+		s.stmtGetSessionByRuntimeID,
+		s.stmtGetSessionByBindingRuntimeID,
+		s.stmtGetHarnessBinding,
+		s.stmtUpsertHarnessBinding,
+		s.stmtUpsertCacheWindowProfile,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -729,6 +782,13 @@ func (s *Store) Close() error {
 	s.stmtRecordRoutineRun = nil
 	s.stmtGetRoutineRun = nil
 	s.stmtLatestRoutineRun = nil
+	s.stmtGetActiveSession = nil
+	s.stmtGetSessionByID = nil
+	s.stmtGetSessionByRuntimeID = nil
+	s.stmtGetSessionByBindingRuntimeID = nil
+	s.stmtGetHarnessBinding = nil
+	s.stmtUpsertHarnessBinding = nil
+	s.stmtUpsertCacheWindowProfile = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

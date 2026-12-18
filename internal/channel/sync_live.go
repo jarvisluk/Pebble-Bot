@@ -476,10 +476,19 @@ func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) 
 			syncLivePostBufPool.Put(buf)
 		}
 	}()
-	if _, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, 2<<20)); err != nil {
+	clearDeadline := setBodyReadDeadline(w, syncLiveBodyTimeout)
+	_, readErr := buf.ReadFrom(http.MaxBytesReader(w, r.Body, 2<<20))
+	if readErr != nil {
+		w.Header().Set("Connection", "close")
+		if isReadTimeoutErr(readErr) {
+			writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "live sync body read timeout"})
+			return
+		}
+		clearDeadline()
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid live sync json"})
 		return
 	}
+	clearDeadline()
 	var batch liveSyncBatch
 	if err := json.Unmarshal(buf.Bytes(), &batch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid live sync json"})
