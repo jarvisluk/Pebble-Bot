@@ -135,7 +135,12 @@ func (s *Store) GetRipple(rippleID string) (Ripple, bool, error) {
 	if cached, ver, hit := s.rippleByIDCache.get(rid); hit {
 		return cached.val, cached.ok, nil
 	} else {
-		row := s.reader().QueryRow(`SELECT `+rippleSelectCols+` FROM ripples WHERE id = ?`, rid)
+		var row *sql.Row
+		if s.stmtGetRipple != nil {
+			row = s.stmtGetRipple.QueryRow(rid)
+		} else {
+			row = s.reader().QueryRow(`SELECT `+rippleSelectCols+` FROM ripples WHERE id = ?`, rid)
+		}
 		r, err := scanRippleRow(row)
 		if errors.Is(err, sql.ErrNoRows) {
 			s.rippleByIDCache.put(rid, ver, optVal[Ripple]{}, 256)
@@ -154,17 +159,27 @@ func (s *Store) UpdateRipple(r Ripple) error {
 	}
 	r.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	r.TotalCostUSD = roundCost(r.TotalCostUSD)
-	res, err := s.db.Exec(
-		`
-		UPDATE ripples
-		SET title = ?, goal = ?, status = ?, workdir = ?, device_id = ?, project_id = ?, workspace_id = ?,
-		    repo_root = ?, target_branch = ?, target_worktree_path = ?, setup_cmd = ?,
-		    coordinator_read_seq = ?, max_turns = ?, total_turns = ?,
-		    total_cost_usd = ?, stall_timeout_sec = ?, updated_at = ?, finished_at = ?
-		WHERE id = ?
-	`,
-		r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
+	var (
+		res sql.Result
+		err error
 	)
+	if s.stmtUpdateRipple != nil {
+		res, err = s.stmtUpdateRipple.Exec(
+			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
+		)
+	} else {
+		res, err = s.db.Exec(
+			`
+			UPDATE ripples
+			SET title = ?, goal = ?, status = ?, workdir = ?, device_id = ?, project_id = ?, workspace_id = ?,
+			    repo_root = ?, target_branch = ?, target_worktree_path = ?, setup_cmd = ?,
+			    coordinator_read_seq = ?, max_turns = ?, total_turns = ?,
+			    total_cost_usd = ?, stall_timeout_sec = ?, updated_at = ?, finished_at = ?
+			WHERE id = ?
+		`,
+			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
+		)
+	}
 	if err != nil {
 		return err
 	}
@@ -179,16 +194,21 @@ func (s *Store) IncrementRippleStats(rippleID string, deltaTurns int, deltaCost 
 		return nil
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := s.db.Exec(
-		`
-		UPDATE ripples
-		SET total_turns = total_turns + ?,
-		    total_cost_usd = ROUND(total_cost_usd + ?, 6),
-		    updated_at = ?
-		WHERE id = ?
-	`,
-		deltaTurns, deltaCost, now, strings.TrimSpace(rippleID),
-	)
+	var err error
+	if s.stmtIncrementRippleStats != nil {
+		_, err = s.stmtIncrementRippleStats.Exec(deltaTurns, deltaCost, now, strings.TrimSpace(rippleID))
+	} else {
+		_, err = s.db.Exec(
+			`
+			UPDATE ripples
+			SET total_turns = total_turns + ?,
+			    total_cost_usd = ROUND(total_cost_usd + ?, 6),
+			    updated_at = ?
+			WHERE id = ?
+		`,
+			deltaTurns, deltaCost, now, strings.TrimSpace(rippleID),
+		)
+	}
 	if err == nil {
 		s.rippleByIDCache.bump()
 	}
@@ -251,15 +271,23 @@ func (s *Store) ListRippleMembers(rippleID string) ([]BotTask, error) {
 	if hit {
 		return cloneBotTasks(cached), nil
 	}
-	rows, err := s.reader().Query(
-		`
-		SELECT `+botTaskSelectCols+`
-		FROM bot_tasks
-		WHERE ripple_id = ?
-		ORDER BY created_at ASC, rowid ASC
-	`,
-		rid,
+	var (
+		rows *sql.Rows
+		err  error
 	)
+	if s.stmtListRippleMembers != nil {
+		rows, err = s.stmtListRippleMembers.Query(rid)
+	} else {
+		rows, err = s.reader().Query(
+			`
+			SELECT `+botTaskSelectCols+`
+			FROM bot_tasks
+			WHERE ripple_id = ?
+			ORDER BY created_at ASC, rowid ASC
+		`,
+			rid,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -274,16 +302,22 @@ func (s *Store) GetRippleMemberByAlias(rippleID, alias string) (BotTask, bool, e
 	if s == nil || s.reader() == nil {
 		return BotTask{}, false, errors.New("state store unavailable")
 	}
-	row := s.reader().QueryRow(
-		`
-		SELECT `+botTaskSelectCols+`
-		FROM bot_tasks
-		WHERE ripple_id = ? AND LOWER(alias) = LOWER(?)
-		ORDER BY rowid DESC
-		LIMIT 1
-	`,
-		strings.TrimSpace(rippleID), strings.TrimSpace(alias),
-	)
+	rid, al := strings.TrimSpace(rippleID), strings.TrimSpace(alias)
+	var row *sql.Row
+	if s.stmtGetRippleMemberByAlias != nil {
+		row = s.stmtGetRippleMemberByAlias.QueryRow(rid, al)
+	} else {
+		row = s.reader().QueryRow(
+			`
+			SELECT `+botTaskSelectCols+`
+			FROM bot_tasks
+			WHERE ripple_id = ? AND LOWER(alias) = LOWER(?)
+			ORDER BY rowid DESC
+			LIMIT 1
+		`,
+			rid, al,
+		)
+	}
 	t, err := scanBotTaskRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BotTask{}, false, nil
@@ -306,21 +340,36 @@ func (s *Store) AppendRipplePost(p RipplePost) (RipplePost, error) {
 			attJSON = string(b)
 		}
 	}
-	res, err := s.db.Exec(
-		`
-		INSERT INTO ripple_posts(
-			ripple_id, bot_id, author_kind, author_id, author_alias,
-			mentions_json, kind, body, attachments_json, hop, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		strings.TrimSpace(p.RippleID), strings.TrimSpace(p.BotID), p.AuthorKind, strings.TrimSpace(p.AuthorID), strings.TrimSpace(p.AuthorAlias), encodeStringSliceJSON(p.Mentions), p.Kind, p.Body, attJSON, p.Hop, p.CreatedAt,
+	rid := strings.TrimSpace(p.RippleID)
+	var (
+		res sql.Result
+		err error
 	)
+	if s.stmtInsertRipplePost != nil {
+		res, err = s.stmtInsertRipplePost.Exec(
+			rid, strings.TrimSpace(p.BotID), p.AuthorKind, strings.TrimSpace(p.AuthorID), strings.TrimSpace(p.AuthorAlias), encodeStringSliceJSON(p.Mentions), p.Kind, p.Body, attJSON, p.Hop, p.CreatedAt,
+		)
+	} else {
+		res, err = s.db.Exec(
+			`
+			INSERT INTO ripple_posts(
+				ripple_id, bot_id, author_kind, author_id, author_alias,
+				mentions_json, kind, body, attachments_json, hop, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			rid, strings.TrimSpace(p.BotID), p.AuthorKind, strings.TrimSpace(p.AuthorID), strings.TrimSpace(p.AuthorAlias), encodeStringSliceJSON(p.Mentions), p.Kind, p.Body, attJSON, p.Hop, p.CreatedAt,
+		)
+	}
 	if err != nil {
 		return p, err
 	}
 	seq, _ := res.LastInsertId()
 	p.Seq = seq
-	_, _ = s.db.Exec(`UPDATE ripples SET updated_at = ? WHERE id = ?`, p.CreatedAt, strings.TrimSpace(p.RippleID))
+	if s.stmtTouchRippleUpdatedAt != nil {
+		_, _ = s.stmtTouchRippleUpdatedAt.Exec(p.CreatedAt, rid)
+	} else {
+		_, _ = s.db.Exec(`UPDATE ripples SET updated_at = ? WHERE id = ?`, p.CreatedAt, rid)
+	}
 	s.rippleByIDCache.bump()
 	s.ripplePostCountCache.bump()
 	s.rippleLatestPostCache.bump()
@@ -333,29 +382,41 @@ func (s *Store) ListRipplePosts(rippleID string, filter RipplePostFilter) ([]Rip
 	limit := filter.Limit
 	zzIf(limit <= 0, func() { limit = 200 })
 	limit = min(limit, 1000)
-	where, args := "ripple_id = ? AND seq > ?", []any{strings.TrimSpace(rippleID), filter.AfterSeq}
-	if filter.UpToSeq > 0 {
-		where += " AND seq <= ?"
-		args = append(args, filter.UpToSeq)
-	}
-	order := zzPick(filter.Latest, "DESC", "ASC")
-	args = append(args, limit)
-	rows, err := s.reader().Query(
-		`
-		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-		       mentions_json, kind, body, attachments_json, hop, created_at
-		FROM ripple_posts
-		WHERE `+where+`
-		ORDER BY seq `+order+`
-		LIMIT ?
-	`,
-		args...,
+	rid := strings.TrimSpace(rippleID)
+	var (
+		rows *sql.Rows
+		err  error
 	)
+	if filter.UpToSeq <= 0 && !filter.Latest && s.stmtListRipplePostsAsc != nil {
+		rows, err = s.stmtListRipplePostsAsc.Query(rid, filter.AfterSeq, limit)
+	} else if filter.UpToSeq <= 0 && filter.Latest && s.stmtListRipplePostsDesc != nil {
+		rows, err = s.stmtListRipplePostsDesc.Query(rid, filter.AfterSeq, limit)
+	} else {
+		where, args := "ripple_id = ? AND seq > ?", []any{rid, filter.AfterSeq}
+		if filter.UpToSeq > 0 {
+			where += " AND seq <= ?"
+			args = append(args, filter.UpToSeq)
+		}
+		order := zzPick(filter.Latest, "DESC", "ASC")
+		args = append(args, limit)
+		rows, err = s.reader().Query(
+			`
+			SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
+			       mentions_json, kind, body, attachments_json, hop, created_at
+			FROM ripple_posts
+			WHERE `+where+`
+			ORDER BY seq `+order+`
+			LIMIT ?
+		`,
+			args...,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	memberFilter, out := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(filter.Member, "@"))), []RipplePost{}
+	memberFilter := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(filter.Member, "@")))
+	out := make([]RipplePost, 0, min(limit, 64))
 	for rows.Next() {
 		p, err := scanRipplePostRow(rows)
 		if err != nil {
@@ -409,7 +470,12 @@ func (s *Store) CountRipplePosts(rippleID string) (int, error) {
 		return cached, nil
 	} else {
 		var n int
-		err := s.reader().QueryRow(`SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = ?`, rid).Scan(&n)
+		var err error
+		if s.stmtCountRipplePosts != nil {
+			err = s.stmtCountRipplePosts.QueryRow(rid).Scan(&n)
+		} else {
+			err = s.reader().QueryRow(`SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = ?`, rid).Scan(&n)
+		}
 		if err != nil {
 			return n, err
 		}
@@ -425,17 +491,22 @@ func (s *Store) LatestRipplePost(rippleID string) (*RipplePost, error) {
 	if cached, ver, hit := s.rippleLatestPostCache.get(rid); hit {
 		return cloneRipplePost(cached), nil
 	} else {
-		row := s.reader().QueryRow(
-			`
-			SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-			       mentions_json, kind, body, attachments_json, hop, created_at
-			FROM ripple_posts
-			WHERE ripple_id = ?
-			ORDER BY seq DESC
-			LIMIT 1
-		`,
-			rid,
-		)
+		var row *sql.Row
+		if s.stmtLatestRipplePost != nil {
+			row = s.stmtLatestRipplePost.QueryRow(rid)
+		} else {
+			row = s.reader().QueryRow(
+				`
+				SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
+				       mentions_json, kind, body, attachments_json, hop, created_at
+				FROM ripple_posts
+				WHERE ripple_id = ?
+				ORDER BY seq DESC
+				LIMIT 1
+			`,
+				rid,
+			)
+		}
 		p, err := scanRipplePostRow(row)
 		if errors.Is(err, sql.ErrNoRows) {
 			s.rippleLatestPostCache.put(rid, ver, nil, 256)

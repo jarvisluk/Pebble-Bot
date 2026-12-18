@@ -98,7 +98,7 @@ type lanJoinRequestRecord struct {
 	nonce             string
 	includeBootstrap  bool
 	bootstrap         *meshJoinBootstrap
-	appBootstrap      map[string]any
+	appBootstrap      any
 	bootstrapConsumed bool
 	notifyCh          chan struct{}
 }
@@ -1242,7 +1242,7 @@ func (s *HTTPServer) handleMeshJoinRequestPoll(w http.ResponseWriter, r *http.Re
 	s.meshOnboard.mu.Unlock()
 	writeJSON(w, http.StatusOK, resp)
 }
-func (s *HTTPServer) handleMeshJoinRequestsList(w http.ResponseWriter, _ *http.Request) {
+func (s *HTTPServer) listPendingMeshJoinRequests() []lanJoinRequestView {
 	now := time.Now().UTC()
 	s.meshOnboard.mu.Lock()
 	s.pruneMeshOnboardingLocked(now)
@@ -1253,7 +1253,10 @@ func (s *HTTPServer) handleMeshJoinRequestsList(w http.ResponseWriter, _ *http.R
 		}
 	}
 	s.meshOnboard.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"requests": out})
+	return out
+}
+func (s *HTTPServer) handleMeshJoinRequestsList(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"requests": s.listPendingMeshJoinRequests()})
 }
 func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Request) {
 	id, now := strings.TrimSpace(r.PathValue("id")), time.Now().UTC()
@@ -1365,7 +1368,7 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to mint device token"})
 		return
 	}
-	var appBoot map[string]any
+	var appBoot any
 	if recIncludeBoot {
 		bootReq := r.Clone(withAuthPrincipal(r.Context(), authPrincipal{Kind: principalDevice, TokenID: mintedDT.ID, Scopes: mintedDT.Scopes}))
 		bootReq.Method = http.MethodGet

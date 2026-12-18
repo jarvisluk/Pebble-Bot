@@ -182,6 +182,26 @@ type Store struct {
 	stmtExportSessionsSinceAll                    *sql.Stmt
 	stmtExportSessionsSinceTS                     *sql.Stmt
 	stmtExportSessionsSinceTSID                   *sql.Stmt
+	stmtCreateBotTask                             *sql.Stmt
+	stmtGetBotTask                                *sql.Stmt
+	stmtUpdateBotTask                             *sql.Stmt
+	stmtUpdateBotTaskFenced                       *sql.Stmt
+	stmtUpdateBotTaskWorktree                     *sql.Stmt
+	stmtUpdateBotTaskCheckpoint                   *sql.Stmt
+	stmtGetRipple                                 *sql.Stmt
+	stmtUpdateRipple                              *sql.Stmt
+	stmtIncrementRippleStats                      *sql.Stmt
+	stmtListRippleMembers                         *sql.Stmt
+	stmtGetRippleMemberByAlias                    *sql.Stmt
+	stmtInsertRipplePost                          *sql.Stmt
+	stmtTouchRippleUpdatedAt                      *sql.Stmt
+	stmtListRipplePostsAsc                        *sql.Stmt
+	stmtListRipplePostsDesc                       *sql.Stmt
+	stmtCountRipplePosts                          *sql.Stmt
+	stmtLatestRipplePost                          *sql.Stmt
+	stmtRecordRoutineRun                          *sql.Stmt
+	stmtGetRoutineRun                             *sql.Stmt
+	stmtLatestRoutineRun                          *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -457,6 +477,108 @@ func NewStore(filePath string) (*Store, error) {
 		ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
 		LIMIT ?
 	`)
+	s.stmtCreateBotTask, _ = db.Prepare(`
+		INSERT INTO bot_tasks(` + botTaskSelectCols + `)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	s.stmtGetBotTask, _ = s.reader().Prepare(`SELECT ` + botTaskSelectCols + ` FROM bot_tasks WHERE id = ?`)
+	s.stmtUpdateBotTask, _ = db.Prepare(`
+		UPDATE bot_tasks
+		SET ` + botTaskUpdateSetSQL + `
+		WHERE id = ?
+	`)
+	s.stmtUpdateBotTaskFenced, _ = db.Prepare(`
+		UPDATE bot_tasks
+		SET ` + botTaskUpdateSetSQL + `
+		WHERE id = ? AND dispatch_seq = ?
+	`)
+	s.stmtUpdateBotTaskWorktree, _ = db.Prepare(`
+		UPDATE bot_tasks
+		SET worktree_path = ?, worktree_branch = ?, base_ref = ?, checkpoint_ref = ?
+		WHERE id = ?
+	`)
+	s.stmtUpdateBotTaskCheckpoint, _ = db.Prepare(`
+		UPDATE bot_tasks
+		SET checkpoint_ref = ?
+		WHERE id = ?
+	`)
+	s.stmtGetRipple, _ = s.reader().Prepare(`SELECT ` + rippleSelectCols + ` FROM ripples WHERE id = ?`)
+	s.stmtUpdateRipple, _ = db.Prepare(`
+		UPDATE ripples
+		SET title = ?, goal = ?, status = ?, workdir = ?, device_id = ?, project_id = ?, workspace_id = ?,
+		    repo_root = ?, target_branch = ?, target_worktree_path = ?, setup_cmd = ?,
+		    coordinator_read_seq = ?, max_turns = ?, total_turns = ?,
+		    total_cost_usd = ?, stall_timeout_sec = ?, updated_at = ?, finished_at = ?
+		WHERE id = ?
+	`)
+	s.stmtIncrementRippleStats, _ = db.Prepare(`
+		UPDATE ripples
+		SET total_turns = total_turns + ?,
+		    total_cost_usd = ROUND(total_cost_usd + ?, 6),
+		    updated_at = ?
+		WHERE id = ?
+	`)
+	s.stmtListRippleMembers, _ = s.reader().Prepare(`
+		SELECT ` + botTaskSelectCols + `
+		FROM bot_tasks
+		WHERE ripple_id = ?
+		ORDER BY created_at ASC, rowid ASC
+	`)
+	s.stmtGetRippleMemberByAlias, _ = s.reader().Prepare(`
+		SELECT ` + botTaskSelectCols + `
+		FROM bot_tasks
+		WHERE ripple_id = ? AND LOWER(alias) = LOWER(?)
+		ORDER BY rowid DESC
+		LIMIT 1
+	`)
+	s.stmtInsertRipplePost, _ = db.Prepare(`
+		INSERT INTO ripple_posts(
+			ripple_id, bot_id, author_kind, author_id, author_alias,
+			mentions_json, kind, body, attachments_json, hop, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	s.stmtTouchRippleUpdatedAt, _ = db.Prepare(`UPDATE ripples SET updated_at = ? WHERE id = ?`)
+	s.stmtListRipplePostsAsc, _ = s.reader().Prepare(`
+		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
+		       mentions_json, kind, body, attachments_json, hop, created_at
+		FROM ripple_posts
+		WHERE ripple_id = ? AND seq > ?
+		ORDER BY seq ASC
+		LIMIT ?
+	`)
+	s.stmtListRipplePostsDesc, _ = s.reader().Prepare(`
+		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
+		       mentions_json, kind, body, attachments_json, hop, created_at
+		FROM ripple_posts
+		WHERE ripple_id = ? AND seq > ?
+		ORDER BY seq DESC
+		LIMIT ?
+	`)
+	s.stmtCountRipplePosts, _ = s.reader().Prepare(`SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = ?`)
+	s.stmtLatestRipplePost, _ = s.reader().Prepare(`
+		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
+		       mentions_json, kind, body, attachments_json, hop, created_at
+		FROM ripple_posts
+		WHERE ripple_id = ?
+		ORDER BY seq DESC
+		LIMIT 1
+	`)
+	s.stmtRecordRoutineRun, _ = db.Prepare(`
+		INSERT INTO routine_runs(` + routineRunSelectCols + `)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	s.stmtGetRoutineRun, _ = s.reader().Prepare(`
+		SELECT ` + routineRunSelectCols + `
+		FROM routine_runs
+		WHERE id = ?
+	`)
+	s.stmtLatestRoutineRun, _ = s.reader().Prepare(`
+		SELECT ` + routineRunSelectCols + `
+		FROM routine_runs
+		WHERE bot_id = ? AND routine_id = ?
+		ORDER BY started_at DESC, rowid DESC
+		LIMIT 1
+	`)
 	return s, nil
 }
 func (s *Store) reader() *sql.DB {
@@ -526,6 +648,26 @@ func (s *Store) Close() error {
 		s.stmtExportSessionsSinceAll,
 		s.stmtExportSessionsSinceTS,
 		s.stmtExportSessionsSinceTSID,
+		s.stmtCreateBotTask,
+		s.stmtGetBotTask,
+		s.stmtUpdateBotTask,
+		s.stmtUpdateBotTaskFenced,
+		s.stmtUpdateBotTaskWorktree,
+		s.stmtUpdateBotTaskCheckpoint,
+		s.stmtGetRipple,
+		s.stmtUpdateRipple,
+		s.stmtIncrementRippleStats,
+		s.stmtListRippleMembers,
+		s.stmtGetRippleMemberByAlias,
+		s.stmtInsertRipplePost,
+		s.stmtTouchRippleUpdatedAt,
+		s.stmtListRipplePostsAsc,
+		s.stmtListRipplePostsDesc,
+		s.stmtCountRipplePosts,
+		s.stmtLatestRipplePost,
+		s.stmtRecordRoutineRun,
+		s.stmtGetRoutineRun,
+		s.stmtLatestRoutineRun,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -567,6 +709,26 @@ func (s *Store) Close() error {
 	s.stmtExportSessionsSinceAll = nil
 	s.stmtExportSessionsSinceTS = nil
 	s.stmtExportSessionsSinceTSID = nil
+	s.stmtCreateBotTask = nil
+	s.stmtGetBotTask = nil
+	s.stmtUpdateBotTask = nil
+	s.stmtUpdateBotTaskFenced = nil
+	s.stmtUpdateBotTaskWorktree = nil
+	s.stmtUpdateBotTaskCheckpoint = nil
+	s.stmtGetRipple = nil
+	s.stmtUpdateRipple = nil
+	s.stmtIncrementRippleStats = nil
+	s.stmtListRippleMembers = nil
+	s.stmtGetRippleMemberByAlias = nil
+	s.stmtInsertRipplePost = nil
+	s.stmtTouchRippleUpdatedAt = nil
+	s.stmtListRipplePostsAsc = nil
+	s.stmtListRipplePostsDesc = nil
+	s.stmtCountRipplePosts = nil
+	s.stmtLatestRipplePost = nil
+	s.stmtRecordRoutineRun = nil
+	s.stmtGetRoutineRun = nil
+	s.stmtLatestRoutineRun = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

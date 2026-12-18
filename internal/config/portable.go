@@ -1546,7 +1546,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		skippedBots, deletedBots, resolvedBots, appliedRemoteBots = make(map[string]bool), make(map[string]bool), make(map[string]BotConfig), make(map[string]PortableBotConfig)
 		for _, pb := range bundle.Bots {
 		id := strings.TrimSpace(pb.ID)
-		if id == "" || !botIDRe.MatchString(id) {
+		if id == "" || !isBotIDValid(id) {
 			continue
 		}
 		if opts.SkipBots[id] {
@@ -1902,7 +1902,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			}
 			for _, pb := range bundle.Bots {
 				id := strings.TrimSpace(pb.ID)
-				if id == "" || !botIDRe.MatchString(id) || skippedBots[id] {
+				if id == "" || !isBotIDValid(id) || skippedBots[id] {
 					continue
 				}
 				if deletedBots[id] {

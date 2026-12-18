@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -1304,10 +1303,39 @@ type CustomHarnessConfig struct {
 	Summary       string            `json:"summary,omitempty"`
 }
 
-var (
-	customHarnessIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
-	customHarnessEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-)
+func isCustomHarnessID(id string) bool {
+	if len(id) == 0 || len(id) > 48 {
+		return false
+	}
+	c0 := id[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isCustomHarnessEnvKey(k string) bool {
+	if len(k) == 0 {
+		return false
+	}
+	c0 := k[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(k); i++ {
+		c := k[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
 
 func CloneCustomHarnesses(in []CustomHarnessConfig) []CustomHarnessConfig {
 	if len(in) == 0 {
@@ -1344,7 +1372,7 @@ func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bo
 	out := make([]CustomHarnessConfig, 0, len(list))
 	for i, raw := range list {
 		id := strings.ToLower(strings.TrimSpace(raw.ID))
-		if !customHarnessIDRe.MatchString(id) {
+		if !isCustomHarnessID(id) {
 			return nil, fmt.Errorf("customHarnesses[%d]: invalid id %q (must match ^[a-z0-9][a-z0-9_-]{0,47}$)", i, raw.ID)
 		}
 		if reserved[id] {
@@ -1388,7 +1416,7 @@ func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bo
 			env = make(map[string]string, len(raw.Env))
 			for k, v := range raw.Env {
 				nk := strings.TrimSpace(k)
-				if !customHarnessEnvKeyRe.MatchString(nk) {
+				if !isCustomHarnessEnvKey(nk) {
 					return nil, fmt.Errorf("customHarnesses[%d] (%s): invalid env key %q", i, id, k)
 				}
 				if strings.ContainsRune(v, '\x00') {

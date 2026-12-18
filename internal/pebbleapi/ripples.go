@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 )
 
 type RippleCreateRequest struct {
@@ -195,34 +196,49 @@ func (c *Client) ReadRipple(ctx context.Context, req RippleReadRequest) ([]byte,
 		return nil, errors.New("rippleId is required")
 	}
 	escRid := url.PathEscape(rid)
-	rippleBody, err := c.DoJSON(ctx, http.MethodGet, "/api/ripples/"+escRid, nil)
-	if err != nil {
-		return nil, err
-	}
 	qb := newQueryPathBuilder("/api/ripples/" + escRid + "/posts")
 	qb.AddInt64("afterSeq", req.AfterSeq)
 	qb.AddInt("limit", req.Limit)
 	qb.Add("member", strings.TrimSpace(req.Member))
-	postsBody, err := c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
-	if err != nil {
-		return nil, err
+	postsPath := qb.String()
+
+	var (
+		postsBody []byte
+		postsErr  error
+		wg        sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		postsBody, postsErr = c.DoJSON(ctx, http.MethodGet, postsPath, nil)
+	}()
+	rippleBody, rippleErr := c.DoJSON(ctx, http.MethodGet, "/api/ripples/"+escRid, nil)
+	wg.Wait()
+	if rippleErr != nil {
+		return nil, rippleErr
 	}
-	rippleRaw := json.RawMessage("null")
+	if postsErr != nil {
+		return nil, postsErr
+	}
+	rippleRaw := []byte("null")
 	if trimmed := bytes.TrimSpace(rippleBody); len(trimmed) > 0 && json.Valid(trimmed) {
-		rippleRaw = json.RawMessage(trimmed)
+		rippleRaw = trimmed
 	}
 	var postsDoc struct {
 		Posts json.RawMessage `json:"posts"`
 	}
 	_ = json.Unmarshal(postsBody, &postsDoc)
-	postsRaw := postsDoc.Posts
+	postsRaw := bytes.TrimSpace(postsDoc.Posts)
 	if len(postsRaw) == 0 {
-		postsRaw = json.RawMessage("null")
+		postsRaw = []byte("null")
 	}
-	return json.Marshal(struct {
-		Ripple json.RawMessage `json:"ripple"`
-		Posts  json.RawMessage `json:"posts"`
-	}{Ripple: rippleRaw, Posts: postsRaw})
+	out := make([]byte, 0, len(rippleRaw)+len(postsRaw)+24)
+	out = append(out, `{"ripple":`...)
+	out = append(out, rippleRaw...)
+	out = append(out, `,"posts":`...)
+	out = append(out, postsRaw...)
+	out = append(out, '}')
+	return out, nil
 }
 func (c *Client) SwitchRippleMemberModel(ctx context.Context, req RippleModelSwitchRequest) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple model"); err != nil {

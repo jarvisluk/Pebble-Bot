@@ -18,10 +18,48 @@ var persistFileMu sync.Mutex
 func ContainsEnvRef(s string) bool { return containsEnvRefFast(s) }
 func ExpandEnv(s string) string    { return expandEnv(s) }
 func expandEnv(s string) string {
-	return envRefRe.ReplaceAllStringFunc(s, func(m string) string {
-		key := m[2 : len(m)-1]
-		return os.Getenv(key)
-	})
+	idx := strings.Index(s, "${")
+	if idx < 0 {
+		return s
+	}
+	var b strings.Builder
+	wrote := false
+	last := 0
+	i := idx
+	for i < len(s) {
+		rel := strings.Index(s[i:], "${")
+		if rel < 0 {
+			break
+		}
+		start := i + rel
+		keyStart := start + 2
+		j := keyStart
+		for j < len(s) {
+			c := s[j]
+			if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+				j++
+				continue
+			}
+			break
+		}
+		if j > keyStart && j < len(s) && s[j] == '}' {
+			if !wrote {
+				b.Grow(len(s))
+				wrote = true
+			}
+			b.WriteString(s[last:start])
+			b.WriteString(os.Getenv(s[keyStart:j]))
+			i = j + 1
+			last = i
+		} else {
+			i = keyStart
+		}
+	}
+	if !wrote {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 func loadDotEnv(projectRoot string) {
 	p := filepath.Join(projectRoot, ".env")

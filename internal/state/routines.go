@@ -39,13 +39,21 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	run.Status = cmp.Or(run.Status, "ok")
 	run.Delivery = cmp.Or(run.Delivery, "receipt")
 	run.CostUSD = roundCost(run.CostUSD)
-	if _, err := s.db.Exec(
-		`
-		INSERT INTO routine_runs(`+routineRunSelectCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
-	); err != nil {
+	var err error
+	if s.stmtRecordRoutineRun != nil {
+		_, err = s.stmtRecordRoutineRun.Exec(
+			run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
+		)
+	} else {
+		_, err = s.db.Exec(
+			`
+			INSERT INTO routine_runs(`+routineRunSelectCols+`)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
+		)
+	}
+	if err != nil {
 		return run, err
 	}
 	s.routineErrCache.bump()
@@ -79,14 +87,19 @@ func (s *Store) GetRoutineRun(id string) (RoutineRun, bool, error) {
 	if id = strings.TrimSpace(id); id == "" || s == nil || s.reader() == nil {
 		return RoutineRun{}, false, nil
 	}
-	row := s.reader().QueryRow(
-		`
-		SELECT `+routineRunSelectCols+`
-		FROM routine_runs
-		WHERE id = ?
-	`,
-		id,
-	)
+	var row *sql.Row
+	if s.stmtGetRoutineRun != nil {
+		row = s.stmtGetRoutineRun.QueryRow(id)
+	} else {
+		row = s.reader().QueryRow(
+			`
+			SELECT `+routineRunSelectCols+`
+			FROM routine_runs
+			WHERE id = ?
+		`,
+			id,
+		)
+	}
 	r, err := scanRoutineRunRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -104,16 +117,21 @@ func (s *Store) LatestRoutineRun(botID, routineID string) (RoutineRun, bool) {
 	if cached, ver, hit := s.latestRoutineRunCache.get(key); hit {
 		return cached.val, cached.ok
 	} else {
-		row := s.reader().QueryRow(
-			`
-			SELECT `+routineRunSelectCols+`
-			FROM routine_runs
-			WHERE bot_id = ? AND routine_id = ?
-			ORDER BY started_at DESC, rowid DESC
-			LIMIT 1
-		`,
-			botID, routineID,
-		)
+		var row *sql.Row
+		if s.stmtLatestRoutineRun != nil {
+			row = s.stmtLatestRoutineRun.QueryRow(botID, routineID)
+		} else {
+			row = s.reader().QueryRow(
+				`
+				SELECT `+routineRunSelectCols+`
+				FROM routine_runs
+				WHERE bot_id = ? AND routine_id = ?
+				ORDER BY started_at DESC, rowid DESC
+				LIMIT 1
+			`,
+				botID, routineID,
+			)
+		}
 		r, err := scanRoutineRunRow(row)
 		if err != nil {
 			s.latestRoutineRunCache.put(key, ver, optVal[RoutineRun]{}, 256)

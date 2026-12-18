@@ -1,6 +1,7 @@
 package pebbleapi
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 )
 
 type TaskListRequest struct {
@@ -109,30 +111,52 @@ func (c *Client) ReadTask(ctx context.Context, req TaskReadRequest) ([]byte, err
 		return nil, errors.New("taskId is required")
 	}
 	escTid := url.PathEscape(tid)
-	taskBody, err := c.DoJSON(ctx, http.MethodGet, "/api/tasks/"+escTid, nil)
-	if err != nil {
-		return nil, err
-	}
 	qb := newQueryPathBuilder("/api/tasks/" + escTid + "/events")
 	qb.AddInt64("afterSeq", req.AfterSeq)
 	qb.AddBoolOne("excludeChunks", !req.IncludeChunks)
 	qb.AddInt("limit", req.Limit)
-	evBody, err := c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
-	if err != nil {
-		return nil, err
+	eventsPath := qb.String()
+
+	var (
+		evBody []byte
+		evErr  error
+		wg     sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		evBody, evErr = c.DoJSON(ctx, http.MethodGet, eventsPath, nil)
+	}()
+	taskBody, taskErr := c.DoJSON(ctx, http.MethodGet, "/api/tasks/"+escTid, nil)
+	wg.Wait()
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	if evErr != nil {
+		return nil, evErr
 	}
 	var evDoc struct {
 		Events json.RawMessage `json:"events"`
 	}
 	_ = json.Unmarshal(evBody, &evDoc)
-	eventsRaw := evDoc.Events
+	eventsRaw := bytes.TrimSpace(evDoc.Events)
 	if len(eventsRaw) == 0 {
-		eventsRaw = json.RawMessage("null")
+		eventsRaw = []byte("null")
+	}
+	taskRaw := bytes.TrimSpace(taskBody)
+	if len(taskRaw) > 0 && json.Valid(taskRaw) {
+		out := make([]byte, 0, len(taskRaw)+len(eventsRaw)+24)
+		out = append(out, `{"task":`...)
+		out = append(out, taskRaw...)
+		out = append(out, `,"events":`...)
+		out = append(out, eventsRaw...)
+		out = append(out, '}')
+		return out, nil
 	}
 	return json.Marshal(struct {
 		Task   json.RawMessage `json:"task"`
 		Events json.RawMessage `json:"events"`
-	}{Task: json.RawMessage(taskBody), Events: eventsRaw})
+	}{Task: json.RawMessage(taskBody), Events: json.RawMessage(eventsRaw)})
 }
 func (c *Client) SendTask(ctx context.Context, taskID, message string) ([]byte, error) {
 	return c.SendTaskWithMode(ctx, taskID, message, "")

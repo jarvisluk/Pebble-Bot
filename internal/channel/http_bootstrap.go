@@ -1,7 +1,10 @@
 package channel
 
 import (
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
@@ -143,6 +146,26 @@ func (s *HTTPServer) startBootstrapSubCacheRefreshLocked(key string, entry *boot
 	return ch
 }
 
+func (s *HTTPServer) peekCachedBootstrapSubHandler(key string, fn func(http.ResponseWriter, *http.Request), baseReq *http.Request, path string) (json.RawMessage, bool) {
+	now := time.Now()
+	s.bootstrapCache.mu.Lock()
+	entry := s.bootstrapCache.entries[key]
+	if entry != nil && len(entry.val) > 0 {
+		val := entry.val
+		if now.Sub(entry.updatedAt) >= bootstrapSubCacheTTL {
+			effectiveFn := fn
+			if ov := s.bootstrapCache.testOverrides[key]; ov != nil {
+				effectiveFn = ov
+			}
+			s.startBootstrapSubCacheRefreshLocked(key, entry, effectiveFn, baseReq, path)
+		}
+		s.bootstrapCache.mu.Unlock()
+		return val, true
+	}
+	s.bootstrapCache.mu.Unlock()
+	return nil, false
+}
+
 // captureCachedBootstrapSubHandler returns a cached JSON snapshot immediately
 // when warm (triggering a background stale-while-revalidate refresh if expired),
 // or waits at most bootstrapColdSubHandlerWait on a cold cache miss so slow
@@ -280,25 +303,54 @@ func extractWrappedRawArray(raw json.RawMessage, field string) json.RawMessage {
 	return v
 }
 
-func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, error) {
-	q := r.URL.Query()
-	activeBot := strings.TrimSpace(q.Get("activeBot"))
-	activeBotAfterID := strings.TrimSpace(q.Get("activeBotAfterId"))
-	activeBotEtag := strings.TrimSpace(q.Get("activeBotEtag"))
+type bootstrapResponse struct {
+	Bots                      []hub.BotStatus            `json:"bots"`
+	Server                    protocol.ServerInfo        `json:"server"`
+	BotPreviewsIncluded       bool                       `json:"botPreviewsIncluded"`
+	TasksByBot                map[string][]state.BotTask `json:"tasksByBot"`
+	RipplesByBot              map[string][]state.Ripple  `json:"ripplesByBot"`
+	DirectMeshLink            string                     `json:"directMeshLink,omitempty"`
+	MeshEntryLinks            []string                   `json:"meshEntryLinks,omitempty"`
+	Settings                  json.RawMessage            `json:"settings,omitempty"`
+	Nodes                     []node.NodeInfo            `json:"nodes"`
+	Takeovers                 []desktop.TakeoverRequest  `json:"takeovers"`
+	DesktopTargets            json.RawMessage            `json:"desktopTargets,omitempty"`
+	Questions                 []hub.PendingQuestion      `json:"questions"`
+	Secrets                   []hub.PendingSecretRequest `json:"secrets"`
+	Approvals                 []hub.PendingApproval      `json:"approvals"`
+	Tailcat                   json.RawMessage            `json:"tailcat,omitempty"`
+	Tailscale                 json.RawMessage            `json:"tailscale,omitempty"`
+	Update                    json.RawMessage            `json:"update,omitempty"`
+	LANJoinRequests           []lanJoinRequestView       `json:"lanJoinRequests"`
+	ActiveBotID               string                     `json:"activeBotId,omitempty"`
+	ActiveMessagesEtag        string                     `json:"activeMessagesEtag,omitempty"`
+	ActiveMessagesNotModified bool                       `json:"activeMessagesNotModified,omitempty"`
+	ActiveMessagesDelta       bool                       `json:"activeMessagesDelta,omitempty"`
+	ActiveMessages            *[]state.ChatMessage       `json:"activeMessages,omitempty"`
+}
+
+func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse, error) {
+	rawQ := ""
+	if r != nil && r.URL != nil {
+		rawQ = r.URL.RawQuery
+	}
+	activeBot := strings.TrimSpace(queryParamFast(rawQ, "activeBot"))
+	activeBotAfterID := strings.TrimSpace(queryParamFast(rawQ, "activeBotAfterId"))
+	activeBotEtag := strings.TrimSpace(queryParamFast(rawQ, "activeBotEtag"))
 	messagesLimit := 200
-	if raw := strings.TrimSpace(q.Get("messagesLimit")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "messagesLimit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			messagesLimit = n
 		}
 	}
 	tasksLimit := 50
-	if raw := strings.TrimSpace(q.Get("tasksLimit")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "tasksLimit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			tasksLimit = n
 		}
 	}
 	ripplesLimit := 20
-	if raw := strings.TrimSpace(q.Get("ripplesLimit")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "ripplesLimit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			ripplesLimit = n
 		}
@@ -320,7 +372,61 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, err
 
 	tasksByBot := make(map[string][]state.BotTask, len(sts))
 	ripplesByBot := make(map[string][]state.Ripple, len(sts))
-	var botDataMu sync.Mutex
+
+	visibleBots := make([]string, 0, len(sts))
+	for _, b := range sts {
+		if !s.isBotPrivateForPrincipal(b.ID, p) {
+			visibleBots = append(visibleBots, b.ID)
+		}
+	}
+
+	var wg sync.WaitGroup
+	if len(visibleBots) == 1 {
+		botID := visibleBots[0]
+		if tl, tErr := s.hub.ListTasks(botID, state.TaskListFilter{Limit: tasksLimit}); tErr == nil {
+			if tl == nil {
+				tl = []state.BotTask{}
+			} else {
+				tl = compactBootstrapTasks(tl)
+			}
+			tasksByBot[botID] = tl
+		}
+		if rl, rErr := s.hub.ListRipples(botID, state.RippleListFilter{Limit: ripplesLimit}); rErr == nil {
+			if rl == nil {
+				rl = []state.Ripple{}
+			}
+			ripplesByBot[botID] = rl
+		}
+	} else if len(visibleBots) > 1 {
+		var botDataMu sync.Mutex
+		for _, botID := range visibleBots {
+			botID := botID
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				tl, tErr := s.hub.ListTasks(botID, state.TaskListFilter{Limit: tasksLimit})
+				rl, rErr := s.hub.ListRipples(botID, state.RippleListFilter{Limit: ripplesLimit})
+				if tErr == nil {
+					if tl == nil {
+						tl = []state.BotTask{}
+					} else {
+						tl = compactBootstrapTasks(tl)
+					}
+				}
+				if rErr == nil && rl == nil {
+					rl = []state.Ripple{}
+				}
+				botDataMu.Lock()
+				if tErr == nil {
+					tasksByBot[botID] = tl
+				}
+				if rErr == nil {
+					ripplesByBot[botID] = rl
+				}
+				botDataMu.Unlock()
+			}()
+		}
+	}
 
 	desktopTargetsKey := "desktopTargets:remote"
 	if s.isSameHostInteractiveClient(r) {
@@ -329,163 +435,115 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, err
 
 	var (
 		settingsRaw       json.RawMessage
-		nodesRaw          json.RawMessage
-		takeoversRaw      json.RawMessage
 		desktopTargetsRaw json.RawMessage
-		questionsRaw      json.RawMessage
-		secretsRaw        json.RawMessage
-		approvalsRaw      json.RawMessage
 		tailcatRaw        json.RawMessage
 		tailscaleRaw      json.RawMessage
 		updateRaw         json.RawMessage
-		joinReqsRaw       json.RawMessage
 	)
-
-	var wg sync.WaitGroup
-	for _, b := range sts {
-		if s.isBotPrivateForPrincipal(b.ID, p) {
-			continue
-		}
-		botID := b.ID
+	if v, ok := s.peekCachedBootstrapSubHandler("settings", s.handleSettings, r, "/api/settings"); ok {
+		settingsRaw = v
+	} else {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			tl, tErr := s.hub.ListTasks(botID, state.TaskListFilter{Limit: tasksLimit})
-			rl, rErr := s.hub.ListRipples(botID, state.RippleListFilter{Limit: ripplesLimit})
-			if tErr == nil {
-				if tl == nil {
-					tl = []state.BotTask{}
-				} else {
-					tl = compactBootstrapTasks(tl)
-				}
-			}
-			if rErr == nil && rl == nil {
-				rl = []state.Ripple{}
-			}
-			botDataMu.Lock()
-			if tErr == nil {
-				tasksByBot[botID] = tl
-			}
-			if rErr == nil {
-				ripplesByBot[botID] = rl
-			}
-			botDataMu.Unlock()
+			settingsRaw = s.captureCachedBootstrapSubHandler("settings", s.handleSettings, r, "/api/settings")
 		}()
 	}
-	wg.Add(11)
-	go func() {
-		defer wg.Done()
-		settingsRaw = s.captureCachedBootstrapSubHandler("settings", s.handleSettings, r, "/api/settings")
-	}()
-	go func() {
-		defer wg.Done()
-		nodesRaw = extractWrappedRawArray(captureSubHandlerJSON(s.handleNodes, r, "/api/nodes"), "nodes")
-	}()
-	go func() {
-		defer wg.Done()
-		takeoversRaw = extractWrappedRawArray(captureSubHandlerJSON(s.handleDesktopTakeovers, r, "/api/desktop/takeovers"), "items")
-	}()
-	go func() {
-		defer wg.Done()
-		desktopTargetsRaw = s.captureCachedBootstrapSubHandler(desktopTargetsKey, s.handleDesktopTargets, r, "/api/desktop/targets")
-	}()
-	go func() {
-		defer wg.Done()
-		questionsRaw = extractWrappedRawArray(captureSubHandlerJSON(s.handleQuestions, r, "/api/questions"), "items")
-	}()
-	go func() {
-		defer wg.Done()
-		secretsRaw = extractWrappedRawArray(captureSubHandlerJSON(s.handleSecretsList, r, "/api/secrets"), "items")
-	}()
-	go func() {
-		defer wg.Done()
-		approvalsRaw = extractWrappedRawArray(captureSubHandlerJSON(s.handleApprovals, r, "/api/approvals"), "items")
-	}()
-	go func() {
-		defer wg.Done()
-		tailcatRaw = s.captureCachedBootstrapSubHandler("tailcat", s.handleTailcat, r, "/api/tailcat")
-	}()
-	go func() {
-		defer wg.Done()
-		tailscaleRaw = s.captureCachedBootstrapSubHandler("tailscale", s.handleTailscale, r, "/api/tailscale")
-	}()
-	go func() {
-		defer wg.Done()
-		updateRaw = s.captureCachedBootstrapSubHandler("update", s.handleUpdateStatus, r, "/api/update")
-	}()
-	go func() {
-		defer wg.Done()
-		joinReqsRaw = extractWrappedRawArray(captureSubHandlerJSON(s.handleMeshJoinRequestsList, r, "/api/mesh/join-requests"), "requests")
-	}()
+	if v, ok := s.peekCachedBootstrapSubHandler(desktopTargetsKey, s.handleDesktopTargets, r, "/api/desktop/targets"); ok {
+		desktopTargetsRaw = v
+	} else {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			desktopTargetsRaw = s.captureCachedBootstrapSubHandler(desktopTargetsKey, s.handleDesktopTargets, r, "/api/desktop/targets")
+		}()
+	}
+	if v, ok := s.peekCachedBootstrapSubHandler("tailcat", s.handleTailcat, r, "/api/tailcat"); ok {
+		tailcatRaw = v
+	} else {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tailcatRaw = s.captureCachedBootstrapSubHandler("tailcat", s.handleTailcat, r, "/api/tailcat")
+		}()
+	}
+	if v, ok := s.peekCachedBootstrapSubHandler("tailscale", s.handleTailscale, r, "/api/tailscale"); ok {
+		tailscaleRaw = v
+	} else {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tailscaleRaw = s.captureCachedBootstrapSubHandler("tailscale", s.handleTailscale, r, "/api/tailscale")
+		}()
+	}
+	if v, ok := s.peekCachedBootstrapSubHandler("update", s.handleUpdateStatus, r, "/api/update"); ok {
+		updateRaw = v
+	} else {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			updateRaw = s.captureCachedBootstrapSubHandler("update", s.handleUpdateStatus, r, "/api/update")
+		}()
+	}
+
+	nodes := s.nodes().List()
+	if nodes == nil {
+		nodes = []node.NodeInfo{}
+	}
+	takeovers := s.desktopCoord().ListTakeovers()
+	if takeovers == nil {
+		takeovers = []desktop.TakeoverRequest{}
+	}
+	questions := s.listQuestionsForPrincipal("", p)
+	secrets := s.listSecretsForPrincipal("", p)
+	approvals := s.listApprovalsForPrincipal("", p)
+	joinReqs := s.listPendingMeshJoinRequests()
+
 	wg.Wait()
 
-	resp := map[string]any{
-		"bots":                sts,
-		"server":              s.serverInfoForRequest(r),
-		"botPreviewsIncluded": true,
-		"tasksByBot":          tasksByBot,
-		"ripplesByBot":        ripplesByBot,
-	}
-	if directLink := s.cachedDirectMeshLink(); directLink != "" {
-		resp["directMeshLink"] = directLink
+	resp := &bootstrapResponse{
+		Bots:                sts,
+		Server:              s.serverInfoForRequest(r),
+		BotPreviewsIncluded: true,
+		TasksByBot:          tasksByBot,
+		RipplesByBot:        ripplesByBot,
+		DirectMeshLink:      s.cachedDirectMeshLink(),
+		Settings:            settingsRaw,
+		Nodes:               nodes,
+		Takeovers:           takeovers,
+		DesktopTargets:      desktopTargetsRaw,
+		Questions:           questions,
+		Secrets:             secrets,
+		Approvals:           approvals,
+		Tailcat:             tailcatRaw,
+		Tailscale:           tailscaleRaw,
+		Update:              updateRaw,
+		LANJoinRequests:     joinReqs,
 	}
 	if p.Kind == principalAdmin || (p.Kind == principalDevice && !p.isRestrictedDeviceToken()) {
 		if entryLinks := s.cachedMeshEntryLinks(); len(entryLinks) > 0 {
-			resp["meshEntryLinks"] = entryLinks
+			resp.MeshEntryLinks = entryLinks
 		}
-	}
-	if len(settingsRaw) > 0 {
-		resp["settings"] = settingsRaw
-	}
-	if len(nodesRaw) > 0 {
-		resp["nodes"] = nodesRaw
-	}
-	if len(takeoversRaw) > 0 {
-		resp["takeovers"] = takeoversRaw
-	}
-	if len(desktopTargetsRaw) > 0 {
-		resp["desktopTargets"] = desktopTargetsRaw
-	}
-	if len(questionsRaw) > 0 {
-		resp["questions"] = questionsRaw
-	}
-	if len(secretsRaw) > 0 {
-		resp["secrets"] = secretsRaw
-	}
-	if len(approvalsRaw) > 0 {
-		resp["approvals"] = approvalsRaw
-	}
-	if len(tailcatRaw) > 0 {
-		resp["tailcat"] = tailcatRaw
-	}
-	if len(tailscaleRaw) > 0 {
-		resp["tailscale"] = tailscaleRaw
-	}
-	if len(updateRaw) > 0 {
-		resp["update"] = updateRaw
-	}
-	if len(joinReqsRaw) > 0 {
-		resp["lanJoinRequests"] = joinReqsRaw
 	}
 
 	if activeBot != "" && !s.isBotPrivateForPrincipal(activeBot, p) {
 		if epoch, ver, rewriteVer, verr := s.hub.MessagesVersions(activeBot); verr == nil {
 			etag := formatMessagesETagWithRewrite(activeBot, epoch, ver, rewriteVer, messagesLimit)
-			resp["activeBotId"] = activeBot
-			resp["activeMessagesEtag"] = etag
+			resp.ActiveBotID = activeBot
+			resp.ActiveMessagesEtag = etag
 			if activeBotEtag != "" && etagMatches(activeBotEtag, etag) {
-				resp["activeMessagesNotModified"] = true
+				resp.ActiveMessagesNotModified = true
 			} else if msgs, merr := s.hub.Messages(activeBot, messagesLimit); merr == nil {
 				if activeBotAfterID != "" && activeBotEtag != "" {
 					if prevEpoch, prevRW, ok := parseMessagesETagRewrite(activeBotEtag, activeBot); ok && prevEpoch == epoch && prevRW == rewriteVer {
 						if tail, found := sliceMessagesAfterID(msgs, activeBotAfterID); found {
-							resp["activeMessagesDelta"] = true
-							resp["activeMessages"] = tail
+							resp.ActiveMessagesDelta = true
+							resp.ActiveMessages = &tail
 							return resp, nil
 						}
 					}
 				}
-				resp["activeMessages"] = msgs
+				resp.ActiveMessages = &msgs
 			}
 		}
 	}
