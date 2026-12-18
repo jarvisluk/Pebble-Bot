@@ -236,7 +236,7 @@ func BenchmarkR18_MeshSyncUnreachableCheck_Before(b *testing.B) {
 	// Baseline: every implicit all-peers sync re-dials dead peer (simulated 2ms dial timeout).
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond) // archcheck:allow
 	}
 }
 
