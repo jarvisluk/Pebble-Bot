@@ -119,6 +119,7 @@ func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions)
 	if len(parsedEp.Endpoints) > 0 {
 		return ConnectMultiProtocol(ctx, rawLink, MultiProtocolOptions{
 			MeshTransportOptions: opts,
+			OuterTLSConfig:       opts.OuterTLSConfig,
 		})
 	}
 	parsed, perr := ParseMeshLinkFull(cleanLink)

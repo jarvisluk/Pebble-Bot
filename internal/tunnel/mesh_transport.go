@@ -3,6 +3,7 @@ package tunnel
 import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,9 @@ type MeshTransportOptions struct {
 	Relay                mesh.RelayTransport
 	Manifest             *mesh.ClusterManifest
 	IsRevoked            func(mesh.PeerID) bool
+	IsTrustedPeer        func(mesh.PeerID) bool
+	OuterTLSConfig       *tls.Config
+	ClientSessionCache   tls.ClientSessionCache
 	DirectDialTimeout    time.Duration
 	StreamKind           mesh.StreamKind
 }

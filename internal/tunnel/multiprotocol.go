@@ -33,6 +33,9 @@ type MultiProtocolOptions struct {
 	// OuterTLSConfig optionally overrides outer TLS config for WSS/H2/Poll drivers.
 	OuterTLSConfig *tls.Config
 
+	// USBOptions optionally appends Stage 0 usb_direct / Thunderbolt candidates.
+	USBOptions *pathmgr.USBBuildOptions
+
 	// QUICDialFunc optionally overrides QUIC/UDP candidate dialing (useful in tests).
 	QUICDialFunc func(ctx context.Context, addr string, peer mesh.PeerID) (mesh.TransportSession, error)
 }
@@ -299,6 +302,27 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 			})
 		}
 	}
+
+	if tc := strings.TrimSpace(parsed.TailcatAddr); tc != "" {
+		add(pathmgr.Candidate{
+			ID:       "tailcat-" + tc,
+			Addr:     tc,
+			Class:    pathmgr.TransportWANP2P,
+			Priority: 150,
+			Lane:     lane,
+			Metadata: map[string]string{"proto": "quic", "tailcat": tc},
+		})
+	}
+	if relay := strings.TrimSpace(parsed.Relay); relay != "" {
+		add(pathmgr.Candidate{
+			ID:       "relay-" + relay,
+			Addr:     relay,
+			Class:    pathmgr.TransportRelayWSS,
+			Priority: 100,
+			Lane:     lane,
+			Metadata: map[string]string{"proto": "quic", "relay": relay},
+		})
+	}
 	return out
 }
 
@@ -316,6 +340,11 @@ func (d *MultiProtocolDialer) DialSession(ctx context.Context, rawLink string) (
 	}
 
 	candidates := BuildMultiProtocolCandidates(parsed, d.lane)
+	if d.opts.USBOptions != nil {
+		if usbCands := d.pathMgr.USBBuilder().BuildAll(*d.opts.USBOptions); len(usbCands) > 0 {
+			candidates = append(usbCands, candidates...)
+		}
+	}
 	if len(candidates) == 0 {
 		return nil, pathmgr.DialResult{}, pathmgr.ErrNoCandidates
 	}
@@ -340,7 +369,7 @@ func (d *MultiProtocolDialer) DialSession(ctx context.Context, rawLink string) (
 				return nil, nerr
 			}
 			node.AddPeer(peer, c.Addr)
-			qconn, qerr := node.DialPeerDirect(dctx, peer)
+			qconn, qerr := node.DialPeer(dctx, peer)
 			if qerr != nil {
 				return nil, qerr
 			}
@@ -349,10 +378,12 @@ func (d *MultiProtocolDialer) DialSession(ctx context.Context, rawLink string) (
 
 		peerCopy := peer
 		auth := mesh.SessionAuthConfig{
-			Identity:     d.identity,
-			ExpectedPeer: &peerCopy,
-			IsRevoked:    d.opts.IsRevoked,
-			TLSConfig:    d.opts.OuterTLSConfig,
+			Identity:           d.identity,
+			ExpectedPeer:       &peerCopy,
+			IsRevoked:          d.opts.IsRevoked,
+			IsTrustedPeer:      d.opts.IsTrustedPeer,
+			TLSConfig:          d.opts.OuterTLSConfig,
+			ClientSessionCache: d.opts.ClientSessionCache,
 		}
 		if c.Metadata != nil {
 			if alpn := strings.TrimSpace(c.Metadata["alpn"]); alpn != "" {

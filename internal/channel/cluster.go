@@ -927,6 +927,7 @@ type clusterSlowSnapshot struct {
 
 type clusterStatusResponse struct {
 	SelfHostID           string               `json:"selfHostId"`
+	MeshID               string               `json:"meshId,omitempty"`
 	ActiveHostID         string               `json:"activeHostId"`
 	RoleState            cluster.RoleState    `json:"roleState"`
 	Version              string               `json:"version"`
@@ -1452,6 +1453,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 	}
 	return &clusterStatusResponse{
 		SelfHostID:           f.selfHostID,
+		MeshID:               s.meshFingerprint(),
 		ActiveHostID:         f.activeHostID,
 		RoleState:            f.roleState,
 		Version:              f.selfVersion,

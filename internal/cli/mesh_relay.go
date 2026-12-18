@@ -21,6 +21,7 @@ func runMeshRelay(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	fs.SetOutput(stderr)
 	udpAddr, httpAddr, tlsCert, tlsKey, token, peerTTL, maxPeers, maxPacketBytes := fs.String("udp", ":3478", "UDP listen address for stateless packet relay (empty disables UDP)"), fs.String("http", ":8443", "HTTP/WSS listen address for /relay and /healthz (empty disables HTTP/WSS)"), fs.String("tls-cert", "", "optional TLS certificate PEM path for HTTPS/WSS listener"), fs.String("tls-key", "", "optional TLS private key PEM path for HTTPS/WSS listener"), fs.String("token", "", "optional shared auth token (defaults to PEBBLE_RELAY_TOKEN)"), fs.Duration("peer-ttl", 2*time.Minute, "idle UDP peer registration expiry duration"), fs.Int("max-peers", 4096, "maximum concurrent peers per relay transport"), fs.Int("max-packet-bytes", 16384, "maximum relayed packet payload size in bytes")
 	maxPPS, jsonOut := fs.Int("max-pps", 2000, "maximum UDP packets per second per source IP"), fs.Bool("json", false, "output relay listener metadata as JSON")
+	tcpTLSAddr := fs.String("tcp-tls", "", "optional T2 TCP/TLS 1.3 mTLS + Yamux listen address")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -64,7 +65,43 @@ func runMeshRelay(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		}
 		httpLn = ln
 		boundHTTP = ln.Addr().String()
-		httpSrv = &http.Server{Handler: wssSrv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		relayMux := http.NewServeMux()
+		relayMux.Handle("/", wssSrv.Handler())
+		if relayID, idErr := mesh.GenerateIdentity(); idErr == nil {
+			onSess := func(ds *mesh.DriverMuxSession) {
+				if ds != nil {
+					_ = ds.Close()
+				}
+			}
+			if wh, werr := mesh.NewWSSDriverHandler(mesh.WSSDriverConfig{Identity: relayID}, onSess); werr == nil {
+				defer func() { _ = wh.Close() }()
+				relayMux.Handle(mesh.DefaultWSSMeshPath, wh)
+			}
+			l7Cfg := mesh.L7DriverConfig{Identity: relayID}
+			if h2h, herr := mesh.NewH2StreamHandler(l7Cfg, onSess); herr == nil {
+				defer func() { _ = h2h.Close() }()
+				relayMux.Handle(mesh.DefaultH2StreamPath, h2h)
+			}
+			if ph, perr := mesh.NewPollHandler(l7Cfg, onSess); perr == nil {
+				defer func() { _ = ph.Close() }()
+				relayMux.Handle(mesh.DefaultPollPath, ph)
+			}
+			if t2Addr := strings.TrimSpace(*tcpTLSAddr); t2Addr != "" {
+				if t2Ln, lerr := (&mesh.TCPTLSDriver{}).Listen(ctx, t2Addr, mesh.SessionAuthConfig{Identity: relayID}); lerr == nil {
+					defer func() { _ = t2Ln.Close() }()
+					go func() {
+						for {
+							sess, aerr := t2Ln.Accept(ctx)
+							if aerr != nil {
+								return
+							}
+							_ = sess.CloseWithError(0, "relay")
+						}
+					}()
+				}
+			}
+		}
+		httpSrv = &http.Server{Handler: relayMux, ReadHeaderTimeout: 10 * time.Second}
 		if certPath != "" {
 			cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 			if err != nil {

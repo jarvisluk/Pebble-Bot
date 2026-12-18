@@ -41,11 +41,13 @@ func runMeshCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		return runMeshRelay(ctx, rest, stdout, stderr)
 	case "discover":
 		return runMeshDiscover(ctx, rest, cwd, stdout, stderr)
+	case "status":
+		return runMeshStatus(ctx, rest, cwd, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, meshUsageText())
 		return nil
 	default:
-		return fmt.Errorf("unknown mesh subcommand %q (expected id|listen|ping|relay)", action)
+		return fmt.Errorf("unknown mesh subcommand %q (expected id|listen|ping|relay|discover|status)", action)
 	}
 }
 func meshUsageText() string {
@@ -54,7 +56,8 @@ func meshUsageText() string {
   pebble mesh listen [--listen addr] [--state-dir dir] [--root dir] [--relay addr-or-url] [--relay-token tok] [--allow-peers ids] [--no-exec] [--no-shell] [--no-sftp] [--read-only-sftp] [--json]
   pebble mesh ping   [--state-dir dir] [--peer id] [--relay addr-or-url] [--relay-token tok] [--timeout dur] [--count N] [--json] <peer-addr-or-id>
   pebble mesh relay  [--udp addr] [--http addr] [--tls-cert cert] [--tls-key key] [--token tok] [--peer-ttl dur] [--max-peers N] [--max-packet-bytes N] [--max-pps N] [--json]
-  pebble mesh discover [--timeout dur] [--state-dir dir] [--json]`
+  pebble mesh discover [--timeout dur] [--state-dir dir] [--json]
+  pebble mesh status [--state-dir dir] [--addr url] [--json]`
 }
 func resolveMeshStateDir(flagDir, cwd string) string {
 	if d := strings.TrimSpace(flagDir); d != "" {

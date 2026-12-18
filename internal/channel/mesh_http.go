@@ -91,11 +91,7 @@ func (s *HTTPServer) cachedMeshEntryLinks() []string {
 		if primaryAddr == "" && tailcatAddr == "" && relay == "" {
 			return
 		}
-		formatted := mesh.FormatPeerLinkWithOptions(pid, primaryAddr, mesh.PeerLinkOptions{
-			Relay:       relay,
-			TailcatAddr: tailcatAddr,
-			ExtraAddrs:  extras,
-		})
+		formatted := formatMultiProtocolPeerLink(pid, primaryAddr, extras, relay, tailcatAddr)
 		if formatted == "" {
 			return
 		}
@@ -269,4 +265,31 @@ func (s *HTTPServer) attachMeshHTTPServer(mn *mesh.Node) {
 			log.Printf("[mesh-http] serve: %v", err)
 		}
 	}()
+}
+
+
+// formatMultiProtocolPeerLink formats a mesh:// peer link using mesh.FormatMeshEndpoints
+// when multi-protocol endpoints are available while preserving relay, tailcat, and extra addr params.
+func formatMultiProtocolPeerLink(pid mesh.PeerID, primaryAddr string, extras []string, relay, tailcatAddr string) string {
+	base := mesh.FormatPeerLinkWithOptions(pid, primaryAddr, mesh.PeerLinkOptions{
+		Relay:       relay,
+		TailcatAddr: tailcatAddr,
+		ExtraAddrs:  extras,
+	})
+	if primaryAddr == "" || pid.IsZero() {
+		return base
+	}
+	eps := []mesh.EndpointRecord{
+		{Proto: "quic", Addr: primaryAddr},
+	}
+	epOnly := mesh.FormatMeshEndpoints(pid, primaryAddr, eps)
+	idx := strings.Index(epOnly, "?ep=")
+	if idx < 0 {
+		return base
+	}
+	epParam := epOnly[idx+1:]
+	if strings.Contains(base, "?") {
+		return base + "&" + epParam
+	}
+	return base + "?" + epParam
 }
