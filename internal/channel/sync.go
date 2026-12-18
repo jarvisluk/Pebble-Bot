@@ -634,6 +634,86 @@ func manifestETag(m *syncer.Manifest) string {
 	return syncer.ComputeManifestETag(m)
 }
 
+type manifestServerState struct {
+	mu           sync.Mutex
+	prewarmBusy  bool
+	prewarmAgain bool
+	cachedSnap   *syncer.ManifestSnapshot
+	rawBytes     []byte
+	rawLenStr    string
+	gzBytes      []byte
+	gzLenStr     string
+	gzPrewarmed  bool
+}
+
+var manifestServerStates sync.Map // map[*HTTPServer]*manifestServerState
+
+func (s *HTTPServer) syncManifestCacheState() *manifestServerState {
+	if v, ok := manifestServerStates.Load(s); ok {
+		return v.(*manifestServerState)
+	}
+	st := &manifestServerState{}
+	actual, _ := manifestServerStates.LoadOrStore(s, st)
+	return actual.(*manifestServerState)
+}
+
+// scheduleManifestPrewarm triggers a coalesced background rebuild + gzip
+// pre-compression of the sync manifest so GET /api/sync/manifest hits a warm
+// in-memory snapshot instead of stalling on cold disk/SQLite walks under load.
+func (s *HTTPServer) scheduleManifestPrewarm() {
+	if s == nil || s.hub == nil {
+		return
+	}
+	cfg := s.hub.Config()
+	if cfg == nil || strings.TrimSpace(cfg.ProjectRoot) == "" {
+		return
+	}
+	ctx := s.serverBaseContext()
+	if ctx.Err() != nil {
+		return
+	}
+	st := s.syncManifestCacheState()
+	st.mu.Lock()
+	if st.prewarmBusy {
+		st.prewarmAgain = true
+		st.mu.Unlock()
+		return
+	}
+	st.prewarmBusy = true
+	st.prewarmAgain = false
+	st.mu.Unlock()
+
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		for {
+			if ctx.Err() != nil {
+				st.mu.Lock()
+				st.prewarmBusy = false
+				st.prewarmAgain = false
+				st.mu.Unlock()
+				return
+			}
+			svc := s.syncService()
+			curCfg := s.hub.Config()
+			if svc != nil && curCfg != nil && strings.TrimSpace(curCfg.ProjectRoot) != "" {
+				if snap, err := svc.BuildManifestSnapshotCoalesced(curCfg.ProjectRoot, s.hub.Store(), true); err == nil && snap != nil {
+					_, _ = snap.GzipJSONBytes()
+				}
+			}
+			st.mu.Lock()
+			if !st.prewarmAgain || ctx.Err() != nil {
+				st.prewarmBusy = false
+				st.prewarmAgain = false
+				st.mu.Unlock()
+				return
+			}
+			st.prewarmAgain = false
+			st.mu.Unlock()
+		}
+	}()
+}
+
 func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
 		return
@@ -657,24 +737,92 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	st := s.syncManifestCacheState()
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		if gz, ok := snap.GzipJSONBytes(); ok {
+		st.mu.Lock()
+		var gz []byte
+		var gzLenStr string
+		if st.cachedSnap == snap && len(st.gzBytes) > 0 {
+			gz = st.gzBytes
+			gzLenStr = st.gzLenStr
+		}
+		st.mu.Unlock()
+		if len(gz) == 0 {
+			if compressed, ok := snap.GzipJSONBytes(); ok {
+				gz = compressed
+				gzLenStr = strconv.Itoa(len(gz))
+				st.mu.Lock()
+				if st.cachedSnap != snap {
+					st.cachedSnap = snap
+					st.rawBytes = nil
+					st.rawLenStr = ""
+				}
+				st.gzBytes = gz
+				st.gzLenStr = gzLenStr
+				st.gzPrewarmed = true
+				st.mu.Unlock()
+			}
+		}
+		if len(gz) > 0 {
 			addVaryAcceptEncoding(h)
 			h.Set("Content-Type", "application/json")
 			h.Set("Content-Encoding", "gzip")
-			h.Set("Content-Length", strconv.Itoa(len(gz)))
+			h.Set("Content-Length", gzLenStr)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(gz)
 			return
 		}
 	}
-	raw, err := snap.JSONBytes()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+	st.mu.Lock()
+	var raw []byte
+	var rawLenStr string
+	needGzPrewarm := false
+	if st.cachedSnap == snap && len(st.rawBytes) > 0 {
+		raw = st.rawBytes
+		rawLenStr = st.rawLenStr
+		needGzPrewarm = !st.gzPrewarmed
+		if needGzPrewarm {
+			st.gzPrewarmed = true
+		}
+	}
+	st.mu.Unlock()
+	if len(raw) == 0 {
+		raw, err = snap.JSONBytes()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		rawLenStr = strconv.Itoa(len(raw))
+		st.mu.Lock()
+		if st.cachedSnap != snap {
+			st.cachedSnap = snap
+			st.gzBytes = nil
+			st.gzLenStr = ""
+			st.gzPrewarmed = false
+		}
+		st.rawBytes = raw
+		st.rawLenStr = rawLenStr
+		if !st.gzPrewarmed {
+			st.gzPrewarmed = true
+			needGzPrewarm = true
+		}
+		st.mu.Unlock()
+	}
+	if needGzPrewarm {
+		go func(target *syncer.ManifestSnapshot) {
+			if compressed, ok := target.GzipJSONBytes(); ok {
+				lenStr := strconv.Itoa(len(compressed))
+				st.mu.Lock()
+				if st.cachedSnap == target {
+					st.gzBytes = compressed
+					st.gzLenStr = lenStr
+				}
+				st.mu.Unlock()
+			}
+		}(snap)
 	}
 	h.Set("Content-Type", "application/json")
-	h.Set("Content-Length", strconv.Itoa(len(raw)))
+	h.Set("Content-Length", rawLenStr)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
@@ -828,6 +976,7 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	}
 	if applied || conflict != "" {
 		svc.InvalidateManifestCache()
+		s.scheduleManifestPrewarm()
 		if isSyncedMemoryFile(rel) {
 			_ = s.hub.SyncMemoryFromDisk(r.Context())
 		}
@@ -1208,6 +1357,9 @@ func (s *HTTPServer) runAutoSyncLoop(ctx context.Context) {
 	if ctx == nil {
 		return
 	}
+	// Pre-warm the manifest snapshot + gzip payload off the HTTP request path so
+	// the first peer autoSync poll hits a warm in-memory cache.
+	s.scheduleManifestPrewarm()
 	for {
 		interval := s.autoSyncInterval()
 		timer := time.NewTimer(interval)

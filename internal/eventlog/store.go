@@ -425,10 +425,23 @@ type Log struct {
 	subMu       sync.RWMutex
 	nextID      uint64
 	subs        map[uint64]*subscriber
-	closeMu     sync.Mutex
-	closed      bool
-	eventCount  atomic.Int64
-	idIdx       idIndex
+	closeMu        sync.Mutex
+	closed         bool
+	eventCount     atomic.Int64
+	localAppendGen atomic.Uint64
+	idIdx          idIndex
+}
+
+// LocalAppendGen returns a monotonically increasing generation counter that
+// increments whenever new local events are committed via AppendLocal or
+// AppendLocalBatch. Callers can snapshot this before and after an asynchronous
+// peer sync to detect local writes that arrived mid-flight and schedule a
+// trailing re-sync.
+func (l *Log) LocalAppendGen() uint64 {
+	if l == nil {
+		return 0
+	}
+	return l.localAppendGen.Load()
 }
 
 func buildSQLiteDSN(dbPath string) (string, error) {
@@ -676,6 +689,7 @@ func (l *Log) AppendLocal(ctx context.Context, streamID, kind string, payload []
 		return Event{}, err
 	}
 	if inserted {
+		l.localAppendGen.Add(1)
 		l.notifySubscribers(ev)
 	}
 	return ev, nil
@@ -741,6 +755,7 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 	}
 	if len(newlyInserted) > 0 {
 		l.eventCount.Add(int64(len(newlyInserted)))
+		l.localAppendGen.Add(1)
 		ids := make([][32]byte, len(newlyInserted))
 		for i := range newlyInserted {
 			ids[i] = newlyInserted[i].ID
@@ -764,6 +779,7 @@ func (l *Log) Append(ctx context.Context, ev Event) (bool, error) {
 		return false, err
 	}
 	if inserted {
+		l.localAppendGen.Add(1)
 		l.notifySubscribers(ev)
 	}
 	return inserted, nil
@@ -917,6 +933,7 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	}
 	if len(newlyInserted) > 0 {
 		l.eventCount.Add(int64(len(newlyInserted)))
+		l.localAppendGen.Add(1)
 		ids := make([][32]byte, len(newlyInserted))
 		for i := range newlyInserted {
 			ids[i] = newlyInserted[i].ID

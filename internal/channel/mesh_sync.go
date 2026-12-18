@@ -317,6 +317,14 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 	if peerID.IsZero() {
 		return res, mesh.ErrInvalidPeerID
 	}
+	// Ensure any asynchronously queued local messages/events are committed to
+	// eventlog.db before opening the Negentropy reconciliation stream. Without
+	// this flush, leading-edge 0ms dispatch can reconcile before the async
+	// eventlog mirror worker commits the message, returning Sent=0 and stranding
+	// the message until the next periodic sync.
+	flushCtx, flushCancel := context.WithTimeout(ctx, fastPeerSyncFlushTimeout)
+	_ = s.hub.FlushEventLog(flushCtx)
+	flushCancel()
 	s.peerMeshMu.Lock()
 	if s.activeMeshSync == nil {
 		s.activeMeshSync = make(map[mesh.PeerID]int)
