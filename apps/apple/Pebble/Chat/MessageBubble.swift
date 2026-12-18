@@ -14,7 +14,14 @@ struct ChatBubbleRowLayout: Layout {
     var alignment: HorizontalAlignment; var maxWidthFraction: CGFloat; var maxBubbleWidth: CGFloat? = nil
     struct CacheData { var lastCappedWidth: CGFloat = -1; var lastResolvedSize: CGSize = .zero; var lastSingleCappedWidth: CGFloat = -1; var lastSingleSize: CGSize = .zero }
     func makeCache(subviews: Subviews) -> CacheData { CacheData() }; func updateCache(_ cache: inout CacheData, subviews: Subviews) { cache.lastCappedWidth = -1; cache.lastSingleCappedWidth = -1 }
-    private func cappedWidth(for containerWidth: CGFloat) -> CGFloat { let fracCap = floor(containerWidth * maxWidthFraction); if let maxBubbleWidth { return max(1, min(fracCap, maxBubbleWidth)) }; return max(1, fracCap) }
+    private func cappedWidth(for containerWidth: CGFloat) -> CGFloat {
+        let fracCap = floor(containerWidth * maxWidthFraction)
+        let raw = maxBubbleWidth.map { max(1, min(fracCap, $0)) } ?? max(1, fracCap)
+        if platformLiveSplitResizeActive {
+            return max(16, floor(raw / 16.0) * 16.0)
+        }
+        return raw
+    }
     private func measureBubbleSize(content: LayoutSubview, cappedW: CGFloat, cache: inout CacheData) -> (width: CGFloat, height: CGFloat) {
         let fitted = content.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
         let targetW: CGFloat = fitted.width >= cappedW - 1
@@ -57,61 +64,13 @@ struct ChatBubbleRowLayout: Layout {
 }
 private struct ChatBubbleSurface<Content: View>: View {
     @Environment(\.hubCompact) private var compact
-    @Environment(\.hubStageSidebarMotion) private var sidebarMotion
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var alignment: HorizontalAlignment; var inSidebar: Bool; var fill: Color; var cornerRadius: CGFloat; var hPad: CGFloat; var vPad: CGFloat
     @ViewBuilder var content: () -> Content
-    @State private var animatedHeight: CGFloat? = nil
-    @State private var lastMeasuredWidth: CGFloat = 0
-
-    private var bubbleLagX: CGFloat {
-        guard sidebarMotion.isEnabled, !reduceMotion else { return 0 }
-        let clampedVel = max(-1400, min(1400, sidebarMotion.velocity))
-        let dirSign: CGFloat = alignment == .trailing ? -1 : 0.55
-        return max(-5.5, min(5.5, (clampedVel / 160) * 0.20 * dirSign))
-    }
-
-    private var bubbleStretch: CGFloat {
-        guard sidebarMotion.isEnabled, !reduceMotion else { return 0 }
-        let clampedVel = max(-1400, min(1400, sidebarMotion.velocity))
-        return max(-0.010, min(0.012, (clampedVel / 18000) * 0.14))
-    }
 
     var body: some View {
-        let layout = ChatBubbleRowLayout(alignment: alignment, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: alignment == .trailing), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+        ChatBubbleRowLayout(alignment: alignment, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: alignment == .trailing), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
             content().padding(.horizontal, hPad).padding(.vertical, vPad)
-        }
-        if sidebarMotion.isEnabled && !reduceMotion {
-            layout
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { nextSize in
-                    guard nextSize.height > 0 else { return }
-                    let widthChanged = lastMeasuredWidth > 0 && abs(nextSize.width - lastMeasuredWidth) >= 1.5
-                    lastMeasuredWidth = nextSize.width
-                    if let cur = animatedHeight {
-                        if abs(nextSize.height - cur) >= 1.5 {
-                            if sidebarMotion.isDragging || widthChanged {
-                                withAnimation(.spring(response: 0.18, dampingFraction: 0.94)) {
-                                    animatedHeight = nextSize.height
-                                }
-                            } else {
-                                animatedHeight = nextSize.height
-                            }
-                        }
-                    } else {
-                        animatedHeight = nextSize.height
-                    }
-                }
-                .frame(height: animatedHeight, alignment: .top)
-                .offset(x: bubbleLagX)
-                .scaleEffect(
-                    x: 1 + bubbleStretch,
-                    y: 1 - bubbleStretch * 0.38,
-                    anchor: alignment == .trailing ? .trailing : .leading
-                )
-                .animation(.spring(response: 0.22, dampingFraction: 0.92), value: sidebarMotion.velocity)
-        } else {
-            layout
         }
     }
 }

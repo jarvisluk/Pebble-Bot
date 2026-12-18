@@ -2457,8 +2457,10 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private var lastWidth: CGFloat = 0
     private var lastTime: TimeInterval = 0
     private var smoothedVelocity: CGFloat = 0
+    private var lastPublishedVelocity: CGFloat = 0
 
-    private var springTimer: Timer?
+    private var springToken: UInt64 = 0
+    private var isSpringRunning = false
     private var isApplyingSpring = false
     private var springStartTime: TimeInterval = 0
     private var springTarget: CGFloat = 0
@@ -2552,8 +2554,10 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             cancelSpring(resetMotion: false)
             isDragging = true
             smoothedVelocity = 0
+            lastPublishedVelocity = 0
             lastWidth = width
             lastTime = now
+            MacTextKitMeasurer.liveSplitResizeActive = true
             motionState.isDragging = true
             return
         }
@@ -2564,7 +2568,11 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         lastWidth = width
         lastTime = now
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            motionState.velocity = smoothedVelocity * velocitySign
+            let targetVel = smoothedVelocity * velocitySign
+            if abs(targetVel - lastPublishedVelocity) >= 16 {
+                lastPublishedVelocity = targetVel
+                motionState.velocity = targetVel
+            }
         }
     }
 
@@ -2602,7 +2610,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     }
 
     private func ensureWidthWithinBoundsAfterExpand() {
-        guard !isDragging, springTimer == nil, let width = currentSidebarWidth(), width > 1 else { return }
+        guard !isDragging, !isSpringRunning, let width = currentSidebarWidth(), width > 1 else { return }
         if width < minWidth {
             if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 snapDivider(to: minWidth)
@@ -2638,16 +2646,21 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         springTarget = targetWidth
         springA = CGFloat(x0)
         springB = CGFloat((v0 + zeta * omega0 * x0) / omegaD)
+        MacTextKitMeasurer.liveSplitResizeActive = true
         motionState.isDragging = true
-
-        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
-            self?.stepSpring()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        springTimer = timer
+        isSpringRunning = true
+        springToken &+= 1
+        scheduleNextSpringStep(token: springToken)
     }
 
-    private func stepSpring() {
+    private func scheduleNextSpringStep(token: UInt64) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (1.0 / 60.0)) { [weak self] in
+            guard let self, self.isSpringRunning, self.springToken == token else { return }
+            self.stepSpring(token: token)
+        }
+    }
+
+    private func stepSpring(token: UInt64) {
         guard let sv = splitView else {
             cancelSpring(resetMotion: true)
             return
@@ -2677,16 +2690,23 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         }
 
         let nextPos = max(hardMinWidth, min(hardMaxWidth, springTarget + CGFloat(disp)))
-        isApplyingSpring = true
-        sv.setPosition(nextPos, ofDividerAt: 0)
-        isApplyingSpring = false
-        lastWidth = nextPos
-        motionState.velocity = CGFloat(vel) * velocitySign
+        if abs(nextPos - lastWidth) >= 0.5 {
+            isApplyingSpring = true
+            sv.setPosition(nextPos, ofDividerAt: 0)
+            isApplyingSpring = false
+            lastWidth = nextPos
+        }
+        let targetVel = CGFloat(vel) * velocitySign
+        if abs(targetVel - lastPublishedVelocity) >= 16 {
+            lastPublishedVelocity = targetVel
+            motionState.velocity = targetVel
+        }
+        scheduleNextSpringStep(token: token)
     }
 
     private func cancelSpring(resetMotion: Bool) {
-        springTimer?.invalidate()
-        springTimer = nil
+        springToken &+= 1
+        isSpringRunning = false
         if resetMotion {
             settleMotionState()
         }
@@ -2694,9 +2714,16 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
 
     private func settleMotionState() {
         smoothedVelocity = 0
+        lastPublishedVelocity = 0
+        let wasLive = MacTextKitMeasurer.liveSplitResizeActive
+        MacTextKitMeasurer.liveSplitResizeActive = false
         withAnimation(.spring(response: 0.22, dampingFraction: 0.92)) {
             motionState.velocity = 0
             motionState.isDragging = false
+        }
+        if wasLive, let sv = splitView {
+            sv.needsLayout = true
+            for sub in sv.arrangedSubviews { sub.needsLayout = true }
         }
     }
 }
@@ -2741,6 +2768,11 @@ private struct MacNativeElasticSplitBridge: NSViewRepresentable {
 
 extension View {
     @ViewBuilder
+    func hubSplitThreadMotion() -> some View {
+        modifier(HubSplitThreadMotionModifier())
+    }
+
+    @ViewBuilder
     func hubNativeElasticSplitColumn(
         min minWidth: CGFloat,
         ideal idealWidth: CGFloat,
@@ -2771,6 +2803,32 @@ extension View {
         #else
         self.navigationSplitViewColumnWidth(min: minWidth, ideal: idealWidth, max: maxWidth)
         #endif
+    }
+}
+
+var platformLiveSplitResizeActive: Bool {
+    #if os(macOS)
+    return MacTextKitMeasurer.liveSplitResizeActive
+    #else
+    return false
+    #endif
+}
+
+private struct HubSplitThreadMotionModifier: ViewModifier {
+    @Environment(\.hubStageSidebarMotion) private var sidebarMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if sidebarMotion.isEnabled && !reduceMotion {
+            let clampedVel = max(-1400, min(1400, sidebarMotion.velocity))
+            let lagX = max(-5.5, min(5.5, (clampedVel / 160) * 0.20))
+            let stretch = max(-0.010, min(0.012, (clampedVel / 18000) * 0.14))
+            content
+                .offset(x: lagX)
+                .scaleEffect(x: 1 + stretch, y: 1 - stretch * 0.38, anchor: .center)
+        } else {
+            content
+        }
     }
 }
 

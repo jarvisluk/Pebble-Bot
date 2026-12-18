@@ -364,11 +364,17 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
     private static var lastAppliedKey: MacSelectableRenderKey?
     private static var sizeCache: [MeasureCacheKey: CGSize] = [:]
     private static var unwrappedCache: [MacSelectableRenderKey: CGSize] = [:]
-    static func resetCacheForTesting() { lastAppliedKey = nil; sizeCache.removeAll(); unwrappedCache.removeAll() }
+    nonisolated(unsafe) static var liveSplitResizeActive: Bool = false
+    static func resetCacheForTesting() { lastAppliedKey = nil; sizeCache.removeAll(); unwrappedCache.removeAll(); liveSplitResizeActive = false }
     static func cacheCountsForTesting() -> (size: Int, unwrapped: Int) { (sizeCache.count, unwrappedCache.count) }
     static func measure(_ attributedText: NSAttributedString, renderKey: MacSelectableRenderKey? = nil, proposedWidth: CGFloat? = nil, cacheResult: Bool = true) -> CGSize {
         if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }
-        let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let rawProposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let proposed: CGFloat? = if liveSplitResizeActive, let p = rawProposed {
+            max(16, (p / 16.0).rounded() * 16.0)
+        } else {
+            rawProposed
+        }
         let widthBucket = proposed.map { Int($0.rounded()) } ?? -1
         if cacheResult, let key = renderKey {
             if let hit = sizeCache[MeasureCacheKey(renderKey: key, widthBucket: widthBucket)] { return hit }
@@ -415,10 +421,10 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
         }
         let result = CGSize(width: max(1, width), height: height)
         if cacheResult, let key = renderKey {
-            if sizeCache.count >= 1024 { sizeCache.removeAll(keepingCapacity: true) }
+            if sizeCache.count >= 4096 { sizeCache.removeAll(keepingCapacity: true) }
             sizeCache[MeasureCacheKey(renderKey: key, widthBucket: widthBucket)] = result
             if !wrapped {
-                if unwrappedCache.count >= 512 { unwrappedCache.removeAll(keepingCapacity: true) }
+                if unwrappedCache.count >= 2048 { unwrappedCache.removeAll(keepingCapacity: true) }
                 unwrappedCache[key] = CGSize(width: naturalW, height: height)
             }
         }
