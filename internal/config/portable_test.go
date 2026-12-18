@@ -526,3 +526,124 @@ func TestPortableBotSyncsThinkingLevelAndLegacyPeerCompat(t *testing.T) {
 		t.Fatalf("ApplyPortableToRawConfig should persist inherited model as empty string and clear modelOptions, got %+v", rawOnly.Bots[0])
 	}
 }
+
+func TestPortableSyncsGlobalDefaultsDesktopWorkerCompactionAndDesktopTarget(t *testing.T) {
+	dir := t.TempDir()
+	cfgDir := filepath.Join(dir, "config")
+	tbMust(t, os.MkdirAll(cfgDir, 0o755))
+	cfgPath := filepath.Join(cfgDir, "bots.json")
+	tbMust(t, os.WriteFile(cfgPath, []byte(`{
+		"defaultHarness": "opencode",
+		"defaultModel": "gemini-4-neon-medium",
+		"defaultModels": {"claude": "${LOCAL_CLAUDE_MODEL}"},
+		"desktopHarness": "opencode",
+		"desktopModel": "${LOCAL_DESK_MODEL}",
+		"bots": [{"id": "pebble", "name": "Pebble", "workspace": "./workspaces/pebble", "desktopTarget": "mac-mini"}]
+	}`), 0o600))
+
+	localCfg, _, err := Load(dir, cfgPath)
+	tbMust(t, err)
+	if !localCfg.Bots[0].HarnessInherited || !localCfg.Bots[0].ModelInherited {
+		t.Fatalf("expected pebble to inherit default harness and model, got %+v", localCfg.Bots[0])
+	}
+
+	// 1. Export from remote with updated global defaults, desktop worker, compaction settings, and local/virtual desktopTarget.
+	remoteCfg := &HubConfig{
+		DefaultHarness:          "agy",
+		DefaultHarnessUpdatedAt: "2026-12-18T01:00:00.000000000Z",
+		DefaultModel:            "gemini-4-neon-high",
+		DefaultModels:           map[string]string{"codex": "gpt-5.4"},
+		DefaultModelsUpdatedAt:  "2026-12-18T01:00:00.000000000Z",
+		DesktopHarness:          "claude",
+		DesktopModel:            "claude-sonnet-4-6",
+		DesktopWorkerUpdatedAt:  "2026-12-18T01:00:00.000000000Z",
+		SessionContext: &SessionContextConfig{
+			CompactionMode:          CompactionModePebbleRollover,
+			MinCompactGrowthTokens:  60000,
+			SoftCompactThresholdPct: 60,
+			IdleCompactGraceSec:     30,
+			UpdatedAt:               "2026-12-18T01:00:00.000000000Z",
+		},
+		Bots: []BotConfig{
+			{ID: "pebble", Name: "Pebble", Harness: "agy", HarnessInherited: true, Model: "gemini-4-neon-high", ModelInherited: true, DesktopTarget: "local"},
+			{ID: "worker", Name: "Worker", Harness: "agy", HarnessInherited: true, Model: "gemini-4-neon-high", ModelInherited: true, DesktopTarget: "virtual:worker"},
+		},
+	}
+
+	settingsBundle := ExportPortableSettings(remoteCfg, "macbook")
+	if settingsBundle.DefaultHarness == nil || *settingsBundle.DefaultHarness != "agy" {
+		t.Fatalf("expected settings bundle defaultHarness=agy, got %+v", settingsBundle.DefaultHarness)
+	}
+	if settingsBundle.DefaultModel == nil || *settingsBundle.DefaultModel != "gemini-4-neon-high" {
+		t.Fatalf("expected settings bundle defaultModel=gemini-4-neon-high, got %+v", settingsBundle.DefaultModel)
+	}
+	if settingsBundle.DesktopHarness == nil || *settingsBundle.DesktopHarness != "claude" || settingsBundle.DesktopModel == nil || *settingsBundle.DesktopModel != "claude-sonnet-4-6" {
+		t.Fatalf("expected settings bundle desktop worker claude/claude-sonnet-4-6, got %+v / %+v", settingsBundle.DesktopHarness, settingsBundle.DesktopModel)
+	}
+	if settingsBundle.SessionContext == nil || settingsBundle.SessionContext.CompactionMode != CompactionModePebbleRollover || settingsBundle.SessionContext.MinCompactGrowthTokens != 60000 || settingsBundle.SessionContext.SoftCompactThresholdPct != 60 || settingsBundle.SessionContext.IdleCompactGraceSec != 30 {
+		t.Fatalf("expected compaction fields preserved in ExportPortableSessionContext, got %+v", settingsBundle.SessionContext)
+	}
+
+	fullBundle := ExportPortable(remoteCfg, "macbook")
+	if len(fullBundle.Bots) != 2 {
+		t.Fatalf("expected 2 bots in bundle, got %d", len(fullBundle.Bots))
+	}
+	if fullBundle.Bots[0].DesktopTarget == nil || *fullBundle.Bots[0].DesktopTarget != "host:macbook" {
+		t.Fatalf("expected local desktopTarget normalized to host:macbook, got %+v", fullBundle.Bots[0].DesktopTarget)
+	}
+	if fullBundle.Bots[1].DesktopTarget == nil || *fullBundle.Bots[1].DesktopTarget != "host:macbook:virtual:worker" {
+		t.Fatalf("expected virtual desktopTarget normalized to host:macbook:virtual:worker, got %+v", fullBundle.Bots[1].DesktopTarget)
+	}
+
+	res, err := ApplyPortableWithOptions(localCfg, fullBundle, PortableApplyOptions{LocalHost: "mac-mini"})
+	tbMust(t, err)
+	if !res.Changed {
+		t.Fatalf("expected ApplyPortableWithOptions to report Changed=true")
+	}
+	if localCfg.DefaultHarness != "agy" || localCfg.DefaultModel != "gemini-4-neon-high" || localCfg.DefaultModels["codex"] != "gpt-5.4" {
+		t.Fatalf("expected synced global defaults, got harness=%q model=%q models=%v", localCfg.DefaultHarness, localCfg.DefaultModel, localCfg.DefaultModels)
+	}
+	if localCfg.DesktopHarness != "claude" {
+		t.Fatalf("expected synced desktopHarness=claude, got %q", localCfg.DesktopHarness)
+	}
+	if localCfg.SessionContext == nil || localCfg.SessionContext.CompactionMode != CompactionModePebbleRollover || localCfg.SessionContext.MinCompactGrowthTokens != 60000 || localCfg.SessionContext.SoftCompactThresholdPct != 60 || localCfg.SessionContext.IdleCompactGraceSec != 30 {
+		t.Fatalf("expected synced compaction fields, got %+v", localCfg.SessionContext)
+	}
+	if localCfg.Bots[0].Harness != "agy" || localCfg.Bots[0].Model != "gemini-4-neon-high" || localCfg.Bots[0].DesktopTarget != "host:macbook" {
+		t.Fatalf("expected pebble synced with inherited defaults and host:macbook desktopTarget, got %+v", localCfg.Bots[0])
+	}
+	if localCfg.Bots[1].DesktopTarget != "host:macbook:virtual:worker" {
+		t.Fatalf("expected worker desktopTarget host:macbook:virtual:worker, got %+v", localCfg.Bots[1])
+	}
+
+	// Verify raw disk config preserved local $ENV refs while persisting synced non-env fields.
+	var rawDisk HubConfig
+	tbMust(t, json.Unmarshal(tbVal(os.ReadFile(cfgPath))(t), &rawDisk))
+	if rawDisk.DefaultModels["claude"] != "${LOCAL_CLAUDE_MODEL}" || rawDisk.DefaultModels["codex"] != "gpt-5.4" {
+		t.Fatalf("expected raw disk defaultModels to preserve ${LOCAL_CLAUDE_MODEL} and add codex, got %+v", rawDisk.DefaultModels)
+	}
+	if rawDisk.DesktopModel != "${LOCAL_DESK_MODEL}" || rawDisk.DesktopHarness != "claude" {
+		t.Fatalf("expected raw disk desktopModel to preserve ${LOCAL_DESK_MODEL}, got harness=%q model=%q", rawDisk.DesktopHarness, rawDisk.DesktopModel)
+	}
+	if rawDisk.Bots[0].DesktopTarget != "host:macbook" {
+		t.Fatalf("expected raw disk pebble desktopTarget=host:macbook, got %q", rawDisk.Bots[0].DesktopTarget)
+	}
+
+	// 2. Legacy peer omitting new pointer fields must NOT clobber local values.
+	legacyBundle := PortableBundle{
+		Version:    1,
+		SourceHost: "legacy-peer",
+		Bots: []PortableBotConfig{{
+			ID:   "pebble",
+			Name: "Pebble",
+		}},
+	}
+	resLegacy, err := ApplyPortableWithOptions(localCfg, legacyBundle, PortableApplyOptions{LocalHost: "mac-mini"})
+	tbMust(t, err)
+	if resLegacy.Changed {
+		t.Fatalf("expected legacy peer bundle without new pointer fields to be a no-op, got %+v", resLegacy)
+	}
+	if localCfg.Bots[0].DesktopTarget != "host:macbook" || localCfg.DefaultHarness != "agy" {
+		t.Fatalf("legacy peer clobbered synced fields: dt=%q defH=%q", localCfg.Bots[0].DesktopTarget, localCfg.DefaultHarness)
+	}
+}

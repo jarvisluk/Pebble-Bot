@@ -533,6 +533,9 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 	}
 	prevPrimary, prevPinned, prevPinnedAt, prevMem, prevMesh := h.cfg.PrimaryBotID, append([]string(nil), h.cfg.PinnedBots...), h.cfg.PinnedBotsUpdatedAt, cloneMemoryConfig(h.cfg.Memory), config.CloneMeshConfig(h.cfg.Mesh)
+	prevDefHarness, prevDefHarnessAt := h.cfg.DefaultHarness, h.cfg.DefaultHarnessUpdatedAt
+	prevDefModel, prevDefModels, prevDefModelsAt := h.cfg.DefaultModel, maps.Clone(h.cfg.DefaultModels), h.cfg.DefaultModelsUpdatedAt
+	prevDeskHarness, prevDeskModel, prevDeskWorkerAt := h.cfg.DesktopHarness, h.cfg.DesktopModel, h.cfg.DesktopWorkerUpdatedAt
 	prevBackgroundModel := config.CloneBackgroundModelConfig(h.cfg.BackgroundModel)
 	prevSessionCtx := cloneSessionContextConfig(h.cfg.SessionContext)
 	prevDefPerm, prevDefPermAt := h.cfg.DefaultPermissionMode, h.cfg.DefaultPermissionModeUpdatedAt
@@ -568,6 +571,14 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.cfg.PrimaryBotID = prevPrimary
 		h.cfg.PinnedBots = prevPinned
 		h.cfg.PinnedBotsUpdatedAt = prevPinnedAt
+		h.cfg.DefaultHarness = prevDefHarness
+		h.cfg.DefaultHarnessUpdatedAt = prevDefHarnessAt
+		h.cfg.DefaultModel = prevDefModel
+		h.cfg.DefaultModels = prevDefModels
+		h.cfg.DefaultModelsUpdatedAt = prevDefModelsAt
+		h.cfg.DesktopHarness = prevDeskHarness
+		h.cfg.DesktopModel = prevDeskModel
+		h.cfg.DesktopWorkerUpdatedAt = prevDeskWorkerAt
 		if !settingsOnlyFast {
 			h.cfg.Bots = prevBots
 			h.cfg.Projects = prevProjects
@@ -586,6 +597,9 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		return config.PortableApplyResult{}, nil, err
 	}
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	defHarnessChanged := prevDefHarness != h.cfg.DefaultHarness || prevDefHarnessAt != h.cfg.DefaultHarnessUpdatedAt
+	defModelsChanged := prevDefModel != h.cfg.DefaultModel || !maps.Equal(prevDefModels, h.cfg.DefaultModels) || prevDefModelsAt != h.cfg.DefaultModelsUpdatedAt
+	deskWorkerChanged := prevDeskHarness != h.cfg.DesktopHarness || prevDeskModel != h.cfg.DesktopModel || prevDeskWorkerAt != h.cfg.DesktopWorkerUpdatedAt
 	sessionCtxChanged := !reflect.DeepEqual(prevSessionCtx, h.cfg.SessionContext)
 	defPermChanged := prevDefPerm != h.cfg.DefaultPermissionMode || prevDefPermAt != h.cfg.DefaultPermissionModeUpdatedAt
 	defRunSendChanged := prevDefRunSend != h.cfg.DefaultRunningSendMode || prevDefRunSendAt != h.cfg.DefaultRunningSendModeUpdatedAt
@@ -613,19 +627,49 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		cfgByID                          map[string]config.BotConfig
 	)
 	if settingsOnlyFast {
-		if sessionCtxChanged || primaryChanged {
+		if sessionCtxChanged || primaryChanged || defHarnessChanged || defModelsChanged {
+			cfgBotByID := make(map[string]config.BotConfig, len(h.cfg.Bots))
+			if defHarnessChanged || defModelsChanged {
+				for _, cb := range h.cfg.Bots {
+					cfgBotByID[cb.ID] = cb
+				}
+			}
 			for _, id := range h.order {
 				lane := h.lanes[id]
 				if lane == nil {
 					continue
+				}
+				needSnap := false
+				if defHarnessChanged || defModelsChanged {
+					if cb, ok := cfgBotByID[id]; ok {
+						prevH, prevM := lane.bot.Harness, lane.bot.Model
+						lane.bot.Harness, lane.bot.Model = cb.Harness, cb.Model
+						harnessSwitched := strings.TrimSpace(prevH) != strings.TrimSpace(cb.Harness)
+						modelSwitched := !harnessSwitched && !sameConfiguredModelIdentity(cb.Harness, prevM, cb.Model, cb.Env)
+						if harnessSwitched || modelSwitched {
+							lane.sessionGen.Add(1)
+							reason := "model_changed"
+							if harnessSwitched {
+								reason = "harness_changed"
+							}
+							cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: reason})
+							modelChangedBots = append(modelChangedBots, id)
+							needSnap = true
+						} else if prevH != cb.Harness || prevM != cb.Model {
+							needSnap = true
+						}
+					}
 				}
 				if sessionCtxChanged {
 					nextSC := lane.bot.EffectiveSessionContext(h.cfg)
 					if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSCByID[id], nextSC, lane.bot.Harness); reason != "" {
 						cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: reason})
 					}
-					updatedSnaps = append(updatedSnaps, h.snapshotLaneLocked(lane))
+					needSnap = true
 				} else if primaryChanged && (id == prevPrimary || id == h.cfg.PrimaryBotID) {
+					needSnap = true
+				}
+				if needSnap {
 					updatedSnaps = append(updatedSnaps, h.snapshotLaneLocked(lane))
 				}
 			}
@@ -658,19 +702,23 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 						cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: reason})
 					}
 				}
-				if updatedSet[b.ID] {
+				inheritedRuntimeChanged := false
+				if updatedSet[b.ID] || defHarnessChanged || defModelsChanged {
 					if prevBot, hadPrev := prevBotsByID[b.ID]; hadPrev {
-						if !reflect.DeepEqual(prevBot.Schedules, b.Schedules) {
-							schedulesChangedBots = append(schedulesChangedBots, b.ID)
-						}
-						if prevBot.PermissionMode != b.PermissionMode || !boolPtrEqualHub(prevBot.AutoApprove, b.AutoApprove) {
-							permChangedBots = append(permChangedBots, b.ID)
+						if updatedSet[b.ID] {
+							if !reflect.DeepEqual(prevBot.Schedules, b.Schedules) {
+								schedulesChangedBots = append(schedulesChangedBots, b.ID)
+							}
+							if prevBot.PermissionMode != b.PermissionMode || !boolPtrEqualHub(prevBot.AutoApprove, b.AutoApprove) {
+								permChangedBots = append(permChangedBots, b.ID)
+							}
 						}
 						harnessSwitched := strings.TrimSpace(prevBot.Harness) != strings.TrimSpace(b.Harness)
 						modelSwitched := !harnessSwitched && !sameConfiguredModelIdentity(b.Harness, prevBot.Model, b.Model, b.Env)
 						optsSwitched := !maps.Equal(prevBot.ModelOptions, b.ModelOptions)
 						if harnessSwitched || modelSwitched || optsSwitched {
 							lane.sessionGen.Add(1)
+							inheritedRuntimeChanged = true
 						}
 						if harnessSwitched {
 							cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: "harness_changed"})
@@ -681,7 +729,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 						}
 					}
 				}
-				needStatus := updatedSet[b.ID] || sessionCtxChanged || (primaryChanged && (b.ID == prevPrimary || b.ID == h.cfg.PrimaryBotID))
+				needStatus := updatedSet[b.ID] || inheritedRuntimeChanged || sessionCtxChanged || (primaryChanged && (b.ID == prevPrimary || b.ID == h.cfg.PrimaryBotID))
 				if needStatus {
 					updatedSnaps = append(updatedSnaps, h.snapshotLaneLocked(lane))
 				}
@@ -889,7 +937,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			_ = h.store.InvalidateActiveSessionModelContext(id)
 		}
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || defModelsChanged || deskWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()

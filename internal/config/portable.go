@@ -27,6 +27,7 @@ type PortableBotConfig struct {
 	ModelOptions          *map[string]string    `json:"modelOptions,omitempty"`
 	PrivateSessions       bool                  `json:"privateSessions,omitempty"`
 	WorkspaceSandbox      bool                  `json:"workspaceSandbox,omitempty"`
+	DesktopTarget         *string               `json:"desktopTarget,omitempty"`
 	ProjectTarget         string                `json:"projectTarget,omitempty"`
 	AllowedProjects       []string              `json:"allowedProjects,omitempty"`
 	EnvRefs               []string              `json:"envRefs,omitempty"`
@@ -113,6 +114,14 @@ type PortableBundle struct {
 	PrimaryBotUpdatedAt             string                   `json:"primaryBotUpdatedAt,omitempty"`
 	PinnedBots                      []string                 `json:"pinnedBots,omitempty"`
 	PinnedBotsUpdatedAt             string                   `json:"pinnedBotsUpdatedAt,omitempty"`
+	DefaultHarness                  *string                  `json:"defaultHarness,omitempty"`
+	DefaultHarnessUpdatedAt         string                   `json:"defaultHarnessUpdatedAt,omitempty"`
+	DefaultModel                    *string                  `json:"defaultModel,omitempty"`
+	DefaultModels                   *map[string]string       `json:"defaultModels,omitempty"`
+	DefaultModelsUpdatedAt          string                   `json:"defaultModelsUpdatedAt,omitempty"`
+	DesktopHarness                  *string                  `json:"desktopHarness,omitempty"`
+	DesktopModel                    *string                  `json:"desktopModel,omitempty"`
+	DesktopWorkerUpdatedAt          string                   `json:"desktopWorkerUpdatedAt,omitempty"`
 	DefaultPermissionMode           string                   `json:"defaultPermissionMode,omitempty"`
 	DefaultPermissionModeUpdatedAt  string                   `json:"defaultPermissionModeUpdatedAt,omitempty"`
 	DefaultRunningSendMode          string                   `json:"defaultRunningSendMode,omitempty"`
@@ -280,6 +289,10 @@ func ExportPortableSessionContext(s *SessionContextConfig) *SessionContextConfig
 		ShowContextStats:        cloneBoolPtr(s.ShowContextStats),
 		ContextWindowTokens:     s.ContextWindowTokens,
 		AutoCompactThresholdPct: s.AutoCompactThresholdPct,
+		CompactionMode:          strings.TrimSpace(s.CompactionMode),
+		MinCompactGrowthTokens:  s.MinCompactGrowthTokens,
+		SoftCompactThresholdPct: s.SoftCompactThresholdPct,
+		IdleCompactGraceSec:     s.IdleCompactGraceSec,
 		UpdatedAt:               strings.TrimSpace(s.UpdatedAt),
 	}
 	if s.RecentMessages != nil {
@@ -308,7 +321,7 @@ func ExportPortableSessionContext(s *SessionContextConfig) *SessionContextConfig
 			out.HarnessDefaultTTLSec = cloned
 		}
 	}
-	if out.AutoRotate == nil && len(out.HarnessAutoRotate) == 0 && out.PreExpiryWarmCompact == nil && out.RecentMessages == nil && out.ShowContextStats == nil && out.MinRotateTokens == 0 && out.SeedMaxChars == 0 && out.FallbackTTLSec == 0 && len(out.HarnessDefaultTTLSec) == 0 && out.ContextWindowTokens == 0 && out.AutoCompactThresholdPct == 0 && out.UpdatedAt == "" {
+	if out.AutoRotate == nil && len(out.HarnessAutoRotate) == 0 && out.PreExpiryWarmCompact == nil && out.RecentMessages == nil && out.ShowContextStats == nil && out.MinRotateTokens == 0 && out.SeedMaxChars == 0 && out.FallbackTTLSec == 0 && len(out.HarnessDefaultTTLSec) == 0 && out.ContextWindowTokens == 0 && out.AutoCompactThresholdPct == 0 && out.CompactionMode == "" && out.MinCompactGrowthTokens == 0 && out.SoftCompactThresholdPct == 0 && out.IdleCompactGraceSec == 0 && out.UpdatedAt == "" {
 		return nil
 	}
 	return out
@@ -375,6 +388,104 @@ func mergePortableModelOptions(local, remote map[string]string) map[string]strin
 	}
 	return out
 }
+func ExportPortableDesktopTarget(raw, sourceHost string) string {
+	dt, err := NormalizeDesktopTarget(raw)
+	if err != nil || dt == "" {
+		return ""
+	}
+	host := strings.TrimSpace(sourceHost)
+	if host != "" && !strings.EqualFold(host, "local") && isNodeIDValid(host) {
+		if dt == "local" {
+			return "host:" + host
+		}
+		if strings.HasPrefix(dt, "virtual:") {
+			return "host:" + host + ":" + dt
+		}
+	}
+	return dt
+}
+func SanitizePortableDefaultModels(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		nk, nv := strings.TrimSpace(k), strings.TrimSpace(v)
+		if nk == "" || nv == "" || ContainsEnvRef(nv) || ValidateModelID(nv) != nil {
+			continue
+		}
+		out[nk] = nv
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+func exportPortableDefaultHarness(cfg *HubConfig) (*string, string) {
+	if cfg == nil {
+		return nil, ""
+	}
+	h := strings.TrimSpace(cfg.DefaultHarness)
+	at := strings.TrimSpace(cfg.DefaultHarnessUpdatedAt)
+	if ContainsEnvRef(h) {
+		return nil, ""
+	}
+	if h == "" && at == "" {
+		return nil, ""
+	}
+	return portableStrPtr(h), at
+}
+func exportPortableDefaultModels(cfg *HubConfig) (*string, *map[string]string, string) {
+	if cfg == nil {
+		return nil, nil, ""
+	}
+	rawModel := strings.TrimSpace(cfg.DefaultModel)
+	modelHasEnv := ContainsEnvRef(rawModel)
+	m := rawModel
+	if modelHasEnv {
+		m = ""
+	}
+	ms := SanitizePortableDefaultModels(cfg.DefaultModels)
+	at := strings.TrimSpace(cfg.DefaultModelsUpdatedAt)
+	if m == "" && len(ms) == 0 && at == "" {
+		return nil, nil, ""
+	}
+	var mPtr *string
+	if !modelHasEnv {
+		mPtr = portableStrPtr(m)
+	}
+	msMap := ms
+	if msMap == nil {
+		msMap = map[string]string{}
+	}
+	return mPtr, &msMap, at
+}
+func exportPortableDesktopWorker(cfg *HubConfig) (*string, *string, string) {
+	if cfg == nil {
+		return nil, nil, ""
+	}
+	rawH, rawM := strings.TrimSpace(cfg.DesktopHarness), strings.TrimSpace(cfg.DesktopModel)
+	hHasEnv, mHasEnv := ContainsEnvRef(rawH), ContainsEnvRef(rawM)
+	dh, dm := rawH, rawM
+	if hHasEnv {
+		dh = ""
+	}
+	if mHasEnv {
+		dm = ""
+	}
+	at := strings.TrimSpace(cfg.DesktopWorkerUpdatedAt)
+	if dh == "" && dm == "" && at == "" {
+		return nil, nil, ""
+	}
+	var dhPtr, dmPtr *string
+	if !hHasEnv {
+		dhPtr = portableStrPtr(dh)
+	}
+	if !mHasEnv {
+		dmPtr = portableStrPtr(dm)
+	}
+	return dhPtr, dmPtr, at
+}
 func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig) PortableBotConfig {
 	projTarget, ptErr := NormalizeProjectTarget(b.ProjectTarget)
 	zzSet(ptErr != nil, &projTarget, "")
@@ -390,6 +501,7 @@ func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig
 		ModelOptions:          exportPortableModelOptions(b.ModelOptions),
 		PrivateSessions:       b.PrivateSessions,
 		WorkspaceSandbox:      b.WorkspaceSandbox,
+		DesktopTarget:         portableStrPtr(ExportPortableDesktopTarget(b.DesktopTarget, "")),
 		ProjectTarget:         projTarget,
 		AllowedProjects:       SanitizePortableAllowedProjects(b.AllowedProjects),
 		EnvRefs:               SanitizePortableEnvRefs(b.EnvRefs),
@@ -568,6 +680,9 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 	if m, err := NormalizeRunningSendMode(cfg.DefaultRunningSendMode); err == nil && strings.TrimSpace(cfg.DefaultRunningSendMode) != "" {
 		defRunSend = m
 	}
+	defHarness, defHarnessAt := exportPortableDefaultHarness(cfg)
+	defModel, defModels, defModelsAt := exportPortableDefaultModels(cfg)
+	deskHarness, deskModel, deskWorkerAt := exportPortableDesktopWorker(cfg)
 	b := PortableBundle{
 		Version:                         1,
 		SettingsOnly:                    true,
@@ -575,6 +690,14 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		SourceHost:                      host,
 		PinnedBots:                      SanitizePinnedBots(cfg.PinnedBots),
 		PinnedBotsUpdatedAt:             strings.TrimSpace(cfg.PinnedBotsUpdatedAt),
+		DefaultHarness:                  defHarness,
+		DefaultHarnessUpdatedAt:         defHarnessAt,
+		DefaultModel:                    defModel,
+		DefaultModels:                   defModels,
+		DefaultModelsUpdatedAt:          defModelsAt,
+		DesktopHarness:                  deskHarness,
+		DesktopModel:                    deskModel,
+		DesktopWorkerUpdatedAt:          deskWorkerAt,
 		DefaultPermissionMode:           sanitizePortablePermissionMode(cfg.DefaultPermissionMode),
 		DefaultPermissionModeUpdatedAt:  strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt),
 		DefaultRunningSendMode:          defRunSend,
@@ -608,6 +731,9 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	if m, err := NormalizeRunningSendMode(cfg.DefaultRunningSendMode); err == nil && strings.TrimSpace(cfg.DefaultRunningSendMode) != "" {
 		defRunSend = m
 	}
+	defHarness, defHarnessAt := exportPortableDefaultHarness(cfg)
+	defModel, defModels, defModelsAt := exportPortableDefaultModels(cfg)
+	deskHarness, deskModel, deskWorkerAt := exportPortableDesktopWorker(cfg)
 	out, activeBots := PortableBundle{
 		Version:                         1,
 		UpdatedAt:                       nowStr,
@@ -616,6 +742,14 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		PrimaryBotUpdatedAt:             strings.TrimSpace(opts.PrimaryBotUpdatedAt),
 		PinnedBots:                      SanitizePinnedBots(cfg.PinnedBots),
 		PinnedBotsUpdatedAt:             strings.TrimSpace(cfg.PinnedBotsUpdatedAt),
+		DefaultHarness:                  defHarness,
+		DefaultHarnessUpdatedAt:         defHarnessAt,
+		DefaultModel:                    defModel,
+		DefaultModels:                   defModels,
+		DefaultModelsUpdatedAt:          defModelsAt,
+		DesktopHarness:                  deskHarness,
+		DesktopModel:                    deskModel,
+		DesktopWorkerUpdatedAt:          deskWorkerAt,
 		DefaultPermissionMode:           sanitizePortablePermissionMode(cfg.DefaultPermissionMode),
 		DefaultPermissionModeUpdatedAt:  strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt),
 		DefaultRunningSendMode:          defRunSend,
@@ -661,6 +795,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		}
 		snap := exportPortableBotSnapshotWithSchedules(b, scheds)
 		snap.ID, snap.Name, snap.Tag, snap.ProjectTarget = b.ID, b.Name, b.Tag, b.ProjectTarget
+		snap.DesktopTarget = portableStrPtr(ExportPortableDesktopTarget(b.DesktopTarget, host))
 		snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = delScheds, updatedAt, updatedBy
 		out.Bots = append(out.Bots, snap)
 	}
@@ -1104,6 +1239,129 @@ func applyPortableCoordinatorCanApprove(localVal *bool, localAt string, remoteVa
 	changed := !boolPtrEqual(localVal, nextVal) || curAt != remAt
 	return nextVal, remAt, changed
 }
+func applyPortableDefaultHarness(localVal, localAt string, remoteVal *string, remoteAt, remoteHost, localHost string) (string, string, bool) {
+	curVal, curAt := strings.TrimSpace(localVal), strings.TrimSpace(localAt)
+	remAt := strings.TrimSpace(remoteAt)
+	if remoteVal == nil {
+		return localVal, curAt, false
+	}
+	remVal := strings.TrimSpace(*remoteVal)
+	if ContainsEnvRef(remVal) || ContainsEnvRef(localVal) {
+		return localVal, curAt, false
+	}
+	if remVal == "" && remAt == "" {
+		return localVal, curAt, false
+	}
+	if curAt != "" {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remVal, curVal) {
+			return localVal, curAt, false
+		}
+	} else if curVal != "" && remAt == "" {
+		return localVal, curAt, false
+	}
+	changed := curVal != remVal || curAt != remAt
+	return remVal, remAt, changed
+}
+func applyPortableDefaultModels(localModel string, localModels map[string]string, localAt string, remoteModel *string, remoteModels *map[string]string, remoteAt, remoteHost, localHost string) (string, map[string]string, string, bool) {
+	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
+	if remoteModel == nil && remoteModels == nil {
+		return localModel, localModels, curAt, false
+	}
+	curModel := strings.TrimSpace(localModel)
+	curModels := make(map[string]string, len(localModels))
+	for k, v := range localModels {
+		if nk, nv := strings.TrimSpace(k), strings.TrimSpace(v); nk != "" && nv != "" {
+			curModels[nk] = nv
+		}
+	}
+	if len(curModels) == 0 {
+		curModels = nil
+	}
+	remModel := curModel
+	if remoteModel != nil {
+		rm := strings.TrimSpace(*remoteModel)
+		if ValidateModelID(rm) != nil {
+			return localModel, localModels, curAt, false
+		}
+		if !ContainsEnvRef(rm) && !ContainsEnvRef(localModel) {
+			remModel = rm
+		}
+	}
+	var remModels map[string]string
+	if remoteModels != nil {
+		san := SanitizePortableDefaultModels(*remoteModels)
+		if len(san) > 0 {
+			remModels = san
+		}
+		// Preserve local env-ref entries if the remote does not override them.
+		for k, v := range curModels {
+			if ContainsEnvRef(v) {
+				if remModels == nil {
+					remModels = make(map[string]string)
+				}
+				remModels[k] = v
+			}
+		}
+	} else {
+		remModels = curModels
+	}
+	if remModel == "" && len(remModels) == 0 && remAt == "" {
+		return localModel, localModels, curAt, false
+	}
+	remTie := canonicalTieValue(struct {
+		M  string            `json:"m"`
+		Ms map[string]string `json:"ms"`
+	}{M: remModel, Ms: remModels})
+	locTie := canonicalTieValue(struct {
+		M  string            `json:"m"`
+		Ms map[string]string `json:"ms"`
+	}{M: curModel, Ms: curModels})
+	if curAt != "" {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remTie, locTie) {
+			return localModel, localModels, curAt, false
+		}
+	} else if (curModel != "" || len(curModels) > 0) && remAt == "" {
+		return localModel, localModels, curAt, false
+	}
+	changed := curModel != remModel || !maps.Equal(curModels, remModels) || curAt != remAt
+	return remModel, remModels, remAt, changed
+}
+func applyPortableDesktopWorker(localHarness, localModel, localAt string, remoteHarness, remoteModel *string, remoteAt, remoteHost, localHost string) (string, string, string, bool) {
+	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
+	if remoteHarness == nil && remoteModel == nil {
+		return localHarness, localModel, curAt, false
+	}
+	curH, curM := strings.TrimSpace(localHarness), strings.TrimSpace(localModel)
+	remH, remM := curH, curM
+	if remoteHarness != nil {
+		rh := strings.TrimSpace(*remoteHarness)
+		if !ContainsEnvRef(rh) && !ContainsEnvRef(localHarness) {
+			remH = rh
+		}
+	}
+	if remoteModel != nil {
+		rm := strings.TrimSpace(*remoteModel)
+		if ValidateModelID(rm) != nil {
+			return localHarness, localModel, curAt, false
+		}
+		if !ContainsEnvRef(rm) && !ContainsEnvRef(localModel) {
+			remM = rm
+		}
+	}
+	if remH == "" && remM == "" && remAt == "" {
+		return localHarness, localModel, curAt, false
+	}
+	remTie, locTie := remH+"\x00"+remM, curH+"\x00"+curM
+	if curAt != "" {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remTie, locTie) {
+			return localHarness, localModel, curAt, false
+		}
+	} else if (curH != "" || curM != "") && remAt == "" {
+		return localHarness, localModel, curAt, false
+	}
+	changed := curH != remH || curM != remM || curAt != remAt
+	return remH, remM, remAt, changed
+}
 func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added []string, updated []string, err error) {
 	res, err := ApplyPortableWithOptions(cfg, bundle, PortableApplyOptions{})
 	return res.Changed, res.Added, res.Updated, err
@@ -1117,6 +1375,29 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 	localHost := strings.TrimSpace(opts.LocalHost)
 	if localHost == "" && cfg.Node != nil {
 		localHost = strings.TrimSpace(cfg.Node.ID)
+	}
+	nextDefHarness, nextDefHarnessAt, defHarnessChanged := applyPortableDefaultHarness(cfg.DefaultHarness, cfg.DefaultHarnessUpdatedAt, bundle.DefaultHarness, bundle.DefaultHarnessUpdatedAt, remoteHost, localHost)
+	if defHarnessChanged {
+		cfg.DefaultHarness, cfg.DefaultHarnessUpdatedAt, res.Changed = nextDefHarness, nextDefHarnessAt, true
+	}
+	nextDefModel, nextDefModels, nextDefModelsAt, defModelsChanged := applyPortableDefaultModels(cfg.DefaultModel, cfg.DefaultModels, cfg.DefaultModelsUpdatedAt, bundle.DefaultModel, bundle.DefaultModels, bundle.DefaultModelsUpdatedAt, remoteHost, localHost)
+	if defModelsChanged {
+		cfg.DefaultModel, cfg.DefaultModels, cfg.DefaultModelsUpdatedAt, res.Changed = nextDefModel, nextDefModels, nextDefModelsAt, true
+	}
+	nextDeskHarness, nextDeskModel, nextDeskWorkerAt, deskWorkerChanged := applyPortableDesktopWorker(cfg.DesktopHarness, cfg.DesktopModel, cfg.DesktopWorkerUpdatedAt, bundle.DesktopHarness, bundle.DesktopModel, bundle.DesktopWorkerUpdatedAt, remoteHost, localHost)
+	if deskWorkerChanged {
+		cfg.DesktopHarness, cfg.DesktopModel, cfg.DesktopWorkerUpdatedAt, res.Changed = nextDeskHarness, nextDeskModel, nextDeskWorkerAt, true
+	}
+	if defHarnessChanged || defModelsChanged {
+		effHarness := cfg.EffectiveDefaultHarness()
+		for i := range cfg.Bots {
+			if cfg.Bots[i].HarnessInherited {
+				cfg.Bots[i].Harness = effHarness
+			}
+			if cfg.Bots[i].ModelInherited {
+				cfg.Bots[i].Model = cfg.DefaultModelFor(cfg.Bots[i].Harness)
+			}
+		}
 	}
 	var (
 		skippedBots       map[string]bool
@@ -1228,6 +1509,15 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					nextModelOpts = remOpts
 				}
 			}
+			curDeskTarget, _ := NormalizeDesktopTarget(cur.DesktopTarget)
+			nextDeskTarget := curDeskTarget
+			if pb.DesktopTarget != nil {
+				if normDT, dtErr := NormalizeDesktopTarget(*pb.DesktopTarget); dtErr == nil {
+					if !mergeMode || curDeskTarget == "" {
+						nextDeskTarget = normDT
+					}
+				}
+			}
 			nextRawHarness := portableBotHarness(BotConfig{Harness: nextHarness, HarnessInherited: nextHarnessInherited})
 			nextRawModel := portableBotModel(BotConfig{Model: nextModel, ModelInherited: nextModelInherited})
 			nextTag, _ := NormalizeBotTag(pb.Tag)
@@ -1258,9 +1548,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					nextSessionCtx = curSessionCtx
 				}
 			}
-			runtimeChanged := curRawHarness != nextRawHarness || cur.Harness != nextHarness || cur.HarnessInherited != nextHarnessInherited || curRawModel != nextRawModel || cur.Model != nextModel || cur.ModelInherited != nextModelInherited || !maps.Equal(curModelOpts, nextModelOpts)
+			runtimeChanged := curRawHarness != nextRawHarness || cur.Harness != nextHarness || cur.HarnessInherited != nextHarnessInherited || curRawModel != nextRawModel || cur.Model != nextModel || cur.ModelInherited != nextModelInherited || !maps.Equal(curModelOpts, nextModelOpts) || curDeskTarget != nextDeskTarget
 			if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !reflect.DeepEqual(curSessionCtx, nextSessionCtx) || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
-				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = nextName, nextTag, nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget
+				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.DesktopTarget, cur.ProjectTarget = nextName, nextTag, nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextDeskTarget, nextProjTarget
 				cur.Harness, cur.HarnessInherited = nextHarness, nextHarnessInherited
 				cur.Model, cur.ModelInherited = nextModel, nextModelInherited
 				cur.ModelOptions = CloneModelOptions(nextModelOpts)
@@ -1309,12 +1599,18 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if pb.ModelOptions != nil {
 			nbModelOpts = SanitizePortableModelOptions(*pb.ModelOptions)
 		}
+		nbDeskTarget := ""
+		if pb.DesktopTarget != nil {
+			if normDT, dtErr := NormalizeDesktopTarget(*pb.DesktopTarget); dtErr == nil {
+				nbDeskTarget = normDT
+			}
+		}
 		nbTag, _ := NormalizeBotTag(pb.Tag)
 		nbTimeout, nbTimeoutInherited := remoteTimeoutSec, remoteTimeoutSec <= 0
 		if nbTimeoutInherited {
 			nbTimeout = DefaultBotTimeoutSec
 		}
-		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: nbHarness, HarnessInherited: nbHarnessInherited, Model: nbModel, ModelInherited: nbModelInherited, ModelOptions: nbModelOpts, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), RequiresBins: CloneStringSlice(remoteBins), SetupCommand: remoteSetupCmd, AutoApprove: cloneBoolPtr(remoteAutoApprove), PermissionMode: remotePermMode, TimeoutSec: nbTimeout, TimeoutInherited: nbTimeoutInherited, BrowserMode: remoteBrowserMode, CoordinatorCanApprove: cloneBoolPtr(remoteCoordApprove), SessionContext: ExportPortableSessionContext(remoteSessionCtx), Schedules: scheds}
+		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: nbHarness, HarnessInherited: nbHarnessInherited, Model: nbModel, ModelInherited: nbModelInherited, ModelOptions: nbModelOpts, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, DesktopTarget: nbDeskTarget, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), RequiresBins: CloneStringSlice(remoteBins), SetupCommand: remoteSetupCmd, AutoApprove: cloneBoolPtr(remoteAutoApprove), PermissionMode: remotePermMode, TimeoutSec: nbTimeout, TimeoutInherited: nbTimeoutInherited, BrowserMode: remoteBrowserMode, CoordinatorCanApprove: cloneBoolPtr(remoteCoordApprove), SessionContext: ExportPortableSessionContext(remoteSessionCtx), Schedules: scheds}
 		byID[id] = len(cfg.Bots)
 		cfg.Bots = append(cfg.Bots, nb)
 		resolvedBots[id] = nb
@@ -1392,6 +1688,50 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if defPermChanged {
 			raw.DefaultPermissionMode, raw.DefaultPermissionModeUpdatedAt = nextDefPerm, nextDefPermAt
 		}
+		if defHarnessChanged {
+			if !ContainsEnvRef(raw.DefaultHarness) {
+				raw.DefaultHarness = nextDefHarness
+			}
+			raw.DefaultHarnessUpdatedAt = nextDefHarnessAt
+		}
+		if defModelsChanged {
+			if !ContainsEnvRef(raw.DefaultModel) {
+				raw.DefaultModel = nextDefModel
+			}
+			if len(nextDefModels) == 0 {
+				var keptEnv map[string]string
+				for k, v := range raw.DefaultModels {
+					if ContainsEnvRef(v) {
+						if keptEnv == nil {
+							keptEnv = make(map[string]string)
+						}
+						keptEnv[k] = v
+					}
+				}
+				raw.DefaultModels = keptEnv
+			} else {
+				merged := make(map[string]string, len(nextDefModels))
+				for k, v := range nextDefModels {
+					merged[k] = v
+				}
+				for k, v := range raw.DefaultModels {
+					if ContainsEnvRef(v) {
+						merged[k] = v
+					}
+				}
+				raw.DefaultModels = merged
+			}
+			raw.DefaultModelsUpdatedAt = nextDefModelsAt
+		}
+		if deskWorkerChanged {
+			if !ContainsEnvRef(raw.DesktopHarness) {
+				raw.DesktopHarness = nextDeskHarness
+			}
+			if !ContainsEnvRef(raw.DesktopModel) {
+				raw.DesktopModel = nextDeskModel
+			}
+			raw.DesktopWorkerUpdatedAt = nextDeskWorkerAt
+		}
 		if defRunSendChanged {
 			raw.DefaultRunningSendMode, raw.DefaultRunningSendModeUpdatedAt = nextDefRunSend, nextDefRunSendAt
 		}
@@ -1455,6 +1795,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					if appliedPB.ModelOptions != nil {
 						cur.ModelOptions = CloneModelOptions(resolved.ModelOptions)
 					}
+					if appliedPB.DesktopTarget != nil {
+						cur.DesktopTarget = resolved.DesktopTarget
+					}
 					cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
 					cur.EnvRefs = CloneEnvRefs(resolved.EnvRefs)
 					cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
@@ -1469,7 +1812,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					raw.Bots[idx] = cur
 				} else {
 					rawIdx[id] = len(raw.Bots)
-					raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, Harness: portableBotHarness(resolved), Model: portableBotModel(resolved), ModelOptions: CloneModelOptions(resolved.ModelOptions), PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), AutoApprove: cloneBoolPtr(resolved.AutoApprove), PermissionMode: resolved.PermissionMode, TimeoutSec: portableBotTimeoutSec(resolved), BrowserMode: resolved.BrowserMode, CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove), SessionContext: ExportPortableSessionContext(resolved.SessionContext), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
+					raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, Harness: portableBotHarness(resolved), Model: portableBotModel(resolved), ModelOptions: CloneModelOptions(resolved.ModelOptions), PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, DesktopTarget: resolved.DesktopTarget, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), AutoApprove: cloneBoolPtr(resolved.AutoApprove), PermissionMode: resolved.PermissionMode, TimeoutSec: portableBotTimeoutSec(resolved), BrowserMode: resolved.BrowserMode, CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove), SessionContext: ExportPortableSessionContext(resolved.SessionContext), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
 				}
 			}
 		}

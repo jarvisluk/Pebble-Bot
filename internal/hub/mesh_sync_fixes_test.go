@@ -355,3 +355,71 @@ func TestApplyPortableBundleSyncsBotModelAndThinkingOptions(t *testing.T) {
 		t.Fatalf("expected synced model and thinking effort persisted to bots.json, got %+v", reloaded.Bots)
 	}
 }
+
+func TestApplyPortableSettingsSyncsGlobalDefaultsAndDesktopWorker(t *testing.T) {
+	t.Parallel()
+	h, cfgPath := newMeshSyncTestHub(t, `{"defaultHarness":"fake","defaultModel":"gemini-4-neon-medium","bots":[{"id":"pebble","name":"Pebble"}]}`)
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	remoteCfg := &config.HubConfig{
+		DefaultHarness:          "agy",
+		DefaultHarnessUpdatedAt: "2026-12-18T02:00:00.000000000Z",
+		DefaultModel:            "gemini-4-neon-high",
+		DefaultModels:           map[string]string{"agy": "gemini-4-neon-xhigh"},
+		DefaultModelsUpdatedAt:  "2026-12-18T02:00:00.000000000Z",
+		DesktopHarness:          "claude",
+		DesktopModel:            "claude-sonnet-4-6",
+		DesktopWorkerUpdatedAt:  "2026-12-18T02:00:00.000000000Z",
+	}
+	bundle := config.ExportPortableSettings(remoteCfg, "macbook")
+
+	res, _, err := h.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
+	tbMust(t, err)
+	if !res.Changed {
+		t.Fatalf("expected settings-only portable bundle to report Changed=true")
+	}
+	if h.DefaultHarness() != "agy" {
+		t.Fatalf("expected DefaultHarness=agy, got %q", h.DefaultHarness())
+	}
+	defModel, perHarness := h.DefaultModelsSnapshot()
+	if defModel != "gemini-4-neon-high" || perHarness["agy"] != "gemini-4-neon-xhigh" {
+		t.Fatalf("expected synced default models, got default=%q perHarness=%v", defModel, perHarness)
+	}
+	deskH, deskM := h.DesktopWorkerSnapshot()
+	if deskH != "claude" || deskM != "claude-sonnet-4-6" {
+		t.Fatalf("expected synced desktop worker claude/claude-sonnet-4-6, got %q/%q", deskH, deskM)
+	}
+
+	sts, err := h.Status("pebble")
+	tbMust(t, err)
+	if len(sts) != 1 || sts[0].Harness != "agy" || sts[0].Model != "gemini-4-neon-xhigh" {
+		t.Fatalf("expected inherited bot lane refreshed to agy/gemini-4-neon-xhigh, got %+v", sts)
+	}
+
+	var gotSettings, gotBot bool
+	timeout := time.After(2 * time.Second)
+	for !(gotSettings && gotBot) {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "settings_changed" {
+				gotSettings = true
+			}
+			if ev.Type == "bot_status" && ev.BotID == "pebble" {
+				if st, ok := ev.Payload.(BotStatus); ok && st.Harness == "agy" && st.Model == "gemini-4-neon-xhigh" {
+					gotBot = true
+				}
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for SSE events (settings=%v bot=%v)", gotSettings, gotBot)
+		}
+	}
+
+	h.Close()
+	reloaded, _, err := config.Load(filepath.Dir(filepath.Dir(cfgPath)), cfgPath)
+	tbMust(t, err)
+	if reloaded.DefaultHarness != "agy" || reloaded.DefaultModel != "gemini-4-neon-high" || reloaded.DefaultModels["agy"] != "gemini-4-neon-xhigh" || reloaded.DesktopHarness != "claude" || reloaded.DesktopModel != "claude-sonnet-4-6" {
+		t.Fatalf("expected synced global defaults and desktop worker persisted to bots.json, got %+v", reloaded)
+	}
+}
