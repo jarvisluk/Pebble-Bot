@@ -32,9 +32,11 @@ func NormalizeColdReason(raw string) ColdReason {
 }
 
 // IsExpectedFreshColdStart reports whether a cold reason represents an expected
-// fresh runtime start (handoff, switch, rotation, or recovery reset) whose 0%
-// first-step hit rate should still be shown on the message footer while being
-// excluded from warm-session cache hit rate evaluation.
+// fresh runtime start (handoff, switch, rotation, or compaction/overflow reset)
+// whose 0% first-step hit rate should still be shown on the message footer while
+// being excluded from warm-session cache hit rate evaluation.
+// Real resume failures (missing_runtime_session, resume_failed_fallback) are
+// intentionally excluded so broken resumes count as 0% hits.
 func (r ColdReason) IsExpectedFreshColdStart() bool {
 	switch NormalizeColdReason(string(r)) {
 	case ColdReasonNewSession,
@@ -43,8 +45,6 @@ func (r ColdReason) IsExpectedFreshColdStart() bool {
 		ColdReasonCrossHostSuperseded,
 		ColdReasonModelSwitched,
 		ColdReasonHarnessSwitched,
-		ColdReasonMissingRuntimeSession,
-		ColdReasonResumeFailedFallback,
 		ColdReasonContextOverflowReset:
 		return true
 	default:

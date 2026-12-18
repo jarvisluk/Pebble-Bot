@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ const ProbePhaseStarting, ProbePhaseSmoke, ProbePhaseBracketing, ProbePhaseBinar
 const smokeMinCacheReadTokens, smokeMinHitRatio, firstWaveAnchorCount = 500, 0.35, 2
 
 var DefaultAnchorDelaysSec = []int{120, 360, 960, 2160, 3960}
+var ExtendedAnchorDelaysSec = []int{7200, 14400, 28800, 46800}
 var ErrProbeAlreadyRunning = errors.New("probe already running for profile")
 var ErrNilProbeRunner = errors.New("probe runner is nil")
 var ErrProbeMissingSessionID = errors.New("probe warm turn did not return a session ID")
@@ -39,6 +41,7 @@ type ProbeOptions struct {
 	AnchorsSec                                  []int
 	MaxBinarySteps, StepAlignSec, MinBracketSec int
 	EnableFlakeGuard                            *bool
+	ForceDeterministic                          bool
 	OnProgress                                  func(ProbeProgress)
 }
 type ProbeProgress struct {
@@ -130,7 +133,7 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 		delete(p.active, key)
 		p.mu.Unlock()
 	}()
-	cfg, runID := resolveProbeOptions(opts), generateRunID()
+	cfg, runID := resolveProbeOptions(opts, LookupPrior(target)), generateRunID()
 	var observations []Observation
 	stepCounter := 0
 	emit := func(phase string, step, lo, hi int, latest *Observation, status, msg string) {
@@ -149,6 +152,24 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 		if cfg.onProgress != nil {
 			cfg.onProgress(prog)
 		}
+	}
+	if HasDeterministicTTL(target) && !opts.ForceDeterministic {
+		prior := LookupPrior(target)
+		now := p.now()
+		prof := Profile{
+			Key:             key,
+			Harness:         target.Harness,
+			Provider:        target.Provider,
+			Model:           target.Model,
+			Status:          StatusProbed,
+			LowerBoundSec:   prior.TTLSec,
+			UpperBoundSec:   prior.TTLSec,
+			EstimatedTTLSec: prior.TTLSec,
+			Confidence:      1.0,
+			LastProbedAt:    now,
+		}
+		emit(ProbePhaseCompleted, 0, prof.LowerBoundSec, prof.UpperBoundSec, nil, prof.Status, "skipped active probe: target has deterministic explicit TTL")
+		return &ProbeResult{Target: target, Profile: prof, Observations: nil, Elapsed: p.elapsed(startTime)}, nil
 	}
 	cancelledResult := func(lo, hi int, err error) (*ProbeResult, error) {
 		prof := RecomputeProfileForTarget(target, observations, p.now())
@@ -180,80 +201,35 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 	lo, hi := cfg.smokeDelaySec, 0
 	emit(ProbePhaseSmoke, 0, lo, hi, &smokeObs, StatusLearning, fmt.Sprintf("smoke test hit at %ds", cfg.smokeDelaySec))
 	if anchors := filterAnchors(cfg.anchorsSec, cfg.smokeDelaySec); len(anchors) > 0 {
-		emit(ProbePhaseBracketing, stepCounter, lo, hi, nil, StatusLearning, fmt.Sprintf("probing %d bracket anchors", len(anchors)))
-		type anchorOutcome struct {
-			obs Observation
-			err error
-		}
-		var waves [][]int
-		if len(anchors) > firstWaveAnchorCount {
-			waves = [][]int{anchors[:firstWaveAnchorCount], anchors[firstWaveAnchorCount:]}
-		} else {
-			waves = [][]int{anchors}
-		}
-		anchorIdx := 0
-		var step1Err error
-	waveLoop:
-		for _, wave := range waves {
-			anchorCancels, anchorChs := make([]context.CancelFunc, len(wave)), make([]chan anchorOutcome, len(wave))
-			var wg sync.WaitGroup
-			for i, delaySec := range wave {
-				aCtx, aCancel := context.WithCancel(probeCtx)
-				anchorCancels[i] = aCancel
-				ch := make(chan anchorOutcome, 1)
-				anchorChs[i] = ch
-				nonce := makeNonce(runID, "anchor", anchorIdx)
-				anchorIdx++
-				wg.Add(1)
-				go func(ctx context.Context, n string, d int, out chan<- anchorOutcome) {
-					defer wg.Done()
-					obs, _, _, runErr := p.runSingleProbe(ctx, target, n, d)
-					out <- anchorOutcome{obs: obs, err: runErr}
-				}(aCtx, nonce, delaySec, ch)
+		emit(ProbePhaseBracketing, stepCounter, lo, hi, nil, StatusLearning, fmt.Sprintf("probing %d bracket anchors sequentially", len(anchors)))
+		for anchorIdx, delaySec := range anchors {
+			if probeCtx.Err() != nil {
+				return cancelledResult(lo, hi, probeCtx.Err())
 			}
-			cancelRemaining := func(fromIdx int) {
-				for j := fromIdx; j < len(anchorCancels); j++ {
-					anchorCancels[j]()
-				}
-			}
-			bracketFound := false
-			for i, delaySec := range wave {
-				var res anchorOutcome
-				select {
-				case res = <-anchorChs[i]:
-				case <-probeCtx.Done():
-					cancelRemaining(0)
-					wg.Wait()
+			nonce := makeNonce(runID, "anchor", anchorIdx)
+			obs, _, _, runErr := p.runSingleProbe(probeCtx, target, nonce, delaySec)
+			if runErr != nil {
+				if probeCtx.Err() != nil {
 					return cancelledResult(lo, hi, probeCtx.Err())
 				}
-				if res.err != nil {
-					cancelRemaining(0)
-					wg.Wait()
-					if probeCtx.Err() != nil {
-						return cancelledResult(lo, hi, probeCtx.Err())
-					}
-					step1Err = res.err
-					break
-				}
-				stepCounter++
-				if observations = append(observations, res.obs); res.obs.Hit {
+				return failedResult(lo, hi, runErr)
+			}
+			stepCounter++
+			observations = append(observations, obs)
+			if obs.Hit {
+				lo = obs.IdleSec
+				if lo < delaySec {
 					lo = delaySec
-					emit(ProbePhaseBracketing, stepCounter, lo, hi, &res.obs, StatusLearning, fmt.Sprintf("anchor %ds hit", delaySec))
-					continue
 				}
-				hi, bracketFound = delaySec, true
-				cancelRemaining(i + 1)
-				emit(ProbePhaseBracketing, stepCounter, lo, hi, &res.obs, StatusLearning, fmt.Sprintf("anchor %ds missed, cancelling longer anchors", delaySec))
-				break
+				emit(ProbePhaseBracketing, stepCounter, lo, hi, &obs, StatusLearning, fmt.Sprintf("anchor %ds hit", delaySec))
+				continue
 			}
-			cancelRemaining(0)
-			wg.Wait()
-			if step1Err != nil || bracketFound {
-				break waveLoop
+			hi = obs.IdleSec
+			if hi < delaySec {
+				hi = delaySec
 			}
-		}
-		if step1Err != nil {
-			return failedResult(lo, hi, step1Err)
+			emit(ProbePhaseBracketing, stepCounter, lo, hi, &obs, StatusLearning, fmt.Sprintf("anchor %ds missed, skipping longer anchors", delaySec))
+			break
 		}
 	}
 	binarySteps, retried := 0, make(map[int]bool)
@@ -305,12 +281,18 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 		emit(ProbePhaseBinarySearch, stepCounter, lo, hi, &obs, StatusLearning, fmt.Sprintf("midpoint %ds missed", mid))
 	}
 	prof := RecomputeProfileForTarget(target, observations, p.now())
-	prof.Status = StatusProbed
+	if stepCounter > 0 {
+		prof.Status = StatusProbed
+	} else if prof.Status == StatusProbed {
+		prof.Status = StatusLearning
+	}
 	emit(ProbePhaseCompleted, stepCounter, prof.LowerBoundSec, prof.UpperBoundSec, nil, prof.Status, "probe completed")
 	return &ProbeResult{Target: target, Profile: prof, Observations: observations, Elapsed: p.elapsed(startTime)}, nil
 }
 func (p *Prober) runSingleProbe(ctx context.Context, target Target, nonce string, delaySec int) (Observation, ProbeTurnOutput, float64, error) {
-	warmPrompt := BuildProbePrompt(nonce)
+	prior := LookupPrior(target)
+	warmPrompt := BuildProbePromptForTarget(target, nonce)
+	warmStart := p.now()
 	warmOut, err := p.runner.RunProbeTurn(ctx, ProbeTurnInput{Target: target, SessionID: "", Prompt: warmPrompt})
 	if err != nil {
 		return Observation{}, ProbeTurnOutput{}, 0, err
@@ -324,6 +306,7 @@ func (p *Prober) runSingleProbe(ctx context.Context, target Target, nonce string
 			return Observation{}, ProbeTurnOutput{}, 0, err
 		}
 	}
+	followStart := p.now()
 	probeOut, err := p.runner.RunProbeTurn(ctx, ProbeTurnInput{Target: target, SessionID: warmSID, Prompt: ProbeFollowUpPrompt})
 	if err != nil {
 		return Observation{}, ProbeTurnOutput{}, 0, err
@@ -336,12 +319,18 @@ func (p *Prober) runSingleProbe(ctx context.Context, target Target, nonce string
 	}
 	prevTokens := warmOut.TotalInputTokens
 	zzSet(prevTokens <= 0, &prevTokens, probeOut.TotalInputTokens)
-	_, hit, hitRatio := ClassifyHit(prevTokens, probeOut.TotalInputTokens, probeOut.CacheReadTokens, probeOut.CacheWriteTokens, probeOut.TelemetryPresent)
+	_, hit, hitRatio := ClassifyHitWithPrior(prior, prevTokens, probeOut.TotalInputTokens, probeOut.CacheReadTokens, probeOut.CacheWriteTokens, probeOut.TelemetryPresent)
 	contextTokens := probeOut.TotalInputTokens
 	if prevTokens > contextTokens {
 		contextTokens = prevTokens
 	}
-	obs := Observation{Source: SourceProbe, IdleSec: delaySec, Hit: hit, ContextTokens: contextTokens, CacheReadTokens: probeOut.CacheReadTokens, CacheWriteTokens: probeOut.CacheWriteTokens, ObservedAt: p.now()}
+	effectiveIdleSec := delaySec
+	if prior.TTLAnchor == TTLAnchorRequestStart {
+		if elapsed := int(math.Round(followStart.Sub(warmStart).Seconds())); elapsed > effectiveIdleSec {
+			effectiveIdleSec = elapsed
+		}
+	}
+	obs := Observation{Source: SourceProbe, IdleSec: effectiveIdleSec, Hit: hit, ContextTokens: contextTokens, CacheReadTokens: probeOut.CacheReadTokens, CacheWriteTokens: probeOut.CacheWriteTokens, ObservedAt: p.now()}
 	return obs, probeOut, hitRatio, nil
 }
 func (p *Prober) now() time.Time {
@@ -385,12 +374,15 @@ type resolvedProbeOptions struct {
 	onProgress                                  func(ProbeProgress)
 }
 
-func resolveProbeOptions(opts ProbeOptions) resolvedProbeOptions {
+func resolveProbeOptions(opts ProbeOptions, prior PriorSpec) resolvedProbeOptions {
 	smoke := opts.SmokeDelaySec
 	zzSet(smoke <= 0, &smoke, DefaultSmokeDelaySec)
 	anchors := opts.AnchorsSec
 	if len(anchors) == 0 {
 		anchors = append([]int(nil), DefaultAnchorDelaysSec...)
+		if prior.ExtendedTTLSec > DefaultAnchorDelaysSec[len(DefaultAnchorDelaysSec)-1] {
+			anchors = append(anchors, ExtendedAnchorDelaysSec...)
+		}
 	} else {
 		anchors = append([]int(nil), anchors...)
 	}

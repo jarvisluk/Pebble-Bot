@@ -178,3 +178,55 @@ func TestContextStatsMissedColdTurnsRespectsProfileLowerBound(t *testing.T) {
 	tbFailIf(t, all.CacheEvalCount != 4 || all.MissedColdTurns != 3 || all.MissedColdTokens != 120000,
 		"expected CacheEvalCount=4 MissedColdTurns=3 MissedColdTokens=120000, got %+v", all)
 }
+
+func TestContextStatsFallbackWhenObservationsEmptyOrPartial(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	now := time.Now().UTC()
+	sess, err := store.EnsureActiveSession("remote-bot", "agy", "gemini-4-neon-medium")
+	tbMust(t, err)
+	r100, r0 := 1.0, 0.0
+	// 1 warm hit + 4 warm misses in synced messages (true avg = 0.20), only 1 local passive hit (1.0).
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "remote-bot", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:remote-bot", Text: "local hit", ContextTokens: 30000, CacheReadTokens: 29000, CacheHitRate: &r100, OriginHost: "host-local", CreatedAt: now.Add(-5 * time.Minute).Format(time.RFC3339Nano)})))
+	for turn := 3; turn <= 6; turn++ {
+		tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "remote-bot", SessionID: sess.ID, Turn: turn, Role: "assistant", From: "bot:remote-bot", Text: "remote miss", ContextTokens: 30000, CacheWriteTokens: 30000, CacheHitRate: &r0, OriginHost: "host-remote", CreatedAt: now.Add(-time.Duration(7-turn) * time.Minute).Format(time.RFC3339Nano)})))
+	}
+
+	// Case 1: 0 local observations -> falls back to messages warm turns (0.20).
+	statsEmpty := tbVal(store.GetContextStats("remote-bot", 7, 10))(t)
+	tbFailIf(t, statsEmpty.CacheEvalCount != 5 || statsEmpty.TotalCacheHitRate != 0.2,
+		"expected fallback to 5 warm turns @ 0.20 hit rate, got %+v", statsEmpty)
+
+	// Case 2: 1 local passive hit (would be bogus 1.0 without cross-check) -> reconciled to 0.20 across 5 turns.
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: "agy::google::gemini-4-neon-medium", BotID: "remote-bot", SessionID: sess.ID,
+		Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		Source: "passive", IdleSec: 60, Hit: true, ContextTokens: 30000, CreatedAt: now.Add(-5 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	statsPartial := tbVal(store.GetContextStats("remote-bot", 7, 10))(t)
+	tbFailIf(t, statsPartial.CacheEvalCount != 5 || statsPartial.TotalCacheHitRate != 0.2,
+		"expected partial local obs reconciled to 0.20 (not bogus 1.0), got %+v", statsPartial)
+}
+
+func TestContextStatsCanonicalProfileKeyPrematureRotation(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	now := time.Now().UTC()
+	// Profile stored with canonical provider="anthropic", rotation stored with empty provider & mixed-case harness.
+	tbMust(t, store.UpsertCacheWindowProfile(CacheWindowProfile{
+		ProfileKey: "claude::anthropic::claude-sonnet-4-6", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-6",
+		Status: "probed", LowerBoundSec: 600, UpperBoundSec: 900, EstimatedTTLSec: 600,
+	}))
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "coder", OldSessionID: "s1", NewSessionID: "s2",
+		Harness: "Claude", Provider: "", Model: "claude-sonnet-4-6",
+		Reason: "cache_expired", IdleSec: 350, EffectiveTTLSec: 300, PrevContextTokens: 80000,
+		CreatedAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano), CompletedAt: now.Add(-1 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	stats := tbVal(store.GetContextStats("coder", 7, 10))(t)
+	tbFailIf(t, stats.PrematureRotationCount != 1, "expected PrematureRotationCount=1 via canonical key join, got %d", stats.PrematureRotationCount)
+}

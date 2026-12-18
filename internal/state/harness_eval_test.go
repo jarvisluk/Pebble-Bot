@@ -149,3 +149,32 @@ func TestHarnessCacheEvalIgnoresUnmeasuredZeroTelemetryModelRows(t *testing.T) {
 	ev := summary.HarnessEvaluations[0]
 	tbFailIf(t, ev.WarmTurnCount != 2 || ev.AvgCacheHitRate != 0.48, "expected WarmTurnCount=2 and AvgCacheHitRate=0.48 (ignoring legacy unmeasured 0.0 rows), got %+v", ev)
 }
+
+func TestHarnessCacheEvalDeduplicatesAuthoritativeRowInsteadOfColumnMax(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
+	tbFailIf(t, err != nil, "NewStore: %v", err)
+	defer store.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	sess, err := store.EnsureActiveSession("dup-bot", "agy", "gemini-4-neon-medium")
+	tbMust(t, err)
+	r95, r0 := 0.95, 0.0
+	// Stale/duplicate row without origin_host has 0.95; authoritative row with origin_host has 0.0 + provider_ttl_expired.
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "dup-bot", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:dup-bot",
+		Text: "stale dup", ContextTokens: 40000, CacheReadTokens: 38000, CacheHitRate: &r95, OriginHost: "", CreatedAt: now,
+	})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "dup-bot", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:dup-bot",
+		Text: "authoritative miss", ContextTokens: 40000, CacheWriteTokens: 40000, CacheHitRate: &r0, ColdReason: ColdReasonProviderTTLExpired, OriginHost: "host-mini", CreatedAt: now,
+	})))
+
+	summary := tbVal(store.GetContextStats("dup-bot", 30, 20))(t, "GetContextStats: %v")
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
+	ev := summary.HarnessEvaluations[0]
+	tbFailIf(t, ev.WarmTurnCount != 1 || ev.AvgCacheHitRate != 0.0,
+		"expected authoritative row (origin_host=host-mini, hitRate=0.0) instead of column-wise MAX(0.95), got %+v", ev)
+}

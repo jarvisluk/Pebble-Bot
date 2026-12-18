@@ -13,7 +13,7 @@ func TestLookupPrior(t *testing.T) {
 		wantFound bool
 	}{
 		{name: "codex native 1h", target: NormalizeTarget("codex", "openai", "gpt-5.4", ""), wantTTL: 3600, wantFound: true}, {name: "claude default 5m", target: NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""), wantTTL: 300, wantFound: true}, {name: "opencode deepseek 1h", target: NormalizeTarget("opencode", "deepseek", "deepseek-chat", ""), wantTTL: 3600, wantFound: true}, {name: "pi google gemini 5m", target: NormalizeTarget("pi", "google", "gemini-2.5-pro", ""), wantTTL: 300, wantFound: true},
-		{name: "pi gemini-4-neon does not hit agy override", target: NormalizeTarget("pi", "google", "gemini-4-neon", ""), wantTTL: 300, wantFound: true}, {name: "opencode gemini-4-neon does not hit agy override", target: NormalizeTarget("opencode", "google", "gemini-4-neon-medium", ""), wantTTL: 300, wantFound: true}, {name: "agy gemini-4-neon-medium 1h", target: NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""), wantTTL: 3600, wantFound: true}, {name: "agy gemini-4-neon-medium inferred provider 1h", target: Target{Harness: "agy", Model: "gemini-4-neon-medium"}, wantTTL: 3600, wantFound: true},
+		{name: "pi gemini-4-neon gets 1h prior without agy gate", target: NormalizeTarget("pi", "google", "gemini-4-neon", ""), wantTTL: 3600, wantFound: true}, {name: "opencode gemini-4-neon gets 1h prior without agy gate", target: NormalizeTarget("opencode", "google", "gemini-4-neon-medium", ""), wantTTL: 3600, wantFound: true}, {name: "agy gemini-4-neon-medium 1h", target: NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""), wantTTL: 3600, wantFound: true}, {name: "agy gemini-4-neon-medium inferred provider 1h", target: Target{Harness: "agy", Model: "gemini-4-neon-medium"}, wantTTL: 3600, wantFound: true},
 		{name: "agy gemini-pro-orchestrator 10m", target: NormalizeTarget("agy", "gemini", "gemini-pro-orchestrator", ""), wantTTL: 600, wantFound: true}, {name: "agy gemini-4-hydrogen-medium 5m", target: NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", ""), wantTTL: 300, wantFound: true}, {name: "agy gemini-flash-worker-agy 5m", target: NormalizeTarget("agy", "google", "gemini-flash-worker-agy", ""), wantTTL: 300, wantFound: true}, {name: "agy gemini-3.8-flash 5m", target: NormalizeTarget("agy", "google", "gemini-3.8-flash", ""), wantTTL: 300, wantFound: true},
 		{name: "agy deepseek keeps 1h", target: NormalizeTarget("agy", "deepseek", "deepseek-chat", ""), wantTTL: 3600, wantFound: true}, {name: "grok keeps 5m", target: NormalizeTarget("grok", "", "grok-3", ""), wantTTL: 300, wantFound: true}, {name: "unknown fallback", target: NormalizeTarget("custom", "mystery", "foo-1", ""), wantTTL: 0, wantFound: false},
 	}
@@ -325,4 +325,31 @@ func TestImplicitShortMissFloorSec(t *testing.T) {
 			tbFailIf(t, got != tc.want, "ImplicitShortMissFloorSec(%+v) = %d, want %d", tc.target, got, tc.want)
 		})
 	}
+}
+
+func TestPriors2026OpenAIGPT56AndGemini4Floors(t *testing.T) {
+	t.Parallel()
+	gpt56 := LookupPrior(NormalizeTarget("opencode", "openai", "gpt-5.6", ""))
+	tbFailIf(t, !gpt56.Known || gpt56.TTLSec != 1800 || gpt56.ReadCostFactor != 0.10 || gpt56.WriteCostFactor != 1.25 || gpt56.MinCacheTokens != 1024 || gpt56.ExtendedTTLSec != 43200 || gpt56.ExtendedWriteCostFactor != 2.50,
+		"unexpected GPT-5.6 prior: %+v", gpt56)
+
+	res12h := ResolveTTL(ResolveTTLInput{Target: NormalizeTarget("opencode", "openai", "gpt-5.6", ""), SessionCacheTTLSec: 43200, FallbackTTLSec: 300})
+	tbFailIf(t, res12h.TTLSec != 43200 || res12h.WriteCostFactor != 2.50 || res12h.Source != TTLSourceResponse1h,
+		"expected 12h extended tier at 2.5x write cost, got %+v", res12h)
+
+	codexPrior := LookupPrior(NormalizeTarget("codex", "openai", "gpt-5.4", ""))
+	tbFailIf(t, codexPrior.WriteCostFactor != 1.25 || codexPrior.MinCacheTokens != 1024, "unexpected codex prior: %+v", codexPrior)
+
+	gem4 := LookupPrior(NormalizeTarget("opencode", "google", "gemini-4-neon-medium", ""))
+	tbFailIf(t, gem4.TTLSec != 3600 || gem4.MinCacheTokens != 4096 || gem4.TrailingRecomputeTokens != 2050 || gem4.TTLAnchor != TTLAnchorResponseEnd,
+		"unexpected Gemini 4 prior: %+v", gem4)
+
+	gem3 := LookupPrior(NormalizeTarget("pi", "google", "gemini-3-pro", ""))
+	tbFailIf(t, gem3.MinCacheTokens != 4096 || gem3.TrailingRecomputeTokens != 0, "unexpected Gemini 3 prior: %+v", gem3)
+
+	gem25 := LookupPrior(NormalizeTarget("pi", "google", "gemini-2.5-pro", ""))
+	tbFailIf(t, gem25.MinCacheTokens != 2048 || gem25.TrailingRecomputeTokens != 0, "unexpected Gemini 2.5 prior: %+v", gem25)
+
+	claudeOpus := LookupPrior(NormalizeTarget("claude", "anthropic", "claude-opus-4-6", ""))
+	tbFailIf(t, claudeOpus.MinCacheTokens != 4096 || claudeOpus.TTLAnchor != TTLAnchorRequestStart, "unexpected Claude Opus 4.6 prior: %+v", claudeOpus)
 }

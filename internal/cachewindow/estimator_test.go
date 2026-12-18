@@ -192,3 +192,58 @@ func TestRecomputeProfileSporadicShortMissesVsLongerHit(t *testing.T) {
 		tbFailIf(t, p.EstimatedTTLSec < 150 || p.EstimatedTTLSec > 240, "EstimatedTTLSec = %d, want in [150, 240]", p.EstimatedTTLSec)
 	})
 }
+
+func TestClassifyHitWithPriorGemini4FloorAndTrailingRecompute(t *testing.T) {
+	t.Parallel()
+	gem4Prior := LookupPrior(NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""))
+	// Below 4096 MinCacheTokens -> unusable.
+	usable, _, _ := ClassifyHitWithPrior(gem4Prior, 3500, 3800, 1500, 0, true)
+	tbFailIf(t, usable, "expected <4096 tokens on Gemini 4 to be unusable")
+
+	// 4200 tokens with 1000 cacheRead: raw ratio 0.238 (<0.35), but after subtracting 2050 trailing tokens: 1000/2150 = 0.465 >= 0.35 (hit!).
+	usable, hit, ratio := ClassifyHitWithPrior(gem4Prior, 4200, 4500, 1000, 0, true)
+	tbFailIf(t, !usable || !hit || ratio < 0.45 || ratio > 0.48, "expected Gemini 4 trailing-adjusted hit (~0.465), got usable=%v hit=%v ratio=%.4f", usable, hit, ratio)
+}
+
+func TestRecomputeProfileForTargetDoesNotInflateFromSmokeHit(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	target := NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+	obs := []Observation{{Source: SourceProbe, IdleSec: 15, Hit: true, ContextTokens: 7000, CacheReadTokens: 4500, ObservedAt: now}}
+	p := RecomputeProfileForTarget(target, obs, now)
+	tbFailIf(t, p.EstimatedTTLSec != 15, "15s smoke hit must not inflate EstimatedTTLSec to prior 3600s, got %+v", p)
+}
+
+func TestDecideRotationRequestStartAnchorAndAmortization(t *testing.T) {
+	t.Parallel()
+	claudeTarget := NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
+	// At IdleSec=290 with Claude request_start safety buffer (+15s => 305s >= 300s), should rotate.
+	decClaude := DecideRotation(RotationInput{
+		Target: claudeTarget, IdleSec: 290, CurrentContextTokens: 80000, EstSeedTokens: 15000,
+		MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true,
+	})
+	tbFailIf(t, !decClaude.ShouldRotate || decClaude.Reason != "cache_expired",
+		"expected Claude request_start safety buffer to trigger cache_expired at 290s, got %+v", decClaude)
+
+	// Same IdleSec=290 on response_end target stays warm.
+	gemTarget := NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", "")
+	decGem := DecideRotation(RotationInput{
+		Target: gemTarget, IdleSec: 290, CurrentContextTokens: 80000, EstSeedTokens: 15000,
+		MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true,
+	})
+	tbFailIf(t, decGem.ShouldRotate, "expected response_end target to stay warm at 290s, got %+v", decGem)
+
+	// Amortization over expected remaining turns: 1-turn horizon keeps, 6-turn horizon rotates.
+	bracketed := Profile{Status: StatusProbed, LowerBoundSec: 240, UpperBoundSec: 360, EstimatedTTLSec: 300, Confidence: 0.85}
+	dec1Turn := DecideRotation(RotationInput{
+		Profile: bracketed, IdleSec: 296, CurrentContextTokens: 40000, EstSeedTokens: 24000,
+		MinRotateTokens: 24000, FallbackTTLSec: 300, ExpectedRemainingTurns: 1, AutoRotateEnabled: true,
+	})
+	tbFailIf(t, dec1Turn.ShouldRotate, "expected 1-turn horizon to keep, got %+v", dec1Turn)
+	dec6Turns := DecideRotation(RotationInput{
+		Profile: bracketed, IdleSec: 296, CurrentContextTokens: 40000, EstSeedTokens: 24000,
+		MinRotateTokens: 24000, FallbackTTLSec: 300, ExpectedRemainingTurns: 6, AutoRotateEnabled: true,
+	})
+	tbFailIf(t, !dec6Turns.ShouldRotate || dec6Turns.Reason != "cost_optimal_uncertain_zone",
+		"expected 6-turn amortized horizon to rotate, got %+v", dec6Turns)
+}

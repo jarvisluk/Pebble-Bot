@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bot-hub/internal/cachewindow"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -383,21 +384,13 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	if summary.RotationCount > 0 {
 		summary.PostRotationRecallRate = math.Round(float64(summary.PostRotationRecallCount)/float64(summary.RotationCount)*10000) / 10000
 	}
-	_ = s.reader().QueryRow(
-		`
-		SELECT COUNT(*)
-		FROM context_rotations r
-		JOIN cache_window_profiles p
-		  ON LOWER(p.harness) = LOWER(r.harness)
-		 AND LOWER(p.provider) = LOWER(r.provider)
-		 AND LOWER(p.model) = LOWER(r.model)
-		WHERE r.`+whereSQL+`
-		  AND r.reason IN ('cache_expired', 'cost_optimal_uncertain_zone')
-		  AND r.idle_sec > 0
-		  AND p.lower_bound_sec > r.idle_sec
-	`,
-		args...,
-	).Scan(&summary.PrematureRotationCount)
+	summary.PrematureRotationCount = s.countPrematureRotations(whereSQL, args)
+	evals, err := s.getHarnessCacheEvaluations(botID, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	zzIf(evals != nil, func() { summary.HarnessEvaluations = evals })
+	reconcileContextStatsHitRate(summary)
 	summary.Diagnostics = buildContextRotationDiagnostics(summary)
 	listArgs := append(append([]any(nil), args...), limit)
 	rows, err := s.reader().Query(
@@ -424,12 +417,104 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	evals, err := s.getHarnessCacheEvaluations(botID, cutoff)
-	if err != nil {
-		return nil, err
-	}
-	zzIf(evals != nil, func() { summary.HarnessEvaluations = evals })
 	return summary, nil
+}
+
+func (s *Store) countPrematureRotations(whereSQL string, args []any) int {
+	profRows, err := s.reader().Query(`
+		SELECT profile_key, harness, provider, model, lower_bound_sec
+		FROM cache_window_profiles
+		WHERE lower_bound_sec > 0
+	`)
+	if err != nil {
+		return 0
+	}
+	lowerByKey := map[string]int{}
+	for profRows.Next() {
+		var pKey, harness, provider, model string
+		var lb int
+		if err := profRows.Scan(&pKey, &harness, &provider, &model, &lb); err != nil || lb <= 0 {
+			continue
+		}
+		if k := strings.TrimSpace(pKey); k != "" && lb > lowerByKey[k] {
+			lowerByKey[k] = lb
+		}
+		canonKey := cachewindow.NormalizeTarget(harness, provider, model, "").Key()
+		if lb > lowerByKey[canonKey] {
+			lowerByKey[canonKey] = lb
+		}
+	}
+	_ = profRows.Close()
+	if len(lowerByKey) == 0 {
+		return 0
+	}
+	rotRows, err := s.reader().Query(
+		`
+		SELECT harness, provider, model, idle_sec
+		FROM context_rotations
+		WHERE `+whereSQL+`
+		  AND reason IN ('cache_expired', 'cost_optimal_uncertain_zone')
+		  AND idle_sec > 0
+	`,
+		args...,
+	)
+	if err != nil {
+		return 0
+	}
+	defer rotRows.Close()
+	count := 0
+	for rotRows.Next() {
+		var harness, provider, model string
+		var idleSec int
+		if err := rotRows.Scan(&harness, &provider, &model, &idleSec); err != nil || idleSec <= 0 {
+			continue
+		}
+		canonKey := cachewindow.NormalizeTarget(harness, provider, model, "").Key()
+		lb, ok := lowerByKey[canonKey]
+		if !ok {
+			lb, ok = lowerByKey[cachewindow.ProfileKey(harness, provider, model)]
+		}
+		if ok && lb > idleSec {
+			count++
+		}
+	}
+	return count
+}
+
+func reconcileContextStatsHitRate(summary *ContextStatsSummary) {
+	if summary == nil || len(summary.HarnessEvaluations) == 0 {
+		return
+	}
+	uncovered := false
+	for _, ev := range summary.HarnessEvaluations {
+		if ev.WarmTurnCount > 0 && ev.PassiveEvalCount < ev.WarmTurnCount {
+			uncovered = true
+			break
+		}
+	}
+	if !uncovered {
+		return
+	}
+	totalEvals := summary.CacheEvalCount
+	totalHits := float64(summary.CacheHitCount)
+	for _, ev := range summary.HarnessEvaluations {
+		if ev.WarmTurnCount > 0 && ev.PassiveEvalCount < ev.WarmTurnCount {
+			totalEvals += ev.WarmTurnCount - ev.PassiveEvalCount
+			totalHits += ev.AvgCacheHitRate*float64(ev.WarmTurnCount) - ev.PassiveHitRate*float64(ev.PassiveEvalCount)
+		}
+	}
+	if totalEvals <= 0 {
+		return
+	}
+	if totalHits < 0 {
+		totalHits = 0
+	}
+	if totalHits > float64(totalEvals) {
+		totalHits = float64(totalEvals)
+	}
+	summary.CacheEvalCount = totalEvals
+	summary.CacheHitCount = int(math.Round(totalHits))
+	summary.TotalCacheHitRate = math.Round(totalHits/float64(totalEvals)*10000) / 10000
 }
 func buildContextRotationDiagnostics(s *ContextStatsSummary) []ContextRotationDiagnostic {
 	if s == nil {

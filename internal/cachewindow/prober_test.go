@@ -245,7 +245,7 @@ func TestProberConverges1HourTTL(t *testing.T) {
 	prober := NewProber(runner)
 	prober.NowFunc, prober.SleepFunc = clock.Now, clock.Sleep
 	target := NormalizeTarget("claude", "", "", "claude-opus-4-6")
-	res := tbVal(prober.StartProbe(context.Background(), target, ProbeOptions{}))(t, "StartProbe failed: %v")
+	res := tbVal(prober.StartProbe(context.Background(), target, ProbeOptions{ForceDeterministic: true}))(t, "StartProbe failed: %v")
 	tbFailIf(t, res.Profile.Status != StatusProbed, "status = %q, want %q", res.Profile.Status, StatusProbed)
 	tbFailIf(t, res.Profile.LowerBoundSec < 3300 || res.Profile.UpperBoundSec > 3960, "bounds = [%d, %d], expected tight bracket around 3600s", res.Profile.LowerBoundSec, res.Profile.UpperBoundSec)
 	if diff := math.Abs(float64(res.Profile.EstimatedTTLSec - 3600)); diff > 180 {
@@ -261,7 +261,7 @@ func TestProberFlakeGuardPreventsFalseCollapse(t *testing.T) {
 	prober := NewProber(runner)
 	prober.NowFunc, prober.SleepFunc = clock.Now, clock.Sleep
 	target := NormalizeTarget("pi", "anthropic", "claude-sonnet-4-5", "")
-	res := tbVal(prober.StartProbe(context.Background(), target, ProbeOptions{}))(t, "StartProbe failed: %v")
+	res := tbVal(prober.StartProbe(context.Background(), target, ProbeOptions{ForceDeterministic: true}))(t, "StartProbe failed: %v")
 	tbFailIf(t, res.Profile.LowerBoundSec < 240, "LowerBoundSec = %d, flake guard failed to recover from 240s LRU flake (upper=%d)", res.Profile.LowerBoundSec, res.Profile.UpperBoundSec)
 	tbFailIf(t, res.Profile.UpperBoundSec <= 240, "UpperBoundSec = %d, collapsed to flaky midpoint 240s", res.Profile.UpperBoundSec)
 	if diff := math.Abs(float64(res.Profile.EstimatedTTLSec - 300)); diff > 30 {
@@ -394,4 +394,119 @@ func TestProberRejectsSessionResetAndAggregatedTelemetry(t *testing.T) {
 		tbFailIf(t, !errors.Is(err, ErrProbeAggregatedTelemetry), "err = %v, want ErrProbeAggregatedTelemetry (res=%+v)", err, res)
 		tbLazyF(t, res != nil && len(res.Observations) != 0, "must not record observation on aggregated telemetry, got %+v", func() []any { return []any{res.Observations} })
 	})
+}
+
+func TestProberShortCircuitsDeterministicTTL(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	prober := NewProber(probeRunnerFunc(func(_ context.Context, _ ProbeTurnInput) (ProbeTurnOutput, error) {
+		calls.Add(1)
+		return ProbeTurnOutput{}, errors.New("should not be called")
+	}))
+	target := NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
+	res, err := prober.StartProbe(context.Background(), target, ProbeOptions{})
+	tbFailIf(t, err != nil, "StartProbe deterministic target failed: %v", err)
+	tbFailIf(t, calls.Load() != 0, "expected 0 runner calls for deterministic TTL target, got %d", calls.Load())
+	tbFailIf(t, res.Profile.Status != StatusProbed || res.Profile.EstimatedTTLSec != 300, "unexpected short-circuit profile: %+v", res.Profile)
+}
+
+func TestProberSequentialAnchorsNoWastedColdWrites(t *testing.T) {
+	t.Parallel()
+	clock := newVirtualClock(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	defer clock.Close()
+	// TTL=60s: smoke(15s) hits, first anchor(120s) misses; sequential probing must NOT warm 360/960/2160/3960.
+	runner := newSimulatedRunner(clock, 60*time.Second, true)
+	prober := NewProber(runner)
+	prober.NowFunc, prober.SleepFunc = clock.Now, clock.Sleep
+	target := NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", "")
+	_, err := prober.StartProbe(context.Background(), target, ProbeOptions{MaxBinarySteps: 0})
+	tbFailIf(t, err != nil, "StartProbe failed: %v", err)
+	runner.mu.Lock()
+	warmCount := runner.nextSession
+	runner.mu.Unlock()
+	// smoke(1) + anchor 120(1) + up to 4 binary steps = <= 6 (no wasted 360s/960s/2160s/3960s warmups).
+	tbFailIf(t, warmCount > 6, "sequential probing warmed %d sessions, want <= 6 (no wasted parallel anchor writes)", warmCount)
+}
+
+func TestProberExtendedAnchorsForGPT56(t *testing.T) {
+	t.Parallel()
+	clock := newVirtualClock(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	defer clock.Close()
+	runner := newSimulatedRunner(clock, 43200*time.Second, true)
+	prober := NewProber(runner)
+	prober.NowFunc, prober.SleepFunc = clock.Now, clock.Sleep
+	target := NormalizeTarget("opencode", "openai", "gpt-5.6", "")
+	res, err := prober.StartProbe(context.Background(), target, ProbeOptions{})
+	tbFailIf(t, err != nil, "StartProbe failed: %v", err)
+	tbFailIf(t, res.Profile.Status != StatusProbed, "status = %q, want probed", res.Profile.Status)
+	tbFailIf(t, res.Profile.LowerBoundSec < 28800 || res.Profile.UpperBoundSec > 46800,
+		"expected >1h extended anchors bracket around 43200s, got [%d, %d]", res.Profile.LowerBoundSec, res.Profile.UpperBoundSec)
+}
+
+func TestProberRequestStartAnchorIncludesWarmTurnDuration(t *testing.T) {
+	t.Parallel()
+	cur := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	advance := func(d time.Duration) {
+		mu.Lock()
+		cur = cur.Add(d)
+		mu.Unlock()
+	}
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	runner := probeRunnerFunc(func(_ context.Context, in ProbeTurnInput) (ProbeTurnOutput, error) {
+		if in.SessionID == "" {
+			advance(25 * time.Second) // warm turn takes 25s
+			return ProbeTurnOutput{SessionID: "s-warm", TotalInputTokens: 5000, CacheWriteTokens: 5000, TelemetryPresent: true}, nil
+		}
+		return ProbeTurnOutput{SessionID: in.SessionID, TotalInputTokens: 5020, CacheReadTokens: 4900, TelemetryPresent: true}, nil
+	})
+	prober := NewProber(runner)
+	prober.NowFunc = nowFn
+	prober.SleepFunc = func(_ context.Context, d time.Duration) error {
+		advance(d)
+		return nil
+	}
+	target := NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
+	res, err := prober.StartProbe(context.Background(), target, ProbeOptions{
+		SmokeDelaySec:      15,
+		AnchorsSec:         []int{120},
+		ForceDeterministic: true,
+	})
+	tbFailIf(t, err != nil, "StartProbe failed: %v", err)
+	tbFailIf(t, len(res.Observations) < 2, "expected 2 observations, got %d", len(res.Observations))
+	// Smoke (15 + 25 = 40s) and Anchor (120 + 25 = 145s).
+	tbFailIf(t, res.Observations[0].IdleSec != 40, "smoke IdleSec = %d, want 40 (15s sleep + 25s warm turn)", res.Observations[0].IdleSec)
+	tbFailIf(t, res.Observations[1].IdleSec != 145, "anchor IdleSec = %d, want 145 (120s sleep + 25s warm turn)", res.Observations[1].IdleSec)
+}
+
+func TestProberSmokeOnlyDoesNotMarkProbed(t *testing.T) {
+	t.Parallel()
+	clock := newVirtualClock(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	defer clock.Close()
+	runner := newSimulatedRunner(clock, 300*time.Second, true)
+	prober := NewProber(runner)
+	prober.NowFunc, prober.SleepFunc = clock.Now, clock.Sleep
+	target := NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+	// All anchors <= SmokeDelaySec so zero post-smoke anchors run.
+	res, err := prober.StartProbe(context.Background(), target, ProbeOptions{
+		SmokeDelaySec: 15,
+		AnchorsSec:    []int{10, 15},
+	})
+	tbFailIf(t, err != nil, "StartProbe failed: %v", err)
+	tbFailIf(t, res.Profile.Status == StatusProbed, "smoke-only probe must not set StatusProbed, got %+v", res.Profile)
+}
+
+func TestBuildProbePromptForTargetGemini4Floor(t *testing.T) {
+	t.Parallel()
+	pDefault := BuildProbePrompt("nonce-default")
+	tbFailIf(t, len(pDefault)/4 < 4600, "default BuildProbePrompt estTokens=%d, want >= 4600", len(pDefault)/4)
+
+	gem4 := NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+	pGem4 := BuildProbePromptForTarget(gem4, "nonce-gem4")
+	estGem4 := len(pGem4) / 4
+	tbFailIf(t, estGem4 < 6600, "Gemini 4 probe prompt estTokens=%d, want >= 6600 (4096+2050+512)", estGem4)
 }

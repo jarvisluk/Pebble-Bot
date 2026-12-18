@@ -91,3 +91,71 @@ func TestRouterDecidePlacementTableDriven(t *testing.T) {
 		})
 	}
 }
+
+func TestRouterPreferredPeerWarmHostAffinity(t *testing.T) {
+	t.Parallel()
+	router := NewRouter()
+
+	localPeer := PeerCapability{
+		PeerID: "local", Name: "MacBook", IsLocal: true, Online: true,
+		PriorityTier: PriorityPrimary, ActiveTasks: 0, RTTMs: 0,
+		HasAgent: true, HasShell: true, HasDesktop: true,
+		Harnesses:  []HarnessCap{readyHarness("claude"), readyHarness("agy")},
+		Workspaces: []WorkspaceCap{{ID: "ws-shared", Name: "Shared"}},
+	}
+	remoteWarm := PeerCapability{
+		PeerID: "mac-mini", Name: "Mac Mini", IsLocal: false, Online: true,
+		PriorityTier: PriorityStandard, ActiveTasks: 3, RTTMs: 45,
+		HasAgent: true, HasShell: true, HasDesktop: true,
+		Harnesses:  []HarnessCap{readyHarness("claude"), readyHarness("agy")},
+		Workspaces: []WorkspaceCap{{ID: "ws-shared", Name: "Shared"}},
+	}
+	remoteOffline := remoteWarm
+	remoteOffline.Online = false
+
+	t.Run("preferred remote peer beats local primary despite higher load and RTT", func(t *testing.T) {
+		got, err := router.DecidePlacement([]PeerCapability{localPeer, remoteWarm}, PlacementRequest{
+			RequestedHarness:      "claude",
+			PreferredPeerID:       "mac-mini",
+			WarmCacheRemainingSec: 240,
+			TaskKind:              TaskKindGeneral,
+		})
+		tbFailIf(t, err != nil, "unexpected error: %v", err)
+		tbFailIf(t, got.BrainPeerID != "mac-mini" || got.Mode != ModeRemoteSamePeer, "got %+v, want remote_same_peer on mac-mini", got)
+	})
+
+	t.Run("preferred remote peer overrides localOnlineIdx for shared workspace", func(t *testing.T) {
+		got, err := router.DecidePlacement([]PeerCapability{localPeer, remoteWarm}, PlacementRequest{
+			RequestedHarness:  "agy",
+			PreferredPeerID:   "mac-mini",
+			TargetWorkspaceID: "ws-shared",
+			TaskKind:          TaskKindCoding,
+		})
+		tbFailIf(t, err != nil, "unexpected error: %v", err)
+		tbFailIf(t, got.BrainPeerID != "mac-mini" || got.HandsPeerID != "mac-mini" || got.Mode != ModeRemoteSamePeer, "got %+v, want remote_same_peer on mac-mini", got)
+	})
+
+	t.Run("preferred peer offline falls back gracefully without error", func(t *testing.T) {
+		got, err := router.DecidePlacement([]PeerCapability{localPeer, remoteOffline}, PlacementRequest{
+			RequestedHarness:  "claude",
+			PreferredPeerID:   "mac-mini",
+			TargetWorkspaceID: "ws-shared",
+			TaskKind:          TaskKindCoding,
+		})
+		tbFailIf(t, err != nil, "expected graceful fallback when preferred peer is offline, got err: %v", err)
+		tbFailIf(t, got.BrainPeerID != "local" || got.Mode != ModeLocalSamePeer, "got %+v, want fallback to local", got)
+	})
+
+	t.Run("preferred peer missing requested harness falls back gracefully", func(t *testing.T) {
+		noCodex := remoteWarm
+		withCodex := localPeer
+		withCodex.Harnesses = append(append([]HarnessCap(nil), localPeer.Harnesses...), readyHarness("codex"))
+		got, err := router.DecidePlacement([]PeerCapability{withCodex, noCodex}, PlacementRequest{
+			RequestedHarness: "codex",
+			PreferredPeerID:  "mac-mini",
+			TaskKind:         TaskKindGeneral,
+		})
+		tbFailIf(t, err != nil, "expected graceful fallback when preferred peer lacks harness, got err: %v", err)
+		tbFailIf(t, got.BrainPeerID != "local", "got %+v, want fallback to local", got)
+	})
+}
