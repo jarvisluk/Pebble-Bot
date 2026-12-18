@@ -316,6 +316,7 @@ type Hub struct {
 	taskWg                                                       sync.WaitGroup
 	tasksMu                                                      sync.Mutex
 	taskRuns                                                     map[string]*activeTaskRun
+	taskFrozenSysPrompts                                         map[string]frozenTaskSysPrompt
 	taskOutboundSent                                             map[string]int
 	taskQueueHeld                                                map[string]bool
 	taskWaiters                                                  map[string][]chan struct{}

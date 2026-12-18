@@ -139,6 +139,12 @@ type activeTaskRun struct {
 	divergenceInjected            bool
 }
 
+type frozenTaskSysPrompt struct {
+	harness          string
+	runtimeSessionID string
+	sysPromptAppend  string
+}
+
 type taskCardResolution struct {
 	Prompt   string
 	Replaced bool
@@ -3353,42 +3359,72 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		h.flushPendingReload(bot.Harness)
 	}()
 	var sysPromptAppend string
+	var turnDivergenceNotice string
+	activeRunForTurn := h.lookupTaskRun(task.ID)
+	if activeRunForTurn != nil {
+		activeRunForTurn.mu.Lock()
+		if notice := strings.TrimSpace(activeRunForTurn.divergenceNotice); notice != "" && !activeRunForTurn.divergenceInjected {
+			activeRunForTurn.divergenceInjected = true
+			turnDivergenceNotice = notice
+		}
+		activeRunForTurn.mu.Unlock()
+	}
 	if !isComputerUse {
-		var appendParts []string
-		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
-			activeRun.mu.Lock()
-			divNotice := strings.TrimSpace(activeRun.divergenceNotice)
-			activeRun.mu.Unlock()
-			if divNotice != "" {
-				appendParts = append(appendParts, divNotice)
+		curRuntimeSessID := strings.TrimSpace(task.RuntimeSessionID)
+		reusedFrozen := false
+		if task.ID != "" {
+			h.tasksMu.Lock()
+			if frozen, ok := h.taskFrozenSysPrompts[task.ID]; ok && frozen.harness == bot.Harness && curRuntimeSessID != "" && (frozen.runtimeSessionID == "" || frozen.runtimeSessionID == curRuntimeSessID) {
+				if frozen.runtimeSessionID == "" {
+					frozen.runtimeSessionID = curRuntimeSessID
+					h.taskFrozenSysPrompts[task.ID] = frozen
+				}
+				sysPromptAppend = frozen.sysPromptAppend
+				reusedFrozen = true
 			}
+			h.tasksMu.Unlock()
 		}
-		if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
-			appendParts = append(appendParts, plat)
-		}
-		if hasPlacement && placementRec.Decision.IsSplit() {
-			if splitInstr := strings.TrimSpace(buildSplitPlacementInstructions(placementRec)); splitInstr != "" {
-				appendParts = append(appendParts, splitInstr)
+		if !reusedFrozen {
+			var appendParts []string
+			if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
+				appendParts = append(appendParts, plat)
 			}
-		}
-		if !inBotWorkspace {
-			origBot := bot
-			origBot.Workspace = origWorkspace
-			if botCtx := strings.TrimSpace(h.buildRemoteContextSummary(origBot, isComputerUse)); botCtx != "" {
-				appendParts = append(appendParts, botCtx)
+			if hasPlacement && placementRec.Decision.IsSplit() {
+				if splitInstr := strings.TrimSpace(buildSplitPlacementInstructions(placementRec)); splitInstr != "" {
+					appendParts = append(appendParts, splitInstr)
+				}
 			}
-			if task.Isolation != state.TaskIsolationTempDir && strings.TrimSpace(bot.Workspace) != "" {
-				pctxCtx, pctxCancel := context.WithTimeout(ctx, 3*time.Second)
-				pctx, pErr := project.CollectProjectContext(pctxCtx, bot.Workspace, project.ContextOptions{})
-				pctxCancel()
-				if pErr == nil && pctx != nil {
-					if supp := strings.TrimSpace(pctx.FormatSupplementalForHarness(bot.Harness)); supp != "" {
-						appendParts = append(appendParts, supp)
+			if !inBotWorkspace {
+				origBot := bot
+				origBot.Workspace = origWorkspace
+				if botCtx := strings.TrimSpace(h.buildRemoteContextSummary(origBot, isComputerUse)); botCtx != "" {
+					appendParts = append(appendParts, botCtx)
+				}
+				if task.Isolation != state.TaskIsolationTempDir && strings.TrimSpace(bot.Workspace) != "" {
+					pctxCtx, pctxCancel := context.WithTimeout(ctx, 3*time.Second)
+					pctx, pErr := project.CollectProjectContext(pctxCtx, bot.Workspace, project.ContextOptions{})
+					pctxCancel()
+					if pErr == nil && pctx != nil {
+						if supp := strings.TrimSpace(pctx.FormatSupplementalForHarness(bot.Harness)); supp != "" {
+							appendParts = append(appendParts, supp)
+						}
 					}
 				}
 			}
+			sysPromptAppend = strings.Join(appendParts, "\n\n")
+			if task.ID != "" {
+				h.tasksMu.Lock()
+				if h.taskFrozenSysPrompts == nil {
+					h.taskFrozenSysPrompts = make(map[string]frozenTaskSysPrompt)
+				}
+				h.taskFrozenSysPrompts[task.ID] = frozenTaskSysPrompt{
+					harness:          bot.Harness,
+					runtimeSessionID: curRuntimeSessID,
+					sysPromptAppend:  sysPromptAppend,
+				}
+				h.tasksMu.Unlock()
+			}
 		}
-		sysPromptAppend = strings.Join(appendParts, "\n\n")
 	}
 	skipBotProfile, extraEnv := isComputerUse && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) != "", make(map[string]string, len(req.ExtraEnv)+22)
 	for k, v := range h.botBrowserEnv(bot) {
@@ -3560,6 +3596,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					sessionID, handoffKind, effectivePrompt = h.prepareTaskHarnessTurn(turnCtx, task, bot, prompt, bot.Workspace, excludeEventSeqs)
 				}
 			}
+		}
+		if turnDivergenceNotice != "" {
+			effectivePrompt = turnDivergenceNotice + "\n\n" + effectivePrompt
 		}
 		if !isComputerUse && task.Kind == state.TaskKindWorker && effectiveProjectID != "" && ((sessionID == "" && !isFollowUp) || handoffKind == handoffSeed) {
 			if projMemSnap := h.buildProjectMemorySnapshot(turnCtx, bot, effectiveProjectID, 0); projMemSnap != "" {

@@ -488,7 +488,7 @@ func (h *Hub) buildTurnPromptWithTasks(bot config.BotConfig, prompt string, isFi
 func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string) string {
 	return h.buildTurnPromptForSessionWithMetrics(ctx, bot, prompt, isFirstTurn, excludeMsgID, platPath, pendingReceipts, pendingTasks, memorySnapshot, nil)
 }
-func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, metrics *turnBuildMetrics) string {
+func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, metrics *turnBuildMetrics, volatileParts ...string) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -515,7 +515,7 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 				if formattedBlocks := FormatCompactedBlocks(activeBlocks, maxCompactedBlocksPromptRunes); formattedBlocks != "" {
 					prefixParts = append(prefixParts, formattedBlocks)
 					harnessNorm := strings.ToLower(strings.TrimSpace(bot.Harness))
-					if harnessNorm == "opencode" || harnessNorm == "dsh" {
+					if harnessNorm == "opencode" {
 						prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
 					}
 				}
@@ -574,17 +574,17 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 				}
 			}
 		}
-		if bot.Harness == "dsh" && platPath != "" {
-			if raw, err := os.ReadFile(platPath); err == nil && len(raw) > 0 {
-				prefixParts = append(prefixParts, strings.TrimSpace(string(raw)))
-			}
-		}
 	}
 	if len(pendingReceipts) > 0 {
 		prefixParts = append(prefixParts, formatRoutineReceiptsPrefix(pendingReceipts))
 	}
 	if len(pendingTasks) > 0 {
 		prefixParts = append(prefixParts, formatTaskReceiptsPrefix(pendingTasks))
+	}
+	for _, vp := range volatileParts {
+		if trimmed := strings.TrimSpace(vp); trimmed != "" {
+			prefixParts = append(prefixParts, trimmed)
+		}
 	}
 	if len(prefixParts) == 0 {
 		return prompt
@@ -1296,7 +1296,7 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 	}
 	return strings.Join(lines, "\n")
 }
-func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID string, prompt string, deltaMsgs []state.ChatMessage, maxChars int, workspaceNote string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask) string {
+func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID string, prompt string, deltaMsgs []state.ChatMessage, maxChars int, workspaceNote string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, volatileParts ...string) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -1314,9 +1314,14 @@ func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID string, pr
 	if len(pendingTasks) > 0 {
 		prefixParts = append(prefixParts, formatTaskReceiptsPrefix(pendingTasks))
 	}
+	for _, vp := range volatileParts {
+		if trimmed := strings.TrimSpace(vp); trimmed != "" {
+			prefixParts = append(prefixParts, trimmed)
+		}
+	}
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
-func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string, prompt string, anchorFirst *state.ChatMessage, seedMsgs []state.ChatMessage, totalBefore int, maxChars int, workspaceNote string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, isModelSwitchOnly bool) string {
+func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string, prompt string, anchorFirst *state.ChatMessage, seedMsgs []state.ChatMessage, totalBefore int, maxChars int, workspaceNote string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, isModelSwitchOnly bool, volatileParts ...string) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -1332,7 +1337,7 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 			if formattedBlocks := FormatCompactedBlocks(activeBlocks, maxCompactedBlocksPromptRunes); formattedBlocks != "" {
 				prefixParts = append(prefixParts, formattedBlocks)
 				harnessNorm := strings.ToLower(strings.TrimSpace(bot.Harness))
-				if harnessNorm == "opencode" || harnessNorm == "dsh" {
+				if harnessNorm == "opencode" {
 					prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
 				}
 			}
@@ -1358,16 +1363,16 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 	if strings.TrimSpace(workspaceNote) != "" {
 		prefixParts = append(prefixParts, strings.TrimSpace(workspaceNote))
 	}
-	if bot.Harness == "dsh" && platPath != "" {
-		if raw, err := os.ReadFile(platPath); err == nil && len(raw) > 0 {
-			prefixParts = append(prefixParts, strings.TrimSpace(string(raw)))
-		}
-	}
 	if len(pendingReceipts) > 0 {
 		prefixParts = append(prefixParts, formatRoutineReceiptsPrefix(pendingReceipts))
 	}
 	if len(pendingTasks) > 0 {
 		prefixParts = append(prefixParts, formatTaskReceiptsPrefix(pendingTasks))
+	}
+	for _, vp := range volatileParts {
+		if trimmed := strings.TrimSpace(vp); trimmed != "" {
+			prefixParts = append(prefixParts, trimmed)
+		}
 	}
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
@@ -2057,6 +2062,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			prevContextWindowForSwitch = binding.LastContextWindowTokens
 		}
 		modelSwitch := evaluateModelSwitch(bot.Harness, prevExecutedTarget, hasPrevExecuted && sess.TurnCount > 0 && effectiveRuntimeSessionID != "", bot.Model, prevContextTokensForSwitch, sc, bot.Env)
+		if !modelSwitch.ModelChanged && pendingColdReason == state.ColdReasonModelSwitched && sess.TurnCount > 0 && effectiveRuntimeSessionID != "" {
+			minRotate := config.DefaultSessionMinRotateTokens
+			if sc != nil {
+				minRotate = sc.EffectiveMinRotateTokens()
+			}
+			modelSwitch.ModelChanged = true
+			modelSwitch.ForceFreshRuntime = (prevContextTokensForSwitch > 0 && minRotate > 0 && prevContextTokensForSwitch >= minRotate) ||
+				exceedsResumeContextSafetyForModel(sc, modelSwitch.NextTarget.Model, prevContextTokensForSwitch, 0)
+		}
 		effCtxWindow := effectiveContextWindowTokensForModel(sc, bot.Model, prevContextWindowForSwitch)
 		compactThresholdPct := sc.EffectiveAutoCompactThresholdPct()
 		runAutoCompactThresholdPct := compactThresholdPct
@@ -2215,7 +2229,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if modelName == "" {
 				modelName = bot.Model
 			}
-			block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelName, autoCompactBeforeTokens, parsed, nil)
+			block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelName, autoCompactBeforeTokens, parsed, nil, false)
 			if fErr != nil {
 				return nil, fErr
 			}
@@ -2364,26 +2378,20 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				buildMetrics.tasks = true
 			}
 		}
-		var effectivePrompt string
-		if isPebbleCompact {
-			effectivePrompt = promptForModel
-		} else {
-			switch handoffKind {
-			case handoffDelta:
-				effectivePrompt = h.buildDeltaHandoffPrompt(bot, sess.ID, promptForModel, deltaMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, pendingReceipts, pendingTasks)
-			case handoffSeed:
-				effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, promptForModel, anchorFirst, seedMsgs, totalBefore, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot, isModelSwitchHandoff)
-			default:
-				effectivePrompt = h.buildTurnPromptForSessionWithMetrics(ctx, bot, promptForModel, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot, &buildMetrics)
-			}
-		}
-		var terminalCursors map[string]int64
+		var (
+			terminalCursors     map[string]int64
+			termBlock           string
+			projDeltaBlock      string
+			focusedProjectBlock string
+			projCtxTracked      bool
+			projCtxTarget       string
+			projCtxDigest       string
+			projCtxCleared      bool
+		)
 		if !isSlashCmd && !isSynthCompact && !strings.HasPrefix(strings.TrimSpace(opts.Source), "terminal:") {
-			var termBlock string
 			termBlock, terminalCursors = h.peekTerminalContext(bot.ID, "")
 			if termBlock != "" {
 				buildMetrics.terminal = true
-				effectivePrompt = termBlock + "\n\n" + effectivePrompt
 			}
 		}
 		if !isFreshSession && handoffKind != handoffSeed && !isSlashCmd && !isSynthCompact && effectiveRuntimeSessionID != "" {
@@ -2395,21 +2403,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if projDeltaNeeded {
 				buildMetrics.projectsDelta = true
-				var projDelta string
 				if currentProjCtx != "" {
-					projDelta = "[Projects context updated — reference only]\n" + currentProjCtx
+					projDeltaBlock = "[Projects context updated — reference only]\n" + currentProjCtx
 				} else {
-					projDelta = "[Projects context updated — reference only]\nNo projects are currently accessible to this bot."
+					projDeltaBlock = "[Projects context updated — reference only]\nNo projects are currently accessible to this bot."
 				}
-				effectivePrompt = projDelta + "\n\n" + effectivePrompt
 			}
 		}
-		var (
-			projCtxTracked bool
-			projCtxTarget  string
-			projCtxDigest  string
-			projCtxCleared bool
-		)
 		if !isSlashCmd && !isSynthCompact {
 			curTarget, _, _, _ := effectiveBotProjectTargetForSession(bot, lane, sess.ID)
 			lane.projCtxMu.Lock()
@@ -2428,20 +2428,46 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				if sameSessionAndTarget := !isFreshSession && handoffKind != handoffSeed && prevSessID == sess.ID && prevHarness == bot.Harness && prevTarget == curTarget; pErr == nil && pctx != nil && !pctx.IsEmpty() {
 					if !sameSessionAndTarget || (pctx.Digest != "" && prevDigest != pctx.Digest) {
 						if block := strings.TrimSpace(pctx.FormatForCoordinator()); block != "" {
-							effectivePrompt = block + "\n\n" + effectivePrompt
+							focusedProjectBlock = block
 							buildMetrics.focusedProject = true
 						}
 						projCtxTracked, projCtxTarget, projCtxDigest = true, curTarget, pctx.Digest
 					}
 				} else if pErr != nil && !sameSessionAndTarget {
-					note := fmt.Sprintf("[Focused Project: %s — context currently unavailable: %v]", curTarget, pErr)
-					effectivePrompt, projCtxTracked, projCtxTarget, projCtxDigest = note+"\n\n"+effectivePrompt, true, curTarget, ""
+					focusedProjectBlock = fmt.Sprintf("[Focused Project: %s — context currently unavailable: %v]", curTarget, pErr)
+					projCtxTracked, projCtxTarget, projCtxDigest = true, curTarget, ""
 					buildMetrics.focusedProject = true
 				}
 			} else if prevTarget != "" && prevSessID == sess.ID && prevHarness == bot.Harness && !isFreshSession {
-				note := fmt.Sprintf("[Focused Project cleared — no longer bound to %s]", prevTarget)
-				effectivePrompt, projCtxCleared = note+"\n\n"+effectivePrompt, true
+				focusedProjectBlock = fmt.Sprintf("[Focused Project cleared — no longer bound to %s]", prevTarget)
+				projCtxCleared = true
 				buildMetrics.focusedProjectCleared = true
+			}
+		}
+		// Strict static-to-volatile prefix ordering:
+		// static (memorySnapshot -> BuildBotProjectsContext -> FormatCompactedBlocks) first,
+		// followed by volatile (focusedProject -> projDelta -> termBlock -> userPrompt).
+		var volatileParts []string
+		if focusedProjectBlock != "" {
+			volatileParts = append(volatileParts, focusedProjectBlock)
+		}
+		if projDeltaBlock != "" {
+			volatileParts = append(volatileParts, projDeltaBlock)
+		}
+		if termBlock != "" {
+			volatileParts = append(volatileParts, termBlock)
+		}
+		var effectivePrompt string
+		if isPebbleCompact {
+			effectivePrompt = promptForModel
+		} else {
+			switch handoffKind {
+			case handoffDelta:
+				effectivePrompt = h.buildDeltaHandoffPrompt(bot, sess.ID, promptForModel, deltaMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, pendingReceipts, pendingTasks, volatileParts...)
+			case handoffSeed:
+				effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, promptForModel, anchorFirst, seedMsgs, totalBefore, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot, isModelSwitchHandoff, volatileParts...)
+			default:
+				effectivePrompt = h.buildTurnPromptForSessionWithMetrics(ctx, bot, promptForModel, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot, &buildMetrics, volatileParts...)
 			}
 		}
 		if !isSlashCmd && !isSynthCompact && !isFreshSession && h.store != nil && sess.ID != "" && sc.EffectiveCompactionMode() != config.CompactionModeNative {
@@ -2735,7 +2761,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						if modelName == "" {
 							modelName = bot.Model
 						}
-						if block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelName, autoCompactBeforeTokens, parsed, nil); fErr == nil {
+						if block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelName, autoCompactBeforeTokens, parsed, nil, false); fErr == nil {
 							return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID, Text: fmt.Sprintf("Session compacted into block %s (%s).", block.ID, block.Topic)}, nil
 						}
 					}
@@ -3114,7 +3140,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				compactWarmHit = &hit
 			}
 			parsed := parsePebbleCompactOutput(res.Text)
-			block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelToSave, autoCompactBeforeTokens, parsed, compactWarmHit)
+			block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelToSave, autoCompactBeforeTokens, parsed, compactWarmHit, opts.pebbleCompactStageOnCold)
 			if fErr != nil {
 				return nil, fErr
 			}
@@ -3638,6 +3664,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			passiveSkipReason = "first_turn"
 		case coldFreshRuntime:
 			passiveSkipReason = "cold_fresh_runtime"
+		case pendingColdReason != state.ColdReasonNone:
+			passiveSkipReason = "pending_cold_reason"
 		case !sameTarget:
 			passiveSkipReason = "target_changed"
 		case prevContextTokens < cachewindow.MinClassifyContextTokens:

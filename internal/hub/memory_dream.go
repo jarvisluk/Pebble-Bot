@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/memory"
 	"bot-hub/internal/state"
@@ -123,10 +124,23 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	}
 	zzIf(bot.PrivateSessions, func() { sanitizePrivateBotDreamPlan(plan, bot.ID) })
 	now := time.Now().UTC()
-	applied, err := h.memory.ApplyDreamPlanWithContext(ctx, memory.ScopeBot, bot.ID, plan, now, memory.DreamApplyContext{SourceBotID: bot.ID, SessionIDs: sessionIDs, PrivateSessions: bot.PrivateSessions})
+	deferBotIndex := h.isBotSessionWarmForMemoryIndex(bot)
+	deferGlobalIndex := deferBotIndex || h.hasAnyWarmBotSession()
+	applied, err := h.memory.ApplyDreamPlanWithContext(ctx, memory.ScopeBot, bot.ID, plan, now, memory.DreamApplyContext{
+		SourceBotID:             bot.ID,
+		SessionIDs:              sessionIDs,
+		PrivateSessions:         bot.PrivateSessions,
+		DeferIndexRewrite:       deferBotIndex,
+		DeferGlobalIndexRewrite: deferGlobalIndex,
+	})
 	if err != nil {
 		res.Error = err.Error()
 		return res
+	}
+	if applied != nil && applied.IndexDeferred {
+		h.logCacheDiag("info", "memory_dream_index_deferred", map[string]string{
+			"bot": bot.ID,
+		})
 	}
 	nextCur := cur
 	nextCur.LastRunAt = now.Format(time.RFC3339)
@@ -138,6 +152,78 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	_ = h.memory.SetDreamCursor(memory.ScopeBot, bot.ID, nextCur)
 	res.Summary, res.DiaryPath, res.IndexPath, res.IndexLines, res.Applied = plan.Summary, applied.DiaryPath, applied.IndexPath, applied.IndexLines, applied
 	return res
+}
+
+// isBotSessionWarmForMemoryIndex returns true when the bot has an active/busy lane
+// or an active session whose KV cache is likely still warm within its TTL window.
+func (h *Hub) isBotSessionWarmForMemoryIndex(bot config.BotConfig) bool {
+	if h == nil || strings.TrimSpace(bot.ID) == "" {
+		return false
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[bot.ID]
+	var sc *config.SessionContextConfig
+	if lane != nil {
+		sc = lane.bot.EffectiveSessionContext(h.cfg)
+	} else {
+		sc = bot.EffectiveSessionContext(h.cfg)
+	}
+	h.lanesMu.RUnlock()
+	if lane != nil && (lane.busy.Load() || lane.compacting.Load() || lane.queued.Load() > 0 || lane.queuedUser.Load() > 0) {
+		return true
+	}
+	if h.store == nil {
+		return false
+	}
+	sess, ok := h.store.Get(bot.ID)
+	if !ok || sess.Status != "active" || sess.TurnCount <= 0 {
+		return false
+	}
+	lastTouchStr := strings.TrimSpace(sess.LastCacheTouchAt)
+	sessionTTL := sess.LastCacheTTLSec
+	if lastTouchStr == "" || sessionTTL <= 0 {
+		if b, hasB, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness); err == nil && hasB {
+			if lastTouchStr == "" {
+				lastTouchStr = strings.TrimSpace(b.LastCacheTouchAt)
+			}
+			if sessionTTL <= 0 {
+				sessionTTL = b.LastCacheTTLSec
+			}
+		}
+	}
+	if lastTouchStr == "" {
+		return false
+	}
+	lastTouch, ok := parseTimestamp(lastTouchStr)
+	if !ok {
+		return false
+	}
+	idleSec := int(h.now().Sub(lastTouch).Seconds())
+	if idleSec < 0 {
+		return true
+	}
+	target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+	resolved := h.resolveTTLForIdleGate(bot, sc, sess, target, sessionTTL)
+	ttlSec := resolved.TTLSec
+	if ttlSec <= 0 {
+		ttlSec = sc.EffectiveFallbackTTLSec()
+	}
+	if ttlSec <= 0 {
+		ttlSec = 300
+	}
+	return idleSec < ttlSec
+}
+
+func (h *Hub) hasAnyWarmBotSession() bool {
+	if h == nil {
+		return false
+	}
+	for _, b := range h.Bots() {
+		if h.isBotSessionWarmForMemoryIndex(b) {
+			return true
+		}
+	}
+	return false
 }
 func sanitizePrivateBotDreamPlan(plan *memory.DreamPlan, botID string) {
 	if plan == nil {

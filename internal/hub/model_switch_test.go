@@ -432,15 +432,12 @@ func TestThinkingLevelSuffixSwitchPreservesModelIdentityAcrossHarnesses(t *testi
 	sameCases := []struct {
 		name, harness, prevProv, prevModel, nextModel string
 	}{
-		{"agy gemini medium to high", "agy", "google", "gemini-4-neon-medium", "gemini-4-neon-high"},
-		{"agy gemini high to low", "agy", "google", "gemini-4-neon-high", "gemini-4-neon-low"},
 		{"agy claude thinking suffix", "agy", "anthropic", "claude-sonnet-4-6-medium", "claude-sonnet-4-6-high"},
 		{"pi colon thinking suffix", "pi", "anthropic", "claude-sonnet-4-5:low", "anthropic/claude-sonnet-4-5:high"},
 		{"claude dash effort suffix", "claude", "anthropic", "claude-opus-4-6-medium", "claude-opus-4-6-max"},
 		{"claude context and thinking suffix", "claude", "anthropic", "claude-opus-4-6[1m]", "claude-opus-4-6[1m]:high"},
 		{"codex dash effort suffix", "codex", "openai", "gpt-5.4-low", "gpt-5.4-xhigh"},
 		{"codex bare to effort suffix", "codex", "openai", "gpt-5.4", "gpt-5.4-high"},
-		{"opencode thinking suffix", "opencode", "google", "gemini-2.5-pro-low", "google/gemini-2.5-pro-high"},
 	}
 	for _, tc := range sameCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -460,6 +457,10 @@ func TestThinkingLevelSuffixSwitchPreservesModelIdentityAcrossHarnesses(t *testi
 	diffCases := []struct {
 		name, harness, prevProv, prevModel, nextModel string
 	}{
+		{"agy gemini medium to high", "agy", "google", "gemini-4-neon-medium", "gemini-4-neon-high"},
+		{"agy gemini high to low", "agy", "google", "gemini-4-neon-high", "gemini-4-neon-low"},
+		{"agy gemini bare to minimal", "agy", "google", "gemini-4-neon", "gemini-4-neon-minimal"},
+		{"opencode gemini thinking suffix", "opencode", "google", "gemini-2.5-pro-low", "google/gemini-2.5-pro-high"},
 		{"agy different base model", "agy", "google", "gemini-4-neon-medium", "gemini-4-hydrogen-medium"},
 		{"pi cross provider with thinking suffix", "pi", "anthropic", "claude-sonnet-4-5:low", "openrouter/claude-sonnet-4-5:high"},
 		{"qwen max vs plus", "qoder", "qwen", "qwen-max", "qwen-plus"},
@@ -500,7 +501,7 @@ func TestThinkingLevelSwitchPreservesRuntimeSessionAndCacheOnLargeContext(t *tes
 		}
 		if callIdx == 0 {
 			return &harness.TurnResult{
-				BotID: opts.Bot.ID, SessionID: sid, Provider: "google", Model: opts.Bot.Model,
+				BotID: opts.Bot.ID, SessionID: sid, Provider: "anthropic", Model: opts.Bot.Model,
 				Text: "turn 1 on medium",
 				Usage: harness.Usage{
 					InputTokens: 190000, CacheReadTokens: 0, ContextWindowTokens: 1000000,
@@ -509,7 +510,7 @@ func TestThinkingLevelSwitchPreservesRuntimeSessionAndCacheOnLargeContext(t *tes
 			}, nil
 		}
 		return &harness.TurnResult{
-			BotID: opts.Bot.ID, SessionID: sid, Provider: "google", Model: opts.Bot.Model,
+			BotID: opts.Bot.ID, SessionID: sid, Provider: "anthropic", Model: opts.Bot.Model,
 			Text: "turn 2 on high with warm cache",
 			Usage: harness.Usage{
 				InputTokens: 4000, CacheReadTokens: 186000, ContextWindowTokens: 1000000,
@@ -533,7 +534,7 @@ func TestThinkingLevelSwitchPreservesRuntimeSessionAndCacheOnLargeContext(t *tes
 		ProjectRoot: tmp,
 		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
 		StateFile:   filepath.Join(tmp, "hub.db"),
-		Bots:        []config.BotConfig{{ID: "pebble", Name: "Pebble", Workspace: ws, Harness: "agy", Model: "gemini-4-neon-medium"}},
+		Bots:        []config.BotConfig{{ID: "pebble", Name: "Pebble", Workspace: ws, Harness: "agy", Model: "claude-sonnet-4-6-medium"}},
 	}
 	h := New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
@@ -545,7 +546,7 @@ func TestThinkingLevelSwitchPreservesRuntimeSessionAndCacheOnLargeContext(t *tes
 	if !ok || sessBefore.RuntimeSessionID != "rt_agy_1" || sessBefore.LastCacheTouchAt == "" || sessBefore.LastContextWindowTokens != 1000000 {
 		t.Fatalf("unexpected sessBefore: ok=%v %+v", ok, sessBefore)
 	}
-	highModel := "gemini-4-neon-high"
+	highModel := "claude-sonnet-4-6-high"
 	if _, err := h.UpdateBot("pebble", BotUpdate{Model: &highModel}); err != nil {
 		t.Fatalf("UpdateBot high: %v", err)
 	}
@@ -565,8 +566,8 @@ func TestThinkingLevelSwitchPreservesRuntimeSessionAndCacheOnLargeContext(t *tes
 	if gotCalls[1].SessionID != "rt_agy_1" {
 		t.Fatalf("Turn 2 after thinking-level switch must reuse runtime session rt_agy_1, got %q", gotCalls[1].SessionID)
 	}
-	if gotCalls[1].Model != "gemini-4-neon-high" {
-		t.Fatalf("Turn 2 must pass updated thinking-level model gemini-4-neon-high, got %q", gotCalls[1].Model)
+	if gotCalls[1].Model != "claude-sonnet-4-6-high" {
+		t.Fatalf("Turn 2 must pass updated thinking-level model claude-sonnet-4-6-high, got %q", gotCalls[1].Model)
 	}
 	if strings.Contains(gotCalls[1].Prompt, "Model switch handoff") {
 		t.Fatalf("Turn 2 must not inject Model switch handoff:\n%s", gotCalls[1].Prompt)

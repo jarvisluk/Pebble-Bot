@@ -14,9 +14,11 @@ const DreamBotPromoteMinSessions, DreamGlobalPromoteMinBots, DreamGlobalPromoteM
 const DreamReinforceConfidenceStep, DreamMaxConfidence, DreamMaxEvidenceEntries = 0.15, 0.95, 20
 
 type DreamApplyContext struct {
-	SourceBotID     string
-	SessionIDs      []string
-	PrivateSessions bool
+	SourceBotID             string
+	SessionIDs              []string
+	PrivateSessions         bool
+	DeferIndexRewrite       bool
+	DeferGlobalIndexRewrite bool
 }
 type dreamDedupIndex struct {
 	activeFPs                       map[string]bool

@@ -642,12 +642,13 @@ func TestHandoffFlushNonBlockingWhenPeerDeferred(t *testing.T) {
 func TestHandoffDivergenceProtectionAndTaskNotice(t *testing.T) {
 	tmp := t.TempDir()
 	var sysAppendMu sync.Mutex
-	var gotSysAppend string
+	var gotSysAppend, gotPrompt string
 	fakeH := &taskTestHarness{
 		kind: "handoff-diverge",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			sysAppendMu.Lock()
 			gotSysAppend = opts.SystemPromptAppend
+			gotPrompt = opts.Prompt
 			sysAppendMu.Unlock()
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-div", Text: "ok"}, nil
 		},
@@ -726,10 +727,12 @@ func TestHandoffDivergenceProtectionAndTaskNotice(t *testing.T) {
 
 	sysAppendMu.Lock()
 	capturedAppend := gotSysAppend
+	capturedPrompt := gotPrompt
 	sysAppendMu.Unlock()
-	tbFailIf(t, !strings.Contains(capturedAppend, "[Mesh Sync Divergence Notice]"), "expected divergence notice in bot SystemPromptAppend, got %q", capturedAppend)
-	tbFailIf(t, !strings.Contains(capturedAppend, "macbook") || !strings.Contains(capturedAppend, shortGitSHA(peerMainSHA)), "expected macbook ref and short SHA in divergence notice, got %q", capturedAppend)
-	tbFailIf(t, !strings.Contains(capturedAppend, "hub-host") || !strings.Contains(capturedAppend, shortGitSHA(hubMainSHA)), "expected hub-host ref and short SHA in divergence notice, got %q", capturedAppend)
+	tbFailIf(t, strings.Contains(capturedAppend, "[Mesh Sync Divergence Notice]"), "divergence notice must NOT be placed in SystemPromptAppend, got %q", capturedAppend)
+	tbFailIf(t, !strings.Contains(capturedPrompt, "[Mesh Sync Divergence Notice]"), "expected divergence notice in Turn-1 user prompt, got %q", capturedPrompt)
+	tbFailIf(t, !strings.Contains(capturedPrompt, "macbook") || !strings.Contains(capturedPrompt, shortGitSHA(peerMainSHA)), "expected macbook ref and short SHA in divergence notice, got %q", capturedPrompt)
+	tbFailIf(t, !strings.Contains(capturedPrompt, "hub-host") || !strings.Contains(capturedPrompt, shortGitSHA(hubMainSHA)), "expected hub-host ref and short SHA in divergence notice, got %q", capturedPrompt)
 
 	// Verify queued task status event also recorded the divergenceNotice.
 	events, err := h.ListTaskEvents(task.ID, 0, 50)

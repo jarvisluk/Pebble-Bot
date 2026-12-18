@@ -960,6 +960,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	}
 	bot := lane.bot
 	prevHarness, harnessChanged, prevPermMode, prevModel, prevEffectiveSC := bot.Harness, upd.Harness != nil && *upd.Harness != bot.Harness, bot.EffectivePermissionMode(), strings.TrimSpace(bot.Model), bot.EffectiveSessionContext(h.cfg)
+	prevModelOptions := config.CloneModelOptions(bot.ModelOptions)
 	if upd.Name != nil {
 		bot.Name = strings.TrimSpace(*upd.Name)
 	}
@@ -1062,7 +1063,8 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if bot.ModelInherited {
 		bot.Model = h.cfg.DefaultModelFor(bot.Harness)
 	}
-	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && !sameConfiguredModelIdentity(bot.Harness, prevModel, bot.Model, bot.Env)
+	modelOptsChanged := !harnessChanged && modelOptionsThinkingChangedForTarget(bot.Harness, prevModel, bot.Model, prevModelOptions, bot.ModelOptions, bot.Env)
+	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && (!sameConfiguredModelIdentity(bot.Harness, prevModel, bot.Model, bot.Env) || modelOptsChanged)
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	if cfgPath != "" {
 		if err := validateConfigFileWritable(cfgPath); err != nil {
@@ -1070,6 +1072,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 			return nil, fmt.Errorf("save config: %w", err)
 		}
 	}
+	instructionsChanged := false
 	if upd.Instructions != nil {
 		if err := os.MkdirAll(bot.Workspace, 0o755); err != nil {
 			h.lanesMu.Unlock()
@@ -1079,9 +1082,18 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		if content != "" {
 			content += "\n"
 		}
-		if err := writeFileAtomic(filepath.Join(bot.Workspace, "AGENTS.md"), []byte(content), 0o644); err != nil {
-			h.lanesMu.Unlock()
-			return nil, fmt.Errorf("write AGENTS.md: %w", err)
+		agentsPath := filepath.Join(bot.Workspace, "AGENTS.md")
+		prevRaw, readErr := os.ReadFile(agentsPath)
+		if readErr != nil {
+			instructionsChanged = !os.IsNotExist(readErr) || content != ""
+		} else {
+			instructionsChanged = string(prevRaw) != content
+		}
+		if instructionsChanged {
+			if err := writeFileAtomic(agentsPath, []byte(content), 0o644); err != nil {
+				h.lanesMu.Unlock()
+				return nil, fmt.Errorf("write AGENTS.md: %w", err)
+			}
 		}
 	}
 	lane.bot = bot
@@ -1170,12 +1182,25 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		st, _ = h.statusOne(botID)
 	} else if modelChanged {
 		h.cancelPreExpiryWarmTimer(lane, "model_changed")
+		h.cancelIdleCompactTimer(lane, "model_changed")
 		lane.sessionGen.Add(1)
 		if h.store != nil {
 			_ = h.store.InvalidateActiveSessionModelContext(botID)
+			if sess, ok := h.store.Get(botID); ok && sess.ID != "" {
+				_ = h.store.SetPendingColdReason(botID, sess.ID, state.ColdReasonModelSwitched)
+			}
 		}
 		st = h.buildBotStatus(snap)
 	} else {
+		if instructionsChanged {
+			h.cancelPreExpiryWarmTimer(lane, "instructions_updated")
+			h.cancelIdleCompactTimer(lane, "instructions_updated")
+			if h.store != nil {
+				if sess, ok := h.store.Get(botID); ok && sess.ID != "" {
+					_ = h.store.SetPendingColdReason(botID, sess.ID, coldReasonInstructionsUpdated)
+				}
+			}
+		}
 		if upd.SessionContext != nil || upd.ClearSessionContext {
 			if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSC, snap.effectiveSC, bot.Harness); reason != "" {
 				h.cancelPreExpiryWarmTimer(lane, reason)

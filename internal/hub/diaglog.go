@@ -64,6 +64,8 @@ func (h *Hub) logCacheDiag(level, msg string, fields map[string]string) {
 		log.Printf("[pebble] cache %s%s", msg, b.String())
 	}
 }
+const coldReasonInstructionsUpdated = state.ColdReason("instructions_updated")
+
 func coldTurnDiagLevel(reason state.ColdReason) string {
 	switch state.NormalizeColdReason(string(reason)) {
 	case state.ColdReasonNewSession,
@@ -71,7 +73,8 @@ func coldTurnDiagLevel(reason state.ColdReason) string {
 		state.ColdReasonAutoCompacted,
 		state.ColdReasonModelSwitched,
 		state.ColdReasonHarnessSwitched,
-		state.ColdReasonCrossHostSuperseded:
+		state.ColdReasonCrossHostSuperseded,
+		coldReasonInstructionsUpdated:
 		return "info"
 	default:
 		return "warn"

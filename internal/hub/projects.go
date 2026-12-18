@@ -4093,16 +4093,14 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 		return ""
 	}
 	localID, localWorkspaces := h.localProjectNodeID(), h.snapshotLocalWorkspaces()
-	var onlineNodes []node.NodeInfo
-	seenOnlineNodes := make(map[string]bool)
+	var knownNodes []node.NodeInfo
+	seenNodes := make(map[string]bool)
 	if h.nodes != nil {
 		for _, n := range h.nodes.List() {
-			if n.Connected {
-				onlineNodes = append(onlineNodes, n)
-				seenOnlineNodes[strings.ToLower(strings.TrimSpace(n.ID))] = true
-			}
+			knownNodes = append(knownNodes, n)
+			seenNodes[strings.ToLower(strings.TrimSpace(n.ID))] = true
 		}
-		sort.Slice(onlineNodes, func(i, j int) bool { return onlineNodes[i].ID < onlineNodes[j].ID })
+		sort.Slice(knownNodes, func(i, j int) bool { return knownNodes[i].ID < knownNodes[j].ID })
 	}
 	meshPeers := h.snapshotMeshPeerWorkspaces()
 	lines := make([]string, 0, len(accessible)*2+2)
@@ -4131,7 +4129,7 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 			}
 			mounts = append(mounts, mountSummary{isLocal: true, nodeID: localID, workspaceID: ws.ID, path: ws.Path})
 		}
-		for _, n := range onlineNodes {
+		for _, n := range knownNodes {
 			for _, ws := range n.Workspaces {
 				if strings.TrimSpace(ws.ProjectID) != proj.ID {
 					continue
@@ -4140,10 +4138,7 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 			}
 		}
 		for _, peer := range meshPeers {
-			if seenOnlineNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
-				continue
-			}
-			if !peer.Online && !h.isRemoteProjectNodeOnline(peer.PeerID) {
+			if seenNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
 				continue
 			}
 			for _, ws := range peer.Workspaces {
@@ -4166,7 +4161,7 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 			return mounts[i].path < mounts[j].path
 		})
 		for _, m := range mounts {
-			locality := "online"
+			locality := "remote"
 			if m.isLocal {
 				locality = "local"
 			}

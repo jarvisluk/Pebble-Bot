@@ -266,8 +266,19 @@ func TestUniversalCompactIdleGraceTimerFiresAndCancelsOnUserTurn(t *testing.T) {
 		tbFailIf(t, len(blocks) != 1 || blocks[0].Topic != "Auth refactor" || blocks[0].Tier != 1, "unexpected block: %+v", blocks)
 		tbFailIf(t, len(blocks[0].KeyFiles) != 1 || blocks[0].KeyFiles[0] != "internal/auth/jwt.go", "unexpected key files: %+v", blocks[0].KeyFiles)
 
-		prev, hasPrev := h.store.LatestArchivedSession("coder")
-		tbFailIf(t, !hasPrev || prev.Status != "compacted", "expected archived session with status='compacted', got hasPrev=%v prev=%+v", hasPrev, prev)
+		// Soft-threshold idle compaction on implicit-cache provider stages on_cold handoff
+		// without eagerly archiving the active session while KV cache may still be warm.
+		activeSess, hasActive := h.store.Get("coder")
+		tbFailIf(t, !hasActive || activeSess.Status != "active", "expected active session preserved for on_cold staging, got hasActive=%v sess=%+v", hasActive, activeSess)
+		_, hasPrev := h.store.LatestArchivedSession("coder")
+		tbFailIf(t, hasPrev, "soft-threshold idle compact on implicit provider must not eagerly archive active session")
+		h.lanesMu.RLock()
+		lane := h.lanes["coder"]
+		h.lanesMu.RUnlock()
+		lane.rotateMu.Lock()
+		stagedHandoff := lane.onColdHandoffNote
+		lane.rotateMu.Unlock()
+		tbFailIf(t, !strings.Contains(stagedHandoff, "Auth refactor"), "expected staged onColdHandoffNote containing block topic, got %q", stagedHandoff)
 
 		msgs, err := h.Messages("coder", 50)
 		tbMust(t, err)
@@ -279,10 +290,9 @@ func TestUniversalCompactIdleGraceTimerFiresAndCancelsOnUserTurn(t *testing.T) {
 			}
 			if m.Role == "context_rotation" {
 				dividerCount++
-				tbFailIf(t, m.Rotation == nil || m.Rotation.Reason != "pebble_compact", "unexpected divider rotation: %+v", m.Rotation)
 			}
 		}
-		tbFailIf(t, userCount != 1 || dividerCount != 1, "expected 1 user msg and 1 divider, got user=%d divider=%d", userCount, dividerCount)
+		tbFailIf(t, userCount != 1 || dividerCount != 0, "expected 1 user msg and 0 premature dividers when staged on_cold, got user=%d divider=%d", userCount, dividerCount)
 	})
 
 	t.Run("cancels_immediately_on_new_user_turn", func(t *testing.T) {

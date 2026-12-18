@@ -679,22 +679,35 @@ func (h *Hub) fireIdleCompactTimer(lane *botLane, spec idleCompactSpec, seq uint
 	if gate.State == CompactionGateNone {
 		return
 	}
-	if h.enqueuePebbleCompactJob(lane, sess.ID, bot.Harness, gate.ContextTokens, true, sess.TurnCount, "") {
+	target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+	resolvedTTL := h.resolveTTLForIdleGate(bot, sc, sess, target, sess.LastCacheTTLSec)
+	isImplicitProvider := !isPreExpiryWarmEligibleTarget(target, resolvedTTL) && resolvedTTL.CacheMode != cachewindow.CacheModeExplicit
+	stageOnCold := gate.State == CompactionGateSoftNudge && isImplicitProvider
+	if h.enqueuePebbleCompactJobWithOptions(lane, sess.ID, bot.Harness, gate.ContextTokens, true, sess.TurnCount, "", stageOnCold) {
 		h.logCacheDiag("info", "idle_compact_fired", map[string]string{
 			"bot":           bot.ID,
 			"session":       sess.ID,
 			"harness":       bot.Harness,
 			"before_tokens": strconv.Itoa(gate.ContextTokens),
+			"stage_on_cold": strconv.FormatBool(stageOnCold),
 		})
 	}
 }
 
 func (h *Hub) enqueuePebbleCompactJob(lane *botLane, sessionID, harnessKind string, beforeTokens int, requireIdle bool, expectedTurnCount int, focus string) bool {
-	_, ok := h.enqueuePebbleCompactJobWithResp(context.Background(), lane, sessionID, harnessKind, beforeTokens, requireIdle, expectedTurnCount, focus)
+	return h.enqueuePebbleCompactJobWithOptions(lane, sessionID, harnessKind, beforeTokens, requireIdle, expectedTurnCount, focus, false)
+}
+
+func (h *Hub) enqueuePebbleCompactJobWithOptions(lane *botLane, sessionID, harnessKind string, beforeTokens int, requireIdle bool, expectedTurnCount int, focus string, stageOnCold bool) bool {
+	_, ok := h.enqueuePebbleCompactJobWithRespOptions(context.Background(), lane, sessionID, harnessKind, beforeTokens, requireIdle, expectedTurnCount, focus, stageOnCold)
 	return ok
 }
 
 func (h *Hub) enqueuePebbleCompactJobWithResp(ctx context.Context, lane *botLane, sessionID, harnessKind string, beforeTokens int, requireIdle bool, expectedTurnCount int, focus string) (chan turnResponse, bool) {
+	return h.enqueuePebbleCompactJobWithRespOptions(ctx, lane, sessionID, harnessKind, beforeTokens, requireIdle, expectedTurnCount, focus, false)
+}
+
+func (h *Hub) enqueuePebbleCompactJobWithRespOptions(ctx context.Context, lane *botLane, sessionID, harnessKind string, beforeTokens int, requireIdle bool, expectedTurnCount int, focus string, stageOnCold bool) (chan turnResponse, bool) {
 	if lane == nil || sessionID == "" || harnessKind == "" {
 		return nil, false
 	}
@@ -713,7 +726,7 @@ func (h *Hub) enqueuePebbleCompactJobWithResp(ctx context.Context, lane *botLane
 	job := turnJob{
 		ctx:                     baseCtx,
 		prompt:                  buildPebbleCompactSyntheticPrompt(focus),
-		opts:                    SendOptions{Source: "pebble_compact", pebbleCompact: true},
+		opts:                    SendOptions{Source: "pebble_compact", pebbleCompact: true, pebbleCompactStageOnCold: stageOnCold},
 		queuedSessionID:         sessionID,
 		queuedHarness:           harnessKind,
 		autoCompactBeforeTokens: beforeTokens,
@@ -1037,7 +1050,7 @@ func (h *Hub) persistCompactionBlockForSession(botID string, sess state.SessionR
 	return created, nil
 }
 
-func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess state.SessionRecord, target cachewindow.Target, model string, beforeTokens int, parsed parsedCompactionSummary, warmHit *bool) (state.CompactionBlock, error) {
+func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess state.SessionRecord, target cachewindow.Target, model string, beforeTokens int, parsed parsedCompactionSummary, warmHit *bool, stageOnCold bool) (state.CompactionBlock, error) {
 	if h == nil || h.store == nil {
 		return state.CompactionBlock{}, errors.New("store is not initialized")
 	}
@@ -1047,6 +1060,28 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 	}
 	handoffNote := formatCompactionHandoffNote(block)
 	now := h.now().UTC()
+	if stageOnCold {
+		if lane != nil {
+			lane.rotateMu.Lock()
+			lane.onColdHandoffNote = handoffNote
+			lane.rotateMu.Unlock()
+			h.cancelIdleCompactTimer(lane, "pebble_compact_staged")
+			lane.compactMu.Lock()
+			lane.lastCompactSessionID = sess.ID
+			lane.lastCompactHarness = bot.Harness
+			lane.lastCompactTurn = sess.TurnCount
+			lane.lastCompactAt = now
+			lane.lastCompactAfterTokens = block.TokenAfter
+			lane.compactFailures = 0
+			lane.compactLowGain = false
+			lane.compactMu.Unlock()
+		}
+		h.InvalidateBotStatusCache(bot.ID)
+		if lane != nil {
+			h.emitStatus(lane)
+		}
+		return block, nil
+	}
 	nowStr := now.Format(time.RFC3339Nano)
 	saved := beforeTokens - block.TokenAfter
 	if saved < 0 {
@@ -1446,10 +1481,7 @@ func formatSingleCompactedBlock(b state.CompactionBlock) string {
 	return out.String()
 }
 
-func (h *Hub) buildMainTurnSystemPromptAppend(bot config.BotConfig, platPath string, isSlashCmd, isAutoCompact, isPebbleCompact bool) string {
-	if isSlashCmd || isAutoCompact || isPebbleCompact {
-		return ""
-	}
+func (h *Hub) buildMainTurnSystemPromptAppend(bot config.BotConfig, platPath string, _, _, _ bool) string {
 	switch strings.ToLower(strings.TrimSpace(bot.Harness)) {
 	case "opencode":
 		// Preserve OpenCode server pooling (non-empty SystemPromptAppend triggers isolated server mode).
@@ -1457,7 +1489,7 @@ func (h *Hub) buildMainTurnSystemPromptAppend(bot config.BotConfig, platPath str
 	case "claude", "agy":
 		return pebbleCompactionSystemDoctrine
 	default:
-		// Codex and ACP harnesses use SystemPromptAppend instead of PlatformInstructionsPath when non-empty;
+		// Codex and ACP harnesses (including dsh) use SystemPromptAppend instead of PlatformInstructionsPath when non-empty;
 		// combine PEBBLE.md with the 3-line doctrine so platform instructions are never lost.
 		if platPath != "" {
 			if raw, err := os.ReadFile(platPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
@@ -1502,7 +1534,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		if in.Defer {
 			timing = "after_turn"
 		} else {
-			timing = "now"
+			timing = "on_cold"
 		}
 	case "on_cold", "after_turn", "now":
 	default:

@@ -991,7 +991,7 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 }
 func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkContext string) string {
 	var headerLines []string
-	if headerLines = append(headerLines, "[Ripple Member Session]", fmt.Sprintf("Ripple: %s (id=%s)", r.Title, r.ID), fmt.Sprintf("Your alias: @%s | Role: %s", alias, role), "Overall goal: "+r.Goal); strings.TrimSpace(r.ProjectID) != "" {
+	if headerLines = append(headerLines, "[Ripple Member Session]", fmt.Sprintf("Ripple: %s (id=%s)", r.Title, r.ID), "Overall goal: "+r.Goal); strings.TrimSpace(r.ProjectID) != "" {
 		headerLines = append(headerLines, "Project ID: "+r.ProjectID)
 	}
 	if strings.TrimSpace(r.DeviceID) != "" && r.DeviceID != "local" {
@@ -1009,22 +1009,25 @@ func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkCon
 	}
 	var parts []string
 	parts = append(parts, strings.Join(headerLines, "\n"))
-	if parts = append(parts, strings.Join([]string{
+	parts = append(parts, strings.Join([]string{
 		"Execution rules:",
 		"- Focus strictly on your assigned slice/files; respect other members' ownership.",
 		"- Run relevant local checks or tests for your changes before finishing.",
 		"- On blockers, missing credentials, or decisions needing user input, use interactive primitives (`request_secret`, `request_takeover`, `send_card`) or escalate to `@coordinator`.",
 		"- End with a concise, evidence-backed summary (changed files, verification commands/results, any risks or blockers). Your final output is automatically recorded and reported to @coordinator. If a wake-up requires no action or reply, output ONLY `NO_REPLY` to finish silently without posting.",
 		fmt.Sprintf("- Use `pebble ripple post --id %s --body \"...\"` when you need to coordinate mid-run or explicitly ping a teammate (bare `@alias` outside code spans wakes them; wrap names in backticks `` `@alias` `` for passive references).", r.ID),
-	}, "\n")); role == state.TaskRoleVerifier || role == state.TaskRoleReviewer {
+	}, "\n"))
+	if strings.TrimSpace(forkContext) != "" {
+		parts = append(parts, forkContext)
+	}
+	// Place per-member identity & role lines directly above Assigned brief so all sibling workers share a maximal identical prefix.
+	parts = append(parts, fmt.Sprintf("Your alias: @%s | Role: %s", alias, role))
+	if role == state.TaskRoleVerifier || role == state.TaskRoleReviewer {
 		targetNote := ""
 		if strings.TrimSpace(r.TargetBranch) != "" && strings.TrimSpace(r.TargetWorktreePath) != "" {
 			targetNote = fmt.Sprintf(" If reviewing landed changes on `%s`, inspect and test inside `%s`.", r.TargetBranch, r.TargetWorktreePath)
 		}
 		parts = append(parts, fmt.Sprintf("Review role note: inspect worker diffs via `pebble ripple diff --id %s --alias <worker>`, locate each worker's isolated `worktreePath` via `pebble ripple status --id %s`, and run build/test checks inside that `worktreePath`.%s Report concrete pass/fail findings and risks clearly for @coordinator.", r.ID, r.ID, targetNote))
-	}
-	if strings.TrimSpace(forkContext) != "" {
-		parts = append(parts, forkContext)
 	}
 	parts = append(parts, "Assigned brief:\n"+brief)
 	return strings.Join(parts, "\n\n")

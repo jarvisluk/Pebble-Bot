@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/state"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -226,6 +227,62 @@ func normalizeModelIdentityName(model string) string {
 	m, _ = stripModelThinkingSuffix(m)
 	return stripModelContextSuffix(m)
 }
+func isGeminiModelOrGoogleProvider(provider, model string) bool {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "google" || p == "gemini" || p == "vertex-google" {
+		return true
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	if _, rest, ok := strings.Cut(m, "/"); ok {
+		m = strings.TrimSpace(rest)
+	}
+	return strings.HasPrefix(m, "gemini")
+}
+
+func isThinkingModelOptionKey(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(k)) {
+	case "effort", "thinking", "thought_level", "thinking_level", "thinkinglevel", "thoughtlevel", "reasoning_effort", "reasoningeffort":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeThinkingModelOptionValue(opts map[string]string) string {
+	if len(opts) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(opts))
+	for k := range opts {
+		if isThinkingModelOptionKey(k) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, k := range keys {
+		if v := strings.ToLower(strings.TrimSpace(opts[k])); v != "" {
+			parts = append(parts, strings.ToLower(strings.TrimSpace(k))+"="+v)
+		}
+	}
+	return strings.Join(parts, ";")
+}
+
+func modelOptionsThinkingChangedForTarget(harnessKind, prevModel, nextModel string, prevOpts, nextOpts map[string]string, botEnv ...map[string]string) bool {
+	if normalizeThinkingModelOptionValue(prevOpts) == normalizeThinkingModelOptionValue(nextOpts) {
+		return false
+	}
+	prevTarget := resolveDesiredModelTarget(harnessKind, prevModel, botEnv...)
+	nextTarget := resolveDesiredModelTarget(harnessKind, nextModel, botEnv...)
+	return isGeminiModelOrGoogleProvider(prevTarget.Provider, prevTarget.Model) ||
+		isGeminiModelOrGoogleProvider(nextTarget.Provider, nextTarget.Model) ||
+		isGeminiModelOrGoogleProvider("", prevModel) ||
+		isGeminiModelOrGoogleProvider("", nextModel)
+}
+
 func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, configuredModel string, botEnv ...map[string]string) bool {
 	if cfgModel := strings.ToLower(strings.TrimSpace(configuredModel)); cfgModel == "" || cfgModel == "default" || cfgModel == "auto" {
 		return true
@@ -235,6 +292,14 @@ func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, config
 		next.Provider != "" && next.Provider != "default" &&
 		prev.Provider != next.Provider {
 		return false
+	}
+	// Gemini/Google serializes thinking_level at token 0, so thinking-suffix changes bust 100% of KV cache.
+	if isGeminiModelOrGoogleProvider(prev.Provider, prev.Model) || isGeminiModelOrGoogleProvider(next.Provider, next.Model) || isGeminiModelOrGoogleProvider("", configuredModel) {
+		_, prevThink := stripModelThinkingSuffix(stripModelContextSuffix(prev.Model))
+		_, nextThink := stripModelThinkingSuffix(stripModelContextSuffix(next.Model))
+		if prevThink != nextThink {
+			return false
+		}
 	}
 	pm := normalizeModelIdentityName(prev.Model)
 	nm := normalizeModelIdentityName(next.Model)

@@ -26,10 +26,11 @@ type SendOptions struct {
 	ReplyTo           *state.MessageReplyTo
 	OnText            func(chunk string)
 	OnToolUse         func(toolName string)
-	autoCompact       bool
-	pebbleCompact     bool
-	displayText       string
-	steered           bool
+	autoCompact              bool
+	pebbleCompact            bool
+	pebbleCompactStageOnCold bool
+	displayText              string
+	steered                  bool
 }
 
 func isInternalSystemWakeupSource(opts SendOptions) bool {
