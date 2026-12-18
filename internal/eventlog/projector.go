@@ -431,6 +431,7 @@ func loadEntityTx(ctx context.Context, tx *sql.Tx, entityType, entityID string) 
 	}
 	return st, true, nil
 }
+
 type entityKey struct {
 	entityType string
 	entityID   string
@@ -680,16 +681,13 @@ func (l *Log) GetEntity(ctx context.Context, entityType, entityID string) (Entit
 	if err := l.ensureOpen(); err != nil {
 		return EntityState{}, false, err
 	}
-	row := l.reader().QueryRowContext(
-		ctx,
-		`
-		SELECT entity_type, entity_id, hlc_ms, hlc_seq, author_peer,
-		       event_id, origin_host, root_commit, deleted, data
-		FROM lww_entities
-		WHERE entity_type = ? AND entity_id = ?
-	`,
-		strings.TrimSpace(entityType), strings.TrimSpace(entityID),
-	)
+	eType, eID := strings.TrimSpace(entityType), strings.TrimSpace(entityID)
+	var row *sql.Row
+	if l.readStmts.getEntity != nil {
+		row = l.readStmts.getEntity.QueryRowContext(ctx, eType, eID)
+	} else {
+		row = l.reader().QueryRowContext(ctx, sqlSelectEntityCols+` WHERE entity_type = ? AND entity_id = ?`, eType, eID)
+	}
 	st, err := scanEntityRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EntityState{}, false, nil
@@ -703,15 +701,23 @@ func (l *Log) ListEntities(ctx context.Context, entityType string, includeDelete
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
 	}
-	query := `
-		SELECT entity_type, entity_id, hlc_ms, hlc_seq, author_peer,
-		       event_id, origin_host, root_commit, deleted, data
-		FROM lww_entities
-		WHERE entity_type = ?
-	`
-	zzIf(!includeDeleted, func() { query += ` AND deleted = 0` })
-	query += ` ORDER BY entity_id ASC`
-	rows, err := l.reader().QueryContext(ctx, query, strings.TrimSpace(entityType))
+	eType := strings.TrimSpace(entityType)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if includeDeleted && l.readStmts.listEntitiesAll != nil {
+		rows, err = l.readStmts.listEntitiesAll.QueryContext(ctx, eType)
+	} else if !includeDeleted && l.readStmts.listEntitiesLive != nil {
+		rows, err = l.readStmts.listEntitiesLive.QueryContext(ctx, eType)
+	} else {
+		query := sqlSelectEntityCols + ` WHERE entity_type = ?`
+		if !includeDeleted {
+			query += ` AND deleted = 0`
+		}
+		query += ` ORDER BY entity_id ASC`
+		rows, err = l.reader().QueryContext(ctx, query, eType)
+	}
 	if err != nil {
 		return nil, err
 	}

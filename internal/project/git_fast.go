@@ -99,6 +99,7 @@ func resolveCommonDirFast(gitDir string) string {
 	}
 	return filepath.Clean(filepath.Join(gitDir, rel))
 }
+
 var packedRefsBufPool = sync.Pool{
 	New: func() any {
 		buf := make([]byte, 0, 16*1024)
@@ -241,9 +242,28 @@ func matchesAnyPrefixBytes(refName []byte, normPrefixes []string) bool {
 	return false
 }
 
-func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats bool) (digest string, ok bool, tracker *refsDigestStatTracker) {
+func readRefsByPrefixFast(dir string, prefixes []string) (map[string]string, bool) {
+	_, commonDir, found := resolveGitDirsFast(dir)
+	if !found {
+		return nil, false
+	}
+	refs, ok, _ := readRefsByPrefixCommonDir(commonDir, prefixes, false)
+	return refs, ok
+}
+
+func resolveMirrorObjectSHA(mirrorPath, ref string) (string, bool) {
+	if isHexSHA(ref) {
+		return strings.ToLower(ref), true
+	}
+	if hasReftable(mirrorPath) {
+		return "", false
+	}
+	return resolveRefSHAFast(mirrorPath, ref)
+}
+
+func readRefsByPrefixCommonDir(commonDir string, prefixes []string, trackStats bool) (allRefs map[string]string, ok bool, tracker *refsDigestStatTracker) {
 	if _, err := os.Stat(filepath.Join(commonDir, "reftable")); err == nil {
-		return "", false, nil
+		return nil, false, nil
 	}
 	normPrefixes := make([]string, 0, len(prefixes))
 	for _, p := range prefixes {
@@ -251,7 +271,7 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 		zzIf(p != "", func() { normPrefixes = append(normPrefixes, p) })
 	}
 	if len(normPrefixes) == 0 {
-		return "", true, nil
+		return nil, true, nil
 	}
 	if trackStats {
 		tracker = &refsDigestStatTracker{
@@ -259,7 +279,7 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 			trackable:  true,
 		}
 	}
-	allRefs := make(map[string]string, 32)
+	allRefs = make(map[string]string, 32)
 	packedPath := filepath.Join(commonDir, "packed-refs")
 	if f, err := os.Open(packedPath); err == nil {
 		if tracker != nil {
@@ -293,7 +313,7 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 		packedRefsBufPool.Put(bufPtr)
 		_ = f.Close()
 		if scanErr != nil {
-			return "", false, nil
+			return nil, false, nil
 		}
 	} else if !os.IsNotExist(err) && tracker != nil {
 		tracker.trackable = false
@@ -309,7 +329,7 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 				}
 				continue
 			}
-			return "", false, nil
+			return nil, false, nil
 		}
 		if tracker != nil && rootInfo.IsDir() {
 			tracker.dirChecks = append(tracker.dirChecks, refsDirCheck{path: root, exists: true, mtimeNano: rootInfo.ModTime().UnixNano()})
@@ -383,20 +403,25 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 			allRefs[refName] = val
 			return nil
 		}); walkErr != nil {
-			return "", false, nil
+			return nil, false, nil
 		}
 	}
 	if len(symRefs) > 0 {
 		for refName, target := range symRefs {
 			oid, resolved := resolveLooseOrPackedRefTracked(commonDir, allRefs, target, 5, tracker)
 			if !resolved {
-				return "", false, nil
+				return nil, false, nil
 			}
 			allRefs[refName] = oid
 		}
 	}
-	if len(allRefs) == 0 {
-		return "", true, tracker
+	return allRefs, true, tracker
+}
+
+func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats bool) (digest string, ok bool, tracker *refsDigestStatTracker) {
+	allRefs, ok, tracker := readRefsByPrefixCommonDir(commonDir, prefixes, trackStats)
+	if !ok || len(allRefs) == 0 {
+		return "", ok, tracker
 	}
 	names := make([]string, 0, len(allRefs))
 	for k := range allRefs {
@@ -461,33 +486,8 @@ func readRemoteURLFast(dir, remoteName string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	f, err := os.Open(filepath.Join(commonDir, "config"))
-	if err != nil {
-		return "", false
-	}
-	defer func() { _ = f.Close() }()
-	targetHeader, inSection, sc := `[remote "`+remoteName+`"]`, false, bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || line[0] == '#' || line[0] == ';' {
-			continue
-		}
-		if line[0] == '[' {
-			inSection = line == targetHeader
-			continue
-		}
-		if !inSection {
-			continue
-		}
-		k, v, hasEq := strings.Cut(line, "=")
-		if !hasEq {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(k), "url") {
-			return strings.TrimSpace(v), true
-		}
-	}
-	return "", false
+	u, found, ok := readRemoteURLFromCommonDir(commonDir, remoteName)
+	return u, ok && found
 }
 
 const (

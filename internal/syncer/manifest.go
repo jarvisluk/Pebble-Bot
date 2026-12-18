@@ -429,6 +429,7 @@ func ShouldSyncPath(relPath string) bool {
 	}
 	return true
 }
+
 type manifestWalkMeta struct {
 	walkedRoots    map[string]bool
 	skippedPaths   map[string]struct{}
@@ -448,17 +449,6 @@ func (wm *manifestWalkMeta) mightExistOnDisk(relPath, root string) bool {
 		}
 	}
 	return false
-}
-
-func buildRelSlash(rootPrefix, absRoot, p string) string {
-	if len(p) <= len(absRoot) {
-		return rootPrefix
-	}
-	sub := p[len(absRoot)+1:]
-	if filepath.Separator != '/' {
-		sub = filepath.ToSlash(sub)
-	}
-	return rootPrefix + "/" + sub
 }
 
 func shouldSkipSyncDir(root, rel, name string) bool {
@@ -977,10 +967,14 @@ func ApplyRemoteFileEntryVerified(
 // CheckLocalFileOversized returns ErrLocalFileExceedsMaxSyncSize if relPath
 // already exists under projectRoot as a regular file larger than MaxSyncFileSize.
 func CheckLocalFileOversized(projectRoot, relPath string) error {
+	return checkLocalFileOversized(projectRoot, relPath, nil)
+}
+
+func checkLocalFileOversized(projectRoot, relPath string, verifiedDirs map[string]bool) error {
 	if !ShouldSyncPath(relPath) {
 		return fmt.Errorf("path %q is not syncable", relPath)
 	}
-	_, fi, statErr, err := safeJoinStat(projectRoot, relPath, nil)
+	_, fi, statErr, err := safeJoinStat(projectRoot, relPath, verifiedDirs)
 	if err != nil {
 		return err
 	}
@@ -1008,7 +1002,20 @@ type applyRemoteBatchState struct {
 	toConflicts  []state.SyncConflict
 	ensuredDirs  map[string]bool
 	verifiedDirs map[string]bool
+	vcCache      map[string]VectorClock
 	nowStr       string
+}
+
+func (b *applyRemoteBatchState) parseVC(raw string) VectorClock {
+	if raw == "" || raw == "{}" {
+		return nil
+	}
+	if vc, ok := b.vcCache[raw]; ok {
+		return vc
+	}
+	vc := ParseVectorClock(raw)
+	b.vcCache[raw] = vc
+	return vc
 }
 
 func (b *applyRemoteBatchState) getSyncFile(p string) (state.SyncFileRecord, bool) {
@@ -1059,6 +1066,7 @@ func ApplyRemoteFileEntriesBatch(
 			toUpsert:     make([]state.SyncFileRecord, 0, len(items)),
 			ensuredDirs:  make(map[string]bool, 16),
 			verifiedDirs: make(map[string]bool, 16),
+			vcCache:      make(map[string]VectorClock, 16),
 			nowStr:       time.Now().UTC().Format(time.RFC3339),
 		}
 		defer func() {
@@ -1181,9 +1189,17 @@ func applyRemoteFileEntryWithBatch(
 		}
 		return time.Now().UTC().Format(time.RFC3339)
 	}
-	localVC := ParseVectorClock(rec.VCJSON)
-	remoteVC := remote.VC.Clone()
+	var localVC VectorClock
+	localVCShared := false
+	if batch != nil {
+		localVC = batch.parseVC(rec.VCJSON)
+		localVCShared = localVC != nil
+	} else {
+		localVC = ParseVectorClock(rec.VCJSON)
+	}
+	remoteVC := remote.VC
 	if len(remoteVC) == 0 {
+		remoteVC = make(VectorClock, 1)
 		remoteVC.Increment(remote.UpdatedBy)
 	}
 	if statErr == nil && fi != nil {
@@ -1205,6 +1221,9 @@ func applyRemoteFileEntryWithBatch(
 		if !exists || rec.Deleted || rec.SHA256 != diskSHA {
 			if localVC == nil {
 				localVC = make(VectorClock)
+			} else if localVCShared {
+				localVC = localVC.Clone()
+				localVCShared = false
 			}
 			localVC.Increment(localHostID)
 			if localHostID != "" {
@@ -1220,6 +1239,9 @@ func applyRemoteFileEntryWithBatch(
 		if exists && !rec.Deleted {
 			if localVC == nil {
 				localVC = make(VectorClock)
+			} else if localVCShared {
+				localVC = localVC.Clone()
+				localVCShared = false
 			}
 			localVC.Increment(localHostID)
 			rec = state.SyncFileRecord{Path: remote.Path, SHA256: "", Size: 0, MTimeUnix: time.Now().Unix(), Deleted: true, VCJSON: localVC.MarshalJSONString(), UpdatedBy: localHostID, UpdatedAt: nowRFC3339()}

@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -33,26 +32,26 @@ const (
 )
 
 type ScheduleConfig struct {
-	ID              string `json:"id,omitempty"`
-	Name            string `json:"name"`
-	EveryMinutes    int    `json:"everyMinutes,omitempty"`
-	DailyAt         string `json:"dailyAt,omitempty"`
-	Cron            string `json:"cron,omitempty"`
-	RunAt           string `json:"runAt,omitempty"`
-	WebhookTrigger  bool   `json:"webhookTrigger,omitempty"`
-	WebhookSecret   string `json:"webhookSecret,omitempty"`
-	WebhookURL      string `json:"webhookUrl,omitempty"`
-	WatchCommand    string `json:"watchCommand,omitempty"`
-	WatchTimeoutSec int    `json:"watchTimeoutSec,omitempty"`
-	Prompt          string `json:"prompt"`
-	Harness         string `json:"harness,omitempty"`
-	Model           string `json:"model,omitempty"`
-	MainDelivery    string `json:"mainDelivery,omitempty"`
-	TargetDevice    string `json:"targetDevice,omitempty"`
-	FailoverPolicy  string `json:"failoverPolicy,omitempty"`
-	OfflinePolicy   string `json:"offlinePolicy,omitempty"`
-	OnError         string `json:"onError,omitempty"`
-	Timezone        string `json:"timezone,omitempty"`
+	ID              string   `json:"id,omitempty"`
+	Name            string   `json:"name"`
+	EveryMinutes    int      `json:"everyMinutes,omitempty"`
+	DailyAt         string   `json:"dailyAt,omitempty"`
+	Cron            string   `json:"cron,omitempty"`
+	RunAt           string   `json:"runAt,omitempty"`
+	WebhookTrigger  bool     `json:"webhookTrigger,omitempty"`
+	WebhookSecret   string   `json:"webhookSecret,omitempty"`
+	WebhookURL      string   `json:"webhookUrl,omitempty"`
+	WatchCommand    string   `json:"watchCommand,omitempty"`
+	WatchTimeoutSec int      `json:"watchTimeoutSec,omitempty"`
+	Prompt          string   `json:"prompt"`
+	Harness         string   `json:"harness,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	MainDelivery    string   `json:"mainDelivery,omitempty"`
+	TargetDevice    string   `json:"targetDevice,omitempty"`
+	FailoverPolicy  string   `json:"failoverPolicy,omitempty"`
+	OfflinePolicy   string   `json:"offlinePolicy,omitempty"`
+	OnError         string   `json:"onError,omitempty"`
+	Timezone        string   `json:"timezone,omitempty"`
 	PermissionMode  string   `json:"permissionMode,omitempty"`
 	EnvRefs         []string `json:"envRefs,omitempty"`
 	RequiresBins    []string `json:"requiresBins,omitempty"`
@@ -198,14 +197,7 @@ func NormalizeAllowedProjects(in []string) ([]string, error) {
 	}
 	return out, nil
 }
-func CloneAllowedProjects(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
-}
+func CloneAllowedProjects(in []string) []string { return CloneStringSlice(in) }
 func cleanLowerASCII(s string) string {
 	n := len(s)
 	if n == 0 {
@@ -318,14 +310,7 @@ func NormalizeEnvRefs(in []string) ([]string, error) {
 	}
 	return out, nil
 }
-func CloneEnvRefs(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
-}
+func CloneEnvRefs(in []string) []string { return CloneStringSlice(in) }
 func IsValidBinName(name string) bool {
 	s := strings.TrimSpace(name)
 	if s == "" || len(s) > 64 {
@@ -1304,10 +1289,39 @@ type CustomHarnessConfig struct {
 	Summary       string            `json:"summary,omitempty"`
 }
 
-var (
-	customHarnessIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
-	customHarnessEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-)
+func isCustomHarnessIDValid(s string) bool {
+	if len(s) == 0 || len(s) > 48 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isCustomHarnessEnvKeyValid(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
 
 func CloneCustomHarnesses(in []CustomHarnessConfig) []CustomHarnessConfig {
 	if len(in) == 0 {
@@ -1344,7 +1358,7 @@ func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bo
 	out := make([]CustomHarnessConfig, 0, len(list))
 	for i, raw := range list {
 		id := strings.ToLower(strings.TrimSpace(raw.ID))
-		if !customHarnessIDRe.MatchString(id) {
+		if !isCustomHarnessIDValid(id) {
 			return nil, fmt.Errorf("customHarnesses[%d]: invalid id %q (must match ^[a-z0-9][a-z0-9_-]{0,47}$)", i, raw.ID)
 		}
 		if reserved[id] {
@@ -1388,7 +1402,7 @@ func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bo
 			env = make(map[string]string, len(raw.Env))
 			for k, v := range raw.Env {
 				nk := strings.TrimSpace(k)
-				if !customHarnessEnvKeyRe.MatchString(nk) {
+				if !isCustomHarnessEnvKeyValid(nk) {
 					return nil, fmt.Errorf("customHarnesses[%d] (%s): invalid env key %q", i, id, k)
 				}
 				if strings.ContainsRune(v, '\x00') {
@@ -1442,10 +1456,10 @@ func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bo
 }
 
 type HubConfig struct {
-	ProjectRoot, ConfigPath string                  `json:"-"`
-	PrimaryBotID            string                  `json:"primaryBotId,omitempty"`
-	PinnedBots              []string                `json:"pinnedBots,omitempty"`
-	PinnedBotsUpdatedAt     string                  `json:"pinnedBotsUpdatedAt,omitempty"`
+	ProjectRoot, ConfigPath         string                  `json:"-"`
+	PrimaryBotID                    string                  `json:"primaryBotId,omitempty"`
+	PinnedBots                      []string                `json:"pinnedBots,omitempty"`
+	PinnedBotsUpdatedAt             string                  `json:"pinnedBotsUpdatedAt,omitempty"`
 	DefaultHarness                  string                  `json:"defaultHarness,omitempty"`
 	DefaultHarnessUpdatedAt         string                  `json:"defaultHarnessUpdatedAt,omitempty"`
 	CustomHarnesses                 []CustomHarnessConfig   `json:"customHarnesses,omitempty"`
@@ -1456,29 +1470,29 @@ type HubConfig struct {
 	DefaultRunningSendModeUpdatedAt string                  `json:"defaultRunningSendModeUpdatedAt,omitempty"`
 	CoordinatorCanApprove           *bool                   `json:"coordinatorCanApprove,omitempty"`
 	CoordinatorCanApproveUpdatedAt  string                  `json:"coordinatorCanApproveUpdatedAt,omitempty"`
-	DefaultModel            string                  `json:"defaultModel,omitempty"`
-	DefaultModels           map[string]string       `json:"defaultModels,omitempty"`
-	DefaultModelsUpdatedAt  string                  `json:"defaultModelsUpdatedAt,omitempty"`
-	OnboardingCompleted     bool                    `json:"onboardingCompleted,omitempty"`
-	DesktopHarness          string                  `json:"desktopHarness,omitempty"`
-	DesktopModel            string                  `json:"desktopModel,omitempty"`
-	DesktopWorkerUpdatedAt  string                  `json:"desktopWorkerUpdatedAt,omitempty"`
-	Desktop                 DesktopConfig           `json:"desktop,omitempty"`
-	Intranet                *IntranetConfig         `json:"intranet,omitempty"`
-	BackgroundModel         *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
-	OpenCodeServerURL       string                  `json:"opencodeServerUrl,omitempty"`
-	SharedDir               string                  `json:"sharedDir,omitempty"`
-	StateFile               string                  `json:"stateFile,omitempty"`
-	MessagesDir             string                  `json:"messagesDir,omitempty"`
-	HTTP                    HTTPConfig              `json:"http,omitempty"`
-	Mesh                    *MeshConfig             `json:"mesh,omitempty"`
-	Node                    *NodeConfig             `json:"node,omitempty"`
-	Sync                    *SyncConfig             `json:"sync,omitempty"`
-	Projects                []project.ProjectConfig `json:"projects,omitempty"`
-	Push                    PushConfig              `json:"push,omitempty"`
-	Memory                  *MemoryConfig           `json:"memory,omitempty"`
-	SessionContext          *SessionContextConfig   `json:"sessionContext,omitempty"`
-	Bots                    []BotConfig             `json:"bots"`
+	DefaultModel                    string                  `json:"defaultModel,omitempty"`
+	DefaultModels                   map[string]string       `json:"defaultModels,omitempty"`
+	DefaultModelsUpdatedAt          string                  `json:"defaultModelsUpdatedAt,omitempty"`
+	OnboardingCompleted             bool                    `json:"onboardingCompleted,omitempty"`
+	DesktopHarness                  string                  `json:"desktopHarness,omitempty"`
+	DesktopModel                    string                  `json:"desktopModel,omitempty"`
+	DesktopWorkerUpdatedAt          string                  `json:"desktopWorkerUpdatedAt,omitempty"`
+	Desktop                         DesktopConfig           `json:"desktop,omitempty"`
+	Intranet                        *IntranetConfig         `json:"intranet,omitempty"`
+	BackgroundModel                 *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
+	OpenCodeServerURL               string                  `json:"opencodeServerUrl,omitempty"`
+	SharedDir                       string                  `json:"sharedDir,omitempty"`
+	StateFile                       string                  `json:"stateFile,omitempty"`
+	MessagesDir                     string                  `json:"messagesDir,omitempty"`
+	HTTP                            HTTPConfig              `json:"http,omitempty"`
+	Mesh                            *MeshConfig             `json:"mesh,omitempty"`
+	Node                            *NodeConfig             `json:"node,omitempty"`
+	Sync                            *SyncConfig             `json:"sync,omitempty"`
+	Projects                        []project.ProjectConfig `json:"projects,omitempty"`
+	Push                            PushConfig              `json:"push,omitempty"`
+	Memory                          *MemoryConfig           `json:"memory,omitempty"`
+	SessionContext                  *SessionContextConfig   `json:"sessionContext,omitempty"`
+	Bots                            []BotConfig             `json:"bots"`
 }
 
 func (b BotConfig) EffectiveBrowserMode() string {

@@ -78,6 +78,15 @@ func saveLocalBranchSyncState(path string, st *localBranchSyncState) {
 	}
 }
 func readLocalHeadBranches(ctx context.Context, dir string) map[string]string {
+	if refs, ok := readRefsByPrefixFast(dir, []string{"refs/heads"}); ok {
+		branches := make(map[string]string, len(refs))
+		for refName, oid := range refs {
+			if strings.HasPrefix(refName, "refs/heads/") {
+				branches[strings.TrimPrefix(refName, "refs/heads/")] = oid
+			}
+		}
+		return branches
+	}
 	branches := make(map[string]string)
 	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
 	if err != nil {

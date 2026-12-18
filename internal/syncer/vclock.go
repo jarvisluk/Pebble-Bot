@@ -180,36 +180,51 @@ func (vc VectorClock) Increment(hostID string) VectorClock {
 	return vc
 }
 func (vc VectorClock) Compare(other VectorClock) VCOrder {
+	if len(vc) == 0 && len(other) == 0 {
+		return VCEqual
+	}
 	var less, greater bool
+	seenInOther := 0
 	for k, v := range vc {
 		if v == 0 {
 			continue
 		}
-		if ov := other[k]; v < ov {
+		ov := other[k]
+		if ov > 0 {
+			seenInOther++
+		}
+		if v < ov {
+			if greater {
+				return VCConcurrent
+			}
 			less = true
 		} else if v > ov {
+			if less {
+				return VCConcurrent
+			}
 			greater = true
 		}
 	}
-	for k, ov := range other {
-		if ov == 0 {
-			continue
-		}
-		if v := vc[k]; v < ov {
-			less = true
-		} else if v > ov {
-			greater = true
+	if !less && seenInOther < len(other) {
+		for k, ov := range other {
+			if ov == 0 {
+				continue
+			}
+			if vc[k] == 0 {
+				if greater {
+					return VCConcurrent
+				}
+				return VCBefore
+			}
 		}
 	}
 	switch {
-	case !less && !greater:
-		return VCEqual
-	case less && !greater:
+	case less:
 		return VCBefore
-	case !less && greater:
+	case greater:
 		return VCAfter
 	default:
-		return VCConcurrent
+		return VCEqual
 	}
 }
 func (vc VectorClock) Merge(other VectorClock) VectorClock {

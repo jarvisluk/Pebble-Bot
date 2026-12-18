@@ -2,6 +2,7 @@ package eventlog
 
 import (
 	"bytes"
+	"encoding/binary"
 	"sort"
 	"sync"
 )
@@ -10,7 +11,56 @@ type idIndex struct {
 	mu          sync.RWMutex
 	ids         [][32]byte
 	fullFP      [16]byte
+	prefixLo    []uint64
+	prefixHi    []uint64
+	prefixValid bool
 	initialized bool
+}
+
+func (idx *idIndex) rebuildPrefixLocked() {
+	n := len(idx.ids)
+	if cap(idx.prefixLo) < n+1 {
+		idx.prefixLo = make([]uint64, n+1)
+		idx.prefixHi = make([]uint64, n+1)
+	} else {
+		idx.prefixLo = idx.prefixLo[:n+1]
+		idx.prefixHi = idx.prefixHi[:n+1]
+	}
+	var lo, hi uint64
+	idx.prefixLo[0] = 0
+	idx.prefixHi[0] = 0
+	for i := range idx.ids {
+		lo ^= binary.LittleEndian.Uint64(idx.ids[i][0:8])
+		hi ^= binary.LittleEndian.Uint64(idx.ids[i][8:16])
+		idx.prefixLo[i+1] = lo
+		idx.prefixHi[i+1] = hi
+	}
+	binary.LittleEndian.PutUint64(idx.fullFP[0:8], lo)
+	binary.LittleEndian.PutUint64(idx.fullFP[8:16], hi)
+	idx.prefixValid = true
+}
+
+func (idx *idIndex) fingerprintSpanLocked(lo, hi int) [16]byte {
+	if !idx.prefixValid {
+		return computeFingerprint16(idx.ids[lo:hi])
+	}
+	var fp [16]byte
+	binary.LittleEndian.PutUint64(fp[0:8], idx.prefixLo[hi]^idx.prefixLo[lo])
+	binary.LittleEndian.PutUint64(fp[8:16], idx.prefixHi[hi]^idx.prefixHi[lo])
+	return fp
+}
+
+func (idx *idIndex) ensurePrefixRLocked() {
+	if idx.prefixValid || !idx.initialized {
+		return
+	}
+	idx.mu.RUnlock()
+	idx.mu.Lock()
+	if idx.initialized && !idx.prefixValid {
+		idx.rebuildPrefixLocked()
+	}
+	idx.mu.Unlock()
+	idx.mu.RLock()
 }
 
 func (idx *idIndex) load(sorted [][32]byte) {
@@ -19,9 +69,10 @@ func (idx *idIndex) load(sorted [][32]byte) {
 	copied := make([][32]byte, len(sorted))
 	copy(copied, sorted)
 	idx.ids = copied
-	idx.fullFP = computeFingerprint16(copied)
 	idx.initialized = true
+	idx.rebuildPrefixLocked()
 }
+
 func searchIDIndex(ids [][32]byte, target [32]byte) int {
 	lo, hi := 0, len(ids)
 	for lo < hi {
@@ -48,12 +99,7 @@ func searchIDIndexBytes(ids [][32]byte, target []byte) int {
 	return lo
 }
 
-func (idx *idIndex) add(id [32]byte) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	if !idx.initialized {
-		return
-	}
+func (idx *idIndex) addLocked(id [32]byte) {
 	i := searchIDIndex(idx.ids, id)
 	if i < len(idx.ids) && idx.ids[i] == id {
 		return
@@ -64,7 +110,18 @@ func (idx *idIndex) add(id [32]byte) {
 	for j := 0; j < 16; j++ {
 		idx.fullFP[j] ^= id[j]
 	}
+	idx.prefixValid = false
 }
+
+func (idx *idIndex) add(id [32]byte) {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if !idx.initialized {
+		return
+	}
+	idx.addLocked(id)
+}
+
 func (idx *idIndex) addBatch(ids [][32]byte) {
 	if len(ids) == 0 {
 		return
@@ -75,17 +132,7 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 		return
 	}
 	if len(ids) == 1 {
-		id := ids[0]
-		i := searchIDIndex(idx.ids, id)
-		if i < len(idx.ids) && idx.ids[i] == id {
-			return
-		}
-		idx.ids = append(idx.ids, [32]byte{})
-		copy(idx.ids[i+1:], idx.ids[i:])
-		idx.ids[i] = id
-		for j := 0; j < 16; j++ {
-			idx.fullFP[j] ^= id[j]
-		}
+		idx.addLocked(ids[0])
 		return
 	}
 	toAdd := make([][32]byte, 0, len(ids))
@@ -126,7 +173,9 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 			idx.fullFP[j] ^= id[j]
 		}
 	}
+	idx.prefixValid = false
 }
+
 func (idx *idIndex) rangeBoundsLocked(lower, upper []byte) (int, int) {
 	lo := 0
 	if len(lower) == 32 {
@@ -141,14 +190,7 @@ func (idx *idIndex) rangeBoundsLocked(lower, upper []byte) (int, int) {
 	}
 	return lo, hi
 }
-func (idx *idIndex) fullFingerprint() (uint64, [16]byte, bool) {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-	if !idx.initialized {
-		return 0, [16]byte{}, false
-	}
-	return uint64(len(idx.ids)), idx.fullFP, true
-}
+
 func (idx *idIndex) rangeFingerprint(lower, upper []byte) (uint64, [16]byte, bool) {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
@@ -158,10 +200,72 @@ func (idx *idIndex) rangeFingerprint(lower, upper []byte) (uint64, [16]byte, boo
 	if len(lower) == 0 && len(upper) == 0 {
 		return uint64(len(idx.ids)), idx.fullFP, true
 	}
+	idx.ensurePrefixRLocked()
 	lo, hi := idx.rangeBoundsLocked(lower, upper)
-	slice := idx.ids[lo:hi]
-	return uint64(len(slice)), computeFingerprint16(slice), true
+	return uint64(hi - lo), idx.fingerprintSpanLocked(lo, hi), true
 }
+
+// splitOrListRange resolves a Negentropy range in O(log N + factor) without
+// copying the range's IDs when count exceeds threshold.
+func (idx *idIndex) splitOrListRange(lower, upper []byte, threshold, factor int) (uint64, [][32]byte, []RangeFingerprint, bool) {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if !idx.initialized {
+		return 0, nil, nil, false
+	}
+	idx.ensurePrefixRLocked()
+	lo, hi := idx.rangeBoundsLocked(lower, upper)
+	n := hi - lo
+	if n == 0 {
+		return 0, nil, nil, true
+	}
+	if n <= threshold {
+		out := make([][32]byte, n)
+		copy(out, idx.ids[lo:hi])
+		return uint64(n), out, nil, true
+	}
+	if factor < 2 {
+		factor = 2
+	}
+	if n < factor {
+		factor = n
+	}
+	ranges := make([]RangeFingerprint, 0, factor)
+	curLower := cloneBound(lower)
+	startIdx := 0
+	for b := 0; b < factor; b++ {
+		var endIdx int
+		var nextUpper []byte
+		if b == factor-1 {
+			endIdx = n
+			nextUpper = cloneBound(upper)
+		} else {
+			endIdx = (n * (b + 1)) / factor
+			if endIdx <= startIdx {
+				endIdx = startIdx + 1
+			}
+			if endIdx >= n {
+				endIdx = n
+				nextUpper = cloneBound(upper)
+			} else {
+				nextUpper = cloneBound(idx.ids[lo+endIdx][:])
+			}
+		}
+		ranges = append(ranges, RangeFingerprint{
+			LowerKey:      curLower,
+			UpperKey:      nextUpper,
+			Count:         uint64(endIdx - startIdx),
+			Fingerprint16: idx.fingerprintSpanLocked(lo+startIdx, lo+endIdx),
+		})
+		if endIdx >= n {
+			break
+		}
+		curLower = nextUpper
+		startIdx = endIdx
+	}
+	return uint64(n), nil, ranges, true
+}
+
 func (idx *idIndex) contains(id [32]byte) (bool, bool) {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
@@ -171,6 +275,7 @@ func (idx *idIndex) contains(id [32]byte) (bool, bool) {
 	i := searchIDIndex(idx.ids, id)
 	return i < len(idx.ids) && idx.ids[i] == id, true
 }
+
 func (idx *idIndex) filterNew(events []Event) ([]Event, bool) {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
@@ -201,6 +306,7 @@ func (idx *idIndex) filterNew(events []Event) ([]Event, bool) {
 	}
 	return out, true
 }
+
 func (idx *idIndex) listInRange(lower, upper []byte) ([][32]byte, bool) {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()

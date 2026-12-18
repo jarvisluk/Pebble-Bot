@@ -290,18 +290,7 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 		l.memBlobs[hash] = dataCopy
 		l.memBlobMu.Unlock()
 	}
-	nowMs := time.Now().UTC().UnixMilli()
-	ref := BlobRef{Hash: hash}
-	if err = l.db.QueryRowContext(ctx, `
-		INSERT INTO blobs(hash, mime, size, created_ms)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(hash) DO UPDATE SET
-			mime = CASE WHEN blobs.mime = '' THEN excluded.mime ELSE blobs.mime END
-		RETURNING mime, size, created_ms
-	`, hash[:], mime, written, nowMs).Scan(&ref.Mime, &ref.Size, &ref.CreatedMs); err != nil {
-		return BlobRef{}, fmt.Errorf("record blob metadata: %w", err)
-	}
-	return ref, nil
+	return l.upsertBlobMeta(ctx, hash, mime, written)
 }
 func (l *Log) getBlobMeta(ctx context.Context, hash [32]byte) (BlobRef, bool, error) {
 	var ref BlobRef

@@ -86,13 +86,13 @@ func setupContextBenchRepo(b *testing.B) string {
 	run("config", "user.email", "bench@example.com")
 	run("remote", "add", "origin", "https://github.com/example/bench-repo.git")
 	files := map[string]string{
-		"README.md":                  "# Bench Repo\n\nOverview of the benchmark repository.\n",
-		"AGENTS.md":                  "# Agent Rules\n\nFollow engineering standards.\n",
-		".claude/rules/style.md":     "---\nname: style\ndescription: Style rules\nalwaysApply: true\n---\nUse gofmt.\n",
-		".claude/rules/testing.md":   "---\nname: testing\ndescription: Testing rules\nalwaysApply: true\n---\nRun go test -race.\n",
-		".cursor/rules/perf.mdc":     "---\ndescription: Perf rules\nalwaysApply: true\n---\nAvoid unnecessary subprocesses.\n",
-		"docs/architecture.md":       "# Architecture\n\nModular design.\n",
-		"main.go":                    "package main\n\nfunc main() {}\n",
+		"README.md":                "# Bench Repo\n\nOverview of the benchmark repository.\n",
+		"AGENTS.md":                "# Agent Rules\n\nFollow engineering standards.\n",
+		".claude/rules/style.md":   "---\nname: style\ndescription: Style rules\nalwaysApply: true\n---\nUse gofmt.\n",
+		".claude/rules/testing.md": "---\nname: testing\ndescription: Testing rules\nalwaysApply: true\n---\nRun go test -race.\n",
+		".cursor/rules/perf.mdc":   "---\ndescription: Perf rules\nalwaysApply: true\n---\nAvoid unnecessary subprocesses.\n",
+		"docs/architecture.md":     "# Architecture\n\nModular design.\n",
+		"main.go":                  "package main\n\nfunc main() {}\n",
 	}
 	for rel, body := range files {
 		full := filepath.Join(dir, filepath.FromSlash(rel))

@@ -10,7 +10,6 @@ import (
 	"github.com/robfig/cron/v3"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,10 +19,10 @@ import (
 )
 
 var (
-	cronParser      = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-	cronCache       sync.Map // map[string]cron.Schedule (bounded valid schedules)
-	cronCacheCount  atomic.Int32
-	locationCache   sync.Map // map[string]*time.Location (only valid IANA timezones)
+	cronParser     = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+	cronCache      sync.Map // map[string]cron.Schedule (bounded valid schedules)
+	cronCacheCount atomic.Int32
+	locationCache  sync.Map // map[string]*time.Location (only valid IANA timezones)
 )
 
 const maxCronCacheEntries = 256
@@ -226,16 +225,8 @@ func slugifyRoutineID(name string) string {
 	return cmp.Or(slug, "routine")
 }
 
-var (
-	envRefRe   = regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`)
-	botIDRe    = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-	botColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	nodeIDRe   = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-	deskSlotRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-)
 var ValidBotAvatars = []string{"blob", "pebble-1", "pebble-2", "pebble-3", "pebble-4", "pebble-5", "pebble-6", "pebble-7"}
 var legacyBotAvatarAliases = map[string]string{"squircle": "pebble-1", "cat": "pebble-2", "bear": "pebble-3", "cloud": "pebble-4", "ghost": "pebble-5", "star": "pebble-6", "sprout": "pebble-7"}
-var generatedBotAvatarRe = regexp.MustCompile(`^pebble:[a-z0-9]{4,24}$`)
 
 const generatedBotAvatarChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 

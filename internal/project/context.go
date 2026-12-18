@@ -508,6 +508,48 @@ func CollectProjectContext(ctx context.Context, dir string, opts ContextOptions)
 	}
 	return res, nil
 }
+func cloneContextEntries(in []ContextEntry) []ContextEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]ContextEntry, len(in))
+	for i, e := range in {
+		if len(e.Globs) > 0 {
+			e.Globs = append([]string(nil), e.Globs...)
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func cloneProjectContext(src *ProjectContext) *ProjectContext {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if len(src.DivergedPeers) > 0 {
+		cp.DivergedPeers = append([]string(nil), src.DivergedPeers...)
+	}
+	if len(src.WIPPeers) > 0 {
+		cp.WIPPeers = append([]string(nil), src.WIPPeers...)
+	}
+	if len(src.Instructions) > 0 {
+		cp.Instructions = make([]ContextInstruction, len(src.Instructions))
+		for i, inst := range src.Instructions {
+			if len(inst.Aliases) > 0 {
+				inst.Aliases = append([]string(nil), inst.Aliases...)
+			}
+			cp.Instructions[i] = inst
+		}
+	}
+	cp.Skills = cloneContextEntries(src.Skills)
+	cp.Rules = cloneContextEntries(src.Rules)
+	cp.Agents = cloneContextEntries(src.Agents)
+	cp.Commands = cloneContextEntries(src.Commands)
+	cp.Docs = cloneContextEntries(src.Docs)
+	return &cp
+}
+
 func (m *MirrorManager) CollectProjectContextFromMirror(ctx context.Context, projectID, ref string, opts ContextOptions) (*ProjectContext, error) {
 	if err := ValidateProjectID(projectID); err != nil {
 		return nil, err
@@ -520,25 +562,59 @@ func (m *MirrorManager) CollectProjectContextFromMirror(ctx context.Context, pro
 		return nil, newError(ErrCodeMirrorNotFound, fmt.Sprintf("mirror for project %q does not exist", projectID), ErrMirrorNotFound)
 	}
 	resolvedRef := strings.TrimSpace(ref)
-	if resolvedRef != "" {
+	explicitRef := resolvedRef != ""
+	if explicitRef {
 		if err := ValidateRefName(resolvedRef); err != nil {
 			return nil, err
 		}
-		if _, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", resolvedRef+"^{commit}"); err != nil {
-			return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("ref %q not found in mirror", resolvedRef), err)
-		}
 	} else {
 		var rErr error
-		if resolvedRef, rErr = m.resolveDefaultContextRef(ctx, mirrorPath, opts.NodeID); rErr != nil {
+		if resolvedRef, rErr = m.resolveDefaultContextRef(ctx, projectID, mirrorPath, opts.NodeID); rErr != nil {
 			return nil, rErr
 		}
 	}
-	src := &mirrorContextSource{mirrorPath: mirrorPath, ref: resolvedRef}
-	defer src.close()
 	if opts.ProjectID == "" {
 		opts.ProjectID = projectID
 	}
-	res := collectProjectContextFromSource(ctx, src, opts)
+	maxChars := effectiveContextMaxChars(opts.MaxChars)
+	commitSHA, shaOK := resolveMirrorObjectSHA(mirrorPath, resolvedRef)
+	var res *ProjectContext
+	if shaOK {
+		ck := mirrorContextCacheKey{projectID: projectID, commitSHA: commitSHA, maxChars: maxChars}
+		m.readCacheMu.RLock()
+		cached := m.contextCache[ck]
+		m.readCacheMu.RUnlock()
+		if cached != nil {
+			res = cloneProjectContext(cached)
+			res.ProjectID = opts.ProjectID
+			res.NodeID = strings.TrimSpace(opts.NodeID)
+			res.WorkspaceID = strings.TrimSpace(opts.WorkspaceID)
+		}
+	}
+	if res == nil {
+		if explicitRef {
+			if _, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", resolvedRef+"^{commit}"); err != nil {
+				return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("ref %q not found in mirror", resolvedRef), err)
+			}
+		}
+		src := &mirrorContextSource{mirrorPath: mirrorPath, ref: resolvedRef}
+		defer src.close()
+		res = collectProjectContextFromSource(ctx, src, opts)
+		if shaOK {
+			ck := mirrorContextCacheKey{projectID: projectID, commitSHA: commitSHA, maxChars: maxChars}
+			cachedCopy := cloneProjectContext(res)
+			cachedCopy.ProjectID, cachedCopy.NodeID, cachedCopy.WorkspaceID = "", "", ""
+			m.readCacheMu.Lock()
+			if m.contextCache == nil {
+				m.contextCache = make(map[mirrorContextCacheKey]*ProjectContext)
+			}
+			if len(m.contextCache) >= maxMirrorInspectCacheSize {
+				clear(m.contextCache)
+			}
+			m.contextCache[ck] = cachedCopy
+			m.readCacheMu.Unlock()
+		}
+	}
 	res.Source, res.Ref = ContextSourceMirror, resolvedRef
 	if idx := strings.LastIndex(resolvedRef, "/heads/"); idx >= 0 {
 		res.CurrentBranch = resolvedRef[idx+len("/heads/"):]
@@ -563,8 +639,18 @@ func (m *MirrorManager) CollectProjectContextFromMirror(ctx context.Context, pro
 	}
 	return res, nil
 }
-func (m *MirrorManager) resolveDefaultContextRef(ctx context.Context, mirrorPath, preferredNodeID string) (string, error) {
+func (m *MirrorManager) resolveDefaultContextRef(ctx context.Context, projectID, mirrorPath, preferredNodeID string) (string, error) {
 	preferredNodeID = strings.TrimSpace(preferredNodeID)
+	fp, fpOK := m.mirrorRefsDigestTracked(projectID, mirrorPath, "*", true)
+	if fpOK && fp != "" {
+		ck := mirrorDefaultRefCacheKey{projectID: projectID, preferredNodeID: preferredNodeID}
+		m.readCacheMu.RLock()
+		ent, hit := m.defaultRefCache[ck]
+		m.readCacheMu.RUnlock()
+		if hit && ent.fingerprint == fp && ent.ref != "" {
+			return ent.ref, nil
+		}
+	}
 	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/")
 	if err != nil {
 		return "", err
@@ -604,6 +690,18 @@ func (m *MirrorManager) resolveDefaultContextRef(ctx context.Context, mirrorPath
 	}
 	for _, cand := range []string{nodePreferredMain, nodePreferredAny, anyNodeMain, anyNodeRef, upstreamMain, upstreamAny, headAny} {
 		if cand != "" {
+			if fpOK && fp != "" {
+				ck := mirrorDefaultRefCacheKey{projectID: projectID, preferredNodeID: preferredNodeID}
+				m.readCacheMu.Lock()
+				if m.defaultRefCache == nil {
+					m.defaultRefCache = make(map[mirrorDefaultRefCacheKey]cachedMirrorDefaultRef)
+				}
+				if len(m.defaultRefCache) >= maxMirrorInspectCacheSize {
+					clear(m.defaultRefCache)
+				}
+				m.defaultRefCache[ck] = cachedMirrorDefaultRef{fingerprint: fp, ref: cand}
+				m.readCacheMu.Unlock()
+			}
 			return cand, nil
 		}
 	}

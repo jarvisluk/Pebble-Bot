@@ -328,18 +328,26 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 		zzIf(!handledRemote[id], func() { remainingRemoteIDs = append(remainingRemoteIDs, id) })
 	}
 	slices.Sort(remainingRemoteIDs)
+	for _, cands := range localByRoot {
+		if len(cands) > 1 {
+			slices.SortFunc(cands, func(a, b project.ProjectConfig) int { return cmp.Compare(a.ID, b.ID) })
+		}
+	}
+	localByRootCursor := make(map[string]int, len(localByRoot))
 	for _, rid := range remainingRemoteIDs {
 		rp := remoteProjects[rid]
 		rRoot, matchedLocal := strings.ToLower(strings.TrimSpace(rp.RootCommit)), ""
 		if rRoot != "" {
 			cands := localByRoot[rRoot]
-			slices.SortFunc(cands, func(a, b project.ProjectConfig) int { return cmp.Compare(a.ID, b.ID) })
-			for _, lp := range cands {
-				if !handledLocal[lp.ID] {
-					matchedLocal = lp.ID
-					break
-				}
+			idx := localByRootCursor[rRoot]
+			for idx < len(cands) && handledLocal[cands[idx].ID] {
+				idx++
 			}
+			if idx < len(cands) {
+				matchedLocal = cands[idx].ID
+				idx++
+			}
+			localByRootCursor[rRoot] = idx
 		}
 		if matchedLocal != "" {
 			lp := localProjects[matchedLocal]

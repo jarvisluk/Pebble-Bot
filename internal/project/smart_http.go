@@ -657,17 +657,3 @@ func forEachPlainPktLine(raw []byte, fn func([]byte)) {
 		pos += n - 4
 	}
 }
-func collectStatusPktLines(raw []byte) []string {
-	var out []string
-	forEachStatusPktLine(raw, func(line []byte) {
-		out = append(out, string(line))
-	})
-	return out
-}
-func parsePlainPktLines(raw []byte) []string {
-	var out []string
-	forEachPlainPktLine(raw, func(line []byte) {
-		out = append(out, string(line))
-	})
-	return out
-}

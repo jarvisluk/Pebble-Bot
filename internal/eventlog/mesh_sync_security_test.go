@@ -1,9 +1,9 @@
 package eventlog
 
 import (
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bytes"
 	"context"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"path/filepath"
 	"testing"
 	"time"

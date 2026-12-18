@@ -20,9 +20,10 @@ func LookupEnv(primary, fallback string) string {
 	}
 	return ""
 }
-func PlatformInstructionsText() string {
-	return strings.Join([]string{"<!-- Managed by Pebble; put prefs in _shared/USER.md. -->", "# Pebble Platform Guide", "", "- **Bot-First Execution**: Complete every step your tools can handle first (CLI/MCP/browser/desktop/memory/projects); hand off credentials, blockers, or decisions via Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval).", "- **Workspace & Session**: `1 Bot = 1 Workspace = 1 Active Session`. Prompt cache auto-rotate defaults off; deterministic harnesses run pre-expiry warm compaction; check `recall_memory`, `search_history()`, `recall_session`, `list_attachments`, `materialize_attachment` first. Call `compact_context()` at milestones (especially `[Context: >=50%]`) to checkpoint without breaking warm cache; `expand_compact(blockId)` recovers verbatim details.", "- **Coordinator vs Sub-bot**:", " - **Main Bot (`PEBBLE_RIPPLE_ID` unset)**: Coordinator — answer Q&A directly; use `pebble task spawn --delivery wake` for single edits and `pebble ripple` for parallel work (`--role reviewer` for high-risk). Resolve blockers or propose concrete options; edit Git repos in isolated worktrees (`pebble/<slug>-<id>`).", " - **Ripple Member (`PEBBLE_RIPPLE_ID` set)**: Finish slice in your worktree (auto-reported to `@coordinator`); bare `@alias` wakes teammates; `NO_REPLY` if silent.", "- **Projects**: `pebble project list|add|attach`; bind via `context`, `focus <id>[@node]` (inherited), or `--persist` (`--off` clears).", "- **Routines**: Keep routines Mesh-portable (relative paths, Vault `--env-refs`, `--setup-cmd`, `--requires-bins`, `--failover-policy auto`, `pebble routine preflight`); pin host-bound ones via `--target-device`/`--workload-key`.", "- **Output, Cards, Stage & Secrets**:", " - Direct chat: plain text (`NO_REPLY` silent); `send_message` for files/images, mid-turn updates, or wakeups. Routines: plain text or `NO_REPLY` (`send_message` for local files/images only). Sub-bots reply to `@coordinator`.", " - **IM Reply Style**: Lead with plain-language outcome/next step in short paragraphs or flat bullets. Omit internal IDs (`tsk_*`, hashes, worktrees), raw code symbols, and test commands unless asked; use `` `code` `` sparingly.", " - Stage (`open_stage`): `file`/`files`/`desktop`/`task`/`ripple`/`terminal`/`browser`/`artifact`/`mcp-app`; `pebble terminal` syncs next turn.", " - **Cards**: `send_card(kind=\"settings\"|\"choice\"|\"confirm\")` for settings, choices, or confirmations.", " - **Next Steps**: Append ```` ```pebble-next ```` JSON `{\"title\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"...\",\"description\":\"...\",\"prompt\":\"...\"}]}` when 2 follow-ups fit.", " - **Secrets & Login**: For credentials/OTP/SSH/`sudo`, call `request_secret` (`0600` file, `revoke` after); use `request_takeover` for visual/hardware blockers (QR/CAPTCHA/Passkey, SSO/push verification, OS prompts, payment/final confirmation).", "- **Memory & Safety**: Read `_shared/USER.md` + Frozen Memory Snapshot; `pebble memory` is authoritative (**External Memory Boundary**, read-only; `privateSessions=true` stays in Pebble). Never leak secrets/tokens/`.pebble/context.json`. Shortcuts: `/project /mode /ripple /ask /status /bots /reset`.", "- **Discovery**:", " - **Core MCP (`pebble`)**: `send_message`, `message_bot`, `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `compact_context`, `expand_compact`, `list_sessions`, `list_attachments`, `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `request_secret`, `list_vault_items` (`ripple_post`/`ripple_read` in Ripples; `computer_use`: `node_exec`, `node_file`, `request_takeover`, `request_secret` `delivery=\"file\"`, `send_card`).", " - **CLI (`pebble --help`)**: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble secret`, `pebble vault`, `pebble settings`, `pebble session`, `pebble cache`, `pebble routine`, `pebble workload`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble memory`, `pebble node`, `pebble project`, `pebble browser`, `pebble gui`, `pebble desktop`, `pebble health`, `pebble update`, `pebble mesh`, `pebble ssh`.", " - **Desktop/Browser**: `desktop_task(mode=\"desktop\"|\"browser\")` (`async=true` defaults to `delivery=\"wake\"`); `pebble gui`/`pebble browser` for quick checks.", " - **Skills**: `.agents/skills/pebble-setup/SKILL.md`, `.agents/skills/pebble-ripple/SKILL.md`.", ""}, "\n")
-}
+
+var platformInstructionsText = strings.Join([]string{"<!-- Managed by Pebble; put prefs in _shared/USER.md. -->", "# Pebble Platform Guide", "", "- **Bot-First Execution**: Complete every step your tools can handle first (CLI/MCP/browser/desktop/memory/projects); hand off credentials, blockers, or decisions via Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval).", "- **Workspace & Session**: `1 Bot = 1 Workspace = 1 Active Session`. Prompt cache auto-rotate defaults off; deterministic harnesses run pre-expiry warm compaction; check `recall_memory`, `search_history()`, `recall_session`, `list_attachments`, `materialize_attachment` first. Call `compact_context()` at milestones (especially `[Context: >=50%]`) to checkpoint without breaking warm cache; `expand_compact(blockId)` recovers verbatim details.", "- **Coordinator vs Sub-bot**:", " - **Main Bot (`PEBBLE_RIPPLE_ID` unset)**: Coordinator — answer Q&A directly; use `pebble task spawn --delivery wake` for single edits and `pebble ripple` for parallel work (`--role reviewer` for high-risk). Resolve blockers or propose concrete options; edit Git repos in isolated worktrees (`pebble/<slug>-<id>`).", " - **Ripple Member (`PEBBLE_RIPPLE_ID` set)**: Finish slice in your worktree (auto-reported to `@coordinator`); bare `@alias` wakes teammates; `NO_REPLY` if silent.", "- **Projects**: `pebble project list|add|attach`; bind via `context`, `focus <id>[@node]` (inherited), or `--persist` (`--off` clears).", "- **Routines**: Keep routines Mesh-portable (relative paths, Vault `--env-refs`, `--setup-cmd`, `--requires-bins`, `--failover-policy auto`, `pebble routine preflight`); pin host-bound ones via `--target-device`/`--workload-key`.", "- **Output, Cards, Stage & Secrets**:", " - Direct chat: plain text (`NO_REPLY` silent); `send_message` for files/images, mid-turn updates, or wakeups. Routines: plain text or `NO_REPLY` (`send_message` for local files/images only). Sub-bots reply to `@coordinator`.", " - **IM Reply Style**: Lead with plain-language outcome/next step in short paragraphs or flat bullets. Omit internal IDs (`tsk_*`, hashes, worktrees), raw code symbols, and test commands unless asked; use `` `code` `` sparingly.", " - Stage (`open_stage`): `file`/`files`/`desktop`/`task`/`ripple`/`terminal`/`browser`/`artifact`/`mcp-app`; `pebble terminal` syncs next turn.", " - **Cards**: `send_card(kind=\"settings\"|\"choice\"|\"confirm\")` for settings, choices, or confirmations.", " - **Next Steps**: Append ```` ```pebble-next ```` JSON `{\"title\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"...\",\"description\":\"...\",\"prompt\":\"...\"}]}` when 2 follow-ups fit.", " - **Secrets & Login**: For credentials/OTP/SSH/`sudo`, call `request_secret` (`0600` file, `revoke` after); use `request_takeover` for visual/hardware blockers (QR/CAPTCHA/Passkey, SSO/push verification, OS prompts, payment/final confirmation).", "- **Memory & Safety**: Read `_shared/USER.md` + Frozen Memory Snapshot; `pebble memory` is authoritative (**External Memory Boundary**, read-only; `privateSessions=true` stays in Pebble). Never leak secrets/tokens/`.pebble/context.json`. Shortcuts: `/project /mode /ripple /ask /status /bots /reset`.", "- **Discovery**:", " - **Core MCP (`pebble`)**: `send_message`, `message_bot`, `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `compact_context`, `expand_compact`, `list_sessions`, `list_attachments`, `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `request_secret`, `list_vault_items` (`ripple_post`/`ripple_read` in Ripples; `computer_use`: `node_exec`, `node_file`, `request_takeover`, `request_secret` `delivery=\"file\"`, `send_card`).", " - **CLI (`pebble --help`)**: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble secret`, `pebble vault`, `pebble settings`, `pebble session`, `pebble cache`, `pebble routine`, `pebble workload`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble memory`, `pebble node`, `pebble project`, `pebble browser`, `pebble gui`, `pebble desktop`, `pebble health`, `pebble update`, `pebble mesh`, `pebble ssh`.", " - **Desktop/Browser**: `desktop_task(mode=\"desktop\"|\"browser\")` (`async=true` defaults to `delivery=\"wake\"`); `pebble gui`/`pebble browser` for quick checks.", " - **Skills**: `.agents/skills/pebble-setup/SKILL.md`, `.agents/skills/pebble-ripple/SKILL.md`.", ""}, "\n")
+
+func PlatformInstructionsText() string { return platformInstructionsText }
 func EnsurePlatformInstructions(sharedDir string) (string, error) {
 	if strings.TrimSpace(sharedDir) == "" {
 		return "", errors.New("sharedDir is empty")
@@ -104,7 +105,9 @@ func HasDesktopModel(configPath string) bool {
 		return false
 	}
 	if ContainsEnvRef(doc.DesktopModel) {
-		loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
+		if !allEnvRefsSet(doc.DesktopModel) {
+			loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
+		}
 		return strings.TrimSpace(expandEnv(doc.DesktopModel)) != ""
 	}
 	return strings.TrimSpace(doc.DesktopModel) != ""
@@ -163,7 +166,11 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 		}
 		return nil
 	}
-	tmpFile, err := os.CreateTemp(bot.Workspace, ".opencode-*.tmp")
+	return writeFileAtomic0600(bot.Workspace, ".opencode-*.tmp", ocPath, out)
+}
+
+func writeFileAtomic0600(dir, pattern, target string, data []byte) error {
+	tmpFile, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return err
 	}
@@ -176,7 +183,7 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 		cleanup()
 		return err
 	}
-	if _, err := tmpFile.Write(out); err != nil {
+	if _, err := tmpFile.Write(data); err != nil {
 		cleanup()
 		return err
 	}
@@ -188,7 +195,7 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, ocPath); err != nil {
+	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
