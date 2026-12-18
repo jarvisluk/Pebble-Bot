@@ -11,6 +11,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
@@ -424,6 +425,10 @@ type Hub struct {
 	meshClosed                                                   bool
 	meshIdentity                                                 *mesh.Identity
 	meshManifest                                                 *mesh.ClusterManifest
+	meshUpgradeOnce                                              sync.Once
+	meshMigrator                                                 *upgrade.Migrator
+	peerCardStore                                                *upgrade.PeerCardStore
+	meshUpgradeErr                                               error
 	meshRevokedFn                                                func(mesh.PeerID) bool
 	meshTrustedFn                                                func(mesh.PeerID) bool
 	meshRevokedFnPtr                                             atomic.Pointer[func(mesh.PeerID) bool]
