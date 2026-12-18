@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -2793,168 +2794,183 @@ internal fun StageDesktopCanvas(
         }
         if (!viewOnly && (showText || showAccessoryBar)) {
             val sentinel = "\u200B"
-            val fieldValue = remember(draft) {
-                val combined = sentinel + draft
-                TextFieldValue(text = combined, selection = TextRange(combined.length))
+            var hiddenField by remember {
+                mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
             }
-            Column(
-                modifier = Modifier.fillMaxWidth().then(fullscreenCutoutModifier).padding(top = 6.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                DesktopTouchShortcutBar(
-                    store = store,
-                    remotePlatform = remotePlatform,
-                    modifiers = stickyMods,
-                    dragLocked = dragLocked,
-                    keyRemapMode = keyRemapMode,
-                    onToggleDragLock = {
-                        if (dragLocked) {
-                            dragLocked = false
-                            virtualCursor = virtualCursor.copy(dragging = false)
-                            lastKnownPoint?.let { pt ->
-                                if (heldInputs.isButtonHeld("left")) {
-                                    heldInputs.markButtonUp("left")
-                                    if (controlConnected) {
-                                        onSendControlEvent(DesktopControlInputEvent(kind = "up", nx = pt.nx, ny = pt.ny, x = pt.x, y = pt.y, button = "left", clickCount = 1))
-                                    } else if (streamConnected) {
-                                        streamCtrl.sendInput(mapOf("kind" to "up", "x" to pt.x, "y" to pt.y, "button" to "left"))
-                                    }
-                                }
-                            }
+            fun sendDirectText(committed: String) {
+                if (committed.isEmpty()) return
+                if (stickyMods.hasAny) {
+                    val shortcut = DesktopStickyModifiers.shortcutKeyFromTypedDelta("", committed)
+                    if (shortcut != null) {
+                        dispatchKeyWithSticky(shortcut.first, shortcut.second)
+                        return
+                    }
+                    stickyMods = DesktopStickyModifiers()
+                }
+                val chunk = StringBuilder()
+                fun flushChunk() {
+                    if (chunk.isNotEmpty()) {
+                        val txt = chunk.toString()
+                        chunk.setLength(0)
+                        if (controlConnected) {
+                            onSendControlEvent(DesktopControlInputEvent(kind = "text", text = txt))
+                        } else if (streamConnected) {
+                            streamCtrl.sendInput(mapOf("kind" to "text", "text" to txt))
                         } else {
-                            val pt = lastKnownPoint ?: streamMeta?.let { m ->
-                                MappedDesktopPoint(
-                                    x = m.logicalX + virtualCursor.nx * m.logicalWidth,
-                                    y = m.logicalY + virtualCursor.ny * m.logicalHeight,
-                                    nx = virtualCursor.nx,
-                                    ny = virtualCursor.ny,
-                                )
-                            }
-                            if (pt != null) {
-                                dragLocked = true
-                                virtualCursor = virtualCursor.copy(dragging = true)
-                                heldInputs.markButtonDown("left")
-                                if (controlConnected) {
-                                    onSendControlEvent(DesktopControlInputEvent(kind = "down", nx = pt.nx, ny = pt.ny, x = pt.x, y = pt.y, button = "left", clickCount = 1))
-                                } else if (streamConnected) {
-                                    streamCtrl.sendInput(mapOf("kind" to "down", "x" to pt.x, "y" to pt.y, "button" to "left", "clickCount" to 1))
-                                }
-                            }
-                        }
-                    },
-                    onModifiersChange = { stickyMods = it },
-                    onSendKey = { k, c -> dispatchKeyWithSticky(k, c) },
-                    onSendShortcut = { k, c, mods -> dispatchShortcut(k, c, mods) },
-                    onPasteClipboard = onPasteClipboard,
-                    onTypeClipboard = onTypeClipboard,
-                    onPullClipboard = onPullClipboard,
-                )
-                if (showText) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    IconButton(onClick = onCloseText) {
-                        Box(
-                            modifier = Modifier.size(40.dp).clip(CircleShape).background(pillBg),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painterResource(PebbleIcons.Close),
-                                contentDescription = store.t("close"),
-                                tint = pillText,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            onSendLegacyInput(mapOf("kind" to "text", "text" to txt))
                         }
                     }
-                    Surface(color = pillBg, shape = RoundedCornerShape(22.dp), modifier = Modifier.weight(1f)) {
-                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            if (draft.isEmpty()) {
-                                Text(
-                                    store.t("typeDesktopPh"),
-                                    color = pillMute,
-                                    fontSize = PebbleFont.body,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                }
+                for (ch in committed) {
+                    when (ch) {
+                        '\n', '\r' -> {
+                            flushChunk()
+                            dispatchKeyWithSticky("Return", "Enter")
+                        }
+                        '\t' -> {
+                            flushChunk()
+                            dispatchKeyWithSticky("Tab", "Tab")
+                        }
+                        else -> chunk.append(ch)
+                    }
+                }
+                flushChunk()
+            }
+            Box(
+                modifier = Modifier.fillMaxWidth().then(fullscreenCutoutModifier).padding(top = 6.dp, bottom = 8.dp),
+            ) {
+                if (showText) {
+                    // Zero-footprint direct-input IME bridge (no visible draft box or Submit button)
+                    BasicTextField(
+                        value = hiddenField,
+                        onValueChange = { next ->
+                            val raw = next.text
+                            if (!raw.startsWith(sentinel)) {
+                                dispatchKeyWithSticky("Backspace", "Backspace")
+                                hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                                return@BasicTextField
                             }
-                            BasicTextField(
-                                value = fieldValue,
-                                onValueChange = { next ->
-                                    val raw = next.text
-                                    if (!raw.startsWith(sentinel)) {
-                                        if (draft.isEmpty()) {
-                                            dispatchKeyWithSticky("Backspace", "Backspace")
-                                        }
-                                        val cleaned = raw.replace(sentinel, "")
-                                        if (cleaned != draft) {
-                                            onDraftChange(cleaned)
-                                        }
-                                        return@BasicTextField
+                            if (next.composition != null) {
+                                hiddenField = next
+                                return@BasicTextField
+                            }
+                            val committed = raw.removePrefix(sentinel)
+                            if (committed.isNotEmpty()) {
+                                sendDirectText(committed)
+                            }
+                            hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                        },
+                        singleLine = false,
+                        textStyle = TextStyle(color = Color.Transparent, fontSize = PebbleFont.caption),
+                        cursorBrush = SolidColor(Color.Transparent),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Default,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { dispatchKeyWithSticky("Return", "Enter") },
+                            onSend = { dispatchKeyWithSticky("Return", "Enter") },
+                            onGo = { dispatchKeyWithSticky("Return", "Enter") },
+                            onSearch = { dispatchKeyWithSticky("Return", "Enter") },
+                        ),
+                        modifier = Modifier
+                            .size(1.dp)
+                            .alpha(0f)
+                            .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.key) {
+                                    Key.Enter, Key.NumPadEnter -> {
+                                        dispatchKeyWithSticky("Return", "Enter")
+                                        true
                                     }
-                                    val cleaned = raw.removePrefix(sentinel)
-                                    if (stickyMods.hasAny) {
-                                        val shortcut = DesktopStickyModifiers.shortcutKeyFromTypedDelta(draft, cleaned)
-                                        if (shortcut != null) {
-                                            dispatchKeyWithSticky(shortcut.first, shortcut.second)
-                                            return@BasicTextField
-                                        }
-                                    }
-                                    onDraftChange(cleaned)
-                                },
-                                singleLine = true,
-                                textStyle = TextStyle(color = pillText, fontSize = PebbleFont.body),
-                                cursorBrush = SolidColor(pillText),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        if (draft.isEmpty()) {
-                                            dispatchKeyWithSticky("Return", "Enter")
-                                        } else {
-                                            onSendText()
-                                        }
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(focusRequester)
-                                    .onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace && draft.isEmpty()) {
+                                    Key.Backspace -> {
+                                        if (hiddenField.composition == null && hiddenField.text == sentinel) {
                                             dispatchKeyWithSticky("Backspace", "Backspace")
                                             true
                                         } else {
                                             false
                                         }
-                                    },
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            if (draft.isEmpty()) {
-                                dispatchKeyWithSticky("Return", "Enter")
-                            } else {
-                                onSendText()
-                            }
-                        },
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(if (draft.isNotEmpty()) pillText else pillBg),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.ArrowUpward),
-                                contentDescription = store.t(if (draft.isEmpty()) "keyEnter" else "send"),
-                                tint = if (draft.isNotEmpty()) stageBg else pillText,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
+                                    }
+                                    Key.Tab -> {
+                                        dispatchKeyWithSticky("Tab", "Tab")
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
+                    )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (showText) {
+                        IconButton(onClick = onCloseText) {
+                            Box(
+                                modifier = Modifier.size(36.dp).clip(CircleShape).background(pillBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painterResource(PebbleIcons.Close),
+                                    contentDescription = store.t("close"),
+                                    tint = pillText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        DesktopTouchShortcutBar(
+                            store = store,
+                            remotePlatform = remotePlatform,
+                            modifiers = stickyMods,
+                            dragLocked = dragLocked,
+                            keyRemapMode = keyRemapMode,
+                            onToggleDragLock = {
+                                if (dragLocked) {
+                                    dragLocked = false
+                                    virtualCursor = virtualCursor.copy(dragging = false)
+                                    lastKnownPoint?.let { pt ->
+                                        if (heldInputs.isButtonHeld("left")) {
+                                            heldInputs.markButtonUp("left")
+                                            if (controlConnected) {
+                                                onSendControlEvent(DesktopControlInputEvent(kind = "up", nx = pt.nx, ny = pt.ny, x = pt.x, y = pt.y, button = "left", clickCount = 1))
+                                            } else if (streamConnected) {
+                                                streamCtrl.sendInput(mapOf("kind" to "up", "x" to pt.x, "y" to pt.y, "button" to "left"))
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    val pt = lastKnownPoint ?: streamMeta?.let { m ->
+                                        MappedDesktopPoint(
+                                            x = m.logicalX + virtualCursor.nx * m.logicalWidth,
+                                            y = m.logicalY + virtualCursor.ny * m.logicalHeight,
+                                            nx = virtualCursor.nx,
+                                            ny = virtualCursor.ny,
+                                        )
+                                    }
+                                    if (pt != null) {
+                                        dragLocked = true
+                                        virtualCursor = virtualCursor.copy(dragging = true)
+                                        heldInputs.markButtonDown("left")
+                                        if (controlConnected) {
+                                            onSendControlEvent(DesktopControlInputEvent(kind = "down", nx = pt.nx, ny = pt.ny, x = pt.x, y = pt.y, button = "left", clickCount = 1))
+                                        } else if (streamConnected) {
+                                            streamCtrl.sendInput(mapOf("kind" to "down", "x" to pt.x, "y" to pt.y, "button" to "left", "clickCount" to 1))
+                                        }
+                                    }
+                                }
+                            },
+                            onModifiersChange = { stickyMods = it },
+                            onSendKey = { k, c -> dispatchKeyWithSticky(k, c) },
+                            onSendShortcut = { k, c, mods -> dispatchShortcut(k, c, mods) },
+                            onPasteClipboard = onPasteClipboard,
+                            onTypeClipboard = onTypeClipboard,
+                            onPullClipboard = onPullClipboard,
+                        )
+                    }
                 }
             }
         }

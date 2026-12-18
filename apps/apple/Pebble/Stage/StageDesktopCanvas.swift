@@ -1378,30 +1378,39 @@ struct StageDesktopCanvas: View {
         )
     }
     @ViewBuilder private var desktopTextBar: some View {
-        VStack(spacing: 8) {
-            desktopAccessoryBarOnly
-            let row = HStack(alignment: .bottom, spacing: 10) {
-                Button {
-                    feedbackCount += 1; lastKeyboardClosedAt = Date(); showText = false
-                    draftFocused = false
-                } label: { Image(systemName: "xmark").font(AppFont.font(.cardTitle, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge) }.composerGlassButton().accessibilityLabel(hub.t("close")).help(hub.t("close"))
-                DesktopBackspaceTextField(
-                    placeholder: hub.t("typeDesktopPh"),
-                    text: $draft,
-                    isFocused: $draftFocused,
-                    textColor: p.stageText,
-                    onSubmit: {
-                        if draft.isEmpty { sendKeyWithSticky(key: "Return", code: "Enter") } else { sendText() }
-                    },
-                    onEmptyBackspace: { sendKeyWithSticky(key: "Backspace", code: "Backspace") }
-                ).frame(minHeight: 24).padding(.horizontal, 14).padding(.vertical, 8).composerGlassField()
-                Button {
-                    feedbackCount += 1
-                    if draft.isEmpty { sendKeyWithSticky(key: "Return", code: "Enter") } else { sendText() }
-                } label: { Image(systemName: draft.isEmpty ? "return" : "arrow.up").font(AppFont.font(.cardTitle, weight: .bold)).dynamicTypeSize(...DynamicTypeSize.xLarge) }.composerSendButton(accent: p.stageText).accessibilityLabel(draft.isEmpty ? hub.t("keyEnter") : hub.t("send")).help(draft.isEmpty ? hub.t("keyEnter") : hub.t("send"))
+        HStack(spacing: 8) {
+            Button {
+                feedbackCount += 1; lastKeyboardClosedAt = Date(); showText = false
+                draftFocused = false
+            } label: {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
-            row.glassRowContainer(spacing: 10)
+            .composerGlassButton()
+            .accessibilityLabel(hub.t("close"))
+            .help(hub.t("close"))
+
+            desktopAccessoryBarOnly
+                .frame(maxWidth: .infinity)
         }
+        .background(
+            DesktopDirectKeyboardBridge(
+                isFocused: $draftFocused,
+                onCommittedText: { committed in
+                    sendDirectText(committed)
+                },
+                onBackspace: {
+                    sendKeyWithSticky(key: "Backspace", code: "Backspace")
+                },
+                onReturn: {
+                    sendKeyWithSticky(key: "Return", code: "Enter")
+                }
+            )
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+            .allowsHitTesting(false)
+        )
     }
     private func currentImageSize() -> CGSize? { let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta; if let m = activeMeta, m.imageWidth > 0, m.imageHeight > 0 { return CGSize(width: m.imageWidth, height: m.imageHeight) }; if let dm = controlClient.displayMetrics, dm.isValid { let iw = dm.pixelWidth > 0 ? dm.pixelWidth : dm.logicalWidth; let ih = dm.pixelHeight > 0 ? dm.pixelHeight : dm.logicalHeight; if iw > 0 && ih > 0 { return CGSize(width: iw, height: ih) } }; return nil }
     private func mapNormalized(nx: Double, ny: Double) -> DesktopMappedPoint? { let cx = min(max(nx, 0), 1); let cy = min(max(ny, 0), 1); let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta; let logicalX: Double; let logicalY: Double; let logicalW: Double; let logicalH: Double; if let dm = controlClient.displayMetrics, dm.isValid { logicalX = dm.logicalX; logicalY = dm.logicalY; logicalW = dm.logicalWidth; logicalH = dm.logicalHeight } else if let m = activeMeta, m.logicalWidth > 0, m.logicalHeight > 0 { logicalX = m.logicalX; logicalY = m.logicalY; logicalW = m.logicalWidth; logicalH = m.logicalHeight } else { return nil }; return DesktopMappedPoint(x: logicalX + cx * logicalW, y: logicalY + cy * logicalH, nx: cx, ny: cy) }; private func showTapRipple(at point: CGPoint, isRightClick: Bool) { rippleClearTask?.cancel(); let next = DesktopTapRipple(point: point, isRightClick: isRightClick); tapRipple = next; rippleClearTask = Task { try? await Task.sleep(nanoseconds: 320_000_000); guard !Task.isCancelled, tapRipple?.id == next.id else { return }; tapRipple = nil } }
@@ -1490,7 +1499,37 @@ struct StageDesktopCanvas: View {
             }
         }
     }
-    private func sendText() { guard !draft.isEmpty else { return }; let txt = draft; draft = ""; send(["kind": "text", "text": txt]) }; private func pollV1State() async { while !Task.isCancelled && streaming && windowVisible && isActive && !hub.supports("desktop.v2") { if let st = try? await hub.fetchDesktopState(target) { if st.status?.screenRecording == "denied" { coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied")); break } }; let ready = (coordinator.fsm.state == .streaming) || (coordinator.fsm.state == .degradedPolling && coordinator.fallbackImage != nil); let interval: UInt64 = ready ? 10_000_000_000 : 2_000_000_000; try? await Task.sleep(nanoseconds: interval) } }
+    private func sendText() { guard !draft.isEmpty else { return }; let txt = draft; draft = ""; send(["kind": "text", "text": txt]) }
+    private func sendDirectText(_ text: String) {
+        guard !text.isEmpty, !inputReadOnly else { return }
+        if stickyMods.hasAny {
+            if let hit = DesktopStickyModifiers.shortcutKeyFromTypedDelta(oldText: "", newText: text) {
+                sendKeyWithSticky(key: hit.key, code: hit.code)
+                return
+            }
+            stickyMods.reset()
+        }
+        var chunk = ""
+        let flush = {
+            if !chunk.isEmpty {
+                send(["kind": "text", "text": chunk])
+                chunk = ""
+            }
+        }
+        for ch in text {
+            if ch == "\n" || ch == "\r" {
+                flush()
+                sendKeyWithSticky(key: "Return", code: "Enter")
+            } else if ch == "\t" {
+                flush()
+                sendKeyWithSticky(key: "Tab", code: "Tab")
+            } else {
+                chunk.append(ch)
+            }
+        }
+        flush()
+    }
+    private func pollV1State() async { while !Task.isCancelled && streaming && windowVisible && isActive && !hub.supports("desktop.v2") { if let st = try? await hub.fetchDesktopState(target) { if st.status?.screenRecording == "denied" { coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied")); break } }; let ready = (coordinator.fsm.state == .streaming) || (coordinator.fsm.state == .degradedPolling && coordinator.fallbackImage != nil); let interval: UInt64 = ready ? 10_000_000_000 : 2_000_000_000; try? await Task.sleep(nanoseconds: interval) } }
 
     @ViewBuilder private func advancedDesktopMenuContent(boxSize: CGSize) -> some View {
         if !effectiveSelfControl {
