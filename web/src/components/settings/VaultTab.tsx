@@ -18,6 +18,7 @@ import type {
   VaultUpsertInput,
 } from '../../types';
 import {
+  ApiError,
   createVaultItem,
   deleteVaultItem,
   exportVaultItems,
@@ -540,12 +541,30 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     });
   };
 
+  const formatVaultApiError = useCallback(
+    (err: unknown): string => {
+      if (err instanceof ApiError) {
+        switch (err.code) {
+          case 'owner_auth_cancelled':
+            return t('ownerAuthCancelled');
+          case 'owner_auth_failed':
+          case 'owner_auth_locked':
+            return t('ownerAuthFailed');
+          case 'owner_auth_unavailable':
+            return t('ownerAuthUnavailable');
+        }
+      }
+      return err instanceof Error ? err.message : String(err);
+    },
+    [t]
+  );
+
   const handleToggleConfig = async (patch: { externalAgentEnabled?: boolean; sshAgentSockEnabled?: boolean }) => {
     try {
       const next = await updateVaultConfig(patch);
       setStatus(next);
     } catch (e) {
-      if (e instanceof Error) onToast(e.message);
+      onToast(formatVaultApiError(e));
     }
   };
 
@@ -623,7 +642,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
       downloadBlobText(res.filename, res.mimeType, res.content);
       setExportOpen(false);
     } catch (err) {
-      setExportErr(err instanceof Error ? err.message : String(err));
+      setExportErr(formatVaultApiError(err));
     } finally {
       setExportBusy(false);
     }

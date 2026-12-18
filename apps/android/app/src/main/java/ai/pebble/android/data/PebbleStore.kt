@@ -66,6 +66,15 @@ class PebbleStore(context: Context) {
         internal set
     var unboxPermsDone by mutableStateOf(prefs.getBoolean("pebble.unboxPermsDone", false))
         internal set
+    var vaultBiometricLockEnabled by mutableStateOf(prefs.getBoolean("pebble.vaultBiometricLockEnabled", false))
+        internal set
+    fun setVaultBiometricLockEnabled(enabled: Boolean) {
+        vaultBiometricLockEnabled = enabled
+        prefs.edit().putBoolean("pebble.vaultBiometricLockEnabled", enabled).apply()
+        if (!enabled) {
+            VaultBiometricSessionCache.invalidate()
+        }
+    }
     var servers by mutableStateOf<List<ServerProfile>>(emptyList())
         internal set
     var activeServerId by mutableStateOf<String?>(prefs.getString("pebble.activeServer", null))

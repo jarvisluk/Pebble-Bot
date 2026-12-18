@@ -10,6 +10,8 @@ struct SettingsVaultTab: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
     @State private var filter: VaultFilterKind = .all; @State private var query: String = ""; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
+    @State private var biometricToggleGate = PebbleBiometricToggleGate()
+    @State private var biometricAuthError: String = ""
     private static func matchesVaultQuery(_ it: VaultItemSummary, lowerQuery q: String) -> Bool {
         if fastCaseInsensitiveContains(it.title, lowerNeedle: q) { return true }
         if let v = it.subtitle, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
@@ -37,7 +39,7 @@ struct SettingsVaultTab: View {
     private var hasRevealedTotp: Bool { revealedMap.values.contains { $0.item.hasTotp } }
     var body: some View {
         Group {
-            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else if !hub.vaultSupported { Section { Label(hub.t("vaultNotSupported"), systemImage: "info.circle").foregroundStyle(p.mute) } } else if router.vaultSubTab == .bridge { externalBridgeSection } else { overviewSection; itemsSection }
+            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else if !hub.vaultSupported { Section { Label(hub.t("vaultNotSupported"), systemImage: "info.circle").foregroundStyle(p.mute) } } else if router.vaultSubTab == .bridge { externalBridgeSection } else { securitySection; overviewSection; itemsSection }
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.vaultRefreshSeq)") {
             guard hub.isConnected, hub.vaultSupported else { return }; await hub.refreshVault(quiet: !hub.vaultItems.isEmpty)
@@ -51,6 +53,70 @@ struct SettingsVaultTab: View {
             if case .success = result { error = ""; saved = hub.t("vaultExportedToast") } else if case let .failure(err) = result { error = err.localizedDescription }
         }
     }
+    private var vaultBiometricLockBinding: Binding<Bool> {
+        Binding(
+            get: { hub.vaultBiometricLockEnabled },
+            set: { desiredValue in
+                let currentValue = hub.vaultBiometricLockEnabled
+                let authReason = desiredValue
+                    ? hub.t("vaultBiometricEnableReason")
+                    : hub.t("vaultBiometricDisableReason")
+                Task { @MainActor in
+                    let outcome = await biometricToggleGate.requestToggle(
+                        currentValue: currentValue,
+                        targetValue: desiredValue,
+                        reason: authReason,
+                        authenticate: { reason in
+                            await VaultBiometricGuard.authenticate(reason: reason, forcePrompt: true)
+                        },
+                        commit: { confirmed in
+                            hub.vaultBiometricLockEnabled = confirmed
+                            biometricAuthError = ""
+                            if confirmed {
+                                revealedMap.removeAll()
+                            }
+                        }
+                    )
+                    if case .cancelled = outcome {
+                        biometricAuthError = hub.t("vaultBiometricCancelled")
+                    }
+                }
+            }
+        )
+    }
+
+    private var securitySection: some View {
+        let biometry = VaultBiometricGuard.availableBiometry
+        return Section {
+            Toggle(isOn: vaultBiometricLockBinding) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: biometry.systemImage)
+                        .font(AppFont.font(.body, weight: .semibold))
+                        .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hub.t("vaultBiometricLock"))
+                            .font(AppFont.font(.body))
+                            .foregroundStyle(p.text)
+                        Text(hub.t("vaultBiometricLockDesc"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .tint(p.sageInk)
+            .controlSize(platformSwitchControlSize)
+            .disabled(biometricToggleGate.isAuthenticating)
+        } header: {
+            Text(hub.t("vaultSecurityTitle")).font(AppFont.sectionHeader)
+        } footer: {
+            if !biometricAuthError.isEmpty {
+                Text(biometricAuthError).foregroundStyle(p.danger)
+            }
+        }
+    }
+
     private var overviewSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
@@ -60,7 +126,7 @@ struct SettingsVaultTab: View {
                     .controlSize(platformControlSize)
                     Button { activeSheet = .importItems } label: { Label(hub.t("vaultImport"), systemImage: "square.and.arrow.down") }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
-                    Button { activeSheet = .exportItems } label: { Label(hub.t("vaultExport"), systemImage: "square.and.arrow.up") }.buttonStyle(.bordered)
+                    Button { Task { await openExportWithAuth() } } label: { Label(hub.t("vaultExport"), systemImage: "square.and.arrow.up") }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                     .disabled(hub.vaultItems.isEmpty)
                     Button { Task { await hub.refreshVault(quiet: false) } } label: { HubLoadingLabel(loading: hub.vaultLoading) { Label(hub.t("refresh"), systemImage: "arrow.clockwise") } }.buttonStyle(.bordered)
@@ -279,7 +345,19 @@ struct SettingsVaultTab: View {
             .hubSheetFrame(width: 480, height: 420)
         }
     }
-    private func copyValue(_ val: String) { guard !val.isEmpty else { return }; copyToClipboard(val); error = ""; saved = hub.t("copied") }; private func toggleReveal(_ item: VaultItemSummary) async { if revealedMap[item.id] != nil { revealedMap.removeValue(forKey: item.id); return }; revealingId = item.id; defer { revealingId = nil }; do { let rev = try await hub.revealVaultItem(id: item.id); revealedMap[item.id] = rev } catch { self.error = error.localizedDescription } }; private func performDelete(_ item: VaultItemSummary) async { do { try await hub.deleteVaultItem(id: item.id); revealedMap.removeValue(forKey: item.id); error = ""; saved = hub.t("vaultDeletedToast") } catch { self.error = error.localizedDescription } }; private func toggleVaultConfig(external: Bool?, sshSock: Bool?) async { do { _ = try await hub.updateVaultConfig(externalAgentEnabled: external, sshAgentSockEnabled: sshSock); error = "" } catch { self.error = error.localizedDescription } }; private func runInstallAgent() async { guard !installingAgent else { return }; installingAgent = true; defer { installingAgent = false }; do { let res = try await hub.installVaultExternalAgent(); agentInstallInfo = res; error = ""; saved = hub.t("vaultInstallAgentDone"); await hub.refreshVault(quiet: true) } catch { self.error = error.localizedDescription } }
+    private func openExportWithAuth() async {
+        if hub.vaultBiometricLockEnabled {
+            let ok = await VaultBiometricGuard.authenticate(reason: hub.t("vaultBiometricRevealReason"))
+            guard ok else {
+                biometricAuthError = hub.t("vaultBiometricCancelled")
+                return
+            }
+            biometricAuthError = ""
+        }
+        activeSheet = .exportItems
+    }
+
+    private func copyValue(_ val: String) { guard !val.isEmpty else { return }; copyToClipboard(val); error = ""; saved = hub.t("copied") }; private func toggleReveal(_ item: VaultItemSummary) async { if revealedMap[item.id] != nil { revealedMap.removeValue(forKey: item.id); return }; if hub.vaultBiometricLockEnabled { let ok = await VaultBiometricGuard.authenticate(reason: hub.t("vaultBiometricRevealReason")); guard ok else { biometricAuthError = hub.t("vaultBiometricCancelled"); return }; biometricAuthError = "" }; revealingId = item.id; defer { revealingId = nil }; do { let rev = try await hub.revealVaultItem(id: item.id); revealedMap[item.id] = rev } catch { self.error = error.localizedDescription } }; private func performDelete(_ item: VaultItemSummary) async { do { try await hub.deleteVaultItem(id: item.id); revealedMap.removeValue(forKey: item.id); error = ""; saved = hub.t("vaultDeletedToast") } catch { self.error = error.localizedDescription } }; private func toggleVaultConfig(external: Bool?, sshSock: Bool?) async { do { _ = try await hub.updateVaultConfig(externalAgentEnabled: external, sshAgentSockEnabled: sshSock); error = "" } catch { self.error = error.localizedDescription } }; private func runInstallAgent() async { guard !installingAgent else { return }; installingAgent = true; defer { installingAgent = false }; do { let res = try await hub.installVaultExternalAgent(); agentInstallInfo = res; error = ""; saved = hub.t("vaultInstallAgentDone"); await hub.refreshVault(quiet: true) } catch { self.error = error.localizedDescription } }
 }
 private struct VaultEditorSheet: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var initialCategory: VaultFormCategory

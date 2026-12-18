@@ -1604,7 +1604,7 @@ extension Notification.Name {
 @MainActor func platformAuthenticateLocal(reason: String) async -> Bool {
     let ctx = LAContext()
     var err: NSError?
-    guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { return true }
+    guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { return false }
     return await withCheckedContinuation { cont in
         ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in cont.resume(returning: ok) }
     }

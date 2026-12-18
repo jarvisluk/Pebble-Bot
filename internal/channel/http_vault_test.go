@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/state"
 	"bot-hub/internal/vault"
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -456,4 +457,69 @@ func TestVaultHTTPPasskeyAssertOTPMergeAndCheckoutUpgrade(t *testing.T) {
 func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestVaultConfigAndExportRequireHostOwnerAuth(t *testing.T) {
+	_, srv, mux, _ := newVaultTestServer(t)
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1"
+		req.Header.Set("Authorization", "Bearer admin-tok")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	var calls int
+	var authErr error
+	srv.SetOwnerAuthVerifier(func(_ context.Context, _ string) error {
+		calls++
+		return authErr
+	})
+
+	// Seed one item so export succeeds when approved.
+	wCreate := doReq(http.MethodPost, "/api/vault/items", `{"kind":"website_login","title":"Example","url":"https://example.com","username":"u","password":"p"}`)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("create item failed: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+
+	// Cancelled host owner auth blocks config toggle and preserves default externalAgentEnabled=true.
+	authErr = ErrOwnerAuthCancelled
+	wCfgCancel := doReq(http.MethodPost, "/api/vault/config", `{"externalAgentEnabled":false}`)
+	if wCfgCancel.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cancelled vault config, got %d %s", wCfgCancel.Code, wCfgCancel.Body.String())
+	}
+	if !strings.Contains(wCfgCancel.Body.String(), "owner_auth_cancelled") {
+		t.Fatalf("expected owner_auth_cancelled, got %s", wCfgCancel.Body.String())
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 owner auth call, got %d", calls)
+	}
+
+	// No-op config update (externalAgentEnabled already true) must not trigger owner auth.
+	wCfgNoop := doReq(http.MethodPost, "/api/vault/config", `{"externalAgentEnabled":true}`)
+	if wCfgNoop.Code != http.StatusOK || calls != 1 {
+		t.Fatalf("expected 200 and no extra auth call on no-op config, got code=%d calls=%d", wCfgNoop.Code, calls)
+	}
+
+	// Approved host owner auth applies config toggle.
+	authErr = nil
+	wCfgOK := doReq(http.MethodPost, "/api/vault/config", `{"externalAgentEnabled":false}`)
+	if wCfgOK.Code != http.StatusOK || calls != 2 {
+		t.Fatalf("expected 200 and calls=2, got code=%d calls=%d body=%s", wCfgOK.Code, calls, wCfgOK.Body.String())
+	}
+
+	// Export requires host owner auth.
+	authErr = ErrOwnerAuthCancelled
+	wExpCancel := doReq(http.MethodPost, "/api/vault/export", `{"format":"cxf"}`)
+	if wExpCancel.Code != http.StatusForbidden || !strings.Contains(wExpCancel.Body.String(), "owner_auth_cancelled") {
+		t.Fatalf("expected 403 owner_auth_cancelled on export, got %d %s", wExpCancel.Code, wExpCancel.Body.String())
+	}
+
+	authErr = nil
+	wExpOK := doReq(http.MethodPost, "/api/vault/export", `{"format":"cxf"}`)
+	if wExpOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 on approved export, got %d %s", wExpOK.Code, wExpOK.Body.String())
+	}
 }

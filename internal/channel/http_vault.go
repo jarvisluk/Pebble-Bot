@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/pairing"
 )
 
 func requireVaultOwnerPrincipal(w http.ResponseWriter, r *http.Request) bool {
@@ -81,6 +83,17 @@ func (s *HTTPServer) handleVaultConfig(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
+	}
+	curStatus, statusErr := svc.Status()
+	configChanged := statusErr != nil ||
+		(body.ExternalAgentEnabled != nil && *body.ExternalAgentEnabled != curStatus.ExternalAgentEnabled) ||
+		(body.SSHAgentSockEnabled != nil && *body.SSHAgentSockEnabled != curStatus.SSHAgentSockEnabled)
+	if configChanged {
+		authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
+		if err := s.verifyHostOwnerAuth(authCtx, "Update Vault bridge security settings"); err != nil {
+			writeOwnerAuthError(w, err)
+			return
+		}
 	}
 	st, err := svc.SetConfig(body.ExternalAgentEnabled, body.SSHAgentSockEnabled)
 	if err != nil {
@@ -411,6 +424,11 @@ func (s *HTTPServer) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 }
 func (s *HTTPServer) handleVaultExport(w http.ResponseWriter, r *http.Request) {
 	if !requireVaultOwnerPrincipal(w, r) {
+		return
+	}
+	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
+	if err := s.verifyHostOwnerAuth(authCtx, "Export vault credentials"); err != nil {
+		writeOwnerAuthError(w, err)
 		return
 	}
 	svc, err := s.ensureVaultWithMirror()
