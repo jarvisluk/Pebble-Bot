@@ -613,13 +613,11 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 		}
 		switch frame.Type {
 		case FramePing:
-			var p WSPingPayload
-			_ = json.Unmarshal(frame.Payload, &p)
+			p, _ := unmarshalWSPingPayload(frame.Payload)
 			_ = wsc.writeFrame(connCtx, FramePong, a.buildHeartbeatPayload(connCtx, p.Timestamp))
 		case FramePong:
 		case FrameRPCCall:
-			var cmd Command
-			if json.Unmarshal(frame.Payload, &cmd) == nil {
+			if cmd, uerr := unmarshalCommand(frame.Payload); uerr == nil {
 				go a.runWSCommand(connCtx, wsc, cmd)
 			}
 		case FrameAgentStart:
@@ -663,8 +661,7 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 				go a.serveDesktopVideoTunnel(connCtx, req)
 			}
 		case FrameDesktopInput:
-			var req DesktopFastInputFrame
-			if json.Unmarshal(frame.Payload, &req) == nil {
+			if req, uerr := unmarshalDesktopFastInputFrame(frame.Payload); uerr == nil {
 				a.handleFastDesktopInput(connCtx, req)
 			}
 		}

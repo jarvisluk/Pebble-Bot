@@ -630,6 +630,14 @@ func readRPCFrame(br *bufio.Reader, maxBytes int) ([]byte, error) {
 		return nil, err
 	}
 }
+var rpcIntIDTable = func() [257]string {
+	var t [257]string
+	for i := range t {
+		t[i] = "r:" + strconv.Itoa(i)
+	}
+	return t
+}()
+
 func canonicalRPCID(raw json.RawMessage) (string, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || (len(trimmed) == 4 && trimmed[0] == 'n' && trimmed[1] == 'u' && trimmed[2] == 'l' && trimmed[3] == 'l') {
@@ -648,6 +656,15 @@ func canonicalRPCID(raw json.RawMessage) (string, bool) {
 			return "s:" + string(trimmed[1:len(trimmed)-1]), true
 		}
 	} else if isCompactJSONInt(trimmed) {
+		if len(trimmed) <= 3 && trimmed[0] != '-' {
+			v := 0
+			for _, c := range trimmed {
+				v = v*10 + int(c-'0')
+			}
+			if v < len(rpcIntIDTable) {
+				return rpcIntIDTable[v], true
+			}
+		}
 		return "r:" + string(trimmed), true
 	}
 	var s string

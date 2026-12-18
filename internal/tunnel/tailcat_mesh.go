@@ -88,7 +88,9 @@ func (u *tailcatServerUnderlay) readFlow(key string, flow *tailcatServerFlow) {
 		u.mu.Unlock()
 		_ = flow.conn.Close()
 	}()
+	const readSlabSize = 64 * 1024
 	buf, srcAddr := make([]byte, tailcat.MaxUDPPayload+256), mesh.UnderlayAddr{Underlay: TailcatServerUnderlayName, Key: key}
+	var slab []byte
 	for {
 		n, err := flow.conn.Read(buf)
 		if err != nil {
@@ -100,7 +102,15 @@ func (u *tailcatServerUnderlay) readFlow(key string, flow *tailcatServerFlow) {
 		if len(u.recvCh) >= cap(u.recvCh) {
 			continue
 		}
-		pkt := make([]byte, n)
+		if len(slab) < n {
+			slabCap := readSlabSize
+			if n > slabCap {
+				slabCap = n
+			}
+			slab = make([]byte, slabCap)
+		}
+		pkt := slab[:n:n]
+		slab = slab[n:]
 		copy(pkt, buf[:n])
 		select {
 		case u.recvCh <- tailcatUnderlayPacket{addr: srcAddr, data: pkt}:
@@ -387,7 +397,9 @@ func (u *tailcatClientUnderlay) readFlow(key string, addr mesh.UnderlayAddr, flo
 		u.mu.Unlock()
 		flow.close()
 	}()
+	const readSlabSize = 64 * 1024
 	buf := make([]byte, tailcat.MaxUDPPayload+256)
+	var slab []byte
 	for {
 		n, err := flow.conn.Read(buf)
 		if err != nil {
@@ -399,7 +411,15 @@ func (u *tailcatClientUnderlay) readFlow(key string, addr mesh.UnderlayAddr, flo
 		if len(u.recvCh) >= cap(u.recvCh) {
 			continue
 		}
-		pkt := make([]byte, n)
+		if len(slab) < n {
+			slabCap := readSlabSize
+			if n > slabCap {
+				slabCap = n
+			}
+			slab = make([]byte, slabCap)
+		}
+		pkt := slab[:n:n]
+		slab = slab[n:]
 		copy(pkt, buf[:n])
 		select {
 		case u.recvCh <- tailcatUnderlayPacket{addr: addr, data: pkt}:

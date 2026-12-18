@@ -166,6 +166,61 @@ func marshalVideoQoSMsg(epoch uint16, preset string, fps, kbps int) []byte {
 	return buf
 }
 
+func marshalVideoReadyMsg(epoch uint16, codec, preset string, fps, bitrateKbps int, backend, transportClass string) []byte {
+	buf := make([]byte, 0, 144+len(codec)+len(preset)+len(backend)+len(transportClass))
+	buf = append(buf, `{"backend":`...)
+	buf = appendWSJSONString(buf, backend)
+	buf = append(buf, `,"bitrateKbps":`...)
+	buf = strconv.AppendInt(buf, int64(bitrateKbps), 10)
+	buf = append(buf, `,"codec":`...)
+	buf = appendWSJSONString(buf, codec)
+	buf = append(buf, `,"fps":`...)
+	buf = strconv.AppendInt(buf, int64(fps), 10)
+	buf = append(buf, `,"preset":`...)
+	buf = appendWSJSONString(buf, preset)
+	buf = append(buf, `,"streamEpoch":`...)
+	buf = strconv.AppendUint(buf, uint64(epoch), 10)
+	buf = append(buf, `,"transportClass":`...)
+	buf = appendWSJSONString(buf, transportClass)
+	buf = append(buf, `,"type":"video_ready"}`...)
+	return buf
+}
+
+func marshalVideoErrorMsg(code, errMsg string, retryable bool) []byte {
+	buf := make([]byte, 0, 64+len(code)+len(errMsg))
+	buf = append(buf, `{"code":`...)
+	buf = appendWSJSONString(buf, code)
+	buf = append(buf, `,"error":`...)
+	buf = appendWSJSONString(buf, errMsg)
+	if retryable {
+		buf = append(buf, `,"retryable":true,"type":"error"}`...)
+	} else {
+		buf = append(buf, `,"retryable":false,"type":"error"}`...)
+	}
+	return buf
+}
+
+func internVideoPreset(b []byte) string {
+	switch string(b) {
+	case "ultra":
+		return "ultra"
+	case "high":
+		return "high"
+	case "balanced":
+		return "balanced"
+	case "low":
+		return "low"
+	case "auto":
+		return "auto"
+	case "smooth":
+		return "smooth"
+	case "sharp":
+		return "sharp"
+	default:
+		return string(b)
+	}
+}
+
 func parseVideoClientMsg(data []byte) (videoClientMsg, error) {
 	i := skipWSJSONSpace(data, 0)
 	if i >= len(data) || data[i] != '{' {
@@ -182,25 +237,12 @@ func parseVideoClientMsg(data []byte) (videoClientMsg, error) {
 		return msg, json.Unmarshal(data, &msg)
 	}
 	for {
-		if i >= len(data) || data[i] != '"' {
+		key, nextI, ok := parseWSJSONSimpleString(data, i)
+		if !ok {
 			var msg videoClientMsg
 			return msg, json.Unmarshal(data, &msg)
 		}
-		keyStart := i + 1
-		i = keyStart
-		for i < len(data) && data[i] != '"' {
-			if data[i] == '\\' || data[i] < 0x20 {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			i++
-		}
-		if i >= len(data) {
-			var msg videoClientMsg
-			return msg, json.Unmarshal(data, &msg)
-		}
-		key := data[keyStart:i]
-		i = skipWSJSONSpace(data, i+1)
+		i = skipWSJSONSpace(data, nextI)
 		if i >= len(data) || data[i] != ':' {
 			var msg videoClientMsg
 			return msg, json.Unmarshal(data, &msg)
@@ -210,31 +252,14 @@ func parseVideoClientMsg(data []byte) (videoClientMsg, error) {
 			var msg videoClientMsg
 			return msg, json.Unmarshal(data, &msg)
 		}
-		readSimpleStr := func() ([]byte, bool) {
-			if data[i] != '"' {
-				return nil, false
-			}
-			start := i + 1
-			j := start
-			for j < len(data) && data[j] != '"' {
-				if data[j] == '\\' || data[j] < 0x20 {
-					return nil, false
-				}
-				j++
-			}
-			if j >= len(data) {
-				return nil, false
-			}
-			i = j + 1
-			return data[start:j], true
-		}
 		switch string(key) {
 		case "type":
-			b, ok := readSimpleStr()
+			b, ni, ok := parseWSJSONSimpleString(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
+			i = ni
 			switch string(b) {
 			case "ping":
 				out.Type = "ping"
@@ -252,116 +277,68 @@ func parseVideoClientMsg(data []byte) (videoClientMsg, error) {
 				out.Type = string(b)
 			}
 		case "preset":
-			b, ok := readSimpleStr()
+			b, ni, ok := parseWSJSONSimpleString(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			out.Preset = string(b)
+			out.Preset, i = internVideoPreset(b), ni
 		case "ts":
-			end, ok := scanWSJSONValue(data, i)
+			v, ni, ok := parseWSJSONInt64(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			v, err := strconv.ParseInt(string(data[i:end]), 10, 64)
-			if err != nil {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			out.TS = v
-			i = end
+			out.TS, i = v, ni
 		case "maxWidth":
-			end, ok := scanWSJSONValue(data, i)
+			v, ni, ok := parseWSJSONInt64(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			v, err := strconv.Atoi(string(data[i:end]))
-			if err != nil {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			out.MaxWidth = v
-			i = end
+			out.MaxWidth, i = int(v), ni
 		case "maxHeight":
-			end, ok := scanWSJSONValue(data, i)
+			v, ni, ok := parseWSJSONInt64(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			v, err := strconv.Atoi(string(data[i:end]))
-			if err != nil {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			out.MaxHeight = v
-			i = end
+			out.MaxHeight, i = int(v), ni
 		case "droppedFrames":
-			end, ok := scanWSJSONValue(data, i)
+			v, ni, ok := parseWSJSONInt64(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			v, err := strconv.Atoi(string(data[i:end]))
-			if err != nil {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			out.DroppedFrames = v
-			i = end
+			out.DroppedFrames, i = int(v), ni
 		case "queueDepth":
-			end, ok := scanWSJSONValue(data, i)
+			v, ni, ok := parseWSJSONInt64(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			v, err := strconv.Atoi(string(data[i:end]))
-			if err != nil {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			out.QueueDepth = v
-			i = end
+			out.QueueDepth, i = int(v), ni
 		case "rttMs":
-			end, ok := scanWSJSONValue(data, i)
+			v, ni, ok := parseWSJSONFloat64(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			v, err := strconv.ParseFloat(string(data[i:end]), 64)
-			if err != nil {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			out.RTTMs = v
-			i = end
+			out.RTTMs, i = v, ni
 		case "decodeMs":
-			end, ok := scanWSJSONValue(data, i)
+			v, ni, ok := parseWSJSONFloat64(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			v, err := strconv.ParseFloat(string(data[i:end]), 64)
-			if err != nil {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			out.DecodeMs = v
-			i = end
+			out.DecodeMs, i = v, ni
 		case "decodedFps":
-			end, ok := scanWSJSONValue(data, i)
+			v, ni, ok := parseWSJSONFloat64(data, i)
 			if !ok {
 				var msg videoClientMsg
 				return msg, json.Unmarshal(data, &msg)
 			}
-			v, err := strconv.ParseFloat(string(data[i:end]), 64)
-			if err != nil {
-				var msg videoClientMsg
-				return msg, json.Unmarshal(data, &msg)
-			}
-			out.DecodedFPS = v
-			i = end
+			out.DecodedFPS, i = v, ni
 		default:
 			end, ok := scanWSJSONValue(data, i)
 			if !ok {
@@ -521,7 +498,6 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	pw := newNodePriorityWSWriter(conn, nodeDesktopVideoWriteTimeout)
-	writeJSONMsg := func(v any) error { return pw.writeJSON(ctx, v) }
 	writeBinaryMsg := func(sctx context.Context, payload []byte) (time.Duration, error) {
 		return pw.writeBinary(sctx, payload)
 	}
@@ -533,7 +509,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 		if eng, err = a.desktopPool().ForSlot(req.Slot); err != nil {
 			code := nodeDesktopErrorCode(err)
 			code = cmp.Or(code, "unsupported_slot")
-			_ = writeJSONMsg(map[string]any{"type": "error", "code": code, "error": err.Error(), "retryable": false})
+			_ = pw.writeRawText(ctx, marshalVideoErrorMsg(code, err.Error(), false))
 			_ = conn.Close(websocket.StatusUnsupportedData, code)
 			return
 		}
@@ -695,7 +671,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 			} else if !strings.HasPrefix(backend, "node/") {
 				backend = "node/" + backend
 			}
-			return writeJSONMsg(map[string]any{"type": "video_ready", "streamEpoch": ep, "codec": c, "preset": preset, "fps": fps, "bitrateKbps": qos.CurrentBitrateKbps(), "backend": backend, "transportClass": string(transportClass)})
+			return pw.writeRawText(ctx, marshalVideoReadyMsg(ep, c, preset, fps, qos.CurrentBitrateKbps(), backend, string(transportClass)))
 		}
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
 			qos.SetSourceMaxDim(max(meta.Width, meta.Height))
@@ -790,7 +766,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 		if subErr != nil {
 			code := nodeDesktopErrorCode(subErr)
 			a.emitDiag("error", "desktop", "video tunnel capture error", map[string]string{"streamId": streamID, "code": code, "codec": reqCodec, "preset": preset, "err": subErr.Error()})
-			_ = writeJSONMsg(map[string]any{"type": "error", "code": code, "error": subErr.Error(), "retryable": code != "screen_recording_denied"})
+			_ = pw.writeRawText(ctx, marshalVideoErrorMsg(code, subErr.Error(), code != "screen_recording_denied"))
 			closeStatus := websocket.StatusInternalError
 			if code == "screen_recording_denied" {
 				closeStatus = websocket.StatusPolicyViolation

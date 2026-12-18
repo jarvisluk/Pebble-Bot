@@ -48,7 +48,9 @@ func buildAlertDedupKey(kind, collapseID, botID, target string, alert APSAlert) 
 		}
 		h.Sum(sum[:0])
 	}
-	return hex.EncodeToString(sum[:12])
+	var hexBuf [24]byte
+	hex.Encode(hexBuf[:], sum[:12])
+	return string(hexBuf[:])
 }
 func (m *Manager) handleTakeover(payload any) {
 	var p struct {

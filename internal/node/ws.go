@@ -2,6 +2,7 @@ package node
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 )
 
 const wsReadLimitBytes, wsHelloTimeout, wsWriteTimeout, wsKeepalivePeriod, maxPendingPromptFramesPerNode, pendingPromptGraceBuffer = 16 << 20, 10 * time.Second, 5 * time.Second, 20 * time.Second, 64, 15 * time.Second
@@ -910,6 +912,52 @@ func parseWSJSONInt64(data []byte, i int) (int64, int, bool) {
 	return int64(v), i, true
 }
 
+func parseWSJSONFloat64(data []byte, i int) (float64, int, bool) {
+	if i >= len(data) {
+		return 0, i, false
+	}
+	start := i
+	if data[i] == '-' {
+		i++
+		if i >= len(data) {
+			return 0, start, false
+		}
+	}
+	if data[i] < '0' || data[i] > '9' {
+		return 0, start, false
+	}
+	for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+		i++
+	}
+	if i < len(data) && data[i] == '.' {
+		i++
+		if i >= len(data) || data[i] < '0' || data[i] > '9' {
+			return 0, start, false
+		}
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(data) && (data[i] == 'e' || data[i] == 'E') {
+		i++
+		if i < len(data) && (data[i] == '+' || data[i] == '-') {
+			i++
+		}
+		if i >= len(data) || data[i] < '0' || data[i] > '9' {
+			return 0, start, false
+		}
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+	}
+	b := data[start:i]
+	v, err := strconv.ParseFloat(unsafe.String(unsafe.SliceData(b), len(b)), 64)
+	if err != nil {
+		return 0, start, false
+	}
+	return v, i, true
+}
+
 func parseWSJSONBool(data []byte, i int) (bool, int, bool) {
 	if i+4 <= len(data) && data[i] == 't' && data[i+1] == 'r' && data[i+2] == 'u' && data[i+3] == 'e' {
 		return true, i + 4, true
@@ -1043,6 +1091,501 @@ func unmarshalWSPingPayload(data []byte) (WSPingPayload, error) {
 			return out, nil
 		}
 		var dst WSPingPayload
+		return dst, json.Unmarshal(data, &dst)
+	}
+}
+
+func internDesktopInputKind(b []byte) string {
+	switch string(b) {
+	case "move":
+		return "move"
+	case "mouse_move":
+		return "mouse_move"
+	case "down":
+		return "down"
+	case "up":
+		return "up"
+	case "mouse_down":
+		return "mouse_down"
+	case "mouse_up":
+		return "mouse_up"
+	case "click":
+		return "click"
+	case "double_click":
+		return "double_click"
+	case "scroll":
+		return "scroll"
+	case "key_down":
+		return "key_down"
+	case "key_up":
+		return "key_up"
+	case "key":
+		return "key"
+	case "type":
+		return "type"
+	case "drag":
+		return "drag"
+	case "gesture":
+		return "gesture"
+	default:
+		return string(b)
+	}
+}
+
+func internDesktopButton(b []byte) string {
+	switch string(b) {
+	case "left":
+		return "left"
+	case "right":
+		return "right"
+	case "middle":
+		return "middle"
+	default:
+		return string(b)
+	}
+}
+
+func parseWSDesktopUnifiedInput(data []byte, i int) (desktop.UnifiedInput, int, bool) {
+	var ev desktop.UnifiedInput
+	i = skipWSJSONSpace(data, i)
+	if i >= len(data) || data[i] != '{' {
+		return ev, i, false
+	}
+	i = skipWSJSONSpace(data, i+1)
+	if i < len(data) && data[i] == '}' {
+		return ev, i + 1, true
+	}
+	for {
+		key, nextI, ok := parseWSJSONSimpleString(data, i)
+		if !ok {
+			return ev, i, false
+		}
+		i = skipWSJSONSpace(data, nextI)
+		if i >= len(data) || data[i] != ':' {
+			return ev, i, false
+		}
+		i = skipWSJSONSpace(data, i+1)
+		switch string(key) {
+		case "kind":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Kind, i = internDesktopInputKind(val), ni
+		case "x":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.X, i = &v, ni
+		case "y":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Y, i = &v, ni
+		case "nx":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.NX, i = &v, ni
+		case "ny":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.NY, i = &v, ni
+		case "fromX":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.FromX, i = &v, ni
+		case "fromY":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.FromY, i = &v, ni
+		case "fromNX":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.FromNX, i = &v, ni
+		case "fromNY":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.FromNY, i = &v, ni
+		case "toX":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.ToX, i = &v, ni
+		case "toY":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.ToY, i = &v, ni
+		case "toNX":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.ToNX, i = &v, ni
+		case "toNY":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.ToNY, i = &v, ni
+		case "button":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Button, i = internDesktopButton(val), ni
+		case "buttons":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok || v < 0 || v > math.MaxUint8 {
+				return ev, i, false
+			}
+			ev.Buttons, i = uint8(v), ni
+		case "buttonsSet":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.ButtonsSet, i = b, ni
+		case "clickCount":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.ClickCount, i = int(v), ni
+		case "dx":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.DX, i = v, ni
+		case "dy":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.DY, i = v, ni
+		case "deltaX":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.DeltaX, i = v, ni
+		case "deltaY":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.DeltaY, i = v, ni
+		case "scrollUnit":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			switch string(val) {
+			case "pixel":
+				ev.ScrollUnit = "pixel"
+			case "line":
+				ev.ScrollUnit = "line"
+			default:
+				ev.ScrollUnit = string(val)
+			}
+			i = ni
+		case "relative":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Relative, i = b, ni
+		case "gesture":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Gesture, i = string(val), ni
+		case "scale":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Scale, i = v, ni
+		case "rotation":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Rotation, i = v, ni
+		case "pressure":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Pressure, i = v, ni
+		case "tiltX":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.TiltX, i = v, ni
+		case "tiltY":
+			v, ni, ok := parseWSJSONFloat64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.TiltY, i = v, ni
+		case "pointerType":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			switch string(val) {
+			case "mouse":
+				ev.PointerType = "mouse"
+			case "touch":
+				ev.PointerType = "touch"
+			case "pen":
+				ev.PointerType = "pen"
+			default:
+				ev.PointerType = string(val)
+			}
+			i = ni
+		case "key":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Key, i = string(val), ni
+		case "code":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Code, i = string(val), ni
+		case "shift":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Shift, i = b, ni
+		case "ctrl":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Ctrl, i = b, ni
+		case "alt":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Alt, i = b, ni
+		case "meta":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Meta, i = b, ni
+		case "text":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.Text, i = string(val), ni
+		case "windowId":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.WindowID, i = string(val), ni
+		case "app":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.App, i = string(val), ni
+		case "modifiers":
+			return ev, i, false
+		default:
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			i = end
+		}
+		i = skipWSJSONSpace(data, i)
+		if i >= len(data) {
+			return ev, i, false
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' {
+			return ev, i + 1, true
+		}
+		return ev, i, false
+	}
+}
+
+func unmarshalDesktopFastInputFrame(data []byte) (DesktopFastInputFrame, error) {
+	i := skipWSJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var dst DesktopFastInputFrame
+		return dst, json.Unmarshal(data, &dst)
+	}
+	i = skipWSJSONSpace(data, i+1)
+	var out DesktopFastInputFrame
+	if i < len(data) && data[i] == '}' {
+		if skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst DesktopFastInputFrame
+		return dst, json.Unmarshal(data, &dst)
+	}
+	for {
+		key, nextI, ok := parseWSJSONSimpleString(data, i)
+		if !ok {
+			var dst DesktopFastInputFrame
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, nextI)
+		if i >= len(data) || data[i] != ':' {
+			var dst DesktopFastInputFrame
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, i+1)
+		switch string(key) {
+		case "slot":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst DesktopFastInputFrame
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Slot, i = string(val), ni
+		case "event":
+			ev, ni, ok := parseWSDesktopUnifiedInput(data, i)
+			if !ok {
+				var dst DesktopFastInputFrame
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Event, i = ev, ni
+		default:
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var dst DesktopFastInputFrame
+				return dst, json.Unmarshal(data, &dst)
+			}
+			i = end
+		}
+		i = skipWSJSONSpace(data, i)
+		if i >= len(data) {
+			var dst DesktopFastInputFrame
+			return dst, json.Unmarshal(data, &dst)
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst DesktopFastInputFrame
+		return dst, json.Unmarshal(data, &dst)
+	}
+}
+
+func unmarshalCommand(data []byte) (Command, error) {
+	i := skipWSJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var dst Command
+		return dst, json.Unmarshal(data, &dst)
+	}
+	i = skipWSJSONSpace(data, i+1)
+	var out Command
+	if i < len(data) && data[i] == '}' {
+		if skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst Command
+		return dst, json.Unmarshal(data, &dst)
+	}
+	for {
+		key, nextI, ok := parseWSJSONSimpleString(data, i)
+		if !ok {
+			var dst Command
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, nextI)
+		if i >= len(data) || data[i] != ':' {
+			var dst Command
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, i+1)
+		switch string(key) {
+		case "callId":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Command
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.CallID, i = string(val), ni
+		case "action":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Command
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Action, i = string(val), ni
+		case "args":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var dst Command
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Args, i = json.RawMessage(data[i:end:end]), end
+		case "timeoutSec":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok {
+				var dst Command
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.TimeoutSec, i = int(v), ni
+		default:
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var dst Command
+				return dst, json.Unmarshal(data, &dst)
+			}
+			i = end
+		}
+		i = skipWSJSONSpace(data, i)
+		if i >= len(data) {
+			var dst Command
+			return dst, json.Unmarshal(data, &dst)
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst Command
 		return dst, json.Unmarshal(data, &dst)
 	}
 }

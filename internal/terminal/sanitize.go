@@ -2,8 +2,11 @@ package terminal
 
 import (
 	"bytes"
+	"encoding/binary"
+	"math/bits"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // stripANSISequences removes OSC, DCS/SOS/PM/APC, CSI, and single-byte ESC
@@ -472,15 +475,29 @@ func applyBackspaces(line string) string {
 	if strings.IndexByte(line, '\b') < 0 && strings.IndexByte(line, 0x7f) < 0 {
 		return line
 	}
-	runes := make([]rune, 0, len(line))
-	for _, r := range line {
-		if r == '\b' || r == 0x7f {
-			zzIf(len(runes) > 0, func() { runes = runes[:len(runes)-1] })
+	var stackBuf [256]byte
+	var buf []byte
+	if len(line) <= len(stackBuf) {
+		buf = stackBuf[:0]
+	} else {
+		buf = make([]byte, 0, len(line))
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c == '\b' || c == 0x7f {
+			if n := len(buf); n > 0 {
+				if buf[n-1] < utf8.RuneSelf {
+					buf = buf[:n-1]
+				} else {
+					_, sz := utf8.DecodeLastRune(buf)
+					buf = buf[:n-sz]
+				}
+			}
 			continue
 		}
-		runes = append(runes, r)
+		buf = append(buf, c)
 	}
-	return string(runes)
+	return string(buf)
 }
 
 func stripControlChars(line string) string {
@@ -564,27 +581,48 @@ func isBearerTokenByte(c byte) bool {
 }
 
 // redactBearerTokensFast matches bearerTokenRe: (?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}
-// with zero allocations when no bearer token is present.
+// using a SWAR 8-byte case-insensitive scan with zero allocations when no bearer token is present.
 func redactBearerTokensFast(s string) string {
 	n := len(s)
 	if n < 19 { // len("bearer ") + 12
 		return s
 	}
+	limit := n - 19
+	sb := unsafe.Slice(unsafe.StringData(s), n)
 	var b strings.Builder
 	lastCopied := 0
-	for i := 0; i <= n-19; i++ {
-		c := s[i]
-		if c != 'b' && c != 'B' {
-			continue
+	for i := 0; i <= limit; {
+		// SWAR scan 8 bytes at a time for ASCII 'b' or 'B'.
+		if i+8 <= limit+1 {
+			w := binary.LittleEndian.Uint64(sb[i:]) | 0x2020202020202020
+			x := w ^ 0x6262626262626262
+			m := (x - 0x0101010101010101) &^ x & 0x8080808080808080
+			if m == 0 {
+				i += 8
+				continue
+			}
+			i += bits.TrailingZeros64(m) >> 3
+			if i > limit {
+				break
+			}
+		} else {
+			c := s[i]
+			if c != 'b' && c != 'B' {
+				i++
+				continue
+			}
 		}
 		if i > 0 && isASCIIWordByte(s[i-1]) {
+			i++
 			continue
 		}
 		if !equalASCIIFold(s[i:i+6], "bearer") {
+			i++
 			continue
 		}
 		j := i + 6
 		if j >= n || !isRegexSpaceByte(s[j]) {
+			i++
 			continue
 		}
 		for j < n && isRegexSpaceByte(s[j]) {
@@ -595,6 +633,7 @@ func redactBearerTokensFast(s string) string {
 			j++
 		}
 		if j-tokStart < 12 {
+			i++
 			continue
 		}
 		if b.Len() == 0 {
@@ -603,7 +642,7 @@ func redactBearerTokensFast(s string) string {
 		b.WriteString(s[lastCopied:tokStart])
 		b.WriteString("[REDACTED]")
 		lastCopied = j
-		i = j - 1
+		i = j
 	}
 	if lastCopied == 0 {
 		return s

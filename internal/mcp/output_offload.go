@@ -79,6 +79,20 @@ func maybeOffloadToolOutput(toolName, output, workspaceDir string, thresholdByte
 }
 
 func sanitizeOffloadToolName(name string) string {
+	if name == "" {
+		return "tool"
+	}
+	clean := true
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return name
+	}
 	var b strings.Builder
 	b.Grow(len(name))
 	for i := 0; i < len(name); i++ {
@@ -88,9 +102,6 @@ func sanitizeOffloadToolName(name string) string {
 		} else {
 			b.WriteByte('_')
 		}
-	}
-	if b.Len() == 0 {
-		return "tool"
 	}
 	return b.String()
 }

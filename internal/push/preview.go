@@ -349,14 +349,22 @@ func stripMDListPrefix(s string) string {
 }
 
 func findNextFence(s string, from int) int {
-	n := len(s)
-	for i := from; i+2 < n; i++ {
-		if (s[i] == '`' && s[i+1] == '`' && s[i+2] == '`') ||
-			(s[i] == '~' && s[i+1] == '~' && s[i+2] == '~') {
-			return i
-		}
+	if from+2 >= len(s) {
+		return -1
 	}
-	return -1
+	sub := s[from:]
+	idxTick := strings.Index(sub, "```")
+	idxTilde := strings.Index(sub, "~~~")
+	switch {
+	case idxTick < 0 && idxTilde < 0:
+		return -1
+	case idxTick < 0:
+		return from + idxTilde
+	case idxTilde < 0 || idxTick < idxTilde:
+		return from + idxTick
+	default:
+		return from + idxTilde
+	}
 }
 
 // stripMDFences matches (?s)(?:```|~~~)[^\n]*\n?.*?(?:```|~~~) -> " [Code] ".
@@ -951,22 +959,39 @@ func stripMDDelimStarOrUnder(s string, count int) string {
 	if n < minLen {
 		return s
 	}
+	var starTok, underTok string
+	switch count {
+	case 3:
+		starTok, underTok = "***", "___"
+	case 2:
+		starTok, underTok = "**", "__"
+	default:
+		starTok, underTok = strings.Repeat("*", count), strings.Repeat("_", count)
+	}
 	var b strings.Builder
 	last := 0
-	for i := 0; i <= n-minLen; i++ {
-		ch := s[i]
-		if ch != '*' && ch != '_' {
-			continue
+	for i := 0; i <= n-minLen; {
+		sub := s[i:]
+		pStar := strings.Index(sub, starTok)
+		pUnder := strings.Index(sub, underTok)
+		var rel int
+		var ch byte
+		switch {
+		case pStar < 0 && pUnder < 0:
+			rel = -1
+		case pStar < 0:
+			rel, ch = pUnder, '_'
+		case pUnder < 0 || pStar < pUnder:
+			rel, ch = pStar, '*'
+		default:
+			rel, ch = pUnder, '_'
 		}
-		ok := true
-		for k := 1; k < count; k++ {
-			if s[i+k] != ch {
-				ok = false
-				break
-			}
+		if rel < 0 {
+			break
 		}
-		if !ok {
-			continue
+		i += rel
+		if i > n-minLen {
+			break
 		}
 		innerStart := i + count
 		j := innerStart
@@ -988,9 +1013,11 @@ func stripMDDelimStarOrUnder(s string, count int) string {
 				b.WriteString(s[last:i])
 				b.WriteString(s[innerStart:j])
 				last = j + count
-				i = last - 1
+				i = last
+				continue
 			}
 		}
+		i++
 	}
 	if last == 0 {
 		return s
@@ -1256,8 +1283,10 @@ func stripMarkdownForPreview(s string) string {
 	if strings.IndexByte(s, '`') >= 0 {
 		s = stripMDInlineCode(s)
 	}
-	if strings.Contains(s, "**") || strings.Contains(s, "__") {
+	if strings.Contains(s, "***") || strings.Contains(s, "___") {
 		s = stripMDDelimStarOrUnder(s, 3)
+	}
+	if strings.Contains(s, "**") || strings.Contains(s, "__") {
 		s = stripMDDelimStarOrUnder(s, 2)
 	}
 	if strings.Contains(s, "~~") {

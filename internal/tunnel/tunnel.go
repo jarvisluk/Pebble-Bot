@@ -470,8 +470,32 @@ func ServeForward(ctx context.Context, ln net.Listener, dial func(context.Contex
 		}()
 	}
 }
+func isCleanURLWithoutFragment(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	seenColon := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c <= 0x20 || c >= 0x7f || c == '#' || c == '\\' {
+			return false
+		}
+		if !seenColon {
+			if c == ':' {
+				seenColon = true
+			} else if c >= 'A' && c <= 'Z' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func ExtractTokenFromLink(raw string) (cleanLink, token string) {
 	raw = strings.TrimSpace(raw)
+	if strings.IndexByte(raw, '#') < 0 && isCleanURLWithoutFragment(raw) {
+		return raw, ""
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return raw, ""

@@ -461,10 +461,20 @@ func appendCDPMapParams(dst []byte, m map[string]any) ([]byte, bool) {
 	return append(dst, '}'), true
 }
 
-func marshalCDPRequest(id int64, method string, params any) ([]byte, error) {
+var cdpReqBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 256)
+		return &b
+	},
+}
+
+func marshalCDPRequestInto(dst []byte, id int64, method string, params any) ([]byte, error) {
 	if isSafeCDPJSONStringASCII(method) {
 		if params == nil {
-			buf := make([]byte, 0, 32+len(method))
+			buf := dst[:0]
+			if cap(buf) < 32+len(method) {
+				buf = make([]byte, 0, 32+len(method))
+			}
 			buf = append(buf, `{"id":`...)
 			buf = strconv.AppendInt(buf, id, 10)
 			buf = append(buf, `,"method":"`...)
@@ -477,7 +487,11 @@ func marshalCDPRequest(id int64, method string, params any) ([]byte, error) {
 				// encoding/json emits "params":null when a typed nil map is wrapped in any with omitempty.
 				return json.Marshal(cdpRequest{ID: id, Method: method, Params: params})
 			}
-			buf := make([]byte, 0, 64+len(method)+len(m)*24)
+			need := 64 + len(method) + len(m)*24
+			buf := dst[:0]
+			if cap(buf) < need {
+				buf = make([]byte, 0, need)
+			}
 			buf = append(buf, `{"id":`...)
 			buf = strconv.AppendInt(buf, id, 10)
 			buf = append(buf, `,"method":"`...)
@@ -489,6 +503,10 @@ func marshalCDPRequest(id int64, method string, params any) ([]byte, error) {
 		}
 	}
 	return json.Marshal(cdpRequest{ID: id, Method: method, Params: params})
+}
+
+func marshalCDPRequest(id int64, method string, params any) ([]byte, error) {
+	return marshalCDPRequestInto(nil, id, method, params)
 }
 
 var cdpRespChanPool = sync.Pool{
@@ -605,18 +623,28 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 	}
 	c.pending[id] = ch
 	c.mu.Unlock()
-	payload, err := marshalCDPRequest(id, method, params)
+	bp := cdpReqBufPool.Get().(*[]byte)
+	payload, err := marshalCDPRequestInto(*bp, id, method, params)
 	if err != nil {
+		if cap(*bp) <= 16<<10 {
+			*bp = (*bp)[:0]
+			cdpReqBufPool.Put(bp)
+		}
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return err
 	}
-	if err := c.conn.Write(ctx, websocket.MessageText, payload); err != nil {
+	werr := c.conn.Write(ctx, websocket.MessageText, payload)
+	if cap(payload) <= 16<<10 {
+		*bp = payload[:0]
+		cdpReqBufPool.Put(bp)
+	}
+	if werr != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return fmt.Errorf("cdp write %s: %w", method, err)
+		return fmt.Errorf("cdp write %s: %w", method, werr)
 	}
 	select {
 	case <-ctx.Done():

@@ -77,8 +77,16 @@ func appendRecentTool(list []string, tool string) []string {
 	if t == "" || len(list) > 0 && list[len(list)-1] == t {
 		return list
 	}
-	if list = append(list, t); len(list) > maxRecentTools {
-		list = append([]string(nil), list[len(list)-maxRecentTools:]...)
+	if len(list) == maxRecentTools {
+		copy(list, list[1:])
+		list[maxRecentTools-1] = t
+		return list
+	}
+	list = append(list, t)
+	if len(list) > maxRecentTools {
+		n := copy(list, list[len(list)-maxRecentTools:])
+		clear(list[n:])
+		list = list[:n]
 	}
 	return list
 }
