@@ -130,7 +130,7 @@ func TestTerminalRunWSPassiveSyncHandbackAndAuth(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	tbFailIf(t, !strings.Contains(handbackPrompt, "HANDBACK_STEP_OK"), "expected handback prompt to contain HANDBACK_STEP_OK, got %q", handbackPrompt)
-	scopedSlate, scopedOther := h.GetOrIssueBotToken("slate"), h.GetOrIssueBotToken("other")
+	scopedSlate, scopedOther := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "slate"}), h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "other"})
 	rListOwn := doReq(http.MethodGet, "/api/bots/slate/terminals", scopedSlate, "")
 	tbFailIf(t, rListOwn.StatusCode != http.StatusOK, "scoped own list status = %d", rListOwn.StatusCode)
 	rListOwn.Body.Close()

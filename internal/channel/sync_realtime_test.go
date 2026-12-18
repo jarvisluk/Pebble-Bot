@@ -141,7 +141,7 @@ func TestFastPeerSyncPinnedBotsAndRealtimeMessages(t *testing.T) {
 	tbFailIf(t, alphaPreview == nil || alphaPreview.Text != "reply:hello from mac", "unexpected alpha lastMessage preview: %+v", alphaPreview)
 	tbMust(t, tbDrop1(hubB.Store().AppendMessage(state.ChatMessage{ID: "msg-private-beta", BotID: "beta", Role: "assistant", From: "beta", Text: "top secret beta preview", OriginHost: hubB.HostID(), CreatedAt: time.Now().UTC().Format(state.FixedWidthUTCFormat)})))
 	hubB.InvalidateBotStatusCache("beta")
-	alphaScopedTok := hubB.GetOrIssueBotToken("alpha")
+	alphaScopedTok := hubB.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha"})
 	scopedReq, _ := http.NewRequest(http.MethodGet, tsB.URL+"/api/bots", nil)
 	scopedReq.Header.Set("Authorization", "Bearer "+alphaScopedTok)
 	scopedResp := tbVal(http.DefaultClient.Do(scopedReq))(t, "scoped GET /api/bots: %v")

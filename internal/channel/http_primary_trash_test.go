@@ -54,10 +54,20 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 		mux.ServeHTTP(rec, req)
 		return rec
 	}
-	nonPrimaryTok, idlePrimaryTok, activePrimaryTok, subTaskPrimaryTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "worker"}), h.GetOrIssueBotToken("assistant"), h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "assistant", CanManageBots: true}), h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "assistant", TaskID: "tsk_1", CanManageBots: true})
+	nonPrimaryTok, chiefTok, subTaskPrimaryTok := h.GetOrIssueBotToken("worker"), h.GetOrIssueBotToken("assistant"), h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "assistant", TaskID: "tsk_1", IsChief: true})
+	// Non-Chief bot and Chief sub-task remain strictly least-privileged (403 on settings, create, trash).
 	for _, tc := range []struct {
 		name, tok string
-	}{{"non-primary", nonPrimaryTok}, {"idle-primary", idlePrimaryTok}, {"subtask-primary", subTaskPrimaryTok}} {
+	}{{"non-primary", nonPrimaryTok}, {"subtask-primary", subTaskPrimaryTok}} {
+		if rec := doReq(http.MethodGet, "/api/settings", tc.tok, ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s GET /api/settings = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
+		}
+		if rec := doReq(http.MethodPatch, "/api/settings", tc.tok, `{"defaultRunningSendMode":"queue"}`); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s PATCH /api/settings = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
+		}
+		if rec := doReq(http.MethodPut, "/api/settings", tc.tok, `{"primaryBotId":"worker"}`); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s PUT /api/settings = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
+		}
 		if rec := doReq(http.MethodPost, "/api/bots", tc.tok, `{"id":"blocked","name":"Blocked","harness":"opencode"}`); rec.Code != http.StatusForbidden {
 			t.Fatalf("%s POST /api/bots = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
 		}
@@ -65,16 +75,21 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 			t.Fatalf("%s GET /api/bots/trash = %d %s, want 403", tc.name, recTrash.Code, recTrash.Body.String())
 		}
 	}
-	if rec := doReq(http.MethodPut, "/api/settings", activePrimaryTok, `{"primaryBotId":"worker"}`); rec.Code != http.StatusForbidden {
-		t.Fatalf("primary bot PUT /api/settings = %d %s, want 403", rec.Code, rec.Body.String())
+	// Chief / Primary bot token has admin-equivalent permissions on /api/settings (GET/PATCH/PUT) and bot management.
+	if rec := doReq(http.MethodGet, "/api/settings", chiefTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("chief GET /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPost, "/api/bots", activePrimaryTok, `{"id":"forge","name":"Forge","tag":"Dev","harness":"opencode"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("primary bot POST /api/bots = %d %s, want 201", rec.Code, rec.Body.String())
+	if rec := doReq(http.MethodPatch, "/api/settings", chiefTok, `{"defaultRunningSendMode":"queue"}`); rec.Code != http.StatusOK {
+		t.Fatalf("chief PATCH /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPost, "/api/bots", activePrimaryTok, `{"id":"esc","name":"Esc","harness":"opencode","coordinatorCanApprove":true}`); rec.Code != http.StatusForbidden {
-		t.Fatalf("primary bot escalating coordinatorCanApprove = %d %s, want 403", rec.Code, rec.Body.String())
+	if rec := doReq(http.MethodPost, "/api/bots", chiefTok, `{"id":"forge","name":"Forge","tag":"Dev","harness":"opencode","coordinatorCanApprove":true}`); rec.Code != http.StatusCreated {
+		t.Fatalf("chief POST /api/bots = %d %s, want 201", rec.Code, rec.Body.String())
 	}
-	// Cross-bot PATCH by primary bot requires human approval; reject -> 403, allow_once -> 200.
+	// Chief can update bots directly without cross-bot approval card.
+	if rec := doReq(http.MethodPatch, "/api/bots/forge", chiefTok, `{"description":"Builds Pebble"}`); rec.Code != http.StatusOK {
+		t.Fatalf("chief PATCH /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	// Non-primary bot can update itself without approval, and still requires human approval to update another non-private bot.
 	doReqWithApproval := func(method, path, tok, body, callerBotID, wantPrefix, decision string) (*httptest.ResponseRecorder, hub.PendingApproval) {
 		aprCh := make(chan hub.PendingApproval, 1)
 		go func() {
@@ -83,71 +98,62 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 		rec := doReq(method, path, tok, body)
 		return rec, <-aprCh
 	}
-	if rec, _ := doReqWithApproval(http.MethodPatch, "/api/bots/forge", activePrimaryTok, `{"description":"Denied"}`, "assistant", "cross_bot:update_bot:forge", "reject"); rec.Code != http.StatusForbidden {
-		t.Fatalf("rejected primary bot PATCH /api/bots/forge = %d %s, want 403", rec.Code, rec.Body.String())
-	}
-	if rec, _ := doReqWithApproval(http.MethodPatch, "/api/bots/forge", activePrimaryTok, `{"description":"Builds Pebble"}`, "assistant", "cross_bot:update_bot:forge", "allow_once"); rec.Code != http.StatusOK {
-		t.Fatalf("approved primary bot PATCH /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
-	}
-	// Non-primary bot can update itself without approval, and can request approval to update another non-private bot.
 	if rec := doReq(http.MethodPatch, "/api/bots/worker", nonPrimaryTok, `{"description":"Self updated"}`); rec.Code != http.StatusOK {
 		t.Fatalf("non-primary self PATCH /api/bots/worker = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	if rec, _ := doReqWithApproval(http.MethodPatch, "/api/bots/forge", nonPrimaryTok, `{"description":"Worker approved"}`, "worker", "cross_bot:update_bot:forge", "allow_once"); rec.Code != http.StatusOK {
 		t.Fatalf("approved non-primary PATCH /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPatch, "/api/bots/secret", activePrimaryTok, `{"privateSessions":false}`); rec.Code != http.StatusForbidden {
-		t.Fatalf("primary bot PATCH private bot = %d %s, want 403", rec.Code, rec.Body.String())
+	if rec := doReq(http.MethodPatch, "/api/bots/secret", nonPrimaryTok, `{"privateSessions":false}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-primary PATCH private bot = %d %s, want 403", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodDelete, "/api/bots/secret", activePrimaryTok, ""); rec.Code != http.StatusForbidden {
-		t.Fatalf("primary bot DELETE private bot = %d %s, want 403", rec.Code, rec.Body.String())
+	// Primary bot self-deletion remains protected (400 cannot_delete_primary_bot).
+	if rec := doReq(http.MethodDelete, "/api/bots/assistant", chiefTok, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("chief DELETE self = %d %s, want 400", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodDelete, "/api/bots/assistant", activePrimaryTok, ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("primary bot DELETE self = %d %s, want 400", rec.Code, rec.Body.String())
+	// Chief can delete, list trash, restore, and purge directly; audit DeletedBy records bot:assistant.
+	if rec := doReq(http.MethodDelete, "/api/bots/forge", chiefTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("chief DELETE /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if rec, apr := doReqWithApproval(http.MethodDelete, "/api/bots/forge", activePrimaryTok, "", "assistant", "cross_bot:delete_bot:forge", "allow_once"); rec.Code != http.StatusOK {
-		t.Fatalf("approved primary bot DELETE /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
-	} else {
-		for _, opt := range apr.Options {
-			if opt.Kind == "allow_always" {
-				t.Fatalf("delete_bot approval should not offer allow_always, got options=%+v", apr.Options)
-			}
+	if rec := doReq(http.MethodDelete, "/api/bots/secret", chiefTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("chief DELETE /api/bots/secret = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	recTrashChief := doReq(http.MethodGet, "/api/bots/trash", chiefTok, "")
+	tbLazyF(t, recTrashChief.Code != http.StatusOK, "chief GET /api/bots/trash = %d %s", func() []any { return []any{recTrashChief.Code, recTrashChief.Body.String()} })
+	var chiefTrashResp struct {
+		Bots []hub.TrashedBotSummary `json:"bots"`
+	}
+	tbMust(t, json.Unmarshal(recTrashChief.Body.Bytes(), &chiefTrashResp))
+	tbLazyF(t, len(chiefTrashResp.Bots) != 2, "expected chief trash list to include both forge and secret, got %+v", func() []any { return []any{chiefTrashResp.Bots} })
+	foundForgeDeletedBy := false
+	for _, b := range chiefTrashResp.Bots {
+		if b.ID == "forge" && b.DeletedBy == "bot:assistant" {
+			foundForgeDeletedBy = true
 		}
 	}
-	if rec := doReq(http.MethodDelete, "/api/bots/secret", adminTok, ""); rec.Code != http.StatusOK {
-		t.Fatalf("admin DELETE /api/bots/secret = %d %s, want 200", rec.Code, rec.Body.String())
+	tbFailIf(t, !foundForgeDeletedBy, "expected forge DeletedBy=bot:assistant, got %+v", chiefTrashResp.Bots)
+	if rec := doReq(http.MethodPost, "/api/bots/trash/forge/restore", chiefTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("chief restore forge = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	recTrashPrimary := doReq(http.MethodGet, "/api/bots/trash", activePrimaryTok, "")
-	tbLazyF(t, recTrashPrimary.Code != http.StatusOK, "primary GET /api/bots/trash = %d %s", func() []any { return []any{recTrashPrimary.Code, recTrashPrimary.Body.String()} })
-	var primaryTrashResp struct {
-		Bots []hub.TrashedBotSummary `json:"bots"`
+	if rec := doReq(http.MethodDelete, "/api/bots/trash/secret", chiefTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("chief permanent purge secret = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	tbMust(t, json.Unmarshal(recTrashPrimary.Body.Bytes(), &primaryTrashResp))
-	tbLazyF(t, len(primaryTrashResp.Bots) != 1 || primaryTrashResp.Bots[0].ID != "forge" || primaryTrashResp.Bots[0].DeletedBy != "bot:assistant", "expected primary trash list to show only non-private forge, got %+v", func() []any { return []any{primaryTrashResp.Bots} })
-	if rec := doReq(http.MethodPost, "/api/bots/trash/secret/restore", activePrimaryTok, ""); rec.Code != http.StatusForbidden {
-		t.Fatalf("primary restore private bot = %d %s, want 403", rec.Code, rec.Body.String())
+	// Raw vault plaintext reveal remains owner-only (403 vault_forbidden even for Chief).
+	if rec := doReq(http.MethodPost, "/api/vault/items/any-id/reveal", chiefTok, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("chief POST /api/vault/items/any-id/reveal = %d %s, want 403", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodDelete, "/api/bots/trash/forge", activePrimaryTok, ""); rec.Code != http.StatusForbidden {
-		t.Fatalf("primary permanent purge = %d %s, want 403", rec.Code, rec.Body.String())
-	}
-	if rec, _ := doReqWithApproval(http.MethodPost, "/api/bots/trash/forge/restore", activePrimaryTok, "", "assistant", "cross_bot:restore_bot:forge", "allow_once"); rec.Code != http.StatusOK {
-		t.Fatalf("approved primary restore forge = %d %s, want 200", rec.Code, rec.Body.String())
-	}
-	recTrashAdmin := doReq(http.MethodGet, "/api/bots/trash", adminTok, "")
-	tbLazyF(t, recTrashAdmin.Code != http.StatusOK, "admin GET /api/bots/trash = %d %s", func() []any { return []any{recTrashAdmin.Code, recTrashAdmin.Body.String()} })
-	var adminTrashResp struct {
-		Bots []hub.TrashedBotSummary `json:"bots"`
-	}
-	tbMust(t, json.Unmarshal(recTrashAdmin.Body.Bytes(), &adminTrashResp))
-	tbLazyF(t, len(adminTrashResp.Bots) != 1 || adminTrashResp.Bots[0].ID != "secret", "expected admin trash to include secret, got %+v", func() []any { return []any{adminTrashResp.Bots} })
-	if rec := doReq(http.MethodDelete, "/api/bots/trash/secret", adminTok, ""); rec.Code != http.StatusOK {
-		t.Fatalf("admin permanent purge secret = %d %s, want 200", rec.Code, rec.Body.String())
-	}
-	recSet := doReq(http.MethodPut, "/api/settings", adminTok, `{"primaryBotId":"worker"}`)
-	tbLazyF(t, recSet.Code != http.StatusOK, "admin PUT /api/settings primaryBotId = %d %s, want 200", func() []any { return []any{recSet.Code, recSet.Body.String()} })
+	// Chief can reassign primaryBotId via PUT /api/settings, and immediately loses Chief access afterward.
+	recSet := doReq(http.MethodPut, "/api/settings", chiefTok, `{"primaryBotId":"worker"}`)
+	tbLazyF(t, recSet.Code != http.StatusOK, "chief PUT /api/settings primaryBotId = %d %s, want 200", func() []any { return []any{recSet.Code, recSet.Body.String()} })
 	var settingsResp struct {
 		PrimaryBotID string `json:"primaryBotId"`
 	}
 	tbMust(t, json.Unmarshal(recSet.Body.Bytes(), &settingsResp))
 	tbFailIf(t, settingsResp.PrimaryBotID != "worker", "expected primaryBotId=worker, got %q", settingsResp.PrimaryBotID)
+	if rec := doReq(http.MethodGet, "/api/settings", chiefTok, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("former chief GET /api/settings after reassignment = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/settings", nonPrimaryTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("new chief worker GET /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
+	}
 }

@@ -96,7 +96,7 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 			_ = conn.Write(ctx, websocket.MessageText, resFrame)
 		}
 	}()
-	alphaTok := h.GetOrIssueBotToken("alpha")
+	alphaTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha"})
 	spoofBody := `{
 		"action":"exec",
 		"botId":"victim",

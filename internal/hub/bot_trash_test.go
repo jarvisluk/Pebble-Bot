@@ -126,67 +126,42 @@ func TestPurgeTrashedBotPreservesExternalWorkspace(t *testing.T) {
 		t.Fatalf("external workspace file must never be deleted on purge, got %q err=%v", string(got), err)
 	}
 }
-func TestPrimaryBotScopedManagePermissionOnlyDuringDirectUserTurn(t *testing.T) {
+func TestPrimaryBotScopedChiefPermissionsAndSubtaskIsolation(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	store, _ := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	msgStore, _ := state.NewMessageStore(filepath.Join(tmp, "messages"))
-	started, release, reg := make(chan struct{}, 2), make(chan struct{}), harness.NewRegistry()
-	reg.Register(&blockingTurnHarness{kind: "opencode", started: started, release: release})
+	reg := harness.NewRegistry()
+	reg.Register(&blockingTurnHarness{kind: "opencode"})
 	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), PrimaryBotID: "assistant", Bots: []config.BotConfig{{ID: "assistant", Name: "Pebble", Workspace: filepath.Join(tmp, "workspaces", "assistant"), Harness: "opencode"}, {ID: "worker", Name: "Worker", Workspace: filepath.Join(tmp, "workspaces", "worker"), Harness: "opencode"}}}
 	h := New(cfg, store, msgStore, reg)
 	defer h.Close()
 	primaryTok, workerTok := h.GetOrIssueBotToken("assistant"), h.GetOrIssueBotToken("worker")
-	if claims, ok := h.LookupScopedToken(primaryTok); !ok || claims.CanManageBots {
-		t.Fatalf("expected CanManageBots=false when primary bot is idle, got ok=%v claims=%+v", ok, claims)
+	if claims, ok := h.LookupScopedToken(primaryTok); !ok || !claims.IsChief || !claims.CanManageBots || !claims.CanApprove {
+		t.Fatalf("expected Chief/primary bot token to have IsChief=true, CanManageBots=true, CanApprove=true even when idle, got ok=%v claims=%+v", ok, claims)
 	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := h.Send(context.Background(), "assistant", "create forge", SendOptions{Source: "web"})
-		done <- err
-	}()
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for direct user turn to start")
+	if claims, ok := h.LookupScopedToken(workerTok); !ok || claims.IsChief || claims.CanManageBots {
+		t.Fatalf("expected non-primary bot to have IsChief=false, CanManageBots=false, got ok=%v claims=%+v", ok, claims)
 	}
-	if claims, ok := h.LookupScopedToken(primaryTok); !ok || !claims.CanManageBots {
-		t.Fatalf("expected CanManageBots=true during active direct user turn, got ok=%v claims=%+v", ok, claims)
+	subTok := h.IssueScopedToken(ScopedTokenClaims{BotID: "assistant", TaskID: "tsk_1", DynamicApprove: true, IsChief: true})
+	if claims, ok := h.LookupScopedToken(subTok); !ok || claims.IsChief || claims.CanManageBots {
+		t.Fatalf("expected primary bot sub-task to have IsChief=false, CanManageBots=false, got ok=%v claims=%+v", ok, claims)
 	}
-	if claims, ok := h.LookupScopedToken(workerTok); !ok || claims.CanManageBots {
-		t.Fatalf("expected CanManageBots=false for non-primary bot, got ok=%v claims=%+v", ok, claims)
+	cuTok := h.IssueScopedToken(ScopedTokenClaims{BotID: "assistant", Role: "computer_use", DynamicApprove: true, IsChief: true})
+	if claims, ok := h.LookupScopedToken(cuTok); !ok || claims.IsChief || claims.CanManageBots || claims.CanApprove {
+		t.Fatalf("expected computer_use worker to have IsChief=false, CanManageBots=false, CanApprove=false, got ok=%v claims=%+v", ok, claims)
 	}
-	subTok := h.IssueScopedToken(ScopedTokenClaims{BotID: "assistant", TaskID: "tsk_1", DynamicApprove: true})
-	if claims, ok := h.LookupScopedToken(subTok); !ok || claims.CanManageBots {
-		t.Fatalf("expected CanManageBots=false for primary bot sub-task, got ok=%v claims=%+v", ok, claims)
+	probeTok := h.IssueScopedToken(ScopedTokenClaims{BotID: "assistant", Role: "watch_probe", DynamicApprove: true, IsChief: true})
+	if claims, ok := h.LookupScopedToken(probeTok); !ok || claims.IsChief || claims.CanManageBots || claims.CanApprove {
+		t.Fatalf("expected watch_probe worker to have IsChief=false, CanManageBots=false, CanApprove=false, got ok=%v claims=%+v", ok, claims)
 	}
-	cuTok := h.IssueScopedToken(ScopedTokenClaims{BotID: "assistant", Role: "computer_use", DynamicApprove: true})
-	if claims, ok := h.LookupScopedToken(cuTok); !ok || claims.CanManageBots {
-		t.Fatalf("expected CanManageBots=false for computer_use worker, got ok=%v claims=%+v", ok, claims)
+	tbMustf(t, h.SetPrimaryBotID("worker"), "SetPrimaryBotID(worker): %v")
+	if claims, ok := h.LookupScopedToken(primaryTok); !ok || claims.IsChief || claims.CanManageBots {
+		t.Fatalf("expected former primary bot to lose Chief permissions immediately, got ok=%v claims=%+v", ok, claims)
 	}
-	close(release)
-	tbMustf(t, <-done, "direct user turn failed: %v")
-	if claims, ok := h.LookupScopedToken(primaryTok); !ok || claims.CanManageBots {
-		t.Fatalf("expected CanManageBots=false after direct user turn ends, got ok=%v claims=%+v", ok, claims)
+	if claims, ok := h.LookupScopedToken(workerTok); !ok || !claims.IsChief || !claims.CanManageBots || !claims.CanApprove {
+		t.Fatalf("expected new primary bot worker to gain Chief permissions immediately, got ok=%v claims=%+v", ok, claims)
 	}
-	releaseRoutine := make(chan struct{})
-	reg.Register(&blockingTurnHarness{kind: "claude", started: started, release: releaseRoutine})
-	tbMust(t, tbDrop1(h.UpdateBot("assistant", BotUpdate{Harness: strPtr("claude")})))
-	routineDone := make(chan error, 1)
-	go func() {
-		_, err := h.Send(context.Background(), "assistant", "nightly check", SendOptions{Source: "routine:nightly"})
-		routineDone <- err
-	}()
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for routine turn to start")
-	}
-	if claims, ok := h.LookupScopedToken(primaryTok); !ok || claims.CanManageBots {
-		t.Fatalf("expected CanManageBots=false during routine turn, got ok=%v claims=%+v", ok, claims)
-	}
-	close(releaseRoutine)
-	tbMustf(t, <-routineDone, "routine turn failed: %v")
 }
 func containsSubstr(s, sub string) bool {
 	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)

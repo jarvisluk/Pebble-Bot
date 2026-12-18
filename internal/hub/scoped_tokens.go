@@ -14,10 +14,10 @@ const ScopedTokenPrefix = "pbl_s_"
 const defaultScopedTokenTTL = 24 * time.Hour
 
 type ScopedTokenClaims struct {
-	BotID, TaskID, DeviceID, Role             string
-	CanApprove, CanManageBots, DynamicApprove bool
-	AllowedProjects                           []string
-	ExpiresAt                                 time.Time
+	BotID, TaskID, DeviceID, Role                      string
+	CanApprove, CanManageBots, DynamicApprove, IsChief bool
+	AllowedProjects                                    []string
+	ExpiresAt                                          time.Time
 }
 
 func (h *Hub) botAllowedProjects(botID string) []string {
@@ -65,11 +65,11 @@ func (h *Hub) normalizeScopedClaims(claims ScopedTokenClaims, now time.Time) Sco
 	claims.BotID = strings.TrimSpace(claims.BotID)
 	claims.TaskID = strings.TrimSpace(claims.TaskID)
 	claims.DeviceID = strings.TrimSpace(claims.DeviceID)
-	if claims.Role = strings.TrimSpace(claims.Role); strings.EqualFold(claims.Role, "computer_use") {
-		claims.CanApprove, claims.CanManageBots, claims.DynamicApprove = false, false, false
+	if claims.Role = strings.TrimSpace(claims.Role); strings.EqualFold(claims.Role, "computer_use") || strings.EqualFold(claims.Role, "watch_probe") {
+		claims.CanApprove, claims.CanManageBots, claims.DynamicApprove, claims.IsChief = false, false, false, false
 	}
 	if claims.TaskID != "" {
-		claims.CanManageBots = false
+		claims.CanManageBots, claims.IsChief = false, false
 	}
 	if len(claims.AllowedProjects) > 0 {
 		if norm, err := config.NormalizeAllowedProjects(claims.AllowedProjects); err == nil {
@@ -311,14 +311,27 @@ func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 	if len(claims.AllowedProjects) > 0 {
 		claims.AllowedProjects = config.CloneAllowedProjects(claims.AllowedProjects)
 	}
-	if strings.EqualFold(claims.Role, "computer_use") {
-		claims.CanApprove, claims.CanManageBots = false, false
+	isRestrictedRole := strings.EqualFold(claims.Role, "computer_use") || strings.EqualFold(claims.Role, "watch_probe")
+	if isRestrictedRole {
+		claims.CanApprove, claims.CanManageBots, claims.IsChief = false, false, false
 	} else if claims.TaskID != "" {
-		claims.CanManageBots = false
+		claims.CanManageBots, claims.IsChief = false, false
 	} else if claims.DynamicApprove && claims.BotID != "" {
-		claims.CanApprove = h.canCoordinatorApprove(claims.BotID)
-		claims.CanManageBots = h.canBotManageBotsNow(claims.BotID)
-		claims.AllowedProjects = h.botAllowedProjects(claims.BotID)
+		isPrimary := h.IsPrimaryBot(claims.BotID)
+		claims.IsChief = isPrimary
+		if isPrimary {
+			claims.CanApprove = true
+			claims.CanManageBots = true
+			claims.AllowedProjects = nil
+		} else {
+			claims.CanApprove = h.canCoordinatorApprove(claims.BotID)
+			claims.CanManageBots = false
+			claims.AllowedProjects = h.botAllowedProjects(claims.BotID)
+		}
+	} else if claims.IsChief {
+		claims.CanApprove = true
+		claims.CanManageBots = true
+		claims.AllowedProjects = nil
 	}
 	return claims, true
 }

@@ -398,6 +398,8 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		if req.FromBotID = p.BotID; p.TaskID != "" {
 			callerTaskID = p.TaskID
 		}
+	} else if p.IsChief && p.BotID != "" && strings.TrimSpace(req.FromBotID) == "" {
+		req.FromBotID = p.BotID
 	}
 	if req.FromBotID != "" {
 		workCtx := s.hub.TurnContext()
@@ -719,6 +721,8 @@ func (s *HTTPServer) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 		if p.BotID != "" {
 			actor = "bot:" + p.BotID
 		}
+	} else if p.IsChief && p.BotID != "" {
+		actor = "bot:" + p.BotID
 	}
 	if err := s.hub.DeleteBotWithActor(botID, actor); err != nil {
 		status, code := http.StatusBadRequest, ""

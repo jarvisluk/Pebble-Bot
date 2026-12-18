@@ -126,16 +126,9 @@ func (h *Hub) canBotManageBotsNow(botID string) bool {
 		return false
 	}
 	h.lanesMu.RLock()
-	if !h.isPrimaryBotLocked(id) {
-		h.lanesMu.RUnlock()
-		return false
-	}
-	lane := h.lanes[id]
+	ok := h.isPrimaryBotLocked(id)
 	h.lanesMu.RUnlock()
-	if lane == nil {
-		return false
-	}
-	return lane.directUserTurn.Load()
+	return ok
 }
 func isPrimaryBotManageSource(opts SendOptions) bool {
 	if !isUserDirectSource(opts) || opts.Hop > 0 {

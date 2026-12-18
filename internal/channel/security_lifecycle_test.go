@@ -188,7 +188,7 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 	reg := harness.NewRegistry()
 	reg.Register(approvalBlockingHarness{kind: "opencode"})
 	allowFalse := false
-	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), HTTP: config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"}, Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "opencode", PermissionMode: config.PermissionModeAsk, CoordinatorCanApprove: &allowFalse}, {ID: "secret", Name: "Secret", Workspace: filepath.Join(tmp, "workspaces", "secret"), Harness: "opencode", PrivateSessions: true}}}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), PrimaryBotID: "chief", HTTP: config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"}, Bots: []config.BotConfig{{ID: "chief", Name: "Chief", Workspace: filepath.Join(tmp, "workspaces", "chief"), Harness: "opencode"}, {ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "opencode", PermissionMode: config.PermissionModeAsk, CoordinatorCanApprove: &allowFalse}, {ID: "secret", Name: "Secret", Workspace: filepath.Join(tmp, "workspaces", "secret"), Harness: "opencode", PrivateSessions: true}}}
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
 	tbMust(t, os.MkdirAll(h.BotWorkspace("secret"), 0o755))

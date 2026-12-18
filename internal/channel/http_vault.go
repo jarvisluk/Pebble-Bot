@@ -243,6 +243,10 @@ func (s *HTTPServer) handleVaultRevealItem(w http.ResponseWriter, r *http.Reques
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
 	}
+	if p := authPrincipalFromRequest(r); p.IsChief {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "vault plaintext reveal is restricted to owners", "code": "vault_forbidden"})
+		return
+	}
 	svc, err := s.ensureVaultWithMirror()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})

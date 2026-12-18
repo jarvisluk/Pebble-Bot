@@ -104,7 +104,7 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		return rec
 	}
-	alphaTok, cuTok := h.GetOrIssueBotToken("alpha"), h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_cu", DeviceID: "remote-1", Role: "computer_use"})
+	alphaTok, cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha"}), h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_cu", DeviceID: "remote-1", Role: "computer_use"})
 	defer h.RevokeScopedToken(cuTok)
 	crRec := doReq(http.MethodPost, "/api/bots/alpha/ripples", alphaTok, `{"title":"Own","goal":"Work","openStage":false}`)
 	tbLazyF(t, crRec.Code != http.StatusCreated, "alpha create own ripple = %d (%s), want 201", func() []any { return []any{crRec.Code, crRec.Body.String()} })

@@ -43,7 +43,7 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		return writeJSONOut(stdout, body)
 	case "set":
 		fs := newSubFlagSet("settings set", stderr, &co)
-		primaryBot, defHarness, defModel, clearDefModel, defRunningSendMode := fs.String("primary-bot", "", "primary bot ID (unique bot allowed to manage other bots in direct user turns)"), fs.String("default-harness", "", "hub-wide default harness"), fs.String("default-model", "", "hub-wide default model"), fs.Bool("clear-default-model", false, "clear hub-wide default model"), fs.String("default-running-send-mode", "", "default send behavior while a bot is running (steer|queue)")
+		primaryBot, defHarness, defModel, clearDefModel, defRunningSendMode := fs.String("primary-bot", "", "primary (Chief) bot ID (has admin-equivalent Hub permissions)"), fs.String("default-harness", "", "hub-wide default harness"), fs.String("default-model", "", "hub-wide default model"), fs.Bool("clear-default-model", false, "clear hub-wide default model"), fs.String("default-running-send-mode", "", "default send behavior while a bot is running (steer|queue)")
 		var harnessModels multiStringFlag
 		var clearHarnessModels multiStringFlag
 		fs.Var(&harnessModels, "harness-model", "per-harness default model override in <harness>=<model> form (repeatable)")

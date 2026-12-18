@@ -130,7 +130,7 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		tbIf(strings.HasPrefix(e.ID, "orphan:branch:") && strings.HasSuffix(e.ID, ":pebble/orphan-test"), func() { orphanBranchID = e.ID })
 	}
 	tbLazyF(t, !foundDirty || orphanBranchID == "", "expected dirtyTask and orphan:branch:...:pebble/orphan-test in worktrees list, got %+v", func() []any { return []any{listDoc.Worktrees} })
-	alphaTok := h.GetOrIssueBotToken("alpha")
+	alphaTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha"})
 	if alphaListRec := doReq(http.MethodGet, "/api/worktrees", alphaTok, ""); alphaListRec.Code != http.StatusOK || strings.Contains(alphaListRec.Body.String(), betaTask.ID) || !strings.Contains(alphaListRec.Body.String(), dirtyTask.ID) {
 		t.Fatalf("alpha scoped GET /api/worktrees = %d %s", alphaListRec.Code, alphaListRec.Body.String())
 	}

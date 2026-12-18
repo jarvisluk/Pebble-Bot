@@ -27,12 +27,12 @@ const (
 )
 
 type authPrincipal struct {
-	Kind                          principalKind
-	TokenID, NodeID               string
-	Scopes                        []string
-	BotID, TaskID, DeviceID, Role string
-	CanApprove, CanManageBots     bool
-	AllowedProjects               []string
+	Kind                               principalKind
+	TokenID, NodeID                    string
+	Scopes                             []string
+	BotID, TaskID, DeviceID, Role      string
+	CanApprove, CanManageBots, IsChief bool
+	AllowedProjects                    []string
 }
 
 func (p authPrincipal) canAccessProject(projectID string) bool {
@@ -265,6 +265,15 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 		if strings.HasPrefix(got, hub.ScopedTokenPrefix) {
 			if s.hub != nil {
 				if claims, ok := s.hub.LookupScopedToken(got); ok {
+					if claims.IsChief {
+						return authPrincipal{
+							Kind:          principalAdmin,
+							BotID:         claims.BotID,
+							IsChief:       true,
+							CanApprove:    true,
+							CanManageBots: true,
+						}, 0, true
+					}
 					p := authPrincipal{Kind: principalScoped, BotID: claims.BotID, TaskID: claims.TaskID, DeviceID: claims.DeviceID, Role: claims.Role, CanApprove: claims.CanApprove, CanManageBots: claims.CanManageBots, AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects)}
 					if !scopedTokenAllowsRequest(p, r.Method, r.URL.Path) {
 						return authPrincipal{}, http.StatusForbidden, false
@@ -373,10 +382,17 @@ func ensureCoordinatorScoped(w http.ResponseWriter, r *http.Request, action stri
 	return true
 }
 func (s *HTTPServer) effectiveCallerBotID(r *http.Request, supplied string) string {
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && p.BotID != "" {
 		return p.BotID
 	}
-	return strings.TrimSpace(supplied)
+	if s := strings.TrimSpace(supplied); s != "" {
+		return s
+	}
+	if p.IsChief && p.BotID != "" {
+		return p.BotID
+	}
+	return ""
 }
 func cleanAPIPath(reqPath string) string {
 	n := len(reqPath)
@@ -855,6 +871,9 @@ func isBotCompactionOrRotateRoute(method, cp string) (string, bool) {
 }
 func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
+	if p.IsChief && p.TaskID == "" && !strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") && !strings.EqualFold(strings.TrimSpace(p.Role), "watch_probe") {
+		return true
+	}
 	if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 		if cp == "/api/desktop/takeover/request" && method == http.MethodPost {
 			return true
