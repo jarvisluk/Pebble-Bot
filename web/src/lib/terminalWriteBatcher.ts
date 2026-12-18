@@ -33,12 +33,17 @@ function createDefaultScheduler(): TerminalWriteScheduler {
  * Decodes a base64 string into a Uint8Array. Uses native Uint8Array.fromBase64
  * when available in modern runtimes, falling back to atob + charCodeAt loop.
  */
+const EMPTY_BYTES = new Uint8Array(0);
+const NATIVE_FROM_BASE64: ((input: string) => Uint8Array) | undefined =
+  typeof (Uint8Array as unknown as { fromBase64?: (input: string) => Uint8Array }).fromBase64 === 'function'
+    ? (Uint8Array as unknown as { fromBase64: (input: string) => Uint8Array }).fromBase64.bind(Uint8Array)
+    : undefined;
+
 export function decodeBase64Bytes(b64: string): Uint8Array {
-  if (!b64) return new Uint8Array(0);
-  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (input: string) => Uint8Array }).fromBase64;
-  if (typeof fromBase64 === 'function') {
+  if (!b64) return EMPTY_BYTES;
+  if (NATIVE_FROM_BASE64 !== undefined) {
     try {
-      return fromBase64(b64);
+      return NATIVE_FROM_BASE64(b64);
     } catch {
       // Fall back to atob for any non-standard padding/whitespace.
     }
@@ -65,6 +70,10 @@ export class TerminalWriteBatcher {
   private queuedBytes = 0;
   private scheduledHandle: number | null = null;
   private disposed = false;
+  private readonly onScheduledFlush = (): void => {
+    this.scheduledHandle = null;
+    this.flushNow();
+  };
 
   constructor(writeFn: (chunk: Uint8Array) => void, opts?: TerminalWriteBatcherOptions) {
     this.writeFn = writeFn;
@@ -89,10 +98,7 @@ export class TerminalWriteBatcher {
       return;
     }
     if (this.scheduledHandle === null) {
-      this.scheduledHandle = this.scheduler.schedule(() => {
-        this.scheduledHandle = null;
-        this.flushNow();
-      });
+      this.scheduledHandle = this.scheduler.schedule(this.onScheduledFlush);
     }
   }
 

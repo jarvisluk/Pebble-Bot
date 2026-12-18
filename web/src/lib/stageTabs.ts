@@ -41,7 +41,30 @@ export function stageTabFromRef(ref: StageRef, t: TranslateFn, botId?: string): 
   if (kind === 'ripple') { const rawId = (ref.id || '').trim(); const rippleId = (ref.rippleId || '').trim() || (rawId.startsWith('ripple:') ? rawId.slice('ripple:'.length) : rawId); return { id: rawId || (rippleId ? `ripple:${rippleId}` : `ripple:${Date.now()}`), kind: 'ripple', title: (ref.title || '').trim() || t('stageRippleTab'), subtitle: (ref.subtitle || '').trim() || undefined, botId, rippleId: rippleId || undefined, closable: ref.closable !== false }; } if (kind === 'terminal') { const rawId = (ref.id || '').trim(); const terminalId = (ref.terminalId || '').trim() || (rawId.startsWith('terminal:') ? rawId.slice('terminal:'.length) : rawId); return { id: rawId || (terminalId ? `terminal:${terminalId}` : `terminal:${Date.now()}`), kind: 'terminal', title: (ref.title || '').trim() || t('stageTerminalTab'), subtitle: (ref.subtitle || '').trim() || undefined, botId, target: ref.target || 'local', taskId: ref.taskId, terminalId: terminalId || undefined, closable: ref.closable !== false }; }
   if (kind === 'browser') { const parsed = ref.url ? parseLoopbackHttpLink(ref.url) : null; const payloadPort = ref.payload && typeof ref.payload.port === 'number' ? Math.trunc(ref.payload.port) : 0; const port = parsed?.port || (payloadPort >= 1 && payloadPort <= 65535 ? payloadPort : 0); if (port > 0) { const target = (ref.target || '').trim() || 'local'; const tab = createBrowserTab({ target, port, title: ref.title, path: ref.path || parsed?.path, botId }, t); return { ...tab, subtitle: (ref.subtitle || '').trim() || tab.subtitle, closable: ref.closable !== false }; } } const fallbackId = (ref.id || '').trim() || `${kind}:${Date.now()}`; return { id: fallbackId, kind, title: (ref.title || '').trim() || kind, subtitle: (ref.subtitle || '').trim() || ref.url || ref.resourceUri || undefined, botId, path: ref.path, url: ref.url, resourceUri: ref.resourceUri, target: ref.target, closable: ref.closable !== false };
 }
-export function upsertTab(state: BotStageState | undefined, tab: StageTab, activate = true): BotStageState { const prev = state || EMPTY_BOT_STAGE_STATE; const idx = prev.tabs.findIndex((x) => x.id === tab.id); const nextTabs = idx >= 0 ? prev.tabs.map((x, i) => (i === idx ? { ...x, ...tab } : x)) : [...prev.tabs, tab]; return { ...prev, tabs: nextTabs, activeTabId: activate ? tab.id : prev.activeTabId || tab.id }; }
+export function upsertTab(state: BotStageState | undefined, tab: StageTab, activate = true): BotStageState {
+  const prev = state || EMPTY_BOT_STAGE_STATE;
+  const idx = prev.tabs.findIndex((x) => x.id === tab.id);
+  const nextActiveId = activate ? tab.id : prev.activeTabId || tab.id;
+  if (idx >= 0) {
+    const existing = prev.tabs[idx];
+    let unchanged = true;
+    for (const k in tab) {
+      if (!Object.prototype.hasOwnProperty.call(tab, k)) continue;
+      if (!Object.is((existing as unknown as Record<string, unknown>)[k], (tab as unknown as Record<string, unknown>)[k])) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) {
+      if (state && nextActiveId === prev.activeTabId) return prev;
+      return { ...prev, activeTabId: nextActiveId };
+    }
+    const nextTabs = prev.tabs.slice();
+    nextTabs[idx] = { ...existing, ...tab };
+    return { ...prev, tabs: nextTabs, activeTabId: nextActiveId };
+  }
+  return { ...prev, tabs: [...prev.tabs, tab], activeTabId: nextActiveId };
+}
 export function replaceNewTabOrOpen(state: BotStageState | undefined, targetTab: StageTab): BotStageState { const prev = state || EMPTY_BOT_STAGE_STATE; const active = prev.tabs.find((x) => x.id === prev.activeTabId); if (!active || active.kind !== 'new') { return upsertTab(prev, targetTab, true); } const existingIdx = prev.tabs.findIndex((x) => x.id === targetTab.id); if (existingIdx >= 0) { const filtered = prev.tabs.filter((x) => x.id !== active.id); return { ...prev, tabs: filtered.map((x) => (x.id === targetTab.id ? { ...x, ...targetTab } : x)), activeTabId: targetTab.id }; } return { ...prev, tabs: prev.tabs.map((x) => (x.id === active.id ? targetTab : x)), activeTabId: targetTab.id }; }
 export function replaceStageTab(state: BotStageState | undefined, oldTabId: string, nextTab: StageTab): BotStageState { const prev = state || EMPTY_BOT_STAGE_STATE; const idx = prev.tabs.findIndex((x) => x.id === oldTabId); if (idx < 0) { return upsertTab(prev, nextTab, true); } const nextTabs = prev.tabs.map((x, i) => (i === idx ? nextTab : x)); return { ...prev, tabs: nextTabs, activeTabId: prev.activeTabId === oldTabId ? nextTab.id : prev.activeTabId }; } export function closeTab(state: BotStageState | undefined, tabId: string, t: TranslateFn): BotStageState { const prev = state || EMPTY_BOT_STAGE_STATE; const idx = prev.tabs.findIndex((x) => x.id === tabId); if (idx < 0) return prev; const remaining = prev.tabs.filter((x) => x.id !== tabId); if (remaining.length === 0) { const fallback = createNewTab(t); return { ...prev, tabs: [fallback], activeTabId: fallback.id }; } const nextActive = prev.activeTabId === tabId ? remaining[Math.min(idx, remaining.length - 1)].id : prev.activeTabId; return { ...prev, tabs: remaining, activeTabId: nextActive }; }
 export function ensureNonEmptyStageState(state: BotStageState | undefined, t: TranslateFn): BotStageState { if (state && state.tabs.length > 0) { if (state.tabs.some((x) => x.id === state.activeTabId)) return state; return { ...state, activeTabId: state.tabs[0].id }; } const fresh = createNewTab(t, 'default'); return { tabs: [fresh], activeTabId: fresh.id, unreadLatestStageId: state?.unreadLatestStageId }; }

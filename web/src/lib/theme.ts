@@ -43,28 +43,34 @@ export function parseIsoMs(iso: string | undefined): number {
   return ms;
 }
 const TIME_ONLY_CACHE_MAX = 2048;
-const timeOnlyCache = new Map<string, string>();
-const monthDayTimeCache = new Map<string, string>();
+const timeOnlyCacheEn = new Map<string, string>();
+const timeOnlyCacheZh = new Map<string, string>();
+const timeOnlySecCacheEn = new Map<string, string>();
+const timeOnlySecCacheZh = new Map<string, string>();
+const monthDayTimeCacheEn = new Map<string, string>();
+const monthDayTimeCacheZh = new Map<string, string>();
 export function formatTimeOnly(iso: string | undefined, lang: ResolvedLang, withSeconds = false): string {
   if (!iso) return '';
-  const cacheKey = `${lang}\u0000${withSeconds ? '1' : '0'}\u0000${iso}`;
-  const hit = timeOnlyCache.get(cacheKey);
+  const cache = lang === 'en'
+    ? (withSeconds ? timeOnlySecCacheEn : timeOnlyCacheEn)
+    : (withSeconds ? timeOnlySecCacheZh : timeOnlyCacheZh);
+  const hit = cache.get(iso);
   if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
   const map = withSeconds ? TIME_SEC_FMT : TIME_FMT;
   const out = (map[lang] ?? map['zh-CN']).format(ts);
-  if (timeOnlyCache.size >= TIME_ONLY_CACHE_MAX) {
-    const oldest = timeOnlyCache.keys().next().value;
-    if (oldest !== undefined) timeOnlyCache.delete(oldest);
+  if (cache.size >= TIME_ONLY_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
-  timeOnlyCache.set(cacheKey, out);
+  cache.set(iso, out);
   return out;
 }
 export function formatMonthDayTime(iso: string | undefined, lang: ResolvedLang): string {
   if (!iso) return '';
-  const cacheKey = `${lang}\u0000${iso}`;
-  const hit = monthDayTimeCache.get(cacheKey);
+  const cache = lang === 'en' ? monthDayTimeCacheEn : monthDayTimeCacheZh;
+  const hit = cache.get(iso);
   if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return iso;
@@ -74,11 +80,11 @@ export function formatMonthDayTime(iso: string | undefined, lang: ResolvedLang):
   } catch {
     return iso;
   }
-  if (monthDayTimeCache.size >= TIME_ONLY_CACHE_MAX) {
-    const oldest = monthDayTimeCache.keys().next().value;
-    if (oldest !== undefined) monthDayTimeCache.delete(oldest);
+  if (cache.size >= TIME_ONLY_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
-  monthDayTimeCache.set(cacheKey, out);
+  cache.set(iso, out);
   return out;
 }
 export function formatShortMonthDayTime24(dateOrMs: Date | number, lang: ResolvedLang): string {
@@ -88,8 +94,10 @@ export function formatClockTimeWithSeconds24(dateOrMs: Date | number, lang: Reso
   return (TIME_SEC_24_FMT[lang] ?? TIME_SEC_24_FMT['zh-CN']).format(dateOrMs);
 }
 const TIME_STR_CACHE_MAX = 2048;
-const stampCache = new Map<string, string>();
-const shortTimeCache = new Map<string, string>();
+const stampCacheEn = new Map<string, string>();
+const stampCacheZh = new Map<string, string>();
+const shortTimeCacheEn = new Map<string, string>();
+const shortTimeCacheZh = new Map<string, string>();
 const clockTimeCache = new Map<string, string>();
 let cachedDayTodayStart = 0;
 let cachedDayTomorrowStart = 0;
@@ -106,14 +114,16 @@ function ensureDayBounds(): void {
   cachedDayTodayStart = new Date(y, m, day).getTime();
   cachedDayTomorrowStart = new Date(y, m, day + 1).getTime();
   cachedDayYesterdayStart = new Date(y, m, day - 1).getTime();
-  stampCache.clear();
-  shortTimeCache.clear();
+  stampCacheEn.clear();
+  stampCacheZh.clear();
+  shortTimeCacheEn.clear();
+  shortTimeCacheZh.clear();
 }
 export function formatStamp(iso: string | undefined, lang: ResolvedLang): string {
   if (!iso) return '';
   ensureDayBounds();
-  const cacheKey = `${lang}\u0000${iso}`;
-  const hit = stampCache.get(cacheKey);
+  const cache = lang === 'en' ? stampCacheEn : stampCacheZh;
+  const hit = cache.get(iso);
   if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
@@ -125,18 +135,18 @@ export function formatStamp(iso: string | undefined, lang: ResolvedLang): string
     const d = new Date(ts);
     out = translate(lang, 'dateFmt', { m: d.getMonth() + 1, d: d.getDate(), t: timeStr });
   }
-  if (stampCache.size >= TIME_STR_CACHE_MAX) {
-    const oldest = stampCache.keys().next().value;
-    if (oldest !== undefined) stampCache.delete(oldest);
+  if (cache.size >= TIME_STR_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
-  stampCache.set(cacheKey, out);
+  cache.set(iso, out);
   return out;
 }
 export function formatShortTime(iso: string | undefined, lang: ResolvedLang): string {
   if (!iso) return '';
   ensureDayBounds();
-  const cacheKey = `${lang}\u0000${iso}`;
-  const hit = shortTimeCache.get(cacheKey);
+  const cache = lang === 'en' ? shortTimeCacheEn : shortTimeCacheZh;
+  const hit = cache.get(iso);
   if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
@@ -147,39 +157,79 @@ export function formatShortTime(iso: string | undefined, lang: ResolvedLang): st
     const d = new Date(ts);
     out = `${d.getMonth() + 1}/${d.getDate()}`;
   }
-  if (shortTimeCache.size >= TIME_STR_CACHE_MAX) {
-    const oldest = shortTimeCache.keys().next().value;
-    if (oldest !== undefined) shortTimeCache.delete(oldest);
+  if (cache.size >= TIME_STR_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
-  shortTimeCache.set(cacheKey, out);
+  cache.set(iso, out);
   return out;
 }
 const PREVIEW_CODE_FENCE_RE = /```[\s\S]*?```/g;
 const PREVIEW_MD_LINK_RE = /\[([^\]]+)\]\((?:<[^>\n]+>|[^)\s]+(?:\s+"[^"]*")?)\)/g;
-const PREVIEW_MD_PUNCT_RE = /[#>*`_\[\]]/g;
-const PREVIEW_WS_RE = /\s+/g;
+const PREVIEW_WS_CHAR_RE = /\s/;
 const PLAIN_PREVIEW_CACHE_MAX = 512;
 const PLAIN_PREVIEW_CACHE_MAX_LEN = 2048;
-const plainPreviewCache = new Map<string, string>();
+const plainPreviewCacheEn = new Map<string, string>();
+const plainPreviewCacheZh = new Map<string, string>();
+function stripMdPunctAndCollapseWs(src: string): string {
+  const len = src.length;
+  let out = '';
+  let segStart = -1;
+  let hasOutput = false;
+  let pendingSpace = false;
+  for (let i = 0; i < len; i += 1) {
+    const c = src.charCodeAt(i);
+    // Strip markdown punctuation: # (35), * (42), > (62), [ (91), ] (93), _ (95), ` (96)
+    if (c === 35 || c === 42 || c === 62 || c === 91 || c === 93 || c === 95 || c === 96) {
+      if (segStart !== -1) {
+        if (pendingSpace) { out += ' '; pendingSpace = false; }
+        out += src.slice(segStart, i);
+        hasOutput = true;
+        segStart = -1;
+      }
+      continue;
+    }
+    const isWs = c <= 32
+      ? (c === 32 || (c >= 9 && c <= 13))
+      : (c >= 160 && PREVIEW_WS_CHAR_RE.test(src[i]));
+    if (isWs) {
+      if (segStart !== -1) {
+        if (pendingSpace) { out += ' '; pendingSpace = false; }
+        out += src.slice(segStart, i);
+        hasOutput = true;
+        segStart = -1;
+      }
+      if (hasOutput) pendingSpace = true;
+      continue;
+    }
+    if (segStart === -1) segStart = i;
+  }
+  if (segStart !== -1) {
+    if (!hasOutput && segStart === 0) return src;
+    if (pendingSpace) out += ' ';
+    out += src.slice(segStart);
+  }
+  return out;
+}
 export function plainPreviewText(s: string | undefined, lang: ResolvedLang): string {
   const raw = String(s || '');
   if (!raw) return '';
   const canCache = raw.length <= PLAIN_PREVIEW_CACHE_MAX_LEN;
-  const cacheKey = canCache ? `${lang}\u0000${raw}` : '';
+  const cache = lang === 'en' ? plainPreviewCacheEn : plainPreviewCacheZh;
   if (canCache) {
-    const hit = plainPreviewCache.get(cacheKey);
+    const hit = cache.get(raw);
     if (hit !== undefined) return hit;
   }
   let out = raw;
   if (out.includes('```')) out = out.replace(PREVIEW_CODE_FENCE_RE, translate(lang, 'codeTag'));
   if (out.includes('](')) out = out.replace(PREVIEW_MD_LINK_RE, '$1');
-  out = out.replace(PREVIEW_MD_PUNCT_RE, '').replace(PREVIEW_WS_RE, ' ').trim();
+  out = stripMdPunctAndCollapseWs(out);
   if (canCache) {
-    if (plainPreviewCache.size >= PLAIN_PREVIEW_CACHE_MAX) {
-      const oldest = plainPreviewCache.keys().next().value;
-      if (oldest !== undefined) plainPreviewCache.delete(oldest);
+    if (cache.size >= PLAIN_PREVIEW_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
     }
-    plainPreviewCache.set(cacheKey, out);
+    cache.set(raw, out);
   }
   return out;
 }

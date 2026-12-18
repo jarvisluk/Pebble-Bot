@@ -250,7 +250,7 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
   }
   flushPara(); flushList(); return out;
 }
-const MD_CACHE_MAX = 512; const mdCache = new Map<string, string>(); const STREAM_MD_CACHE_MAX = 16; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
+const MD_CACHE_MAX = 512; const mdCacheByLabels = new Map<string, Map<string, string>>(); let mdCacheTotal = 0; const STREAM_MD_CACHE_MAX = 16; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
 function renderCodeFenceOpenHtml(lang: string, copyLabel: string, runLabel: string): string {
   const showRun = Boolean(runLabel) && isRunnableShellLang(lang);
   const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`;
@@ -260,29 +260,52 @@ interface StreamScanState { safeSplit: number; scanOffset: number; fenceChar: st
 interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; openFencePreHtml: string; openFenceEscapedCode: string; openFenceEscapedEnd: number; inMath: boolean; inDetails: boolean; }
 const streamMdCache: StreamMdEntry[] = [];
 function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafeSplit: number, initFenceChar: string, initFenceLen: number, initOpenFenceStart: number, initOpenFenceBodyStart: number, initOpenFenceLang: string, initInMath: boolean, initInDetails: boolean): StreamScanState {
-  const n = normalized.length; let pos = startPos; let safeSplit = initialSafeSplit; let fenceChar = initFenceChar; let fenceLen = initFenceLen; let openFenceStart = initOpenFenceStart; let openFenceBodyStart = initOpenFenceBodyStart; let openFenceLang = initOpenFenceLang; let inMath = initInMath; let inDetails = initInDetails;
+  const n = normalized.length; let pos = startPos; let safeSplit = initialSafeSplit; let fenceChar = initFenceChar; let fenceCode = initFenceChar ? initFenceChar.charCodeAt(0) : 0; let fenceLen = initFenceLen; let openFenceStart = initOpenFenceStart; let openFenceBodyStart = initOpenFenceBodyStart; let openFenceLang = initOpenFenceLang; let inMath = initInMath; let inDetails = initInDetails;
   while (pos < n) {
     const nl = normalized.indexOf('\n', pos);
     if (nl === -1) break;
-    const trimmed = normalized.slice(pos, nl).trim();
     const nextPos = nl + 1;
+    let lStart = pos;
+    let lEnd = nl;
+    while (lStart < lEnd && isSpaceCode(normalized.charCodeAt(lStart))) lStart += 1;
+    while (lEnd > lStart && isSpaceCode(normalized.charCodeAt(lEnd - 1))) lEnd -= 1;
+    const trimmedLen = lEnd - lStart;
     if (fenceLen > 0) {
-      if (isClosingFence(trimmed, fenceChar, fenceLen)) { fenceChar = ''; fenceLen = 0; openFenceStart = -1; openFenceBodyStart = -1; openFenceLang = ''; }
+      if (trimmedLen >= fenceLen && normalized.charCodeAt(lStart) === fenceCode) {
+        let allMatch = true;
+        for (let k = lStart + 1; k < lEnd; k += 1) {
+          if (normalized.charCodeAt(k) !== fenceCode) { allMatch = false; break; }
+        }
+        if (allMatch) { fenceChar = ''; fenceCode = 0; fenceLen = 0; openFenceStart = -1; openFenceBodyStart = -1; openFenceLang = ''; }
+      }
     } else if (inMath) {
-      if (trimmed.endsWith('$$')) { inMath = false; }
+      if (trimmedLen >= 2 && normalized.charCodeAt(lEnd - 1) === 36 && normalized.charCodeAt(lEnd - 2) === 36) { inMath = false; }
     } else if (inDetails) {
-      if (STREAM_DETAILS_CLOSE_RE.test(trimmed)) { inDetails = false; }
-    } else if (trimmed === '') {
+      if (trimmedLen >= 10) {
+        const closeHint = normalized.indexOf('</', lStart);
+        if (closeHint !== -1 && closeHint < lEnd && STREAM_DETAILS_CLOSE_RE.test(normalized.slice(lStart, lEnd))) { inDetails = false; }
+      }
+    } else if (trimmedLen === 0) {
       safeSplit = nextPos;
     } else {
-      const ch = trimmed[0];
-      if (ch === '`' || ch === '~') {
-        const fm = BLOCK_FENCE_RE.exec(trimmed);
-        if (fm) { fenceChar = fm[1][0]; fenceLen = fm[1].length; openFenceStart = pos; openFenceBodyStart = nextPos; openFenceLang = fm[2].trim(); }
-      } else if (ch === '$' && trimmed.startsWith('$$')) {
-        if (!(trimmed.length > 4 && trimmed.endsWith('$$'))) { inMath = true; }
-      } else if (ch === '<' && STREAM_DETAILS_OPEN_RE.test(trimmed)) {
-        if (!STREAM_DETAILS_CLOSE_RE.test(trimmed)) { inDetails = true; }
+      const c0 = normalized.charCodeAt(lStart);
+      if (c0 === 96 || c0 === 126) {
+        let runEnd = lStart + 1;
+        while (runEnd < lEnd && normalized.charCodeAt(runEnd) === c0) runEnd += 1;
+        const runLen = runEnd - lStart;
+        if (runLen >= 3) {
+          fenceChar = c0 === 96 ? '`' : '~';
+          fenceCode = c0;
+          fenceLen = runLen;
+          openFenceStart = pos;
+          openFenceBodyStart = nextPos;
+          openFenceLang = runEnd < lEnd ? normalized.slice(runEnd, lEnd).trim() : '';
+        }
+      } else if (c0 === 36 && trimmedLen >= 2 && normalized.charCodeAt(lStart + 1) === 36) {
+        if (!(trimmedLen > 4 && normalized.charCodeAt(lEnd - 1) === 36 && normalized.charCodeAt(lEnd - 2) === 36)) { inMath = true; }
+      } else if (c0 === 60 && trimmedLen >= 9) {
+        const trimmed = normalized.slice(lStart, lEnd);
+        if (STREAM_DETAILS_OPEN_RE.test(trimmed) && !STREAM_DETAILS_CLOSE_RE.test(trimmed)) { inDetails = true; }
       }
     }
     pos = nextPos;
@@ -420,5 +443,5 @@ function renderStreamingMarkdownHtml(
 export function renderMarkdownHtml(
   text: string, copyLabel: string, labels?: MarkdownLabels, opts?: { uncached?: boolean; }
 ): string {
-  const raw = String(text || ''); const detailsLabel = labels?.details || 'Details'; const imageLabel = labels?.image || 'Image'; const runLabel = labels?.run || ''; const uncached = Boolean(opts?.uncached); const labelsKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${runLabel}`; let cacheKey = ''; if (!uncached) { cacheKey = `${labelsKey}\u0000${raw}`; const hit = mdCache.get(cacheKey); if (hit !== undefined) { mdCache.delete(cacheKey); mdCache.set(cacheKey, hit); return hit; } } const normalized = raw.includes('\r') ? raw.replace(/\r\n/g, '\n') : raw; const resolved: Required<MarkdownLabels> = { details: detailsLabel, image: imageLabel, run: runLabel }; if (uncached) { return renderStreamingMarkdownHtml(normalized, labelsKey, copyLabel, resolved); } const html = `<div class="md">${renderBlocks(normalized.split('\n'), copyLabel, resolved).join('')}</div>`; if (mdCache.size >= MD_CACHE_MAX) { const oldest = mdCache.keys().next().value; if (oldest !== undefined) mdCache.delete(oldest); } mdCache.set(cacheKey, html); return html;
+  const raw = String(text || ''); const detailsLabel = labels?.details || 'Details'; const imageLabel = labels?.image || 'Image'; const runLabel = labels?.run || ''; const uncached = Boolean(opts?.uncached); const labelsKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${runLabel}`; let bucket: Map<string, string> | undefined; if (!uncached) { bucket = mdCacheByLabels.get(labelsKey); if (bucket !== undefined) { const hit = bucket.get(raw); if (hit !== undefined) { bucket.delete(raw); bucket.set(raw, hit); return hit; } } } const normalized = raw.includes('\r') ? raw.replace(/\r\n/g, '\n') : raw; const resolved: Required<MarkdownLabels> = { details: detailsLabel, image: imageLabel, run: runLabel }; if (uncached) { return renderStreamingMarkdownHtml(normalized, labelsKey, copyLabel, resolved); } const html = `<div class="md">${renderBlocks(normalized.split('\n'), copyLabel, resolved).join('')}</div>`; if (bucket === undefined) { bucket = new Map<string, string>(); mdCacheByLabels.set(labelsKey, bucket); } if (mdCacheTotal >= MD_CACHE_MAX) { let evictBucket: Map<string, string> | undefined = bucket.size > 0 ? bucket : undefined; if (!evictBucket) { for (const b of mdCacheByLabels.values()) { if (b.size > 0) { evictBucket = b; break; } } } if (evictBucket) { const oldest = evictBucket.keys().next().value; if (oldest !== undefined) { evictBucket.delete(oldest); mdCacheTotal -= 1; } } } bucket.set(raw, html); mdCacheTotal += 1; return html;
 }

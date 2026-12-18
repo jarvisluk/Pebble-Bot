@@ -169,6 +169,11 @@ export function splitThinkingLevelSuffix(
   const len = s.length;
   // Minimum valid: "a-off" (len 5). Max suffix is "minimal" (len 7).
   if (len < 5) return null;
+  // Valid thinking suffixes (off, minimal, low, medium, high, xhigh, max) only end in f, l, w, m, h, x.
+  const last = s.charCodeAt(len - 1) | 32;
+  if (last !== 102 && last !== 108 && last !== 119 && last !== 109 && last !== 104 && last !== 120) {
+    return null;
+  }
   const minSep = Math.max(1, len - 8);
   const maxSep = len - 4;
   let sepIdx = -1;
@@ -350,29 +355,45 @@ export function getModelCatalogIndex(
   return index;
 }
 
-export function findGroupedModel(
-  groups: readonly GroupedModel[],
-  rawModel: string | null | undefined
-): MatchedModelVariant | null {
-  const target = fastTrim(rawModel);
-  if (!target) return null;
+const groupedModelLookupCache = new WeakMap<readonly GroupedModel[], { len: number; byId: Map<string, MatchedModelVariant> }>();
+
+function getGroupedModelLookup(groups: readonly GroupedModel[]): Map<string, MatchedModelVariant> {
+  const cached = groupedModelLookupCache.get(groups);
+  if (cached && cached.len === groups.length) return cached.byId;
+  const byId = new Map<string, MatchedModelVariant>();
   for (let i = 0; i < groups.length; i++) {
     const group = groups[i];
     for (let j = 0; j < group.variants.length; j++) {
       const variant = group.variants[j];
-      if (variant.modelId === target) {
-        return { group, variant };
+      if (!byId.has(variant.modelId)) {
+        byId.set(variant.modelId, { group, variant });
       }
     }
   }
   for (let i = 0; i < groups.length; i++) {
     const group = groups[i];
-    if (group.id === target) {
-      const def = group.variants.find((v) => v.modelId === group.defaultModelId) || group.variants[0];
-      return { group, variant: def };
+    if (!byId.has(group.id)) {
+      let def = group.variants[0];
+      for (let j = 0; j < group.variants.length; j++) {
+        if (group.variants[j].modelId === group.defaultModelId) {
+          def = group.variants[j];
+          break;
+        }
+      }
+      if (def) byId.set(group.id, { group, variant: def });
     }
   }
-  return null;
+  groupedModelLookupCache.set(groups, { len: groups.length, byId });
+  return byId;
+}
+
+export function findGroupedModel(
+  groups: readonly GroupedModel[],
+  rawModel: string | null | undefined
+): MatchedModelVariant | null {
+  const target = fastTrim(rawModel);
+  if (!target || groups.length === 0) return null;
+  return getGroupedModelLookup(groups).get(target) ?? null;
 }
 
 export function pickModelVariant(
@@ -635,6 +656,24 @@ export function resolveExplicitBotModel(bot?: Pick<BotStatus, 'model' | 'modelIn
   return fastTrim(bot.model);
 }
 
+const harnessByIdCache = new WeakMap<readonly HarnessInfo[], { len: number; byId: Map<string, HarnessInfo> }>();
+const harnessPermModesCache = new WeakMap<HarnessInfo, PermissionMode[]>();
+
+function findHarnessById(harnesses: readonly HarnessInfo[] | undefined, id: string | undefined): HarnessInfo | undefined {
+  if (!id || !harnesses || harnesses.length === 0) return undefined;
+  let cached = harnessByIdCache.get(harnesses);
+  if (!cached || cached.len !== harnesses.length) {
+    const byId = new Map<string, HarnessInfo>();
+    for (let i = 0; i < harnesses.length; i += 1) {
+      const item = harnesses[i];
+      if (item && item.id && !byId.has(item.id)) byId.set(item.id, item);
+    }
+    cached = { len: harnesses.length, byId };
+    harnessByIdCache.set(harnesses, cached);
+  }
+  return cached.byId.get(id);
+}
+
 export function resolveHarnessDefaultModel(
   harnessId: string,
   settings?: Pick<SettingsData, 'defaultHarness' | 'defaultModel' | 'defaultModels' | 'harnesses'> | null
@@ -644,7 +683,7 @@ export function resolveHarnessDefaultModel(
   if (perHarness) return perHarness;
   const globalDefault = resolveDefaultModel(fastTrim(settings?.defaultModel), h, fastTrim(settings?.defaultHarness));
   if (globalDefault) return globalDefault;
-  const harnessInfo = h ? settings?.harnesses?.find((item) => item.id === h) : undefined;
+  const harnessInfo = h ? findHarnessById(settings?.harnesses, h) : undefined;
   return fastTrim(harnessInfo?.defaultModel);
 }
 
@@ -676,6 +715,9 @@ export function formatCompactModelName(rawModel: string | null | undefined, fall
 }
 
 export function normalizePermissionMode(mode: string | null | undefined): PermissionMode | undefined {
+  if (mode === 'auto' || mode === 'ask' || mode === 'plan') return mode;
+  if (mode === 'edit') return 'ask';
+  if (!mode) return undefined;
   const normalized = fastTrim(mode).toLowerCase();
   if (normalized === 'edit') return 'ask';
   if (normalized === 'auto' || normalized === 'ask' || normalized === 'plan') {
@@ -685,21 +727,29 @@ export function normalizePermissionMode(mode: string | null | undefined): Permis
 }
 
 export function resolveHarnessPermissionModes(harnessId?: string, harnesses?: HarnessInfo[]): PermissionMode[] {
-  const hInfo = harnesses?.find((h) => h.id === harnessId);
-  const modes = hInfo?.permissions?.modes ?? hInfo?.permissionCapabilities?.modes;
-  if (!modes || modes.length === 0) return ALL_PERMISSION_MODES;
+  const hInfo = findHarnessById(harnesses, harnessId);
+  if (!hInfo) return ALL_PERMISSION_MODES;
+  const cached = harnessPermModesCache.get(hInfo);
+  if (cached) return cached;
+  const modes = hInfo.permissions?.modes ?? hInfo.permissionCapabilities?.modes;
+  if (!modes || modes.length === 0) {
+    harnessPermModesCache.set(hInfo, ALL_PERMISSION_MODES);
+    return ALL_PERMISSION_MODES;
+  }
   const resolved: PermissionMode[] = [];
-  for (const mode of modes) {
-    const canonical = normalizePermissionMode(mode);
+  for (let i = 0; i < modes.length; i += 1) {
+    const canonical = normalizePermissionMode(modes[i]);
     if (canonical && !resolved.includes(canonical)) {
       resolved.push(canonical);
     }
   }
-  return resolved.length > 0 ? resolved : ALL_PERMISSION_MODES;
+  const out = resolved.length > 0 ? resolved : ALL_PERMISSION_MODES;
+  harnessPermModesCache.set(hInfo, out);
+  return out;
 }
 
 export function harnessSupportsNativeSandbox(harnessId?: string, harnesses?: HarnessInfo[]): boolean {
-  const hInfo = harnesses?.find((h) => h.id === harnessId);
+  const hInfo = findHarnessById(harnesses, harnessId);
   if (!hInfo) return false;
   return Boolean(hInfo.permissions?.supportsNativeSandbox ?? hInfo.permissionCapabilities?.supportsNativeSandbox);
 }
@@ -708,17 +758,19 @@ export function clampPermissionMode(
   mode: PermissionMode | string | null | undefined,
   availableModes: readonly PermissionMode[] = ALL_PERMISSION_MODES
 ): PermissionMode {
-  const normalizedAvailable: PermissionMode[] = [];
-  for (const candidate of availableModes) {
-    const canonical = normalizePermissionMode(candidate);
-    if (canonical && !normalizedAvailable.includes(canonical)) {
-      normalizedAvailable.push(canonical);
-    }
-  }
-  const modes = normalizedAvailable.length > 0 ? normalizedAvailable : ALL_PERMISSION_MODES;
   const normalized = normalizePermissionMode(mode);
-  if (normalized && modes.includes(normalized)) return normalized;
-  return modes[0] || 'auto';
+  if (availableModes === ALL_PERMISSION_MODES) {
+    return normalized || 'auto';
+  }
+  let firstValid: PermissionMode | undefined;
+  for (let i = 0; i < availableModes.length; i += 1) {
+    const canonical = normalizePermissionMode(availableModes[i]);
+    if (!canonical) continue;
+    if (firstValid === undefined) firstValid = canonical;
+    if (canonical === normalized) return canonical;
+  }
+  if (firstValid !== undefined) return firstValid;
+  return normalized || 'auto';
 }
 
 export function resolveRoutineModelContext(params: {
@@ -747,7 +799,7 @@ export function isThinkingOptionId(id?: string | null): boolean {
 export function resolveHarnessModelOptions(harnessId?: string, harnesses?: HarnessInfo[]): ModelOptionDescriptor[] {
   const h = fastTrim(harnessId);
   if (!h || !harnesses) return [];
-  return harnesses.find((item) => item.id === h)?.modelOptions ?? [];
+  return findHarnessById(harnesses, h)?.modelOptions ?? [];
 }
 
 export function normalizeModelOptionsMap(opts?: Record<string, string> | null): Record<string, string> {

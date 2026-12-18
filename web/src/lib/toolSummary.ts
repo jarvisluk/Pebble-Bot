@@ -1,8 +1,37 @@
 export type ToolCategory = 'read' | 'edit' | 'run' | 'search' | 'other'; export interface ToolCategoryCounts { read: number; edit: number; run: number; search: number; other: number; total: number; } const READ_TOOLS = new Set(['read', 'read_file', 'view_file', 'view_file_outline', 'view_code_item', 'cat', 'ls', 'list_dir', 'list_directory', 'read_memory', 'recall_session', 'recall_memory', 'node_file', 'read_terminal', 'command_status', 'get_file', 'fetch', 'web_fetch', 'read_resource']); const EDIT_TOOLS = new Set(['edit', 'edit_file', 'write', 'write_file', 'write_to_file', 'multi_edit', 'replace_file_content', 'multi_replace_file_content', 'notebook_edit', 'file_change', 'apply_patch', 'save_memory', 'patch', 'create_file', 'delete_file']); const RUN_TOOLS = new Set(['run_command', 'bash', 'shell', 'shell_command', 'exec', 'exec_command', 'terminal', 'node_exec', 'run_in_terminal', 'send_command_input', 'command']); const SEARCH_TOOLS = new Set(['grep', 'grep_search', 'search', 'search_web', 'web_search', 'search_history', 'find', 'find_by_name', 'glob', 'ripgrep', 'rg', 'fd', 'list_resources']);
-function normalizeToolBaseName(raw: string): string { let s = raw.trim().toLowerCase(); const mulIdx = s.lastIndexOf('\u00d7'); if (mulIdx >= 0) { s = s.slice(0, mulIdx).trim(); } const dunderIdx = s.lastIndexOf('__'); if (dunderIdx >= 0) s = s.slice(dunderIdx + 2); const slashIdx = Math.max(s.lastIndexOf('/'), s.lastIndexOf(':'), s.lastIndexOf('.')); if (slashIdx >= 0) s = s.slice(slashIdx + 1); return s.replace(/[-\s]+/g, '_'); } export function parseToolEntry(entry: string): { name: string; count: number; } { const trimmed = entry.trim(); if (!trimmed) return { name: '', count: 0 }; const idx = trimmed.lastIndexOf('\u00d7'); if (idx >= 0) { const n = Number.parseInt(trimmed.slice(idx + 1).trim(), 10); const name = trimmed.slice(0, idx).trim(); return { name, count: Number.isFinite(n) && n > 0 ? n : 1 }; } return { name: trimmed, count: 1 }; }
+const RE_DASH_WS = /[-\s]+/g;
+const RE_WS_RUN = /\s+/g;
+function needsDashWsReplace(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c === 45 || c <= 32 || c >= 160) return true;
+  }
+  return false;
+}
+function isCleanToolLabel(s: string): boolean {
+  const len = s.length;
+  if (len === 0) return true;
+  if (s.charCodeAt(0) <= 32 || s.charCodeAt(len - 1) <= 32) return false;
+  let prevSpace = false;
+  for (let i = 0; i < len; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c === 32) {
+      if (prevSpace) return false;
+      prevSpace = true;
+    } else if (c < 32 || c >= 160) {
+      return false;
+    } else {
+      prevSpace = false;
+    }
+  }
+  return true;
+}
+function normalizeToolBaseName(raw: string): string { let s = raw.trim().toLowerCase(); const mulIdx = s.lastIndexOf('\u00d7'); if (mulIdx >= 0) { s = s.slice(0, mulIdx).trim(); } const dunderIdx = s.lastIndexOf('__'); if (dunderIdx >= 0) s = s.slice(dunderIdx + 2); const slashIdx = Math.max(s.lastIndexOf('/'), s.lastIndexOf(':'), s.lastIndexOf('.')); if (slashIdx >= 0) s = s.slice(slashIdx + 1); return needsDashWsReplace(s) ? s.replace(RE_DASH_WS, '_') : s; } export function parseToolEntry(entry: string): { name: string; count: number; } { const trimmed = entry.trim(); if (!trimmed) return { name: '', count: 0 }; const idx = trimmed.lastIndexOf('\u00d7'); if (idx >= 0) { const n = Number.parseInt(trimmed.slice(idx + 1).trim(), 10); const name = trimmed.slice(0, idx).trim(); return { name, count: Number.isFinite(n) && n > 0 ? n : 1 }; } return { name: trimmed, count: 1 }; }
 const TOOL_CACHE_MAX = 512;
 const classifyToolCache = new Map<string, ToolCategory>();
 const normalizeLabelCache = new Map<string, string>();
+const EMPTY_TOOL_COUNTS: ToolCategoryCounts = Object.freeze({ read: 0, edit: 0, run: 0, search: 0, other: 0, total: 0 });
+const toolCountsCache = new WeakMap<readonly string[], { len: number; counts: ToolCategoryCounts }>();
 export function classifyToolName(raw: string): ToolCategory {
   const cached = classifyToolCache.get(raw);
   if (cached !== undefined) return cached;
@@ -22,11 +51,39 @@ export function classifyToolName(raw: string): ToolCategory {
   classifyToolCache.set(raw, cat);
   return cat;
 }
-export function summarizeToolCounts(tools?: string[]): ToolCategoryCounts { const counts: ToolCategoryCounts = { read: 0, edit: 0, run: 0, search: 0, other: 0, total: 0 }; if (!tools || tools.length === 0) return counts; for (const item of tools) { const { name, count } = parseToolEntry(item); if (!name || count <= 0) continue; const cat = classifyToolName(name); counts[cat] += count; counts.total += count; } return counts; }
+export function summarizeToolCounts(tools?: string[]): ToolCategoryCounts {
+  if (!tools || tools.length === 0) return EMPTY_TOOL_COUNTS;
+  const cached = toolCountsCache.get(tools);
+  if (cached && cached.len === tools.length) return cached.counts;
+  const counts: ToolCategoryCounts = { read: 0, edit: 0, run: 0, search: 0, other: 0, total: 0 };
+  for (let i = 0; i < tools.length; i += 1) {
+    const raw = tools[i];
+    if (!raw) continue;
+    const trimmed = raw.charCodeAt(0) > 32 && raw.charCodeAt(raw.length - 1) > 32 ? raw : raw.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.lastIndexOf('\u00d7');
+    let name: string;
+    let count: number;
+    if (idx >= 0) {
+      const n = Number.parseInt(trimmed.slice(idx + 1).trim(), 10);
+      name = trimmed.slice(0, idx).trim();
+      count = Number.isFinite(n) && n > 0 ? n : 1;
+    } else {
+      name = trimmed;
+      count = 1;
+    }
+    if (!name || count <= 0) continue;
+    const cat = classifyToolName(name);
+    counts[cat] += count;
+    counts.total += count;
+  }
+  toolCountsCache.set(tools, { len: tools.length, counts });
+  return counts;
+}
 export function normalizeToolLabel(raw: string): string {
   const cached = normalizeLabelCache.get(raw);
   if (cached !== undefined) return cached;
-  const normalized = raw.trim().replace(/\s+/g, ' ');
+  const normalized = isCleanToolLabel(raw) ? raw : raw.trim().replace(RE_WS_RUN, ' ');
   if (normalizeLabelCache.size >= TOOL_CACHE_MAX) normalizeLabelCache.clear();
   normalizeLabelCache.set(raw, normalized);
   return normalized;
