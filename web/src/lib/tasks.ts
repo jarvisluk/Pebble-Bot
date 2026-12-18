@@ -89,6 +89,8 @@ export function formatTaskPlacement(
 ): TaskPlacementDisplay | null {
   const p = task.placement; if (!p || !p.mode) return null; const mode = p.mode.trim(); if (!mode) return null; const modeKey = taskRoutingModeKey(mode); const modeLabel = modeKey ? t(modeKey) : mode; const isSplit = isSplitPlacementMode(mode); const resolvePeer = (name?: string, id?: string): string => { const trimmedName = (name || '').trim(); if (trimmedName) return trimmedName; const trimmedId = (id || '').trim(); if (!trimmedId || trimmedId === 'local') return ''; return resolveRemoteDeviceName(trimmedId, nodes); }; const agentHostLabel = resolvePeer(p.agentHostName, p.agentHostId); const targetDeviceLabel = resolvePeer(p.targetDeviceName, p.targetDeviceId || task.deviceId); const summary = isSplit ? t('taskRoutingSplitSummary', { host: agentHostLabel, target: targetDeviceLabel }) : targetDeviceLabel || modeLabel; return { mode, modeLabel, isSplit, agentHostLabel, targetDeviceLabel, summary, reason: p.reason?.trim() || undefined };
 }
+const sortedDescLists = new WeakSet<readonly unknown[]>();
+
 function upsertSortedDescByTs<T extends { id: string }>(
   list: readonly T[],
   item: T,
@@ -96,7 +98,80 @@ function upsertSortedDescByTs<T extends { id: string }>(
   mergeExisting?: (existing: T, incoming: T) => T
 ): T[] {
   const len = list.length;
-  if (len === 0) return [item];
+  if (len === 0) {
+    const out = [item];
+    sortedDescLists.add(out);
+    return out;
+  }
+  // Fast path: list was already produced/verified as sorted descending by ts.
+  // Avoids O(N) parseIsoMs calls on every SSE task/ripple status update.
+  if (sortedDescLists.has(list)) {
+    let idx = -1;
+    for (let i = 0; i < len; i += 1) {
+      if (list[i].id === item.id) {
+        idx = i;
+        break;
+      }
+    }
+    const merged = idx >= 0 && mergeExisting ? mergeExisting(list[idx], item) : item;
+    const itemTs = getTs(item);
+    if (idx >= 0) {
+      const oldTs = getTs(list[idx]);
+      const copy = list.slice();
+      if (itemTs === oldTs) {
+        copy[idx] = merged;
+        sortedDescLists.add(copy);
+        return copy;
+      }
+      if (itemTs > oldTs) {
+        // Binary search first index < idx with getTs(copy[mid]) < itemTs
+        let lo = 0;
+        let hi = idx;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (getTs(copy[mid]) < itemTs) hi = mid;
+          else lo = mid + 1;
+        }
+        for (let pos = idx; pos > lo; pos -= 1) {
+          copy[pos] = copy[pos - 1];
+        }
+        copy[lo] = merged;
+      } else {
+        let targetPos = idx;
+        for (let j = idx + 1; j < len; j += 1) {
+          if (getTs(copy[j]) > itemTs) {
+            copy[j - 1] = copy[j];
+            targetPos = j;
+          } else {
+            break;
+          }
+        }
+        copy[targetPos] = merged;
+      }
+      sortedDescLists.add(copy);
+      return copy;
+    }
+    // New item: binary search first index where getTs(list[mid]) <= itemTs
+    let lo = 0;
+    let hi = len;
+    if (getTs(list[0]) <= itemTs) {
+      lo = 0;
+    } else {
+      lo = 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (getTs(list[mid]) <= itemTs) hi = mid;
+        else lo = mid + 1;
+      }
+    }
+    const out = new Array<T>(len + 1);
+    for (let i = 0; i < lo; i += 1) out[i] = list[i];
+    out[lo] = merged;
+    for (let i = lo; i < len; i += 1) out[i + 1] = list[i];
+    sortedDescLists.add(out);
+    return out;
+  }
+
   const itemTs = getTs(item);
   let idx = -1;
   let oldTs = 0;
@@ -128,10 +203,12 @@ function upsertSortedDescByTs<T extends { id: string }>(
   }
   const merged = idx >= 0 && mergeExisting ? mergeExisting(list[idx], item) : item;
   if (sortedDesc) {
+    sortedDescLists.add(list);
     if (idx >= 0) {
       if (itemTs === oldTs) {
         const copy = list.slice();
         copy[idx] = merged;
+        sortedDescLists.add(copy);
         return copy;
       }
       const copy = list.slice();
@@ -153,12 +230,14 @@ function upsertSortedDescByTs<T extends { id: string }>(
         }
         copy[targetPos] = merged;
       }
+      sortedDescLists.add(copy);
       return copy;
     }
     const out = new Array<T>(len + 1);
     for (let i = 0; i < insertLeIdx; i += 1) out[i] = list[i];
     out[insertLeIdx] = merged;
     for (let i = insertLeIdx; i < len; i += 1) out[i + 1] = list[i];
+    sortedDescLists.add(out);
     return out;
   }
   const decorated: Array<{ entry: T; ts: number }> =
@@ -166,7 +245,9 @@ function upsertSortedDescByTs<T extends { id: string }>(
       ? list.map((entry, i) => (i === idx ? { entry: merged, ts: itemTs } : { entry, ts: getTs(entry) }))
       : [{ entry: merged, ts: itemTs }, ...list.map((entry) => ({ entry, ts: getTs(entry) }))];
   decorated.sort((a, b) => b.ts - a.ts);
-  return decorated.map((d) => d.entry);
+  const out = decorated.map((d) => d.entry);
+  sortedDescLists.add(out);
+  return out;
 }
 
 const taskCreatedTs = (t: BotTask) => isoMsOrZero(t.createdAt);

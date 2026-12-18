@@ -153,7 +153,93 @@ export function writeCachedBotsSnapshot(bots: BotStatus[], last: Record<string, 
   return durable.length <= limit ? durable : durable.slice(durable.length - limit);
 }
 function insertMessageOrdered(list: ChatMessage[], msg: ChatMessage): void { if (msg.role === 'context_rotation' && msg.sessionId && (msg.turn ?? 0) === 0) { const insertAt = list.findIndex((x) => x.sessionId === msg.sessionId && x.role !== 'context_rotation'); if (insertAt >= 0) { list.splice(insertAt, 0, msg); return; } } list.push(msg); }
-export function mergeCachedWithInMemory(cached: ChatMessage[], inMemory: ChatMessage[]): { messages: ChatMessage[]; dirty: boolean; } { if (inMemory.length === 0) { return { messages: cached, dirty: false }; } if (cached.length === 0) { const dirty = inMemory.some((m) => !isSyntheticLocalMessage(m)); return { messages: inMemory, dirty }; } const liveById = new Map<string, ChatMessage>(); for (const m of inMemory) { if (m.id) liveById.set(m.id, m); } let dirty = false; const seen = new Set<string>(); const out: ChatMessage[] = []; for (const m of cached) { if (m.id) seen.add(m.id); const live = m.id ? liveById.get(m.id) : undefined; if (live) { const merged = mergeMessageUpdate(m, live); if (!areMessagesEquivalent(m, merged) && !isSyntheticLocalMessage(merged)) { dirty = true; } out.push(merged); } else { out.push(m); } } for (const m of inMemory) { if (!m.id || seen.has(m.id)) continue; seen.add(m.id); insertMessageOrdered(out, m); if (!isSyntheticLocalMessage(m)) { dirty = true; } } return { messages: out, dirty }; }
+export function mergeCachedWithInMemory(cached: ChatMessage[], inMemory: ChatMessage[]): { messages: ChatMessage[]; dirty: boolean; } {
+  if (inMemory.length === 0) {
+    return { messages: cached, dirty: false };
+  }
+  if (cached.length === 0) {
+    const dirty = inMemory.some((m) => !isSyntheticLocalMessage(m));
+    return { messages: inMemory, dirty };
+  }
+  if (cached === inMemory) {
+    return { messages: cached, dirty: false };
+  }
+  const cLen = cached.length;
+  const iLen = inMemory.length;
+  // Fast path: aligned prefix (identical list or small live suffix append during IndexedDB hydration).
+  // Skips Map, Set, and per-item mergeMessageUpdate allocations.
+  if (iLen >= cLen && iLen - cLen <= 8) {
+    let aligned = true;
+    for (let i = 0; i < cLen; i += 1) {
+      const c = cached[i];
+      const live = inMemory[i];
+      if (!c.id || c.id !== live.id || (c !== live && !areMessagesEquivalent(c, live))) {
+        aligned = false;
+        break;
+      }
+    }
+    if (aligned) {
+      if (iLen === cLen) {
+        return { messages: cached, dirty: false };
+      }
+      let tailSafe = true;
+      for (let j = cLen; j < iLen; j += 1) {
+        const m = inMemory[j];
+        if (!m.id || (m.role === 'context_rotation' && m.sessionId && (m.turn ?? 0) === 0)) {
+          tailSafe = false;
+          break;
+        }
+        // Ensure tail item ID is not already present in cached or earlier in tail.
+        for (let k = 0; k < j; k += 1) {
+          if (inMemory[k].id === m.id) {
+            tailSafe = false;
+            break;
+          }
+        }
+        if (!tailSafe) break;
+      }
+      if (tailSafe) {
+        const out = cached.slice();
+        let dirty = false;
+        for (let j = cLen; j < iLen; j += 1) {
+          const m = inMemory[j];
+          out.push(m);
+          if (!isSyntheticLocalMessage(m)) dirty = true;
+        }
+        return { messages: out, dirty };
+      }
+    }
+  }
+  const liveById = new Map<string, ChatMessage>();
+  for (const m of inMemory) {
+    if (m.id) liveById.set(m.id, m);
+  }
+  let dirty = false;
+  const seen = new Set<string>();
+  const out: ChatMessage[] = [];
+  for (const m of cached) {
+    if (m.id) seen.add(m.id);
+    const live = m.id ? liveById.get(m.id) : undefined;
+    if (live) {
+      const merged = mergeMessageUpdate(m, live);
+      if (!areMessagesEquivalent(m, merged) && !isSyntheticLocalMessage(merged)) {
+        dirty = true;
+      }
+      out.push(merged);
+    } else {
+      out.push(m);
+    }
+  }
+  for (const m of inMemory) {
+    if (!m.id || seen.has(m.id)) continue;
+    seen.add(m.id);
+    insertMessageOrdered(out, m);
+    if (!isSyntheticLocalMessage(m)) {
+      dirty = true;
+    }
+  }
+  return { messages: out, dirty };
+}
 export function areMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   if (a === b) return true;
   if (

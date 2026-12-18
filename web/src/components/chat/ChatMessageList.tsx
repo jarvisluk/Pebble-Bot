@@ -25,8 +25,9 @@ import {
   computeHeightChangeScrollDelta,
   computeJumpScrollTop,
   computeVirtualWindow,
-  estimateVirtualItemHeight,
+  estimateVirtualItemHeightRaw,
   findIndexAtOffset,
+  updatePrefixOffsetsFrom,
 } from '../../lib/chatVirtualWindow';
 import { ApprovalCard } from '../ApprovalCard';
 import { BotAvatar } from '../BotAvatar';
@@ -284,26 +285,44 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       if (measured !== undefined && measured > 0) {
         out[i] = measured;
       } else if (item.entry.kind === 'collab') {
-        out[i] = estimateVirtualItemHeight({ kind: 'collab', showStamp: showStampFlags[i] });
+        out[i] = estimateVirtualItemHeightRaw(true, undefined, 0, 0, false, showStampFlags[i]);
       } else {
         const m = item.entry.msg;
-        out[i] = estimateVirtualItemHeight({
-          kind: 'msg',
-          role: m.role,
-          textLength: m.text?.length || 0,
-          mediaCount: m.media?.length || 0,
-          isReplyOpen: m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false,
-          showStamp: showStampFlags[i],
-        });
+        out[i] = estimateVirtualItemHeightRaw(
+          false,
+          m.role,
+          m.text?.length || 0,
+          m.media?.length || 0,
+          m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false,
+          showStampFlags[i]
+        );
       }
     }
     return out;
   }, [renderEntries, showStampFlags, expandedReplies, measureRev]);
 
   const itemHeightsRef = useRef(itemHeights);
+  const prevPrefixInputRef = useRef<{ heights: number[]; offsets: Float64Array } | null>(null);
   itemHeightsRef.current = itemHeights;
 
-  const prefixOffsets = useMemo(() => buildPrefixOffsets(itemHeights), [itemHeights]);
+  const prefixOffsets = useMemo(() => {
+    const prev = prevPrefixInputRef.current;
+    if (prev && prev.heights.length === itemHeights.length) {
+      let firstDiff = itemHeights.length;
+      for (let i = 0; i < itemHeights.length; i += 1) {
+        if (prev.heights[i] !== itemHeights[i]) {
+          firstDiff = i;
+          break;
+        }
+      }
+      const next = updatePrefixOffsetsFrom(prev.offsets, itemHeights, firstDiff);
+      prevPrefixInputRef.current = { heights: itemHeights, offsets: next };
+      return next;
+    }
+    const next = buildPrefixOffsets(itemHeights);
+    prevPrefixInputRef.current = { heights: itemHeights, offsets: next };
+    return next;
+  }, [itemHeights]);
 
   const virtualWindow = useMemo(
     () =>

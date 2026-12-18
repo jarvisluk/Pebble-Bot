@@ -13,28 +13,46 @@ export interface VirtualHeightItemHint {
   showStamp?: boolean;
 }
 
-export function estimateVirtualItemHeight(hint: VirtualHeightItemHint): number {
-  const stampExtra = hint.showStamp ? 34 : 0;
-  if (hint.kind === 'collab') {
+export function estimateVirtualItemHeightRaw(
+  isCollab: boolean,
+  role: string | undefined,
+  textLength: number,
+  mediaCount: number,
+  isReplyOpen: boolean,
+  showStamp: boolean
+): number {
+  const stampExtra = showStamp ? 34 : 0;
+  if (isCollab) {
     return 40 + stampExtra;
   }
-  if (hint.role === 'context_rotation') {
+  if (role === 'context_rotation') {
     return 40 + stampExtra;
   }
-  if (hint.role === 'agent_reply') {
-    if (!hint.isReplyOpen) return 38 + stampExtra;
-    const lines = Math.max(2, Math.ceil((hint.textLength || 0) / 56));
-    return Math.min(480, 72 + lines * 22 + (hint.mediaCount || 0) * 160) + stampExtra;
+  if (role === 'agent_reply') {
+    if (!isReplyOpen) return 38 + stampExtra;
+    const lines = Math.max(2, Math.ceil((textLength || 0) / 56));
+    return Math.min(480, 72 + lines * 22 + (mediaCount || 0) * 160) + stampExtra;
   }
-  if (hint.role === 'stage' || hint.role === 'card') {
+  if (role === 'stage' || role === 'card') {
     return 96 + stampExtra;
   }
-  const textLen = hint.textLength || 0;
-  const mediaCount = hint.mediaCount || 0;
+  const textLen = textLength || 0;
+  const mCount = mediaCount || 0;
   const estLines = Math.max(1, Math.ceil(textLen / 52));
   const textH = Math.min(440, 44 + estLines * 22);
-  const mediaH = mediaCount > 0 ? Math.min(360, mediaCount * 150) : 0;
+  const mediaH = mCount > 0 ? Math.min(360, mCount * 150) : 0;
   return textH + mediaH + stampExtra;
+}
+
+export function estimateVirtualItemHeight(hint: VirtualHeightItemHint): number {
+  return estimateVirtualItemHeightRaw(
+    hint.kind === 'collab',
+    hint.role,
+    hint.textLength || 0,
+    hint.mediaCount || 0,
+    Boolean(hint.isReplyOpen),
+    Boolean(hint.showStamp)
+  );
 }
 
 export function buildPrefixOffsets(heights: readonly number[], gap: number = DEFAULT_VIRTUAL_GAP_PX): Float64Array {
@@ -42,6 +60,33 @@ export function buildPrefixOffsets(heights: readonly number[], gap: number = DEF
   const offsets = new Float64Array(n + 1);
   let acc = 0;
   for (let i = 0; i < n; i += 1) {
+    offsets[i] = acc;
+    const h = heights[i] > 0 ? heights[i] : 0;
+    acc += h;
+    if (i < n - 1) {
+      acc += gap;
+    }
+  }
+  offsets[n] = acc;
+  return offsets;
+}
+
+export function updatePrefixOffsetsFrom(
+  prevOffsets: Float64Array | null,
+  heights: readonly number[],
+  startIndex: number,
+  gap: number = DEFAULT_VIRTUAL_GAP_PX
+): Float64Array {
+  const n = heights.length;
+  if (!prevOffsets || prevOffsets.length !== n + 1 || startIndex <= 0) {
+    return buildPrefixOffsets(heights, gap);
+  }
+  if (startIndex >= n) {
+    return prevOffsets;
+  }
+  const offsets = prevOffsets.slice();
+  let acc = offsets[startIndex];
+  for (let i = startIndex; i < n; i += 1) {
     offsets[i] = acc;
     const h = heights[i] > 0 ? heights[i] : 0;
     acc += h;

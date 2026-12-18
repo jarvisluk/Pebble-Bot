@@ -26,6 +26,31 @@ export function mergeFetchedMessages(
   fetched: ChatMessage[], current: ChatMessage[], preFetchIds: ReadonlySet<string>, updatedIds?: ReadonlySet<string>
 ): ChatMessage[] {
   if (current.length === 0) return fetched;
+  // Fast path: when no in-flight updates occurred and every current message aligns with
+  // a prefix (or matching suffix) of fetched by id, nothing needs to be preserved or replaced.
+  if ((!updatedIds || updatedIds.size === 0) && current.length <= fetched.length) {
+    let prefixAligned = true;
+    for (let i = 0; i < current.length; i += 1) {
+      const cid = current[i].id;
+      if (!cid || cid !== fetched[i].id) {
+        prefixAligned = false;
+        break;
+      }
+    }
+    if (prefixAligned) return fetched;
+    const offset = fetched.length - current.length;
+    if (offset > 0) {
+      let suffixAligned = true;
+      for (let i = 0; i < current.length; i += 1) {
+        const cid = current[i].id;
+        if (!cid || cid !== fetched[i + offset].id) {
+          suffixAligned = false;
+          break;
+        }
+      }
+      if (suffixAligned) return fetched;
+    }
+  }
   const fetchedIds = new Set<string>();
   for (const m of fetched) { if (m.id) fetchedIds.add(m.id); }
   let currentUpdatedById: Map<string, ChatMessage> | null = null;

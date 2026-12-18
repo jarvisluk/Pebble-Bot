@@ -202,12 +202,108 @@ function parseSegments(raw: LiveTurnFromStatus['segments'], fallbackTs: number):
   return out.length > MAX_LIVE_SEGMENTS ? out.slice(-MAX_LIVE_SEGMENTS) : out;
 }
 
-function mergeSegmentsMonotonic(existing: LiveTurnSegment[], incoming: LiveTurnSegment[]): LiveTurnSegment[] {
+function isStrictlyAscendingSeq(items: readonly { seq: number }[]): boolean {
+  for (let i = 1; i < items.length; i += 1) {
+    if (items[i].seq <= items[i - 1].seq) return false;
+  }
+  return true;
+}
+
+export function mergeSegmentsMonotonic(existing: LiveTurnSegment[], incoming: LiveTurnSegment[]): LiveTurnSegment[] {
   if (incoming.length === 0) return existing;
   if (existing.length === 0) return incoming;
-  if (incoming.length === 1 && incoming[0].seq > existing[existing.length - 1].seq) {
-    if (existing.length < MAX_LIVE_SEGMENTS) return [...existing, incoming[0]];
-    return [...existing.slice(existing.length - MAX_LIVE_SEGMENTS + 1), incoming[0]];
+  const eLen = existing.length;
+  const iLen = incoming.length;
+  if (iLen === 1 && incoming[0].seq > existing[eLen - 1].seq) {
+    if (eLen < MAX_LIVE_SEGMENTS) return [...existing, incoming[0]];
+    return [...existing.slice(eLen - MAX_LIVE_SEGMENTS + 1), incoming[0]];
+  }
+  // Fast path: both arrays are strictly ascending by seq (99%+ of SSE snapshots).
+  // Zero allocations when unchanged; linear two-pointer merge without Map or .sort() when updated/appended.
+  if (isStrictlyAscendingSeq(existing) && isStrictlyAscendingSeq(incoming)) {
+    let ei = 0;
+    let ii = 0;
+    let firstChangeEi = -1;
+    let firstChangeIi = -1;
+    while (ei < eLen && ii < iLen) {
+      const e = existing[ei];
+      const inc = incoming[ii];
+      if (e.seq === inc.seq) {
+        const nextOrder = inc.order ?? e.order;
+        if (e.text !== inc.text || e.kind !== inc.kind || e.order !== nextOrder) {
+          firstChangeEi = ei;
+          firstChangeIi = ii;
+          break;
+        }
+        ei += 1;
+        ii += 1;
+      } else if (e.seq < inc.seq) {
+        ei += 1;
+      } else {
+        firstChangeEi = ei;
+        firstChangeIi = ii;
+        break;
+      }
+    }
+    if (firstChangeEi === -1) {
+      if (ii === iLen) return existing;
+      firstChangeEi = ei;
+      firstChangeIi = ii;
+    }
+    const out: LiveTurnSegment[] = firstChangeEi > 0 ? existing.slice(0, firstChangeEi) : [];
+    ei = firstChangeEi;
+    ii = firstChangeIi;
+    while (ei < eLen && ii < iLen) {
+      const e = existing[ei];
+      const inc = incoming[ii];
+      if (e.seq === inc.seq) {
+        const nextOrder = inc.order ?? e.order;
+        if (e.text !== inc.text || e.kind !== inc.kind || e.order !== nextOrder) {
+          const mergedSeg: LiveTurnSegment = {
+            seq: inc.seq,
+            kind: inc.kind,
+            text: inc.text,
+            createdAt: inc.createdAt || e.createdAt || 0,
+          };
+          if (nextOrder !== undefined) mergedSeg.order = nextOrder;
+          out.push(mergedSeg);
+        } else {
+          out.push(e);
+        }
+        ei += 1;
+        ii += 1;
+      } else if (e.seq < inc.seq) {
+        out.push(e);
+        ei += 1;
+      } else {
+        const mergedSeg: LiveTurnSegment = {
+          seq: inc.seq,
+          kind: inc.kind,
+          text: inc.text,
+          createdAt: inc.createdAt || 0,
+        };
+        if (inc.order !== undefined) mergedSeg.order = inc.order;
+        out.push(mergedSeg);
+        ii += 1;
+      }
+    }
+    while (ei < eLen) {
+      out.push(existing[ei]);
+      ei += 1;
+    }
+    while (ii < iLen) {
+      const inc = incoming[ii];
+      const mergedSeg: LiveTurnSegment = {
+        seq: inc.seq,
+        kind: inc.kind,
+        text: inc.text,
+        createdAt: inc.createdAt || 0,
+      };
+      if (inc.order !== undefined) mergedSeg.order = inc.order;
+      out.push(mergedSeg);
+      ii += 1;
+    }
+    return out.length > MAX_LIVE_SEGMENTS ? out.slice(-MAX_LIVE_SEGMENTS) : out;
   }
   const bySeq = new Map<number, LiveTurnSegment>();
   for (const seg of existing) bySeq.set(seg.seq, seg);
@@ -351,12 +447,99 @@ function stepsFromStatus(live: LiveTurnFromStatus, fallbackTs: number): LiveTurn
   return [];
 }
 
-function mergeStepsMonotonic(existing: LiveTurnToolStep[], incoming: LiveTurnToolStep[]): LiveTurnToolStep[] {
+export function mergeStepsMonotonic(existing: LiveTurnToolStep[], incoming: LiveTurnToolStep[]): LiveTurnToolStep[] {
   if (incoming.length === 0) return existing;
   if (existing.length === 0) return trimSteps(incoming);
-  if (incoming.length === 1 && incoming[0].seq > existing[existing.length - 1].seq) {
-    if (existing.length < MAX_LIVE_STEPS) return [...existing, incoming[0]];
-    return [...existing.slice(existing.length - MAX_LIVE_STEPS + 1), incoming[0]];
+  const eLen = existing.length;
+  const iLen = incoming.length;
+  if (iLen === 1 && incoming[0].seq > existing[eLen - 1].seq) {
+    if (eLen < MAX_LIVE_STEPS) return [...existing, incoming[0]];
+    return [...existing.slice(eLen - MAX_LIVE_STEPS + 1), incoming[0]];
+  }
+  if (isStrictlyAscendingSeq(existing) && isStrictlyAscendingSeq(incoming)) {
+    let ei = 0;
+    let ii = 0;
+    let firstChangeEi = -1;
+    let firstChangeIi = -1;
+    while (ei < eLen && ii < iLen) {
+      const e = existing[ei];
+      const inc = incoming[ii];
+      if (e.seq === inc.seq) {
+        const nextOrder = inc.order ?? e.order;
+        if (e.tool !== inc.tool || e.order !== nextOrder) {
+          firstChangeEi = ei;
+          firstChangeIi = ii;
+          break;
+        }
+        ei += 1;
+        ii += 1;
+      } else if (e.seq < inc.seq) {
+        ei += 1;
+      } else {
+        firstChangeEi = ei;
+        firstChangeIi = ii;
+        break;
+      }
+    }
+    if (firstChangeEi === -1) {
+      if (ii === iLen) return existing;
+      firstChangeEi = ei;
+      firstChangeIi = ii;
+    }
+    const out: LiveTurnToolStep[] = firstChangeEi > 0 ? existing.slice(0, firstChangeEi) : [];
+    ei = firstChangeEi;
+    ii = firstChangeIi;
+    while (ei < eLen && ii < iLen) {
+      const e = existing[ei];
+      const inc = incoming[ii];
+      if (e.seq === inc.seq) {
+        const nextOrder = inc.order ?? e.order;
+        if (e.tool !== inc.tool || e.order !== nextOrder) {
+          const mergedStep: LiveTurnToolStep = {
+            seq: inc.seq,
+            kind: 'tool',
+            tool: inc.tool,
+            createdAt: inc.createdAt || e.createdAt || 0,
+          };
+          if (nextOrder !== undefined) mergedStep.order = nextOrder;
+          out.push(mergedStep);
+        } else {
+          out.push(e);
+        }
+        ei += 1;
+        ii += 1;
+      } else if (e.seq < inc.seq) {
+        out.push(e);
+        ei += 1;
+      } else {
+        const mergedStep: LiveTurnToolStep = {
+          seq: inc.seq,
+          kind: 'tool',
+          tool: inc.tool,
+          createdAt: inc.createdAt || 0,
+        };
+        if (inc.order !== undefined) mergedStep.order = inc.order;
+        out.push(mergedStep);
+        ii += 1;
+      }
+    }
+    while (ei < eLen) {
+      out.push(existing[ei]);
+      ei += 1;
+    }
+    while (ii < iLen) {
+      const inc = incoming[ii];
+      const mergedStep: LiveTurnToolStep = {
+        seq: inc.seq,
+        kind: 'tool',
+        tool: inc.tool,
+        createdAt: inc.createdAt || 0,
+      };
+      if (inc.order !== undefined) mergedStep.order = inc.order;
+      out.push(mergedStep);
+      ii += 1;
+    }
+    return trimSteps(out);
   }
   const bySeq = new Map<number, LiveTurnToolStep>();
   for (const s of existing) {
