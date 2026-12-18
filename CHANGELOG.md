@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.319] - 2026-12-18
+
+### Features
+- **quota**: redesign quota page with burn curves, uniform pace, API estimates, and per-machine accounts (`1b5f6e27`)
+- **apple**: bridge elastic spring split & bubble reflow onto native NavigationSplitView (`fea8bee1`)
+- **wakeup**: add deferred and dependency wakeups across backend, MCP, and clients (`833dfa9f`)
+- **tunnel**: integrate pebble-kit multi-protocol mesh and shared media queue (`f73d6254`)
+- **android**: migrate H264SurfaceView to shared PebbleAsyncVideoDecoder and DesktopV2WireCore fast parsers (`089699a6`)
+- **web**: adopt unified desktopVideoClientCore and zero-alloc control fast paths (`a68d677d`)
+
+### Bug Fixes
+- **desktop**: bump pebble-kit NVENC VBV IDR cap and use 10s WAN write deadline on local v2 WS (`5c60b1da`)
+- **ci**: use SyncConfigSnapshot in handleDesktopTargets, document wakeup MCP tools, and deflake webPerfR16 wall-clock assertions (`88257b8d`)
+- **sync**: guarantee WAN burst delivery and pre-warm sync manifest (`e969f6f2`)
+- **harness**: add host auth sidecar sync and pool invalidation across pi, codex, qoder, agy, and custom ACP (`40a2682b`)
+- **ci**: deflake live turn chunk coalescing test and add local pre-push check (`ea27afa6`)
+- **r18**: sync PebbleThemeCore colorFromHex format and annotate bench sleep (`c25d2649`)
+- **harness**: sync agy unified OAuth tokens and invalidate stale auth files across harnesses (`b693e367`)
+- **desktop,sync**: raise WAN mesh video write deadline and sync timeout, bump pebble-kit NVENC VBV cap (`4f9da07f`)
+
+### Performance
+- **apple**: eliminate Stage split stepping with 120Hz CADisplayLink, in-place TextKit & off-screen culling (`76419cf7`)
+- **apple**: eliminate per-bubble 120Hz fan-out & quantize TextKit during Stage split drag (`315ed9b4`)
+- **web**: optimize R18 thin-shell hot paths (harnesses, projects, hashRoute, api, shortcuts, search, avatar) (`b20ea515`)
+- **android**: round-18 thin-shell hot-path & Compose stability optimizations (`42d099b0`)
+- **apple**: Round-18 thin-shell optimizations across Markdown, StageTaskView, Grid WS, and Store (`4f6f0f9f`)
+- **r18**: mesh sync cooldown+singleflight, peer raw JPEG passthrough, prepared inflight/ripple SQLite, stat-cached skills, idle terminal fast-path & zero-copy MCP offload (`eb441acd`)
+- **r18**: coalesce mesh sync, incremental push cursor, fast unicode/search/path/project validators (`7a1c870b`)
+- **sync,desktop**: integrate pebble-kit ms primitives to eliminate HoL blocking and timer stacking (`ea751970`)
+- **web**: Round 17 thin-shell hot-path optimizations (`caa3cb12`)
+- **apple**: R17 UTF-8 parsers, fast SSE tool decode, and bounded menu/activity planners (`e2c6819d`)
+- **r17**: cached git proxy, memchr portable scan, prepared SQLite hot paths, config fsync skip & concurrent node broadcast (`c2b60f5d`)
+- **hub,harness,memory,eventlog,scheduler,project**: R17 async portable sync meta, hashed n-gram index, fast-path syscalls & pooled CBOR (`11a0f6d9`)
+
+### Refactoring
+- **channel**: unify local Desktop V2 control, StillJPEG loop, InputDispatcher, and PriorityWSWriter onto pebble-kit/desktop/v2 (`5b13fb30`)
+- **apple**: share pebble-kit DesktopControlCore (HID priority, BoundedPingTracker, R17 fast parsers) and split DesktopFileTransferClient (`18f360be`)
+- **desktop/v2**: delegate local V2 video and JPEG streaming to pebble-kit/desktop/v2 (`07841a7a`)
+- **android-audio**: switch DesktopAudioClient to canonical PebbleDesktopAudioClient (`dcdfe3c1`)
+
+### Maintenance
+- **hooks**: align pre-push-check with CI, worktrees, and Linux hosts (`4e50c795`)
+- **channel**: satisfy async sleep archcheck in WAN burst sync tests (`b724dabe`)
+- **deps**: bump pebble-kit to 4b6b8b3 (2s FFmpeg GOP) (`bfd2201f`)
+- **channel**: skip async cursor_shape frames while reading owner input_ack (`cebac2b2`)
+- **android**: stabilize R18 materializeEntries benchmark against JVM GC jitter (`03d5c088`)
+- **pebble-kit**: sync R18 shared Apple/Android/Web SDK optimizations (`a3e33002`)
+- **deps**: bump pebble-kit to fix Predator Linux NVENC & 664KB IDR EOF loop (`369dfbe4`)
+- **deps**: pin pebble-kit v0.0.0-20261218114035-8c9e4618087e (`1fc403c0`)
+- **ci**: remove Xcode Cloud scripts and manifest in favor of GitHub Actions (`9d2185e1`)
+- **pebble-kit**: sync R17 crash-safe diaglog & Apple audio/wire SDK updates (`9e874c97`)
+- **pebble-kit**: sync R17 shared Android/Web/diaglog SDK optimizations (`1123686e`)
+
 ## [v0.2.309] - 2026-12-18
 
 ### Features
