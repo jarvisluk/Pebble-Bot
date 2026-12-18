@@ -23,21 +23,11 @@ func (c *Client) ListWorktrees(ctx context.Context, req WorktreeListRequest) ([]
 	if err := c.Check(CapWorktreeRead, "worktree list"); err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	if b := strings.TrimSpace(req.BotID); b != "" {
-		q.Set("botId", b)
-	}
-	if r := strings.TrimSpace(req.RepoRoot); r != "" {
-		q.Set("repo", r)
-	}
-	if st := strings.TrimSpace(req.Status); st != "" {
-		q.Set("status", st)
-	}
-	apiPath := "/api/worktrees"
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
-	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb := newQueryPathBuilder("/api/worktrees")
+	qb.Add("botId", strings.TrimSpace(req.BotID))
+	qb.Add("repo", strings.TrimSpace(req.RepoRoot))
+	qb.Add("status", strings.TrimSpace(req.Status))
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) ([]byte, error) {
 	if err := c.Check(CapWorktreeMutate, "worktree prune"); err != nil {

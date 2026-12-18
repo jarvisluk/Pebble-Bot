@@ -2,6 +2,7 @@ package config
 
 import (
 	"bot-hub/internal/project"
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -670,6 +672,10 @@ func canonicalTieValue(v any) string {
 	return string(raw)
 }
 
+var portableHashBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
+}
+
 // ComputePortableContentHash computes a stable content digest for a PortableBundle,
 // ignoring volatile transport metadata (UpdatedAt and ContentHash itself).
 func ComputePortableContentHash(b *PortableBundle) string {
@@ -679,11 +685,25 @@ func ComputePortableContentHash(b *PortableBundle) string {
 	cp := *b
 	cp.UpdatedAt = ""
 	cp.ContentHash = ""
-	raw, err := json.Marshal(cp)
-	if err != nil {
+	buf := portableHashBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	if err := enc.Encode(&cp); err != nil {
+		if buf.Cap() <= 256<<10 {
+			buf.Reset()
+			portableHashBufPool.Put(buf)
+		}
 		return ""
 	}
+	raw := buf.Bytes()
+	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		raw = raw[:len(raw)-1]
+	}
 	sum := sha256.Sum256(raw)
+	if buf.Cap() <= 256<<10 {
+		buf.Reset()
+		portableHashBufPool.Put(buf)
+	}
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -811,7 +831,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	customHarnesses, customHarnessesAt := exportPortableCustomHarnesses(cfg)
 	defModel, defModels, defModelsAt := exportPortableDefaultModels(cfg)
 	deskHarness, deskModel, deskWorkerAt := exportPortableDesktopWorker(cfg)
-	out, activeBots := PortableBundle{
+	out := PortableBundle{
 		Version:                         1,
 		UpdatedAt:                       nowStr,
 		SourceHost:                      host,
@@ -841,9 +861,15 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		Projects:                        exportPortableProjects(cfg.Projects),
 		Bots:                            make([]PortableBotConfig, 0, len(cfg.Bots)),
-	}, make(map[string]bool, len(cfg.Bots))
+	}
+	var activeBots map[string]bool
+	if len(opts.BotMeta) > 0 {
+		activeBots = make(map[string]bool, len(cfg.Bots))
+	}
 	for _, b := range cfg.Bots {
-		activeBots[b.ID] = true
+		if activeBots != nil {
+			activeBots[b.ID] = true
+		}
 		scheds := SanitizePortableSchedules(b.Schedules)
 		meta := opts.BotMeta[b.ID]
 		updatedAt, updatedBy := cmp.Or(strings.TrimSpace(meta.UpdatedAt), nowStr), cmp.Or(strings.TrimSpace(meta.UpdatedBy), host)

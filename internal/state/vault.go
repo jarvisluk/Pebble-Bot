@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/vault"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 )
 
@@ -270,20 +271,30 @@ func (s *Store) ListVaultRecordsUpdatedAfter(afterUpdatedAt string) ([]vault.Sto
 	if after == "" {
 		return s.ListVaultRecords(true)
 	}
-	rows, err := s.reader().Query(`SELECT `+vaultColumns+` FROM vault_items WHERE updated_at > ? ORDER BY updated_at ASC, id ASC`, NormalizeTimestampUTC(after))
+	normAfter := NormalizeTimestampUTC(after)
+	snap, err := s.loadVaultRecordsSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []vault.StoredRecord
-	for rows.Next() {
-		r, sErr := scanVaultRow(rows)
-		if sErr != nil {
-			return nil, sErr
-		}
-		out = append(out, r)
+	// snap.all is sorted by updated_at DESC, id ASC; O(1) fast path when idle.
+	if len(snap.all) == 0 || snap.all[0].UpdatedAt <= normAfter {
+		return nil, nil
 	}
-	return out, rows.Err()
+	n := 0
+	for n < len(snap.all) && snap.all[n].UpdatedAt > normAfter {
+		n++
+	}
+	out := make([]vault.StoredRecord, n)
+	for i := 0; i < n; i++ {
+		out[i] = cloneVaultRecord(snap.all[i])
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt < out[j].UpdatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }
 func (s *Store) UpsertVaultRecordsBatch(records []vault.StoredRecord) error {
 	if s == nil || s.db == nil || len(records) == 0 {
@@ -342,7 +353,13 @@ func (s *Store) UpsertVaultRecord(r vault.StoredRecord) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
-	_, err := s.db.Exec(vaultUpsertSQL, vaultRecordExecArgs(r)...)
+	args := vaultRecordExecArgs(r)
+	var err error
+	if s.stmtUpsertVaultRecord != nil {
+		_, err = s.stmtUpsertVaultRecord.Exec(args...)
+	} else {
+		_, err = s.db.Exec(vaultUpsertSQL, args...)
+	}
 	if err == nil {
 		s.vaultRecordsCache.bump()
 		s.vaultRecVer.Add(1)

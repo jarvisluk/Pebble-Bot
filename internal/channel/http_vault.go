@@ -436,17 +436,17 @@ func (s *HTTPServer) handleSyncVaultGet(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
 	}
-	q := r.URL.Query()
-	after := q.Get("after")
+	rawQ := r.URL.RawQuery
+	after := queryParamFast(rawQ, "after")
 	var recPub *vault.HybridKEMPublic
-	if xB64, pqB64 := q.Get("x25519"), q.Get("mlkem1024"); xB64 != "" && pqB64 != "" {
+	if xB64, pqB64 := queryParamFast(rawQ, "x25519"), queryParamFast(rawQ, "mlkem1024"); xB64 != "" && pqB64 != "" {
 		recPub = &vault.HybridKEMPublic{Suite: vault.PQCSuiteV1, X25519B64: xB64, MLKEM1024B64: pqB64}
 	}
 	var hasKeys []string
-	if rawKeys := strings.TrimSpace(q.Get("hasKeys")); rawKeys != "" {
+	if rawKeys := strings.TrimSpace(queryParamFast(rawQ, "hasKeys")); rawKeys != "" {
 		hasKeys = strings.Split(rawKeys, ",")
 	}
-	bundle, err := svc.BuildSyncBundle(after, recPub, q.Get("peerId"), hasKeys)
+	bundle, err := svc.BuildSyncBundle(after, recPub, queryParamFast(rawQ, "peerId"), hasKeys)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

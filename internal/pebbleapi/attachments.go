@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -52,16 +51,10 @@ func (c *Client) ListAttachments(ctx context.Context, botID, sessionID string, l
 	if bid == "" {
 		return nil, fmt.Errorf("botId is required")
 	}
-	q := url.Values{}
-	if s := strings.TrimSpace(sessionID); s != "" {
-		q.Set("sessionId", s)
-	}
-	zzIf(limit > 0, func() { q.Set("limit", strconv.Itoa(limit)) })
-	path := "/api/bots/" + url.PathEscape(bid) + "/attachments"
-	if enc := q.Encode(); enc != "" {
-		path += "?" + enc
-	}
-	raw, err := c.DoJSON(ctx, http.MethodGet, path, nil)
+	qb := newQueryPathBuilder("/api/bots/" + url.PathEscape(bid) + "/attachments")
+	qb.Add("sessionId", strings.TrimSpace(sessionID))
+	qb.AddInt("limit", limit)
+	raw, err := c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 	if err != nil {
 		return nil, err
 	}

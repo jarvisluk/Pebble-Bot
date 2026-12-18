@@ -3,9 +3,9 @@ package pebbleapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -28,6 +28,8 @@ func (c *Client) ReadTerminal(ctx context.Context, terminalID string, tail int) 
 		return nil, errors.New("terminal ID is required")
 	}
 	path := "/api/terminals/" + url.PathEscape(id) + "/output"
-	zzIf(tail > 0, func() { path = fmt.Sprintf("%s?tail=%d", path, tail) })
+	if tail > 0 {
+		path += "?tail=" + strconv.Itoa(tail)
+	}
 	return c.DoJSON(ctx, http.MethodGet, path, nil)
 }

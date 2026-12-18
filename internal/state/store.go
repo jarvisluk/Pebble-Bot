@@ -170,6 +170,18 @@ type Store struct {
 	stmtGetLatestBotTaskEventByType               *sql.Stmt
 	stmtListBotTaskEvents                         *sql.Stmt
 	stmtListBotTaskEventsNonChunk                 *sql.Stmt
+	stmtGetMeta                                   *sql.Stmt
+	stmtSetMeta                                   *sql.Stmt
+	stmtUpsertVaultRecord                         *sql.Stmt
+	stmtExportMessagesSince                       *sql.Stmt
+	stmtExportRoutineRunsSinceAll                 *sql.Stmt
+	stmtExportRoutineRunsSinceTS                  *sql.Stmt
+	stmtExportRoutineRunsSinceTSID                *sql.Stmt
+	stmtExportRoutineErrorAcksAll                 *sql.Stmt
+	stmtExportRoutineErrorAcksAfter               *sql.Stmt
+	stmtExportSessionsSinceAll                    *sql.Stmt
+	stmtExportSessionsSinceTS                     *sql.Stmt
+	stmtExportSessionsSinceTSID                   *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -185,6 +197,7 @@ type Store struct {
 	pushDevicesDirty                              atomic.Bool
 	clusterManifestDirty                          atomic.Bool
 	routineRunsNoLegacyTS                         atomic.Bool
+	sessionsNoLegacyTS                            atomic.Bool
 	metaCache                                     versionedCache[string, string]
 	syncFilesCache                                versionedCache[struct{}, syncFilesSnapshot]
 	portableMetaCache                             versionedCache[struct{}, portableMetaSnapshot]
@@ -376,6 +389,74 @@ func NewStore(filePath string) (*Store, error) {
 		ORDER BY seq ASC
 		LIMIT ?
 	`)
+	s.stmtGetMeta, _ = s.reader().Prepare(`SELECT value FROM meta WHERE key = ?`)
+	s.stmtSetMeta, _ = db.Prepare(`
+		INSERT INTO meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`)
+	s.stmtUpsertVaultRecord, _ = db.Prepare(vaultUpsertSQL)
+	s.stmtExportMessagesSince, _ = s.reader().Prepare(`
+		SELECT ` + syncMessageSelectCols + `
+		FROM messages
+		WHERE id > ?
+		ORDER BY id ASC -- archcheck:allow
+		LIMIT ?
+	`)
+	s.stmtExportRoutineRunsSinceAll, _ = s.reader().Prepare(`
+		SELECT ` + routineRunSelectCols + `
+		FROM routine_runs
+		ORDER BY started_at ASC, id ASC
+		LIMIT ?
+	`)
+	s.stmtExportRoutineRunsSinceTS, _ = s.reader().Prepare(`
+		SELECT ` + routineRunSelectCols + `
+		FROM routine_runs
+		WHERE started_at > ?
+		ORDER BY started_at ASC, id ASC
+		LIMIT ?
+	`)
+	s.stmtExportRoutineRunsSinceTSID, _ = s.reader().Prepare(`
+		SELECT ` + routineRunSelectCols + `
+		FROM routine_runs
+		WHERE started_at > ? OR (started_at = ? AND id > ?)
+		ORDER BY started_at ASC, id ASC
+		LIMIT ?
+	`)
+	s.stmtExportRoutineErrorAcksAll, _ = s.reader().Prepare(`
+		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+		FROM routine_error_acks
+		ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
+		LIMIT ?
+	`)
+	s.stmtExportRoutineErrorAcksAfter, _ = s.reader().Prepare(`
+		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+		FROM routine_error_acks
+		WHERE acked_at > ?
+		ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
+		LIMIT ?
+	`)
+	const syncSessionExportCols = `id, bot_id, title, status, handoff_note, last_error, created_at, last_active_at, ended_at, turn_count, total_cost_usd, harness, model, owner_host, MAX(created_at, last_active_at, ended_at)`
+	s.stmtExportSessionsSinceAll, _ = s.reader().Prepare(`
+		SELECT ` + syncSessionExportCols + `
+		FROM sessions
+		ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+		LIMIT ?
+	`)
+	s.stmtExportSessionsSinceTS, _ = s.reader().Prepare(`
+		SELECT ` + syncSessionExportCols + `
+		FROM sessions
+		WHERE MAX(created_at, last_active_at, ended_at) > ?
+		ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+		LIMIT ?
+	`)
+	s.stmtExportSessionsSinceTSID, _ = s.reader().Prepare(`
+		SELECT ` + syncSessionExportCols + `
+		FROM sessions
+		WHERE MAX(created_at, last_active_at, ended_at) > ?
+		   OR (MAX(created_at, last_active_at, ended_at) = ? AND id > ?)
+		ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+		LIMIT ?
+	`)
 	return s, nil
 }
 func (s *Store) reader() *sql.DB {
@@ -433,6 +514,18 @@ func (s *Store) Close() error {
 		s.stmtGetLatestBotTaskEventByType,
 		s.stmtListBotTaskEvents,
 		s.stmtListBotTaskEventsNonChunk,
+		s.stmtGetMeta,
+		s.stmtSetMeta,
+		s.stmtUpsertVaultRecord,
+		s.stmtExportMessagesSince,
+		s.stmtExportRoutineRunsSinceAll,
+		s.stmtExportRoutineRunsSinceTS,
+		s.stmtExportRoutineRunsSinceTSID,
+		s.stmtExportRoutineErrorAcksAll,
+		s.stmtExportRoutineErrorAcksAfter,
+		s.stmtExportSessionsSinceAll,
+		s.stmtExportSessionsSinceTS,
+		s.stmtExportSessionsSinceTSID,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -462,6 +555,18 @@ func (s *Store) Close() error {
 	s.stmtGetLatestBotTaskEventByType = nil
 	s.stmtListBotTaskEvents = nil
 	s.stmtListBotTaskEventsNonChunk = nil
+	s.stmtGetMeta = nil
+	s.stmtSetMeta = nil
+	s.stmtUpsertVaultRecord = nil
+	s.stmtExportMessagesSince = nil
+	s.stmtExportRoutineRunsSinceAll = nil
+	s.stmtExportRoutineRunsSinceTS = nil
+	s.stmtExportRoutineRunsSinceTSID = nil
+	s.stmtExportRoutineErrorAcksAll = nil
+	s.stmtExportRoutineErrorAcksAfter = nil
+	s.stmtExportSessionsSinceAll = nil
+	s.stmtExportSessionsSinceTS = nil
+	s.stmtExportSessionsSinceTSID = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

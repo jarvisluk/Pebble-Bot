@@ -453,6 +453,13 @@ func (s *HTTPServer) ensureRemoteLiveReaper() {
 	}()
 }
 
+var (
+	syncLiveOKJSON      = []byte("{\"ok\":true}\n")
+	syncLivePostBufPool = sync.Pool{
+		New: func() any { return bytes.NewBuffer(make([]byte, 0, 2048)) },
+	}
+)
+
 func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
 		return
@@ -461,8 +468,20 @@ func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
+	buf := syncLivePostBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 128<<10 {
+			buf.Reset()
+			syncLivePostBufPool.Put(buf)
+		}
+	}()
+	if _, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, 2<<20)); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid live sync json"})
+		return
+	}
 	var batch liveSyncBatch
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&batch); err != nil {
+	if err := json.Unmarshal(buf.Bytes(), &batch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid live sync json"})
 		return
 	}
@@ -482,5 +501,9 @@ func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) 
 			s.ensureRemoteLiveReaper()
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Content-Length", "12")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(syncLiveOKJSON)
 }

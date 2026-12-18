@@ -81,7 +81,7 @@ func (s *HTTPServer) handleSyncStatus(w http.ResponseWriter, _ *http.Request) {
 }
 const (
 	portableExportFreshTTL = 5 * time.Second
-	portableExportStaleTTL = 30 * time.Second
+	portableExportStaleTTL = 10 * time.Minute
 	maxPortablePostBytes   = 4 << 20
 	maxPooledPortableBuf   = 512 << 10
 )
@@ -195,10 +195,25 @@ func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, erro
 	s.portableCache.mu.RUnlock()
 
 	s.portableCache.mu.Lock()
-	if s.portableCache.entry != nil && now.Before(s.portableCache.entry.freshUntil) {
-		ent := s.portableCache.entry
-		s.portableCache.mu.Unlock()
-		return ent, nil
+	if s.portableCache.entry != nil {
+		if now.Before(s.portableCache.entry.freshUntil) {
+			ent := s.portableCache.entry
+			s.portableCache.mu.Unlock()
+			return ent, nil
+		}
+		if now.Before(s.portableCache.entry.staleUntil) {
+			ent := s.portableCache.entry
+			needBg := !s.portableCache.bgRefreshing
+			gen := s.portableCache.gen
+			if needBg {
+				s.portableCache.bgRefreshing = true
+			}
+			s.portableCache.mu.Unlock()
+			if needBg {
+				s.refreshPortableExportAsync(gen)
+			}
+			return ent, nil
+		}
 	}
 	if fl := s.portableCache.flight; fl != nil {
 		s.portableCache.mu.Unlock()
@@ -525,6 +540,14 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	if !res.Changed && len(res.Added) == 0 && len(res.Updated) == 0 && len(res.Deleted) == 0 && len(res.SkippedBots) == 0 && len(res.ProjectCollisions) == 0 {
+		h := w.Header()
+		h.Set("Content-Type", "application/json; charset=utf-8")
+		h.Set("Content-Length", strconv.Itoa(len(portableUnchangedJSON)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(portableUnchangedJSON)
+		return
+	}
 	resp := map[string]any{"ok": true, "changed": res.Changed, "added": res.Added, "updated": res.Updated}
 	if len(res.Deleted) > 0 {
 		resp["deleted"] = res.Deleted
@@ -549,7 +572,8 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	includeMedia := r.URL.Query().Get("media") == "1" || strings.EqualFold(r.URL.Query().Get("media"), "true")
+	mediaParam := queryParamFast(r.URL.RawQuery, "media")
+	includeMedia := mediaParam == "1" || strings.EqualFold(mediaParam, "true")
 	svc := s.syncService()
 	snap, err := svc.BuildManifestSnapshotCoalesced(s.hub.Config().ProjectRoot, s.hub.Store(), includeMedia)
 	if err != nil {
@@ -591,7 +615,7 @@ func (s *HTTPServer) handleSyncFileGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	rel := strings.TrimSpace(r.URL.Query().Get("path"))
+	rel := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "path"))
 	svc := s.syncService()
 	rc, entry, err := svc.OpenSyncedFile(s.hub.Config().ProjectRoot, rel, s.hub.Store())
 	if err != nil {
@@ -635,7 +659,7 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	rel := strings.TrimSpace(r.URL.Query().Get("path"))
+	rel := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "path"))
 	if !syncer.ShouldSyncPath(rel) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is not syncable"})
 		return
@@ -645,10 +669,12 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "skip": "local_oversized"})
 		return
 	}
-	host := strings.TrimSpace(r.URL.Query().Get("host"))
-	deleted := r.URL.Query().Get("deleted") == "1" || strings.EqualFold(r.URL.Query().Get("deleted"), "true")
+	rawQ := r.URL.RawQuery
+	host := strings.TrimSpace(queryParamFast(rawQ, "host"))
+	delParam := queryParamFast(rawQ, "deleted")
+	deleted := delParam == "1" || strings.EqualFold(delParam, "true")
 	mtimeSec := int64(0)
-	if rawMtime := strings.TrimSpace(r.URL.Query().Get("mtime")); rawMtime != "" {
+	if rawMtime := strings.TrimSpace(queryParamFast(rawQ, "mtime")); rawMtime != "" {
 		if sec, err := strconv.ParseInt(rawMtime, 10, 64); err == nil && sec > 0 {
 			mtimeSec = sec
 		}
@@ -683,7 +709,7 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		}
 		actualSHA = hex.EncodeToString(hasher.Sum(nil))
 	}
-	sha := strings.TrimSpace(r.URL.Query().Get("sha256"))
+	sha := strings.TrimSpace(queryParamFast(rawQ, "sha256"))
 	if !deleted {
 		if sha != "" && !strings.EqualFold(sha, actualSHA) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sha256 mismatch"})
@@ -691,7 +717,7 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		}
 		sha = actualSHA
 	}
-	entry := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(r.URL.Query().Get("vc")), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+	entry := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(queryParamFast(rawQ, "vc")), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
 	svc := s.syncService()
 	applied, conflict, err := syncer.ApplyRemoteFileEntryVerified(
 		s.hub.Config().ProjectRoot,

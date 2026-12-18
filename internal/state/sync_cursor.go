@@ -97,7 +97,13 @@ func (s *Store) GetMeta(key string) string {
 		return val
 	} else {
 		var dbVal string
-		err := s.reader().QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&dbVal)
+		var row *sql.Row
+		if s.stmtGetMeta != nil {
+			row = s.stmtGetMeta.QueryRow(key)
+		} else {
+			row = s.reader().QueryRow(`SELECT value FROM meta WHERE key = ?`, key)
+		}
+		err := row.Scan(&dbVal)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				s.metaCache.put(key, ver, "", 256)
@@ -190,10 +196,15 @@ func (s *Store) SetMetaBatch(pairs map[string]string) error {
 	return nil
 }
 func (s *Store) setMetaLocked(key, value string) error {
-	_, err := s.db.Exec(`
-		INSERT INTO meta(key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value
-	`, key, value)
+	var err error
+	if s.stmtSetMeta != nil {
+		_, err = s.stmtSetMeta.Exec(key, value)
+	} else {
+		_, err = s.db.Exec(`
+			INSERT INTO meta(key, value) VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value
+		`, key, value)
+	}
 	if err == nil {
 		s.metaCache.bump()
 		if key == portableMetaKey {
@@ -233,13 +244,21 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	}
 	excludeOrigin := strings.TrimSpace(excludeOriginHost)
 	if excludeOrigin == "" {
-		rows, err := s.reader().Query(`
-			SELECT `+syncMessageSelectCols+`
-			FROM messages
-			WHERE id > ?
-			ORDER BY id ASC -- archcheck:allow
-			LIMIT ?
-		`, afterRowID, limit)
+		var (
+			rows *sql.Rows
+			err  error
+		)
+		if s.stmtExportMessagesSince != nil {
+			rows, err = s.stmtExportMessagesSince.Query(afterRowID, limit)
+		} else {
+			rows, err = s.reader().Query(`
+				SELECT `+syncMessageSelectCols+`
+				FROM messages
+				WHERE id > ?
+				ORDER BY id ASC -- archcheck:allow
+				LIMIT ?
+			`, afterRowID, limit)
+		}
 		if err != nil {
 			return nil, afterRowID, err
 		}
@@ -585,28 +604,40 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	)
 	switch {
 	case afterTS == "":
-		rows, err = s.reader().Query(`
-			SELECT `+routineRunSelectCols+`
-			FROM routine_runs
-			ORDER BY started_at ASC, id ASC
-			LIMIT ?
-		`, limit)
+		if s.stmtExportRoutineRunsSinceAll != nil {
+			rows, err = s.stmtExportRoutineRunsSinceAll.Query(limit)
+		} else {
+			rows, err = s.reader().Query(`
+				SELECT `+routineRunSelectCols+`
+				FROM routine_runs
+				ORDER BY started_at ASC, id ASC
+				LIMIT ?
+			`, limit)
+		}
 	case hasID:
-		rows, err = s.reader().Query(`
-			SELECT `+routineRunSelectCols+`
-			FROM routine_runs
-			WHERE started_at > ? OR (started_at = ? AND id > ?)
-			ORDER BY started_at ASC, id ASC
-			LIMIT ?
-		`, afterTS, afterTS, afterID, limit)
+		if s.stmtExportRoutineRunsSinceTSID != nil {
+			rows, err = s.stmtExportRoutineRunsSinceTSID.Query(afterTS, afterTS, afterID, limit)
+		} else {
+			rows, err = s.reader().Query(`
+				SELECT `+routineRunSelectCols+`
+				FROM routine_runs
+				WHERE started_at > ? OR (started_at = ? AND id > ?)
+				ORDER BY started_at ASC, id ASC
+				LIMIT ?
+			`, afterTS, afterTS, afterID, limit)
+		}
 	default:
-		rows, err = s.reader().Query(`
-			SELECT `+routineRunSelectCols+`
-			FROM routine_runs
-			WHERE started_at > ?
-			ORDER BY started_at ASC, id ASC
-			LIMIT ?
-		`, afterTS, limit)
+		if s.stmtExportRoutineRunsSinceTS != nil {
+			rows, err = s.stmtExportRoutineRunsSinceTS.Query(afterTS, limit)
+		} else {
+			rows, err = s.reader().Query(`
+				SELECT `+routineRunSelectCols+`
+				FROM routine_runs
+				WHERE started_at > ?
+				ORDER BY started_at ASC, id ASC
+				LIMIT ?
+			`, afterTS, limit)
+		}
 	}
 	if err != nil {
 		return nil, afterCursor, err
@@ -697,20 +728,29 @@ func (s *Store) ExportRoutineErrorAcksSince(afterAt string, limit int) ([]Routin
 		err  error
 	)
 	if afterNorm == "" {
-		rows, err = s.reader().Query(`
-			SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
-			FROM routine_error_acks
-			ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
-			LIMIT ?
-		`, limit)
+		if s.stmtExportRoutineErrorAcksAll != nil {
+			rows, err = s.stmtExportRoutineErrorAcksAll.Query(limit)
+		} else {
+			rows, err = s.reader().Query(`
+				SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+				FROM routine_error_acks
+				ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
+				LIMIT ?
+			`, limit)
+		}
 	} else {
-		rows, err = s.reader().Query(`
-			SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
-			FROM routine_error_acks
-			WHERE acked_at > ?
-			ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
-			LIMIT ?
-		`, NormalizeTimestampUTC(afterNorm), limit)
+		normTS := NormalizeTimestampUTC(afterNorm)
+		if s.stmtExportRoutineErrorAcksAfter != nil {
+			rows, err = s.stmtExportRoutineErrorAcksAfter.Query(normTS, limit)
+		} else {
+			rows, err = s.reader().Query(`
+				SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+				FROM routine_error_acks
+				WHERE acked_at > ?
+				ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
+				LIMIT ?
+			`, normTS, limit)
+		}
 	}
 	if err != nil {
 		return nil, afterAt, err

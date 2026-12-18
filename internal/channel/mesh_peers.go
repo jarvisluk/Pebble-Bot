@@ -128,6 +128,10 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 	if s.hub != nil {
 		sched = s.hub.MeshDeviceScheduleSnapshot()
 	}
+	return s.buildMeshPeersViewWithSchedule(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, botsByDevice, sched)
+}
+
+func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []clusterHostView, nodesOut []clusterNodeView, localCap execplane.PeerCapability, capsByPeerID map[string]execplane.PeerCapability, extraMeshCaps []execplane.PeerCapability, botsByDevice map[string][]clusterBotBadge, sched hub.MeshDeviceSchedule) ([]meshPeerView, hub.MeshDeviceSchedule) {
 	peers, seenKeys, nodeHarnesses := make([]meshPeerView, 0, len(hosts)+len(nodesOut)), make(map[string]bool, len(hosts)+len(nodesOut)), nodeReadyHarnesses(nodesOut, capsByPeerID)
 	hostSyncPriority := make(map[string]int, len(hosts))
 	for _, h := range hosts {

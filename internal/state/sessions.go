@@ -833,10 +833,17 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 		limit = 500
 	}
 	afterTS, afterID, hasID := ParseSessionSyncCursor(afterCursor)
-	var legacyMarker int
-	if hasLegacyRows := s.reader().QueryRow(
-		`SELECT 1 FROM sessions WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30) LIMIT 1`,
-	).Scan(&legacyMarker) == nil; !hasLegacyRows {
+	hasLegacyRows := false
+	if !s.sessionsNoLegacyTS.Load() {
+		var legacyMarker int
+		hasLegacyRows = s.reader().QueryRow(
+			`SELECT 1 FROM sessions WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30) LIMIT 1`,
+		).Scan(&legacyMarker) == nil
+		if !hasLegacyRows {
+			s.sessionsNoLegacyTS.Store(true)
+		}
+	}
+	if !hasLegacyRows {
 		var (
 			rows *sql.Rows
 			err  error
@@ -844,29 +851,41 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 		const cols = `id, bot_id, title, status, handoff_note, last_error, created_at, last_active_at, ended_at, turn_count, total_cost_usd, harness, model, owner_host, MAX(created_at, last_active_at, ended_at)`
 		switch {
 		case afterTS == "":
-			rows, err = s.reader().Query(`
-				SELECT `+cols+`
-				FROM sessions
-				ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
-				LIMIT ?
-			`, limit)
+			if s.stmtExportSessionsSinceAll != nil {
+				rows, err = s.stmtExportSessionsSinceAll.Query(limit)
+			} else {
+				rows, err = s.reader().Query(`
+					SELECT `+cols+`
+					FROM sessions
+					ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+					LIMIT ?
+				`, limit)
+			}
 		case hasID:
-			rows, err = s.reader().Query(`
-				SELECT `+cols+`
-				FROM sessions
-				WHERE MAX(created_at, last_active_at, ended_at) > ?
-				   OR (MAX(created_at, last_active_at, ended_at) = ? AND id > ?)
-				ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
-				LIMIT ?
-			`, afterTS, afterTS, afterID, limit)
+			if s.stmtExportSessionsSinceTSID != nil {
+				rows, err = s.stmtExportSessionsSinceTSID.Query(afterTS, afterTS, afterID, limit)
+			} else {
+				rows, err = s.reader().Query(`
+					SELECT `+cols+`
+					FROM sessions
+					WHERE MAX(created_at, last_active_at, ended_at) > ?
+					   OR (MAX(created_at, last_active_at, ended_at) = ? AND id > ?)
+					ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+					LIMIT ?
+				`, afterTS, afterTS, afterID, limit)
+			}
 		default:
-			rows, err = s.reader().Query(`
-				SELECT `+cols+`
-				FROM sessions
-				WHERE MAX(created_at, last_active_at, ended_at) > ?
-				ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
-				LIMIT ?
-			`, afterTS, limit)
+			if s.stmtExportSessionsSinceTS != nil {
+				rows, err = s.stmtExportSessionsSinceTS.Query(afterTS, limit)
+			} else {
+				rows, err = s.reader().Query(`
+					SELECT `+cols+`
+					FROM sessions
+					WHERE MAX(created_at, last_active_at, ended_at) > ?
+					ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+					LIMIT ?
+				`, afterTS, limit)
+			}
 		}
 		if err != nil {
 			return nil, afterCursor, err

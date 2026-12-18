@@ -1036,7 +1036,6 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 		sh.writeInt(obs.PriorityWeight)
 		sh.writeBool(obs.OnBattery)
 		sh.writeInt(obs.ActiveTaskCount)
-		sh.writeUint64(uint64(obs.LastSeenAt.UnixNano()))
 		sh.writeInt(len(obs.Harnesses))
 		sh.writeInt(len(obs.InstalledBins))
 		sh.writeInt(len(obs.Workspaces))
@@ -1330,7 +1329,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 	if conflicts == nil {
 		conflicts = []state.SyncConflict{}
 	}
-	meshPeers, schedSnap := s.buildMeshPeersView(f.selfHostID, hosts, nodesOut, slow.localCap, slow.capsByPeerID, slow.extraMeshCaps, slow.botsByDevice)
+	meshPeers, schedSnap := s.buildMeshPeersViewWithSchedule(f.selfHostID, hosts, nodesOut, slow.localCap, slow.capsByPeerID, slow.extraMeshCaps, slow.botsByDevice, f.schedSnap)
 	deviceOrder := schedSnap.DeviceOrder
 	if deviceOrder == nil {
 		deviceOrder = []string{}
@@ -1369,8 +1368,14 @@ func (s *HTTPServer) clusterStatusClientKey(r *http.Request) string {
 	}
 	nonMobile := isNonMobileClient(r)
 	sameHost := s.isSameHostInteractiveClient(r)
-	clientHostID := strings.ToLower(strings.TrimSpace(r.Header.Get(headerClientHostID)))
-	clientNodeID := strings.ToLower(strings.TrimSpace(r.Header.Get(headerClientNodeID)))
+	clientHostID := strings.TrimSpace(r.Header.Get(headerClientHostID))
+	if clientHostID != "" {
+		clientHostID = strings.ToLower(clientHostID)
+	}
+	clientNodeID := strings.TrimSpace(r.Header.Get(headerClientNodeID))
+	if clientNodeID != "" {
+		clientNodeID = strings.ToLower(clientNodeID)
+	}
 	var b strings.Builder
 	b.Grow(4 + len(clientHostID) + len(clientNodeID))
 	if nonMobile {
@@ -1390,15 +1395,25 @@ func (s *HTTPServer) clusterStatusClientKey(r *http.Request) string {
 	return b.String()
 }
 
+var clusterStatusEncodeBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+}
+
 func (s *HTTPServer) encodeClusterStatusForClient(base *clusterStatusResponse, r *http.Request) []byte {
 	resp := *base
 	if len(base.Peers) > 0 {
 		resp.Peers = append([]meshPeerView(nil), base.Peers...)
 		s.annotateMeshPeersClientDevice(r, resp.Peers)
 	}
-	var buf bytes.Buffer
-	_ = json.NewEncoder(&buf).Encode(&resp)
-	return buf.Bytes()
+	buf := clusterStatusEncodeBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_ = json.NewEncoder(buf).Encode(&resp)
+	out := append([]byte(nil), buf.Bytes()...)
+	if buf.Cap() <= 256<<10 {
+		buf.Reset()
+		clusterStatusEncodeBufPool.Put(buf)
+	}
+	return out
 }
 
 func writePreencodedJSON(w http.ResponseWriter, status int, raw []byte) {
@@ -1545,8 +1560,10 @@ func (s *HTTPServer) handleSyncConflictsList(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 		return
 	}
-	includeResolved := r.URL.Query().Get("all") == "1"
-	includeDiff := r.URL.Query().Get("diff") == "1" || strings.EqualFold(r.URL.Query().Get("diff"), "true")
+	rawQ := r.URL.RawQuery
+	includeResolved := queryParamFast(rawQ, "all") == "1"
+	diffVal := queryParamFast(rawQ, "diff")
+	includeDiff := diffVal == "1" || strings.EqualFold(diffVal, "true")
 	list, err := s.hub.Store().ListSyncConflicts(includeResolved)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
