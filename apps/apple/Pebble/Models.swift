@@ -937,7 +937,74 @@ struct ProjectDiffFile: Codable, Hashable, Identifiable {
     var id: String { path }
 }
 struct ProjectDiffResult: Codable, Hashable { var projectId: String?; var fromRef: String?; var toRef: String?; var files: [ProjectDiffFile]?; var patch: String?; var truncated: Bool? }
-func slugifyProjectID(_ raw: String) -> String { var s = raw.trimmingCharacters(in: .whitespacesAndNewlines); if let lastSlash = s.lastIndex(of: "/"), s.index(after: lastSlash) < s.endIndex { s = String(s[s.index(after: lastSlash)...]) } else if let lastColon = s.lastIndex(of: ":"), s.index(after: lastColon) < s.endIndex { s = String(s[s.index(after: lastColon)...]) }; var lower = s.lowercased(); if lower.hasSuffix(".git") { lower = String(lower.dropLast(4)) }; var out = ""; var prevDash = false; for ch in lower { if (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") { out.append(ch); prevDash = false } else if (ch == "-" || ch == "_") && !out.isEmpty && !prevDash { out.append("-"); prevDash = true } else if !out.isEmpty && !prevDash { out.append("-"); prevDash = true } }; let trimSet = CharacterSet(charactersIn: "-_."); var slug = out.trimmingCharacters(in: trimSet); if slug.count > 64 { slug = String(slug.prefix(64)).trimmingCharacters(in: trimSet) }; return slug }
+func slugifyProjectID(_ raw: String) -> String {
+    func buildSlug(_ buf: UnsafeBufferPointer<UInt8>) -> String {
+        var lo = 0
+        var hi = buf.count
+        while lo < hi {
+            let b = buf[lo]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C { lo &+= 1 } else { break }
+        }
+        while hi > lo {
+            let b = buf[hi &- 1]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C { hi &-= 1 } else { break }
+        }
+        guard lo < hi else { return "" }
+        // Strip leading path/URL prefix after last '/' (or ':' if no usable '/' before end)
+        var lastSlash = -1
+        var lastColon = -1
+        var i = hi &- 1
+        while i >= lo {
+            let b = buf[i]
+            if b == 0x2F && lastSlash < 0 { lastSlash = i }
+            else if b == 0x3A && lastColon < 0 { lastColon = i }
+            if lastSlash >= 0 && (lastSlash + 1 < hi || lastColon >= 0) { break }
+            i &-= 1
+        }
+        if lastSlash >= 0 && lastSlash + 1 < hi {
+            lo = lastSlash + 1
+        } else if lastColon >= 0 && lastColon + 1 < hi {
+            lo = lastColon + 1
+        }
+        // Strip trailing ".git" case-insensitively
+        if hi - lo >= 4,
+           buf[hi - 4] == 0x2E,
+           (buf[hi - 3] | 0x20) == 0x67,
+           (buf[hi - 2] | 0x20) == 0x69,
+           (buf[hi - 1] | 0x20) == 0x74 {
+            hi -= 4
+        }
+        var out: [UInt8] = []
+        out.reserveCapacity(min(64, hi - lo))
+        var prevDash = false
+        var p = lo
+        while p < hi {
+            let b = buf[p]
+            if b >= 0x41 && b <= 0x5A {
+                out.append(b &+ 32); prevDash = false
+            } else if (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) {
+                out.append(b); prevDash = false
+            } else {
+                // Skip non-ASCII UTF-8 continuation bytes so one multi-byte char emits at most one '-'
+                if (b & 0xC0) != 0x80 && !out.isEmpty && !prevDash {
+                    out.append(0x2D); prevDash = true
+                }
+            }
+            if out.count >= 64 { break }
+            p &+= 1
+        }
+        var sLo = 0
+        var sHi = out.count
+        while sLo < sHi && (out[sLo] == 0x2D || out[sLo] == 0x5F || out[sLo] == 0x2E) { sLo &+= 1 }
+        while sHi > sLo && (out[sHi &- 1] == 0x2D || out[sHi &- 1] == 0x5F || out[sHi &- 1] == 0x2E) { sHi &-= 1 }
+        guard sLo < sHi else { return "" }
+        return String(decoding: out[sLo..<sHi], as: UTF8.self)
+    }
+    if let fast = raw.utf8.withContiguousStorageIfAvailable(buildSlug) {
+        return fast
+    }
+    return Array(raw.utf8).withUnsafeBufferPointer(buildSlug)
+}
 struct VaultSecretPayload: Codable, Hashable {
     var password: String? = nil; var env: [String: String]? = nil; var privateKey: String? = nil; var passphrase: String? = nil; var totpSecret: String? = nil; var customFields: [String: String]? = nil; var note: String? = nil
     var passkeyPrivateKey: String? = nil; var recoveryCodes: [String]? = nil; var otpType: String? = nil; var otpCounter: UInt64? = nil; var otpAlgorithm: String? = nil; var otpDigits: Int? = nil; var otpPeriod: Int? = nil

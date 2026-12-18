@@ -81,11 +81,21 @@ private final class StreamParseCacheBox: @unchecked Sendable {
 }
 private let streamParseCache = StreamParseCacheBox()
 extension MarkdownText {
+    @inline(__always)
+    private static func containsUTF8Byte(_ s: String, _ target: UInt8) -> Bool {
+        if let hit = s.utf8.withContiguousStorageIfAvailable({ buf -> Bool in
+            guard let base = buf.baseAddress, buf.count > 0 else { return false }
+            return memchr(base, Int32(target), buf.count) != nil
+        }) {
+            return hit
+        }
+        return s.utf8.contains(target)
+    }
     static func hasCachedBlocks(_ src: String) -> Bool { parsedCache.object(forKey: src as NSString) != nil }
     static func parse(_ src: String, useCache: Bool = true) -> [Block] {
         let cacheKey: NSString? = useCache ? (src as NSString) : nil
         if let cacheKey, let cached = parsedCache.object(forKey: cacheKey) { return cached.blocks }
-        let normalized = src.utf8.contains(0x0D) && src.contains("\r\n") ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
+        let normalized = containsUTF8Byte(src, 0x0D) && src.contains("\r\n") ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
         if !useCache { return parseStreaming(normalized) }
         let out = parseNormalized(normalized, useCache: true)
         if let cacheKey { parsedCache.setObject(ParsedBlocksBox(out), forKey: cacheKey) }
@@ -128,8 +138,64 @@ extension MarkdownText {
         }
         return s[start..<stop]
     }
-    private static func findSafeStreamingSplitIndex(in normalized: String, from start: String.Index) -> String.Index {
+    internal static func findSafeStreamingSplitIndex(in normalized: String, from start: String.Index) -> String.Index {
         let utf8 = normalized.utf8
+        let startOffset = utf8.distance(from: utf8.startIndex, to: start)
+        let fastOffset: Int? = utf8.withContiguousStorageIfAvailable { buf -> Int in
+            guard let base = buf.baseAddress else { return startOffset }
+            let total = buf.count
+            var pos = startOffset
+            var safeSplit = startOffset
+            var fenceChar: Character = "\0"
+            var fenceLen = 0
+            var inMath = false
+            var inDetails = false
+            while pos < total {
+                guard let hit = memchr(base.advanced(by: pos), 0x0A, total - pos) else { break }
+                let nl = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
+                let nextPos = nl + 1
+                var ls = pos
+                while ls < nl && (buf[ls] == 0x20 || buf[ls] == 0x09) { ls &+= 1 }
+                if ls == nl {
+                    if fenceLen == 0 && !inMath && !inDetails {
+                        safeSplit = nextPos
+                    }
+                    pos = nextPos
+                    continue
+                }
+                let firstByte = buf[ls]
+                if fenceLen == 0 && !inMath && !inDetails && firstByte < 0x80 && firstByte != 0x60 && firstByte != 0x7E && firstByte != 0x24 && firstByte != 0x3C {
+                    pos = nextPos
+                    continue
+                }
+                let lineStartIdx = utf8.index(utf8.startIndex, offsetBy: pos)
+                let lineEndIdx = utf8.index(utf8.startIndex, offsetBy: nl)
+                let trimmed = trimHorizontalSpaces(normalized[lineStartIdx..<lineEndIdx])
+                if fenceLen > 0 {
+                    if isFenceClose(trimmed, char: fenceChar, minLen: fenceLen) { fenceLen = 0 }
+                } else if inMath {
+                    if trimmed.hasSuffix("$$") { inMath = false }
+                } else if inDetails {
+                    if mdHasDetailsClose(trimmed) { inDetails = false }
+                } else if trimmed.isEmpty {
+                    safeSplit = nextPos
+                } else {
+                    let first = trimmed.first
+                    if first == "`" || first == "~", let fence = matchFenceStart(trimmed) {
+                        fenceChar = fence.char; fenceLen = fence.len
+                    } else if trimmed.hasPrefix("$$") {
+                        if !(trimmed.count > 4 && trimmed.hasSuffix("$$")) { inMath = true }
+                    } else if first == "<" {
+                        if mdMatchDetailsOpen(trimmed) != nil && !mdHasDetailsClose(trimmed) { inDetails = true }
+                    }
+                }
+                pos = nextPos
+            }
+            return safeSplit
+        }
+        if let fastOffset {
+            return utf8.index(utf8.startIndex, offsetBy: fastOffset)
+        }
         var pos = start; var safeSplit = start; var fenceChar: Character = "\0"; var fenceLen = 0; var inMath = false; var inDetails = false; let end = utf8.endIndex
         while pos < end {
             var nl = pos

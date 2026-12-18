@@ -25,7 +25,7 @@ struct HubSelectableMarkdownProse<Fallback: View>: View {
     @ViewBuilder var fallback: () -> Fallback
     var body: some View {
         #if os(macOS)
-        let fg = baseColor ?? p.text; let fgTag: UInt8 = baseColor == nil ? 1 : 0; let built = cachedMacMarkdownAttributedString(blocks: blocks, palette: p, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useInlineCache); let renderKey = MacSelectableRenderKey(id: "\(p.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(dynamicTypeSize)|\(blocks.hashValue)", textLength: built.length)
+        let fg = baseColor ?? p.text; let fgTag: UInt8 = baseColor == nil ? 1 : 0; let (built, renderKey) = cachedMacMarkdownRenderPair(blocks: blocks, palette: p, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useInlineCache)
         HubMacSelectableTextView(attributedText: built, renderKey: renderKey, quoteBarColor: NSColor(p.s3), cacheMeasure: useInlineCache, actions: messageActions, onOpenURL: { url in handleMarkdownURL(url) })
         #else
         if messageActions != nil { fallback().textSelection(.disabled) } else { fallback().textSelection(.enabled) }
@@ -49,17 +49,17 @@ struct HubSelectablePlainText: View {
         #if os(macOS)
         let fg = color ?? p.text
         let nsAttr: NSAttributedString = {
-            if let attributed {
-                let baseFont = monospaced
-                    ? AppFont.platformMonospacedFont(fontRole)
-                    : AppFont.platformFont(fontRole)
-                let para = NSMutableParagraphStyle(); para.lineSpacing = 3; return convertSwiftAttributedString(attributed, baseFont: baseFont, baseColor: NSColor(fg), paragraphStyle: para)
-            }
             let baseFont = monospaced
                 ? AppFont.platformMonospacedFont(fontRole)
                 : AppFont.platformFont(fontRole)
-            let para = NSMutableParagraphStyle(); para.lineSpacing = 3
-            return NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor(fg), .paragraphStyle: para])
+            if let attributed {
+                let doc = NSMutableAttributedString()
+                doc.beginEditing()
+                appendSwiftAttributedString(attributed, into: doc, baseFont: baseFont, baseColor: NSColor(fg), baseSwiftUIColor: fg, paragraphStyle: macPlainTextParaStyle)
+                doc.endEditing()
+                return doc
+            }
+            return NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor(fg), .paragraphStyle: macPlainTextParaStyle])
         }()
         let keyStr = attributed.map { "\($0.hashValue)" } ?? text; let renderKey = MacSelectableRenderKey(id: "plain|\(p.dark ? 1 : 0)|\(fontRole)|\(monospaced ? 1 : 0)|\(keyStr.hashValue)", textLength: nsAttr.length)
         HubMacSelectableTextView(
@@ -112,20 +112,53 @@ private struct MacMarkdownAttrCacheKey: Hashable {
     var fgTag: UInt8
     var dynamicTypeSize: DynamicTypeSize
 }
-@MainActor private var macMarkdownAttrCache: [MacMarkdownAttrCacheKey: NSAttributedString] = [:]
+@MainActor private var macMarkdownAttrCache: [MacMarkdownAttrCacheKey: (attr: NSAttributedString, renderKey: MacSelectableRenderKey)] = [:]
 @MainActor internal func macMarkdownAttrCacheCountForTesting() -> Int { macMarkdownAttrCache.count }
 @MainActor internal func resetMacMarkdownAttrCacheForTesting() { macMarkdownAttrCache.removeAll() }
-@MainActor internal func cachedMacMarkdownAttributedString(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> NSAttributedString {
+@MainActor internal func cachedMacMarkdownRenderPair(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> (NSAttributedString, MacSelectableRenderKey) {
     if useCache && fgTag == 1 {
         let key = MacMarkdownAttrCacheKey(blocks: blocks, dark: palette.dark, lang: L.lang, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize)
-        if let hit = macMarkdownAttrCache[key] { return hit }
+        if let hit = macMarkdownAttrCache[key] { return (hit.attr, hit.renderKey) }
         let built = buildMacMarkdownAttributedString(blocks: blocks, palette: palette, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache)
+        let rk = MacSelectableRenderKey(id: "\(palette.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(dynamicTypeSize)|\(key.hashValue)", textLength: built.length)
         if macMarkdownAttrCache.count >= 256 { macMarkdownAttrCache.removeAll(keepingCapacity: true) }
-        macMarkdownAttrCache[key] = built
-        return built
+        macMarkdownAttrCache[key] = (built, rk)
+        return (built, rk)
     }
-    return buildMacMarkdownAttributedString(blocks: blocks, palette: palette, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache)
+    let built = buildMacMarkdownAttributedString(blocks: blocks, palette: palette, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache)
+    let rk = MacSelectableRenderKey(id: "\(palette.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(dynamicTypeSize)|\(blocks.hashValue)", textLength: built.length)
+    return (built, rk)
 }
+@MainActor internal func cachedMacMarkdownAttributedString(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> NSAttributedString {
+    cachedMacMarkdownRenderPair(blocks: blocks, palette: palette, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache).0
+}
+private let macPlainTextParaStyle: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 3; return p.copy() as! NSParagraphStyle
+}()
+private let macParaStyleNormal: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 4; p.paragraphSpacing = 10; return p.copy() as! NSParagraphStyle
+}()
+private let macParaStyleLast: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 4; p.paragraphSpacing = 0; return p.copy() as! NSParagraphStyle
+}()
+private let macHeadingParaFirstNormal: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 3; p.paragraphSpacingBefore = 0; p.paragraphSpacing = 10; return p.copy() as! NSParagraphStyle
+}()
+private let macHeadingParaFirstLast: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 3; p.paragraphSpacingBefore = 0; p.paragraphSpacing = 0; return p.copy() as! NSParagraphStyle
+}()
+private let macHeadingParaMidNormal: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 3; p.paragraphSpacingBefore = 4; p.paragraphSpacing = 10; return p.copy() as! NSParagraphStyle
+}()
+private let macHeadingParaMidLast: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 3; p.paragraphSpacingBefore = 4; p.paragraphSpacing = 0; return p.copy() as! NSParagraphStyle
+}()
+private let macFootnoteParaNormal: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 3; p.paragraphSpacing = 6; return p.copy() as! NSParagraphStyle
+}()
+private let macFootnoteParaLast: NSParagraphStyle = {
+    let p = NSMutableParagraphStyle(); p.lineSpacing = 3; p.paragraphSpacing = 0; return p.copy() as! NSParagraphStyle
+}()
 private struct FontTraitCacheKey: Hashable { let fontName: String; let sizeBits: UInt64; let traitMask: UInt }
 private let fontTraitCacheLock = NSLock()
 private var fontTraitCache: [FontTraitCacheKey: NSFont] = [:]
@@ -141,23 +174,40 @@ private func applyTraits(_ traits: NSFontTraitMask, to font: NSFont) -> NSFont {
     fontTraitCacheLock.unlock()
     return converted
 }
-private func convertSwiftAttributedString(_ attr: AttributedString, baseFont: NSFont, baseColor: NSColor, paragraphStyle: NSParagraphStyle, strikethroughOverride: Bool = false) -> NSMutableAttributedString {
-    let out = NSMutableAttributedString()
+private func appendSwiftAttributedString(_ attr: AttributedString, into out: NSMutableAttributedString, baseFont: NSFont, baseColor: NSColor, baseSwiftUIColor: Color? = nil, paragraphStyle: NSParagraphStyle, strikethroughOverride: Bool = false) {
+    let baseAttrs: [NSAttributedString.Key: Any] = [.font: baseFont, .foregroundColor: baseColor, .paragraphStyle: paragraphStyle]
     for run in attr.runs {
         let sub = String(attr[run.range].characters)
         if sub.isEmpty { continue }
+        let intent = run.inlinePresentationIntent
+        let offset = run.baselineOffset
+        let runColor = run.foregroundColor
+        let bg = run.backgroundColor
+        let link = run.link
+        let hasStrike = strikethroughOverride || run.strikethroughStyle != nil
+        let hasUnderline = run.underlineStyle != nil
+        let hasOffset = offset != nil && abs(offset!) > 0.01
+        let sameColor = (runColor == nil) || (baseSwiftUIColor != nil && runColor == baseSwiftUIColor)
+        if intent == nil && sameColor && bg == nil && link == nil && !hasStrike && !hasUnderline && !hasOffset {
+            out.append(NSAttributedString(string: sub, attributes: baseAttrs))
+            continue
+        }
         var font = baseFont; var isCode = false
-        if let intent = run.inlinePresentationIntent { if intent.contains(.code) { isCode = true; font = AppFont.platformMonospacedFont(.secondary) }; if intent.contains(.stronglyEmphasized) { font = applyTraits(.boldFontMask, to: font) }; if intent.contains(.emphasized) { font = applyTraits(.italicFontMask, to: font) } }
-        if let offset = run.baselineOffset, abs(offset) > 0.5, !isCode { font = AppFont.platformFont(.caption, weight: offset >= 3.5 ? .semibold : .regular) }
-        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: run.foregroundColor.map { NSColor($0) } ?? baseColor, .paragraphStyle: paragraphStyle]
-        if let bg = run.backgroundColor { attrs[pebbleInlineBackgroundColorAttrKey] = NSColor(bg) }
-        if let link = run.link { attrs[.link] = link }
-        if strikethroughOverride || run.strikethroughStyle != nil { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-        if run.underlineStyle != nil { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-        if let offset = run.baselineOffset, abs(offset) > 0.01 { attrs[.baselineOffset] = offset }
+        if let intent {
+            if intent.contains(.code) { isCode = true; font = AppFont.platformMonospacedFont(.secondary) }
+            if intent.contains(.stronglyEmphasized) { font = applyTraits(.boldFontMask, to: font) }
+            if intent.contains(.emphasized) { font = applyTraits(.italicFontMask, to: font) }
+        }
+        if let offset, abs(offset) > 0.5, !isCode { font = AppFont.platformFont(.caption, weight: offset >= 3.5 ? .semibold : .regular) }
+        let fgNS = sameColor ? baseColor : NSColor(runColor!)
+        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fgNS, .paragraphStyle: paragraphStyle]
+        if let bg { attrs[pebbleInlineBackgroundColorAttrKey] = NSColor(bg) }
+        if let link { attrs[.link] = link }
+        if hasStrike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        if hasUnderline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if hasOffset, let offset { attrs[.baselineOffset] = offset }
         out.append(NSAttributedString(string: sub, attributes: attrs))
     }
-    return out
 }
 private let macNewlineAttr = NSAttributedString(string: "\n")
 
@@ -179,40 +229,43 @@ private func countUTF8Newlines(_ s: String) -> Int {
 }
 
 internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> NSAttributedString {
-    let doc = NSMutableAttributedString(); let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); let baseNSColor = NSColor(fg); let muteNSColor = NSColor(palette.mute); let text2NSColor = NSColor(palette.text2); let accentNSColor = NSColor(palette.accent)
+    let doc = NSMutableAttributedString(); let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); let baseNSColor = NSColor(fg); let muteNSColor = NSColor(palette.mute); let text2NSColor = NSColor(palette.text2); let accentNSColor = NSColor(palette.accent); let bodyFont = AppFont.platformFont(.body)
+    doc.beginEditing()
     for (blockIdx, block) in blocks.enumerated() {
         let isLastBlock = blockIdx == blocks.count - 1
         if blockIdx > 0 { doc.append(macNewlineAttr) }
         switch block {
         case let .heading(level, t):
-            let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body; let headFont = AppFont.platformFont(role, weight: .bold); let headColor = level >= 5 ? palette.text2 : fg; let headNSColor = level >= 5 ? text2NSColor : baseNSColor; let para = NSMutableParagraphStyle(); para.lineSpacing = 3; para.paragraphSpacingBefore = blockIdx > 0 ? 4 : 0; para.paragraphSpacing = isLastBlock ? 0 : 10; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: headColor, mathBaseSize: mathSize, colorTag: level >= 5 ? 2 : fgTag, useCache: useCache)
-            doc.append(convertSwiftAttributedString(inlineAttr, baseFont: headFont, baseColor: headNSColor, paragraphStyle: para))
+            let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body; let headFont = AppFont.platformFont(role, weight: .bold); let headColor = level >= 5 ? palette.text2 : fg; let headNSColor = level >= 5 ? text2NSColor : baseNSColor; let para: NSParagraphStyle = blockIdx > 0 ? (isLastBlock ? macHeadingParaMidLast : macHeadingParaMidNormal) : (isLastBlock ? macHeadingParaFirstLast : macHeadingParaFirstNormal); let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: headColor, mathBaseSize: mathSize, colorTag: level >= 5 ? 2 : fgTag, useCache: useCache)
+            appendSwiftAttributedString(inlineAttr, into: doc, baseFont: headFont, baseColor: headNSColor, baseSwiftUIColor: headColor, paragraphStyle: para)
         case let .para(t):
-            let bodyFont = AppFont.platformFont(.body); let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.paragraphSpacing = isLastBlock ? 0 : 10; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: fg, mathBaseSize: mathSize, colorTag: fgTag, useCache: useCache)
-            doc.append(convertSwiftAttributedString(inlineAttr, baseFont: bodyFont, baseColor: baseNSColor, paragraphStyle: para))
+            let para: NSParagraphStyle = isLastBlock ? macParaStyleLast : macParaStyleNormal; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: fg, mathBaseSize: mathSize, colorTag: fgTag, useCache: useCache)
+            appendSwiftAttributedString(inlineAttr, into: doc, baseFont: bodyFont, baseColor: baseNSColor, baseSwiftUIColor: fg, paragraphStyle: para)
         case let .list(items):
-            let bodyFont = AppFont.platformFont(.body)
             for (itemIdx, item) in items.enumerated() {
                 if itemIdx > 0 { doc.append(macNewlineAttr) }
                 let isLastItem = itemIdx == items.count - 1; let indentPx = CGFloat(item.indent) * 16; let markerGap: CGFloat = item.marker.count > 2 ? 26 : 18; let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.firstLineHeadIndent = indentPx; para.headIndent = indentPx + markerGap; para.tabStops = [NSTextTab(textAlignment: .left, location: indentPx + markerGap)]; para.paragraphSpacing = isLastItem ? (isLastBlock ? 0 : 8) : 5
-    let markerText: String; let markerColor: NSColor
+                let markerText: String; let markerColor: NSColor
                 if item.task { markerText = (item.checked ? "☑" : "☐") + "\t"; markerColor = item.checked ? accentNSColor : muteNSColor } else { markerText = item.marker + "\t"; markerColor = muteNSColor }
                 doc.append(NSAttributedString(string: markerText, attributes: [.font: bodyFont, .foregroundColor: markerColor, .paragraphStyle: para]))
                 let itemBaseColor = (item.task && item.checked) ? palette.text2 : fg; let itemNSColor = (item.task && item.checked) ? text2NSColor : baseNSColor; let inlineAttr = MarkdownText.buildInlineAttributed(item.text, palette: palette, baseColor: itemBaseColor, mathBaseSize: mathSize, colorTag: (item.task && item.checked) ? 2 : fgTag, useCache: useCache)
-                doc.append(convertSwiftAttributedString(inlineAttr, baseFont: bodyFont, baseColor: itemNSColor, paragraphStyle: para, strikethroughOverride: item.task && item.checked))
+                appendSwiftAttributedString(inlineAttr, into: doc, baseFont: bodyFont, baseColor: itemNSColor, baseSwiftUIColor: itemBaseColor, paragraphStyle: para, strikethroughOverride: item.task && item.checked)
             }
         case let .quote(level, t):
-            let clamped = max(1, min(level, 4)); let indent = CGFloat(clamped) * 11 + 4; let bodyFont = AppFont.platformFont(.body); let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.firstLineHeadIndent = indent; para.headIndent = indent; para.paragraphSpacing = isLastBlock ? 0 : 10; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: useCache); let chunk = convertSwiftAttributedString(inlineAttr, baseFont: bodyFont, baseColor: text2NSColor, paragraphStyle: para)
-            chunk.addAttribute(pebbleQuoteLevelAttrKey, value: clamped, range: NSRange(location: 0, length: chunk.length))
-            doc.append(chunk)
+            let clamped = max(1, min(level, 4)); let indent = CGFloat(clamped) * 11 + 4; let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.firstLineHeadIndent = indent; para.headIndent = indent; para.paragraphSpacing = isLastBlock ? 0 : 10; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: useCache)
+            let startLoc = doc.length
+            appendSwiftAttributedString(inlineAttr, into: doc, baseFont: bodyFont, baseColor: text2NSColor, baseSwiftUIColor: palette.text2, paragraphStyle: para)
+            let addedLen = doc.length - startLoc
+            if addedLen > 0 { doc.addAttribute(pebbleQuoteLevelAttrKey, value: clamped, range: NSRange(location: startLoc, length: addedLen)) }
         case let .footnote(id, t):
-            let capFont = AppFont.platformFont(.caption); let capBold = AppFont.platformFont(.caption, weight: .semibold); let para = NSMutableParagraphStyle(); para.lineSpacing = 3; para.paragraphSpacing = isLastBlock ? 0 : 6
+            let capFont = AppFont.platformFont(.caption); let capBold = AppFont.platformFont(.caption, weight: .semibold); let para: NSParagraphStyle = isLastBlock ? macFootnoteParaLast : macFootnoteParaNormal
             doc.append(NSAttributedString(string: "[\(id)] ", attributes: [.font: capBold, .foregroundColor: muteNSColor, .paragraphStyle: para]))
             let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: useCache)
-            doc.append(convertSwiftAttributedString(inlineAttr, baseFont: capFont, baseColor: text2NSColor, paragraphStyle: para))
+            appendSwiftAttributedString(inlineAttr, into: doc, baseFont: capFont, baseColor: text2NSColor, baseSwiftUIColor: palette.text2, paragraphStyle: para)
         default: break
         }
     }
+    doc.endEditing()
     return doc
 }
 @MainActor internal enum MacTextKitMeasurer {

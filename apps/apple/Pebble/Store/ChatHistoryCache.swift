@@ -24,7 +24,35 @@ func sanitizeCachedBots(_ bots: [BotStatus]) -> [BotStatus] { bots.map { bot in 
     out.reverse()
     return out
 }; func mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage) -> ChatMessage { var merged = incoming; if (incoming.text ?? "").isEmpty, let oldText = existing.text, !oldText.isEmpty { merged.text = oldText }; if (incoming.botReadAt ?? "").isEmpty, let oldRead = existing.botReadAt, !oldRead.isEmpty { merged.botReadAt = oldRead }; if incoming.nextSteps == nil, let oldNext = existing.nextSteps { merged.nextSteps = oldNext }; return merged }
-private func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessage) { if msg.role == "context_rotation", let sid = msg.sessionId, !sid.isEmpty, (msg.turn ?? 0) == 0, let insertAt = list.firstIndex(where: { $0.sessionId == sid && $0.role != "context_rotation" }) { list.insert(msg, at: insertAt); return }; if isSyntheticLocalMessage(msg), let msgMs = fastEpochMs(msg.createdAt) { if let insertAt = list.firstIndex(where: { other in guard let otherMs = fastEpochMs(other.createdAt) else { return false }; return otherMs > msgMs }) { list.insert(msg, at: insertAt); return } }; list.append(msg) }
+internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessage) {
+    if msg.role == "context_rotation", let sid = msg.sessionId, !sid.isEmpty, (msg.turn ?? 0) == 0,
+       let insertAt = list.firstIndex(where: { $0.sessionId == sid && $0.role != "context_rotation" }) {
+        list.insert(msg, at: insertAt)
+        return
+    }
+    if isSyntheticLocalMessage(msg), let msgMs = fastEpochMs(msg.createdAt) {
+        // Reverse scan from tail: synthetic messages (commands/errors) are nearly always newest,
+        // turning O(N) forward scan + N fastEpochMs calls into O(1) in the common case.
+        var idx = list.count
+        var insertAt: Int? = nil
+        while idx > 0 {
+            let prev = idx &- 1
+            if let otherMs = fastEpochMs(list[prev].createdAt) {
+                if otherMs > msgMs {
+                    insertAt = prev
+                } else {
+                    break
+                }
+            }
+            idx = prev
+        }
+        if let insertAt {
+            list.insert(msg, at: insertAt)
+            return
+        }
+    }
+    list.append(msg)
+}
 func mergeFetchedMessages(fetched: [ChatMessage], current: [ChatMessage], preFetchIds: Set<String>, updatedIds: Set<String> = []) -> (messages: [ChatMessage], hasConcurrentDurableChange: Bool) { guard !current.isEmpty else { return (fetched, false) }; var fetchedIds = Set<String>(minimumCapacity: fetched.count); for m in fetched where !m.id.isEmpty { fetchedIds.insert(m.id) }; var currentUpdatedById: [String: ChatMessage] = [:]; if !updatedIds.isEmpty { for m in current where updatedIds.contains(m.id) { currentUpdatedById[m.id] = m } }; var hasConcurrentDurableChange = false; var result: [ChatMessage]; if !currentUpdatedById.isEmpty { result = fetched.map { m in if let newer = currentUpdatedById[m.id] { if newer != m { hasConcurrentDurableChange = true }; return newer }; return m } } else { result = fetched }; for m in current { guard !m.id.isEmpty, !fetchedIds.contains(m.id) else { continue }; let isSynthetic = isSyntheticLocalMessage(m); if !preFetchIds.contains(m.id) || isSynthetic { insertMessageOrdered(&result, m); if !isSynthetic { hasConcurrentDurableChange = true } } }; return (result, hasConcurrentDurableChange) }
 func mergeCachedWithInMemory(cached: [ChatMessage], inMemory: [ChatMessage]) -> (messages: [ChatMessage], dirty: Bool) { if inMemory.isEmpty { return (cached, false) }; if cached.isEmpty { let dirty = inMemory.contains { !isSyntheticLocalMessage($0) }; return (inMemory, dirty) }; var liveById: [String: ChatMessage] = [:]; for m in inMemory where !m.id.isEmpty { liveById[m.id] = m }; var dirty = false; var seen = Set<String>(minimumCapacity: cached.count + inMemory.count); var out: [ChatMessage] = []; out.reserveCapacity(cached.count + inMemory.count); for m in cached { if !m.id.isEmpty { seen.insert(m.id) }; if let live = liveById[m.id] { let merged = mergeMessageUpdate(existing: m, incoming: live); if merged != m && !isSyntheticLocalMessage(merged) { dirty = true }; out.append(merged) } else { out.append(m) } }; for m in inMemory { guard !m.id.isEmpty, !seen.contains(m.id) else { continue }; seen.insert(m.id); insertMessageOrdered(&out, m); if !isSyntheticLocalMessage(m) { dirty = true } }; return (out, dirty) }
 func resolveMessageDeltaAfterId(etag: String, isHydrated: Bool, hasSyncGap: Bool, messages: [ChatMessage]) -> String {
@@ -53,6 +81,16 @@ actor ChatHistoryCache {
     private struct BotWriteFingerprint: Equatable {
         let etag: String
         let messages: [ChatMessage]
+        static func == (lhs: BotWriteFingerprint, rhs: BotWriteFingerprint) -> Bool {
+            guard lhs.etag == rhs.etag, lhs.messages.count == rhs.messages.count else { return false }
+            // Tail-first comparison: newest messages mutate most frequently, rejecting changed writes in O(1).
+            var i = lhs.messages.count &- 1
+            while i >= 0 {
+                if lhs.messages[i] != rhs.messages[i] { return false }
+                i &-= 1
+            }
+            return true
+        }
     }
     private struct SnapshotWriteFingerprint: Equatable {
         let bots: [BotStatus]
@@ -64,6 +102,8 @@ actor ChatHistoryCache {
     private var lastWrittenBot: [String: BotWriteFingerprint] = [:]
     private var lastWrittenSnapshot: [String: SnapshotWriteFingerprint] = [:]
     private var knownScopes: Set<String> = []
+    private var scopeHashCache: [String: String] = [:]
+    private var botIdHashCache: [String: String] = [:]
     init(baseDirectory: URL? = nil) {
         if let baseDirectory {
             self.baseDirectory = baseDirectory
@@ -82,15 +122,28 @@ actor ChatHistoryCache {
         }
         lastWrittenBot[key] = fp
     }
-    private func scopeDir(for scope: String) -> URL { baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true) }
+    private func cachedScopeHash(_ scope: String) -> String {
+        if let hit = scopeHashCache[scope] { return hit }
+        let h = sha256Hex(scope)
+        if scopeHashCache.count >= 64 { scopeHashCache.removeAll(keepingCapacity: true) }
+        scopeHashCache[scope] = h
+        return h
+    }
+    private func cachedBotIdHash(_ botId: String) -> String {
+        if let hit = botIdHashCache[botId] { return hit }
+        let h = sha256Hex(botId)
+        if botIdHashCache.count >= 512 { botIdHashCache.removeAll(keepingCapacity: true) }
+        botIdHashCache[botId] = h
+        return h
+    }
+    private func scopeDir(for scope: String) -> URL { baseDirectory.appendingPathComponent(cachedScopeHash(scope), isDirectory: true) }
     private nonisolated func snapshotURL(scope: String) -> URL { baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true).appendingPathComponent(botSnapshotFileName, isDirectory: false) }
-    private func fileURL(scope: String, botId: String) -> URL { scopeDir(for: scope).appendingPathComponent("\(sha256Hex(botId)).json", isDirectory: false) }
+    private func fileURL(scope: String, botId: String) -> URL { scopeDir(for: scope).appendingPathComponent("\(cachedBotIdHash(botId)).json", isDirectory: false) }
     nonisolated func readBotSnapshotSync(scope: String) -> CachedBotSnapshot? {
         guard !scope.isEmpty else { return nil }
         let url = snapshotURL(scope: scope)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         do {
-            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }
             let data = try Data(contentsOf: url)
             let snap = try SharedJSONCodec.decode(CachedBotSnapshot.self, from: data)
@@ -130,9 +183,8 @@ actor ChatHistoryCache {
     }
     private func ensureDirectory(_ url: URL) throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
     private nonisolated static func readBotFile(url: URL, scope: String, botId: String, decoder: JSONDecoder? = nil) -> CachedBotHistory? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         do {
-            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }
             let data = try Data(contentsOf: url)
             let entry: CachedBotHistory

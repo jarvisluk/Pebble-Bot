@@ -45,6 +45,9 @@ struct SSEToolUsePayload: Decodable {
 struct SSETurnChunkPayload: Decodable {
     var botId: String?; var chunk: String?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var turnId: String?; var startedAt: Int64?; var sessionId: String?; var turn: Int?
     private enum CodingKeys: String, CodingKey { case botId, chunk, segmentSeq, interimKind, interimText, interimOrder, turnId, startedAt, sessionId, turn }
+    init(botId: String? = nil, chunk: String? = nil, segmentSeq: Int? = nil, interimKind: String? = nil, interimText: String? = nil, interimOrder: Int64? = nil, turnId: String? = nil, startedAt: Int64? = nil, sessionId: String? = nil, turn: Int? = nil) {
+        self.botId = botId; self.chunk = chunk; self.segmentSeq = segmentSeq; self.interimKind = interimKind; self.interimText = interimText; self.interimOrder = interimOrder; self.turnId = turnId; self.startedAt = startedAt; self.sessionId = sessionId; self.turn = turn
+    }
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); chunk = try? c.decodeIfPresent(String.self, forKey: .chunk); segmentSeq = try? c.decodeIfPresent(Int.self, forKey: .segmentSeq); interimKind = try? c.decodeIfPresent(String.self, forKey: .interimKind); interimText = try? c.decodeIfPresent(String.self, forKey: .interimText); interimOrder = try? c.decodeIfPresent(Int64.self, forKey: .interimOrder); turnId = try? c.decodeIfPresent(String.self, forKey: .turnId); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn) }
 }
 private struct SSETurnChunkSegmentsOnly: Decodable { var segments: [LiveTurnSegment]? }
@@ -303,6 +306,254 @@ enum SSEEventDecoder {
             return DecodedSSEFrame(seq: seq, epoch: nil, latestSeq: nil, event: .ignored)
         }
     }
+
+    /// Fast zero-JSONDecoder UTF-8 scanner for high-frequency `turn_chunk` SSE frames.
+    /// Supports both flat and wrapped (`"payload":{...}`) shapes and detects `"segments"` in
+    /// the same single pass. Returns `nil` on `\uXXXX` escapes, non-integer `startedAt`, or
+    /// malformed JSON so callers fall back to `JSONDecoder` with identical semantics.
+    static func fastDecodeTurnChunk(from rawData: Data) -> DecodedSSEFrame? {
+        rawData.withUnsafeBytes { buf -> DecodedSSEFrame? in
+            let n = buf.count
+            guard n >= 2, let ptr = buf.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            var i = 0
+            @inline(__always) func skipWS() {
+                while i < n {
+                    let b = ptr[i]
+                    if b == 0x20 || b == 0x0A || b == 0x0D || b == 0x09 { i &+= 1 } else { break }
+                }
+            }
+            @inline(__always) func parseNull() -> Bool {
+                guard i + 4 <= n && memcmp(ptr + i, "null", 4) == 0 else { return false }
+                i &+= 4
+                return true
+            }
+            @inline(__always) func parseString() -> String? {
+                guard i < n, ptr[i] == 0x22 else { return nil }
+                i &+= 1
+                let start = i
+                var hasEscape = false
+                while i < n {
+                    let b = ptr[i]
+                    if b == 0x22 {
+                        let end = i
+                        i &+= 1
+                        if !hasEscape {
+                            return String(decoding: UnsafeBufferPointer(start: ptr + start, count: end - start), as: UTF8.self)
+                        }
+                        var out: [UInt8] = []
+                        out.reserveCapacity(end - start)
+                        var j = start
+                        while j < end {
+                            let c = ptr[j]
+                            if c == 0x5C {
+                                j &+= 1
+                                guard j < end else { return nil }
+                                switch ptr[j] {
+                                case 0x22: out.append(0x22)
+                                case 0x5C: out.append(0x5C)
+                                case 0x2F: out.append(0x2F)
+                                case 0x6E: out.append(0x0A)
+                                case 0x72: out.append(0x0D)
+                                case 0x74: out.append(0x09)
+                                case 0x62: out.append(0x08)
+                                case 0x66: out.append(0x0C)
+                                default: return nil
+                                }
+                            } else {
+                                out.append(c)
+                            }
+                            j &+= 1
+                        }
+                        return String(decoding: out, as: UTF8.self)
+                    } else if b == 0x5C {
+                        hasEscape = true
+                        i &+= 2
+                        if i > n { return nil }
+                    } else if b < 0x20 {
+                        return nil
+                    } else {
+                        i &+= 1
+                    }
+                }
+                return nil
+            }
+            @inline(__always) func parseUInt64() -> UInt64? {
+                guard i < n else { return nil }
+                let start = i
+                var v: UInt64 = 0
+                while i < n {
+                    let b = ptr[i]
+                    if b >= 0x30 && b <= 0x39 {
+                        let (m, o1) = v.multipliedReportingOverflow(by: 10)
+                        if o1 { return nil }
+                        let (a, o2) = m.addingReportingOverflow(UInt64(b &- 0x30))
+                        if o2 { return nil }
+                        v = a
+                        i &+= 1
+                    } else {
+                        break
+                    }
+                }
+                guard i > start else { return nil }
+                if i < n, (ptr[i] == 0x2E || ptr[i] == 0x65 || ptr[i] == 0x45) { return nil }
+                return v
+            }
+            @inline(__always) func parseInt64() -> Int64? {
+                guard i < n else { return nil }
+                var neg = false
+                if ptr[i] == 0x2D { neg = true; i &+= 1 }
+                guard let mag = parseUInt64() else { return nil }
+                if neg {
+                    if mag > UInt64(Int64.max) + 1 { return nil }
+                    return mag == UInt64(Int64.max) + 1 ? Int64.min : -Int64(mag)
+                }
+                if mag > UInt64(Int64.max) { return nil }
+                return Int64(mag)
+            }
+            func skipJSONValue(depth: Int = 0) -> Bool {
+                guard depth < 16 else { return false }
+                skipWS()
+                guard i < n else { return false }
+                let b = ptr[i]
+                if b == 0x22 {
+                    i &+= 1
+                    while i < n {
+                        let c = ptr[i]
+                        if c == 0x22 { i &+= 1; return true }
+                        if c == 0x5C { i &+= 2; if i > n { return false } }
+                        else if c < 0x20 { return false }
+                        else { i &+= 1 }
+                    }
+                    return false
+                }
+                if b == 0x7B || b == 0x5B {
+                    let closeByte: UInt8 = (b == 0x7B) ? 0x7D : 0x5D
+                    i &+= 1
+                    skipWS()
+                    if i < n && ptr[i] == closeByte { i &+= 1; return true }
+                    while i < n {
+                        if b == 0x7B {
+                            skipWS()
+                            guard i < n && ptr[i] == 0x22 else { return false }
+                            guard skipJSONValue(depth: depth + 1) else { return false }
+                            skipWS()
+                            guard i < n && ptr[i] == 0x3A else { return false }
+                            i &+= 1
+                        }
+                        guard skipJSONValue(depth: depth + 1) else { return false }
+                        skipWS()
+                        guard i < n else { return false }
+                        if ptr[i] == 0x2C { i &+= 1; continue }
+                        if ptr[i] == closeByte { i &+= 1; return true }
+                        return false
+                    }
+                    return false
+                }
+                let start = i
+                while i < n {
+                    let c = ptr[i]
+                    if c == 0x2C || c == 0x7D || c == 0x5D || c == 0x20 || c == 0x0A || c == 0x0D || c == 0x09 { break }
+                    i &+= 1
+                }
+                return i > start
+            }
+            @inline(__always) func keyEquals(_ start: Int, _ len: Int, _ target: StaticString) -> Bool {
+                guard len == target.utf8CodeUnitCount else { return false }
+                return memcmp(ptr + start, target.utf8Start, len) == 0
+            }
+
+            var seq: UInt64? = nil
+            var payload = SSETurnChunkPayload()
+            var sawPayload = false
+            var sawSegments = false
+
+            func parseObject(allowEnvelope: Bool, out: inout SSETurnChunkPayload) -> Bool {
+                skipWS()
+                guard i < n, ptr[i] == 0x7B else { return false }
+                i &+= 1
+                skipWS()
+                if i < n, ptr[i] == 0x7D { i &+= 1; return true }
+                while i < n {
+                    skipWS()
+                    guard i < n, ptr[i] == 0x22 else { return false }
+                    i &+= 1
+                    let keyStart = i
+                    while i < n && ptr[i] != 0x22 {
+                        if ptr[i] == 0x5C { return false }
+                        i &+= 1
+                    }
+                    guard i < n else { return false }
+                    let keyLen = i - keyStart
+                    i &+= 1
+                    skipWS()
+                    guard i < n, ptr[i] == 0x3A else { return false }
+                    i &+= 1
+                    skipWS()
+                    guard i < n else { return false }
+
+                    if allowEnvelope && keyEquals(keyStart, keyLen, "seq") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; seq = nil }
+                        else { guard let v = parseUInt64() else { return false }; seq = v }
+                    } else if allowEnvelope && keyEquals(keyStart, keyLen, "payload") {
+                        sawPayload = true
+                        var inner = SSETurnChunkPayload()
+                        guard parseObject(allowEnvelope: false, out: &inner) else { return false }
+                        out = inner
+                    } else if keyEquals(keyStart, keyLen, "segments") {
+                        sawSegments = true
+                        guard skipJSONValue() else { return false }
+                    } else if keyEquals(keyStart, keyLen, "botId") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.botId = nil } }
+                        else { guard let s = parseString() else { return false }; if !sawPayload || !allowEnvelope { out.botId = s } }
+                    } else if keyEquals(keyStart, keyLen, "chunk") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.chunk = nil } }
+                        else { guard let s = parseString() else { return false }; if !sawPayload || !allowEnvelope { out.chunk = s } }
+                    } else if keyEquals(keyStart, keyLen, "turnId") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.turnId = nil } }
+                        else { guard let s = parseString() else { return false }; if !sawPayload || !allowEnvelope { out.turnId = s } }
+                    } else if keyEquals(keyStart, keyLen, "sessionId") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.sessionId = nil } }
+                        else { guard let s = parseString() else { return false }; if !sawPayload || !allowEnvelope { out.sessionId = s } }
+                    } else if keyEquals(keyStart, keyLen, "interimKind") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.interimKind = nil } }
+                        else { guard let s = parseString() else { return false }; if !sawPayload || !allowEnvelope { out.interimKind = s } }
+                    } else if keyEquals(keyStart, keyLen, "interimText") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.interimText = nil } }
+                        else { guard let s = parseString() else { return false }; if !sawPayload || !allowEnvelope { out.interimText = s } }
+                    } else if keyEquals(keyStart, keyLen, "segmentSeq") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.segmentSeq = nil } }
+                        else { guard let v = parseInt64(), let iv = Int(exactly: v) else { return false }; if !sawPayload || !allowEnvelope { out.segmentSeq = iv } }
+                    } else if keyEquals(keyStart, keyLen, "turn") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.turn = nil } }
+                        else { guard let v = parseInt64(), let iv = Int(exactly: v) else { return false }; if !sawPayload || !allowEnvelope { out.turn = iv } }
+                    } else if keyEquals(keyStart, keyLen, "interimOrder") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.interimOrder = nil } }
+                        else { guard let v = parseInt64() else { return false }; if !sawPayload || !allowEnvelope { out.interimOrder = v } }
+                    } else if keyEquals(keyStart, keyLen, "startedAt") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.startedAt = nil } }
+                        else {
+                            guard let v = parseInt64() else { return false }
+                            if !sawPayload || !allowEnvelope { out.startedAt = v > 0 ? v : nil }
+                        }
+                    } else {
+                        guard skipJSONValue() else { return false }
+                    }
+
+                    skipWS()
+                    guard i < n else { return false }
+                    if ptr[i] == 0x2C { i &+= 1; continue }
+                    if ptr[i] == 0x7D { i &+= 1; return true }
+                    return false
+                }
+                return false
+            }
+
+            guard parseObject(allowEnvelope: true, out: &payload) else { return nil }
+            skipWS()
+            guard i == n else { return nil }
+            return DecodedSSEFrame(seq: seq, epoch: nil, latestSeq: nil, event: .turnChunk(payload, rawSegmentsData: sawSegments ? rawData : nil))
+        }
+    }
     static func decodeTurnChunkSegments(from rawData: Data) -> [LiveTurnSegment]? { sharedDecoderLock.lock(); defer { sharedDecoderLock.unlock() }; return (try? sharedDecoder.decode(SSEEnvelope<SSETurnChunkSegmentsOnly>.self, from: rawData))?.payload.segments }
 
     /// Each event branch decodes in its own `@inline(never)` leaf frame so Debug (`-Onone`)
@@ -351,6 +602,9 @@ enum SSEEventDecoder {
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .toolUse(env.payload))
             }
         case "turn_chunk":
+            if let fast = fastDecodeTurnChunk(from: rawData) {
+                return fast
+            }
             return decodeFrame(SSETurnChunkPayload.self, from: rawData, using: decoder) { env in
                 let rawSegs: Data? = hasSegmentsKey(rawData) ? rawData : nil
                 return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .turnChunk(env.payload, rawSegmentsData: rawSegs))

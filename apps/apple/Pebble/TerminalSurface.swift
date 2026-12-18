@@ -69,7 +69,11 @@ struct TerminalOutputBatcher: Sendable {
     }
 
     static func sanitizeBase64(_ b64: String) -> String {
-        b64.utf8.contains(0x27) ? b64.replacingOccurrences(of: "'", with: "") : b64
+        let hasQuote = b64.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            guard let base = buf.baseAddress, buf.count > 0 else { return false }
+            return memchr(base, 0x27, buf.count) != nil
+        } ?? b64.utf8.contains(0x27)
+        return hasQuote ? b64.replacingOccurrences(of: "'", with: "") : b64
     }
 
     static func buildWriteJS(chunks: [String]) -> String? {
@@ -347,42 +351,69 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         }
     }
 
+    nonisolated private static let terminalHexLower: [UInt8] = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66]
+    nonisolated private static let terminalInputPrefix: [UInt8] = Array("{\"type\":\"input\",\"data\":\"".utf8)
+    nonisolated private static let terminalOutputPrefix: [UInt8] = Array("{\"type\":\"output\",\"data\":\"".utf8)
+    nonisolated private static let terminalExitPrefix: [UInt8] = Array("{\"type\":\"exit\",\"exitCode\":".utf8)
+
     static func encodeTerminalJSON(_ obj: [String: Any]) -> String? {
         if let type = obj["type"] as? String {
             if type == "resize", obj.count == 3, let cols = obj["cols"] as? Int, let rows = obj["rows"] as? Int {
                 return "{\"type\":\"resize\",\"cols\":\(cols),\"rows\":\(rows)}"
             }
             if type == "input", obj.count == 2, let data = obj["data"] as? String {
-                var out = "{\"type\":\"input\",\"data\":\""
-                out.reserveCapacity(out.utf8.count + data.utf8.count + 8)
-                var needsEscape = false
-                for b in data.utf8 {
-                    if b == 0x22 || b == 0x5C || b < 0x20 { needsEscape = true; break }
-                }
-                if !needsEscape {
-                    out.append(data)
-                } else {
-                    for sc in data.unicodeScalars {
-                        switch sc.value {
-                        case 0x22: out.append("\\\"")
-                        case 0x5C: out.append("\\\\")
-                        case 0x08: out.append("\\b")
-                        case 0x0C: out.append("\\f")
-                        case 0x0A: out.append("\\n")
-                        case 0x0D: out.append("\\r")
-                        case 0x09: out.append("\\t")
-                        case 0x00..<0x20:
-                            let hex = String(sc.value, radix: 16, uppercase: false)
-                            out.append("\\u")
-                            if hex.count < 4 { out.append(String(repeating: "0", count: 4 - hex.count)) }
-                            out.append(hex)
-                        default:
-                            out.unicodeScalars.append(sc)
+                func encodeBytes(_ buf: UnsafeBufferPointer<UInt8>) -> String {
+                    let n = buf.count
+                    var needsEscape = false
+                    var i = 0
+                    while i < n {
+                        let b = buf[i]
+                        if b == 0x22 || b == 0x5C || b < 0x20 { needsEscape = true; break }
+                        i &+= 1
+                    }
+                    var out: [UInt8] = []
+                    out.reserveCapacity(terminalInputPrefix.count + n + (needsEscape ? 16 : 2))
+                    out.append(contentsOf: terminalInputPrefix)
+                    if !needsEscape {
+                        out.append(contentsOf: buf)
+                    } else {
+                        var j = 0
+                        var chunkStart = 0
+                        while j < n {
+                            let b = buf[j]
+                            if b == 0x22 || b == 0x5C || b < 0x20 {
+                                if j > chunkStart {
+                                    out.append(contentsOf: buf[chunkStart..<j])
+                                }
+                                switch b {
+                                case 0x22: out.append(0x5C); out.append(0x22)
+                                case 0x5C: out.append(0x5C); out.append(0x5C)
+                                case 0x08: out.append(0x5C); out.append(0x62)
+                                case 0x0C: out.append(0x5C); out.append(0x66)
+                                case 0x0A: out.append(0x5C); out.append(0x6E)
+                                case 0x0D: out.append(0x5C); out.append(0x72)
+                                case 0x09: out.append(0x5C); out.append(0x74)
+                                default:
+                                    out.append(0x5C); out.append(0x75); out.append(0x30); out.append(0x30)
+                                    out.append(terminalHexLower[Int(b >> 4)])
+                                    out.append(terminalHexLower[Int(b & 0x0F)])
+                                }
+                                chunkStart = j &+ 1
+                            }
+                            j &+= 1
+                        }
+                        if chunkStart < n {
+                            out.append(contentsOf: buf[chunkStart..<n])
                         }
                     }
+                    out.append(0x22)
+                    out.append(0x7D)
+                    return String(decoding: out, as: UTF8.self)
                 }
-                out.append("\"}")
-                return out
+                if let fast = data.utf8.withContiguousStorageIfAvailable(encodeBytes) {
+                    return fast
+                }
+                return Array(data.utf8).withUnsafeBufferPointer(encodeBytes)
             }
         }
         guard let data = try? JSONSerialization.data(withJSONObject: obj),
@@ -391,20 +422,46 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     }
 
     nonisolated static func parseServerFrame(_ text: String) -> (type: String, data: String?, exitCode: Int?)? {
-        let prefix = "{\"type\":\"output\",\"data\":\""
-        if text.hasPrefix(prefix), text.hasSuffix("\"}") {
-            let start = text.index(text.startIndex, offsetBy: prefix.count)
-            let end = text.index(text.endIndex, offsetBy: -2)
-            if start <= end {
-                let slice = text[start..<end]
-                var clean = true
-                for b in slice.utf8 {
-                    if b == 0x22 || b == 0x5C { clean = false; break }
-                }
-                if clean {
-                    return ("output", String(slice), nil)
+        let fast: (type: String, data: String?, exitCode: Int?)?? = text.utf8.withContiguousStorageIfAvailable { buf -> (type: String, data: String?, exitCode: Int?)? in
+            let n = buf.count
+            guard let base = buf.baseAddress else { return nil }
+            let outPrefixLen = terminalOutputPrefix.count
+            if n >= outPrefixLen + 2 && buf[n - 2] == 0x22 && buf[n - 1] == 0x7D && memcmp(base, terminalOutputPrefix, outPrefixLen) == 0 {
+                let payloadLen = n - outPrefixLen - 2
+                let payloadPtr = base.advanced(by: outPrefixLen)
+                if payloadLen == 0 || (memchr(payloadPtr, 0x22, payloadLen) == nil && memchr(payloadPtr, 0x5C, payloadLen) == nil) {
+                    let s = String(decoding: UnsafeBufferPointer(start: payloadPtr, count: payloadLen), as: UTF8.self)
+                    return ("output", s, nil)
                 }
             }
+            let exitPrefixLen = terminalExitPrefix.count
+            if n > exitPrefixLen + 1 && buf[n - 1] == 0x7D && memcmp(base, terminalExitPrefix, exitPrefixLen) == 0 {
+                var p = exitPrefixLen
+                var neg = false
+                if p < n - 1 && buf[p] == 0x2D { neg = true; p &+= 1 }
+                let digitStart = p
+                var val = 0
+                var valid = true
+                while p < n - 1 {
+                    let b = buf[p]
+                    if b >= 0x30 && b <= 0x39 {
+                        let (m, o1) = val.multipliedReportingOverflow(by: 10)
+                        let (a, o2) = m.addingReportingOverflow(Int(b &- 0x30))
+                        if o1 || o2 { valid = false; break }
+                        val = a
+                        p &+= 1
+                    } else {
+                        valid = false; break
+                    }
+                }
+                if valid && p > digitStart {
+                    return ("exit", nil, neg ? -val : val)
+                }
+            }
+            return nil
+        }
+        if let parsed = fast ?? nil {
+            return parsed
         }
         return parseServerFrameData(Data(text.utf8))
     }

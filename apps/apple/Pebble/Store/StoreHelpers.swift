@@ -676,7 +676,77 @@ func fastFormatByteCount(_ bytes: Int64) -> String {
     return formatted
 }
 func parseISO(_ s: String?) -> Date? { guard let s, !s.isEmpty else { return nil }; if let ms = parseFastRFC3339EpochMs(s) { return Date(timeIntervalSince1970: Double(ms) / 1000.0) }; isoLock.lock(); defer { isoLock.unlock() }; if let cached = isoParseCache[s] { return cached }; let parsed = isoFracFormatter.date(from: s) ?? isoPlainFormatter.date(from: s); if let parsed { if isoParseCache.count >= isoParseCacheLimit { isoParseCache.removeAll(keepingCapacity: true) }; isoParseCache[s] = parsed }; return parsed }
-func formatISO(_ d: Date) -> String { isoLock.lock(); defer { isoLock.unlock() }; return isoFracFormatter.string(from: d) }
+func formatISO(_ d: Date) -> String {
+    let ti = d.timeIntervalSince1970
+    guard ti.isFinite else { isoLock.lock(); defer { isoLock.unlock() }; return isoFracFormatter.string(from: d) }
+    let roundedMs = (ti * 1000.0).rounded()
+    // Fast lock-free UTC RFC3339 formatter for standard 4-digit years (0000..9999).
+    // Matches ISO8601DateFormatter([.withInternetDateTime, .withFractionalSeconds]) byte-for-byte.
+    if roundedMs >= -62_135_596_800_000.0 && roundedMs <= 253_402_300_799_999.0 {
+        let totalMs = Int64(roundedMs)
+        let remMs = totalMs % 1000
+        let ms: Int
+        let totalSec: Int64
+        if remMs < 0 {
+            ms = Int(remMs + 1000)
+            totalSec = (totalMs / 1000) - 1
+        } else {
+            ms = Int(remMs)
+            totalSec = totalMs / 1000
+        }
+        let remDay = totalSec % 86_400
+        let secOfDay: Int
+        let days: Int64
+        if remDay < 0 {
+            secOfDay = Int(remDay + 86_400)
+            days = (totalSec / 86_400) - 1
+        } else {
+            secOfDay = Int(remDay)
+            days = totalSec / 86_400
+        }
+        let z = days + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let day = Int(doy - (153 * mp + 2) / 5 + 1)
+        let month = Int(mp < 10 ? mp + 3 : mp - 9)
+        let year = Int(yoe + era * 400) + (month <= 2 ? 1 : 0)
+        if year >= 0 && year <= 9999 {
+            let hour = secOfDay / 3600
+            let minute = (secOfDay % 3600) / 60
+            let second = secOfDay % 60
+            var buf = [UInt8](repeating: 0, count: 24)
+            buf[0] = UInt8(48 &+ (year / 1000))
+            buf[1] = UInt8(48 &+ ((year / 100) % 10))
+            buf[2] = UInt8(48 &+ ((year / 10) % 10))
+            buf[3] = UInt8(48 &+ (year % 10))
+            buf[4] = 0x2D
+            buf[5] = UInt8(48 &+ (month / 10))
+            buf[6] = UInt8(48 &+ (month % 10))
+            buf[7] = 0x2D
+            buf[8] = UInt8(48 &+ (day / 10))
+            buf[9] = UInt8(48 &+ (day % 10))
+            buf[10] = 0x54
+            buf[11] = UInt8(48 &+ (hour / 10))
+            buf[12] = UInt8(48 &+ (hour % 10))
+            buf[13] = 0x3A
+            buf[14] = UInt8(48 &+ (minute / 10))
+            buf[15] = UInt8(48 &+ (minute % 10))
+            buf[16] = 0x3A
+            buf[17] = UInt8(48 &+ (second / 10))
+            buf[18] = UInt8(48 &+ (second % 10))
+            buf[19] = 0x2E
+            buf[20] = UInt8(48 &+ (ms / 100))
+            buf[21] = UInt8(48 &+ ((ms / 10) % 10))
+            buf[22] = UInt8(48 &+ (ms % 10))
+            buf[23] = 0x5A
+            return String(decoding: buf, as: UTF8.self)
+        }
+    }
+    isoLock.lock(); defer { isoLock.unlock() }; return isoFracFormatter.string(from: d)
+}
 func epochMsFromAny(_ raw: Any?) -> Int64? { if raw is Bool { return nil }; if let n = raw as? NSNumber { let d = n.doubleValue; guard d.isFinite, d > 0 else { return nil }; return Int64(d.rounded()) }; if let s = raw as? String { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return nil }; if let i = Int64(trimmed) { return i > 0 ? i : nil }; if let d = parseISO(trimmed) { let ms = Int64((d.timeIntervalSince1970 * 1000.0).rounded()); return ms > 0 ? ms : nil } }; return nil }
 func isoStringFromAnyTimestamp(_ raw: Any?) -> String? { if let s = raw as? String { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return nil }; if let ms = Int64(trimmed), ms > 0 { return formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) }; return trimmed }; if let ms = epochMsFromAny(raw), ms > 0 { return formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) }; return nil }
 @inline(__always)
