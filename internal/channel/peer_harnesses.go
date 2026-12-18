@@ -158,11 +158,7 @@ func (s *HTTPServer) callPeerJSON(ctx context.Context, hostID, method, endpointP
 func writePeerProxyError(w http.ResponseWriter, err error) {
 	var pe *peerHTTPError
 	if errors.As(err, &pe) {
-		status := pe.Status
-		zzIf(status < 400 || status > 599, func() { status = http.StatusBadGateway })
-		payload := map[string]any{"error": pe.Error()}
-		zzIf(pe.Code != "", func() { payload["code"] = pe.Code })
-		writeJSON(w, status, payload)
+		writePeerHTTPError(w, pe)
 		return
 	}
 	writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "peer_unreachable"})

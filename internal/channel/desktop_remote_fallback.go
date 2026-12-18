@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -23,8 +24,9 @@ import (
 )
 
 const (
-	desktopHopHeader            = "X-Pebble-Desktop-Hop"
-	defaultRemoteDesktopBaseURL = paths.DefaultLocalRemoteDesktopURL
+	desktopHopHeader              = "X-Pebble-Desktop-Hop"
+	remoteDesktopLocalTokenHeader = "X-Pebble-Local-Token"
+	defaultRemoteDesktopBaseURL   = paths.DefaultLocalRemoteDesktopURL
 
 	localPermCacheTTL       = 3 * time.Second
 	remotePeerProbeCacheTTL = 3 * time.Second
@@ -153,7 +155,167 @@ var (
 
 	remoteDesktopBufferPool = newPooledBufferPool()
 	remoteDesktopProxies    sync.Map // map[string]*httputil.ReverseProxy keyed by baseURL
+
+	remoteDesktopLocalTokenMu    sync.RWMutex
+	remoteDesktopLocalTokenCache remoteDesktopLocalTokenCacheEntry
 )
+
+type remoteDesktopLocalTokenCacheEntry struct {
+	path      string
+	mtimeNano int64
+	size      int64
+	token     string
+}
+
+func remoteDesktopLocalTokenPath() string {
+	if envPath := strings.TrimSpace(os.Getenv("PEBBLE_REMOTE_DESKTOP_TOKEN_FILE")); envPath != "" {
+		return envPath
+	}
+	dir := strings.TrimSpace(paths.PebbleRemoteDesktopDataDir())
+	if dir == "" {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			dir = filepath.Join(home, ".pebble-remote-desktop")
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "local-session.token")
+}
+
+func readRemoteDesktopLocalToken(forceRefresh bool) string {
+	tokenPath := remoteDesktopLocalTokenPath()
+	if tokenPath == "" {
+		return ""
+	}
+	info, err := os.Stat(tokenPath)
+	if err != nil {
+		return ""
+	}
+	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
+	if !forceRefresh {
+		remoteDesktopLocalTokenMu.RLock()
+		if remoteDesktopLocalTokenCache.path == tokenPath &&
+			remoteDesktopLocalTokenCache.mtimeNano == mtimeNano &&
+			remoteDesktopLocalTokenCache.size == size {
+			tok := remoteDesktopLocalTokenCache.token
+			remoteDesktopLocalTokenMu.RUnlock()
+			return tok
+		}
+		remoteDesktopLocalTokenMu.RUnlock()
+	}
+	raw, err := os.ReadFile(tokenPath)
+	if err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(string(raw))
+	remoteDesktopLocalTokenMu.Lock()
+	remoteDesktopLocalTokenCache = remoteDesktopLocalTokenCacheEntry{
+		path:      tokenPath,
+		mtimeNano: mtimeNano,
+		size:      size,
+		token:     tok,
+	}
+	remoteDesktopLocalTokenMu.Unlock()
+	return tok
+}
+
+func applyRemoteDesktopLocalToken(req *http.Request, tok string) {
+	if req == nil {
+		return
+	}
+	if tok != "" {
+		req.Header.Set(remoteDesktopLocalTokenHeader, tok)
+	} else {
+		req.Header.Del(remoteDesktopLocalTokenHeader)
+	}
+}
+
+func doRemoteDesktopRequest(buildReq func(token string) (*http.Request, error)) (*http.Response, error) {
+	tok := readRemoteDesktopLocalToken(false)
+	req, err := buildReq(tok)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := remoteDesktopHTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		if fresh := readRemoteDesktopLocalToken(true); fresh != "" && fresh != tok {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+			_ = resp.Body.Close()
+			retryReq, rerr := buildReq(fresh)
+			if rerr != nil {
+				return nil, rerr
+			}
+			return remoteDesktopHTTPClient.Do(retryReq)
+		}
+	}
+	return resp, nil
+}
+
+type remoteDesktopAuthTransport struct {
+	base http.RoundTripper
+}
+
+func (t *remoteDesktopAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if !isUpstreamAuthStatus(resp.StatusCode) {
+		return resp, nil
+	}
+	prevTok := req.Header.Get(remoteDesktopLocalTokenHeader)
+	if fresh := readRemoteDesktopLocalToken(true); fresh != "" && fresh != prevTok && canRetryRemoteDesktopRequest(req) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		_ = resp.Body.Close()
+		retryReq := req.Clone(req.Context())
+		if req.GetBody != nil {
+			body, berr := req.GetBody()
+			if berr != nil {
+				return nil, berr
+			}
+			retryReq.Body = body
+		}
+		applyRemoteDesktopLocalToken(retryReq, fresh)
+		resp, err = t.base.RoundTrip(retryReq)
+		if err != nil {
+			return nil, err
+		}
+		if !isUpstreamAuthStatus(resp.StatusCode) {
+			return resp, nil
+		}
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	_ = resp.Body.Close()
+	payload, _ := json.Marshal(map[string]any{
+		"error": "local remote-desktop authentication failed",
+		"code":  ErrCodePeerUnauthorized,
+	})
+	hdr := make(http.Header)
+	hdr.Set("Content-Type", "application/json")
+	hdr.Set("Content-Length", strconv.Itoa(len(payload)))
+	return &http.Response{
+		StatusCode:    http.StatusBadGateway,
+		Status:        fmt.Sprintf("%d %s", http.StatusBadGateway, http.StatusText(http.StatusBadGateway)),
+		Proto:         resp.Proto,
+		ProtoMajor:    resp.ProtoMajor,
+		ProtoMinor:    resp.ProtoMinor,
+		Header:        hdr,
+		Body:          io.NopCloser(bytes.NewReader(payload)),
+		ContentLength: int64(len(payload)),
+		Request:       req,
+	}, nil
+}
+
+func canRetryRemoteDesktopRequest(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	return req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
+}
 
 // InvalidateLocalDesktopPermissionsCache clears the cached local desktop permission snapshot.
 func InvalidateLocalDesktopPermissionsCache() {
@@ -167,6 +329,9 @@ func InvalidateRemoteDesktopFallbackCache() {
 		remotePeerProbeCache.Delete(k)
 		return true
 	})
+	remoteDesktopLocalTokenMu.Lock()
+	remoteDesktopLocalTokenCache = remoteDesktopLocalTokenCacheEntry{}
+	remoteDesktopLocalTokenMu.Unlock()
 }
 
 func remoteDesktopFallbackBaseURL() string {
@@ -265,14 +430,15 @@ func (s *HTTPServer) probeRemoteDesktopPeer(ctx context.Context, requireScreen, 
 		}
 		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 1200*time.Millisecond)
 		defer cancel()
-		req, err := http.NewRequestWithContext(pctx, http.MethodGet, baseURL+"/api/info", nil)
-		if err != nil {
-			neg := remotePeerProbeEntry{ok: false, expiresAtNano: time.Now().Add(remotePeerProbeNegTTL).UnixNano()}
-			remotePeerProbeCache.Store(baseURL, neg)
-			return neg, nil
-		}
-		req.Header.Set(desktopHopHeader, "1")
-		resp, err := remoteDesktopHTTPClient.Do(req)
+		resp, err := doRemoteDesktopRequest(func(tok string) (*http.Request, error) {
+			req, rerr := http.NewRequestWithContext(pctx, http.MethodGet, baseURL+"/api/info", nil)
+			if rerr != nil {
+				return nil, rerr
+			}
+			req.Header.Set(desktopHopHeader, "1")
+			applyRemoteDesktopLocalToken(req, tok)
+			return req, nil
+		})
 		if err != nil {
 			neg := remotePeerProbeEntry{ok: false, expiresAtNano: time.Now().Add(remotePeerProbeNegTTL).UnixNano()}
 			remotePeerProbeCache.Store(baseURL, neg)
@@ -334,13 +500,16 @@ func (s *HTTPServer) tryFallbackRemoteDesktopFrameRawWithHop(ctx context.Context
 	}
 	fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(fctx, http.MethodGet, baseURL+"/api/desktop/frame?"+q.Encode(), nil)
-	if err != nil {
-		return nil, false
-	}
-	req.Header.Set(desktopHopHeader, "1")
-	req.Header.Set("Accept", "image/jpeg")
-	resp, err := remoteDesktopHTTPClient.Do(req)
+	resp, err := doRemoteDesktopRequest(func(tok string) (*http.Request, error) {
+		req, rerr := http.NewRequestWithContext(fctx, http.MethodGet, baseURL+"/api/desktop/frame?"+q.Encode(), nil)
+		if rerr != nil {
+			return nil, rerr
+		}
+		req.Header.Set(desktopHopHeader, "1")
+		req.Header.Set("Accept", "image/jpeg")
+		applyRemoteDesktopLocalToken(req, tok)
+		return req, nil
+	})
 	if err != nil {
 		return nil, false
 	}
@@ -380,13 +549,16 @@ func (s *HTTPServer) tryFallbackRemoteDesktopInput(ctx context.Context, r *http.
 	}
 	ictx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ictx, http.MethodPost, baseURL+"/api/desktop/input?target=local", bytes.NewReader(payload))
-	if err != nil {
-		return false
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(desktopHopHeader, "1")
-	resp, err := remoteDesktopHTTPClient.Do(req)
+	resp, err := doRemoteDesktopRequest(func(tok string) (*http.Request, error) {
+		req, rerr := http.NewRequestWithContext(ictx, http.MethodPost, baseURL+"/api/desktop/input?target=local", bytes.NewReader(payload))
+		if rerr != nil {
+			return nil, rerr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(desktopHopHeader, "1")
+		applyRemoteDesktopLocalToken(req, tok)
+		return req, nil
+	})
 	if err != nil {
 		return false
 	}
@@ -404,15 +576,18 @@ func getRemoteDesktopReverseProxy(baseURL string) (*httputil.ReverseProxy, error
 		return nil, err
 	}
 	proxy := &httputil.ReverseProxy{
-		Transport:     remoteDesktopTransport,
+		Transport:     &remoteDesktopAuthTransport{base: remoteDesktopTransport},
 		FlushInterval: -1,
 		BufferPool:    remoteDesktopBufferPool,
 		Director: func(out *http.Request) {
 			out.URL.Scheme = parsed.Scheme
 			out.URL.Host = parsed.Host
 			out.Host = parsed.Host
+			out.Header.Del("Authorization")
+			out.Header.Del("Cookie")
 			out.Header.Set(desktopHopHeader, "1")
 			out.Header.Set("Origin", baseURL)
+			applyRemoteDesktopLocalToken(out, readRemoteDesktopLocalToken(false))
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, err error) {
 			writeJSON(rw, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("remote desktop fallback error: %v", err)})

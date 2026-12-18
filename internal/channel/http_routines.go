@@ -652,12 +652,16 @@ func (s *HTTPServer) forwardRoutineRunToPeer(w http.ResponseWriter, r *http.Requ
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if isUpstreamAuthStatus(resp.StatusCode) {
+		writePeerUnauthorizedJSON(w, fmt.Sprintf("target device %q rejected routine request (http %d)", canonicalID, resp.StatusCode))
+		return true
+	}
 	if ct := strings.TrimSpace(resp.Header.Get("Content-Type")); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 	}
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
 	_, _ = w.Write(body)
 	return true
 }

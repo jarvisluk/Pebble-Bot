@@ -668,8 +668,10 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		return nil, err
 	}
 	if code == http.StatusUnauthorized {
+		retried := false
 		if c.tokenFile != "" {
 			if fresh, freshSlice := c.readTokenFile(true); fresh != "" && fresh != tok {
+				retried = true
 				if code, b, err = doOnce(freshSlice); err != nil {
 					return nil, err
 				}
@@ -681,7 +683,15 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 				c.mu.Lock()
 				c.cachedAuth.Store(&cachedAuthEntry{token: fresh, authHeader: freshHdr, authHeaderSlice: freshSlice})
 				c.mu.Unlock()
+				retried = true
 				if code, b, err = doOnce(freshSlice); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if !retried && c.tokenFile == "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() && isExternalAgentTokenEndpoint(method, path) {
+			if fresh := readLocalExternalAgentTokenWithRefresh(true); fresh != "" && fresh != tok {
+				if code, b, err = doOnce([]string{"Bearer " + fresh}); err != nil {
 					return nil, err
 				}
 			}

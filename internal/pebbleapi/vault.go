@@ -112,19 +112,21 @@ var (
 	extAgentTokenCache   cachedTokenFile
 )
 
-func readCachedTokenFile(path string) string {
+func readCachedTokenFile(path string, forceRefresh bool) string {
 	info, err := os.Stat(path)
 	if err != nil {
 		return ""
 	}
 	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
-	extAgentTokenCacheMu.RLock()
-	if extAgentTokenCache.path == path && extAgentTokenCache.mtimeNano == mtimeNano && extAgentTokenCache.size == size {
-		tok := extAgentTokenCache.token
+	if !forceRefresh {
+		extAgentTokenCacheMu.RLock()
+		if extAgentTokenCache.path == path && extAgentTokenCache.mtimeNano == mtimeNano && extAgentTokenCache.size == size {
+			tok := extAgentTokenCache.token
+			extAgentTokenCacheMu.RUnlock()
+			return tok
+		}
 		extAgentTokenCacheMu.RUnlock()
-		return tok
 	}
-	extAgentTokenCacheMu.RUnlock()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return ""
@@ -137,10 +139,14 @@ func readCachedTokenFile(path string) string {
 }
 
 func readLocalExternalAgentToken() string {
+	return readLocalExternalAgentTokenWithRefresh(false)
+}
+
+func readLocalExternalAgentTokenWithRefresh(forceRefresh bool) string {
 	if envPath := strings.TrimSpace(os.Getenv("PEBBLE_AGENT_VAULT_TOKEN_FILE")); envPath != "" {
-		if tok := readCachedTokenFile(envPath); tok != "" {
+		if tok := readCachedTokenFile(envPath, forceRefresh); tok != "" {
 			return tok
 		}
 	}
-	return readCachedTokenFile(paths.AgentVaultTokenPath())
+	return readCachedTokenFile(paths.AgentVaultTokenPath(), forceRefresh)
 }

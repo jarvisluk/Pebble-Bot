@@ -198,7 +198,7 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 
-	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized {
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusNotFound || isUpstreamAuthStatus(resp.StatusCode) {
 		log.Printf("[warm-route] target rejected bot=%s target=%s status=%d", botID, peer.ID, resp.StatusCode)
 		return false
 	}
@@ -206,7 +206,7 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 	log.Printf("[warm-route] routed bot=%s -> %s (reason=%s idle=%ds warmTtl=%ds stickyTtl=%ds status=%d)", botID, peer.ID, reason, route.IdleSec, route.WarmTTLSec, route.StickyTTLSec, resp.StatusCode)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set(headerWarmRoutedHost, peer.ID)
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
 	_, _ = w.Write(raw)
 	return true
 }
@@ -364,13 +364,13 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 	}
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
-	if rerr != nil || resp.StatusCode >= 500 {
+	if rerr != nil || resp.StatusCode >= 500 || isUpstreamAuthStatus(resp.StatusCode) {
 		return false
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set(headerWarmRoutedHost, peer.ID)
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
 	_, _ = w.Write(raw)
 	return true
 }

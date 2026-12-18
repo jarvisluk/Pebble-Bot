@@ -565,9 +565,7 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 		if err := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodGet, "/api/peer/desktop/permissions"+q, nil, &resp); err != nil {
 			var pe *peerHTTPError
 			if errors.As(err, &pe) {
-				status := pe.Status
-				zzSet(status < 400, &status, http.StatusBadGateway)
-				writeJSON(w, status, map[string]any{"error": pe.Error(), "code": pe.Code})
+				writePeerHTTPError(w, pe)
 				return
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -633,9 +631,7 @@ func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *ht
 		if err := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/permissions/request", reqBody, &res); err != nil {
 			var pe *peerHTTPError
 			if errors.As(err, &pe) {
-				status := pe.Status
-				zzSet(status < 400, &status, http.StatusBadGateway)
-				writeJSON(w, status, map[string]any{"error": pe.Error(), "code": pe.Code})
+				writePeerHTTPError(w, pe)
 				return
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

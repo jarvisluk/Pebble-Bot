@@ -1047,6 +1047,53 @@ func isValidWireCloseCode(code websocket.StatusCode) bool {
 	}
 }
 
+const ErrCodePeerUnauthorized = "peer_unauthorized"
+
+func isUpstreamAuthStatus(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusProxyAuthRequired
+}
+
+// mapUpstreamStatusForClient rewrites upstream 401/407 statuses to 502 Bad
+// Gateway so clients never mistake a hub-to-peer or local-fallback auth error
+// for expiry of their own hub session.
+func mapUpstreamStatusForClient(status int) int {
+	if isUpstreamAuthStatus(status) {
+		return http.StatusBadGateway
+	}
+	return status
+}
+
+func writePeerUnauthorizedJSON(w http.ResponseWriter, detail string) {
+	msg := "remote peer authentication failed"
+	if detail = strings.TrimSpace(detail); detail != "" {
+		msg = fmt.Sprintf("remote peer authentication failed: %s", detail)
+	}
+	writeJSON(w, http.StatusBadGateway, map[string]any{
+		"error": msg,
+		"code":  ErrCodePeerUnauthorized,
+	})
+}
+
+func writePeerHTTPError(w http.ResponseWriter, pe *peerHTTPError) {
+	if pe == nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "peer request failed"})
+		return
+	}
+	if isUpstreamAuthStatus(pe.Status) {
+		writePeerUnauthorizedJSON(w, pe.Msg)
+		return
+	}
+	status := mapUpstreamStatusForClient(pe.Status)
+	if status < 400 || status > 599 {
+		status = http.StatusBadGateway
+	}
+	payload := map[string]any{"error": pe.Error()}
+	if code := strings.TrimSpace(pe.Code); code != "" {
+		payload["code"] = code
+	}
+	writeJSON(w, status, payload)
+}
+
 type peerHTTPError struct {
 	Status    int
 	Code, Msg string

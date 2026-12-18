@@ -469,13 +469,12 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			})
 		}
 		if err != nil {
-			status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 			var pe *peerHTTPError
 			if errors.As(err, &pe) && pe.Status >= 400 {
-				status = pe.Status
-				zzIf(pe.Code != "", func() { payload["code"] = pe.Code })
+				writePeerHTTPError(w, pe)
+				return
 			}
-			writeJSON(w, status, payload)
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		writeDesktopFrameResponse(w, r, frame)
@@ -543,13 +542,12 @@ func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) 
 		err = s.callRemoteDesktop(ctx, spec.NodeID, "desktop_input", withSlotInput(body.UnifiedInput, spec.VirtualSlot), 8*time.Second, nil)
 	}
 	if err != nil {
-		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 		var pe *peerHTTPError
 		if errors.As(err, &pe) && pe.Status >= 400 {
-			status = pe.Status
-			zzIf(pe.Code != "", func() { payload["code"] = pe.Code })
+			writePeerHTTPError(w, pe)
+			return
 		}
-		writeJSON(w, status, payload)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

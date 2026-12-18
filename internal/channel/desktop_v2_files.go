@@ -113,6 +113,12 @@ func (s *HTTPServer) proxyPeerDesktopV2FileRequest(w http.ResponseWriter, r *htt
 	}
 	defer resp.Body.Close()
 
+	if isUpstreamAuthStatus(resp.StatusCode) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		writePeerUnauthorizedJSON(w, fmt.Sprintf("peer %q rejected file request (http %d)", spec.HostID, resp.StatusCode))
+		return
+	}
+
 	for _, hdr := range []string{
 		"Content-Type",
 		"Content-Disposition",
@@ -130,7 +136,7 @@ func (s *HTTPServer) proxyPeerDesktopV2FileRequest(w http.ResponseWriter, r *htt
 	if w.Header().Get("X-Content-Type-Options") == "" {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 	}
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
 	_, _ = io.Copy(w, resp.Body)
 }
 
