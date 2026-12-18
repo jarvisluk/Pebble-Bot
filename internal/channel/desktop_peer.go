@@ -1618,9 +1618,23 @@ func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Reque
 		maxDim:   maxDim,
 		quality:  quality,
 	}
-	frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+	policy := s.frameThrottlePolicyForTarget(target, true)
+	hasHop := hasDesktopHopHeader(r)
+	frame, throttled, err := s.frameCache().getOrFetchWithPolicy(ctx, cacheKey, policy, func(fctx context.Context) (*cachedDesktopFrame, error) {
+		triedFallbackFirst := false
+		if slot == "" && !hasHop && winID == "" && s.shouldFallbackToRemoteDesktop(fctx, true, false) {
+			triedFallbackFirst = true
+			if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
+				return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
+			}
+		}
 		fr, ferr := eng.Frame(fctx, winID, maxDim, quality)
 		if ferr != nil {
+			if slot == "" && !triedFallbackFirst && winID == "" {
+				if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
+					return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
+				}
+			}
 			return nil, ferr
 		}
 		if fr == nil {
@@ -1635,6 +1649,9 @@ func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Reque
 		}
 		writeJSON(w, status, payload)
 		return
+	}
+	if throttled != "" {
+		w.Header().Set(headerPebbleFrameThrottled, throttled)
 	}
 	writeDesktopFrameResponse(w, r, frame)
 }

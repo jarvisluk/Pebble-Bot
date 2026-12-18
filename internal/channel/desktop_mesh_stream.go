@@ -394,6 +394,9 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 	}
 	defer releaseViewer()
 
+	releaseActiveStream := b.srv.registerActiveVideoStream(canonical)
+	defer releaseActiveStream()
+
 	b.activeStreamConns.Add(1)
 	defer b.activeStreamConns.Add(-1)
 
@@ -869,6 +872,9 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	}
 
 	defer func() { _ = stream.Close() }()
+
+	releaseActiveStream := s.registerActiveVideoStream(spec.Raw)
+	defer releaseActiveStream()
 
 	sctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()

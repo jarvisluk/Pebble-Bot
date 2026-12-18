@@ -37,6 +37,59 @@ func parsePositiveQueryInt(r *http.Request, key string, maxVal int) int {
 	}
 	return zzPick(maxVal > 0 && v > maxVal, maxVal, v)
 }
+func (s *HTTPServer) normalizeActiveVideoTarget(target string) string {
+	norm := strings.TrimSpace(target)
+	if norm == "" {
+		return "local"
+	}
+	return desktop.CanonicalTarget(norm, s.selfHostID())
+}
+
+// registerActiveVideoStream increments the active live video stream refcount
+// for target and returns an idempotent release function. Callers must defer
+// the returned function so counts can never leak.
+func (s *HTTPServer) registerActiveVideoStream(target string) func() {
+	norm := s.normalizeActiveVideoTarget(target)
+	s.activeVideoStreamsMu.Lock()
+	if s.activeVideoStreamTargets == nil {
+		s.activeVideoStreamTargets = make(map[string]int, 4)
+	}
+	s.activeVideoStreamTargets[norm]++
+	s.activeVideoStreamsCount.Add(1)
+	s.activeVideoStreamsMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.activeVideoStreamsMu.Lock()
+			if s.activeVideoStreamTargets != nil {
+				if n := s.activeVideoStreamTargets[norm] - 1; n <= 0 {
+					delete(s.activeVideoStreamTargets, norm)
+				} else {
+					s.activeVideoStreamTargets[norm] = n
+				}
+			}
+			s.activeVideoStreamsCount.Add(-1)
+			s.activeVideoStreamsMu.Unlock()
+		})
+	}
+}
+
+func (s *HTTPServer) hasActiveVideoStreamForTarget(target string) bool {
+	if s.activeVideoStreamsCount.Load() <= 0 {
+		return false
+	}
+	norm := s.normalizeActiveVideoTarget(target)
+	s.activeVideoStreamsMu.Lock()
+	active := s.activeVideoStreamTargets[norm] > 0
+	s.activeVideoStreamsMu.Unlock()
+	return active
+}
+
+func (s *HTTPServer) hasAnyActiveVideoStream() bool {
+	return s.activeVideoStreamsCount.Load() > 0
+}
+
 func (s *HTTPServer) acquireDesktopV2Viewer(canonicalTarget string) (func(), bool) {
 	key := strings.TrimSpace(canonicalTarget)
 	if key == "" {
@@ -56,9 +109,11 @@ func (s *HTTPServer) acquireDesktopV2Viewer(canonicalTarget string) (func(), boo
 	}
 	s.v2Viewers[key]++
 	s.v2ViewersMu.Unlock()
+	releaseStream := s.registerActiveVideoStream(key)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
+			releaseStream()
 			s.v2ViewersMu.Lock()
 			if s.v2Viewers[key] <= 1 {
 				delete(s.v2Viewers, key)
@@ -93,8 +148,16 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 		return
 	default:
 	}
-	if s.tryProxyLocalDesktopWSToRemoteDesktop(w, r, "/ws/desktop/v2", true, false) {
-		return
+	if !hasDesktopHopHeader(r) {
+		proxyTarget := s.resolveDesktopTarget(r, "")
+		if spec := desktop.ParseTarget(proxyTarget); spec.IsLocalFor(s.selfHostID()) && spec.VirtualSlot == "" && s.shouldFallbackToRemoteDesktop(r.Context(), true, false) {
+			releaseProxyStream := s.registerActiveVideoStream(proxyTarget)
+			proxied := s.tryProxyLocalDesktopWSToRemoteDesktop(w, r, "/ws/desktop/v2", true, false)
+			releaseProxyStream()
+			if proxied {
+				return
+			}
+		}
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
@@ -154,8 +217,16 @@ func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.R
 		return
 	default:
 	}
-	if s.tryProxyLocalDesktopWSToRemoteDesktop(w, r, "/ws/desktop/v2", true, false) {
-		return
+	if !hasDesktopHopHeader(r) {
+		proxyTarget := s.resolveDesktopTarget(r, "")
+		if spec := desktop.ParseTarget(proxyTarget); spec.IsLocalFor(s.selfHostID()) && spec.VirtualSlot == "" && s.shouldFallbackToRemoteDesktop(r.Context(), true, false) {
+			releaseProxyStream := s.registerActiveVideoStream(proxyTarget)
+			proxied := s.tryProxyLocalDesktopWSToRemoteDesktop(w, r, "/ws/desktop/v2", true, false)
+			releaseProxyStream()
+			if proxied {
+				return
+			}
+		}
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {

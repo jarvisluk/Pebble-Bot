@@ -19,10 +19,32 @@ import (
 )
 
 const (
-	desktopFrameCacheFreshTTL = 80 * time.Millisecond
-	desktopFrameCacheStaleTTL = 1200 * time.Millisecond
-	desktopFrameCacheMaxSize  = 64
+	desktopFrameCacheFreshTTL       = 80 * time.Millisecond
+	desktopFrameCacheStaleTTL       = 1200 * time.Millisecond
+	desktopFrameCacheMaxSize        = 64
+	activeStreamFrameMaxAge         = 30 * time.Second
+	otherTargetActiveStreamFreshTTL = 10 * time.Second
+	otherTargetActiveStreamStaleTTL = 30 * time.Second
+
+	headerPebbleFrameThrottled = "X-Pebble-Frame-Throttled"
+	frameThrottledActiveStream = "active-stream"
+	frameThrottledOtherStream  = "other-stream"
 )
+
+type frameThrottlePolicy struct {
+	activeForTarget bool
+	anyActiveVideo  bool
+	isRemoteTarget  bool
+}
+
+func (s *HTTPServer) frameThrottlePolicyForTarget(target string, isRemoteTarget bool) frameThrottlePolicy {
+	activeForTarget := s.hasActiveVideoStreamForTarget(target)
+	return frameThrottlePolicy{
+		activeForTarget: activeForTarget,
+		anyActiveVideo:  activeForTarget || s.hasAnyActiveVideoStream(),
+		isRemoteTarget:  isRemoteTarget,
+	}
+}
 
 type desktopFrameCacheKey struct {
 	target   string
@@ -228,47 +250,114 @@ func (c *desktopFrameCache) hasUsable(key desktopFrameCacheKey, now int64) bool 
 	return entry != nil && time.Duration(now-entry.capturedAt) <= desktopFrameCacheStaleTTL
 }
 
+func (c *desktopFrameCache) lookupAnyTargetLocked(target, windowID string, now int64, maxAge time.Duration) *cachedDesktopFrame {
+	var best *cachedDesktopFrame
+	for k, v := range c.entries {
+		if k.target != target || k.windowID != windowID || v == nil {
+			continue
+		}
+		if time.Duration(now-v.capturedAt) > maxAge {
+			continue
+		}
+		if best == nil || v.capturedAt > best.capturedAt {
+			best = v
+		}
+	}
+	return best
+}
+
+func (c *desktopFrameCache) triggerAsyncRefresh(
+	entry *cachedDesktopFrame,
+	key desktopFrameCacheKey,
+	fetch func(context.Context) (*cachedDesktopFrame, error),
+) {
+	if !entry.refreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer entry.refreshing.Store(false)
+		bgCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		_, _, _ = c.sf.Do(bgCtx, key, func() (*cachedDesktopFrame, error) {
+			fresh, err := fetch(bgCtx)
+			if err != nil || fresh == nil {
+				return nil, err
+			}
+			c.put(key, fresh)
+			return fresh, nil
+		})
+	}()
+}
+
 func (c *desktopFrameCache) getOrFetch(
 	ctx context.Context,
 	key desktopFrameCacheKey,
 	fetch func(context.Context) (*cachedDesktopFrame, error),
 ) (*cachedDesktopFrame, error) {
+	frame, _, err := c.getOrFetchWithPolicy(ctx, key, frameThrottlePolicy{}, fetch)
+	return frame, err
+}
+
+func (c *desktopFrameCache) getOrFetchWithPolicy(
+	ctx context.Context,
+	key desktopFrameCacheKey,
+	policy frameThrottlePolicy,
+	fetch func(context.Context) (*cachedDesktopFrame, error),
+) (*cachedDesktopFrame, string, error) {
 	now := time.Now().UnixNano()
 	c.mu.RLock()
 	entry := c.entries[key]
+	if entry == nil && policy.activeForTarget {
+		entry = c.lookupAnyTargetLocked(key.target, key.windowID, now, activeStreamFrameMaxAge)
+	}
 	c.mu.RUnlock()
 
 	if entry != nil {
 		age := time.Duration(now - entry.capturedAt)
+		// Pause background frame capture for any target with an active live video stream
+		// so thumbnail polling never contends with the live hardware encoder.
+		if policy.activeForTarget && age <= activeStreamFrameMaxAge {
+			return entry, frameThrottledActiveStream, nil
+		}
+		// While another target has an active live video stream, throttle background
+		// remote/peer thumbnail polling (10s fresh / 30s stale SWR) to avoid starving it.
+		if !policy.activeForTarget && policy.anyActiveVideo && policy.isRemoteTarget {
+			if age <= otherTargetActiveStreamFreshTTL {
+				return entry, frameThrottledOtherStream, nil
+			}
+			if age <= otherTargetActiveStreamStaleTTL {
+				c.triggerAsyncRefresh(entry, key, fetch)
+				return entry, frameThrottledOtherStream, nil
+			}
+		}
 		if age <= desktopFrameCacheFreshTTL {
-			return entry, nil
+			return entry, "", nil
 		}
 		if age <= desktopFrameCacheStaleTTL {
-			if entry.refreshing.CompareAndSwap(false, true) {
-				go func() {
-					defer entry.refreshing.Store(false)
-					bgCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-					defer cancel()
-					_, _, _ = c.sf.Do(bgCtx, key, func() (*cachedDesktopFrame, error) {
-						fresh, err := fetch(bgCtx)
-						if err != nil || fresh == nil {
-							return nil, err
-						}
-						c.put(key, fresh)
-						return fresh, nil
-					})
-				}()
-			}
-			return entry, nil
+			c.triggerAsyncRefresh(entry, key, fetch)
+			return entry, "", nil
 		}
 	}
 
 	fresh, err, _ := c.sf.Do(ctx, key, func() (*cachedDesktopFrame, error) {
+		nowInner := time.Now().UnixNano()
 		c.mu.RLock()
 		cur := c.entries[key]
+		if cur == nil && policy.activeForTarget {
+			cur = c.lookupAnyTargetLocked(key.target, key.windowID, nowInner, activeStreamFrameMaxAge)
+		}
 		c.mu.RUnlock()
-		if cur != nil && time.Duration(time.Now().UnixNano()-cur.capturedAt) <= desktopFrameCacheFreshTTL {
-			return cur, nil
+		if cur != nil {
+			age := time.Duration(nowInner - cur.capturedAt)
+			if policy.activeForTarget && age <= activeStreamFrameMaxAge {
+				return cur, nil
+			}
+			if !policy.activeForTarget && policy.anyActiveVideo && policy.isRemoteTarget && age <= otherTargetActiveStreamFreshTTL {
+				return cur, nil
+			}
+			if age <= desktopFrameCacheFreshTTL {
+				return cur, nil
+			}
 		}
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 		defer cancel()
@@ -279,7 +368,7 @@ func (c *desktopFrameCache) getOrFetch(
 		c.put(key, res)
 		return res, nil
 	})
-	return fresh, err
+	return fresh, "", err
 }
 
 // queryParamFast extracts the first value for key from a URL RawQuery string
@@ -402,8 +491,9 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	selfHostID := s.selfHostID()
+	canonicalTarget := desktop.CanonicalTarget(target, selfHostID)
 	cacheKey := desktopFrameCacheKey{
-		target:   target,
+		target:   canonicalTarget,
 		windowID: winID,
 		maxDim:   maxDim,
 		quality:  quality,
@@ -415,7 +505,8 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		hasHop := hasDesktopHopHeader(r)
-		frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+		policy := s.frameThrottlePolicyForTarget(canonicalTarget, false)
+		frame, throttled, err := s.frameCache().getOrFetchWithPolicy(ctx, cacheKey, policy, func(fctx context.Context) (*cachedDesktopFrame, error) {
 			triedFallbackFirst := false
 			if spec.VirtualSlot == "" && !hasHop && winID == "" && s.shouldFallbackToRemoteDesktop(fctx, true, false) {
 				triedFallbackFirst = true
@@ -425,7 +516,7 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			}
 			fr, err := eng.Frame(fctx, winID, maxDim, quality)
 			if err != nil {
-				if spec.VirtualSlot == "" && !triedFallbackFirst {
+				if spec.VirtualSlot == "" && !triedFallbackFirst && winID == "" {
 					if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
 						return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
 					}
@@ -445,24 +536,30 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, status, payload)
 			return
 		}
+		if throttled != "" {
+			w.Header().Set(headerPebbleFrameThrottled, throttled)
+		}
 		writeDesktopFrameResponse(w, r, frame)
 		return
 	}
 	if spec.IsPeerHost(selfHostID) {
 		fc := s.frameCache()
-		useRawPeer := wantsRawJPEG(r) && !fc.hasUsable(cacheKey, time.Now().UnixNano())
+		policy := s.frameThrottlePolicyForTarget(canonicalTarget, true)
+		rawKey := cacheKey
+		rawKey.rawOnly = true
+		now := time.Now().UnixNano()
+		useRawPeer := wantsRawJPEG(r) && (!fc.hasUsable(cacheKey, now) || fc.hasUsable(rawKey, now))
 		var (
-			frame *cachedDesktopFrame
-			err   error
+			frame     *cachedDesktopFrame
+			throttled string
+			err       error
 		)
 		if useRawPeer {
-			rawKey := cacheKey
-			rawKey.rawOnly = true
-			frame, err = fc.getOrFetch(ctx, rawKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+			frame, throttled, err = fc.getOrFetchWithPolicy(ctx, rawKey, policy, func(fctx context.Context) (*cachedDesktopFrame, error) {
 				return s.callPeerDesktopFrameRaw(fctx, spec.HostID, spec.VirtualSlot, winID, maxDim, quality)
 			})
 		} else {
-			frame, err = fc.getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+			frame, throttled, err = fc.getOrFetchWithPolicy(ctx, cacheKey, policy, func(fctx context.Context) (*cachedDesktopFrame, error) {
 				q := url.Values{}
 				zzIf(spec.VirtualSlot != "", func() { q.Set("slot", spec.VirtualSlot) })
 				zzIf(winID != "", func() { q.Set("windowId", winID) })
@@ -484,6 +581,9 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		if throttled != "" {
+			w.Header().Set(headerPebbleFrameThrottled, throttled)
+		}
 		writeDesktopFrameResponse(w, r, frame)
 		return
 	}
@@ -491,7 +591,8 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		writeNodeUpgradeErr(w, status, msg, reqCap)
 		return
 	}
-	frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+	policy := s.frameThrottlePolicyForTarget(canonicalTarget, true)
+	frame, throttled, err := s.frameCache().getOrFetchWithPolicy(ctx, cacheKey, policy, func(fctx context.Context) (*cachedDesktopFrame, error) {
 		var fr desktop.FrameResult
 		if err := s.callRemoteDesktop(fctx, spec.NodeID, "desktop_frame", withSlotArg(map[string]any{"windowId": winID, "maxDim": maxDim, "quality": quality}, spec.VirtualSlot), 10*time.Second, &fr); err != nil {
 			return nil, err
@@ -505,6 +606,9 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		}
 		writeJSON(w, status, payload)
 		return
+	}
+	if throttled != "" {
+		w.Header().Set(headerPebbleFrameThrottled, throttled)
 	}
 	writeDesktopFrameResponse(w, r, frame)
 }

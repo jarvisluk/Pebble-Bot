@@ -161,6 +161,9 @@ type HTTPServer struct {
 	v2Viewers                                           map[string]int
 	v2MaxViewers                                        int
 	v2LocalHooks                                        *desktopV2LocalHooks
+	activeVideoStreamsMu                                sync.Mutex
+	activeVideoStreamTargets                            map[string]int
+	activeVideoStreamsCount                             atomic.Int64
 	nodeVideoMu                                         sync.Mutex
 	nodeVideoPending                                    map[string]*nodeVideoRendezvousEntry
 	diagLogsOnce                                        sync.Once
