@@ -416,9 +416,16 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		}
 		hasHop := hasDesktopHopHeader(r)
 		frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+			triedFallbackFirst := false
+			if spec.VirtualSlot == "" && !hasHop && winID == "" && s.shouldFallbackToRemoteDesktop(fctx, true, false) {
+				triedFallbackFirst = true
+				if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
+					return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
+				}
+			}
 			fr, err := eng.Frame(fctx, winID, maxDim, quality)
 			if err != nil {
-				if spec.VirtualSlot == "" {
+				if spec.VirtualSlot == "" && !triedFallbackFirst {
 					if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
 						return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
 					}
@@ -526,11 +533,23 @@ func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	var err error
 	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
-		var eng *desktop.Engine
-		eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
-		zzIf(err == nil, func() { err = eng.SendInput(ctx, body.UnifiedInput) })
-		if err != nil && spec.VirtualSlot == "" && s.tryFallbackRemoteDesktopInput(ctx, r, body.UnifiedInput) {
-			err = nil
+		triedFallbackFirst := false
+		if spec.VirtualSlot == "" && !hasDesktopHopHeader(r) && s.shouldFallbackToRemoteDesktop(ctx, false, true) {
+			triedFallbackFirst = true
+			if s.tryFallbackRemoteDesktopInput(ctx, r, body.UnifiedInput) {
+				err = nil
+			} else {
+				var eng *desktop.Engine
+				eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
+				zzIf(err == nil, func() { err = eng.SendInput(ctx, body.UnifiedInput) })
+			}
+		} else {
+			var eng *desktop.Engine
+			eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
+			zzIf(err == nil, func() { err = eng.SendInput(ctx, body.UnifiedInput) })
+			if err != nil && spec.VirtualSlot == "" && !triedFallbackFirst && s.tryFallbackRemoteDesktopInput(ctx, r, body.UnifiedInput) {
+				err = nil
+			}
 		}
 	} else if spec.IsPeerHost(selfHostID) {
 		err = s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/input", withSlotInput(body.UnifiedInput, spec.VirtualSlot), nil)

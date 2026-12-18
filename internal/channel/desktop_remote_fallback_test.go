@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -626,5 +627,148 @@ func TestDesktopRemoteFallbackReverseProxyAuthStripRetryAnd502(t *testing.T) {
 	}
 	if errBody["code"] != ErrCodePeerUnauthorized {
 		t.Fatalf("expected code=%q, got %v", ErrCodePeerUnauthorized, errBody["code"])
+	}
+}
+
+func BenchmarkReadRemoteDesktopLocalToken(b *testing.B) {
+	dir := b.TempDir()
+	tokenPath := filepath.Join(dir, "local-session.token")
+	if err := os.WriteFile(tokenPath, []byte("bench-local-token-0123456789abcdef\n"), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	b.Setenv("PEBBLE_REMOTE_DESKTOP_TOKEN_FILE", tokenPath)
+	InvalidateRemoteDesktopFallbackCache()
+	if got := readRemoteDesktopLocalToken(false); got == "" {
+		b.Fatal("expected non-empty token")
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if readRemoteDesktopLocalToken(false) == "" {
+			b.Fatal("empty token")
+		}
+	}
+}
+
+func BenchmarkProbeRemoteDesktopPeer(b *testing.B) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"permissions":{"screenRecording":true,"accessibility":true}}`))
+	}))
+	defer upstream.Close()
+	b.Setenv("PEBBLE_REMOTE_DESKTOP_URL", upstream.URL)
+	InvalidateRemoteDesktopFallbackCache()
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789})
+	ctx := context.Background()
+	if _, ok := srv.probeRemoteDesktopPeer(ctx, true, true); !ok {
+		b.Fatal("expected peer probe ok")
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := srv.probeRemoteDesktopPeer(ctx, true, true); !ok {
+			b.Fatal("expected peer probe ok")
+		}
+	}
+}
+
+func BenchmarkTryFallbackRemoteDesktopInput(b *testing.B) {
+	dir := b.TempDir()
+	tokenPath := filepath.Join(dir, "local-session.token")
+	if err := os.WriteFile(tokenPath, []byte("bench-local-token-0123456789abcdef\n"), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/info" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"permissions":{"screenRecording":true,"accessibility":true}}`))
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+	b.Setenv("PEBBLE_REMOTE_DESKTOP_URL", upstream.URL)
+	b.Setenv("PEBBLE_REMOTE_DESKTOP_TOKEN_FILE", tokenPath)
+	InvalidateRemoteDesktopFallbackCache()
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789})
+	ctx := context.Background()
+	req := httptest.NewRequest(http.MethodPost, "/api/desktop/input", nil)
+	x, y := 0.42, 0.58
+	ev := desktop.UnifiedInput{Kind: "mouse_move", X: &x, Y: &y}
+	if !srv.tryFallbackRemoteDesktopInput(ctx, req, ev) {
+		b.Fatal("warm fallback input failed")
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !srv.tryFallbackRemoteDesktopInput(ctx, req, ev) {
+			b.Fatal("fallback input failed")
+		}
+	}
+}
+
+func TestDesktopRemoteFallbackNonDarwinNoFalseFallback(t *testing.T) {
+	orig := listDesktopPermissionsFunc
+	t.Cleanup(func() {
+		listDesktopPermissionsFunc = orig
+		InvalidateRemoteDesktopFallbackCache()
+	})
+
+	for _, plat := range []string{"linux", "windows"} {
+		t.Run(plat, func(t *testing.T) {
+			InvalidateRemoteDesktopFallbackCache()
+			listDesktopPermissionsFunc = func(ctx context.Context) (*desktop.PermissionsResponse, error) {
+				return &desktop.PermissionsResponse{
+					Platform: plat,
+					Items: []desktop.PermissionItem{
+						{ID: "screen_recording", Status: "unsupported"},
+						{ID: "accessibility", Status: "unsupported"},
+					},
+				}, nil
+			}
+			srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789})
+			if srv.shouldFallbackToRemoteDesktop(context.Background(), true, true) {
+				t.Fatalf("expected no fallback on %s when status is unsupported", plat)
+			}
+		})
+	}
+}
+
+func TestDesktopRemoteFallbackInvalidatesPeerOnTransportError(t *testing.T) {
+	InvalidateRemoteDesktopFallbackCache()
+	t.Cleanup(InvalidateRemoteDesktopFallbackCache)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/info" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"permissions":{"screenRecording":true,"accessibility":true}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Setenv("PEBBLE_REMOTE_DESKTOP_URL", upstream.URL)
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789})
+	ctx := context.Background()
+
+	if _, ok := srv.probeRemoteDesktopPeer(ctx, false, true); !ok {
+		t.Fatal("expected initial probe to succeed")
+	}
+
+	// Simulate peer crash after positive cache is populated.
+	upstream.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/desktop/input", nil)
+	if srv.tryFallbackRemoteDesktopInput(ctx, req, desktop.UnifiedInput{Kind: "click"}) {
+		t.Fatal("expected fallback input to fail against closed peer")
+	}
+
+	// Negative cache should now be populated immediately so subsequent probe fails fast.
+	if _, ok := srv.probeRemoteDesktopPeer(ctx, false, true); ok {
+		t.Fatal("expected peer probe to be invalidated after transport error")
 	}
 }
