@@ -228,15 +228,17 @@ func (p PeerCapability) SupportsEmbeddingModel(model string) bool {
 }
 
 type PlacementRequest struct {
-	RequestedHarness     string `json:"requestedHarness"`
-	RequestedModel       string `json:"requestedModel,omitempty"`
-	ExplicitDeviceID     string `json:"explicitDeviceId,omitempty"`
-	TargetWorkspaceID    string `json:"targetWorkspaceId,omitempty"`
-	ProjectID            string `json:"projectId,omitempty"`
-	ProjectGitSynced     bool   `json:"projectGitSynced,omitempty"`
-	TaskKind             string `json:"taskKind,omitempty"`
-	RequireTargetEnv     bool   `json:"requireTargetEnv,omitempty"`
-	AllowHarnessFallback bool   `json:"allowHarnessFallback,omitempty"`
+	RequestedHarness      string `json:"requestedHarness"`
+	RequestedModel        string `json:"requestedModel,omitempty"`
+	ExplicitDeviceID      string `json:"explicitDeviceId,omitempty"`
+	PreferredPeerID       string `json:"preferredPeerId,omitempty"`
+	WarmCacheRemainingSec int    `json:"warmCacheRemainingSec,omitempty"`
+	TargetWorkspaceID     string `json:"targetWorkspaceId,omitempty"`
+	ProjectID             string `json:"projectId,omitempty"`
+	ProjectGitSynced      bool   `json:"projectGitSynced,omitempty"`
+	TaskKind              string `json:"taskKind,omitempty"`
+	RequireTargetEnv      bool   `json:"requireTargetEnv,omitempty"`
+	AllowHarnessFallback  bool   `json:"allowHarnessFallback,omitempty"`
 }
 type PlacementDecision struct {
 	Mode            PlacementMode `json:"mode"`

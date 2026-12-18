@@ -71,7 +71,7 @@ func inferProviderFromModelPrefix(model string) string {
 	switch {
 	case m == "":
 		return ""
-	case strings.HasPrefix(m, "claude"):
+	case strings.HasPrefix(m, "claude") || hasClaudeAliasToken(m, "sonnet") || hasClaudeAliasToken(m, "opus") || hasClaudeAliasToken(m, "haiku"):
 		return "anthropic"
 	case strings.HasPrefix(m, "gpt-"), strings.HasPrefix(m, "gpt4"), strings.HasPrefix(m, "gpt5"), strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"), strings.HasPrefix(m, "chatgpt"):
 		return "openai"

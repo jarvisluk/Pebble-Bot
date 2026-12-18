@@ -152,34 +152,55 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 	}
 	rows, err := s.reader().Query(
 		`
+		WITH ranked AS (
+			SELECT
+				LOWER(s.harness) AS harness,
+				m.session_id,
+				m.turn,
+				m.context_tokens,
+				m.first_step_context_tokens,
+				CASE WHEN TRIM(m.tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END AS has_tools,
+				m.cache_read_tokens,
+				m.cache_write_tokens,
+				CASE
+					WHEN m.cache_hit_rate >= 0
+					 AND (m.cache_hit_rate > 0 OR m.context_tokens > 0 OR m.first_step_context_tokens > 0 OR m.cache_read_tokens > 0 OR m.cache_write_tokens > 0)
+					THEN m.cache_hit_rate
+					ELSE -1
+				END AS eff_hit_rate,
+				TRIM(m.cold_reason) AS eff_cold_reason,
+				m.duration_ms,
+				ROW_NUMBER() OVER (
+					PARTITION BY m.session_id, m.turn
+					ORDER BY
+						CASE
+							WHEN (m.cache_hit_rate > 0 OR m.context_tokens > 0 OR m.first_step_context_tokens > 0 OR m.cache_read_tokens > 0 OR m.cache_write_tokens > 0)
+							THEN 1 ELSE 0
+						END DESC,
+						CASE WHEN TRIM(m.origin_host) != '' THEN 1 ELSE 0 END DESC,
+						CASE WHEN m.cache_hit_rate >= 0 THEN 1 ELSE 0 END DESC,
+						m.id DESC
+				) AS rn
+			FROM messages m
+			JOIN sessions s ON s.id = m.session_id
+			WHERE `+msgWhere+`
+			  AND m.turn > 0
+			  AND m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
+		)
 		SELECT
-			LOWER(s.harness),
-			m.session_id,
-			m.turn,
-			MAX(m.context_tokens),
-			MAX(m.first_step_context_tokens),
-			MAX(CASE WHEN TRIM(m.tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END),
-			MAX(m.cache_read_tokens),
-			MAX(m.cache_write_tokens),
-			MAX(CASE
-				WHEN m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
-				 AND m.cache_hit_rate >= 0
-				 AND (m.cache_hit_rate > 0 OR m.context_tokens > 0 OR m.first_step_context_tokens > 0 OR m.cache_read_tokens > 0 OR m.cache_write_tokens > 0)
-				THEN m.cache_hit_rate
-				ELSE -1
-			END),
-			MAX(CASE
-				WHEN m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
-				 AND TRIM(m.cold_reason) != ''
-				THEN TRIM(m.cold_reason)
-				ELSE ''
-			END),
-			MAX(m.duration_ms)
-		FROM messages m
-		JOIN sessions s ON s.id = m.session_id
-		WHERE `+msgWhere+`
-		  AND m.turn > 0
-		GROUP BY m.session_id, m.turn
+			harness,
+			session_id,
+			turn,
+			context_tokens,
+			first_step_context_tokens,
+			has_tools,
+			cache_read_tokens,
+			cache_write_tokens,
+			eff_hit_rate,
+			eff_cold_reason,
+			duration_ms
+		FROM ranked
+		WHERE rn = 1
 	`,
 		msgArgs...,
 	)

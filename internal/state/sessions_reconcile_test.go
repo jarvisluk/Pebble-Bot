@@ -301,3 +301,67 @@ func TestImportSessionsPreservesArchiveWhenRemoteResetAndNewActiveArriveTogether
 		t.Fatalf("expected new session after explicit reset to remain active, got ok=%v rec=%+v", ok, got)
 	}
 }
+
+func TestReconcileActiveSessionsThreeHostCrossHostSuperseded(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "host_c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetMeta("sync_host_id", "host-c"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Host A ran ses_host_a; Host B ran ses_host_b (newer). Host C imports messages + sessions.
+	if _, err := st.ImportSessions([]SyncSessionRow{
+		{ID: "ses_host_a", BotID: "pebble", Status: "active", CreatedAt: "2026-12-18T08:00:00.000000000Z", LastActiveAt: "2026-12-18T08:10:00.000000000Z", TurnCount: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendMessage(ChatMessage{
+		BotID: "pebble", SessionID: "ses_host_a", Turn: 1, Role: "assistant", From: "bot:pebble",
+		Text: "ran on A", InputTokens: 5000, OriginHost: "host-a", CreatedAt: "2026-12-18T08:10:00.000000000Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendMessage(ChatMessage{
+		BotID: "pebble", SessionID: "ses_host_b", Turn: 1, Role: "assistant", From: "bot:pebble",
+		Text: "ran on B", InputTokens: 6000, OriginHost: "host-b", CreatedAt: "2026-12-18T08:20:00.000000000Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ImportSessions([]SyncSessionRow{
+		{ID: "ses_host_b", BotID: "pebble", Status: "active", CreatedAt: "2026-12-18T08:15:00.000000000Z", LastActiveAt: "2026-12-18T08:20:00.000000000Z", TurnCount: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reason, err := st.ConsumePendingColdReason("pebble", "ses_host_b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason != ColdReasonCrossHostSuperseded {
+		t.Fatalf("expected ColdReasonCrossHostSuperseded on 3-host sync, got %q", reason)
+	}
+
+	// Same-host winner (executed on host-c) must NOT mark cross_host_superseded.
+	if _, err := st.AppendMessage(ChatMessage{
+		BotID: "pebble", SessionID: "ses_host_c", Turn: 1, Role: "assistant", From: "bot:pebble",
+		Text: "ran on C", InputTokens: 7000, OriginHost: "host-c", CreatedAt: "2026-12-18T08:30:00.000000000Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ImportSessions([]SyncSessionRow{
+		{ID: "ses_host_c", BotID: "pebble", Status: "active", CreatedAt: "2026-12-18T08:25:00.000000000Z", LastActiveAt: "2026-12-18T08:30:00.000000000Z", TurnCount: 4},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reasonLocal, err := st.ConsumePendingColdReason("pebble", "ses_host_c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reasonLocal != ColdReasonNone {
+		t.Fatalf("expected no cross_host_superseded when winner ran on local host-c, got %q", reasonLocal)
+	}
+}
