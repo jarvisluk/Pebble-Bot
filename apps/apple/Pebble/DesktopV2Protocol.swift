@@ -25,7 +25,106 @@ enum DesktopTargetResolver {
         let lower = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); return lower.hasPrefix("virtual:") || lower.contains(":virtual:")
     }
     static func isLoopbackURL(_ rawURL: String) -> Bool {
-        guard let comps = URLComponents(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)), let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !host.isEmpty else { return false }; let clean = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")); return clean == "localhost" || clean == "::1" || clean == "127.0.0.1" || clean.hasPrefix("127.")
+        let utf8 = rawURL.utf8
+        var start = utf8.startIndex
+        var end = utf8.endIndex
+        while start < end && (utf8[start] == 0x20 || utf8[start] == 0x09 || utf8[start] == 0x0A || utf8[start] == 0x0D) {
+            utf8.formIndex(after: &start)
+        }
+        while end > start {
+            let prev = utf8.index(before: end)
+            let b = utf8[prev]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { end = prev } else { break }
+        }
+        guard start < end else { return false }
+        // Find "://" scheme separator in ASCII fast path.
+        var schemeSep: String.UTF8View.Index? = nil
+        var idx = start
+        while idx < end {
+            let b = utf8[idx]
+            if b >= 0x80 {
+                // Non-ASCII: fall back to Foundation URLComponents.
+                guard let comps = URLComponents(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !host.isEmpty else { return false }
+                let clean = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                return clean == "localhost" || clean == "::1" || clean == "127.0.0.1" || clean.hasPrefix("127.")
+            }
+            if b == 0x3A { // ':'
+                let n1 = utf8.index(after: idx)
+                if n1 < end && utf8[n1] == 0x2F {
+                    let n2 = utf8.index(after: n1)
+                    if n2 < end && utf8[n2] == 0x2F {
+                        schemeSep = utf8.index(after: n2)
+                    }
+                }
+                break
+            }
+            if b == 0x2F || b == 0x3F || b == 0x23 { break } // '/', '?', '#'
+            utf8.formIndex(after: &idx)
+        }
+        guard var hostStart = schemeSep, hostStart < end else { return false }
+        // Authority ends at '/', '?', or '#'.
+        var authEnd = hostStart
+        while authEnd < end {
+            let b = utf8[authEnd]
+            if b == 0x2F || b == 0x3F || b == 0x23 { break }
+            if b == 0x40 { // '@' userinfo -> host starts after '@'
+                hostStart = utf8.index(after: authEnd)
+            }
+            utf8.formIndex(after: &authEnd)
+        }
+        guard hostStart < authEnd else { return false }
+        var hostEnd = authEnd
+        if utf8[hostStart] == 0x5B { // '[' IPv6 literal
+            var closeBracket = utf8.index(after: hostStart)
+            var foundClose = false
+            while closeBracket < authEnd {
+                if utf8[closeBracket] == 0x5D { foundClose = true; break }
+                utf8.formIndex(after: &closeBracket)
+            }
+            guard foundClose else { return false }
+            hostStart = utf8.index(after: hostStart)
+            hostEnd = closeBracket
+        } else {
+            var colon = hostStart
+            while colon < authEnd {
+                if utf8[colon] == 0x3A { hostEnd = colon; break }
+                utf8.formIndex(after: &colon)
+            }
+        }
+        let hostLen = utf8.distance(from: hostStart, to: hostEnd)
+        guard hostLen > 0 else { return false }
+        if hostLen == 3 {
+            // "::1"
+            let i0 = hostStart
+            let i1 = utf8.index(after: i0)
+            let i2 = utf8.index(after: i1)
+            return utf8[i0] == 0x3A && utf8[i1] == 0x3A && utf8[i2] == 0x31
+        }
+        if hostLen >= 4 {
+            // "127."
+            let i0 = hostStart
+            let i1 = utf8.index(after: i0)
+            let i2 = utf8.index(after: i1)
+            let i3 = utf8.index(after: i2)
+            if utf8[i0] == 0x31 && utf8[i1] == 0x32 && utf8[i2] == 0x37 && utf8[i3] == 0x2E {
+                return true
+            }
+        }
+        if hostLen == 9 {
+            // ASCII case-insensitive "localhost"
+            let target: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (0x6C, 0x6F, 0x63, 0x61, 0x6C, 0x68, 0x6F, 0x73, 0x74)
+            var p = hostStart
+            @inline(__always) func eqLower(_ expected: UInt8) -> Bool {
+                let b = utf8[p]
+                utf8.formIndex(after: &p)
+                return ((b >= 0x41 && b <= 0x5A) ? (b + 32) : b) == expected
+            }
+            return eqLower(target.0) && eqLower(target.1) && eqLower(target.2)
+                && eqLower(target.3) && eqLower(target.4) && eqLower(target.5)
+                && eqLower(target.6) && eqLower(target.7) && eqLower(target.8)
+        }
+        return false
     }
     static func isLocal(target: String, targets: [DesktopTargetDescriptor] = [], selfHostId: String = "", clusterActiveHostId: String = "") -> Bool {
         let clean = target.trimmingCharacters(in: .whitespacesAndNewlines); let lookup = clean.isEmpty ? "local" : clean; if let matched = targets.first(where: { $0.id == lookup || $0.canonicalId == lookup }), let localFlag = matched.local { return localFlag }; if clean.isEmpty || clean == "local" || clean.hasPrefix("virtual:") || clean.hasPrefix("local:virtual:") { return true }; let hostId = !selfHostId.isEmpty ? selfHostId : clusterActiveHostId
@@ -425,7 +524,22 @@ enum DesktopStageCursorShape: String, Equatable, Sendable, CaseIterable {
     case none = "none"
 
     static func parse(_ raw: String?) -> DesktopStageCursorShape {
-        let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let raw, !raw.isEmpty else { return .default }
+        let utf8 = raw.utf8
+        var needsNormalize = false
+        if let first = utf8.first, let last = utf8.last {
+            if first <= 0x20 || last <= 0x20 || first >= 0x80 || last >= 0x80 {
+                needsNormalize = true
+            } else {
+                for b in utf8 {
+                    if (b >= 0x41 && b <= 0x5A) || b >= 0x80 {
+                        needsNormalize = true
+                        break
+                    }
+                }
+            }
+        }
+        let clean = needsNormalize ? raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : raw
         switch clean {
         case "pointer", "hand", "pointinghand", "pointing-hand": return .pointer
         case "text", "ibeam", "i-beam": return .text

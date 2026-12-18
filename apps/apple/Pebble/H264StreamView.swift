@@ -1800,17 +1800,31 @@ private final class H264DecoderWorker: @unchecked Sendable {
     }
 }
 private enum DesktopPreviewDiskCache {
-    private static var cacheDirectory: URL? {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var dirCreated = false
+    private static let cacheDirectory: URL? = {
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         return base.appendingPathComponent("pebble-desktop-previews", isDirectory: true)
+    }()
+    private static func encodeBase64URLFilename(_ target: String) -> String {
+        var encoded = Data(target.utf8).base64EncodedData()
+        var outCount = encoded.count
+        encoded.withUnsafeMutableBytes { raw in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            while outCount > 0 && ptr[outCount - 1] == 0x3D { // '='
+                outCount -= 1
+            }
+            for i in 0..<outCount {
+                let b = ptr[i]
+                if b == 0x2B { ptr[i] = 0x2D }      // '+' -> '-'
+                else if b == 0x2F { ptr[i] = 0x5F } // '/' -> '_'
+            }
+        }
+        return String(decoding: encoded.prefix(outCount), as: UTF8.self)
     }
     private static func fileURL(for target: String) -> URL? {
         guard !target.isEmpty, let dir = cacheDirectory else { return nil }
-        let safe = Data(target.utf8).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        return dir.appendingPathComponent("\(safe).jpg")
+        return dir.appendingPathComponent("\(encodeBase64URLFilename(target)).jpg")
     }
     static func load(target: String) -> PlatformImage? {
         guard let url = fileURL(for: target), let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
@@ -1818,7 +1832,15 @@ private enum DesktopPreviewDiskCache {
     }
     static func save(target: String, jpegData: Data) {
         guard !jpegData.isEmpty, let dir = cacheDirectory, let url = fileURL(for: target) else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        lock.lock()
+        let needsCreate = !dirCreated
+        lock.unlock()
+        if needsCreate {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            lock.lock()
+            dirCreated = true
+            lock.unlock()
+        }
         try? jpegData.write(to: url, options: .atomic)
     }
 }

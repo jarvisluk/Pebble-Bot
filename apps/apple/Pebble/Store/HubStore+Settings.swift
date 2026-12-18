@@ -22,7 +22,7 @@ extension HubStore {
     func refreshUpdateStatus() async { guard !baseURL.isEmpty, supports("update.check") else { return }; do { let st: UpdateStatus = try await callAPI("/api/update"); updateStatus = st } catch let e as HubError where e.isUnsupportedCapability { markUnsupported("update.check") } catch {} }; func checkForUpdates() async { guard !baseURL.isEmpty else { return }; updateChecking = true; defer { updateChecking = false }; do { let st: UpdateStatus = try await callAPI("/api/update/check", method: "POST", body: [:]); updateStatus = st } catch let e as HubError where e.isUnsupportedCapability { markUnsupported("update.check") } catch {} }; func saveUpdateConfig(autoCheck: Bool? = nil, autoFollowPeers: Bool? = nil, interval: String? = nil, channel: String? = nil) async { guard !baseURL.isEmpty else { return }; var body: [String: Any] = [:]; if let autoCheck { body["autoCheck"] = autoCheck }; if let autoFollowPeers { body["autoFollowPeers"] = autoFollowPeers }; if let interval { body["interval"] = interval }; if let channel { body["channel"] = channel }; guard !body.isEmpty else { return }; do { let st: UpdateStatus = try await callAPI("/api/update/config", method: "PATCH", body: body); updateStatus = st } catch let e as HubError where e.isUnsupportedCapability { markUnsupported("update.check") } catch {} }
     func applyUpdate(fromPeer: String? = nil) async { guard !baseURL.isEmpty else { return }; var body: [String: Any] = [:]; if let fromPeer, !fromPeer.isEmpty { body["fromPeer"] = fromPeer }; do { let st: UpdateStatus = try await callAPI("/api/update/apply", method: "POST", body: body); updateStatus = st } catch let e as HubError { if e.code != "self_update_unsupported" && e.isUnsupportedCapability { markUnsupported("update.apply"); return }; if var cur = updateStatus { cur.state = "error"; cur.error = e.message; cur.errorCode = e.code.isEmpty ? "apply_failed" : e.code; updateStatus = cur } } catch {} }; func cancelUpdate() async { guard !baseURL.isEmpty else { return }; do { let st: UpdateStatus = try await callAPI("/api/update/cancel", method: "POST", body: [:]); updateStatus = st } catch {} }
     @discardableResult func saveCustomHarnesses(_ list: [CustomHarnessConfig]) async throws -> SettingsData {
-        let data = try JSONEncoder().encode(list)
+        let data = try SharedJSONCodec.encode(list)
         let raw = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
         let updated: SettingsData = try await callAPI("/api/settings", method: "PUT", body: ["customHarnesses": raw])
         applySettings(updated)
@@ -46,7 +46,7 @@ extension HubStore {
         }
         if !ephemeralPrefs,
            let data = UserDefaults.standard.data(forKey: QuotaCacheStore.defaultsKey),
-           let decoded = try? JSONDecoder().decode([String: HarnessQuotasResp].self, from: data) {
+           let decoded = try? SharedJSONCodec.decode([String: HarnessQuotasResp].self, from: data) {
             QuotaCacheStore.memory = decoded
             return decoded
         }
@@ -57,7 +57,7 @@ extension HubStore {
     func saveCachedHarnessQuotas(_ map: [String: HarnessQuotasResp]) {
         QuotaCacheStore.memory = map
         guard !ephemeralPrefs else { return }
-        if let encoded = try? JSONEncoder().encode(map) {
+        if let encoded = try? SharedJSONCodec.encode(map) {
             UserDefaults.standard.set(encoded, forKey: QuotaCacheStore.defaultsKey)
         }
     }

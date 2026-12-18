@@ -571,11 +571,10 @@ enum DesktopFileTransferClient {
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
         }
-        let decoder = JSONDecoder()
-        if let env = try? decoder.decode(FileListEnvelope.self, from: data) {
+        if let env = try? SharedJSONCodec.decode(FileListEnvelope.self, from: data) {
             return env.files ?? env.items ?? []
         }
-        if let direct = try? decoder.decode([DesktopRemoteFileItem].self, from: data) {
+        if let direct = try? SharedJSONCodec.decode([DesktopRemoteFileItem].self, from: data) {
             return direct
         }
         return []
@@ -594,13 +593,14 @@ enum DesktopFileTransferClient {
         APIClient.attachClientHeaders(&req)
         if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        var body = Data()
         let safeName = filename.replacingOccurrences(of: "\"", with: "_")
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
-        body.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+        let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        let trailer = "\r\n--\(boundary)--\r\n"
+        var body = Data()
+        body.reserveCapacity(header.utf8.count + fileData.count + trailer.utf8.count)
+        body.append(contentsOf: header.utf8)
         body.append(fileData)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        body.append(contentsOf: trailer.utf8)
         let (_, resp) = try await URLSession.shared.upload(for: req, from: body)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))

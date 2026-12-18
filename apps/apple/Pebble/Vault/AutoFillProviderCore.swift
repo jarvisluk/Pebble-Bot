@@ -350,21 +350,37 @@ public actor AutoFillProviderCore {
     }
 
     public nonisolated static func encodeBase64URL(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        var encoded = data.base64EncodedData()
+        var outCount = encoded.count
+        encoded.withUnsafeMutableBytes { raw in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            while outCount > 0 && ptr[outCount - 1] == 0x3D { // '='
+                outCount -= 1
+            }
+            for i in 0..<outCount {
+                let b = ptr[i]
+                if b == 0x2B { ptr[i] = 0x2D }      // '+' -> '-'
+                else if b == 0x2F { ptr[i] = 0x5F } // '/' -> '_'
+            }
+        }
+        return String(decoding: encoded.prefix(outCount), as: UTF8.self)
     }
 
     public nonisolated static func decodeBase64URL(_ raw: String) -> Data? {
-        var s = raw
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let rem = s.count % 4
-        if rem > 0 {
-            s.append(String(repeating: "=", count: 4 - rem))
+        let utf8 = raw.utf8
+        let rawCount = utf8.count
+        let rem = rawCount & 3
+        let pad = rem == 0 ? 0 : (4 - rem)
+        var buf = Data(capacity: rawCount + pad)
+        for b in utf8 {
+            if b == 0x2D { buf.append(0x2B) }      // '-' -> '+'
+            else if b == 0x5F { buf.append(0x2F) } // '_' -> '/'
+            else { buf.append(b) }
         }
-        return Data(base64Encoded: s)
+        if pad > 0 {
+            for _ in 0..<pad { buf.append(0x3D) }  // '='
+        }
+        return Data(base64Encoded: buf)
     }
 }
 

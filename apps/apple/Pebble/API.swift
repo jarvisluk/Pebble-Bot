@@ -30,7 +30,40 @@ private let urlQueryAllowedChars: CharacterSet = {
     allowed.insert(charactersIn: "-_.!~*'()")
     return allowed
 }()
-func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: urlQueryAllowedChars) ?? s }
+private let urlQueryAllowedASCII: [Bool] = {
+    var t = [Bool](repeating: false, count: 128)
+    for b in UInt8(ascii: "0")...UInt8(ascii: "9") { t[Int(b)] = true }
+    for b in UInt8(ascii: "A")...UInt8(ascii: "Z") { t[Int(b)] = true }
+    for b in UInt8(ascii: "a")...UInt8(ascii: "z") { t[Int(b)] = true }
+    for b in "-_.!~*'()".utf8 { t[Int(b)] = true }
+    return t
+}()
+private let urlHexUpper: [UInt8] = Array("0123456789ABCDEF".utf8)
+func enc(_ s: String) -> String {
+    let utf8 = s.utf8
+    var needsEncode = false
+    for b in utf8 {
+        if b >= 128 {
+            return s.addingPercentEncoding(withAllowedCharacters: urlQueryAllowedChars) ?? s
+        }
+        if !urlQueryAllowedASCII[Int(b)] {
+            needsEncode = true
+        }
+    }
+    if !needsEncode { return s }
+    var out: [UInt8] = []
+    out.reserveCapacity(utf8.count + 16)
+    for b in utf8 {
+        if urlQueryAllowedASCII[Int(b)] {
+            out.append(b)
+        } else {
+            out.append(0x25) // '%'
+            out.append(urlHexUpper[Int(b >> 4)])
+            out.append(urlHexUpper[Int(b & 0x0F)])
+        }
+    }
+    return String(decoding: out, as: UTF8.self)
+}
 private func stripCRAndLF(_ s: String) -> String {
     guard s.contains("\r") || s.contains("\n") else { return s }
     return String(s.unicodeScalars.filter { $0 != "\r" && $0 != "\n" })

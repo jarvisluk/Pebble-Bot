@@ -123,17 +123,35 @@ final class DesktopGridClient {
         else { return }
         ws.send(.string(text)) { _ in }
     }
+    private enum GridTextEvent: Sendable {
+        case subscribed([String])
+        case targetState(target: String, state: String)
+        case permissionDenied
+        case pong
+        case none
+    }
+    private nonisolated static func parseTextEvent(_ text: String) -> GridTextEvent {
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = json["type"] as? String else { return .none }
+        if type == "subscribed", let list = json["targets"] as? [String] { return .subscribed(list) }
+        if type == "target_state", let target = json["target"] as? String, let st = json["state"] as? String { return .targetState(target: target, state: st) }
+        if type == "error", let code = json["code"] as? String, code == "screen_recording_denied" { return .permissionDenied }
+        if type == "pong" { return .pong }
+        return .none
+    }
     private nonisolated func readLoop(ws: URLSessionWebSocketTask, gen: Int, targetsBox: GridSubscribedTargetsBox, coalescer: GridPerTargetJPEGCoalescer) async {
         while !Task.isCancelled {
             do {
                 let message = try await ws.receive(); if Task.isCancelled { break }
                 switch message {
                 case .string(let text):
+                    let event = Self.parseTextEvent(text)
                     await MainActor.run { [weak self] in
-                        guard let self, self.connGen == gen, self.task === ws else { return }; self.wsOpen = true; self.lastAliveAt = Date(); self.connectionState = "connected"; self.connectTimer?.cancel(); self.connectTimer = nil; self.reconnectAttempt = 0; self.handleText(text)
+                        guard let self, self.connGen == gen, self.task === ws else { return }; self.wsOpen = true; self.lastAliveAt = Date(); self.connectionState = "connected"; self.connectTimer?.cancel(); self.connectTimer = nil; self.reconnectAttempt = 0; self.applyTextEvent(event)
                     }
                 case .data(let data):
-                    guard data.count > 7, data[data.startIndex] == 0x10 else { continue }; let idx = Int(data[data.startIndex + 1]); guard let target = targetsBox.target(at: idx) else { continue }; let payload = Data(data[(data.startIndex + 7)..<data.endIndex])
+                    guard data.count > 7, data[data.startIndex] == 0x10 else { continue }; let idx = Int(data[data.startIndex + 1]); guard let target = targetsBox.target(at: idx) else { continue }; let payload = data[(data.startIndex + 7)..<data.endIndex]
                     coalescer.enqueue(target: target, data: payload, gen: gen) { [weak self] decodedTarget, img, decodedGen in
                         Task { @MainActor [weak self] in
                             guard let self, self.connGen == decodedGen, self.task === ws else { return }; self.wsOpen = true; self.lastAliveAt = Date(); self.connectionState = "connected"; self.connectTimer?.cancel(); self.connectTimer = nil; self.reconnectAttempt = 0; self.states[decodedTarget] = "live"; self.images[decodedTarget] = img
@@ -173,15 +191,18 @@ final class DesktopGridClient {
             self.openSocket(request: req, targets: self.wantedTargets, maxDim: self.wantedMaxDim, maxFps: self.wantedMaxFps)
         }
     }
-    private func handleText(_ text: String) {
-        guard let data = text.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = json["type"] as? String
-        else { return }
-        if type == "subscribed", let list = json["targets"] as? [String] { subscribedTargets = list; targetsBox.set(list) } else if type == "target_state", let target = json["target"] as? String, let st = json["state"] as? String
-        { states[target] = st } else if type == "error",
-                  let code = json["code"] as? String,
-                  code == "screen_recording_denied"
-        {
+    private func applyTextEvent(_ event: GridTextEvent) {
+        switch event {
+        case .subscribed(let list):
+            subscribedTargets = list; targetsBox.set(list)
+        case .targetState(let target, let st):
+            states[target] = st
+        case .permissionDenied:
             for t in subscribedTargets { states[t] = "permission_denied" }
-        } else if type == "pong" { lastAliveAt = Date() }
+        case .pong:
+            lastAliveAt = Date()
+        case .none:
+            break
+        }
     }
 }

@@ -17,8 +17,7 @@ extension HubStore {
     }
     func updateNodePriority(nodeId: String, priorityTier: String, priorityWeight: Int? = nil) async throws {
         let normTier = NodePriorityTiers.normalize(priorityTier); let data = try await performAPI { try await $0.patchNodePriority(id: nodeId, priorityTier: normTier, priorityWeight: priorityWeight) }
-        let decoder = JSONDecoder()
-        if let updatedNode = try? decoder.decode(NodeInfo.self, from: data), !updatedNode.id.isEmpty, let idx = nodes.firstIndex(where: { $0.id == updatedNode.id }) { nodes[idx] = updatedNode } else if let localSnap = try? decoder.decode(NodeSettingsSnapshot.self, from: data), localSnap.priorityTier != nil {
+        if let updatedNode = try? SharedJSONCodec.decode(NodeInfo.self, from: data), !updatedNode.id.isEmpty, let idx = nodes.firstIndex(where: { $0.id == updatedNode.id }) { nodes[idx] = updatedNode } else if let localSnap = try? SharedJSONCodec.decode(NodeSettingsSnapshot.self, from: data), localSnap.priorityTier != nil {
             if var cur = settings { cur.node = localSnap; settings = cur }
         } else { _ = try? await refreshNodes() }
     }
