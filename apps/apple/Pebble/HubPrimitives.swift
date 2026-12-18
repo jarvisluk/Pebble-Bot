@@ -274,7 +274,51 @@ struct BotTagBadge: View {
         if !clean.isEmpty { Text(clean).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail).padding(.horizontal, 6).padding(.vertical, 2).background(onSelected ? p.card : p.s1, in: Capsule()).frame(maxWidth: 112, alignment: .leading).fixedSize(horizontal: true, vertical: false) }
     }
 }
-func clampBotTagInput(_ raw: String) -> String { let single = raw.replacingOccurrences(of: "[\\r\\n\\t]+", with: " ", options: .regularExpression); if single.count <= 16 { return single }; return String(single.prefix(16)) }
+func clampBotTagInput(_ raw: String) -> String {
+    guard !raw.isEmpty else { return "" }
+    var needsCollapse = false
+    for b in raw.utf8 {
+        if b == 0x0D || b == 0x0A || b == 0x09 {
+            needsCollapse = true
+            break
+        }
+    }
+    if !needsCollapse {
+        if raw.utf8.count <= 16 { return raw }
+        var count = 0
+        var idx = raw.startIndex
+        while idx < raw.endIndex && count < 16 {
+            idx = raw.index(after: idx)
+            count &+= 1
+        }
+        return idx == raw.endIndex ? raw : String(raw[..<idx])
+    }
+    var out = ""
+    out.reserveCapacity(min(raw.utf8.count, 16))
+    var count = 0
+    var inControlRun = false
+    for ch in raw {
+        if ch == "\r" || ch == "\n" || ch == "\t" || ch == "\r\n" {
+            if !inControlRun {
+                if count >= 16 { break }
+                out.append(" ")
+                count &+= 1
+                inControlRun = true
+            }
+        } else {
+            inControlRun = false
+            if count >= 16 { break }
+            out.append(ch)
+            count &+= 1
+        }
+    }
+    return out
+}
+func stripHTTPPrefix(_ raw: String) -> String {
+    if raw.hasPrefix("https://") { return String(raw.dropFirst(8)) }
+    if raw.hasPrefix("http://") { return String(raw.dropFirst(7)) }
+    return raw
+}
 struct HubSearchBar: View {
     @Environment(\.palette) private var p; @Binding var text: String; var placeholder: String; var identifier: String? = nil; var floatingGlass: Bool = false; var height: CGFloat = platformSearchBarHeight; var focusOnGlobalShortcut: Bool = false; var focusTrigger: Int = 0; var onSubmit: (() -> Void)? = nil; var onEscape: (() -> Void)? = nil; @FocusState private var isFocused: Bool
     var body: some View {

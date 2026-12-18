@@ -66,12 +66,13 @@ struct ChatComposerView: View {
         if rest.contains(where: { $0.isWhitespace }) { return nil }
         return rest
     }
-    private var filteredCommands: [SlashCommandItem] {
-        guard let q = slashQuery?.lowercased() else { return [] }
-        if q.isEmpty { return commands }
-        return commands.filter { $0.name.lowercased().contains(q) || ($0.description?.lowercased().contains(q) ?? false) }
+    private func filteredCommands(for query: String?) -> [SlashCommandItem] {
+        guard let rawQ = query else { return [] }
+        if rawQ.isEmpty { return commands }
+        let q = rawQ.lowercased()
+        return commands.filter { fastCaseInsensitiveContains($0.name, lowerNeedle: q) || ($0.description.map { fastCaseInsensitiveContains($0, lowerNeedle: q) } ?? false) }
     }
-    private var activeMentionRange: (range: Range<String.Index>, query: String)? {
+    private func activeMentionRange(slashQuery: String?) -> (range: Range<String.Index>, query: String)? {
         guard !acDismissed, slashQuery == nil else { return nil }; guard let atIdx = input.lastIndex(of: "@") else { return nil }
         if atIdx != input.startIndex {
             let prev = input[input.index(before: atIdx)]
@@ -81,14 +82,17 @@ struct ChatComposerView: View {
         if after.contains(where: { $0.isWhitespace }) { return nil }
         return (atIdx..<input.endIndex, String(after))
     }
+    private var activeMentionRange: (range: Range<String.Index>, query: String)? {
+        activeMentionRange(slashQuery: slashQuery)
+    }
     var body: some View {
-        let readyMediaIds = pendingAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasUploading = pendingAttachments.contains { $0.uploading }; let hasText = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasContent = hasText || !readyMediaIds.isEmpty; let showSlashAC = slashQuery != nil && !filteredCommands.isEmpty; let showMentionAC = activeMentionRange != nil && !mentions.isEmpty
+        let readyMediaIds = pendingAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasUploading = pendingAttachments.contains { $0.uploading }; let hasText = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasContent = hasText || !readyMediaIds.isEmpty; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
         VStack(spacing: 8) {
             if showSlashAC || showMentionAC {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         if showSlashAC {
-                            ForEach(filteredCommands.prefix(12)) { cmd in
+                            ForEach(matchedCommands.prefix(12)) { cmd in
                                 Button {
                                     let immediate: Set<String> = ["status", "bots", "reset", "compact", "clear", "cost", "context"]; acDismissed = true; input = (immediate.contains(cmd.name) && (cmd.argumentHint ?? "").isEmpty) ? "/\(cmd.name)" : "/\(cmd.name) "
                                     focusRequestSeq += 1
@@ -103,7 +107,7 @@ struct ChatComposerView: View {
                                     }.padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
                                 }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
                             }
-                        } else if let mRange = activeMentionRange {
+                        } else if let mRange = currentMentionRange {
                             ForEach(mentions.prefix(12)) { item in
                                 Button {
                                     acDismissed = true

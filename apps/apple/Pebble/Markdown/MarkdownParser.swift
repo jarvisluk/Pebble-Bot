@@ -64,7 +64,20 @@ private func mdHasDetailsClose(_ s: Substring) -> Bool {
 }
 private struct StreamParseEntry { let prefix: String; let prefixUTF8Count: Int; let blocks: [MarkdownText.Block] }
 private final class StreamParseCacheBox: @unchecked Sendable {
-    private let lock = NSLock(); private var entries: [StreamParseEntry] = []; private let limit = 16; func matchLongestPrefix(for normalized: String) -> (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block])? { lock.lock(); defer { lock.unlock() }; var bestIdx = -1; var bestLen = -1; let normBytes = normalized.utf8.count; for i in 0..<entries.count { let pBytes = entries[i].prefixUTF8Count; if pBytes > bestLen && normBytes >= pBytes && normalized.hasPrefix(entries[i].prefix) { bestIdx = i; bestLen = pBytes } }; guard bestIdx >= 0 else { return nil }; let hit = entries[bestIdx]; return (bestIdx, hit.prefix, hit.prefixUTF8Count, hit.blocks) }; func promote(index: Int) { lock.lock(); defer { lock.unlock() }; guard index > 0 && index < entries.count else { return }; let item = entries.remove(at: index); entries.insert(item, at: 0) }; func store(prefix: String, blocks: [MarkdownText.Block], replacing matchedPrefix: String?) { lock.lock(); defer { lock.unlock() }; if let matchedPrefix, let idx = entries.firstIndex(where: { $0.prefix == matchedPrefix }) { entries.remove(at: idx) } else if entries.count >= limit { entries.removeLast() }; entries.insert(StreamParseEntry(prefix: prefix, prefixUTF8Count: prefix.utf8.count, blocks: blocks), at: 0) }
+    private let lock = NSLock(); private var entries: [StreamParseEntry] = []; private let limit = 16
+    @inline(__always)
+    private static func hasUTF8Prefix(_ s: String, prefix: String, prefixBytes: Int) -> Bool {
+        if prefixBytes == 0 { return true }
+        let fast: Bool? = s.utf8.withContiguousStorageIfAvailable { sBuf in
+            prefix.utf8.withContiguousStorageIfAvailable { pBuf in
+                guard let sBase = sBuf.baseAddress, let pBase = pBuf.baseAddress else { return false }
+                return memcmp(sBase, pBase, prefixBytes) == 0
+            }
+        } ?? nil
+        if let fast { return fast }
+        return s.hasPrefix(prefix)
+    }
+    func matchLongestPrefix(for normalized: String) -> (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block])? { lock.lock(); defer { lock.unlock() }; var bestIdx = -1; var bestLen = -1; let normBytes = normalized.utf8.count; for i in 0..<entries.count { let pBytes = entries[i].prefixUTF8Count; if pBytes > bestLen && normBytes >= pBytes && Self.hasUTF8Prefix(normalized, prefix: entries[i].prefix, prefixBytes: pBytes) { bestIdx = i; bestLen = pBytes } }; guard bestIdx >= 0 else { return nil }; let hit = entries[bestIdx]; return (bestIdx, hit.prefix, hit.prefixUTF8Count, hit.blocks) }; func promote(index: Int) { lock.lock(); defer { lock.unlock() }; guard index > 0 && index < entries.count else { return }; let item = entries.remove(at: index); entries.insert(item, at: 0) }; func store(prefix: String, blocks: [MarkdownText.Block], replacing matchedPrefix: String?) { lock.lock(); defer { lock.unlock() }; if let matchedPrefix, let idx = entries.firstIndex(where: { $0.prefix == matchedPrefix }) { entries.remove(at: idx) } else if entries.count >= limit { entries.removeLast() }; entries.insert(StreamParseEntry(prefix: prefix, prefixUTF8Count: prefix.utf8.count, blocks: blocks), at: 0) }
 }
 private let streamParseCache = StreamParseCacheBox()
 extension MarkdownText {
@@ -172,12 +185,13 @@ extension MarkdownText {
         var out: [Block] = []
         let lines = fastSplitLines(normalized)
         var i = 0
-        var para: [Substring] = []
+        var paraStart: String.Index? = nil
+        var paraEnd: String.Index = normalized.startIndex
         var list: [ListItem] = []
         func flushPara() {
-            if !para.isEmpty {
-                out.append(.para(para.count == 1 ? String(para[0]) : para.joined(separator: "\n")))
-                para.removeAll(keepingCapacity: true)
+            if let start = paraStart {
+                out.append(.para(String(normalized[start..<paraEnd])))
+                paraStart = nil
             }
         }
         func flushList() {
@@ -189,20 +203,24 @@ extension MarkdownText {
         while i < lines.count {
             let line = lines[i]
             let t = trimHorizontalSpaces(line)
-            if let first = t.first {
-                if (first == "`" || first == "~"), let fence = matchFenceStart(t) {
+            if let firstByte = t.utf8.first {
+                if (firstByte == 0x60 /* ` */ || firstByte == 0x7E /* ~ */), let fence = matchFenceStart(t) {
                     flushPara(); flushList()
-                    var body: [Substring] = []
+                    var codeStart: String.Index? = nil
+                    var codeEnd: String.Index = normalized.startIndex
                     i += 1
                     while i < lines.count {
-                        let ct = trimHorizontalSpaces(lines[i])
+                        let curLine = lines[i]
+                        let ct = trimHorizontalSpaces(curLine)
                         if isFenceClose(ct, char: fence.char, minLen: fence.len) { i += 1; break }
-                        body.append(lines[i]); i += 1
+                        if codeStart == nil { codeStart = curLine.startIndex }
+                        codeEnd = curLine.endIndex
+                        i += 1
                     }
-                    out.append(.code(lang: fence.lang, body: body.joined(separator: "\n")))
+                    out.append(.code(lang: fence.lang, body: codeStart.map { String(normalized[$0..<codeEnd]) } ?? ""))
                     continue
                 }
-                if first == "$", t.hasPrefix("$$") {
+                if firstByte == 0x24 /* $ */, t.hasPrefix("$$") {
                     flushPara(); flushList()
                     if t.count > 4, t.hasSuffix("$$") {
                         let inner = String(trimHorizontalSpaces(t.dropFirst(2).dropLast(2)))
@@ -224,7 +242,7 @@ extension MarkdownText {
                     out.append(.math(exprLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)))
                     continue
                 }
-                if first == "<" {
+                if firstByte == 0x3C /* < */ {
                     if let openMatch = mdMatchDetailsOpen(t) {
                         var endLineIdx: Int? = nil
                         for k in i..<lines.count {
@@ -259,12 +277,12 @@ extension MarkdownText {
                         }
                     }
                 }
-                if first == "#", let h = parseHeading(t) {
+                if firstByte == 0x23 /* # */, let h = parseHeading(t) {
                     flushPara(); flushList()
                     out.append(.heading(level: h.level, text: h.text))
                     i += 1; continue
                 }
-                if (first == "-" || first == "*" || first == "_"), t.utf8.count >= 3, isHorizontalRule(t, firstChar: first) {
+                if (firstByte == 0x2D /* - */ || firstByte == 0x2A /* * */ || firstByte == 0x5F /* _ */), t.utf8.count >= 3, isHorizontalRule(t, targetByte: firstByte) {
                     flushPara(); flushList()
                     out.append(.rule)
                     i += 1; continue
@@ -285,17 +303,17 @@ extension MarkdownText {
                         continue
                     }
                 }
-                if first == ">" {
+                if firstByte == 0x3E /* > */ {
                     flushPara(); flushList()
                     var baseLevel = 0
                     var qLines: [Substring] = []
                     while i < lines.count {
                         var lt = trimHorizontalSpaces(lines[i])
-                        guard lt.first == ">" else { break }
+                        guard lt.utf8.first == 0x3E else { break }
                         var lvl = 0
-                        while lt.first == ">" {
+                        while lt.utf8.first == 0x3E {
                             lvl += 1
-                            lt = trimHorizontalSpaces(lt.dropFirst())
+                            lt = trimHorizontalSpaces(lt[lt.utf8.index(after: lt.utf8.startIndex)...])
                         }
                         baseLevel = max(baseLevel, lvl)
                         qLines.append(lt)
@@ -309,18 +327,19 @@ extension MarkdownText {
                     list.append(item)
                     i += 1; continue
                 }
-                if first == "[", let fnMatch = parseFootnoteDef(t) {
+                if firstByte == 0x5B /* [ */, let fnMatch = parseFootnoteDef(t) {
                     flushPara(); flushList()
                     out.append(.footnote(id: fnMatch.id, text: fnMatch.text))
                     i += 1; continue
                 }
-                if first == "!", let img = parseStandaloneImage(t) {
+                if firstByte == 0x21 /* ! */, let img = parseStandaloneImage(t) {
                     flushPara(); flushList()
                     out.append(.image(alt: img.alt, url: img.url))
                     i += 1; continue
                 }
                 flushList()
-                para.append(line)
+                if paraStart == nil { paraStart = line.startIndex }
+                paraEnd = line.endIndex
                 i += 1
             } else {
                 flushPara(); flushList(); i += 1
@@ -356,8 +375,7 @@ extension MarkdownText {
         guard wsCount > 0 else { return nil }
         return (level, String(t[idx...]))
     }
-    private static func isHorizontalRule(_ t: Substring, firstChar: Character) -> Bool {
-        guard let targetByte = firstChar.asciiValue else { return false }
+    private static func isHorizontalRule(_ t: Substring, targetByte: UInt8) -> Bool {
         var count = 0
         let u = t.utf8
         var idx = u.startIndex

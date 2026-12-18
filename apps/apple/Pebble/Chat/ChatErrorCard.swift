@@ -13,22 +13,292 @@ private let parsedChatErrorCache: NSCache<NSString, ParsedChatErrorBox> = {
 }()
 private enum ChatErrorParser {
     static let summaryMax = 180
-    static let harnessPrefix = try! NSRegularExpression(
-        pattern: #"^([a-z0-9_.-]+)\s+failed\s+for\s+bot\s+"[^"\n]+"\s*:\s*"#,
-        options: [.caseInsensitive]
-    )
-    static let trailingHTTP = try! NSRegularExpression(pattern: #"\s*\((HTTP\s+[1-5]\d{2})(?:,\s*([^)\n]+))?\)\s*$"#, options: [.caseInsensitive])
-    static let inlineHTTP = try! NSRegularExpression(pattern: #"\b(?:HTTP|status(?:\s+code)?)\s*:?\s*([45]\d{2})\b"#, options: [.caseInsensitive])
-    static let phraseHTTP = try! NSRegularExpression(pattern: #"\b([45]\d{2})\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b"#, options: [.caseInsensitive])
-    static let sentenceEnd = try! NSRegularExpression(pattern: "(?:\\?\\s+|!\\s+|\\.\\s+(?=[A-Z\\u4E00-\\u9FFF])|[。？！])") // i18n:allow-cjk
-    static let jsonMessageFallback = try! NSRegularExpression(
-        pattern: #""message"\s*:\s*"((?:[^"\\]|\\.)+)""#
-    )
-    static func firstMatch(_ re: NSRegularExpression, in text: String) -> NSTextCheckingResult? { let ns = text as NSString; return re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) }
-    static func group(_ match: NSTextCheckingResult, _ idx: Int, in text: String) -> String? { guard idx < match.numberOfRanges else { return nil }; let range = match.range(at: idx); guard range.location != NSNotFound, let r = Range(range, in: text) else { return nil }; return String(text[r]) }
 
     @inline(__always)
     private static func asciiLower(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b }
+
+    @inline(__always)
+    private static func isASCIIWordByte(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
+    }
+
+    @inline(__always)
+    private static func isHarnessIdentByte(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F || b == 0x2E || b == 0x2D
+    }
+
+    @inline(__always)
+    private static func isASCIIWS(_ b: UInt8) -> Bool {
+        b == 0x20 || (b >= 0x09 && b <= 0x0D)
+    }
+
+    @inline(__always)
+    private static func skipWS(_ s: String, from start: String.Index) -> String.Index {
+        let u = s.utf8
+        let end = u.endIndex
+        var idx = start
+        while idx < end {
+            let b = u[idx]
+            if b < 0x80 {
+                if isASCIIWS(b) { idx = u.index(after: idx) } else { break }
+            } else if s[idx].isWhitespace {
+                idx = s.index(after: idx)
+            } else {
+                break
+            }
+        }
+        return idx
+    }
+
+    @inline(__always)
+    private static func matchASCIIWordCI(_ u: String.UTF8View, at start: String.Index, lowerBytes: [UInt8]) -> String.Index? {
+        let end = u.endIndex
+        var idx = start
+        for target in lowerBytes {
+            guard idx < end, asciiLower(u[idx]) == target else { return nil }
+            idx = u.index(after: idx)
+        }
+        return idx
+    }
+
+    private static let failedBytes: [UInt8] = Array("failed".utf8)
+    private static let forBytes: [UInt8] = Array("for".utf8)
+    private static let botBytes: [UInt8] = Array("bot".utf8)
+    private static let httpBytes: [UInt8] = Array("http".utf8)
+    private static let statusBytes: [UInt8] = Array("status".utf8)
+    private static let codeBytes: [UInt8] = Array("code".utf8)
+    private static let jsonMsgKeyBytes: [UInt8] = Array("\"message\"".utf8)
+    private static let httpErrorPhrases: [[UInt8]] = [
+        Array("bad request".utf8),
+        Array("unauthorized".utf8),
+        Array("forbidden".utf8),
+        Array("not found".utf8),
+        Array("too many requests".utf8),
+        Array("internal server error".utf8),
+        Array("bad gateway".utf8),
+        Array("service unavailable".utf8),
+        Array("gateway timeout".utf8)
+    ]
+
+    // Matches ^([a-z0-9_.-]+)\s+failed\s+for\s+bot\s+"[^"\n]+"\s*:\s* (case-insensitive)
+    static func matchHarnessPrefix(in s: String) -> (source: String, restStart: String.Index)? {
+        let u = s.utf8
+        let end = u.endIndex
+        var idx = u.startIndex
+        let srcStart = idx
+        while idx < end && isHarnessIdentByte(u[idx]) { idx = u.index(after: idx) }
+        guard idx > srcStart else { return nil }
+        let srcEnd = idx
+        let afterWs1 = skipWS(s, from: idx)
+        guard afterWs1 > idx, let afterFailed = matchASCIIWordCI(u, at: afterWs1, lowerBytes: failedBytes) else { return nil }
+        let afterWs2 = skipWS(s, from: afterFailed)
+        guard afterWs2 > afterFailed, let afterFor = matchASCIIWordCI(u, at: afterWs2, lowerBytes: forBytes) else { return nil }
+        let afterWs3 = skipWS(s, from: afterFor)
+        guard afterWs3 > afterFor, let afterBot = matchASCIIWordCI(u, at: afterWs3, lowerBytes: botBytes) else { return nil }
+        let afterWs4 = skipWS(s, from: afterBot)
+        guard afterWs4 > afterBot, afterWs4 < end, u[afterWs4] == 0x22 /* " */ else { return nil }
+        var q = u.index(after: afterWs4)
+        let botNameStart = q
+        while q < end && u[q] != 0x22 && u[q] != 0x0A { q = u.index(after: q) }
+        guard q > botNameStart, q < end, u[q] == 0x22 else { return nil }
+        let afterQuote = u.index(after: q)
+        let colonIdx = skipWS(s, from: afterQuote)
+        guard colonIdx < end, u[colonIdx] == 0x3A /* : */ else { return nil }
+        let restStart = skipWS(s, from: u.index(after: colonIdx))
+        return (String(s[srcStart..<srcEnd]).lowercased(), restStart)
+    }
+
+    // Matches \s*\((HTTP\s+[1-5]\d{2})(?:,\s*([^)\n]+))?\)\s*$ (case-insensitive)
+    static func matchTrailingHTTP(in s: String) -> (httpPart: String, subcode: String?, matchStart: String.Index)? {
+        let u = s.utf8
+        let start = u.startIndex
+        var end = u.endIndex
+        while end > start {
+            let prev = u.index(before: end)
+            let b = u[prev]
+            if b < 0x80 {
+                if isASCIIWS(b) { end = prev } else { break }
+            } else {
+                let chStart = s.index(before: end)
+                if s[chStart].isWhitespace { end = chStart } else { break }
+            }
+        }
+        guard end > start else { return nil }
+        let closeIdx = u.index(before: end)
+        guard u[closeIdx] == 0x29 /* ) */ else { return nil }
+        var openIdx = closeIdx
+        var foundOpen = false
+        while openIdx > start {
+            openIdx = u.index(before: openIdx)
+            let b = u[openIdx]
+            if b == 0x28 /* ( */ { foundOpen = true; break }
+            if b == 0x0A || b == 0x29 { return nil }
+        }
+        guard foundOpen else { return nil }
+        let innerStart = u.index(after: openIdx)
+        guard let afterHTTP = matchASCIIWordCI(u, at: innerStart, lowerBytes: httpBytes) else { return nil }
+        let afterWs = skipWS(s, from: afterHTTP)
+        guard afterWs > afterHTTP else { return nil }
+        let d0 = afterWs
+        guard d0 < closeIdx, u[d0] >= 0x31 && u[d0] <= 0x35 else { return nil }
+        let d1 = u.index(after: d0)
+        guard d1 < closeIdx, u[d1] >= 0x30 && u[d1] <= 0x39 else { return nil }
+        let d2 = u.index(after: d1)
+        guard d2 < closeIdx, u[d2] >= 0x30 && u[d2] <= 0x39 else { return nil }
+        let httpEnd = u.index(after: d2)
+        var subcode: String? = nil
+        if httpEnd != closeIdx {
+            guard u[httpEnd] == 0x2C /* , */ else { return nil }
+            let subStart = skipWS(s, from: u.index(after: httpEnd))
+            guard subStart < closeIdx else { return nil }
+            subcode = String(s[subStart..<closeIdx])
+        }
+        var matchStart = openIdx
+        while matchStart > start {
+            let prev = u.index(before: matchStart)
+            let b = u[prev]
+            if b < 0x80 {
+                if isASCIIWS(b) { matchStart = prev } else { break }
+            } else {
+                let chStart = s.index(before: matchStart)
+                if s[chStart].isWhitespace { matchStart = chStart } else { break }
+            }
+        }
+        return (String(s[innerStart..<httpEnd]), subcode, matchStart)
+    }
+
+    // Matches \b(?:HTTP|status(?:\s+code)?)\s*:?\s*([45]\d{2})\b (case-insensitive)
+    static func matchInlineHTTP(in s: String) -> String? {
+        let u = s.utf8
+        let end = u.endIndex
+        var idx = u.startIndex
+        var prevIsWord = false
+        while idx < end {
+            let b = u[idx]
+            let lower = asciiLower(b)
+            if !prevIsWord && (lower == 0x68 /* h */ || lower == 0x73 /* s */) {
+                var afterKeyword: String.Index? = nil
+                if lower == 0x68, let p = matchASCIIWordCI(u, at: idx, lowerBytes: httpBytes) {
+                    afterKeyword = p
+                } else if lower == 0x73, let p = matchASCIIWordCI(u, at: idx, lowerBytes: statusBytes) {
+                    let wsAfterStatus = skipWS(s, from: p)
+                    if wsAfterStatus > p, let pCode = matchASCIIWordCI(u, at: wsAfterStatus, lowerBytes: codeBytes) {
+                        afterKeyword = pCode
+                    } else {
+                        afterKeyword = p
+                    }
+                }
+                if let kwEnd = afterKeyword {
+                    var p = skipWS(s, from: kwEnd)
+                    if p < end && u[p] == 0x3A /* : */ {
+                        p = skipWS(s, from: u.index(after: p))
+                    }
+                    if p < end && (u[p] == 0x34 || u[p] == 0x35) {
+                        let d1 = u.index(after: p)
+                        if d1 < end && u[d1] >= 0x30 && u[d1] <= 0x39 {
+                            let d2 = u.index(after: d1)
+                            if d2 < end && u[d2] >= 0x30 && u[d2] <= 0x39 {
+                                let afterDigits = u.index(after: d2)
+                                if afterDigits == end || !isASCIIWordByte(u[afterDigits]) {
+                                    return String(s[p..<afterDigits])
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            prevIsWord = isASCIIWordByte(b)
+            idx = u.index(after: idx)
+        }
+        return nil
+    }
+
+    // Matches \b([45]\d{2})\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b (CI)
+    static func matchPhraseHTTP(in s: String) -> String? {
+        let u = s.utf8
+        let end = u.endIndex
+        var idx = u.startIndex
+        var prevIsWord = false
+        while idx < end {
+            let b = u[idx]
+            if !prevIsWord && (b == 0x34 || b == 0x35) {
+                let d1 = u.index(after: idx)
+                if d1 < end && u[d1] >= 0x30 && u[d1] <= 0x39 {
+                    let d2 = u.index(after: d1)
+                    if d2 < end && u[d2] >= 0x30 && u[d2] <= 0x39 {
+                        let afterDigits = u.index(after: d2)
+                        let afterWs = skipWS(s, from: afterDigits)
+                        if afterWs > afterDigits && afterWs < end {
+                            for phrase in httpErrorPhrases {
+                                if let pEnd = matchASCIIWordCI(u, at: afterWs, lowerBytes: phrase) {
+                                    if pEnd == end || !isASCIIWordByte(u[pEnd]) {
+                                        return String(s[idx..<afterDigits])
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            prevIsWord = isASCIIWordByte(b)
+            idx = u.index(after: idx)
+        }
+        return nil
+    }
+
+    // Matches "message"\s*:\s*"((?:[^"\\]|\\.)+)"
+    static func matchJsonMessageFallback(in s: String) -> String? {
+        let u = s.utf8
+        let end = u.endIndex
+        var idx = u.startIndex
+        while idx < end {
+            if u[idx] == 0x22 /* " */ {
+                var p = idx
+                var k = 0
+                while k < jsonMsgKeyBytes.count && p < end && u[p] == jsonMsgKeyBytes[k] {
+                    p = u.index(after: p)
+                    k += 1
+                }
+                if k == jsonMsgKeyBytes.count {
+                    p = skipWS(s, from: p)
+                    if p < end && u[p] == 0x3A /* : */ {
+                        p = skipWS(s, from: u.index(after: p))
+                        if p < end && u[p] == 0x22 /* " */ {
+                            let valStart = u.index(after: p)
+                            var q = valStart
+                            var ok = true
+                            while q < end {
+                                let qb = u[q]
+                                if qb == 0x22 /* " */ {
+                                    if q > valStart {
+                                        return String(s[valStart..<q])
+                                    }
+                                    ok = false
+                                    break
+                                }
+                                if qb == 0x5C /* \ */ {
+                                    let next = u.index(after: q)
+                                    if next >= end || u[next] == 0x0A { ok = false; break }
+                                    q = s.index(after: next)
+                                    continue
+                                }
+                                q = u.index(after: q)
+                            }
+                            if ok && q == end { /* unclosed */ }
+                        }
+                    }
+                }
+            }
+            idx = u.index(after: idx)
+        }
+        return nil
+    }
+
+    @inline(__always)
+    private static func isSentenceNextStarter(_ sc: UnicodeScalar) -> Bool {
+        let v = sc.value
+        return (v >= 0x41 && v <= 0x5A) || (v >= 0x4E00 && v <= 0x9FFF)
+    }
 
     @inline(__always)
     private static func hasASCIIPrefixCI(_ s: String, _ lowerBytes: [UInt8]) -> String.Index? {
@@ -188,7 +458,7 @@ private enum ChatErrorParser {
                 }
             }
         }
-        if let m = firstMatch(jsonMessageFallback, in: slice), let rawMsg = group(m, 1, in: slice) {
+        if let rawMsg = matchJsonMessageFallback(in: slice) {
             let unescaped = rawMsg.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             if unescaped.count >= 4 { return unescaped }
         }
@@ -199,22 +469,39 @@ private enum ChatErrorParser {
         guard normalized.count > summaryMax else { return (normalized, false) }
         let windowLen = min(normalized.count, summaryMax + 2)
         let windowEndIdx = normalized.index(normalized.startIndex, offsetBy: windowLen)
-        let windowText = String(normalized[..<windowEndIdx])
-        let windowNS = windowText as NSString
-        let matches = sentenceEnd.matches(in: windowText, range: NSRange(location: 0, length: windowNS.length))
-        for m in matches {
-            guard let r = Range(m.range, in: windowText) else { continue }
-            var tailEnd = r.upperBound
-            while tailEnd > r.lowerBound, windowText[windowText.index(before: tailEnd)].isWhitespace {
-                tailEnd = windowText.index(before: tailEnd)
-            }
-            let startCount = windowText.distance(from: windowText.startIndex, to: r.lowerBound)
-            let trimmedCount = windowText.distance(from: r.lowerBound, to: tailEnd)
-            let punctEnd = startCount + trimmedCount
+        var idx = normalized.startIndex
+        var charPos = 0
+        while idx < windowEndIdx {
+            let ch = normalized[idx]
+            let nextIdx = normalized.index(after: idx)
+            let punctEnd = charPos + 1
             if punctEnd >= 24 && punctEnd <= summaryMax {
-                let cutIdx = normalized.index(normalized.startIndex, offsetBy: punctEnd)
-                return (String(normalized[..<cutIdx]).trimmingCharacters(in: .whitespaces), true)
+                var matched = false
+                if ch == "。" || ch == "？" || ch == "！" { // i18n:allow-cjk
+                    matched = true
+                } else if ch == "?" || ch == "!" {
+                    if nextIdx < windowEndIdx && normalized[nextIdx].isWhitespace {
+                        matched = true
+                    }
+                } else if ch == "." {
+                    if nextIdx < windowEndIdx && normalized[nextIdx].isWhitespace {
+                        var afterWs = nextIdx
+                        while afterWs < windowEndIdx && normalized[afterWs].isWhitespace {
+                            afterWs = normalized.index(after: afterWs)
+                        }
+                        if afterWs < windowEndIdx,
+                           let firstScalar = normalized[afterWs].unicodeScalars.first,
+                           isSentenceNextStarter(firstScalar) {
+                            matched = true
+                        }
+                    }
+                }
+                if matched {
+                    return (String(normalized[..<nextIdx]).trimmingCharacters(in: .whitespaces), true)
+                }
             }
+            idx = nextIdx
+            charPos += 1
         }
         if let semiRange = normalized.range(of: "; ") {
             let semiPos = normalized.distance(from: normalized.startIndex, to: semiRange.lowerBound)
@@ -247,24 +534,19 @@ func parseChatErrorUncached(_ input: String) -> ParsedChatError {
     }
     var source: String? = nil
     if rest.utf8.contains(0x22 /* " */),
-       let m = ChatErrorParser.firstMatch(ChatErrorParser.harnessPrefix, in: rest),
-       let fullRange = Range(m.range, in: rest),
-       let src = ChatErrorParser.group(m, 1, in: rest) {
-        source = src.lowercased()
-        rest = String(rest[fullRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+       let hp = ChatErrorParser.matchHarnessPrefix(in: rest) {
+        source = hp.source
+        rest = String(rest[hp.restStart...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
     var code: String? = nil
     var hadTrailingSubcode = false
     if rest.utf8.last == 0x29 /* ) */,
-       let m = ChatErrorParser.firstMatch(ChatErrorParser.trailingHTTP, in: rest),
-       let fullRange = Range(m.range, in: rest),
-       let httpPart = ChatErrorParser.group(m, 1, in: rest) {
-        code = ChatErrorParser.collapseWhitespace(httpPart).uppercased()
-        if let sub = ChatErrorParser.group(m, 2, in: rest)?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty { hadTrailingSubcode = true }
-        let stripped = String(rest[..<fullRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+       let th = ChatErrorParser.matchTrailingHTTP(in: rest) {
+        code = ChatErrorParser.collapseWhitespace(th.httpPart).uppercased()
+        if let sub = th.subcode?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty { hadTrailingSubcode = true }
+        let stripped = String(rest[..<th.matchStart]).trimmingCharacters(in: .whitespacesAndNewlines)
         if !stripped.isEmpty { rest = stripped }
-    } else if let m = ChatErrorParser.firstMatch(ChatErrorParser.inlineHTTP, in: rest) ?? ChatErrorParser.firstMatch(ChatErrorParser.phraseHTTP, in: rest),
-              let status = ChatErrorParser.group(m, 1, in: rest) {
+    } else if let status = ChatErrorParser.matchInlineHTTP(in: rest) ?? ChatErrorParser.matchPhraseHTTP(in: rest) {
         code = "HTTP \(status)"
     }
     var candidate = rest

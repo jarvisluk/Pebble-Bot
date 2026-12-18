@@ -52,12 +52,19 @@ struct SettingsQuotaTab: View {
         return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private var machineViews: [QuotaMachineViewData] {
-        machines.map { m in
+    private func buildMachineViews(for list: [QuotaMachineTarget]) -> [QuotaMachineViewData] {
+        list.map { m in
             let r = byNode[m.peerId]
             let all = r?.quotas ?? []
-            let live = all.filter { $0.installed && $0.status == "ok" }
-            let issues = all.filter { $0.installed && ($0.status == "needs_login" || $0.status == "error") }
+            var live: [HarnessQuota] = []
+            var issues: [HarnessQuota] = []
+            for q in all where q.installed {
+                if q.status == "ok" {
+                    live.append(q)
+                } else if q.status == "needs_login" || q.status == "error" {
+                    issues.append(q)
+                }
+            }
             return QuotaMachineViewData(
                 machine: m,
                 resp: r,
@@ -68,26 +75,21 @@ struct SettingsQuotaTab: View {
         }
     }
 
-    private var visibleMachines: [QuotaMachineViewData] {
-        machineViews.filter { $0.hasContent || $0.resp == nil }
-    }
-
-    private var allLoadedEmpty: Bool {
-        !loading && !machineViews.isEmpty && machineViews.allSatisfy { $0.resp != nil && !$0.hasContent }
-    }
-
-    private var nodesSignature: String {
-        machines.map(\.peerId).joined(separator: ",")
-    }
-
     var body: some View {
+        let currentMachines = machines
+        let currentViews = buildMachineViews(for: currentMachines)
+        let currentVisible = currentViews.filter { $0.hasContent || $0.resp == nil }
+        let currentAllLoadedEmpty = !loading && !currentViews.isEmpty && currentViews.allSatisfy { $0.resp != nil && !$0.hasContent }
+        let currentSignature = currentMachines.map(\.peerId).joined(separator: ",")
+        let firstPeerId = currentMachines.first?.peerId
+        let updatedText = formattedUpdatedAt(for: currentMachines)
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 Text(hub.t("quotaIntro"))
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.text2)
                 HStack(spacing: 10) {
-                    if let updated = formattedUpdatedAt {
+                    if let updated = updatedText {
                         Text(hub.t("quotaUpdatedAt", ["time": updated]))
                             .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.mute)
@@ -112,7 +114,7 @@ struct SettingsQuotaTab: View {
                 hydratedCache = true
             }
         }
-        .task(id: nodesSignature) {
+        .task(id: currentSignature) {
             if !hydratedCache {
                 byNode = hub.cachedHarnessQuotas()
                 hydratedCache = true
@@ -120,7 +122,7 @@ struct SettingsQuotaTab: View {
             await loadAll(fresh: false)
         }
 
-        if loading && visibleMachines.allSatisfy({ $0.resp == nil }) {
+        if loading && currentVisible.allSatisfy({ $0.resp == nil }) {
             Section {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(platformInlineProgressControlSize)
@@ -131,7 +133,7 @@ struct SettingsQuotaTab: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 8)
             }
-        } else if allLoadedEmpty {
+        } else if currentAllLoadedEmpty {
             Section {
                 VStack(spacing: 10) {
                     Text(hub.t("quotaEmpty"))
@@ -148,10 +150,10 @@ struct SettingsQuotaTab: View {
                 .padding(.vertical, 8)
             }
         } else {
-            ForEach(visibleMachines) { mv in
+            ForEach(currentVisible) { mv in
                 if mv.resp != nil || !loading {
                     Section {
-                        DisclosureGroup(isExpanded: expandedBinding(for: mv.machine)) {
+                        DisclosureGroup(isExpanded: expandedBinding(for: mv.machine, defaultExpandedPeerId: firstPeerId)) {
                             machineBody(mv)
                         } label: {
                             HStack(spacing: 8) {
@@ -259,9 +261,9 @@ struct SettingsQuotaTab: View {
         }
     }
 
-    private func expandedBinding(for m: QuotaMachineTarget) -> Binding<Bool> {
+    private func expandedBinding(for m: QuotaMachineTarget, defaultExpandedPeerId: String?) -> Binding<Bool> {
         Binding(
-            get: { expandedMap[m.peerId] ?? (machines.first?.peerId == m.peerId) },
+            get: { expandedMap[m.peerId] ?? (defaultExpandedPeerId == m.peerId) },
             set: { expandedMap[m.peerId] = $0 }
         )
     }
@@ -326,9 +328,9 @@ struct SettingsQuotaTab: View {
         return df
     }()
 
-    private var formattedUpdatedAt: String? {
+    private func formattedUpdatedAt(for list: [QuotaMachineTarget]) -> String? {
         var latestDate: Date?
-        for m in machines {
+        for m in list {
             if let iso = byNode[m.peerId]?.fetchedAt, let dt = parseISO(iso) {
                 if latestDate == nil || dt > latestDate! {
                     latestDate = dt

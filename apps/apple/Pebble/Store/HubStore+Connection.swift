@@ -509,7 +509,7 @@ extension HubStore {
     func connectEphemeralServer(address: String, token: String) async throws {
         let norm = normalizeAddress(address); if norm.cleanAddress.isEmpty { throw HubError(message: L.t("enterValidAddr")) }; let tok = (token.isEmpty ? norm.token : token).trimmingCharacters(in: .whitespaces); ephemeralPrefs = true
         let def = norm.isTailcat ? L.t("remoteHostDefault")
-            : norm.cleanAddress.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
+            : stripHTTPPrefix(norm.cleanAddress)
         let profile = ServerProfile(id: "__ephemeral__", label: def, address: norm.cleanAddress, token: tok, standbyAddress: nil, standbyToken: nil, fallbackHosts: nil); ephemeralServer = profile; await connectProfile(profile)
     }
     func addAndConnectServer(label: String, address: String, token: String, standbyAddress: String? = nil, standbyToken: String? = nil, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil) async throws {
@@ -520,7 +520,7 @@ extension HubStore {
         let sbAddr = fallbacks.first?.address; let sbTok = fallbacks.first?.token; var target: ServerProfile
         if let i = servers.firstIndex(where: { $0.address == norm.cleanAddress }) { target = servers[i]; if !lbl.isEmpty { target.label = lbl }; if !tok.isEmpty { target.token = tok }; if let sbAddr, !sbAddr.isEmpty { target.standbyAddress = sbAddr }; if let sbTok, !sbTok.isEmpty { target.standbyToken = sbTok }; if !fallbacks.isEmpty { target.fallbackHosts = fallbacks }; servers[i] = target } else {
             let def = norm.isTailcat ? L.t("remoteHostDefault")
-                : norm.cleanAddress.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
+                : stripHTTPPrefix(norm.cleanAddress)
             target = ServerProfile(id: "\(Int(Date().timeIntervalSince1970 * 1000))", label: lbl.isEmpty ? def : lbl, address: norm.cleanAddress, token: tok, standbyAddress: (sbAddr?.isEmpty == false ? sbAddr : nil), standbyToken: sbTok, fallbackHosts: fallbacks.isEmpty ? nil : fallbacks); servers.insert(target, at: 0)
         }
         let switchingServer = activeServerId != target.id || ephemeralServer != nil; ephemeralServer = nil; activeServerId = target.id; persistServers(); if switchingServer { LiveActivityManager.shared.endAll() }; await connectProfile(target, reusedTunnel: reusedTunnel, inlineBootstrap: inlineBootstrap)

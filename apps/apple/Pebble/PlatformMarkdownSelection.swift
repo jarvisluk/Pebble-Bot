@@ -159,11 +159,30 @@ private func convertSwiftAttributedString(_ attr: AttributedString, baseFont: NS
     }
     return out
 }
+private let macNewlineAttr = NSAttributedString(string: "\n")
+
+private func countUTF8Newlines(_ s: String) -> Int {
+    var count = 0
+    var copy = s
+    copy.withUTF8 { buf in
+        guard let base = buf.baseAddress else { return }
+        var cur = base
+        var rem = buf.count
+        while rem > 0, let hit = memchr(cur, 0x0A, rem) {
+            count &+= 1
+            let next = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)).advanced(by: 1)
+            rem = buf.count - (next - base)
+            cur = next
+        }
+    }
+    return count
+}
+
 internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> NSAttributedString {
     let doc = NSMutableAttributedString(); let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); let baseNSColor = NSColor(fg); let muteNSColor = NSColor(palette.mute); let text2NSColor = NSColor(palette.text2); let accentNSColor = NSColor(palette.accent)
     for (blockIdx, block) in blocks.enumerated() {
         let isLastBlock = blockIdx == blocks.count - 1
-        if blockIdx > 0 { doc.append(NSAttributedString(string: "\n")) }
+        if blockIdx > 0 { doc.append(macNewlineAttr) }
         switch block {
         case let .heading(level, t):
             let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body; let headFont = AppFont.platformFont(role, weight: .bold); let headColor = level >= 5 ? palette.text2 : fg; let headNSColor = level >= 5 ? text2NSColor : baseNSColor; let para = NSMutableParagraphStyle(); para.lineSpacing = 3; para.paragraphSpacingBefore = blockIdx > 0 ? 4 : 0; para.paragraphSpacing = isLastBlock ? 0 : 10; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: headColor, mathBaseSize: mathSize, colorTag: level >= 5 ? 2 : fgTag, useCache: useCache)
@@ -174,7 +193,7 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
         case let .list(items):
             let bodyFont = AppFont.platformFont(.body)
             for (itemIdx, item) in items.enumerated() {
-                if itemIdx > 0 { doc.append(NSAttributedString(string: "\n")) }
+                if itemIdx > 0 { doc.append(macNewlineAttr) }
                 let isLastItem = itemIdx == items.count - 1; let indentPx = CGFloat(item.indent) * 16; let markerGap: CGFloat = item.marker.count > 2 ? 26 : 18; let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.firstLineHeadIndent = indentPx; para.headIndent = indentPx + markerGap; para.tabStops = [NSTextTab(textAlignment: .left, location: indentPx + markerGap)]; para.paragraphSpacing = isLastItem ? (isLastBlock ? 0 : 8) : 5
     let markerText: String; let markerColor: NSColor
                 if item.task { markerText = (item.checked ? "☑" : "☐") + "\t"; markerColor = item.checked ? accentNSColor : muteNSColor } else { markerText = item.marker + "\t"; markerColor = muteNSColor }
@@ -247,8 +266,8 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
         var wrapped = false
         if let proposed {
             let plain = attributedText.string
-            let newlines = plain.utf16.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
-            let expectedFragments = newlines == 0 ? 1 : (plain.hasSuffix("\n") ? newlines : newlines + 1)
+            let newlines = countUTF8Newlines(plain)
+            let expectedFragments = newlines == 0 ? 1 : (plain.utf8.last == 0x0A ? newlines : newlines + 1)
             wrapped = fragmentCount > expectedFragments
             width = wrapped ? proposed : min(proposed, naturalW)
         } else {

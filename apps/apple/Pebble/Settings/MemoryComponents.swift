@@ -1,11 +1,72 @@
 import SwiftUI
 enum MemoryKindConstants {
     static let all = ["fact", "preference", "rule", "decision", "reference", "profile", "procedure", "episode"]
-    private static let tagSeparatorSet = CharacterSet(charactersIn: ",，") // i18n:allow-cjk
     static func parseTags(_ raw: String) -> [String] {
-        raw.components(separatedBy: tagSeparatorSet)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        guard !raw.isEmpty else { return [] }
+        var out: [String] = []
+        let utf8 = raw.utf8
+        var segStart = utf8.startIndex
+        let end = utf8.endIndex
+        @inline(__always) func appendTrimmed(_ loIn: String.Index, _ hiIn: String.Index) {
+            var lo = loIn
+            var hi = hiIn
+            while lo < hi {
+                let b = utf8[lo]
+                if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C {
+                    lo = utf8.index(after: lo)
+                } else if b >= 0x80 {
+                    let s = raw[lo..<hi].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !s.isEmpty { out.append(s) }
+                    return
+                } else {
+                    break
+                }
+            }
+            while hi > lo {
+                let prev = utf8.index(before: hi)
+                let b = utf8[prev]
+                if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C {
+                    hi = prev
+                } else if b >= 0x80 {
+                    let s = raw[lo..<hi].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !s.isEmpty { out.append(s) }
+                    return
+                } else {
+                    break
+                }
+            }
+            if lo < hi {
+                out.append(String(raw[lo..<hi]))
+            }
+        }
+        var idx = segStart
+        while idx < end {
+            let b = utf8[idx]
+            if b == 0x2C { // ','
+                appendTrimmed(segStart, idx)
+                idx = utf8.index(after: idx)
+                segStart = idx
+            } else if b == 0xEF {
+                // U+FF0C '，' (UTF-8: EF BC 8C) // i18n:allow-cjk
+                let n1 = utf8.index(after: idx)
+                if n1 < end && utf8[n1] == 0xBC {
+                    let n2 = utf8.index(after: n1)
+                    if n2 < end && utf8[n2] == 0x8C {
+                        appendTrimmed(segStart, idx)
+                        idx = utf8.index(after: n2)
+                        segStart = idx
+                        continue
+                    }
+                }
+                idx = n1
+            } else {
+                idx = utf8.index(after: idx)
+            }
+        }
+        if segStart < end {
+            appendTrimmed(segStart, end)
+        }
+        return out
     }
     static func rtrim(_ s: String) -> String {
         var end = s.endIndex

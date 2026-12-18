@@ -180,18 +180,33 @@ extension HubStore {
     }
     func combineDeltaMessages(existing: [ChatMessage], delta: [ChatMessage], limit: Int = 200) -> [ChatMessage] {
         if delta.isEmpty { return existing }
-        var seen = Set<String>()
-        var out: [ChatMessage] = []
-        out.reserveCapacity(existing.count + delta.count)
-        for m in existing {
-            if !m.id.isEmpty { seen.insert(m.id) }
-            out.append(m)
+        var seen = Set<String>(minimumCapacity: existing.count + delta.count)
+        for m in existing where !m.id.isEmpty {
+            seen.insert(m.id)
         }
+        var uniqueDelta: [ChatMessage] = []
+        uniqueDelta.reserveCapacity(delta.count)
         for m in delta {
             if !m.id.isEmpty && !seen.insert(m.id).inserted { continue }
-            out.append(m)
+            uniqueDelta.append(m)
         }
-        if out.count > limit { return Array(out.suffix(limit)) }
+        if uniqueDelta.isEmpty {
+            return existing.count > limit ? Array(existing.suffix(limit)) : existing
+        }
+        let total = existing.count + uniqueDelta.count
+        let keepCount = min(total, limit)
+        let dropFromExisting = max(0, total - limit)
+        var out: [ChatMessage] = []
+        out.reserveCapacity(keepCount)
+        if dropFromExisting < existing.count {
+            out.append(contentsOf: existing[dropFromExisting...])
+            out.append(contentsOf: uniqueDelta)
+        } else {
+            let dropFromDelta = dropFromExisting - existing.count
+            if dropFromDelta < uniqueDelta.count {
+                out.append(contentsOf: uniqueDelta[dropFromDelta...])
+            }
+        }
         return out
     }
     func loadMessages(_ botId: String, force: Bool = false) async throws {

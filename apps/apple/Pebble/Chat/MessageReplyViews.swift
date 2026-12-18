@@ -1,12 +1,64 @@
 import SwiftUI
 @MainActor func resolveReplySenderLabel(reply: MessageReplyTo, botName: String, hub: HubStore) -> String { let explicit = (reply.senderName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !explicit.isEmpty { return explicit }; switch (reply.role ?? "").lowercased() { case "user": return hub.t("msgSenderYou"); case "assistant", "agent_reply": return botName; default: return botName } }
+func makeReplyExcerpt(_ sourceText: String, maxChars: Int = 200) -> String {
+    guard !sourceText.isEmpty, maxChars > 0 else { return "" }
+    var out = ""
+    out.reserveCapacity(min(sourceText.utf8.count, maxChars + 4))
+    var count = 0
+    var needSpace = false
+    var inLine = false
+    var pendingTrailingSpaces = ""
+    for ch in sourceText {
+        if ch.isNewline {
+            if inLine {
+                needSpace = true
+                inLine = false
+                pendingTrailingSpaces.removeAll(keepingCapacity: true)
+            }
+            continue
+        }
+        if ch.isWhitespace {
+            if !inLine {
+                continue
+            }
+            pendingTrailingSpaces.append(ch)
+            continue
+        }
+        if needSpace && count > 0 {
+            if count >= maxChars {
+                out.append("…")
+                return out
+            }
+            out.append(" ")
+            count &+= 1
+            needSpace = false
+        }
+        if !pendingTrailingSpaces.isEmpty {
+            for sp in pendingTrailingSpaces {
+                if count >= maxChars {
+                    out.append("…")
+                    return out
+                }
+                out.append(sp)
+                count &+= 1
+            }
+            pendingTrailingSpaces.removeAll(keepingCapacity: true)
+        }
+        if count >= maxChars {
+            out.append("…")
+            return out
+        }
+        out.append(ch)
+        count &+= 1
+        inLine = true
+    }
+    return out
+}
 @MainActor func makeMessageReplyTarget(msg: ChatMessage, botName: String, hub: HubStore, quote: String? = nil) -> MessageReplyTo {
     let trimmedQuote = (quote ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let sender: String
     switch msg.role { case "user": sender = hub.t("msgSenderYou"); case "assistant", "agent_reply": sender = botName; case "bot_in", "bot_out": let raw = ((msg.role == "bot_out" ? msg.to : msg.from) ?? ""); let peerId = raw.hasPrefix("bot:") ? String(raw.dropFirst(4)) : raw; sender = hub.bot(for: peerId)?.displayName ?? (peerId.isEmpty ? botName : peerId); default: sender = botName }
     let sourceText = trimmedQuote.isEmpty ? msg.body : trimmedQuote
-    let singleLine = sourceText
-        .components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-    let excerpt = singleLine.count > 200 ? String(singleLine.prefix(200)) + "…" : singleLine; return MessageReplyTo(messageId: msg.id, role: msg.role, senderName: sender, excerpt: excerpt, quote: trimmedQuote.isEmpty ? nil : trimmedQuote)
+    let excerpt = makeReplyExcerpt(sourceText, maxChars: 200); return MessageReplyTo(messageId: msg.id, role: msg.role, senderName: sender, excerpt: excerpt, quote: trimmedQuote.isEmpty ? nil : trimmedQuote)
 }
 struct MessageReplyReferenceCard: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var reply: MessageReplyTo; var botName: String; var accentColor: Color; var onUserBubble: Bool = false; var onJump: ((String) -> Void)? = nil
