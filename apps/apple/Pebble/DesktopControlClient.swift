@@ -20,7 +20,8 @@ final class DesktopControlClient {
     @ObservationIgnored private var activeRequest: URLRequest?
     @ObservationIgnored private var activeTarget: String = ""; @ObservationIgnored private var reconnectAttempt: Int = 0
     @ObservationIgnored private var connectedSince: Date?
-    @ObservationIgnored private var lastAliveAt: Date = Date(); @ObservationIgnored private var lastPingSentAtMs: Int64 = 0; @ObservationIgnored private var nextInputId: Int = 1; @ObservationIgnored private var pendingInputSentAt: [Int: (CFAbsoluteTime, String)] = [:]; @ObservationIgnored private var lastInputRTTLogAt: CFAbsoluteTime = 0
+    @ObservationIgnored private var lastAliveAt: Date = Date(); @ObservationIgnored private var lastPingSentAtMs: Int64 = 0; @ObservationIgnored private var pingTracker = BoundedPingTracker(); @ObservationIgnored private var pingSeq: UInt64 = 0; @ObservationIgnored private var nextInputId: Int = 1; @ObservationIgnored private var pendingInputSentAt: [Int: (CFAbsoluteTime, String)] = [:]; @ObservationIgnored private var lastInputRTTLogAt: CFAbsoluteTime = 0
+    @ObservationIgnored let hidDispatcher = DesktopHIDPriorityDispatcher(pointerMinInterval: 1.0 / 60.0, customEncoder: { DesktopControlClient.encodeControlJSON($0) }, autoAssignSeq: false)
     @ObservationIgnored private var moveCoalescer = DesktopAdaptiveMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
     @ObservationIgnored private var needsReleaseAllOnReconnect: Bool = false
     @ObservationIgnored private var moveSuppressedByError: Bool = false
@@ -33,7 +34,7 @@ final class DesktopControlClient {
         if activeTarget == target, activeRequest?.url == request.url, activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization"), (task != nil || reconnectTask != nil) { return }; disconnect(); activeRequest = request; activeTarget = target; reconnectAttempt = 0; openSocket(request: request)
     }
     func disconnect() {
-        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; pendingInputSentAt.removeAll(); needsReleaseAllOnReconnect = false; moveSuppressedByError = false; moveBackoffUntil = 0; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
+        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; pingTracker.reset(); pendingInputSentAt.removeAll(); needsReleaseAllOnReconnect = false; moveSuppressedByError = false; moveBackoffUntil = 0; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
     }
     func setSoftPaused(_ paused: Bool) {
         if paused {
@@ -53,7 +54,10 @@ final class DesktopControlClient {
             let probeStart = Date()
             let ts = Int64(probeStart.timeIntervalSince1970 * 1000)
             lastPingSentAtMs = ts
-            sendControlJSON(["type": "ping", "ts": ts], over: ws)
+            pingSeq &+= 1
+            let seq = pingSeq
+            pingTracker.recordSent(seq: seq, now: ProcessInfo.processInfo.systemUptime)
+            sendControlJSON(["type": "ping", "seq": Int(seq), "ts": ts], over: ws)
             let probeNs = UInt64(DesktopSessionTiming.fastProbeTimeoutMs) * 1_000_000
             fastProbeTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: probeNs)
@@ -214,7 +218,7 @@ final class DesktopControlClient {
         guard let ws else { return }
         DispatchQueue.global(qos: .utility).async { ws.cancel(with: .goingAway, reason: nil) }
     }
-    private func cancelActiveSocketAndTimers() { connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; moveFlushTask?.cancel(); moveFlushTask = nil; moveCoalescer.reset(); let prev = task; task = nil; taskDelegate = nil; Self.cancelSocketInBackground(prev) }
+    private func cancelActiveSocketAndTimers() { connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; moveFlushTask?.cancel(); moveFlushTask = nil; moveCoalescer.reset(); hidDispatcher.reset(); let prev = task; task = nil; taskDelegate = nil; Self.cancelSocketInBackground(prev) }
     private func openSocket(request: URLRequest) {
         cancelActiveSocketAndTimers(); generation += 1; let gen = generation; lastAliveAt = Date(); connectedSince = nil; let ws = hubWebSocketSession.webSocketTask(with: request); ws.maximumMessageSize = 16 * 1024 * 1024
         let del = HubWebSocketTaskDelegate(
@@ -225,7 +229,11 @@ final class DesktopControlClient {
                 }
             }
         )
-        ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); let isCellular = request.url?.query?.lowercased().contains("net=cellular") == true; let connectTimeoutMs = isCellular ? DesktopSessionTiming.wsConnectTimeoutCellularMs : DesktopSessionTiming.wsConnectTimeoutMs; let connectTimeoutNs = UInt64(connectTimeoutMs) * 1_000_000
+        ws.delegate = del; taskDelegate = del; task = ws
+        hidDispatcher.setSink { [weak ws] text in
+            ws?.send(.string(text)) { _ in }
+        }
+        ws.resume(); let isCellular = request.url?.query?.lowercased().contains("net=cellular") == true; let connectTimeoutMs = isCellular ? DesktopSessionTiming.wsConnectTimeoutCellularMs : DesktopSessionTiming.wsConnectTimeoutMs; let connectTimeoutNs = UInt64(connectTimeoutMs) * 1_000_000
         connectTimer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: connectTimeoutNs); guard let self, !Task.isCancelled, self.generation == gen, !self.connected else { return }; self.handleSocketDrop(gen: gen)
         }
@@ -235,7 +243,7 @@ final class DesktopControlClient {
                 try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }
                 if self.isSoftPaused { self.lastAliveAt = Date(); continue }
                 if self.connected {
-                    if let since = self.connectedSince, Date().timeIntervalSince(since) >= stabilityResetSec { self.reconnectAttempt = 0 }; if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec { self.handleSocketDrop(gen: gen); break }; let ts = Int64(Date().timeIntervalSince1970 * 1000); self.lastPingSentAtMs = ts; self.sendControlJSON(["type": "ping", "ts": ts], over: ws)
+                    if let since = self.connectedSince, Date().timeIntervalSince(since) >= stabilityResetSec { self.reconnectAttempt = 0 }; if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec { self.handleSocketDrop(gen: gen); break }; let ts = Int64(Date().timeIntervalSince1970 * 1000); self.lastPingSentAtMs = ts; self.pingSeq &+= 1; let seq = self.pingSeq; self.pingTracker.recordSent(seq: seq, now: ProcessInfo.processInfo.systemUptime); self.sendControlJSON(["type": "ping", "seq": Int(seq), "ts": ts], over: ws)
                 }
             }
         }
@@ -250,6 +258,33 @@ final class DesktopControlClient {
                 let message = try await ws.receive(); if Task.isCancelled { break }
                 switch message {
                 case .string(let text):
+                    if let pong = DesktopControlFastParser.parsePongFieldsFast(text) {
+                        let nowUptime = ProcessInfo.processInfo.systemUptime
+                        await MainActor.run { [weak self] in
+                            guard let self, self.generation == gen, self.task === ws else { return }
+                            self.applyFastPong(seq: pong.seq, clientTs: pong.clientTs, receivedUptime: nowUptime)
+                        }
+                        continue
+                    }
+                    if let rawShape = DesktopControlFastParser.parseCursorShapeRawFast(text) {
+                        let parsedShape = DesktopStageCursorShape.parse(rawShape)
+                        await MainActor.run { [weak self] in
+                            guard let self, self.generation == gen, self.task === ws else { return }
+                            self.lastAliveAt = Date()
+                            if !self.connected { self.connected = true; self.connectedSince = Date(); self.connectTimer?.cancel(); self.connectTimer = nil }
+                            if self.remoteCursorShape != parsedShape { self.remoteCursorShape = parsedShape }
+                        }
+                        continue
+                    }
+                    if let curtain = DesktopControlFastParser.parseCurtainToggleFast(text) {
+                        await MainActor.run { [weak self] in
+                            guard let self, self.generation == gen, self.task === ws else { return }
+                            self.lastAliveAt = Date()
+                            if !self.connected { self.connected = true; self.connectedSince = Date(); self.connectTimer?.cancel(); self.connectTimer = nil }
+                            if self.curtainEnabled != curtain { self.curtainEnabled = curtain }
+                        }
+                        continue
+                    }
                     let parsed: ParsedControlJSON? = {
                         guard let data = text.data(using: .utf8),
                               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -284,7 +319,7 @@ final class DesktopControlClient {
             try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000)); guard let self, !Task.isCancelled, self.generation == gen else { return }; self.moveFlushTask = nil; let now = CACurrentMediaTime(); guard self.canSendControl, !self.moveSuppressedByError, now >= self.moveBackoffUntil, let move = self.moveCoalescer.flush(now: now) else { self.moveCoalescer.clearPending(); return }; self.sendControlJSON(["type": "input", "id": 0, "event": move])
         }
     }
-    static func encodeControlJSON(_ obj: [String: Any]) -> String? {
+    nonisolated static func encodeControlJSON(_ obj: [String: Any]) -> String? {
         var out = ""
         out.reserveCapacity(192)
         if appendJSONObject(obj, to: &out, depth: 0) {
@@ -295,7 +330,7 @@ final class DesktopControlClient {
               let text = String(data: data, encoding: .utf8) else { return nil }
         return text
     }
-    private static func appendJSONEscapedString(_ s: String, to out: inout String) {
+    private nonisolated static func appendJSONEscapedString(_ s: String, to out: inout String) {
         out.append("\"")
         var needsEscape = false
         for b in s.utf8 {
@@ -326,7 +361,7 @@ final class DesktopControlClient {
         }
         out.append("\"")
     }
-    private static func appendJSONValue(_ val: Any, to out: inout String, depth: Int) -> Bool {
+    private nonisolated static func appendJSONValue(_ val: Any, to out: inout String, depth: Int) -> Bool {
         switch val {
         case let s as String:
             appendJSONEscapedString(s, to: &out)
@@ -358,7 +393,7 @@ final class DesktopControlClient {
             return false
         }
     }
-    private static func appendJSONObject(_ dict: [String: Any], to out: inout String, depth: Int) -> Bool {
+    private nonisolated static func appendJSONObject(_ dict: [String: Any], to out: inout String, depth: Int) -> Bool {
         out.append("{")
         var first = true
         for (k, v) in dict {
@@ -376,7 +411,27 @@ final class DesktopControlClient {
             hook(obj)
             return
         }
-        guard let ws = wsOverride ?? task, let text = Self.encodeControlJSON(obj) else { return }; ws.send(.string(text)) { _ in }
+        if let wsOverride, wsOverride !== task {
+            guard let text = Self.encodeControlJSON(obj) else { return }
+            wsOverride.send(.string(text)) { _ in }
+            return
+        }
+        guard task != nil else { return }
+        hidDispatcher.submitControl(obj)
+    }
+    private func applyFastPong(seq: UInt64?, clientTs: Int64?, receivedUptime: TimeInterval) {
+        lastAliveAt = Date()
+        if !connected { connected = true; connectedSince = Date(); connectTimer?.cancel(); connectTimer = nil }
+        if let seq, let tracked = pingTracker.recordPong(seq: seq, now: receivedUptime) {
+            rttMs = max(0, min(60_000, tracked))
+            return
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if let clientTs, clientTs > 0 {
+            rttMs = max(0, min(60_000, Int(nowMs - clientTs)))
+        } else if lastPingSentAtMs > 0 {
+            rttMs = max(0, min(60_000, Int(nowMs - lastPingSentAtMs)))
+        }
     }
     private func handleParsedMessage(_ obj: [String: Any], gen: Int) {
         guard gen == generation else { return }
@@ -471,13 +526,9 @@ final class DesktopControlClient {
         case "error":
             let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "screen_recording_denied" { screenRecordingDenied = true } else if code == "accessibility_denied" { accessibilityDenied = true } else if code == "input_disabled" { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
         case "pong":
-            lastAliveAt = Date()
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 {
-                rttMs = max(0, min(60_000, Int(nowMs - ts)))
-            } else if lastPingSentAtMs > 0 {
-                rttMs = max(0, min(60_000, Int(nowMs - lastPingSentAtMs)))
-            }
+            let seq = (obj["seq"] as? NSNumber)?.uint64Value
+            let ts = (obj["clientTs"] as? NSNumber)?.int64Value ?? (obj["ts"] as? NSNumber)?.int64Value
+            applyFastPong(seq: seq, clientTs: ts, receivedUptime: ProcessInfo.processInfo.systemUptime)
         default:
             break
         }
@@ -535,105 +586,5 @@ final class DesktopControlClient {
             ev.removeValue(forKey: "deltaY")
         }
         return ev
-    }
-}
-struct DesktopRemoteFileItem: Identifiable, Equatable, Decodable, Sendable {
-    var name: String
-    var size: Int64?
-    var modTime: String?
-    var isDir: Bool?
-    var id: String { name }
-}
-enum DesktopFileTransferClient {
-    private struct FileListEnvelope: Decodable {
-        var files: [DesktopRemoteFileItem]?
-        var items: [DesktopRemoteFileItem]?
-    }
-
-    private static func makeURL(baseURL: String, path: String, queryItems: [URLQueryItem]) throws -> URL {
-        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else {
-            throw URLError(.badURL)
-        }
-        comps.path = path
-        comps.queryItems = queryItems
-        guard let url = comps.url else { throw URLError(.badURL) }
-        return url
-    }
-
-    static func listFiles(baseURL: String, authToken: String, target: String) async throws -> [DesktopRemoteFileItem] {
-        let url = try makeURL(baseURL: baseURL, path: "/api/desktop/v2/files/list", queryItems: [URLQueryItem(name: "target", value: target)])
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 20
-        APIClient.attachClientHeaders(&req)
-        if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
-        }
-        if let env = try? SharedJSONCodec.decode(FileListEnvelope.self, from: data) {
-            return env.files ?? env.items ?? []
-        }
-        if let direct = try? SharedJSONCodec.decode([DesktopRemoteFileItem].self, from: data) {
-            return direct
-        }
-        return []
-    }
-
-    static func uploadFile(baseURL: String, authToken: String, target: String, fileURL: URL) async throws {
-        let scoped = fileURL.startAccessingSecurityScopedResource()
-        defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
-        let fileData = try Data(contentsOf: fileURL)
-        let filename = fileURL.lastPathComponent.isEmpty ? "upload.bin" : fileURL.lastPathComponent
-        let url = try makeURL(baseURL: baseURL, path: "/api/desktop/v2/files/upload", queryItems: [URLQueryItem(name: "target", value: target)])
-        let boundary = "Boundary-\(UUID().uuidString)"
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 120
-        APIClient.attachClientHeaders(&req)
-        if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let safeName = filename.replacingOccurrences(of: "\"", with: "_")
-        let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-        let trailer = "\r\n--\(boundary)--\r\n"
-        var body = Data()
-        body.reserveCapacity(header.utf8.count + fileData.count + trailer.utf8.count)
-        body.append(contentsOf: header.utf8)
-        body.append(fileData)
-        body.append(contentsOf: trailer.utf8)
-        let (_, resp) = try await URLSession.shared.upload(for: req, from: body)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
-        }
-    }
-
-    static func downloadFileData(baseURL: String, authToken: String, target: String, name: String) async throws -> Data {
-        let url = try makeURL(baseURL: baseURL, path: "/api/desktop/v2/files/download", queryItems: [
-            URLQueryItem(name: "target", value: target),
-            URLQueryItem(name: "name", value: name)
-        ])
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 120
-        APIClient.attachClientHeaders(&req)
-        if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
-        }
-        return data
-    }
-}
-extension HubStore {
-    func makeDesktopV2AudioWSRequest(target: String) -> URLRequest? {
-        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
-        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
-        comps.path = "/api/desktop/v2/audio/ws"
-        comps.queryItems = [URLQueryItem(name: "target", value: target)]
-        guard let url = comps.url else { return nil }
-        var req = URLRequest(url: url)
-        APIClient.attachClientHeaders(&req)
-        if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
-        return req
     }
 }
