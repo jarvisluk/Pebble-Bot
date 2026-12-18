@@ -423,7 +423,9 @@ extension HubStore {
                     candidates: mixedCandidates,
                     cachedHeadStartMs: PebbleEndpointRacer.defaultCachedHeadStartMs,
                     lanStaggerMs: PebbleEndpointRacer.defaultLanStaggerMs,
-                    shouldAbortImmediately: { ($0 as? HubError)?.unauthorized == true }
+                    // Never abort a multi-host race on a single candidate's 401: sibling LAN/mesh
+                    // peers can hold different per-host apiTokens, so other candidates must finish.
+                    shouldAbortImmediately: { _ in false }
                 )
                 guard seq == connSeq else { return }
                 if !winner.usesTunnel {

@@ -378,3 +378,76 @@ func TestPrepareRaceTargetsOnCellularSkipsPrivateLANWhenRemoteExists(t *testing.
 	tbFailIf(t, len(fallbackPeers) != 1 || len(fallbackPeers[0].directAddrs) != 1,
 		"expected LAN-only link kept as fallback when no remote path exists, got %+v", fallbackPeers)
 }
+
+func TestStartTunnelRaceSkipsUnauthorizedPeerAndConnectsToAuthorizedPeer(t *testing.T) {
+	t.Cleanup(stopTunnelInternal)
+
+	unauthTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = unauthTr.Close() }()
+	unauthLn, err := unauthTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = unauthLn.Close() }()
+
+	unauthHit := make(chan struct{})
+	unauthMux := http.NewServeMux()
+	unauthMux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sibling-other-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			select {
+			case <-unauthHit:
+			default:
+				close(unauthHit)
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"node":"wrong-peer"}`))
+	})
+	unauthSrv := &http.Server{Handler: unauthMux}
+	go func() { _ = unauthSrv.Serve(unauthLn) }()
+	defer func() { _ = unauthSrv.Close() }()
+
+	authTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = authTr.Close() }()
+	authLn, err := authTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = authLn.Close() }()
+
+	authMux := http.NewServeMux()
+	authMux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer profile-primary-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		select {
+		case <-unauthHit:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"node":"authorized-peer"}`))
+	})
+	authSrv := &http.Server{Handler: authMux}
+	go func() { _ = authSrv.Serve(authLn) }()
+	defer func() { _ = authSrv.Close() }()
+
+	spec := tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: unauthTr.Link(), Token: "profile-primary-token"},
+			{Link: authTr.Link(), Token: "profile-primary-token"},
+		},
+		DirectTimeoutMs: 1500,
+		StaggerMs:       100,
+		DirectOnly:      true,
+		ProbePath:       "/api/health",
+	}
+	specBytes, err := json.Marshal(spec)
+	tbMust(t, err)
+
+	raw := startTunnelJSON(string(specBytes), "profile-primary-token")
+	var resp tunnelResp
+	tbMust(t, json.Unmarshal([]byte(raw), &resp))
+	tbFailIf(t, resp.Error != "" || resp.URL == "", "expected authorized peer to win despite fast 401 peer, got %+v", resp)
+	tbFailIf(t, !strings.Contains(resp.MatchedLink, authTr.PeerID().String()),
+		"expected authorized peer %s to win, got %q", authTr.PeerID().String(), resp.MatchedLink)
+}

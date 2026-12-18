@@ -531,7 +531,13 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
             val onCellular = isOnPureCellular(appContext)
             val hasNonLan = mixedCandidates.any { !it.isLanLocal && !it.isCachedWinner }
             val effectiveCandidates = if (onCellular && hasNonLan) mixedCandidates.filterNot { it.isLanLocal || it.isCachedWinner } else mixedCandidates
-            val winner = EndpointRacer.race(effectiveCandidates, staggerMs = EndpointRacer.DEFAULT_LAN_STAGGER_MS)
+            val winner = EndpointRacer.race(
+                effectiveCandidates,
+                staggerMs = EndpointRacer.DEFAULT_LAN_STAGGER_MS,
+                // Never abort a multi-host race on a single candidate's 401: sibling LAN/mesh
+                // peers can hold different per-host apiTokens, so other candidates must finish.
+                shouldAbortImmediately = { false },
+            )
             if (seq != connSeq) return
             if (!winner.usesTunnel) {
                 PebbleTunnel.stop()

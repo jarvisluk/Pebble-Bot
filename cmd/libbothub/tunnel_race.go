@@ -427,6 +427,9 @@ func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("race health probe unauthorized status %d", resp.StatusCode)
+	}
 	if resp.StatusCode >= 500 {
 		return fmt.Errorf("race health probe status %d", resp.StatusCode)
 	}
