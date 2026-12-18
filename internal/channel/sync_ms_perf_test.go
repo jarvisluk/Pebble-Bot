@@ -259,11 +259,13 @@ func TestRealtimeSyncWANBurst10Messages300msLatency(t *testing.T) {
 		tbMust(t, appendErr)
 		srvA.scheduleFastPeerSync("messages", saved.ID)
 		if i < burstCount-1 {
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond) // archcheck:allow intentional 100ms burst pacing
 		}
 	}
 
 	deadline := time.Now().Add(6 * time.Second)
+	pollTicker := time.NewTicker(50 * time.Millisecond)
+	defer pollTicker.Stop()
 	for {
 		msgs, listErr := hubB.Store().ListMessages("alpha", 50)
 		tbMust(t, listErr)
@@ -280,7 +282,7 @@ func TestRealtimeSyncWANBurst10Messages300msLatency(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("WAN burst stalled: delivered only %d/%d messages within 6s", got, burstCount)
 		}
-		time.Sleep(50 * time.Millisecond)
+		<-pollTicker.C
 	}
 }
 
@@ -346,6 +348,8 @@ func TestMeshSyncPassiveEventNotDroppedDuringActiveSync(t *testing.T) {
 	})
 
 	deadline := time.Now().Add(3 * time.Second)
+	pollTicker := time.NewTicker(20 * time.Millisecond)
+	defer pollTicker.Stop()
 	for {
 		msgs, listErr := h.Store().ListMessages("alpha", 20)
 		tbMust(t, listErr)
@@ -362,7 +366,7 @@ func TestMeshSyncPassiveEventNotDroppedDuringActiveSync(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("passive mesh event received during active sync was dropped")
 		}
-		time.Sleep(20 * time.Millisecond)
+		<-pollTicker.C
 	}
 }
 
