@@ -1,6 +1,7 @@
 package ai.pebble.android.ui.chat
+import androidx.compose.runtime.Immutable
 import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.runtime.Composable; import androidx.compose.ui.Modifier; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.NodeInfo; import ai.pebble.android.data.TaskPlacementView; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebblePalette
-internal data class TaskRoutingDisplay(val mode: String, val modeLabel: String, val isSplit: Boolean, val isRemote: Boolean, val agentHostLabel: String, val targetDeviceLabel: String, val summary: String, val badgeText: String, val reason: String)
+@Immutable internal data class TaskRoutingDisplay(val mode: String, val modeLabel: String, val isSplit: Boolean, val isRemote: Boolean, val agentHostLabel: String, val targetDeviceLabel: String, val summary: String, val badgeText: String, val reason: String)
 internal fun taskPlacementModeKey(rawMode: String?): String = when (rawMode?.trim()?.lowercase()) {
     "local_same_peer" -> "taskRoutingLocalSamePeer"; "remote_same_peer" -> "taskRoutingRemoteSamePeer"; "split_git_sync" -> "taskRoutingSplitGitSync"; "split_remote_shell" -> "taskRoutingSplitRemoteShell"
     "split_remote_tools" -> "taskRoutingSplitRemoteTools"

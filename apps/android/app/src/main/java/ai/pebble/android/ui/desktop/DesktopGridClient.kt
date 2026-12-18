@@ -1,7 +1,9 @@
 package ai.pebble.android.ui.desktop
 import android.graphics.BitmapFactory; import android.os.Handler; import android.os.Looper; import android.os.SystemClock; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import ai.pebble.android.data.ApiClient; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.KeyedStateMap; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.data.asStringList; import ai.pebble.android.data.mapToJsonObject; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import okhttp3.Request; import okhttp3.Response; import okhttp3.WebSocket; import okhttp3.WebSocketListener; import okio.ByteString; import java.util.concurrent.ExecutorService; import java.util.concurrent.Executors; import java.util.concurrent.atomic.AtomicBoolean; internal const val WS_GRID_FRAME_JPEG: Byte = 0x10
 internal data class GridBinaryFrame(val targetIdx: Int, val target: String, val seq: Long, val flags: Int, val jpegOffset: Int, val jpegLength: Int)
-internal data class PendingGridFrame(val gen: Long, val frame: GridBinaryFrame, val raw: ByteArray)
+internal data class PendingGridFrame(val gen: Long, val frame: GridBinaryFrame, val raw: ByteArray? = null, val rawBytes: ByteString? = null) {
+    fun materializeRaw(): ByteArray = raw ?: rawBytes!!.toByteArray()
+}
 internal class GridFrameCoalescer {
     private val lock = Any()
     private val pending = LinkedHashMap<String, PendingGridFrame>()
@@ -10,7 +12,18 @@ internal class GridFrameCoalescer {
         private set
 
     fun enqueue(gen: Long, frame: GridBinaryFrame, raw: ByteArray): Boolean = synchronized(lock) {
-        val prev = pending.put(frame.target, PendingGridFrame(gen, frame, raw))
+        val prev = pending.put(frame.target, PendingGridFrame(gen = gen, frame = frame, raw = raw))
+        if (prev != null) droppedFrames += 1L
+        if (!draining) {
+            draining = true
+            true
+        } else {
+            false
+        }
+    }
+
+    fun enqueue(gen: Long, frame: GridBinaryFrame, rawBytes: ByteString): Boolean = synchronized(lock) {
+        val prev = pending.put(frame.target, PendingGridFrame(gen = gen, frame = frame, rawBytes = rawBytes))
         if (prev != null) droppedFrames += 1L
         if (!draining) {
             draining = true
@@ -175,14 +188,15 @@ class DesktopGridClient {
             }
             override fun onMessage(webSocket: WebSocket, text: String) { if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; when (val ev = parseGridTextMessage(text)) { is GridServerEvent.Subscribed -> { synchronized(stateLock) { if (connGen == myGen) { subscribedTargets = ev.targets; sawSubscribed = true } } }; is GridServerEvent.TargetState -> { mainHandler.post { if (connGen != myGen) return@post; _targetStates[ev.target] = ev.state } }; is GridServerEvent.Pong -> { synchronized(stateLock) { if (connGen == myGen) { sawAppPong = true } } }; null -> Unit } }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; val targetsSnapshot = synchronized(stateLock) { subscribedTargets }; val frame = parseGridBinaryFrame(bytes, targetsSnapshot) ?: return; val raw = bytes.toByteArray()
-                if (frameCoalescer.enqueue(myGen, frame, raw)) {
+                if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; val targetsSnapshot = synchronized(stateLock) { subscribedTargets }; val frame = parseGridBinaryFrame(bytes, targetsSnapshot) ?: return
+                if (frameCoalescer.enqueue(myGen, frame, bytes)) {
                     runCatching {
                         exec.execute {
                             while (true) {
                                 val next = frameCoalescer.pollNext() ?: break
                                 if (connGen != next.gen) continue
-                                val bmp = BitmapFactory.decodeByteArray(next.raw, next.frame.jpegOffset, next.frame.jpegLength)
+                                val raw = next.materializeRaw()
+                                val bmp = BitmapFactory.decodeByteArray(raw, next.frame.jpegOffset, next.frame.jpegLength)
                                     ?.asImageBitmap() ?: continue
                                 val targetId = next.frame.target
                                 val frameGen = next.gen

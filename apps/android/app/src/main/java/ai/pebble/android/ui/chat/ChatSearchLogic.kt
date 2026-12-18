@@ -1,7 +1,8 @@
 package ai.pebble.android.ui.chat
+import androidx.compose.runtime.Immutable
 import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HistoryHit; internal const val CHAT_SEARCH_DEBOUNCE_MS = 250L
-internal data class ChatSearchHit(val hit: HistoryHit, val entryIndex: Int?) { val loaded: Boolean get() = entryIndex != null }
-internal data class ChatSearchPosition(val index: Int, val total: Int) {
+@Immutable internal data class ChatSearchHit(val hit: HistoryHit, val entryIndex: Int?) { val loaded: Boolean get() = entryIndex != null }
+@Immutable internal data class ChatSearchPosition(val index: Int, val total: Int) {
     val label: String get() = "$index/$total"
 }
 internal fun timelineIndexByMessageId(entries: List<TimelineEntry>): Map<String, Int> { val out = HashMap<String, Int>(entries.size * 2); entries.forEachIndexed { i, entry -> when (entry) { is TimelineEntry.Message -> if (entry.msg.id.isNotEmpty()) out[entry.msg.id] = i; is TimelineEntry.Collab -> entry.items.forEach { m -> if (m.id.isNotEmpty()) out[m.id] = i } } }; return out }; internal fun annotateHits(hits: List<HistoryHit>, indexById: Map<String, Int>): List<ChatSearchHit> = hits.map { ChatSearchHit(it, indexById[it.messageId]) }; internal fun stepHit(hits: List<ChatSearchHit>, current: Int, older: Boolean): Int { val step = if (older) 1 else -1; var i = if (current < 0) (if (older) -1 else hits.size) else current; while (true) { i += step; if (i < 0 || i >= hits.size) { return if (current >= 0 && hits.getOrNull(current)?.loaded == true) current else -1 }; if (hits[i].loaded) return i } }

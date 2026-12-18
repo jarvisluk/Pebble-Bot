@@ -32,21 +32,91 @@ object IntranetLoopbackProxy {
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { shutdownBoth() }
             },
         )
-        fun sendToWs(data: ByteArray): Boolean { if (data.isEmpty()) return true; var sendDirect = false; synchronized(lock) { if (closed) return false; if (wsOpen) { sendDirect = true } else { if (pendingBytes + data.size > maxPendingBytes) { return false }; pendingBeforeOpen.add(data); pendingBytes += data.size; return true } }; return if (sendDirect) ws.send(data.toByteString()) else true }; try { val input = socket.getInputStream(); val buf = ByteArray(16 * 1024); var headerRewritten = false; val headerBuf = ByteArrayOutputStream(); while (!entry.closed.get() && !socket.isClosed) { val n = input.read(buf); if (n <= 0) break; if (!headerRewritten) { headerBuf.write(buf, 0, n); val combined = headerBuf.toByteArray(); val headerEnd = findHeaderTerminator(combined); if (headerEnd >= 0) { headerRewritten = true; val rewritten = rewriteInitialHttpHeader(raw = combined, headerEnd = headerEnd, localPort = entry.localPort, remotePort = entry.remotePort); if (!sendToWs(rewritten)) break } else if (combined.size >= 16 * 1024) { headerRewritten = true; if (!sendToWs(combined)) break } } else { val slice = buf.copyOfRange(0, n); if (!sendToWs(slice)) break } } } catch (_: Throwable) {} finally { shutdownBoth() }
+        fun sendToWs(data: ByteArray, offset: Int = 0, len: Int = data.size - offset): Boolean { if (len <= 0) return true; var sendDirect = false; synchronized(lock) { if (closed) return false; if (wsOpen) { sendDirect = true } else { if (pendingBytes + len > maxPendingBytes) { return false }; val copy = if (offset == 0 && len == data.size) data else data.copyOfRange(offset, offset + len); pendingBeforeOpen.add(copy); pendingBytes += len; return true } }; return if (sendDirect) ws.send(data.toByteString(offset, len)) else true }; try { val input = socket.getInputStream(); val buf = ByteArray(16 * 1024); var headerRewritten = false; val headerBuf = ByteArrayOutputStream(); while (!entry.closed.get() && !socket.isClosed) { val n = input.read(buf); if (n <= 0) break; if (!headerRewritten) { headerBuf.write(buf, 0, n); val combined = headerBuf.toByteArray(); val headerEnd = findHeaderTerminator(combined); if (headerEnd >= 0) { headerRewritten = true; val rewritten = rewriteInitialHttpHeader(raw = combined, headerEnd = headerEnd, localPort = entry.localPort, remotePort = entry.remotePort); if (!sendToWs(rewritten)) break } else if (combined.size >= 16 * 1024) { headerRewritten = true; if (!sendToWs(combined)) break } } else { if (!sendToWs(buf, 0, n)) break } } } catch (_: Throwable) {} finally { shutdownBoth() }
     }
-    private fun findHeaderTerminator(bytes: ByteArray): Int { var i = 0; while (i <= bytes.size - 4) { if (bytes[i] == '\r'.code.toByte() && bytes[i + 1] == '\n'.code.toByte() && bytes[i + 2] == '\r'.code.toByte() && bytes[i + 3] == '\n'.code.toByte()) { return i + 4 }; i += 1 }; return -1 }
-    private fun rewriteInitialHttpHeader(raw: ByteArray, headerEnd: Int, localPort: Int, remotePort: Int): ByteArray {
-        val headerStr = String(raw, 0, headerEnd, Charsets.ISO_8859_1); val lines = headerStr.split("\r\n"); val targetHost = "localhost:$remotePort"
-        val rewrittenLines = lines.mapIndexed { idx, line ->
-            if (idx == 0 || line.isEmpty()) { line } else {
-                val lower = line.lowercase()
-                when {
-                    lower.startsWith("host:") -> "Host: $targetHost"
-                    lower.startsWith("origin:") || lower.startsWith("referer:") -> line.replace("127.0.0.1:$localPort", targetHost).replace("localhost:$localPort", targetHost)
-                    else -> line
-                }
+    internal fun findHeaderTerminator(bytes: ByteArray, length: Int = bytes.size): Int {
+        val limit = minOf(length, bytes.size) - 4
+        var i = 0
+        while (i <= limit) {
+            if (bytes[i] == '\r'.code.toByte() && bytes[i + 1] == '\n'.code.toByte() && bytes[i + 2] == '\r'.code.toByte() && bytes[i + 3] == '\n'.code.toByte()) {
+                return i + 4
             }
+            i += 1
         }
-        val newHeaderBytes = rewrittenLines.joinToString("\r\n").toByteArray(Charsets.ISO_8859_1); val bodyLen = raw.size - headerEnd; if (bodyLen <= 0) return newHeaderBytes; return ByteArray(newHeaderBytes.size + bodyLen).also { out -> System.arraycopy(newHeaderBytes, 0, out, 0, newHeaderBytes.size); System.arraycopy(raw, headerEnd, out, newHeaderBytes.size, bodyLen) }
+        return -1
+    }
+    internal fun rewriteInitialHttpHeader(raw: ByteArray, headerEnd: Int, localPort: Int, remotePort: Int): ByteArray {
+        val safeHeaderEnd = headerEnd.coerceIn(0, raw.size)
+        val headerStr = String(raw, 0, safeHeaderEnd, Charsets.ISO_8859_1)
+        val targetHost = "localhost:$remotePort"
+        val localIpPort = "127.0.0.1:$localPort"
+        val localHostPort = "localhost:$localPort"
+        val sb = StringBuilder(safeHeaderEnd + 32)
+        var lineStart = 0
+        var lineIdx = 0
+        while (lineStart <= safeHeaderEnd) {
+            val crlfIdx = headerStr.indexOf("\r\n", lineStart)
+            val lineEnd = if (crlfIdx >= 0) crlfIdx else safeHeaderEnd
+            val lineLen = lineEnd - lineStart
+            if (lineIdx == 0 || lineLen == 0) {
+                sb.append(headerStr, lineStart, lineEnd)
+            } else if (lineLen >= 5 && headerStr.regionMatches(lineStart, "host:", 0, 5, ignoreCase = true)) {
+                sb.append("Host: ").append(targetHost)
+            } else if (
+                (lineLen >= 7 && headerStr.regionMatches(lineStart, "origin:", 0, 7, ignoreCase = true)) ||
+                (lineLen >= 8 && headerStr.regionMatches(lineStart, "referer:", 0, 8, ignoreCase = true))
+            ) {
+                appendHeaderLineReplacingLoopback(sb, headerStr, lineStart, lineEnd, localIpPort, localHostPort, targetHost)
+            } else {
+                sb.append(headerStr, lineStart, lineEnd)
+            }
+            if (crlfIdx < 0) break
+            sb.append("\r\n")
+            lineStart = crlfIdx + 2
+            lineIdx += 1
+        }
+        val newHeaderLen = sb.length
+        val bodyLen = raw.size - safeHeaderEnd
+        val out = ByteArray(newHeaderLen + bodyLen)
+        for (i in 0 until newHeaderLen) {
+            out[i] = sb[i].code.toByte()
+        }
+        if (bodyLen > 0) {
+            System.arraycopy(raw, safeHeaderEnd, out, newHeaderLen, bodyLen)
+        }
+        return out
+    }
+    private fun appendHeaderLineReplacingLoopback(
+        sb: StringBuilder,
+        src: String,
+        start: Int,
+        end: Int,
+        localIpPort: String,
+        localHostPort: String,
+        targetHost: String,
+    ) {
+        val ipLen = localIpPort.length
+        val hostLen = localHostPort.length
+        var i = start
+        var copyFrom = start
+        while (i < end) {
+            val ch = src[i]
+            if (ch == '1' && i + ipLen <= end && src.regionMatches(i, localIpPort, 0, ipLen)) {
+                if (i > copyFrom) sb.append(src, copyFrom, i)
+                sb.append(targetHost)
+                i += ipLen
+                copyFrom = i
+                continue
+            }
+            if (ch == 'l' && i + hostLen <= end && src.regionMatches(i, localHostPort, 0, hostLen)) {
+                if (i > copyFrom) sb.append(src, copyFrom, i)
+                sb.append(targetHost)
+                i += hostLen
+                copyFrom = i
+                continue
+            }
+            i += 1
+        }
+        if (copyFrom < end) sb.append(src, copyFrom, end)
     }
 }

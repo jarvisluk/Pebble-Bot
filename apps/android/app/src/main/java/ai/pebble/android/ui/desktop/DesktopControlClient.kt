@@ -3,6 +3,7 @@ package ai.pebble.android.ui.desktop
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import okhttp3.WebSocketListener
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+@Immutable
 data class DesktopDisplayInfo(
     val id: String,
     val name: String = "",
@@ -38,6 +40,7 @@ data class DesktopDisplayInfo(
     val primary: Boolean = false,
 )
 
+@Immutable
 data class DesktopDisplayMetrics(
     val logicalX: Double = 0.0,
     val logicalY: Double = 0.0,
@@ -63,6 +66,7 @@ data class DesktopDisplayMetrics(
     }
 }
 
+@Immutable
 data class DesktopControlPermissions(val screenRecording: String = "", val accessibility: String = "")
 
 data class DesktopControlInputEvent(

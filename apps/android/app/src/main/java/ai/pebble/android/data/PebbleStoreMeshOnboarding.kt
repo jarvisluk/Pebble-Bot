@@ -82,19 +82,25 @@ internal fun isPrivateLanHost(rawAddr: String): Boolean {
     if (host.isEmpty()) return false
     if (host == "localhost" || host.endsWith(".local")) return true
     if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) return true
-    if (host.startsWith("172.")) {
-        val parts = host.split('.')
-        val b1 = parts.getOrNull(1)?.toIntOrNull()
-        if (parts.size == 4 && b1 != null && b1 in 16..31) return true
-    }
+    if (is172PrivateIpv4Host(host)) return true
     if (host == "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return true
     return false
 }
 internal fun orderInviteAddrs(addrs: List<String>, onPureCellular: Boolean, hasRemoteFallback: Boolean): List<String> {
-    val distinct = addrs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    if (distinct.isEmpty()) return emptyList()
-    val publicAddrs = distinct.filterNot(::isPrivateLanHost)
-    val privateAddrs = distinct.filter(::isPrivateLanHost)
+    if (addrs.isEmpty()) return emptyList()
+    val seen = HashSet<String>(addrs.size * 2)
+    val privateAddrs = ArrayList<String>(addrs.size)
+    val publicAddrs = ArrayList<String>(addrs.size)
+    for (i in 0 until addrs.size) {
+        val trimmed = addrs[i].trim()
+        if (trimmed.isEmpty() || !seen.add(trimmed)) continue
+        if (isPrivateLanHost(trimmed)) {
+            privateAddrs.add(trimmed)
+        } else {
+            publicAddrs.add(trimmed)
+        }
+    }
+    if (privateAddrs.isEmpty() && publicAddrs.isEmpty()) return emptyList()
     return if (onPureCellular) {
         if (publicAddrs.isNotEmpty() || hasRemoteFallback) {
             publicAddrs
@@ -102,7 +108,14 @@ internal fun orderInviteAddrs(addrs: List<String>, onPureCellular: Boolean, hasR
             privateAddrs
         }
     } else {
-        privateAddrs + publicAddrs
+        if (publicAddrs.isEmpty()) {
+            privateAddrs
+        } else if (privateAddrs.isEmpty()) {
+            publicAddrs
+        } else {
+            privateAddrs.addAll(publicAddrs)
+            privateAddrs
+        }
     }
 }
 internal fun buildInviteCandidateLinks(parsed: ParsedMeshInvite, onPureCellular: Boolean = false): List<String> {

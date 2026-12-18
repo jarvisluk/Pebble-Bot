@@ -196,6 +196,40 @@ internal fun liveTurnStepsFromStatus(live: LiveTurn): List<LiveTurnStep> {
     }
 }
 
+internal fun normalizeLiveSegmentsFromStatus(raw: List<LiveTurnSegment>?): List<LiveTurnSegment>? {
+    if (raw == null) return null
+    val size = raw.size
+    if (size == 0) return raw
+    var allNonBlank = true
+    var sorted = true
+    var prevSeq = Long.MIN_VALUE
+    for (i in 0 until size) {
+        val seg = raw[i]
+        if (seg.text.isBlank()) {
+            allNonBlank = false
+            break
+        }
+        if (seg.seq < prevSeq) sorted = false
+        prevSeq = seg.seq
+    }
+    if (allNonBlank && sorted && size <= MAX_LIVE_SEGMENTS) return raw
+    val filtered = if (allNonBlank) ArrayList(raw) else ArrayList<LiveTurnSegment>(size).apply {
+        for (i in 0 until size) {
+            val seg = raw[i]
+            if (seg.text.isNotBlank()) add(seg)
+        }
+    }
+    if (filtered.size <= 1) return filtered
+    if (!sorted || !allNonBlank) {
+        var isSorted = true
+        for (i in 1 until filtered.size) {
+            if (filtered[i].seq < filtered[i - 1].seq) { isSorted = false; break }
+        }
+        if (!isSorted) filtered.sortBy { it.seq }
+    }
+    return if (filtered.size <= MAX_LIVE_SEGMENTS) filtered else filtered.subList(filtered.size - MAX_LIVE_SEGMENTS, filtered.size).toList()
+}
+
 internal fun liveTurnStateFromStatus(live: LiveTurn): LiveTurn {
     val steps = liveTurnStepsFromStatus(live)
     val text = live.text.orEmpty().takeLast(MAX_LIVE_TEXT_CHARS)
@@ -211,7 +245,7 @@ internal fun liveTurnStateFromStatus(live: LiveTurn): LiveTurn {
         interimKind = interimKind,
         interimText = interimText,
         interimOrder = live.interimOrder,
-        segments = live.segments?.filter { it.text.isNotBlank() }?.sortedBy { it.seq }?.takeLast(MAX_LIVE_SEGMENTS),
+        segments = normalizeLiveSegmentsFromStatus(live.segments),
         plan = live.plan?.takeIf { it.total > 0 },
     )
 }
@@ -535,51 +569,84 @@ private val RAW_TIMELINE_TIME_CMP = Comparator<RawTimelineEntry> { a, b ->
 }
 
 internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {
-    val archivedRaw = liveTurn.segments.orEmpty().filter { it.text.isNotBlank() }
-    val steps = liveTurnStepsFromStatus(liveTurn).filter { it.tool.isNotBlank() }
+    val rawSegments = liveTurn.segments
+    val rawSteps = liveTurnStepsFromStatus(liveTurn)
+    var nonBlankSegCount = 0
+    var maxSegSeq = 0L
+    var lastNonBlankSeg: LiveTurnSegment? = null
+    if (rawSegments != null) {
+        for (i in 0 until rawSegments.size) {
+            val seg = rawSegments[i]
+            if (seg.text.isNotBlank()) {
+                nonBlankSegCount += 1
+                if (seg.seq > maxSegSeq) maxSegSeq = seg.seq
+                lastNonBlankSeg = seg
+            }
+        }
+    }
     val activeText = liveTurn.interimText?.trim().orEmpty().ifEmpty {
-        if (archivedRaw.isEmpty()) liveTurn.text?.trim().orEmpty() else ""
+        if (nonBlankSegCount == 0) liveTurn.text?.trim().orEmpty() else ""
     }
     val activeKind = liveTurn.interimKind?.trim().orEmpty().ifEmpty { "prose" }
     val activeSeq = if (liveTurn.segmentSeq > 0L) {
         liveTurn.segmentSeq
     } else {
-        (archivedRaw.maxOfOrNull { it.seq } ?: 0L) + 1L
+        maxSegSeq + 1L
+    }
+    val skipLastSegByMatch = activeText.isNotEmpty() && liveTurn.segmentSeq == 0L && lastNonBlankSeg != null &&
+        lastNonBlankSeg.kind == activeKind && lastNonBlankSeg.text.trim() == activeText
+    val skipSeq = if (activeText.isNotEmpty() && liveTurn.segmentSeq > 0L) liveTurn.segmentSeq else -1L
+
+    var useOrder = liveTurn.interimOrder > 0L
+    if (!useOrder && rawSegments != null && nonBlankSegCount > 0) {
+        for (i in 0 until rawSegments.size) {
+            val seg = rawSegments[i]
+            if (seg.text.isBlank()) continue
+            if (skipSeq > 0L && seg.seq == skipSeq) continue
+            if (skipLastSegByMatch && seg === lastNonBlankSeg) continue
+            if (seg.order > 0L) { useOrder = true; break }
+        }
+    }
+    if (!useOrder) {
+        for (i in 0 until rawSteps.size) {
+            val step = rawSteps[i]
+            if (step.tool.isNotBlank() && step.order > 0L) { useOrder = true; break }
+        }
     }
 
-    val archived = archivedRaw.filterNot { seg ->
-        activeText.isNotEmpty() && (
-            (liveTurn.segmentSeq > 0L && seg.seq == liveTurn.segmentSeq) ||
-                (liveTurn.segmentSeq == 0L && seg === archivedRaw.lastOrNull() && seg.kind == activeKind && seg.text.trim() == activeText)
-            )
-    }
+    val entries = ArrayList<RawTimelineEntry>(nonBlankSegCount + rawSteps.size + 1)
 
-    val useOrder = archived.any { it.order > 0L } || steps.any { it.order > 0L } || liveTurn.interimOrder > 0L
-    val entries = ArrayList<RawTimelineEntry>(archived.size + steps.size + 1)
-
-    for (seg in archived) {
-        val normKind = seg.kind.trim().ifEmpty { "prose" }
-        val item = LiveTimelineItem.Segment(
-            id = if (seg.seq > 0L) "seg_${seg.seq}" else "seg_${seg.order}_${seg.createdAt}",
-            seq = seg.seq,
-            kind = normKind,
-            text = seg.text.trim(),
-            createdAt = seg.createdAt,
-            order = seg.order,
-            isActive = false,
-        )
-        entries.add(
-            RawTimelineEntry(
-                sortOrder = if (useOrder && seg.order > 0L) seg.order else 0L,
-                sortCreatedAt = if (seg.createdAt > 0L) seg.createdAt else 0L,
-                typeRank = 0,
+    if (rawSegments != null && nonBlankSegCount > 0) {
+        for (i in 0 until rawSegments.size) {
+            val seg = rawSegments[i]
+            if (seg.text.isBlank()) continue
+            if (skipSeq > 0L && seg.seq == skipSeq) continue
+            if (skipLastSegByMatch && seg === lastNonBlankSeg) continue
+            val normKind = seg.kind.trim().ifEmpty { "prose" }
+            val item = LiveTimelineItem.Segment(
+                id = if (seg.seq > 0L) "seg_${seg.seq}" else "seg_${seg.order}_${seg.createdAt}",
                 seq = seg.seq,
-                segment = item,
-            ),
-        )
+                kind = normKind,
+                text = seg.text.trim(),
+                createdAt = seg.createdAt,
+                order = seg.order,
+                isActive = false,
+            )
+            entries.add(
+                RawTimelineEntry(
+                    sortOrder = if (useOrder && seg.order > 0L) seg.order else 0L,
+                    sortCreatedAt = if (seg.createdAt > 0L) seg.createdAt else 0L,
+                    typeRank = 0,
+                    seq = seg.seq,
+                    segment = item,
+                ),
+            )
+        }
     }
 
-    for (step in steps) {
+    for (i in 0 until rawSteps.size) {
+        val step = rawSteps[i]
+        if (step.tool.isBlank()) continue
         entries.add(
             RawTimelineEntry(
                 sortOrder = if (useOrder && step.order > 0L) step.order else 0L,

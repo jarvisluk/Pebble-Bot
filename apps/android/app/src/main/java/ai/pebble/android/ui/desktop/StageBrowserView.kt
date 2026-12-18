@@ -100,19 +100,63 @@ import ai.pebble.android.data.createIntranetSession; import ai.pebble.android.da
     }
 }
 private typealias BoolAliases = Boolean
-private fun extractRelativePath(loadedUrl: String): String? = runCatching {
-    val parsed = java.net.URI(loadedUrl); val rawPath = parsed.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
-    val rawQuery = parsed.rawQuery?.split('&')
-        ?.filterNot { it.startsWith("__pebble_ticket=") }
-        ?.joinToString("&").orEmpty()
-    buildString { append(if (rawPath.startsWith("/")) rawPath else "/$rawPath"); if (rawQuery.isNotEmpty()) append("?").append(rawQuery); parsed.rawFragment?.takeIf { it.isNotEmpty() }?.let { append("#").append(it) } }
+internal fun extractRelativePath(loadedUrl: String): String? = runCatching {
+    val parsed = java.net.URI(loadedUrl)
+    val rawPath = parsed.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+    val q = parsed.rawQuery
+    val rawQuery = when {
+        q.isNullOrEmpty() -> ""
+        q.indexOf("__pebble_ticket=") < 0 -> q
+        else -> stripPebbleTicketFromQuery(q)
+    }
+    buildString(rawPath.length + rawQuery.length + 16) {
+        if (!rawPath.startsWith("/")) append('/')
+        append(rawPath)
+        if (rawQuery.isNotEmpty()) append('?').append(rawQuery)
+        parsed.rawFragment?.takeIf { it.isNotEmpty() }?.let { append('#').append(it) }
+    }
 }.getOrNull()
-private fun replaceProxyUrlPath(baseProxyUrl: String, nextPath: String): String = runCatching {
-    val cleanPath = StageStateOps.normalizeBrowserPath(nextPath); val base = java.net.URI(baseProxyUrl)
-    val ticket = base.rawQuery?.split('&')
-        ?.firstOrNull { it.startsWith("__pebble_ticket=") }
-    val origin = java.net.URI(base.scheme, null, base.host, base.port, null, null, null); val resolved = origin.resolve(cleanPath)
-    if (ticket.isNullOrEmpty()) { resolved.toString() } else {
+private fun stripPebbleTicketFromQuery(query: String): String {
+    val len = query.length
+    val sb = StringBuilder(len)
+    var start = 0
+    while (start <= len) {
+        val amp = query.indexOf('&', start)
+        val end = if (amp >= 0) amp else len
+        val segLen = end - start
+        if (!(segLen >= 16 && query.regionMatches(start, "__pebble_ticket=", 0, 16))) {
+            if (sb.isNotEmpty()) sb.append('&')
+            sb.append(query, start, end)
+        }
+        if (amp < 0) break
+        start = amp + 1
+    }
+    return sb.toString()
+}
+private fun findPebbleTicketParam(query: String?): String? {
+    if (query.isNullOrEmpty()) return null
+    val len = query.length
+    var start = 0
+    while (start <= len) {
+        val amp = query.indexOf('&', start)
+        val end = if (amp >= 0) amp else len
+        if (end - start >= 16 && query.regionMatches(start, "__pebble_ticket=", 0, 16)) {
+            return query.substring(start, end)
+        }
+        if (amp < 0) break
+        start = amp + 1
+    }
+    return null
+}
+internal fun replaceProxyUrlPath(baseProxyUrl: String, nextPath: String): String = runCatching {
+    val cleanPath = StageStateOps.normalizeBrowserPath(nextPath)
+    val base = java.net.URI(baseProxyUrl)
+    val ticket = findPebbleTicketParam(base.rawQuery)
+    val origin = java.net.URI(base.scheme, null, base.host, base.port, null, null, null)
+    val resolved = origin.resolve(cleanPath)
+    if (ticket.isNullOrEmpty()) {
+        resolved.toString()
+    } else {
         val existingQuery = resolved.rawQuery.orEmpty()
         val combinedQuery = when {
             existingQuery.contains("__pebble_ticket=") -> existingQuery

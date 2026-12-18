@@ -1,5 +1,5 @@
 package ai.pebble.android.ui.nav
-import ai.pebble.android.ui.settings.SettingsTab; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; import java.io.ByteArrayOutputStream; import java.util.Locale
+import ai.pebble.android.ui.settings.SettingsTab; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; import java.util.Locale
 enum class DeepLinkBotPanel {
     CHAT,
     DETAIL,
@@ -22,9 +22,7 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
         private val SUPPORTED_SCHEMES = setOf("pebble", "bothub")
         fun parse(raw: String?): DeepLinkRoute? {
             val trimmed = raw?.trim().orEmpty(); if (trimmed.isEmpty()) return null; val schemeSep = trimmed.indexOf("://"); if (schemeSep <= 0) return null; val scheme = trimmed.substring(0, schemeSep).lowercase(Locale.ROOT); if (scheme !in SUPPORTED_SCHEMES) return null; val afterScheme = trimmed.substring(schemeSep + 3); val hashIdx = afterScheme.indexOf('#'); val withoutFragment = if (hashIdx >= 0) afterScheme.substring(0, hashIdx) else afterScheme; val queryIdx = withoutFragment.indexOf('?'); val authorityAndPath = if (queryIdx >= 0) withoutFragment.substring(0, queryIdx) else withoutFragment; val rawQuery = if (queryIdx >= 0) withoutFragment.substring(queryIdx + 1) else ""; val slashIdx = authorityAndPath.indexOf('/'); val rawHost = if (slashIdx >= 0) authorityAndPath.substring(0, slashIdx) else authorityAndPath; val rawPath = if (slashIdx >= 0) authorityAndPath.substring(slashIdx + 1) else ""; val host = percentDecode(rawHost).trim().lowercase(Locale.ROOT); if (host.isEmpty()) return null
-            val pathSegments = rawPath
-                .split('/').filter { it.isNotEmpty() }
-                .map { percentDecode(it) }
+            val pathSegments = splitPathSegmentsDecoded(rawPath)
             val query = parseQuery(rawQuery); val theme = parseTheme(query["theme"]); val lang = parseLang(query["lang"])
             val action: DeepLinkAction = when (host) {
                 "connect" -> { val link = query["link"]?.trim().orEmpty(); if (link.isEmpty() || !isAllowedConnectLink(link)) return null; val token = query["token"]?.trim().orEmpty(); val botId = query["bot"]?.trim()?.takeIf { it.isNotEmpty() }; val ephemeral = parseEphemeral(query["ephemeral"]); DeepLinkAction.Connect(link = link, token = token, botId = botId, ephemeral = ephemeral) }
@@ -52,7 +50,78 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
                 } else -> false
             }
         }
-        fun sanitizedConnectDisplayTarget(raw: String): String { val noFragment = raw.trim().substringBefore('#').trim(); val qIdx = noFragment.indexOf('?'); if (qIdx < 0) return noFragment; val basePart = noFragment.substring(0, qIdx); val keptParams = noFragment.substring(qIdx + 1).split('&').filter { part -> if (part.isEmpty()) return@filter false; val key = percentDecode(part.substringBefore('=')).trim().lowercase(Locale.ROOT); key != "token" }; return if (keptParams.isEmpty()) basePart else "$basePart?${keptParams.joinToString("&")}" }; internal fun parseQuery(rawQuery: String): Map<String, String> { if (rawQuery.isEmpty()) return emptyMap(); val out = LinkedHashMap<String, String>(); for (part in rawQuery.split('&')) { if (part.isEmpty()) continue; val eq = part.indexOf('='); val keyRaw = if (eq >= 0) part.substring(0, eq) else part; val valRaw = if (eq >= 0) part.substring(eq + 1) else ""; val key = percentDecode(keyRaw).trim().lowercase(Locale.ROOT); if (key.isEmpty()) continue; out[key] = percentDecode(valRaw) }; return out }
+        fun sanitizedConnectDisplayTarget(raw: String): String {
+            val noFragment = raw.trim().substringBefore('#').trim()
+            val qIdx = noFragment.indexOf('?')
+            if (qIdx < 0) return noFragment
+            val len = noFragment.length
+            val sb = StringBuilder(len)
+            sb.append(noFragment, 0, qIdx)
+            var wroteQuery = false
+            var anyRemoved = false
+            var start = qIdx + 1
+            while (start <= len) {
+                val amp = noFragment.indexOf('&', start)
+                val end = if (amp >= 0) amp else len
+                if (end > start) {
+                    val eq = noFragment.indexOf('=', start).let { if (it in start until end) it else end }
+                    val keyRaw = noFragment.substring(start, eq)
+                    val key = percentDecode(keyRaw).trim()
+                    if (key.equals("token", ignoreCase = true)) {
+                        anyRemoved = true
+                    } else {
+                        sb.append(if (wroteQuery) '&' else '?')
+                        sb.append(noFragment, start, end)
+                        wroteQuery = true
+                    }
+                } else {
+                    anyRemoved = true
+                }
+                if (amp < 0) break
+                start = amp + 1
+            }
+            return if (!anyRemoved) noFragment else sb.toString()
+        }
+        internal fun parseQuery(rawQuery: String): Map<String, String> {
+            val len = rawQuery.length
+            if (len == 0) return emptyMap()
+            val out = LinkedHashMap<String, String>(8)
+            var start = 0
+            while (start <= len) {
+                val amp = rawQuery.indexOf('&', start)
+                val end = if (amp >= 0) amp else len
+                if (end > start) {
+                    val eq = rawQuery.indexOf('=', start).let { if (it in start until end) it else -1 }
+                    val keyRaw = if (eq >= 0) rawQuery.substring(start, eq) else rawQuery.substring(start, end)
+                    val key = percentDecode(keyRaw).trim().lowercase(Locale.ROOT)
+                    if (key.isNotEmpty()) {
+                        val valRaw = if (eq >= 0) rawQuery.substring(eq + 1, end) else ""
+                        out[key] = percentDecode(valRaw)
+                    }
+                }
+                if (amp < 0) break
+                start = amp + 1
+            }
+            return out
+        }
+        private fun splitPathSegmentsDecoded(rawPath: String): List<String> {
+            val len = rawPath.length
+            if (len == 0) return emptyList()
+            var out: ArrayList<String>? = null
+            var start = 0
+            while (start <= len) {
+                val slash = rawPath.indexOf('/', start)
+                val end = if (slash >= 0) slash else len
+                if (end > start) {
+                    val seg = percentDecode(rawPath.substring(start, end))
+                    val list = out ?: ArrayList<String>(4).also { out = it }
+                    list.add(seg)
+                }
+                if (slash < 0) break
+                start = slash + 1
+            }
+            return out ?: emptyList()
+        }
         internal fun parseTheme(raw: String?): String? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "dark" -> "dark"; "light" -> "light"
             "system" -> "system"
@@ -87,7 +156,51 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
             "remote" -> SettingsTab.REMOTE
             else -> null
         }
-        internal fun percentDecode(input: String): String { if (!input.contains('%')) return input; val out = ByteArrayOutputStream(input.length); var i = 0; while (i < input.length) { val ch = input[i]; if (ch == '%' && i + 2 < input.length) { val hi = hexDigit(input[i + 1]); val lo = hexDigit(input[i + 2]); if (hi >= 0 && lo >= 0) { out.write((hi shl 4) or lo); i += 3; continue } }; if (ch.code < 0x80) { out.write(ch.code); i += 1 } else { val cp = Character.codePointAt(input, i); val count = Character.charCount(cp); out.write(input.substring(i, i + count).toByteArray(Charsets.UTF_8)); i += count } }; return out.toString(Charsets.UTF_8.name()) }
+        internal fun percentDecode(input: String): String {
+            val firstPct = input.indexOf('%')
+            if (firstPct < 0) return input
+            val len = input.length
+            var sb: StringBuilder? = null
+            var copyFrom = 0
+            var i = firstPct
+            while (i < len) {
+                if (input[i] == '%' && i + 2 < len) {
+                    val hi0 = hexDigit(input[i + 1])
+                    val lo0 = hexDigit(input[i + 2])
+                    if (hi0 >= 0 && lo0 >= 0) {
+                        var runEnd = i + 3
+                        var count = 1
+                        while (runEnd + 2 < len && input[runEnd] == '%' && hexDigit(input[runEnd + 1]) >= 0 && hexDigit(input[runEnd + 2]) >= 0) {
+                            runEnd += 3
+                            count += 1
+                        }
+                        val out = sb ?: StringBuilder(len).also { sb = it }
+                        if (i > copyFrom) out.append(input, copyFrom, i)
+                        val b0 = (hi0 shl 4) or lo0
+                        if (count == 1 && b0 < 0x80) {
+                            out.append(b0.toChar())
+                        } else {
+                            val bytes = ByteArray(count)
+                            var bi = 0
+                            var p = i
+                            while (bi < count) {
+                                bytes[bi] = ((hexDigit(input[p + 1]) shl 4) or hexDigit(input[p + 2])).toByte()
+                                bi += 1
+                                p += 3
+                            }
+                            out.append(String(bytes, Charsets.UTF_8))
+                        }
+                        i = runEnd
+                        copyFrom = runEnd
+                        continue
+                    }
+                }
+                i += 1
+            }
+            val out = sb ?: return input
+            if (copyFrom < len) out.append(input, copyFrom, len)
+            return out.toString()
+        }
         private fun hexDigit(ch: Char): Int = when (ch) {
             in '0'..'9' -> ch - '0'; in 'a'..'f' -> ch - 'a' + 10
             in 'A'..'F' -> ch - 'A' + 10

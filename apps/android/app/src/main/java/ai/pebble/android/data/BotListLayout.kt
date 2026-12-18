@@ -1,7 +1,7 @@
 package ai.pebble.android.data
 import androidx.compose.runtime.Immutable; import kotlinx.serialization.Serializable; import java.util.UUID
-@Serializable data class BotGroup(val id: String, val name: String, val botIds: List<String> = emptyList(), val collapsed: Boolean = false)
-@Serializable data class BotManualEntry(val type: String, val id: String) {
+@Immutable @Serializable data class BotGroup(val id: String, val name: String, val botIds: List<String> = emptyList(), val collapsed: Boolean = false)
+@Immutable @Serializable data class BotManualEntry(val type: String, val id: String) {
     val isGroup: Boolean get() = type == TYPE_GROUP
     companion object {
         const val TYPE_BOT = "bot"; const val TYPE_GROUP = "group"
@@ -55,7 +55,7 @@ internal fun containsIgnoreCaseAsciiFast(haystack: String?, needleLower: String)
     }
     return false
 }
-data class BotListLayoutState(val pinnedIds: List<String> = emptyList(), val groups: List<BotGroup> = emptyList(), val entries: List<BotManualEntry> = emptyList()) {
+@Immutable data class BotListLayoutState(val pinnedIds: List<String> = emptyList(), val groups: List<BotGroup> = emptyList(), val entries: List<BotManualEntry> = emptyList()) {
     fun groupIdFor(botId: String): String? = groups.firstOrNull { botId in it.botIds }?.id
     fun flattenedManualBotIds(): List<String> { val out = mutableListOf<String>(); val seen = HashSet<String>(); val groupMap = groups.associateBy { it.id }; for (entry in entries) { if (entry.isGroup) { groupMap[entry.id]?.botIds?.forEach { bid -> if (seen.add(bid)) out.add(bid) } } else if (seen.add(entry.id)) { out.add(entry.id) } }; for (g in groups) { for (bid in g.botIds) { if (seen.add(bid)) out.add(bid) } }; return out }; fun togglePin(botId: String): BotListLayoutState { val next = pinnedIds.toMutableList(); if (botId in next) next.remove(botId) else next.add(0, botId); return copy(pinnedIds = next.distinct()) }; fun reorderPinned(draggedId: String, targetId: String, validBotIds: List<String>): BotListLayoutState { if (draggedId == targetId) return this; val validSet = validBotIds.toSet(); val next = pinnedIds.filter { it in validSet }.distinct().toMutableList(); val from = next.indexOf(draggedId); val to = next.indexOf(targetId); if (from < 0 || to < 0 || from == to) return this; val item = next.removeAt(from); next.add(to, item); return copy(pinnedIds = next) }
     fun createGroup(name: String, initialBotId: String? = null, allBotIds: List<String>): Pair<BotListLayoutState, String?> {

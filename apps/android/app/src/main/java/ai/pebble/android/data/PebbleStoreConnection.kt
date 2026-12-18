@@ -106,21 +106,34 @@ private fun PebbleStore.saveDirectMeshHintForProfile(directLink: String?, profil
         saveDirectMeshHint(directLink, profileDirectHintKey(profile))
     }
 }
+internal fun is172PrivateIpv4Host(host: String): Boolean {
+    if (!host.startsWith("172.")) return false
+    val len = host.length
+    val dot2 = host.indexOf('.', 4)
+    if (dot2 <= 4 || dot2 - 4 > 3) return false
+    var b1 = 0
+    for (i in 4 until dot2) {
+        val ch = host[i]
+        if (ch !in '0'..'9') return false
+        b1 = b1 * 10 + (ch - '0')
+    }
+    if (b1 !in 16..31) return false
+    val dot3 = host.indexOf('.', dot2 + 1)
+    if (dot3 <= dot2 + 1 || dot3 >= len - 1) return false
+    return host.indexOf('.', dot3 + 1) < 0
+}
 internal fun isPrivateLANHTTPAddress(cleanAddress: String): Boolean {
     val u = cleanAddress.toHttpUrlOrNull() ?: return false
     if (!u.scheme.equals("http", ignoreCase = true)) return false
-    val host = u.host.lowercase()
-    if (host.endsWith(".local") || host.startsWith("192.168.") || host.startsWith("10.")) return true
-    if (host.startsWith("172.")) {
-        val parts = host.split('.')
-        val b1 = parts.getOrNull(1)?.toIntOrNull()
-        if (parts.size == 4 && b1 != null && b1 in 16..31) return true
-    }
-    return false
+    val host = u.host
+    if (host.endsWith(".local", ignoreCase = true) || host.startsWith("192.168.") || host.startsWith("10.")) return true
+    return is172PrivateIpv4Host(host)
 }
 internal fun hasDualPathMeshLink(cleanAddress: String): Boolean {
-    val lower = cleanAddress.lowercase()
-    return lower.startsWith("mesh://") && lower.contains("@") && (lower.contains("relay=") || lower.contains("tailcat="))
+    if (cleanAddress.length < 14 || !cleanAddress.regionMatches(0, "mesh://", 0, 7, ignoreCase = true)) return false
+    if (cleanAddress.indexOf('@', 7) < 0) return false
+    return cleanAddress.indexOf("relay=", 7, ignoreCase = true) >= 0 ||
+        cleanAddress.indexOf("tailcat=", 7, ignoreCase = true) >= 0
 }
 private data class RacedEndpointWinner(
     val norm: NormalizedAddress,

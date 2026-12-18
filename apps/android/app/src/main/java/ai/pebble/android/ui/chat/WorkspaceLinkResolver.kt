@@ -1,16 +1,17 @@
 package ai.pebble.android.ui.chat
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 enum class MarkdownHrefKind {
     EXTERNAL,
     FILE,
     UNSAFE,
 }
-sealed class ResolvedWorkspaceLink {
-    data class File(val relPath: String) : ResolvedWorkspaceLink()
-    data class Files(val relPath: String) : ResolvedWorkspaceLink()
-    data class UnmappedFile(val path: String) : ResolvedWorkspaceLink()
+@Immutable sealed class ResolvedWorkspaceLink {
+    @Immutable data class File(val relPath: String) : ResolvedWorkspaceLink()
+    @Immutable data class Files(val relPath: String) : ResolvedWorkspaceLink()
+    @Immutable data class UnmappedFile(val path: String) : ResolvedWorkspaceLink()
 }
-data class MarkdownMessageContext(val role: String? = null, val originHost: String? = null)
+@Immutable data class MarkdownMessageContext(val role: String? = null, val originHost: String? = null)
 val LocalMarkdownFileLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }; val LocalMarkdownMessageContext = compositionLocalOf { MarkdownMessageContext() }; val LocalMarkdownLoopbackLinkHandler = compositionLocalOf<((String, MarkdownMessageContext) -> Unit)?> { null }
 object WorkspaceLinkResolver {
     private fun hexNibble(c: Char): Int = when (c) {
