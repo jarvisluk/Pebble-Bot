@@ -382,6 +382,8 @@ func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
 	if s == nil || s.db == nil || oldBotID == "" || newBotID == "" || oldBotID == newBotID {
 		return nil
 	}
+	s.syncFilesWriteMu.Lock()
+	defer s.syncFilesWriteMu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

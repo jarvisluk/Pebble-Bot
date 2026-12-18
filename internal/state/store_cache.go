@@ -83,6 +83,20 @@ func (c *versionedCache[K, V]) put(key K, ver uint64, val V, maxEntries int) {
 	c.mu.Unlock()
 }
 
+// swap atomically advances the generation and replaces the cached value only if
+// no other writer bumped the generation since expectedVer was observed.
+func (c *versionedCache[K, V]) swap(key K, expectedVer uint64, val V, maxEntries int) {
+	c.mu.Lock()
+	nextVer := c.ver.Add(1) + 1
+	if nextVer == expectedVer+1 {
+		if c.m == nil || len(c.m) >= maxEntries {
+			c.m = make(map[K]versionedCacheEntry[V], min(maxEntries, 16))
+		}
+		c.m[key] = versionedCacheEntry[V]{ver: nextVer, val: val}
+	}
+	c.mu.Unlock()
+}
+
 type harnessBindingCacheKey struct {
 	ownerKind string
 	ownerID   string

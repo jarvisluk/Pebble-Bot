@@ -252,6 +252,13 @@ type Store struct {
 	stmtGetInFlightRunRecoveryCount               *sql.Stmt
 	stmtCreateRipple                              *sql.Stmt
 	stmtMarkDeliveriesDead                        *sql.Stmt
+	stmtImportSessionSelect                       *sql.Stmt
+	stmtImportSessionInsert                       *sql.Stmt
+	stmtImportSessionUpdate                       *sql.Stmt
+	stmtImportMessageUpsert                       *sql.Stmt
+	stmtImportRoutineRunCheckSlot                 *sql.Stmt
+	stmtImportRoutineRunInsert                    *sql.Stmt
+	stmtImportRoutineErrorAckUpsert               *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -269,6 +276,7 @@ type Store struct {
 	routineRunsNoLegacyTS                         atomic.Bool
 	sessionsNoLegacyTS                            atomic.Bool
 	metaCache                                     versionedCache[string, string]
+	syncFilesWriteMu                              sync.Mutex
 	syncFilesCache                                versionedCache[struct{}, syncFilesSnapshot]
 	portableMetaCache                             versionedCache[struct{}, portableMetaSnapshot]
 	activeSessionCache                            versionedCache[string, optVal[SessionRecord]]
@@ -798,6 +806,13 @@ func NewStore(filePath string) (*Store, error) {
 			updated_at = excluded.updated_at
 	`)
 	s.stmtDeleteBotScopedToken, _ = db.Prepare(`DELETE FROM bot_scoped_tokens WHERE bot_id = ?`)
+	s.stmtImportSessionSelect, _ = db.Prepare(importSessionSelectSQL)
+	s.stmtImportSessionInsert, _ = db.Prepare(importSessionInsertSQL)
+	s.stmtImportSessionUpdate, _ = db.Prepare(importSessionUpdateSQL)
+	s.stmtImportMessageUpsert, _ = db.Prepare(importMessageUpsertSQL)
+	s.stmtImportRoutineRunCheckSlot, _ = db.Prepare(importRoutineRunCheckSlotSQL)
+	s.stmtImportRoutineRunInsert, _ = db.Prepare(importRoutineRunInsertSQL)
+	s.stmtImportRoutineErrorAckUpsert, _ = db.Prepare(importRoutineErrorAckUpsertSQL)
 	s.stmtGetMsgRowIDAndCreatedAt, _ = s.reader().Prepare(`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`)
 	s.stmtRecentContextMessagesBefore, _ = s.reader().Prepare(`
 		SELECT ` + messageSelectCols + `
@@ -1027,6 +1042,13 @@ func (s *Store) Close() error {
 		s.stmtGetInFlightRunRecoveryCount,
 		s.stmtCreateRipple,
 		s.stmtMarkDeliveriesDead,
+		s.stmtImportSessionSelect,
+		s.stmtImportSessionInsert,
+		s.stmtImportSessionUpdate,
+		s.stmtImportMessageUpsert,
+		s.stmtImportRoutineRunCheckSlot,
+		s.stmtImportRoutineRunInsert,
+		s.stmtImportRoutineErrorAckUpsert,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -1107,6 +1129,13 @@ func (s *Store) Close() error {
 	s.stmtGetBotLatestStage = nil
 	s.stmtUpsertBotLatestStage = nil
 	s.stmtDeleteBotLatestStage = nil
+	s.stmtImportSessionSelect = nil
+	s.stmtImportSessionInsert = nil
+	s.stmtImportSessionUpdate = nil
+	s.stmtImportMessageUpsert = nil
+	s.stmtImportRoutineRunCheckSlot = nil
+	s.stmtImportRoutineRunInsert = nil
+	s.stmtImportRoutineErrorAckUpsert = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

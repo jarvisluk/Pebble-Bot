@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -152,42 +154,156 @@ func (s *Store) GetSyncFile(relPath string) (SyncFileRecord, bool, error) {
 	r.Deleted = del != 0
 	return r, true, nil
 }
+func normalizeSyncFileRecord(r SyncFileRecord) SyncFileRecord {
+	r.VCJSON = cmp.Or(strings.TrimSpace(r.VCJSON), "{}")
+	return r
+}
+
+func patchSyncFilesSnapshot(snap syncFilesSnapshot, changed []SyncFileRecord) syncFilesSnapshot {
+	var nextByPath map[string]SyncFileRecord
+	if snap.byPath != nil {
+		nextByPath = maps.Clone(snap.byPath)
+	} else {
+		nextByPath = make(map[string]SyncFileRecord, len(changed))
+	}
+	var added []SyncFileRecord
+	nextList := make([]SyncFileRecord, len(snap.list), len(snap.list)+len(changed))
+	copy(nextList, snap.list)
+	for _, r := range changed {
+		_, existed := nextByPath[r.Path]
+		nextByPath[r.Path] = r
+		if existed {
+			if idx, ok := slices.BinarySearchFunc(nextList, r.Path, func(item SyncFileRecord, target string) int {
+				return cmp.Compare(item.Path, target)
+			}); ok {
+				nextList[idx] = r
+				continue
+			}
+		}
+		added = append(added, r)
+	}
+	if len(added) == 1 {
+		r := added[0]
+		idx, _ := slices.BinarySearchFunc(nextList, r.Path, func(item SyncFileRecord, target string) int {
+			return cmp.Compare(item.Path, target)
+		})
+		nextList = slices.Insert(nextList, idx, r)
+	} else if len(added) > 1 {
+		nextList = append(nextList, added...)
+		slices.SortFunc(nextList, func(a, b SyncFileRecord) int {
+			return cmp.Compare(a.Path, b.Path)
+		})
+	}
+	return syncFilesSnapshot{list: nextList, byPath: nextByPath}
+}
+
+func (s *Store) execUpsertSyncFile(r SyncFileRecord) error {
+	del := zzPick(r.Deleted, 1, 0)
+	if s.stmtUpsertSyncFile != nil {
+		_, err := s.stmtUpsertSyncFile.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, r.VCJSON, r.UpdatedBy, r.UpdatedAt)
+		return err
+	}
+	_, err := s.db.Exec(
+		`
+		INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(path) DO UPDATE SET
+			sha256     = excluded.sha256,
+			size       = excluded.size,
+			mtime_unix = excluded.mtime_unix,
+			deleted    = excluded.deleted,
+			vc_json    = excluded.vc_json,
+			updated_by = excluded.updated_by,
+			updated_at = excluded.updated_at
+	`,
+		r.Path, r.SHA256, r.Size, r.MTimeUnix, del, r.VCJSON, r.UpdatedBy, r.UpdatedAt,
+	)
+	return err
+}
+
 func (s *Store) UpsertSyncFile(r SyncFileRecord) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	del, vc := zzPick(r.Deleted, 1, 0), cmp.Or(strings.TrimSpace(r.VCJSON), "{}")
-	var err error
-	if s.stmtUpsertSyncFile != nil {
-		_, err = s.stmtUpsertSyncFile.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt)
-	} else {
-		_, err = s.db.Exec(
-			`
-			INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(path) DO UPDATE SET
-				sha256     = excluded.sha256,
-				size       = excluded.size,
-				mtime_unix = excluded.mtime_unix,
-				deleted    = excluded.deleted,
-				vc_json    = excluded.vc_json,
-				updated_by = excluded.updated_by,
-				updated_at = excluded.updated_at
-		`,
-			r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt,
-		)
+	norm := normalizeSyncFileRecord(r)
+	s.syncFilesWriteMu.Lock()
+	defer s.syncFilesWriteMu.Unlock()
+	snap, ver, hit := s.syncFilesCache.get(struct{}{})
+	if hit {
+		if existing, ok := snap.byPath[norm.Path]; ok && existing == norm {
+			return nil
+		}
 	}
-	if err == nil {
+	if err := s.execUpsertSyncFile(norm); err != nil {
+		return err
+	}
+	if hit {
+		s.syncFilesCache.swap(struct{}{}, ver, patchSyncFilesSnapshot(snap, []SyncFileRecord{norm}), 2)
+	} else {
 		s.syncFilesCache.bump()
 	}
-	return err
+	return nil
 }
+
 func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 	if s == nil || s.db == nil || len(records) == 0 {
 		return nil
 	}
 	if len(records) == 1 {
 		return s.UpsertSyncFile(records[0])
+	}
+	s.syncFilesWriteMu.Lock()
+	defer s.syncFilesWriteMu.Unlock()
+	snap, ver, hit := s.syncFilesCache.get(struct{}{})
+	if hit {
+		// Zero-allocation fast path when every record in the batch already matches the warm snapshot.
+		anyChanged := false
+		for _, raw := range records {
+			norm := normalizeSyncFileRecord(raw)
+			if existing, ok := snap.byPath[norm.Path]; !ok || existing != norm {
+				anyChanged = true
+				break
+			}
+		}
+		if !anyChanged {
+			return nil
+		}
+	}
+	// Collapse duplicate paths within the batch (last-write-wins) and normalize VCJSON.
+	dedup := make([]SyncFileRecord, 0, len(records))
+	seenIdx := make(map[string]int, len(records))
+	for _, raw := range records {
+		norm := normalizeSyncFileRecord(raw)
+		if idx, dup := seenIdx[norm.Path]; dup {
+			dedup[idx] = norm
+		} else {
+			seenIdx[norm.Path] = len(dedup)
+			dedup = append(dedup, norm)
+		}
+	}
+	changed := dedup
+	if hit {
+		changed = changed[:0]
+		for _, norm := range dedup {
+			if existing, ok := snap.byPath[norm.Path]; ok && existing == norm {
+				continue
+			}
+			changed = append(changed, norm)
+		}
+		if len(changed) == 0 {
+			return nil
+		}
+	}
+	if len(changed) == 1 {
+		if err := s.execUpsertSyncFile(changed[0]); err != nil {
+			return err
+		}
+		if hit {
+			s.syncFilesCache.swap(struct{}{}, ver, patchSyncFilesSnapshot(snap, changed), 2)
+		} else {
+			s.syncFilesCache.bump()
+		}
+		return nil
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -215,22 +331,29 @@ func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 		}
 		defer stmt.Close()
 	}
-	for _, r := range records {
-		del, vc := zzPick(r.Deleted, 1, 0), cmp.Or(strings.TrimSpace(r.VCJSON), "{}")
-		if _, err := stmt.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt); err != nil {
+	for _, r := range changed {
+		del := zzPick(r.Deleted, 1, 0)
+		if _, err := stmt.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, r.VCJSON, r.UpdatedBy, r.UpdatedAt); err != nil {
 			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.syncFilesCache.bump()
+	if hit {
+		s.syncFilesCache.swap(struct{}{}, ver, patchSyncFilesSnapshot(snap, changed), 2)
+	} else {
+		s.syncFilesCache.bump()
+	}
 	return nil
 }
+
 func (s *Store) PruneDeletedSyncFiles(olderThan time.Time) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
+	s.syncFilesWriteMu.Lock()
+	defer s.syncFilesWriteMu.Unlock()
 	res, err := s.db.Exec(`
 		DELETE FROM sync_files
 		WHERE deleted = 1 AND updated_at != '' AND updated_at < ?

@@ -396,41 +396,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	res, err := s.ImportMessagesDetailed(rows)
 	return res.Affected, err
 }
-func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesResult, error) {
-	var out ImportMessagesResult
-	if s == nil || s.db == nil || len(rows) == 0 {
-		return out, nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return out, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	const maxDetailedImportRows = 128
-	trackDetailed := len(rows) <= maxDetailedImportRows
-	existingUIDs := make(map[string]struct{})
-	if trackDetailed {
-		validUIDs := make([]any, 0, len(rows))
-		for _, r := range rows {
-			if uid := strings.TrimSpace(r.MsgUID); uid != "" {
-				validUIDs = append(validUIDs, uid)
-			}
-		}
-		if len(validUIDs) > 0 {
-			ph := strings.Repeat("?,", len(validUIDs))
-			ph = ph[:len(ph)-1]
-			if qRows, qErr := tx.Query(`SELECT msg_uid FROM messages WHERE msg_uid IN (`+ph+`)`, validUIDs...); qErr == nil {
-				for qRows.Next() {
-					var uid string
-					if qRows.Scan(&uid) == nil && uid != "" {
-						existingUIDs[uid] = struct{}{}
-					}
-				}
-				_ = qRows.Close()
-			}
-		}
-	}
-	stmt, err := tx.Prepare(`
+const importMessageUpsertSQL = `
 		INSERT INTO messages(
 			msg_uid, session_id, bot_id, turn, role, sender, recipient,
 			text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, cost_usd,
@@ -484,11 +450,73 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 			(messages.rotation_json = '' AND excluded.rotation_json != '') OR
 			(messages.reply_to_json = '' AND excluded.reply_to_json != '') OR
 			(messages.cold_reason = '' AND excluded.cold_reason != '')
-	`)
+	`
+
+func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesResult, error) {
+	var out ImportMessagesResult
+	if s == nil || s.db == nil || len(rows) == 0 {
+		return out, nil
+	}
+	tx, err := s.db.Begin()
 	if err != nil {
 		return out, err
 	}
-	defer stmt.Close()
+	defer func() { _ = tx.Rollback() }()
+	out, err = s.importMessagesDetailedTx(tx, rows)
+	if err != nil {
+		return out, err
+	}
+	if err := tx.Commit(); err != nil {
+		return out, err
+	}
+	for _, bid := range out.TouchedBots {
+		s.bumpBotMessageVersion(bid)
+	}
+	return out, nil
+}
+
+func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (ImportMessagesResult, error) {
+	var out ImportMessagesResult
+	if len(rows) == 0 {
+		return out, nil
+	}
+	const maxDetailedImportRows = 128
+	trackDetailed := len(rows) <= maxDetailedImportRows
+	existingUIDs := make(map[string]struct{})
+	if trackDetailed {
+		validUIDs := make([]any, 0, len(rows))
+		for _, r := range rows {
+			if uid := strings.TrimSpace(r.MsgUID); uid != "" {
+				validUIDs = append(validUIDs, uid)
+			}
+		}
+		if len(validUIDs) > 0 {
+			ph := strings.Repeat("?,", len(validUIDs))
+			ph = ph[:len(ph)-1]
+			if qRows, qErr := tx.Query(`SELECT msg_uid FROM messages WHERE msg_uid IN (`+ph+`)`, validUIDs...); qErr == nil {
+				for qRows.Next() {
+					var uid string
+					if qRows.Scan(&uid) == nil && uid != "" {
+						existingUIDs[uid] = struct{}{}
+					}
+				}
+				_ = qRows.Close()
+			}
+		}
+	}
+	var (
+		stmt *sql.Stmt
+		err  error
+	)
+	if s.stmtImportMessageUpsert != nil {
+		stmt = tx.Stmt(s.stmtImportMessageUpsert)
+	} else {
+		stmt, err = tx.Prepare(importMessageUpsertSQL)
+		if err != nil {
+			return out, err
+		}
+		defer stmt.Close()
+	}
 	touchedBots := make(map[string]struct{})
 	var updatedUIDs []string
 	for _, r := range rows {
@@ -538,13 +566,9 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return out, err
-	}
 	if len(touchedBots) > 0 {
 		out.TouchedBots = make([]string, 0, len(touchedBots))
 		for bid := range touchedBots {
-			s.bumpBotMessageVersion(bid)
 			out.TouchedBots = append(out.TouchedBots, bid)
 		}
 		sort.Strings(out.TouchedBots)
@@ -682,6 +706,24 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	}
 	return out, next, nil
 }
+const (
+	importRoutineRunCheckSlotSQL = `SELECT 1 FROM routine_runs WHERE slot_key = ? LIMIT 1`
+	importRoutineRunInsertSQL    = `
+		INSERT OR IGNORE INTO routine_runs(` + routineRunSelectCols + `)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`
+	importRoutineErrorAckUpsertSQL = `
+		INSERT INTO routine_error_acks(bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
+			acked_run_id = excluded.acked_run_id,
+			acked_watch_at = excluded.acked_watch_at,
+			acked_at = excluded.acked_at,
+			origin_host = excluded.origin_host
+		WHERE excluded.acked_at > routine_error_acks.acked_at
+	`
+)
+
 func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 	if s == nil || s.db == nil || len(runs) == 0 {
 		return 0, nil
@@ -691,19 +733,46 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	checkSlotStmt, err := tx.Prepare(`SELECT 1 FROM routine_runs WHERE slot_key = ? LIMIT 1`)
+	inserted, err := s.importRoutineRunsTx(tx, runs)
 	if err != nil {
 		return 0, err
 	}
-	defer checkSlotStmt.Close()
-	insStmt, err := tx.Prepare(`
-		INSERT OR IGNORE INTO routine_runs(` + routineRunSelectCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	defer insStmt.Close()
+	if inserted > 0 {
+		s.routineErrCache.bump()
+		s.latestRoutineRunCache.bump()
+	}
+	return inserted, nil
+}
+
+func (s *Store) importRoutineRunsTx(tx *sql.Tx, runs []RoutineRun) (int, error) {
+	if len(runs) == 0 {
+		return 0, nil
+	}
+	var (
+		checkSlotStmt, insStmt *sql.Stmt
+		err                    error
+	)
+	if s.stmtImportRoutineRunCheckSlot != nil {
+		checkSlotStmt = tx.Stmt(s.stmtImportRoutineRunCheckSlot)
+	} else {
+		checkSlotStmt, err = tx.Prepare(importRoutineRunCheckSlotSQL)
+		if err != nil {
+			return 0, err
+		}
+		defer checkSlotStmt.Close()
+	}
+	if s.stmtImportRoutineRunInsert != nil {
+		insStmt = tx.Stmt(s.stmtImportRoutineRunInsert)
+	} else {
+		insStmt, err = tx.Prepare(importRoutineRunInsertSQL)
+		if err != nil {
+			return 0, err
+		}
+		defer insStmt.Close()
+	}
 	inserted := 0
 	for _, r := range runs {
 		if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.BotID) == "" {
@@ -724,13 +793,6 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
 			inserted += int(n)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	if inserted > 0 {
-		s.routineErrCache.bump()
-		s.latestRoutineRunCache.bump()
 	}
 	return inserted, nil
 }
@@ -799,20 +861,37 @@ func (s *Store) ImportRoutineErrorAcks(acks []RoutineErrorAck) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.Prepare(`
-		INSERT INTO routine_error_acks(bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
-			acked_run_id = excluded.acked_run_id,
-			acked_watch_at = excluded.acked_watch_at,
-			acked_at = excluded.acked_at,
-			origin_host = excluded.origin_host
-		WHERE excluded.acked_at > routine_error_acks.acked_at
-	`)
+	updated, err := s.importRoutineErrorAcksTx(tx, acks)
 	if err != nil {
 		return 0, err
 	}
-	defer stmt.Close()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if updated > 0 {
+		s.routineErrCache.bump()
+		s.routineAckMapCache.bump()
+	}
+	return updated, nil
+}
+
+func (s *Store) importRoutineErrorAcksTx(tx *sql.Tx, acks []RoutineErrorAck) (int, error) {
+	if len(acks) == 0 {
+		return 0, nil
+	}
+	var (
+		stmt *sql.Stmt
+		err  error
+	)
+	if s.stmtImportRoutineErrorAckUpsert != nil {
+		stmt = tx.Stmt(s.stmtImportRoutineErrorAckUpsert)
+	} else {
+		stmt, err = tx.Prepare(importRoutineErrorAckUpsertSQL)
+		if err != nil {
+			return 0, err
+		}
+		defer stmt.Close()
+	}
 	updated := 0
 	for _, ack := range acks {
 		botID := strings.TrimSpace(ack.BotID)
@@ -832,14 +911,76 @@ func (s *Store) ImportRoutineErrorAcks(acks []RoutineErrorAck) (int, error) {
 			updated++
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
+	return updated, nil
+}
+
+// ImportSyncDeltaResult summarizes a single-transaction unified SyncDelta import.
+type ImportSyncDeltaResult struct {
+	SessionsSynced      int
+	Messages            ImportMessagesResult
+	RoutineRunsInserted int
+	RoutineAcksSynced   int
+}
+
+// ImportSyncDelta applies sessions, messages, routine runs, and routine error
+// acks from a SyncDelta inside a single atomic SQLite transaction, skipping
+// empty slices with zero SQL work and preserving exact per-table semantics.
+func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) {
+	var out ImportSyncDeltaResult
+	if s == nil || s.db == nil {
+		return out, nil
 	}
-	if updated > 0 {
+	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 {
+		return out, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if len(delta.Sessions) > 0 {
+		out.SessionsSynced, err = s.importSessionsTx(tx, delta.Sessions)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+	}
+	if len(delta.Messages) > 0 {
+		out.Messages, err = s.importMessagesDetailedTx(tx, delta.Messages)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+	}
+	if len(delta.RoutineRuns) > 0 {
+		out.RoutineRunsInserted, err = s.importRoutineRunsTx(tx, delta.RoutineRuns)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+	}
+	if len(delta.RoutineErrorAcks) > 0 {
+		out.RoutineAcksSynced, err = s.importRoutineErrorAcksTx(tx, delta.RoutineErrorAcks)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ImportSyncDeltaResult{}, err
+	}
+	if len(delta.Sessions) > 0 {
+		s.activeSessionCache.bump()
+	}
+	for _, bid := range out.Messages.TouchedBots {
+		s.bumpBotMessageVersion(bid)
+	}
+	if out.RoutineRunsInserted > 0 || out.RoutineAcksSynced > 0 {
 		s.routineErrCache.bump()
+	}
+	if out.RoutineRunsInserted > 0 {
+		s.latestRoutineRunCache.bump()
+	}
+	if out.RoutineAcksSynced > 0 {
 		s.routineAckMapCache.bump()
 	}
-	return updated, nil
+	return out, nil
 }
 func (s *Store) HasRoutineSlotKey(slotKey string) bool {
 	if s == nil || s.reader() == nil || strings.TrimSpace(slotKey) == "" {

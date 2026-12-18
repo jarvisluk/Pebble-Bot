@@ -1044,16 +1044,8 @@ func (s *Store) ExportSessionsByIDs(ids []string) ([]SyncSessionRow, error) {
 	}
 	return out, rows.Err()
 }
-func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
-	if s == nil || s.db == nil || len(rows) == 0 {
-		return 0, nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	selStmt, err := tx.Prepare(`
+const (
+	importSessionSelectSQL = `
 		SELECT s.runtime_session_id, s.harness, s.model, s.status, s.title, s.last_error,
 		       s.handoff_note, s.turn_count, s.total_cost_usd, s.owner_host,
 		       s.created_at, s.last_active_at, s.ended_at,
@@ -1068,33 +1060,78 @@ func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
 		FROM sessions s
 		WHERE s.id = ?
 		LIMIT 1
-	`)
-	if err != nil {
-		return 0, err
-	}
-	defer selStmt.Close()
-	insStmt, err := tx.Prepare(`
+	`
+	importSessionInsertSQL = `
 		INSERT OR IGNORE INTO sessions(
 			id, bot_id, runtime_session_id, harness, model, status, title,
 			last_error, handoff_note, turn_count, total_cost_usd, last_input_tokens,
 			owner_host, created_at, last_active_at, ended_at
 		) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return 0, err
-	}
-	defer insStmt.Close()
-	updStmt, err := tx.Prepare(`
+	`
+	importSessionUpdateSQL = `
 		UPDATE sessions
 		SET harness = ?, model = ?, status = ?, title = ?, last_error = ?,
 		    handoff_note = ?, turn_count = ?, total_cost_usd = ?, owner_host = ?,
 		    created_at = ?, last_active_at = ?, ended_at = ?
 		WHERE id = ?
-	`)
+	`
+)
+
+func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
+	if s == nil || s.db == nil || len(rows) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	defer updStmt.Close()
+	defer func() { _ = tx.Rollback() }()
+	applied, err := s.importSessionsTx(tx, rows)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.activeSessionCache.bump()
+	return applied, nil
+}
+
+func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	var (
+		selStmt, insStmt, updStmt *sql.Stmt
+		err                       error
+	)
+	if s.stmtImportSessionSelect != nil {
+		selStmt = tx.Stmt(s.stmtImportSessionSelect)
+	} else {
+		selStmt, err = tx.Prepare(importSessionSelectSQL)
+		if err != nil {
+			return 0, err
+		}
+		defer selStmt.Close()
+	}
+	if s.stmtImportSessionInsert != nil {
+		insStmt = tx.Stmt(s.stmtImportSessionInsert)
+	} else {
+		insStmt, err = tx.Prepare(importSessionInsertSQL)
+		if err != nil {
+			return 0, err
+		}
+		defer insStmt.Close()
+	}
+	if s.stmtImportSessionUpdate != nil {
+		updStmt = tx.Stmt(s.stmtImportSessionUpdate)
+	} else {
+		updStmt, err = tx.Prepare(importSessionUpdateSQL)
+		if err != nil {
+			return 0, err
+		}
+		defer updStmt.Close()
+	}
 	now := formatFixedUTC(time.Now())
 	applied := 0
 	touchedActiveBots := make(map[string]struct{})
@@ -1250,9 +1287,5 @@ func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	s.activeSessionCache.bump()
 	return applied, nil
 }
