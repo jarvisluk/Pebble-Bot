@@ -892,3 +892,91 @@ func BenchmarkGetCompactionBlockMessages(b *testing.B) {
 		}
 	}
 }
+
+func TestListCompactionBlocksSince(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	base := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	t1 := base.Add(1 * time.Minute)
+	t2 := base.Add(2 * time.Minute)
+	t3 := base.Add(3 * time.Minute)
+	t4 := base.Add(4 * time.Minute)
+
+	// Insert out of chronological order to verify ASC sorting.
+	b3, err := store.CreateCompactionBlock(CompactionBlock{
+		ID: "cmp_since_3", BotID: "alpha", SessionID: "s3", Topic: "Third", CreatedAt: t3.Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create b3: %v", err)
+	}
+	b1, err := store.CreateCompactionBlock(CompactionBlock{
+		ID: "cmp_since_1", BotID: "alpha", SessionID: "s1", Topic: "First", CreatedAt: t1.Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create b1: %v", err)
+	}
+	_, err = store.CreateCompactionBlock(CompactionBlock{
+		ID: "cmp_since_other", BotID: "beta", SessionID: "sb", Topic: "OtherBot", CreatedAt: t2.Add(30 * time.Second).Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+	b4, err := store.CreateCompactionBlock(CompactionBlock{
+		ID: "cmp_since_4", BotID: "alpha", SessionID: "s4", Topic: "Fourth", CreatedAt: t4.Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create b4: %v", err)
+	}
+	b2, err := store.CreateCompactionBlock(CompactionBlock{
+		ID: "cmp_since_2", BotID: "alpha", SessionID: "s2", Topic: "Second", CreatedAt: t2.Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create b2: %v", err)
+	}
+
+	all, err := store.ListCompactionBlocksSince("alpha", "", 0)
+	if err != nil {
+		t.Fatalf("ListCompactionBlocksSince(all): %v", err)
+	}
+	if len(all) != 4 || all[0].ID != b1.ID || all[1].ID != b2.ID || all[2].ID != b3.ID || all[3].ID != b4.ID {
+		t.Fatalf("expected [b1 b2 b3 b4] in ASC order, got %+v", all)
+	}
+
+	page1, err := store.ListCompactionBlocksSince("alpha", b1.CreatedAt, 2)
+	if err != nil {
+		t.Fatalf("ListCompactionBlocksSince(page1): %v", err)
+	}
+	if len(page1) != 2 || page1[0].ID != b2.ID || page1[1].ID != b3.ID {
+		t.Fatalf("expected [b2 b3] after b1 with limit 2, got %+v", page1)
+	}
+
+	page2, err := store.ListCompactionBlocksSince("alpha", page1[len(page1)-1].CreatedAt, 2)
+	if err != nil {
+		t.Fatalf("ListCompactionBlocksSince(page2): %v", err)
+	}
+	if len(page2) != 1 || page2[0].ID != b4.ID {
+		t.Fatalf("expected [b4] after b3, got %+v", page2)
+	}
+
+	empty, err := store.ListCompactionBlocksSince("alpha", b4.CreatedAt, 10)
+	if err != nil {
+		t.Fatalf("ListCompactionBlocksSince(empty): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("expected 0 blocks after b4, got %+v", empty)
+	}
+
+	// Non-fixed RFC3339 sinceUTC should normalize cleanly and match strictly >.
+	fromRFC3339, err := store.ListCompactionBlocksSince("alpha", t2.Format(time.RFC3339), 10)
+	if err != nil {
+		t.Fatalf("ListCompactionBlocksSince(RFC3339): %v", err)
+	}
+	if len(fromRFC3339) != 2 || fromRFC3339[0].ID != b3.ID || fromRFC3339[1].ID != b4.ID {
+		t.Fatalf("expected [b3 b4] after t2 RFC3339, got %+v", fromRFC3339)
+	}
+}

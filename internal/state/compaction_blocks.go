@@ -591,6 +591,7 @@ func (s *Store) hydrateCompactionCache() error {
 		b.KeyFiles = decodeJSONSlice[string](keyFilesJSON)
 		b.OpenTasks = decodeJSONSlice[string](openTasksJSON)
 		b.ChildBlockIDs = decodeJSONSlice[string](childIDsJSON)
+		b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
 		c.insertLocked(newCompactionBlockEntry(b, rowID))
 	}
 	if err := rows.Err(); err != nil {
@@ -626,6 +627,7 @@ func scanCompactionBlockRow(scanner rowScanner) (CompactionBlock, error) {
 	b.KeyFiles = decodeJSONSlice[string](keyFilesJSON)
 	b.OpenTasks = decodeJSONSlice[string](openTasksJSON)
 	b.ChildBlockIDs = decodeJSONSlice[string](childIDsJSON)
+	b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
 	return b, nil
 }
 
@@ -824,6 +826,46 @@ func (s *Store) ListCompactionBlocks(botID string, activeOnly bool, limit int) (
 	last := len(src) - 1
 	for i := 0; i < n; i++ {
 		out[i] = cloneCompactionBlock(src[last-i].block)
+	}
+	c.mu.RUnlock()
+	return out, nil
+}
+
+func (s *Store) ListCompactionBlocksSince(botID string, sinceUTC string, limit int) ([]CompactionBlock, error) {
+	if s == nil || s.reader() == nil {
+		return []CompactionBlock{}, nil
+	}
+	if err := s.ensureCompactionCacheHydrated(); err != nil {
+		return nil, err
+	}
+	bf := strings.TrimSpace(botID)
+	allBots := bf == "" || bf == "*"
+	since := strings.TrimSpace(sinceUTC)
+	if since != "" {
+		since = NormalizeTimestampUTC(since)
+	}
+
+	c := &s.compactionCache
+	c.mu.RLock()
+	var src []*compactionBlockEntry
+	if allBots {
+		src = c.allAsc
+	} else {
+		src = c.byBotAsc[bf]
+	}
+	start := 0
+	if since != "" {
+		start = sort.Search(len(src), func(i int) bool {
+			return src[i].block.CreatedAt > since
+		})
+	}
+	avail := src[start:]
+	if limit > 0 && len(avail) > limit {
+		avail = avail[:limit]
+	}
+	out := make([]CompactionBlock, len(avail))
+	for i, e := range avail {
+		out[i] = cloneCompactionBlock(e.block)
 	}
 	c.mu.RUnlock()
 	return out, nil
