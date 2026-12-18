@@ -161,15 +161,20 @@ func TestLiveTurnTextCapAndCoalescing(t *testing.T) {
 	h.liveAppendText(lane, "ab")
 	select {
 	case evt := <-ch:
-		t.Fatalf("chunk flushed too early: %+v", evt)
-	case <-time.After(20 * time.Millisecond):
+		tbFailIf(t, evt.Type != "turn_chunk", "expected immediate leading-edge turn_chunk, got %s", evt.Type)
+		var lead map[string]any
+		_ = json.Unmarshal(mustJSON(evt.Payload), &lead)
+		tbFailIf(t, lead["chunk"] != "ab", "unexpected leading-edge chunk: %v", lead["chunk"])
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("expected immediate leading-edge chunk flush")
 	}
 	h.liveAppendText(lane, "cd")
+	h.liveAppendText(lane, "ef")
 	evt := <-ch
 	tbFailIf(t, evt.Type != "turn_chunk", "expected turn_chunk, got %s", evt.Type)
 	var payload map[string]any
 	_ = json.Unmarshal(mustJSON(evt.Payload), &payload)
-	tbFailIf(t, payload["chunk"] != "abcd", "unexpected coalesced chunk: %v", payload["chunk"])
+	tbFailIf(t, payload["chunk"] != "cdef", "unexpected coalesced trailing chunk: %v", payload["chunk"])
 	big := strings.Repeat("x", 600)
 	h.liveAppendText(lane, big)
 	select {
@@ -364,7 +369,7 @@ func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing
 			}
 		}
 	}
-	tbFailIf(t, len(chunkTexts) != 2 || chunkTexts[0] != "part1" || chunkTexts[1] != "\npart2", "expected coalesced turn1 chunks [part1, \\npart2], got %q", chunkTexts)
+	tbFailIf(t, len(chunkTexts) != 3 || chunkTexts[0] != "par" || chunkTexts[1] != "t1" || chunkTexts[2] != "\npart2", "expected leading-edge + coalesced turn1 chunks [par, t1, \\npart2], got %q", chunkTexts)
 	_ = drainEvents(ch, 150*time.Millisecond)
 	tbMust(t, tbDrop1(h.SendToTask(context.Background(), tk.ID, "second")))
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tk.ID)))

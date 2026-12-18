@@ -803,6 +803,12 @@ func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displa
 		watchDone, watchStopped, startedAt, wasConnected := make(chan struct{}), make(chan struct{}), time.Now(), b.isPeerConnected(peer)
 		go func() {
 			defer close(watchStopped)
+			var peerEvCh <-chan mesh.PeerStateEvent
+			if b.node != nil {
+				var unsub func()
+				peerEvCh, unsub = b.node.SubscribePeerEvents(16)
+				defer unsub()
+			}
 			ticker := time.NewTicker(meshVideoPeerWatchInterval)
 			defer ticker.Stop()
 			missed := 0
@@ -812,6 +818,17 @@ func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displa
 					return
 				case <-sctx.Done():
 					return
+				case ev := <-peerEvCh:
+					if ev.Peer != peer {
+						continue
+					}
+					switch ev.Kind {
+					case mesh.PeerEventConnected, mesh.PeerEventPathChanged:
+						wasConnected, missed = true, 0
+					case mesh.PeerEventDisconnected:
+						scancel()
+						return
+					}
 				case <-ticker.C:
 					if b.isPeerConnected(peer) {
 						wasConnected, missed = true, 0

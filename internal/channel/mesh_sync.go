@@ -654,19 +654,34 @@ func (s *HTTPServer) handleMeshSync(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, res)
 	} else {
-		targets := make(map[mesh.PeerID]string)
+		connectedTargets := make(map[mesh.PeerID]string)
 		for _, pid := range mn.ConnectedPeers() {
 			if !pid.IsZero() {
-				targets[pid] = ""
+				connectedTargets[pid] = ""
 			}
 		}
+		var offlineResults []MeshSyncPeerResult
+		seenOffline := make(map[mesh.PeerID]struct{})
 		for _, p := range s.configuredPeerHosts() {
-			if pid, ok := s.resolvePeerMeshID(ctx, p); ok && !pid.IsZero() {
-				targets[pid] = p.ID
+			pid, ok := s.resolveKnownPeerMeshID(p)
+			if !ok || pid.IsZero() {
+				continue
+			}
+			if _, online := connectedTargets[pid]; online {
+				connectedTargets[pid] = p.ID
+				continue
+			}
+			if _, dup := seenOffline[pid]; !dup {
+				seenOffline[pid] = struct{}{}
+				offlineResults = append(offlineResults, MeshSyncPeerResult{
+					PeerID: pid.String(),
+					HostID: strings.TrimSpace(p.ID),
+					Error:  "peer offline",
+				})
 			}
 		}
-		ordered := make([]mesh.PeerID, 0, len(targets))
-		for pid := range targets {
+		ordered := make([]mesh.PeerID, 0, len(connectedTargets))
+		for pid := range connectedTargets {
 			ordered = append(ordered, pid)
 		}
 		sort.Slice(ordered, func(i, j int) bool {
@@ -690,9 +705,15 @@ func (s *HTTPServer) handleMeshSync(w http.ResponseWriter, r *http.Request) {
 					errMu.Unlock()
 				}
 				results[idx] = res
-			}(i, pid, targets[pid])
+			}(i, pid, connectedTargets[pid])
 		}
 		wg.Wait()
+		if len(offlineResults) > 0 {
+			sort.Slice(offlineResults, func(i, j int) bool {
+				return offlineResults[i].PeerID < offlineResults[j].PeerID
+			})
+			results = append(results, offlineResults...)
+		}
 		s.recordMeshSyncSnapshot(results, firstErr)
 	}
 	var totalTasks, totalFiles int

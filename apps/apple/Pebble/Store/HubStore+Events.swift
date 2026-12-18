@@ -221,17 +221,25 @@ extension HubStore {
                          self.handleEvent(ev, url: url, tok: tok)
                      })
     }
-    func clearPendingStreamChunks() { turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil; pendingTurnChunks.removeAll(keepingCapacity: false); taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil; pendingTaskChunks.removeAll(keepingCapacity: false); syncMergedRefreshTask?.cancel(); syncMergedRefreshTask = nil }
+    func clearPendingStreamChunks() { turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil; lastTurnChunkFlushAt = 0; pendingTurnChunks.removeAll(keepingCapacity: false); taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil; lastTaskChunkFlushAt = 0; pendingTaskChunks.removeAll(keepingCapacity: false); syncMergedRefreshTask?.cancel(); syncMergedRefreshTask = nil }
     func flushPendingTurnChunks(for botId: String) {
-        guard let batch = pendingTurnChunks.removeValue(forKey: botId) else { return }; applyTurnChunkBatch(botId: botId, batch: batch); if pendingTurnChunks.isEmpty { turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil }
+        guard let batch = pendingTurnChunks.removeValue(forKey: botId) else { return }; lastTurnChunkFlushAt = Date().timeIntervalSinceReferenceDate; applyTurnChunkBatch(botId: botId, batch: batch); if pendingTurnChunks.isEmpty { turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil }
     }
     func flushAllPendingTurnChunks() {
-        turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil; guard !pendingTurnChunks.isEmpty else { return }; let batches = pendingTurnChunks; pendingTurnChunks.removeAll(keepingCapacity: true); for (bid, batch) in batches { applyTurnChunkBatch(botId: bid, batch: batch) }
+        turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil; guard !pendingTurnChunks.isEmpty else { return }; lastTurnChunkFlushAt = Date().timeIntervalSinceReferenceDate; let batches = pendingTurnChunks; pendingTurnChunks.removeAll(keepingCapacity: true); for (bid, batch) in batches { applyTurnChunkBatch(botId: bid, batch: batch) }
     }
     private func scheduleTurnChunkFlush() {
         guard turnChunkFlushTask == nil else { return }
+        let trailingWindow: TimeInterval = 0.008
+        let now = Date().timeIntervalSinceReferenceDate
+        let elapsed = now - lastTurnChunkFlushAt
+        if elapsed >= trailingWindow {
+            flushAllPendingTurnChunks()
+            return
+        }
+        let delayMs = max(1, Int(((trailingWindow - elapsed) * 1000).rounded(.up)))
         turnChunkFlushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(50)); guard let self, !Task.isCancelled else { return }; self.turnChunkFlushTask = nil; self.flushAllPendingTurnChunks()
+            try? await Task.sleep(for: .milliseconds(delayMs)); guard let self, !Task.isCancelled else { return }; self.turnChunkFlushTask = nil; self.flushAllPendingTurnChunks()
         }
     }
     private func applyTurnChunkBatch(botId bid: String, batch: PendingTurnChunkBatch) {
@@ -259,15 +267,23 @@ extension HubStore {
         let maxTaskStreamChars = 64 * 1024; setTaskStreamText(taskId, fastBoundedSuffixAppend(taskStreamText[taskId] ?? "", chunk: chunk, maxChars: maxTaskStreamChars))
     }
     private func flushPendingTaskChunks(for taskId: String) {
-        guard let chunk = pendingTaskChunks.removeValue(forKey: taskId), !chunk.isEmpty else { return }; appendBoundedTaskStream(taskId, chunk: chunk); if pendingTaskChunks.isEmpty { taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil }
+        guard let chunk = pendingTaskChunks.removeValue(forKey: taskId), !chunk.isEmpty else { return }; lastTaskChunkFlushAt = Date().timeIntervalSinceReferenceDate; appendBoundedTaskStream(taskId, chunk: chunk); if pendingTaskChunks.isEmpty { taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil }
     }
     private func flushAllPendingTaskChunks() {
-        taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil; guard !pendingTaskChunks.isEmpty else { return }; let pending = pendingTaskChunks; pendingTaskChunks.removeAll(keepingCapacity: true); for (taskId, chunk) in pending where !chunk.isEmpty { appendBoundedTaskStream(taskId, chunk: chunk) }
+        taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil; guard !pendingTaskChunks.isEmpty else { return }; lastTaskChunkFlushAt = Date().timeIntervalSinceReferenceDate; let pending = pendingTaskChunks; pendingTaskChunks.removeAll(keepingCapacity: true); for (taskId, chunk) in pending where !chunk.isEmpty { appendBoundedTaskStream(taskId, chunk: chunk) }
     }
     private func scheduleTaskChunkFlush() {
         guard taskChunkFlushTask == nil else { return }
+        let trailingWindow: TimeInterval = 0.008
+        let now = Date().timeIntervalSinceReferenceDate
+        let elapsed = now - lastTaskChunkFlushAt
+        if elapsed >= trailingWindow {
+            flushAllPendingTaskChunks()
+            return
+        }
+        let delayMs = max(1, Int(((trailingWindow - elapsed) * 1000).rounded(.up)))
         taskChunkFlushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(50)); guard let self, !Task.isCancelled else { return }; self.taskChunkFlushTask = nil; self.flushAllPendingTaskChunks()
+            try? await Task.sleep(for: .milliseconds(delayMs)); guard let self, !Task.isCancelled else { return }; self.taskChunkFlushTask = nil; self.flushAllPendingTaskChunks()
         }
     }
     private func scheduleSyncMergedRefresh(seq: Int) {

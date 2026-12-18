@@ -102,6 +102,7 @@ type botLane struct {
 	liveChunk                                                                                                                        []byte
 	liveChunkDirty                                                                                                                   bool
 	liveTimer                                                                                                                        *time.Timer
+	liveLastFlush                                                                                                                    time.Time
 	rotateMu                                                                                                                         sync.Mutex
 	pendingRotate                                                                                                                    bool
 	pendingHandoff                                                                                                                   string

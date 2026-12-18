@@ -8,6 +8,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/intranet"
+	"github.com/jarvisluk/pebble-kit/coalesce"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
@@ -100,9 +101,11 @@ type HTTPServer struct {
 	fastSyncTimer                                                                                      *time.Timer
 	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncFiles bool
 	fastSyncLastPortableDone                                                                           time.Time
+	fastSyncLastMsgDone                                                                                time.Time
 	fastSyncBotIDs                                                                                     map[string]struct{}
 	fastSyncMsgUIDs                                                                                    map[string]struct{}
 	fastSyncDebounceOverride                                                                           time.Duration
+	fastSyncDispatcher                                                                                 *coalesce.PeerDispatcher[string, fastPeerSyncTask]
 	fastSyncSentHashMu                                                                                 sync.Mutex
 	fastSyncLastSentHash                                                                               map[string]string
 	settingsTopoCacheMu                                                                                sync.Mutex
@@ -123,13 +126,12 @@ type HTTPServer struct {
 	reconnectSyncMu                                                               sync.Mutex
 	reconnectSyncInFlight                                                         map[string]bool
 	liveSyncMu                                          sync.Mutex
-	liveSyncTimer                                       *time.Timer
 	liveSyncHeartbeatTimer                              *time.Timer
-	liveSyncRunning, liveReaperRunning                  bool
-	liveSyncNeedReconcile                               bool
-	liveSyncQueue                                       []liveSyncEvent
+	liveReaperRunning                                   bool
 	liveSyncActiveBots                                  map[string]bool
 	liveSyncPeerBackoff                                 map[string]time.Time
+	liveSyncCoalescer                                   *coalesce.LeadingCoalescer[liveSyncPending]
+	liveSyncDispatcher                                  *coalesce.PeerDispatcher[string, livePeerPayload]
 	liveSyncDebounceOverride                            time.Duration
 	liveSyncHeartbeatOverride                           time.Duration
 	liveSyncReapOverride                                time.Duration

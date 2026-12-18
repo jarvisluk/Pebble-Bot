@@ -4,23 +4,92 @@ import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/coalesce"
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 const (
-	defaultFastPeerSyncDebounce     = 15 * time.Millisecond
+	defaultFastPeerSyncDebounce     = 6 * time.Millisecond
 	defaultPortableTrailingCooldown = 2 * time.Millisecond
 	fastPeerSyncTimeout             = 5 * time.Second
 	fastPeerSyncMaxConcurrency      = 8
+	fastPeerSyncBaseCooldown        = 2 * time.Second
+	fastPeerSyncMaxCooldown         = 20 * time.Second
+	fastPeerSyncFailureThreshold    = 2
 	inlineSyncedMsgLimit            = 20
 )
+
+type fastPeerSyncTask struct {
+	peer           config.SyncPeerConfig
+	doPortable     bool
+	doSettingsOnly bool
+	botIDs         []string
+	portableRaw    []byte
+	portableHash   string
+	portableKind   string
+	doMessages     bool
+	doEventLog     bool
+	doFiles        bool
+	msgUIDs        []string
+}
+
+func mergeFastPeerSyncTask(prev, next fastPeerSyncTask) fastPeerSyncTask {
+	out := prev
+	out.peer = next.peer
+	out.doMessages = prev.doMessages || next.doMessages
+	out.doEventLog = prev.doEventLog || next.doEventLog
+	out.doFiles = prev.doFiles || next.doFiles
+
+	// Latest portable snapshot supersedes previous pending portable payload.
+	if next.doPortable || next.doSettingsOnly || len(next.botIDs) > 0 {
+		out.doPortable = prev.doPortable || next.doPortable
+		out.doSettingsOnly = next.doSettingsOnly && !out.doPortable
+		out.botIDs = next.botIDs
+		out.portableRaw = next.portableRaw
+		out.portableHash = next.portableHash
+		out.portableKind = next.portableKind
+	}
+
+	if len(next.msgUIDs) > 0 {
+		seen := make(map[string]struct{}, len(prev.msgUIDs)+len(next.msgUIDs))
+		merged := make([]string, 0, len(prev.msgUIDs)+len(next.msgUIDs))
+		for _, id := range prev.msgUIDs {
+			if _, ok := seen[id]; !ok && len(merged) < 64 {
+				seen[id] = struct{}{}
+				merged = append(merged, id)
+			}
+		}
+		for _, id := range next.msgUIDs {
+			if _, ok := seen[id]; !ok && len(merged) < 64 {
+				seen[id] = struct{}{}
+				merged = append(merged, id)
+			}
+		}
+		out.msgUIDs = merged
+	}
+	return out
+}
+
+func (s *HTTPServer) ensureFastSyncDispatcherLocked() *coalesce.PeerDispatcher[string, fastPeerSyncTask] {
+	if s.fastSyncDispatcher == nil {
+		s.fastSyncDispatcher = coalesce.NewPeerDispatcher(coalesce.PeerDispatcherConfig[string, fastPeerSyncTask]{
+			Deliver:          s.deliverFastPeerSyncTask,
+			Merge:            mergeFastPeerSyncTask,
+			SendTimeout:      fastPeerSyncTimeout,
+			FailureThreshold: fastPeerSyncFailureThreshold,
+			BaseCooldown:     fastPeerSyncBaseCooldown,
+			MaxCooldown:      fastPeerSyncMaxCooldown,
+		})
+	}
+	return s.fastSyncDispatcher
+}
 
 func (s *HTTPServer) broadcastSyncedMessages(inserted, updated []state.ChatMessage, touchedBots []string, totalAffected int) bool {
 	if s == nil || s.hub == nil || totalAffected <= 0 {
@@ -48,6 +117,7 @@ func (s *HTTPServer) broadcastSyncedMessages(inserted, updated []state.ChatMessa
 	s.hub.BroadcastLocalSSE("sync_merged", "", payload)
 	return true
 }
+
 func (s *HTTPServer) stopFastPeerSync() {
 	if s == nil {
 		return
@@ -57,6 +127,8 @@ func (s *HTTPServer) stopFastPeerSync() {
 		s.fastSyncTimer.Stop()
 		s.fastSyncTimer = nil
 	}
+	d := s.fastSyncDispatcher
+	s.fastSyncDispatcher = nil
 	s.fastSyncPortable = false
 	s.fastSyncSettingsOnly = false
 	s.fastSyncMessages = false
@@ -65,13 +137,26 @@ func (s *HTTPServer) stopFastPeerSync() {
 	s.fastSyncBotIDs = nil
 	s.fastSyncMsgUIDs = nil
 	s.fastSyncMu.Unlock()
+
+	if d != nil {
+		d.Close()
+	}
 }
+
 func (s *HTTPServer) portableTrailingCooldown() time.Duration {
 	if s.fastSyncDebounceOverride > 0 && s.fastSyncDebounceOverride < defaultPortableTrailingCooldown {
 		return s.fastSyncDebounceOverride
 	}
 	return defaultPortableTrailingCooldown
 }
+
+func (s *HTTPServer) fastSyncTrailingCooldown() time.Duration {
+	if s != nil && s.fastSyncDebounceOverride > 0 {
+		return s.fastSyncDebounceOverride
+	}
+	return defaultFastPeerSyncDebounce
+}
+
 func (s *HTTPServer) hasSentPortableHash(peerKey, hash string) bool {
 	if s == nil || peerKey == "" || hash == "" {
 		return false
@@ -80,6 +165,7 @@ func (s *HTTPServer) hasSentPortableHash(peerKey, hash string) bool {
 	defer s.fastSyncSentHashMu.Unlock()
 	return s.fastSyncLastSentHash[peerKey] == hash
 }
+
 func (s *HTTPServer) recordSentPortableHash(peerKey, hash string) {
 	if s == nil || peerKey == "" || hash == "" {
 		return
@@ -91,12 +177,14 @@ func (s *HTTPServer) recordSentPortableHash(peerKey, hash string) {
 	s.fastSyncLastSentHash[peerKey] = hash
 	s.fastSyncSentHashMu.Unlock()
 }
+
 func (s *HTTPServer) invalidateManifestAndTriggerFileSync() {
 	if s == nil {
 		return
 	}
 	s.scheduleFastPeerSync("files", "")
 }
+
 func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 	if s == nil || s.hub == nil {
 		return
@@ -114,7 +202,8 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 		return
 	}
 	s.fastSyncMu.Lock()
-	isLeadingEligible := false
+	isLeadingPortable := false
+	isLeadingRealtime := false
 	switch kind {
 	case "settings":
 		if !s.fastSyncPortable {
@@ -126,7 +215,7 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 				s.fastSyncSettingsOnly = true
 			}
 		}
-		isLeadingEligible = true
+		isLeadingPortable = true
 	case "portable":
 		if msgID == "settings" {
 			if !s.fastSyncPortable {
@@ -156,9 +245,10 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 			s.fastSyncSettingsOnly = false
 			s.fastSyncBotIDs = nil
 		}
-		isLeadingEligible = true
+		isLeadingPortable = true
 	case "eventlog":
 		s.fastSyncEventLog = true
+		isLeadingRealtime = true
 	case "files":
 		s.fastSyncFiles = true
 	case "messages":
@@ -170,6 +260,7 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 				s.fastSyncMsgUIDs[msgID] = struct{}{}
 			}
 		}
+		isLeadingRealtime = true
 	default:
 		s.fastSyncMu.Unlock()
 		return
@@ -178,10 +269,20 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 		s.fastSyncMu.Unlock()
 		return
 	}
-	if isLeadingEligible {
-		cooldown := s.portableTrailingCooldown()
-		sinceLast := time.Since(s.fastSyncLastPortableDone)
-		if s.fastSyncLastPortableDone.IsZero() || sinceLast >= cooldown {
+	if isLeadingPortable || isLeadingRealtime {
+		var (
+			cooldown time.Duration
+			lastDone time.Time
+		)
+		if isLeadingPortable {
+			cooldown = s.portableTrailingCooldown()
+			lastDone = s.fastSyncLastPortableDone
+		} else {
+			cooldown = s.fastSyncTrailingCooldown()
+			lastDone = s.fastSyncLastMsgDone
+		}
+		sinceLast := time.Since(lastDone)
+		if lastDone.IsZero() || sinceLast >= cooldown {
 			// Leading-edge 0ms immediate dispatch!
 			if s.fastSyncTimer != nil {
 				s.fastSyncTimer.Stop()
@@ -210,15 +311,13 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 		s.fastSyncMu.Unlock()
 		return
 	}
-	debounce := s.fastSyncDebounceOverride
-	if debounce <= 0 {
-		debounce = defaultFastPeerSyncDebounce
-	}
+	debounce := s.fastSyncTrailingCooldown()
 	s.fastSyncTimer = time.AfterFunc(debounce, func() {
 		s.startFastPeerSyncWorker()
 	})
 	s.fastSyncMu.Unlock()
 }
+
 func (s *HTTPServer) startFastPeerSyncWorker() {
 	if s == nil {
 		return
@@ -234,6 +333,7 @@ func (s *HTTPServer) startFastPeerSyncWorker() {
 	s.fastSyncMu.Unlock()
 	go s.runFastPeerSyncWorkerLoop(ctx)
 }
+
 func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 	defer func() {
 		s.fastSyncMu.Lock()
@@ -245,10 +345,7 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 			if hasPortable {
 				wait = s.portableTrailingCooldown()
 			} else {
-				wait = s.fastSyncDebounceOverride
-				if wait <= 0 {
-					wait = defaultFastPeerSyncDebounce
-				}
+				wait = s.fastSyncTrailingCooldown()
 			}
 			s.fastSyncTimer = time.AfterFunc(wait, func() {
 				s.startFastPeerSyncWorker()
@@ -293,20 +390,25 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 			return
 		}
 		s.runFastPeerSyncBatch(ctx, doPortable, doSettingsOnly, botIDs, doMessages, doEventLog, doFiles, msgUIDs)
+		now := time.Now()
+		s.fastSyncMu.Lock()
 		if doPortable || doSettingsOnly || len(botIDs) > 0 {
-			s.fastSyncMu.Lock()
-			s.fastSyncLastPortableDone = time.Now()
-			// If more portable/settings mutations arrived while we were pushing,
-			// yield to the short trailing cooldown timer to coalesce burst writes.
-			morePortable := s.fastSyncPortable || s.fastSyncSettingsOnly || len(s.fastSyncBotIDs) > 0
-			moreOther := s.fastSyncMessages || s.fastSyncEventLog || s.fastSyncFiles
-			s.fastSyncMu.Unlock()
-			if morePortable && !moreOther {
-				return
-			}
+			s.fastSyncLastPortableDone = now
+		}
+		if doMessages || doEventLog {
+			s.fastSyncLastMsgDone = now
+		}
+		morePortable := s.fastSyncPortable || s.fastSyncSettingsOnly || len(s.fastSyncBotIDs) > 0
+		moreMsg := s.fastSyncMessages || s.fastSyncEventLog
+		moreFiles := s.fastSyncFiles
+		s.fastSyncMu.Unlock()
+		if (morePortable || moreMsg) && !moreFiles {
+			// Yield to short trailing cooldown timer to coalesce burst writes.
+			return
 		}
 	}
 }
+
 func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSettingsOnly bool, botIDs []string, doMessages, doEventLog, doFiles bool, msgUIDs []string) {
 	if s == nil || s.hub == nil || ctx.Err() != nil {
 		return
@@ -358,8 +460,10 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 		}
 	}
 
-	sem := make(chan struct{}, fastPeerSyncMaxConcurrency)
-	var wg sync.WaitGroup
+	s.fastSyncMu.Lock()
+	dispatcher := s.ensureFastSyncDispatcherLocked()
+	s.fastSyncMu.Unlock()
+
 	for _, p := range peers {
 		if ctx.Err() != nil {
 			break
@@ -367,56 +471,86 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 		if obs, ok := obsSnap[p.ID]; ok && obs.Incompatible {
 			continue
 		}
-		peer := p
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer func() {
-				<-sem
-				wg.Done()
-			}()
-			pctx, cancel := context.WithTimeout(ctx, fastPeerSyncTimeout)
-			defer cancel()
-			meshSynced := false
-			if (doMessages || doEventLog) && s.hub.MeshSync() != nil {
-				if pid, ok := s.resolveKnownPeerMeshID(peer); ok {
-					if _, err := s.syncPeerViaMesh(pctx, peer.ID, pid); err == nil {
-						meshSynced = true
-					}
-				}
-			}
-			peerHashKey := ""
-			needPortablePush := (doPortable || doSettingsOnly || len(botIDs) > 0) && len(portableRaw) > 0
-			if needPortablePush && portableHash != "" {
-				peerHashKey = strings.ToLower(strings.TrimSpace(peer.ID)) + "|" + portableKind
-				if s.hasSentPortableHash(peerHashKey, portableHash) {
-					needPortablePush = false
-				}
-			}
-			if needHTTP := needPortablePush || doFiles || (doMessages && !meshSynced); !needHTTP {
-				return
-			}
-			cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, peer, fastPeerSyncTimeout)
-			if err != nil {
-				return
-			}
-			defer cleanup()
-			if doFiles {
-				_, _ = svc.PushToPeer(pctx, cli, base, tok)
-				return
-			}
-			if needPortablePush {
-				if _, perr := svc.PushPortableBytesToPeer(pctx, cli, base, tok, portableRaw); perr == nil && peerHashKey != "" && portableHash != "" {
-					s.recordSentPortableHash(peerHashKey, portableHash)
-				}
-			}
-			if doMessages && !meshSynced {
-				_, _ = svc.PushDeltaToPeer(pctx, cli, base, tok, peer.ID, msgUIDs)
-			}
-		}()
+		dispatcher.Dispatch(p.ID, fastPeerSyncTask{
+			peer:           p,
+			doPortable:     doPortable,
+			doSettingsOnly: doSettingsOnly,
+			botIDs:         botIDs,
+			portableRaw:    portableRaw,
+			portableHash:   portableHash,
+			portableKind:   portableKind,
+			doMessages:     doMessages,
+			doEventLog:     doEventLog,
+			doFiles:        doFiles,
+			msgUIDs:        msgUIDs,
+		})
 	}
-	wg.Wait()
 }
+
+func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, task fastPeerSyncTask) error {
+	if s == nil || s.hub == nil {
+		return nil
+	}
+	if s.serverBaseContext().Err() != nil {
+		return context.Canceled
+	}
+	peer := task.peer
+	mn := s.hub.MeshNode()
+
+	// Fast-fail offline mesh peers immediately (0ms) instead of blocking on dial timeout.
+	// When the peer reconnects on mesh, onMeshPeerConnected triggers triggerPeerReconnectSync.
+	peerMeshID, hasMeshID := s.resolveKnownPeerMeshID(peer)
+	meshConnected := hasMeshID && s.isMeshPeerConnected(mn, peerMeshID)
+	if mn != nil && hasMeshID && !meshConnected && isMeshPeerURL(peer.URL) {
+		return nil
+	}
+
+	svc := s.syncService()
+	meshSynced := false
+	if (task.doMessages || task.doEventLog) && s.hub.MeshSync() != nil && hasMeshID {
+		if mn == nil || meshConnected {
+			if _, err := s.syncPeerViaMesh(pctx, peer.ID, peerMeshID); err == nil {
+				meshSynced = true
+			}
+		}
+	}
+
+	peerHashKey := ""
+	needPortablePush := (task.doPortable || task.doSettingsOnly || len(task.botIDs) > 0) && len(task.portableRaw) > 0
+	if needPortablePush && task.portableHash != "" {
+		peerHashKey = strings.ToLower(strings.TrimSpace(peer.ID)) + "|" + task.portableKind
+		if s.hasSentPortableHash(peerHashKey, task.portableHash) {
+			needPortablePush = false
+		}
+	}
+	if needHTTP := needPortablePush || task.doFiles || (task.doMessages && !meshSynced); !needHTTP {
+		return nil
+	}
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, peer, fastPeerSyncTimeout)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if task.doFiles {
+		_, err = svc.PushToPeer(pctx, cli, base, tok)
+		return err
+	}
+	var pushErr error
+	if needPortablePush {
+		if _, perr := svc.PushPortableBytesToPeer(pctx, cli, base, tok, task.portableRaw); perr == nil && peerHashKey != "" && task.portableHash != "" {
+			s.recordSentPortableHash(peerHashKey, task.portableHash)
+		} else if perr != nil {
+			pushErr = perr
+		}
+	}
+	if task.doMessages && !meshSynced {
+		if _, merr := svc.PushDeltaToPeer(pctx, cli, base, tok, peer.ID, task.msgUIDs); merr != nil && pushErr == nil {
+			pushErr = merr
+		}
+	}
+	return pushErr
+}
+
 func (s *HTTPServer) onPassiveMeshEventSync(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 	if s == nil || s.hub == nil || stats.Received <= 0 {
 		return
@@ -439,6 +573,7 @@ func (s *HTTPServer) onPassiveMeshEventSync(peer mesh.PeerID, stats eventlog.Rec
 		_, _ = s.replayMeshEventLog(rctx, peer, stats)
 	}()
 }
+
 func (s *HTTPServer) resolveKnownPeerMeshID(p config.SyncPeerConfig) (mesh.PeerID, bool) {
 	if s == nil {
 		return mesh.ZeroPeerID, false
@@ -474,6 +609,7 @@ func (s *HTTPServer) resolveKnownPeerMeshID(p config.SyncPeerConfig) (mesh.PeerI
 	}
 	return mesh.ZeroPeerID, false
 }
+
 func (s *HTTPServer) triggerPeerReconnectSync(peer config.SyncPeerConfig) {
 	if s == nil || s.hub == nil || strings.TrimSpace(peer.ID) == "" {
 		return
@@ -485,6 +621,7 @@ func (s *HTTPServer) triggerPeerReconnectSync(peer config.SyncPeerConfig) {
 	if ctx.Err() != nil {
 		return
 	}
+	s.resetSyncPeerDispatchers(peer.ID)
 	key := strings.ToLower(strings.TrimSpace(peer.ID))
 	s.reconnectSyncMu.Lock()
 	if s.reconnectSyncInFlight == nil {

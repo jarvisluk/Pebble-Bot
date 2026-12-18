@@ -662,18 +662,25 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	tbFailIf(t, !sawUpLeft || !sawKeyupMeta, "blur did not release held button/modifier: upLeft=%v keyupMeta=%v", sawUpLeft, sawKeyupMeta)
+	readAckByID := func(id uint64, label string) V2InputAckMsg {
+		t.Helper()
+		for {
+			_, raw, err := conn.Read(ctx)
+			tbFailIf(t, err != nil, "read %s ack: %v", label, err)
+			var a V2InputAckMsg
+			if json.Unmarshal(raw, &a) == nil && a.Type == "input_ack" && a.ID == id {
+				return a
+			}
+		}
+	}
 	injectMode.Store(1)
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":201,"event":{"kind":"key","key":"a"}}`))
-	_, rawAck, err := conn.Read(ctx)
-	tbFailIf(t, err != nil, "read accessibility_denied ack: %v", err)
-	var ackErr V2InputAckMsg
-	tbFailIf(t, json.Unmarshal(rawAck, &ackErr) != nil || ackErr.ID != 201 || ackErr.OK || ackErr.Code != ErrCodeAccessibilityDenied, "expected accessibility_denied ack, got %s", string(rawAck))
+	ackErr := readAckByID(201, "accessibility_denied")
+	tbFailIf(t, ackErr.OK || ackErr.Code != ErrCodeAccessibilityDenied, "expected accessibility_denied ack, got %+v", ackErr)
 	injectMode.Store(2)
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":202,"event":{"kind":"key","key":"b"}}`))
-	_, rawAck, err = conn.Read(ctx)
-	tbFailIf(t, err != nil, "read input_disabled ack: %v", err)
-	ackErr = V2InputAckMsg{}
-	tbFailIf(t, json.Unmarshal(rawAck, &ackErr) != nil || ackErr.ID != 202 || ackErr.OK || ackErr.Code != ErrCodeInputDisabled, "expected input_disabled ack, got %s", string(rawAck))
+	ackErr = readAckByID(202, "input_disabled")
+	tbFailIf(t, ackErr.OK || ackErr.Code != ErrCodeInputDisabled, "expected input_disabled ack, got %+v", ackErr)
 	injectMode.Store(0)
 	gate2 := make(chan struct{})
 	inMu.Lock()
@@ -1180,10 +1187,19 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	}
 	srv.desktopCoord().ReleaseControl("local", "client-a")
 	tbMustf(t, otherConn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":31,"event":{"kind":"key","key":"z"}}`)), "client-b post-release write: %v")
-	_, rawAck, err := otherConn.Read(ctx)
-	tbFailIf(t, err != nil, "client-b post-release read: %v", err)
 	var postAck V2InputAckMsg
-	tbFailIf(t, json.Unmarshal(rawAck, &postAck) != nil || !postAck.OK || postAck.ID != 31, "expected client-b ok=true after release, got %s", string(rawAck))
+	for {
+		_, rawAck, err := otherConn.Read(ctx)
+		tbFailIf(t, err != nil, "client-b post-release read: %v", err)
+		var env struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(rawAck, &env) == nil && env.Type != "input_ack" {
+			continue
+		}
+		tbFailIf(t, json.Unmarshal(rawAck, &postAck) != nil || !postAck.OK || postAck.ID != 31, "expected client-b ok=true after release, got %s", string(rawAck))
+		break
+	}
 }
 
 type asyncHTTPDesktopHarness struct {

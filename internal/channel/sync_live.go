@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -11,19 +12,24 @@ import (
 	"time"
 
 	"bot-hub/internal/cluster"
+	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
+	"bot-hub/internal/tunnel"
+	"github.com/jarvisluk/pebble-kit/coalesce"
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 const (
-	defaultLiveSyncDebounce     = 25 * time.Millisecond
+	defaultLiveSyncDebounce     = 6 * time.Millisecond
 	defaultLiveSyncHeartbeat    = 5 * time.Second
 	defaultLiveSyncReapInterval = 3 * time.Second
 	liveSyncPushTimeout         = 2500 * time.Millisecond
-	liveSyncPeerFailCooldown    = 5 * time.Second
+	liveSyncPeerBaseCooldown    = 2 * time.Second
+	liveSyncPeerMaxCooldown     = 15 * time.Second
+	liveSyncFailureThreshold    = 2
 	liveSyncMaxQueuedEvents     = 128
-	liveSyncMaxConcurrency      = 8
 )
 
 type liveSyncEvent struct {
@@ -39,6 +45,17 @@ type liveSyncBatch struct {
 	ActiveStates []hub.RemoteBotLiveState `json:"activeStates,omitempty"`
 	ActiveTasks  []state.BotTask          `json:"activeTasks,omitempty"`
 	Reconcile    bool                     `json:"reconcile,omitempty"`
+}
+
+type liveSyncPending struct {
+	events    []liveSyncEvent
+	reconcile bool
+}
+
+type livePeerPayload struct {
+	peer  config.SyncPeerConfig
+	batch liveSyncBatch
+	body  []byte // pre-marshaled JSON for the unmerged fast path
 }
 
 func (s *HTTPServer) liveSyncDebounce() time.Duration {
@@ -62,24 +79,144 @@ func (s *HTTPServer) liveSyncReapInterval() time.Duration {
 	return defaultLiveSyncReapInterval
 }
 
+func isMeshPeerURL(rawURL string) bool {
+	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(rawURL))
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(cleanURL)), "mesh://")
+}
+
+func (s *HTTPServer) isMeshPeerConnected(mn *mesh.Node, pid mesh.PeerID) bool {
+	return mn != nil && !pid.IsZero() && mn.PeerRemoteAddr(pid) != nil
+}
+
+func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent {
+	if ev.Type == "bot_status" && ev.BotID != "" {
+		var nextState hub.RemoteBotLiveState
+		if json.Unmarshal(ev.Payload, &nextState) == nil {
+			nextActive := nextState.IsActive()
+			for i := len(dst) - 1; i >= 0; i-- {
+				if dst[i].BotID != ev.BotID {
+					continue
+				}
+				if dst[i].Type == "bot_status" {
+					var prev hub.RemoteBotLiveState
+					if json.Unmarshal(dst[i].Payload, &prev) == nil && prev.IsActive() == nextActive {
+						dst[i] = ev
+						return dst
+					}
+				}
+				break
+			}
+		}
+	}
+	if len(dst) >= liveSyncMaxQueuedEvents {
+		dropIdx := -1
+		for i, q := range dst {
+			if q.Type == "turn_chunk" || q.Type == "task_chunk" {
+				dropIdx = i
+				break
+			}
+		}
+		if dropIdx >= 0 {
+			dst = append(dst[:dropIdx], dst[dropIdx+1:]...)
+		} else {
+			dst = dst[1:]
+		}
+	}
+	return append(dst, ev)
+}
+
+func mergeLiveSyncPending(prev, next liveSyncPending) liveSyncPending {
+	merged := liveSyncPending{
+		events:    prev.events,
+		reconcile: prev.reconcile || next.reconcile,
+	}
+	for _, ev := range next.events {
+		merged.events = appendLiveSyncEvent(merged.events, ev)
+	}
+	return merged
+}
+
+func mergeLivePeerPayload(prev, next livePeerPayload) livePeerPayload {
+	mergedEvents := prev.batch.Events
+	for _, ev := range next.batch.Events {
+		mergedEvents = appendLiveSyncEvent(mergedEvents, ev)
+	}
+	batch := next.batch
+	batch.Events = mergedEvents
+	if prev.batch.Reconcile && !next.batch.Reconcile {
+		batch.Reconcile = true
+		batch.ActiveStates = prev.batch.ActiveStates
+		batch.ActiveTasks = prev.batch.ActiveTasks
+	}
+	return livePeerPayload{
+		peer:  next.peer,
+		batch: batch,
+		body:  nil, // re-marshal merged batch on deliver
+	}
+}
+
+func (s *HTTPServer) ensureLiveSyncPrimitivesLocked() (*coalesce.LeadingCoalescer[liveSyncPending], *coalesce.PeerDispatcher[string, livePeerPayload]) {
+	if s.liveSyncDispatcher == nil {
+		s.liveSyncDispatcher = coalesce.NewPeerDispatcher(coalesce.PeerDispatcherConfig[string, livePeerPayload]{
+			Deliver:          s.deliverLivePeerPayload,
+			Merge:            mergeLivePeerPayload,
+			SendTimeout:      liveSyncPushTimeout,
+			FailureThreshold: liveSyncFailureThreshold,
+			BaseCooldown:     liveSyncPeerBaseCooldown,
+			MaxCooldown:      liveSyncPeerMaxCooldown,
+		})
+	}
+	if s.liveSyncCoalescer == nil {
+		s.liveSyncCoalescer = coalesce.NewLeadingCoalescer(
+			s.liveSyncDebounce(),
+			mergeLiveSyncPending,
+			s.emitLiveSyncPending,
+		)
+	}
+	return s.liveSyncCoalescer, s.liveSyncDispatcher
+}
+
+func (s *HTTPServer) resetSyncPeerDispatchers(peerID string) {
+	if s == nil || strings.TrimSpace(peerID) == "" {
+		return
+	}
+	s.liveSyncMu.Lock()
+	ld := s.liveSyncDispatcher
+	s.liveSyncMu.Unlock()
+	if ld != nil {
+		ld.ResetPeer(peerID)
+	}
+	s.fastSyncMu.Lock()
+	fd := s.fastSyncDispatcher
+	s.fastSyncMu.Unlock()
+	if fd != nil {
+		fd.ResetPeer(peerID)
+	}
+}
+
 func (s *HTTPServer) stopLivePeerSync() {
 	if s == nil {
 		return
 	}
 	s.liveSyncMu.Lock()
-	if s.liveSyncTimer != nil {
-		s.liveSyncTimer.Stop()
-		s.liveSyncTimer = nil
-	}
 	if s.liveSyncHeartbeatTimer != nil {
 		s.liveSyncHeartbeatTimer.Stop()
 		s.liveSyncHeartbeatTimer = nil
 	}
-	s.liveSyncQueue = nil
+	c := s.liveSyncCoalescer
+	d := s.liveSyncDispatcher
+	s.liveSyncCoalescer = nil
+	s.liveSyncDispatcher = nil
 	s.liveSyncActiveBots = nil
-	s.liveSyncNeedReconcile = false
 	s.liveSyncPeerBackoff = nil
 	s.liveSyncMu.Unlock()
+
+	if c != nil {
+		c.Close()
+	}
+	if d != nil {
+		d.Close()
+	}
 }
 
 func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
@@ -166,48 +303,13 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 		}
 	}
 
-	replaced := false
-	if isBotStatus {
-		for i := len(s.liveSyncQueue) - 1; i >= 0; i-- {
-			if s.liveSyncQueue[i].BotID != botID {
-				continue
-			}
-			if s.liveSyncQueue[i].Type == "bot_status" {
-				var prev hub.RemoteBotLiveState
-				if json.Unmarshal(s.liveSyncQueue[i].Payload, &prev) == nil && prev.IsActive() == botActive {
-					s.liveSyncQueue[i] = ev
-					replaced = true
-				}
-			}
-			break
-		}
-	}
-	if !replaced {
-		if len(s.liveSyncQueue) >= liveSyncMaxQueuedEvents {
-			dropIdx := -1
-			for i, q := range s.liveSyncQueue {
-				if q.Type == "turn_chunk" || q.Type == "task_chunk" {
-					dropIdx = i
-					break
-				}
-			}
-			if dropIdx >= 0 {
-				s.liveSyncQueue = append(s.liveSyncQueue[:dropIdx], s.liveSyncQueue[dropIdx+1:]...)
-			} else {
-				s.liveSyncQueue = s.liveSyncQueue[1:]
-			}
-		}
-		s.liveSyncQueue = append(s.liveSyncQueue, ev)
-	}
-
 	if scheduleBeat && s.liveSyncHeartbeatTimer == nil {
 		s.liveSyncHeartbeatTimer = time.AfterFunc(s.liveSyncHeartbeat(), s.onLiveSyncHeartbeat)
 	}
-
-	if !s.liveSyncRunning && s.liveSyncTimer == nil {
-		s.liveSyncTimer = time.AfterFunc(s.liveSyncDebounce(), s.startLiveSyncWorker)
-	}
+	c, _ := s.ensureLiveSyncPrimitivesLocked()
 	s.liveSyncMu.Unlock()
+
+	c.Push(liveSyncPending{events: []liveSyncEvent{ev}})
 }
 
 func (s *HTTPServer) onLiveSyncHeartbeat() {
@@ -220,89 +322,53 @@ func (s *HTTPServer) onLiveSyncHeartbeat() {
 	}
 	s.liveSyncMu.Lock()
 	s.liveSyncHeartbeatTimer = nil
-	s.liveSyncNeedReconcile = true
-	if !s.liveSyncRunning && s.liveSyncTimer == nil {
-		s.liveSyncTimer = time.AfterFunc(0, s.startLiveSyncWorker)
-	}
+	c, _ := s.ensureLiveSyncPrimitivesLocked()
 	s.liveSyncMu.Unlock()
+
+	c.Push(liveSyncPending{reconcile: true})
 }
 
-func (s *HTTPServer) startLiveSyncWorker() {
-	if s == nil {
+func (s *HTTPServer) emitLiveSyncPending(p liveSyncPending) {
+	if s == nil || s.hub == nil {
 		return
 	}
 	ctx := s.serverBaseContext()
-	s.liveSyncMu.Lock()
-	s.liveSyncTimer = nil
-	if ctx.Err() != nil || s.liveSyncRunning || (len(s.liveSyncQueue) == 0 && !s.liveSyncNeedReconcile) {
-		s.liveSyncMu.Unlock()
+	if ctx.Err() != nil || (len(p.events) == 0 && !p.reconcile) {
 		return
 	}
-	s.liveSyncRunning = true
-	s.bgWG.Add(1)
-	s.liveSyncMu.Unlock()
 
-	go func() {
-		defer func() {
-			s.liveSyncMu.Lock()
-			s.liveSyncRunning = false
-			hasMore := ctx.Err() == nil && (len(s.liveSyncQueue) > 0 || s.liveSyncNeedReconcile)
-			if hasMore && s.liveSyncTimer == nil {
-				s.liveSyncTimer = time.AfterFunc(s.liveSyncDebounce(), s.startLiveSyncWorker)
+	batch := liveSyncBatch{
+		OriginHost: s.selfHostID(),
+		SentAt:     time.Now().UnixMilli(),
+		Events:     p.events,
+	}
+	if p.reconcile {
+		activeBots := s.hub.SnapshotActiveLocalLiveStates()
+		activeTasks := s.hub.SnapshotActiveLocalLiveTasks()
+		batch.Reconcile = true
+		batch.ActiveStates = activeBots
+		batch.ActiveTasks = activeTasks
+
+		s.liveSyncMu.Lock()
+		if len(activeBots) > 0 || len(activeTasks) > 0 {
+			if s.liveSyncActiveBots == nil {
+				s.liveSyncActiveBots = make(map[string]bool, len(activeBots))
+			} else {
+				clear(s.liveSyncActiveBots)
 			}
-			s.liveSyncMu.Unlock()
-			s.bgWG.Done()
-		}()
-
-		for {
-			if ctx.Err() != nil {
-				return
+			for _, st := range activeBots {
+				s.liveSyncActiveBots[st.BotID] = true
 			}
-			s.liveSyncMu.Lock()
-			events := s.liveSyncQueue
-			reconcile := s.liveSyncNeedReconcile
-			s.liveSyncQueue = nil
-			s.liveSyncNeedReconcile = false
-			s.liveSyncMu.Unlock()
-
-			if len(events) == 0 && !reconcile {
-				return
+			if ctx.Err() == nil && s.liveSyncHeartbeatTimer == nil {
+				s.liveSyncHeartbeatTimer = time.AfterFunc(s.liveSyncHeartbeat(), s.onLiveSyncHeartbeat)
 			}
-
-			batch := liveSyncBatch{
-				OriginHost: s.selfHostID(),
-				SentAt:     time.Now().UnixMilli(),
-				Events:     events,
-			}
-			if reconcile && s.hub != nil {
-				activeBots := s.hub.SnapshotActiveLocalLiveStates()
-				activeTasks := s.hub.SnapshotActiveLocalLiveTasks()
-				batch.Reconcile = true
-				batch.ActiveStates = activeBots
-				batch.ActiveTasks = activeTasks
-
-				s.liveSyncMu.Lock()
-				if len(activeBots) > 0 || len(activeTasks) > 0 {
-					if s.liveSyncActiveBots == nil {
-						s.liveSyncActiveBots = make(map[string]bool, len(activeBots))
-					} else {
-						clear(s.liveSyncActiveBots)
-					}
-					for _, st := range activeBots {
-						s.liveSyncActiveBots[st.BotID] = true
-					}
-					if ctx.Err() == nil && s.liveSyncHeartbeatTimer == nil {
-						s.liveSyncHeartbeatTimer = time.AfterFunc(s.liveSyncHeartbeat(), s.onLiveSyncHeartbeat)
-					}
-				} else {
-					clear(s.liveSyncActiveBots)
-				}
-				s.liveSyncMu.Unlock()
-			}
-
-			s.pushLiveSyncBatch(ctx, batch)
+		} else {
+			clear(s.liveSyncActiveBots)
 		}
-	}()
+		s.liveSyncMu.Unlock()
+	}
+
+	s.pushLiveSyncBatch(ctx, batch)
 }
 
 func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch) {
@@ -329,10 +395,11 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 	}
 	s.fleetObsMu.Unlock()
 
-	now := time.Now()
-	sem := make(chan struct{}, liveSyncMaxConcurrency)
-	var wg sync.WaitGroup
+	s.liveSyncMu.Lock()
+	_, dispatcher := s.ensureLiveSyncPrimitivesLocked()
+	s.liveSyncMu.Unlock()
 
+	now := time.Now()
 	for _, p := range peers {
 		if ctx.Err() != nil {
 			break
@@ -343,48 +410,15 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 		if !batch.Reconcile && s.isLiveSyncPeerBackedOff(p.ID, now) {
 			continue
 		}
-		peer := p
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer func() {
-				<-sem
-				wg.Done()
-			}()
-			pctx, cancel := context.WithTimeout(ctx, liveSyncPushTimeout)
-			defer cancel()
-			cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, peer, liveSyncPushTimeout)
-			if err != nil {
-				s.markLiveSyncPeerFailed(peer.ID)
-				return
-			}
-			defer cleanup()
-			req, err := http.NewRequestWithContext(pctx, http.MethodPost, base+"/api/sync/live", bytes.NewReader(body))
-			if err != nil {
-				return
-			}
-			req.Header.Set("Content-Type", "application/json")
-			if tok != "" {
-				req.Header.Set("Authorization", "Bearer "+tok)
-			}
-			if v := strings.TrimSpace(protocol.AppVersion); v != "" {
-				req.Header.Set(protocol.HeaderVersion, v)
-			}
-			resp, err := cli.Do(req)
-			if err != nil {
-				s.markLiveSyncPeerFailed(peer.ID)
-				return
-			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				s.clearLiveSyncPeerBackoff(peer.ID)
-			} else if resp.StatusCode >= 500 || resp.StatusCode == http.StatusNotFound {
-				s.markLiveSyncPeerFailed(peer.ID)
-			}
-		}()
+		if batch.Reconcile {
+			dispatcher.ResetPeer(p.ID)
+		}
+		dispatcher.Dispatch(p.ID, livePeerPayload{
+			peer:  p,
+			batch: batch,
+			body:  body,
+		})
 	}
-	wg.Wait()
 }
 
 func (s *HTTPServer) isLiveSyncPeerBackedOff(peerID string, now time.Time) bool {
@@ -399,7 +433,7 @@ func (s *HTTPServer) markLiveSyncPeerFailed(peerID string) {
 	if s.liveSyncPeerBackoff == nil {
 		s.liveSyncPeerBackoff = make(map[string]time.Time)
 	}
-	s.liveSyncPeerBackoff[peerID] = time.Now().Add(liveSyncPeerFailCooldown)
+	s.liveSyncPeerBackoff[peerID] = time.Now().Add(liveSyncPeerBaseCooldown)
 	s.liveSyncMu.Unlock()
 }
 
@@ -407,6 +441,58 @@ func (s *HTTPServer) clearLiveSyncPeerBackoff(peerID string) {
 	s.liveSyncMu.Lock()
 	delete(s.liveSyncPeerBackoff, peerID)
 	s.liveSyncMu.Unlock()
+}
+
+func (s *HTTPServer) deliverLivePeerPayload(pctx context.Context, _ string, payload livePeerPayload) error {
+	if s == nil || s.hub == nil {
+		return nil
+	}
+	if s.serverBaseContext().Err() != nil {
+		return context.Canceled
+	}
+	peer := payload.peer
+	if isMeshPeerURL(peer.URL) {
+		if mn := s.hub.MeshNode(); mn != nil {
+			if pid, ok := s.resolveKnownPeerMeshID(peer); ok && !s.isMeshPeerConnected(mn, pid) {
+				return nil
+			}
+		}
+	}
+	body := payload.body
+	if len(body) == 0 {
+		var err error
+		body, err = json.Marshal(payload.batch)
+		if err != nil {
+			return nil
+		}
+	}
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, peer, liveSyncPushTimeout)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	req, err := http.NewRequestWithContext(pctx, http.MethodPost, base+"/api/sync/live", bytes.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if v := strings.TrimSpace(protocol.AppVersion); v != "" {
+		req.Header.Set(protocol.HeaderVersion, v)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("live sync status %d", resp.StatusCode)
+	}
+	s.clearLiveSyncPeerBackoff(peer.ID)
+	return nil
 }
 
 func (s *HTTPServer) ensureRemoteLiveReaper() {
