@@ -857,16 +857,14 @@ func (s *HTTPServer) scheduleManifestPrewarm() {
 				if snap, err := svc.BuildManifestSnapshotCoalesced(curCfg.ProjectRoot, s.hub.Store(), true); err == nil && snap != nil {
 					if gz, ok := snap.GzipJSONBytes(); ok && len(gz) > 0 {
 						lenStr := strconv.Itoa(len(gz))
-						st.mu.Lock()
-						if st.cachedSnap != snap {
-							st.cachedSnap = snap
-							st.rawBytes = nil
-							st.rawLenStr = ""
+						slot := st.slot(true)
+						cur := slot.Load()
+						next := &manifestHTTPPayload{snap: snap, gzBytes: gz, gzLenStr: lenStr}
+						if cur != nil && cur.snap == snap {
+							next.rawBytes = cur.rawBytes
+							next.rawLenStr = cur.rawLenStr
 						}
-						st.gzBytes = gz
-						st.gzLenStr = lenStr
-						st.gzPrewarmed = true
-						st.mu.Unlock()
+						slot.Store(next)
 					}
 				}
 			}
