@@ -2,6 +2,7 @@ package state
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"database/sql"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -1618,26 +1620,55 @@ func decodeStageJSON(raw string) *StageRef {
 func decodeCardJSON(raw string) *ChatCard {
 	return decodeJSONPtr(raw, func(c *ChatCard) bool { return strings.TrimSpace(c.Title) != "" })
 }
+type pooledStageJSONEncoder struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var stageJSONEncPool = sync.Pool{
+	New: func() any {
+		p := &pooledStageJSONEncoder{}
+		p.buf.Grow(512)
+		p.enc = json.NewEncoder(&p.buf)
+		return p
+	},
+}
+
 func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" {
 		return nil
 	}
-	b, err := json.Marshal(ref)
-	if err != nil {
+	p := stageJSONEncPool.Get().(*pooledStageJSONEncoder)
+	p.buf.Reset()
+	if err := p.enc.Encode(&ref); err != nil {
 		return err
+	}
+	raw := p.buf.Bytes()
+	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		raw = raw[:len(raw)-1]
+	}
+	stageJSON := string(raw)
+	if p.buf.Cap() <= 64<<10 {
+		p.buf.Reset()
+		stageJSONEncPool.Put(p)
 	}
 	now := ref.CreatedAt
 	if now == "" {
 		now = formatFixedUTC(time.Now())
 	}
-	_, err = s.db.Exec(
-		`
-		INSERT INTO bot_stage_latest(bot_id, stage_json, updated_at)
-		VALUES (?, ?, ?)
-		ON CONFLICT(bot_id) DO UPDATE SET stage_json = excluded.stage_json, updated_at = excluded.updated_at
-	`,
-		botID, string(b), now,
-	)
+	var err error
+	if s.stmtUpsertBotLatestStage != nil {
+		_, err = s.stmtUpsertBotLatestStage.Exec(botID, stageJSON, now)
+	} else {
+		_, err = s.db.Exec(
+			`
+			INSERT INTO bot_stage_latest(bot_id, stage_json, updated_at)
+			VALUES (?, ?, ?)
+			ON CONFLICT(bot_id) DO UPDATE SET stage_json = excluded.stage_json, updated_at = excluded.updated_at
+		`,
+			botID, stageJSON, now,
+		)
+	}
 	if err == nil {
 		s.latestStageCache.bump()
 	}
@@ -1654,7 +1685,13 @@ func (s *Store) GetBotLatestStage(botID string) (*StageRef, bool) {
 		return cloneStageRef(cached), true
 	} else {
 		var raw string
-		if err := s.reader().QueryRow(`SELECT stage_json FROM bot_stage_latest WHERE bot_id = ? LIMIT 1`, botID).Scan(&raw); err != nil {
+		var row *sql.Row
+		if s.stmtGetBotLatestStage != nil {
+			row = s.stmtGetBotLatestStage.QueryRow(botID)
+		} else {
+			row = s.reader().QueryRow(`SELECT stage_json FROM bot_stage_latest WHERE bot_id = ? LIMIT 1`, botID)
+		}
+		if err := row.Scan(&raw); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				s.latestStageCache.put(botID, ver, nil, 64)
 			}
@@ -1673,7 +1710,12 @@ func (s *Store) DeleteBotLatestStage(botID string) error {
 	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`DELETE FROM bot_stage_latest WHERE bot_id = ?`, botID)
+	var err error
+	if s.stmtDeleteBotLatestStage != nil {
+		_, err = s.stmtDeleteBotLatestStage.Exec(botID)
+	} else {
+		_, err = s.db.Exec(`DELETE FROM bot_stage_latest WHERE bot_id = ?`, botID)
+	}
 	if err == nil {
 		s.latestStageCache.bump()
 	}

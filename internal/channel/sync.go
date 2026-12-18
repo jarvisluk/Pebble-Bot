@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +31,20 @@ var syncFileCopyBufPool = sync.Pool{
 		b := make([]byte, 128*1024)
 		return &b
 	},
+}
+
+const maxPooledSyncFilePutBuf = 1 << 20
+
+var syncFilePutBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 8192))
+	},
+}
+
+type syncFilePutResponse struct {
+	OK           bool   `json:"ok"`
+	Path         string `json:"path"`
+	ConflictPath string `json:"conflictPath"`
 }
 
 func (s *HTTPServer) enforcePeerSyncVersion(w http.ResponseWriter, r *http.Request) bool {
@@ -128,18 +143,29 @@ func isReadTimeoutErr(err error) bool {
 }
 
 type portableExportCacheEntry struct {
-	snap       syncer.PortableExportSnapshot
-	freshUntil time.Time
-	staleUntil time.Time
+	snap          syncer.PortableExportSnapshot
+	rawContentLen string
+	freshUntil    time.Time
+	staleUntil    time.Time
 
-	gzipOnce  sync.Once
-	gzipBytes []byte
-	gzipOK    bool
+	gzipOnce       sync.Once
+	gzipBytes      []byte
+	gzipContentLen string
+	gzipOK         bool
 }
 
-func (e *portableExportCacheEntry) gzipPayload() ([]byte, bool) {
+func newPortableExportCacheEntry(snap syncer.PortableExportSnapshot, now time.Time) *portableExportCacheEntry {
+	return &portableExportCacheEntry{
+		snap:          snap,
+		rawContentLen: strconv.Itoa(len(snap.JSONBytes)),
+		freshUntil:    now.Add(portableExportFreshTTL),
+		staleUntil:    now.Add(portableExportFreshTTL + portableExportStaleTTL),
+	}
+}
+
+func (e *portableExportCacheEntry) gzipPayload() ([]byte, string, bool) {
 	if e == nil || len(e.snap.JSONBytes) < gzipMinBytes {
-		return nil, false
+		return nil, "", false
 	}
 	e.gzipOnce.Do(func() {
 		var buf bytes.Buffer
@@ -152,10 +178,11 @@ func (e *portableExportCacheEntry) gzipPayload() ([]byte, bool) {
 		gzipWriterPool.Put(gz)
 		if wErr == nil && cErr == nil && buf.Len() > 0 && buf.Len() < len(e.snap.JSONBytes) {
 			e.gzipBytes = buf.Bytes()
+			e.gzipContentLen = strconv.Itoa(len(e.gzipBytes))
 			e.gzipOK = true
 		}
 	})
-	return e.gzipBytes, e.gzipOK
+	return e.gzipBytes, e.gzipContentLen, e.gzipOK
 }
 
 type portableExportFlight struct {
@@ -165,6 +192,7 @@ type portableExportFlight struct {
 }
 
 type portableExportCache struct {
+	latest       atomic.Pointer[portableExportCacheEntry]
 	mu           sync.RWMutex
 	gen          uint64
 	entry        *portableExportCacheEntry
@@ -179,6 +207,7 @@ func (s *HTTPServer) invalidatePortableExportCache() {
 	s.portableCache.mu.Lock()
 	s.portableCache.gen++
 	s.portableCache.entry = nil
+	s.portableCache.latest.Store(nil)
 	s.portableCache.mu.Unlock()
 }
 
@@ -192,11 +221,9 @@ func (s *HTTPServer) refreshPortableExportAsync(startGen uint64) {
 		s.portableCache.mu.Lock()
 		s.portableCache.bgRefreshing = false
 		if err == nil && s.portableCache.gen == startGen {
-			s.portableCache.entry = &portableExportCacheEntry{
-				snap:       snap,
-				freshUntil: now.Add(portableExportFreshTTL),
-				staleUntil: now.Add(portableExportFreshTTL + portableExportStaleTTL),
-			}
+			ent := newPortableExportCacheEntry(snap, now)
+			s.portableCache.entry = ent
+			s.portableCache.latest.Store(ent)
 		}
 		s.portableCache.mu.Unlock()
 	}()
@@ -204,6 +231,10 @@ func (s *HTTPServer) refreshPortableExportAsync(startGen uint64) {
 
 func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, error) {
 	now := time.Now()
+	if entry := s.portableCache.latest.Load(); entry != nil && now.Before(entry.freshUntil) {
+		return entry, nil
+	}
+
 	s.portableCache.mu.RLock()
 	entry := s.portableCache.entry
 	if entry != nil && now.Before(entry.freshUntil) {
@@ -263,12 +294,7 @@ func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, erro
 	snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle)
 	var built *portableExportCacheEntry
 	if err == nil {
-		doneAt := time.Now()
-		built = &portableExportCacheEntry{
-			snap:       snap,
-			freshUntil: doneAt.Add(portableExportFreshTTL),
-			staleUntil: doneAt.Add(portableExportFreshTTL + portableExportStaleTTL),
-		}
+		built = newPortableExportCacheEntry(snap, time.Now())
 	}
 	fl.entry, fl.err = built, err
 
@@ -278,6 +304,7 @@ func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, erro
 	}
 	if err == nil && s.portableCache.gen == startGen {
 		s.portableCache.entry = built
+		s.portableCache.latest.Store(built)
 	}
 	s.portableCache.mu.Unlock()
 	close(fl.done)
@@ -474,18 +501,18 @@ func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		if gz, ok := entry.gzipPayload(); ok {
+		if gz, gzLen, ok := entry.gzipPayload(); ok {
 			addVaryAcceptEncoding(h)
 			h.Set("Content-Type", "application/json")
 			h.Set("Content-Encoding", "gzip")
-			h.Set("Content-Length", strconv.Itoa(len(gz)))
+			h.Set("Content-Length", gzLen)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(gz)
 			return
 		}
 	}
 	h.Set("Content-Type", "application/json")
-	h.Set("Content-Length", strconv.Itoa(len(snap.JSONBytes)))
+	h.Set("Content-Length", entry.rawContentLen)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(snap.JSONBytes)
 }
@@ -623,18 +650,19 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	w.Header().Set("ETag", snap.ETag)
-	w.Header().Set("Cache-Control", "no-cache")
+	h := w.Header()
+	h.Set("ETag", snap.ETag)
+	h.Set("Cache-Control", "no-cache")
 	if etagMatches(r.Header.Get("If-None-Match"), snap.ETag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		if gz, ok := snap.GzipJSONBytes(); ok {
-			addVaryAcceptEncoding(w.Header())
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Content-Encoding", "gzip")
-			w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+			addVaryAcceptEncoding(h)
+			h.Set("Content-Type", "application/json")
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", strconv.Itoa(len(gz)))
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(gz)
 			return
@@ -645,8 +673,8 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	h.Set("Content-Type", "application/json")
+	h.Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
@@ -725,17 +753,24 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	var (
 		data      []byte
 		actualSHA string
+		putBuf    *bytes.Buffer
 	)
 	if !deleted {
 		limited := http.MaxBytesReader(w, r.Body, syncer.MaxSyncFileSize+1)
-		hasher := sha256.New()
-		var buf bytes.Buffer
+		putBuf = syncFilePutBufPool.Get().(*bytes.Buffer)
+		putBuf.Reset()
+		defer func() {
+			if putBuf != nil && putBuf.Cap() <= maxPooledSyncFilePutBuf {
+				putBuf.Reset()
+				syncFilePutBufPool.Put(putBuf)
+			}
+		}()
 		if r.ContentLength > 0 && r.ContentLength <= syncer.MaxSyncFileSize {
-			buf.Grow(int(r.ContentLength))
+			putBuf.Grow(int(r.ContentLength))
 		}
 		clearDeadline := setBodyReadDeadline(w, syncFilePutBodyTimeout)
 		bufPtr := syncFileCopyBufPool.Get().(*[]byte)
-		_, rErr := io.CopyBuffer(&buf, io.TeeReader(io.LimitReader(limited, syncer.MaxSyncFileSize+1), hasher), *bufPtr)
+		_, rErr := io.CopyBuffer(putBuf, limited, *bufPtr)
 		syncFileCopyBufPool.Put(bufPtr)
 		if rErr != nil {
 			w.Header().Set("Connection", "close")
@@ -754,12 +789,15 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		clearDeadline()
-		data = buf.Bytes()
+		data = putBuf.Bytes()
 		if len(data) > syncer.MaxSyncFileSize {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds max sync size"})
 			return
 		}
-		actualSHA = hex.EncodeToString(hasher.Sum(nil))
+		sum := sha256.Sum256(data)
+		var hexBuf [sha256.Size * 2]byte
+		hex.Encode(hexBuf[:], sum[:])
+		actualSHA = string(hexBuf[:])
 	}
 	sha := strings.TrimSpace(queryParamFast(rawQ, "sha256"))
 	if !deleted {
@@ -790,11 +828,11 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	}
 	if applied || conflict != "" {
 		svc.InvalidateManifestCache()
+		if isSyncedMemoryFile(rel) {
+			_ = s.hub.SyncMemoryFromDisk(r.Context())
+		}
 	}
-	if isSyncedMemoryFile(rel) {
-		_ = s.hub.SyncMemoryFromDisk(r.Context())
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel, "conflictPath": conflict})
+	writeJSON(w, http.StatusOK, syncFilePutResponse{OK: true, Path: rel, ConflictPath: conflict})
 }
 
 func isSyncedMemoryFile(rel string) bool {

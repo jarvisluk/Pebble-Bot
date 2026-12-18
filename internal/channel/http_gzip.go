@@ -145,6 +145,9 @@ func shouldSkipGzipRequest(r *http.Request) bool {
 	if p == "/api/sync/file" {
 		return isAlreadyCompressedPath(queryParamFast(r.URL.RawQuery, "path"))
 	}
+	if r.Method == http.MethodGet && (p == "/api/sync/manifest" || p == "/api/sync/portable") {
+		return true
+	}
 	switch {
 	case p == "/api/events", p == "/api/update/self-bundle", p == "/api/tailcat/qr.png", p == "/api/tailscale/qr.png", p == "/api/nodes/ws", strings.HasPrefix(p, "/api/media/"), strings.HasPrefix(p, "/api/desktop/"), strings.HasPrefix(p, "/api/peer/desktop/"), strings.HasPrefix(p, "/api/nodes/desktop/"), strings.HasPrefix(p, "/api/git/"), strings.HasPrefix(p, "/dav/"), strings.HasSuffix(p, "/files/raw"), strings.HasSuffix(p, "/ws"):
 		return true

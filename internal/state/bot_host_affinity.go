@@ -33,11 +33,17 @@ func (s *Store) GetBotHostAffinity(botID string) (BotHostAffinity, bool, error) 
 		return cached.val, cached.ok, nil
 	}
 	var rec BotHostAffinity
-	err := s.reader().QueryRow(`
-		SELECT bot_id, host_id, last_run_at, source, updated_at
-		FROM bot_host_affinity
-		WHERE bot_id = ?
-	`, botID).Scan(&rec.BotID, &rec.HostID, &rec.LastRunAt, &rec.Source, &rec.UpdatedAt)
+	var row *sql.Row
+	if s.stmtGetBotHostAffinity != nil {
+		row = s.stmtGetBotHostAffinity.QueryRow(botID)
+	} else {
+		row = s.reader().QueryRow(`
+			SELECT bot_id, host_id, last_run_at, source, updated_at
+			FROM bot_host_affinity
+			WHERE bot_id = ?
+		`, botID)
+	}
+	err := row.Scan(&rec.BotID, &rec.HostID, &rec.LastRunAt, &rec.Source, &rec.UpdatedAt)
 	if err == sql.ErrNoRows {
 		s.hostAffinityCache.put(botID, ver, optVal[BotHostAffinity]{}, 128)
 		return BotHostAffinity{}, false, nil
@@ -74,16 +80,24 @@ func (s *Store) UpsertBotHostAffinity(rec BotHostAffinity) (bool, error) {
 		rec.LastRunAt = rec.UpdatedAt
 	}
 
-	res, err := s.db.Exec(`
-		INSERT INTO bot_host_affinity(bot_id, host_id, last_run_at, source, updated_at)
-		VALUES(?, ?, ?, ?, ?)
-		ON CONFLICT(bot_id) DO UPDATE SET
-			host_id     = excluded.host_id,
-			last_run_at = excluded.last_run_at,
-			source      = excluded.source,
-			updated_at  = excluded.updated_at
-		WHERE excluded.updated_at >= bot_host_affinity.updated_at
-	`, rec.BotID, rec.HostID, rec.LastRunAt, rec.Source, rec.UpdatedAt)
+	var (
+		res sql.Result
+		err error
+	)
+	if s.stmtUpsertBotHostAffinity != nil {
+		res, err = s.stmtUpsertBotHostAffinity.Exec(rec.BotID, rec.HostID, rec.LastRunAt, rec.Source, rec.UpdatedAt)
+	} else {
+		res, err = s.db.Exec(`
+			INSERT INTO bot_host_affinity(bot_id, host_id, last_run_at, source, updated_at)
+			VALUES(?, ?, ?, ?, ?)
+			ON CONFLICT(bot_id) DO UPDATE SET
+				host_id     = excluded.host_id,
+				last_run_at = excluded.last_run_at,
+				source      = excluded.source,
+				updated_at  = excluded.updated_at
+			WHERE excluded.updated_at >= bot_host_affinity.updated_at
+		`, rec.BotID, rec.HostID, rec.LastRunAt, rec.Source, rec.UpdatedAt)
+	}
 	if err != nil {
 		return false, err
 	}

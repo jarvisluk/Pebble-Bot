@@ -209,6 +209,14 @@ type Store struct {
 	stmtGetHarnessBinding                         *sql.Stmt
 	stmtUpsertHarnessBinding                      *sql.Stmt
 	stmtUpsertCacheWindowProfile                  *sql.Stmt
+	stmtListSyncFiles                             *sql.Stmt
+	stmtMaxMessageID                              *sql.Stmt
+	stmtExportMessagesSinceExclOrigin             *sql.Stmt
+	stmtGetBotHostAffinity                        *sql.Stmt
+	stmtUpsertBotHostAffinity                     *sql.Stmt
+	stmtGetBotLatestStage                         *sql.Stmt
+	stmtUpsertBotLatestStage                      *sql.Stmt
+	stmtDeleteBotLatestStage                      *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -625,6 +633,41 @@ func NewStore(filePath string) (*Store, error) {
 	`)
 	s.stmtUpsertHarnessBinding, _ = db.Prepare(harnessBindingUpsertSQL)
 	s.stmtUpsertCacheWindowProfile, _ = db.Prepare(cacheWindowProfileUpsertSQL)
+	s.stmtListSyncFiles, _ = s.reader().Prepare(`
+		SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
+		FROM sync_files
+		ORDER BY path ASC
+	`)
+	s.stmtMaxMessageID, _ = s.reader().Prepare(`SELECT COALESCE(MAX(id), 0) FROM messages`)
+	s.stmtExportMessagesSinceExclOrigin, _ = s.reader().Prepare(`
+		SELECT ` + syncMessageSelectCols + `
+		FROM messages
+		WHERE id > ? AND id <= ? AND LOWER(TRIM(origin_host)) != LOWER(?)
+		ORDER BY id ASC -- archcheck:allow
+		LIMIT ?
+	`)
+	s.stmtGetBotHostAffinity, _ = s.reader().Prepare(`
+		SELECT bot_id, host_id, last_run_at, source, updated_at
+		FROM bot_host_affinity
+		WHERE bot_id = ?
+	`)
+	s.stmtUpsertBotHostAffinity, _ = db.Prepare(`
+		INSERT INTO bot_host_affinity(bot_id, host_id, last_run_at, source, updated_at)
+		VALUES(?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id) DO UPDATE SET
+			host_id     = excluded.host_id,
+			last_run_at = excluded.last_run_at,
+			source      = excluded.source,
+			updated_at  = excluded.updated_at
+		WHERE excluded.updated_at >= bot_host_affinity.updated_at
+	`)
+	s.stmtGetBotLatestStage, _ = s.reader().Prepare(`SELECT stage_json FROM bot_stage_latest WHERE bot_id = ? LIMIT 1`)
+	s.stmtUpsertBotLatestStage, _ = db.Prepare(`
+		INSERT INTO bot_stage_latest(bot_id, stage_json, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(bot_id) DO UPDATE SET stage_json = excluded.stage_json, updated_at = excluded.updated_at
+	`)
+	s.stmtDeleteBotLatestStage, _ = db.Prepare(`DELETE FROM bot_stage_latest WHERE bot_id = ?`)
 	return s, nil
 }
 func (s *Store) reader() *sql.DB {
@@ -721,6 +764,14 @@ func (s *Store) Close() error {
 		s.stmtGetHarnessBinding,
 		s.stmtUpsertHarnessBinding,
 		s.stmtUpsertCacheWindowProfile,
+		s.stmtListSyncFiles,
+		s.stmtMaxMessageID,
+		s.stmtExportMessagesSinceExclOrigin,
+		s.stmtGetBotHostAffinity,
+		s.stmtUpsertBotHostAffinity,
+		s.stmtGetBotLatestStage,
+		s.stmtUpsertBotLatestStage,
+		s.stmtDeleteBotLatestStage,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -789,6 +840,14 @@ func (s *Store) Close() error {
 	s.stmtGetHarnessBinding = nil
 	s.stmtUpsertHarnessBinding = nil
 	s.stmtUpsertCacheWindowProfile = nil
+	s.stmtListSyncFiles = nil
+	s.stmtMaxMessageID = nil
+	s.stmtExportMessagesSinceExclOrigin = nil
+	s.stmtGetBotHostAffinity = nil
+	s.stmtUpsertBotHostAffinity = nil
+	s.stmtGetBotLatestStage = nil
+	s.stmtUpsertBotLatestStage = nil
+	s.stmtDeleteBotLatestStage = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

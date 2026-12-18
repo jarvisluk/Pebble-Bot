@@ -419,9 +419,9 @@ func sanitizePortablePermissionMode(raw string) string {
 	return pm
 }
 func sanitizePortableBrowserMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch m := strings.ToLower(strings.TrimSpace(raw)); m {
 	case "auto", "isolated", "attach":
-		return strings.ToLower(strings.TrimSpace(raw))
+		return m
 	default:
 		return ""
 	}
@@ -653,13 +653,20 @@ func exportPortableDesktopWorker(cfg *HubConfig) (*string, *string, string) {
 	}
 	return dhPtr, dmPtr, at
 }
-func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig) PortableBotConfig {
-	projTarget, ptErr := NormalizeProjectTarget(b.ProjectTarget)
-	zzSet(ptErr != nil, &projTarget, "")
+func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig, sourceHost string, normalizeIdentity bool) PortableBotConfig {
+	id, name, tag, projTarget := b.ID, b.Name, b.Tag, b.ProjectTarget
+	if normalizeIdentity {
+		id = strings.TrimSpace(b.ID)
+		name = strings.TrimSpace(b.Name)
+		tag = strings.TrimSpace(b.Tag)
+		var ptErr error
+		projTarget, ptErr = NormalizeProjectTarget(b.ProjectTarget)
+		zzSet(ptErr != nil, &projTarget, "")
+	}
 	return PortableBotConfig{
-		ID:                    strings.TrimSpace(b.ID),
-		Name:                  strings.TrimSpace(b.Name),
-		Tag:                   strings.TrimSpace(b.Tag),
+		ID:                    id,
+		Name:                  name,
+		Tag:                   tag,
 		Description:           b.Description,
 		Avatar:                b.Avatar,
 		Color:                 b.Color,
@@ -668,7 +675,7 @@ func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig
 		ModelOptions:          exportPortableModelOptions(b.ModelOptions),
 		PrivateSessions:       b.PrivateSessions,
 		WorkspaceSandbox:      b.WorkspaceSandbox,
-		DesktopTarget:         portableStrPtr(ExportPortableDesktopTarget(b.DesktopTarget, "")),
+		DesktopTarget:         portableStrPtr(ExportPortableDesktopTarget(b.DesktopTarget, sourceHost)),
 		ProjectTarget:         projTarget,
 		AllowedProjects:       SanitizePortableAllowedProjects(b.AllowedProjects),
 		EnvRefs:               SanitizePortableEnvRefs(b.EnvRefs),
@@ -684,30 +691,20 @@ func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig
 	}
 }
 func ExportPortableBotSnapshot(b BotConfig) PortableBotConfig {
-	return exportPortableBotSnapshotWithSchedules(b, SanitizePortableSchedules(b.Schedules))
+	return exportPortableBotSnapshotWithSchedules(b, SanitizePortableSchedules(b.Schedules), "", true)
 }
 func PortableScheduleDigest(sc ScheduleConfig) string {
 	sc.WebhookSecret, sc.WebhookURL = "", ""
-	raw, _ := json.Marshal(sc)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:12])
+	return portableDigestHex(&sc, 12)
 }
 func PortableBotDigest(b BotConfig) string {
 	snap := ExportPortableBotSnapshot(b)
-	raw, _ := json.Marshal(snap)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:12])
+	return portableDigestHex(&snap, 12)
 }
 func PortableProjectDigest(p project.ProjectConfig) string {
-	sanitized := exportPortableProjects([]project.ProjectConfig{p})
-	if len(sanitized) == 0 {
-		return ""
-	}
-	cp := sanitized[0]
+	cp := sanitizeSinglePortableProject(p)
 	cp.CreatedAt, cp.UpdatedAt = "", ""
-	raw, _ := json.Marshal(cp)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:12])
+	return portableDigestHex(&cp, 12)
 }
 func isSameWidthUTCTimestamp(s string) bool {
 	n := len(s)
@@ -817,8 +814,39 @@ func canonicalTieValue(v any) string {
 	return string(raw)
 }
 
-var portableHashBufPool = sync.Pool{
-	New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
+type portableJSONEncoder struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var portableJSONEncPool = sync.Pool{
+	New: func() any {
+		p := &portableJSONEncoder{}
+		p.buf.Grow(8192)
+		p.enc = json.NewEncoder(&p.buf)
+		return p
+	},
+}
+
+func portableDigestHex(v any, nBytes int) string {
+	p := portableJSONEncPool.Get().(*portableJSONEncoder)
+	p.buf.Reset()
+	if err := p.enc.Encode(v); err != nil {
+		// json.Encoder retains sticky error state; do not return to pool.
+		return ""
+	}
+	raw := p.buf.Bytes()
+	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		raw = raw[:len(raw)-1]
+	}
+	sum := sha256.Sum256(raw)
+	if p.buf.Cap() <= 256<<10 {
+		p.buf.Reset()
+		portableJSONEncPool.Put(p)
+	}
+	var hexBuf [sha256.Size * 2]byte
+	hex.Encode(hexBuf[:nBytes*2], sum[:nBytes])
+	return string(hexBuf[:nBytes*2])
 }
 
 // ComputePortableContentHash computes a stable content digest for a PortableBundle,
@@ -830,26 +858,7 @@ func ComputePortableContentHash(b *PortableBundle) string {
 	cp := *b
 	cp.UpdatedAt = ""
 	cp.ContentHash = ""
-	buf := portableHashBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	enc := json.NewEncoder(buf)
-	if err := enc.Encode(&cp); err != nil {
-		if buf.Cap() <= 256<<10 {
-			buf.Reset()
-			portableHashBufPool.Put(buf)
-		}
-		return ""
-	}
-	raw := buf.Bytes()
-	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
-		raw = raw[:len(raw)-1]
-	}
-	sum := sha256.Sum256(raw)
-	if buf.Cap() <= 256<<10 {
-		buf.Reset()
-		portableHashBufPool.Put(buf)
-	}
-	return hex.EncodeToString(sum[:8])
+	return portableDigestHex(&cp, 8)
 }
 
 // ExportPortableSettings exports a lightweight settings-only PortableBundle (< 500 B)
@@ -944,9 +953,7 @@ func ExportPortableBotsSubset(bots []BotConfig, sourceHost string, opts Portable
 				sort.Strings(delScheds)
 			}
 		}
-		snap := exportPortableBotSnapshotWithSchedules(b, scheds)
-		snap.ID, snap.Name, snap.Tag, snap.ProjectTarget = b.ID, b.Name, b.Tag, b.ProjectTarget
-		snap.DesktopTarget = portableStrPtr(ExportPortableDesktopTarget(b.DesktopTarget, host))
+		snap := exportPortableBotSnapshotWithSchedules(b, scheds, host, false)
 		snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = delScheds, updatedAt, updatedBy
 		out.Bots = append(out.Bots, snap)
 	}
@@ -1043,9 +1050,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 				sort.Strings(delScheds)
 			}
 		}
-		snap := exportPortableBotSnapshotWithSchedules(b, scheds)
-		snap.ID, snap.Name, snap.Tag, snap.ProjectTarget = b.ID, b.Name, b.Tag, b.ProjectTarget
-		snap.DesktopTarget = portableStrPtr(ExportPortableDesktopTarget(b.DesktopTarget, host))
+		snap := exportPortableBotSnapshotWithSchedules(b, scheds, host, false)
 		snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = delScheds, updatedAt, updatedBy
 		out.Bots = append(out.Bots, snap)
 	}
@@ -2231,21 +2236,24 @@ func sanitizePortableProjectURL(raw string) string {
 	}
 	return project.SanitizeURL(s)
 }
+func sanitizeSinglePortableProject(p project.ProjectConfig) project.ProjectConfig {
+	cp := CloneProjectConfig(p)
+	if cp.Relay.URL = sanitizePortableProjectURL(cp.Relay.URL); cp.Relay.EffectiveMode() == project.RelayModeExternal && cp.Relay.URL == "" {
+		cp.Relay.Mode = project.RelayModeHubMirror
+	}
+	if cp.Upstream != nil {
+		cp.Upstream.URL = sanitizePortableProjectURL(cp.Upstream.URL)
+		zzSet(cp.Upstream.URL == "" && cp.Upstream.CredEnvVar == "", &cp.Upstream, nil)
+	}
+	return cp
+}
 func exportPortableProjects(in []project.ProjectConfig) []project.ProjectConfig {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make([]project.ProjectConfig, 0, len(in))
 	for _, p := range in {
-		cp := CloneProjectConfig(p)
-		if cp.Relay.URL = sanitizePortableProjectURL(cp.Relay.URL); cp.Relay.EffectiveMode() == project.RelayModeExternal && cp.Relay.URL == "" {
-			cp.Relay.Mode = project.RelayModeHubMirror
-		}
-		if cp.Upstream != nil {
-			cp.Upstream.URL = sanitizePortableProjectURL(cp.Upstream.URL)
-			zzSet(cp.Upstream.URL == "" && cp.Upstream.CredEnvVar == "", &cp.Upstream, nil)
-		}
-		out = append(out, cp)
+		out = append(out, sanitizeSinglePortableProject(p))
 	}
 	return out
 }

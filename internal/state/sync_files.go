@@ -69,11 +69,19 @@ func (s *Store) loadSyncFilesSnapshot() (syncFilesSnapshot, error) {
 	if snap, ver, hit := s.syncFilesCache.get(struct{}{}); hit {
 		return snap, nil
 	} else {
-		rows, err := s.reader().Query(`
-			SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
-			FROM sync_files
-			ORDER BY path ASC
-		`)
+		var (
+			rows *sql.Rows
+			err  error
+		)
+		if s.stmtListSyncFiles != nil {
+			rows, err = s.stmtListSyncFiles.Query()
+		} else {
+			rows, err = s.reader().Query(`
+				SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
+				FROM sync_files
+				ORDER BY path ASC
+			`)
+		}
 		if err != nil {
 			return syncFilesSnapshot{}, err
 		}
@@ -186,22 +194,27 @@ func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.Prepare(`
-		INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(path) DO UPDATE SET
-			sha256     = excluded.sha256,
-			size       = excluded.size,
-			mtime_unix = excluded.mtime_unix,
-			deleted    = excluded.deleted,
-			vc_json    = excluded.vc_json,
-			updated_by = excluded.updated_by,
-			updated_at = excluded.updated_at
-	`)
-	if err != nil {
-		return err
+	var stmt *sql.Stmt
+	if s.stmtUpsertSyncFile != nil {
+		stmt = tx.Stmt(s.stmtUpsertSyncFile)
+	} else {
+		stmt, err = tx.Prepare(`
+			INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(path) DO UPDATE SET
+				sha256     = excluded.sha256,
+				size       = excluded.size,
+				mtime_unix = excluded.mtime_unix,
+				deleted    = excluded.deleted,
+				vc_json    = excluded.vc_json,
+				updated_by = excluded.updated_by,
+				updated_at = excluded.updated_at
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
 	}
-	defer stmt.Close()
 	for _, r := range records {
 		del, vc := zzPick(r.Deleted, 1, 0), cmp.Or(strings.TrimSpace(r.VCJSON), "{}")
 		if _, err := stmt.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt); err != nil {

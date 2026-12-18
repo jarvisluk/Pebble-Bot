@@ -274,25 +274,43 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		}
 		return out, next, nil
 	}
+	// Fast path: in steady-state polling (no new messages since afterRowID),
+	// check MAX(id) with a prepared query before starting a read transaction.
+	if s.stmtMaxMessageID != nil {
+		var fastMaxID int64
+		if err := s.stmtMaxMessageID.QueryRow().Scan(&fastMaxID); err == nil && fastMaxID <= afterRowID {
+			return nil, afterRowID, nil
+		}
+	}
 	tx, err := s.reader().Begin()
 	if err != nil {
 		return nil, afterRowID, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var maxID int64
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxID); err != nil {
+	if s.stmtMaxMessageID != nil {
+		err = tx.Stmt(s.stmtMaxMessageID).QueryRow().Scan(&maxID)
+	} else {
+		err = tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxID)
+	}
+	if err != nil {
 		return nil, afterRowID, err
 	}
 	if maxID <= afterRowID {
 		return nil, afterRowID, nil
 	}
-	rows, err := tx.Query(`
-		SELECT `+syncMessageSelectCols+`
-		FROM messages
-		WHERE id > ? AND id <= ? AND LOWER(TRIM(origin_host)) != LOWER(?)
-		ORDER BY id ASC -- archcheck:allow
-		LIMIT ?
-	`, afterRowID, maxID, excludeOrigin, limit)
+	var rows *sql.Rows
+	if s.stmtExportMessagesSinceExclOrigin != nil {
+		rows, err = tx.Stmt(s.stmtExportMessagesSinceExclOrigin).Query(afterRowID, maxID, excludeOrigin, limit)
+	} else {
+		rows, err = tx.Query(`
+			SELECT `+syncMessageSelectCols+`
+			FROM messages
+			WHERE id > ? AND id <= ? AND LOWER(TRIM(origin_host)) != LOWER(?)
+			ORDER BY id ASC -- archcheck:allow
+			LIMIT ?
+		`, afterRowID, maxID, excludeOrigin, limit)
+	}
 	if err != nil {
 		return nil, afterRowID, err
 	}
