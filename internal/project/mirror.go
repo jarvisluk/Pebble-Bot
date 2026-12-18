@@ -98,6 +98,8 @@ type MirrorManager struct {
 	allRootsCache     map[string]cachedMirrorAllRoots
 	contextCache      map[mirrorContextCacheKey]*ProjectContext
 	defaultRefCache   map[mirrorDefaultRefCacheKey]cachedMirrorDefaultRef
+	cacheEpochMu      sync.RWMutex
+	cacheEpoch        map[string]uint64
 }
 
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
@@ -121,6 +123,7 @@ func NewMirrorManager(mirrorsDir string) *MirrorManager {
 		allRootsCache:   make(map[string]cachedMirrorAllRoots),
 		contextCache:    make(map[mirrorContextCacheKey]*ProjectContext),
 		defaultRefCache: make(map[mirrorDefaultRefCacheKey]cachedMirrorDefaultRef),
+		cacheEpoch:      make(map[string]uint64),
 	}
 }
 func (m *MirrorManager) InvalidateInspectCache(projectID string) {
@@ -166,6 +169,22 @@ func (m *MirrorManager) InvalidateInspectCache(projectID string) {
 		}
 	}
 	m.readCacheMu.Unlock()
+
+	m.cacheEpochMu.Lock()
+	if m.cacheEpoch == nil {
+		m.cacheEpoch = make(map[string]uint64)
+	}
+	m.cacheEpoch[projectID]++
+	m.cacheEpochMu.Unlock()
+}
+func (m *MirrorManager) mirrorCacheEpoch(projectID string) uint64 {
+	if m == nil {
+		return 0
+	}
+	m.cacheEpochMu.RLock()
+	epoch := m.cacheEpoch[projectID]
+	m.cacheEpochMu.RUnlock()
+	return epoch
 }
 func NewMirrorManagerFromStateDir(stateDir string) *MirrorManager {
 	return NewMirrorManager(filepath.Join(strings.TrimSpace(stateDir), "mirrors"))

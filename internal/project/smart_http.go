@@ -41,12 +41,13 @@ type SmartHTTPOptions struct {
 	OnPush       func(projectID, nodeID string, updatedRefs []RefUpdate)
 }
 type SmartHTTPHandler struct {
-	mirrors      *MirrorManager
-	pathPrefix   string
-	maxBodyBytes int64
-	autoEnsure   bool
-	authorize    func(r *http.Request, projectID, service string) (SmartHTTPAuth, error)
-	onPush       func(projectID, nodeID string, updatedRefs []RefUpdate)
+	mirrors       *MirrorManager
+	pathPrefix    string
+	maxBodyBytes  int64
+	autoEnsure    bool
+	authorize     func(r *http.Request, projectID, service string) (SmartHTTPAuth, error)
+	onPush        func(projectID, nodeID string, updatedRefs []RefUpdate)
+	infoRefsCache *infoRefsCache
 }
 
 func NewSmartHTTPHandler(opts SmartHTTPOptions) *SmartHTTPHandler {
@@ -54,7 +55,15 @@ func NewSmartHTTPHandler(opts SmartHTTPOptions) *SmartHTTPHandler {
 	zzIf(maxBytes <= 0, func() { maxBytes = DefaultMaxHTTPBodyBytes })
 	prefix := strings.TrimSpace(opts.PathPrefix)
 	zzIf(prefix != "" && !strings.HasSuffix(prefix, "/"), func() { prefix += "/" })
-	return &SmartHTTPHandler{mirrors: opts.Mirrors, pathPrefix: prefix, maxBodyBytes: maxBytes, autoEnsure: opts.AutoEnsure, authorize: opts.Authorize, onPush: opts.OnPush}
+	return &SmartHTTPHandler{
+		mirrors:       opts.Mirrors,
+		pathPrefix:    prefix,
+		maxBodyBytes:  maxBytes,
+		autoEnsure:    opts.AutoEnsure,
+		authorize:     opts.Authorize,
+		onPush:        opts.OnPush,
+		infoRefsCache: newInfoRefsCache(defaultInfoRefsCacheMaxEntries),
+	}
 }
 func (h *SmartHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	projectID, subPath, ok := h.parseRoute(r.URL.Path)
@@ -128,7 +137,7 @@ func (h *SmartHTTPHandler) ServeProjectHTTP(w http.ResponseWriter, r *http.Reque
 	}
 	switch subPath {
 	case "info/refs":
-		h.handleInfoRefs(w, r, mirrorPath, service)
+		h.handleInfoRefs(w, r, projectID, mirrorPath, service)
 	case "git-upload-pack":
 		h.handleUploadPack(w, r, mirrorPath)
 	case "git-receive-pack":
@@ -201,29 +210,57 @@ func sanitizeGitProtocolHeader(v string) string {
 	return zzPick(validGitProtocolRe.MatchString(s), s, "")
 }
 func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
-func (h *SmartHTTPHandler) handleInfoRefs(w http.ResponseWriter, r *http.Request, mirrorPath, service string) {
+func (h *SmartHTTPHandler) handleInfoRefs(w http.ResponseWriter, r *http.Request, projectID, mirrorPath, service string) {
 	subcmd := strings.TrimPrefix(service, "git-")
+	proto := sanitizeGitProtocolHeader(r.Header.Get("Git-Protocol"))
 	var extraEnv []string
-	if proto := sanitizeGitProtocolHeader(r.Header.Get("Git-Protocol")); proto != "" {
+	if proto != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+proto)
 	}
-	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "uploadpack.allowFilter=true", "-c", "uploadpack.allowAnySHA1InWant=true", subcmd, "--stateless-rpc", "--advertise-refs", mirrorPath}
-	cmd := exec.CommandContext(r.Context(), "git", args...)
-	cmd.Env = mergeGitEnv(extraEnv)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		zzIf(msg == "", func() { msg = err.Error() })
-		http.Error(w, msg, http.StatusInternalServerError)
+	loadWirePayload := func(ctx context.Context) ([]byte, error) {
+		args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "uploadpack.allowFilter=true", "-c", "uploadpack.allowAnySHA1InWant=true", subcmd, "--stateless-rpc", "--advertise-refs", mirrorPath}
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Env = mergeGitEnv(extraEnv)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			msg := strings.TrimSpace(stderr.String())
+			zzIf(msg == "", func() { msg = err.Error() })
+			return nil, errors.New(msg)
+		}
+		header := pktLine("# service="+service+"\n") + "0000"
+		out := make([]byte, len(header)+stdout.Len())
+		copy(out, header)
+		copy(out[len(header):], stdout.Bytes())
+		return out, nil
+	}
+
+	if service == "git-upload-pack" && h.infoRefsCache != nil {
+		entry, err := h.infoRefsCache.GetOrLoad(
+			r.Context(),
+			mirrorPath,
+			service,
+			proto,
+			func() uint64 { return h.mirrors.mirrorCacheEpoch(projectID) },
+			loadWirePayload,
+		)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeInfoRefsResponse(w, r, service, entry)
+		return
+	}
+
+	payload, err := loadWirePayload(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", fmt.Sprintf("application/x-%s-advertisement", service))
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, pktLine("# service="+service+"\n"))
-	_, _ = io.WriteString(w, "0000")
-	_, _ = w.Write(stdout.Bytes())
+	_, _ = w.Write(payload)
 }
 
 type limitedBodyReader struct {
@@ -384,6 +421,7 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	copyErr, waitErr := <-copyErrCh, cmd.Wait()
 	if waitErr == nil {
 		h.mirrors.InvalidateInspectCache(projectID)
+		h.infoRefsCache.Invalidate(mirrorPath)
 	}
 	releaseLock()
 	if errors.Is(copyErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
