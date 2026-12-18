@@ -149,7 +149,7 @@ func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFi
 	writeMap("bot", opts.Bot.Env, false)
 	writeMap("extra", opts.ExtraEnv, true)
 	if scope&poolDigestIncludeMCP != 0 {
-		writeMap("mcp", opts.MCPEnv, false)
+		writeMap("mcp", opts.MCPEnv, true)
 	}
 	if _, _ = io.WriteString(h, "workspace_sandbox\x00"); opts.WorkspaceSandbox {
 		fpKeys["workspace_sandbox"] = sha256.Sum256([]byte("1"))

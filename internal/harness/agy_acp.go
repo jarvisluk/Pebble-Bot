@@ -399,9 +399,11 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		applyAgyACPTiming(partial, acc)
 		return partial, false, fmt.Errorf("agy refused the prompt for bot %q", bot.ID)
 	}
-	usage, resolvedModel := acc.usage.toUsage(promptOut, len(acc.tools) > 0), strings.TrimSpace(p.appliedModel)
+	resolvedModel := strings.TrimSpace(p.appliedModel)
 	zzSet(resolvedModel == "", &resolvedModel, strings.TrimSpace(bot.Model))
-	outRes := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: inferAgyProvider(resolvedModel), Model: resolvedModel}, text, usage, started)
+	prov := inferAgyProvider(resolvedModel)
+	usage := acc.usage.toUsageForModel(promptOut, len(acc.tools) > 0, prov, resolvedModel)
+	outRes := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: prov, Model: resolvedModel}, text, usage, started)
 	outRes.Tools = acc.tools
 	applyAgyACPTiming(outRes, acc)
 	return outRes, false, nil

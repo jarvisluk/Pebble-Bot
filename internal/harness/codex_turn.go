@@ -443,11 +443,17 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					usage.CostUSD = stepSumCostUSD
 				}
 				if tu.TokenUsage.Total != nil {
+					prevHasLatest, prevIn, prevOut, prevCached := hasLatestTotal, latestTotalIn, latestTotalOut, latestTotalCached
 					hasLatestTotal, latestTotalIn, latestTotalOut, latestTotalCached = true, tu.TokenUsage.Total.InputTokens, tu.TokenUsage.Total.OutputTokens, tu.TokenUsage.Total.CachedInputTokens
 					if hasTotalBaseline {
 						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = max(0, latestTotalIn-baseTotalIn), max(0, latestTotalOut-baseTotalOut), max(0, latestTotalCached-baseTotalCached)
 					} else if usage.Steps > 0 {
 						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = stepSumIn, stepSumOut, stepSumCached
+					} else if prevHasLatest && latestTotalIn >= prevIn && latestTotalOut >= prevOut && latestTotalCached >= prevCached {
+						usage.InputTokens += max(0, latestTotalIn-prevIn)
+						usage.OutputTokens += max(0, latestTotalOut-prevOut)
+						usage.CacheReadTokens += max(0, latestTotalCached-prevCached)
+						usage.AggregatedOnly = true
 					} else {
 						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.AggregatedOnly = 0, 0, 0, true
 					}
@@ -531,6 +537,9 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	}
 	if codexModel != "" {
 		p.model, p.appliedModel = codexModel, codexModel
+	}
+	if !isCompact {
+		p.effort = codexEffort
 	}
 	var startOut struct {
 		Turn *struct {

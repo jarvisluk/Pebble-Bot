@@ -34,6 +34,7 @@ type agyProc struct {
 	binary, workspace, model, sessionID, permissionMode string
 	envFP                                               poolEnvFingerprint
 	prevInput, prevOutput, prevCacheRead, prevCacheWrite int
+	hasUsageBaseline                                    bool
 }
 type agyEvent struct {
 	Event          string `json:"event"`
