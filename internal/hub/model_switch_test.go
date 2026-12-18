@@ -593,3 +593,102 @@ func TestThinkingLevelSwitchPreservesRuntimeSessionAndCacheOnLargeContext(t *tes
 		t.Fatalf("expected high CacheHitRate >= 0.9, got %v", lastAssistant.CacheHitRate)
 	}
 }
+
+func TestStatusContextWindowAfterModelSwitchTo1MModel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	hMock := &handoffFakeHarness{kind: "agy"}
+	hMock.onRun = func(_ context.Context, _ int, opts harness.RunOptions) (*harness.TurnResult, error) {
+		return &harness.TurnResult{
+			BotID:     opts.Bot.ID,
+			SessionID: "rt_agy_ctx_1",
+			Provider:  "anthropic",
+			Model:     opts.Bot.Model,
+			Text:      "turn 1 reply",
+			Usage: harness.Usage{
+				InputTokens:         134000,
+				ContextUsedTokens:   134000,
+				ContextWindowTokens: 200000,
+				FirstStep:           &harness.StepUsage{InputTokens: 134000},
+			},
+		}, nil
+	}
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspaces", "slate")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.NewStore(filepath.Join(tmp, "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(hMock)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "hub.db"),
+		Bots: []config.BotConfig{{
+			ID:        "slate",
+			Name:      "Slate",
+			Workspace: ws,
+			Harness:   "agy",
+			Model:     "anthropic/claude-sonnet-4-5",
+		}},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	if _, err := h.Send(ctx, "slate", "initial turn on 200k model", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Turn 1 failed: %v", err)
+	}
+	sessBefore, ok := store.Get("slate")
+	if !ok || sessBefore.LastContextWindowTokens != 200000 {
+		t.Fatalf("expected initial LastContextWindowTokens=200000, got ok=%v %+v", ok, sessBefore)
+	}
+
+	// Switch to a 1M-window model (e.g. Gemini); UpdateBot clears LastContextWindowTokens to 0
+	// until the next turn reports telemetry.
+	geminiModel := "gemini-3-pro"
+	if _, err := h.UpdateBot("slate", BotUpdate{Model: &geminiModel}); err != nil {
+		t.Fatalf("UpdateBot gemini-3-pro: %v", err)
+	}
+	sessAfterSwitch, ok := store.Get("slate")
+	if !ok || sessAfterSwitch.LastContextWindowTokens != 0 {
+		t.Fatalf("expected LastContextWindowTokens=0 right after model switch, got ok=%v %+v", ok, sessAfterSwitch)
+	}
+
+	// Status must resolve the new model via catalog -> 400K default cap (not 200K fallback).
+	statuses, err := h.Status("slate")
+	if err != nil || len(statuses) != 1 || statuses[0].Session == nil {
+		t.Fatalf("Status(slate) failed: err=%v statuses=%+v", err, statuses)
+	}
+	if got := statuses[0].Session.ContextWindowTokens; got != config.DefaultSessionContextWindowTokens {
+		t.Fatalf("Status ContextWindowTokens after switch to %s with LastContextWindowTokens=0 = %d, want %d", geminiModel, got, config.DefaultSessionContextWindowTokens)
+	}
+
+	// Compaction gate must also resolve the new bot.Model (400K) rather than the stale executed sess.Model (200K).
+	gate := h.EvaluateCompactionGate("slate", "agy", sessAfterSwitch, config.SessionContextConfig{})
+	if gate.ContextWindowTokens != config.DefaultSessionContextWindowTokens {
+		t.Fatalf("EvaluateCompactionGate ContextWindowTokens after switch to %s = %d, want %d", geminiModel, gate.ContextWindowTokens, config.DefaultSessionContextWindowTokens)
+	}
+
+	// Resume safety check with 160K tokens on 1M model (400K cap -> 300K @ 75%) must not trip at 200K (150K @ 75%).
+	if exceedsResumeContextSafetyForModel(nil, geminiModel, 160000, 0) {
+		t.Fatalf("exceedsResumeContextSafetyForModel(%s, 160000, 0) = true, want false (400K*75%%=300K)", geminiModel)
+	}
+
+	// Switching to a 200K model with LastContextWindowTokens=0 still displays 200K.
+	sonnetModel := "claude-sonnet-4-6"
+	if _, err := h.UpdateBot("slate", BotUpdate{Model: &sonnetModel}); err != nil {
+		t.Fatalf("UpdateBot claude-sonnet-4-6: %v", err)
+	}
+	statuses, err = h.Status("slate")
+	if err != nil || len(statuses) != 1 || statuses[0].Session == nil {
+		t.Fatalf("Status(slate) after 200K switch failed: err=%v statuses=%+v", err, statuses)
+	}
+	if got := statuses[0].Session.ContextWindowTokens; got != 200000 {
+		t.Fatalf("Status ContextWindowTokens after switch to %s = %d, want 200000", sonnetModel, got)
+	}
+}

@@ -415,9 +415,12 @@ func (h *Hub) EvaluateCompactionGate(botID, harnessName string, sess state.Sessi
 }
 
 func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, sess state.SessionRecord, cfg *config.SessionContextConfig) CompactionGateResult {
-	modelName := strings.TrimSpace(sess.Model)
-	if modelName == "" && lane != nil {
+	modelName := ""
+	if lane != nil {
 		modelName = strings.TrimSpace(lane.bot.Model)
+	}
+	if modelName == "" {
+		modelName = strings.TrimSpace(sess.Model)
 	}
 	windowTokens := effectiveContextWindowTokensForModel(cfg, modelName, sess.LastContextWindowTokens)
 	minGrowth := cfg.EffectiveMinCompactGrowthTokens()
@@ -452,7 +455,8 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 			if modelName == "" && strings.TrimSpace(binding.LastModel) != "" {
 				modelName = strings.TrimSpace(binding.LastModel)
 			}
-			if sess.LastContextWindowTokens <= 0 && binding.LastContextWindowTokens > 0 {
+			bindingModelMatches := modelName == "" || strings.TrimSpace(binding.LastModel) == "" || strings.EqualFold(strings.TrimSpace(binding.LastModel), modelName)
+			if sess.LastContextWindowTokens <= 0 && binding.LastContextWindowTokens > 0 && bindingModelMatches {
 				windowTokens = effectiveContextWindowTokensForModel(cfg, modelName, binding.LastContextWindowTokens)
 				softTokens = windowTokens * softPct / 100
 				hardTokens = windowTokens * hardPct / 100

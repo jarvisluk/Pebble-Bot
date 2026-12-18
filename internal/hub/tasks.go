@@ -2352,7 +2352,7 @@ func (h *Hub) prepareTaskHarnessTurn(ctx context.Context, task *state.BotTask, b
 	if hasBinding && effectiveSessionID != "" {
 		rawDelta, _ := h.store.ListBotTaskMessageEventsAfter(task.ID, binding.LastSyncedSeq, 200)
 		if deltaEvents := filterEvents(rawDelta); len(deltaEvents) > 0 {
-			if exceedsResumeContextSafety(sc, prevCtx, prevWin) {
+			if exceedsResumeContextSafetyForModel(sc, bot.Model, prevCtx, prevWin) {
 				effectiveSessionID = ""
 			} else {
 				handoff := h.buildTaskDeltaHandoff(ctx, *task, harnessKind, binding, deltaEvents, workdir)
@@ -2375,7 +2375,7 @@ func (h *Hub) prepareTaskHarnessTurn(ctx context.Context, task *state.BotTask, b
 			}
 		}
 		rawPrior, _ := h.store.ListBotTaskMessageEventsAfter(task.ID, 0, 200)
-		priorEvents, needsSeed := filterEvents(rawPrior), modelSwitch.ForceFreshRuntime || exceedsResumeContextSafety(sc, prevCtx, prevWin)
+		priorEvents, needsSeed := filterEvents(rawPrior), modelSwitch.ForceFreshRuntime || exceedsResumeContextSafetyForModel(sc, bot.Model, prevCtx, prevWin)
 		if !needsSeed {
 			if !hasBinding {
 				needsSeed = hasOtherBinding || len(priorEvents) > 0 || strings.TrimSpace(task.Output) != ""
@@ -3579,7 +3579,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					zzSet(wWin == 0, &wWin, b.LastContextWindowTokens)
 				}
 			}
-			if exceedsResumeContextSafety(sc, wCtx, wWin) {
+			if exceedsResumeContextSafetyForModel(sc, bot.Model, wCtx, wWin) {
 				compacted := false
 				if harness.SupportsCompact(runner) {
 					if compactRes, cErr := runner.RunTurn(turnCtx, harness.RunOptions{Bot: bot, Prompt: "/compact", SessionID: sessionID, Ephemeral: false, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv}); cErr == nil {
