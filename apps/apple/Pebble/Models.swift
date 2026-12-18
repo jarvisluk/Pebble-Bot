@@ -1274,15 +1274,22 @@ func parseLoopbackHttpLink(_ rawHref: String) -> ParsedLoopbackLink? {
     return ParsedLoopbackLink(port: port, path: path, url: "\(httpPrefix)localhost:\(port)\(path)")
 }
 
+struct QuotaHistoryPoint: Codable, Hashable {
+    var ts: String
+    var remainingPercent: Double
+}
+
 struct QuotaBucket: Codable, Identifiable, Hashable {
     var id: String
     var label: String
     var window: String? = nil
+    var windowMinutes: Int? = nil
     var usedPercent: Double? = nil
     var remainingPercent: Double? = nil
     var resetAt: String? = nil
     var disabled: Bool? = nil
     var note: String? = nil
+    var history: [QuotaHistoryPoint]? = nil
 }
 
 struct QuotaGroup: Codable, Identifiable, Hashable {
@@ -1313,6 +1320,7 @@ struct HarnessQuota: Codable, Identifiable, Hashable {
     var error: String? = nil
     var source: String? = nil
     var plan: String? = nil
+    var account: String? = nil
     var groups: [QuotaGroup]? = nil
     var credits: QuotaCreditBalance? = nil
     var fetchedAt: String? = nil

@@ -503,3 +503,80 @@ func TestAccountRestrictedAgyEligibilityBeforeAuthError(t *testing.T) {
 		t.Fatalf("expected account_restricted (not needs_login) for agy eligibility refusal, got %+v", q)
 	}
 }
+
+func TestQuotaHistoryPersistenceRolloverAndAccount(t *testing.T) {
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origRPC := quotaCodexRPCFn
+	origNow := quotaNowFunc
+	origHistPath := quotaHistoryDiskPathFunc
+	defer func() {
+		lookPathFunc = origLook
+		quotaCodexRPCFn = origRPC
+		quotaNowFunc = origNow
+		quotaHistoryDiskPathFunc = origHistPath
+		InvalidateQuotaCache()
+	}()
+
+	histFile := filepath.Join(t.TempDir(), "quota-history.json")
+	quotaHistoryDiskPathFunc = func() string { return histFile }
+
+	tmpHome := t.TempDir()
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("CODEX_HOME", tmpHome)
+	_ = os.WriteFile(filepath.Join(tmpHome, "auth.json"), []byte(`{"tokens":{"access_token":"x"}}`), 0600)
+
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "codex" {
+			return "/usr/local/bin/codex", nil
+		}
+		return "", os.ErrNotExist
+	}
+
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	quotaNowFunc = func() time.Time { return now }
+
+	reset1 := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC).Unix()
+	used := 20.0
+	quotaCodexRPCFn = func(ctx context.Context, binPath string) (*codexRateLimitsResult, error) {
+		return &codexRateLimitsResult{
+			Account: "jarvis@example.com",
+			RateLimits: &codexRateLimitEntry{
+				LimitID:  "codex",
+				PlanType: "pro",
+				Primary:  &codexRateLimitWindow{UsedPercent: used, WindowDurationMins: 300, ResetsAt: reset1},
+			},
+		}, nil
+	}
+
+	q1 := QueryHarnessQuota(context.Background(), "codex", "Codex", true)
+	if q1.Account != "jarvis@example.com" {
+		t.Fatalf("expected account jarvis@example.com, got %q", q1.Account)
+	}
+	b1 := q1.Groups[0].Buckets[0]
+	if b1.WindowMinutes != 300 {
+		t.Fatalf("expected windowMinutes=300, got %d", b1.WindowMinutes)
+	}
+	if len(b1.History) != 1 || b1.History[0].RemainingPercent != 80 {
+		t.Fatalf("expected 1 history point at 80%%, got %+v", b1.History)
+	}
+
+	// Advance time + drop remaining -> appends second point and persists to disk.
+	now = now.Add(45 * time.Minute)
+	used = 45.0
+	q2 := QueryHarnessQuota(context.Background(), "codex", "Codex", true)
+	b2 := q2.Groups[0].Buckets[0]
+	if len(b2.History) != 2 || b2.History[1].RemainingPercent != 55 {
+		t.Fatalf("expected 2 history points (80 -> 55), got %+v", b2.History)
+	}
+
+	// Cycle rollover (resetAt shifts by 5h) -> resets history cleanly.
+	now = now.Add(5 * time.Hour)
+	reset1 = time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC).Unix()
+	used = 5.0
+	q3 := QueryHarnessQuota(context.Background(), "codex", "Codex", true)
+	b3 := q3.Groups[0].Buckets[0]
+	if len(b3.History) != 1 || b3.History[0].RemainingPercent != 95 {
+		t.Fatalf("expected rolled-over history with 1 point at 95%%, got %+v", b3.History)
+	}
+}

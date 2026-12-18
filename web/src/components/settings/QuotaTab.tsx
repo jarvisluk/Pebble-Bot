@@ -19,6 +19,20 @@ interface QuotaMachineTarget {
   name: string;
 }
 
+interface QuotaAnalytics {
+  rem: number;
+  used: number;
+  windowMinutes: number;
+  elapsedFrac: number;
+  uniformRem: number;
+  willExhaustEarly: boolean;
+  depleteFrac: number;
+  depleteEtaText: string;
+  apiProjectedUsd: number;
+  apiUsedUsd: number;
+  points: Array<{ x: number; y: number }>;
+}
+
 const QUOTA_CACHE_STORAGE_KEY = 'pebble.quotaCache.v1';
 let quotaMemoryCache: Record<string, HarnessQuotasResponse> | null = null;
 
@@ -49,26 +63,25 @@ function writeQuotaCache(next: Record<string, HarnessQuotasResponse>): void {
   }
 }
 
+function formatDurationShort(minsInput: number, t: (k: string, vars?: Record<string, string | number>) => string): string {
+  const mins = Math.max(1, Math.round(minsInput));
+  if (mins < 60) return t('quotaRelMin', { m: mins });
+  if (mins < 1440) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? t('quotaRelHourMin', { h, m }) : t('quotaRelHour', { h });
+  }
+  const d = Math.floor(mins / 1440);
+  const h = Math.floor((mins % 1440) / 60);
+  return h > 0 ? t('quotaRelDayHour', { d, h }) : t('quotaRelDay', { d });
+}
+
 function formatResetTime(iso: string | undefined, lang: ResolvedLang, t: (k: string, vars?: Record<string, string | number>) => string): string {
   if (!iso) return '';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';
   const diffMs = dt.getTime() - Date.now();
-  const absMins = Math.max(0, Math.round(diffMs / 60000));
-  let rel = '';
-  if (diffMs > 0) {
-    if (absMins < 60) {
-      rel = t('quotaRelMin', { m: absMins });
-    } else if (absMins < 1440) {
-      const h = Math.floor(absMins / 60);
-      const m = absMins % 60;
-      rel = m > 0 ? t('quotaRelHourMin', { h, m }) : t('quotaRelHour', { h });
-    } else {
-      const d = Math.floor(absMins / 1440);
-      const h = Math.floor((absMins % 1440) / 60);
-      rel = h > 0 ? t('quotaRelDayHour', { d, h }) : t('quotaRelDay', { d });
-    }
-  }
+  const rel = diffMs > 0 ? formatDurationShort(diffMs / 60000, t) : '';
   const formatted = formatShortMonthDayTime24(dt, lang);
   return rel ? `${rel} · ${formatted}` : formatted;
 }
@@ -86,6 +99,133 @@ function formatCredits(c: QuotaCreditBalance, t: (k: string) => string): string 
   return '—';
 }
 
+function formatUsd(v: number): string {
+  if (v >= 100) return `$${Math.round(v)}`;
+  if (v >= 10) return `$${v.toFixed(0)}`;
+  return `$${v.toFixed(1)}`;
+}
+
+function inferWindowMinutes(b: QuotaBucket): number {
+  if (typeof b.windowMinutes === 'number' && b.windowMinutes > 0) return b.windowMinutes;
+  const w = (b.window || '').toLowerCase().trim();
+  const l = (b.label || '').toLowerCase().trim();
+  if (w === '5h' || w === '5_hour' || l.includes('5-hour') || l.includes('five hour')) return 300;
+  if (w === 'weekly' || w === '7d' || l.includes('weekly') || l.includes('7-day')) return 10080;
+  if (w === 'monthly' || w === '30d' || l.includes('monthly')) return 43200;
+  if (w === 'daily' || w === '24h' || l.includes('daily')) return 1440;
+  return 10080;
+}
+
+function estimateWindowApiRefUsd(harnessId: string, plan: string | undefined, groupName: string, windowMinutes: number): number {
+  const hid = harnessId.toLowerCase();
+  const p = (plan || '').toLowerCase();
+  const gn = groupName.toLowerCase();
+  if (hid === 'codex') {
+    const monthly = p.includes('pro') ? 300 : p.includes('free') ? 15 : 60;
+    if (windowMinutes >= 40000) return monthly;
+    if (windowMinutes >= 9000) return monthly * 0.25;
+    return Math.max(3, monthly * 0.06);
+  }
+  if (hid === 'agy') {
+    const isClaudeOrGpt = gn.includes('claude') || gn.includes('gpt');
+    if (windowMinutes >= 9000) return isClaudeOrGpt ? 80 : 60;
+    return isClaudeOrGpt ? 20 : 15;
+  }
+  if (hid === 'claude') {
+    return windowMinutes >= 9000 ? 75 : 18;
+  }
+  if (windowMinutes >= 40000) return 100;
+  if (windowMinutes >= 9000) return 50;
+  return 12;
+}
+
+function computeBucketAnalytics(
+  b: QuotaBucket,
+  harnessId: string,
+  plan: string | undefined,
+  groupName: string,
+  t: (k: string, vars?: Record<string, string | number>) => string,
+): QuotaAnalytics | null {
+  if (b.disabled || typeof b.remainingPercent !== 'number') return null;
+  const rem = Math.max(0, Math.min(100, b.remainingPercent));
+  const used = Math.max(0, Math.min(100, 100 - rem));
+  const windowMinutes = inferWindowMinutes(b);
+  const windowMs = windowMinutes * 60000;
+  const nowMs = Date.now();
+
+  let cycleEndMs = nowMs + windowMs * 0.5;
+  if (b.resetAt) {
+    const parsed = Date.parse(b.resetAt);
+    if (!Number.isNaN(parsed)) cycleEndMs = parsed;
+  }
+  const cycleStartMs = cycleEndMs - windowMs;
+  const elapsedMs = Math.max(windowMs * 0.02, Math.min(windowMs, nowMs - cycleStartMs));
+  const elapsedFrac = Math.max(0.02, Math.min(1, elapsedMs / windowMs));
+  const remainingCycleMs = Math.max(0, cycleEndMs - nowMs);
+  const uniformRem = Math.max(0, Math.min(100, (1 - elapsedFrac) * 100));
+
+  let willExhaustEarly = false;
+  let depleteFrac = 1;
+  let depleteEtaText = t('quotaChartAmple');
+
+  if (rem <= 0.5) {
+    willExhaustEarly = true;
+    depleteFrac = elapsedFrac;
+    depleteEtaText = t('quotaChartDepleted');
+  } else if (used >= 1) {
+    const projectedDepleteMs = (rem / used) * elapsedMs;
+    const totalBurnFrac = elapsedFrac + projectedDepleteMs / windowMs;
+    if (projectedDepleteMs < remainingCycleMs) {
+      willExhaustEarly = true;
+      depleteFrac = Math.max(elapsedFrac, Math.min(1, totalBurnFrac));
+      depleteEtaText = t('quotaChartDepleteIn', { time: formatDurationShort(projectedDepleteMs / 60000, t) });
+    } else {
+      depleteFrac = 1;
+      depleteEtaText = t('quotaChartLastsCycle');
+    }
+  }
+
+  const refUsd = estimateWindowApiRefUsd(harnessId, plan, groupName, windowMinutes);
+  const apiUsedUsd = refUsd * (used / 100);
+  const apiProjectedUsd = used >= 1 && elapsedFrac >= 0.02
+    ? Math.min(refUsd * 4, apiUsedUsd / elapsedFrac)
+    : apiUsedUsd;
+
+  const pts: Array<{ x: number; y: number }> = [{ x: 0, y: 100 }];
+  if (Array.isArray(b.history) && b.history.length > 0) {
+    for (const h of b.history) {
+      const ts = Date.parse(h.ts);
+      if (Number.isNaN(ts)) continue;
+      const fx = Math.max(0.005, Math.min(elapsedFrac, (ts - cycleStartMs) / windowMs));
+      const fy = Math.max(0, Math.min(100, h.remainingPercent));
+      const prev = pts[pts.length - 1];
+      if (fx - prev.x >= 0.005 || Math.abs(fy - prev.y) >= 0.5) {
+        pts.push({ x: fx, y: fy });
+      }
+    }
+  }
+  const last = pts[pts.length - 1];
+  if (Math.abs(elapsedFrac - last.x) > 0.005 || Math.abs(rem - last.y) > 0.2) {
+    pts.push({ x: elapsedFrac, y: rem });
+  } else {
+    pts[pts.length - 1] = { x: elapsedFrac, y: rem };
+  }
+
+  return {
+    rem,
+    used,
+    windowMinutes,
+    elapsedFrac,
+    uniformRem,
+    willExhaustEarly,
+    depleteFrac,
+    depleteEtaText,
+    apiProjectedUsd,
+    apiUsedUsd,
+    points: pts,
+  };
+}
+
 function bucketTone(b: QuotaBucket): 'disabled' | 'low' | 'warn' | 'ok' {
   if (b.disabled) return 'disabled';
   const rem = typeof b.remainingPercent === 'number' ? b.remainingPercent : 100;
@@ -94,6 +234,122 @@ function bucketTone(b: QuotaBucket): 'disabled' | 'low' | 'warn' | 'ok' {
   return 'ok';
 }
 
+const PebbleMark: React.FC<{ className?: string }> = ({ className }) => (
+  <svg className={className} viewBox="0 0 20 16" width="14" height="11" aria-hidden="true">
+    <path
+      d="M10.4 1.2C15.1 1.2 18.8 3.9 18.8 8.3C18.8 12.6 15.2 14.9 9.7 14.9C4.4 14.9 1.2 12.3 1.2 8.2C1.2 3.8 5.2 1.2 10.4 1.2Z"
+      fill="currentColor"
+    />
+  </svg>
+);
+
+interface BucketChartProps {
+  analytics: QuotaAnalytics;
+  tone: 'disabled' | 'low' | 'warn' | 'ok';
+  t: (k: string, vars?: Record<string, string | number>) => string;
+}
+
+const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, t }) => {
+  const w = 320;
+  const h = 72;
+  const padL = 6;
+  const padR = 6;
+  const padT = 8;
+  const padB = 8;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const toX = (f: number) => padL + Math.max(0, Math.min(1, f)) * plotW;
+  const toY = (pct: number) => padT + (1 - Math.max(0, Math.min(100, pct)) / 100) * plotH;
+
+  const linePath = analytics.points
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${toX(pt.x).toFixed(1)},${toY(pt.y).toFixed(1)}`)
+    .join(' ');
+  const lastPt = analytics.points[analytics.points.length - 1];
+  const areaPath = `${linePath} L${toX(lastPt.x).toFixed(1)},${toY(0).toFixed(1)} L${toX(0).toFixed(1)},${toY(0).toFixed(1)} Z`;
+
+  const projEndX = toX(analytics.depleteFrac);
+  const projEndY = analytics.willExhaustEarly
+    ? toY(0)
+    : toY(Math.max(0, 100 - (analytics.used / Math.max(0.02, analytics.elapsedFrac))));
+
+  return (
+    <div className="quota-chart-inner">
+      <div className="quota-chart-head">
+        <div className="quota-chart-legend">
+          <span className={`quota-legend-item ${tone}`}>
+            <span className={`quota-legend-swatch solid ${tone}`} aria-hidden="true" />
+            {t('quotaChartActual')}
+          </span>
+          <span className="quota-legend-item uniform">
+            <span className="quota-legend-swatch dashed" aria-hidden="true" />
+            {t('quotaChartUniform')}
+          </span>
+        </div>
+        <div className="quota-chart-kpis">
+          <span className={`quota-kpi-eta ${analytics.willExhaustEarly ? 'warn' : 'ok'}`}>
+            {analytics.depleteEtaText}
+          </span>
+          <span className="quota-kpi-sep" aria-hidden="true">·</span>
+          <span className="quota-kpi-api">
+            {t('quotaApiUsed', { amount: formatUsd(analytics.apiUsedUsd) })}
+          </span>
+          <span className="quota-kpi-sep" aria-hidden="true">·</span>
+          <span className="quota-kpi-api">
+            {t('quotaApiEstimate', { amount: formatUsd(analytics.apiProjectedUsd) })}
+          </span>
+        </div>
+      </div>
+
+      <svg className="quota-chart-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={t('quotaChartActual')}>
+        <line className="quota-chart-grid" vectorEffect="non-scaling-stroke" x1={padL} y1={toY(100)} x2={w - padR} y2={toY(100)} />
+        <line className="quota-chart-grid" vectorEffect="non-scaling-stroke" x1={padL} y1={toY(50)} x2={w - padR} y2={toY(50)} />
+        <line className="quota-chart-axis" vectorEffect="non-scaling-stroke" x1={padL} y1={toY(0)} x2={w - padR} y2={toY(0)} />
+
+        {/* Uniform pace reference line (匀速消耗) */}
+        <line
+          className="quota-chart-uniform"
+          vectorEffect="non-scaling-stroke"
+          x1={toX(0)}
+          y1={toY(100)}
+          x2={toX(1)}
+          y2={toY(0)}
+        />
+
+        {/* Projected trajectory from now to depletion / reset */}
+        {analytics.rem > 0.5 && analytics.elapsedFrac < 0.99 && (
+          <line
+            className={`quota-chart-proj ${analytics.willExhaustEarly ? 'warn' : tone}`}
+            vectorEffect="non-scaling-stroke"
+            x1={toX(lastPt.x)}
+            y1={toY(lastPt.y)}
+            x2={projEndX}
+            y2={projEndY}
+          />
+        )}
+
+        {/* Actual remaining fill + stroke */}
+        <path className={`quota-chart-area ${tone}`} d={areaPath} />
+        <path className={`quota-chart-line ${tone}`} vectorEffect="non-scaling-stroke" d={linePath} />
+
+        {/* Current observation dot */}
+        <ellipse className={`quota-chart-dot ${tone}`} cx={toX(lastPt.x)} cy={toY(lastPt.y)} rx="2.4" ry="3.2" />
+
+        {/* Projected early depletion marker on x-axis */}
+        {analytics.willExhaustEarly && analytics.rem > 0.5 && (
+          <ellipse className="quota-chart-deplete-dot" cx={projEndX} cy={projEndY} rx="2.2" ry="2.8" />
+        )}
+      </svg>
+
+      <div className="quota-chart-ticks">
+        <span>{t('quotaChartStart')}</span>
+        <span>{t('quotaChartNow')}</span>
+        <span>{t('quotaChartReset')}</span>
+      </div>
+    </div>
+  );
+};
+
 export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDeviceName, nodes, lang, onToast, onOpenModels }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [byNode, setByNode] = useState<Record<string, HarnessQuotasResponse>>(() => ({ ...readQuotaCache() }));
@@ -101,6 +357,8 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const [hoveredBucket, setHoveredBucket] = useState<string | null>(null);
+  const [pinnedBuckets, setPinnedBuckets] = useState<Record<string, boolean>>({});
 
   const machines = useMemo<QuotaMachineTarget[]>(() => {
     const byId = new Map<string, QuotaMachineTarget>();
@@ -202,12 +460,20 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
       const quotas = resp?.quotas || [];
       const liveQuotas = quotas.filter((q) => q.installed && q.status === 'ok');
       const issueQuotas = quotas.filter((q) => q.installed && (q.status === 'needs_login' || q.status === 'error'));
+      const accounts = Array.from(
+        new Set(
+          liveQuotas
+            .map((q) => (q.account || '').trim())
+            .filter(Boolean),
+        ),
+      );
       const err = nodeErrors[m.peerId] || '';
       return {
         machine: m,
         resp,
         liveQuotas,
         issueQuotas,
+        accounts,
         err,
         hasContent: liveQuotas.length > 0 || issueQuotas.length > 0 || Boolean(err),
       };
@@ -238,16 +504,20 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
     });
   }, [firstPeerId]);
 
-  const statusMeta = (q: HarnessQuota): { label: string; cls: string } => {
+  const toggleBucketPin = useCallback((key: string) => {
+    setPinnedBuckets((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  const statusMeta = (q: HarnessQuota): { label: string; tone: 'ok' | 'warn' | 'bad' | 'muted' } => {
     switch (q.status) {
       case 'ok':
-        return { label: t('quotaStatusReady'), cls: 'quota-pill ok' };
+        return { label: t('quotaStatusReady'), tone: 'ok' };
       case 'needs_login':
-        return { label: t('quotaStatusNeedsLogin'), cls: 'quota-pill warn' };
+        return { label: t('quotaStatusNeedsLogin'), tone: 'warn' };
       case 'error':
-        return { label: t('quotaStatusError'), cls: 'quota-pill bad' };
+        return { label: t('quotaStatusError'), tone: 'bad' };
       default:
-        return { label: t('quotaStatusUnsupported'), cls: 'quota-pill muted' };
+        return { label: t('quotaStatusUnsupported'), tone: 'muted' };
     }
   };
 
@@ -257,7 +527,10 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
         <div className="quota-toolbar">
           <div className="quota-toolbar-left">
             <p className="quota-intro">{t('quotaIntro')}</p>
-            {updatedText && <span className="quota-updated">{t('quotaUpdatedAt', { time: updatedText })}</span>}
+            <div className="quota-toolbar-sub">
+              {updatedText && <span className="quota-updated">{t('quotaUpdatedAt', { time: updatedText })}</span>}
+              <span className="quota-hint">{t('quotaChartToggleHint')}</span>
+            </div>
           </div>
           <div className="quota-toolbar-acts">
             <button
@@ -312,18 +585,31 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
                     <path d="M6 4l4 4-4 4" />
                   </svg>
                 </span>
+                <PebbleMark className="quota-pebble-mark" />
                 <span className="quota-machine-title">
                   <span className="quota-machine-name">{mv.machine.name}</span>
+                  {mv.accounts.length > 0 && (
+                    <span className="quota-machine-accounts">{mv.accounts.join(' · ')}</span>
+                  )}
                 </span>
-                <span className="quota-machine-badges">
+                <span className="quota-machine-statuses">
                   {mv.liveQuotas.length > 0 && (
-                    <span className="quota-pill ok">{t('quotaLiveCount', { count: mv.liveQuotas.length })}</span>
+                    <span className="quota-status ok">
+                      <span className="quota-status-dot" aria-hidden="true" />
+                      {t('quotaLiveCount', { count: mv.liveQuotas.length })}
+                    </span>
                   )}
                   {mv.issueQuotas.length > 0 && (
-                    <span className="quota-pill warn">{t('quotaIssueCount', { count: mv.issueQuotas.length })}</span>
+                    <span className="quota-status warn">
+                      <span className="quota-status-dot" aria-hidden="true" />
+                      {t('quotaIssueCount', { count: mv.issueQuotas.length })}
+                    </span>
                   )}
                   {mv.err && (
-                    <span className="quota-pill bad">{t('quotaStatusError')}</span>
+                    <span className="quota-status bad">
+                      <span className="quota-status-dot" aria-hidden="true" />
+                      {t('quotaStatusError')}
+                    </span>
                   )}
                 </span>
               </button>
@@ -333,70 +619,137 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
                   {mv.err && <div className="quota-error">{mv.err}</div>}
                   {!mv.resp && !mv.err && <div className="quota-empty">{t('quotaLoading')}</div>}
 
-                  {mv.liveQuotas.map((q) => (
-                    <div key={q.harnessId} className="quota-engine-block">
-                      <div className="quota-card-hd">
-                        <div className="quota-card-title">
-                          <span className="quota-harness-name">{q.label || q.harnessId}</span>
-                          {q.plan && <span className="quota-plan-badge">{q.plan}</span>}
-                        </div>
-                        <span className="quota-pill ok">{t('quotaStatusReady')}</span>
-                      </div>
-
-                      {(q.groups || []).map((g, gi) => (
-                        <div key={g.id || `${q.harnessId}-g-${gi}`} className="quota-group">
-                          {(q.groups!.length > 1 || g.description) && (
-                            <div className="quota-group-hd">
-                              <span className="quota-group-name">{g.name}</span>
-                              {g.description && <span className="quota-group-desc">{g.description}</span>}
-                            </div>
-                          )}
-                          <div className="quota-buckets">
-                            {g.buckets.map((b) => {
-                              const tone = bucketTone(b);
-                              const rem = typeof b.remainingPercent === 'number' ? Math.max(0, Math.min(100, Math.round(b.remainingPercent))) : 0;
-                              const resetStr = formatResetTime(b.resetAt, lang, t);
-                              return (
-                                <div key={b.id || b.label} className="quota-bucket">
-                                  <div className="quota-bucket-row">
-                                    <span className="quota-bucket-label">{b.label}</span>
-                                    <span className={`quota-bucket-val ${tone}`}>
-                                      {b.disabled ? t('quotaDisabled') : t('quotaRemaining', { pct: rem })}
-                                    </span>
-                                  </div>
-                                  <div className="quota-bar-track" aria-hidden="true">
-                                    <div className={`quota-bar-fill ${tone}`} style={{ width: `${b.disabled ? 0 : rem}%` }} />
-                                  </div>
-                                  {resetStr && (
-                                    <div className="quota-bucket-meta">{t('quotaResetAt', { time: resetStr })}</div>
-                                  )}
-                                </div>
-                              );
-                            })}
+                  {mv.liveQuotas.map((q) => {
+                    const accountText = (q.account || '').trim();
+                    return (
+                      <div key={q.harnessId} className="quota-engine-block">
+                        <div className="quota-card-hd">
+                          <div className="quota-card-title">
+                            <span className="quota-harness-name">{q.label || q.harnessId}</span>
+                            {q.plan && <span className="quota-plan-text">{q.plan}</span>}
+                            {accountText && (
+                              <span className="quota-account-text" title={`${t('quotaAccountLabel')}: ${accountText}`}>
+                                {accountText}
+                              </span>
+                            )}
                           </div>
+                          <span className="quota-status ok">
+                            <span className="quota-status-dot" aria-hidden="true" />
+                            {t('quotaStatusReady')}
+                          </span>
                         </div>
-                      ))}
 
-                      {q.credits && (
-                        <div className="quota-credits-row">
-                          <span className="quota-credits-label">{t('quotaCreditsLabel')}</span>
-                          <span className="quota-credits-val">{formatCredits(q.credits, t)}</span>
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                        {(q.groups || []).map((g, gi) => (
+                          <div key={g.id || `${q.harnessId}-g-${gi}`} className="quota-group">
+                            {(q.groups!.length > 1 || g.description) && (
+                              <div className="quota-group-hd">
+                                <span className="quota-group-name">{g.name}</span>
+                                {g.description && <span className="quota-group-desc">{g.description}</span>}
+                              </div>
+                            )}
+
+                            <div className="quota-buckets">
+                              {g.buckets.map((b, bi) => {
+                                const tone = bucketTone(b);
+                                const rem = typeof b.remainingPercent === 'number' ? Math.max(0, Math.min(100, Math.round(b.remainingPercent))) : 0;
+                                const resetText = formatResetTime(b.resetAt, lang, t);
+                                const analytics = computeBucketAnalytics(b, q.harnessId, q.plan, g.name, t);
+                                const bucketKey = `${mv.machine.peerId}:${q.harnessId}:${g.id || gi}:${b.id || bi}`;
+                                const chartOpen = Boolean(analytics) && (hoveredBucket === bucketKey || Boolean(pinnedBuckets[bucketKey]));
+                                return (
+                                  <div
+                                    key={b.id || `${q.harnessId}-b-${bi}`}
+                                    className={`quota-bucket${analytics ? ' has-chart' : ''}${chartOpen ? ' is-open' : ''}`}
+                                    onMouseEnter={analytics ? () => setHoveredBucket(bucketKey) : undefined}
+                                    onMouseLeave={analytics ? () => setHoveredBucket((cur) => (cur === bucketKey ? null : cur)) : undefined}
+                                  >
+                                    {analytics ? (
+                                      <button
+                                        type="button"
+                                        className="quota-bucket-hit"
+                                        aria-expanded={chartOpen}
+                                        onClick={() => toggleBucketPin(bucketKey)}
+                                      >
+                                        <span className="quota-bucket-row">
+                                          <span className="quota-bucket-label">{b.label}</span>
+                                          <span className={`quota-bucket-val ${tone}`}>
+                                            {t('quotaRemaining', { pct: rem })}
+                                          </span>
+                                        </span>
+                                        <span className="quota-bar-track" aria-hidden="true">
+                                          <span
+                                            className={`quota-bar-fill ${tone}`}
+                                            style={{ width: `${rem}%` }}
+                                          />
+                                        </span>
+                                        <span className="quota-bucket-meta-row">
+                                          <span className="quota-bucket-meta">
+                                            {resetText ? t('quotaResetAt', { time: resetText }) : ''}
+                                          </span>
+                                          <span className="quota-bucket-summary">
+                                            {`${analytics.depleteEtaText} · ${t('quotaApiEstimate', { amount: formatUsd(analytics.apiProjectedUsd) })}`}
+                                          </span>
+                                        </span>
+                                      </button>
+                                    ) : (
+                                      <div className="quota-bucket-static">
+                                        <div className="quota-bucket-row">
+                                          <span className="quota-bucket-label">{b.label}</span>
+                                          <span className={`quota-bucket-val ${tone}`}>
+                                            {b.disabled ? t('quotaDisabled') : t('quotaRemaining', { pct: rem })}
+                                          </span>
+                                        </div>
+                                        <div className="quota-bar-track" aria-hidden="true">
+                                          <div
+                                            className={`quota-bar-fill ${tone}`}
+                                            style={{ width: `${b.disabled ? 0 : rem}%` }}
+                                          />
+                                        </div>
+                                        {resetText && (
+                                          <div className="quota-bucket-meta">{t('quotaResetAt', { time: resetText })}</div>
+                                        )}
+                                      </div>
+                                    )}
+
+                                    {analytics && (
+                                      <div className={`quota-chart-collapse${chartOpen ? ' open' : ''}`} data-pebble-motion="">
+                                        <div className="quota-chart-clip">
+                                          <QuotaBurnChart analytics={analytics} tone={tone} t={t} />
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+
+                        {q.credits && (
+                          <div className="quota-credits-row">
+                            <span className="quota-credits-label">{t('quotaCreditsLabel')}</span>
+                            <span className="quota-credits-val">{formatCredits(q.credits, t)}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
 
                   {mv.issueQuotas.length > 0 && (
                     <div className="quota-issue-list">
                       {mv.issueQuotas.map((q) => {
-                        const st = statusMeta(q);
+                        const meta = statusMeta(q);
                         return (
                           <div key={q.harnessId} className="quota-other-row">
                             <div className="quota-other-main">
                               <span className="quota-harness-name">{q.label || q.harnessId}</span>
-                              {q.error && q.status === 'error' && <span className="quota-other-err">{q.error}</span>}
+                              {q.account && <span className="quota-account-text">{q.account}</span>}
+                              {q.status === 'error' && q.error && <span className="quota-other-err">{q.error}</span>}
                             </div>
-                            <span className={st.cls}>{st.label}</span>
+                            <span className={`quota-status ${meta.tone}`}>
+                              <span className="quota-status-dot" aria-hidden="true" />
+                              {meta.label}
+                            </span>
                           </div>
                         );
                       })}

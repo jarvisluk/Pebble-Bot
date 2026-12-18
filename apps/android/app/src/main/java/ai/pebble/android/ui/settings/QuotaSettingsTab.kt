@@ -1,8 +1,15 @@
 package ai.pebble.android.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +19,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,6 +36,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,13 +58,14 @@ import ai.pebble.android.data.QuotaCreditBalance
 import ai.pebble.android.data.cachedHarnessQuotas
 import ai.pebble.android.data.loadHarnessQuotas
 import ai.pebble.android.data.saveCachedHarnessQuotas
+import ai.pebble.android.ui.desktop.PebbleMotion
+import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion
 import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.SectionCard
-import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -57,6 +75,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private data class QuotaMachineTarget(
@@ -69,11 +90,25 @@ private data class QuotaMachineViewData(
     val resp: HarnessQuotasResp?,
     val liveQuotas: List<HarnessQuota>,
     val issueQuotas: List<HarnessQuota>,
+    val accounts: List<String>,
     val error: String?,
 ) {
     val hasContent: Boolean
         get() = liveQuotas.isNotEmpty() || issueQuotas.isNotEmpty() || !error.isNullOrBlank()
 }
+
+private data class QuotaChartPt(val x: Float, val y: Float)
+
+private data class QuotaBucketAnalytics(
+    val rem: Double,
+    val used: Double,
+    val elapsedFrac: Double,
+    val willExhaustEarly: Boolean,
+    val depleteFrac: Double,
+    val depleteEtaText: String,
+    val apiProjectedUsd: Double,
+    val points: List<QuotaChartPt>,
+)
 
 @Composable
 fun QuotaSettingsTab(
@@ -82,6 +117,7 @@ fun QuotaSettingsTab(
     onError: (String) -> Unit,
 ) {
     val p = LocalPalette.current
+    val reducedMotion = rememberPebbleReducedMotion()
     val scope = rememberCoroutineScope()
     var byNode by remember { mutableStateOf(store.cachedHarnessQuotas()) }
     var nodeErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -156,11 +192,13 @@ fun QuotaSettingsTab(
             val all = r?.quotas.orEmpty()
             val live = all.filter { it.installed && it.status == "ok" }
             val issues = all.filter { it.installed && (it.status == "needs_login" || it.status == "error") }
+            val accounts = live.mapNotNull { it.account?.trim()?.ifBlank { null } }.distinct()
             QuotaMachineViewData(
                 machine = m,
                 resp = r,
                 liveQuotas = live,
                 issueQuotas = issues,
+                accounts = accounts,
                 error = nodeErrors[m.peerId],
             )
         }
@@ -189,7 +227,7 @@ fun QuotaSettingsTab(
     SectionCard {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = store.t("quotaIntro"),
@@ -201,13 +239,22 @@ fun QuotaSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = if (latestUpdatedStr.isNotEmpty()) store.t("quotaUpdatedAt", mapOf("time" to latestUpdatedStr)) else "",
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (latestUpdatedStr.isNotEmpty()) {
+                        Text(
+                            text = store.t("quotaUpdatedAt", mapOf("time" to latestUpdatedStr)),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(
+                        text = store.t("quotaChartToggleHint"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 OutlinedButton(
                     enabled = !loading && !refreshing,
                     onClick = { scope.launch { loadAll(fresh = true) } },
@@ -275,10 +322,10 @@ fun QuotaSettingsTab(
                                 tint = p.mute,
                                 modifier = Modifier.size(20.dp),
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            PebbleOrganicDot(color = p.accent.copy(alpha = 0.72f))
+                            Column(
                                 modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
                             ) {
                                 Text(
                                     text = mv.machine.name,
@@ -288,34 +335,44 @@ fun QuotaSettingsTab(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (mv.accounts.isNotEmpty()) {
+                                    Text(
+                                        text = mv.accounts.joinToString(" · "),
+                                        color = p.mute,
+                                        fontSize = PebbleFont.caption,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             if (mv.liveQuotas.isNotEmpty()) {
-                                TagPill(
+                                SemanticStatusLabel(
                                     text = store.t("quotaLiveCount", mapOf("count" to mv.liveQuotas.size)),
-                                    bg = p.sage,
-                                    fg = p.sageInk,
+                                    color = p.sageInk,
                                 )
                             }
                             if (mv.issueQuotas.isNotEmpty()) {
-                                TagPill(
+                                SemanticStatusLabel(
                                     text = store.t("quotaIssueCount", mapOf("count" to mv.issueQuotas.size)),
-                                    bg = p.s1,
-                                    fg = p.busyInk,
+                                    color = p.busyInk,
                                 )
                             }
                             if (!mv.error.isNullOrBlank()) {
-                                TagPill(text = store.t("quotaStatusError"), bg = p.pink, fg = p.pinkInk)
+                                SemanticStatusLabel(text = store.t("quotaStatusError"), color = p.danger)
                             }
                         }
 
-                        AnimatedVisibility(visible = expanded) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
+                        AnimatedVisibility(
+                            visible = expanded,
+                            enter = expandVertically(animationSpec = PebbleMotion.panelTween(reducedMotion)) + fadeIn(PebbleMotion.fastTween(reducedMotion)),
+                            exit = shrinkVertically(animationSpec = PebbleMotion.panelTween(reducedMotion)) + fadeOut(PebbleMotion.fastTween(reducedMotion)),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 CardDivider()
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
                                     if (!mv.error.isNullOrBlank()) {
                                         Text(text = mv.error, color = p.danger, fontSize = PebbleFont.caption)
@@ -338,29 +395,49 @@ fun QuotaSettingsTab(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                             ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                Column(
                                                     modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                                 ) {
-                                                    Text(
-                                                        text = q.label.ifBlank { q.harnessId },
-                                                        color = p.text,
-                                                        fontSize = PebbleFont.body,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                    val plan = q.plan.orEmpty().trim()
-                                                    if (plan.isNotEmpty()) {
-                                                        TagPill(text = plan.uppercase(Locale.US), bg = p.s1, fg = p.text2)
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = q.label.ifBlank { q.harnessId },
+                                                            color = p.text,
+                                                            fontSize = PebbleFont.body,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                        val plan = q.plan.orEmpty().trim()
+                                                        if (plan.isNotEmpty()) {
+                                                            Text(
+                                                                text = plan.uppercase(Locale.US),
+                                                                color = p.mute,
+                                                                fontSize = PebbleFont.caption,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            )
+                                                        }
+                                                    }
+                                                    val acct = q.account.orEmpty().trim()
+                                                    if (acct.isNotEmpty()) {
+                                                        Text(
+                                                            text = acct,
+                                                            color = p.mute,
+                                                            fontSize = PebbleFont.caption,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
                                                     }
                                                 }
-                                                TagPill(text = store.t("quotaStatusReady"), bg = p.sage, fg = p.sageInk)
+                                                SemanticStatusLabel(text = store.t("quotaStatusReady"), color = p.sageInk)
                                             }
 
                                             val groups = q.groups.orEmpty()
-                                            groups.forEachIndexed { idx, group ->
-                                                if (idx > 0) CardDivider()
-                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            groups.forEachIndexed { gIdx, group ->
+                                                if (gIdx > 0) CardDivider()
+                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                                     if (groups.size > 1 || !group.description.isNullOrBlank()) {
                                                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                             Text(
@@ -379,7 +456,14 @@ fun QuotaSettingsTab(
                                                         }
                                                     }
                                                     group.buckets.forEach { bucket ->
-                                                        QuotaBucketRow(store = store, bucket = bucket)
+                                                        QuotaBucketRow(
+                                                            store = store,
+                                                            bucket = bucket,
+                                                            harnessId = q.harnessId,
+                                                            plan = q.plan,
+                                                            groupName = group.name,
+                                                            reducedMotion = reducedMotion,
+                                                        )
                                                     }
                                                 }
                                             }
@@ -406,12 +490,12 @@ fun QuotaSettingsTab(
 
                                     if (mv.issueQuotas.isNotEmpty()) {
                                         if (mv.liveQuotas.isNotEmpty()) CardDivider()
-                                        mv.issueQuotas.forEachIndexed { idx, q ->
-                                            if (idx > 0) CardDivider()
-                                            val (label, bg, fg) = when (q.status) {
-                                                "needs_login" -> Triple(store.t("quotaStatusNeedsLogin"), p.s1, p.busyInk)
-                                                "error" -> Triple(store.t("quotaStatusError"), p.pink, p.pinkInk)
-                                                else -> Triple(store.t("quotaStatusUnsupported"), p.s1, p.text2)
+                                        mv.issueQuotas.forEachIndexed { issueIdx, q ->
+                                            if (issueIdx > 0) CardDivider()
+                                            val (label, color) = when (q.status) {
+                                                "needs_login" -> Pair(store.t("quotaStatusNeedsLogin"), p.busyInk)
+                                                "error" -> Pair(store.t("quotaStatusError"), p.danger)
+                                                else -> Pair(store.t("quotaStatusUnsupported"), p.mute)
                                             }
                                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Row(
@@ -419,14 +503,24 @@ fun QuotaSettingsTab(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                 ) {
-                                                    Text(
-                                                        text = q.label.ifBlank { q.harnessId },
-                                                        color = p.text,
-                                                        fontSize = PebbleFont.body,
-                                                        fontWeight = FontWeight.Medium,
-                                                        modifier = Modifier.weight(1f),
-                                                    )
-                                                    TagPill(text = label, bg = bg, fg = fg)
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = q.label.ifBlank { q.harnessId },
+                                                            color = p.text,
+                                                            fontSize = PebbleFont.body,
+                                                            fontWeight = FontWeight.Medium,
+                                                        )
+                                                        val acct = q.account.orEmpty().trim()
+                                                        if (acct.isNotEmpty()) {
+                                                            Text(
+                                                                text = acct,
+                                                                color = p.mute,
+                                                                fontSize = PebbleFont.caption,
+                                                                fontFamily = FontFamily.Monospace,
+                                                            )
+                                                        }
+                                                    }
+                                                    SemanticStatusLabel(text = label, color = color)
                                                 }
                                                 if (q.status == "error" && !q.error.isNullOrBlank()) {
                                                     Text(text = q.error, color = p.danger, fontSize = PebbleFont.caption)
@@ -445,7 +539,53 @@ fun QuotaSettingsTab(
 }
 
 @Composable
-private fun QuotaBucketRow(store: PebbleStore, bucket: QuotaBucket) {
+private fun PebbleOrganicDot(color: Color) {
+    Canvas(modifier = Modifier.size(width = 13.dp, height = 10.dp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.52f, h * 0.08f)
+            cubicTo(w * 0.76f, h * 0.08f, w * 0.94f, h * 0.25f, w * 0.94f, h * 0.52f)
+            cubicTo(w * 0.94f, h * 0.79f, w * 0.76f, h * 0.93f, w * 0.48f, h * 0.93f)
+            cubicTo(w * 0.22f, h * 0.93f, w * 0.06f, h * 0.77f, w * 0.06f, h * 0.51f)
+            cubicTo(w * 0.06f, h * 0.24f, w * 0.26f, h * 0.08f, w * 0.52f, h * 0.08f)
+            close()
+        }
+        drawPath(path = path, color = color)
+    }
+}
+
+@Composable
+private fun SemanticStatusLabel(text: String, color: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(
+            text = text,
+            color = color,
+            fontSize = PebbleFont.caption,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun QuotaBucketRow(
+    store: PebbleStore,
+    bucket: QuotaBucket,
+    harnessId: String,
+    plan: String?,
+    groupName: String,
+    reducedMotion: Boolean,
+) {
     val p = LocalPalette.current
     val rem = (bucket.remainingPercent ?: 0.0).roundToInt().coerceIn(0, 100)
     val valueColor = when {
@@ -460,7 +600,40 @@ private fun QuotaBucketRow(store: PebbleStore, bucket: QuotaBucket) {
         rem <= 30 -> p.busy
         else -> p.sageInk
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val analytics = remember(bucket, harnessId, plan, groupName) {
+        computeBucketAnalytics(bucket, harnessId, plan, groupName, store)
+    }
+    var hovered by remember { mutableStateOf(false) }
+    var pinned by remember { mutableStateOf(false) }
+    val chartOpen = analytics != null && (hovered || pinned)
+
+    val hoverModifier = if (analytics != null) {
+        Modifier
+            .pointerInput(bucket.id) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        when (event.type) {
+                            PointerEventType.Enter -> hovered = true
+                            PointerEventType.Exit -> hovered = false
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+            .heightIn(min = 48.dp)
+            .clickable { pinned = !pinned }
+    } else {
+        Modifier
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(hoverModifier)
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -482,12 +655,320 @@ private fun QuotaBucketRow(store: PebbleStore, bucket: QuotaBucket) {
             trackColor = p.s2,
         )
         val resetText = remember(bucket.resetAt) { formatResetTime(bucket.resetAt, store) }
-        if (resetText.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = store.t("quotaResetAt", mapOf("time" to resetText)),
+                text = if (resetText.isNotEmpty()) store.t("quotaResetAt", mapOf("time" to resetText)) else "",
                 color = p.mute,
                 fontSize = PebbleFont.caption,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            if (analytics != null) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "${analytics.depleteEtaText} · ${store.t("quotaApiEstimate", mapOf("amount" to formatUsd(analytics.apiProjectedUsd)))}",
+                    color = p.text2,
+                    fontSize = PebbleFont.caption,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        if (analytics != null) {
+            AnimatedVisibility(
+                visible = chartOpen,
+                enter = expandVertically(animationSpec = PebbleMotion.panelTween(reducedMotion)) + fadeIn(PebbleMotion.fastTween(reducedMotion)),
+                exit = shrinkVertically(animationSpec = PebbleMotion.panelTween(reducedMotion)) + fadeOut(PebbleMotion.fastTween(reducedMotion)),
+            ) {
+                QuotaBurnChart(store = store, analytics = analytics, lineColor = barColor)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuotaBurnChart(
+    store: PebbleStore,
+    analytics: QuotaBucketAnalytics,
+    lineColor: Color,
+) {
+    val p = LocalPalette.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.width(12.dp).height(2.dp).background(lineColor))
+                    Text(store.t("quotaChartActual"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Canvas(modifier = Modifier.width(12.dp).height(4.dp)) {
+                        drawLine(
+                            color = p.mute,
+                            start = Offset(0f, size.height / 2f),
+                            end = Offset(size.width, size.height / 2f),
+                            strokeWidth = 3f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f),
+                        )
+                    }
+                    Text(store.t("quotaChartUniform"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+            }
+            Text(
+                text = "${analytics.depleteEtaText} · ${store.t("quotaApiEstimate", mapOf("amount" to formatUsd(analytics.apiProjectedUsd)))}",
+                color = if (analytics.willExhaustEarly) p.busyInk else p.sageInk,
+                fontSize = PebbleFont.caption,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+            )
+        }
+
+        Canvas(modifier = Modifier.fillMaxWidth().height(72.dp)) {
+            val padL = 6f
+            val padR = 6f
+            val padT = 8f
+            val padB = 8f
+            val plotW = (size.width - padL - padR).coerceAtLeast(1f)
+            val plotH = (size.height - padT - padB).coerceAtLeast(1f)
+
+            fun ptX(f: Float): Float = padL + f.coerceIn(0f, 1f) * plotW
+            fun ptY(pct: Float): Float = padT + (1f - pct.coerceIn(0f, 100f) / 100f) * plotH
+
+            val gridDash = PathEffect.dashPathEffect(floatArrayOf(4f, 6f), 0f)
+            drawLine(color = p.s2, start = Offset(padL, ptY(100f)), end = Offset(size.width - padR, ptY(100f)), strokeWidth = 1.5f, pathEffect = gridDash)
+            drawLine(color = p.s2, start = Offset(padL, ptY(50f)), end = Offset(size.width - padR, ptY(50f)), strokeWidth = 1.5f, pathEffect = gridDash)
+            drawLine(color = p.s2, start = Offset(padL, ptY(0f)), end = Offset(size.width - padR, ptY(0f)), strokeWidth = 1.5f)
+
+            // Uniform pace reference line (匀速消耗)
+            drawLine(
+                color = p.mute.copy(alpha = 0.75f),
+                start = Offset(ptX(0f), ptY(100f)),
+                end = Offset(ptX(1f), ptY(0f)),
+                strokeWidth = 2.2f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f),
+            )
+
+            val pts = analytics.points
+            if (pts.isNotEmpty()) {
+                val linePath = Path().apply {
+                    moveTo(ptX(pts.first().x), ptY(pts.first().y))
+                    pts.drop(1).forEach { pt -> lineTo(ptX(pt.x), ptY(pt.y)) }
+                }
+                val last = pts.last()
+                val areaPath = Path().apply {
+                    addPath(linePath)
+                    lineTo(ptX(last.x), ptY(0f))
+                    lineTo(ptX(0f), ptY(0f))
+                    close()
+                }
+                drawPath(path = areaPath, color = lineColor.copy(alpha = 0.12f))
+                drawPath(
+                    path = linePath,
+                    color = lineColor,
+                    style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+
+                if (analytics.rem > 0.5 && analytics.elapsedFrac < 0.99) {
+                    val projEndX = ptX(analytics.depleteFrac.toFloat())
+                    val projEndY = if (analytics.willExhaustEarly) {
+                        ptY(0f)
+                    } else {
+                        ptY(max(0.0, 100.0 - analytics.used / max(0.02, analytics.elapsedFrac)).toFloat())
+                    }
+                    val projColor = if (analytics.willExhaustEarly) p.busy else lineColor
+                    drawLine(
+                        color = projColor.copy(alpha = 0.8f),
+                        start = Offset(ptX(last.x), ptY(last.y)),
+                        end = Offset(projEndX, projEndY),
+                        strokeWidth = 2.6f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f), 0f),
+                    )
+                    if (analytics.willExhaustEarly) {
+                        drawCircle(color = p.busy, radius = 5.5f, center = Offset(projEndX, projEndY))
+                    }
+                }
+                drawCircle(color = lineColor, radius = 6.5f, center = Offset(ptX(last.x), ptY(last.y)))
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(store.t("quotaChartStart"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+            Text(store.t("quotaChartNow"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+            Text(store.t("quotaChartReset"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+        }
+    }
+}
+
+private fun computeBucketAnalytics(
+    b: QuotaBucket,
+    harnessId: String,
+    plan: String?,
+    groupName: String,
+    store: PebbleStore,
+): QuotaBucketAnalytics? {
+    val rawRem = b.remainingPercent ?: return null
+    if (b.disabled) return null
+    val rem = rawRem.coerceIn(0.0, 100.0)
+    val used = (100.0 - rem).coerceIn(0.0, 100.0)
+    val winMins = inferWindowMinutes(b)
+    val windowSec = winMins * 60.0
+    val now = Instant.now()
+    val cycleEnd = b.resetAt?.let { ai.pebble.android.data.parseIsoInstant(it) }
+        ?: now.plusSeconds((windowSec * 0.5).toLong())
+    val cycleStart = cycleEnd.minusSeconds(windowSec.toLong())
+    val elapsedSec = Duration.between(cycleStart, now).seconds.toDouble().coerceIn(windowSec * 0.02, windowSec)
+    val elapsedFrac = (elapsedSec / windowSec).coerceIn(0.02, 1.0)
+    val remainingCycleSec = max(0.0, Duration.between(now, cycleEnd).seconds.toDouble())
+
+    var willExhaustEarly = false
+    var depleteFrac = 1.0
+    var depleteEtaText = store.t("quotaChartAmple")
+
+    if (rem <= 0.5) {
+        willExhaustEarly = true
+        depleteFrac = elapsedFrac
+        depleteEtaText = store.t("quotaChartDepleted")
+    } else if (used >= 1.0) {
+        val projDepleteSec = (rem / used) * elapsedSec
+        val totalBurnFrac = elapsedFrac + projDepleteSec / windowSec
+        if (projDepleteSec < remainingCycleSec) {
+            willExhaustEarly = true
+            depleteFrac = totalBurnFrac.coerceIn(elapsedFrac, 1.0)
+            depleteEtaText = store.t("quotaChartDepleteIn", mapOf("time" to formatDurationMinutes(projDepleteSec / 60.0, store)))
+        } else {
+            depleteFrac = 1.0
+            depleteEtaText = store.t("quotaChartLastsCycle")
+        }
+    }
+
+    val refUsd = estimateWindowApiRefUsd(harnessId, plan, groupName, winMins)
+    val apiUsedUsd = refUsd * (used / 100.0)
+    val apiProjectedUsd = if (used >= 1.0 && elapsedFrac >= 0.02) {
+        min(refUsd * 4.0, apiUsedUsd / elapsedFrac)
+    } else {
+        apiUsedUsd
+    }
+
+    val pts = mutableListOf(QuotaChartPt(0f, 100f))
+    b.history.orEmpty().forEach { h ->
+        val dt = ai.pebble.android.data.parseIsoInstant(h.ts) ?: return@forEach
+        val fx = (Duration.between(cycleStart, dt).seconds.toDouble() / windowSec).coerceIn(0.005, elapsedFrac).toFloat()
+        val fy = h.remainingPercent.coerceIn(0.0, 100.0).toFloat()
+        val prev = pts.last()
+        if (fx - prev.x >= 0.005f || abs(fy - prev.y) >= 0.5f) {
+            pts.add(QuotaChartPt(fx, fy))
+        }
+    }
+    val last = pts.last()
+    if (abs(elapsedFrac.toFloat() - last.x) > 0.005f || abs(rem.toFloat() - last.y) > 0.2f) {
+        pts.add(QuotaChartPt(elapsedFrac.toFloat(), rem.toFloat()))
+    } else {
+        pts[pts.lastIndex] = QuotaChartPt(elapsedFrac.toFloat(), rem.toFloat())
+    }
+
+    return QuotaBucketAnalytics(
+        rem = rem,
+        used = used,
+        elapsedFrac = elapsedFrac,
+        willExhaustEarly = willExhaustEarly,
+        depleteFrac = depleteFrac,
+        depleteEtaText = depleteEtaText,
+        apiProjectedUsd = apiProjectedUsd,
+        points = pts,
+    )
+}
+
+private fun inferWindowMinutes(b: QuotaBucket): Int {
+    val wm = b.windowMinutes
+    if (wm != null && wm > 0) return wm
+    val w = b.window.orEmpty().lowercase(Locale.US).trim()
+    val l = b.label.lowercase(Locale.US)
+    if (w == "5h" || w == "5_hour" || l.contains("5-hour") || l.contains("five hour")) return 300
+    if (w == "weekly" || w == "7d" || l.contains("weekly") || l.contains("7-day")) return 10080
+    if (w == "monthly" || w == "30d" || l.contains("monthly")) return 43200
+    if (w == "daily" || w == "24h" || l.contains("daily")) return 1440
+    return 10080
+}
+
+private fun estimateWindowApiRefUsd(harnessId: String, plan: String?, groupName: String, windowMinutes: Int): Double {
+    val hid = harnessId.lowercase(Locale.US)
+    val pl = plan.orEmpty().lowercase(Locale.US)
+    val gn = groupName.lowercase(Locale.US)
+    if (hid == "codex") {
+        val monthly = when {
+            pl.contains("pro") -> 300.0
+            pl.contains("free") -> 15.0
+            else -> 60.0
+        }
+        return when {
+            windowMinutes >= 40000 -> monthly
+            windowMinutes >= 9000 -> monthly * 0.25
+            else -> max(3.0, monthly * 0.06)
+        }
+    }
+    if (hid == "agy") {
+        val isClaudeOrGpt = gn.contains("claude") || gn.contains("gpt")
+        return if (windowMinutes >= 9000) {
+            if (isClaudeOrGpt) 80.0 else 60.0
+        } else {
+            if (isClaudeOrGpt) 20.0 else 15.0
+        }
+    }
+    if (hid == "claude") {
+        return if (windowMinutes >= 9000) 75.0 else 18.0
+    }
+    return when {
+        windowMinutes >= 40000 -> 100.0
+        windowMinutes >= 9000 -> 50.0
+        else -> 12.0
+    }
+}
+
+private fun formatUsd(v: Double): String {
+    return if (v >= 10.0) {
+        String.format(Locale.US, "$%.0f", v)
+    } else {
+        String.format(Locale.US, "$%.1f", v)
+    }
+}
+
+private fun formatDurationMinutes(rawMins: Double, store: PebbleStore): String {
+    val mins = max(1L, rawMins.roundToInt().toLong())
+    return when {
+        mins < 60 -> store.t("quotaRelMin", mapOf("m" to mins))
+        mins < 1440 -> {
+            val h = mins / 60
+            val m = mins % 60
+            if (m > 0) store.t("quotaRelHourMin", mapOf("h" to h, "m" to m)) else store.t("quotaRelHour", mapOf("h" to h))
+        }
+        else -> {
+            val d = mins / 1440
+            val h = (mins % 1440) / 60
+            if (h > 0) store.t("quotaRelDayHour", mapOf("d" to d, "h" to h)) else store.t("quotaRelDay", mapOf("d" to d))
         }
     }
 }
@@ -521,20 +1002,7 @@ private fun formatResetTime(iso: String?, store: PebbleStore): String {
         val inst = ai.pebble.android.data.parseIsoInstant(iso) ?: return ""
         val diff = Duration.between(Instant.now(), inst)
         val rel = if (!diff.isNegative && !diff.isZero) {
-            val mins = diff.toMinutes()
-            when {
-                mins < 60 -> store.t("quotaRelMin", mapOf("m" to mins))
-                mins < 1440 -> {
-                    val h = mins / 60
-                    val m = mins % 60
-                    if (m > 0) store.t("quotaRelHourMin", mapOf("h" to h, "m" to m)) else store.t("quotaRelHour", mapOf("h" to h))
-                }
-                else -> {
-                    val d = mins / 1440
-                    val h = (mins % 1440) / 60
-                    if (h > 0) store.t("quotaRelDayHour", mapOf("d" to d, "h" to h)) else store.t("quotaRelDay", mapOf("d" to d))
-                }
-            }
+            formatDurationMinutes(diff.toMinutes().toDouble(), store)
         } else {
             ""
         }

@@ -11,20 +11,71 @@ private struct QuotaMachineViewData: Identifiable {
     let resp: HarnessQuotasResp?
     let liveQuotas: [HarnessQuota]
     let issueQuotas: [HarnessQuota]
+    let accounts: [String]
     let error: String?
     var id: String { machine.peerId }
     var hasContent: Bool { !liveQuotas.isEmpty || !issueQuotas.isEmpty || (error?.isEmpty == false) }
+}
+
+private struct QuotaChartPoint {
+    let x: Double
+    let y: Double
+}
+
+private struct QuotaBucketAnalytics {
+    let rem: Double
+    let used: Double
+    let elapsedFrac: Double
+    let willExhaustEarly: Bool
+    let depleteFrac: Double
+    let depleteEtaText: String
+    let apiProjectedUsd: Double
+    let points: [QuotaChartPoint]
+}
+
+private struct PebbleSilhouetteMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        var path = Path()
+        path.move(to: CGPoint(x: w * 0.52, y: h * 0.08))
+        path.addCurve(
+            to: CGPoint(x: w * 0.94, y: h * 0.52),
+            control1: CGPoint(x: w * 0.76, y: h * 0.08),
+            control2: CGPoint(x: w * 0.94, y: h * 0.25)
+        )
+        path.addCurve(
+            to: CGPoint(x: w * 0.48, y: h * 0.93),
+            control1: CGPoint(x: w * 0.94, y: h * 0.79),
+            control2: CGPoint(x: w * 0.76, y: h * 0.93)
+        )
+        path.addCurve(
+            to: CGPoint(x: w * 0.06, y: h * 0.51),
+            control1: CGPoint(x: w * 0.22, y: h * 0.93),
+            control2: CGPoint(x: w * 0.06, y: h * 0.77)
+        )
+        path.addCurve(
+            to: CGPoint(x: w * 0.52, y: h * 0.08),
+            control1: CGPoint(x: w * 0.06, y: h * 0.24),
+            control2: CGPoint(x: w * 0.26, y: h * 0.08)
+        )
+        path.closeSubpath()
+        return path
+    }
 }
 
 struct SettingsQuotaTab: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var error: String
 
     @State private var byNode: [String: HarnessQuotasResp] = [:]
     @State private var nodeErrors: [String: String] = [:]
     @State private var expandedMap: [String: Bool] = [:]
+    @State private var hoveredBucketKey: String? = nil
+    @State private var pinnedBuckets: Set<String> = []
     @State private var hydratedCache = false
     @State private var loading = false
     @State private var refreshing = false
@@ -58,9 +109,15 @@ struct SettingsQuotaTab: View {
             let all = r?.quotas ?? []
             var live: [HarnessQuota] = []
             var issues: [HarnessQuota] = []
+            var accountList: [String] = []
+            var seenAccounts: Set<String> = []
             for q in all where q.installed {
                 if q.status == "ok" {
                     live.append(q)
+                    let acct = (q.account ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !acct.isEmpty && seenAccounts.insert(acct).inserted {
+                        accountList.append(acct)
+                    }
                 } else if q.status == "needs_login" || q.status == "error" {
                     issues.append(q)
                 }
@@ -70,6 +127,7 @@ struct SettingsQuotaTab: View {
                 resp: r,
                 liveQuotas: live,
                 issueQuotas: issues,
+                accounts: accountList,
                 error: nodeErrors[m.peerId]
             )
         }
@@ -83,15 +141,21 @@ struct SettingsQuotaTab: View {
         let currentSignature = currentMachines.map(\.peerId).joined(separator: ",")
         let firstPeerId = currentMachines.first?.peerId
         let updatedText = formattedUpdatedAt(for: currentMachines)
+
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 Text(hub.t("quotaIntro"))
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.text2)
                 HStack(spacing: 10) {
-                    if let updated = updatedText {
-                        Text(hub.t("quotaUpdatedAt", ["time": updated]))
-                            .font(AppFont.font(.caption, design: .monospaced))
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let updated = updatedText {
+                            Text(hub.t("quotaUpdatedAt", ["time": updated]))
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(p.mute)
+                        }
+                        Text(hub.t("quotaChartToggleHint"))
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                     }
                     Spacer(minLength: 4)
@@ -157,19 +221,30 @@ struct SettingsQuotaTab: View {
                             machineBody(mv)
                         } label: {
                             HStack(spacing: 8) {
-                                Text(mv.machine.name)
-                                    .font(AppFont.font(.cardTitle, weight: .semibold))
-                                    .foregroundStyle(p.text)
-                                    .lineLimit(1)
+                                PebbleSilhouetteMark()
+                                    .fill(p.accent.opacity(0.72))
+                                    .frame(width: 13, height: 10)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(mv.machine.name)
+                                        .font(AppFont.font(.cardTitle, weight: .semibold))
+                                        .foregroundStyle(p.text)
+                                        .lineLimit(1)
+                                    if !mv.accounts.isEmpty {
+                                        Text(mv.accounts.joined(separator: " · "))
+                                            .font(AppFont.font(.caption, design: .monospaced))
+                                            .foregroundStyle(p.mute)
+                                            .lineLimit(1)
+                                    }
+                                }
                                 Spacer(minLength: 4)
                                 if !mv.liveQuotas.isEmpty {
-                                    Tag(text: hub.t("quotaLiveCount", ["count": mv.liveQuotas.count]), bg: p.sage, fg: p.sageInk)
+                                    semanticStatus(hub.t("quotaLiveCount", ["count": mv.liveQuotas.count]), color: p.sageInk)
                                 }
                                 if !mv.issueQuotas.isEmpty {
-                                    Tag(text: hub.t("quotaIssueCount", ["count": mv.issueQuotas.count]), bg: p.s1, fg: p.busyInk)
+                                    semanticStatus(hub.t("quotaIssueCount", ["count": mv.issueQuotas.count]), color: p.busyInk)
                                 }
                                 if let err = mv.error, !err.isEmpty {
-                                    Tag(text: hub.t("quotaStatusError"), bg: p.pink, fg: p.pinkInk)
+                                    semanticStatus(hub.t("quotaStatusError"), color: p.danger)
                                 }
                             }
                             .padding(.vertical, 2)
@@ -177,6 +252,19 @@ struct SettingsQuotaTab: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func semanticStatus(_ text: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text(text)
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(color)
+                .lineLimit(1)
         }
     }
 
@@ -196,21 +284,37 @@ struct SettingsQuotaTab: View {
             }
             .padding(.vertical, 4)
         }
-        ForEach(mv.liveQuotas) { q in
+
+        ForEach(Array(mv.liveQuotas.enumerated()), id: \.element.id) { idx, q in
+            if idx > 0 {
+                Divider()
+            }
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(q.label.isEmpty ? q.harnessId : q.label)
                         .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
                     if let plan = q.plan, !plan.isEmpty {
-                        Tag(text: plan.uppercased(), bg: p.s1, fg: p.text2)
+                        Text(plan.uppercased())
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                    }
+                    if let acct = q.account?.trimmingCharacters(in: .whitespacesAndNewlines), !acct.isEmpty {
+                        Text(acct)
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                     Spacer(minLength: 4)
-                    Tag(text: hub.t("quotaStatusReady"), bg: p.sage, fg: p.sageInk)
+                    semanticStatus(hub.t("quotaStatusReady"), color: p.sageInk)
                 }
 
-                ForEach(q.groups ?? [], id: \.stableId) { group in
-                    VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array((q.groups ?? []).enumerated()), id: \.element.stableId) { gIdx, group in
+                    if gIdx > 0 {
+                        Divider()
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
                         if (q.groups?.count ?? 0) > 1 || !(group.description ?? "").isEmpty {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(group.name)
@@ -224,82 +328,402 @@ struct SettingsQuotaTab: View {
                             }
                         }
                         ForEach(group.buckets) { bucket in
-                            quotaBucketView(bucket)
+                            let key = "\(mv.machine.peerId):\(q.harnessId):\(group.stableId):\(bucket.id)"
+                            quotaBucketView(
+                                bucket,
+                                key: key,
+                                harnessId: q.harnessId,
+                                plan: q.plan,
+                                groupName: group.name
+                            )
                         }
                     }
                     .padding(.vertical, 2)
                 }
 
                 if let credits = q.credits {
+                    Divider()
                     LabeledContent(hub.t("quotaCreditsLabel")) {
                         Text(formatCredits(credits))
                             .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
                             .foregroundStyle(p.text)
+                            .pebbleNumericTransition()
                     }
                 }
             }
             .padding(.vertical, 4)
         }
 
-        ForEach(mv.issueQuotas) { q in
-            let st = statusTag(q)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(q.label.isEmpty ? q.harnessId : q.label)
-                        .font(AppFont.font(.body, weight: .medium))
-                        .foregroundStyle(p.text)
-                    Spacer(minLength: 4)
-                    Tag(text: st.label, bg: st.bg, fg: st.fg)
-                }
-                if q.status == "error", let msg = q.error, !msg.isEmpty {
-                    Text(msg)
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.danger)
-                }
+        if !mv.issueQuotas.isEmpty {
+            if !mv.liveQuotas.isEmpty {
+                Divider()
             }
-            .padding(.vertical, 2)
+            ForEach(mv.issueQuotas) { q in
+                let st = statusTone(q)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(q.label.isEmpty ? q.harnessId : q.label)
+                            .font(AppFont.font(.body, weight: .medium))
+                            .foregroundStyle(p.text)
+                        if let acct = q.account?.trimmingCharacters(in: .whitespacesAndNewlines), !acct.isEmpty {
+                            Text(acct)
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        semanticStatus(st.label, color: st.color)
+                    }
+                    if q.status == "error", let msg = q.error, !msg.isEmpty {
+                        Text(msg)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.danger)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
         }
     }
 
     private func expandedBinding(for m: QuotaMachineTarget, defaultExpandedPeerId: String?) -> Binding<Bool> {
         Binding(
             get: { expandedMap[m.peerId] ?? (defaultExpandedPeerId == m.peerId) },
-            set: { expandedMap[m.peerId] = $0 }
+            set: { next in
+                PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
+                    expandedMap[m.peerId] = next
+                }
+            }
         )
     }
 
     @ViewBuilder
-    private func quotaBucketView(_ b: QuotaBucket) -> some View {
+    private func quotaBucketView(
+        _ b: QuotaBucket,
+        key: String,
+        harnessId: String,
+        plan: String?,
+        groupName: String
+    ) -> some View {
         let disabled = b.disabled == true
         let rem = max(0, min(100, Int((b.remainingPercent ?? 0).rounded())))
         let tintColor: Color = disabled ? p.mute : (rem <= 10 ? p.danger : (rem <= 30 ? p.busyInk : p.sageInk))
         let barTint: Color = disabled ? p.s3 : (rem <= 10 ? p.danger : (rem <= 30 ? p.busy : p.sageInk))
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(b.label)
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(p.text2)
-                Spacer(minLength: 4)
-                Text(disabled ? hub.t("quotaDisabled") : hub.t("quotaRemaining", ["pct": rem]))
-                    .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(tintColor)
+        let analytics = computeAnalytics(b, harnessId: harnessId, plan: plan, groupName: groupName)
+        let isChartOpen = analytics != nil && (hoveredBucketKey == key || pinnedBuckets.contains(key))
+
+        VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(b.label)
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.text2)
+                    Spacer(minLength: 4)
+                    Text(disabled ? hub.t("quotaDisabled") : hub.t("quotaRemaining", ["pct": rem]))
+                        .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(tintColor)
+                        .pebbleNumericTransition()
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(p.s2)
+                            .frame(height: 7)
+                        Capsule()
+                            .fill(barTint)
+                            .frame(width: max(0, geo.size.width * (disabled ? 0 : CGFloat(rem) / 100.0)), height: 7)
+                            .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: rem)
+                    }
+                }
+                .frame(height: 7)
+
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let resetText = formatResetTime(b.resetAt), !resetText.isEmpty {
+                        Text(hub.t("quotaResetAt", ["time": resetText]))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                    }
+                    Spacer(minLength: 4)
+                    if let a = analytics {
+                        Text("\(a.depleteEtaText) · \(hub.t("quotaApiEstimate", ["amount": formatUsd(a.apiProjectedUsd)]))")
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                    }
+                }
             }
-            ProgressView(value: disabled ? 0 : Double(rem), total: 100)
-                .tint(barTint)
-            if let resetText = formatResetTime(b.resetAt), !resetText.isEmpty {
-                Text(hub.t("quotaResetAt", ["time": resetText]))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.mute)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard analytics != nil else { return }
+                PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
+                    if pinnedBuckets.contains(key) {
+                        pinnedBuckets.remove(key)
+                    } else {
+                        pinnedBuckets.insert(key)
+                    }
+                }
+            }
+
+            if let a = analytics, isChartOpen {
+                quotaBurnChart(a, lineColor: barTint)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .onHover { hovering in
+            guard analytics != nil else { return }
+            PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
+                if hovering {
+                    hoveredBucketKey = key
+                } else if hoveredBucketKey == key {
+                    hoveredBucketKey = nil
+                }
             }
         }
     }
 
-    private func statusTag(_ q: HarnessQuota) -> (label: String, bg: Color, fg: Color) {
+    @ViewBuilder
+    private func quotaBurnChart(_ a: QuotaBucketAnalytics, lineColor: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Capsule().fill(lineColor).frame(width: 12, height: 2)
+                    Text(hub.t("quotaChartActual"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                }
+                HStack(spacing: 5) {
+                    Canvas { ctx, size in
+                        var path = Path()
+                        path.move(to: CGPoint(x: 0, y: size.height / 2))
+                        path.addLine(to: CGPoint(x: size.width, y: size.height / 2))
+                        ctx.stroke(path, with: .color(p.mute), style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
+                    }
+                    .frame(width: 12, height: 4)
+                    Text(hub.t("quotaChartUniform"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                }
+                Spacer(minLength: 4)
+                Text("\(a.depleteEtaText) · \(hub.t("quotaApiEstimate", ["amount": formatUsd(a.apiProjectedUsd)]))")
+                    .font(AppFont.font(.caption, design: .monospaced))
+                    .foregroundStyle(a.willExhaustEarly ? p.busyInk : p.sageInk)
+                    .lineLimit(1)
+            }
+
+            Canvas { ctx, size in
+                let padL: CGFloat = 4
+                let padR: CGFloat = 4
+                let padT: CGFloat = 6
+                let padB: CGFloat = 6
+                let plotW = max(1, size.width - padL - padR)
+                let plotH = max(1, size.height - padT - padB)
+
+                func ptX(_ f: Double) -> CGFloat { padL + CGFloat(max(0, min(1, f))) * plotW }
+                func ptY(_ pct: Double) -> CGFloat { padT + CGFloat(1.0 - max(0, min(100, pct)) / 100.0) * plotH }
+
+                // Subtle hairline grid
+                for level in [100.0, 50.0] {
+                    var grid = Path()
+                    grid.move(to: CGPoint(x: padL, y: ptY(level)))
+                    grid.addLine(to: CGPoint(x: size.width - padR, y: ptY(level)))
+                    ctx.stroke(grid, with: .color(p.s2), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                }
+                var axis = Path()
+                axis.move(to: CGPoint(x: padL, y: ptY(0)))
+                axis.addLine(to: CGPoint(x: size.width - padR, y: ptY(0)))
+                ctx.stroke(axis, with: .color(p.s2), lineWidth: 1)
+
+                // Uniform pace reference line (匀速消耗)
+                var uniformPath = Path()
+                uniformPath.move(to: CGPoint(x: ptX(0), y: ptY(100)))
+                uniformPath.addLine(to: CGPoint(x: ptX(1), y: ptY(0)))
+                ctx.stroke(uniformPath, with: .color(p.mute.opacity(0.75)), style: StrokeStyle(lineWidth: 1.3, dash: [4, 3]))
+
+                // Actual usage curve + soft fill
+                if let first = a.points.first, let last = a.points.last {
+                    var line = Path()
+                    line.move(to: CGPoint(x: ptX(first.x), y: ptY(first.y)))
+                    for pt in a.points.dropFirst() {
+                        line.addLine(to: CGPoint(x: ptX(pt.x), y: ptY(pt.y)))
+                    }
+                    var area = line
+                    area.addLine(to: CGPoint(x: ptX(last.x), y: ptY(0)))
+                    area.addLine(to: CGPoint(x: ptX(0), y: ptY(0)))
+                    area.closeSubpath()
+                    ctx.fill(area, with: .color(lineColor.opacity(0.12)))
+                    ctx.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+
+                    // Projected burn line
+                    if a.rem > 0.5 && a.elapsedFrac < 0.99 {
+                        let projEndX = ptX(a.depleteFrac)
+                        let projEndY = a.willExhaustEarly
+                            ? ptY(0)
+                            : ptY(max(0, 100.0 - (a.used / max(0.02, a.elapsedFrac))))
+                        var proj = Path()
+                        proj.move(to: CGPoint(x: ptX(last.x), y: ptY(last.y)))
+                        proj.addLine(to: CGPoint(x: projEndX, y: projEndY))
+                        let projColor = a.willExhaustEarly ? p.busy : lineColor
+                        ctx.stroke(proj, with: .color(projColor.opacity(0.8)), style: StrokeStyle(lineWidth: 1.4, dash: [3, 3]))
+                        if a.willExhaustEarly {
+                            let dotRect = CGRect(x: projEndX - 2.8, y: projEndY - 2.8, width: 5.6, height: 5.6)
+                            ctx.fill(Path(ellipseIn: dotRect), with: .color(p.busy))
+                        }
+                    }
+
+                    let curRect = CGRect(x: ptX(last.x) - 3.2, y: ptY(last.y) - 3.2, width: 6.4, height: 6.4)
+                    ctx.fill(Path(ellipseIn: curRect), with: .color(lineColor))
+                }
+            }
+            .frame(height: 70)
+
+            HStack {
+                Text(hub.t("quotaChartStart"))
+                    .font(AppFont.font(.caption, design: .monospaced))
+                    .foregroundStyle(p.mute)
+                Spacer()
+                Text(hub.t("quotaChartNow"))
+                    .font(AppFont.font(.caption, design: .monospaced))
+                    .foregroundStyle(p.mute)
+                Spacer()
+                Text(hub.t("quotaChartReset"))
+                    .font(AppFont.font(.caption, design: .monospaced))
+                    .foregroundStyle(p.mute)
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    private func computeAnalytics(
+        _ b: QuotaBucket,
+        harnessId: String,
+        plan: String?,
+        groupName: String
+    ) -> QuotaBucketAnalytics? {
+        guard b.disabled != true, let rawRem = b.remainingPercent else { return nil }
+        let rem = max(0, min(100, rawRem))
+        let used = max(0, min(100, 100 - rem))
+        let winMins = inferWindowMinutes(b)
+        let windowSec = Double(winMins) * 60.0
+        let now = Date()
+        let cycleEnd = b.resetAt.flatMap(parseISO) ?? now.addingTimeInterval(windowSec * 0.5)
+        let cycleStart = cycleEnd.addingTimeInterval(-windowSec)
+        let elapsedSec = max(windowSec * 0.02, min(windowSec, now.timeIntervalSince(cycleStart)))
+        let elapsedFrac = max(0.02, min(1.0, elapsedSec / windowSec))
+        let remainingCycleSec = max(0, cycleEnd.timeIntervalSince(now))
+
+        var willExhaustEarly = false
+        var depleteFrac = 1.0
+        var depleteEtaText = hub.t("quotaChartAmple")
+
+        if rem <= 0.5 {
+            willExhaustEarly = true
+            depleteFrac = elapsedFrac
+            depleteEtaText = hub.t("quotaChartDepleted")
+        } else if used >= 1.0 {
+            let projDepleteSec = (rem / used) * elapsedSec
+            let totalBurnFrac = elapsedFrac + projDepleteSec / windowSec
+            if projDepleteSec < remainingCycleSec {
+                willExhaustEarly = true
+                depleteFrac = max(elapsedFrac, min(1.0, totalBurnFrac))
+                depleteEtaText = hub.t("quotaChartDepleteIn", ["time": formatDurationMinutes(projDepleteSec / 60.0)])
+            } else {
+                depleteFrac = 1.0
+                depleteEtaText = hub.t("quotaChartLastsCycle")
+            }
+        }
+
+        let refUsd = estimateWindowApiRefUsd(harnessId: harnessId, plan: plan, groupName: groupName, windowMinutes: winMins)
+        let apiUsedUsd = refUsd * (used / 100.0)
+        let apiProjectedUsd = (used >= 1.0 && elapsedFrac >= 0.02)
+            ? min(refUsd * 4.0, apiUsedUsd / elapsedFrac)
+            : apiUsedUsd
+
+        var pts: [QuotaChartPoint] = [QuotaChartPoint(x: 0, y: 100)]
+        if let hist = b.history {
+            for h in hist {
+                guard let dt = parseISO(h.ts) else { continue }
+                let fx = max(0.005, min(elapsedFrac, dt.timeIntervalSince(cycleStart) / windowSec))
+                let fy = max(0, min(100, h.remainingPercent))
+                if let prev = pts.last, fx - prev.x >= 0.005 || abs(fy - prev.y) >= 0.5 {
+                    pts.append(QuotaChartPoint(x: fx, y: fy))
+                }
+            }
+        }
+        if let last = pts.last, abs(elapsedFrac - last.x) > 0.005 || abs(rem - last.y) > 0.2 {
+            pts.append(QuotaChartPoint(x: elapsedFrac, y: rem))
+        } else if !pts.isEmpty {
+            pts[pts.count - 1] = QuotaChartPoint(x: elapsedFrac, y: rem)
+        }
+
+        return QuotaBucketAnalytics(
+            rem: rem,
+            used: used,
+            elapsedFrac: elapsedFrac,
+            willExhaustEarly: willExhaustEarly,
+            depleteFrac: depleteFrac,
+            depleteEtaText: depleteEtaText,
+            apiProjectedUsd: apiProjectedUsd,
+            points: pts
+        )
+    }
+
+    private func inferWindowMinutes(_ b: QuotaBucket) -> Int {
+        if let m = b.windowMinutes, m > 0 { return m }
+        let w = (b.window ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let l = b.label.lowercased()
+        if w == "5h" || w == "5_hour" || l.contains("5-hour") || l.contains("five hour") { return 300 }
+        if w == "weekly" || w == "7d" || l.contains("weekly") || l.contains("7-day") { return 10080 }
+        if w == "monthly" || w == "30d" || l.contains("monthly") { return 43200 }
+        if w == "daily" || w == "24h" || l.contains("daily") { return 1440 }
+        return 10080
+    }
+
+    private func estimateWindowApiRefUsd(harnessId: String, plan: String?, groupName: String, windowMinutes: Int) -> Double {
+        let hid = harnessId.lowercased()
+        let pl = (plan ?? "").lowercased()
+        let gn = groupName.lowercased()
+        if hid == "codex" {
+            let monthly: Double = pl.contains("pro") ? 300 : (pl.contains("free") ? 15 : 60)
+            if windowMinutes >= 40000 { return monthly }
+            if windowMinutes >= 9000 { return monthly * 0.25 }
+            return max(3, monthly * 0.06)
+        }
+        if hid == "agy" {
+            let isClaudeOrGpt = gn.contains("claude") || gn.contains("gpt")
+            if windowMinutes >= 9000 { return isClaudeOrGpt ? 80 : 60 }
+            return isClaudeOrGpt ? 20 : 15
+        }
+        if hid == "claude" {
+            return windowMinutes >= 9000 ? 75 : 18
+        }
+        if windowMinutes >= 40000 { return 100 }
+        if windowMinutes >= 9000 { return 50 }
+        return 12
+    }
+
+    private func formatUsd(_ v: Double) -> String {
+        if v >= 10 { return String(format: "$%.0f", v) }
+        return String(format: "$%.1f", v)
+    }
+
+    private func formatDurationMinutes(_ rawMins: Double) -> String {
+        let mins = max(1, Int(rawMins.rounded()))
+        if mins < 60 { return hub.t("quotaRelMin", ["m": mins]) }
+        if mins < 1440 {
+            let h = mins / 60
+            let m = mins % 60
+            return m > 0 ? hub.t("quotaRelHourMin", ["h": h, "m": m]) : hub.t("quotaRelHour", ["h": h])
+        }
+        let d = mins / 1440
+        let h = (mins % 1440) / 60
+        return h > 0 ? hub.t("quotaRelDayHour", ["d": d, "h": h]) : hub.t("quotaRelDay", ["d": d])
+    }
+
+    private func statusTone(_ q: HarnessQuota) -> (label: String, color: Color) {
         switch q.status {
-        case "ok": return (hub.t("quotaStatusReady"), p.sage, p.sageInk)
-        case "needs_login": return (hub.t("quotaStatusNeedsLogin"), p.s1, p.busyInk)
-        case "error": return (hub.t("quotaStatusError"), p.pink, p.pinkInk)
-        default: return (hub.t("quotaStatusUnsupported"), p.s1, p.text2)
+        case "ok": return (hub.t("quotaStatusReady"), p.sageInk)
+        case "needs_login": return (hub.t("quotaStatusNeedsLogin"), p.busyInk)
+        case "error": return (hub.t("quotaStatusError"), p.danger)
+        default: return (hub.t("quotaStatusUnsupported"), p.mute)
         }
     }
 
@@ -344,21 +768,7 @@ struct SettingsQuotaTab: View {
     private func formatResetTime(_ iso: String?) -> String? {
         guard let iso, let dt = parseISO(iso) else { return nil }
         let diffSec = dt.timeIntervalSinceNow
-        var rel = ""
-        if diffSec > 0 {
-            let mins = max(0, Int((diffSec / 60).rounded()))
-            if mins < 60 {
-                rel = hub.t("quotaRelMin", ["m": mins])
-            } else if mins < 1440 {
-                let h = mins / 60
-                let m = mins % 60
-                rel = m > 0 ? hub.t("quotaRelHourMin", ["h": h, "m": m]) : hub.t("quotaRelHour", ["h": h])
-            } else {
-                let d = mins / 1440
-                let h = (mins % 1440) / 60
-                rel = h > 0 ? hub.t("quotaRelDayHour", ["d": d, "h": h]) : hub.t("quotaRelDay", ["d": d])
-            }
-        }
+        let rel = diffSec > 0 ? formatDurationMinutes(diffSec / 60.0) : ""
         let formatted = Self.resetTimeFormatter.string(from: dt)
         return rel.isEmpty ? formatted : "\(rel) · \(formatted)"
     }
