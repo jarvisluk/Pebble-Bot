@@ -367,27 +367,39 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
     nonisolated(unsafe) static var liveSplitResizeActive: Bool = false
     static func resetCacheForTesting() { lastAppliedKey = nil; sizeCache.removeAll(); unwrappedCache.removeAll(); liveSplitResizeActive = false }
     static func cacheCountsForTesting() -> (size: Int, unwrapped: Int) { (sizeCache.count, unwrappedCache.count) }
+    static func cachedSize(renderKey: MacSelectableRenderKey?, proposedWidth: CGFloat?) -> CGSize? {
+        guard let key = renderKey else { return nil }
+        let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let widthBucket = proposed.map { Int($0.rounded()) } ?? -1
+        if let hit = sizeCache[MeasureCacheKey(renderKey: key, widthBucket: widthBucket)] { return hit }
+        if let unwrapped = unwrappedCache[key] {
+            if let p = proposed {
+                if p >= unwrapped.width {
+                    return CGSize(width: max(1, min(p, unwrapped.width)), height: max(1, unwrapped.height))
+                }
+            } else {
+                return CGSize(width: max(1, unwrapped.width), height: max(1, unwrapped.height))
+            }
+        }
+        return nil
+    }
+    static func storeCachedSize(_ result: CGSize, renderKey: MacSelectableRenderKey?, proposedWidth: CGFloat?, wrapped: Bool, naturalWidth: CGFloat, height: CGFloat) {
+        guard let key = renderKey else { return }
+        let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let widthBucket = proposed.map { Int($0.rounded()) } ?? -1
+        if sizeCache.count >= 4096 { sizeCache.removeAll(keepingCapacity: true) }
+        sizeCache[MeasureCacheKey(renderKey: key, widthBucket: widthBucket)] = result
+        if !wrapped {
+            if unwrappedCache.count >= 2048 { unwrappedCache.removeAll(keepingCapacity: true) }
+            unwrappedCache[key] = CGSize(width: naturalWidth, height: height)
+        }
+    }
     static func measure(_ attributedText: NSAttributedString, renderKey: MacSelectableRenderKey? = nil, proposedWidth: CGFloat? = nil, cacheResult: Bool = true) -> CGSize {
         if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }
-        let rawProposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let proposed: CGFloat? = if liveSplitResizeActive, let p = rawProposed {
-            max(16, (p / 16.0).rounded() * 16.0)
-        } else {
-            rawProposed
-        }
+        let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let widthBucket = proposed.map { Int($0.rounded()) } ?? -1
-        if cacheResult, let key = renderKey {
-            if let hit = sizeCache[MeasureCacheKey(renderKey: key, widthBucket: widthBucket)] { return hit }
-            if let unwrapped = unwrappedCache[key] {
-                if let p = proposed {
-                    if p >= unwrapped.width {
-                        let res = CGSize(width: max(1, min(p, unwrapped.width)), height: max(1, unwrapped.height))
-                        return res
-                    }
-                } else {
-                    return CGSize(width: max(1, unwrapped.width), height: max(1, unwrapped.height))
-                }
-            }
+        if cacheResult, let hit = cachedSize(renderKey: renderKey, proposedWidth: proposed) {
+            return hit
         }
         if renderKey == nil || lastAppliedKey != renderKey {
             storage.setAttributedString(attributedText)
@@ -437,11 +449,23 @@ internal final class HubSelectableNSTextView: NSTextView {
     private(set) var appliedRenderKey: MacSelectableRenderKey?
     private var hasInlineBackgroundAttrs = false
     private var hasQuoteLevelAttrs = false
+    private var expectedLineFragments = 1
+    private var lastMeasuredWidth: CGFloat = -1
+    private var lastMeasuredSize: CGSize = .zero
+    private var cachedUnwrappedSize: CGSize?
+    private(set) var deferredLayoutPending = false
     @discardableResult
     func applyAttributedTextIfNeeded(_ attributedText: NSAttributedString, renderKey: MacSelectableRenderKey, invalidateIntrinsic: Bool) -> Bool {
         guard appliedRenderKey != renderKey else { return false }
         let prevRange = selectedRange()
         textStorage?.setAttributedString(attributedText)
+        let plain = attributedText.string
+        let newlines = countUTF8Newlines(plain)
+        expectedLineFragments = newlines == 0 ? 1 : (plain.utf8.last == 0x0A ? newlines : newlines + 1)
+        lastMeasuredWidth = -1
+        lastMeasuredSize = .zero
+        cachedUnwrappedSize = nil
+        deferredLayoutPending = false
         var foundInlineBg = false
         var foundQuote = false
         let fullLen = attributedText.length
@@ -461,12 +485,99 @@ internal final class HubSelectableNSTextView: NSTextView {
         if invalidateIntrinsic { invalidateIntrinsicContentSize() }
         return true
     }
+    private func isNearScrollViewport() -> Bool {
+        guard window != nil, let scroll = enclosingScrollView, let docView = scroll.documentView else { return true }
+        let vis = scroll.documentVisibleRect.insetBy(dx: 0, dy: -320)
+        guard !vis.isEmpty else { return true }
+        let rectInDoc = convert(bounds, to: docView)
+        return rectInDoc.intersects(vis)
+    }
+    func flushDeferredLayoutIfNeeded() {
+        guard deferredLayoutPending else { return }
+        deferredLayoutPending = false
+        lastMeasuredWidth = -1
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
     func measureSize(proposedWidth: CGFloat?) -> CGSize { guard let storage = textStorage else { return .zero }; return MacTextKitMeasurer.measure(storage, renderKey: appliedRenderKey, proposedWidth: proposedWidth) }
+    func measureForSwiftUI(proposedWidth: CGFloat?, cacheMeasure: Bool) -> CGSize {
+        if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }
+        guard let w = proposedWidth, w.isFinite, w > 0 else {
+            guard let storage = textStorage else { return .zero }
+            return MacTextKitMeasurer.measure(storage, renderKey: appliedRenderKey, proposedWidth: nil, cacheResult: cacheMeasure)
+        }
+        if abs(lastMeasuredWidth - w) < 0.5, lastMeasuredSize.width > 0 {
+            return lastMeasuredSize
+        }
+        if let unwrapped = cachedUnwrappedSize, w >= unwrapped.width {
+            let res = CGSize(width: max(1, min(w, unwrapped.width)), height: max(1, unwrapped.height))
+            lastMeasuredWidth = w
+            lastMeasuredSize = res
+            return res
+        }
+        if MacTextKitMeasurer.liveSplitResizeActive, lastMeasuredSize.width > 0, !isNearScrollViewport() {
+            deferredLayoutPending = true
+            return CGSize(width: max(1, min(w, lastMeasuredSize.width)), height: lastMeasuredSize.height)
+        }
+        if cacheMeasure, let hit = MacTextKitMeasurer.cachedSize(renderKey: appliedRenderKey, proposedWidth: w) {
+            lastMeasuredWidth = w
+            lastMeasuredSize = hit
+            return hit
+        }
+        guard let tc = textContainer, let lm = layoutManager else {
+            guard let storage = textStorage else { return .zero }
+            return MacTextKitMeasurer.measure(storage, renderKey: appliedRenderKey, proposedWidth: w, cacheResult: cacheMeasure)
+        }
+        tc.containerSize = NSSize(width: w, height: CGFloat.greatestFiniteMagnitude)
+        lm.ensureLayout(for: tc)
+        let used = lm.usedRect(for: tc)
+        let glyphRange = lm.glyphRange(for: tc)
+        var naturalMaxX: CGFloat = 0
+        var fragmentCount = 0
+        if glyphRange.length > 0 {
+            lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, lineUsed, _, _, _ in
+                fragmentCount += 1
+                naturalMaxX = max(naturalMaxX, lineUsed.maxX)
+            }
+        }
+        let naturalW = ceil(naturalMaxX) + 2
+        let height = max(1, ceil(used.height))
+        let wrapped = fragmentCount > expectedLineFragments
+        let width = wrapped ? w : min(w, naturalW)
+        let result = CGSize(width: max(1, width), height: height)
+        if !wrapped {
+            cachedUnwrappedSize = CGSize(width: naturalW, height: height)
+        }
+        lastMeasuredWidth = w
+        lastMeasuredSize = result
+        deferredLayoutPending = false
+        if cacheMeasure {
+            MacTextKitMeasurer.storeCachedSize(result, renderKey: appliedRenderKey, proposedWidth: w, wrapped: wrapped, naturalWidth: naturalW, height: height)
+        }
+        return result
+    }
     var quoteBarColor: NSColor = .separatorColor
     var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { if let prev = Self.activeSelectionOwner, prev !== self, prev.selectedRange().length > 0 { prev.setSelectedRange(NSRange(location: 0, length: 0)) }; Self.activeSelectionOwner = self; super.mouseDown(with: event) }
-    override func layout() { super.layout(); if let tc = textContainer, bounds.width > 0 { let target = NSSize(width: bounds.width, height: .greatestFiniteMagnitude); if abs(tc.containerSize.width - target.width) > 0.5 { tc.containerSize = target; layoutManager?.ensureLayout(for: tc) } } }
+    override func layout() {
+        super.layout()
+        guard let tc = textContainer, bounds.width > 0 else { return }
+        if MacTextKitMeasurer.liveSplitResizeActive, !isNearScrollViewport() {
+            deferredLayoutPending = true
+            return
+        }
+        let target = NSSize(width: bounds.width, height: .greatestFiniteMagnitude)
+        if let unwrapped = cachedUnwrappedSize, target.width >= unwrapped.width, tc.containerSize.width >= target.width {
+            deferredLayoutPending = false
+            return
+        }
+        if abs(tc.containerSize.width - target.width) > 0.5 {
+            tc.containerSize = target
+            layoutManager?.ensureLayout(for: tc)
+        }
+        deferredLayoutPending = false
+    }
     override func drawBackground(in rect: NSRect) {
         if hasInlineBackgroundAttrs {
             for segment in inlineBackgroundSegments(in: rect) { segment.color.setFill(); NSBezierPath(roundedRect: segment.rect, xRadius: 4, yRadius: 4).fill() }
@@ -533,7 +644,7 @@ private struct HubMacSelectableTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> HubSelectableNSTextView { let tv = HubSelectableNSTextView.makeTextKit1(); tv.delegate = context.coordinator; context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return tv }
     func updateNSView(_ tv: HubSelectableNSTextView, context: Context) { context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: true) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { MacTextKitMeasurer.measure(attributedText, renderKey: renderKey, proposedWidth: proposal.width, cacheResult: cacheMeasure) }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { nsView.measureForSwiftUI(proposedWidth: proposal.width, cacheMeasure: cacheMeasure) }
 }
 private struct HubAppKitFreeSelectTextView: NSViewRepresentable {
     var text: String; var textColor: NSColor; @Binding var selectedText: String

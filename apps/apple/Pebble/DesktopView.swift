@@ -171,6 +171,7 @@ struct DesktopView: View {
                                     if !desktopFullscreen && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
                                 }.hubStageFullscreenEdges(desktopFullscreen).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
                                     guard showInlineToolbarTabs else { return }
+                                    if platformLiveSplitResizeActive && detailPaneWidth > 0 { return }
                                     let bucket = (nextWidth / 48).rounded() * 48
                                     let maxStripWidth = CGFloat(max(stageState.tabs.count, 1)) * 216 + 40
                                     let leadingReserve: CGFloat = isSidebarCollapsed ? (platformIsTouch ? (hasBotSwitcher ? 216 : 156) : (hasBotSwitcher ? 184 : 132)) : 16

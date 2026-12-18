@@ -2451,15 +2451,16 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     }
 
     private weak var splitView: NSSplitView?
+    private weak var targetScrollView: NSScrollView?
     private var resizeObserver: NSObjectProtocol?
     private var mouseUpMonitor: Any?
     private var isDragging = false
     private var lastWidth: CGFloat = 0
     private var lastTime: TimeInterval = 0
     private var smoothedVelocity: CGFloat = 0
-    private var lastPublishedVelocity: CGFloat = 0
+    private var lastAppliedVelocity: CGFloat = 0
 
-    private var springToken: UInt64 = 0
+    private var springDisplayLink: CADisplayLink?
     private var isSpringRunning = false
     private var isApplyingSpring = false
     private var springStartTime: TimeInterval = 0
@@ -2554,11 +2555,11 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             cancelSpring(resetMotion: false)
             isDragging = true
             smoothedVelocity = 0
-            lastPublishedVelocity = 0
+            lastAppliedVelocity = 0
             lastWidth = width
             lastTime = now
             MacTextKitMeasurer.liveSplitResizeActive = true
-            motionState.isDragging = true
+            resolveTargetScrollView()
             return
         }
 
@@ -2568,11 +2569,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         lastWidth = width
         lastTime = now
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let targetVel = smoothedVelocity * velocitySign
-            if abs(targetVel - lastPublishedVelocity) >= 16 {
-                lastPublishedVelocity = targetVel
-                motionState.velocity = targetVel
-            }
+            applyGPUThreadInertia(velocity: smoothedVelocity * velocitySign)
         }
     }
 
@@ -2647,20 +2644,20 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         springA = CGFloat(x0)
         springB = CGFloat((v0 + zeta * omega0 * x0) / omegaD)
         MacTextKitMeasurer.liveSplitResizeActive = true
-        motionState.isDragging = true
+        resolveTargetScrollView()
         isSpringRunning = true
-        springToken &+= 1
-        scheduleNextSpringStep(token: springToken)
+
+        let link = displayLink(target: self, selector: #selector(handleSpringDisplayLink(_:)))
+        link.add(to: .main, forMode: .common)
+        springDisplayLink = link
     }
 
-    private func scheduleNextSpringStep(token: UInt64) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + (1.0 / 60.0)) { [weak self] in
-            guard let self, self.isSpringRunning, self.springToken == token else { return }
-            self.stepSpring(token: token)
+    @objc private func handleSpringDisplayLink(_ sender: CADisplayLink) {
+        guard isSpringRunning else {
+            sender.invalidate()
+            if springDisplayLink === sender { springDisplayLink = nil }
+            return
         }
-    }
-
-    private func stepSpring(token: UInt64) {
         guard let sv = splitView else {
             cancelSpring(resetMotion: true)
             return
@@ -2683,47 +2680,127 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         let disp = decay * (a * cosT + b * sinT)
         let vel = decay * ((omegaD * b - zeta * omega0 * a) * cosT - (omegaD * a + zeta * omega0 * b) * sinT)
 
-        if (abs(disp) < 0.35 && abs(vel) < 2.0) || t > 1.2 {
+        if (abs(disp) < 0.2 && abs(vel) < 1.5) || t > 1.2 {
             snapDivider(to: springTarget)
             cancelSpring(resetMotion: true)
             return
         }
 
         let nextPos = max(hardMinWidth, min(hardMaxWidth, springTarget + CGFloat(disp)))
-        if abs(nextPos - lastWidth) >= 0.5 {
+        if abs(nextPos - lastWidth) >= 0.15 {
             isApplyingSpring = true
             sv.setPosition(nextPos, ofDividerAt: 0)
             isApplyingSpring = false
             lastWidth = nextPos
         }
-        let targetVel = CGFloat(vel) * velocitySign
-        if abs(targetVel - lastPublishedVelocity) >= 16 {
-            lastPublishedVelocity = targetVel
-            motionState.velocity = targetVel
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            applyGPUThreadInertia(velocity: CGFloat(vel) * velocitySign)
         }
-        scheduleNextSpringStep(token: token)
     }
 
     private func cancelSpring(resetMotion: Bool) {
-        springToken &+= 1
+        springDisplayLink?.invalidate()
+        springDisplayLink = nil
         isSpringRunning = false
         if resetMotion {
             settleMotionState()
         }
     }
 
+    private func resolveTargetScrollView() {
+        guard let sv = splitView, sv.arrangedSubviews.count >= 2 else { return }
+        let paneIndex = velocitySign >= 0 ? 0 : 1
+        let root = sv.arrangedSubviews[paneIndex]
+        if let existing = targetScrollView, existing.isDescendant(of: root) { return }
+        targetScrollView = findPrimaryScrollView(in: root)
+    }
+
+    private func findPrimaryScrollView(in root: NSView) -> NSScrollView? {
+        var best: NSScrollView?
+        var bestArea: CGFloat = 0
+        var stack: [NSView] = [root]
+        while let v = stack.popLast() {
+            if let sv = v as? NSScrollView, !sv.isHidden, sv.bounds.width > 120, sv.bounds.height > 120 {
+                let area = sv.bounds.width * sv.bounds.height
+                if area > bestArea {
+                    bestArea = area
+                    best = sv
+                }
+            }
+            for child in v.subviews { stack.append(child) }
+        }
+        return best
+    }
+
+    private func applyGPUThreadInertia(velocity: CGFloat) {
+        guard abs(velocity - lastAppliedVelocity) >= 4 else { return }
+        lastAppliedVelocity = velocity
+        guard let scroll = targetScrollView else { return }
+        let clipView = scroll.contentView
+        clipView.wantsLayer = true
+        guard let layer = clipView.layer else { return }
+        let clampedVel = max(-1400, min(1400, velocity))
+        let lagX = max(-5.5, min(5.5, (clampedVel / 160) * 0.20))
+        let stretch = max(-0.010, min(0.012, (clampedVel / 18000) * 0.14))
+        let cx = clipView.bounds.midX
+        let cy = clipView.bounds.midY
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx + lagX, cy, 0)
+        t = CATransform3DScale(t, 1 + stretch, 1 - stretch * 0.38, 1)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: "pebbleSplitInertiaSettle")
+        layer.sublayerTransform = t
+        CATransaction.commit()
+    }
+
+    private func flushDeferredTextViews(in root: NSView) {
+        var stack: [NSView] = [root]
+        while let v = stack.popLast() {
+            if let tv = v as? HubSelectableNSTextView {
+                tv.flushDeferredLayoutIfNeeded()
+            } else {
+                for child in v.subviews { stack.append(child) }
+            }
+        }
+    }
+
     private func settleMotionState() {
         smoothedVelocity = 0
-        lastPublishedVelocity = 0
+        lastAppliedVelocity = 0
         let wasLive = MacTextKitMeasurer.liveSplitResizeActive
         MacTextKitMeasurer.liveSplitResizeActive = false
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.92)) {
-            motionState.velocity = 0
-            motionState.isDragging = false
+
+        if let scroll = targetScrollView, let layer = scroll.contentView.layer {
+            let current = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+            if !CATransform3DIsIdentity(current) {
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    layer.sublayerTransform = CATransform3DIdentity
+                    CATransaction.commit()
+                } else {
+                    let anim = CASpringAnimation(keyPath: "sublayerTransform")
+                    anim.fromValue = NSValue(caTransform3D: current)
+                    anim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                    anim.mass = 1.0
+                    anim.stiffness = 280.0
+                    anim.damping = 24.0
+                    anim.duration = anim.settlingDuration
+                    layer.sublayerTransform = CATransform3DIdentity
+                    layer.add(anim, forKey: "pebbleSplitInertiaSettle")
+                }
+            }
         }
+        targetScrollView = nil
+
         if wasLive, let sv = splitView {
+            for sub in sv.arrangedSubviews {
+                flushDeferredTextViews(in: sub)
+                sub.needsLayout = true
+            }
             sv.needsLayout = true
-            for sub in sv.arrangedSubviews { sub.needsLayout = true }
         }
     }
 }

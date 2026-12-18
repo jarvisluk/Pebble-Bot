@@ -16,11 +16,7 @@ struct ChatBubbleRowLayout: Layout {
     func makeCache(subviews: Subviews) -> CacheData { CacheData() }; func updateCache(_ cache: inout CacheData, subviews: Subviews) { cache.lastCappedWidth = -1; cache.lastSingleCappedWidth = -1 }
     private func cappedWidth(for containerWidth: CGFloat) -> CGFloat {
         let fracCap = floor(containerWidth * maxWidthFraction)
-        let raw = maxBubbleWidth.map { max(1, min(fracCap, $0)) } ?? max(1, fracCap)
-        if platformLiveSplitResizeActive {
-            return max(16, floor(raw / 16.0) * 16.0)
-        }
-        return raw
+        return maxBubbleWidth.map { max(1, min(fracCap, $0)) } ?? max(1, fracCap)
     }
     private func measureBubbleSize(content: LayoutSubview, cappedW: CGFloat, cache: inout CacheData) -> (width: CGFloat, height: CGFloat) {
         let fitted = content.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
