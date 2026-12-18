@@ -131,7 +131,7 @@ func TestDesktopMeshBridgeVideoPLIAndInputCoordinator(t *testing.T) {
 	tbMustf(t, viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, 11, envBytes), "SendInputEvent allowed failed: %v")
 	select {
 	case ev := <-inputCh:
-		tbFailIf(t, ev.Kind != "mouse_move" || ev.X == nil || ev.Y == nil || *ev.X != 960 || *ev.Y != 270, "unexpected dispatched UnifiedInput: %+v", ev)
+		tbFailIf(t, ev.Kind != "move" || ev.X == nil || ev.Y == nil || *ev.X != 960 || *ev.Y != 270, "unexpected dispatched UnifiedInput: %+v", ev)
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for dispatched QUIC input event, stats=%+v", bridge.Stats())
 	}

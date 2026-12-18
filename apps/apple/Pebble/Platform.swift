@@ -1590,7 +1590,17 @@ extension View {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     #endif
 }
-extension Notification.Name { static let hubFocusSearch = Notification.Name("pebble.focusSearch"); static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch"); static let hubOpenSettings = Notification.Name("pebble.openSettings"); static let hubNewBot = Notification.Name("pebble.newBot"); static let hubOpenDesktop = Notification.Name("pebble.openDesktop"); static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions"); static let hubMacWindowRevealing = Notification.Name("pebble.macWindowRevealing") }
+extension Notification.Name {
+    static let hubFocusSearch = Notification.Name("pebble.focusSearch")
+    static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch")
+    static let hubOpenSettings = Notification.Name("pebble.openSettings")
+    static let hubNewBot = Notification.Name("pebble.newBot")
+    static let hubOpenDesktop = Notification.Name("pebble.openDesktop")
+    static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
+    #if os(macOS)
+    static let hubMacWindowRevealing = Notification.Name.pebbleMacWindowRevealing
+    #endif
+}
 @MainActor func platformAuthenticateLocal(reason: String) async -> Bool {
     let ctx = LAContext()
     var err: NSError?

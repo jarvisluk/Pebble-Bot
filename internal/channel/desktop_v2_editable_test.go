@@ -16,7 +16,7 @@ import (
 func TestV2InputEventToUnifiedPreservesClickCount(t *testing.T) {
 	nx, ny := 0.25, 0.75
 	ev, metrics := V2InputEvent{Kind: "double_click", NX: &nx, NY: &ny, Button: "left", ClickCount: 2}, V2DisplayMetrics{LogicalX: 0, LogicalY: 0, LogicalWidth: 1000, LogicalHeight: 800}
-	u := ev.ToUnifiedInput(metrics)
+	u := v2InputEventToUnified(ev, metrics)
 	tbFailIf(t, u.ClickCount != 2, "expected ClickCount=2, got %d", u.ClickCount)
 	tbFailIf(t, u.X == nil || *u.X != 250 || u.Y == nil || *u.Y != 600, "unexpected resolved coordinates: x=%v y=%v", u.X, u.Y)
 }

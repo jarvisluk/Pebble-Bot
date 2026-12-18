@@ -1734,7 +1734,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 	}
 }
 func v2EventToUnified(ev V2InputEvent, metrics V2DisplayMetrics) desktop.UnifiedInput {
-	u := ev.ToUnifiedInput(metrics)
+	u := v2InputEventToUnified(ev, metrics)
 	if u.X == nil && ev.NX != nil && ev.NY != nil && isFinite(*ev.NX) && isFinite(*ev.NY) {
 		nx, ny := clampFloat64(*ev.NX, 0, 1), clampFloat64(*ev.NY, 0, 1)
 		u.NX, u.NY = &nx, &ny
