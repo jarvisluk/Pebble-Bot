@@ -1,0 +1,780 @@
+// GENERATED FROM pebble-kit/sdk/android/pebble-desktop-ui/src/main/java/ai/pebble/desktop/DesktopV2WireCore.kt
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-android-desktop.sh to update.
+
+package ai.pebble.android.ui.desktop
+
+import java.nio.ByteBuffer
+
+/**
+ * Canonical Pebble Desktop V2 binary wire protocol core (36-byte big-endian header) matching
+ * `pebble-kit/desktop/v2/wire.go`.
+ *
+ * Designed for zero-allocation hot-path streaming on Android (both `bot-hub` and
+ * `pebble-remote-desktop`) with no third-party dependencies (pure Kotlin + `java.nio.ByteBuffer`).
+ *
+ * Header layout (36 bytes, big-endian):
+ *   [0]     Version      (0x02)
+ *   [1]     MsgType      (0x01=CodecConfig, 0x02=VideoFrame, 0x03=StillJPEG)
+ *   [2]     Codec        (0x01=H264, 0x02=HEVC, 0x03=JPEG)
+ *   [3]     Flags        (bit0=Key, bit1=ConfigChanged, bit2=Discontinuity, bit3=RemoteFallback, bit4=IdleHeartbeat)
+ *   [4:6]   StreamEpoch  (uint16)
+ *   [6:8]   Reserved     (uint16)
+ *   [8:16]  PTSUs        (uint64)
+ *   [16:20] Seq          (uint32)
+ *   [20:24] PayloadLen   (uint32)
+ *   [24:26] Width        (uint16)
+ *   [26:28] Height       (uint16)
+ *   [28:30] LogicalW     (uint16)
+ *   [30:32] LogicalH     (uint16)
+ *   [32:34] LogicalX     (int16, signed)
+ *   [34:36] LogicalY     (int16, signed)
+ */
+object DesktopV2WireCore {
+    const val WIRE_VERSION: Int = 0x02
+    const val VERSION: Int = WIRE_VERSION
+    const val HEADER_SIZE: Int = 36
+
+    const val MSG_CODEC_CONFIG: Int = 0x01
+    const val MSG_VIDEO_FRAME: Int = 0x02
+    const val MSG_STILL_JPEG: Int = 0x03
+
+    const val MSG_TYPE_CODEC_CONFIG: Int = MSG_CODEC_CONFIG
+    const val MSG_TYPE_VIDEO_FRAME: Int = MSG_VIDEO_FRAME
+    const val MSG_TYPE_STILL_JPEG: Int = MSG_STILL_JPEG
+
+    const val CODEC_H264: Int = 0x01
+    const val CODEC_HEVC: Int = 0x02
+    const val CODEC_JPEG: Int = 0x03
+
+    const val FLAG_KEY: Int = 0x01
+    const val FLAG_CONFIG_CHANGED: Int = 0x02
+    const val FLAG_DISCONTINUITY: Int = 0x04
+    const val FLAG_REMOTE_FALLBACK: Int = 0x08
+    const val FLAG_IDLE_HEARTBEAT: Int = 0x10
+
+    // Canonical V2 error codes matching pebble-kit/desktop/v2/wire.go.
+    const val ERR_SCREEN_RECORDING_DENIED = "screen_recording_denied"
+    const val ERR_ACCESSIBILITY_DENIED = "accessibility_denied"
+    const val ERR_CAPTURE_STALLED = "capture_stalled"
+    const val ERR_CAPTURE_INTERRUPTED = "capture_interrupted"
+    const val ERR_STREAM_TIMEOUT = "stream_timeout"
+    const val ERR_DECODER_FAILED = "decoder_failed"
+    const val ERR_TARGET_OFFLINE = "target_offline"
+    const val ERR_INPUT_DISABLED = "input_disabled"
+    const val ERR_INPUT_OVERLOADED = "input_overloaded"
+    const val ERR_TOO_MANY_VIEWERS = "too_many_viewers"
+    const val ERR_UNSUPPORTED_SLOT = "unsupported_slot"
+    const val ERR_PEER_VIEW_DISABLED = "peer_view_disabled"
+    const val ERR_PEER_CONTROL_DISABLED = "peer_control_disabled"
+    const val ERR_SELF_CONTROL_BLOCKED = "self_control_blocked"
+    const val ERR_CONTROL_HELD = "control_held"
+    const val ERR_AUDIO_UNAVAILABLE = "audio_unavailable"
+
+    private val ANNEX_B_START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
+
+    private val ERROR_I18N_MAP: Map<String, String> = mapOf(
+        ERR_SCREEN_RECORDING_DENIED to "deskScreenRecordingDenied",
+        ERR_ACCESSIBILITY_DENIED to "deskAccessibilityDenied",
+        ERR_CAPTURE_STALLED to "deskCaptureStalled",
+        ERR_CAPTURE_INTERRUPTED to "deskCaptureInterrupted",
+        ERR_STREAM_TIMEOUT to "deskStreamTimeout",
+        ERR_DECODER_FAILED to "deskDecoderFailed",
+        ERR_TARGET_OFFLINE to "deskTargetOffline",
+        ERR_INPUT_DISABLED to "deskInputDisabled",
+        ERR_INPUT_OVERLOADED to "deskInputOverloaded",
+        ERR_TOO_MANY_VIEWERS to "deskTooManyViewers",
+        ERR_UNSUPPORTED_SLOT to "deskUnsupportedSlot",
+        ERR_PEER_VIEW_DISABLED to "deskPeerViewDisabled",
+        ERR_PEER_CONTROL_DISABLED to "deskPeerControlDisabled",
+        ERR_SELF_CONTROL_BLOCKED to "deskSelfControlBlocked",
+        ERR_CONTROL_HELD to "deskControlHeld",
+        ERR_AUDIO_UNAVAILABLE to "deskAudioUnavailable",
+    )
+
+    private val TERMINAL_SESSION_CODES: Set<String> = setOf(
+        ERR_TARGET_OFFLINE,
+        ERR_TOO_MANY_VIEWERS,
+        ERR_UNSUPPORTED_SLOT,
+        ERR_PEER_VIEW_DISABLED,
+        ERR_SELF_CONTROL_BLOCKED,
+    )
+
+    data class FrameHeader(
+        val version: Int = WIRE_VERSION,
+        val msgType: Int,
+        val codec: Int,
+        val flags: Int = 0,
+        val streamEpoch: Int = 0,
+        val reserved: Int = 0,
+        val ptsUs: Long = 0L,
+        val seq: Long = 0L,
+        val payloadLen: Long = 0L,
+        val width: Int,
+        val height: Int,
+        val logicalW: Int = width,
+        val logicalH: Int = height,
+        val logicalX: Int = 0,
+        val logicalY: Int = 0,
+    ) {
+        val ver: Int get() = version
+        val isKey: Boolean get() = (flags and FLAG_KEY) != 0
+        val isConfigChanged: Boolean get() = (flags and FLAG_CONFIG_CHANGED) != 0
+        val isDiscontinuity: Boolean get() = (flags and FLAG_DISCONTINUITY) != 0
+        val isRemoteFallback: Boolean get() = (flags and FLAG_REMOTE_FALLBACK) != 0
+        val isIdleHeartbeat: Boolean get() = (flags and FLAG_IDLE_HEARTBEAT) != 0
+        val isHevc: Boolean get() = codec == CODEC_HEVC
+        val codecName: String get() = codecLabel(codec)
+    }
+
+    data class ParamSet(
+        val nalType: Int,
+        val data: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ParamSet) return false
+            return nalType == other.nalType && data.contentEquals(other.data)
+        }
+
+        override fun hashCode(): Int = 31 * nalType + data.contentHashCode()
+    }
+
+    data class CodecConfig(
+        val codecStr: String,
+        val description: ByteArray,
+        val paramSets: List<ParamSet>,
+    ) {
+        val vps: ByteArray? get() = paramSets.firstOrNull { it.nalType == 32 }?.data
+        val sps: ByteArray? get() = paramSets.firstOrNull { it.nalType == 7 || it.nalType == 33 }?.data
+        val pps: ByteArray? get() = paramSets.firstOrNull { it.nalType == 8 || it.nalType == 34 }?.data
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is CodecConfig) return false
+            return codecStr == other.codecStr &&
+                description.contentEquals(other.description) &&
+                paramSets == other.paramSets
+        }
+
+        override fun hashCode(): Int {
+            var r = codecStr.hashCode()
+            r = 31 * r + description.contentHashCode()
+            r = 31 * r + paramSets.hashCode()
+            return r
+        }
+    }
+
+    fun errorI18nKey(code: String): String? = ERROR_I18N_MAP[code.trim().lowercase()]
+
+    fun isTerminalSessionError(code: String): Boolean = code.trim().lowercase() in TERMINAL_SESSION_CODES
+
+    fun codecLabel(codec: Int): String = when (codec) {
+        CODEC_H264 -> "H.264"
+        CODEC_HEVC -> "HEVC"
+        CODEC_JPEG -> "JPEG"
+        else -> "UNKNOWN"
+    }
+
+    fun codecName(codec: Int): String = when (codec) {
+        CODEC_H264 -> "h264"
+        CODEC_HEVC -> "hevc"
+        CODEC_JPEG -> "jpeg"
+        else -> ""
+    }
+
+    fun codecFromName(name: String): Int {
+        when (name) {
+            "h264", "H264", "avc", "h.264" -> return CODEC_H264
+            "hevc", "HEVC", "h265", "H265", "h.265" -> return CODEC_HEVC
+            "jpeg", "JPEG", "jpg", "mjpeg" -> return CODEC_JPEG
+        }
+        return when (name.trim().lowercase()) {
+            "h264", "avc", "h.264" -> CODEC_H264
+            "hevc", "h265", "h.265" -> CODEC_HEVC
+            "jpeg", "jpg", "mjpeg" -> CODEC_JPEG
+            else -> 0
+        }
+    }
+
+    /**
+     * Zero-copy header parser for read-only [ByteBuffer] views (e.g. `okio.ByteString.asByteBuffer()`),
+     * avoiding a full-frame `ByteArray` copy on every 60fps video frame.
+     */
+    fun parseHeader(
+        src: ByteBuffer,
+        offset: Int = src.position(),
+        totalLen: Int = src.remaining(),
+        requirePositiveDimensions: Boolean = true,
+    ): FrameHeader? {
+        if (offset < 0 || totalLen < HEADER_SIZE || offset + totalLen > src.limit()) return null
+
+        val version = u8(src, offset + 0)
+        if (version != WIRE_VERSION) return null
+
+        val msgType = u8(src, offset + 1)
+        if (msgType != MSG_CODEC_CONFIG && msgType != MSG_VIDEO_FRAME && msgType != MSG_STILL_JPEG) {
+            return null
+        }
+
+        val codec = u8(src, offset + 2)
+        if (codec != CODEC_H264 && codec != CODEC_HEVC && codec != CODEC_JPEG) {
+            return null
+        }
+
+        if (msgType == MSG_STILL_JPEG && codec != CODEC_JPEG) return null
+        if ((msgType == MSG_CODEC_CONFIG || msgType == MSG_VIDEO_FRAME) && codec == CODEC_JPEG) return null
+
+        val flags = u8(src, offset + 3)
+        val streamEpoch = u16be(src, offset + 4)
+        val reserved = u16be(src, offset + 6)
+        val ptsUs = u64be(src, offset + 8)
+        val seq = u32be(src, offset + 16)
+        val payloadLen = u32be(src, offset + 20)
+        if (totalLen.toLong() != HEADER_SIZE.toLong() + payloadLen) return null
+
+        val width = u16be(src, offset + 24)
+        val height = u16be(src, offset + 26)
+        if (requirePositiveDimensions && (width <= 0 || height <= 0)) return null
+
+        val logicalW = u16be(src, offset + 28)
+        val logicalH = u16be(src, offset + 30)
+        val logicalX = i16be(src, offset + 32)
+        val logicalY = i16be(src, offset + 34)
+
+        return FrameHeader(
+            version = version,
+            msgType = msgType,
+            codec = codec,
+            flags = flags,
+            streamEpoch = streamEpoch,
+            reserved = reserved,
+            ptsUs = ptsUs,
+            seq = seq,
+            payloadLen = payloadLen,
+            width = width,
+            height = height,
+            logicalW = logicalW,
+            logicalH = logicalH,
+            logicalX = logicalX,
+            logicalY = logicalY,
+        )
+    }
+
+    /**
+     * Parses and validates a 36-byte big-endian V2 frame header from a [ByteArray].
+     */
+    fun parseHeader(
+        raw: ByteArray,
+        offset: Int = 0,
+        totalLen: Int = raw.size - offset,
+        requirePositiveDimensions: Boolean = true,
+    ): FrameHeader? {
+        if (offset < 0 || totalLen < HEADER_SIZE || offset + totalLen > raw.size) return null
+
+        val version = u8(raw, offset + 0)
+        if (version != WIRE_VERSION) return null
+
+        val msgType = u8(raw, offset + 1)
+        if (msgType != MSG_CODEC_CONFIG && msgType != MSG_VIDEO_FRAME && msgType != MSG_STILL_JPEG) {
+            return null
+        }
+
+        val codec = u8(raw, offset + 2)
+        if (codec != CODEC_H264 && codec != CODEC_HEVC && codec != CODEC_JPEG) {
+            return null
+        }
+
+        if (msgType == MSG_STILL_JPEG && codec != CODEC_JPEG) return null
+        if ((msgType == MSG_CODEC_CONFIG || msgType == MSG_VIDEO_FRAME) && codec == CODEC_JPEG) return null
+
+        val flags = u8(raw, offset + 3)
+        val streamEpoch = u16be(raw, offset + 4)
+        val reserved = u16be(raw, offset + 6)
+        val ptsUs = u64be(raw, offset + 8)
+        val seq = u32be(raw, offset + 16)
+        val payloadLen = u32be(raw, offset + 20)
+        if (totalLen.toLong() != HEADER_SIZE.toLong() + payloadLen) return null
+
+        val width = u16be(raw, offset + 24)
+        val height = u16be(raw, offset + 26)
+        if (requirePositiveDimensions && (width <= 0 || height <= 0)) return null
+
+        val logicalW = u16be(raw, offset + 28)
+        val logicalH = u16be(raw, offset + 30)
+        val logicalX = i16be(raw, offset + 32)
+        val logicalY = i16be(raw, offset + 34)
+
+        return FrameHeader(
+            version = version,
+            msgType = msgType,
+            codec = codec,
+            flags = flags,
+            streamEpoch = streamEpoch,
+            reserved = reserved,
+            ptsUs = ptsUs,
+            seq = seq,
+            payloadLen = payloadLen,
+            width = width,
+            height = height,
+            logicalW = logicalW,
+            logicalH = logicalH,
+            logicalX = logicalX,
+            logicalY = logicalY,
+        )
+    }
+
+    /**
+     * Zero-allocation header encoder writing 36 bytes into `dst` starting at `offset`.
+     */
+    fun encodeHeader(
+        header: FrameHeader,
+        dst: ByteArray,
+        offset: Int = 0,
+        payloadLenOverride: Long = header.payloadLen,
+    ): Boolean {
+        if (offset < 0 || offset + HEADER_SIZE > dst.size) return false
+        dst[offset + 0] = (header.version and 0xFF).toByte()
+        dst[offset + 1] = (header.msgType and 0xFF).toByte()
+        dst[offset + 2] = (header.codec and 0xFF).toByte()
+        dst[offset + 3] = (header.flags and 0xFF).toByte()
+        putU16be(dst, offset + 4, header.streamEpoch)
+        putU16be(dst, offset + 6, header.reserved)
+        putU64be(dst, offset + 8, header.ptsUs)
+        putU32be(dst, offset + 16, header.seq)
+        putU32be(dst, offset + 20, payloadLenOverride)
+        putU16be(dst, offset + 24, header.width)
+        putU16be(dst, offset + 26, header.height)
+        putU16be(dst, offset + 28, header.logicalW)
+        putU16be(dst, offset + 30, header.logicalH)
+        putU16be(dst, offset + 32, header.logicalX and 0xFFFF)
+        putU16be(dst, offset + 34, header.logicalY and 0xFFFF)
+        return true
+    }
+
+    /**
+     * Zero-allocation full-frame encoder writing header + payload into a caller-provided buffer.
+     * Returns total bytes written, or -1 if `dst` is too small.
+     */
+    fun encodeFrameInto(
+        header: FrameHeader,
+        payload: ByteArray,
+        dst: ByteArray,
+        dstOffset: Int = 0,
+    ): Int {
+        val total = HEADER_SIZE + payload.size
+        if (dstOffset < 0 || dstOffset + total > dst.size) return -1
+        if (!encodeHeader(header, dst, dstOffset, payload.size.toLong())) return -1
+        if (payload.isNotEmpty()) {
+            System.arraycopy(payload, 0, dst, dstOffset + HEADER_SIZE, payload.size)
+        }
+        return total
+    }
+
+    /**
+     * Encodes a 36-byte big-endian Desktop V2 frame header + payload.
+     */
+    fun encodeFrame(header: FrameHeader, payload: ByteArray): ByteArray {
+        val out = ByteArray(HEADER_SIZE + payload.size)
+        encodeFrameInto(header, payload, out, 0)
+        return out
+    }
+
+    /**
+     * Parses a V2 CodecConfig payload:
+     *   [codecStrLen:u8][codecStr:utf8][descLen:u16be][description:bytes][psCount:u8]
+     *   repeated psCount times: [nalType:u8][nalLen:u16be][nalData:bytes]
+     */
+    fun parseCodecConfig(
+        raw: ByteArray,
+        offset: Int = HEADER_SIZE,
+        length: Int = raw.size - offset,
+    ): CodecConfig? {
+        if (offset < 0 || length < 4 || offset + length > raw.size) return null
+        val end = offset + length
+        var pos = offset
+
+        val codecStrLen = u8(raw, pos)
+        pos += 1
+        if (pos + codecStrLen > end) return null
+        val codecStr = String(raw, pos, codecStrLen, Charsets.UTF_8)
+        pos += codecStrLen
+
+        if (pos + 2 > end) return null
+        val descLen = u16be(raw, pos)
+        pos += 2
+        if (pos + descLen > end) return null
+        val description = if (descLen > 0) raw.copyOfRange(pos, pos + descLen) else ByteArray(0)
+        pos += descLen
+
+        if (pos + 1 > end) return null
+        val psCount = u8(raw, pos)
+        pos += 1
+
+        val paramSets = ArrayList<ParamSet>(psCount)
+        for (i in 0 until psCount) {
+            if (pos + 3 > end) return null
+            val nalType = u8(raw, pos)
+            val nalLen = u16be(raw, pos + 1)
+            pos += 3
+            if (nalLen == 0 || pos + nalLen > end) return null
+            val nalData = raw.copyOfRange(pos, pos + nalLen)
+            pos += nalLen
+            paramSets.add(ParamSet(nalType = nalType, data = nalData))
+        }
+        if (pos != end) return null
+
+        return CodecConfig(
+            codecStr = codecStr,
+            description = description,
+            paramSets = paramSets,
+        )
+    }
+
+    /**
+     * Zero-copy-input overload for parsing a V2 CodecConfig payload directly from a [ByteBuffer].
+     */
+    fun parseCodecConfig(
+        src: ByteBuffer,
+        offset: Int = src.position() + HEADER_SIZE,
+        length: Int = src.limit() - offset,
+    ): CodecConfig? {
+        if (offset < 0 || length < 4 || offset + length > src.limit()) return null
+        val end = offset + length
+        var pos = offset
+
+        val codecStrLen = u8(src, pos)
+        pos += 1
+        if (pos + codecStrLen > end) return null
+        val codecStrBytes = ByteArray(codecStrLen)
+        copyFromBuffer(src, pos, codecStrBytes, 0, codecStrLen)
+        val codecStr = String(codecStrBytes, Charsets.UTF_8)
+        pos += codecStrLen
+
+        if (pos + 2 > end) return null
+        val descLen = u16be(src, pos)
+        pos += 2
+        if (pos + descLen > end) return null
+        val description = if (descLen > 0) {
+            ByteArray(descLen).also { copyFromBuffer(src, pos, it, 0, descLen) }
+        } else {
+            ByteArray(0)
+        }
+        pos += descLen
+
+        if (pos + 1 > end) return null
+        val psCount = u8(src, pos)
+        pos += 1
+
+        val paramSets = ArrayList<ParamSet>(psCount)
+        for (i in 0 until psCount) {
+            if (pos + 3 > end) return null
+            val nalType = u8(src, pos)
+            val nalLen = u16be(src, pos + 1)
+            pos += 3
+            if (nalLen == 0 || pos + nalLen > end) return null
+            val nalData = ByteArray(nalLen)
+            copyFromBuffer(src, pos, nalData, 0, nalLen)
+            pos += nalLen
+            paramSets.add(ParamSet(nalType = nalType, data = nalData))
+        }
+        if (pos != end) return null
+
+        return CodecConfig(
+            codecStr = codecStr,
+            description = description,
+            paramSets = paramSets,
+        )
+    }
+
+    /**
+     * Builds Android MediaCodec `csd-0` (and optional `csd-1` for H.264) in Annex-B format using
+     * a two-pass zero-intermediate-list allocation strategy (R10 perf fast-path).
+     * - HEVC: VPS (32) + SPS (33) + PPS (34) concatenated into `csd-0`.
+     * - H.264: SPS (7) in `csd-0`, PPS (8) in `csd-1`.
+     */
+    fun buildMediaCodecCsd(
+        config: CodecConfig,
+        isHevc: Boolean,
+    ): Pair<ByteArray, ByteArray?>? {
+        val paramSets = config.paramSets
+        if (isHevc) {
+            var vpsCount = 0
+            var spsCount = 0
+            var ppsCount = 0
+            var total = 0
+            for (i in paramSets.indices) {
+                val ps = paramSets[i]
+                when (ps.nalType) {
+                    32 -> {
+                        vpsCount++
+                        total += 4 + ps.data.size
+                    }
+                    33 -> {
+                        spsCount++
+                        total += 4 + ps.data.size
+                    }
+                    34 -> {
+                        ppsCount++
+                        total += 4 + ps.data.size
+                    }
+                }
+            }
+            if (vpsCount == 0 || spsCount == 0 || ppsCount == 0) return null
+            val csd0 = ByteArray(total)
+            var pos = 0
+            fun writeType(targetType: Int) {
+                for (i in paramSets.indices) {
+                    val ps = paramSets[i]
+                    if (ps.nalType == targetType) {
+                        System.arraycopy(ANNEX_B_START_CODE, 0, csd0, pos, 4)
+                        pos += 4
+                        System.arraycopy(ps.data, 0, csd0, pos, ps.data.size)
+                        pos += ps.data.size
+                    }
+                }
+            }
+            writeType(32)
+            writeType(33)
+            writeType(34)
+            return csd0 to null
+        } else {
+            var spsTotal = 0
+            var ppsTotal = 0
+            for (i in paramSets.indices) {
+                val ps = paramSets[i]
+                when (ps.nalType) {
+                    7 -> spsTotal += 4 + ps.data.size
+                    8 -> ppsTotal += 4 + ps.data.size
+                }
+            }
+            if (spsTotal == 0 || ppsTotal == 0) return null
+            val csd0 = ByteArray(spsTotal)
+            val csd1 = ByteArray(ppsTotal)
+            var pos0 = 0
+            var pos1 = 0
+            for (i in paramSets.indices) {
+                val ps = paramSets[i]
+                if (ps.nalType == 7) {
+                    System.arraycopy(ANNEX_B_START_CODE, 0, csd0, pos0, 4)
+                    pos0 += 4
+                    System.arraycopy(ps.data, 0, csd0, pos0, ps.data.size)
+                    pos0 += ps.data.size
+                } else if (ps.nalType == 8) {
+                    System.arraycopy(ANNEX_B_START_CODE, 0, csd1, pos1, 4)
+                    pos1 += 4
+                    System.arraycopy(ps.data, 0, csd1, pos1, ps.data.size)
+                    pos1 += ps.data.size
+                }
+            }
+            return csd0 to csd1
+        }
+    }
+
+    /**
+     * Validates that `buf[offset ..< offset+length]` is a well-formed sequence of 4-byte
+     * big-endian length-prefixed AVCC/HVCC NALUs. Returns NALU count, or -1 if malformed.
+     */
+    fun validateLengthPrefixedNalus(
+        buf: ByteArray,
+        offset: Int = 0,
+        length: Int = buf.size - offset,
+    ): Int {
+        if (offset < 0 || length <= 4 || offset + length > buf.size) return -1
+        val end = offset + length
+        var pos = offset
+        var count = 0
+        while (pos < end) {
+            if (pos + 4 > end) return -1
+            val nalLen = u32be(buf, pos)
+            if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) return -1
+            pos += 4 + nalLen.toInt()
+            count += 1
+        }
+        return if (count > 0 && pos == end) count else -1
+    }
+
+    /**
+     * Converts 4-byte length-prefixed AVCC/HVCC NALUs into Annex-B (`00 00 00 01`) in place.
+     * Returns NALU count, or -1 if malformed (leaving `buf` unmodified on failure).
+     */
+    fun convertLengthPrefixedToAnnexBInPlace(
+        buf: ByteArray,
+        offset: Int = 0,
+        length: Int = buf.size - offset,
+    ): Int {
+        val count = validateLengthPrefixedNalus(buf, offset, length)
+        if (count <= 0) return -1
+        val end = offset + length
+        var pos = offset
+        while (pos < end) {
+            val nalLen = u32be(buf, pos).toInt()
+            buf[pos] = 0x00
+            buf[pos + 1] = 0x00
+            buf[pos + 2] = 0x00
+            buf[pos + 3] = 0x01
+            pos += 4 + nalLen
+        }
+        return count
+    }
+
+    /**
+     * Zero-copy overload converting 4-byte length-prefixed AVCC/HVCC NALUs directly from a
+     * read-only [ByteBuffer] (e.g. `okio.ByteString.asByteBuffer()`) into `dst` without an
+     * intermediate `ByteArray` copy. Returns total bytes written, or -1 on error (rolling back `dst.position`).
+     */
+    fun writeLengthPrefixedAsAnnexB(
+        src: ByteBuffer,
+        offset: Int,
+        length: Int,
+        dst: ByteBuffer,
+    ): Int {
+        if (offset < 0 || length <= 4 || offset + length > src.limit() || dst.remaining() < length) {
+            return -1
+        }
+        val startPos = dst.position()
+        val end = offset + length
+        var pos = offset
+        var count = 0
+        val dup = src.duplicate()
+        while (pos < end) {
+            if (pos + 4 > end) {
+                dst.position(startPos)
+                return -1
+            }
+            val nalLen = u32be(src, pos)
+            if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) {
+                dst.position(startPos)
+                return -1
+            }
+            val lenInt = nalLen.toInt()
+            dst.put(ANNEX_B_START_CODE)
+            dup.limit(pos + 4 + lenInt)
+            dup.position(pos + 4)
+            dst.put(dup)
+            pos += 4 + lenInt
+            count += 1
+        }
+        if (count <= 0 || pos != end) {
+            dst.position(startPos)
+            return -1
+        }
+        return length
+    }
+
+    /**
+     * Converts 4-byte length-prefixed AVCC/HVCC NALUs into Annex-B (`00 00 00 01`) directly into `dst`.
+     * Returns total bytes written, or -1 if malformed or destination buffer is too small.
+     */
+    fun writeLengthPrefixedAsAnnexB(
+        src: ByteArray,
+        offset: Int,
+        length: Int,
+        dst: ByteBuffer,
+    ): Int {
+        if (offset < 0 || length <= 4 || offset + length > src.size || dst.remaining() < length) {
+            return -1
+        }
+        val startPos = dst.position()
+        val end = offset + length
+        var pos = offset
+        var count = 0
+        while (pos < end) {
+            if (pos + 4 > end) {
+                dst.position(startPos)
+                return -1
+            }
+            val nalLen = u32be(src, pos)
+            if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) {
+                dst.position(startPos)
+                return -1
+            }
+            val lenInt = nalLen.toInt()
+            dst.put(ANNEX_B_START_CODE)
+            dst.put(src, pos + 4, lenInt)
+            pos += 4 + lenInt
+            count += 1
+        }
+        if (count <= 0 || pos != end) {
+            dst.position(startPos)
+            return -1
+        }
+        return length
+    }
+
+    private fun copyFromBuffer(src: ByteBuffer, srcOffset: Int, dst: ByteArray, dstOffset: Int, len: Int) {
+        val dup = src.duplicate()
+        dup.position(srcOffset)
+        dup.get(dst, dstOffset, len)
+    }
+
+    private fun u8(buf: ByteArray, idx: Int): Int = buf[idx].toInt() and 0xFF
+
+    private fun u16be(buf: ByteArray, idx: Int): Int =
+        ((buf[idx].toInt() and 0xFF) shl 8) or (buf[idx + 1].toInt() and 0xFF)
+
+    private fun i16be(buf: ByteArray, idx: Int): Int =
+        (((buf[idx].toInt() and 0xFF) shl 8) or (buf[idx + 1].toInt() and 0xFF)).toShort().toInt()
+
+    private fun u32be(buf: ByteArray, idx: Int): Long =
+        ((buf[idx].toLong() and 0xFFL) shl 24) or
+            ((buf[idx + 1].toLong() and 0xFFL) shl 16) or
+            ((buf[idx + 2].toLong() and 0xFFL) shl 8) or
+            (buf[idx + 3].toLong() and 0xFFL)
+
+    private fun u64be(buf: ByteArray, idx: Int): Long =
+        ((buf[idx].toLong() and 0xFFL) shl 56) or
+            ((buf[idx + 1].toLong() and 0xFFL) shl 48) or
+            ((buf[idx + 2].toLong() and 0xFFL) shl 40) or
+            ((buf[idx + 3].toLong() and 0xFFL) shl 32) or
+            ((buf[idx + 4].toLong() and 0xFFL) shl 24) or
+            ((buf[idx + 5].toLong() and 0xFFL) shl 16) or
+            ((buf[idx + 6].toLong() and 0xFFL) shl 8) or
+            (buf[idx + 7].toLong() and 0xFFL)
+
+    private fun u8(buf: ByteBuffer, idx: Int): Int = buf.get(idx).toInt() and 0xFF
+
+    private fun u16be(buf: ByteBuffer, idx: Int): Int =
+        ((buf.get(idx).toInt() and 0xFF) shl 8) or (buf.get(idx + 1).toInt() and 0xFF)
+
+    private fun i16be(buf: ByteBuffer, idx: Int): Int =
+        (((buf.get(idx).toInt() and 0xFF) shl 8) or (buf.get(idx + 1).toInt() and 0xFF)).toShort().toInt()
+
+    private fun u32be(buf: ByteBuffer, idx: Int): Long =
+        ((buf.get(idx).toLong() and 0xFFL) shl 24) or
+            ((buf.get(idx + 1).toLong() and 0xFFL) shl 16) or
+            ((buf.get(idx + 2).toLong() and 0xFFL) shl 8) or
+            (buf.get(idx + 3).toLong() and 0xFFL)
+
+    private fun u64be(buf: ByteBuffer, idx: Int): Long =
+        ((buf.get(idx).toLong() and 0xFFL) shl 56) or
+            ((buf.get(idx + 1).toLong() and 0xFFL) shl 48) or
+            ((buf.get(idx + 2).toLong() and 0xFFL) shl 40) or
+            ((buf.get(idx + 3).toLong() and 0xFFL) shl 32) or
+            ((buf.get(idx + 4).toLong() and 0xFFL) shl 24) or
+            ((buf.get(idx + 5).toLong() and 0xFFL) shl 16) or
+            ((buf.get(idx + 6).toLong() and 0xFFL) shl 8) or
+            (buf.get(idx + 7).toLong() and 0xFFL)
+
+    private fun putU16be(buf: ByteArray, idx: Int, value: Int) {
+        buf[idx] = ((value ushr 8) and 0xFF).toByte()
+        buf[idx + 1] = (value and 0xFF).toByte()
+    }
+
+    private fun putU32be(buf: ByteArray, idx: Int, value: Long) {
+        buf[idx] = ((value ushr 24) and 0xFFL).toByte()
+        buf[idx + 1] = ((value ushr 16) and 0xFFL).toByte()
+        buf[idx + 2] = ((value ushr 8) and 0xFFL).toByte()
+        buf[idx + 3] = (value and 0xFFL).toByte()
+    }
+
+    private fun putU64be(buf: ByteArray, idx: Int, value: Long) {
+        buf[idx] = ((value ushr 56) and 0xFFL).toByte()
+        buf[idx + 1] = ((value ushr 48) and 0xFFL).toByte()
+        buf[idx + 2] = ((value ushr 40) and 0xFFL).toByte()
+        buf[idx + 3] = ((value ushr 32) and 0xFFL).toByte()
+        buf[idx + 4] = ((value ushr 24) and 0xFFL).toByte()
+        buf[idx + 5] = ((value ushr 16) and 0xFFL).toByte()
+        buf[idx + 6] = ((value ushr 8) and 0xFFL).toByte()
+        buf[idx + 7] = (value and 0xFFL).toByte()
+    }
+}
