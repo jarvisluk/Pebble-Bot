@@ -18,13 +18,34 @@ import (
 
 func TestShouldSyncPathFilters(t *testing.T) {
 	t.Parallel()
-	allowed := []string{"workspaces/_shared/USER.md", "workspaces/assistant/AGENTS.md", "workspaces/assistant/memory/notes.md", "state/media/med_123_abcd.png"}
+	allowed := []string{"workspaces/_shared/USER.md", "workspaces/assistant/AGENTS.md", "workspaces/assistant/memory/notes.md", "workspaces/assistant/session.md", "workspaces/assistant/tmp_notes.md", "workspaces/slate/state/bwg-watch/catalog.json", "state/media/med_123_abcd.png"}
 	for _, p := range allowed {
 		tbFailIf(t, !ShouldSyncPath(p), "expected path %q to be syncable", p)
+		base := p[strings.LastIndexByte(p, '/')+1:]
+		tbFailIf(t, !shouldSyncWalkedFile(p, base), "expected shouldSyncWalkedFile(%q) to be true", p)
+		tbFailIf(t, shouldSkipWalkedFileName(base), "expected shouldSkipWalkedFileName(%q) to be false", base)
 	}
-	blocked := []string{"", "/etc/passwd", "../secret.txt", "workspaces/../.env", ".env", "workspaces/assistant/.env", "workspaces/assistant/.env.local", "workspaces/assistant/.pebble", "workspaces/assistant/.pebble/context.json", "workspaces/assistant/sub/.pebble/context.json", "workspaces/assistant/opencode.json", "workspaces/assistant/PEBBLE.md", "workspaces/assistant/BOT_HUB.md", "workspaces/assistant/CLAUDE.md", "workspaces/assistant/.agents/skills/pebble-setup/SKILL.md", "workspaces/assistant/.claude/skills/pebble-setup/SKILL.md", "workspaces/assistant/_shared/USER.md", "workspaces/assistant/.git/config", "workspaces/assistant/node_modules/pkg/index.js", "workspaces/assistant/.venv/bin/python", "workspaces/assistant/venv/lib/site.py", "workspaces/assistant/scripts/__pycache__/run.cpython-312.pyc", "workspaces/assistant/scripts/run.pyc", "workspaces/assistant/notes.conflict-macbook.md", "workspaces/assistant/data.db", "media/img_123.png", "state/media", "state/media/", "state/media/../hub.db", "state/media/../tailcat-identity.json", "state/media/.env", "state/media/.pebble/context.json", "state/media/leak.db", "state/media/med_1.conflict-host.png", "state/hub.db", "state/hub.db-wal", "state/hub.db-shm", "state/tailcat-identity.json", "state/mirrors/repo/HEAD", "state/worktrees/task1/file.go", "config/bots.json"}
+	blocked := []string{"", "/etc/passwd", "../secret.txt", "workspaces/../.env", ".env", "workspaces/assistant/.env", "workspaces/assistant/.env.local", "workspaces/assistant/.pebble", "workspaces/assistant/.pebble/context.json", "workspaces/assistant/sub/.pebble/context.json", "workspaces/assistant/opencode.json", "workspaces/assistant/PEBBLE.md", "workspaces/assistant/BOT_HUB.md", "workspaces/assistant/CLAUDE.md", "workspaces/assistant/.agents/skills/pebble-setup/SKILL.md", "workspaces/assistant/.claude/skills/pebble-setup/SKILL.md", "workspaces/assistant/_shared/USER.md", "workspaces/assistant/.git/config", "workspaces/assistant/node_modules/pkg/index.js", "workspaces/assistant/.venv/bin/python", "workspaces/assistant/venv/lib/site.py", "workspaces/assistant/scripts/__pycache__/run.cpython-312.pyc", "workspaces/assistant/scripts/run.pyc", "workspaces/assistant/notes.conflict-macbook.md", "workspaces/assistant/data.db", "workspaces/assistant/data.db-journal", "workspaces/slate/state/bwg-watch/catalog.json.tmp", "workspaces/slate/state/bwg-watch/CATALOG.TMP", "workspaces/echo/live-records/stream.part", "workspaces/echo/notes.swp", "workspaces/echo/notes.swo", "workspaces/echo/run.lock", "workspaces/echo/tg-rec-session/tg_user.session", "workspaces/echo/tg-rec-session/tg_user.SESSION", "workspaces/echo/tg-rec-session/tg_user.session-journal", "workspaces/echo/tg-rec-session/tg_user.session-wal", "workspaces/echo/tg-rec-session/tg_user.session-shm", "media/img_123.png", "state/media", "state/media/", "state/media/../hub.db", "state/media/../tailcat-identity.json", "state/media/.env", "state/media/.pebble/context.json", "state/media/leak.db", "state/media/med_1.conflict-host.png", "state/hub.db", "state/hub.db-wal", "state/hub.db-shm", "state/tailcat-identity.json", "state/mirrors/repo/HEAD", "state/worktrees/task1/file.go", "config/bots.json"}
 	for _, p := range blocked {
 		tbFailIf(t, ShouldSyncPath(p), "expected path %q to be blocked", p)
+	}
+	walkedBlocked := []string{
+		"workspaces/slate/state/bwg-watch/catalog.json.tmp",
+		"workspaces/slate/state/bwg-watch/CATALOG.TMP",
+		"workspaces/echo/live-records/stream.part",
+		"workspaces/echo/notes.swp",
+		"workspaces/echo/notes.swo",
+		"workspaces/echo/run.lock",
+		"workspaces/assistant/data.db-journal",
+		"workspaces/echo/tg-rec-session/tg_user.session",
+		"workspaces/echo/tg-rec-session/tg_user.session-journal",
+		"workspaces/echo/tg-rec-session/tg_user.session-wal",
+		"workspaces/echo/tg-rec-session/tg_user.session-shm",
+	}
+	for _, p := range walkedBlocked {
+		base := p[strings.LastIndexByte(p, '/')+1:]
+		tbFailIf(t, shouldSyncWalkedFile(p, base), "expected shouldSyncWalkedFile(%q) to be false", p)
+		tbFailIf(t, !shouldSkipWalkedFileName(base), "expected shouldSkipWalkedFileName(%q) to be true", base)
 	}
 }
 func TestWriteSyncedFileConflictPreservation(t *testing.T) {

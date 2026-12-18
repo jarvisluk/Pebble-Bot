@@ -421,33 +421,45 @@ func ShouldSyncPath(relPath string) bool {
 		}
 	}
 	if strings.IndexByte(base, '.') >= 0 {
-		if containsFold(base, ".conflict-") {
+		if containsFold(base, ".conflict-") || hasDisallowedSyncExt(base) {
 			return false
-		}
-		switch base[len(base)-1] {
-		case 'b', 'B':
-			if hasFoldSuffix(base, ".db") {
-				return false
-			}
-		case 'l', 'L':
-			if hasFoldSuffix(base, ".db-wal") {
-				return false
-			}
-		case 'm', 'M':
-			if hasFoldSuffix(base, ".db-shm") {
-				return false
-			}
-		case 'c', 'C':
-			if hasFoldSuffix(base, ".pyc") {
-				return false
-			}
-		case 'o', 'O':
-			if hasFoldSuffix(base, ".pyo") {
-				return false
-			}
 		}
 	}
 	return true
+}
+
+func hasDisallowedSyncExt(base string) bool {
+	dot := strings.LastIndexByte(base, '.')
+	if dot < 0 {
+		return false
+	}
+	ext := base[dot:]
+	switch len(ext) {
+	case 3:
+		return strings.EqualFold(ext, ".db")
+	case 4:
+		return strings.EqualFold(ext, ".pyc") ||
+			strings.EqualFold(ext, ".pyo") ||
+			strings.EqualFold(ext, ".tmp") ||
+			strings.EqualFold(ext, ".swp") ||
+			strings.EqualFold(ext, ".swo")
+	case 5:
+		return strings.EqualFold(ext, ".part") ||
+			strings.EqualFold(ext, ".lock")
+	case 7:
+		return strings.EqualFold(ext, ".db-wal") ||
+			strings.EqualFold(ext, ".db-shm")
+	case 8:
+		return strings.EqualFold(ext, ".session")
+	case 11:
+		return strings.EqualFold(ext, ".db-journal")
+	case 12:
+		return strings.EqualFold(ext, ".session-wal") ||
+			strings.EqualFold(ext, ".session-shm")
+	case 16:
+		return strings.EqualFold(ext, ".session-journal")
+	}
+	return false
 }
 
 type manifestWalkMeta struct {
@@ -530,22 +542,8 @@ func shouldSyncWalkedFile(rel, base string) bool {
 	if len(base) >= 10 && containsFold(base, ".conflict-") {
 		return false
 	}
-	if dot := strings.LastIndexByte(base, '.'); dot >= 0 {
-		ext := base[dot:]
-		switch len(ext) {
-		case 3:
-			if strings.EqualFold(ext, ".db") {
-				return false
-			}
-		case 4:
-			if strings.EqualFold(ext, ".pyc") || strings.EqualFold(ext, ".pyo") {
-				return false
-			}
-		case 7:
-			if strings.EqualFold(ext, ".db-wal") || strings.EqualFold(ext, ".db-shm") {
-				return false
-			}
-		}
+	if hasDisallowedSyncExt(base) {
+		return false
 	}
 	return true
 }
@@ -575,22 +573,8 @@ func shouldSkipWalkedFileName(base string) bool {
 	if len(base) >= 10 && containsFold(base, ".conflict-") {
 		return true
 	}
-	if dot := strings.LastIndexByte(base, '.'); dot >= 0 {
-		ext := base[dot:]
-		switch len(ext) {
-		case 3:
-			if strings.EqualFold(ext, ".db") {
-				return true
-			}
-		case 4:
-			if strings.EqualFold(ext, ".pyc") || strings.EqualFold(ext, ".pyo") {
-				return true
-			}
-		case 7:
-			if strings.EqualFold(ext, ".db-wal") || strings.EqualFold(ext, ".db-shm") {
-				return true
-			}
-		}
+	if hasDisallowedSyncExt(base) {
+		return true
 	}
 	return false
 }
