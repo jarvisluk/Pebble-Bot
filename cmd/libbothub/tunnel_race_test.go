@@ -321,3 +321,49 @@ func BenchmarkStartTunnelRaceBlackholeFailover(b *testing.B) {
 		stopTunnelInternal()
 	}
 }
+
+func TestPrepareRaceTargetsOnCellularSkipsPrivateLANWhenRemoteExists(t *testing.T) {
+	id, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	link := tunnel.FormatMeshLinkWithOptions(id.PeerID, "192.168.31.86:4433", mesh.PeerLinkOptions{
+		ExtraAddrs:  []string{"192.168.31.186:4433", "[2409:8a55:2a2:b930::264]:4433"},
+		TailcatAddr: "tc-sample",
+	})
+
+	// On Wi-Fi (OnCellular=false): keep all LAN + WAN addresses.
+	wifiPeers, _ := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{{Link: link}},
+		OnCellular: false,
+	}, "tok")
+	tbFailIf(t, len(wifiPeers) != 1, "expected 1 wifi peer, got %d", len(wifiPeers))
+	tbFailIf(t, len(wifiPeers[0].directAddrs) != 3, "expected 3 directAddrs on wifi, got %+v", wifiPeers[0].directAddrs)
+
+	// On Cellular (OnCellular=true): drop RFC1918 LAN addresses when public WAN IPv6/underlay exists.
+	cellPeers, _ := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{{Link: link}},
+		OnCellular: true,
+	}, "tok")
+	tbFailIf(t, len(cellPeers) != 1, "expected 1 cellular peer, got %d", len(cellPeers))
+	tbFailIf(t, len(cellPeers[0].directAddrs) != 1 || cellPeers[0].directAddrs[0] != "[2409:8a55:2a2:b930::264]:4433",
+		"expected only public WAN IPv6 directAddr on cellular, got %+v", cellPeers[0].directAddrs)
+
+	// On Cellular when link has ONLY private LAN + tailcat underlay: drop LAN so underlay connects immediately.
+	lanAndTailcat := tunnel.FormatMeshLinkWithOptions(id.PeerID, "192.168.31.86:4433", mesh.PeerLinkOptions{
+		TailcatAddr: "tc-sample",
+	})
+	underlayPeers, _ := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{{Link: lanAndTailcat}},
+		OnCellular: true,
+	}, "tok")
+	tbFailIf(t, len(underlayPeers) != 1 || len(underlayPeers[0].directAddrs) != 0 || underlayPeers[0].tailcatAddr != "tc-sample",
+		"expected private LAN dropped in favor of tailcat underlay, got %+v", underlayPeers)
+
+	// On Cellular when link has ONLY private LAN and NO WAN/underlay: keep as last-resort fallback.
+	lanOnly := mesh.FormatPeerLink(id.PeerID, "192.168.31.86:4433")
+	fallbackPeers, _ := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{{Link: lanOnly}},
+		OnCellular: true,
+	}, "tok")
+	tbFailIf(t, len(fallbackPeers) != 1 || len(fallbackPeers[0].directAddrs) != 1,
+		"expected LAN-only link kept as fallback when no remote path exists, got %+v", fallbackPeers)
+}

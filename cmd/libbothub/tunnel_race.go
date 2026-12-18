@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -26,9 +27,30 @@ type tunnelRaceSpec struct {
 	DirectTimeoutMs   int                   `json:"directTimeoutMs,omitempty"`
 	StaggerMs         int                   `json:"staggerMs,omitempty"`
 	DirectOnly        bool                  `json:"directOnly,omitempty"`
+	OnCellular        bool                  `json:"onCellular,omitempty"`
 	ProbePath         string                `json:"probePath,omitempty"`
 	ProbeTimeoutMs    int                   `json:"probeTimeoutMs,omitempty"`
 	UnderlayTimeoutMs int                   `json:"underlayTimeoutMs,omitempty"`
+}
+
+func isPrivateLANHostPort(rawAddr string) bool {
+	s := strings.TrimSpace(rawAddr)
+	if s == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		host = strings.Trim(s, "[]")
+	}
+	lower := strings.ToLower(strings.TrimSpace(host))
+	if lower == "localhost" || strings.HasSuffix(lower, ".local") {
+		return true
+	}
+	ip, perr := netip.ParseAddr(lower)
+	if perr != nil {
+		return false
+	}
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback()
 }
 
 type raceMeshPeer struct {
@@ -189,6 +211,20 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 	for _, mp := range meshOrder {
 		if len(mp.directAddrs) == 0 && (spec.DirectOnly || (mp.tailcatAddr == "" && mp.relay == "")) {
 			continue
+		}
+		// On pure cellular networks, RFC1918/private LAN addresses silently blackhole
+		// until timeout. When any public WAN address or underlay (tailcat/relay) exists,
+		// drop unreachable private LAN addresses so WAN/underlay connects immediately.
+		if spec.OnCellular && !spec.DirectOnly && len(mp.directAddrs) > 0 {
+			publicAddrs := make([]string, 0, len(mp.directAddrs))
+			for _, a := range mp.directAddrs {
+				if !isPrivateLANHostPort(a) {
+					publicAddrs = append(publicAddrs, a)
+				}
+			}
+			if len(publicAddrs) > 0 || mp.tailcatAddr != "" || mp.relay != "" {
+				mp.directAddrs = publicAddrs
+			}
 		}
 		primary := ""
 		var extras []string

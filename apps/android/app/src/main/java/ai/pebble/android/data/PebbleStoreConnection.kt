@@ -256,6 +256,32 @@ internal fun hasDualPathMeshLink(cleanAddress: String): Boolean {
     return cleanAddress.indexOf("relay=", 7, ignoreCase = true) >= 0 ||
         cleanAddress.indexOf("tailcat=", 7, ignoreCase = true) >= 0
 }
+internal fun isPrivateLanOnlyMeshLink(cleanAddress: String): Boolean {
+    val s = cleanAddress.trim()
+    if (!startsWithMeshScheme(s)) return false
+    if (hasDualPathMeshLink(s)) return false
+    val withoutFrag = s.substringBefore('#')
+    val qIdx = withoutFrag.indexOf('?')
+    val head = if (qIdx >= 0) withoutFrag.substring(0, qIdx) else withoutFrag
+    val atIdx = head.indexOf('@', 7)
+    val addrs = ArrayList<String>(4)
+    if (atIdx > 7 && atIdx + 1 < head.length) {
+        val primary = head.substring(atIdx + 1).trimEnd('/')
+        if (primary.isNotEmpty()) addrs.add(primary)
+    }
+    if (qIdx >= 0 && qIdx + 1 < withoutFrag.length) {
+        for (part in withoutFrag.substring(qIdx + 1).split('&')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val k = part.substring(0, eq)
+            if (k.equals("addr", ignoreCase = true)) {
+                val raw = runCatching { java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8") }.getOrDefault(part.substring(eq + 1)).trim()
+                if (raw.isNotEmpty()) addrs.add(raw)
+            }
+        }
+    }
+    return addrs.isNotEmpty() && addrs.all { isPrivateLanHost(it) }
+}
 private data class RacedEndpointWinner(
     val norm: NormalizedAddress,
     val url: String,
@@ -399,6 +425,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
                             directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
                             staggerMs = 120,
                             directOnly = false,
+                            onCellular = isOnPureCellular(appContext),
                             probePath = "/api/health",
                         )
                         val tok = r.token.ifEmpty { profile.token }
@@ -465,6 +492,7 @@ private suspend fun PebbleStore.tryConnectRace(profile: ServerProfile, candidate
             directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
             staggerMs = 120,
             directOnly = directOnly,
+            onCellular = isOnPureCellular(appContext),
             probePath = "/api/health",
         )
         if (seq != connSeq) return true
@@ -588,9 +616,11 @@ private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddre
     try {
         var fetchedPair: Pair<BotsResp, BootstrapResp?>? = null
         val profileHintKey = profileDirectHintKey(profile)
+        val onPureCellular = isOnPureCellular(appContext)
         val cachedDirect = if (skipDirectHint) null else (directMeshHint(norm.cleanAddress) ?: if (!isStandby) directMeshHint(profileHintKey) else null)
         if (cachedDirect != null &&
             cachedDirect != norm.cleanAddress &&
+            !(onPureCellular && isPrivateLanOnlyMeshLink(cachedDirect)) &&
             (norm.isTailcat || norm.isTailscale || norm.isMesh || isPrivateLANHTTPAddress(norm.cleanAddress))) {
             try {
                 val fastLink = appendDirectTimeout(cachedDirect, EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS)

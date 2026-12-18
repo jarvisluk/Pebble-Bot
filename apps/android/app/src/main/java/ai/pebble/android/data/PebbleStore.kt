@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import android.content.Context; import android.util.Log; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.CoroutineExceptionHandler; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Deferred; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.SupervisorJob; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import kotlinx.coroutines.withTimeoutOrNull; import kotlinx.serialization.encodeToString; import java.io.File; import java.util.concurrent.ConcurrentHashMap
+import android.content.Context; import android.net.ConnectivityManager; import android.net.Network; import android.net.NetworkCapabilities; import android.util.Log; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.CoroutineExceptionHandler; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Deferred; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.SupervisorJob; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import kotlinx.coroutines.withTimeoutOrNull; import kotlinx.serialization.encodeToString; import java.io.File; import java.util.concurrent.ConcurrentHashMap
 internal class BotLookupIndex {
     @Volatile private var cachedBots: List<BotStatus> = emptyList()
     @Volatile private var cachedIndex: Map<String, Int> = emptyMap()
@@ -219,8 +219,43 @@ class PebbleStore(context: Context) {
         fun isLocalDesktopTarget(target: String, selfHostId: String? = null, targets: List<DesktopTarget> = emptyList()): Boolean { val trimmed = target.trim(); if (trimmed.isEmpty() || trimmed == "local" || trimmed.startsWith("virtual:") || trimmed.startsWith("local:virtual:")) { return true }; val matched = targets.firstOrNull { it.id == trimmed }; if (matched?.local != null) { return matched.local }; val hostId = selfHostId?.trim().orEmpty(); if (hostId.isNotEmpty()) { val canonicalHost = "host:$hostId"; if (trimmed == canonicalHost || trimmed.startsWith("$canonicalHost:virtual:")) { return true } }; return false }
     }
     var onOpenExternalUrl: ((String) -> Unit)? = null; internal var activeChat: String? = null; internal val activeChatOwners = LinkedHashMap<Any, String>(); internal var connSeq = 0; internal var inForeground = false; internal val botSteps = mutableMapOf<String, Int>(); internal val activeBusyBots = mutableSetOf<String>(); internal val cloneActivity = CloneActivityTracker(); internal val activeTakeoverIds = mutableSetOf<String>(); internal val activeApprovalIds = mutableSetOf<String>(); internal val pendingNotificationInterrupts = LinkedHashSet<String>(); internal var initialConnectJob: Job? = null; internal val modelLoadJobs = mutableMapOf<String, Deferred<List<String>>>(); internal val messageLoadSeq = mutableMapOf<String, Int>(); internal val taskLoadSeq = mutableMapOf<String, Int>(); internal val rippleLoadSeq = mutableMapOf<String, Int>(); internal val commandsCache = mutableMapOf<String, Pair<Long, List<SlashCommandItem>>>(); internal val commandLoadJobs = mutableMapOf<String, Deferred<List<SlashCommandItem>>>(); internal val taskLoadJobs = mutableMapOf<String, Deferred<List<BotTask>>>(); internal val tasksFetchedAtMs = mutableMapOf<String, Long>(); internal val rippleLoadJobs = mutableMapOf<String, Deferred<List<Ripple>>>(); internal val ripplesFetchedAtMs = mutableMapOf<String, Long>(); internal var activeCacheScope: String? = null; internal val hydratedMessageBots = mutableSetOf<String>(); internal val syncedMessageBots = mutableSetOf<String>()
-    internal val messageEtags = mutableMapOf<String, String>(); internal var bootstrapEtag = ""; internal var projectsEtag = ""; internal var messageUpdateSeq = 0; internal val messageUpdatedVer = mutableMapOf<String, Int>(); internal var sseGen = 0; internal var resyncInFlight = false; internal var resyncPending = false; internal var lastSyncMergedRefreshMs = 0L; internal var syncMergedRefreshJob: Job? = null; internal val persistCacheJobs = mutableMapOf<String, Job>(); internal var persistBotSnapshotJob: Job? = null
-    init { L.lang = resolvedLang; val savedJson = secureStore.read("servers"); if (!savedJson.isNullOrBlank()) { servers = runCatching { HubJson.decodeFromString<List<ServerProfile>>(savedJson) }.getOrDefault(emptyList()) }; val target = servers.firstOrNull { it.id == activeServerId } ?: servers.firstOrNull(); activeServerId = target?.id; if (tsBound) { scope.launch { runCatching { PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); refreshMobileTailscale(includePeers = true) } } }; if (target != null) { prehydrateCachedScope("profile:${target.id}"); connState = ConnState.CONNECTING; initialConnectJob = scope.launch { connectProfile(target) } } }
+    internal val messageEtags = mutableMapOf<String, String>(); internal var bootstrapEtag = ""; internal var projectsEtag = ""; internal var messageUpdateSeq = 0; internal val messageUpdatedVer = mutableMapOf<String, Int>(); internal var sseGen = 0; internal var resyncInFlight = false; internal var resyncPending = false; internal var lastSyncMergedRefreshMs = 0L; internal var syncMergedRefreshJob: Job? = null; internal val persistCacheJobs = mutableMapOf<String, Job>(); internal var persistBotSnapshotJob: Job? = null; private var lastNetworkTransport: String = ""; private var networkSwitchJob: Job? = null
+    init { L.lang = resolvedLang; val savedJson = secureStore.read("servers"); if (!savedJson.isNullOrBlank()) { servers = runCatching { HubJson.decodeFromString<List<ServerProfile>>(savedJson) }.getOrDefault(emptyList()) }; val target = servers.firstOrNull { it.id == activeServerId } ?: servers.firstOrNull(); activeServerId = target?.id; registerNetworkSwitchMonitor(); if (tsBound) { scope.launch { runCatching { PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); refreshMobileTailscale(includePeers = true) } } }; if (target != null) { prehydrateCachedScope("profile:${target.id}"); connState = ConnState.CONNECTING; initialConnectJob = scope.launch { connectProfile(target) } } }
+    private fun classifyNetworkTransport(caps: NetworkCapabilities?): String = when {
+        caps == null -> "none"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+        else -> "other"
+    }
+    private fun registerNetworkSwitchMonitor() {
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            lastNetworkTransport = classifyNetworkTransport(cm.getNetworkCapabilities(cm.activeNetwork))
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val next = classifyNetworkTransport(networkCapabilities)
+                    if (next == "none" || next == lastNetworkTransport) return
+                    val prev = lastNetworkTransport
+                    lastNetworkTransport = next
+                    if (prev.isEmpty()) return
+                    scope.launch {
+                        if (!inForeground || activeServer == null) return@launch
+                        networkSwitchJob?.cancel()
+                        networkSwitchJob = scope.launch {
+                            delay(250L)
+                            if (!inForeground || activeServer == null) return@launch
+                            if (connState == ConnState.CONNECTED && baseURL.isNotEmpty()) {
+                                resume()
+                            } else if (connState == ConnState.ERROR) {
+                                reconnect()
+                            }
+                        }
+                    }
+                }
+            })
+        }
+    }
     val resolvedLang: String
         get() = if (langPref == "zh-CN" || langPref == "en") langPref else L.systemLang
     fun t(key: String, vars: Map<String, Any> = emptyMap()): String {
