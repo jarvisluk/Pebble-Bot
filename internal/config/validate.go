@@ -386,6 +386,27 @@ func NormalizeDesktopTarget(v string) (string, error) {
 		}
 		return "virtual:" + slot, nil
 	}
+	if strings.HasPrefix(lower, "host:") {
+		rest := strings.TrimSpace(s[len("host:"):])
+		if rest == "" {
+			return "", fmt.Errorf("invalid desktopTarget %q", v)
+		}
+		lowerRest := strings.ToLower(rest)
+		if idx := strings.Index(lowerRest, ":virtual:"); idx >= 0 {
+			hostID, slot := strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+len(":virtual:"):])
+			if hostID == "" || strings.EqualFold(hostID, "local") || !isNodeIDValid(hostID) {
+				return "", fmt.Errorf("invalid desktop host id %q", hostID)
+			}
+			if !isDeskSlotValid(slot) {
+				return "", fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", slot)
+			}
+			return "host:" + hostID + ":virtual:" + slot, nil
+		}
+		if strings.Contains(rest, ":") || strings.EqualFold(rest, "local") || !isNodeIDValid(rest) {
+			return "", fmt.Errorf("invalid desktopTarget %q", v)
+		}
+		return "host:" + rest, nil
+	}
 	if idx := strings.Index(lower, ":virtual:"); idx >= 0 {
 		nodeID, slot := strings.TrimSpace(s[:idx]), strings.TrimSpace(s[idx+len(":virtual:"):])
 		if nodeID == "" || strings.EqualFold(nodeID, "local") || !isNodeIDValid(nodeID) {

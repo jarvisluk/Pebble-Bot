@@ -286,7 +286,7 @@ func TestBotDesktopTargetAndBrowserModeValidation(t *testing.T) {
 	validTargets := []struct {
 		in, want string
 	}{
-		{"", ""}, {" LOCAL ", "local"}, {"virtual:bot1", "virtual:bot1"}, {"local:virtual:bot_2", "virtual:bot_2"}, {"macbook-1", "macbook-1"}, {"linux-node.local:virtual:slot_a", "linux-node.local:virtual:slot_a"},
+		{"", ""}, {" LOCAL ", "local"}, {"virtual:bot1", "virtual:bot1"}, {"local:virtual:bot_2", "virtual:bot_2"}, {"macbook-1", "macbook-1"}, {"linux-node.local:virtual:slot_a", "linux-node.local:virtual:slot_a"}, {"host:mac-mini", "host:mac-mini"}, {"HOST:macbook:virtual:pebble", "host:macbook:virtual:pebble"},
 	}
 	for _, tc := range validTargets {
 		got, err := NormalizeDesktopTarget(tc.in)

@@ -160,6 +160,11 @@ func diffPortableBot(local config.BotConfig, remote config.PortableBotConfig) []
 		remoteOpts := config.SanitizePortableModelOptions(*remote.ModelOptions)
 		zzIf(!maps.Equal(localOpts, remoteOpts), func() { diffs = append(diffs, "modelOptions") })
 	}
+	if remote.DesktopTarget != nil {
+		localDT := config.ExportPortableDesktopTarget(local.DesktopTarget, "")
+		remoteDT := config.ExportPortableDesktopTarget(*remote.DesktopTarget, "")
+		zzIf(localDT != remoteDT, func() { diffs = append(diffs, "desktopTarget") })
+	}
 	localAllowed, remoteAllowed := config.SanitizePortableAllowedProjects(local.AllowedProjects), config.SanitizePortableAllowedProjects(remote.AllowedProjects)
 	zzIf(!slices.Equal(localAllowed, remoteAllowed), func() { diffs = append(diffs, "allowedProjects") })
 	localScheds, remoteScheds := config.SanitizePortableSchedules(local.Schedules), config.SanitizePortableSchedules(remote.Schedules)

@@ -53,3 +53,12 @@ func TestBuildJoinMergePlanDetectsAllowedProjectsDiff(t *testing.T) {
 	tbLazyF(t, len(plan.Bots) != 1 || plan.Bots[0].Classification != BotPlanCollision, "expected collision when AllowedProjects differs, got %+v", func() []any { return []any{plan.Bots} })
 	tbLazyF(t, !strings.Contains(strings.Join(plan.Bots[0].DiffFields, ","), "allowedProjects"), "expected allowedProjects in DiffFields, got %v", func() []any { return []any{plan.Bots[0].DiffFields} })
 }
+func TestBuildJoinMergePlanDetectsDesktopTargetDiff(t *testing.T) {
+	t.Parallel()
+	dt := "host:mac-mini"
+	localCfg := &config.HubConfig{Bots: []config.BotConfig{{ID: "qa", Name: "QA", DesktopTarget: "host:macbook"}}}
+	remoteBundle := config.PortableBundle{Version: 1, SourceHost: "mac-mini", Bots: []config.PortableBotConfig{{ID: "qa", Name: "QA", DesktopTarget: &dt}}}
+	plan := BuildJoinMergePlan(localCfg, remoteBundle, "macbook")
+	tbLazyF(t, len(plan.Bots) != 1 || plan.Bots[0].Classification != BotPlanCollision, "expected collision when DesktopTarget differs, got %+v", func() []any { return []any{plan.Bots} })
+	tbLazyF(t, !strings.Contains(strings.Join(plan.Bots[0].DiffFields, ","), "desktopTarget"), "expected desktopTarget in DiffFields, got %v", func() []any { return []any{plan.Bots[0].DiffFields} })
+}

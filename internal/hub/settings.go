@@ -151,9 +151,11 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		}
 	}
 	h.lanesMu.Lock()
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultHarnessUpdatedAt)
 	if h.cfg.ConfigPath != "" {
 		if err := h.cfgPersist.updateRawFast(h.cfg, func(raw *config.HubConfig) error {
 			raw.DefaultHarness = harness
+			raw.DefaultHarnessUpdatedAt = updatedAt
 			return nil
 		}); err != nil {
 			h.lanesMu.Unlock()
@@ -161,6 +163,7 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		}
 	}
 	h.cfg.DefaultHarness = harness
+	h.cfg.DefaultHarnessUpdatedAt = updatedAt
 	effHarness := h.cfg.EffectiveDefaultHarness()
 	var changedSnaps, invalidateSnaps []botLaneSnapshot
 	for i := range h.cfg.Bots {
@@ -202,6 +205,9 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		}
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
 	return nil
 }
 func (h *Hub) DefaultRunningSendMode() string {
@@ -287,6 +293,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 		}
 	}
 	h.lanesMu.Lock()
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultModelsUpdatedAt)
 	prevDefault, prevModels := h.cfg.DefaultModel, h.cfg.DefaultModels
 	if h.cfg.ConfigPath != "" {
 		if err := h.cfgPersist.updateRawFast(
@@ -308,6 +315,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 					}
 					raw.DefaultModels = merged
 				}
+				raw.DefaultModelsUpdatedAt = updatedAt
 				return nil
 			},
 		); err != nil {
@@ -317,6 +325,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	}
 	h.cfg.DefaultModel = defaultModel
 	h.cfg.DefaultModels = clean
+	h.cfg.DefaultModelsUpdatedAt = updatedAt
 	var changedSnaps, invalidateSnaps []botLaneSnapshot
 	for i := range h.cfg.Bots {
 		if b := &h.cfg.Bots[i]; b.ModelInherited {
@@ -348,6 +357,9 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 		}
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
 	return nil
 }
 func (h *Hub) OnboardingCompleted() bool {
@@ -485,23 +497,31 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 		}
 	}
 	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DesktopWorkerUpdatedAt)
 	if prevExpandedModel := h.cfg.DesktopModel; h.cfg.ConfigPath != "" {
 		if err := h.cfgPersist.updateRawFast(
 			h.cfg,
 			func(raw *config.HubConfig) error {
-				if raw.DesktopHarness = harnessKind; model == prevExpandedModel && config.ContainsEnvRef(raw.DesktopModel) {
+				raw.DesktopHarness = harnessKind
+				raw.DesktopWorkerUpdatedAt = updatedAt
+				if model == prevExpandedModel && config.ContainsEnvRef(raw.DesktopModel) {
 					return nil
 				}
 				raw.DesktopModel = model
 				return nil
 			},
 		); err != nil {
+			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
 	h.cfg.DesktopHarness = harnessKind
 	h.cfg.DesktopModel = model
+	h.cfg.DesktopWorkerUpdatedAt = updatedAt
+	h.lanesMu.Unlock()
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
 	return nil
 }
 func (h *Hub) SessionContextConfig() *config.SessionContextConfig {

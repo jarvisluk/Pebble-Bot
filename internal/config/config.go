@@ -1294,6 +1294,7 @@ type HubConfig struct {
 	PinnedBots              []string                `json:"pinnedBots,omitempty"`
 	PinnedBotsUpdatedAt     string                  `json:"pinnedBotsUpdatedAt,omitempty"`
 	DefaultHarness                  string                  `json:"defaultHarness,omitempty"`
+	DefaultHarnessUpdatedAt         string                  `json:"defaultHarnessUpdatedAt,omitempty"`
 	DefaultPermissionMode           string                  `json:"defaultPermissionMode,omitempty"`
 	DefaultPermissionModeUpdatedAt  string                  `json:"defaultPermissionModeUpdatedAt,omitempty"`
 	DefaultRunningSendMode          string                  `json:"defaultRunningSendMode,omitempty"`
@@ -1302,9 +1303,11 @@ type HubConfig struct {
 	CoordinatorCanApproveUpdatedAt  string                  `json:"coordinatorCanApproveUpdatedAt,omitempty"`
 	DefaultModel            string                  `json:"defaultModel,omitempty"`
 	DefaultModels           map[string]string       `json:"defaultModels,omitempty"`
+	DefaultModelsUpdatedAt  string                  `json:"defaultModelsUpdatedAt,omitempty"`
 	OnboardingCompleted     bool                    `json:"onboardingCompleted,omitempty"`
 	DesktopHarness          string                  `json:"desktopHarness,omitempty"`
 	DesktopModel            string                  `json:"desktopModel,omitempty"`
+	DesktopWorkerUpdatedAt  string                  `json:"desktopWorkerUpdatedAt,omitempty"`
 	Desktop                 DesktopConfig           `json:"desktop,omitempty"`
 	Intranet                *IntranetConfig         `json:"intranet,omitempty"`
 	BackgroundModel         *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
