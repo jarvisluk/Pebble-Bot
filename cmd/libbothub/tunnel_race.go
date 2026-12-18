@@ -33,6 +33,8 @@ type tunnelRaceSpec struct {
 	UnderlayTimeoutMs int                   `json:"underlayTimeoutMs,omitempty"`
 }
 
+var cgnatIPv4Prefix = netip.MustParsePrefix("100.64.0.0/10")
+
 func isPrivateLANHostPort(rawAddr string) bool {
 	s := strings.TrimSpace(rawAddr)
 	if s == "" {
@@ -50,7 +52,8 @@ func isPrivateLANHostPort(rawAddr string) bool {
 	if perr != nil {
 		return false
 	}
-	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback()
+	ip = ip.Unmap()
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback() || cgnatIPv4Prefix.Contains(ip)
 }
 
 type raceMeshPeer struct {

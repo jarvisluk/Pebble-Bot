@@ -11,6 +11,11 @@ class CellularConnectTest {
         assertTrue(isPrivateLanOnlyMeshLink("mesh://$peer@192.168.31.86:4433"))
         assertTrue(isPrivateLanOnlyMeshLink("mesh://$peer@192.168.31.86:4433?addr=192.168.31.186%3A4433"))
         assertTrue(isPrivateLanOnlyMeshLink("mesh://$peer@10.0.0.5:4433?addr=172.16.0.10:4433"))
+        // Tailscale CGNAT 100.64.0.0/10 is unreachable on pure cellular (no VPN)
+        assertTrue(isPrivateLanOnlyMeshLink("mesh://$peer@100.119.227.117:43237"))
+        assertTrue(isPrivateLanOnlyMeshLink("mesh://$peer@100.103.254.44:62554"))
+        // Public IPv4 outside 100.64.0.0/10 -> NOT private
+        assertFalse(isPrivateLanOnlyMeshLink("mesh://$peer@100.128.0.1:43237"))
 
         // Public IPv6 WAN address present -> NOT LAN-only
         assertFalse(

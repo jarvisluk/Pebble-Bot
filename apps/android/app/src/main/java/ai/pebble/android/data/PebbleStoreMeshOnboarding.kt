@@ -65,8 +65,24 @@ internal fun isOnPureCellular(context: Context): Boolean = runCatching {
     val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
     caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
         !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-        !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) &&
+        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
 }.getOrDefault(false)
+internal fun isCgnatIpv4Host(host: String): Boolean {
+    if (!host.startsWith("100.")) return false
+    val dot2 = host.indexOf('.', 4)
+    if (dot2 <= 4 || dot2 - 4 > 3) return false
+    var b1 = 0
+    for (i in 4 until dot2) {
+        val ch = host[i]
+        if (ch !in '0'..'9') return false
+        b1 = b1 * 10 + (ch - '0')
+    }
+    if (b1 !in 64..127) return false
+    val dot3 = host.indexOf('.', dot2 + 1)
+    if (dot3 <= dot2 + 1 || dot3 >= host.length - 1) return false
+    return host.indexOf('.', dot3 + 1) < 0
+}
 internal fun extractHostFromHostPort(rawAddr: String): String {
     val s = rawAddr.trim()
     if (s.isEmpty()) return ""
@@ -82,7 +98,7 @@ internal fun isPrivateLanHost(rawAddr: String): Boolean {
     if (host.isEmpty()) return false
     if (host == "localhost" || host.endsWith(".local")) return true
     if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) return true
-    if (is172PrivateIpv4Host(host)) return true
+    if (is172PrivateIpv4Host(host) || isCgnatIpv4Host(host)) return true
     if (host == "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return true
     return false
 }

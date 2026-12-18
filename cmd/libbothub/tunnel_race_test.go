@@ -358,6 +358,17 @@ func TestPrepareRaceTargetsOnCellularSkipsPrivateLANWhenRemoteExists(t *testing.
 	tbFailIf(t, len(underlayPeers) != 1 || len(underlayPeers[0].directAddrs) != 0 || underlayPeers[0].tailcatAddr != "tc-sample",
 		"expected private LAN dropped in favor of tailcat underlay, got %+v", underlayPeers)
 
+	// On Cellular when peer link advertises Tailscale CGNAT 100.64.0.0/10 + tailcat underlay: drop CGNAT IP.
+	cgnatAndTailcat := tunnel.FormatMeshLinkWithOptions(id.PeerID, "100.119.227.117:43237", mesh.PeerLinkOptions{
+		TailcatAddr: "tc-sample",
+	})
+	cgnatPeers, _ := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{{Link: cgnatAndTailcat}},
+		OnCellular: true,
+	}, "tok")
+	tbFailIf(t, len(cgnatPeers) != 1 || len(cgnatPeers[0].directAddrs) != 0 || cgnatPeers[0].tailcatAddr != "tc-sample",
+		"expected unreachable Tailscale CGNAT 100.64/10 dropped on pure cellular in favor of tailcat, got %+v", cgnatPeers)
+
 	// On Cellular when link has ONLY private LAN and NO WAN/underlay: keep as last-resort fallback.
 	lanOnly := mesh.FormatPeerLink(id.PeerID, "192.168.31.86:4433")
 	fallbackPeers, _ := prepareRaceTargets(tunnelRaceSpec{
