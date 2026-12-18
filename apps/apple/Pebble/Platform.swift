@@ -2462,6 +2462,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private var lastAppliedLagX: CGFloat = 0
     private var lastAppliedStretchX: CGFloat = 0
     private var anchoredDistanceFromBottom: CGFloat?
+    private var lastAnchoredDocHeight: CGFloat = 0
     private var isRestoringScrollAnchor = false
 
     private var springDisplayLink: CADisplayLink?
@@ -2522,6 +2523,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         guard splitView !== sv else { return }
         detach()
         splitView = sv
+        syncSplitItemBounds()
         if let first = sv.arrangedSubviews.first {
             lastWidth = first.frame.width
         }
@@ -2538,6 +2540,18 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         }
     }
 
+    func syncSplitItemBounds() {
+        guard let sv = splitView,
+              let svc = sv.delegate as? NSSplitViewController,
+              let item = svc.splitViewItems.first else { return }
+        if abs(item.minimumThickness - hardMinWidth) > 0.5 {
+            item.minimumThickness = hardMinWidth
+        }
+        if abs(item.maximumThickness - hardMaxWidth) > 0.5 {
+            item.maximumThickness = hardMaxWidth
+        }
+    }
+
     private func currentSidebarWidth() -> CGFloat? {
         guard let sv = splitView, let first = sv.arrangedSubviews.first else { return nil }
         if sv.isSubviewCollapsed(first) { return 0 }
@@ -2546,12 +2560,24 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
 
     private func handleSplitDidResize() {
         guard !isApplyingSpring, let sv = splitView, let win = sv.window, !win.inLiveResize else { return }
-        guard let width = currentSidebarWidth() else { return }
+        guard var width = currentSidebarWidth() else { return }
 
         let mouseDown = (NSEvent.pressedMouseButtons & 1) != 0
         if !mouseDown {
+            if isDragging {
+                handleMouseUp()
+                return
+            }
             lastWidth = width
             return
+        }
+
+        if width > hardMaxWidth + 0.5 {
+            snapDivider(to: hardMaxWidth)
+            width = hardMaxWidth
+        } else if width > 1 && width < hardMinWidth - 0.5 {
+            snapDivider(to: hardMinWidth)
+            width = hardMinWidth
         }
 
         let now = CACurrentMediaTime()
@@ -2746,11 +2772,20 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         guard anchoredDistanceFromBottom == nil,
               let scroll = targetScrollView,
               let doc = scroll.documentView else { return }
-        let clipBounds = scroll.contentView.bounds
-        let dist: CGFloat = doc.isFlipped
-            ? max(0, doc.frame.height - clipBounds.maxY)
-            : max(0, clipBounds.minY)
-        anchoredDistanceFromBottom = dist
+        let clipView = scroll.contentView
+        let insets = clipView.contentInsets
+        let clipH = clipView.bounds.height
+        let docH = doc.frame.height
+        guard clipH > 0, docH > 0 else { return }
+        if doc.isFlipped {
+            let minY = -insets.top
+            let maxY = max(minY, docH - clipH + insets.bottom)
+            anchoredDistanceFromBottom = maxY - clipView.bounds.origin.y
+        } else {
+            let minY = -insets.bottom
+            anchoredDistanceFromBottom = clipView.bounds.origin.y - minY
+        }
+        lastAnchoredDocHeight = docH
         doc.postsFrameChangedNotifications = true
         if let obs = docFrameObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -2769,14 +2804,23 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
               let dist = anchoredDistanceFromBottom,
               let scroll = targetScrollView,
               let doc = scroll.documentView else { return }
+        let docH = doc.frame.height
+        guard abs(docH - lastAnchoredDocHeight) > 0.5 else { return }
         let clipView = scroll.contentView
         let clipH = clipView.bounds.height
-        let docH = doc.frame.height
         guard clipH > 0, docH > 0 else { return }
-        let maxY = max(0, docH - clipH)
-        let targetY: CGFloat = doc.isFlipped
-            ? max(0, min(maxY, docH - clipH - dist))
-            : max(0, min(maxY, dist))
+        let insets = clipView.contentInsets
+        let targetY: CGFloat
+        if doc.isFlipped {
+            let minY = -insets.top
+            let maxY = max(minY, docH - clipH + insets.bottom)
+            targetY = max(minY, min(maxY, maxY - dist))
+        } else {
+            let minY = -insets.bottom
+            let maxY = max(minY, docH - clipH + insets.top)
+            targetY = max(minY, min(maxY, minY + dist))
+        }
+        lastAnchoredDocHeight = docH
         guard abs(clipView.bounds.origin.y - targetY) > 0.5 else { return }
         isRestoringScrollAnchor = true
         defer { isRestoringScrollAnchor = false }
@@ -2790,6 +2834,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             docFrameObserver = nil
         }
         anchoredDistanceFromBottom = nil
+        lastAnchoredDocHeight = 0
     }
 
     private func applyGPUThreadInertia(velocity: CGFloat, currentWidth: CGFloat) {
@@ -2917,6 +2962,7 @@ private struct MacNativeElasticSplitBridge: NSViewRepresentable {
         v.maxWidth = maxWidth
         v.hardMinWidth = hardMinWidth
         v.hardMaxWidth = hardMaxWidth
+        v.syncSplitItemBounds()
         v.collapseThreshold = collapseThreshold
         v.motionState = motionState
         v.velocitySign = velocitySign
@@ -2948,7 +2994,7 @@ extension View {
     ) -> some View {
         #if os(macOS)
         let hardMin = max(160, collapseThreshold - 18)
-        let hardMax = maxWidth + 56
+        let hardMax = maxWidth + 44
         self
             .navigationSplitViewColumnWidth(min: hardMin, ideal: idealWidth, max: hardMax)
             .background(
