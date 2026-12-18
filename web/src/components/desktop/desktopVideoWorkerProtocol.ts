@@ -1,89 +1,25 @@
-import type { DesktopActiveCodec } from './desktopV2Protocol';
+import {
+  extractAvcCodecFromAnnexB,
+  type DesktopFrameMetricsPayload,
+  type DesktopWorkerCapabilities,
+  type DesktopWorkerStats,
+  type DesktopWorkerToMainMessage,
+  type MainToDesktopWorkerMessage,
+} from './desktopVideoWorkerCore.ts';
 
-export interface DesktopWorkerCapabilities {
-  hasVideoDecoder: boolean;
-  hasCreateImageBitmap: boolean;
-  hasOffscreen2d: boolean;
-}
-
-export interface DesktopFrameMetricsPayload {
-  width: number;
-  height: number;
-  logicalX: number;
-  logicalY: number;
-  logicalW: number;
-  logicalH: number;
-}
-
-export type MainToDesktopWorkerMessage =
-  | { type: 'attach_canvas'; canvas: OffscreenCanvas }
-  | {
-      type: 'start_session';
-      sessionId: number;
-      mode: 'v2' | 'v1';
-      codec: 'hevc' | 'h264' | 'jpeg';
-      v1HevcCodecStr?: string | null;
-    }
-  | { type: 'stop_session'; sessionId: number }
-  | { type: 'v2_packet'; sessionId: number; buf: ArrayBuffer }
-  | { type: 'v1_meta'; sessionId: number; width: number; height: number; fps: number; codec: 'hevc' | 'h264' }
-  | { type: 'v1_packet'; sessionId: number; buf: ArrayBuffer }
-  | { type: 'mark_need_keyframe'; sessionId: number }
-  | { type: 'reconfigure_v2'; sessionId: number }
-  | { type: 'draw_jpeg'; reqId: number; buf: ArrayBuffer };
-
-export type DesktopWorkerToMainMessage =
-  | {
-      type: 'ready';
-      hasVideoDecoder: boolean;
-      hasCreateImageBitmap: boolean;
-      hasOffscreen2d: boolean;
-    }
-  | { type: 'frame_metrics'; sessionId: number; metrics: DesktopFrameMetricsPayload }
-  | { type: 'epoch_changed'; sessionId: number; streamEpoch: number }
-  | {
-      type: 'frame_rendered';
-      sessionId: number;
-      codec: DesktopActiveCodec;
-      streamEpoch: number;
-      isIdle: boolean;
-      decodeMs: number;
-      queueDepth: number;
-      width?: number;
-      height?: number;
-    }
-  | { type: 'request_keyframe'; sessionId: number; congested?: boolean; dropped?: boolean }
-  | { type: 'decoder_failed'; sessionId: number; error: string }
-  | { type: 'protocol_error'; sessionId: number; error: string }
-  | { type: 'draw_jpeg_done'; reqId: number; ok: boolean; width?: number; height?: number; error?: string };
+export {
+  extractAvcCodecFromAnnexB,
+  type DesktopFrameMetricsPayload,
+  type DesktopWorkerCapabilities,
+  type DesktopWorkerStats,
+  type DesktopWorkerToMainMessage,
+  type MainToDesktopWorkerMessage,
+};
 
 export interface DesktopWorkerEnvCheck {
   hasWorker: boolean;
   hasOffscreenCanvas: boolean;
   hasTransferControl: boolean;
-}
-
-const HEX_UPPER: readonly string[] = Array.from({ length: 256 }, (_, b) =>
-  b.toString(16).padStart(2, '0').toUpperCase()
-);
-
-export function extractAvcCodecFromAnnexB(data: Uint8Array): string | null {
-  const n = data.length;
-  let pos = 2;
-  while (pos + 4 < n) {
-    const oneIdx = data.indexOf(1, pos);
-    if (oneIdx === -1 || oneIdx + 4 >= n) return null;
-    if (data[oneIdx - 1] === 0 && data[oneIdx - 2] === 0) {
-      const start = oneIdx + 1;
-      if ((data[start] & 0x1f) === 7) {
-        return `avc1.${HEX_UPPER[data[start + 1]]}${HEX_UPPER[data[start + 2]]}${HEX_UPPER[data[start + 3]]}`;
-      }
-      pos = start + 3;
-    } else {
-      pos = oneIdx + 1;
-    }
-  }
-  return null;
 }
 
 export function detectOffscreenWorkerEnv(canvas: { transferControlToOffscreen?: unknown } | null): DesktopWorkerEnvCheck {
