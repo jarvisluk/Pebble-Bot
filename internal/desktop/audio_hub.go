@@ -73,7 +73,7 @@ type audioSub struct {
 }
 
 type AudioHub struct {
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	nextID    uint64
 	subs      map[uint64]*audioSub
 	captureFn AudioCaptureFn
@@ -96,8 +96,8 @@ func (h *AudioHub) SubscriberCount() int {
 	if h == nil {
 		return 0
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	return len(h.subs)
 }
 
@@ -191,8 +191,12 @@ func (h *AudioHub) runCapture(ctx context.Context, prevDone, done chan struct{})
 		if len(pcm16le) == 0 {
 			return
 		}
+		h.mu.RLock()
+		if len(h.subs) == 0 {
+			h.mu.RUnlock()
+			return
+		}
 		wire := EncodeV2AudioFrame(V2AudioChannels, V2AudioSampleRate, ptsUs, pcm16le)
-		h.mu.Lock()
 		for _, sub := range h.subs {
 			select {
 			case sub.ch <- wire:
@@ -208,7 +212,7 @@ func (h *AudioHub) runCapture(ctx context.Context, prevDone, done chan struct{})
 				}
 			}
 		}
-		h.mu.Unlock()
+		h.mu.RUnlock()
 	})
 	h.mu.Lock()
 	if ctx.Err() == nil {

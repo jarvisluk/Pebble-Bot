@@ -109,7 +109,7 @@ type manualLease struct {
 	releasedCh                  chan struct{}
 }
 type Coordinator struct {
-	mu                         sync.Mutex
+	mu                         sync.RWMutex
 	takeovers                  map[string]*takeoverWaiter
 	aiLeases                   map[string]*aiLease
 	manualLeases               map[string]*manualLease
@@ -255,8 +255,8 @@ func (c *Coordinator) pruneViewerFocusLocked(now time.Time) {
 }
 func (c *Coordinator) ScreenState(target string) ScreenState {
 	t := NormalizeTarget(target)
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.screenStateLocked(t)
 }
 func (c *Coordinator) screenStateLocked(t string) ScreenState {
@@ -375,9 +375,21 @@ func (c *Coordinator) AllowManualInput(target, clientID string) error {
 	}
 	t := NormalizeTarget(target)
 	clientID = strings.TrimSpace(clientID)
+	c.mu.RLock()
+	ml := c.manualLeases[t]
+	if ml == nil {
+		c.mu.RUnlock()
+		return nil
+	}
+	if clientID == "" || ml.clientID != clientID {
+		err := &ErrControlHeld{Target: t, OwnerClientID: ml.clientID, OwnerClientName: ml.clientName}
+		c.mu.RUnlock()
+		return err
+	}
+	c.mu.RUnlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ml := c.manualLeases[t]
+	ml = c.manualLeases[t]
 	if ml == nil {
 		return nil
 	}
@@ -439,11 +451,11 @@ func (c *Coordinator) WaitHumanYield(ctx context.Context, target string) error {
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	t := NormalizeTarget(target)
 	for {
-		c.mu.Lock()
+		c.mu.RLock()
 		ml := c.manualLeases[t]
 		var waitCh chan struct{}
 		zzIf(ml != nil, func() { waitCh = ml.releasedCh })
-		c.mu.Unlock()
+		c.mu.RUnlock()
 		if waitCh == nil {
 			return nil
 		}

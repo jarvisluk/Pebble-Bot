@@ -387,7 +387,8 @@ func (m *Manager) PeekDeltas(botID, taskID string, maxBytes int) (string, map[st
 		return a.lastActivity.Compare(b.lastActivity)
 	})
 	cursors := make(map[string]int64, len(cands))
-	var sections []string
+	var out strings.Builder
+	sectionCount := 0
 	budget := maxBytes
 	for _, c := range cands {
 		s := c.sess
@@ -400,19 +401,35 @@ func (m *Manager) PeekDeltas(botID, taskID string, maxBytes int) (string, map[st
 		}
 		cursors[s.id] = seq
 		info := s.Info()
-		hdr := fmt.Sprintf("Terminal %s (%s, cwd: %s, status: %s):", info.ID, info.Target, info.Cwd, info.Status)
-		block := hdr + "\n```text\n" + delta + "\n```"
-		if trunc {
-			block += fmt.Sprintf("\n[output truncated; inspect full tail via `pebble terminal read %s`]", info.ID)
+		if sectionCount == 0 {
+			out.WriteString("[Recent terminal output — user executed commands in Stage terminal]\n")
+		} else {
+			out.WriteString("\n\n")
 		}
-		sections = append(sections, block)
+		out.WriteString("Terminal ")
+		out.WriteString(info.ID)
+		out.WriteString(" (")
+		out.WriteString(info.Target)
+		out.WriteString(", cwd: ")
+		out.WriteString(info.Cwd)
+		out.WriteString(", status: ")
+		out.WriteString(info.Status)
+		out.WriteString("):\n```text\n")
+		out.WriteString(delta)
+		out.WriteString("\n```")
+		if trunc {
+			out.WriteString("\n[output truncated; inspect full tail via `pebble terminal read ")
+			out.WriteString(info.ID)
+			out.WriteString("`]")
+		}
+		sectionCount++
 		budget -= len(delta)
 		budget = max(budget, 512)
 	}
-	if len(sections) == 0 {
+	if sectionCount == 0 {
 		return "", cursors
 	}
-	return "[Recent terminal output — user executed commands in Stage terminal]\n" + strings.Join(sections, "\n\n"), cursors
+	return out.String(), cursors
 }
 func (m *Manager) CommitDeltas(cursors map[string]int64) {
 	if len(cursors) == 0 {
@@ -680,12 +697,87 @@ func (s *Session) Subscribe() ([]byte, <-chan []byte, <-chan struct{}, func()) {
 	}
 	return replay, ch, s.doneCh, unsub
 }
+func (r *byteRing) byteAt(logicalIdx int) byte {
+	pos := r.head + logicalIdx
+	if pos >= r.cap {
+		pos -= r.cap
+	}
+	return r.buf[pos]
+}
+
+// tailStartOffset scans backward from the end of the ring to find a '\n'-aligned
+// logical start offset covering at least wantNewlines newlines (capped by
+// maxWindowBytes). Returns 0 when the full ring should be read.
+func (r *byteRing) tailStartOffset(wantNewlines, maxWindowBytes int) int64 {
+	if r.count <= 0 || maxWindowBytes <= 0 {
+		return 0
+	}
+	limit := 0
+	if r.count > maxWindowBytes {
+		limit = r.count - maxWindowBytes
+	}
+	nlCount := 0
+	for i := r.count - 1; i >= limit; i-- {
+		if r.byteAt(i) == '\n' {
+			nlCount++
+			if nlCount >= wantNewlines {
+				return int64(i + 1)
+			}
+		}
+	}
+	if limit == 0 {
+		return 0
+	}
+	for i := limit; i < r.count; i++ {
+		if r.byteAt(i) == '\n' {
+			return int64(i + 1)
+		}
+	}
+	return 0
+}
+
+func hasCrossBoundaryTailConstruct(raw string) bool {
+	if endIdx := strings.Index(raw, "-----END "); endIdx >= 0 {
+		beginIdx := strings.Index(raw, "-----BEGIN ")
+		if beginIdx < 0 || beginIdx > endIdx {
+			return true
+		}
+	}
+	if stIdx := strings.Index(raw, "\x1b\\"); stIdx >= 0 {
+		oscIdx := strings.Index(raw, "\x1b]")
+		if oscIdx < 0 || oscIdx > stIdx {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Session) ReadOutput(tailLines, maxBytes int) (string, int64, bool) {
 	zzSet(tailLines <= 0, &tailLines, 120)
 	zzSet(maxBytes <= 0, &maxBytes, 16*1024)
+	windowBytes := max(maxBytes*4, 32*1024)
 	s.mu.Lock()
-	raw, seq := s.transcript.sliceString(0), s.transcriptEnd
+	startOff := int64(0)
+	if s.transcript.len() > windowBytes {
+		startOff = s.transcript.tailStartOffset(tailLines+8, windowBytes)
+	}
+	raw, seq := s.transcript.sliceString(startOff), s.transcriptEnd
 	s.mu.Unlock()
+	if startOff > 0 {
+		if !hasCrossBoundaryTailConstruct(raw) {
+			cleaned := CleanForBot(raw)
+			trimmed, truncated := TailLinesAndBytes(cleaned, tailLines, maxBytes)
+			if truncated {
+				return trimmed, seq, true
+			}
+		}
+		// Tail window crossed a multi-line construct or had too few surviving
+		// lines/bytes (e.g. collapsed blank lines); fall back to the full
+		// transcript to guarantee exact output.
+		s.mu.Lock()
+		raw, seq = s.transcript.sliceString(0), s.transcriptEnd
+		s.mu.Unlock()
+	}
 	cleaned := CleanForBot(raw)
 	trimmed, truncated := TailLinesAndBytes(cleaned, tailLines, maxBytes)
 	return trimmed, seq, truncated

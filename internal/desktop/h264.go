@@ -167,6 +167,31 @@ func (s *AnnexBSplitter) Push(p []byte, emit func(H264Chunk) error) error {
 	if len(p) == 0 {
 		return nil
 	}
+	if len(s.buf) == 0 {
+		offset := 0
+		sc1, sc1Len := findStartCode(p, offset)
+		for sc1 >= 0 {
+			sc2, sc2Len := findStartCode(p, sc1+sc1Len)
+			if sc2 < 0 {
+				offset = sc1
+				break
+			}
+			nal := p[sc1+sc1Len : sc2]
+			if err := s.handleNAL(nal, emit); err != nil {
+				s.buf = append(s.buf[:0], p[sc2:]...)
+				return err
+			}
+			offset = sc2
+			sc1, sc1Len = sc2, sc2Len
+		}
+		if sc1 < 0 && len(p)-offset > 4 {
+			offset = len(p) - 4
+		}
+		if offset < len(p) {
+			s.buf = append(s.buf[:0], p[offset:]...)
+		}
+		return nil
+	}
 	s.buf = append(s.buf, p...)
 	offset := 0
 	sc1, sc1Len := findStartCode(s.buf, offset)
@@ -360,9 +385,7 @@ func (s *AnnexBSplitter) appendAnnexBNAL(nal []byte) {
 	s.auBuf = append(s.auBuf, nal...)
 }
 func (s *AnnexBSplitter) appendAVCCNAL(nal []byte) {
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(nal)))
-	s.auAVCCBuf = append(s.auAVCCBuf, hdr[:]...)
+	s.auAVCCBuf = binary.BigEndian.AppendUint32(s.auAVCCBuf, uint32(len(nal)))
 	s.auAVCCBuf = append(s.auAVCCBuf, nal...)
 }
 func (s *AnnexBSplitter) flushAU(emit func(H264Chunk) error) error {
@@ -383,14 +406,27 @@ func (s *AnnexBSplitter) flushAU(emit func(H264Chunk) error) error {
 	key := s.auIsKey
 	var paramSets [][]byte
 	if key {
+		psCap := 0
 		if s.isHEVC && len(s.vps) > 0 {
-			paramSets = append(paramSets, append([]byte(nil), s.vps...))
+			psCap++
 		}
 		if len(s.sps) > 0 {
-			paramSets = append(paramSets, append([]byte(nil), s.sps...))
+			psCap++
 		}
 		if len(s.pps) > 0 {
-			paramSets = append(paramSets, append([]byte(nil), s.pps...))
+			psCap++
+		}
+		if psCap > 0 {
+			paramSets = make([][]byte, 0, psCap)
+			if s.isHEVC && len(s.vps) > 0 {
+				paramSets = append(paramSets, append([]byte(nil), s.vps...))
+			}
+			if len(s.sps) > 0 {
+				paramSets = append(paramSets, append([]byte(nil), s.sps...))
+			}
+			if len(s.pps) > 0 {
+				paramSets = append(paramSets, append([]byte(nil), s.pps...))
+			}
 		}
 	}
 	s.auBuf = s.auBuf[:0]
@@ -573,7 +609,12 @@ func formatHEVCCodecString(profileSpace, tierFlag, profileIDC uint8, compatFlags
 	}
 	return b.String()
 }
+var h264EmuPrevBytes = []byte{0x00, 0x00, 0x03}
+
 func removeEmulationPrevention(data []byte) []byte {
+	if bytes.Index(data, h264EmuPrevBytes) < 0 {
+		return data
+	}
 	out, zeros := make([]byte, 0, len(data)), 0
 	for _, v := range data {
 		if zeros == 2 && v == 0x03 {

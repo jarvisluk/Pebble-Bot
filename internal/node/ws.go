@@ -274,8 +274,263 @@ func (w *wsConn) writeBytesImmediate(ctx context.Context, b []byte) error {
 	defer cancel()
 	return w.conn.Write(wctx, websocket.MessageText, b)
 }
+func isSafeWSJSONStringASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
+func internWSFrameType(b []byte) string {
+	switch string(b) {
+	case FrameHello:
+		return FrameHello
+	case FrameHelloAck:
+		return FrameHelloAck
+	case FramePing:
+		return FramePing
+	case FramePong:
+		return FramePong
+	case FrameRPCCall:
+		return FrameRPCCall
+	case FrameRPCResult:
+		return FrameRPCResult
+	case FrameAgentStart:
+		return FrameAgentStart
+	case FrameAgentSend:
+		return FrameAgentSend
+	case FrameAgentCancel:
+		return FrameAgentCancel
+	case FrameAgentEvent:
+		return FrameAgentEvent
+	case FrameAgentApprovalReq:
+		return FrameAgentApprovalReq
+	case FrameAgentApprovalResp:
+		return FrameAgentApprovalResp
+	case FrameAgentQuestionReq:
+		return FrameAgentQuestionReq
+	case FrameAgentQuestionResp:
+		return FrameAgentQuestionResp
+	case FrameProjectSyncNotify:
+		return FrameProjectSyncNotify
+	case FrameProjectSyncPushed:
+		return FrameProjectSyncPushed
+	case FrameUpdateAvailable:
+		return FrameUpdateAvailable
+	case FrameUpdateStatus:
+		return FrameUpdateStatus
+	case FrameDiagLog:
+		return FrameDiagLog
+	case FrameDesktopVideoOpen:
+		return FrameDesktopVideoOpen
+	case FrameDesktopInput:
+		return FrameDesktopInput
+	default:
+		return string(b)
+	}
+}
+
+func skipWSJSONSpace(data []byte, i int) int {
+	for i < len(data) {
+		c := data[i]
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			break
+		}
+		i++
+	}
+	return i
+}
+
+// scanWSJSONValue scans one complete JSON value starting at i (already trimmed)
+// and returns the index immediately after the value.
+func scanWSJSONValue(data []byte, i int) (int, bool) {
+	if i >= len(data) {
+		return 0, false
+	}
+	switch data[i] {
+	case '"':
+		i++
+		for i < len(data) {
+			c := data[i]
+			if c == '"' {
+				return i + 1, true
+			}
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c < 0x20 {
+				return 0, false
+			}
+			i++
+		}
+		return 0, false
+	case '{', '[':
+		depth := 0
+		inStr := false
+		for i < len(data) {
+			c := data[i]
+			if inStr {
+				if c == '\\' {
+					i += 2
+					continue
+				}
+				if c == '"' {
+					inStr = false
+				}
+				i++
+				continue
+			}
+			switch c {
+			case '"':
+				inStr = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	default:
+		start := i
+		for i < len(data) {
+			c := data[i]
+			if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				break
+			}
+			i++
+		}
+		return i, i > start
+	}
+}
+
+func marshalRawWSFrame(frame WSFrame) ([]byte, error) {
+	if !isSafeWSJSONStringASCII(frame.Type) {
+		return json.Marshal(frame)
+	}
+	if len(frame.Payload) == 0 {
+		buf := make([]byte, 0, 11+len(frame.Type))
+		buf = append(buf, `{"type":"`...)
+		buf = append(buf, frame.Type...)
+		buf = append(buf, `"}`...)
+		return buf, nil
+	}
+	if !json.Valid(frame.Payload) {
+		return json.Marshal(frame)
+	}
+	buf := make([]byte, 0, 22+len(frame.Type)+len(frame.Payload))
+	buf = append(buf, `{"type":"`...)
+	buf = append(buf, frame.Type...)
+	buf = append(buf, `","payload":`...)
+	buf = append(buf, frame.Payload...)
+	buf = append(buf, '}')
+	return buf, nil
+}
+
+func unmarshalWSFrame(data []byte) (WSFrame, error) {
+	i := skipWSJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var dst WSFrame
+		return dst, json.Unmarshal(data, &dst)
+	}
+	i = skipWSJSONSpace(data, i+1)
+	var out WSFrame
+	if i < len(data) && data[i] == '}' {
+		if skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst WSFrame
+		return dst, json.Unmarshal(data, &dst)
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			var dst WSFrame
+			return dst, json.Unmarshal(data, &dst)
+		}
+		keyStart := i + 1
+		i = keyStart
+		for i < len(data) && data[i] != '"' {
+			if data[i] == '\\' || data[i] < 0x20 {
+				var dst WSFrame
+				return dst, json.Unmarshal(data, &dst)
+			}
+			i++
+		}
+		if i >= len(data) {
+			var dst WSFrame
+			return dst, json.Unmarshal(data, &dst)
+		}
+		key := data[keyStart:i]
+		i = skipWSJSONSpace(data, i+1)
+		if i >= len(data) || data[i] != ':' {
+			var dst WSFrame
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, i+1)
+		switch string(key) {
+		case "type":
+			if i >= len(data) || data[i] != '"' {
+				var dst WSFrame
+				return dst, json.Unmarshal(data, &dst)
+			}
+			valStart := i + 1
+			i = valStart
+			for i < len(data) && data[i] != '"' {
+				if data[i] == '\\' || data[i] < 0x20 {
+					var dst WSFrame
+					return dst, json.Unmarshal(data, &dst)
+				}
+				i++
+			}
+			if i >= len(data) {
+				var dst WSFrame
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Type = internWSFrameType(data[valStart:i])
+			i++
+		case "payload":
+			valStart := i
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var dst WSFrame
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Payload = data[valStart:end]
+			i = end
+		default:
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var dst WSFrame
+				return dst, json.Unmarshal(data, &dst)
+			}
+			i = end
+		}
+		i = skipWSJSONSpace(data, i)
+		if i >= len(data) {
+			var dst WSFrame
+			return dst, json.Unmarshal(data, &dst)
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst WSFrame
+		return dst, json.Unmarshal(data, &dst)
+	}
+}
+
 func (w *wsConn) writeRawFrameImmediate(ctx context.Context, frame WSFrame) error {
-	b, err := json.Marshal(frame)
+	b, err := marshalRawWSFrame(frame)
 	if err != nil {
 		return err
 	}
@@ -313,8 +568,8 @@ func (w *wsConn) readFrame(ctx context.Context) (WSFrame, error) {
 	if err != nil {
 		return WSFrame{}, err
 	}
-	var frame WSFrame
-	if err := json.Unmarshal(data, &frame); err != nil {
+	frame, err := unmarshalWSFrame(data)
+	if err != nil {
 		return WSFrame{}, fmt.Errorf("invalid ws frame: %w", err)
 	}
 	return frame, nil

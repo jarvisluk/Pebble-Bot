@@ -76,6 +76,229 @@ func DialCDP(ctx context.Context, wsURL string) (*CDPClient, error) {
 	go c.readLoop()
 	return c, nil
 }
+func isSafeCDPJSONStringASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
+func skipCDPJSONSpace(data []byte, i int) int {
+	for i < len(data) {
+		c := data[i]
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			break
+		}
+		i++
+	}
+	return i
+}
+
+func scanCDPJSONValue(data []byte, i int) (int, bool) {
+	if i >= len(data) {
+		return 0, false
+	}
+	switch data[i] {
+	case '"':
+		i++
+		for i < len(data) {
+			c := data[i]
+			if c == '"' {
+				return i + 1, true
+			}
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c < 0x20 {
+				return 0, false
+			}
+			i++
+		}
+		return 0, false
+	case '{', '[':
+		depth := 0
+		inStr := false
+		for i < len(data) {
+			c := data[i]
+			if inStr {
+				if c == '\\' {
+					i += 2
+					continue
+				}
+				if c == '"' {
+					inStr = false
+				}
+				i++
+				continue
+			}
+			switch c {
+			case '"':
+				inStr = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	default:
+		start := i
+		for i < len(data) {
+			c := data[i]
+			if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				break
+			}
+			i++
+		}
+		return i, i > start
+	}
+}
+
+func unmarshalCDPMessage(data []byte) (cdpMessage, error) {
+	i := skipCDPJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var msg cdpMessage
+		return msg, json.Unmarshal(data, &msg)
+	}
+	i = skipCDPJSONSpace(data, i+1)
+	var out cdpMessage
+	if i < len(data) && data[i] == '}' {
+		if skipCDPJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var msg cdpMessage
+		return msg, json.Unmarshal(data, &msg)
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			var msg cdpMessage
+			return msg, json.Unmarshal(data, &msg)
+		}
+		keyStart := i + 1
+		i = keyStart
+		for i < len(data) && data[i] != '"' {
+			if data[i] == '\\' || data[i] < 0x20 {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			i++
+		}
+		if i >= len(data) {
+			var msg cdpMessage
+			return msg, json.Unmarshal(data, &msg)
+		}
+		key := data[keyStart:i]
+		i = skipCDPJSONSpace(data, i+1)
+		if i >= len(data) || data[i] != ':' {
+			var msg cdpMessage
+			return msg, json.Unmarshal(data, &msg)
+		}
+		i = skipCDPJSONSpace(data, i+1)
+		switch string(key) {
+		case "id":
+			if i >= len(data) || data[i] < '0' || data[i] > '9' {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			var v int64
+			for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+				v = v*10 + int64(data[i]-'0')
+				i++
+			}
+			out.ID = v
+		case "method":
+			if i >= len(data) || data[i] != '"' {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			valStart := i + 1
+			i = valStart
+			for i < len(data) && data[i] != '"' {
+				if data[i] == '\\' || data[i] < 0x20 {
+					var msg cdpMessage
+					return msg, json.Unmarshal(data, &msg)
+				}
+				i++
+			}
+			if i >= len(data) {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.Method = string(data[valStart:i])
+			i++
+		case "result":
+			valStart := i
+			end, ok := scanCDPJSONValue(data, i)
+			if !ok {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.Result = data[valStart:end]
+			i = end
+		case "params":
+			valStart := i
+			end, ok := scanCDPJSONValue(data, i)
+			if !ok {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.Params = data[valStart:end]
+			i = end
+		case "error":
+			var msg cdpMessage
+			return msg, json.Unmarshal(data, &msg)
+		default:
+			end, ok := scanCDPJSONValue(data, i)
+			if !ok {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			i = end
+		}
+		i = skipCDPJSONSpace(data, i)
+		if i >= len(data) {
+			var msg cdpMessage
+			return msg, json.Unmarshal(data, &msg)
+		}
+		if data[i] == ',' {
+			i = skipCDPJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipCDPJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var msg cdpMessage
+		return msg, json.Unmarshal(data, &msg)
+	}
+}
+
+func marshalCDPRequest(id int64, method string, params any) ([]byte, error) {
+	if params == nil && isSafeCDPJSONStringASCII(method) {
+		buf := make([]byte, 0, 32+len(method))
+		buf = append(buf, `{"id":`...)
+		buf = strconv.AppendInt(buf, id, 10)
+		buf = append(buf, `,"method":"`...)
+		buf = append(buf, method...)
+		buf = append(buf, `"}`...)
+		return buf, nil
+	}
+	return json.Marshal(cdpRequest{ID: id, Method: method, Params: params})
+}
+
+var cdpRespChanPool = sync.Pool{
+	New: func() any {
+		return make(chan cdpMessage, 1)
+	},
+}
+
 func (c *CDPClient) readLoop() {
 	for {
 		_, data, err := c.conn.Read(context.Background())
@@ -83,8 +306,8 @@ func (c *CDPClient) readLoop() {
 			c.failAll(err)
 			return
 		}
-		var msg cdpMessage
-		if err := json.Unmarshal(data, &msg); err != nil {
+		msg, err := unmarshalCDPMessage(data)
+		if err != nil {
 			continue
 		}
 		if msg.ID > 0 {
@@ -165,11 +388,13 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 	if c == nil {
 		return errors.New("cdp client is nil")
 	}
-	id, ch := c.nextID.Add(1), make(chan cdpMessage, 1)
+	id := c.nextID.Add(1)
+	ch := cdpRespChanPool.Get().(chan cdpMessage)
 	c.mu.Lock()
 	if c.closed {
 		err := c.closeErr
 		c.mu.Unlock()
+		cdpRespChanPool.Put(ch)
 		if err != nil {
 			return err
 		}
@@ -177,7 +402,7 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 	}
 	c.pending[id] = ch
 	c.mu.Unlock()
-	payload, err := json.Marshal(cdpRequest{ID: id, Method: method, Params: params})
+	payload, err := marshalCDPRequest(id, method, params)
 	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
@@ -206,6 +431,7 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 			}
 			return fmt.Errorf("cdp %s: connection closed", method)
 		}
+		cdpRespChanPool.Put(ch)
 		if msg.Error != nil {
 			return fmt.Errorf("cdp %s: %w", method, msg.Error)
 		}

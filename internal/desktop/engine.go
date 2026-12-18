@@ -1237,8 +1237,40 @@ type keyModifiers struct {
 }
 
 func (m keyModifiers) any() bool { return m.Shift || m.Ctrl || m.Alt || m.Meta }
+var (
+	webKeyLowerTable [128]string
+	webKeyCodeTable  [128]string
+)
+
+func init() {
+	for c := byte('A'); c <= 'Z'; c++ {
+		lower := string(c + ('a' - 'A'))
+		code := "Key" + string(c)
+		webKeyLowerTable[c] = lower
+		webKeyCodeTable[c] = code
+		webKeyLowerTable[c+('a'-'A')] = lower
+		webKeyCodeTable[c+('a'-'A')] = code
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		s := string(c)
+		webKeyLowerTable[c] = s
+		webKeyCodeTable[c] = "Digit" + s
+	}
+}
+
+func asciiLowerTrimFast(raw string) string {
+	s := strings.TrimSpace(raw)
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 func normalizeInputKind(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	s := asciiLowerTrimFast(raw)
+	switch s {
 	case "mouse_down":
 		return "down"
 	case "mouse_up":
@@ -1256,11 +1288,12 @@ func normalizeInputKind(raw string) string {
 	case "middleclick":
 		return "middle_click"
 	default:
-		return strings.ToLower(strings.TrimSpace(raw))
+		return s
 	}
 }
 func normalizeMouseButton(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	s := asciiLowerTrimFast(raw)
+	switch s {
 	case "", "left", "0":
 		return "left"
 	case "right", "2":
@@ -1272,7 +1305,7 @@ func normalizeMouseButton(raw string) string {
 	case "forward", "x2", "button4", "4":
 		return "forward"
 	default:
-		return strings.ToLower(strings.TrimSpace(raw))
+		return s
 	}
 }
 func applyModifierList(mods *keyModifiers, list []string) {
@@ -1280,83 +1313,216 @@ func applyModifierList(mods *keyModifiers, list []string) {
 		return
 	}
 	for _, raw := range list {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "cmd", "command", "meta", "super", "win", "os":
+		applyModifierToken(mods, strings.TrimSpace(raw))
+	}
+}
+func applyModifierToken(mods *keyModifiers, p string) bool {
+	switch len(p) {
+	case 2:
+		if strings.EqualFold(p, "os") {
 			mods.Meta = true
-		case "ctrl", "control":
-			mods.Ctrl = true
-		case "alt", "option", "opt":
+			return true
+		}
+	case 3:
+		switch {
+		case strings.EqualFold(p, "cmd"), strings.EqualFold(p, "win"):
+			mods.Meta = true
+			return true
+		case strings.EqualFold(p, "alt"), strings.EqualFold(p, "opt"):
 			mods.Alt = true
-		case "shift":
+			return true
+		}
+	case 4:
+		switch {
+		case strings.EqualFold(p, "meta"):
+			mods.Meta = true
+			return true
+		case strings.EqualFold(p, "ctrl"):
+			mods.Ctrl = true
+			return true
+		}
+	case 5:
+		switch {
+		case strings.EqualFold(p, "super"):
+			mods.Meta = true
+			return true
+		case strings.EqualFold(p, "shift"):
 			mods.Shift = true
+			return true
+		}
+	case 6:
+		if strings.EqualFold(p, "option") {
+			mods.Alt = true
+			return true
+		}
+	case 7:
+		switch {
+		case strings.EqualFold(p, "command"):
+			mods.Meta = true
+			return true
+		case strings.EqualFold(p, "control"):
+			mods.Ctrl = true
+			return true
 		}
 	}
+	return false
 }
 func effectiveInputModifiers(ev UnifiedInput) keyModifiers {
 	m := keyModifiers{Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta}
-	applyModifierList(&m, ev.Modifiers)
+	if len(ev.Modifiers) > 0 {
+		applyModifierList(&m, ev.Modifiers)
+	}
 	return m
 }
+func parseKeyComboMain(combo string) (mainKey string, mods keyModifiers) {
+	rest := combo
+	for {
+		idx := strings.IndexByte(rest, '+')
+		var raw string
+		if idx >= 0 {
+			raw = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			raw = rest
+		}
+		if p := strings.TrimSpace(raw); p != "" {
+			switch {
+			case strings.EqualFold(p, "cmd"), strings.EqualFold(p, "command"), strings.EqualFold(p, "meta"), strings.EqualFold(p, "super"), strings.EqualFold(p, "win"):
+				mods.Meta = true
+			case strings.EqualFold(p, "ctrl"), strings.EqualFold(p, "control"):
+				mods.Ctrl = true
+			case strings.EqualFold(p, "alt"), strings.EqualFold(p, "option"), strings.EqualFold(p, "opt"):
+				mods.Alt = true
+			case strings.EqualFold(p, "shift"):
+				mods.Shift = true
+			default:
+				mainKey = p
+			}
+		}
+		if idx < 0 {
+			break
+		}
+	}
+	return mainKey, mods
+}
 func parseKeyCombo(combo string) (parts []string, mainKey string, mods keyModifiers) {
-	for _, raw := range strings.Split(combo, "+") {
-		p := strings.TrimSpace(raw)
-		if p == "" {
-			continue
+	nParts := strings.Count(combo, "+") + 1
+	parts = make([]string, 0, nParts)
+	rest := combo
+	for {
+		idx := strings.IndexByte(rest, '+')
+		var raw string
+		if idx >= 0 {
+			raw = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			raw = rest
 		}
-		switch strings.ToLower(p) {
-		case "cmd", "command", "meta", "super", "win":
-			mods.Meta = true
-		case "ctrl", "control":
-			mods.Ctrl = true
-		case "alt", "option", "opt":
-			mods.Alt = true
-		case "shift":
-			mods.Shift = true
-		default:
-			mainKey = p
+		if p := strings.TrimSpace(raw); p != "" {
+			switch {
+			case strings.EqualFold(p, "cmd"), strings.EqualFold(p, "command"), strings.EqualFold(p, "meta"), strings.EqualFold(p, "super"), strings.EqualFold(p, "win"):
+				mods.Meta = true
+			case strings.EqualFold(p, "ctrl"), strings.EqualFold(p, "control"):
+				mods.Ctrl = true
+			case strings.EqualFold(p, "alt"), strings.EqualFold(p, "option"), strings.EqualFold(p, "opt"):
+				mods.Alt = true
+			case strings.EqualFold(p, "shift"):
+				mods.Shift = true
+			default:
+				mainKey = p
+			}
+			parts = append(parts, p)
 		}
-		parts = append(parts, p)
+		if idx < 0 {
+			break
+		}
 	}
 	return parts, mainKey, mods
 }
 func normalizeWebKey(k string) (key, code string) {
-	switch strings.ToLower(strings.TrimSpace(k)) {
-	case "return", "enter":
-		return "Enter", "Enter"
-	case "esc", "escape":
-		return "Escape", "Escape"
-	case "tab":
-		return "Tab", "Tab"
-	case "space", "spacebar", " ":
-		return " ", "Space"
-	case "backspace":
-		return "Backspace", "Backspace"
-	case "delete", "del":
-		return "Delete", "Delete"
-	case "up", "arrowup":
-		return "ArrowUp", "ArrowUp"
-	case "down", "arrowdown":
-		return "ArrowDown", "ArrowDown"
-	case "left", "arrowleft":
-		return "ArrowLeft", "ArrowLeft"
-	case "right", "arrowright":
-		return "ArrowRight", "ArrowRight"
-	case "home":
-		return "Home", "Home"
-	case "end":
-		return "End", "End"
-	case "pageup":
-		return "PageUp", "PageUp"
-	case "pagedown":
-		return "PageDown", "PageDown"
-	}
 	if len(k) == 1 {
-		ch := strings.ToUpper(k)
-		if ch[0] >= 'A' && ch[0] <= 'Z' {
-			return strings.ToLower(k), "Key" + ch
+		c := k[0]
+		if c == ' ' {
+			return " ", "Space"
 		}
-		if ch[0] >= '0' && ch[0] <= '9' {
-			return k, "Digit" + k
+		if c < 128 && webKeyCodeTable[c] != "" {
+			return webKeyLowerTable[c], webKeyCodeTable[c]
+		}
+		return k, k
+	}
+	s := strings.TrimSpace(k)
+	switch len(s) {
+	case 0:
+		if k == " " {
+			return " ", "Space"
+		}
+	case 2:
+		if strings.EqualFold(s, "up") {
+			return "ArrowUp", "ArrowUp"
+		}
+	case 3:
+		switch {
+		case strings.EqualFold(s, "esc"):
+			return "Escape", "Escape"
+		case strings.EqualFold(s, "tab"):
+			return "Tab", "Tab"
+		case strings.EqualFold(s, "del"):
+			return "Delete", "Delete"
+		case strings.EqualFold(s, "end"):
+			return "End", "End"
+		}
+	case 4:
+		switch {
+		case strings.EqualFold(s, "down"):
+			return "ArrowDown", "ArrowDown"
+		case strings.EqualFold(s, "left"):
+			return "ArrowLeft", "ArrowLeft"
+		case strings.EqualFold(s, "home"):
+			return "Home", "Home"
+		}
+	case 5:
+		switch {
+		case strings.EqualFold(s, "enter"):
+			return "Enter", "Enter"
+		case strings.EqualFold(s, "space"):
+			return " ", "Space"
+		case strings.EqualFold(s, "right"):
+			return "ArrowRight", "ArrowRight"
+		}
+	case 6:
+		switch {
+		case strings.EqualFold(s, "return"):
+			return "Enter", "Enter"
+		case strings.EqualFold(s, "escape"):
+			return "Escape", "Escape"
+		case strings.EqualFold(s, "delete"):
+			return "Delete", "Delete"
+		case strings.EqualFold(s, "pageup"):
+			return "PageUp", "PageUp"
+		}
+	case 7:
+		if strings.EqualFold(s, "arrowup") {
+			return "ArrowUp", "ArrowUp"
+		}
+	case 8:
+		switch {
+		case strings.EqualFold(s, "spacebar"):
+			return " ", "Space"
+		case strings.EqualFold(s, "pagedown"):
+			return "PageDown", "PageDown"
+		}
+	case 9:
+		switch {
+		case strings.EqualFold(s, "backspace"):
+			return "Backspace", "Backspace"
+		case strings.EqualFold(s, "arrowdown"):
+			return "ArrowDown", "ArrowDown"
+		case strings.EqualFold(s, "arrowleft"):
+			return "ArrowLeft", "ArrowLeft"
+		}
+	case 10:
+		if strings.EqualFold(s, "arrowright") {
+			return "ArrowRight", "ArrowRight"
 		}
 	}
 	return k, k
@@ -1453,18 +1619,15 @@ func toBotHostEvents(ev UnifiedInput) ([]map[string]any, bool) {
 		zzSet(ev.Code != "", &code, ev.Code)
 		return []map[string]any{{"type": kind, "key": k, "code": code, "shift": evMods.Shift, "ctrl": evMods.Ctrl, "alt": evMods.Alt, "meta": evMods.Meta}}, true
 	case "key", "shortcut":
-		_, mainKey, mods := parseKeyCombo(ev.Key)
+		mainKey, mods := parseKeyComboMain(ev.Key)
 		if mainKey == "" && ev.Code == "" {
 			return nil, false
 		}
 		shift, ctrl, alt, meta := mods.Shift || evMods.Shift, mods.Ctrl || evMods.Ctrl, mods.Alt || evMods.Alt, mods.Meta || evMods.Meta
 		k, code := normalizeWebKey(mainKey)
 		zzSet(ev.Code != "", &code, ev.Code)
-		base := map[string]any{"key": k, "code": code, "shift": shift, "ctrl": ctrl, "alt": alt, "meta": meta}
-		down := cloneMap(base)
-		down["type"] = "keydown"
-		up := cloneMap(base)
-		up["type"] = "keyup"
+		down := map[string]any{"type": "keydown", "key": k, "code": code, "shift": shift, "ctrl": ctrl, "alt": alt, "meta": meta}
+		up := map[string]any{"type": "keyup", "key": k, "code": code, "shift": shift, "ctrl": ctrl, "alt": alt, "meta": meta}
 		return []map[string]any{down, up}, true
 	default:
 		return nil, false

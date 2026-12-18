@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -24,8 +23,6 @@ import (
 )
 
 const PermFiles, PermExec, PermDesktop, PermAgent, defaultDisconnectGracePeriod = "files", "exec", "desktop", "agent", 30 * time.Second
-
-var validNodeIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 func IsValidNodeID(id string) bool {
 	id = strings.TrimSpace(id)
@@ -41,15 +38,35 @@ func IsValidNodeID(id string) bool {
 	return true
 }
 func ValidPerms(in []string) []string {
-	has := make(map[string]bool, len(in))
+	var mask uint8
 	for _, p := range in {
-		has[strings.TrimSpace(p)] = true
-	}
-	var out []string
-	for _, p := range []string{PermFiles, PermExec, PermDesktop, PermAgent} {
-		if has[p] {
-			out = append(out, p)
+		switch strings.TrimSpace(p) {
+		case PermFiles:
+			mask |= 1 << 0
+		case PermExec:
+			mask |= 1 << 1
+		case PermDesktop:
+			mask |= 1 << 2
+		case PermAgent:
+			mask |= 1 << 3
 		}
+	}
+	if mask == 0 {
+		return nil
+	}
+	n := int((mask & 1) + ((mask >> 1) & 1) + ((mask >> 2) & 1) + ((mask >> 3) & 1))
+	out := make([]string, 0, n)
+	if mask&(1<<0) != 0 {
+		out = append(out, PermFiles)
+	}
+	if mask&(1<<1) != 0 {
+		out = append(out, PermExec)
+	}
+	if mask&(1<<2) != 0 {
+		out = append(out, PermDesktop)
+	}
+	if mask&(1<<3) != 0 {
+		out = append(out, PermAgent)
 	}
 	return out
 }
@@ -102,37 +119,40 @@ func RequiredPermForCallOnOS(action string, rawArgs json.RawMessage, _ string) (
 	}
 	return RequiredPerm(action)
 }
-func permissionRank(mode string) (int, bool) {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case config.PermissionModePlan:
-		return 0, true
-	case config.PermissionModeAsk, "edit":
-		return 1, true
-	case config.PermissionModeAuto:
-		return 2, true
+func parsePermissionMode(mode string) (canonical string, rank int, ok bool) {
+	m := strings.TrimSpace(mode)
+	switch {
+	case strings.EqualFold(m, config.PermissionModePlan):
+		return config.PermissionModePlan, 0, true
+	case strings.EqualFold(m, config.PermissionModeAsk), strings.EqualFold(m, "edit"):
+		return config.PermissionModeAsk, 1, true
+	case strings.EqualFold(m, config.PermissionModeAuto):
+		return config.PermissionModeAuto, 2, true
 	default:
-		return 0, false
+		return "", 0, false
 	}
 }
+func permissionRank(mode string) (int, bool) {
+	_, rank, ok := parsePermissionMode(mode)
+	return rank, ok
+}
 func IntersectPermissionMode(requested, ceiling string) string {
-	req := strings.ToLower(strings.TrimSpace(requested))
-	if req == "" {
-		req = config.PermissionModeAuto
-	} else if req == "edit" {
-		req = config.PermissionModeAsk
-	}
-	ceil := strings.ToLower(strings.TrimSpace(ceiling))
-	if ceil == "" {
-		ceil = config.PermissionModeAuto
-	} else if ceil == "edit" {
-		ceil = config.PermissionModeAsk
-	}
-	rRank, rOK := permissionRank(req)
-	if !rOK {
+	var req string
+	var rRank int
+	if strings.TrimSpace(requested) == "" {
+		req, rRank = config.PermissionModeAuto, 2
+	} else if c, r, ok := parsePermissionMode(requested); ok {
+		req, rRank = c, r
+	} else {
 		req, rRank = config.PermissionModeAsk, 1
 	}
-	cRank, cOK := permissionRank(ceil)
-	if !cOK {
+	var ceil string
+	var cRank int
+	if strings.TrimSpace(ceiling) == "" {
+		ceil, cRank = config.PermissionModeAuto, 2
+	} else if c, r, ok := parsePermissionMode(ceiling); ok {
+		ceil, cRank = c, r
+	} else {
 		ceil, cRank = config.PermissionModePlan, 0
 	}
 	return zzPick(cRank < rRank, ceil, req)
