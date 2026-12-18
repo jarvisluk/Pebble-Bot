@@ -75,12 +75,24 @@ func TestHTTPMeshUpgradeStatusAndPeerCardEndpoints(t *testing.T) {
 		t.Fatalf("expected 403 for untrusted peer card, got %d body=%s", recForbidden.Code, recForbidden.Body.String())
 	}
 
-	// 3. POST /api/mesh/peer-card with local self card -> 200, then replay -> 409
+	// 3. POST /api/mesh/peer-card with local self card -> 200, invalidates cached status immediately, then replay -> 409
 	rawSelf, _ := json.Marshal(report.LocalCard)
 	recOK := httptest.NewRecorder()
 	srv.handleMeshPeerCard(recOK, httptest.NewRequest(http.MethodPost, "/api/mesh/peer-card", bytes.NewReader(rawSelf)))
 	if recOK.Code != http.StatusOK {
 		t.Fatalf("expected 200 for self peer card, got %d body=%s", recOK.Code, recOK.Body.String())
+	}
+	recAfter := httptest.NewRecorder()
+	srv.handleMeshUpgradeStatus(recAfter, httptest.NewRequest(http.MethodGet, "/api/mesh/upgrade-status", nil))
+	if recAfter.Code != http.StatusOK {
+		t.Fatalf("GET /api/mesh/upgrade-status after ApplyPeerCard status=%d", recAfter.Code)
+	}
+	var reportAfter upgrade.UpgradeStatusReport
+	if err := json.Unmarshal(recAfter.Body.Bytes(), &reportAfter); err != nil {
+		t.Fatalf("decode reportAfter: %v", err)
+	}
+	if len(reportAfter.PeerCards) != 1 {
+		t.Fatalf("expected cache invalidated with 1 PeerCard immediately after ApplyPeerCard, got %d", len(reportAfter.PeerCards))
 	}
 	recReplay := httptest.NewRecorder()
 	srv.handleMeshPeerCard(recReplay, httptest.NewRequest(http.MethodPost, "/api/mesh/peer-card", bytes.NewReader(rawSelf)))

@@ -429,6 +429,8 @@ type Hub struct {
 	meshMigrator                                                 *upgrade.Migrator
 	peerCardStore                                                *upgrade.PeerCardStore
 	meshUpgradeErr                                               error
+	localCardCache                                               upgrade.LocalCardCache
+	meshUpgradeJSON                                              atomic.Pointer[meshUpgradeStatusCache]
 	meshRevokedFn                                                func(mesh.PeerID) bool
 	meshTrustedFn                                                func(mesh.PeerID) bool
 	meshRevokedFnPtr                                             atomic.Pointer[func(mesh.PeerID) bool]

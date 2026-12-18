@@ -1,11 +1,13 @@
 package hub
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
@@ -14,25 +16,32 @@ import (
 	"bot-hub/internal/config"
 )
 
+const meshUpgradeStatusCacheTTL = 2 * time.Second
+
+type meshUpgradeStatusCache struct {
+	raw       []byte
+	expiresAt int64
+}
+
+func (h *Hub) meshConfigPath() string {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(h.cfg.ConfigPath)
+}
+
 func (h *Hub) ensureMeshUpgradeReady() (*upgrade.Migrator, *upgrade.PeerCardStore, error) {
 	if h == nil {
 		return nil, nil, errors.New("hub is nil")
 	}
 	h.meshUpgradeOnce.Do(func() {
 		stateDir := h.meshStateDir()
-		cfgPath := ""
-		h.lanesMu.RLock()
-		if h.cfg != nil {
-			cfgPath = strings.TrimSpace(h.cfg.ConfigPath)
-		}
-		h.lanesMu.RUnlock()
-
 		m := upgrade.NewMigrator(stateDir)
-		_, _ = m.Run(cfgPath, nil)
-		store, err := upgrade.NewPeerCardStore(stateDir)
+		_, _ = m.Run(h.meshConfigPath(), nil)
 		h.meshMigrator = m
-		h.peerCardStore = store
-		h.meshUpgradeErr = err
+		h.peerCardStore, h.meshUpgradeErr = upgrade.NewPeerCardStore(stateDir)
 	})
 	return h.meshMigrator, h.peerCardStore, h.meshUpgradeErr
 }
@@ -44,13 +53,11 @@ func (h *Hub) RunMeshMigration() (*upgrade.MigrationReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfgPath := ""
-	h.lanesMu.RLock()
-	if h.cfg != nil {
-		cfgPath = strings.TrimSpace(h.cfg.ConfigPath)
+	rep, err := m.Run(h.meshConfigPath(), nil)
+	if err == nil {
+		h.meshUpgradeJSON.Store(nil)
 	}
-	h.lanesMu.RUnlock()
-	return m.Run(cfgPath, nil)
+	return rep, err
 }
 
 func (h *Hub) buildLocalPeerCard() *upgrade.PeerCard {
@@ -60,13 +67,7 @@ func (h *Hub) buildLocalPeerCard() *upgrade.PeerCard {
 	h.meshMu.Lock()
 	id := h.meshIdentity
 	h.meshMu.Unlock()
-	if id == nil {
-		loaded, err := mesh.LoadIdentity(mesh.IdentityPath(h.meshStateDir()))
-		if err != nil || loaded == nil {
-			return nil
-		}
-		id = loaded
-	}
+
 	st := h.MeshStatus()
 	hostname, _ := os.Hostname()
 	port := 0
@@ -78,14 +79,25 @@ func (h *Hub) buildLocalPeerCard() *upgrade.PeerCard {
 			}
 		}
 	}
-	card, err := upgrade.BuildPeerCardFromIdentity(id, upgrade.PeerCardBuildOptions{
+	opts := upgrade.PeerCardBuildOptions{
 		DeviceName:  hostname,
 		CardSeq:     1,
 		ListenPort:  port,
 		Endpoints:   st.ListenAddrs,
 		TailcatAddr: st.TailcatAddr,
 		RelayAddr:   st.RelayAddr,
-	})
+	}
+	var (
+		card upgrade.PeerCard
+		err  error
+	)
+	if id != nil {
+		card, err = h.localCardCache.GetOrBuild(id, opts)
+	} else {
+		card, err = h.localCardCache.GetOrLoad(st.PeerID, opts, func() (*mesh.Identity, error) {
+			return mesh.LoadIdentity(mesh.IdentityPath(h.meshStateDir()))
+		})
+	}
 	if err != nil {
 		return nil
 	}
@@ -113,16 +125,40 @@ func (h *Hub) MeshUpgradeStatus() (upgrade.UpgradeStatusReport, error) {
 			peerURLs = append(peerURLs, u)
 		}
 	}
-	stateDir := h.meshStateDir()
-	res := paths.ResolveCanonicalPebbleDir(stateDir)
 	return upgrade.BuildUpgradeStatusReport(upgrade.StatusReportOptions{
 		App:        paths.AppPebble,
 		State:      state,
-		Resolution: res,
+		Resolution: paths.ResolveCanonicalPebbleDir(h.meshStateDir()),
 		PeerURLs:   peerURLs,
 		PeerCards:  store.List(),
 		LocalCard:  h.buildLocalPeerCard(),
 	}), nil
+}
+
+// MeshUpgradeStatusJSON returns a cached, pre-encoded JSON payload for
+// GET /api/mesh/upgrade-status (2s TTL), invalidated immediately on ApplyPeerCard.
+func (h *Hub) MeshUpgradeStatusJSON() ([]byte, error) {
+	if h == nil {
+		return nil, errors.New("hub is nil")
+	}
+	now := time.Now().UnixNano()
+	if c := h.meshUpgradeJSON.Load(); c != nil && now < c.expiresAt {
+		return c.raw, nil
+	}
+	report, err := h.MeshUpgradeStatus()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return nil, err
+	}
+	raw = append(raw, '\n')
+	h.meshUpgradeJSON.Store(&meshUpgradeStatusCache{
+		raw:       raw,
+		expiresAt: now + int64(meshUpgradeStatusCacheTTL),
+	})
+	return raw, nil
 }
 
 // ApplyPeerCard verifies a signed PeerCard from a trusted peer, enforces
@@ -137,10 +173,7 @@ func (h *Hub) ApplyPeerCard(card upgrade.PeerCard) (updated bool, canonicalURL s
 
 	isTrusted := func(peerIDStr string) bool {
 		pid, parseErr := mesh.ParsePeerID(peerIDStr)
-		if parseErr != nil {
-			return false
-		}
-		if h.IsMeshPeerRevoked(pid) {
+		if parseErr != nil || h.IsMeshPeerRevoked(pid) {
 			return false
 		}
 		if mn := h.MeshNode(); mn != nil && mn.PeerID() == pid {
@@ -149,10 +182,7 @@ func (h *Hub) ApplyPeerCard(card upgrade.PeerCard) (updated bool, canonicalURL s
 		h.meshMu.Lock()
 		selfID := h.meshIdentity
 		h.meshMu.Unlock()
-		if selfID != nil && selfID.PeerID == pid {
-			return true
-		}
-		return h.IsMeshPeerTrusted(pid)
+		return (selfID != nil && selfID.PeerID == pid) || h.IsMeshPeerTrusted(pid)
 	}
 
 	updated, canonicalURL, err = store.Apply(card, isTrusted)
@@ -160,8 +190,7 @@ func (h *Hub) ApplyPeerCard(card upgrade.PeerCard) (updated bool, canonicalURL s
 		return false, "", nil, err
 	}
 
-	pid, parseErr := mesh.ParsePeerID(card.PeerID)
-	if parseErr == nil {
+	if pid, parseErr := mesh.ParsePeerID(card.PeerID); parseErr == nil {
 		if mn := h.MeshNode(); mn != nil && pid != mn.PeerID() && len(card.Endpoints) > 0 {
 			mn.AddPeer(pid, card.Endpoints...)
 		}
@@ -169,6 +198,7 @@ func (h *Hub) ApplyPeerCard(card upgrade.PeerCard) (updated bool, canonicalURL s
 			upgradedPeers = h.upgradeSyncPeerURLs(pid, canonicalURL)
 		}
 	}
+	h.meshUpgradeJSON.Store(nil)
 	return updated, canonicalURL, upgradedPeers, nil
 }
 
@@ -177,15 +207,32 @@ func (h *Hub) upgradeSyncPeerURLs(pid mesh.PeerID, canonicalURL string) []string
 		return nil
 	}
 	pidStr := strings.ToLower(pid.String())
-	var upgraded []string
 
 	h.lanesMu.Lock()
 	if h.cfg == nil || h.cfg.Sync == nil || len(h.cfg.Sync.Peers) == 0 {
 		h.lanesMu.Unlock()
 		return nil
 	}
-	for i := range h.cfg.Sync.Peers {
-		curURL := strings.TrimSpace(h.cfg.Sync.Peers[i].URL)
+	upgraded := rewriteMatchingPeerURLs(h.cfg.Sync.Peers, pidStr, canonicalURL)
+	cfgPath := strings.TrimSpace(h.cfg.ConfigPath)
+	cfgRef := h.cfg
+	h.lanesMu.Unlock()
+
+	if len(upgraded) > 0 && cfgPath != "" {
+		_ = h.cfgPersist.updateRawNoSync(cfgRef, func(raw *config.HubConfig) error {
+			if raw.Sync != nil {
+				rewriteMatchingPeerURLs(raw.Sync.Peers, pidStr, canonicalURL)
+			}
+			return nil
+		})
+	}
+	return upgraded
+}
+
+func rewriteMatchingPeerURLs(peers []config.SyncPeerConfig, pidStr, canonicalURL string) []string {
+	var upgraded []string
+	for i := range peers {
+		curURL := strings.TrimSpace(peers[i].URL)
 		if curURL == "" || curURL == canonicalURL {
 			continue
 		}
@@ -193,32 +240,12 @@ func (h *Hub) upgradeSyncPeerURLs(pid mesh.PeerID, canonicalURL string) []string
 		if err != nil || parsed.Peer == nil || !strings.EqualFold(parsed.Peer.String(), pidStr) {
 			continue
 		}
-		h.cfg.Sync.Peers[i].URL = canonicalURL
-		idLabel := h.cfg.Sync.Peers[i].ID
+		peers[i].URL = canonicalURL
+		idLabel := peers[i].ID
 		if idLabel == "" {
 			idLabel = pidStr
 		}
 		upgraded = append(upgraded, idLabel)
-	}
-	cfgPath := strings.TrimSpace(h.cfg.ConfigPath)
-	cfgRef := h.cfg
-	h.lanesMu.Unlock()
-
-	if len(upgraded) > 0 && cfgPath != "" {
-		_ = h.cfgPersist.updateRawNoSync(cfgRef, func(raw *config.HubConfig) error {
-			if raw.Sync == nil {
-				return nil
-			}
-			for i := range raw.Sync.Peers {
-				curURL := strings.TrimSpace(raw.Sync.Peers[i].URL)
-				parsed, err := mesh.ParsePeerTargetFull(curURL)
-				if err != nil || parsed.Peer == nil || !strings.EqualFold(parsed.Peer.String(), pidStr) {
-					continue
-				}
-				raw.Sync.Peers[i].URL = canonicalURL
-			}
-			return nil
-		})
 	}
 	return upgraded
 }
