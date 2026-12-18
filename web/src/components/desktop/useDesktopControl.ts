@@ -3,6 +3,11 @@ import type { ScreenState } from '../../types';
 import { withProtocolQuery } from '../../lib/api';
 import { diagLogger } from '../../lib/diagnosticsLogger';
 import {
+  createDesktopInputCoalescer,
+  type DesktopInputCoalescer,
+  type DesktopPointerMoveSample,
+} from './desktopInputCoalescer';
+import {
   PING_INTERVAL_MS,
   PONG_TIMEOUT_MS,
   RECONNECT_BACKOFF_MS,
@@ -176,8 +181,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
   const nextInputIdRef = useRef(1);
   const pendingInputSentAtRef = useRef<Map<number, { sentAt: number; kind: string }>>(new Map());
   const lastInputRttLogAtRef = useRef(0);
-  const pendingMoveRef = useRef<DesktopV2InputEvent | null>(null);
-  const moveRafRef = useRef<number | null>(null);
+  const pendingMoveBaseRef = useRef<DesktopV2InputEvent | null>(null);
+  const moveCoalescerRef = useRef<DesktopInputCoalescer | null>(null);
 
   const onScreenStateRef = useRef(onScreenState);
   const onTargetStateRef = useRef(onTargetState);
@@ -194,25 +199,47 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
   onCursorShapeRef.current = onCursorShape;
   onUnsupportedCapRef.current = onUnsupportedCap;
 
-  const cancelPendingMove = useCallback(() => {
-    pendingMoveRef.current = null;
-    if (moveRafRef.current !== null) {
-      window.cancelAnimationFrame(moveRafRef.current);
-      moveRafRef.current = null;
-    }
-  }, []);
-
-  const flushPendingMove = useCallback(() => {
-    moveRafRef.current = null;
-    const ev = pendingMoveRef.current;
-    pendingMoveRef.current = null;
-    if (!ev) return;
+  const transmitMoveSample = useCallback((sample: DesktopPointerMoveSample) => {
+    const base = pendingMoveBaseRef.current;
+    const ev: DesktopV2InputEvent = base
+      ? {
+          ...base,
+          ...(sample.nx !== undefined ? { nx: sample.nx } : {}),
+          ...(sample.ny !== undefined ? { ny: sample.ny } : {}),
+          ...(sample.relative ? { relative: true, dx: sample.dx, dy: sample.dy } : {}),
+        }
+      : {
+          kind: 'move',
+          ...(sample.nx !== undefined ? { nx: sample.nx } : {}),
+          ...(sample.ny !== undefined ? { ny: sample.ny } : {}),
+          ...(sample.relative ? { relative: true, dx: sample.dx, dy: sample.dy } : {}),
+        };
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > 65536) return;
     try {
       ws.send(JSON.stringify({ type: 'input', id: 0, event: ev }));
     } catch {}
+  }, []);
+
+  const ensureMoveCoalescer = useCallback((): DesktopInputCoalescer => {
+    if (!moveCoalescerRef.current) {
+      moveCoalescerRef.current = createDesktopInputCoalescer({
+        dragIntervalMs: 8,
+        hoverIntervalMs: 16,
+        onEmit: transmitMoveSample,
+      });
+    }
+    return moveCoalescerRef.current;
+  }, [transmitMoveSample]);
+
+  const cancelPendingMove = useCallback(() => {
+    pendingMoveBaseRef.current = null;
+    moveCoalescerRef.current?.reset();
+  }, []);
+
+  const flushPendingMove = useCallback(() => {
+    moveCoalescerRef.current?.flush();
   }, []);
 
   const sendControlInput = useCallback(
@@ -223,36 +250,26 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
       }
       const isMove = event.kind === 'move' || Boolean(sendOpts?.coalesceMove);
       if (isMove) {
-        if (event.relative && pendingMoveRef.current?.relative) {
-          pendingMoveRef.current = {
-            ...event,
-            dx: (pendingMoveRef.current.dx || 0) + (event.dx || 0),
-            dy: (pendingMoveRef.current.dy || 0) + (event.dy || 0),
-          };
-        } else {
-          pendingMoveRef.current = event;
-        }
-        if (moveRafRef.current === null) {
-          moveRafRef.current = window.requestAnimationFrame(flushPendingMove);
-        }
+        pendingMoveBaseRef.current = event;
+        const buttons = event.button ? 1 : 0;
+        ensureMoveCoalescer().enqueue({
+          nx: event.nx,
+          ny: event.ny,
+          buttons,
+          relative: event.relative,
+          dx: event.dx,
+          dy: event.dy,
+        });
         return true;
       }
       const hasCoords =
         (typeof event.nx === 'number' && typeof event.ny === 'number') ||
         (typeof event.x === 'number' && typeof event.y === 'number');
-      if (event.kind === 'up' && pendingMoveRef.current) {
-        if (moveRafRef.current !== null) {
-          window.cancelAnimationFrame(moveRafRef.current);
-          moveRafRef.current = null;
-        }
-        flushPendingMove();
+      if (event.kind === 'up' || event.kind === 'down') {
+        moveCoalescerRef.current?.onButtonTransition(event.kind === 'down' ? 1 : 0);
       } else if (hasCoords) {
         cancelPendingMove();
-      } else if (pendingMoveRef.current) {
-        if (moveRafRef.current !== null) {
-          window.cancelAnimationFrame(moveRafRef.current);
-          moveRafRef.current = null;
-        }
+      } else if (moveCoalescerRef.current?.hasPending()) {
         flushPendingMove();
       }
       const id = nextInputIdRef.current++;
@@ -268,7 +285,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
         return false;
       }
     },
-    [cancelPendingMove, flushPendingMove]
+    [cancelPendingMove, ensureMoveCoalescer, flushPendingMove]
   );
 
   const sendTypeText = useCallback((text: string): boolean => {
@@ -782,6 +799,12 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
               if (typeof msg.editable === 'boolean') {
                 onFocusEditableRef.current?.(msg.editable);
               }
+            }
+            break;
+          }
+          case 'focus_editable': {
+            if (typeof msg.editable === 'boolean') {
+              onFocusEditableRef.current?.(msg.editable);
             }
             break;
           }

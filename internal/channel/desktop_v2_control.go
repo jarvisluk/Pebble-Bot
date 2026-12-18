@@ -2,6 +2,8 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/hub"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
@@ -31,7 +33,20 @@ import (
 
 const v2ControlReadLimit, v2MaxClipboardBytes, v2MaxClipboardImageBytes, v2MaxTypeTextRunes, v2ControlWriteTimeout, v2ControlMonitorInterval, v2InputDiscreteQueueCap, v2InputSendTimeout, errCodeControlHeld = 4 << 20, 256 << 10, 3 << 20, 4096, 5 * time.Second, 3 * time.Second, 64, 4 * time.Second, "control_held"
 
-var v2ClipboardWatchIntervalNative, v2ClipboardWatchIntervalPoll, v2CursorPollInterval = 250 * time.Millisecond, 650 * time.Millisecond, 120 * time.Millisecond
+const (
+	defaultV2CursorPollInterval = 120 * time.Millisecond
+	v2CursorPollActiveInterval  = 20 * time.Millisecond
+	v2CursorPollIdleInterval    = 250 * time.Millisecond
+	v2CursorActiveWindow        = 1 * time.Second
+)
+
+var v2ClipboardWatchIntervalNative, v2ClipboardWatchIntervalPoll, v2CursorPollInterval = 250 * time.Millisecond, 650 * time.Millisecond, defaultV2CursorPollInterval
+
+type V2FocusEditableMsg struct {
+	Type     string `json:"type"`
+	ID       uint64 `json:"id,omitempty"`
+	Editable bool   `json:"editable"`
+}
 
 type desktopV2LocalHooks struct {
 	streamHub       *desktop.StreamHub
@@ -1156,16 +1171,24 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 			lcancel()
 		}
 	}()
+	monitorWakeCh := make(chan struct{}, 1)
+	triggerMonitor := func() {
+		select {
+		case monitorWakeCh <- struct{}{}:
+		default:
+		}
+	}
 	go func() {
 		ticker := time.NewTicker(v2ControlMonitorInterval)
 		defer ticker.Stop()
+		var hubSubID uint64
+		var hubEvCh <-chan hub.Event
+		if s.hub != nil {
+			hubSubID, hubEvCh = s.hub.Subscribe()
+			defer s.hub.Unsubscribe(hubSubID)
+		}
 		lastMetrics, lastPerms, lastScreen := metrics, perms, screenState
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
+		checkOnce := func() {
 			pctx, pcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 			nextMetrics, nextPerms := s.localDisplayMetricsV2(pctx, eng, slot), s.localPermissionsV2(pctx, eng, slot)
 			pcancel()
@@ -1191,27 +1214,71 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				_ = writeJSONMsg(V2ScreenStateMsg{Type: "screen_state", Target: nextScreen.Target, Owner: nextScreen.Owner, CurtainActive: nextScreen.CurtainActive})
 			}
 		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				checkOnce()
+			case <-monitorWakeCh:
+				checkOnce()
+			case ev, ok := <-hubEvCh:
+				if !ok {
+					hubEvCh = nil
+					continue
+				}
+				if ev.Type == "desktop" || ev.Type == "desktop_target" || ev.Type == "nodes_changed" {
+					checkOnce()
+				}
+			}
+		}
 	}()
+	var lastInputAt atomic.Int64
+	cursorWakeCh := make(chan struct{}, 1)
+	noteCursorActivity := func() {
+		lastInputAt.Store(time.Now().UnixNano())
+		select {
+		case cursorWakeCh <- struct{}{}:
+		default:
+		}
+	}
 	canWatchCursor := (s.v2LocalHooks != nil && s.v2LocalHooks.cursorShape != nil) || (s.v2LocalHooks == nil && desktop.NativeCursorShapeSupported())
 	if canWatchCursor {
 		go func() {
-			interval := v2CursorPollInterval
-			zzSet(interval <= 0, &interval, 120*time.Millisecond)
-			ticker := time.NewTicker(interval)
-			defer ticker.Stop()
+			customOverride := v2CursorPollInterval != defaultV2CursorPollInterval && v2CursorPollInterval > 0
+			nextInterval := func() time.Duration {
+				if customOverride {
+					return v2CursorPollInterval
+				}
+				if ts := lastInputAt.Load(); ts > 0 && time.Since(time.Unix(0, ts)) < v2CursorActiveWindow {
+					return v2CursorPollActiveInterval
+				}
+				return v2CursorPollIdleInterval
+			}
+			timer := time.NewTimer(nextInterval())
+			defer timer.Stop()
 			lastShape := ""
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-ticker.C:
+				case <-cursorWakeCh:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(nextInterval())
+					continue
+				case <-timer.C:
 				}
 				shape, ok := s.localCursorShape()
-				if !ok || shape == "" || shape == lastShape {
-					continue
+				if ok && shape != "" && shape != lastShape {
+					lastShape = shape
+					_ = writeJSONMsg(V2CursorShapeMsg{Type: "cursor_shape", Shape: shape})
 				}
-				lastShape = shape
-				_ = writeJSONMsg(V2CursorShapeMsg{Type: "cursor_shape", Shape: shape})
+				timer.Reset(nextInterval())
 			}
 		}()
 	}
@@ -1325,10 +1392,11 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				return
 			}
 			if !isMove && id > 0 {
+				// Emit input_ack immediately (<1ms after HID injection) without waiting for AX editable focus probe.
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: id, OK: true})
 				if shouldProbeEditableForEvent(ev) {
 					seq := editableProbeSeq.Add(1)
 					go func(ackID, mySeq uint64, waitFocus bool) {
-						ack := V2InputAckMsg{Type: "input_ack", ID: ackID, OK: true}
 						if waitFocus {
 							timer := time.NewTimer(25 * time.Millisecond)
 							select {
@@ -1341,16 +1409,12 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 						if editableProbeSeq.Load() == mySeq {
 							pctx, pcancel := context.WithTimeout(ctx, 150*time.Millisecond)
 							if editable, known := s.localFocusedEditableV2(pctx, eng, slot); known {
-								v := editable
-								ack.Editable = &v
+								_ = writeJSONMsg(V2FocusEditableMsg{Type: v2wire.MsgTypeFocusEditable, ID: ackID, Editable: editable})
 							}
 							pcancel()
 						}
-						_ = writeJSONMsg(ack)
 					}(id, seq, queueEmpty)
-					return
 				}
-				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: id, OK: true})
 			}
 		},
 	)
@@ -1401,6 +1465,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 				continue
 			}
+			noteCursorActivity()
 			ev := v2EventToUnified(*msg.Event, getMetrics())
 			if !dispatcher.Enqueue(msg.ID, ev) {
 				if peerMode {
@@ -1577,6 +1642,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 			setMetrics(nextM)
 			_ = writeJSONMsg(v2DisplayMetricsMsgFrom(nextM))
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
+			triggerMonitor()
 		case "resize_display":
 			if peerMode && !s.peerDesktopControlAllowed() {
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
@@ -2011,12 +2077,28 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 	go func() {
 		ticker := time.NewTicker(v2ControlMonitorInterval)
 		defer ticker.Stop()
+		var hubSubID uint64
+		var hubEvCh <-chan hub.Event
+		if s.hub != nil {
+			hubSubID, hubEvCh = s.hub.Subscribe()
+			defer s.hub.Unsubscribe(hubSubID)
+		}
 		lastState, offlineStreak := targetState, 0
 		for {
+			eventDriven := false
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			case ev, ok := <-hubEvCh:
+				if !ok {
+					hubEvCh = nil
+					continue
+				}
+				if ev.Type != "nodes_changed" {
+					continue
+				}
+				eventDriven = true
 			}
 			curNode, curFound := s.nodes().Get(spec.NodeID)
 			curOnline := curFound && curNode.Connected
@@ -2040,7 +2122,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 				}
 			} else if lastState != "offline" {
 				offlineStreak++
-				if offlineStreak >= 2 {
+				if eventDriven || offlineStreak >= 2 {
 					lastState = "offline"
 					s.logDiag("warn", "desktop", "node v2 control confirmed node offline", map[string]string{"target": target, "nodeId": spec.NodeID})
 					_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", Target: target, State: "offline", Code: ErrCodeTargetOffline, Error: V2ErrorMessage(ErrCodeTargetOffline)})

@@ -99,7 +99,12 @@ func TestMeshEventLogNegentropyAndMediaCASSyncE2E(t *testing.T) {
 	tbMustf(t, json.Unmarshal(syncRaw, &syncResp), "decode /api/mesh/sync: %v")
 	tbFailIf(t, !syncResp.OK || len(syncResp.Results) != 1, "unexpected syncResp: %+v", syncResp)
 	r0 := syncResp.Results[0]
-	tbFailIf(t, r0.EventsReceived <= 0 || r0.ReplayedMessages < 1 || r0.MediaBlobsMaterialized != 1 || r0.MediaBlobsFetched != 1, "unexpected first mesh sync result: %+v", r0)
+	tbFailIf(t, r0.Error != "", "unexpected first mesh sync error: %+v", r0)
+	// Event-driven peer-connect sync may already have reconciled host-a before this explicit POST;
+	// if this POST performed the initial pull, verify full replay and CAS fetch counts.
+	if r0.EventsReceived > 0 {
+		tbFailIf(t, r0.ReplayedMessages < 1 || r0.MediaBlobsMaterialized != 1 || r0.MediaBlobsFetched != 1, "unexpected first mesh sync result: %+v", r0)
+	}
 	msgsB, err := hostB.Store().ListMessages("assistant", 20)
 	tbFailIf(t, err != nil, "ListMessages B: %v", err)
 	var foundMsg *state.ChatMessage

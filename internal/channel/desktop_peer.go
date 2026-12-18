@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
@@ -808,7 +809,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 	var qNotify = make(chan struct{}, 1)
 	var readerWG sync.WaitGroup
 	const maxPeerSpliceDeltas = 6
-	const minSyntheticQoSFeedbackInterval = 2 * time.Second
+	const minSyntheticQoSFeedbackInterval = 250 * time.Millisecond
 	notifyWriter := func() {
 		select {
 		case qNotify <- struct{}{}:
@@ -834,7 +835,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 	requestPeerKeyframe := func(dropped int) {
 		now := time.Now()
 		qMu.Lock()
-		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 300*time.Millisecond {
+		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 150*time.Millisecond {
 			qMu.Unlock()
 			return
 		}
@@ -842,7 +843,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 		qMu.Unlock()
 		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond && allowSyntheticQoS(now)
 		go func() {
-			_ = writeToPeer(websocket.MessageText, []byte(`{"type":"keyframe"}`))
+			_ = writeToPeer(websocket.MessageText, v2wire.PLIRequestJSON)
 			if sendBackpressure {
 				if raw, merr := json.Marshal(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4}); merr == nil {
 					_ = writeToPeer(websocket.MessageText, raw)

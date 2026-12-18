@@ -123,8 +123,10 @@ final class HubStore {
     @ObservationIgnored var chatCacheHydrationTask: Task<Void, Never>? = nil
     @ObservationIgnored var pendingTurnChunks: [String: PendingTurnChunkBatch] = [:]
     @ObservationIgnored var turnChunkFlushTask: Task<Void, Never>? = nil
+    @ObservationIgnored var lastTurnChunkFlushAt: TimeInterval = 0
     @ObservationIgnored var pendingTaskChunks: [String: String] = [:]
     @ObservationIgnored var taskChunkFlushTask: Task<Void, Never>? = nil
+    @ObservationIgnored var lastTaskChunkFlushAt: TimeInterval = 0
     @ObservationIgnored var lastSyncMergedRefreshAt: TimeInterval = 0
     @ObservationIgnored var syncMergedRefreshTask: Task<Void, Never>? = nil
     #if os(iOS)

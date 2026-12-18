@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/coder/websocket"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,17 +64,36 @@ func TestDesktopV2ControlInputAckEditableHint(t *testing.T) {
 			}
 		}
 	}
+	readFocusEditable := func(wantID uint64) V2FocusEditableMsg {
+		t.Helper()
+		for {
+			_, raw, rerr := conn.Read(ctx)
+			tbFailIf(t, rerr != nil, "read focus_editable %d: %v", wantID, rerr)
+			var fe V2FocusEditableMsg
+			if json.Unmarshal(raw, &fe) == nil && fe.Type == v2wire.MsgTypeFocusEditable && fe.ID == wantID {
+				return fe
+			}
+		}
+	}
 	editableState.Store(true)
 	nx, ny := 0.5, 0.5
 	req1, _ := json.Marshal(V2ControlClientMsg{Type: "input", ID: 1, Event: &V2InputEvent{Kind: "click", NX: &nx, NY: &ny, Button: "left", ClickCount: 1}})
+	t0 := time.Now()
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, req1), "write click: %v")
 	ack1 := readAck(1)
-	tbFailIf(t, !ack1.OK || ack1.Editable == nil || !*ack1.Editable, "expected ack1 ok=true editable=true, got %+v", ack1)
+	tbFailIf(t, !ack1.OK || ack1.Editable != nil, "expected immediate ack1 ok=true without blocking on editable probe, got %+v", ack1)
+	tbFailIf(t, time.Since(t0) > 100*time.Millisecond, "expected immediate input_ack (<100ms), got %v", time.Since(t0))
+	fe1 := readFocusEditable(1)
+	tbFailIf(t, !fe1.Editable, "expected async focus_editable=true, got %+v", fe1)
+
 	editableState.Store(false)
 	req2, _ := json.Marshal(V2ControlClientMsg{Type: "input", ID: 2, Event: &V2InputEvent{Kind: "click", NX: &nx, NY: &ny, Button: "left", ClickCount: 1}})
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, req2), "write click 2: %v")
 	ack2 := readAck(2)
-	tbFailIf(t, !ack2.OK || ack2.Editable == nil || *ack2.Editable, "expected ack2 ok=true editable=false, got %+v", ack2)
+	tbFailIf(t, !ack2.OK || ack2.Editable != nil, "expected immediate ack2 ok=true, got %+v", ack2)
+	fe2 := readFocusEditable(2)
+	tbFailIf(t, fe2.Editable, "expected async focus_editable=false, got %+v", fe2)
+
 	beforeKey := probeCalls.Load()
 	req3, _ := json.Marshal(V2ControlClientMsg{Type: "input", ID: 3, Event: &V2InputEvent{Kind: "key", Key: "Escape", Code: "Escape"}})
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, req3), "write key: %v")

@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 25 * time.Millisecond, 512
+const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 6 * time.Millisecond, 512
 const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError = "start", "cancel", "chunk", "tool_use", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error"
 
 var validShellEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -119,10 +119,11 @@ func (w *meshTurnFrameWriter) WriteFrame(f meshTurnFrame) error {
 }
 
 type meshChunkBatcher struct {
-	mu    sync.Mutex
-	buf   strings.Builder
-	timer *time.Timer
-	send  func(chunk string)
+	mu        sync.Mutex
+	buf       strings.Builder
+	timer     *time.Timer
+	lastFlush time.Time
+	send      func(chunk string)
 }
 
 func newMeshChunkBatcher(send func(chunk string)) *meshChunkBatcher {
@@ -135,10 +136,16 @@ func (b *meshChunkBatcher) Append(chunk string) {
 	var toSend string
 	b.mu.Lock()
 	b.buf.WriteString(chunk)
-	if b.buf.Len() >= meshTurnChunkBatchBytes {
+	now := time.Now()
+	leadingReady := b.timer == nil && (b.lastFlush.IsZero() || now.Sub(b.lastFlush) >= meshTurnChunkBatchDelay)
+	if b.buf.Len() >= meshTurnChunkBatchBytes || leadingReady {
 		toSend = b.takeLocked()
 	} else if b.timer == nil {
-		b.timer = time.AfterFunc(meshTurnChunkBatchDelay, b.Flush)
+		wait := meshTurnChunkBatchDelay - now.Sub(b.lastFlush)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		b.timer = time.AfterFunc(wait, b.Flush)
 	}
 	b.mu.Unlock()
 	if toSend != "" {
@@ -163,6 +170,7 @@ func (b *meshChunkBatcher) takeLocked() string {
 	}
 	out := b.buf.String()
 	b.buf.Reset()
+	b.lastFlush = time.Now()
 	return out
 }
 func readMeshTurnFrame(r io.Reader) (meshTurnFrame, error) {

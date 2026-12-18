@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-const liveTextMaxBytes, liveInterimMaxBytes, liveProseMaxBytes, liveStepsMax, liveSegmentsMax, liveChunkFlushBytes, liveChunkFlushDelay = 64 << 10, 4 << 10, 64 << 10, 200, 40, 256, 40 * time.Millisecond
+const liveTextMaxBytes, liveInterimMaxBytes, liveProseMaxBytes, liveStepsMax, liveSegmentsMax, liveChunkFlushBytes, liveChunkFlushDelay = 64 << 10, 4 << 10, 64 << 10, 200, 40, 256, 8 * time.Millisecond
 
 type LiveTurnStep struct {
 	Seq       int64  `json:"seq"`
@@ -637,13 +637,19 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 			lt.proseDirty = true
 		}
 		lane.liveChunk, lane.liveChunkDirty = append(lane.liveChunk, visibleChunk...), true
-		if len(lane.liveChunk) >= liveChunkFlushBytes {
+		now := time.Now()
+		leadingReady := lane.liveTimer == nil && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay)
+		if len(lane.liveChunk) >= liveChunkFlushBytes || leadingReady {
 			if evt := h.takeLiveChunkEventLocked(lane); evt != nil {
 				toBroadcast[nEvents] = evt
 				nEvents++
 			}
 		} else if lane.liveTimer == nil {
-			lane.liveTimer = time.AfterFunc(liveChunkFlushDelay, func() { h.flushLiveChunk(lane) })
+			wait := liveChunkFlushDelay - now.Sub(lane.liveLastFlush)
+			if wait < time.Millisecond {
+				wait = time.Millisecond
+			}
+			lane.liveTimer = time.AfterFunc(wait, func() { h.flushLiveChunk(lane) })
 		}
 	}
 	lane.liveMu.Unlock()
@@ -655,7 +661,7 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 	if lane == nil || chunk == "" {
 		return
 	}
-	var preEvt *Event
+	var preEvt, postEvt *Event
 	lane.liveMu.Lock()
 	lt := lane.live
 	if lt == nil {
@@ -701,13 +707,23 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 			lt.activeThoughtBuf.WriteString(chunk)
 		}
 		lt.thoughtDirty, lane.liveChunkDirty = true, true
-		if lane.liveTimer == nil {
-			lane.liveTimer = time.AfterFunc(liveChunkFlushDelay, func() { h.flushLiveChunk(lane) })
+		now := time.Now()
+		if lane.liveTimer == nil && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay) {
+			postEvt = h.takeLiveChunkEventLocked(lane)
+		} else if lane.liveTimer == nil {
+			wait := liveChunkFlushDelay - now.Sub(lane.liveLastFlush)
+			if wait < time.Millisecond {
+				wait = time.Millisecond
+			}
+			lane.liveTimer = time.AfterFunc(wait, func() { h.flushLiveChunk(lane) })
 		}
 	}
 	lane.liveMu.Unlock()
 	if preEvt != nil {
 		h.broadcast(*preEvt)
+	}
+	if postEvt != nil {
+		h.broadcast(*postEvt)
 	}
 }
 type liveTurnChunkPayload struct {
@@ -814,6 +830,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	if chunkLen == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
 		return nil
 	}
+	lane.liveLastFlush = time.Now()
 	payload := liveTurnChunkPayload{
 		BotID:        lane.bot.ID,
 		TurnID:       lt.TurnID,
@@ -978,6 +995,7 @@ type taskLiveStreamer struct {
 	closed                        bool
 	pending                       []byte
 	timer                         *time.Timer
+	lastFlush                     time.Time
 	liveTextBuf                   strings.Builder
 	needNewline                   bool
 	toolOrder                     []string
@@ -1107,10 +1125,17 @@ func (s *taskLiveStreamer) AppendText(chunk string) {
 	if s.run != nil {
 		s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
 	}
-	if s.pending = append(s.pending, chunk...); len(s.pending) >= liveChunkFlushBytes {
+	s.pending = append(s.pending, chunk...)
+	now := time.Now()
+	leadingReady := s.timer == nil && (s.lastFlush.IsZero() || now.Sub(s.lastFlush) >= liveChunkFlushDelay)
+	if len(s.pending) >= liveChunkFlushBytes || leadingReady {
 		s.flushLocked()
 	} else if s.timer == nil {
-		s.timer = time.AfterFunc(liveChunkFlushDelay, s.Flush)
+		wait := liveChunkFlushDelay - now.Sub(s.lastFlush)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		s.timer = time.AfterFunc(wait, s.Flush)
 	}
 	s.mu.Unlock()
 }
@@ -1134,6 +1159,7 @@ func (s *taskLiveStreamer) flushLocked() {
 	}
 	chunk := string(s.pending)
 	s.pending = nil
+	s.lastFlush = time.Now()
 	s.ops = append(s.ops, taskStreamOp{chunk: chunk, createdAt: s.hub.now().UnixMilli()})
 	s.signalWriter()
 }

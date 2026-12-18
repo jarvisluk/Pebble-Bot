@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/tunnel"
 	"bufio"
@@ -325,10 +326,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 			if json.Unmarshal(data, &msg) != nil {
 				continue
 			}
-			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
-			case "ping":
-				_ = mw.writeJSON(V2PongMsg{Type: "pong", TS: msg.TS})
-			case "keyframe":
+			if v2wire.IsKeyframeRequestType(msg.Type) {
 				b.pliRecv.Add(1)
 				keyframeRequests.Add(1)
 				mu.Lock()
@@ -337,6 +335,11 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				if ctrl != nil {
 					ctrl.ForceKeyframe()
 				}
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
+			case "ping":
+				_ = mw.writeJSON(V2PongMsg{Type: "pong", TS: msg.TS})
 			case "pause":
 				var cancelFn context.CancelFunc
 				mu.Lock()
@@ -745,7 +748,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	var lastKeyReqAt time.Time
 	var lastQoSFeedbackAt time.Time
 	streamStartAt := time.Now()
-	const minSyntheticQoSFeedbackInterval = 2 * time.Second
+	const minSyntheticQoSFeedbackInterval = 250 * time.Millisecond
 	qNotify := make(chan struct{}, 1)
 	notifyWriter := func() {
 		select {
@@ -790,14 +793,14 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	requestPeerKeyframe := func(dropped int) {
 		now := time.Now()
 		qMu.Lock()
-		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 300*time.Millisecond {
+		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 150*time.Millisecond {
 			qMu.Unlock()
 			return
 		}
 		lastKeyReqAt = now
 		qMu.Unlock()
 		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond && allowSyntheticQoS(now)
-		enqueueFeedbackRaw([]byte(`{"type":"keyframe"}`))
+		enqueueFeedbackRaw(v2wire.PLIRequestJSON)
 		if sendBackpressure {
 			enqueueFeedbackJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
 		}

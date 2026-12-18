@@ -430,8 +430,10 @@ export interface DesktopWorkerScope {
 }
 
 export interface DesktopVideoWorkerHandlerOptions {
-  /** Minimum interval between automatic keyframe requests (ms). Default: 1500. */
+  /** Minimum interval between automatic keyframe requests (ms). Default: 150. */
   keyframeRequestThrottleMs?: number;
+  /** Maximum bounded backoff interval (ms) after 3+ consecutive PLIs fail to yield an IDR within 500ms. Default: 1500. */
+  keyframeRequestMaxBackoffMs?: number;
   /** Maximum VideoDecoder decodeQueueSize before dropping delta frames for IDR catch-up. Default: 3. */
   maxDecodeQueueDepth?: number;
   /** Sliding time window (ms) for computing decodedFps. Default: 1000. */
@@ -489,7 +491,11 @@ export function createDesktopVideoWorkerHandler(
   scope: DesktopWorkerScope,
   options?: DesktopVideoWorkerHandlerOptions
 ): DesktopVideoWorkerController {
-  const keyframeThrottleMs = options?.keyframeRequestThrottleMs ?? 1500;
+  const keyframeThrottleMs = options?.keyframeRequestThrottleMs ?? 150;
+  const keyframeMaxBackoffMs = Math.max(
+    keyframeThrottleMs,
+    options?.keyframeRequestMaxBackoffMs ?? 1500
+  );
   const maxDecodeQueueDepth = options?.maxDecodeQueueDepth ?? 3;
   const statsWindowMs = Math.max(100, options?.statsWindowMs ?? 1000);
   const nowFn = options?.now ?? (() => performance.now());
@@ -502,6 +508,8 @@ export function createDesktopVideoWorkerHandler(
   let activeEpoch = 0;
   let needKeyframe = true;
   let lastKeyframeRequestAt = 0;
+  let consecutivePLIsWithoutIDR = 0;
+  let firstPLIAt = 0;
   let configuring = false;
   let configGen = 0;
   let activeDecoder: VideoDecoder | null = null;
@@ -641,6 +649,8 @@ export function createDesktopVideoWorkerHandler(
     activeEpoch = 0;
     needKeyframe = true;
     lastKeyframeRequestAt = 0;
+    consecutivePLIsWithoutIDR = 0;
+    firstPLIAt = 0;
     lastCodecConfig = null;
     pendingFrames = [];
     jpegBusy = false;
@@ -721,15 +731,42 @@ export function createDesktopVideoWorkerHandler(
     post({ type: 'frame_metrics', sessionId, metrics });
   }
 
+  function resetPLIBackoff(): void {
+    lastKeyframeRequestAt = 0;
+    consecutivePLIsWithoutIDR = 0;
+    firstPLIAt = 0;
+  }
+
+  function recordPLISent(now: number): void {
+    if (consecutivePLIsWithoutIDR === 0) {
+      firstPLIAt = now;
+    }
+    consecutivePLIsWithoutIDR += 1;
+    lastKeyframeRequestAt = now;
+  }
+
+  function computeEffectivePLIThrottle(now: number): number {
+    if (
+      consecutivePLIsWithoutIDR >= 3 &&
+      firstPLIAt > 0 &&
+      now - firstPLIAt >= 500
+    ) {
+      const shift = Math.min(4, consecutivePLIsWithoutIDR - 2);
+      return Math.min(keyframeMaxBackoffMs, keyframeThrottleMs * (1 << shift));
+    }
+    return keyframeThrottleMs;
+  }
+
   function requestKeyframeThrottled(
     sessionId: number,
     extra?: { dropped?: boolean; congested?: boolean }
   ): void {
     const now = nowFn();
-    if (lastKeyframeRequestAt > 0 && now - lastKeyframeRequestAt < keyframeThrottleMs) {
+    const effectiveThrottle = computeEffectivePLIThrottle(now);
+    if (lastKeyframeRequestAt > 0 && now - lastKeyframeRequestAt < effectiveThrottle) {
       return;
     }
-    lastKeyframeRequestAt = now;
+    recordPLISent(now);
     post({
       type: 'request_keyframe',
       sessionId,
@@ -761,7 +798,7 @@ export function createDesktopVideoWorkerHandler(
     if (!isKey && dec.decodeQueueSize > maxDecodeQueueDepth) {
       droppedFrames += 1;
       needKeyframe = true;
-      lastKeyframeRequestAt = nowFn();
+      recordPLISent(nowFn());
       post({
         type: 'request_keyframe',
         sessionId,
@@ -773,7 +810,7 @@ export function createDesktopVideoWorkerHandler(
     }
 
     needKeyframe = false;
-    if (isKey) lastKeyframeRequestAt = 0;
+    if (isKey) resetPLIBackoff();
     const ts = header.ptsUs;
     lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
     const subSlot = recordSubmittedFrame(
@@ -1267,7 +1304,7 @@ export function createDesktopVideoWorkerHandler(
     if (!isKey && dec.decodeQueueSize > maxDecodeQueueDepth) {
       droppedFrames += 1;
       needKeyframe = true;
-      lastKeyframeRequestAt = nowFn();
+      recordPLISent(nowFn());
       post({
         type: 'request_keyframe',
         sessionId,
@@ -1278,7 +1315,7 @@ export function createDesktopVideoWorkerHandler(
       return;
     }
     needKeyframe = false;
-    if (isKey) lastKeyframeRequestAt = 0;
+    if (isKey) resetPLIBackoff();
     v1TsCounter += Math.round(1_000_000 / Math.max(1, v1StreamFps));
     try {
       dec.decode(

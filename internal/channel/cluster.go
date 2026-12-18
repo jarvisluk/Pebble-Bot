@@ -135,7 +135,7 @@ func (s *HTTPServer) wakeFleetHeartbeat() {
 	}
 	now := time.Now()
 	s.fleetWakeMu.Lock()
-	if !s.fleetLastWake.IsZero() && now.Sub(s.fleetLastWake) < 200*time.Millisecond {
+	if !s.fleetLastWake.IsZero() && now.Sub(s.fleetLastWake) < 8*time.Millisecond {
 		s.fleetWakeMu.Unlock()
 		return
 	}
@@ -186,7 +186,30 @@ func (s *HTTPServer) attachMeshPeerLifecycleHooks(mn *mesh.Node) {
 	if s == nil || mn == nil {
 		return
 	}
-	mn.SetOnPeerConnected(s.onMeshPeerConnected)
+	evCh, unsub := mn.SubscribePeerEvents(64)
+	ctx := s.serverBaseContext()
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		defer unsub()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-evCh:
+				if ev.Peer.IsZero() {
+					continue
+				}
+				switch ev.Kind {
+				case mesh.PeerEventConnected, mesh.PeerEventPathChanged:
+					s.onMeshPeerConnected(ev.Peer, ev.RemoteAddr)
+				case mesh.PeerEventDisconnected:
+					s.peerPool().evictMeshPeer(ev.Peer)
+					s.wakeFleetHeartbeat()
+				}
+			}
+		}
+	}()
 }
 func (s *HTTPServer) onMeshPeerConnected(pid mesh.PeerID, remote net.Addr) {
 	if s == nil || s.hub == nil || pid.IsZero() {
@@ -335,21 +358,29 @@ func (s *HTTPServer) runFleetHeartbeatLoop(ctx context.Context) {
 	wakeCh := s.ensureFleetWakeCh()
 	ticker := time.NewTicker(fleetHeartbeatInterval)
 	defer ticker.Stop()
+	var lastEval time.Time
+	const wakeLeadingWindow = 8 * time.Millisecond
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			s.evaluateFleetOwnership(ctx)
+			lastEval = time.Now()
 		case <-wakeCh:
-			t := time.NewTimer(100 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-t.C:
+			if !lastEval.IsZero() {
+				if rem := wakeLeadingWindow - time.Since(lastEval); rem > 0 {
+					t := time.NewTimer(rem)
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return
+					case <-t.C:
+					}
+				}
 			}
 			s.evaluateFleetOwnership(ctx)
+			lastEval = time.Now()
 			ticker.Reset(fleetHeartbeatInterval)
 		}
 	}
