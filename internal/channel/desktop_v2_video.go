@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/coder/websocket"
+	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"image/jpeg"
 	"math"
 	"net/http"
@@ -179,7 +180,7 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 		"transport": string(transportClass),
 	})
 	if spec.IsLocalFor(selfHostID) {
-		s.serveLocalDesktopV2VideoWS(ctx, conn, target, spec.VirtualSlot, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace)
+		s.serveLocalDesktopV2VideoWS(ctx, conn, r, target, spec.VirtualSlot, rawCodec, reqPreset, transportClass, trace)
 		return
 	}
 	if spec.IsPeerHost(selfHostID) {
@@ -239,7 +240,7 @@ func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer releaseViewer()
-	rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("codec"))), strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset"))), parsePositiveQueryInt(r, "maxW", 4096), parsePositiveQueryInt(r, "maxH", 4096), classifyTransportClass(r)
+	rawCodec, reqPreset, transportClass := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("codec"))), strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset"))), classifyTransportClass(r)
 	trace := newDesktopConnectTrace(resolveDesktopTraceID(r), target, transportClass)
 	s.logDesktopConnectEvent("info", "desktop_connect_start", trace.traceID, map[string]string{
 		"target":    target,
@@ -248,7 +249,7 @@ func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.R
 		"preset":    reqPreset,
 		"transport": string(transportClass),
 	})
-	s.serveLocalDesktopV2VideoWS(ctx, conn, target, slot, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace)
+	s.serveLocalDesktopV2VideoWS(ctx, conn, r, target, slot, rawCodec, reqPreset, transportClass, trace)
 }
 func writeV2WSJSONDirect(ctx context.Context, conn *websocket.Conn, v any) error {
 	b, err := json.Marshal(v)
@@ -289,36 +290,22 @@ func (s *HTTPServer) v2VideoWriteDeadline() time.Duration {
 	}
 	return v2VideoWriteTimeout
 }
-func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn *websocket.Conn, target, slot, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass, trace *desktopConnectTrace) {
+func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn *websocket.Conn, r *http.Request, target, slot, rawCodec, reqPreset string, transportClass desktop.TransportClass, trace *desktopConnectTrace) {
 	if trace == nil {
 		trace = newDesktopConnectTrace("", target, transportClass)
 	}
 	sessionStart := time.Now()
-	var framesSent, bytesSent, droppedFrames, keyframeRequests atomic.Uint64
-	var sessionOpenLogged atomic.Bool
-	closeReason := "closed"
-	defer func() {
-		s.logDesktopSessionClose(time.Since(sessionStart).Milliseconds(), target, closeReason, framesSent.Load(), bytesSent.Load(), droppedFrames.Load())
-	}()
-	ctx, cancel := context.WithCancel(parentCtx)
-	defer cancel()
-	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
-	writeJSONMsg := func(v any) error { return pw.writeJSON(ctx, v) }
-	writeBinaryMsg := func(sctx context.Context, payload []byte) (time.Duration, error) {
-		return pw.writeBinary(sctx, payload)
-	}
 	eng, err := s.localDeskPool().ForSlot(slot)
 	if err != nil {
 		code := mapDesktopErrorCode(err)
 		if code == "" {
 			code = ErrCodeUnsupportedSlot
 		}
-		closeReason = "error:" + code
-		if sessionOpenLogged.CompareAndSwap(false, true) {
-			s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v2_local", transportClass, rawCodec, reqPreset, 0, "error", err.Error())
-		}
-		_ = writeJSONMsg(NewV2ErrorMsg(code, err.Error()))
-		_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
+		pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
+		s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v2_local", transportClass, rawCodec, reqPreset, 0, "error", err.Error())
+		s.logDesktopSessionClose(time.Since(sessionStart).Milliseconds(), target, "error:"+code, 0, 0, 0)
+		_ = pw.writeJSON(parentCtx, NewV2ErrorMsg(code, err.Error()))
+		_ = trace.emitStage(parentCtx, pw, V2ConnectStageFatalError, connectStageOpts{
 			Detail:    err.Error(),
 			Route:     "local",
 			ErrorCode: code,
@@ -326,351 +313,150 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 		_ = conn.Close(websocket.StatusUnsupportedData, code)
 		return
 	}
-	reqCodec := s.resolveRequestedV2VideoCodec(rawCodec)
-	if reqCodec == "jpeg" {
-		closeReason = "delegated_jpeg"
-		s.serveLocalDesktopV2JPEGWS(ctx, cancel, conn, eng, target, slot, reqPreset, reqMaxW, reqMaxH, transportClass, writeJSONMsg, writeBinaryMsg)
-		return
+
+	var streamHub *desktop.StreamHub
+	var qosFactory func(desktop.QoSOptions) *desktop.QoSController
+	var stillFrameFn func(context.Context, desktopv2.StillFrameRequest) (desktopv2.StillFrame, error)
+	if hooks := s.v2LocalHooks; hooks != nil {
+		streamHub = hooks.streamHub
+		qosFactory = hooks.qosFactory
+		if hooks.frame != nil {
+			frameHook := hooks.frame
+			stillFrameFn = func(fctx context.Context, req desktopv2.StillFrameRequest) (desktopv2.StillFrame, error) {
+				fr, ferr := frameHook(fctx, slot, req.MaxDim, req.Quality)
+				if ferr != nil {
+					return desktopv2.StillFrame{}, ferr
+				}
+				raw, derr := desktop.DecodeFrameBytes(fr)
+				if derr != nil {
+					return desktopv2.StillFrame{}, derr
+				}
+				hash := desktop.FrameBytesHash(raw)
+				if req.IfNoneMatch != "" && hash == req.IfNoneMatch {
+					return desktopv2.StillFrame{Hash: hash, Unchanged: true}, nil
+				}
+				imgW, imgH := resolveJPEGDimensions(raw, fr.ImageWidth, fr.ImageHeight)
+				logW, logH, logX, logY := fr.LogicalWidth, fr.LogicalHeight, fr.LogicalX, fr.LogicalY
+				if logW <= 0 || logH <= 0 {
+					if m := s.localDisplayMetricsV2(fctx, eng, slot); m.LogicalWidth > 0 && m.LogicalHeight > 0 {
+						logW, logH, logX, logY = m.LogicalWidth, m.LogicalHeight, m.LogicalX, m.LogicalY
+					}
+				}
+				return desktopv2.StillFrame{
+					JPEG:          raw,
+					Hash:          hash,
+					ImageWidth:    imgW,
+					ImageHeight:   imgH,
+					LogicalX:      logX,
+					LogicalY:      logY,
+					LogicalWidth:  logW,
+					LogicalHeight: logH,
+				}, nil
+			}
+		}
 	}
-	qos := s.newV2QoSController(desktop.QoSOptions{RequestedPreset: reqPreset, Transport: transportClass, MaxViewportDim: max(reqMaxW, reqMaxH)})
-	encodeSlowLimiter := newDiagRateLimiter(desktopEncodeSlowMinInterval)
-	var mu sync.Mutex
-	var streamCtrl desktop.StreamControl
-	var streamCancel context.CancelFunc
-	var reconfigure, paused bool
-	var wireEpoch uint16
-	var lastFPS = 30
-	resumeCh := make(chan struct{}, 1)
-	emitQoS := func(epoch uint16, preset string, fps, kbps int) {
-		if epoch == 0 {
-			return
-		}
-		if fps <= 0 {
-			_, cfg := desktop.ResolveVideoPreset(preset)
-			fps = cfg.FPS
-		}
-		_ = writeJSONMsg(V2VideoQoSMsg{Type: "video_qos", StreamEpoch: epoch, Preset: preset, FPS: fps, BitrateKbps: kbps})
-	}
-	go func() {
-		defer cancel()
-		for {
-			_, data, rerr := conn.Read(ctx)
-			if rerr != nil {
-				return
+
+	h := desktopv2.NewHandler(desktopv2.Options{
+		Engine:                eng,
+		StreamHub:             streamHub,
+		WriteTimeout:          s.v2VideoWriteDeadline(),
+		Target:                target,
+		CanonicalTarget:       target,
+		HEVCSupported:         s.localHEVCSupported,
+		QoSFactory:            qosFactory,
+		StillFrameFunc:        stillFrameFn,
+		DisplayMetrics: func(dctx context.Context) desktop.DisplayMetrics {
+			if hooks := s.v2LocalHooks; hooks != nil && hooks.displayMetrics != nil {
+				return hooks.displayMetrics(dctx, slot)
 			}
-			var msg V2VideoClientMsg
-			if json.Unmarshal(data, &msg) != nil {
-				continue
+			if eng != nil {
+				return eng.DisplayMetrics(dctx)
 			}
-			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
-			case "ping":
-				_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
-			case "keyframe":
-				keyframeRequests.Add(1)
-				mu.Lock()
-				ctrl := streamCtrl
-				mu.Unlock()
-				if ctrl != nil {
-					ctrl.ForceKeyframe()
-				}
-			case "pause":
-				var cancelFn context.CancelFunc
-				mu.Lock()
-				if !paused {
-					paused, cancelFn = true, streamCancel
-				}
-				mu.Unlock()
-				if cancelFn != nil {
-					cancelFn()
-				}
-			case "resume":
-				mu.Lock()
-				wasPaused := paused
-				paused = false
-				mu.Unlock()
-				if wasPaused {
-					select {
-					case resumeCh <- struct{}{}:
-					default:
-					}
-				}
-			case "profile":
-				maxDim := msg.MaxWidth
-				if msg.MaxHeight > maxDim {
-					maxDim = msg.MaxHeight
-				}
-				if action := qos.SetProfile(msg.Preset, maxDim); action.PresetChanged {
-					s.logDesktopQoSAdapt(target, transportClass, action)
-					var cancelFn context.CancelFunc
-					mu.Lock()
-					reconfigure, cancelFn = true, streamCancel
-					mu.Unlock()
-					if cancelFn != nil {
-						cancelFn()
-					}
-				} else if action.BitrateChanged {
-					s.logDesktopQoSAdapt(target, transportClass, action)
-					mu.Lock()
-					ctrl, ep, fps := streamCtrl, wireEpoch, lastFPS
-					mu.Unlock()
-					if ctrl != nil {
-						ctrl.SetBitrate(action.NewBitrateKbps)
-					}
-					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
-				}
-			case "qos_feedback":
-				if action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth}); action.PresetChanged {
-					s.logDesktopQoSAdapt(target, transportClass, action)
-					var cancelFn context.CancelFunc
-					mu.Lock()
-					reconfigure, cancelFn = true, streamCancel
-					mu.Unlock()
-					if cancelFn != nil {
-						cancelFn()
-					}
-				} else if action.BitrateChanged {
-					s.logDesktopQoSAdapt(target, transportClass, action)
-					mu.Lock()
-					ctrl, ep, fps := streamCtrl, wireEpoch, lastFPS
-					mu.Unlock()
-					if ctrl != nil {
-						ctrl.SetBitrate(action.NewBitrateKbps)
-					}
-					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
-				}
-			}
-		}
-	}()
-	subscribeV2 := func(sctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onPacket func(desktop.VideoPacketV2) error) error {
-		if hooks := s.v2LocalHooks; hooks != nil && hooks.streamHub != nil {
-			return hooks.streamHub.SubscribeV2(sctx, preset, codec, onMeta, onReady, onPacket)
-		}
-		return eng.SubscribeVideoStreamV2(sctx, preset, codec, onMeta, onReady, onPacket)
-	}
-	for ctx.Err() == nil {
-		mu.Lock()
-		isPaused := paused
-		mu.Unlock()
-		if isPaused {
-			select {
-			case <-ctx.Done():
-				return
-			case <-resumeCh:
-				continue
-			}
-		}
-		preset := qos.CurrentPreset()
-		_, presetCfg := desktop.ResolveVideoPreset(preset)
-		subStart := time.Now()
-		var firstCaptureFrameLogged bool
-		sctx, scancel := context.WithCancel(ctx)
-		mu.Lock()
-		streamCancel, streamCtrl, reconfigure, lastFPS = scancel, nil, false, presetCfg.FPS
-		mu.Unlock()
-		var subEpochMapped bool
-		var lastSubEpoch uint16
-		var readySentThisSub bool
-		var lastMeta desktop.H264Meta
-		nextWireEpoch := func() uint16 {
-			mu.Lock()
-			wireEpoch++
-			if wireEpoch == 0 {
-				wireEpoch = 1
-			}
-			ep := wireEpoch
-			mu.Unlock()
-			return ep
-		}
-		currentWireEpoch := func() uint16 {
-			mu.Lock()
-			ep := wireEpoch
-			mu.Unlock()
-			return ep
-		}
-		sendVideoReady := func(ep uint16, codecName string, meta desktop.H264Meta) error {
-			c := strings.ToLower(strings.TrimSpace(codecName))
-			if c == "" {
-				c = reqCodec
-			}
-			fps := meta.FPS
-			if fps <= 0 {
-				fps = presetCfg.FPS
-			}
-			mu.Lock()
-			lastFPS = fps
-			mu.Unlock()
-			if sessionOpenLogged.CompareAndSwap(false, true) {
-				s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v2_local", transportClass, c, preset, fps, "ok", "")
-				_ = trace.emitStage(ctx, pw, V2ConnectStageCaptureStarting, connectStageOpts{
+			return desktop.DisplayMetrics{}
+		},
+		TransportClassFunc:    func(*http.Request) desktop.TransportClass { return transportClass },
+		SlowEncodeThreshold:   desktopEncodeSlowThresholdMs * time.Millisecond,
+		SlowEncodeMinInterval: desktopEncodeSlowMinInterval,
+		OnVideoReady: func(_ context.Context, writeJSON func(any) error, info desktopv2.VideoReadyInfo) {
+			if info.First {
+				_ = writeJSON(trace.stageMsg(V2ConnectStageCaptureStarting, connectStageOpts{
 					Detail: "local screen capture started",
 					Route:  "local",
-				})
+				}))
 			}
-			return writeJSONMsg(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: meta.Backend, TransportClass: string(transportClass)})
-		}
-		var wireBuf []byte
-		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
-			qos.SetSourceMaxDim(max(meta.Width, meta.Height))
-			if lastMeta = meta; !subEpochMapped && !readySentThisSub {
-				ep := nextWireEpoch()
-				readySentThisSub = true
-				return sendVideoReady(ep, meta.Codec, meta)
-			}
-			return nil
 		},
-			func(ctrl desktop.StreamControl) {
-				mu.Lock()
-				streamCtrl = ctrl
-				mu.Unlock()
-				if ctrl != nil {
-					if kbps := qos.CurrentBitrateKbps(); kbps > 0 {
-						ctrl.SetBitrate(kbps)
-					}
-				}
-			},
-			func(pkt desktop.VideoPacketV2) error {
-				if sctx.Err() != nil {
-					return sctx.Err()
-				}
-				var ep uint16
-				if !subEpochMapped {
-					subEpochMapped, lastSubEpoch = true, pkt.Epoch
-					if !readySentThisSub {
-						ep = nextWireEpoch()
-						readySentThisSub = true
-						if err := sendVideoReady(ep, V2CodecName(pkt.Codec), lastMeta); err != nil {
-							return err
-						}
-					} else {
-						ep = currentWireEpoch()
-					}
-				} else if pkt.Epoch != lastSubEpoch {
-					lastSubEpoch = pkt.Epoch
-					ep = nextWireEpoch()
-					if err := sendVideoReady(ep, V2CodecName(pkt.Codec), lastMeta); err != nil {
-						return err
-					}
-				} else {
-					ep = currentWireEpoch()
-				}
-				wireBytes, encErr := encodeVideoPacketV2ToWireInto(wireBuf, pkt, ep, lastMeta)
-				if encErr != nil {
-					return encErr
-				}
-				if cap(wireBytes) <= 512*1024 {
-					wireBuf = wireBytes
-				}
-				isFirstVideoFrame := pkt.Kind == desktop.PacketVideoFrame && !firstCaptureFrameLogged
-				if isFirstVideoFrame {
-					_ = trace.emitStage(sctx, pw, V2ConnectStageFirstFrameProxied, connectStageOpts{
-						Detail: "first local video frame ready",
-						Route:  "local",
-					})
-				}
-				writeDur, werr := writeBinaryMsg(sctx, wireBytes)
-				if werr != nil {
-					return werr
-				}
-				framesSent.Add(1)
-				bytesSent.Add(uint64(len(wireBytes)))
-				if pkt.Kind == desktop.PacketVideoFrame {
-					if !firstCaptureFrameLogged {
-						firstCaptureFrameLogged = true
-						w := int(pkt.Width)
-						if w == 0 {
-							w = lastMeta.Width
-						}
-						h := int(pkt.Height)
-						if h == 0 {
-							h = lastMeta.Height
-						}
-						fps := lastMeta.FPS
-						if fps <= 0 {
-							fps = presetCfg.FPS
-						}
-						s.logDesktopCaptureFirstFrame(time.Since(subStart).Milliseconds(), lastMeta.Backend, V2CodecName(pkt.Codec), w, h, fps, qos.CurrentBitrateKbps())
-						s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
-							"target":    target,
-							"backend":   lastMeta.Backend,
-							"route":     "local",
-							"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
-						})
-					}
-					var action desktop.QoSAction
-					if pkt.Flags&desktop.FlagDiscontinuity != 0 {
-						droppedFrames.Add(1)
-						action = qos.OnCongestionSignal()
-					} else {
-						action = qos.OnFrameWriteEx(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes), pkt.Flags&desktop.FlagIdleHeartbeat != 0)
-					}
-					if writeDur.Milliseconds() >= desktopEncodeSlowThresholdMs && encodeSlowLimiter.Allow(time.Now()) {
-						mu.Lock()
-						fps := lastFPS
-						mu.Unlock()
-						s.logDesktopEncodeSlow(writeDur.Milliseconds(), 0, droppedFrames.Load(), keyframeRequests.Load(), qos.CurrentBitrateKbps(), fps, V2CodecName(pkt.Codec))
-					}
-					if action.PresetChanged {
-						s.logDesktopQoSAdapt(target, transportClass, action)
-						mu.Lock()
-						reconfigure = true
-						mu.Unlock()
-						scancel()
-						return nil
-					}
-					if action.BitrateChanged {
-						s.logDesktopQoSAdapt(target, transportClass, action)
-						mu.Lock()
-						ctrl, fps := streamCtrl, lastFPS
-						mu.Unlock()
-						if ctrl != nil {
-							ctrl.SetBitrate(action.NewBitrateKbps)
-						}
-						emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
-					}
-				}
-				return nil
-			},
-		)
-		scancel()
-		mu.Lock()
-		streamCancel = nil
-		needRestart, nowPaused := reconfigure, paused
-		mu.Unlock()
-		if ctx.Err() != nil {
-			return
-		}
-		if needRestart || nowPaused {
-			continue
-		}
-		if subErr != nil {
-			code := mapDesktopErrorCode(subErr)
-			closeReason = "error:" + code
-			if sessionOpenLogged.CompareAndSwap(false, true) {
-				s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v2_local", transportClass, reqCodec, preset, presetCfg.FPS, "error", subErr.Error())
+		OnFirstVideoFrame: func(_ context.Context, writeJSON func(any) error, _ desktopv2.FirstVideoFrameInfo) {
+			_ = writeJSON(trace.stageMsg(V2ConnectStageFirstFrameProxied, connectStageOpts{
+				Detail: "first local video frame ready",
+				Route:  "local",
+			}))
+		},
+		OnVideoError: func(_ context.Context, writeJSON func(any) error, code string, verr error) {
+			detail := ""
+			if verr != nil {
+				detail = verr.Error()
 			}
-			_ = writeJSONMsg(NewV2ErrorMsg(code, subErr.Error()))
-			_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
-				Detail:    subErr.Error(),
+			_ = writeJSON(trace.stageMsg(V2ConnectStageFatalError, connectStageOpts{
+				Detail:    detail,
 				Route:     "local",
 				ErrorCode: code,
-			})
-			closeStatus := websocket.StatusInternalError
-			if code == ErrCodeScreenRecordingDenied {
-				closeStatus = websocket.StatusPolicyViolation
+			}))
+		},
+		OnTelemetry: func(level, _, msg string, fields map[string]string) {
+			switch msg {
+			case "desktop_session_open":
+				sessionMs, _ := strconv.ParseInt(fields["sessionMs"], 10, 64)
+				fps, _ := strconv.Atoi(fields["fps"])
+				mode := "v2_local"
+				if fields["mode"] == "still_jpeg" {
+					mode = "v2_jpeg"
+				}
+				s.logDesktopSessionOpen(sessionMs, target, mode, transportClass, fields["codec"], fields["preset"], fps, fields["status"], fields["err"])
+			case "desktop_session_close":
+				durationMs, _ := strconv.ParseInt(fields["durationMs"], 10, 64)
+				frames, _ := strconv.ParseUint(fields["framesSent"], 10, 64)
+				bytes, _ := strconv.ParseUint(fields["bytesSent"], 10, 64)
+				dropped, _ := strconv.ParseUint(fields["droppedFrames"], 10, 64)
+				s.logDesktopSessionClose(durationMs, target, fields["reason"], frames, bytes, dropped)
+			case "desktop_capture_first_frame":
+				captureStartMs, _ := strconv.ParseInt(fields["captureStartMs"], 10, 64)
+				w, _ := strconv.Atoi(fields["width"])
+				hgt, _ := strconv.Atoi(fields["height"])
+				fps, _ := strconv.Atoi(fields["fps"])
+				kbps, _ := strconv.Atoi(fields["bitrateKbps"])
+				s.logDesktopCaptureFirstFrame(captureStartMs, fields["backend"], fields["codec"], w, hgt, fps, kbps)
+				if fields["codec"] != "jpeg" {
+					s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
+						"target":    target,
+						"backend":   fields["backend"],
+						"route":     "local",
+						"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+					})
+				}
+			case "desktop_encode_slow":
+				encodeMs, _ := strconv.ParseInt(fields["encodeMs"], 10, 64)
+				queueDepth, _ := strconv.Atoi(fields["queueDepth"])
+				dropped, _ := strconv.ParseUint(fields["droppedFrames"], 10, 64)
+				kfReqs, _ := strconv.ParseUint(fields["keyframeRequests"], 10, 64)
+				kbps, _ := strconv.Atoi(fields["bitrateKbps"])
+				fps, _ := strconv.Atoi(fields["fps"])
+				s.logDesktopEncodeSlow(encodeMs, queueDepth, dropped, kfReqs, kbps, fps, fields["codec"])
+			case "desktop_qos_adapt":
+				out := make(map[string]string, len(fields)+2)
+				for k, v := range fields {
+					out[k] = v
+				}
+				if target != "" {
+					out["target"] = target
+				}
+				if transportClass != "" {
+					out["transport"] = string(transportClass)
+				}
+				s.logDiag(level, "perf", "desktop_qos_adapt "+out["reason"]+" ("+out["prevPreset"]+"->"+out["preset"]+" "+out["prevBitrateKbps"]+"->"+out["bitrateKbps"]+"kbps)", out)
 			}
-			_ = conn.Close(closeStatus, code)
-			return
-		}
-	}
-}
-func stripAnnexBStartCode(b []byte) []byte {
-	if len(b) >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 1 {
-		return b[4:]
-	}
-	if len(b) >= 3 && b[0] == 0 && b[1] == 0 && b[2] == 1 {
-		return b[3:]
-	}
-	return b
+		},
+	})
+	h.ServeVideoConn(parentCtx, conn, r)
 }
 func clampToUint16(v int) uint16 {
 	if v <= 0 {
@@ -691,73 +477,10 @@ func clampToInt16(v int) int16 {
 	return int16(v)
 }
 func encodeVideoPacketV2ToWire(pkt desktop.VideoPacketV2, wireEpoch uint16, fallbackMeta desktop.H264Meta) ([]byte, error) {
-	return encodeVideoPacketV2ToWireInto(nil, pkt, wireEpoch, fallbackMeta)
+	return desktopv2.EncodePacketToWire(pkt, wireEpoch, fallbackMeta)
 }
 func encodeVideoPacketV2ToWireInto(dst []byte, pkt desktop.VideoPacketV2, wireEpoch uint16, fallbackMeta desktop.H264Meta) ([]byte, error) {
-	w, h := pkt.Width, pkt.Height
-	if w == 0 {
-		w = clampToUint16(fallbackMeta.Width)
-	}
-	if h == 0 {
-		h = clampToUint16(fallbackMeta.Height)
-	}
-	if w == 0 {
-		w = 1280
-	}
-	if h == 0 {
-		h = 720
-	}
-	lw, lh, lx, ly := pkt.LogicalW, pkt.LogicalH, pkt.LogicalX, pkt.LogicalY
-	if lw == 0 && fallbackMeta.LogicalWidth > 0 {
-		lw = clampToUint16(int(math.Round(fallbackMeta.LogicalWidth)))
-		lx = clampToInt16(int(math.Round(fallbackMeta.LogicalX)))
-	}
-	if lh == 0 && fallbackMeta.LogicalHeight > 0 {
-		lh = clampToUint16(int(math.Round(fallbackMeta.LogicalHeight)))
-		ly = clampToInt16(int(math.Round(fallbackMeta.LogicalY)))
-	}
-	if lw == 0 {
-		lw = w
-	}
-	if lh == 0 {
-		lh = h
-	}
-	hdr := V2FrameHeader{Version: V2WireVersion, MsgType: pkt.MsgType, Codec: pkt.Codec, Flags: pkt.Flags, StreamEpoch: wireEpoch, PTSUs: pkt.PTSUs, Seq: pkt.Seq, Width: w, Height: h, LogicalW: lw, LogicalH: lh, LogicalX: lx, LogicalY: ly}
-	switch pkt.Kind {
-	case desktop.PacketCodecConfig:
-		if pkt.Config != nil {
-			isHEVC, v2Cfg := pkt.Codec == V2CodecHEVC, V2CodecConfig{CodecStr: pkt.Config.CodecString, Description: pkt.Config.Description, ParamSets: make([]V2ParamSet, 0, len(pkt.Config.ParamSets))}
-			if v2Cfg.CodecStr == "" {
-				v2Cfg.CodecStr = zzPick(isHEVC, "hvc1.1.6.L120.90", "avc1.640028")
-			}
-			for _, raw := range pkt.Config.ParamSets {
-				ps := stripAnnexBStartCode(raw)
-				if len(ps) == 0 || len(ps) > math.MaxUint16 {
-					continue
-				}
-				var nt uint8
-				if isHEVC {
-					if len(ps) < 2 {
-						continue
-					}
-					nt = (ps[0] >> 1) & 0x3F
-				} else {
-					nt = ps[0] & 0x1F
-				}
-				v2Cfg.ParamSets = append(v2Cfg.ParamSets, V2ParamSet{NALType: nt, Data: ps})
-			}
-			return BuildV2CodecConfigFrameInto(dst, hdr, v2Cfg)
-		}
-		hdr.MsgType = V2MsgCodecConfig
-		hdr.Flags |= V2FlagConfigChanged
-		return EncodeV2FrameInto(dst, hdr, pkt.Payload)
-	case desktop.PacketVideoFrame:
-		return BuildV2VideoFrameInto(dst, hdr, pkt.Payload)
-	case desktop.PacketStillJPEG:
-		return BuildV2StillJPEGFrameInto(dst, V2StillJPEGParams{StreamEpoch: wireEpoch, Seq: pkt.Seq, PTSUs: pkt.PTSUs, Flags: pkt.Flags, Width: w, Height: h, LogicalW: lw, LogicalH: lh, LogicalX: lx, LogicalY: ly, JPEG: pkt.Payload})
-	default:
-		return EncodeV2FrameInto(dst, hdr, pkt.Payload)
-	}
+	return desktopv2.EncodePacketToWireInto(dst, pkt, wireEpoch, fallbackMeta)
 }
 func stillMaxDimForPreset(preset string, reqMaxW, reqMaxH int) int {
 	maxDim := 1440
@@ -811,40 +534,6 @@ func resolveJPEGDimensions(raw []byte, imgW, imgH int) (int, int) {
 		}
 	}
 	return imgW, imgH
-}
-func (s *HTTPServer) serveLocalDesktopV2JPEGWS(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, eng *desktop.Engine, target, slot, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass, writeJSONMsg func(any) error, writeBinaryMsg func(context.Context, []byte) (time.Duration, error)) {
-	preset := stillDefaultPresetForTransport(reqPreset, transportClass)
-	s.serveStillJPEGV2Loop(ctx, cancel, conn, target, preset, reqMaxW, reqMaxH, "local/v2-jpeg", transportClass, 0, writeJSONMsg, writeBinaryMsg, func(fctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error) {
-		var fr *desktop.FrameResult
-		var err error
-		if hooks := s.v2LocalHooks; hooks != nil && hooks.frame != nil {
-			fr, err = hooks.frame(fctx, slot, maxDim, quality)
-		} else {
-			fr, err = eng.Frame(fctx, "", maxDim, quality)
-		}
-		if err != nil {
-			if desktop.IsScreenRecordingDeniedError(err) {
-				return v2RemoteFrame{State: "permission_denied", Code: ErrCodeScreenRecordingDenied}, err
-			}
-			return v2RemoteFrame{State: "offline", Code: mapDesktopErrorCode(err)}, err
-		}
-		raw, derr := desktop.DecodeFrameBytes(fr)
-		if derr != nil {
-			return v2RemoteFrame{State: "live"}, derr
-		}
-		h := desktop.FrameBytesHash(raw)
-		if ifNoneMatch != "" && h == ifNoneMatch {
-			return v2RemoteFrame{Hash: h, State: "live", Unchanged: true}, nil
-		}
-		imgW, imgH := resolveJPEGDimensions(raw, fr.ImageWidth, fr.ImageHeight)
-		logW, logH, logX, logY := fr.LogicalWidth, fr.LogicalHeight, fr.LogicalX, fr.LogicalY
-		if logW <= 0 || logH <= 0 {
-			if m := s.localDisplayMetricsV2(fctx, eng, slot); m.LogicalWidth > 0 && m.LogicalHeight > 0 {
-				logW, logH, logX, logY = m.LogicalWidth, m.LogicalHeight, m.LogicalX, m.LogicalY
-			}
-		}
-		return v2RemoteFrame{JPEG: raw, Hash: h, State: "live", ImageWidth: imgW, ImageHeight: imgH, LogicalX: logX, LogicalY: logY, LogicalWidth: logW, LogicalHeight: logH}, nil
-	})
 }
 
 type v2RemoteFrame struct {
