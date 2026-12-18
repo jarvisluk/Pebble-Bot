@@ -28,6 +28,7 @@ type ServerOptions struct {
 type Server struct {
 	client                       *pebbleapi.Client
 	toolset                      string
+	workspaceDir                 string
 	maxFrameBytes, maxConcurrent int
 	toolHandler                  func(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool)
 }
@@ -40,7 +41,7 @@ func NewServerWithConfig(hubURL, selfBotID, configPath string) *Server {
 }
 func NewServerWithOptions(opts ServerOptions) *Server {
 	client := pebbleapi.NewClientFromWorkspace(pebbleapi.Options{HubURL: opts.HubURL, BotID: opts.SelfBotID, ConfigPath: opts.ConfigPath, Token: opts.Token}, opts.Cwd)
-	return &Server{client: client, toolset: resolveToolset(opts.Toolset)}
+	return &Server{client: client, toolset: resolveToolset(opts.Toolset), workspaceDir: strings.TrimSpace(opts.Cwd)}
 }
 func resolveToolset(explicit string) string {
 	v := strings.ToLower(strings.TrimSpace(explicit))
@@ -56,10 +57,10 @@ func resolveToolset(explicit string) string {
 	return ToolsetCore
 }
 func CoreToolNames() []string {
-	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "search_history", "recall_session", "checkpoint_session", "context_status", "expand_compacted_block", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "list_vault_items"}
+	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "search_history", "recall_session", "compact_context", "expand_compact", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "list_vault_items"}
 }
 func FullToolNames() []string {
-	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "forget_memory", "search_history", "recall_session", "checkpoint_session", "context_status", "expand_compacted_block", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "node_exec", "node_file", "task_spawn", "task_status", "task_read", "task_send", "task_cancel", "task_diff", "task_land", "task_rollback", "task_update", "ripple_start", "ripple_status", "ripple_add", "ripple_post", "ripple_read", "ripple_model", "ripple_land", "ripple_retire", "ripple_close", "list_vault_items", "use_vault_item"}
+	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "forget_memory", "search_history", "recall_session", "compact_context", "context_status", "expand_compact", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "node_exec", "node_file", "task_spawn", "task_status", "task_read", "task_send", "task_cancel", "task_diff", "task_land", "task_rollback", "task_update", "ripple_start", "ripple_status", "ripple_add", "ripple_post", "ripple_read", "ripple_model", "ripple_land", "ripple_retire", "ripple_close", "list_vault_items", "use_vault_item"}
 }
 func ComputerUseToolNames() []string {
 	return []string{"node_exec", "node_file", "request_takeover", "request_secret", "send_card"}
@@ -454,6 +455,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	if s.toolHandler != nil {
 		return s.toolHandler(ctx, name, rawArgs)
 	}
+	text, isErr := s.dispatchTool(ctx, name, rawArgs)
+	if !isErr {
+		text = maybeOffloadToolOutput(name, text, s.workspaceDir, defaultOffloadThresholdBytes)
+	}
+	return text, isErr
+}
+
+func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool) {
 	if s.client.Policy().IsComputerUse() && !isComputerUseTool(name) {
 		return name + " cannot be called from inside a computer-use worker", true
 	}

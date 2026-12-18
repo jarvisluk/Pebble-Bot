@@ -189,9 +189,10 @@ func TestPreExpiryWarmCompactClaude5mAnd1hTTL(t *testing.T) {
 				},
 			}
 			sc := &config.SessionContextConfig{
-				AutoRotate:      boolPtrAC(true),
-				MinRotateTokens: 24000,
-				FallbackTTLSec:  300,
+				AutoRotate:           boolPtrAC(true),
+				PreExpiryWarmCompact: boolPtrAC(true),
+				MinRotateTokens:      24000,
+				FallbackTTLSec:       300,
 			}
 			h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 			timers := newFakeHubTimerFactory()
@@ -281,9 +282,10 @@ func TestPreExpiryWarmCompactImplicitCacheHarnessesNeverArm(t *testing.T) {
 				},
 			}
 			sc := &config.SessionContextConfig{
-				AutoRotate:      boolPtrAC(true),
-				MinRotateTokens: 24000,
-				FallbackTTLSec:  300,
+				AutoRotate:           boolPtrAC(true),
+				PreExpiryWarmCompact: boolPtrAC(true),
+				MinRotateTokens:      24000,
+				FallbackTTLSec:       300,
 			}
 			h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: tc.harness, Model: tc.model}}, sc)
 			timers := newFakeHubTimerFactory()
@@ -333,9 +335,10 @@ func TestPreExpiryWarmCompactCancelledByNewUserTurn(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		AutoRotate:      boolPtrAC(true),
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		AutoRotate:           boolPtrAC(true),
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -381,9 +384,10 @@ func TestPreExpiryWarmCompactSkipsWhenClockJumpsPastTTL(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		AutoRotate:      boolPtrAC(true),
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		AutoRotate:           boolPtrAC(true),
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -426,9 +430,10 @@ func TestPreExpiryWarmCompactBelowThresholdDoesNotArm(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		AutoRotate:      boolPtrAC(true),
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		AutoRotate:           boolPtrAC(true),
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -459,9 +464,10 @@ func TestPreExpiryWarmCompactHubCloseCancelsTimersCleanly(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		AutoRotate:      boolPtrAC(true),
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		AutoRotate:           boolPtrAC(true),
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -528,9 +534,10 @@ func TestPreExpiryWarmCompactCooldownPreventsLoop(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		AutoRotate:      boolPtrAC(true),
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		AutoRotate:           boolPtrAC(true),
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -847,13 +854,18 @@ func TestPreExpiryWarmCompactRunsWhenAutoRotateDefaultsOff(t *testing.T) {
 			},
 		},
 	}
-	// Leave AutoRotate nil (defaults to false) and PreExpiryWarmCompact nil (defaults to true).
-	sc := &config.SessionContextConfig{
+	// Leave AutoRotate nil (defaults to false); PreExpiryWarmCompact defaults to false and must be explicitly enabled.
+	defaultSC := &config.SessionContextConfig{
 		MinRotateTokens: 24000,
 		FallbackTTLSec:  300,
 	}
-	tbFailIf(t, sc.IsAutoRotate(), "expected default AutoRotate=false")
-	tbFailIf(t, !sc.IsPreExpiryWarmCompact(), "expected default PreExpiryWarmCompact=true")
+	tbFailIf(t, defaultSC.IsAutoRotate(), "expected default AutoRotate=false")
+	tbFailIf(t, defaultSC.IsPreExpiryWarmCompact(), "expected default PreExpiryWarmCompact=false")
+	sc := &config.SessionContextConfig{
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
+	}
 	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
 	h.setAfterFunc(timers.afterFunc)
@@ -914,8 +926,9 @@ func TestPreExpiryWarmCompactQueuePreemptionSkipsStaleCompact(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -979,8 +992,9 @@ func TestPreExpiryWarmCompactEarlyFireGuardRearmsWhenTTLIncreases(t *testing.T) 
 		},
 	}
 	sc := &config.SessionContextConfig{
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -1044,8 +1058,9 @@ func TestPreExpiryWarmCompactUpdateBotAndSettingsCancelTimers(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -1117,8 +1132,9 @@ func TestPreExpiryWarmCompactBindingLastCacheTouchAtFallback(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -1187,8 +1203,9 @@ func TestCrossModelSwitchClearsStickyLastCacheTTLSec(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -1235,8 +1252,9 @@ func TestTurnDoesNotOverwriteTargetProviderWithHeuristicInference(t *testing.T) 
 		},
 	}
 	sc := &config.SessionContextConfig{
-		MinRotateTokens: 24000,
-		FallbackTTLSec:  300,
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "opencode", Model: "claude-sonnet-4"}}, sc)
 	timers := newFakeHubTimerFactory()

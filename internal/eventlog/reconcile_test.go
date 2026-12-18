@@ -42,7 +42,7 @@ func assertLogsBitForBitIdentical(t *testing.T, ctx context.Context, a, b *Log) 
 	for i := range evA {
 		tbLazyF(t, evA[i].ID != evB[i].ID || evA[i].StreamID != evB[i].StreamID || !evA[i].HLC.Equal(evB[i].HLC) || evA[i].Kind != evB[i].Kind || !bytes.Equal(evA[i].Payload, evB[i].Payload) || !bytes.Equal(evA[i].Sig, evB[i].Sig), "event mismatch at index %d: A=%x B=%x", func() []any { return []any{i, evA[i].ID[:4], evB[i].ID[:4]} })
 	}
-	for _, etype := range []string{EntityTypeBot, EntityTypeProject, EntityTypeMessage, EntityTypeTask} {
+	for _, etype := range []string{EntityTypeBot, EntityTypeProject, EntityTypeMessage, EntityTypeTask, EntityTypeCompactionBlock} {
 		entA, err := a.ListEntities(ctx, etype, true)
 		tbFailIf(t, err != nil, "ListEntities A (%s): %v", etype, err)
 		entB, err := b.ListEntities(ctx, etype, true)

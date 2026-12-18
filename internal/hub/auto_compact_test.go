@@ -26,10 +26,46 @@ func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool, desc 
 func TestEffectiveContextWindowTokens(t *testing.T) {
 	t.Parallel()
 	tbGotEq(t, effectiveContextWindowTokens(nil, 1000000), 400000, "default on 1M model = %d, want 400000")
-	tbGotEq(t, effectiveContextWindowTokens(nil, 0), 400000, "default on unknown model = %d, want 400000")
+	tbGotEq(t, effectiveContextWindowTokens(nil, 0), 200000, "default on unknown model = %d, want 200000")
 	tbGotEq(t, effectiveContextWindowTokens(nil, 200000), 200000, "default on 200K model = %d, want 200000")
 	explicit := &config.SessionContextConfig{ContextWindowTokens: 500000}
-	tbGotEq(t, effectiveContextWindowTokens(explicit, 200000), 500000, "explicit 500K override = %d, want 500000")
+	tbGotEq(t, effectiveContextWindowTokens(explicit, 200000), 200000, "explicit 500K capped by 200K model = %d, want 200000")
+	tbGotEq(t, effectiveContextWindowTokens(explicit, 1000000), 500000, "explicit 500K on 1M model = %d, want 500000")
+	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "gemini-3-pro", 0), 400000, "gemini-3-pro default cap = %d, want 400000")
+	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "claude-opus-4-6[1m]", 0), 400000, "claude 1m default cap = %d, want 400000")
+	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "claude-sonnet-4-6", 0), 200000, "claude-sonnet-4-6 window = %d, want 200000")
+	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "gpt-5.4", 0), 200000, "gpt-5.4 window = %d, want 200000")
+	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "deepseek-chat", 0), 128000, "deepseek-chat window = %d, want 128000")
+	tbGotEq(t, effectiveContextWindowTokensForModel(explicit, "deepseek-chat", 0), 128000, "deepseek-chat never exceeds 128K even with 500K cap = %d, want 128000")
+	smallCap := &config.SessionContextConfig{ContextWindowTokens: 100000}
+	tbGotEq(t, effectiveContextWindowTokensForModel(smallCap, "deepseek-chat", 0), 100000, "explicit 100K cap below 128K model = %d, want 100000")
+}
+func TestContextPolicyColdTurnAndRetiredWarmRotation(t *testing.T) {
+	t.Parallel()
+	tbFailIf(t, !isRetiredWarmRotationReason("warm_bloat_cost"), "expected warm_bloat_cost to be retired")
+	tbFailIf(t, isRetiredWarmRotationReason("cache_expired"), "cache_expired should not be retired")
+
+	// Warm turn (< 45 min idle) never triggers L2 cold-turn compaction.
+	warm := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{IdleSec: 1200, PrevContextTokens: 150000})
+	tbFailIf(t, warm.IsCold || warm.ShouldCompactRotate, "warm turn must not trigger L2 cold compaction: %+v", warm)
+
+	// Cold turn (45+ min idle) below 100K tokens does not rotate.
+	coldSmall := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{IdleSec: 2700, PrevContextTokens: 80000})
+	tbFailIf(t, !coldSmall.IsCold || coldSmall.ShouldCompactRotate, "cold turn < 100K must not rotate: %+v", coldSmall)
+
+	// Cold turn (45+ min idle) >= 100K tokens triggers cold_turn_compact.
+	coldBig := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{IdleSec: 2700, PrevContextTokens: 110000})
+	tbFailIf(t, !coldBig.IsCold || !coldBig.ShouldCompactRotate || coldBig.Reason != "cold_turn_compact", "expected cold_turn_compact: %+v", coldBig)
+
+	// Already rotating suppresses duplicate cold rotation.
+	already := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{IdleSec: 3600, PrevContextTokens: 150000, AlreadyRotating: true})
+	tbFailIf(t, !already.IsCold || already.ShouldCompactRotate, "already rotating must suppress duplicate cold compaction: %+v", already)
+
+	// Model switch and stale remote owner classify as cold.
+	ms := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{ModelSwitchForceFresh: true, PrevContextTokens: 120000})
+	tbFailIf(t, !ms.IsCold || !ms.ShouldCompactRotate || ms.Reason != "model_switched", "expected model_switched cold policy: %+v", ms)
+	ch := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{StaleRemoteOwner: true, PrevContextTokens: 120000})
+	tbFailIf(t, !ch.IsCold || !ch.ShouldCompactRotate || ch.Reason != "cross_host_superseded", "expected cross_host_superseded cold policy: %+v", ch)
 }
 func TestAutoCompactQueuesSilentlyAndEmitsDivider(t *testing.T) {
 	t.Parallel()
@@ -139,7 +175,7 @@ func TestAutoCompactBackfillsDividerOnNextNormalTurn(t *testing.T) {
 func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 	t.Parallel()
 	thDefault := &cacheTestHarness{kind: "agy", nextSpecs: []cacheTestTurnSpec{{text: "ok", usage: harness.Usage{ContextUsedTokens: 310000, ContextWindowTokens: 1000000}}, {text: "compacted", usage: harness.Usage{ContextUsedTokens: 60000, ContextWindowTokens: 1000000}}}}
-	hDefault, _, _ := newCacheTestHub(t, thDefault, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy"}}, nil)
+	hDefault, _, _ := newCacheTestHub(t, thDefault, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy", Model: "gemini-3-pro"}}, nil)
 	defer hDefault.Close()
 	tbMust(t, tbDrop1(hDefault.HandleInput(context.Background(), "coder", "hi", SendOptions{Source: "web"})))
 	waitForCondition(t, 3*time.Second, func() bool {
@@ -152,7 +188,7 @@ func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 		t.Fatalf("unexpected default auto_compact calls: %+v", calls)
 	}
 	thNative := &cacheTestHarness{kind: "codex", nativeAutoCompact: true, nextSpecs: []cacheTestTurnSpec{{text: "ok", usage: harness.Usage{ContextUsedTokens: 310000, ContextWindowTokens: 1000000}}}}
-	hNative, _, _ := newCacheTestHub(t, thNative, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "codex"}}, nil)
+	hNative, _, _ := newCacheTestHub(t, thNative, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "codex", Model: "gemini-3-pro"}}, nil)
 	defer hNative.Close()
 	tbMust(t, tbDrop1(hNative.HandleInput(context.Background(), "coder", "hi", SendOptions{Source: "web"})))
 	time.Sleep(40 * time.Millisecond)

@@ -20,14 +20,16 @@ import (
 )
 
 const (
-	EventKindMsgAppended  = "msg.appended"
-	EventKindTaskEvent    = "task.event"
-	EventKindMediaBlob    = "media.blob"
-	eventLogDBFilename    = "eventlog.db"
-	eventLogKeyFilename   = "eventlog-peer.key"
-	taskEventMetaPrefix   = "eventlog_task_ev:"
-	mediaBlobMetaPrefix   = "eventlog_media_blob:"
-	maxEventLogMediaBytes = 50 << 20
+	EventKindMsgAppended               = "msg.appended"
+	EventKindTaskEvent                 = "task.event"
+	EventKindMediaBlob                 = "media.blob"
+	EventKindCompactionBlockUpserted   = "compaction_block.upserted"
+	EventKindCompactionBlockSuperseded = "compaction_block.superseded"
+	eventLogDBFilename                 = "eventlog.db"
+	eventLogKeyFilename                = "eventlog-peer.key"
+	taskEventMetaPrefix                = "eventlog_task_ev:"
+	mediaBlobMetaPrefix                = "eventlog_media_blob:"
+	maxEventLogMediaBytes              = 50 << 20
 )
 
 var validEventLogMediaIDRe = regexp.MustCompile(`^med_[0-9]+_[a-f0-9]+(\.[a-z0-9]{1,12})?$`)
@@ -52,6 +54,9 @@ func MessageStreamID(botID string) string {
 }
 func TaskStreamID(taskID string) string {
 	return "task:" + strings.TrimSpace(taskID)
+}
+func CompactionBlockStreamID(botID string) string {
+	return "compaction_block:" + strings.TrimSpace(botID)
 }
 
 type EventLogOption func(*eventLogBridgeConfig)
@@ -94,7 +99,11 @@ func NewEventLogBridge(store *Store, log *eventlog.Log, originHost string) *Even
 	if host == "" && store != nil {
 		host = store.GetOrCreateHostID("")
 	}
-	return &EventLogBridge{store: store, log: log, originHost: host}
+	b := &EventLogBridge{store: store, log: log, originHost: host}
+	if store != nil && log != nil {
+		store.attachCompactionEventBridge(b)
+	}
+	return b
 }
 func (s *Store) OpenEventLog(opts ...EventLogOption) (*EventLogBridge, error) {
 	if s == nil || s.db == nil {
@@ -135,7 +144,9 @@ func (s *Store) OpenEventLog(opts ...EventLogOption) (*EventLogBridge, error) {
 	if originHost == "" {
 		originHost = s.GetOrCreateHostID("")
 	}
-	return &EventLogBridge{store: s, log: log, originHost: originHost}, nil
+	b := &EventLogBridge{store: s, log: log, originHost: originHost}
+	s.attachCompactionEventBridge(b)
+	return b, nil
 }
 func loadOrCreateEventLogKey(path string) (ed25519.PrivateKey, error) {
 	if priv, err := loadExistingEventLogKey(path); err == nil {
@@ -222,7 +233,13 @@ func (b *EventLogBridge) OriginHost() string {
 	return b.originHost
 }
 func (b *EventLogBridge) Close() error {
-	if b == nil || b.log == nil {
+	if b == nil {
+		return nil
+	}
+	if b.store != nil {
+		b.store.detachCompactionEventBridge(b)
+	}
+	if b.log == nil {
 		return nil
 	}
 	return b.log.Close()
@@ -833,10 +850,193 @@ func (b *EventLogBridge) ReplayMediaBlobEvents(
 	return res, nil
 }
 
+type CompactionBlockSupersededRecord struct {
+	ParentBlockID string   `json:"parentBlockId"`
+	ChildBlockIDs []string `json:"childBlockIds"`
+	BotID         string   `json:"botId,omitempty"`
+	OriginHost    string   `json:"originHost,omitempty"`
+}
+
+type ReplayCompactionBlocksResult struct {
+	EventsRead int
+	Imported   int
+	Superseded int
+	LastHLC    eventlog.HLC
+}
+
+func (b *EventLogBridge) RecordCompactionBlock(ctx context.Context, block CompactionBlock) (eventlog.Event, error) {
+	if b == nil || b.log == nil {
+		return eventlog.Event{}, errors.New("eventlog bridge unavailable")
+	}
+	block.ID = strings.TrimSpace(block.ID)
+	if block.ID == "" {
+		return eventlog.Event{}, errors.New("compaction block id is required")
+	}
+	block.BotID = strings.TrimSpace(block.BotID)
+	block.SessionID = strings.TrimSpace(block.SessionID)
+	if block.Tier <= 0 {
+		block.Tier = 1
+	}
+	block.Topic = strings.TrimSpace(block.Topic)
+	block.Summary = strings.TrimSpace(block.Summary)
+	block.FromMsgID = strings.TrimSpace(block.FromMsgID)
+	block.ToMsgID = strings.TrimSpace(block.ToMsgID)
+	block.SupersededBy = strings.TrimSpace(block.SupersededBy)
+	if strings.TrimSpace(block.CreatedAt) == "" {
+		block.CreatedAt = formatFixedUTC(time.Now())
+	} else {
+		block.CreatedAt = NormalizeTimestampUTC(block.CreatedAt)
+	}
+	blockJSON, err := json.Marshal(block)
+	if err != nil {
+		return eventlog.Event{}, fmt.Errorf("marshal compaction block: %w", err)
+	}
+	payload, err := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
+		EntityID:   block.ID,
+		OriginHost: b.originHost,
+		Data:       blockJSON,
+	})
+	if err != nil {
+		return eventlog.Event{}, fmt.Errorf("encode compaction block payload: %w", err)
+	}
+	return b.log.AppendLocal(ctx, CompactionBlockStreamID(block.BotID), EventKindCompactionBlockUpserted, payload)
+}
+
+func (b *EventLogBridge) RecordCompactionBlockSupersession(ctx context.Context, childIDs []string, parentBlockID, botID string) (eventlog.Event, error) {
+	if b == nil || b.log == nil {
+		return eventlog.Event{}, errors.New("eventlog bridge unavailable")
+	}
+	parentID := strings.TrimSpace(parentBlockID)
+	if parentID == "" {
+		return eventlog.Event{}, errors.New("parent block id is required")
+	}
+	seen := make(map[string]struct{}, len(childIDs))
+	cleaned := make([]string, 0, len(childIDs))
+	for _, raw := range childIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || id == parentID {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		return eventlog.Event{}, errors.New("at least one child block id is required")
+	}
+	botID = strings.TrimSpace(botID)
+	rec := CompactionBlockSupersededRecord{
+		ParentBlockID: parentID,
+		ChildBlockIDs: cleaned,
+		BotID:         botID,
+		OriginHost:    b.originHost,
+	}
+	recJSON, err := json.Marshal(rec)
+	if err != nil {
+		return eventlog.Event{}, fmt.Errorf("marshal compaction block supersession: %w", err)
+	}
+	payload, err := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
+		EntityID:   "supersede:" + parentID,
+		OriginHost: b.originHost,
+		Data:       recJSON,
+	})
+	if err != nil {
+		return eventlog.Event{}, fmt.Errorf("encode compaction block supersession payload: %w", err)
+	}
+	return b.log.AppendLocal(ctx, CompactionBlockStreamID(botID), EventKindCompactionBlockSuperseded, payload)
+}
+
+func (b *EventLogBridge) ReplayCompactionBlocks(ctx context.Context, botID string, afterHLC eventlog.HLC, limit int) (ReplayCompactionBlocksResult, error) {
+	if b == nil || b.store == nil || b.log == nil {
+		return ReplayCompactionBlocksResult{}, errors.New("eventlog bridge unavailable")
+	}
+	var (
+		events []eventlog.Event
+		err    error
+	)
+	if strings.TrimSpace(botID) != "" {
+		events, err = b.log.QueryStream(ctx, CompactionBlockStreamID(botID), afterHLC, limit)
+	} else {
+		events, err = b.log.QueryAll(ctx, afterHLC, limit)
+	}
+	if err != nil {
+		return ReplayCompactionBlocksResult{}, err
+	}
+	return b.ReplayCompactionBlockEvents(events)
+}
+
+func (b *EventLogBridge) ReplayCompactionBlockEvents(events []eventlog.Event) (ReplayCompactionBlocksResult, error) {
+	if b == nil || b.store == nil {
+		return ReplayCompactionBlocksResult{}, errors.New("eventlog bridge unavailable")
+	}
+	var (
+		res          ReplayCompactionBlocksResult
+		upsertEvs    []eventlog.Event
+		supersedeEvs []eventlog.Event
+	)
+	for _, ev := range events {
+		if res.LastHLC.IsZero() || ev.HLC.Compare(res.LastHLC) > 0 {
+			res.LastHLC = ev.HLC
+		}
+		switch ev.Kind {
+		case EventKindCompactionBlockUpserted:
+			upsertEvs = append(upsertEvs, ev)
+		case EventKindCompactionBlockSuperseded:
+			supersedeEvs = append(supersedeEvs, ev)
+		}
+	}
+	upsertEvs = SortEventsByHLC(upsertEvs)
+	supersedeEvs = SortEventsByHLC(supersedeEvs)
+
+	for _, ev := range upsertEvs {
+		res.EventsRead++
+		ep, err := eventlog.DecodeEntityPayload(ev.Payload)
+		if err != nil {
+			return res, fmt.Errorf("decode compaction_block.upserted payload %s: %w", ev.IDHex(), err)
+		}
+		var block CompactionBlock
+		if err := json.Unmarshal(ep.Data, &block); err != nil {
+			return res, fmt.Errorf("unmarshal compaction block %s: %w", ev.IDHex(), err)
+		}
+		if strings.TrimSpace(block.ID) == "" {
+			block.ID = strings.TrimSpace(ep.EntityID)
+		}
+		changed, err := b.store.upsertCompactionBlockFromReplay(block)
+		if err != nil {
+			return res, err
+		}
+		if changed {
+			res.Imported++
+		}
+	}
+
+	for _, ev := range supersedeEvs {
+		res.EventsRead++
+		ep, err := eventlog.DecodeEntityPayload(ev.Payload)
+		if err != nil {
+			return res, fmt.Errorf("decode compaction_block.superseded payload %s: %w", ev.IDHex(), err)
+		}
+		var rec CompactionBlockSupersededRecord
+		if err := json.Unmarshal(ep.Data, &rec); err != nil {
+			return res, fmt.Errorf("unmarshal compaction block supersession %s: %w", ev.IDHex(), err)
+		}
+		n, err := b.store.supersedeCompactionBlocksFromReplay(rec.ChildBlockIDs, rec.ParentBlockID)
+		if err != nil {
+			return res, err
+		}
+		res.Superseded += n
+	}
+
+	return res, nil
+}
+
 type ReplayAllResult struct {
-	Messages ReplayMessagesResult
-	Tasks    ReplayTaskEventsResult
-	Media    ReplayMediaBlobsResult
+	Messages         ReplayMessagesResult
+	Tasks            ReplayTaskEventsResult
+	Media            ReplayMediaBlobsResult
+	CompactionBlocks ReplayCompactionBlocksResult
 }
 
 func SortEventsByHLC(events []eventlog.Event) []eventlog.Event {

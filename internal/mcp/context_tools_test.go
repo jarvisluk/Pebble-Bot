@@ -80,17 +80,17 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 
 	input := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"topic":"Wave 1 complete","summary":"Implemented pebbleapi client and MCP tools.","keyFiles":["internal/pebbleapi/compaction.go"],"openTasks":["Run integration tests"]}}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"topic":"Immediate rollover","summary":"Force immediate checkpoint.","defer":false}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"context_status","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"context_status","arguments":{"botId":"planner"}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"expand_compacted_block","arguments":{"blockId":"cmp_0001"}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"expand_compacted_block","arguments":{"blockId":"cmp_0001","mode":"inline","offset":5,"limit":10,"maxChars":4000}}}`,
-		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_sessions","arguments":{"limit":15}}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"topic":"missing summary"}}}`,
-		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"expand_compacted_block","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"expand_compacted_block","arguments":{"blockId":"cmp_0001","mode":"invalid"}}}`,
-		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"botId":"broken","topic":"t","summary":"s"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"compact_context","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"compact_context","arguments":{"topic":"Wave 1 complete","summary":"Implemented pebbleapi client and MCP tools.","keyFiles":["internal/pebbleapi/compaction.go"],"openTasks":["Run integration tests"],"timing":"after_turn"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"topic":"Legacy alias","summary":"Legacy checkpoint call.","defer":false}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"context_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"context_status","arguments":{"botId":"planner"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"expand_compact","arguments":{"blockId":"cmp_0001"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"expand_compacted_block","arguments":{"blockId":"cmp_0001","mode":"inline","offset":5,"limit":10,"maxChars":4000}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_sessions","arguments":{"limit":15}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"expand_compact","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"expand_compact","arguments":{"blockId":"cmp_0001","mode":"invalid"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"compact_context","arguments":{"botId":"broken","topic":"t","summary":"s"}}}`,
 		"",
 	}, "\n")
 
@@ -103,35 +103,41 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 	byID, _ := responsesByID(t, out.String())
 	listed := parseListedToolNames(t, byID["1"])
 	assertToolSetEquals(t, listed, CoreToolNames())
+	// Core toolset must expose compact_context + expand_compact and omit context_status.
+	for _, n := range listed {
+		if n == "context_status" {
+			t.Fatalf("expected context_status to be omitted from Core toolset")
+		}
+	}
 
-	for _, id := range []string{"2", "3", "4", "5", "6", "7", "8"} {
+	for _, id := range []string{"2", "3", "4", "5", "6", "7", "8", "9"} {
 		if strings.Contains(byID[id], `"isError":true`) {
 			t.Fatalf("expected request %s to succeed, got: %s", id, byID[id])
 		}
 	}
 	if !strings.Contains(byID["2"], "cmp_0001") {
-		t.Fatalf("unexpected checkpoint_session response: %s", byID["2"])
+		t.Fatalf("unexpected compact_context empty-args response: %s", byID["2"])
 	}
-	if !strings.Contains(byID["4"], "42000") || !strings.Contains(byID["4"], "cmp_0001") {
-		t.Fatalf("unexpected context_status response: %s", byID["4"])
+	if !strings.Contains(byID["3"], "cmp_0001") {
+		t.Fatalf("unexpected compact_context response: %s", byID["3"])
 	}
-	if !strings.Contains(byID["5"], "planner") {
-		t.Fatalf("unexpected explicit botId context_status response: %s", byID["5"])
+	if !strings.Contains(byID["5"], "42000") || !strings.Contains(byID["5"], "cmp_0001") {
+		t.Fatalf("unexpected context_status response: %s", byID["5"])
 	}
-	if !strings.Contains(byID["6"], ".pebble/expanded/cmp_0001.md") {
-		t.Fatalf("unexpected default file expand response: %s", byID["6"])
+	if !strings.Contains(byID["6"], "planner") {
+		t.Fatalf("unexpected explicit botId context_status response: %s", byID["6"])
 	}
-	if !strings.Contains(byID["7"], "hello") {
-		t.Fatalf("unexpected inline expand response: %s", byID["7"])
+	if !strings.Contains(byID["7"], ".pebble/expanded/cmp_0001.md") {
+		t.Fatalf("unexpected default file expand_compact response: %s", byID["7"])
 	}
-	if !strings.Contains(byID["8"], "ses_1") {
-		t.Fatalf("unexpected list_sessions response: %s", byID["8"])
+	if !strings.Contains(byID["8"], "hello") {
+		t.Fatalf("unexpected inline expand_compacted_block response: %s", byID["8"])
+	}
+	if !strings.Contains(byID["9"], "ses_1") {
+		t.Fatalf("unexpected list_sessions response: %s", byID["9"])
 	}
 
 	// Verify validation and HTTP error handling.
-	if !strings.Contains(byID["9"], `"isError":true`) || !strings.Contains(byID["9"], "summary is required") {
-		t.Fatalf("expected missing summary error, got: %s", byID["9"])
-	}
 	if !strings.Contains(byID["10"], `"isError":true`) || !strings.Contains(byID["10"], "blockId is required") {
 		t.Fatalf("expected missing blockId error, got: %s", byID["10"])
 	}
@@ -143,23 +149,24 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 	}
 
 	// Verify exact HTTP requests recorded by mock server.
-	var sawDefaultDefer, sawExplicitDeferFalse, sawDefaultModeFile, sawInlineExpand, sawListSessions bool
+	var sawCompactDefaultOnCold, sawCompactAfterTurn, sawLegacyDeferFalse, sawDefaultModeFile, sawInlineExpand, sawListSessions bool
 	mu.Lock()
 	for _, req := range captured {
 		switch {
 		case req.method == http.MethodPost && req.path == "/api/bots/ops/checkpoint":
-			if req.body["topic"] == "Wave 1 complete" {
-				if def, ok := req.body["defer"].(bool); ok && def {
-					keyFiles, _ := req.body["keyFiles"].([]any)
-					openTasks, _ := req.body["openTasks"].([]any)
-					if len(keyFiles) == 1 && keyFiles[0] == "internal/pebbleapi/compaction.go" && len(openTasks) == 1 && openTasks[0] == "Run integration tests" {
-						sawDefaultDefer = true
-					}
+			if req.body["timing"] == "on_cold" && req.body["topic"] == nil && req.body["summary"] == nil {
+				sawCompactDefaultOnCold = true
+			}
+			if req.body["topic"] == "Wave 1 complete" && req.body["timing"] == "after_turn" {
+				keyFiles, _ := req.body["keyFiles"].([]any)
+				openTasks, _ := req.body["openTasks"].([]any)
+				if len(keyFiles) == 1 && keyFiles[0] == "internal/pebbleapi/compaction.go" && len(openTasks) == 1 && openTasks[0] == "Run integration tests" {
+					sawCompactAfterTurn = true
 				}
 			}
-			if req.body["topic"] == "Immediate rollover" {
+			if req.body["topic"] == "Legacy alias" {
 				if def, ok := req.body["defer"].(bool); ok && !def {
-					sawExplicitDeferFalse = true
+					sawLegacyDeferFalse = true
 				}
 			}
 		case req.method == http.MethodPost && req.path == "/api/bots/ops/compaction-blocks/cmp_0001/expand":
@@ -177,17 +184,20 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 	}
 	mu.Unlock()
 
-	if !sawDefaultDefer {
-		t.Fatalf("expected checkpoint_session to default defer=true and forward keyFiles/openTasks")
+	if !sawCompactDefaultOnCold {
+		t.Fatalf("expected compact_context({}) to default timing='on_cold' with optional topic/summary")
 	}
-	if !sawExplicitDeferFalse {
-		t.Fatalf("expected checkpoint_session to respect explicit defer=false")
+	if !sawCompactAfterTurn {
+		t.Fatalf("expected compact_context to forward timing='after_turn' and keyFiles/openTasks")
+	}
+	if !sawLegacyDeferFalse {
+		t.Fatalf("expected legacy checkpoint_session alias to respect explicit defer=false")
 	}
 	if !sawDefaultModeFile {
-		t.Fatalf("expected expand_compacted_block to default mode='file'")
+		t.Fatalf("expected expand_compact to default mode='file'")
 	}
 	if !sawInlineExpand {
-		t.Fatalf("expected expand_compacted_block to forward mode='inline', offset, limit, maxChars")
+		t.Fatalf("expected legacy expand_compacted_block alias to forward mode='inline', offset, limit, maxChars")
 	}
 	if !sawListSessions {
 		t.Fatalf("expected list_sessions to pass botId, callerBotId, and limit query params")
@@ -225,10 +235,12 @@ func TestMCPContextToolsComputerUseBlocked(t *testing.T) {
 
 	input := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"topic":"t","summary":"s"}}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"context_status","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"expand_compacted_block","arguments":{"blockId":"cmp_1"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"compact_context","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"topic":"t","summary":"s"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"context_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"expand_compact","arguments":{"blockId":"cmp_1"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"expand_compacted_block","arguments":{"blockId":"cmp_1"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`,
 		"",
 	}, "\n")
 
@@ -239,7 +251,7 @@ func TestMCPContextToolsComputerUseBlocked(t *testing.T) {
 	}
 	byID, _ := responsesByID(t, out.String())
 	assertToolSetEquals(t, parseListedToolNames(t, byID["1"]), ComputerUseToolNames())
-	for _, id := range []string{"2", "3", "4", "5"} {
+	for _, id := range []string{"2", "3", "4", "5", "6", "7"} {
 		if !strings.Contains(byID[id], `"isError":true`) || !strings.Contains(byID[id], "computer-use worker") {
 			t.Fatalf("expected computer-use worker to block call %s, got: %s", id, byID[id])
 		}

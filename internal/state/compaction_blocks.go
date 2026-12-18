@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -45,6 +46,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS compaction_blocks_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS compaction_blocks_ai AFTER INSERT ON compaction_blocks BEGIN
   INSERT INTO compaction_blocks_fts(block_id, bot_id, session_id, topic, summary, key_files)
   VALUES (new.id, new.bot_id, new.session_id, new.topic, new.summary, new.key_files_json);
+END;
+CREATE TRIGGER IF NOT EXISTS compaction_blocks_au AFTER UPDATE OF bot_id, session_id, topic, summary, key_files_json ON compaction_blocks
+WHEN old.bot_id != new.bot_id
+  OR old.session_id != new.session_id
+  OR old.topic != new.topic
+  OR old.summary != new.summary
+  OR old.key_files_json != new.key_files_json
+BEGIN
+  DELETE FROM compaction_blocks_fts WHERE block_id = old.id;
+  INSERT INTO compaction_blocks_fts(block_id, bot_id, session_id, topic, summary, key_files)
+  VALUES (new.id, new.bot_id, new.session_id, new.topic, new.summary, new.key_files_json);
+END;
+CREATE TRIGGER IF NOT EXISTS compaction_blocks_ad AFTER DELETE ON compaction_blocks BEGIN
+  DELETE FROM compaction_blocks_fts WHERE block_id = old.id;
 END;
 `
 
@@ -108,6 +123,49 @@ const compactionInsertSQL = `
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
+const compactionUpsertSQL = `
+	INSERT INTO compaction_blocks (
+		id, bot_id, session_id, tier, topic, summary,
+		key_files_json, open_tasks_json, from_msg_id, to_msg_id,
+		msg_count, token_before, token_after, child_block_ids_json,
+		superseded_by, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+		bot_id = excluded.bot_id,
+		session_id = excluded.session_id,
+		tier = excluded.tier,
+		topic = excluded.topic,
+		summary = excluded.summary,
+		key_files_json = excluded.key_files_json,
+		open_tasks_json = excluded.open_tasks_json,
+		from_msg_id = excluded.from_msg_id,
+		to_msg_id = excluded.to_msg_id,
+		msg_count = excluded.msg_count,
+		token_before = excluded.token_before,
+		token_after = excluded.token_after,
+		child_block_ids_json = excluded.child_block_ids_json,
+		superseded_by = CASE
+			WHEN excluded.superseded_by != '' THEN excluded.superseded_by
+			ELSE compaction_blocks.superseded_by
+		END,
+		created_at = excluded.created_at
+	WHERE compaction_blocks.bot_id != excluded.bot_id
+	   OR compaction_blocks.session_id != excluded.session_id
+	   OR compaction_blocks.tier != excluded.tier
+	   OR compaction_blocks.topic != excluded.topic
+	   OR compaction_blocks.summary != excluded.summary
+	   OR compaction_blocks.key_files_json != excluded.key_files_json
+	   OR compaction_blocks.open_tasks_json != excluded.open_tasks_json
+	   OR compaction_blocks.from_msg_id != excluded.from_msg_id
+	   OR compaction_blocks.to_msg_id != excluded.to_msg_id
+	   OR compaction_blocks.msg_count != excluded.msg_count
+	   OR compaction_blocks.token_before != excluded.token_before
+	   OR compaction_blocks.token_after != excluded.token_after
+	   OR compaction_blocks.child_block_ids_json != excluded.child_block_ids_json
+	   OR (excluded.superseded_by != '' AND compaction_blocks.superseded_by != excluded.superseded_by)
+	   OR compaction_blocks.created_at != excluded.created_at
+`
+
 const compactionMsgCacheCap = 64
 
 type compactionBlockEntry struct {
@@ -126,7 +184,8 @@ type compactionBlockEntry struct {
 }
 
 type compactionBlockCache struct {
-	hydrated atomic.Bool
+	hydrated    atomic.Bool
+	eventBridge atomic.Pointer[EventLogBridge]
 
 	mu               sync.RWMutex
 	byID             map[string]*compactionBlockEntry
@@ -294,6 +353,22 @@ func removeSupersededFromAsc(slice []*compactionBlockEntry, superseded map[strin
 	return out
 }
 
+func removeEntryByID(slice []*compactionBlockEntry, id string) []*compactionBlockEntry {
+	if len(slice) == 0 {
+		return slice
+	}
+	out := slice[:0]
+	for _, e := range slice {
+		if e.block.ID != id {
+			out = append(out, e)
+		}
+	}
+	for i := len(out); i < len(slice); i++ {
+		slice[i] = nil
+	}
+	return out
+}
+
 func (c *compactionBlockCache) initLocked(capHint int) {
 	if capHint < 16 {
 		capHint = 16
@@ -331,6 +406,65 @@ func (c *compactionBlockCache) insertLocked(entry *compactionBlockEntry) {
 			}
 		}
 	}
+}
+
+func (c *compactionBlockCache) recomputeSessionBestLocked(sid string) {
+	if sid == "" {
+		return
+	}
+	entries := c.bySessionEntries[sid]
+	if len(entries) == 0 {
+		delete(c.bySessionEntries, sid)
+		delete(c.bySessionBest, sid)
+		delete(c.bySession, sid)
+		return
+	}
+	var best *compactionBlockEntry
+	for _, e := range entries {
+		if isBetterSessionEntry(e, best) {
+			best = e
+		}
+	}
+	if best != nil {
+		c.bySessionBest[sid] = best
+		c.bySession[sid] = CompactionBlockMeta{
+			ID:        best.block.ID,
+			SessionID: sid,
+			Topic:     best.block.Topic,
+			Tier:      best.block.Tier,
+		}
+	}
+}
+
+func (c *compactionBlockCache) upsertLocked(entry *compactionBlockEntry) {
+	existing, exists := c.byID[entry.block.ID]
+	if !exists {
+		c.insertLocked(entry)
+		return
+	}
+	if entry.block.SupersededBy == "" && existing.block.SupersededBy != "" {
+		entry.block.SupersededBy = existing.block.SupersededBy
+	}
+	if entry.rowID == 0 {
+		entry.rowID = existing.rowID
+	}
+	id := existing.block.ID
+	delete(c.byID, id)
+	c.allAsc = removeEntryByID(c.allAsc, id)
+	c.activeAllAsc = removeEntryByID(c.activeAllAsc, id)
+	c.byBotAsc[existing.block.BotID] = removeEntryByID(c.byBotAsc[existing.block.BotID], id)
+	c.activeByBotAsc[existing.block.BotID] = removeEntryByID(c.activeByBotAsc[existing.block.BotID], id)
+	if oldSID := existing.block.SessionID; oldSID != "" {
+		c.bySessionEntries[oldSID] = removeEntryByID(c.bySessionEntries[oldSID], id)
+		c.recomputeSessionBestLocked(oldSID)
+	}
+	c.insertLocked(entry)
+}
+
+func (c *compactionBlockCache) evictMessages(blockID string) {
+	c.msgMu.Lock()
+	delete(c.msgCache, blockID)
+	c.msgMu.Unlock()
 }
 
 func (c *compactionBlockCache) supersedeLocked(childIDs []string, parentID string) {
@@ -557,7 +691,81 @@ func (s *Store) CreateCompactionBlock(b CompactionBlock) (CompactionBlock, error
 	}
 	c.mu.Unlock()
 
+	if bridge := s.compactionCache.eventBridge.Load(); bridge != nil {
+		_, _ = bridge.RecordCompactionBlock(context.Background(), b)
+	}
+
 	return b, nil
+}
+
+func (s *Store) attachCompactionEventBridge(b *EventLogBridge) {
+	if s == nil {
+		return
+	}
+	s.compactionCache.eventBridge.Store(b)
+}
+
+func (s *Store) detachCompactionEventBridge(b *EventLogBridge) {
+	if s == nil || b == nil {
+		return
+	}
+	s.compactionCache.eventBridge.CompareAndSwap(b, nil)
+}
+
+func (s *Store) upsertCompactionBlockFromReplay(b CompactionBlock) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errors.New("store is not initialized")
+	}
+	b.ID = strings.TrimSpace(b.ID)
+	if b.ID == "" {
+		return false, errors.New("compaction block id is required")
+	}
+	b.BotID = strings.TrimSpace(b.BotID)
+	b.SessionID = strings.TrimSpace(b.SessionID)
+	if b.Tier <= 0 {
+		b.Tier = 1
+	}
+	b.Topic = strings.TrimSpace(b.Topic)
+	b.Summary = strings.TrimSpace(b.Summary)
+	b.FromMsgID = strings.TrimSpace(b.FromMsgID)
+	b.ToMsgID = strings.TrimSpace(b.ToMsgID)
+	b.SupersededBy = strings.TrimSpace(b.SupersededBy)
+	if strings.TrimSpace(b.CreatedAt) == "" {
+		b.CreatedAt = formatFixedUTC(time.Now())
+	} else {
+		b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
+	}
+
+	keyFilesJSON := encodeCompactionStringSliceJSON(b.KeyFiles)
+	openTasksJSON := encodeCompactionStringSliceJSON(b.OpenTasks)
+	childIDsJSON := encodeCompactionStringSliceJSON(b.ChildBlockIDs)
+
+	res, err := s.db.Exec(
+		compactionUpsertSQL,
+		b.ID, b.BotID, b.SessionID, b.Tier, b.Topic, b.Summary,
+		keyFilesJSON, openTasksJSON, b.FromMsgID, b.ToMsgID,
+		b.MsgCount, b.TokenBefore, b.TokenAfter, childIDsJSON,
+		b.SupersededBy, b.CreatedAt,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return false, nil
+	}
+
+	var rowID int64
+	_ = s.db.QueryRow(`SELECT rowid FROM compaction_blocks WHERE id = ?`, b.ID).Scan(&rowID)
+
+	c := &s.compactionCache
+	c.mu.Lock()
+	if c.hydrated.Load() {
+		c.upsertLocked(newCompactionBlockEntry(b, rowID))
+	}
+	c.mu.Unlock()
+	c.evictMessages(b.ID)
+	return true, nil
 }
 
 func (s *Store) GetCompactionBlock(blockID string) (CompactionBlock, bool) {
@@ -665,7 +873,75 @@ func (s *Store) SupersedeCompactionBlocks(childIDs []string, parentBlockID strin
 		c.supersedeLocked(cleaned, parentID)
 	}
 	c.mu.Unlock()
+
+	if bridge := s.compactionCache.eventBridge.Load(); bridge != nil {
+		botID := s.resolveCompactionBotID(parentID, cleaned)
+		_, _ = bridge.RecordCompactionBlockSupersession(context.Background(), cleaned, parentID, botID)
+	}
 	return nil
+}
+
+func (s *Store) resolveCompactionBotID(parentID string, childIDs []string) string {
+	if blk, ok := s.GetCompactionBlock(parentID); ok && blk.BotID != "" {
+		return blk.BotID
+	}
+	for _, id := range childIDs {
+		if blk, ok := s.GetCompactionBlock(id); ok && blk.BotID != "" {
+			return blk.BotID
+		}
+	}
+	return ""
+}
+
+func (s *Store) supersedeCompactionBlocksFromReplay(childIDs []string, parentBlockID string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errors.New("store is not initialized")
+	}
+	parentID := strings.TrimSpace(parentBlockID)
+	if parentID == "" {
+		return 0, errors.New("parent block id is required")
+	}
+	seen := make(map[string]struct{}, len(childIDs))
+	cleaned := make([]string, 0, len(childIDs))
+	for _, raw := range childIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || id == parentID {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		return 0, nil
+	}
+	placeholders := make([]string, len(cleaned))
+	args := make([]any, 0, len(cleaned)+2)
+	args = append(args, parentID)
+	for i, id := range cleaned {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	args = append(args, parentID)
+	res, err := s.db.Exec(
+		`UPDATE compaction_blocks SET superseded_by = ? WHERE id IN (`+strings.Join(placeholders, ",")+`) AND superseded_by != ?`,
+		args...,
+	)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected > 0 {
+		c := &s.compactionCache
+		c.mu.Lock()
+		if c.hydrated.Load() {
+			c.supersedeLocked(cleaned, parentID)
+		}
+		c.mu.Unlock()
+	}
+	return int(affected), nil
 }
 
 func matchesSearchTerms(text, lowerQ string, terms []string) bool {

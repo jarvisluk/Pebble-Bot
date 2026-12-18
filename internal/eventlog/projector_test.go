@@ -83,3 +83,34 @@ func TestProjectorJSONPayloadFallbackAndTombstonePropagation(t *testing.T) {
 	entA, ok, err := logA.GetEntity(ctx, EntityTypeBot, "planner")
 	tbFailIf(t, err != nil || !ok || !entA.Deleted || entA.OriginHost != "host-b", "expected tombstoned bot on A from host-b, got ok=%v ent=%+v err=%v", ok, entA, err)
 }
+
+func TestProjectorCompactionBlockEntityProjection(t *testing.T) {
+	ctx, base, privA, privB := context.Background(), time.UnixMilli(1700000000000).UTC(), newTestKey(t), newTestKey(t)
+	logA := openTestLog(t, privA, WithClockNowFunc(func() time.Time { return base }))
+	logB := openTestLog(t, privB, WithClockNowFunc(func() time.Time { return base }))
+
+	p1, err := EncodeEntityPayload(EntityPayload{
+		EntityID:   "cmp_a1b2c3d4",
+		OriginHost: "mac-mini",
+		Data:       []byte(`{"id":"cmp_a1b2c3d4","botId":"coder","tier":1,"topic":"OAuth flow"}`),
+	})
+	tbMustf(t, err, "encode p1: %v")
+	tbMustf(t, tbDrop1(logA.AppendLocal(ctx, "compaction_block:coder", "compaction_block.upserted", p1)), "append upserted: %v")
+
+	pSup, err := EncodeEntityPayload(EntityPayload{
+		EntityID:   "supersede:cmp_parent01",
+		OriginHost: "mac-mini",
+		Data:       []byte(`{"parentBlockId":"cmp_parent01","childBlockIds":["cmp_a1b2c3d4"],"botId":"coder"}`),
+	})
+	tbMustf(t, err, "encode pSup: %v")
+	tbMustf(t, tbDrop1(logA.AppendLocal(ctx, "compaction_block:coder", "compaction_block.superseded", pSup)), "append superseded: %v")
+
+	if _, _, errA, errB := runPipeReconcile(t, ctx, logA, logB); errA != nil || errB != nil {
+		t.Fatalf("reconcile: %v / %v", errA, errB)
+	}
+	ent, ok, err := logB.GetEntity(ctx, EntityTypeCompactionBlock, "cmp_a1b2c3d4")
+	tbFailIf(t, err != nil || !ok || ent.OriginHost != "mac-mini", "expected compaction_block entity on B, got ok=%v ent=%+v err=%v", ok, ent, err)
+	sup, ok, err := logB.GetEntity(ctx, EntityTypeCompactionBlock, "supersede:cmp_parent01")
+	tbFailIf(t, err != nil || !ok || sup.OriginHost != "mac-mini", "expected compaction_block supersede entity on B, got ok=%v ent=%+v err=%v", ok, sup, err)
+	assertLogsBitForBitIdentical(t, ctx, logA, logB)
+}

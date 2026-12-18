@@ -1172,9 +1172,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.cancelPreExpiryWarmTimer(lane, "model_changed")
 		lane.sessionGen.Add(1)
 		if h.store != nil {
-			h.GoBackground(func() {
-				_ = h.store.InvalidateActiveSessionModelContext(botID)
-			})
+			_ = h.store.InvalidateActiveSessionModelContext(botID)
 		}
 		st = h.buildBotStatus(snap)
 	} else {

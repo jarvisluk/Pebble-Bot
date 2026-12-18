@@ -138,7 +138,8 @@ func TestUniversalCompactEvaluateCompactionGate(t *testing.T) {
 func TestUniversalCompactPebbleRolloverSuppressesNativeAutoCompact(t *testing.T) {
 	t.Parallel()
 	th := &cacheTestHarness{
-		kind: "claude",
+		kind:              "claude",
+		nativeAutoCompact: true,
 		nextSpecs: []cacheTestTurnSpec{
 			{provider: "anthropic", model: "claude-sonnet-4-6", text: "ok", usage: harness.Usage{ContextUsedTokens: 30000, ContextWindowTokens: 200000}},
 		},
@@ -164,19 +165,21 @@ func TestUniversalCompactPebbleRolloverSuppressesNativeAutoCompact(t *testing.T)
 func TestUniversalCompactSoftThresholdNudge(t *testing.T) {
 	t.Parallel()
 	th := &cacheTestHarness{
-		kind: "claude",
+		kind:              "claude",
+		nativeAutoCompact: true,
 		nextSpecs: []cacheTestTurnSpec{
 			{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 1", usage: harness.Usage{ContextUsedTokens: 120000, ContextWindowTokens: 200000}},
-			{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 2", usage: harness.Usage{ContextUsedTokens: 125000, ContextWindowTokens: 200000}},
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 2", usage: harness.Usage{ContextUsedTokens: 160000, ContextWindowTokens: 200000}},
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 3", usage: harness.Usage{ContextUsedTokens: 165000, ContextWindowTokens: 200000}},
 		},
 	}
 	sc := &config.SessionContextConfig{
-		CompactionMode:          config.CompactionModePebbleRollover,
+		CompactionMode:          config.CompactionModeAuto,
 		ContextWindowTokens:     200000,
 		SoftCompactThresholdPct: 55,
 		AutoCompactThresholdPct: 75,
 		MinCompactGrowthTokens:  50000,
-		IdleCompactGraceSec:     -1, // disable idle timer for this prompt-nudge test
+		IdleCompactGraceSec:     -1,
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, sc)
 	defer h.Close()
@@ -185,12 +188,14 @@ func TestUniversalCompactSoftThresholdNudge(t *testing.T) {
 	tbMust(t, err)
 	_, err = h.HandleInput(context.Background(), "coder", "continue work", SendOptions{Source: "web"})
 	tbMust(t, err)
+	_, err = h.HandleInput(context.Background(), "coder", "finish work", SendOptions{Source: "web"})
+	tbMust(t, err)
 
 	calls := th.getCalls()
-	tbFailIf(t, len(calls) != 2, "expected 2 calls, got %d", len(calls))
-	tbFailIf(t, strings.Contains(calls[0].Prompt, "checkpoint_session"), "turn 1 should not include soft nudge, got %q", calls[0].Prompt)
-	tbFailIf(t, !strings.Contains(calls[1].Prompt, "checkpoint_session(defer=true"), "turn 2 should include soft-threshold gentle nudge, got %q", calls[1].Prompt)
-	tbFailIf(t, strings.Contains(calls[1].Prompt, "%"), "soft-threshold nudge must not reveal fill percentage, got %q", calls[1].Prompt)
+	tbFailIf(t, len(calls) < 3, "expected at least 3 calls, got %d", len(calls))
+	tbFailIf(t, strings.Contains(calls[0].Prompt, "compact_context()"), "turn 1 should not include budget badge, got %q", calls[0].Prompt)
+	tbFailIf(t, !strings.Contains(calls[1].Prompt, "[Context: 60% (120K/200K)") || !strings.Contains(calls[1].Prompt, "compact_context()"), "turn 2 should include passive context budget badge, got %q", calls[1].Prompt)
+	tbFailIf(t, !strings.Contains(calls[2].Prompt, "[Context: 80% (160K/200K)") || !strings.Contains(calls[2].Prompt, "compact_context()"), "turn 3 (>=75%%) must also include passive context budget badge, got %q", calls[2].Prompt)
 }
 
 func TestUniversalCompactIdleGraceTimerFiresAndCancelsOnUserTurn(t *testing.T) {
@@ -330,7 +335,8 @@ func TestUniversalCompactIdleGraceTimerFiresAndCancelsOnUserTurn(t *testing.T) {
 func TestUniversalCompactHardThresholdImmediateAndOverflowFallback(t *testing.T) {
 	t.Parallel()
 	th := &cacheTestHarness{
-		kind: "claude",
+		kind:              "claude",
+		nativeAutoCompact: true,
 		nextSpecs: []cacheTestTurnSpec{
 			{provider: "anthropic", model: "claude-sonnet-4-6", text: "heavy work done", usage: harness.Usage{ContextUsedTokens: 160000, ContextWindowTokens: 200000}},
 			{err: errors.New("API error: context_length_exceeded: prompt is too long")},
@@ -399,7 +405,8 @@ func TestUniversalCompactSlashCompactInterception(t *testing.T) {
 func TestUniversalCompactRehydrationAndT1ToT2Distillation(t *testing.T) {
 	t.Parallel()
 	th := &cacheTestHarness{
-		kind: "claude",
+		kind:              "claude",
+		nativeAutoCompact: true,
 		nextSpecs: []cacheTestTurnSpec{
 			{text: "rehydrated turn reply", usage: harness.Usage{ContextUsedTokens: 5000, ContextWindowTokens: 200000}},
 		},
@@ -520,6 +527,125 @@ func TestUniversalCompactCheckpointSessionDeferAndPrivacy(t *testing.T) {
 
 	prev, hasPrev := h.store.LatestArchivedSession("coder")
 	tbFailIf(t, !hasPrev || prev.Status != "compacted", "expected deferred checkpoint to archive with status='compacted', got hasPrev=%v prev=%+v", hasPrev, prev)
+
+	// Deferred checkpoint (Timing="after_turn" / Defer=true) must also record ContextRotationRecord and context_rotation divider.
+	stats, err := h.store.GetContextStats("coder", 30, 10)
+	tbMust(t, err)
+	var foundRot bool
+	for _, r := range stats.RecentRotations {
+		if r.Reason == "checkpoint_session" && r.OldSessionID == prev.ID {
+			foundRot = true
+		}
+	}
+	tbFailIf(t, !foundRot, "expected checkpoint_session ContextRotationRecord for deferred rotation, got %+v", stats.RecentRotations)
+
+	msgs, err := h.Messages("coder", 50)
+	tbMust(t, err)
+	var foundDivider bool
+	for _, m := range msgs {
+		if m.Role == "context_rotation" && m.Rotation != nil && m.Rotation.Reason == "checkpoint_session" {
+			foundDivider = true
+		}
+	}
+	tbFailIf(t, !foundDivider, "expected context_rotation divider message for deferred checkpoint")
+}
+
+func TestCheckpointSessionTimingOnColdAndOptionalFields(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"},
+	}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	_, err = h.store.AppendMessage(state.ChatMessage{BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "user", From: "user", Text: "Implement context policy v2"})
+	tbMust(t, err)
+	_, err = h.store.AppendMessage(state.ChatMessage{BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "assistant", From: "bot:coder", Text: "Updated context_policy.go and tests."})
+	tbMust(t, err)
+
+	// Empty topic & summary + Timing="on_cold" should succeed, auto-derive topic/summary,
+	// persist block, and keep the active session unrotated (preserving warm cache).
+	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Timing: "on_cold",
+	})
+	tbMust(t, err)
+	tbFailIf(t, cpRes.Deferred || cpRes.Rotated || cpRes.Block.ID == "", "expected on_cold to persist without rotating/deferring: %+v", cpRes)
+	tbFailIf(t, cpRes.Block.Topic == "" || cpRes.Block.Summary == "", "expected auto-derived topic and summary: %+v", cpRes.Block)
+
+	activeSess, hasActive := h.store.Get("coder")
+	tbFailIf(t, !hasActive || activeSess.ID != sess.ID || activeSess.Status != "active", "on_cold must keep active session intact: %+v", activeSess)
+
+	lane := h.lanes["coder"]
+	lane.rotateMu.Lock()
+	pending := lane.pendingRotate
+	lane.rotateMu.Unlock()
+	tbFailIf(t, pending, "on_cold must not set pendingRotate")
+
+	// buildCrossHarnessSeedPrompt must inject the persisted compaction block on model_switched / cross_host_superseded.
+	bot, _ := h.GetBot("coder")
+	seeded := h.buildCrossHarnessSeedPrompt(bot, sess.ID, "next prompt", nil, nil, 0, 28000, "", "", nil, nil, "", true)
+	tbFailIf(t, !strings.Contains(seeded, "<pebble_compacted_block") || !strings.Contains(seeded, cpRes.Block.ID), "buildCrossHarnessSeedPrompt must inject active compaction blocks, got %q", seeded)
+}
+
+func TestContextPolicyModelSwitchRecordsRotationAndInjectsBlocks(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-6",
+				text:     "turn 1 done",
+				usage:    harness.Usage{ContextUsedTokens: 120000, ContextWindowTokens: 200000, InputTokens: 120000, OutputTokens: 300},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-opus-4-6",
+				text:     "turn 2 on opus",
+				usage:    harness.Usage{ContextUsedTokens: 32000, ContextWindowTokens: 200000, InputTokens: 32000, OutputTokens: 200, FirstStep: &harness.StepUsage{InputTokens: 32000}},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{ContextWindowTokens: 200000}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"},
+	}, sc)
+	defer h.Close()
+
+	_, err := h.HandleInput(context.Background(), "coder", "start on sonnet", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	// Save an on_cold checkpoint before switching models.
+	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Sonnet work",
+		Summary: "Completed phase 1 before switching to opus.",
+		Timing:  "on_cold",
+	})
+	tbMust(t, err)
+
+	// Switch model -> forces fresh runtime on turn 2.
+	_, err = h.UpdateBot("coder", BotUpdate{Model: strPtr("claude-opus-4-6")})
+	tbMust(t, err)
+
+	_, err = h.HandleInput(context.Background(), "coder", "continue on opus", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	calls := th.getCalls()
+	tbFailIf(t, len(calls) != 2, "expected 2 calls, got %d", len(calls))
+	tbFailIf(t, !strings.Contains(calls[1].Prompt, "<pebble_compacted_block") || !strings.Contains(calls[1].Prompt, cpRes.Block.ID), "model_switched seed prompt must include active compaction block, got %q", calls[1].Prompt)
+
+	stats, err := h.store.GetContextStats("coder", 30, 10)
+	tbMust(t, err)
+	var foundModelSwitchRot bool
+	for _, r := range stats.RecentRotations {
+		if r.Reason == "model_switched" && r.PrevContextTokens == 120000 && r.ActualFirstTurnContextTokens == 32000 && r.SavedTokens == 88000 {
+			foundModelSwitchRot = true
+		}
+	}
+	tbFailIf(t, !foundModelSwitchRot, "expected completed model_switched ContextRotationRecord (120000 -> 32000), got %+v", stats.RecentRotations)
 }
 
 func TestUniversalCompactExpandCompactedBlockSecurityAndModes(t *testing.T) {

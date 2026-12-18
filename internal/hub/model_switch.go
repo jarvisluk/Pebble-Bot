@@ -308,14 +308,17 @@ func evaluateModelSwitch(
 	}
 	forceFresh := providerChanged ||
 		(prevContextTokens > 0 && minRotate > 0 && prevContextTokens >= minRotate) ||
-		exceedsResumeContextSafety(sc, prevContextTokens, 0)
+		exceedsResumeContextSafetyForModel(sc, nextTarget.Model, prevContextTokens, 0)
 	return modelSwitchDecision{ModelChanged: true, ProviderChanged: providerChanged, ForceFreshRuntime: forceFresh, NextTarget: nextTarget}
 }
 func exceedsResumeContextSafety(sc *config.SessionContextConfig, contextTokens, reportedWindow int) bool {
+	return exceedsResumeContextSafetyForModel(sc, "", contextTokens, reportedWindow)
+}
+func exceedsResumeContextSafetyForModel(sc *config.SessionContextConfig, model string, contextTokens, reportedWindow int) bool {
 	if contextTokens <= 0 {
 		return false
 	}
-	window := effectiveContextWindowTokens(sc, reportedWindow)
+	window := effectiveContextWindowTokensForModel(sc, model, reportedWindow)
 	if window <= 0 {
 		return false
 	}

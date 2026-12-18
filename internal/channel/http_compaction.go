@@ -21,17 +21,11 @@ func (s *HTTPServer) handleCheckpointSession(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var in hub.CheckpointSessionInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&in); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
-		return
-	}
-	if strings.TrimSpace(in.Topic) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "topic is required"})
-		return
-	}
-	if strings.TrimSpace(in.Summary) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "summary is required"})
-		return
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
 	}
 	callerBotID := s.effectiveCallerBotID(r, r.URL.Query().Get("callerBotId"))
 	res, err := s.hub.CheckpointSession(callerBotID, botID, in)

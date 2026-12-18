@@ -454,3 +454,243 @@ func TestEventLogBridgePreservesColdReasonAcrossSync(t *testing.T) {
 	tbFailIf(t, msgsB[0].ColdReason != ColdReasonCrossHostSuperseded, "expected ColdReason=%q on msg 1, got %q", ColdReasonCrossHostSuperseded, msgsB[0].ColdReason)
 	tbFailIf(t, msgsB[1].ColdReason != ColdReasonImplicitCacheMiss, "expected ColdReason=%q on msg 2, got %q", ColdReasonImplicitCacheMiss, msgsB[1].ColdReason)
 }
+
+func TestEventLogBridgeCompactionBlocksReplicationAndFTSIdempotency(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
+	tbFailIf(t, err != nil, "NewStore A: %v", err)
+	defer storeA.Close()
+	storeB, err := NewStore(filepath.Join(t.TempDir(), "hubB.db"))
+	tbFailIf(t, err != nil, "NewStore B: %v", err)
+	defer storeB.Close()
+
+	bridgeA, err := storeA.OpenEventLog(WithEventLogOriginHost("mac-mini"))
+	tbFailIf(t, err != nil, "OpenEventLog A: %v", err)
+	defer bridgeA.Close()
+	bridgeB, err := storeB.OpenEventLog(WithEventLogOriginHost("macbook"))
+	tbFailIf(t, err != nil, "OpenEventLog B: %v", err)
+	defer bridgeB.Close()
+
+	reconcile := func() {
+		t.Helper()
+		cA, cB := net.Pipe()
+		var wg sync.WaitGroup
+		var errA, errB error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			defer cA.Close()
+			_, errA = bridgeA.Log().Reconcile(ctx, cA, bridgeB.Log().PeerID())
+		}()
+		go func() {
+			defer wg.Done()
+			defer cB.Close()
+			_, errB = bridgeB.Log().Reconcile(ctx, cB, bridgeA.Log().PeerID())
+		}()
+		wg.Wait()
+		tbFailIf(t, errA != nil || errB != nil, "Reconcile failed: errA=%v errB=%v", errA, errB)
+	}
+
+	base := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	c1, err := storeA.CreateCompactionBlock(CompactionBlock{
+		BotID:       "coder",
+		SessionID:   "ses_phase1",
+		Tier:        1,
+		Topic:       "QUIC mesh handshake",
+		Summary:     "Implemented ALPN negotiation and Ed25519 peer verification.",
+		KeyFiles:    []string{"internal/eventlog/mesh_sync.go", "internal/eventlog/store.go"},
+		OpenTasks:   []string{"Add reconnect backoff jitter"},
+		FromMsgID:   "msg_001",
+		ToMsgID:     "msg_015",
+		MsgCount:    15,
+		TokenBefore: 92000,
+		TokenAfter:  14000,
+		CreatedAt:   base.Format(time.RFC3339Nano),
+	})
+	tbFailIf(t, err != nil, "CreateCompactionBlock c1: %v", err)
+
+	c2, err := storeA.CreateCompactionBlock(CompactionBlock{
+		BotID:       "coder",
+		SessionID:   "ses_phase2",
+		Tier:        1,
+		Topic:       "SQLite FTS5 trigram index",
+		Summary:     "Wired compaction_blocks_fts triggers for fast keyword lookup.",
+		KeyFiles:    []string{"internal/state/compaction_blocks.go"},
+		OpenTasks:   []string{"Benchmark 10k block search"},
+		FromMsgID:   "msg_016",
+		ToMsgID:     "msg_030",
+		MsgCount:    15,
+		TokenBefore: 88000,
+		TokenAfter:  11500,
+		CreatedAt:   base.Add(2 * time.Minute).Format(time.RFC3339Nano),
+	})
+	tbFailIf(t, err != nil, "CreateCompactionBlock c2: %v", err)
+
+	parent, err := storeA.CreateCompactionBlock(CompactionBlock{
+		BotID:         "coder",
+		SessionID:     "ses_phase2",
+		Tier:          2,
+		Topic:         "Context control v2 milestone",
+		Summary:       "Rolled up QUIC mesh sync and FTS5 trigram compaction index.",
+		KeyFiles:      []string{"internal/state/eventlog_bridge.go", "internal/state/compaction_blocks.go"},
+		OpenTasks:     []string{"Verify cross-host replay"},
+		ChildBlockIDs: []string{c1.ID, c2.ID},
+		MsgCount:      30,
+		TokenBefore:   180000,
+		TokenAfter:    18000,
+		CreatedAt:     base.Add(5 * time.Minute).Format(time.RFC3339Nano),
+	})
+	tbFailIf(t, err != nil, "CreateCompactionBlock parent: %v", err)
+
+	tbMustf(t, storeA.SupersedeCompactionBlocks([]string{c1.ID, c2.ID}, parent.ID), "SupersedeCompactionBlocks A: %v")
+
+	// Verify Peer A emitted 3 upserted events + 1 superseded event into eventlog.
+	evsA, err := bridgeA.Log().QueryStream(ctx, CompactionBlockStreamID("coder"), eventlog.HLC{}, 0)
+	tbFailIf(t, err != nil, "QueryStream A: %v", err)
+	tbFailIf(t, len(evsA) != 4, "expected 4 compaction_block events on A, got %d", len(evsA))
+	upsertedCount, supersededCount := 0, 0
+	for _, ev := range evsA {
+		switch ev.Kind {
+		case EventKindCompactionBlockUpserted:
+			upsertedCount++
+		case EventKindCompactionBlockSuperseded:
+			supersededCount++
+		}
+	}
+	tbFailIf(t, upsertedCount != 3 || supersededCount != 1, "expected 3 upserted + 1 superseded events, got upserted=%d superseded=%d", upsertedCount, supersededCount)
+
+	// Reconcile Peer A -> Peer B and replay into Peer B's store.
+	reconcile()
+
+	// Pre-hydrate Peer B cache to ensure replay keeps live cache in sync too.
+	preList, err := storeB.ListCompactionBlocks("coder", false, 10)
+	tbFailIf(t, err != nil || len(preList) != 0, "expected empty storeB before replay, got len=%d err=%v", len(preList), err)
+
+	res1, err := bridgeB.ReplayCompactionBlocks(ctx, "coder", eventlog.HLC{}, 0)
+	tbFailIf(t, err != nil, "ReplayCompactionBlocks B #1: %v", err)
+	tbFailIf(t, res1.EventsRead != 4 || res1.Imported != 3 || res1.Superseded != 2, "unexpected first replay result: %+v", res1)
+
+	// Replay must NOT echo new events back into Peer B's eventlog.
+	evsB, err := bridgeB.Log().QueryStream(ctx, CompactionBlockStreamID("coder"), eventlog.HLC{}, 0)
+	tbFailIf(t, err != nil || len(evsB) != 4, "expected exactly 4 events on B after replay (no echo), got %d (err=%v)", len(evsB), err)
+
+	// Verify exact materialized fields on Peer B.
+	gotC1, ok := storeB.GetCompactionBlock(c1.ID)
+	tbFailNowIf(t, !ok, "c1 not found on Peer B")
+	tbFailIf(t, gotC1.SupersededBy != parent.ID, "expected c1.SupersededBy=%q, got %q", parent.ID, gotC1.SupersededBy)
+	tbFailIf(t, gotC1.Topic != c1.Topic || gotC1.Summary != c1.Summary || gotC1.FromMsgID != "msg_001" || gotC1.ToMsgID != "msg_015" || gotC1.MsgCount != 15 || gotC1.TokenBefore != 92000 || gotC1.TokenAfter != 14000, "c1 fields mismatch on B: %+v", gotC1)
+	tbFailIf(t, len(gotC1.KeyFiles) != 2 || gotC1.KeyFiles[0] != "internal/eventlog/mesh_sync.go" || gotC1.KeyFiles[1] != "internal/eventlog/store.go", "c1 KeyFiles mismatch on B: %+v", gotC1.KeyFiles)
+	tbFailIf(t, len(gotC1.OpenTasks) != 1 || gotC1.OpenTasks[0] != "Add reconnect backoff jitter", "c1 OpenTasks mismatch on B: %+v", gotC1.OpenTasks)
+
+	gotParent, ok := storeB.GetCompactionBlock(parent.ID)
+	tbFailNowIf(t, !ok, "parent not found on Peer B")
+	tbFailIf(t, gotParent.Tier != 2 || len(gotParent.ChildBlockIDs) != 2 || gotParent.ChildBlockIDs[0] != c1.ID || gotParent.ChildBlockIDs[1] != c2.ID, "parent ChildBlockIDs mismatch on B: %+v", gotParent)
+
+	activeB, err := storeB.ListCompactionBlocks("coder", true, 10)
+	tbFailIf(t, err != nil || len(activeB) != 1 || activeB[0].ID != parent.ID, "expected only parent active on B, got %+v (err=%v)", activeB, err)
+
+	// Verify SearchCompactionBlocks + SQLite FTS5 table directly.
+	hitsB, err := storeB.SearchCompactionBlocks("coder", nil, "ALPN negotiation", 10)
+	tbFailIf(t, err != nil || len(hitsB) != 1 || hitsB[0].BlockID != c1.ID, "expected SearchCompactionBlocks hit for c1, got %+v (err=%v)", hitsB, err)
+
+	assertFTSCounts := func(label string, expectedTotal int) {
+		t.Helper()
+		var total int
+		tbMustf(t, storeB.db.QueryRow(`SELECT COUNT(*) FROM compaction_blocks_fts`).Scan(&total), "%s: count fts: %v", label)
+		tbFailIf(t, total != expectedTotal, "%s: expected %d total rows in compaction_blocks_fts, got %d", label, expectedTotal, total)
+		for _, id := range []string{c1.ID, c2.ID, parent.ID} {
+			var cnt int
+			tbMustf(t, storeB.db.QueryRow(`SELECT COUNT(*) FROM compaction_blocks_fts WHERE block_id = ?`, id).Scan(&cnt), "%s: count fts for %s: %v", label, id)
+			tbFailIf(t, cnt != 1, "%s: expected exactly 1 FTS row for %s, got %d", label, id, cnt)
+		}
+		var matchID string
+		tbMustf(t, storeB.db.QueryRow(`SELECT block_id FROM compaction_blocks_fts WHERE compaction_blocks_fts MATCH '"ALPN"'`).Scan(&matchID), "%s: fts5 MATCH query: %v", label)
+		tbFailIf(t, matchID != c1.ID, "%s: expected FTS5 MATCH to return %s, got %s", label, c1.ID, matchID)
+	}
+	assertFTSCounts("after first replay", 3)
+
+	// Repeated replay must be 100% idempotent with zero duplicate FTS rows.
+	for i := 2; i <= 3; i++ {
+		resAgain, err := bridgeB.ReplayCompactionBlocks(ctx, "coder", eventlog.HLC{}, 0)
+		tbFailIf(t, err != nil, "ReplayCompactionBlocks B #%d: %v", i, err)
+		tbFailIf(t, resAgain.EventsRead != 4 || resAgain.Imported != 0 || resAgain.Superseded != 0, "replay #%d should be no-op, got %+v", i, resAgain)
+		assertFTSCounts("after repeated replay", 3)
+	}
+
+	// Self-replay on Peer A must also be idempotent with zero duplicate FTS rows.
+	selfRes, err := bridgeA.ReplayCompactionBlocks(ctx, "coder", eventlog.HLC{}, 0)
+	tbFailIf(t, err != nil || selfRes.Imported != 0 || selfRes.Superseded != 0, "self-replay on A should be no-op, got %+v err=%v", selfRes, err)
+	var totalA int
+	tbMustf(t, storeA.db.QueryRow(`SELECT COUNT(*) FROM compaction_blocks_fts`).Scan(&totalA), "count fts A: %v")
+	tbFailIf(t, totalA != 3, "expected 3 FTS rows on A after self-replay, got %d", totalA)
+
+	// Upserting an updated version of c1 (even with empty SupersededBy) must update FTS cleanly without duplicates and preserve SupersededBy.
+	c1Updated := c1
+	c1Updated.Summary = "Updated QUIC handshake summary with 0-RTT session tickets."
+	c1Updated.SupersededBy = ""
+	_, err = bridgeA.RecordCompactionBlock(ctx, c1Updated)
+	tbFailIf(t, err != nil, "RecordCompactionBlock updated c1: %v", err)
+	reconcile()
+
+	resUpd, err := bridgeB.ReplayCompactionBlocks(ctx, "coder", res1.LastHLC, 0)
+	tbFailIf(t, err != nil || resUpd.Imported != 1, "expected 1 updated block imported on B, got %+v err=%v", resUpd, err)
+
+	gotC1After, ok := storeB.GetCompactionBlock(c1.ID)
+	tbFailIf(t, !ok || gotC1After.SupersededBy != parent.ID || gotC1After.Summary != c1Updated.Summary, "expected updated summary and preserved SupersededBy on B, got %+v", gotC1After)
+
+	var c1FTSCount int
+	tbMustf(t, storeB.db.QueryRow(`SELECT COUNT(*) FROM compaction_blocks_fts WHERE block_id = ?`, c1.ID).Scan(&c1FTSCount), "count updated fts: %v")
+	tbFailIf(t, c1FTSCount != 1, "expected 1 FTS row for updated c1, got %d", c1FTSCount)
+
+	var newMatchID string
+	tbMustf(t, storeB.db.QueryRow(`SELECT block_id FROM compaction_blocks_fts WHERE compaction_blocks_fts MATCH '"0-RTT"'`).Scan(&newMatchID), "fts5 MATCH updated term: %v")
+	tbFailIf(t, newMatchID != c1.ID, "expected FTS5 MATCH for 0-RTT to return %s, got %s", c1.ID, newMatchID)
+
+	var oldMatchCount int
+	tbMustf(t, storeB.db.QueryRow(`SELECT COUNT(*) FROM compaction_blocks_fts WHERE compaction_blocks_fts MATCH '"ALPN"'`).Scan(&oldMatchCount), "fts5 MATCH old term: %v")
+	tbFailIf(t, oldMatchCount != 0, "expected stale FTS5 term ALPN to be removed after update, got %d rows", oldMatchCount)
+
+	searchNew, err := storeB.SearchCompactionBlocks("coder", nil, "0-RTT session tickets", 10)
+	tbFailIf(t, err != nil || len(searchNew) != 1 || searchNew[0].BlockID != c1.ID, "expected SearchCompactionBlocks to find updated c1, got %+v err=%v", searchNew, err)
+}
+
+func TestEventLogBridgeCompactionBlocksOutOfOrderReplay(t *testing.T) {
+	ctx := context.Background()
+	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
+	tbFailIf(t, err != nil, "NewStore A: %v", err)
+	defer storeA.Close()
+	storeB, err := NewStore(filepath.Join(t.TempDir(), "hubB.db"))
+	tbFailIf(t, err != nil, "NewStore B: %v", err)
+	defer storeB.Close()
+
+	bridgeA, err := storeA.OpenEventLog(WithEventLogOriginHost("predator"))
+	tbFailIf(t, err != nil, "OpenEventLog A: %v", err)
+	defer bridgeA.Close()
+	bridgeB, err := storeB.OpenEventLog(WithEventLogOriginHost("macbook"))
+	tbFailIf(t, err != nil, "OpenEventLog B: %v", err)
+	defer bridgeB.Close()
+
+	c1, err := storeA.CreateCompactionBlock(CompactionBlock{
+		BotID: "dev", SessionID: "ses_1", Tier: 1, Topic: "Child block", Summary: "Initial work",
+	})
+	tbFailIf(t, err != nil, "create c1: %v", err)
+	p1, err := storeA.CreateCompactionBlock(CompactionBlock{
+		BotID: "dev", SessionID: "ses_1", Tier: 2, Topic: "Parent block", Summary: "Distilled work", ChildBlockIDs: []string{c1.ID},
+	})
+	tbFailIf(t, err != nil, "create p1: %v", err)
+	tbMustf(t, storeA.SupersedeCompactionBlocks([]string{c1.ID}, p1.ID), "supersede: %v")
+
+	evs, err := bridgeA.Log().QueryStream(ctx, CompactionBlockStreamID("dev"), eventlog.HLC{}, 0)
+	tbFailIf(t, err != nil || len(evs) != 3, "expected 3 events, got %d (err=%v)", len(evs), err)
+
+	// Reverse order: superseded event arrives BEFORE upserted events.
+	reversed := []eventlog.Event{evs[2], evs[1], evs[0]}
+	res, err := bridgeB.ReplayCompactionBlockEvents(reversed)
+	tbFailIf(t, err != nil, "ReplayCompactionBlockEvents reversed: %v", err)
+	tbFailIf(t, res.Imported != 2 || res.Superseded != 1, "expected Imported=2 Superseded=1 on out-of-order replay, got %+v", res)
+
+	gotC1, ok := storeB.GetCompactionBlock(c1.ID)
+	tbFailIf(t, !ok || gotC1.SupersededBy != p1.ID, "expected c1 superseded by p1 on B, got ok=%v blk=%+v", ok, gotC1)
+}

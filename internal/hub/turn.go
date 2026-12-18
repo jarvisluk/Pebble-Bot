@@ -105,6 +105,8 @@ type botLane struct {
 	pendingRotate                                                                                                                    bool
 	pendingHandoff                                                                                                                   string
 	pendingRotateStatus                                                                                                              string
+	pendingRotateBeforeTokens, pendingRotateAfterTokens                                                                              int
+	onColdHandoffNote                                                                                                                string
 	compactMu                                                                                                                        sync.Mutex
 	lastCompactSessionID, lastCompactHarness                                                                                         string
 	lastCompactTurn                                                                                                                  int
@@ -1325,6 +1327,17 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 	if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
 		prefixParts = append(prefixParts, projCtx)
 	}
+	if h.store != nil {
+		if activeBlocks, bErr := h.store.ListCompactionBlocks(bot.ID, true, 16); bErr == nil && len(activeBlocks) > 0 {
+			if formattedBlocks := FormatCompactedBlocks(activeBlocks, maxCompactedBlocksPromptRunes); formattedBlocks != "" {
+				prefixParts = append(prefixParts, formattedBlocks)
+				harnessNorm := strings.ToLower(strings.TrimSpace(bot.Harness))
+				if harnessNorm == "opencode" || harnessNorm == "dsh" {
+					prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
+				}
+			}
+		}
+	}
 	if seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars}); isModelSwitchOnly {
 		modelLabel := strings.TrimSpace(bot.Model)
 		if modelLabel == "" {
@@ -1746,12 +1759,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			curSC := lane.bot.EffectiveSessionContext(h.cfg)
 			h.lanesMu.RUnlock()
 			if !curSC.IsPreExpiryWarmCompact() {
-				h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
-					"bot":     bot.ID,
-					"session": queuedSessionID,
-					"harness": bot.Harness,
-					"reason":  "disabled",
-				})
 				return &harness.TurnResult{BotID: bot.ID}, nil
 			}
 		}
@@ -1869,7 +1876,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						curSC := lane.bot.EffectiveSessionContext(h.cfg)
 						h.lanesMu.RUnlock()
 						if !curSC.IsPreExpiryWarmCompact() {
-							skipReason, skipLevel = "disabled", "info"
+							return &harness.TurnResult{BotID: bot.ID, SessionID: autoCompactRuntimeID}, nil
 						} else if h.autoCompactCooldownBlocked(lane, sess.ID, bot.Harness, sess.TurnCount, autoCompactBeforeTokens, h.now()) {
 							skipReason, skipLevel = "cooldown", "info"
 						}
@@ -1993,6 +2000,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				log.Printf("[hub] session without local harness binding for bot=%s session=%s harness=%s was last owned by host %s (local=%s); starting cross-host handoff", bot.ID, sess.ID, bot.Harness, remoteHost, localHost)
 			}
 		}
+		preClearContextTokens := sess.LastContextTokens
+		if preClearContextTokens == 0 && hasBinding {
+			preClearContextTokens = binding.LastContextTokens
+		}
 		if staleRemoteOwner {
 			if strings.TrimSpace(binding.HostID) != "" && !strings.EqualFold(strings.TrimSpace(binding.HostID), localHost) {
 				log.Printf("[hub] harness binding for bot=%s session=%s harness=%s owned by host %s (local=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, binding.HostID, localHost)
@@ -2046,7 +2057,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			prevContextWindowForSwitch = binding.LastContextWindowTokens
 		}
 		modelSwitch := evaluateModelSwitch(bot.Harness, prevExecutedTarget, hasPrevExecuted && sess.TurnCount > 0 && effectiveRuntimeSessionID != "", bot.Model, prevContextTokensForSwitch, sc, bot.Env)
-		effCtxWindow := effectiveContextWindowTokens(sc, prevContextWindowForSwitch)
+		effCtxWindow := effectiveContextWindowTokensForModel(sc, bot.Model, prevContextWindowForSwitch)
 		compactThresholdPct := sc.EffectiveAutoCompactThresholdPct()
 		runAutoCompactThresholdPct := compactThresholdPct
 		if h.shouldSuppressNativeAutoCompact(sc) {
@@ -2112,12 +2123,51 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						Target: target, Profile: prof, IdleSec: idleSec, CurrentContextTokens: curCtx, ContextWindowTokens: effCtxWindow, EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true,
 						ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID),
 					})
+					if dec.ShouldRotate && isRetiredWarmRotationReason(dec.Reason) {
+						dec.ShouldRotate = false
+						dec.Reason = "warm_rotation_retired"
+					}
+					rotDec, rotDecRan = dec, true
+				}
+			}
+			if !dec.ShouldRotate {
+				coldIdleSec := 0
+				if rotateCacheTouchAt != "" {
+					if lastTouch, ok := parseTimestamp(rotateCacheTouchAt); ok {
+						coldIdleSec = int(turnStart.Sub(lastTouch).Seconds())
+					}
+				}
+				coldPol := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{
+					IdleSec:               coldIdleSec,
+					ModelSwitchForceFresh: modelSwitch.ForceFreshRuntime,
+					StaleRemoteOwner:      staleRemoteOwner,
+					PrevContextTokens:     curCtx,
+					AlreadyRotating:       dec.ShouldRotate,
+				})
+				if coldPol.ShouldCompactRotate && !modelSwitch.ForceFreshRuntime && !staleRemoteOwner {
+					if !hasPrebuiltMemSnapshot {
+						msT0 := h.now()
+						prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
+						memSnapDur += h.now().Sub(msT0)
+						hasPrebuiltMemSnapshot = true
+					}
+					estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, sc, prebuiltMemSnapshot, userMsgID, prompt, platPath, pendingReceipts, pendingTasks)
+					dec = cachewindow.RotationDecision{ShouldRotate: true, Reason: coldPol.Reason, IdleSec: coldIdleSec}
 					rotDec, rotDecRan = dec, true
 				}
 			}
 			if dec.ShouldRotate {
 				prevSess := sess
-				if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, "cache_rotated", "", ""); archived {
+				archiveStatus := "cache_rotated"
+				archiveHandoff := ""
+				if dec.Reason == "cold_turn_compact" {
+					archiveStatus = "compacted"
+					lane.rotateMu.Lock()
+					archiveHandoff = lane.onColdHandoffNote
+					lane.onColdHandoffNote = ""
+					lane.rotateMu.Unlock()
+				}
+				if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, archiveStatus, "", archiveHandoff); archived {
 					h.InvalidateBotStatusCache(bot.ID)
 					rotatedPrevSessionID, rotatedPrevTurns = prevSess.ID, prevSess.TurnCount
 					h.clearSessionAllow(bot.ID)
@@ -2197,7 +2247,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				msgs, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID)
 				sessionDbDur += h.now().Sub(dbT0)
 				if qErr == nil && len(msgs) > 0 {
-					if exceedsResumeContextSafety(sc, prevContextTokensForSwitch, prevContextWindowForSwitch) {
+					if exceedsResumeContextSafetyForModel(sc, bot.Model, prevContextTokensForSwitch, prevContextWindowForSwitch) {
 						effectiveRuntimeSessionID = ""
 					} else {
 						handoffKind, deltaMsgs = handoffDelta, msgs
@@ -2237,6 +2287,45 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					workspaceNote = h.botChangedFilesNote(ctx, bot, time.Time{}, false)
 					buildMetrics.changedFilesDur += h.now().Sub(cfT0)
 				}
+			}
+		}
+		var coldResetRotRec state.ContextRotationRecord
+		var coldResetDividerID string
+		if attempt == 0 && !isSlashCmd && !isSynthCompact && h.store != nil && sess.TurnCount >= 1 && rotatedPrevSessionID == "" && (crossHostSuperseded || modelSwitch.ForceFreshRuntime || isModelSwitchHandoff) {
+			if preClearContextTokens >= coldResetRotationRecordMinTokens {
+				coldResetReason := "model_switched"
+				if crossHostSuperseded {
+					coldResetReason = "cross_host_superseded"
+				}
+				coldResetTarget := modelSwitch.NextTarget
+				if coldResetTarget.Harness == "" {
+					coldResetTarget = cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+				}
+				coldResetRotRec = state.ContextRotationRecord{
+					ID:                state.NewContextRotationID(),
+					BotID:             bot.ID,
+					OldSessionID:      sess.ID,
+					NewSessionID:      sess.ID,
+					Harness:           coldResetTarget.Harness,
+					Provider:          coldResetTarget.Provider,
+					Model:             coldResetTarget.Model,
+					Reason:            coldResetReason,
+					PrevContextTokens: preClearContextTokens,
+					CreatedAt:         turnStart.UTC().Format(time.RFC3339Nano),
+				}
+				rotCopy := coldResetRotRec
+				dividerMsg := h.appendMessage(state.ChatMessage{
+					BotID:     bot.ID,
+					SessionID: sess.ID,
+					Turn:      sess.TurnCount,
+					Role:      "context_rotation",
+					From:      "system",
+					Text:      "",
+					Rotation:  &rotCopy,
+				})
+				coldResetDividerID = dividerMsg.ID
+				coldResetRotRec.DividerMsgUID = dividerMsg.ID
+				_, _ = h.store.InsertContextRotation(coldResetRotRec)
 			}
 		}
 		if rec.attachRunID != "" && attempt == 0 && handoffKind == handoffNone {
@@ -2356,8 +2445,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		if !isSlashCmd && !isSynthCompact && !isFreshSession && h.store != nil && sess.ID != "" && sc.EffectiveCompactionMode() != config.CompactionModeNative {
-			if softGate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc); softGate.State == CompactionGateSoftNudge {
-				effectivePrompt = effectivePrompt + "\n\n" + pebbleSoftNudgePromptSuffix
+			gate := h.evaluateCompactionGateWithLane(lane, bot.Harness, sess, sc)
+			if badge := formatContextBudgetBadge(gate.ContextTokens, gate.ContextWindowTokens); badge != "" {
+				effectivePrompt = effectivePrompt + "\n\n" + badge
 			}
 		}
 		var toolMu sync.Mutex
@@ -3358,7 +3448,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		lane.rotateMu.Lock()
 		doRotate, handoff, rotateStatus := lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus
+		pendingRotateBeforeTok, pendingRotateAfterTok := lane.pendingRotateBeforeTokens, lane.pendingRotateAfterTokens
 		lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
+		lane.pendingRotateBeforeTokens, lane.pendingRotateAfterTokens = 0, 0
 		lane.rotateMu.Unlock()
 		if rotateStatus == "" {
 			rotateStatus = "reset"
@@ -3518,6 +3610,20 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		if !isCompactTurn {
 			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstStepContextTokens, actualContextTokens)
+			if coldResetDividerID != "" && h.store != nil {
+				postTok := firstStepContextTokens
+				if postTok <= 0 {
+					postTok = actualContextTokens
+				}
+				if postTok > 0 {
+					coldResetRotRec.ActualFirstTurnContextTokens = postTok
+					coldResetRotRec.SavedTokens = coldResetRotRec.PrevContextTokens - postTok
+					coldResetRotRec.CompletedAt = h.now().UTC().Format(time.RFC3339Nano)
+					if updatedMsg, ok, uErr := h.store.CompleteContextRotationAndDivider(coldResetRotRec.ID, coldResetDividerID, coldResetRotRec); uErr == nil && ok {
+						h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+					}
+				}
+			}
 		}
 		passiveRecorded := false
 		passiveSkipReason := ""
@@ -3565,6 +3671,45 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.cancelIdleCompactTimer(lane, "session_rotated")
 			if commitRes.ArchivedSession != nil {
 				h.clearSessionAllow(bot.ID)
+				if rotateStatus == "compacted" {
+					beforeTok := pendingRotateBeforeTok
+					if actualContextTokens > beforeTok {
+						beforeTok = actualContextTokens
+					}
+					afterTok := pendingRotateAfterTok
+					saved := beforeTok - afterTok
+					if saved < 0 {
+						saved = 0
+					}
+					nowStr := h.now().UTC().Format(time.RFC3339Nano)
+					rotRec := state.ContextRotationRecord{
+						ID:                           state.NewContextRotationID(),
+						BotID:                        bot.ID,
+						OldSessionID:                 sess.ID,
+						NewSessionID:                 "",
+						Harness:                      target.Harness,
+						Provider:                     target.Provider,
+						Model:                        modelToSave,
+						Reason:                       "checkpoint_session",
+						PrevContextTokens:            beforeTok,
+						ActualFirstTurnContextTokens: afterTok,
+						SavedTokens:                  saved,
+						CreatedAt:                    nowStr,
+						CompletedAt:                  nowStr,
+					}
+					rotCopy := rotRec
+					dividerMsg := h.appendMessage(state.ChatMessage{
+						BotID:     bot.ID,
+						SessionID: sess.ID,
+						Turn:      turnNum,
+						Role:      "context_rotation",
+						From:      "system",
+						Text:      "",
+						Rotation:  &rotCopy,
+					})
+					rotRec.DividerMsgUID = dividerMsg.ID
+					_, _ = h.store.InsertContextRotation(rotRec)
+				}
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})
 				if handoff == "" && turnNum >= 3 {
 					h.triggerSessionFlushAsync(bot.ID, sess.ID, "session_rotate")

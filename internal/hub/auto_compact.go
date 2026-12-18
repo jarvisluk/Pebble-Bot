@@ -102,11 +102,7 @@ func preExpiryWarmSettingsCancelReason(prevSC, nextSC *config.SessionContextConf
 
 func isAutoCompactSource(opts SendOptions) bool { return opts.autoCompact }
 func effectiveContextWindowTokens(sc *config.SessionContextConfig, reportedWindow int) int {
-	if sc != nil && sc.HasExplicitContextWindow() {
-		return sc.ContextWindowTokens
-	}
-	def := config.DefaultSessionContextWindowTokens
-	return zzPick(reportedWindow > 0 && reportedWindow < def, reportedWindow, def)
+	return effectiveContextWindowTokensForModel(sc, "", reportedWindow)
 }
 func (h *Hub) recordAutoCompactFailure(lane *botLane, sessionID, harnessKind string, turnCount int) {
 	if lane == nil || sessionID == "" {
@@ -268,7 +264,7 @@ func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *c
 	if lane == nil || doRotate || isSlashCmd || sessionID == "" || runtimeSessionID == "" || h.IsDraining() || h.shouldSuppressNativeAutoCompact(sc) || !h.HarnessSupportsCompact(bot.Harness) || actualContextTokens <= 0 {
 		return false
 	}
-	windowTokens, thresholdPct := effectiveContextWindowTokens(sc, reportedWindow), sc.EffectiveAutoCompactThresholdPct()
+	windowTokens, thresholdPct := effectiveContextWindowTokensForModel(sc, bot.Model, reportedWindow), sc.EffectiveAutoCompactThresholdPct()
 	if runner, err := h.registry.Get(bot.Harness); err == nil && harness.HandlesNativeAutoCompact(runner, harness.RunOptions{Bot: bot, ContextWindowTokens: windowTokens, AutoCompactThresholdPct: thresholdPct}) {
 		return false
 	}
@@ -324,12 +320,6 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 		FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
 	})
 	if !isPreExpiryWarmEligibleTarget(target, resolved) {
-		h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
-			"bot":     bot.ID,
-			"session": sessionID,
-			"harness": bot.Harness,
-			"reason":  "non_deterministic_ttl",
-		})
 		return false
 	}
 	effectiveTTL := time.Duration(resolved.TTLSec) * time.Second
@@ -474,7 +464,6 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		return
 	}
 	if !sc.IsPreExpiryWarmCompact() || !h.HarnessSupportsCompact(bot.Harness) || h.shouldSuppressNativeAutoCompact(sc) {
-		logSkip("info", "disabled")
 		return
 	}
 	if h.store == nil {
@@ -544,7 +533,6 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
 	})
 	if !isPreExpiryWarmEligibleTarget(liveTarget, resolved) {
-		logSkip("info", "non_deterministic_ttl")
 		return
 	}
 	effectiveTTL := time.Duration(resolved.TTLSec) * time.Second

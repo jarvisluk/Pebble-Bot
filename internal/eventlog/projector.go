@@ -13,7 +13,13 @@ import (
 	"time"
 )
 
-const EntityTypeBot, EntityTypeProject, EntityTypeMessage, EntityTypeTask = "bot", "project", "msg", "task"
+const (
+	EntityTypeBot             = "bot"
+	EntityTypeProject         = "project"
+	EntityTypeMessage         = "msg"
+	EntityTypeTask            = "task"
+	EntityTypeCompactionBlock = "compaction_block"
+)
 
 type EntityPayload struct {
 	EntityID   string `cbor:"1,keyasint,omitempty" json:"entityId,omitempty"`
@@ -286,6 +292,8 @@ func projectedEntityType(kind string) (string, bool) {
 		return EntityTypeMessage, true
 	case strings.HasPrefix(kind, "task."):
 		return EntityTypeTask, true
+	case strings.HasPrefix(kind, "compaction_block."):
+		return EntityTypeCompactionBlock, true
 	default:
 		return "", false
 	}

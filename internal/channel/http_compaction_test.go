@@ -300,12 +300,20 @@ func TestCompactionEndpointsAdminAndScopedAuth(t *testing.T) {
 		}
 	}
 
-	// 5. Validation & not-found status codes.
+	// 5. Optional topic/summary + timing forwarding & validation/not-found status codes.
 	if rec := doReq(adminTok, http.MethodPost, "/api/bots/alpha/checkpoint", `{bad-json`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for malformed json, got %d", rec.Code)
 	}
-	if rec := doReq(adminTok, http.MethodPost, "/api/bots/alpha/checkpoint", `{"topic":"","summary":"s"}`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for missing topic, got %d", rec.Code)
+	if rec := doReq(adminTok, http.MethodPost, "/api/bots/alpha/checkpoint", `{"timing":"on_cold"}`); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for optional topic/summary with timing=on_cold, got %d %s", rec.Code, rec.Body.String())
+	} else {
+		var optCP hub.CheckpointSessionResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &optCP); err != nil {
+			t.Fatalf("unmarshal optional checkpoint: %v", err)
+		}
+		if optCP.Block.ID == "" || optCP.Block.Topic == "" || optCP.Block.Summary == "" || optCP.Rotated {
+			t.Fatalf("expected on_cold checkpoint with synthesized topic/summary and no immediate rotation, got %+v", optCP)
+		}
 	}
 	if rec := doReq(adminTok, http.MethodGet, "/api/bots/alpha/compaction-blocks?activeOnly=notabool", ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid activeOnly, got %d", rec.Code)

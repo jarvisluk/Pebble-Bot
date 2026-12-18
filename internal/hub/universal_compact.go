@@ -246,9 +246,6 @@ func isValidCompactionBlockID(id string) bool {
 const pebbleCompactionSystemDoctrine = `Compacted blocks (<pebble_compacted_block>) summarize archived turns.
 Whenever you need exact code, stack traces, config values, or verbatim quotes, locate them with search_history and read the source via expand_compacted_block(blockId="...", mode="file") or recall_session.`
 
-const pebbleSoftNudgePromptSuffix = `[System Note: Context has accumulated substantial history in this session.
-If this task milestone is wrapping up, you may call checkpoint_session(defer=true, topic="...", summary="...") alongside your final reply so the next turn starts cleanly.]`
-
 var (
 	validCompactionBlockIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 	pebbleCompactTagRe       = regexp.MustCompile(`(?s)<pebble_compact_summary>\s*(.*?)\s*</pebble_compact_summary>`)
@@ -274,6 +271,7 @@ type CheckpointSessionInput struct {
 	KeyFiles  []string `json:"keyFiles,omitempty"`
 	OpenTasks []string `json:"openTasks,omitempty"`
 	Defer     bool     `json:"defer"`
+	Timing    string   `json:"timing,omitempty"` // "", "on_cold", "after_turn", "now"
 }
 
 // CheckpointSessionResult is returned by (*Hub).CheckpointSession.
@@ -382,9 +380,7 @@ func (h *Hub) shouldSuppressNativeAutoCompact(sc *config.SessionContextConfig) b
 }
 
 func (h *Hub) shouldInterceptSlashCompact(bot config.BotConfig, sc *config.SessionContextConfig) bool {
-	if sc.EffectiveCompactionMode() == config.CompactionModePebbleRollover {
-		return true
-	}
+	_ = sc
 	if h.HarnessSupportsCompact(bot.Harness) {
 		return false
 	}
@@ -407,7 +403,11 @@ func (h *Hub) EvaluateCompactionGate(botID, harnessName string, sess state.Sessi
 }
 
 func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, sess state.SessionRecord, cfg *config.SessionContextConfig) CompactionGateResult {
-	windowTokens := effectiveContextWindowTokens(cfg, sess.LastContextWindowTokens)
+	modelName := strings.TrimSpace(sess.Model)
+	if modelName == "" && lane != nil {
+		modelName = strings.TrimSpace(lane.bot.Model)
+	}
+	windowTokens := effectiveContextWindowTokensForModel(cfg, modelName, sess.LastContextWindowTokens)
 	minGrowth := cfg.EffectiveMinCompactGrowthTokens()
 	softPct := cfg.EffectiveSoftCompactThresholdPct()
 	hardPct := cfg.EffectiveAutoCompactThresholdPct()
@@ -437,8 +437,11 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 			if binding.LastCompactAfterTokens > lastCompactAfter {
 				lastCompactAfter = binding.LastCompactAfterTokens
 			}
+			if modelName == "" && strings.TrimSpace(binding.LastModel) != "" {
+				modelName = strings.TrimSpace(binding.LastModel)
+			}
 			if sess.LastContextWindowTokens <= 0 && binding.LastContextWindowTokens > 0 {
-				windowTokens = effectiveContextWindowTokens(cfg, binding.LastContextWindowTokens)
+				windowTokens = effectiveContextWindowTokensForModel(cfg, modelName, binding.LastContextWindowTokens)
 				softTokens = windowTokens * softPct / 100
 				hardTokens = windowTokens * hardPct / 100
 			}
@@ -1493,13 +1496,17 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", targetBotID, ErrBotNotFound)
 	}
-	topic := strings.TrimSpace(in.Topic)
-	summary := strings.TrimSpace(in.Summary)
-	if topic == "" {
-		return nil, errors.New("topic is required")
-	}
-	if summary == "" {
-		return nil, errors.New("summary is required")
+	timing := strings.ToLower(strings.TrimSpace(in.Timing))
+	switch timing {
+	case "":
+		if in.Defer {
+			timing = "after_turn"
+		} else {
+			timing = "now"
+		}
+	case "on_cold", "after_turn", "now":
+	default:
+		return nil, fmt.Errorf("invalid timing %q: must be 'on_cold', 'after_turn', or 'now'", in.Timing)
 	}
 
 	sess, hasSess := h.store.Get(targetBotID)
@@ -1508,6 +1515,26 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		sess, err = h.store.EnsureActiveSession(bot.ID, bot.Harness, bot.Model)
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	topic := strings.TrimSpace(in.Topic)
+	summary := strings.TrimSpace(in.Summary)
+	if topic == "" || summary == "" {
+		if topic == "" && summary != "" {
+			topic = deriveTopicFromText(summary)
+		} else {
+			var msgs []state.ChatMessage
+			if sess.ID != "" {
+				msgs, _ = h.store.SessionContextMessagesAfterSeq(sess.ID, 0, "")
+			}
+			fallback := buildDeterministicCompactionSummary(msgs)
+			if topic == "" {
+				topic = fallback.Topic
+			}
+			if summary == "" {
+				summary = fallback.Summary
+			}
 		}
 	}
 
@@ -1524,11 +1551,24 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	}
 	handoffNote := formatCompactionHandoffNote(block)
 
-	if in.Defer && lane.busy.Load() {
+	if timing == "on_cold" {
+		lane.rotateMu.Lock()
+		lane.onColdHandoffNote = handoffNote
+		lane.rotateMu.Unlock()
+		return &CheckpointSessionResult{
+			Block:    block,
+			Deferred: false,
+			Rotated:  false,
+		}, nil
+	}
+
+	if timing == "after_turn" && lane.busy.Load() {
 		lane.rotateMu.Lock()
 		lane.pendingRotate = true
 		lane.pendingHandoff = handoffNote
 		lane.pendingRotateStatus = "compacted"
+		lane.pendingRotateBeforeTokens = gate.ContextTokens
+		lane.pendingRotateAfterTokens = block.TokenAfter
 		lane.rotateMu.Unlock()
 		return &CheckpointSessionResult{
 			Block:    block,
@@ -1542,6 +1582,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	lane.sessionGen.Add(1)
 	lane.rotateMu.Lock()
 	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
+	lane.pendingRotateBeforeTokens, lane.pendingRotateAfterTokens, lane.onColdHandoffNote = 0, 0, ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
 	h.CancelApprovalsByBot(targetBotID)

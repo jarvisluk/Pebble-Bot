@@ -10,12 +10,13 @@ import (
 )
 
 type CheckpointSessionRequest struct {
-	BotID     string
-	Topic     string
-	Summary   string
-	KeyFiles  []string
-	OpenTasks []string
-	Defer     *bool
+	BotID     string   `json:"botId,omitempty"`
+	Topic     string   `json:"topic,omitempty"`
+	Summary   string   `json:"summary,omitempty"`
+	KeyFiles  []string `json:"keyFiles,omitempty"`
+	OpenTasks []string `json:"openTasks,omitempty"`
+	Timing    string   `json:"timing,omitempty"`
+	Defer     *bool    `json:"defer,omitempty"`
 }
 
 type ExpandCompactedBlockRequest struct {
@@ -35,22 +36,20 @@ func (c *Client) CheckpointSession(ctx context.Context, req CheckpointSessionReq
 	if target == "" {
 		return nil, errors.New("bot ID is required (--bot or PEBBLE_BOT_ID)")
 	}
-	topic := strings.TrimSpace(req.Topic)
-	if topic == "" {
-		return nil, errors.New("topic is required")
+	payload := map[string]any{}
+	if topic := strings.TrimSpace(req.Topic); topic != "" {
+		payload["topic"] = topic
 	}
-	summary := strings.TrimSpace(req.Summary)
-	if summary == "" {
-		return nil, errors.New("summary is required")
+	if summary := strings.TrimSpace(req.Summary); summary != "" {
+		payload["summary"] = summary
 	}
-	deferVal := true
+	if timing := strings.TrimSpace(req.Timing); timing != "" {
+		payload["timing"] = timing
+	}
 	if req.Defer != nil {
-		deferVal = *req.Defer
-	}
-	payload := map[string]any{
-		"topic":   topic,
-		"summary": summary,
-		"defer":   deferVal,
+		payload["defer"] = *req.Defer
+	} else if strings.TrimSpace(req.Timing) == "" {
+		payload["defer"] = true
 	}
 	zzIf(len(req.KeyFiles) > 0, func() { payload["keyFiles"] = req.KeyFiles })
 	zzIf(len(req.OpenTasks) > 0, func() { payload["openTasks"] = req.OpenTasks })

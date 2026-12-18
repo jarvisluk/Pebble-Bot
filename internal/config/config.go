@@ -24,7 +24,7 @@ const (
 	DefaultSessionSoftCompactThresholdPct = 55
 	MinSessionSoftCompactThresholdPct     = 35
 	MaxSessionSoftCompactThresholdPct     = 85
-	DefaultSessionIdleCompactGraceSec     = 20
+	DefaultSessionIdleCompactGraceSec     = 0
 	MaxSessionIdleCompactGraceSec         = 300
 )
 
@@ -955,7 +955,7 @@ func (s *SessionContextConfig) IsAutoRotate() bool {
 }
 func (s *SessionContextConfig) IsPreExpiryWarmCompact() bool {
 	if s == nil || s.PreExpiryWarmCompact == nil {
-		return true
+		return false
 	}
 	return *s.PreExpiryWarmCompact
 }

@@ -10,8 +10,8 @@ import (
 func contextToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
-			"name":        "checkpoint_session",
-			"description": "Checkpoint/compact current session at a milestone into a reversible block.",
+			"name":        "compact_context",
+			"description": "Compact/checkpoint current session context at a milestone into a reversible block. All fields are optional; defaults to timing='on_cold' so warm prompt cache is preserved.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -21,11 +21,11 @@ func contextToolDefinitions() []map[string]any {
 					},
 					"topic": map[string]any{
 						"type":        "string",
-						"description": "Short milestone or topic title for this checkpoint.",
+						"description": "Optional short milestone or topic title for this checkpoint.",
 					},
 					"summary": map[string]any{
 						"type":        "string",
-						"description": "Structured summary of key decisions, file paths, symbol names, errors, and next steps.",
+						"description": "Optional structured summary of key decisions, file paths, symbol names, errors, and next steps.",
 					},
 					"keyFiles": map[string]any{
 						"type":        "array",
@@ -37,12 +37,16 @@ func contextToolDefinitions() []map[string]any {
 						"items":       map[string]any{"type": "string"},
 						"description": "Optional list of remaining open tasks or follow-up items.",
 					},
+					"timing": map[string]any{
+						"type":        "string",
+						"enum":        []string{"on_cold", "after_turn", "now"},
+						"description": "Optional rollover timing ('on_cold' default preserves warm prompt cache until cache cools, 'after_turn' rolls over right after this turn, 'now' rolls over immediately).",
+					},
 					"defer": map[string]any{
 						"type":        "boolean",
-						"description": "Optional (default true). When true, the user sees your reply immediately and session rollover happens right after this turn.",
+						"description": "Optional legacy alias for timing.",
 					},
 				},
-				"required": []string{"topic", "summary"},
 			},
 		},
 		{
@@ -59,7 +63,7 @@ func contextToolDefinitions() []map[string]any {
 			},
 		},
 		{
-			"name":        "expand_compacted_block",
+			"name":        "expand_compact",
 			"description": "Expand a compacted block (cmp_xxxx) back into lossless original messages.",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -115,13 +119,14 @@ func contextToolDefinitions() []map[string]any {
 
 func (s *Server) callContextTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool, bool) {
 	switch name {
-	case "checkpoint_session":
+	case "compact_context", "checkpoint_session":
 		var args struct {
 			BotID     string   `json:"botId"`
 			Topic     string   `json:"topic"`
 			Summary   string   `json:"summary"`
 			KeyFiles  []string `json:"keyFiles"`
 			OpenTasks []string `json:"openTasks"`
+			Timing    string   `json:"timing"`
 			Defer     *bool    `json:"defer"`
 		}
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
@@ -129,11 +134,9 @@ func (s *Server) callContextTool(ctx context.Context, name string, rawArgs json.
 				return "invalid arguments", true, true
 			}
 		}
-		if strings.TrimSpace(args.Topic) == "" {
-			return "topic is required", true, true
-		}
-		if strings.TrimSpace(args.Summary) == "" {
-			return "summary is required", true, true
+		timing := strings.TrimSpace(args.Timing)
+		if name == "compact_context" && timing == "" && args.Defer == nil {
+			timing = "on_cold"
 		}
 		body, err := s.client.CheckpointSession(ctx, pebbleapi.CheckpointSessionRequest{
 			BotID:     args.BotID,
@@ -141,6 +144,7 @@ func (s *Server) callContextTool(ctx context.Context, name string, rawArgs json.
 			Summary:   args.Summary,
 			KeyFiles:  args.KeyFiles,
 			OpenTasks: args.OpenTasks,
+			Timing:    timing,
 			Defer:     args.Defer,
 		})
 		if err != nil {
@@ -161,7 +165,7 @@ func (s *Server) callContextTool(ctx context.Context, name string, rawArgs json.
 			return err.Error(), true, true
 		}
 		return pebbleapi.PrettyJSON(body), false, true
-	case "expand_compacted_block":
+	case "expand_compact", "expand_compacted_block":
 		var args struct {
 			BlockID  string `json:"blockId"`
 			BotID    string `json:"botId"`
