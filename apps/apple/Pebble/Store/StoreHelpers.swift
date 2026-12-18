@@ -1303,9 +1303,142 @@ private enum RawLiveTimelineEntry {
         }
     }
 }
-func buildLiveTimeline(for live: LiveTurn) -> [LiveTimelineItem] {
+private func isThoughtKind(_ raw: String) -> Bool {
+    let u = raw.utf8
+    var start = u.startIndex
+    var end = u.endIndex
+    while start < end {
+        let b = u[start]
+        if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { start = u.index(after: start) } else { break }
+    }
+    while end > start {
+        let prev = u.index(before: end)
+        let b = u[prev]
+        if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { end = prev } else { break }
+    }
+    guard u.distance(from: start, to: end) == 7 else { return false }
+    let target: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (116, 104, 111, 117, 103, 104, 116) // "thought"
+    var i = start
+    @inline(__always) func eqLower(_ expected: UInt8) -> Bool {
+        var b = u[i]
+        if b >= 65 && b <= 90 { b &+= 32 }
+        i = u.index(after: i)
+        return b == expected
+    }
+    return eqLower(target.0) && eqLower(target.1) && eqLower(target.2) && eqLower(target.3) && eqLower(target.4) && eqLower(target.5) && eqLower(target.6)
+}
+func mergeLiveTurnSteps(existing: [LiveTurnStep], incoming: [LiveTurnStep], maxSteps: Int = 200) -> [LiveTurnStep] {
+    guard !incoming.isEmpty else {
+        return existing.count > maxSteps ? Array(existing.suffix(maxSteps)) : existing
+    }
+    var steps = existing
+    if incoming.count == 1 {
+        var s = incoming[0]
+        if steps.isEmpty {
+            if s.seq <= 0 { s.seq = 1 }
+            steps.append(s)
+            return steps
+        }
+        var isMonotonic = true
+        var maxSeq = steps[0].seq
+        for i in 1..<steps.count {
+            let cur = steps[i].seq
+            if cur < steps[i - 1].seq { isMonotonic = false }
+            if cur > maxSeq { maxSeq = cur }
+        }
+        if isMonotonic {
+            if s.seq <= 0 {
+                s.seq = maxSeq + 1
+                steps.append(s)
+                if steps.count > maxSteps { steps = Array(steps.suffix(maxSteps)) }
+                return steps
+            }
+            if let last = steps.last {
+                if s.seq > last.seq {
+                    steps.append(s)
+                    if steps.count > maxSteps { steps = Array(steps.suffix(maxSteps)) }
+                    return steps
+                } else if s.seq == last.seq {
+                    if (last.order ?? 0) <= 0, let inOrder = s.order, inOrder > 0 { steps[steps.count - 1].order = inOrder }
+                    if steps.count > maxSteps { steps = Array(steps.suffix(maxSteps)) }
+                    return steps
+                }
+            }
+        }
+    }
+    var maxSeq = steps.last?.seq ?? 0
+    var indexBySeq: [Int: Int] = [:]
+    indexBySeq.reserveCapacity(steps.count + incoming.count)
+    for (idx, st) in steps.enumerated() {
+        indexBySeq[st.seq] = idx
+        if st.seq > maxSeq { maxSeq = st.seq }
+    }
+    var needsSort = false
+    for rawStep in incoming {
+        var s = rawStep
+        if s.seq <= 0 { maxSeq += 1; s.seq = maxSeq }
+        if let existingIdx = indexBySeq[s.seq] {
+            if (steps[existingIdx].order ?? 0) <= 0, let inOrder = s.order, inOrder > 0 { steps[existingIdx].order = inOrder }
+        } else {
+            if let lastSeq = steps.last?.seq, s.seq < lastSeq { needsSort = true }
+            indexBySeq[s.seq] = steps.count
+            steps.append(s)
+            if s.seq > maxSeq { maxSeq = s.seq }
+        }
+    }
+    if needsSort {
+        steps.sort { $0.seq < $1.seq }
+    }
+    if steps.count > maxSteps { steps = Array(steps.suffix(maxSteps)) }
+    return steps
+}
+func mergeLiveTurnSegments(existing: [LiveTurnSegment], incoming: [LiveTurnSegment], maxSegments: Int = 40) -> [LiveTurnSegment] {
+    guard !incoming.isEmpty else {
+        return existing.count > maxSegments ? Array(existing.suffix(maxSegments)) : existing
+    }
+    var out = existing
+    if incoming.count == 1 {
+        var seg = incoming[0]
+        guard !fastTrimWhitespace(seg.text).isEmpty else {
+            return out.count > maxSegments ? Array(out.suffix(maxSegments)) : out
+        }
+        if let last = out.last {
+            if seg.seq > last.seq {
+                out.append(seg)
+                if out.count > maxSegments { out = Array(out.suffix(maxSegments)) }
+                return out
+            } else if seg.seq == last.seq {
+                if (seg.order ?? 0) <= 0, let existingOrder = last.order, existingOrder > 0 { seg.order = existingOrder }
+                out[out.count - 1] = seg
+                if out.count > maxSegments { out = Array(out.suffix(maxSegments)) }
+                return out
+            }
+        } else {
+            out.append(seg)
+            return out
+        }
+    }
+    var bySeqIdx: [Int: Int] = [:]
+    bySeqIdx.reserveCapacity(out.count + incoming.count)
+    for (i, seg) in out.enumerated() { bySeqIdx[seg.seq] = i }
+    var needsSort = false
+    for var seg in incoming where !fastTrimWhitespace(seg.text).isEmpty {
+        if let idx = bySeqIdx[seg.seq] {
+            if (seg.order ?? 0) <= 0, let existingOrder = out[idx].order, existingOrder > 0 { seg.order = existingOrder }
+            out[idx] = seg
+        } else {
+            if let lastSeq = out.last?.seq, seg.seq < lastSeq { needsSort = true }
+            bySeqIdx[seg.seq] = out.count
+            out.append(seg)
+        }
+    }
+    if needsSort { out.sort { $0.seq < $1.seq } }
+    if out.count > maxSegments { out = Array(out.suffix(maxSegments)) }
+    return out
+}
+func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil) -> [LiveTimelineItem] {
     let archivedSegments = live.sortedSegments
-    let steps = live.sortedSteps
+    let steps = preSortedSteps ?? live.sortedSteps
     var raw: [RawLiveTimelineEntry] = []
     raw.reserveCapacity(archivedSegments.count + steps.count + 1)
     var archivedSeqs = Set<Int>(minimumCapacity: archivedSegments.count)
@@ -1313,7 +1446,7 @@ func buildLiveTimeline(for live: LiveTurn) -> [LiveTimelineItem] {
         let trimmed = fastTrimWhitespace(seg.text)
         guard !trimmed.isEmpty else { continue }
         archivedSeqs.insert(seg.seq)
-        let normKind = fastTrimWhitespace(seg.kind).caseInsensitiveCompare("thought") == .orderedSame ? "thought" : "prose"
+        let normKind = isThoughtKind(seg.kind) ? "thought" : "prose"
         raw.append(.segment(seg: LiveTurnSegment(seq: seg.seq, kind: normKind, text: trimmed, createdAt: seg.createdAt, order: seg.order), isStreaming: false, isTailFallback: false))
     }
     for step in steps {
@@ -1326,13 +1459,12 @@ func buildLiveTimeline(for live: LiveTurn) -> [LiveTimelineItem] {
     let activeText = trimmedInterim.isEmpty ? fallbackText : trimmedInterim
     var hasActiveStreaming = false
     if !activeText.isEmpty {
-        let rawKind = fastTrimWhitespace(live.interimKind ?? "")
-        let activeKind = rawKind.caseInsensitiveCompare("thought") == .orderedSame ? "thought" : "prose"
+        let activeKind = isThoughtKind(live.interimKind ?? "") ? "thought" : "prose"
         let activeSeq = live.segmentSeq ?? ((archivedSegments.last?.seq ?? 0) + 1)
         let dupBySeq = (live.segmentSeq ?? 0) > 0 && archivedSeqs.contains(activeSeq)
         let dupByLast: Bool = {
             guard let last = archivedSegments.last else { return false }
-            let lastKind = fastTrimWhitespace(last.kind).caseInsensitiveCompare("thought") == .orderedSame ? "thought" : "prose"
+            let lastKind = isThoughtKind(last.kind) ? "thought" : "prose"
             return lastKind == activeKind && fastTrimWhitespace(last.text) == activeText
         }()
         if !dupBySeq && !dupByLast {
@@ -1342,12 +1474,24 @@ func buildLiveTimeline(for live: LiveTurn) -> [LiveTimelineItem] {
             hasActiveStreaming = true
         }
     }
-    raw.sort { a, b in
+    @inline(__always) func comesBefore(_ a: RawLiveTimelineEntry, _ b: RawLiveTimelineEntry) -> Bool {
         if a.isTailFallback != b.isTailFallback { return !a.isTailFallback }
         if a.order > 0 && b.order > 0 && a.order != b.order { return a.order < b.order }
         if a.createdAt > 0 && b.createdAt > 0 && a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
         if a.seq != b.seq { return a.seq < b.seq }
         return a.kindPriority < b.kindPriority
+    }
+    if raw.count > 1 {
+        var needsSort = false
+        for i in 1..<raw.count {
+            if comesBefore(raw[i], raw[i - 1]) {
+                needsSort = true
+                break
+            }
+        }
+        if needsSort {
+            raw.sort(by: comesBefore)
+        }
     }
     var items: [LiveTimelineItem] = []
     items.reserveCapacity(archivedSegments.count + 4)
@@ -1461,4 +1605,153 @@ func upsertSortedBySeq<T, S: Comparable>(_ list: inout [T], item: T, seq: (T) ->
     }
     list.insert(item, at: lo)
     return true
+}
+
+struct RippleMembersSnapshot {
+    let members: [BotTask]
+    let workers: [BotTask]
+    let reviews: [BotTask]
+    let blockedMembers: [BotTask]
+    let landableMembers: [BotTask]
+    let completedWorkersCount: Int
+    let runningReviewsCount: Int
+    let runningAnyCount: Int
+
+    static func isReviewerRole(_ role: String?) -> Bool {
+        let r = (role ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return r == "reviewer" || r == "verifier"
+    }
+
+    static func canLandMember(_ m: BotTask) -> Bool {
+        m.isolation == "worktree"
+            && !(m.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
+    }
+
+    private static func isRunningStatus(_ status: String) -> Bool {
+        status == "running" || status == "queued"
+    }
+
+    private static func isBlockedStatus(_ status: String) -> Bool {
+        status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota"
+    }
+
+    static func build(tasks: [BotTask], fallbackMembers: [BotTask], rippleId: String) -> RippleMembersSnapshot {
+        var raw: [BotTask] = []
+        raw.reserveCapacity(min(tasks.count, 16))
+        for t in tasks where t.rippleId == rippleId { raw.append(t) }
+        var members = raw.isEmpty ? fallbackMembers : raw
+        if members.count > 1 {
+            var needsSort = false
+            for i in 1..<members.count {
+                if (members[i].createdAt ?? "") < (members[i - 1].createdAt ?? "") {
+                    needsSort = true
+                    break
+                }
+            }
+            if needsSort {
+                members.sort { ($0.createdAt ?? "") < ($1.createdAt ?? "") }
+            }
+        }
+        var workers: [BotTask] = []
+        var reviews: [BotTask] = []
+        var blocked: [BotTask] = []
+        var landable: [BotTask] = []
+        workers.reserveCapacity(members.count)
+        var completedWorkers = 0
+        var runningReviews = 0
+        var runningAny = 0
+        for m in members {
+            let isRev = isReviewerRole(m.role)
+            let running = isRunningStatus(m.status)
+            if isRev {
+                reviews.append(m)
+                if running { runningReviews &+= 1 }
+            } else {
+                workers.append(m)
+                if m.status == "completed" { completedWorkers &+= 1 }
+            }
+            if running { runningAny &+= 1 }
+            if isBlockedStatus(m.status) { blocked.append(m) }
+            if canLandMember(m) { landable.append(m) }
+        }
+        return RippleMembersSnapshot(
+            members: members,
+            workers: workers,
+            reviews: reviews,
+            blockedMembers: blocked,
+            landableMembers: landable,
+            completedWorkersCount: completedWorkers,
+            runningReviewsCount: runningReviews,
+            runningAnyCount: runningAny
+        )
+    }
+}
+
+func rippleFirstReadableLine(_ raw: String?, maxLen: Int) -> String {
+    guard let raw, !raw.isEmpty, maxLen > 0 else { return "" }
+    var out = ""
+    out.reserveCapacity(min(raw.utf8.count, maxLen + 4))
+    var count = 0
+    var pendingSpace = false
+    for ch in raw {
+        if ch == "\r" || ch == "\n" || ch == "#" || ch == "`" || ch == "*" || ch.isWhitespace {
+            if count > 0 { pendingSpace = true }
+            continue
+        }
+        if pendingSpace {
+            if count >= maxLen {
+                if maxLen == 1 { return "…" }
+                out.removeLast(count - (maxLen - 1))
+                out.append("…")
+                return out
+            }
+            out.append(" ")
+            count &+= 1
+            pendingSpace = false
+        }
+        if count >= maxLen {
+            if maxLen == 1 { return "…" }
+            out.removeLast(count - (maxLen - 1))
+            out.append("…")
+            return out
+        }
+        out.append(ch)
+        count &+= 1
+    }
+    return out
+}
+
+func firstTwoLinesPreview(_ text: String) -> String {
+    let u = text.utf8
+    var linesFound = 0
+    var firstEnd: String.UTF8View.Index? = nil
+    var secondStart: String.UTF8View.Index? = nil
+    var secondEnd = u.endIndex
+    var i = u.startIndex
+    while i < u.endIndex {
+        let b = u[i]
+        if b == 0x0A || b == 0x0D {
+            if linesFound == 0 {
+                firstEnd = i
+                linesFound = 1
+                let next = u.index(after: i)
+                if b == 0x0D && next < u.endIndex && u[next] == 0x0A {
+                    i = u.index(after: next)
+                } else {
+                    i = next
+                }
+                secondStart = i
+                continue
+            } else {
+                secondEnd = i
+                break
+            }
+        }
+        i = u.index(after: i)
+    }
+    guard let firstEnd else { return text + "…" }
+    let l1 = String(text[..<firstEnd])
+    let l2 = secondStart.map { String(text[$0..<secondEnd]) } ?? ""
+    return "\(l1) \(l2)…"
 }

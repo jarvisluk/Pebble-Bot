@@ -430,13 +430,30 @@ struct RoutineFormDraft {
         let hasEvery = (rt?.everyMinutes ?? 0) > 0; let dailyTrimmed = (rt?.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let cronTrimmed = (rt?.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let runAtTrimmed = (rt?.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let mode = RoutineTriggerMode.detect(from: rt); let perm = (rt?.permissionMode == "auto" || rt?.permissionMode == "plan") ? (rt?.permissionMode ?? "") : ""; let rawTargetDev = (rt?.targetDevice ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let rawFailover = (rt?.failoverPolicy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); let failover = rawFailover == "primary_only" ? "primary_only" : "auto"; let rawOnErr = (rt?.onError ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let onErr = (rawOnErr == "triage" || rawOnErr == "auto_heal") ? rawOnErr : "notify"; let timeout = (rt?.watchTimeoutSec ?? 0) > 0 ? "\(rt!.watchTimeoutSec!)" : "30"
         return RoutineFormDraft(name: rt?.name ?? "", mode: mode, every: hasEvery ? "\(rt!.everyMinutes!)" : "60", daily: dailyTrimmed.isEmpty ? "09:00" : dailyTrimmed, cron: cronTrimmed.isEmpty ? "0 9 * * 1-5" : cronTrimmed, runAt: runAtTrimmed, timezone: (rt?.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines), watchCommand: rt?.watchCommand ?? "", watchTimeoutSec: timeout, webhookTrigger: rt?.webhookTrigger == true || mode == .webhook, secret: "", secretSet: rt?.webhookSecretSet ?? false, clearSecret: false, webhookUrl: rt?.webhookUrl ?? "", delivery: rt?.mainDelivery ?? "receipt", permMode: perm, targetDevice: rawTargetDev, failoverPolicy: failover, envRefs: normalizeVaultEnvRefs(rt?.envRefs ?? []), requiresBinsText: formatRequiredBinsCSV(rt?.requiresBins ?? []), setupCommand: (rt?.setupCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines), workloadKey: (rt?.workloadKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines), onError: onErr, harness: (rt?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines), model: (rt?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines), prompt: rt?.prompt ?? "", enabled: rt?.enabled ?? true)
     }
+    static func isASCIITimeHHMM(_ s: String) -> Bool {
+        let u = s.utf8
+        guard u.count == 5 else { return false }
+        var idx = u.startIndex
+        let b0 = u[idx]; idx = u.index(after: idx)
+        let b1 = u[idx]; idx = u.index(after: idx)
+        let b2 = u[idx]; idx = u.index(after: idx)
+        let b3 = u[idx]; idx = u.index(after: idx)
+        let b4 = u[idx]
+        return b0 >= 48 && b0 <= 57 && b1 >= 48 && b1 <= 57 && b2 == 58 && b3 >= 48 && b3 <= 57 && b4 >= 48 && b4 <= 57
+    }
+    static func isAllASCIIDigits(_ s: String) -> Bool {
+        let u = s.utf8
+        guard !u.isEmpty else { return false }
+        for b in u where b < 48 || b > 57 { return false }
+        return true
+    }
     func buildPayload() -> (body: [String: Any]?, errorKey: String?) {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines); let pr = prompt.trimmingCharacters(in: .whitespacesAndNewlines); if n.isEmpty { return (nil, "rtNameRequired") }; if pr.isEmpty { return (nil, "rtPromptRequired") }; let everyMinutes = mode == .interval ? (Int(every.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) : 0; let dailyAt = mode == .daily ? daily.trimmingCharacters(in: .whitespacesAndNewlines) : ""; let cronExpr = mode == .cron ? cron.trimmingCharacters(in: .whitespacesAndNewlines) : ""; let runAtVal = mode == .once ? runAt.trimmingCharacters(in: .whitespacesAndNewlines) : ""; let timezoneVal = mode.supportsTimezone ? timezone.trimmingCharacters(in: .whitespacesAndNewlines) : ""; let watchCmdVal = mode.supportsWatch ? watchCommand.trimmingCharacters(in: .whitespacesAndNewlines) : ""; if mode == .interval && everyMinutes <= 0 { return (nil, "rtEveryPositive") }
-        if mode == .daily && dailyAt.range(of: "^\\d{2}:\\d{2}$", options: .regularExpression) == nil { return (nil, "rtTimeFormatErr") }; if mode == .cron && cronExpr.isEmpty { return (nil, "rtCronRequired") }; if mode == .once && runAtVal.isEmpty { return (nil, "rtRunAtRequired") }; var watchTimeoutVal = 0
+        if mode == .daily && !Self.isASCIITimeHHMM(dailyAt) { return (nil, "rtTimeFormatErr") }; if mode == .cron && cronExpr.isEmpty { return (nil, "rtCronRequired") }; if mode == .once && runAtVal.isEmpty { return (nil, "rtRunAtRequired") }; var watchTimeoutVal = 0
         if !watchCmdVal.isEmpty {
             let rawTimeout = watchTimeoutSec.trimmingCharacters(in: .whitespacesAndNewlines)
             if !rawTimeout.isEmpty {
-                guard rawTimeout.range(of: "^\\d+$", options: .regularExpression) != nil,
+                guard Self.isAllASCIIDigits(rawTimeout),
                       let parsed = Int(rawTimeout),
                       (1...300).contains(parsed) else { return (nil, "rtWatchTimeoutRange") }
                 watchTimeoutVal = parsed

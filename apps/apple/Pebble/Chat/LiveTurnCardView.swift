@@ -75,12 +75,8 @@ struct LiveTurnCardView: View {
             || snap.secretBotIds.contains(botId)
     }
 
-    private func toolChips(for live: LiveTurn) -> [String] {
-        aggregateToolChips(steps: live.sortedSteps, fallbackTools: live.tools)
-    }
-
-    private func statusLabel(for live: LiveTurn) -> String {
-        let chips = toolChips(for: live)
+    private func statusLabel(for live: LiveTurn, preSortedSteps: [LiveTurnStep]) -> String {
+        let chips = aggregateToolChips(steps: preSortedSteps, fallbackTools: live.tools)
         let semantic = formatToolSummary(chips) { k, vars in hub.t(k, vars) }
         if !semantic.isEmpty { return semantic }
         if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }
@@ -107,8 +103,9 @@ struct LiveTurnCardView: View {
 
     var body: some View {
         if let live {
-            let label = statusLabel(for: live)
-            let timelineItems = buildLiveTimeline(for: live)
+            let sortedSteps = live.sortedSteps
+            let label = statusLabel(for: live, preSortedSteps: sortedSteps)
+            let timelineItems = buildLiveTimeline(for: live, preSortedSteps: sortedSteps)
             let expanded = isExpanded(for: live)
             let visibleItems = visibleLiveTimelineItems(from: timelineItems, expanded: expanded)
             let canToggle = !timelineItems.isEmpty

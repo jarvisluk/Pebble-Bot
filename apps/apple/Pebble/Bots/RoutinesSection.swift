@@ -59,7 +59,7 @@ struct RoutinesSection: View {
     }
     private func statusText(_ s: String?) -> String { switch s { case "ok": return hub.t("rtStatusOk"); case "silent": return hub.t("rtStatusSilent"); case "error": return hub.t("rtStatusError"); default: return "" } }
     private func row(_ rt: RoutineItem) -> some View {
-        let dailyAt = (rt.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let cronExpr = (rt.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let runAt = (rt.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let trig = [(rt.everyMinutes ?? 0) > 0 ? hub.t("rtEveryShort", ["n": rt.everyMinutes!]) : "", dailyAt.isEmpty ? "" : hub.t("rtDailyShort", ["time": dailyAt]), cronExpr.isEmpty ? "" : "Cron \(cronExpr)", runAt.isEmpty ? "" : hub.t("rtRunAtShort", ["time": runAt]), rt.webhookTrigger == true ? hub.t("rtWebhookTag") : ""].filter { !$0.isEmpty }.joined(separator: " · "); let running = rt.running ?? false; let nextStamp = (rt.enabled ?? false) ? formatShortTime(rt.nextRunAt) : ""; let lastRunStamp = nextStamp.isEmpty ? formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt) : ""; let timingText = !nextStamp.isEmpty
+        let dailyAt = (rt.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let cronExpr = (rt.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let runAt = (rt.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let trig = [(rt.everyMinutes ?? 0) > 0 ? hub.t("rtEveryShort", ["n": rt.everyMinutes!]) : "", dailyAt.isEmpty ? "" : hub.t("rtDailyShort", ["time": dailyAt]), cronExpr.isEmpty ? "" : "Cron \(cronExpr)", runAt.isEmpty ? "" : hub.t("rtRunAtShort", ["time": runAt]), rt.webhookTrigger == true ? hub.t("rtWebhookTag") : ""].filter { !$0.isEmpty }.joined(separator: " · "); let running = rt.running ?? false; let nextStamp = (rt.enabled ?? false) ? fastFormatShortTime(rt.nextRunAt) : ""; let lastRunStamp = nextStamp.isEmpty ? fastFormatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt) : ""; let timingText = !nextStamp.isEmpty
             ? hub.t("rtNextAt", ["time": nextStamp])
             : (!lastRunStamp.isEmpty ? hub.t("rtLastRun", ["time": lastRunStamp]) : "")
         let envLabel = (rt.envRefs ?? []).isEmpty ? "" : hub.t("envRefsCount", ["n": (rt.envRefs ?? []).count])
@@ -128,7 +128,7 @@ struct RoutineRunsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let ws = latestRoutine.watchState, !(ws.lastCheckedAt ?? "").isEmpty {
-                        let checked = formatStamp(ws.lastCheckedAt); let exitCode = ws.lastExitCode ?? 0
+                        let checked = fastFormatStamp(ws.lastCheckedAt); let exitCode = ws.lastExitCode ?? 0
                         HStack(spacing: 8) {
                             Text(hub.t("rtLastChecked", ["time": checked])).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2)
                             Spacer(minLength: 6)
@@ -143,7 +143,7 @@ struct RoutineRunsSheet: View {
     }
     private func triggerLabel(_ t: String?) -> String { switch (t ?? "").lowercased() { case "manual": return hub.t("rtTriggerManual"); case "webhook": return hub.t("rtTriggerWebhook"); default: return hub.t("rtTriggerSchedule") } }; private func statusBadge(_ s: String?) -> (text: String, bg: Color, fg: Color) { switch s { case "ok": return (hub.t("rtStatusOk"), p.sage, p.sageInk); case "silent": return (hub.t("rtStatusSilent"), p.s1, p.text2); case "error": return (hub.t("rtStatusError"), p.pink, p.pinkInk); default: return (s ?? "", p.s1, p.text2) } }
     private func runCard(_ run: RoutineRun) -> some View {
-        let badge = statusBadge(run.status); let stamp = formatStamp(run.startedAt ?? run.finishedAt); let dur = formatDurationMs(run.durationMs); let cost = (run.costUsd ?? 0) > 0 ? String(format: "$%.4f", run.costUsd!) : ""
+        let badge = statusBadge(run.status); let stamp = fastFormatStamp(run.startedAt ?? run.finishedAt); let dur = formatDurationMs(run.durationMs); let cost = (run.costUsd ?? 0) > 0 ? String(format: "$%.4f", run.costUsd!) : ""
         let meta = [triggerLabel(run.trigger), harnessDisplayLabel(run.harness, from: hub), run.model ?? "", dur, cost, stamp]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         let outText = (run.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let errText = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let canOpenTask = onSelectTask != nil && run.id.hasPrefix("tsk_")

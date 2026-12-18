@@ -14,7 +14,30 @@ struct CachedTimelineRow: Identifiable {
 struct HubTimelineCacheKey: Equatable { let count: Int; let firstId: String; let lastId: String; let lastBodyCount: Int; let lastRole: String; let lastToolsCount: Int; let updateSeq: Int; let showContextStats: Bool; let lang: String; let minuteBucket: Int64 }
 struct HubTimelineSnapshot {
     let key: HubTimelineCacheKey; let entries: [CachedTimelineEntry]; let rows: [CachedTimelineRow]; let stageTaskIds: Set<String>; let entryIdByMessageId: [String: String]; let latestTurnMsgId: String?
-    func rowsExcludingHeldAssistant(heldId: String?) -> (entries: [CachedTimelineEntry], rows: [CachedTimelineRow]) { guard let heldId, !heldId.isEmpty else { return (entries, rows) }; var filteredEntries: [CachedTimelineEntry] = []; filteredEntries.reserveCapacity(entries.count); var removed = false; for entry in entries { if case let .message(m) = entry, m.role == "assistant", m.id == heldId { removed = true; continue }; filteredEntries.append(entry) }; if !removed { return (entries, rows) }; return (filteredEntries, HubDerivedCacheStore.buildRows(from: filteredEntries)) }
+    func rowsExcludingHeldAssistant(heldId: String?) -> (entries: [CachedTimelineEntry], rows: [CachedTimelineRow]) {
+        guard let heldId, !heldId.isEmpty else { return (entries, rows) }
+        if !entryIdByMessageId.isEmpty && entryIdByMessageId[heldId] == nil { return (entries, rows) }
+        if rows.count == entries.count, case let .message(lastMsg) = entries.last, lastMsg.role == "assistant", lastMsg.id == heldId {
+            // Fast path: held assistant message is almost always the newest (tail) entry;
+            // removing it never alters timestamp/side grouping of any preceding row.
+            var hasEarlierDup = false
+            for i in 0..<(entries.count - 1) {
+                if case let .message(m) = entries[i], m.role == "assistant", m.id == heldId { hasEarlierDup = true; break }
+            }
+            if !hasEarlierDup {
+                return (Array(entries.dropLast()), Array(rows.dropLast()))
+            }
+        }
+        var filteredEntries: [CachedTimelineEntry] = []
+        filteredEntries.reserveCapacity(entries.count)
+        var removed = false
+        for entry in entries {
+            if case let .message(m) = entry, m.role == "assistant", m.id == heldId { removed = true; continue }
+            filteredEntries.append(entry)
+        }
+        if !removed { return (entries, rows) }
+        return (filteredEntries, HubDerivedCacheStore.buildRows(from: filteredEntries))
+    }
 }
 struct HubAttentionSnapshot { let revision: UInt64; let takeoverBotIds: Set<String>; let secretBotIds: Set<String>; let approvalBotIds: Set<String>; let questionBotIds: Set<String>; let allAttentionBotIds: Set<String>; let takeoverTargetIds: Set<String> }
 struct HubBotListCacheKey: Equatable { let botsRevision: UInt64; let lastRevision: UInt64; let layout: BotListLayoutState; let sortMode: BotSortMode; let query: String }

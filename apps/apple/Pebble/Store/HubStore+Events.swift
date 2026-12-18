@@ -61,23 +61,9 @@ extension HubStore {
         if let cur = liveTurns[botId] {
             let sameTurn = (cur.turnId == incoming.turnId) || incoming.turnId.isEmpty || cur.turnId.isEmpty
             if sameTurn {
-                var merged = cur; if !incoming.turnId.isEmpty { merged.turnId = incoming.turnId }; if let sid = incoming.sessionId, !sid.isEmpty { merged.sessionId = sid }; if let tn = incoming.turn { merged.turn = tn }; if let sa = incoming.startedAt, sa > 0 { merged.startedAt = sa }; var steps = cur.steps ?? []; var maxSeq = steps.last?.seq ?? 0; var indexBySeq: [Int: Int] = [:]; indexBySeq.reserveCapacity(steps.count + (incoming.steps?.count ?? 0))
-                for (idx, st) in steps.enumerated() {
-                    indexBySeq[st.seq] = idx; if st.seq > maxSeq { maxSeq = st.seq }
-                }
-                var needsSort = false
-                for rawStep in incoming.sortedSteps {
-                    var s = rawStep; if s.seq <= 0 { maxSeq += 1; s.seq = maxSeq }
-                    if let existingIdx = indexBySeq[s.seq] {
-                        if (steps[existingIdx].order ?? 0) <= 0, let inOrder = s.order, inOrder > 0 { steps[existingIdx].order = inOrder }
-                    } else {
-                        if let lastSeq = steps.last?.seq, s.seq < lastSeq { needsSort = true }; indexBySeq[s.seq] = steps.count; steps.append(s); if s.seq > maxSeq { maxSeq = s.seq }
-                    }
-                }
-                if needsSort {
-                    steps.sort { $0.seq < $1.seq }
-                }
-                if steps.count > 200 { steps = Array(steps.suffix(200)) }; merged.steps = steps.isEmpty ? nil : steps; let curToolTotal = cur.toolCount ?? countToolCalls(cur.tools); let inToolTotal = incoming.toolCount ?? countToolCalls(incoming.tools); let bestCount = max(curToolTotal, inToolTotal, steps.count); merged.toolCount = bestCount > 0 ? bestCount : nil; if countToolCalls(incoming.tools) >= countToolCalls(cur.tools), let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools } else if merged.tools == nil, let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools }; if let latestStepTool = steps.last?.tool, !latestStepTool.isEmpty { merged.lastTool = latestStepTool } else if let lt = incoming.lastTool, !lt.isEmpty { merged.lastTool = lt }; let curText = cur.text ?? ""; let inText = incoming.text ?? ""
+                var merged = cur; if !incoming.turnId.isEmpty { merged.turnId = incoming.turnId }; if let sid = incoming.sessionId, !sid.isEmpty { merged.sessionId = sid }; if let tn = incoming.turn { merged.turn = tn }; if let sa = incoming.startedAt, sa > 0 { merged.startedAt = sa }
+                let steps = mergeLiveTurnSteps(existing: cur.steps ?? [], incoming: incoming.sortedSteps)
+                merged.steps = steps.isEmpty ? nil : steps; let curToolTotal = cur.toolCount ?? countToolCalls(cur.tools); let inToolTotal = incoming.toolCount ?? countToolCalls(incoming.tools); let bestCount = max(curToolTotal, inToolTotal, steps.count); merged.toolCount = bestCount > 0 ? bestCount : nil; if countToolCalls(incoming.tools) >= countToolCalls(cur.tools), let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools } else if merged.tools == nil, let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools }; if let latestStepTool = steps.last?.tool, !latestStepTool.isEmpty { merged.lastTool = latestStepTool } else if let lt = incoming.lastTool, !lt.isEmpty { merged.lastTool = lt }; let curText = cur.text ?? ""; let inText = incoming.text ?? ""
                 if inText.isEmpty { merged.text = curText.isEmpty ? nil : curText } else if curText.isEmpty || isTextLongerOrEqual(inText, than: curText) { merged.text = inText } else { merged.text = curText }; mergeInterimState(into: &merged, from: incoming); setLiveTurn(botId, merged)
                 return
             } else { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId)); if (incoming.lastTool ?? "").isEmpty { setBotTool(botId, nil) } }
@@ -115,23 +101,7 @@ extension HubStore {
             }
         }
         if let inSegments = incoming.segments, !inSegments.isEmpty {
-            var existing = target.segments ?? []
-            var bySeqIdx: [Int: Int] = [:]
-            bySeqIdx.reserveCapacity(existing.count + inSegments.count)
-            for (i, seg) in existing.enumerated() { bySeqIdx[seg.seq] = i }
-            var needsSort = false
-            for var seg in inSegments where !seg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                if let idx = bySeqIdx[seg.seq] {
-                    if (seg.order ?? 0) <= 0, let existingOrder = existing[idx].order, existingOrder > 0 { seg.order = existingOrder }
-                    existing[idx] = seg
-                } else {
-                    if let lastSeq = existing.last?.seq, seg.seq < lastSeq { needsSort = true }
-                    bySeqIdx[seg.seq] = existing.count
-                    existing.append(seg)
-                }
-            }
-            if needsSort { existing.sort { $0.seq < $1.seq } }
-            if existing.count > 40 { existing = Array(existing.suffix(40)) }
+            let existing = mergeLiveTurnSegments(existing: target.segments ?? [], incoming: inSegments)
             target.segments = existing.isEmpty ? nil : existing
         }
         if let inPlan = incoming.plan, inPlan.total > 0 { target.plan = inPlan }
@@ -142,9 +112,10 @@ extension HubStore {
         if !msg.id.isEmpty {
             for i in stride(from: list.count - 1, through: 0, by: -1) where list[i].id == msg.id { return }
         }
+        let inMs = fastEpochMs(msg.createdAt)
         if msg.role == "context_rotation", let sid = msg.sessionId, !sid.isEmpty, (msg.turn ?? 0) == 0,
            let insertAt = list.firstIndex(where: { $0.sessionId == sid && $0.role != "context_rotation" }) { list.insert(msg, at: insertAt) } else if let tail = list.last,
-                  let inMs = fastEpochMs(msg.createdAt),
+                  let inMs,
                   let tailMs = fastEpochMs(tail.createdAt),
                   inMs < tailMs {
             var idx = list.count
@@ -159,7 +130,7 @@ extension HubStore {
             let existingLastIsNewer: Bool = {
                 guard let cur = last[botId],
                       let curMs = fastEpochMs(cur.createdAt),
-                      let inMs = fastEpochMs(msg.createdAt) else { return false }
+                      let inMs else { return false }
                 return curMs > inMs
             }()
             if !existingLastIsNewer {

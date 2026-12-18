@@ -64,7 +64,6 @@ private final class InlineCacheKey: NSObject {
     }
 }
 private let inlineCache: NSCache<InlineCacheKey, InlineAttrBox> = { let c = NSCache<InlineCacheKey, InlineAttrBox>(); c.countLimit = 4096; return c }()
-private let rxSafeAnchor = MarkdownText.compileRegex("^<a\\s+[^>]*href\\s*=\\s*(?:\"([^\">]+)\"|'([^'>]+)')[^>]*>([\\s\\S]*?)</a>", options: [.caseInsensitive])
 private let safeInlineTags = Set(["sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark"])
 private let bareURLPrecedingChars: Set<Character> = Set("([:：，。、；！？（「『【《") // i18n:allow-cjk
 private let inlineEscapableChars: Set<Character> = Set("\\`*_{}[]()#+-.!|>~$")
@@ -130,13 +129,49 @@ extension MarkdownText {
         return false
     }
     private static func findClosingHTMLTag(_ chars: [Character], from start: Int, tagBytes: [UInt8]) -> (closeStart: Int, closeEnd: Int)? { let n = chars.count; let tagLen = tagBytes.count; var j = start; let limit = n - (tagLen + 3); while j <= limit { if chars[j] == "<", chars[j + 1] == "/", chars[j + 2 + tagLen] == ">" { var matched = true; for k in 0..<tagLen { if asciiLower(chars[j + 2 + k]) != tagBytes[k] { matched = false; break } }; if matched { return (j, j + tagLen + 3) } }; j += 1 }; return nil }
-    private static func matchSafeAnchor(_ src: String) -> (href: String, inner: String, length: Int)? {
-        let ns = src as NSString
-        guard let m = rxSafeAnchor.firstMatch(in: src, options: [.anchored], range: NSRange(location: 0, length: ns.length)),
-              m.numberOfRanges >= 4 else { return nil }
-        let href: String
-        if m.range(at: 1).location != NSNotFound { href = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines) } else if m.range(at: 2).location != NSNotFound { href = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines) } else { return nil }
-        let inner = ns.substring(with: m.range(at: 3)); let full = ns.substring(with: m.range); return (href, inner, full.count)
+    private static let hrefAttrBytes: [UInt8] = [104, 114, 101, 102] // "href"
+    static func extractSafeAnchorHref(in chars: [Character], from start: Int, gtIdx: Int) -> String? {
+        var p = start
+        while p + 5 < gtIdx {
+            if asciiLower(chars[p]) == 104, // h
+               asciiLower(chars[p + 1]) == 114, // r
+               asciiLower(chars[p + 2]) == 101, // e
+               asciiLower(chars[p + 3]) == 102 { // f
+                var q = p + 4
+                while q < gtIdx && chars[q].isWhitespace { q += 1 }
+                if q < gtIdx && chars[q] == "=" {
+                    q += 1
+                    while q < gtIdx && chars[q].isWhitespace { q += 1 }
+                    if q < gtIdx && (chars[q] == "\"" || chars[q] == "'") {
+                        let quote = chars[q]
+                        let valStart = q + 1
+                        var valEnd = valStart
+                        while valEnd < gtIdx && chars[valEnd] != quote { valEnd += 1 }
+                        if valEnd < gtIdx && valEnd > valStart {
+                            var s = valStart
+                            var e = valEnd
+                            while s < e && chars[s].isWhitespace { s += 1 }
+                            while e > s && chars[e - 1].isWhitespace { e -= 1 }
+                            return s < e ? String(chars[s..<e]) : ""
+                        }
+                    }
+                }
+            }
+            p += 1
+        }
+        return nil
+    }
+    static func matchSafeAnchor(_ src: String) -> (href: String, inner: String, length: Int)? {
+        let chars = Array(src)
+        let n = chars.count
+        guard n >= 11, chars[0] == "<", asciiLower(chars[1]) == 97, chars[2].isWhitespace else { return nil }
+        var gtIdx: Int? = nil
+        var j = 3
+        while j < n { if chars[j] == ">" { gtIdx = j; break }; j += 1 }
+        guard let gt = gtIdx,
+              let href = extractSafeAnchorHref(in: chars, from: 3, gtIdx: gt),
+              let (closeStart, closeEnd) = findClosingHTMLTag(chars, from: gt + 1, tagBytes: [97]) else { return nil }
+        return (href, String(chars[(gt + 1)..<closeStart]), closeEnd)
     }
     private static func resolvedLinkURL(_ rawHref: String) -> URL? { switch WorkspaceLinkResolver.classifyHref(rawHref, allowMailto: true) { case .external: return WorkspaceLinkResolver.makeExternalURL(rawHref); case .file: return WorkspaceLinkResolver.makeInternalFileURL(rawHref); case .unsafe: return nil } }
     private static func hasNoInlineSyntax(_ src: String) -> Bool {
@@ -223,7 +258,8 @@ extension MarkdownText {
                     while tagEnd < gtIdx, isASCIILetter(chars[tagEnd]) { tagEnd += 1 }
                     let tagName = String(chars[(i + 1)..<tagEnd]).lowercased()
                     if tagName == "a", tagEnd < gtIdx, chars[tagEnd].isWhitespace,
-                       let (_, closeEnd) = findClosingHTMLTag(chars, from: gtIdx + 1, tagBytes: [97]) { let candidate = String(chars[i..<closeEnd]); if let anchor = matchSafeAnchor(candidate) { flushPlain(); if let url = resolvedLinkURL(anchor.href) { var linkAttr = buildInlineAttributed(anchor.inner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache); for run in linkAttr.runs { linkAttr[run.range].link = url; linkAttr[run.range].foregroundColor = palette.accent; linkAttr[run.range].underlineStyle = .single }; result.append(linkAttr) } else { result.append(buildInlineAttributed(anchor.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)) }; i += anchor.length; continue } } else if tagEnd == gtIdx, safeInlineTags.contains(tagName),
+                       let (closeStart, closeEnd) = findClosingHTMLTag(chars, from: gtIdx + 1, tagBytes: [97]),
+                       let anchorHref = extractSafeAnchorHref(in: chars, from: tagEnd + 1, gtIdx: gtIdx) { let anchorInner = String(chars[(gtIdx + 1)..<closeStart]); flushPlain(); if let url = resolvedLinkURL(anchorHref) { var linkAttr = buildInlineAttributed(anchorInner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache); for run in linkAttr.runs { linkAttr[run.range].link = url; linkAttr[run.range].foregroundColor = palette.accent; linkAttr[run.range].underlineStyle = .single }; result.append(linkAttr) } else { result.append(buildInlineAttributed(anchorInner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)) }; i = closeEnd; continue } else if tagEnd == gtIdx, safeInlineTags.contains(tagName),
                               let (closeStart, closeEnd) = findClosingHTMLTag(chars, from: gtIdx + 1, tagBytes: Array(tagName.utf8)) {
                         let inner = String(chars[(gtIdx + 1)..<closeStart])
                         flushPlain()
@@ -254,7 +290,7 @@ extension MarkdownText {
                     let scan = findSingleCharWithLineStop(chars, from: i + 2, target: "]")
                     if let closeB = scan.found {
                         if closeB + 1 < n, chars[closeB + 1] == "(",
-                           let closeP = findMatchingParen(chars, openIdx: closeB + 1) { let alt = String(chars[(i + 2)..<closeB]).trimmingCharacters(in: .whitespaces); let rawTarget = String(chars[(closeB + 2)..<closeP]).trimmingCharacters(in: .whitespaces); let urlStr = rawTarget.components(separatedBy: .whitespaces).first ?? ""; flushPlain(); let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt]); var imgAttr = AttributedString(label); if let url = URL(string: urlStr), urlStr.lowercased().hasPrefix("http://") || urlStr.lowercased().hasPrefix("https://") { imgAttr.link = url; imgAttr.foregroundColor = palette.accent; imgAttr.underlineStyle = .single } else { imgAttr.foregroundColor = palette.text2; imgAttr.backgroundColor = palette.s1 }; result.append(imgAttr); i = closeP + 1; continue }
+                           let closeP = findMatchingParen(chars, openIdx: closeB + 1) { var altStart = i + 2; var altEnd = closeB; while altStart < altEnd && chars[altStart].isWhitespace { altStart += 1 }; while altEnd > altStart && chars[altEnd - 1].isWhitespace { altEnd -= 1 }; let alt = altStart < altEnd ? String(chars[altStart..<altEnd]) : ""; var urlStart = closeB + 2; while urlStart < closeP && chars[urlStart].isWhitespace { urlStart += 1 }; var urlEnd = urlStart; while urlEnd < closeP && !chars[urlEnd].isWhitespace { urlEnd += 1 }; let urlStr = urlStart < urlEnd ? String(chars[urlStart..<urlEnd]) : ""; flushPlain(); let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt]); var imgAttr = AttributedString(label); if let url = URL(string: urlStr), WorkspaceLinkResolver.classifyHref(urlStr, allowMailto: false) == .external { imgAttr.link = url; imgAttr.foregroundColor = palette.accent; imgAttr.underlineStyle = .single } else { imgAttr.foregroundColor = palette.text2; imgAttr.backgroundColor = palette.s1 }; result.append(imgAttr); i = closeP + 1; continue }
                     } else {
                         noCloseBracketBefore = scan.stoppedAt
                     }

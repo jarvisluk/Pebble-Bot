@@ -70,9 +70,9 @@ struct BotInfoSidebarView: View {
     }
 
     private func routineTimingSummary(_ rt: RoutineItem) -> String {
-        let lastStamp = formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt)
+        let lastStamp = fastFormatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt)
         if !lastStamp.isEmpty { return hub.t("rtLastRun", ["time": lastStamp]) }
-        let nextStamp = (rt.enabled ?? false) ? formatShortTime(rt.nextRunAt) : ""
+        let nextStamp = (rt.enabled ?? false) ? fastFormatShortTime(rt.nextRunAt) : ""
         if !nextStamp.isEmpty { return hub.t("rtNextAt", ["time": nextStamp]) }
         return ""
     }

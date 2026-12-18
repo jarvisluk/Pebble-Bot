@@ -95,7 +95,7 @@ extension SettingsContextTab {
         }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
     }
     @ViewBuilder private func recentRotationRow(_ rot: ContextRotationRecord) -> some View {
-        let botName = hub.bot(for: rot.botId)?.displayName ?? rot.botId; let saved = rot.effectiveSavedTokens; let timeStr = formatShortTime(rot.createdAt)
+        let botName = hub.bot(for: rot.botId)?.displayName ?? rot.botId; let saved = rot.effectiveSavedTokens; let timeStr = fastFormatShortTime(rot.createdAt)
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 6) {
                 Text(botName.isEmpty ? rot.id : botName).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)

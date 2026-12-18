@@ -101,15 +101,21 @@ struct StageTaskView: View {
         flushSteps(); if !hasAssistantMsg, let out = t.output?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty { items.append(.assistant(id: "out_\(t.id)", text: out, media: [], createdAt: t.finishedAt ?? t.startedAt)) }; return items
     }
     private func visibleStampTexts(items: [StreamItem], startIdx: Int) -> [String?] {
-        guard startIdx < items.count else { return [] }; var prevDate: Date? = nil
+        guard startIdx < items.count else { return [] }
+        var prevMs: Int64? = nil
         if startIdx > 0 {
             for i in stride(from: startIdx - 1, through: 0, by: -1) {
-                if let iso = items[i].createdAt, let d = parseISO(iso) { prevDate = d; break }
+                if let iso = items[i].createdAt, let ms = fastEpochMs(iso) { prevMs = ms; break }
             }
         }
-        var stamps: [String?] = []; stamps.reserveCapacity(items.count - startIdx)
+        var stamps: [String?] = []
+        stamps.reserveCapacity(items.count - startIdx)
         for idx in startIdx..<items.count {
-            guard let curISO = items[idx].createdAt, let curDate = parseISO(curISO) else { stamps.append(nil); continue }; let show: Bool; if idx == 0 || prevDate == nil { show = true } else if let prevDate { show = curDate.timeIntervalSince(prevDate) > 300 } else { show = false }; prevDate = curDate; if show { let lbl = fastFormatStamp(curISO); stamps.append(lbl.isEmpty ? nil : lbl) } else { stamps.append(nil) }
+            guard let curISO = items[idx].createdAt, let curMs = fastEpochMs(curISO) else { stamps.append(nil); continue }
+            let show: Bool
+            if idx == 0 || prevMs == nil { show = true } else if let prevMs { show = (curMs - prevMs) > 300_000 } else { show = false }
+            prevMs = curMs
+            if show { let lbl = fastFormatStamp(curISO); stamps.append(lbl.isEmpty ? nil : lbl) } else { stamps.append(nil) }
         }
         return stamps
     }
@@ -127,7 +133,7 @@ struct StageTaskView: View {
                         }
                     }
                     if let t {
-                        let routing = taskRoutingDisplay(for: t.placement, nodes: hub.nodes, hub: hub); let dev = taskDeviceLabel(t.deviceId, nodes: hub.nodes)
+                        let routing = taskRoutingDisplay(for: t.placement, nodes: hub.nodes, hub: hub); let dev = taskDeviceLabel(t.deviceId, hub: hub)
                         let subtitle = !liveTool.isEmpty
                             ? hub.t("taskRunningTool", ["tool": liveTool])
                             : [t.role ?? taskKindText(t.kind, hub: hub), t.model ?? t.harness, routing?.isSplit == true ? nil : dev]

@@ -8,20 +8,20 @@ enum ProjectSheetRoute: Identifiable {
         var opts: [(String, String)] = []
         var seen: Set<String> = []
         let selfId = (hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let sortedNodes = hub.nodes.sorted { a, b in
-            let ao = a.connected ?? false; let bo = b.connected ?? false
-            if ao != bo { return ao }
-            let an = (a.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let bn = (b.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return (an.isEmpty ? a.id : an).localizedCaseInsensitiveCompare(bn.isEmpty ? b.id : bn) == .orderedAscending
-        }
-        for node in sortedNodes {
-            guard seen.insert(node.id).inserted else { continue }
+        var keyed: [(node: NodeInfo, online: Bool, baseName: String)] = []
+        keyed.reserveCapacity(hub.nodes.count)
+        for node in hub.nodes {
             let raw = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let base = raw.isEmpty ? node.id : raw
-            let online = node.connected ?? false
-            let label = online ? base : "\(base) (\(hub.t("offline")))"
-            opts.append((node.id, label))
+            keyed.append((node, node.connected ?? false, raw.isEmpty ? node.id : raw))
+        }
+        keyed.sort { a, b in
+            if a.online != b.online { return a.online }
+            return a.baseName.localizedCaseInsensitiveCompare(b.baseName) == .orderedAscending
+        }
+        for item in keyed {
+            guard seen.insert(item.node.id).inserted else { continue }
+            let label = item.online ? item.baseName : "\(item.baseName) (\(hub.t("offline")))"
+            opts.append((item.node.id, label))
         }
         if !selfId.isEmpty && !seen.contains(selfId) {
             let selfName = hub.selfDeviceDisplayName
@@ -41,7 +41,7 @@ enum ProjectSheetRoute: Identifiable {
             let selfName = hub.selfDeviceDisplayName
             if !selfName.isEmpty { return selfName }
         }
-        if let node = hub.nodes.first(where: { $0.id == clean }) {
+        if let node = hub.node(for: clean) {
             let name = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty { return name }
         }
@@ -104,7 +104,7 @@ struct SettingsProjectsTab: View {
         }
     }
     private func projectListRow(_ item: ProjectItem) -> some View {
-        let statusObj = hub.projectStatus(for: item.id); let isSyncing = hub.projectsSyncingIds.contains(item.id); let statusKey = isSyncing ? "busy" : item.overallStatus(mirrorOverride: statusObj); let colors = ProjectUI.statusColors(statusKey, palette: p); let hasDirty = item.mountList.contains { $0.dirty == true }; let syncText: String = { if let ts = item.lastSyncAt, !ts.isEmpty { let formatted = formatStamp(ts); return hub.t("projectLastSynced", ["time": formatted.isEmpty ? ts : formatted]) }; return hub.t("projectNeverSynced") }(); let metaLine = "\(hub.t("projectMountsCount", ["n": item.mountList.count])) · \(syncText)"
+        let statusObj = hub.projectStatus(for: item.id); let isSyncing = hub.projectsSyncingIds.contains(item.id); let statusKey = isSyncing ? "busy" : item.overallStatus(mirrorOverride: statusObj); let colors = ProjectUI.statusColors(statusKey, palette: p); let hasDirty = item.mountList.contains { $0.dirty == true }; let syncText: String = { if let ts = item.lastSyncAt, !ts.isEmpty { let formatted = fastFormatStamp(ts); return hub.t("projectLastSynced", ["time": formatted.isEmpty ? ts : formatted]) }; return hub.t("projectNeverSynced") }(); let metaLine = "\(hub.t("projectMountsCount", ["n": item.mountList.count])) · \(syncText)"
         return HStack(alignment: .center, spacing: 8) {
             Button { error = ""; saved = ""; selectedProjectId = item.id } label: { VStack(alignment: .leading, spacing: 4) { HStack(spacing: 6) { Text(item.config.displayName).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true) }; HStack(spacing: 5) { StatusIndicator(text: isSyncing ? hub.t("projectSyncing") : ProjectUI.statusLabel(statusKey, hub: hub), color: colors.fg); Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute); Text(metaLine).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1); if hasDirty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute); Text(hub.t("projectBadgeDirty")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.busyInk).lineLimit(1).fixedSize(horizontal: true, vertical: false) } } }.padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12)).padding(.leading, -10).padding(.vertical, -2)
             Button { Task { await runSync(item: item, direction: "both", fetchUpstream: item.config.hasUpstream) } } label: { HubLoadingLabel(loading: isSyncing) { if compact { Image(systemName: "arrow.triangle.2.circlepath") } else { Text(hub.t("projectSyncNow")) } } }.buttonStyle(.bordered)
