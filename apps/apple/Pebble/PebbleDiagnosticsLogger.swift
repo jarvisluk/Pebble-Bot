@@ -219,7 +219,7 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
 // MARK: - Persistent Disk Writer (owned exclusively by diskQueue)
 
 internal final class DiagDiskWriter: @unchecked Sendable {
-    private let encoder = JSONEncoder()
+    private var scratchLine = Data(capacity: 512)
     private var handle: FileHandle?
     private var openPath: String?
     private var currentSize: Int = 0
@@ -241,9 +241,128 @@ internal final class DiagDiskWriter: @unchecked Sendable {
         try? FileManager.default.removeItem(at: url)
     }
 
+    /// Zero-`JSONEncoder` UTF-8 JSONL serializer for `DiagLogEntry`, reusing `out` buffer capacity.
+    internal static func encodeEntryLine(_ entry: DiagLogEntry, into out: inout Data) {
+        out.removeAll(keepingCapacity: true)
+        out.append(contentsOf: #"{"seq":"#.utf8)
+        appendUInt64ASCII(entry.seq, to: &out)
+        out.append(contentsOf: #","ts":"#.utf8)
+        appendInt64ASCII(entry.ts, to: &out)
+        out.append(contentsOf: #","level":""#.utf8)
+        appendEscapedJSONString(entry.level, to: &out)
+        out.append(contentsOf: #"","source":""#.utf8)
+        appendEscapedJSONString(entry.source, to: &out)
+        out.append(0x22)
+        if let sourceId = entry.sourceId {
+            out.append(contentsOf: #","sourceId":""#.utf8)
+            appendEscapedJSONString(sourceId, to: &out)
+            out.append(0x22)
+        }
+        if let sourceName = entry.sourceName {
+            out.append(contentsOf: #","sourceName":""#.utf8)
+            appendEscapedJSONString(sourceName, to: &out)
+            out.append(0x22)
+        }
+        out.append(contentsOf: #","category":""#.utf8)
+        appendEscapedJSONString(entry.category, to: &out)
+        out.append(contentsOf: #"","message":""#.utf8)
+        appendEscapedJSONString(entry.message, to: &out)
+        out.append(0x22)
+        if let fields = entry.fields {
+            out.append(contentsOf: #","fields":{"#.utf8)
+            var first = true
+            for (k, v) in fields {
+                if !first { out.append(0x2C) }
+                first = false
+                out.append(0x22)
+                appendEscapedJSONString(k, to: &out)
+                out.append(contentsOf: #"":""#.utf8)
+                appendEscapedJSONString(v, to: &out)
+                out.append(0x22)
+            }
+            out.append(0x7D)
+        }
+        out.append(0x7D)
+        out.append(0x0A)
+    }
+
+    @inline(__always)
+    private static func appendUInt64ASCII(_ value: UInt64, to out: inout Data) {
+        if value < 10 {
+            out.append(UInt8(0x30 + value))
+            return
+        }
+        var buf: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                  UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                  UInt8, UInt8, UInt8, UInt8) = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+        withUnsafeMutableBytes(of: &buf) { raw in
+            var idx = 20
+            var n = value
+            while n > 0 {
+                idx &-= 1
+                raw[idx] = UInt8(0x30 &+ (n % 10))
+                n /= 10
+            }
+            out.append(raw.baseAddress!.assumingMemoryBound(to: UInt8.self).advanced(by: idx), count: 20 - idx)
+        }
+    }
+
+    @inline(__always)
+    private static func appendInt64ASCII(_ value: Int64, to out: inout Data) {
+        if value < 0 {
+            out.append(0x2D) // '-'
+            appendUInt64ASCII(value.magnitude, to: &out)
+        } else {
+            appendUInt64ASCII(UInt64(value), to: &out)
+        }
+    }
+
+    private static let hexDigits: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                                   UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+        0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66
+    )
+
+    @inline(__always)
+    private static func hexByte(_ nibble: UInt8) -> UInt8 {
+        withUnsafeBytes(of: hexDigits) { $0[Int(nibble & 0x0F)] }
+    }
+
+    private static func appendEscapedJSONString(_ value: String, to out: inout Data) {
+        let utf8 = value.utf8
+        if utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x22 && $0 != 0x5C }) {
+            out.append(contentsOf: utf8)
+            return
+        }
+        for b in utf8 {
+            switch b {
+            case 0x22:
+                out.append(0x5C); out.append(0x22)
+            case 0x5C:
+                out.append(0x5C); out.append(0x5C)
+            case 0x08:
+                out.append(0x5C); out.append(0x62)
+            case 0x0C:
+                out.append(0x5C); out.append(0x66)
+            case 0x0A:
+                out.append(0x5C); out.append(0x6E)
+            case 0x0D:
+                out.append(0x5C); out.append(0x72)
+            case 0x09:
+                out.append(0x5C); out.append(0x74)
+            case 0x00..<0x20:
+                out.append(0x5C); out.append(0x75); out.append(0x30); out.append(0x30)
+                out.append(hexByte(b >> 4))
+                out.append(hexByte(b & 0x0F))
+            default:
+                out.append(b)
+            }
+        }
+    }
+
     func append(_ entry: DiagLogEntry, to url: URL, maxBytes: Int, trimBytes: Int) {
-        guard var line = try? encoder.encode(entry) else { return }
-        line.append(0x0A)
+        Self.encodeEntryLine(entry, into: &scratchLine)
+        let line = scratchLine
         let path = url.path
 
         if handle == nil || openPath != path {

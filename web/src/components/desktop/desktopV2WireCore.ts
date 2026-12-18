@@ -150,6 +150,28 @@ const utf8DecoderFatal = new TextDecoder('utf-8', { fatal: true });
 const utf8Encoder = new TextEncoder();
 const EMPTY_U8 = new Uint8Array(0);
 
+const asciiCodeScratch: number[] = [];
+
+/**
+ * Fast-path ASCII decoder for short codec strings (e.g. "avc1.640028", "hvc1.1.6.L120.90").
+ * Avoids `Uint8Array.subarray()` + `TextDecoder` C++ bridge when all bytes are < 0x80.
+ * Returns null if any non-ASCII byte is encountered so callers fall back to `TextDecoder`.
+ */
+function decodeAsciiFast(bytes: Uint8Array, start: number, len: number): string | null {
+  if (len <= 64) {
+    let hi = 0;
+    for (let i = 0; i < len; i++) {
+      const b = bytes[start + i];
+      hi |= b;
+      asciiCodeScratch[i] = b;
+    }
+    if (hi >= 0x80) return null;
+    asciiCodeScratch.length = len;
+    return String.fromCharCode(...asciiCodeScratch);
+  }
+  return null;
+}
+
 function toUint8Array(input: ArrayBuffer | Uint8Array): Uint8Array {
   return input instanceof Uint8Array ? input : new Uint8Array(input);
 }
@@ -241,9 +263,9 @@ export function parseV2CodecConfigView(
     return null;
   }
 
-  const codecStr = utf8DecoderLenient.decode(
-    payload.subarray(off, off + codecStrLen)
-  );
+  const codecStr =
+    decodeAsciiFast(payload, off, codecStrLen) ??
+    utf8DecoderLenient.decode(payload.subarray(off, off + codecStrLen));
   off += codecStrLen;
 
   const descLen = (payload[off] << 8) | payload[off + 1];
@@ -342,17 +364,6 @@ export function parseDesktopV2Header(
       `v2 msgType 0x${msgType.toString(16).padStart(2, '0')} incompatible with codec 0x${codec.toString(16).padStart(2, '0')}`
     );
   }
-  const flags = bytes[3];
-  const streamEpoch = (bytes[4] << 8) | bytes[5];
-  const reserved = (bytes[6] << 8) | bytes[7];
-  const ptsHi =
-    ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
-  const ptsLo =
-    ((bytes[12] << 24) | (bytes[13] << 16) | (bytes[14] << 8) | bytes[15]) >>> 0;
-  const ptsUsBigInt = (BigInt(ptsHi) << 32n) | BigInt(ptsLo);
-  const ptsUs = ptsHi * 4294967296 + ptsLo;
-  const seq =
-    ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
   const payloadLen =
     ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
   const width = (bytes[24] << 8) | bytes[25];
@@ -363,13 +374,6 @@ export function parseDesktopV2Header(
       `v2 frame dimensions must be > 0 (got ${width}x${height})`
     );
   }
-  const logicalW = (bytes[28] << 8) | bytes[29];
-  const logicalH = (bytes[30] << 8) | bytes[31];
-  const rawLX = (bytes[32] << 8) | bytes[33];
-  const logicalX = rawLX >= 0x8000 ? rawLX - 0x10000 : rawLX;
-  const rawLY = (bytes[34] << 8) | bytes[35];
-  const logicalY = rawLY >= 0x8000 ? rawLY - 0x10000 : rawLY;
-
   if (validateTotalLength) {
     const expected = DESKTOP_V2_HEADER_SIZE + payloadLen;
     if (bytes.byteLength < expected) {
@@ -385,6 +389,23 @@ export function parseDesktopV2Header(
       );
     }
   }
+  const flags = bytes[3];
+  const streamEpoch = (bytes[4] << 8) | bytes[5];
+  const reserved = (bytes[6] << 8) | bytes[7];
+  const ptsHi =
+    ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
+  const ptsLo =
+    ((bytes[12] << 24) | (bytes[13] << 16) | (bytes[14] << 8) | bytes[15]) >>> 0;
+  const ptsUsBigInt = (BigInt(ptsHi) << 32n) | BigInt(ptsLo);
+  const ptsUs = ptsHi * 4294967296 + ptsLo;
+  const seq =
+    ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const logicalW = (bytes[28] << 8) | bytes[29];
+  const logicalH = (bytes[30] << 8) | bytes[31];
+  const rawLX = (bytes[32] << 8) | bytes[33];
+  const logicalX = rawLX >= 0x8000 ? rawLX - 0x10000 : rawLX;
+  const rawLY = (bytes[34] << 8) | bytes[35];
+  const logicalY = rawLY >= 0x8000 ? rawLY - 0x10000 : rawLY;
   return {
     ver,
     msgType,
@@ -442,16 +463,18 @@ export function parseDesktopV2CodecConfig(
       'invalid or truncated codecStr'
     );
   }
-  let codecStr: string;
-  try {
-    codecStr = utf8DecoderFatal.decode(
-      bytes.subarray(off, off + codecStrLen)
-    );
-  } catch {
-    throw new DesktopV2ProtocolError(
-      'invalid_codec_str',
-      'codecStr is not valid UTF-8'
-    );
+  let codecStr = decodeAsciiFast(bytes, off, codecStrLen);
+  if (codecStr === null) {
+    try {
+      codecStr = utf8DecoderFatal.decode(
+        bytes.subarray(off, off + codecStrLen)
+      );
+    } catch {
+      throw new DesktopV2ProtocolError(
+        'invalid_codec_str',
+        'codecStr is not valid UTF-8'
+      );
+    }
   }
   off += codecStrLen;
   if (off + 2 > totalLen) {

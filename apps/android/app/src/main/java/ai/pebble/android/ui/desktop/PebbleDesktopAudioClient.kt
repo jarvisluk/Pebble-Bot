@@ -396,7 +396,9 @@ class PebbleDesktopAudioClient(
         }
         val payloadLen = totalLen - PebbleDesktopAudioProtocol.HEADER_SIZE
         if (payloadLen <= 0 || payloadLen % (2 * channels) != 0) return false
-        configure(sampleRate, channels)
+        if (sampleRate != sampleRateHz || channels != channelCount) {
+            configure(sampleRate, channels)
+        }
         if (!running.get()) {
             start()
         }

@@ -25,52 +25,77 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
+private fun hexNibble(ch: Char): Int = when (ch) {
+    in '0'..'9' -> ch - '0'
+    in 'a'..'f' -> ch - 'a' + 10
+    in 'A'..'F' -> ch - 'A' + 10
+    else -> -1
+}
+
+private fun parseHexRgb24(hex: String): Int {
+    var start = 0
+    var end = hex.length
+    while (start < end && hex[start] <= ' ') start++
+    while (end > start && hex[end - 1] <= ' ') end--
+    if (start < end && hex[start] == '#') start++
+    val len = end - start
+    if (len == 3) {
+        val r = hexNibble(hex[start])
+        val g = hexNibble(hex[start + 1])
+        val b = hexNibble(hex[start + 2])
+        if (r < 0 || g < 0 || b < 0) return 0
+        return ((r * 17) shl 16) or ((g * 17) shl 8) or (b * 17)
+    }
+    var acc = 0
+    for (i in start until end) {
+        val d = hexNibble(hex[i])
+        if (d < 0) return 0
+        acc = (acc shl 4) or d
+    }
+    return acc and 0xFFFFFF
+}
+
 fun parseRgb(hex: String): Triple<Double, Double, Double> {
-    var s = hex.trim().removePrefix("#")
-    if (s.length == 3) s = s.map { "$it$it" }.joinToString("")
-    val v = s.toLongOrNull(16) ?: 0L
+    val v = parseHexRgb24(hex)
     return Triple(
-        ((v shr 16) and 0xff).toDouble(),
-        ((v shr 8) and 0xff).toDouble(),
-        (v and 0xff).toDouble(),
+        ((v ushr 16) and 0xFF).toDouble(),
+        ((v ushr 8) and 0xFF).toDouble(),
+        (v and 0xFF).toDouble(),
     )
 }
 
-fun colorFromHex(hex: String): Color {
-    val (r, g, b) = parseRgb(hex)
-    return Color(red = (r / 255.0).toFloat(), green = (g / 255.0).toFloat(), blue = (b / 255.0).toFloat(), alpha = 1f)
-}
+fun colorFromHex(hex: String): Color = Color(0xFF000000L or parseHexRgb24(hex).toLong())
 
 object PebbleDarkColors {
-    val page: Color = colorFromHex("#000000")
-    val card: Color = colorFromHex("#171717")
-    val formCard: Color = colorFromHex("#1c1c1e")
-    val s1: Color = colorFromHex("#232323")
-    val s2: Color = colorFromHex("#303030")
-    val s3: Color = colorFromHex("#404040")
-    val text: Color = colorFromHex("#f3f1ee")
-    val text2: Color = colorFromHex("#ccc7c1")
-    val mute: Color = colorFromHex("#948e88")
-    val accent: Color = colorFromHex("#f3f1ee")
-    val onAccent: Color = colorFromHex("#171717")
-    val accentSoft: Color = colorFromHex("#2a2a2a")
-    val sel: Color = colorFromHex("#262626")
-    val pink: Color = colorFromHex("#2c1616")
-    val pinkInk: Color = colorFromHex("#ff6961")
-    val lilac: Color = colorFromHex("#24203a")
-    val lilacInk: Color = colorFromHex("#b7aaf5")
-    val sage: Color = colorFromHex("#14261c")
-    val sageInk: Color = colorFromHex("#30d158")
-    val busy: Color = colorFromHex("#ff9f0a")
-    val busyInk: Color = colorFromHex("#ff9f0a")
-    val danger: Color = colorFromHex("#ff453a")
-    val eye: Color = colorFromHex("#1c1917")
-    val stage: Color = colorFromHex("#050505")
-    val stagePill: Color = colorFromHex("#232323")
-    val stageText: Color = colorFromHex("#f3f1ee")
-    val stageMute: Color = colorFromHex("#9b958f")
-    val stageDangerBg: Color = colorFromHex("#2c1616")
-    val stageDangerInk: Color = colorFromHex("#ff6961")
+    val page: Color = Color(0xFF000000)
+    val card: Color = Color(0xFF171717)
+    val formCard: Color = Color(0xFF1C1C1E)
+    val s1: Color = Color(0xFF232323)
+    val s2: Color = Color(0xFF303030)
+    val s3: Color = Color(0xFF404040)
+    val text: Color = Color(0xFFF3F1EE)
+    val text2: Color = Color(0xFFCCC7C1)
+    val mute: Color = Color(0xFF948E88)
+    val accent: Color = Color(0xFFF3F1EE)
+    val onAccent: Color = Color(0xFF171717)
+    val accentSoft: Color = Color(0xFF2A2A2A)
+    val sel: Color = Color(0xFF262626)
+    val pink: Color = Color(0xFF2C1616)
+    val pinkInk: Color = Color(0xFFFF6961)
+    val lilac: Color = Color(0xFF24203A)
+    val lilacInk: Color = Color(0xFFB7AAF5)
+    val sage: Color = Color(0xFF14261C)
+    val sageInk: Color = Color(0xFF30D158)
+    val busy: Color = Color(0xFFFF9F0A)
+    val busyInk: Color = Color(0xFFFF9F0A)
+    val danger: Color = Color(0xFFFF453A)
+    val eye: Color = Color(0xFF1C1917)
+    val stage: Color = Color(0xFF050505)
+    val stagePill: Color = Color(0xFF232323)
+    val stageText: Color = Color(0xFFF3F1EE)
+    val stageMute: Color = Color(0xFF9B958F)
+    val stageDangerBg: Color = Color(0xFF2C1616)
+    val stageDangerInk: Color = Color(0xFFFF6961)
 }
 
 object PebbleFont {

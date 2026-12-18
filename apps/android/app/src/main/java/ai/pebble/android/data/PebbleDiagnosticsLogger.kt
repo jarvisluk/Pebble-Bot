@@ -128,6 +128,8 @@ object ClientDiagnosticsLogger {
     private var diagDir: File? = null
     private var sessionOut: FileOutputStream? = null
     private var sessionFileBytes: Long = 0L
+    private val diskWriteQueue = ArrayDeque<DiagLogEntry>()
+    private var diskDrainScheduled = false
     private var crashHandlerInstalled = false
 
     val source: String = "android"
@@ -167,20 +169,27 @@ object ClientDiagnosticsLogger {
             }
         }
 
-        val dir = runCatching {
-            File(appCtx.filesDir, diagDirName).apply { mkdirs() }
-        }.getOrNull()
-
+        val dir = runCatching { File(appCtx.filesDir, diagDirName) }.getOrNull()
         if (dir != null) {
             synchronized(ioLock) {
                 diagDir = dir
-                rotateSessionFilesLocked(dir)
-                loadPreviousSessionAndCrashLocked(dir)
             }
         }
 
         installUncaughtExceptionHandler()
-        inspectHistoricalExitReasons(appCtx, prefs)
+
+        // Offload cold-start disk I/O (mkdirs, session rotation, JSONL tail load) and
+        // ActivityManager binder IPC off the calling main thread.
+        scope.launch {
+            if (dir != null) {
+                synchronized(ioLock) {
+                    runCatching { dir.mkdirs() }
+                    rotateSessionFilesLocked(dir)
+                    loadPreviousSessionAndCrashLocked(dir)
+                }
+            }
+            inspectHistoricalExitReasons(appCtx, prefs)
+        }
     }
 
     fun recordColdStartIfNeeded(stage: String) {
@@ -471,11 +480,47 @@ object ClientDiagnosticsLogger {
 
     private fun appendToCurrentSessionAsync(entry: DiagLogEntry) {
         val dir = diagDir ?: return
+        val shouldLaunch = synchronized(ioLock) {
+            diskWriteQueue.addLast(entry)
+            if (diskDrainScheduled) {
+                false
+            } else {
+                diskDrainScheduled = true
+                true
+            }
+        }
+        if (!shouldLaunch) return
         scope.launch {
+            drainDiskWriteQueue(dir)
+        }
+    }
+
+    private fun drainDiskWriteQueue(dir: File) {
+        val batch = ArrayList<DiagLogEntry>(16)
+        val sb = StringBuilder(512)
+        while (true) {
+            batch.clear()
+            synchronized(ioLock) {
+                while (diskWriteQueue.isNotEmpty() && batch.size < 64) {
+                    batch.add(diskWriteQueue.removeFirst())
+                }
+                if (batch.isEmpty()) {
+                    diskDrainScheduled = false
+                    return
+                }
+            }
+            sb.setLength(0)
+            for (i in 0 until batch.size) {
+                runCatching {
+                    sb.append(diagJson.encodeToString(batch[i])).append('\n')
+                }
+            }
+            if (sb.isEmpty()) continue
+            val bytes = sb.toString().toByteArray(Charsets.UTF_8)
             synchronized(ioLock) {
                 runCatching {
+                    if (!dir.exists()) dir.mkdirs()
                     val file = File(dir, FILE_SESSION_CURRENT)
-                    val bytes = (diagJson.encodeToString(entry) + "\n").toByteArray(Charsets.UTF_8)
                     var fos = sessionOut
                     if (fos == null) {
                         sessionFileBytes = if (file.exists()) file.length() else 0L

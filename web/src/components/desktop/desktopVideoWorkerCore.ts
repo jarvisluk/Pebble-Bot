@@ -721,8 +721,9 @@ export function createDesktopVideoWorkerHandler(
   let v1CurHeight = 0;
   let v1TsCounter = 0;
 
-  // Rolling decode stats (zero-allocation fixed-size ring buffer for FPS)
+  // Rolling decode stats (zero-allocation fixed-size power-of-2 ring buffer for FPS)
   const FPS_RING_CAPACITY = 256;
+  const FPS_RING_MASK = FPS_RING_CAPACITY - 1;
   const fpsTimestamps = new Float64Array(FPS_RING_CAPACITY);
   let fpsHead = 0;
   let fpsCount = 0;
@@ -731,7 +732,9 @@ export function createDesktopVideoWorkerHandler(
 
   const cachedDecoderAccelByCodec = new Map<string, HardwareAcceleration>();
   // Zero-allocation 32-slot parallel typed-array ring for in-flight frame decode timing
+  // with O(1) FIFO head tracking on normal in-order decode output.
   const SUB_RING_CAP = 32;
+  const SUB_RING_MASK = SUB_RING_CAP - 1;
   const subTs = new Float64Array(SUB_RING_CAP);
   const subT0 = new Float64Array(SUB_RING_CAP);
   const subIdle = new Uint8Array(SUB_RING_CAP);
@@ -739,6 +742,7 @@ export function createDesktopVideoWorkerHandler(
   const subCodec: DesktopActiveCodec[] = new Array(SUB_RING_CAP).fill('');
   const subUsed = new Uint8Array(SUB_RING_CAP);
   let subCursor = 0;
+  let subHead = 0;
 
   function recordSubmittedFrame(
     ts: number,
@@ -748,7 +752,10 @@ export function createDesktopVideoWorkerHandler(
     codec: DesktopActiveCodec
   ): number {
     const slot = subCursor;
-    subCursor = (subCursor + 1) & (SUB_RING_CAP - 1);
+    subCursor = (subCursor + 1) & SUB_RING_MASK;
+    if (subUsed[slot] === 1 && slot === subHead) {
+      subHead = (subHead + 1) & SUB_RING_MASK;
+    }
     subTs[slot] = ts;
     subT0[slot] = t0;
     subIdle[slot] = idle ? 1 : 0;
@@ -759,9 +766,19 @@ export function createDesktopVideoWorkerHandler(
   }
 
   function findSubmittedFrameSlot(ts: number): number {
-    for (let i = 0; i < SUB_RING_CAP; i++) {
-      if (subUsed[i] === 1 && subTs[i] === ts) {
-        return i;
+    // O(1) fast path: most WebCodecs decoders emit frames in FIFO submission order.
+    if (subUsed[subHead] === 1 && subTs[subHead] === ts) {
+      const hit = subHead;
+      subHead = (subHead + 1) & SUB_RING_MASK;
+      return hit;
+    }
+    for (let step = 0; step < SUB_RING_CAP; step++) {
+      const idx = (subHead + step) & SUB_RING_MASK;
+      if (subUsed[idx] === 1 && subTs[idx] === ts) {
+        if (idx === subHead) {
+          subHead = (subHead + 1) & SUB_RING_MASK;
+        }
+        return idx;
       }
     }
     return -1;
@@ -770,6 +787,7 @@ export function createDesktopVideoWorkerHandler(
   function clearSubmittedFrames(): void {
     subUsed.fill(0);
     subCursor = 0;
+    subHead = 0;
   }
 
   function post(msg: DesktopWorkerToMainMessage): void {
@@ -779,7 +797,7 @@ export function createDesktopVideoWorkerHandler(
   function evictStaleFpsTimestamps(now: number): void {
     const cutoff = now - statsWindowMs;
     while (fpsCount > 0 && fpsTimestamps[fpsHead] < cutoff) {
-      fpsHead = (fpsHead + 1) % FPS_RING_CAPACITY;
+      fpsHead = (fpsHead + 1) & FPS_RING_MASK;
       fpsCount--;
     }
   }
@@ -787,10 +805,10 @@ export function createDesktopVideoWorkerHandler(
   function recordRenderedFrame(now: number, decodeMs: number): number {
     evictStaleFpsTimestamps(now);
     if (fpsCount === FPS_RING_CAPACITY) {
-      fpsHead = (fpsHead + 1) % FPS_RING_CAPACITY;
+      fpsHead = (fpsHead + 1) & FPS_RING_MASK;
       fpsCount--;
     }
-    const writeIdx = (fpsHead + fpsCount) % FPS_RING_CAPACITY;
+    const writeIdx = (fpsHead + fpsCount) & FPS_RING_MASK;
     fpsTimestamps[writeIdx] = now;
     fpsCount++;
     lastDecodeMs = decodeMs;

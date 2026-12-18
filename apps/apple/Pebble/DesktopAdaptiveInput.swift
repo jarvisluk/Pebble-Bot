@@ -34,10 +34,13 @@ public enum DesktopPointerButtonMask: Sendable {
     }
 
     public static func extractButtons(from event: [String: Any]) -> Int? {
+        if let intVal = event["buttons"] as? Int {
+            return intVal
+        }
         if let num = event["buttons"] as? NSNumber {
             return num.intValue
         }
-        return event["buttons"] as? Int
+        return nil
     }
 }
 
@@ -217,6 +220,12 @@ public struct DesktopAdaptiveMoveCoalescer {
     }
 
     private static func extractPoint(from payload: [String: Any]) -> CGPoint? {
+        if let nx = payload["nx"] as? Double, let ny = payload["ny"] as? Double {
+            return CGPoint(x: nx, y: ny)
+        }
+        if let x = payload["x"] as? Double, let y = payload["y"] as? Double {
+            return CGPoint(x: x, y: y)
+        }
         if let nx = (payload["nx"] as? NSNumber)?.doubleValue,
            let ny = (payload["ny"] as? NSNumber)?.doubleValue {
             return CGPoint(x: nx, y: ny)
@@ -239,18 +248,25 @@ public enum DesktopFastControlEncoder: Sendable {
         buttons: Int? = nil,
         seq: UInt64? = nil
     ) -> String {
-        var s = "{\"type\":\"mouse_move\",\"x\":"
-        s.reserveCapacity(64)
-        appendNumber(x, to: &s)
-        s += ",\"y\":"
-        appendNumber(y, to: &s)
-        if let buttons {
-            s += ",\"buttons\":"
-            s += String(buttons)
+        String(unsafeUninitializedCapacity: 160) { buf in
+            guard let base = buf.baseAddress else { return 0 }
+            var pos = 0
+            writeLiteral("{\"type\":\"mouse_move\",\"x\":", to: base, pos: &pos)
+            writeNumber(x, to: base, pos: &pos)
+            writeLiteral(",\"y\":", to: base, pos: &pos)
+            writeNumber(y, to: base, pos: &pos)
+            if let buttons {
+                writeLiteral(",\"buttons\":", to: base, pos: &pos)
+                writeInt(buttons, to: base, pos: &pos)
+            }
+            if let seq {
+                writeLiteral(",\"seq\":", to: base, pos: &pos)
+                writeUInt64(seq, to: base, pos: &pos)
+            }
+            base[pos] = 0x7D // '}'
+            pos &+= 1
+            return pos
         }
-        appendSeq(seq, to: &s)
-        s += "}"
-        return s
     }
 
     public static func mouseDown(
@@ -259,8 +275,9 @@ public enum DesktopFastControlEncoder: Sendable {
         button: String = "left",
         seq: UInt64? = nil
     ) -> String {
-        var s = "{\"type\":\"mouse_down\",\"x\":"
-        s.reserveCapacity(72)
+        var s = ""
+        s.reserveCapacity(88)
+        s += "{\"type\":\"mouse_down\",\"x\":"
         appendNumber(x, to: &s)
         s += ",\"y\":"
         appendNumber(y, to: &s)
@@ -278,8 +295,9 @@ public enum DesktopFastControlEncoder: Sendable {
         button: String = "left",
         seq: UInt64? = nil
     ) -> String {
-        var s = "{\"type\":\"mouse_up\",\"x\":"
-        s.reserveCapacity(72)
+        var s = ""
+        s.reserveCapacity(88)
+        s += "{\"type\":\"mouse_up\",\"x\":"
         appendNumber(x, to: &s)
         s += ",\"y\":"
         appendNumber(y, to: &s)
@@ -297,8 +315,9 @@ public enum DesktopFastControlEncoder: Sendable {
         button: String = "left",
         seq: UInt64? = nil
     ) -> String {
-        var s = "{\"type\":\"click\",\"x\":"
-        s.reserveCapacity(64)
+        var s = ""
+        s.reserveCapacity(80)
+        s += "{\"type\":\"click\",\"x\":"
         appendNumber(x, to: &s)
         s += ",\"y\":"
         appendNumber(y, to: &s)
@@ -316,8 +335,9 @@ public enum DesktopFastControlEncoder: Sendable {
         button: String = "left",
         seq: UInt64? = nil
     ) -> String {
-        var s = "{\"type\":\"double_click\",\"x\":"
-        s.reserveCapacity(72)
+        var s = ""
+        s.reserveCapacity(88)
+        s += "{\"type\":\"double_click\",\"x\":"
         appendNumber(x, to: &s)
         s += ",\"y\":"
         appendNumber(y, to: &s)
@@ -336,18 +356,25 @@ public enum DesktopFastControlEncoder: Sendable {
         dy: Int,
         seq: UInt64? = nil
     ) -> String {
-        var s = "{\"type\":\"scroll\",\"x\":"
-        s.reserveCapacity(72)
-        appendNumber(x, to: &s)
-        s += ",\"y\":"
-        appendNumber(y, to: &s)
-        s += ",\"dx\":"
-        s += String(dx)
-        s += ",\"dy\":"
-        s += String(dy)
-        appendSeq(seq, to: &s)
-        s += "}"
-        return s
+        String(unsafeUninitializedCapacity: 160) { buf in
+            guard let base = buf.baseAddress else { return 0 }
+            var pos = 0
+            writeLiteral("{\"type\":\"scroll\",\"x\":", to: base, pos: &pos)
+            writeNumber(x, to: base, pos: &pos)
+            writeLiteral(",\"y\":", to: base, pos: &pos)
+            writeNumber(y, to: base, pos: &pos)
+            writeLiteral(",\"dx\":", to: base, pos: &pos)
+            writeInt(dx, to: base, pos: &pos)
+            writeLiteral(",\"dy\":", to: base, pos: &pos)
+            writeInt(dy, to: base, pos: &pos)
+            if let seq {
+                writeLiteral(",\"seq\":", to: base, pos: &pos)
+                writeUInt64(seq, to: base, pos: &pos)
+            }
+            base[pos] = 0x7D // '}'
+            pos &+= 1
+            return pos
+        }
     }
 
     public static func key(
@@ -451,19 +478,189 @@ public enum DesktopFastControlEncoder: Sendable {
     }
 
     @inline(__always)
-    private static func appendNumber(_ value: Double, to out: inout String) {
-        if value.isFinite {
-            out += String(value)
-        } else {
-            out += "0"
+    private static func writeLiteral(_ literal: StaticString, to base: UnsafeMutablePointer<UInt8>, pos: inout Int) {
+        let len = literal.utf8CodeUnitCount
+        base.advanced(by: pos).update(from: literal.utf8Start, count: len)
+        pos &+= len
+    }
+
+    @inline(__always)
+    private static func writeUInt64(_ value: UInt64, to base: UnsafeMutablePointer<UInt8>, pos: inout Int) {
+        if value == 0 {
+            base[pos] = 0x30
+            pos &+= 1
+            return
         }
+        var n = value
+        let start = pos
+        while n > 0 {
+            base[pos] = UInt8(0x30 &+ (n % 10))
+            pos &+= 1
+            n /= 10
+        }
+        var lo = start
+        var hi = pos &- 1
+        while lo < hi {
+            let tmp = base[lo]
+            base[lo] = base[hi]
+            base[hi] = tmp
+            lo &+= 1
+            hi &-= 1
+        }
+    }
+
+    @inline(__always)
+    private static func writeInt(_ value: Int, to base: UnsafeMutablePointer<UInt8>, pos: inout Int) {
+        if value < 0 {
+            base[pos] = 0x2D // '-'
+            pos &+= 1
+            writeUInt64(UInt64(value.magnitude), to: base, pos: &pos)
+        } else {
+            writeUInt64(UInt64(value), to: base, pos: &pos)
+        }
+    }
+
+    @inline(__always)
+    private static func writeNumber(_ value: Double, to base: UnsafeMutablePointer<UInt8>, pos: inout Int) {
+        guard value.isFinite, value != 0 else {
+            base[pos] = 0x30
+            pos &+= 1
+            return
+        }
+        let scaled = value * 100_000.0
+        if scaled >= -9e14 && scaled <= 9e14 {
+            let rounded = scaled.rounded()
+            if abs(scaled - rounded) < 1e-6 {
+                var mag = Int64(rounded)
+                if mag == 0 {
+                    base[pos] = 0x30
+                    pos &+= 1
+                    return
+                }
+                if mag < 0 {
+                    base[pos] = 0x2D
+                    pos &+= 1
+                    mag = -mag
+                }
+                let whole = UInt64(mag / 100_000)
+                var frac = Int(mag % 100_000)
+                writeUInt64(whole, to: base, pos: &pos)
+                if frac != 0 {
+                    base[pos] = 0x2E // '.'
+                    pos &+= 1
+                    var digits = 5
+                    while frac % 10 == 0 {
+                        frac /= 10
+                        digits &-= 1
+                    }
+                    let start = pos
+                    pos &+= digits
+                    var idx = pos &- 1
+                    for _ in 0..<digits {
+                        base[idx] = UInt8(0x30 &+ (frac % 10))
+                        frac /= 10
+                        idx &-= 1
+                    }
+                    _ = start
+                }
+                return
+            }
+        }
+        let fallback = String(value)
+        for b in fallback.utf8 {
+            base[pos] = b
+            pos &+= 1
+        }
+    }
+
+    @inline(__always)
+    private static func appendUInt64(_ value: UInt64, to out: inout String) {
+        if value < 10 {
+            out.unicodeScalars.append(UnicodeScalar(UInt32(0x30 + value))!)
+            return
+        }
+        var buf: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                  UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                  UInt8, UInt8, UInt8, UInt8) = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+        withUnsafeMutableBytes(of: &buf) { raw in
+            var idx = 20
+            var n = value
+            while n > 0 {
+                idx &-= 1
+                raw[idx] = UInt8(0x30 &+ (n % 10))
+                n /= 10
+            }
+            let slice = UnsafeBufferPointer(
+                start: raw.baseAddress!.assumingMemoryBound(to: UInt8.self).advanced(by: idx),
+                count: 20 - idx
+            )
+            out.append(contentsOf: String(decoding: slice, as: UTF8.self))
+        }
+    }
+
+    @inline(__always)
+    private static func appendInt(_ value: Int, to out: inout String) {
+        if value < 0 {
+            out += "-"
+            appendUInt64(UInt64(value.magnitude), to: &out)
+        } else {
+            appendUInt64(UInt64(value), to: &out)
+        }
+    }
+
+    @inline(__always)
+    private static func appendNumber(_ value: Double, to out: inout String) {
+        guard value.isFinite else {
+            out += "0"
+            return
+        }
+        // Fast path for exact integer or [0, 1] normalized coordinates up to 5 decimals
+        if value == 0 {
+            out += "0"
+            return
+        }
+        let scaled = value * 100_000.0
+        if scaled >= -9e14 && scaled <= 9e14 {
+            let rounded = scaled.rounded()
+            if abs(scaled - rounded) < 1e-6 {
+                var mag = Int64(rounded)
+                if mag == 0 {
+                    out += "0"
+                    return
+                }
+                if mag < 0 {
+                    out += "-"
+                    mag = -mag
+                }
+                let whole = UInt64(mag / 100_000)
+                var frac = Int(mag % 100_000)
+                appendUInt64(whole, to: &out)
+                if frac != 0 {
+                    out += "."
+                    var digits = 5
+                    while frac % 10 == 0 {
+                        frac /= 10
+                        digits -= 1
+                    }
+                    var div = 1
+                    for _ in 1..<digits { div *= 10 }
+                    while div > 0 {
+                        let d = (frac / div) % 10
+                        out.unicodeScalars.append(UnicodeScalar(UInt32(0x30 + d))!)
+                        div /= 10
+                    }
+                }
+                return
+            }
+        }
+        out += String(value)
     }
 
     @inline(__always)
     private static func appendSeq(_ seq: UInt64?, to out: inout String) {
         if let seq {
             out += ",\"seq\":"
-            out += String(seq)
+            appendUInt64(seq, to: &out)
         }
     }
 

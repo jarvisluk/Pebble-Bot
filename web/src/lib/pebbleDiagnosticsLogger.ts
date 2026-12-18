@@ -79,9 +79,34 @@ function resolveWebSourceName(): string {
   }
 }
 
+function hasOwnKeys(obj: Record<string, string>): boolean {
+  for (const key in obj) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) return true;
+  }
+  return false;
+}
+
 function isPersistableEntry(entry: DiagLogEntry): boolean {
-  const lvl = (entry.level || '').toLowerCase();
-  const cat = (entry.category || '').toLowerCase();
+  const rawLvl = entry.level || '';
+  const rawCat = entry.category || '';
+  if (
+    rawLvl === 'warn' ||
+    rawLvl === 'error' ||
+    rawLvl === 'crash' ||
+    rawCat === 'crash'
+  ) {
+    return true;
+  }
+  if (
+    (rawLvl === 'info' || rawLvl === 'debug' || rawLvl === 'trace') &&
+    rawCat.length > 0 &&
+    rawCat.charCodeAt(0) !== 67 && // 'C'
+    rawCat.charCodeAt(0) !== 99    // 'c'
+  ) {
+    return false;
+  }
+  const lvl = rawLvl.toLowerCase();
+  const cat = rawCat.toLowerCase();
   return lvl === 'warn' || lvl === 'error' || lvl === 'crash' || cat === 'crash';
 }
 
@@ -260,7 +285,7 @@ export class WebDiagnosticsLogger {
       sourceName: this.sourceName,
       category: category.toLowerCase(),
       message: clean.slice(0, 600),
-      fields: fields && Object.keys(fields).length > 0 ? fields : undefined,
+      fields: fields && hasOwnKeys(fields) ? fields : undefined,
     };
     this.pushRing(entry);
     this.pushPending(entry);

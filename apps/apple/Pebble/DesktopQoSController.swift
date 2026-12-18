@@ -389,9 +389,30 @@ public final class DesktopSmoothRenderLagGuard: @unchecked Sendable {
         pendingQueueDepth: Int,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> DesktopSmoothFrameDecision {
+        evaluateWithStats(
+            seq: seq,
+            epoch: epoch,
+            isKeyframe: isKeyframe,
+            isDiscontinuity: isDiscontinuity,
+            pendingQueueDepth: pendingQueueDepth,
+            now: now
+        ).decision
+    }
+
+    /// Evaluates an incoming frame and returns both the scheduling decision and updated stats
+    /// in a single lock acquisition (eliminating 3 extra lock acquisitions per 60fps video frame).
+    public func evaluateWithStats(
+        seq: UInt32,
+        epoch: UInt16,
+        isKeyframe: Bool,
+        isDiscontinuity: Bool,
+        pendingQueueDepth: Int,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> (decision: DesktopSmoothFrameDecision, stats: DesktopSmoothRenderLagStats) {
         lock.lock()
         defer { lock.unlock() }
 
+        let decision: DesktopSmoothFrameDecision
         // Severe backlog on a non-keyframe: shed load, flush, and request a rate-limited IDR.
         if !isKeyframe && pendingQueueDepth >= severeBacklogThreshold {
             droppedFramesCount &+= 1
@@ -400,34 +421,43 @@ public final class DesktopSmoothRenderLagGuard: @unchecked Sendable {
                 pliRequestsCount &+= 1
             }
             catchupFlushesCount &+= 1
-            return .dropAndRequestPLI(flushLayer: true, shouldSendPLI: shouldPLI)
+            decision = .dropAndRequestPLI(flushLayer: true, shouldSendPLI: shouldPLI)
+        } else {
+            let gopDecision = gopTracker.evaluateFrame(
+                seq: seq,
+                epoch: epoch,
+                isKey: isKeyframe,
+                isDiscontinuity: isDiscontinuity,
+                now: now
+            )
+            if gopDecision.shouldDecode {
+                // Only flush before a keyframe (IDR recovery, discontinuity IDR, or IDR with backlog >= 3).
+                // Never flush right before a P-frame!
+                let flushBeforeIDR = isKeyframe && (
+                    gopDecision.shouldFlushBeforeDecode || pendingQueueDepth >= idrCatchupBacklogThreshold
+                )
+                if flushBeforeIDR {
+                    catchupFlushesCount &+= 1
+                }
+                decision = .enqueue(flushBeforeEnqueue: flushBeforeIDR)
+            } else {
+                droppedFramesCount &+= 1
+                if gopDecision.shouldRequestPLI {
+                    pliRequestsCount &+= 1
+                    decision = .dropAndRequestPLI(flushLayer: gopDecision.shouldFlushBeforeDecode, shouldSendPLI: true)
+                } else {
+                    decision = .dropSilently
+                }
+            }
         }
 
-        let gopDecision = gopTracker.evaluateFrame(
-            seq: seq,
-            epoch: epoch,
-            isKey: isKeyframe,
-            isDiscontinuity: isDiscontinuity,
-            now: now
+        let snap = DesktopSmoothRenderLagStats(
+            droppedFrames: droppedFramesCount,
+            pliRequests: pliRequestsCount,
+            catchupFlushes: catchupFlushesCount,
+            awaitingKeyframe: gopTracker.awaitingKeyframe
         )
-        if gopDecision.shouldDecode {
-            // Only flush before a keyframe (IDR recovery, discontinuity IDR, or IDR with backlog >= 3).
-            // Never flush right before a P-frame!
-            let flushBeforeIDR = isKeyframe && (
-                gopDecision.shouldFlushBeforeDecode || pendingQueueDepth >= idrCatchupBacklogThreshold
-            )
-            if flushBeforeIDR {
-                catchupFlushesCount &+= 1
-            }
-            return .enqueue(flushBeforeEnqueue: flushBeforeIDR)
-        } else {
-            droppedFramesCount &+= 1
-            if gopDecision.shouldRequestPLI {
-                pliRequestsCount &+= 1
-                return .dropAndRequestPLI(flushLayer: gopDecision.shouldFlushBeforeDecode, shouldSendPLI: true)
-            }
-            return .dropSilently
-        }
+        return (decision, snap)
     }
 
     public var stats: DesktopSmoothRenderLagStats {

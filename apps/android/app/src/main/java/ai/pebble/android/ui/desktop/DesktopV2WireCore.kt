@@ -347,11 +347,6 @@ object DesktopV2WireCore {
         if (msgType == MSG_STILL_JPEG && codec != CODEC_JPEG) return null
         if ((msgType == MSG_CODEC_CONFIG || msgType == MSG_VIDEO_FRAME) && codec == CODEC_JPEG) return null
 
-        val flags = u8(src, offset + 3)
-        val streamEpoch = u16be(src, offset + 4)
-        val reserved = u16be(src, offset + 6)
-        val ptsUs = u64be(src, offset + 8)
-        val seq = u32be(src, offset + 16)
         val payloadLen = u32be(src, offset + 20)
         if (totalLen.toLong() != HEADER_SIZE.toLong() + payloadLen) return null
 
@@ -359,6 +354,11 @@ object DesktopV2WireCore {
         val height = u16be(src, offset + 26)
         if (requirePositiveDimensions && (width <= 0 || height <= 0)) return null
 
+        val flags = u8(src, offset + 3)
+        val streamEpoch = u16be(src, offset + 4)
+        val reserved = u16be(src, offset + 6)
+        val ptsUs = u64be(src, offset + 8)
+        val seq = u32be(src, offset + 16)
         val logicalW = u16be(src, offset + 28)
         val logicalH = u16be(src, offset + 30)
         val logicalX = i16be(src, offset + 32)
@@ -410,11 +410,6 @@ object DesktopV2WireCore {
         if (msgType == MSG_STILL_JPEG && codec != CODEC_JPEG) return null
         if ((msgType == MSG_CODEC_CONFIG || msgType == MSG_VIDEO_FRAME) && codec == CODEC_JPEG) return null
 
-        val flags = u8(raw, offset + 3)
-        val streamEpoch = u16be(raw, offset + 4)
-        val reserved = u16be(raw, offset + 6)
-        val ptsUs = u64be(raw, offset + 8)
-        val seq = u32be(raw, offset + 16)
         val payloadLen = u32be(raw, offset + 20)
         if (totalLen.toLong() != HEADER_SIZE.toLong() + payloadLen) return null
 
@@ -422,6 +417,11 @@ object DesktopV2WireCore {
         val height = u16be(raw, offset + 26)
         if (requirePositiveDimensions && (width <= 0 || height <= 0)) return null
 
+        val flags = u8(raw, offset + 3)
+        val streamEpoch = u16be(raw, offset + 4)
+        val reserved = u16be(raw, offset + 6)
+        val ptsUs = u64be(raw, offset + 8)
+        val seq = u32be(raw, offset + 16)
         val logicalW = u16be(raw, offset + 28)
         val logicalH = u16be(raw, offset + 30)
         val logicalX = i16be(raw, offset + 32)
@@ -1172,14 +1172,7 @@ object DesktopV2WireCore {
     }
 
     private fun putAnnexBStartCode(dst: ByteBuffer, bigEndian: Boolean) {
-        if (bigEndian) {
-            dst.putInt(0x00000001)
-        } else {
-            dst.put(0x00)
-            dst.put(0x00)
-            dst.put(0x00)
-            dst.put(0x01)
-        }
+        dst.putInt(if (bigEndian) 0x00000001 else 0x01000000)
     }
 
     private fun copyFromBuffer(src: ByteBuffer, srcOffset: Int, dst: ByteArray, dstOffset: Int, len: Int) {
