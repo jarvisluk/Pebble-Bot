@@ -29,6 +29,8 @@ type Server struct {
 	client                       *pebbleapi.Client
 	toolset                      string
 	workspaceDir                 string
+	visibleToolsKey              uint8
+	visibleToolsFrozen           bool
 	maxFrameBytes, maxConcurrent int
 	toolHandler                  func(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool)
 }
@@ -41,7 +43,14 @@ func NewServerWithConfig(hubURL, selfBotID, configPath string) *Server {
 }
 func NewServerWithOptions(opts ServerOptions) *Server {
 	client := pebbleapi.NewClientFromWorkspace(pebbleapi.Options{HubURL: opts.HubURL, BotID: opts.SelfBotID, ConfigPath: opts.ConfigPath, Token: opts.Token}, opts.Cwd)
-	return &Server{client: client, toolset: resolveToolset(opts.Toolset), workspaceDir: strings.TrimSpace(opts.Cwd)}
+	toolset := resolveToolset(opts.Toolset)
+	return &Server{
+		client:             client,
+		toolset:            toolset,
+		workspaceDir:       strings.TrimSpace(opts.Cwd),
+		visibleToolsKey:    computeVisibleToolsKey(client, toolset),
+		visibleToolsFrozen: true,
+	}
 }
 func resolveToolset(explicit string) string {
 	v := strings.ToLower(strings.TrimSpace(explicit))
@@ -429,7 +438,7 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) (resp rpcResponse) 
 	case "ping":
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: mcpEmptyObject{}}
 	case "tools/list":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: s.visibleToolsJSON(ctx)}
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: s.visibleToolsJSONAny(ctx)}
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
@@ -1132,8 +1141,9 @@ var (
 	toolDefsOnce          sync.Once
 	cachedToolDefs        []map[string]any
 	cachedToolMap         map[string]map[string]any
-	cachedToolJSONMap     map[string][]byte
-	visibleToolsJSONTable [128]atomic.Pointer[json.RawMessage]
+	cachedToolJSONMap        map[string][]byte
+	visibleToolsJSONTable    [128]atomic.Pointer[json.RawMessage]
+	visibleToolsJSONAnyTable [128]atomic.Pointer[any]
 )
 
 func cachedToolDefinitionsByName() map[string]map[string]any {
@@ -1156,47 +1166,59 @@ func cachedToolDefinitionsByName() map[string]map[string]any {
 	return cachedToolMap
 }
 
-func (s *Server) visibleToolsJSON(ctx context.Context) json.RawMessage {
-	_ = cachedToolDefinitionsByName()
+func computeVisibleToolsKey(client *pebbleapi.Client, toolset string) uint8 {
+	if client == nil {
+		if toolset == ToolsetVault {
+			return 1 << 1
+		}
+		if toolset == ToolsetFull {
+			return 1 << 2
+		}
+		return 0
+	}
 	var key uint8
 	switch {
-	case s.client.Policy().IsComputerUse():
+	case client.Policy().IsComputerUse():
 		key = 1 << 0
-	case s.toolset == ToolsetVault:
+	case toolset == ToolsetVault:
 		key = 1 << 1
 	default:
-		isSubBot := s.client.IsSubBotSession()
-		if isSubBot {
+		if client.IsSubBotSession() {
 			key |= 1 << 3
 		}
-		if s.toolset == ToolsetFull {
+		if toolset == ToolsetFull {
 			key |= 1 << 2
-			hasTaskScope := s.client.TaskID() != ""
-			if hasTaskScope {
+			if client.TaskID() != "" {
 				key |= 1 << 4
-			} else if s.client.LiveCoordinatorCanApprove(ctx) {
+			} else if client.Policy().CoordinatorCanApprove {
 				key |= 1 << 5
 			}
-		} else if s.client.RippleID() != "" {
+		} else if client.RippleID() != "" {
 			key |= 1 << 6
 		}
 	}
-	if p := visibleToolsJSONTable[key].Load(); p != nil {
-		return *p
-	}
+	return key
+}
 
-	var names []string
+func (s *Server) frozenVisibleToolsKey() uint8 {
+	if s.visibleToolsFrozen {
+		return s.visibleToolsKey
+	}
+	return computeVisibleToolsKey(s.client, s.toolset)
+}
+
+func visibleToolNamesForKey(key uint8) []string {
 	switch {
 	case key&(1<<0) != 0:
-		names = ComputerUseToolNames()
+		return ComputerUseToolNames()
 	case key&(1<<1) != 0:
-		names = VaultToolNames()
+		return VaultToolNames()
 	case key&(1<<2) != 0:
 		isSubBot := key&(1<<3) != 0
 		hasTaskScope := key&(1<<4) != 0
 		canApprove := key&(1<<5) != 0
 		base := FullToolNames()
-		names = make([]string, 0, len(base)+1)
+		names := make([]string, 0, len(base)+1)
 		for _, n := range base {
 			if isSubBot && n == "send_message" {
 				continue
@@ -1209,11 +1231,12 @@ func (s *Server) visibleToolsJSON(ctx context.Context) json.RawMessage {
 		if !hasTaskScope && canApprove {
 			names = append(names, "task_approve")
 		}
+		return names
 	default:
 		isSubBot := key&(1<<3) != 0
 		hasRipple := key&(1<<6) != 0
 		base := CoreToolNames()
-		names = make([]string, 0, len(base)+2)
+		names := make([]string, 0, len(base)+2)
 		for _, n := range base {
 			if isSubBot && n == "send_message" {
 				continue
@@ -1223,7 +1246,28 @@ func (s *Server) visibleToolsJSON(ctx context.Context) json.RawMessage {
 		if hasRipple {
 			names = append(names, "ripple_post", "ripple_read")
 		}
+		return names
 	}
+}
+
+func (s *Server) visibleToolsJSONAny(ctx context.Context) any {
+	key := s.frozenVisibleToolsKey()
+	if p := visibleToolsJSONAnyTable[key].Load(); p != nil {
+		return *p
+	}
+	out := s.visibleToolsJSON(ctx)
+	var boxed any = out
+	visibleToolsJSONAnyTable[key].Store(&boxed)
+	return boxed
+}
+
+func (s *Server) visibleToolsJSON(_ context.Context) json.RawMessage {
+	key := s.frozenVisibleToolsKey()
+	if p := visibleToolsJSONTable[key].Load(); p != nil {
+		return *p
+	}
+	_ = cachedToolDefinitionsByName()
+	names := visibleToolNamesForKey(key)
 
 	var buf bytes.Buffer
 	buf.Grow(len(names) * 900)
@@ -1242,69 +1286,19 @@ func (s *Server) visibleToolsJSON(ctx context.Context) json.RawMessage {
 	}
 	buf.WriteString(`]}`)
 	out := json.RawMessage(buf.Bytes())
+	var boxed any = out
 	visibleToolsJSONTable[key].Store(&out)
+	visibleToolsJSONAnyTable[key].Store(&boxed)
 	return out
 }
 
-func (s *Server) visibleTools(ctx context.Context) []map[string]any {
+func (s *Server) visibleTools(_ context.Context) []map[string]any {
 	byName := cachedToolDefinitionsByName()
-	if s.client.Policy().IsComputerUse() {
-		names := ComputerUseToolNames()
-		out := make([]map[string]any, 0, len(names))
-		for _, n := range names {
-			if def, ok := byName[n]; ok {
-				out = append(out, def)
-			}
-		}
-		return out
-	}
-	if s.toolset == ToolsetVault {
-		names := VaultToolNames()
-		out := make([]map[string]any, 0, len(names))
-		for _, n := range names {
-			if def, ok := byName[n]; ok {
-				out = append(out, def)
-			}
-		}
-		return out
-	}
-	isSubBot := s.client.IsSubBotSession()
-	if hasTaskScope := s.client.TaskID() != ""; s.toolset == ToolsetFull {
-		names := FullToolNames()
-		out := make([]map[string]any, 0, len(names)+1)
-		for _, n := range names {
-			if isSubBot && n == "send_message" {
-				continue
-			}
-			if hasTaskScope && isCoordinatorOnlyTool(n) {
-				continue
-			}
-			if def, ok := byName[n]; ok {
-				out = append(out, def)
-			}
-		}
-		if !hasTaskScope && s.client.LiveCoordinatorCanApprove(ctx) {
-			if def, ok := byName["task_approve"]; ok {
-				out = append(out, def)
-			}
-		}
-		return out
-	}
-	names := CoreToolNames()
-	out := make([]map[string]any, 0, len(names)+2)
+	names := visibleToolNamesForKey(s.frozenVisibleToolsKey())
+	out := make([]map[string]any, 0, len(names))
 	for _, n := range names {
-		if isSubBot && n == "send_message" {
-			continue
-		}
 		if def, ok := byName[n]; ok {
 			out = append(out, def)
-		}
-	}
-	if s.client.RippleID() != "" {
-		for _, n := range []string{"ripple_post", "ripple_read"} {
-			if def, ok := byName[n]; ok {
-				out = append(out, def)
-			}
 		}
 	}
 	return out

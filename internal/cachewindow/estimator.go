@@ -12,6 +12,7 @@ import (
 const SourcePassive, SourceProbe, StatusUnknown, StatusLearning, StatusProbed, StatusUnsupported, MinClassifyContextTokens, MinClassifyMissContextTokens, MinClassifyCacheRead, MinClassifyHitRatio, DefaultFallbackTTLSec, MinEffectiveTTLSec = "passive", "probe", "unknown", "learning", "probed", "unsupported", 2048, 4096, 512, 0.35, 300, 60
 const passiveWeight, probeWeight, passiveHalfLife, probeHalfLife, hitAsymmetry, contradictedMissWeightFactor, minSupportWeight, unsupportedShortIdleSec, unsupportedMinMissWeight, unsupportedMinSessions, upperBoundMinSessions, unsupportedExpiry, keepCachedCostFactor = 1.0, 2.0, 14 * 24 * time.Hour, 30 * 24 * time.Hour, 2.5, 0.25, 0.15, 30, 2.5, 2, 2, 7 * 24 * time.Hour, 0.10
 const missWriteCostFactor, uncertainRotateProb, confirmedSavingsMultiplier, unsupportedSavingsMult, unlearnedSavingsMultiplier, guardedSavingsMultiplier = 1.25, 0.55, 1.6, 2.0, 2.5, 2.5
+const RequestStartTTLSafetyBufferSec, defaultExpectedRemainingTurns = 15, 3
 
 type Observation struct {
 	Source           string    `json:"source"`
@@ -41,7 +42,8 @@ type RotationInput struct {
 	Target                                                                                                                               Target
 	Profile                                                                                                                              Profile
 	IdleSec, CurrentContextTokens, ContextWindowTokens, EstSeedTokens, MinRotateTokens, FallbackTTLSec, SessionCacheTTLSec, ManualTTLSec int
-	AutoRotateEnabled, ExplorationDue, ShortFollowUpGuard, ActiveSubtasks bool
+	LastTurnDurationSec, ExpectedRemainingTurns                                                                                          int
+	AutoRotateEnabled, ExplorationDue, ShortFollowUpGuard, ActiveSubtasks                                                                bool
 }
 type RotationDecision struct {
 	ShouldRotate    bool    `json:"shouldRotate"`
@@ -58,6 +60,9 @@ func NewEstimator() *Estimator { return &Estimator{} }
 func (e *Estimator) ClassifyHit(prevContextTokens, totalInputTokens, cacheReadTokens, cacheWriteTokens int, telemetrySupported bool) (usable bool, hit bool, hitRatio float64) {
 	return ClassifyHit(prevContextTokens, totalInputTokens, cacheReadTokens, cacheWriteTokens, telemetrySupported)
 }
+func (e *Estimator) ClassifyHitWithPrior(prior PriorSpec, prevContextTokens, totalInputTokens, cacheReadTokens, cacheWriteTokens int, telemetrySupported bool) (usable bool, hit bool, hitRatio float64) {
+	return ClassifyHitWithPrior(prior, prevContextTokens, totalInputTokens, cacheReadTokens, cacheWriteTokens, telemetrySupported)
+}
 func (e *Estimator) RecomputeProfile(obs []Observation, now time.Time) Profile {
 	return RecomputeProfile(obs, now)
 }
@@ -69,16 +74,27 @@ func (e *Estimator) HitProbability(p Profile, idleSec int, fallbackTTLSec int) f
 }
 func (e *Estimator) DecideRotation(in RotationInput) RotationDecision { return DecideRotation(in) }
 func ClassifyHit(prevContextTokens, totalInputTokens, cacheReadTokens, cacheWriteTokens int, telemetrySupported bool) (usable bool, hit bool, hitRatio float64) {
-	if !telemetrySupported || prevContextTokens < MinClassifyContextTokens || totalInputTokens < MinClassifyContextTokens {
+	return ClassifyHitWithPrior(PriorSpec{}, prevContextTokens, totalInputTokens, cacheReadTokens, cacheWriteTokens, telemetrySupported)
+}
+func ClassifyHitWithPrior(prior PriorSpec, prevContextTokens, totalInputTokens, cacheReadTokens, cacheWriteTokens int, telemetrySupported bool) (usable bool, hit bool, hitRatio float64) {
+	minCtx := max(MinClassifyContextTokens, prior.MinCacheTokens)
+	if !telemetrySupported || prevContextTokens < minCtx || totalInputTokens < minCtx {
 		return false, false, 0
 	}
 	cacheReadTokens, cacheWriteTokens = max(cacheReadTokens, 0), max(cacheWriteTokens, 0)
 	denom := totalInputTokens
 	zzSet(prevContextTokens < denom, &denom, prevContextTokens)
+	if prior.TrailingRecomputeTokens > 0 {
+		denom -= prior.TrailingRecomputeTokens
+		if denom <= 0 {
+			return false, false, 0
+		}
+	}
 	hitRatio = float64(cacheReadTokens) / float64(denom)
 	zzSet(hitRatio > 1.0, &hitRatio, 1.0)
 	if cacheReadTokens == 0 {
-		if cacheWriteTokens == 0 && (prevContextTokens < MinClassifyMissContextTokens || totalInputTokens < MinClassifyMissContextTokens) {
+		minMissCtx := max(MinClassifyMissContextTokens, prior.MinCacheTokens)
+		if cacheWriteTokens == 0 && (prevContextTokens < minMissCtx || totalInputTokens < minMissCtx) {
 			return false, false, 0
 		}
 		return true, false, 0
@@ -98,10 +114,18 @@ type weightedObs struct {
 	weight        float64
 	prefixMiss    float64
 	prefixMinMiss float64
+	obsAtNano     int64
 	obsIdx        int32
 	prefixFlags   uint8
 	hit           bool
 	isProbe       bool
+}
+
+func compareWeightedObs(a, b weightedObs) int {
+	if c := cmp.Compare(a.idleSec, b.idleSec); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.obsAtNano, b.obsAtNano)
 }
 
 // twoSessionSet tracks whether at least two distinct non-empty session IDs
@@ -147,7 +171,7 @@ func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) 
 	prior := LookupPrior(target)
 	floor := implicitShortMissFloorSec(prior)
 	p := recomputeProfileInternal(obs, now, floor)
-	if p.LowerBoundSec > 0 && p.UpperBoundSec == 0 && prior.Known && prior.TTLSec > p.EstimatedTTLSec {
+	if p.LowerBoundSec > unsupportedShortIdleSec && p.UpperBoundSec == 0 && prior.Known && prior.TTLSec > p.EstimatedTTLSec {
 		p.EstimatedTTLSec = prior.TTLSec
 	}
 	p.Key = target.Key()
@@ -197,11 +221,12 @@ func recomputeProfileInternal(obs []Observation, now time.Time, shortMissFloorSe
 		w := observationWeight(*o, now)
 		isProbe := o.Source == SourceProbe
 		items = append(items, weightedObs{
-			idleSec: o.IdleSec,
-			weight:  w,
-			obsIdx:  int32(idx),
-			hit:     o.Hit,
-			isProbe: isProbe,
+			idleSec:   o.IdleSec,
+			weight:    w,
+			obsAtNano: o.ObservedAt.UnixNano(),
+			obsIdx:    int32(idx),
+			hit:       o.Hit,
+			isProbe:   isProbe,
 		})
 		totalWeight += w
 		if isProbe {
@@ -220,18 +245,13 @@ func recomputeProfileInternal(obs []Observation, now time.Time, shortMissFloorSe
 	alreadySorted := true
 	for i := 1; i < len(items); i++ {
 		if items[i-1].idleSec > items[i].idleSec ||
-			(items[i-1].idleSec == items[i].idleSec && obs[items[i].obsIdx].ObservedAt.Before(obs[items[i-1].obsIdx].ObservedAt)) {
+			(items[i-1].idleSec == items[i].idleSec && items[i].obsAtNano < items[i-1].obsAtNano) {
 			alreadySorted = false
 			break
 		}
 	}
 	if !alreadySorted {
-		slices.SortFunc(items, func(a, b weightedObs) int {
-			if c := cmp.Compare(a.idleSec, b.idleSec); c != 0 {
-				return c
-			}
-			return obs[a.obsIdx].ObservedAt.Compare(obs[b.obsIdx].ObservedAt)
-		})
+		slices.SortFunc(items, compareWeightedObs)
 	}
 	lowerBound := computeLowerBound(items, obs)
 	upperBound := computeUpperBound(items, obs, lowerBound)
@@ -661,11 +681,22 @@ func effectiveTTLForProfile(p Profile, fallbackTTLSec int) int {
 func DecideRotation(in RotationInput) RotationDecision {
 	resolved := ResolveTTL(ResolveTTLInput{Target: in.Target, Profile: in.Profile, SessionCacheTTLSec: in.SessionCacheTTLSec, ManualTTLSec: in.ManualTTLSec, FallbackTTLSec: in.FallbackTTLSec})
 	effTTL, explicitTTL := resolved.TTLSec, resolved.Source == TTLSourceManual || resolved.Source == TTLSourceResponse1h
-	hitProb := HitProbability(in.Profile, in.IdleSec, effTTL)
-	if explicitTTL {
-		hitProb = HitProbability(Profile{}, in.IdleSec, effTTL)
+	anchorElapsedSec := in.IdleSec
+	if in.IdleSec > 0 && resolved.TTLAnchor == TTLAnchorRequestStart {
+		if in.LastTurnDurationSec > 0 {
+			anchorElapsedSec += in.LastTurnDurationSec
+		} else if explicitTTL || resolved.CacheMode == CacheModeExplicit {
+			anchorElapsedSec += RequestStartTTLSafetyBufferSec
+		}
 	}
-	zzSet(resolved.Source == TTLSourceResponse1h && in.IdleSec < effTTL, &hitProb, 0.95)
+	var hitProb float64
+	if resolved.Source == TTLSourceResponse1h && anchorElapsedSec < effTTL {
+		hitProb = 0.95
+	} else if explicitTTL {
+		hitProb = HitProbability(Profile{}, anchorElapsedSec, effTTL)
+	} else {
+		hitProb = HitProbability(in.Profile, anchorElapsedSec, effTTL)
+	}
 	decision := func(rotate bool, reason string) RotationDecision {
 		return RotationDecision{ShouldRotate: rotate, Reason: reason, IdleSec: in.IdleSec, EffectiveTTLSec: effTTL, TTLSource: resolved.Source, HitProb: hitProb}
 	}
@@ -678,10 +709,10 @@ func DecideRotation(in RotationInput) RotationDecision {
 	if in.CurrentContextTokens < in.MinRotateTokens {
 		return decision(false, "below_min_rotate_tokens")
 	}
-	if resolved.Source == TTLSourceResponse1h && in.IdleSec < effTTL {
+	if resolved.Source == TTLSourceResponse1h && anchorElapsedSec < effTTL {
 		return decision(false, "cache_hot_response_ttl")
 	}
-	if !explicitTTL && in.Profile.LowerBoundSec > 0 && in.IdleSec < in.Profile.LowerBoundSec {
+	if !explicitTTL && in.Profile.LowerBoundSec > 0 && anchorElapsedSec < in.Profile.LowerBoundSec {
 		return decision(false, "cache_hot_lower_bound")
 	}
 	if !resolved.TelemetrySupported && !explicitTTL && resolved.Source != TTLSourceProbed {
@@ -696,24 +727,29 @@ func DecideRotation(in RotationInput) RotationDecision {
 			requiredMult = unlearnedSavingsMultiplier
 		}
 	}
-	zzSet((in.ShortFollowUpGuard || in.ActiveSubtasks) && in.IdleSec < effTTL*3/2 && requiredMult < guardedSavingsMultiplier, &requiredMult, guardedSavingsMultiplier)
+	zzSet((in.ShortFollowUpGuard || in.ActiveSubtasks) && anchorElapsedSec < effTTL*3/2 && requiredMult < guardedSavingsMultiplier, &requiredMult, guardedSavingsMultiplier)
 	if in.EstSeedTokens > 0 && in.CurrentContextTokens < int(math.Ceil(float64(in.EstSeedTokens)*requiredMult)) {
 		return decision(false, "insufficient_token_savings")
 	}
-	if in.IdleSec >= effTTL {
-		if needsExploration := in.ExplorationDue && !explicitTTL && in.Profile.Status != StatusProbed && in.Profile.Status != StatusUnsupported && in.Profile.UpperBoundSec == 0 && in.CurrentContextTokens < ExplorationMaxContextToken && in.IdleSec <= effTTL*4; needsExploration {
+	if anchorElapsedSec >= effTTL {
+		if needsExploration := in.ExplorationDue && !explicitTTL && in.Profile.Status != StatusProbed && in.Profile.Status != StatusUnsupported && in.Profile.UpperBoundSec == 0 && in.CurrentContextTokens < ExplorationMaxContextToken && anchorElapsedSec <= effTTL*4; needsExploration {
 			d := decision(false, "skipped_for_ttl_exploration")
 			d.UsedExploration = true
 			return d
 		}
 		return decision(true, "cache_expired")
 	}
-	if inUncertainZone := !explicitTTL && in.Profile.LowerBoundSec > 0 && in.Profile.UpperBoundSec > in.Profile.LowerBoundSec && in.Profile.UpperBoundSec >= effTTL && in.IdleSec >= in.Profile.LowerBoundSec && in.IdleSec < in.Profile.UpperBoundSec; inUncertainZone && hitProb < uncertainRotateProb {
+	if inUncertainZone := !explicitTTL && in.Profile.LowerBoundSec > 0 && in.Profile.UpperBoundSec > in.Profile.LowerBoundSec && in.Profile.UpperBoundSec >= effTTL && anchorElapsedSec >= in.Profile.LowerBoundSec && anchorElapsedSec < in.Profile.UpperBoundSec; inUncertainZone && hitProb < uncertainRotateProb {
 		cCur, cSeed, readF, writeF := float64(in.CurrentContextTokens), float64(in.EstSeedTokens), resolved.ReadCostFactor, resolved.WriteCostFactor
 		zzSet(readF <= 0, &readF, keepCachedCostFactor)
 		zzSet(writeF <= 0, &writeF, missWriteCostFactor)
-		expectedKeep := hitProb*(readF*cCur) + (1.0-hitProb)*(writeF*cCur)
-		if expectedRotate := writeF * cSeed; expectedRotate < expectedKeep {
+		remTurns := in.ExpectedRemainingTurns
+		if remTurns <= 0 {
+			remTurns = defaultExpectedRemainingTurns
+		}
+		extraTurns := float64(remTurns - 1)
+		expectedKeep := hitProb*(readF*cCur) + (1.0-hitProb)*(writeF*cCur) + extraTurns*(readF*cCur)
+		if expectedRotate := writeF*cSeed + extraTurns*(readF*cSeed); expectedRotate < expectedKeep {
 			return decision(true, "cost_optimal_uncertain_zone")
 		}
 	}

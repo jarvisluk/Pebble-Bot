@@ -58,10 +58,11 @@ type DreamApplyResult struct {
 	Pruned     int      `json:"pruned,omitempty"`
 	Skipped    int      `json:"skipped"`
 	Blocked    int      `json:"blocked"`
-	DiaryPath  string   `json:"diaryPath"`
-	IndexPath  string   `json:"indexPath"`
-	IndexLines int      `json:"indexLines"`
-	Warnings   []string `json:"warnings,omitempty"`
+	DiaryPath     string   `json:"diaryPath"`
+	IndexPath     string   `json:"indexPath"`
+	IndexLines    int      `json:"indexLines"`
+	IndexDeferred bool     `json:"indexDeferred,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
 }
 type DreamCursor struct {
 	LastRunAt             string `json:"lastRunAt,omitempty"`
@@ -484,12 +485,16 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 	if normScope == ScopeBot && !applyCtx.PrivateSessions {
 		zzIf(s.maintainScopeHygiene(ctx, ScopeGlobal, "", now, res, &diaryOps), func() { globalActiveTouched = true })
 	}
-	idxDoc, err := s.RebuildIndex(ctx, normScope, botID)
-	if err != nil {
-		return res, err
+	if applyCtx.DeferIndexRewrite {
+		res.IndexDeferred = true
+	} else {
+		idxDoc, err := s.RebuildIndex(ctx, normScope, botID)
+		if err != nil {
+			return res, err
+		}
+		res.IndexPath, res.IndexLines = idxDoc.Path, idxDoc.Lines
 	}
-	res.IndexPath, res.IndexLines = idxDoc.Path, idxDoc.Lines
-	if globalActiveTouched && normScope != ScopeGlobal {
+	if globalActiveTouched && normScope != ScopeGlobal && !applyCtx.DeferGlobalIndexRewrite {
 		if _, gErr := s.RebuildIndex(ctx, ScopeGlobal, ""); gErr != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("rebuild global index failed: %v", gErr))
 		}

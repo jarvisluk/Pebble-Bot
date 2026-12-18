@@ -106,3 +106,51 @@ func TestColdReasonAutoCompactedExpectedFreshAndCommit(t *testing.T) {
 		t.Fatalf("AvgCacheHitRate = %.4f, want ~0.90", claudeStat.AvgCacheHitRate)
 	}
 }
+
+func TestColdReasonResumeFailuresCountAsZeroPercentHits(t *testing.T) {
+	t.Parallel()
+	if ColdReasonMissingRuntimeSession.IsExpectedFreshColdStart() {
+		t.Fatalf("expected ColdReasonMissingRuntimeSession.IsExpectedFreshColdStart() to be false")
+	}
+	if ColdReasonResumeFailedFallback.IsExpectedFreshColdStart() {
+		t.Fatalf("expected ColdReasonResumeFailedFallback.IsExpectedFreshColdStart() to be false")
+	}
+
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer st.Close()
+
+	sess, err := st.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	if err != nil {
+		t.Fatalf("EnsureActiveSession: %v", err)
+	}
+	zero, warm := 0.0, 0.90
+	cutoff := time.Now().UTC().Add(-time.Hour).Format(FixedWidthUTCFormat)
+	_, err = st.CommitTurnOutcome(TurnOutcomeCommit{
+		BotID:     "coder",
+		SessionID: sess.ID,
+		AppendMessages: []ChatMessage{
+			{BotID: "coder", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:coder", Text: "resume failed", CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: &zero, ColdReason: ColdReasonResumeFailedFallback},
+			{BotID: "coder", SessionID: sess.ID, Turn: 3, Role: "assistant", From: "bot:coder", Text: "missing runtime", CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: &zero, ColdReason: ColdReasonMissingRuntimeSession},
+			{BotID: "coder", SessionID: sess.ID, Turn: 4, Role: "assistant", From: "bot:coder", Text: "warm hit", CacheReadTokens: 18000, ContextTokens: 20000, CacheHitRate: &warm},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitTurnOutcome: %v", err)
+	}
+	stats, err := st.getHarnessCacheEvaluations("coder", cutoff)
+	if err != nil || len(stats) != 1 {
+		t.Fatalf("getHarnessCacheEvaluations = %+v err=%v", stats, err)
+	}
+	if stats[0].WarmTurnCount != 3 {
+		t.Fatalf("WarmTurnCount = %d, want 3 (resume failures must count as 0%% hits)", stats[0].WarmTurnCount)
+	}
+	if stats[0].AvgCacheHitRate < 0.29 || stats[0].AvgCacheHitRate > 0.31 {
+		t.Fatalf("AvgCacheHitRate = %.4f, want ~0.30", stats[0].AvgCacheHitRate)
+	}
+	if stats[0].CacheHealth != "critical" {
+		t.Fatalf("CacheHealth = %q, want critical", stats[0].CacheHealth)
+	}
+}

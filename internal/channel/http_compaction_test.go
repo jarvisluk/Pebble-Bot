@@ -173,7 +173,7 @@ func TestCompactionEndpointsAdminAndScopedAuth(t *testing.T) {
 	}
 
 	// 1. Admin auth: checkpoint beta, check context-status, list blocks, expand file + inline.
-	rec := doReq(adminTok, http.MethodPost, "/api/bots/beta/checkpoint", `{"topic":"Beta milestone","summary":"Completed beta setup","keyFiles":["beta.go"],"openTasks":["test"],"defer":false}`)
+	rec := doReq(adminTok, http.MethodPost, "/api/bots/beta/checkpoint", `{"topic":"Beta milestone","summary":"Completed beta setup","keyFiles":["beta.go"],"openTasks":["test"],"timing":"now","defer":false}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin POST /checkpoint: got %d %s", rec.Code, rec.Body.String())
 	}
@@ -224,7 +224,7 @@ func TestCompactionEndpointsAdminAndScopedAuth(t *testing.T) {
 	}
 
 	// 2. Self-bot scoped token auth: all 4 endpoints + /rotate + /api/sessions for alpha.
-	rec = doReq(alphaTok, http.MethodPost, "/api/bots/alpha/checkpoint", `{"topic":"Alpha milestone","summary":"Completed alpha setup","defer":false}`)
+	rec = doReq(alphaTok, http.MethodPost, "/api/bots/alpha/checkpoint", `{"topic":"Alpha milestone","summary":"Completed alpha setup","timing":"now","defer":false}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("scoped POST /checkpoint: got %d %s", rec.Code, rec.Body.String())
 	}
@@ -394,13 +394,14 @@ func TestCompactionEndToEndPebbleAPIClient(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. CheckpointSession (defer=false -> immediate rollover + compaction block created)
+	// 1. CheckpointSession (timing=now, defer=false -> immediate rollover + compaction block created)
 	deferFalse := false
 	cpRaw, err := client.CheckpointSession(ctx, pebbleapi.CheckpointSessionRequest{
 		Topic:     "Wave 2b E2E",
 		Summary:   "Verified HTTP compaction routes and scoped token auth.",
 		KeyFiles:  []string{"internal/channel/http_compaction.go", "internal/channel/auth.go"},
 		OpenTasks: []string{"Run make check-arch and make check-i18n"},
+		Timing:    "now",
 		Defer:     &deferFalse,
 	})
 	if err != nil {

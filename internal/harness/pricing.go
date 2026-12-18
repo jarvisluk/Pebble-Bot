@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // ModelPricing defines official API token pricing in USD per 1,000,000 tokens.
@@ -331,7 +332,14 @@ type cachedPricingLookup struct {
 	ok      bool
 }
 
+type pricingFastCacheEntry struct {
+	model   string
+	pricing ModelPricing
+	ok      bool
+}
+
 var (
+	pricingFastCache   [256]atomic.Pointer[pricingFastCacheEntry]
 	pricingLookupMu    sync.RWMutex
 	pricingLookupCache = make(map[string]cachedPricingLookup)
 )
@@ -340,12 +348,18 @@ var (
 // It normalizes provider prefixes and effort/date suffixes, checking exact IDs
 // first and then the longest canonical prefix on a token boundary.
 func LookupModelPricing(model string) (ModelPricing, bool) {
+	slot := fastHashHarnessStr(2166136261, model) & 255
+	if e := pricingFastCache[slot].Load(); e != nil && e.model == model {
+		return e.pricing, e.ok
+	}
 	if p, ok := modelPricingTable[model]; ok {
+		pricingFastCache[slot].Store(&pricingFastCacheEntry{model: model, pricing: p, ok: true})
 		return p, true
 	}
 	pricingLookupMu.RLock()
 	if hit, ok := pricingLookupCache[model]; ok {
 		pricingLookupMu.RUnlock()
+		pricingFastCache[slot].Store(&pricingFastCacheEntry{model: model, pricing: hit.pricing, ok: hit.ok})
 		return hit.pricing, hit.ok
 	}
 	pricingLookupMu.RUnlock()
@@ -357,6 +371,7 @@ func LookupModelPricing(model string) (ModelPricing, bool) {
 	}
 	pricingLookupCache[model] = cachedPricingLookup{pricing: p, ok: ok}
 	pricingLookupMu.Unlock()
+	pricingFastCache[slot].Store(&pricingFastCacheEntry{model: model, pricing: p, ok: ok})
 	return p, ok
 }
 
@@ -394,13 +409,22 @@ func EstimateUsageCostUSD(model string, u Usage) float64 {
 	outTok := max(0, u.OutputTokens)
 	cacheRead := max(0, u.CacheReadTokens)
 	cacheWrite := max(0, u.CacheWriteTokens)
-	if inTok == 0 && outTok == 0 && cacheRead == 0 && cacheWrite == 0 {
+	cacheWrite1h := max(0, u.CacheWrite1hTokens)
+	if inTok == 0 && outTok == 0 && cacheRead == 0 && cacheWrite == 0 && cacheWrite1h == 0 {
 		return 0
+	}
+
+	var cacheWrite5m int
+	if cacheWrite > 0 {
+		if cacheWrite1h > cacheWrite {
+			cacheWrite1h = cacheWrite
+		}
+		cacheWrite5m = cacheWrite - cacheWrite1h
 	}
 
 	uncachedIn := inTok
 	if u.InputIncludesCache {
-		uncachedIn = max(0, inTok-cacheRead-cacheWrite)
+		uncachedIn = max(0, inTok-cacheRead-cacheWrite5m-cacheWrite1h)
 	}
 
 	inRate := p.InputPerMTok
@@ -434,12 +458,17 @@ func EstimateUsageCostUSD(model string, u Usage) float64 {
 	if cacheWriteRate <= 0 {
 		cacheWriteRate = inRate
 	}
+	cacheWrite1hRate := cacheWriteRate
+	if p.CacheWritePerMTok > 0 {
+		cacheWrite1hRate = inRate * 2.0
+	}
 
 	const perMillion = 1_000_000.0
 	cost := (float64(uncachedIn)*inRate +
 		float64(outTok)*outRate +
 		float64(cacheRead)*cacheReadRate +
-		float64(cacheWrite)*cacheWriteRate) / perMillion
+		float64(cacheWrite5m)*cacheWriteRate +
+		float64(cacheWrite1h)*cacheWrite1hRate) / perMillion
 	if cost < 0 {
 		return 0
 	}
@@ -453,7 +482,7 @@ func EnsureUsageCost(model string, u *Usage) bool {
 	if u == nil || u.CostUSD > 0 {
 		return false
 	}
-	if u.InputTokens <= 0 && u.OutputTokens <= 0 && u.CacheReadTokens <= 0 && u.CacheWriteTokens <= 0 {
+	if u.InputTokens <= 0 && u.OutputTokens <= 0 && u.CacheReadTokens <= 0 && u.CacheWriteTokens <= 0 && u.CacheWrite1hTokens <= 0 {
 		return false
 	}
 	cost := EstimateUsageCostUSD(model, *u)

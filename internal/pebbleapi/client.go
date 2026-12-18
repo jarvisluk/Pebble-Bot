@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,10 +41,12 @@ type cachedAuthEntry struct {
 	token           string
 	authHeader      string
 	authHeaderSlice []string
+	fileMtimeNano   int64
+	fileSize        int64
 }
 
 type Client struct {
-	hubURL, selfBotID, configPath                                string
+	hubURL, selfBotID, configPath, tokenFile                     string
 	httpClient, longHTTPClient                                   *http.Client
 	policy                                                       Policy
 	explicitCoordApprove                                         bool
@@ -71,13 +74,25 @@ func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 	if resolved.Hop != nil {
 		hop = *resolved.Hop
 	}
-	authHdr := ""
-	if resolved.Token != "" {
-		authHdr = "Bearer " + resolved.Token
+	tokenFile := ""
+	initToken := resolved.Token
+	var initMtime, initSize int64
+	if initToken == "" && strings.TrimSpace(resolved.TokenFile) != "" {
+		tokenFile = strings.TrimSpace(resolved.TokenFile)
+		if info, err := os.Stat(tokenFile); err == nil {
+			if raw, rerr := os.ReadFile(tokenFile); rerr == nil {
+				if tok := strings.TrimSpace(string(raw)); tok != "" {
+					initToken = tok
+					initMtime = info.ModTime().UnixNano()
+					initSize = info.Size()
+				}
+			}
+		}
 	}
-	cli := &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias}
-	if resolved.Token != "" {
-		cli.cachedAuth.Store(&cachedAuthEntry{token: resolved.Token, authHeader: authHdr, authHeaderSlice: []string{authHdr}})
+	cli := &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, tokenFile: tokenFile, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(initToken), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias}
+	if initToken != "" {
+		authHdr := "Bearer " + initToken
+		cli.cachedAuth.Store(&cachedAuthEntry{token: initToken, authHeader: authHdr, authHeaderSlice: []string{authHdr}, fileMtimeNano: initMtime, fileSize: initSize})
 	}
 	return cli
 }
@@ -228,7 +243,56 @@ func isExternalAgentTokenEndpoint(method, reqPath string) bool {
 	}
 	return false
 }
+func (c *Client) readTokenFile(force bool) (string, []string) {
+	if c.tokenFile == "" {
+		return "", nil
+	}
+	info, err := os.Stat(c.tokenFile)
+	if err != nil {
+		if ent := c.cachedAuth.Load(); ent != nil && ent.token != "" {
+			return ent.token, ent.authHeaderSlice
+		}
+		return "", nil
+	}
+	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
+	if !force {
+		if ent := c.cachedAuth.Load(); ent != nil && ent.token != "" && ent.fileMtimeNano == mtimeNano && ent.fileSize == size {
+			return ent.token, ent.authHeaderSlice
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !force {
+		if ent := c.cachedAuth.Load(); ent != nil && ent.token != "" && ent.fileMtimeNano == mtimeNano && ent.fileSize == size {
+			return ent.token, ent.authHeaderSlice
+		}
+	}
+	raw, err := os.ReadFile(c.tokenFile)
+	if err != nil {
+		if ent := c.cachedAuth.Load(); ent != nil && ent.token != "" {
+			return ent.token, ent.authHeaderSlice
+		}
+		return "", nil
+	}
+	tok := strings.TrimSpace(string(raw))
+	if tok == "" {
+		if ent := c.cachedAuth.Load(); ent != nil && ent.token != "" {
+			return ent.token, ent.authHeaderSlice
+		}
+		return "", nil
+	}
+	hdr := "Bearer " + tok
+	ent := &cachedAuthEntry{token: tok, authHeader: hdr, authHeaderSlice: []string{hdr}, fileMtimeNano: mtimeNano, fileSize: size}
+	c.cachedAuth.Store(ent)
+	return ent.token, ent.authHeaderSlice
+}
+
 func (c *Client) tokenAndAuthSliceForRequest(method, reqPath string) (string, []string) {
+	if c.tokenFile != "" {
+		if tok, slice := c.readTokenFile(false); tok != "" {
+			return tok, slice
+		}
+	}
 	if ent := c.cachedAuth.Load(); ent != nil && ent.token != "" {
 		return ent.token, ent.authHeaderSlice
 	}
@@ -598,15 +662,23 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	if err != nil {
 		return nil, err
 	}
-	if code == http.StatusUnauthorized && c.configPath != "" && tok != "" && !strings.HasPrefix(strings.TrimSpace(tok), ScopedTokenPrefix) && !c.policy.IsComputerUse() {
-		if fresh := config.ReadAPIToken(c.configPath); fresh != "" && fresh != tok {
-			freshHdr := "Bearer " + fresh
-			freshSlice := []string{freshHdr}
-			c.mu.Lock()
-			c.cachedAuth.Store(&cachedAuthEntry{token: fresh, authHeader: freshHdr, authHeaderSlice: freshSlice})
-			c.mu.Unlock()
-			if code, b, err = doOnce(freshSlice); err != nil {
-				return nil, err
+	if code == http.StatusUnauthorized {
+		if c.tokenFile != "" {
+			if fresh, freshSlice := c.readTokenFile(true); fresh != "" && fresh != tok {
+				if code, b, err = doOnce(freshSlice); err != nil {
+					return nil, err
+				}
+			}
+		} else if c.configPath != "" && tok != "" && !strings.HasPrefix(strings.TrimSpace(tok), ScopedTokenPrefix) && !c.policy.IsComputerUse() {
+			if fresh := config.ReadAPIToken(c.configPath); fresh != "" && fresh != tok {
+				freshHdr := "Bearer " + fresh
+				freshSlice := []string{freshHdr}
+				c.mu.Lock()
+				c.cachedAuth.Store(&cachedAuthEntry{token: fresh, authHeader: freshHdr, authHeaderSlice: freshSlice})
+				c.mu.Unlock()
+				if code, b, err = doOnce(freshSlice); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}

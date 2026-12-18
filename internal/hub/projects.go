@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -4050,14 +4051,14 @@ func formatBoundedProjectsContext(body string, maxChars int) string {
 	if maxChars <= 0 {
 		maxChars = maxBotProjectsContextChars
 	}
-	wrapperOverhead := utf8.RuneCountInString(projectsContextOpenTag) + utf8.RuneCountInString(projectsContextCloseTag) + 2
+	wrapperOverhead := len(projectsContextOpenTag) + len(projectsContextCloseTag) + 2
 	maxBody := maxChars - wrapperOverhead
 	if maxBody <= 0 {
 		return projectsContextOpenTag + "\n" + projectsContextCloseTag
 	}
-	if utf8.RuneCountInString(body) > maxBody {
+	if len(body) > maxBody && utf8.RuneCountInString(body) > maxBody {
 		const truncNote = "\n... [truncated; run `pebble project list` or `pebble worktree list` for full list]"
-		if noteRunes := utf8.RuneCountInString(truncNote); maxBody > noteRunes {
+		if noteRunes := len(truncNote); maxBody > noteRunes {
 			r := []rune(body)
 			cut := string(r[:maxBody-noteRunes])
 			if idx := strings.LastIndex(cut, "\n"); idx > 0 {
@@ -4068,7 +4069,14 @@ func formatBoundedProjectsContext(body string, maxChars int) string {
 			body = string([]rune(body)[:maxBody])
 		}
 	}
-	return projectsContextOpenTag + "\n" + body + "\n" + projectsContextCloseTag
+	var b strings.Builder
+	b.Grow(len(projectsContextOpenTag) + len(body) + len(projectsContextCloseTag) + 2)
+	b.WriteString(projectsContextOpenTag)
+	b.WriteByte('\n')
+	b.WriteString(body)
+	b.WriteByte('\n')
+	b.WriteString(projectsContextCloseTag)
+	return b.String()
 }
 func (h *Hub) BuildBotProjectsContext(botID string) string {
 	if h == nil {
@@ -4081,57 +4089,81 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 		bot, hasBot = h.GetBot(botID)
 	}
 	cfgs := h.snapshotProjectConfigs()
-	accessible := make([]project.ProjectConfig, 0, len(cfgs))
-	for _, p := range cfgs {
-		if hasBot && !bot.CanAccessProject(p.ID) {
-			continue
-		}
-		accessible = append(accessible, p)
+	if len(cfgs) == 0 {
+		return ""
 	}
-	sort.Slice(accessible, func(i, j int) bool { return accessible[i].ID < accessible[j].ID })
+	var accessible []project.ProjectConfig
+	if !hasBot {
+		accessible = cfgs
+	} else {
+		accessible = make([]project.ProjectConfig, 0, len(cfgs))
+		for _, p := range cfgs {
+			if bot.CanAccessProject(p.ID) {
+				accessible = append(accessible, p)
+			}
+		}
+	}
 	if len(accessible) == 0 {
 		return ""
 	}
+	if len(accessible) > 1 {
+		sort.Slice(accessible, func(i, j int) bool { return accessible[i].ID < accessible[j].ID })
+	}
 	localID, localWorkspaces := h.localProjectNodeID(), h.snapshotLocalWorkspaces()
-	var onlineNodes []node.NodeInfo
-	seenOnlineNodes := make(map[string]bool)
+	var knownNodes []node.NodeInfo
+	var seenNodes map[string]bool
+	meshPeers := h.snapshotMeshPeerWorkspaces()
 	if h.nodes != nil {
-		for _, n := range h.nodes.List() {
-			if n.Connected {
-				onlineNodes = append(onlineNodes, n)
-				seenOnlineNodes[strings.ToLower(strings.TrimSpace(n.ID))] = true
+		knownNodes = h.nodes.List()
+		if len(knownNodes) > 1 {
+			sort.Slice(knownNodes, func(i, j int) bool { return knownNodes[i].ID < knownNodes[j].ID })
+		}
+		if len(meshPeers) > 0 && len(knownNodes) > 0 {
+			seenNodes = make(map[string]bool, len(knownNodes))
+			for i := range knownNodes {
+				seenNodes[fastLowerTrimHub(knownNodes[i].ID)] = true
 			}
 		}
-		sort.Slice(onlineNodes, func(i, j int) bool { return onlineNodes[i].ID < onlineNodes[j].ID })
 	}
-	meshPeers := h.snapshotMeshPeerWorkspaces()
-	lines := make([]string, 0, len(accessible)*2+2)
-	lines = append(lines, "## Projects")
+	type mountSummary struct {
+		isLocal                   bool
+		nodeID, workspaceID, path string
+	}
+	var mounts []mountSummary
+	var b strings.Builder
+	b.Grow(len(accessible)*160 + 160)
+	b.WriteString("## Projects")
+	var quoteBuf [64]byte
 	for _, proj := range accessible {
-		header := "- " + proj.ID
-		var meta []string
-		if name := strings.TrimSpace(proj.Name); name != "" && name != proj.ID {
-			meta = append(meta, fmt.Sprintf("name=%q", name))
+		b.WriteString("\n- ")
+		b.WriteString(proj.ID)
+		name := strings.TrimSpace(proj.Name)
+		hasName := name != "" && name != proj.ID
+		defBranch := strings.TrimSpace(proj.DefaultBranch)
+		hasBranch := defBranch != ""
+		if hasName || hasBranch {
+			b.WriteString(" (")
+			if hasName {
+				b.WriteString("name=")
+				b.Write(strconv.AppendQuote(quoteBuf[:0], name))
+				if hasBranch {
+					b.WriteString(", ")
+				}
+			}
+			if hasBranch {
+				b.WriteString("defaultBranch=")
+				b.WriteString(defBranch)
+			}
+			b.WriteByte(')')
 		}
-		if defBranch := strings.TrimSpace(proj.DefaultBranch); defBranch != "" {
-			meta = append(meta, "defaultBranch="+defBranch)
-		}
-		if len(meta) > 0 {
-			header += " (" + strings.Join(meta, ", ") + ")"
-		}
-		lines = append(lines, header)
-		type mountSummary struct {
-			isLocal                   bool
-			nodeID, workspaceID, path string
-		}
-		var mounts []mountSummary
+		mounts = mounts[:0]
 		for _, ws := range localWorkspaces {
 			if strings.TrimSpace(ws.ProjectID) != proj.ID {
 				continue
 			}
 			mounts = append(mounts, mountSummary{isLocal: true, nodeID: localID, workspaceID: ws.ID, path: ws.Path})
 		}
-		for _, n := range onlineNodes {
+		for _, n := range knownNodes {
 			for _, ws := range n.Workspaces {
 				if strings.TrimSpace(ws.ProjectID) != proj.ID {
 					continue
@@ -4140,10 +4172,7 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 			}
 		}
 		for _, peer := range meshPeers {
-			if seenOnlineNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
-				continue
-			}
-			if !peer.Online && !h.isRemoteProjectNodeOnline(peer.PeerID) {
+			if seenNodes != nil && seenNodes[fastLowerTrimHub(peer.PeerID)] {
 				continue
 			}
 			for _, ws := range peer.Workspaces {
@@ -4153,26 +4182,31 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 				mounts = append(mounts, mountSummary{isLocal: false, nodeID: peer.PeerID, workspaceID: ws.ID, path: ws.Path})
 			}
 		}
-		sort.Slice(mounts, func(i, j int) bool {
-			if mounts[i].isLocal != mounts[j].isLocal {
-				return mounts[i].isLocal
-			}
-			if mounts[i].nodeID != mounts[j].nodeID {
-				return mounts[i].nodeID < mounts[j].nodeID
-			}
-			if mounts[i].workspaceID != mounts[j].workspaceID {
-				return mounts[i].workspaceID < mounts[j].workspaceID
-			}
-			return mounts[i].path < mounts[j].path
-		})
+		if len(mounts) > 1 {
+			sort.Slice(mounts, func(i, j int) bool {
+				if mounts[i].isLocal != mounts[j].isLocal {
+					return mounts[i].isLocal
+				}
+				if mounts[i].nodeID != mounts[j].nodeID {
+					return mounts[i].nodeID < mounts[j].nodeID
+				}
+				if mounts[i].workspaceID != mounts[j].workspaceID {
+					return mounts[i].workspaceID < mounts[j].workspaceID
+				}
+				return mounts[i].path < mounts[j].path
+			})
+		}
 		for _, m := range mounts {
-			locality := "online"
+			b.WriteString("\n  - node=")
+			b.WriteString(m.nodeID)
 			if m.isLocal {
-				locality = "local"
+				b.WriteString(" [local] path=")
+			} else {
+				b.WriteString(" [remote] path=")
 			}
-			lines = append(lines, fmt.Sprintf("  - node=%s [%s] path=%s", m.nodeID, locality, m.path))
+			b.WriteString(m.path)
 		}
 	}
-	lines = append(lines, "For live branch, dirty state, or active worktrees, run `pebble project status` or `pebble worktree list`.")
-	return formatBoundedProjectsContext(strings.Join(lines, "\n"), maxBotProjectsContextChars)
+	b.WriteString("\nFor live branch, dirty state, or active worktrees, run `pebble project status` or `pebble worktree list`.")
+	return formatBoundedProjectsContext(b.String(), maxBotProjectsContextChars)
 }

@@ -89,7 +89,8 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		sid = ""
 	} else if sid != "" {
 		if _, known := h.applied.Load(sid); !known {
-			if code, err := api.do(ctx, http.MethodGet, "/api/session/"+sid, nil, nil); code == http.StatusNotFound {
+			code, raw, err := api.doRaw(ctx, http.MethodGet, "/api/session/"+sid, nil)
+			if code == http.StatusNotFound {
 				h.applied.Delete(sid)
 				h.appliedAgent.Delete(sid)
 				h.sessionSrv.Delete(sid)
@@ -97,6 +98,23 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 					return nil, fmt.Errorf("opencode compact for bot %q: %w", bot.ID, WrapSessionResumeUnavailable("opencode", sid, "http_404", err))
 				}
 				return nil, WrapSessionResumeUnavailable("opencode", sid, "http_404", err)
+			}
+			if err == nil && len(raw) > 0 {
+				curModel, curAgent := parseOpenCodeSessionConfig(raw)
+				if curModel != "" {
+					if sameOpenCodeModelSpec(curModel, bot.Model) {
+						h.applied.Store(sid, bot.Model)
+					} else {
+						h.applied.Store(sid, curModel)
+					}
+				}
+				if curAgent != "" {
+					if strings.EqualFold(curAgent, targetAgent) || (targetAgent == "" && strings.EqualFold(curAgent, "build")) {
+						h.appliedAgent.Store(sid, targetAgent)
+					} else {
+						h.appliedAgent.Store(sid, curAgent)
+					}
+				}
 			}
 		}
 	}
@@ -212,6 +230,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			if err != nil {
 				if code == http.StatusBadRequest || code == http.StatusNotFound {
 					promptBody := map[string]any{"text": AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps)}
+					applyOpenCodeVariant(promptBody, bot)
 					if len(ocFiles) > 0 {
 						promptBody["files"] = ocFiles
 					}
@@ -226,9 +245,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return false, code, extractOpenCodeExecutionID(raw), nil
 		}
 		promptBody := map[string]any{"text": AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps)}
-		if effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel)); effort != "" {
-			promptBody["variant"] = effort
-		}
+		applyOpenCodeVariant(promptBody, bot)
 		if len(ocFiles) > 0 {
 			promptBody["files"] = ocFiles
 		}
@@ -778,6 +795,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 			}
 			steerBody := map[string]any{"text": AppendAttachmentContextWithCaps(req.Prompt, req.Attachments, caps)}
+			applyOpenCodeVariant(steerBody, bot)
 			if len(sFiles) > 0 {
 				steerBody["files"] = sFiles
 			}
@@ -875,6 +893,91 @@ func extractOpenCodeExecutionID(raw []byte) string {
 	}
 	return ""
 }
+func applyOpenCodeVariant(body map[string]any, bot config.BotConfig) {
+	if body == nil {
+		return
+	}
+	if effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel)); effort != "" {
+		body["variant"] = effort
+	}
+}
+func parseOpenCodeSessionConfig(raw []byte) (modelSpec, agent string) {
+	type sessionPayload struct {
+		Model      json.RawMessage `json:"model"`
+		ProviderID string          `json:"providerID"`
+		ModelID    string          `json:"modelID"`
+		Agent      string          `json:"agent"`
+		AgentID    string          `json:"agentID"`
+	}
+	var doc struct {
+		sessionPayload
+		Data *sessionPayload `json:"data"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", ""
+	}
+	p := doc.sessionPayload
+	if doc.Data != nil {
+		p = *doc.Data
+	}
+	agent = strings.TrimSpace(p.Agent)
+	if agent == "" {
+		agent = strings.TrimSpace(p.AgentID)
+	}
+	if len(p.Model) > 0 {
+		var s string
+		if json.Unmarshal(p.Model, &s) == nil && strings.TrimSpace(s) != "" {
+			modelSpec = strings.TrimSpace(s)
+		} else {
+			var obj struct {
+				ProviderID      string `json:"providerID"`
+				ProviderIDSnake string `json:"provider_id"`
+				ModelID         string `json:"modelID"`
+				ModelIDSnake    string `json:"model_id"`
+			}
+			if json.Unmarshal(p.Model, &obj) == nil {
+				prov := cmp.Or(strings.TrimSpace(obj.ProviderID), strings.TrimSpace(obj.ProviderIDSnake))
+				mod := cmp.Or(strings.TrimSpace(obj.ModelID), strings.TrimSpace(obj.ModelIDSnake))
+				if prov != "" && mod != "" {
+					modelSpec = prov + "/" + mod
+				} else if mod != "" {
+					modelSpec = mod
+				}
+			}
+		}
+	}
+	if modelSpec == "" {
+		prov, mod := strings.TrimSpace(p.ProviderID), strings.TrimSpace(p.ModelID)
+		if prov != "" && mod != "" {
+			modelSpec = prov + "/" + mod
+		} else if mod != "" {
+			modelSpec = mod
+		}
+	}
+	return modelSpec, agent
+}
+func sameOpenCodeModelSpec(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	ra, rb := modelRef(a), modelRef(b)
+	if ra == nil || rb == nil {
+		return false
+	}
+	pa, ma := strings.TrimSpace(ra["providerID"]), strings.TrimSpace(ra["modelID"])
+	pb, mb := strings.TrimSpace(rb["providerID"]), strings.TrimSpace(rb["modelID"])
+	if !strings.EqualFold(ma, mb) {
+		return false
+	}
+	if pa != "" && pb != "" {
+		return strings.EqualFold(pa, pb)
+	}
+	return true
+}
 func parseOpenCodeSessionStatus(raw []byte) (state string, errMsg string) {
 	type payload struct {
 		Status          string `json:"status"`
@@ -945,11 +1048,38 @@ func clampCacheWrite1h(cacheWrite int, candidates ...int) int {
 	return w
 }
 
-func openCodeProviderInputIncludesCache(provider, model string) bool {
-	p := strings.ToLower(strings.TrimSpace(provider))
-	m := strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(p, "anthropic") || strings.Contains(m, "claude") {
+func isCleanLowerASCII(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return true
+	}
+	if s[0] <= ' ' || s[n-1] <= ' ' {
 		return false
+	}
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func openCodeProviderInputIncludesCache(provider, model string) bool {
+	p := provider
+	if !isCleanLowerASCII(p) {
+		p = strings.ToLower(strings.TrimSpace(p))
+	}
+	m := model
+	if !isCleanLowerASCII(m) {
+		m = strings.ToLower(strings.TrimSpace(m))
+	}
+	if p == "anthropic" || strings.Contains(p, "anthropic") || strings.Contains(m, "claude") {
+		return false
+	}
+	switch p {
+	case "openai", "codex", "google", "gemini", "deepseek", "xai", "grok", "azure":
+		return true
 	}
 	switch {
 	case strings.Contains(p, "openai"), strings.Contains(p, "codex"), strings.Contains(p, "google"), strings.Contains(p, "gemini"), strings.Contains(p, "deepseek"), strings.Contains(p, "xai"), strings.Contains(p, "grok"), strings.Contains(p, "azure"):

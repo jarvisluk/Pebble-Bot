@@ -35,9 +35,20 @@ type ACPHarness struct {
 }
 type acpProc struct {
 	*acpClient
+	binary            string
 	needsInstructions bool
+	readOnlyPaths     map[string]struct{}
 	tempDir           string
 	cleanOnce         sync.Once
+}
+
+func (p *acpProc) coversReadOnlyPaths(paths []string) bool {
+	for _, dir := range normalizedReadOnlyPaths(paths) {
+		if _, ok := p.readOnlyPaths[dir]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *acpProc) kill() {
@@ -234,13 +245,20 @@ func (h *ACPHarness) withHarnessEnv(opts RunOptions) RunOptions {
 func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpProc, func(), poolAcquireInfo, error) {
 	opts = h.withHarnessEnv(opts)
 	bot, wantAuto := opts.Bot, EffectivePermissionMode(opts) == config.PermissionModeAuto
+	bin, _ := h.resolveBinary()
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	return h.pool.acquireObserved(bot.ID, func(p *acpProc) (bool, string, string) {
+		if bin != "" && p.binary != bin {
+			return false, "binary_changed", ""
+		}
 		if p.workspace != bot.Workspace {
 			return false, "workspace_changed", ""
 		}
 		if opts.SessionID == "" || p.sessionID != opts.SessionID {
 			return false, "session_changed", ""
+		}
+		if !p.coversReadOnlyPaths(opts.ReadOnlyPaths) {
+			return false, "read_only_paths_changed", ""
 		}
 		if p.envFP.Digest != envFP.Digest {
 			diff := diffPoolEnvFingerprint(p.envFP, envFP)
@@ -292,7 +310,15 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &acpProc{acpClient: newACPClient(lp, bot.Workspace, "acp", nil), tempDir: iso.tempDir}
+	roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths)
+	var readOnlySet map[string]struct{}
+	if len(roDirs) > 0 {
+		readOnlySet = make(map[string]struct{}, len(roDirs))
+		for _, dir := range roDirs {
+			readOnlySet[dir] = struct{}{}
+		}
+	}
+	ap := &acpProc{acpClient: newACPClient(lp, bot.Workspace, "acp", nil), binary: bin, readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
 	if ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP); EffectivePermissionMode(opts) == config.PermissionModeAuto {
 		ap.bypassSession = true
 	}
@@ -451,6 +477,21 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			h.dropProc(bot.ID, p)
 		}
 	}
+	if acqInfo.Reused {
+		curEnvFP := computePoolEnvFingerprint(h.withHarnessEnv(opts), poolDigestBase|poolDigestIncludeMCP)
+		if p.envFP.Digest != curEnvFP.Digest {
+			if len(opts.MCPCommand) > 0 && !opts.isTextOnly() {
+				if _, err := p.openSession(ctx, bot.Workspace, opts, true, "acp", func(msg rpcMessage) { h.captureUpdateCommands(bot.ID, msg) }); err != nil {
+					dropProc()
+					if ctx.Err() != nil {
+						return nil, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+					}
+					return nil, fmt.Errorf("%s refresh session mcp for bot %q: %w", h.opts.Kind, bot.ID, err)
+				}
+			}
+			p.envFP = curEnvFP
+		}
+	}
 	mode := EffectivePermissionMode(opts)
 	p.setTurn(ctx, opts)
 	defer p.clearTurn()
@@ -541,9 +582,10 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		applyACPTiming(partial, acc)
 		return partial, fmt.Errorf("%s refused the prompt for bot %q", h.opts.Kind, bot.ID)
 	}
-	usage, resolvedModel := acc.usage.toUsage(promptOut, len(acc.tools) > 0), strings.TrimSpace(p.appliedModel)
+	resolvedModel := strings.TrimSpace(p.appliedModel)
 	zzSet(resolvedModel == "", &resolvedModel, strings.TrimSpace(bot.Model))
 	prov, mod := splitProviderModel(resolvedModel)
+	usage := acc.usage.toUsageForModel(promptOut, len(acc.tools) > 0, prov, mod)
 	res := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: prov, Model: mod}, text, usage, started)
 	res.Tools = acc.tools
 	applyACPTiming(res, acc)

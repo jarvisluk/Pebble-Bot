@@ -756,6 +756,15 @@ func acpInputIncludesCache(totalTokens, inputTokens, outputTokens, cachedRead, c
 	}
 	return diffIncl < diffExcl
 }
+func acpInputIncludesCacheWithModel(provider, model string, totalTokens, inputTokens, outputTokens, cachedRead, cachedWrite, thoughtTokens int) bool {
+	if cachedRead <= 0 && cachedWrite <= 0 {
+		return false
+	}
+	if totalTokens > 0 {
+		return acpInputIncludesCache(totalTokens, inputTokens, outputTokens, cachedRead, cachedWrite, thoughtTokens)
+	}
+	return openCodeTokensInputIncludesCache(provider, model, 0, inputTokens, outputTokens, cachedRead, cachedWrite, thoughtTokens)
+}
 func ParseSlashCommand(prompt string) (name, args string, ok bool) {
 	trimmed := strings.TrimSpace(prompt)
 	if !strings.HasPrefix(trimmed, "/") || len(trimmed) < 2 {

@@ -46,10 +46,11 @@ type CacheWindowsResponse struct {
 	ActiveProbes []CacheProbeJob            `json:"activeProbes"`
 }
 type StartCacheProbeRequest struct {
-	Harness  string `json:"harness"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model"`
-	BotID    string `json:"botId,omitempty"`
+	Harness            string `json:"harness"`
+	Provider           string `json:"provider,omitempty"`
+	Model              string `json:"model"`
+	BotID              string `json:"botId,omitempty"`
+	ForceDeterministic bool   `json:"forceDeterministic,omitempty"`
 }
 type probeRunMeta struct {
 	mu                    sync.Mutex
@@ -342,6 +343,9 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 	var opts cachewindow.ProbeOptions
 	if h.probeOptsOverride != nil {
 		opts = h.probeOptsOverride()
+	}
+	if req.ForceDeterministic {
+		opts.ForceDeterministic = true
 	}
 	var savedObsMu sync.Mutex
 	var savedObs int

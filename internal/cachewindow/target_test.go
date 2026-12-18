@@ -36,3 +36,17 @@ func TestProfileKeySanitizesDoubleColon(t *testing.T) {
 	got, want := ProfileKey("PI", "custom::proxy", "model::v1"), "pi::custom:proxy::model:v1"
 	tbFailIf(t, got != want, "ProfileKey() = %q, want %q", got, want)
 }
+
+func TestInferProviderFromClaudeAliases(t *testing.T) {
+	t.Parallel()
+	for _, alias := range []string{"sonnet", "opus", "haiku", "sonnet-4-6", "opus[1m]", "haiku:low"} {
+		if got := inferProviderFromModelPrefix(alias); got != "anthropic" {
+			t.Fatalf("inferProviderFromModelPrefix(%q) = %q, want anthropic", alias, got)
+		}
+	}
+	for _, nonAlias := range []string{"sonneteer", "opuscule", "haikus"} {
+		if got := inferProviderFromModelPrefix(nonAlias); got != "" {
+			t.Fatalf("inferProviderFromModelPrefix(%q) = %q, want empty", nonAlias, got)
+		}
+	}
+}

@@ -1,0 +1,514 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/node"
+	"bot-hub/internal/project"
+	"bot-hub/internal/state"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Fix #1: buildMainTurnSystemPromptAppend must return byte-identical output on normal, slash,
+// autoCompact, and pebbleCompact turns so warm compacts and slash commands never bust KV cache.
+func TestFix1_BuildMainTurnSystemPromptAppendStableAcrossTurnTypes(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	platPath := filepath.Join(tmp, "PEBBLE.md")
+	tbMust(t, os.WriteFile(platPath, []byte("# Pebble Platform Guide\nFollow rules.\n"), 0o644))
+
+	h := &Hub{}
+	for _, harnessKind := range []string{"claude", "agy", "codex", "dsh", "opencode"} {
+		bot := config.BotConfig{ID: "b1", Harness: harnessKind}
+		normal := h.buildMainTurnSystemPromptAppend(bot, platPath, false, false, false)
+		slash := h.buildMainTurnSystemPromptAppend(bot, platPath, true, false, false)
+		autoC := h.buildMainTurnSystemPromptAppend(bot, platPath, false, true, false)
+		pebbleC := h.buildMainTurnSystemPromptAppend(bot, platPath, false, false, true)
+		tbFailIf(t, normal != slash || normal != autoC || normal != pebbleC,
+			"harness=%s SystemPromptAppend diverged: normal=%q slash=%q autoCompact=%q pebbleCompact=%q",
+			harnessKind, normal, slash, autoC, pebbleC)
+		if harnessKind == "opencode" {
+			tbFailIf(t, normal != "", "opencode must keep empty SystemPromptAppend to preserve server pooling")
+		} else {
+			tbFailIf(t, !strings.Contains(normal, pebbleCompactionSystemDoctrine), "harness=%s missing compaction doctrine", harnessKind)
+		}
+	}
+}
+
+// Fix #2: Gemini/Google thinking-level suffix changes and ModelOptions (effort/thinking/thought_level)
+// changes must trigger cache-breaking model switch (ForceFreshRuntime + ColdReasonModelSwitched)
+// and skip passive TTL learning.
+func TestFix2_GeminiThinkingSuffixAndModelOptionsBreakCacheIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("gemini_model_options_effort_change_triggers_model_switch", func(t *testing.T) {
+		t.Parallel()
+		var (
+			mu    sync.Mutex
+			calls []handoffCallRecord
+		)
+		agyH := &handoffFakeHarness{kind: "agy"}
+		agyH.onRun = func(_ context.Context, callIdx int, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			calls = append(calls, handoffCallRecord{Harness: "agy", SessionID: opts.SessionID, Prompt: opts.Prompt, Model: opts.Bot.Model})
+			mu.Unlock()
+			sid := opts.SessionID
+			if sid == "" {
+				sid = fmt.Sprintf("rt_gem_%d", callIdx+1)
+			}
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID, SessionID: sid, Provider: "google", Model: opts.Bot.Model,
+				Text: fmt.Sprintf("reply %d", callIdx+1),
+				Usage: harness.Usage{
+					InputTokens: 150000, CacheReadTokens: 0, ContextWindowTokens: 1000000,
+					FirstStep: &harness.StepUsage{InputTokens: 150000},
+				},
+			}, nil
+		}
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "workspaces", "gem")
+		tbMust(t, os.MkdirAll(ws, 0o755))
+		store, err := state.NewStore(filepath.Join(tmp, "hub.db"))
+		tbMust(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+		reg := harness.NewRegistry()
+		reg.Register(agyH)
+		cfg := &config.HubConfig{
+			ProjectRoot: tmp,
+			SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+			StateFile:   filepath.Join(tmp, "hub.db"),
+			Bots: []config.BotConfig{{
+				ID: "gem", Name: "Gem", Workspace: ws, Harness: "agy", Model: "gemini-4-neon",
+				ModelOptions: map[string]string{"effort": "low"},
+			}},
+		}
+		h := New(cfg, store, nil, reg)
+		t.Cleanup(func() { h.Close() })
+
+		_, err = h.Send(ctx, "gem", "turn 1 on low effort", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		_, err = h.UpdateBot("gem", BotUpdate{ModelOptions: map[string]string{"effort": "high"}})
+		tbMust(t, err)
+
+		_, err = h.Send(ctx, "gem", "turn 2 on high effort", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		mu.Lock()
+		got := append([]handoffCallRecord(nil), calls...)
+		mu.Unlock()
+		tbFailIf(t, len(got) != 2, "expected 2 calls, got %d", len(got))
+		tbFailIf(t, got[1].SessionID != "", "Gemini effort change on large context must force fresh runtime session, got SessionID=%q", got[1].SessionID)
+
+		msgs, err := store.ListMessages("gem", 20)
+		tbMust(t, err)
+		var foundColdModelSwitch bool
+		for _, m := range msgs {
+			if m.Turn == 2 && m.ColdReason == state.ColdReasonModelSwitched {
+				foundColdModelSwitch = true
+			}
+		}
+		tbFailIf(t, !foundColdModelSwitch, "expected Turn 2 ColdReason=%q after Gemini ModelOptions effort change, msgs=%+v", state.ColdReasonModelSwitched, msgs)
+	})
+
+	t.Run("claude_model_options_effort_change_does_not_break_gemini_rule", func(t *testing.T) {
+		t.Parallel()
+		changed := modelOptionsThinkingChangedForTarget("claude", "claude-opus-4-6", "claude-opus-4-6",
+			map[string]string{"effort": "low"}, map[string]string{"effort": "high"})
+		tbFailIf(t, changed, "non-Gemini Claude target should not be marked cache-breaking on effort ModelOptions change")
+
+		gemChanged := modelOptionsThinkingChangedForTarget("agy", "gemini-4-neon", "gemini-4-neon",
+			map[string]string{"thought_level": "minimal"}, map[string]string{"thought_level": "high"})
+		tbFailIf(t, !gemChanged, "Gemini target must be marked cache-breaking on thought_level ModelOptions change")
+	})
+}
+
+// Fix #3: Local worker SystemPromptAppend is frozen on Turn 1 and reused verbatim on Turn 2
+// of the same runtime session even if project files change on disk.
+func TestFix3_LocalWorkerSystemPromptAppendFrozenAcrossTurns(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "proj-repo")
+	initHubTestRepo(t, repo, "AGENTS.md", "# Initial Project Rule v1\n")
+
+	var (
+		mu         sync.Mutex
+		sysAppends []string
+		prompts    []string
+	)
+	fakeH := &taskTestHarness{
+		kind: "freeze-worker",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			sysAppends = append(sysAppends, opts.SystemPromptAppend)
+			prompts = append(prompts, opts.Prompt)
+			mu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt-worker-1", Text: "done"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, fakeH, func(cfg *config.HubConfig) {
+		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
+	})
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{
+		ID:            "p-freeze",
+		DefaultBranch: "main",
+		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: repo},
+	})), "AddProject: %v")
+
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     h.cfg.Bots[0].ID,
+		Prompt:    "turn 1 task work",
+		ProjectID: "p-freeze",
+		Isolation: state.TaskIsolationWorktree,
+	})
+	tbMust(t, err)
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		cur, err := h.GetTask(task.ID)
+		return err == nil && cur.Status == state.TaskStatusCompleted
+	}, "task turn 1 completed")
+
+	// Mutate AGENTS.md inside the worker worktree before follow-up Turn 2.
+	curTask, err := h.GetTask(task.ID)
+	tbMust(t, err)
+	tbFailIf(t, curTask.WorktreePath == "", "expected worktree path on task")
+	tbMust(t, os.WriteFile(filepath.Join(curTask.WorktreePath, "AGENTS.md"), []byte("# Mutated Rule v2\n"), 0o644))
+
+	// Send follow-up Turn 2 on the same task / runtime session.
+	_, err = h.SendToTask(context.Background(), task.ID, "turn 2 follow-up")
+	tbMust(t, err)
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		mu.Lock()
+		n := len(sysAppends)
+		mu.Unlock()
+		return n >= 2
+	}, "task turn 2 completed")
+
+	mu.Lock()
+	gotAppends := append([]string(nil), sysAppends...)
+	mu.Unlock()
+	tbFailIf(t, len(gotAppends) < 2, "expected 2 turns, got %d", len(gotAppends))
+	tbFailIf(t, gotAppends[0] != gotAppends[1], "local worker SystemPromptAppend must stay byte-identical across turns of same runtime session;\nturn1:\n%s\nturn2:\n%s", gotAppends[0], gotAppends[1])
+}
+
+// Fix #4: isBotSessionWarmForMemoryIndex detects busy lanes and active sessions within cache TTL.
+func TestFix4_IsBotSessionWarmForMemoryIndex(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "ok", usage: harness.Usage{InputTokens: 5000, CacheWriteTokens: 4000, ContextUsedTokens: 9000, ContextWindowTokens: 200000}},
+		},
+	}
+	sc := &config.SessionContextConfig{FallbackTTLSec: 300}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, sc)
+	defer h.Close()
+
+	now := time.Now().UTC()
+	h.setNowFunc(func() time.Time { return now })
+
+	bot, _ := h.GetBot("coder")
+	// No active session yet -> not warm.
+	tbFailIf(t, h.isBotSessionWarmForMemoryIndex(bot), "expected cold when no active session exists")
+
+	// Execute a real turn so LastCacheTouchAt is recorded (< 300s TTL) -> warm.
+	_, err := h.Send(context.Background(), "coder", "warm turn", SendOptions{Source: "web"})
+	tbMust(t, err)
+	tbFailIf(t, !h.isBotSessionWarmForMemoryIndex(bot), "expected warm when LastCacheTouchAt is within TTL")
+
+	// Advance clock past TTL (600s > 300s) -> cold.
+	now = now.Add(600 * time.Second)
+	tbFailIf(t, h.isBotSessionWarmForMemoryIndex(bot), "expected cold after cache TTL elapsed")
+
+	// Busy lane -> always warm even after TTL elapsed.
+	h.lanesMu.RLock()
+	lane := h.lanes["coder"]
+	h.lanesMu.RUnlock()
+	lane.busy.Store(true)
+	defer lane.busy.Store(false)
+	tbFailIf(t, !h.isBotSessionWarmForMemoryIndex(bot), "expected warm while lane is busy")
+}
+
+// Fix #5: UpdateBot AGENTS.md edit cancels warm/idle timers and sets PendingColdReason="instructions_updated";
+// saving unchanged AGENTS.md content does not disturb timers or set PendingColdReason.
+func TestFix5_UpdateBotInstructionsEditCancelsTimersAndSetsColdReason(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	bot, _ := h.GetBot("coder")
+	tbMust(t, os.MkdirAll(bot.Workspace, 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(bot.Workspace, "AGENTS.md"), []byte("Initial instructions\n"), 0o644))
+
+	h.lanesMu.RLock()
+	lane := h.lanes["coder"]
+	h.lanesMu.RUnlock()
+
+	// Arm dummy timers on the lane.
+	lane.preExpiryMu.Lock()
+	lane.preExpiryTimer = &ucFakeTimer{}
+	lane.preExpirySessionID = sess.ID
+	lane.preExpiryMu.Unlock()
+	lane.idleCompactMu.Lock()
+	lane.idleCompactTimer = &ucFakeTimer{}
+	lane.idleCompactSessionID = sess.ID
+	lane.idleCompactMu.Unlock()
+
+	// 1. No-op update with identical content must NOT cancel timers or set PendingColdReason.
+	sameInstr := "Initial instructions"
+	_, err = h.UpdateBot("coder", BotUpdate{Instructions: &sameInstr})
+	tbMust(t, err)
+	lane.preExpiryMu.Lock()
+	stillHasPre := lane.preExpiryTimer != nil
+	lane.preExpiryMu.Unlock()
+	lane.idleCompactMu.Lock()
+	stillHasIdle := lane.idleCompactTimer != nil
+	lane.idleCompactMu.Unlock()
+	tbFailIf(t, !stillHasPre || !stillHasIdle, "unchanged AGENTS.md must not cancel timers")
+	prNoop, _ := h.store.ConsumePendingColdReason("coder", sess.ID)
+	tbFailIf(t, prNoop != state.ColdReasonNone, "unchanged AGENTS.md must not set PendingColdReason, got %q", prNoop)
+
+	// 2. Actual content edit MUST cancel both timers and set PendingColdReason="instructions_updated".
+	newInstr := "Updated instructions v2"
+	_, err = h.UpdateBot("coder", BotUpdate{Instructions: &newInstr})
+	tbMust(t, err)
+	lane.preExpiryMu.Lock()
+	hasPreAfter := lane.preExpiryTimer != nil
+	lane.preExpiryMu.Unlock()
+	lane.idleCompactMu.Lock()
+	hasIdleAfter := lane.idleCompactTimer != nil
+	lane.idleCompactMu.Unlock()
+	tbFailIf(t, hasPreAfter || hasIdleAfter, "changed AGENTS.md must cancel both preExpiryWarmTimer and idleCompactTimer")
+	prChanged, err := h.store.ConsumePendingColdReason("coder", sess.ID)
+	tbMust(t, err)
+	tbFailIf(t, prChanged != coldReasonInstructionsUpdated, "expected PendingColdReason=%q, got %q", coldReasonInstructionsUpdated, prChanged)
+}
+
+// Fix #6: CheckpointSession defaults to timing="on_cold" when Timing=="" and Defer==false.
+func TestFix6_CheckpointSessionDefaultsToOnCold(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+
+	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Default timing check",
+		Summary: "Should stage on_cold by default without rotating active session.",
+	})
+	tbMust(t, err)
+	tbFailIf(t, cpRes.Rotated || cpRes.Deferred || cpRes.Block.ID == "", "expected default timing='on_cold' (Rotated=false, Deferred=false), got %+v", cpRes)
+
+	active, ok := h.store.Get("coder")
+	tbFailIf(t, !ok || active.ID != sess.ID || active.Status != "active", "active session must remain intact on default on_cold checkpoint, got %+v", active)
+
+	h.lanesMu.RLock()
+	lane := h.lanes["coder"]
+	h.lanesMu.RUnlock()
+	lane.rotateMu.Lock()
+	staged := lane.onColdHandoffNote
+	lane.rotateMu.Unlock()
+	tbFailIf(t, !strings.Contains(staged, "Default timing check"), "expected staged onColdHandoffNote, got %q", staged)
+}
+
+// Fix #7: Strict static-to-volatile Turn-1 prefix ordering:
+// static (memorySnapshot -> BuildBotProjectsContext -> FormatCompactedBlocks) first,
+// then volatile (focusedProject -> projDelta -> termBlock -> userPrompt).
+func TestFix7_StrictStaticToVolatileTurn1PrefixOrdering(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude"}}, nil)
+	defer h.Close()
+
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "order-repo")
+	initHubTestRepo(t, repo, "main.go", "package main\n")
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{
+		ID:            "p-order",
+		DefaultBranch: "main",
+		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: repo},
+	})), "AddProject: %v")
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	_, err = h.store.CreateCompactionBlock(state.CompactionBlock{
+		BotID:     "coder",
+		SessionID: sess.ID,
+		Tier:      1,
+		Topic:     "Compacted Block Marker",
+		Summary:   "Earlier summary text",
+		CreatedAt: time.Now().UTC().Format(state.FixedWidthUTCFormat),
+	})
+	tbMust(t, err)
+
+	bot, _ := h.GetBot("coder")
+	prompt := h.buildTurnPromptForSessionWithMetrics(
+		context.Background(),
+		bot,
+		"USER_PROMPT_MARKER",
+		true,
+		"",
+		"",
+		nil,
+		nil,
+		"[MEMORY_SNAPSHOT_MARKER]",
+		nil,
+		"[FOCUSED_PROJECT_MARKER]",
+		"[PROJ_DELTA_MARKER]",
+		"[TERM_BLOCK_MARKER]",
+	)
+
+	markers := []string{
+		"[MEMORY_SNAPSHOT_MARKER]",
+		"p-order",
+		"Compacted Block Marker",
+		"[FOCUSED_PROJECT_MARKER]",
+		"[PROJ_DELTA_MARKER]",
+		"[TERM_BLOCK_MARKER]",
+		"USER_PROMPT_MARKER",
+	}
+	prevIdx := -1
+	for _, m := range markers {
+		idx := strings.Index(prompt, m)
+		tbFailIf(t, idx < 0, "missing marker %q in prompt:\n%s", m, prompt)
+		tbFailIf(t, idx <= prevIdx, "marker %q appeared out of static-to-volatile order (idx=%d <= prev=%d):\n%s", m, idx, prevIdx, prompt)
+		prevIdx = idx
+	}
+}
+
+// Fix #8: Ripple fork shared prefix ordering — sibling workers share an identical prefix
+// up to per-member "Your alias: @... | Role: ..." directly above "Assigned brief:".
+func TestFix8_RippleForkSharedPrefixOrdering(t *testing.T) {
+	t.Parallel()
+	r := state.Ripple{
+		ID:           "rpl_prefix_test",
+		Title:        "Cache Fix Swarm",
+		Goal:         "Fix all KV cache regressions",
+		ProjectID:    "pebble",
+		TargetBranch: "main",
+	}
+	forkCtx := "[Forked context from @coordinator]\nShared conversation history line 1\nShared conversation history line 2"
+
+	pA := formatRippleMemberInitialPrompt(r, "worker-a", state.TaskRoleWorker, "Fix hub files", forkCtx)
+	pB := formatRippleMemberInitialPrompt(r, "worker-b", state.TaskRoleWorker, "Fix harness files", forkCtx)
+	pRev := formatRippleMemberInitialPrompt(r, "verifier", state.TaskRoleVerifier, "Audit both workers", forkCtx)
+
+	idxA := strings.Index(pA, "Your alias: @worker-a")
+	idxB := strings.Index(pB, "Your alias: @worker-b")
+	idxRev := strings.Index(pRev, "Your alias: @verifier")
+	tbFailIf(t, idxA <= 0 || idxB <= 0 || idxRev <= 0, "missing Your alias line")
+
+	// All three must have byte-identical prefixes before "Your alias:".
+	tbFailIf(t, pA[:idxA] != pB[:idxB], "sibling workers must share byte-identical prefix before Your alias")
+	tbFailIf(t, pA[:idxA] != pRev[:idxRev], "verifier and workers must share byte-identical prefix before Your alias")
+
+	// Fork context must be inside the shared prefix (before Your alias).
+	tbFailIf(t, !strings.Contains(pA[:idxA], forkCtx), "forkContext must appear in shared prefix before Your alias")
+
+	// Review role note must appear AFTER Your alias and BEFORE Assigned brief.
+	idxRevNote := strings.Index(pRev, "Review role note:")
+	idxRevBrief := strings.Index(pRev, "Assigned brief:")
+	tbFailIf(t, !(idxRev < idxRevNote && idxRevNote < idxRevBrief), "expected Your alias < Review role note < Assigned brief in reviewer prompt:\n%s", pRev)
+}
+
+// Fix #9: BuildBotProjectsContext emits known remote mounts stably even when node disconnects,
+// avoiding spurious [Projects context updated] deltas on laptop sleep/wake.
+func TestFix9_BuildBotProjectsContextStableAcrossNodeDisconnect(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	capH := &taskTestHarness{kind: "ctx-stable"}
+	h, _ := newTaskTestHub(t, capH, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "hub-stable", Name: "Hub Stable"}
+	})
+	botID := h.cfg.Bots[0].ID
+
+	localRepo := filepath.Join(tmp, "local-alpha")
+	initHubTestRepo(t, localRepo, "a.go", "package a\n")
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{
+		ID:            "alpha",
+		DefaultBranch: "main",
+		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: localRepo},
+	})), "AddProject: %v")
+
+	remoteRepo := filepath.Join(tmp, "remote-alpha")
+	initHubTestRepo(t, remoteRepo, "r.go", "package a\n")
+	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{Mirrors: h.Mirrors(), PathPrefix: "/api/git/"})
+	wsSrv := startTestNodeWSAndGitServer(t, h, gitHTTP)
+	agent := node.NewAgent(node.AgentOptions{
+		NodeID:      "laptop-sleep",
+		BaseURL:     wsSrv.URL,
+		Permissions: []string{node.PermFiles},
+		Workspaces:  []node.NodeWorkspace{{ID: "ws-lap", Name: "alpha", Path: remoteRepo, IsGit: true, ProjectID: "alpha"}},
+		Enabled:     true,
+	})
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := h.Nodes().Get("laptop-sleep")
+		return ok && info.Connected
+	}, "laptop-sleep connected")
+
+	ctxWhileConnected := h.BuildBotProjectsContext(botID)
+	tbFailIf(t, !strings.Contains(ctxWhileConnected, "laptop-sleep"), "expected laptop-sleep mount while connected:\n%s", ctxWhileConnected)
+
+	// Disconnect node (simulating laptop sleep).
+	agent.Close()
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := h.Nodes().Get("laptop-sleep")
+		return ok && !info.Connected
+	}, "laptop-sleep disconnected")
+
+	ctxWhileDisconnected := h.BuildBotProjectsContext(botID)
+	tbFailIf(t, ctxWhileConnected != ctxWhileDisconnected,
+		"BuildBotProjectsContext must remain byte-identical across transient node disconnect;\nconnected:\n%s\ndisconnected:\n%s",
+		ctxWhileConnected, ctxWhileDisconnected)
+}
+
+// Fix #10: dsh must not get duplicate PEBBLE.md or pebbleCompactionSystemDoctrine in Turn-1 user prompt
+// because buildMainTurnSystemPromptAppend already supplies them via SystemPromptAppend.
+func TestFix10_DshDoesNotDuplicatePlatformInstructionsOrDoctrine(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	platPath := filepath.Join(tmp, "PEBBLE.md")
+	platMarker := "UNIQUE_PEBBLE_MD_DSH_MARKER"
+	tbMust(t, os.WriteFile(platPath, []byte(platMarker+"\n"), 0o644))
+
+	th := &cacheTestHarness{kind: "dsh"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "dshbot", Name: "DshBot", Harness: "dsh"}}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("dshbot", "dsh", "deepseek-chat")
+	tbMust(t, err)
+	_, err = h.store.CreateCompactionBlock(state.CompactionBlock{
+		BotID:     "dshbot",
+		SessionID: sess.ID,
+		Tier:      1,
+		Topic:     "Prior work",
+		Summary:   "Some summary",
+		CreatedAt: time.Now().UTC().Format(state.FixedWidthUTCFormat),
+	})
+	tbMust(t, err)
+
+	bot, _ := h.GetBot("dshbot")
+	sysAppend := h.buildMainTurnSystemPromptAppend(bot, platPath, false, false, false)
+	tbFailIf(t, !strings.Contains(sysAppend, platMarker) || !strings.Contains(sysAppend, pebbleCompactionSystemDoctrine),
+		"dsh SystemPromptAppend must contain PEBBLE.md and compaction doctrine, got:\n%s", sysAppend)
+
+	turnPrompt := h.buildTurnPromptForSessionWithMetrics(context.Background(), bot, "hello dsh", true, "", platPath, nil, nil, "", nil)
+	tbFailIf(t, strings.Contains(turnPrompt, platMarker), "dsh Turn-1 user prompt must NOT duplicate PEBBLE.md:\n%s", turnPrompt)
+	tbFailIf(t, strings.Contains(turnPrompt, pebbleCompactionSystemDoctrine), "dsh Turn-1 user prompt must NOT duplicate pebbleCompactionSystemDoctrine:\n%s", turnPrompt)
+
+	seedPrompt := h.buildCrossHarnessSeedPrompt(bot, sess.ID, "hello seed", nil, nil, 0, 2000, "", platPath, nil, nil, "", false)
+	tbFailIf(t, strings.Contains(seedPrompt, platMarker), "dsh cross-harness seed prompt must NOT duplicate PEBBLE.md:\n%s", seedPrompt)
+	tbFailIf(t, strings.Contains(seedPrompt, pebbleCompactionSystemDoctrine), "dsh cross-harness seed prompt must NOT duplicate pebbleCompactionSystemDoctrine:\n%s", seedPrompt)
+}

@@ -1284,24 +1284,29 @@ func (t *acpUsageTracker) applyUsageUpdate(u acpSessionUpdate) {
 	if cacheWrite == 0 && tu.CacheCreationTokens > 0 {
 		cacheWrite = tu.CacheCreationTokens
 	}
+	cacheWrite1h := tu.effectiveCacheWrite1h()
 	if acpInputIncludesCache(tu.TotalTokens, tu.InputTokens, tu.OutputTokens, tu.CachedReadTokens, cacheWrite, tu.ThoughtTokens) {
 		t.sawInputInclCache = true
 	}
-	dIn, dOut, dRead, dWrite := tu.InputTokens, tu.OutputTokens, tu.CachedReadTokens, cacheWrite
+	dIn, dOut, dRead, dWrite, dWrite1h := tu.InputTokens, tu.OutputTokens, tu.CachedReadTokens, cacheWrite, cacheWrite1h
 	if prev := t.prevTurnUsage; prev != nil {
 		prevWrite := prev.CachedWriteTokens
 		if prevWrite == 0 && prev.CacheCreationTokens > 0 {
 			prevWrite = prev.CacheCreationTokens
 		}
+		prevWrite1h := prev.effectiveCacheWrite1h()
 		if tu.InputTokens >= prev.InputTokens && tu.OutputTokens >= prev.OutputTokens && tu.CachedReadTokens >= prev.CachedReadTokens && cacheWrite >= prevWrite {
 			dIn, dOut, dRead, dWrite = tu.InputTokens-prev.InputTokens, tu.OutputTokens-prev.OutputTokens, tu.CachedReadTokens-prev.CachedReadTokens, cacheWrite-prevWrite
+			if cacheWrite1h >= prevWrite1h {
+				dWrite1h = cacheWrite1h - prevWrite1h
+			}
 		}
 	}
 	cp := *tu
 	if t.prevTurnUsage = &cp; dIn <= 0 && dRead <= 0 && dWrite <= 0 {
 		return
 	}
-	step := StepUsage{InputTokens: dIn, OutputTokens: dOut, CacheReadTokens: dRead, CacheWriteTokens: dWrite}
+	step := StepUsage{InputTokens: dIn, OutputTokens: dOut, CacheReadTokens: dRead, CacheWriteTokens: dWrite, CacheWrite1hTokens: dWrite1h}
 	if t.firstStep == nil {
 		first := step
 		t.firstStep = &first
@@ -1311,7 +1316,10 @@ func (t *acpUsageTracker) applyUsageUpdate(u acpSessionUpdate) {
 	t.steps++
 }
 func (t *acpUsageTracker) toUsage(r acpPromptResult, sawTools bool) Usage {
-	usage := r.toUsage(t.contextUsed, t.contextSize, sawTools)
+	return t.toUsageForModel(r, sawTools, "", "")
+}
+func (t *acpUsageTracker) toUsageForModel(r acpPromptResult, sawTools bool, provider, model string) Usage {
+	usage := r.toUsageForModel(t.contextUsed, t.contextSize, sawTools, provider, model)
 	if usage.CostUSD == 0 && t.costUSD > 0 {
 		usage.CostUSD = t.costUSD
 	}
@@ -1323,10 +1331,11 @@ func (t *acpUsageTracker) toUsage(r acpPromptResult, sawTools bool) Usage {
 		if usage.CacheWriteTokens == 0 && t.prevTurnUsage.CacheCreationTokens > 0 {
 			usage.CacheWriteTokens = t.prevTurnUsage.CacheCreationTokens
 		}
+		usage.CacheWrite1hTokens = t.prevTurnUsage.effectiveCacheWrite1h()
 		if usage.CostUSD == 0 {
 			usage.CostUSD = t.prevTurnUsage.effectiveCostUSD()
 		}
-		usage.InputIncludesCache = acpInputIncludesCache(t.prevTurnUsage.TotalTokens, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, t.prevTurnUsage.ThoughtTokens)
+		usage.InputIncludesCache = acpInputIncludesCacheWithModel(provider, model, t.prevTurnUsage.TotalTokens, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, t.prevTurnUsage.ThoughtTokens)
 	}
 	if !usage.InputIncludesCache && t.sawInputInclCache && (r.Usage == nil || r.Usage.TotalTokens <= 0 || (usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0)) {
 		usage.InputIncludesCache = true
@@ -1627,17 +1636,37 @@ func (a *acpTurnAccumulator) partialResult(botID, sessionID string) *TurnResult 
 }
 
 type acpUsagePayload struct {
-	TotalTokens         int             `json:"totalTokens"`
-	InputTokens         int             `json:"inputTokens"`
-	OutputTokens        int             `json:"outputTokens"`
-	ThoughtTokens       int             `json:"thoughtTokens"`
-	CachedReadTokens    int             `json:"cachedReadTokens"`
-	CachedWriteTokens   int             `json:"cachedWriteTokens"`
-	CacheCreationTokens int             `json:"cacheCreationTokens"`
-	CostUSD             float64         `json:"costUsd"`
-	Cost                *acpCostPayload `json:"cost"`
+	TotalTokens         int `json:"totalTokens"`
+	InputTokens         int `json:"inputTokens"`
+	OutputTokens        int `json:"outputTokens"`
+	ThoughtTokens       int `json:"thoughtTokens"`
+	CachedReadTokens    int `json:"cachedReadTokens"`
+	CachedWriteTokens   int `json:"cachedWriteTokens"`
+	CacheCreationTokens int `json:"cacheCreationTokens"`
+	CacheWrite1hTokens  int `json:"cacheWrite1hTokens"`
+	Ephemeral1hTokens   int `json:"ephemeral_1h_input_tokens"`
+	CacheCreation       *struct {
+		Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
+		Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation,omitempty"`
+	CostUSD float64         `json:"costUsd"`
+	Cost    *acpCostPayload `json:"cost"`
 }
 
+func (u *acpUsagePayload) effectiveCacheWrite1h() int {
+	if u == nil {
+		return 0
+	}
+	cw := u.CachedWriteTokens
+	if cw == 0 && u.CacheCreationTokens > 0 {
+		cw = u.CacheCreationTokens
+	}
+	var cc1h int
+	if u.CacheCreation != nil {
+		cc1h = u.CacheCreation.Ephemeral1h
+	}
+	return clampCacheWrite1h(cw, u.CacheWrite1hTokens, u.Ephemeral1hTokens, cc1h)
+}
 func (u *acpUsagePayload) effectiveCostUSD() float64 {
 	if u == nil {
 		return 0
@@ -1660,14 +1689,18 @@ func parseACPPromptResult(raw json.RawMessage) acpPromptResult {
 	return out
 }
 func (r acpPromptResult) toUsage(contextUsed, contextSize int, sawTools bool) Usage {
+	return r.toUsageForModel(contextUsed, contextSize, sawTools, "", "")
+}
+func (r acpPromptResult) toUsageForModel(contextUsed, contextSize int, sawTools bool, provider, model string) Usage {
 	var usage Usage
 	if r.Usage != nil {
 		usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens = r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.CachedReadTokens, r.Usage.CachedWriteTokens
 		if usage.CacheWriteTokens == 0 && r.Usage.CacheCreationTokens > 0 {
 			usage.CacheWriteTokens = r.Usage.CacheCreationTokens
 		}
+		usage.CacheWrite1hTokens = r.Usage.effectiveCacheWrite1h()
 		usage.CostUSD = r.Usage.effectiveCostUSD()
-		usage.InputIncludesCache = acpInputIncludesCache(r.Usage.TotalTokens, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, r.Usage.ThoughtTokens)
+		usage.InputIncludesCache = acpInputIncludesCacheWithModel(provider, model, r.Usage.TotalTokens, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, r.Usage.ThoughtTokens)
 	}
 	if usage.CostUSD == 0 {
 		usage.CostUSD = acpCostUSD(r.Cost)
