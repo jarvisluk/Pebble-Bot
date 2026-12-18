@@ -513,6 +513,10 @@ func TestBackendErrorCodeAndCapabilityConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read desktopV2Protocol.ts: %v", err)
 	}
+	webWireCoreRaw, err := os.ReadFile(filepath.Join(root, "web/src/components/desktop/desktopV2WireCore.ts"))
+	if err != nil {
+		t.Fatalf("read desktopV2WireCore.ts: %v", err)
+	}
 	appleProtoRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/DesktopV2Protocol.swift"))
 	if err != nil {
 		t.Fatalf("read DesktopV2Protocol.swift: %v", err)
@@ -525,7 +529,7 @@ func TestBackendErrorCodeAndCapabilityConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read DesktopV2WireCore.kt: %v", err)
 	}
-	webProto := string(webProtoRaw)
+	webProto := string(webProtoRaw) + "\n" + string(webWireCoreRaw)
 	appleProto := string(appleProtoRaw)
 	androidProto := string(androidProtoRaw) + "\n" + string(androidWireCoreRaw)
 
