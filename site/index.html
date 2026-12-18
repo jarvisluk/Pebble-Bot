@@ -169,7 +169,12 @@ if (code) break;
 }
 if (wantsZh && !/\/zh(\/|$)/i.test(location.pathname)) {
 location.replace('zh/' + location.search + location.hash);
+return;
 }
+}
+var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (!isBot && !reduced && (!location.hash || location.hash === '#top')) {
+r.dataset.intro = 'blackout';
 }
 } catch (e) {}
 })();

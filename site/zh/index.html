@@ -154,6 +154,12 @@ r.setAttribute('data-theme', saved);
 } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
 r.setAttribute('data-theme', 'dark');
 }
+var ua = navigator.userAgent || '';
+var isBot = /bot|crawl|spider|slurp|bingpreview|facebookexternalhit|googlebot|baiduspider/i.test(ua);
+var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (!isBot && !reduced && (!location.hash || location.hash === '#top')) {
+r.dataset.intro = 'blackout';
+}
 } catch (e) {}
 })();
 </script>

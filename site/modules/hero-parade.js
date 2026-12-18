@@ -43,12 +43,6 @@ export function initHeroPebbleParade() {
       'resize',
       () => {
         syncConstellationAvatarSizes(constellation);
-        if (window.innerWidth <= 768) {
-          const host = document.getElementById('hero-confetti');
-          if (host) {
-            host.querySelectorAll('.hc-piece.is-settled').forEach((node) => node.remove());
-          }
-        }
       },
       { passive: true },
     );
@@ -113,26 +107,29 @@ export function initHeroPebbleParade() {
     return;
   }
 
-  clearIntro();
+  root.dataset.intro = 'blackout';
   constellation.classList.add('is-parading');
   const isStacked = window.innerWidth <= 1040;
   const isCompact = window.innerWidth <= 768;
-  const PARADE_SCALE = isCompact ? 1.18 : 1.14;
+  const PARADE_SCALE = isCompact ? 1.28 : 1.14;
   const cx = stageRect.width / 2;
-  const cy = isStacked
-    ? Math.round(Math.min(stageRect.height * 0.32, 148))
-    : Math.round(stageRect.height * 0.42);
+  const cy = Math.round(stageRect.height * 0.42);
   const huddleScaleX = isStacked
-    ? Math.max(0.42, Math.min(0.82, (stageRect.width - 76) / 310))
+    ? Math.max(0.46, Math.min(0.84, (stageRect.width - 72) / 310))
     : 1;
   const huddleScaleY = isStacked
-    ? Math.max(0.46, Math.min(0.84, huddleScaleX * 1.05))
+    ? Math.max(0.5, Math.min(0.86, huddleScaleX * 1.06))
     : 1;
-  const arcLift = isCompact ? 40 : isStacked ? 68 : 108;
-  const arcJitter = isCompact ? 12 : 26;
+  const arcLift = isCompact ? 46 : isStacked ? 68 : 108;
+  const arcJitter = isCompact ? 14 : 26;
   const burstTimer = setTimeout(() => {
     fireHeroConfettiBurst({ reduced: false });
   }, 820);
+  let cleanupIntroTimer = 0;
+  const revealTimer = setTimeout(() => {
+    root.dataset.intro = 'reveal';
+    cleanupIntroTimer = setTimeout(clearIntro, 860);
+  }, 1480);
 
   const animations = [];
   entries.forEach(({ el, pose, rect }, i) => {
@@ -206,7 +203,13 @@ export function initHeroPebbleParade() {
       el.style.zIndex = '';
     });
     constellation.classList.remove('is-parading');
-    clearIntro();
+    if (root.dataset.intro === 'blackout') {
+      clearTimeout(revealTimer);
+      root.dataset.intro = 'reveal';
+      cleanupIntroTimer = setTimeout(clearIntro, 860);
+    } else if (!cleanupIntroTimer) {
+      clearIntro();
+    }
   });
 }
 
@@ -284,64 +287,67 @@ function fireHeroConfettiBurst({ reduced = false } = {}) {
     { rx: 0.34, ry: 0.98, rot: -68, kind: 'strip', color: '#7aaa98' },
   ];
 
-  if (!isCompact) {
-    settledSpecs.forEach((s, idx) => {
-      const node = makeConfettiNode(s.kind, s.color);
-      const tx = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(s.rx * halfW * 0.9)));
-      const ty = Math.round(s.ry * halfH * 0.88);
-      node.style.setProperty('--tx', `${tx}px`);
-      node.style.setProperty('--ty', `${ty}px`);
-      node.style.setProperty('--tr', `${s.rot}deg`);
-      node.style.setProperty('--sx', `${idx % 2 === 0 ? 4 : -4}px`);
-      node.style.setProperty('--sway-delay', `${(-idx * 0.45).toFixed(2)}s`);
-      host.append(node);
-      if (reduced || typeof node.animate !== 'function') {
-        node.style.opacity = '0.9';
-        node.classList.add('is-settled');
-        return;
-      }
-      const spin = s.rot + (idx % 2 === 0 ? 240 : -240);
-      const overshootX = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(tx * 1.14)));
-      const overshootY = Math.round(ty * 1.14 - 16);
-      const anim = node.animate(
-        [
-          { offset: 0, opacity: 0, transform: 'translate(0px, 0px) scale(0.2) rotate(0deg)' },
-          {
-            offset: 0.14,
-            opacity: 1,
-            transform: `translate(${Math.round(tx * 0.36)}px, ${Math.round(ty * 0.36 - 28)}px) scale(1.22, 0.7) rotate(${Math.round(spin * 0.45)}deg)`,
-          },
-          {
-            offset: 0.62,
-            opacity: 0.98,
-            transform: `translate(${overshootX}px, ${overshootY}px) scale(1.05, 0.9) rotate(${Math.round(spin * 0.92)}deg)`,
-            easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-          },
-          { offset: 1, opacity: 0.9, transform: `translate(${tx}px, ${ty}px) scale(1, 1) rotate(${s.rot}deg)` },
-        ],
+  const activeSettled = isCompact
+    ? settledSpecs.filter((_, idx) => idx % 2 === 0)
+    : settledSpecs;
+
+  activeSettled.forEach((s, idx) => {
+    const node = makeConfettiNode(s.kind, s.color);
+    const tx = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(s.rx * halfW * (isCompact ? 0.86 : 0.9))));
+    const ty = Math.round(s.ry * halfH * (isCompact ? 0.82 : 0.88));
+    node.style.setProperty('--tx', `${tx}px`);
+    node.style.setProperty('--ty', `${ty}px`);
+    node.style.setProperty('--tr', `${s.rot}deg`);
+    node.style.setProperty('--sx', `${idx % 2 === 0 ? 4 : -4}px`);
+    node.style.setProperty('--sway-delay', `${(-idx * 0.45).toFixed(2)}s`);
+    host.append(node);
+    if (reduced || typeof node.animate !== 'function') {
+      node.style.opacity = isCompact ? '0.78' : '0.9';
+      node.classList.add('is-settled');
+      return;
+    }
+    const spin = s.rot + (idx % 2 === 0 ? 240 : -240);
+    const overshootX = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(tx * 1.14)));
+    const overshootY = Math.round(ty * 1.14 - 16);
+    const settledOpacity = isCompact ? '0.78' : '0.9';
+    const anim = node.animate(
+      [
+        { offset: 0, opacity: 0, transform: 'translate(0px, 0px) scale(0.2) rotate(0deg)' },
         {
-          duration: 940 + (idx % 4) * 65,
-          delay: (idx % 5) * 20,
-          fill: 'forwards',
-          easing: 'cubic-bezier(0.12, 0.9, 0.24, 1)',
+          offset: 0.14,
+          opacity: 1,
+          transform: `translate(${Math.round(tx * 0.36)}px, ${Math.round(ty * 0.36 - 28)}px) scale(1.22, 0.7) rotate(${Math.round(spin * 0.45)}deg)`,
         },
-      );
-      anim.finished
-        .then(() => {
-          node.style.opacity = '0.9';
-          node.classList.add('is-settled');
-          anim.cancel();
-        })
-        .catch(() => {
-          node.style.opacity = '0.9';
-          node.classList.add('is-settled');
-        });
-    });
-  }
+        {
+          offset: 0.62,
+          opacity: 0.98,
+          transform: `translate(${overshootX}px, ${overshootY}px) scale(1.05, 0.9) rotate(${Math.round(spin * 0.92)}deg)`,
+          easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+        },
+        { offset: 1, opacity: Number(settledOpacity), transform: `translate(${tx}px, ${ty}px) scale(1, 1) rotate(${s.rot}deg)` },
+      ],
+      {
+        duration: 940 + (idx % 4) * 65,
+        delay: (idx % 5) * 20,
+        fill: 'forwards',
+        easing: 'cubic-bezier(0.12, 0.9, 0.24, 1)',
+      },
+    );
+    anim.finished
+      .then(() => {
+        node.style.opacity = settledOpacity;
+        node.classList.add('is-settled');
+        anim.cancel();
+      })
+      .catch(() => {
+        node.style.opacity = settledOpacity;
+        node.classList.add('is-settled');
+      });
+  });
 
   if (reduced || typeof Element.prototype.animate !== 'function') return;
   const kinds = ['wave', 'curl', 'arc', 'long', 'strip', 'tag'];
-  const burstCount = isCompact ? 14 : 22;
+  const burstCount = isCompact ? 18 : 22;
   for (let i = 0; i < burstCount; i++) {
     const angle = (Math.PI * 2 * i) / burstCount + ((i % 3) - 1) * 0.12;
     const dist = isCompact ? 76 + (i % 4) * 28 : 220 + (i % 5) * 76;
