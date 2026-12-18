@@ -18,7 +18,7 @@ import type {
   VaultUpsertInput,
 } from '../../types';
 import {
-  ApiError,
+  APIError,
   createVaultItem,
   deleteVaultItem,
   exportVaultItems,
@@ -543,7 +543,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
 
   const formatVaultApiError = useCallback(
     (err: unknown): string => {
-      if (err instanceof ApiError) {
+      if (err instanceof APIError) {
         switch (err.code) {
           case 'owner_auth_cancelled':
             return t('ownerAuthCancelled');
