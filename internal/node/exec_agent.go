@@ -350,6 +350,9 @@ func isCriticalOutboundFrame(f WSFrame) bool {
 func (a *Agent) enqueueOutbound(f WSFrame) {
 	a.wsMu.Lock()
 	defer a.wsMu.Unlock()
+	a.enqueueOutboundLocked(f)
+}
+func (a *Agent) enqueueOutboundLocked(f WSFrame) {
 	if len(a.outboundQueue) < maxOutboundQueueSize {
 		a.outboundQueue = append(a.outboundQueue, f)
 		return
@@ -415,15 +418,29 @@ func (a *Agent) sendAgentWSFrame(frameType string, payload any, queueIfOffline b
 	}
 	a.wsMu.Lock()
 	wsc := a.wsActive
-	a.wsMu.Unlock()
 	if wsc == nil {
 		if queueIfOffline {
-			a.enqueueOutbound(frame)
+			a.enqueueOutboundLocked(frame)
 		}
+		a.wsMu.Unlock()
 		return
 	}
+	a.wsMu.Unlock()
 	if err := wsc.writeRawFrame(context.Background(), frame); err != nil && queueIfOffline {
-		a.enqueueOutbound(frame)
+		// Re-check under wsMu: if a newer WS connection already activated and
+		// flushed outboundQueue while the old write failed, send on the new
+		// connection instead of stranding the frame in outboundQueue.
+		a.wsMu.Lock()
+		next := a.wsActive
+		if next == nil || next == wsc {
+			a.enqueueOutboundLocked(frame)
+			a.wsMu.Unlock()
+			return
+		}
+		a.wsMu.Unlock()
+		if err2 := next.writeRawFrame(context.Background(), frame); err2 != nil {
+			a.enqueueOutbound(frame)
+		}
 	}
 }
 func (a *Agent) sendAgentError(taskID string, dispatchSeq int64, msg string) {
