@@ -10,6 +10,16 @@ private let summaryCloseTagBytes: [UInt8] = Array("</summary>".utf8)
 private let openAttrBytes: [UInt8] = Array("open".utf8)
 @inline(__always) private func mdAsciiLower(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b }
 @inline(__always) private func mdIsASCIIWS(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C || b == 0x0B }
+@inline(__always) private func mdContainsUTF8Byte(_ s: Substring, _ target: UInt8) -> Bool {
+    let utf8 = s.utf8
+    if let found = utf8.withContiguousStorageIfAvailable({ buf -> Bool in
+        guard let base = buf.baseAddress, !buf.isEmpty else { return false }
+        return memchr(base, Int32(target), buf.count) != nil
+    }) {
+        return found
+    }
+    return utf8.contains(target)
+}
 private func mdMatchDetailsOpen(_ s: Substring) -> (endIndex: String.Index, isOpen: Bool)? {
     let u = s.utf8
     guard u.count >= detailsOpenPrefixBytes.count + 1 else { return nil }
@@ -353,7 +363,7 @@ extension MarkdownText {
                     out.append(.rule)
                     i += 1; continue
                 }
-                if t.utf8.contains(0x7C /* | */), i + 1 < lines.count, let aligns = parseTableAlignments(lines[i + 1]) {
+                if mdContainsUTF8Byte(t, 0x7C /* | */), i + 1 < lines.count, let aligns = parseTableAlignments(lines[i + 1]) {
                     let headers = splitTableCells(line)
                     if !headers.isEmpty {
                         flushPara(); flushList()
@@ -361,7 +371,7 @@ extension MarkdownText {
                         i += 2
                         while i < lines.count {
                             let rt = trimHorizontalSpaces(lines[i])
-                            if rt.isEmpty || !rt.utf8.contains(0x7C) || parseTableAlignments(lines[i]) != nil { break }
+                            if rt.isEmpty || !mdContainsUTF8Byte(rt, 0x7C) || parseTableAlignments(lines[i]) != nil { break }
                             rows.append(splitTableCells(lines[i]))
                             i += 1
                         }
@@ -577,7 +587,7 @@ extension MarkdownText {
     }
     private static func parseTableAlignments(_ line: Substring) -> [TableAlign]? {
         let t = trimHorizontalSpaces(line)
-        guard t.utf8.contains(0x7C /* | */) else { return nil }
+        guard mdContainsUTF8Byte(t, 0x7C /* | */) else { return nil }
         let s = stripTableOuterPipes(t)
         let utf8 = s.utf8
         var aligns: [TableAlign] = []

@@ -75,8 +75,68 @@ enum WorkspaceLinkResolver {
         }
         if let escaped = trimmed.addingPercentEncoding(withAllowedCharacters: Self.externalURLAllowedChars) { return URL(string: escaped) }; return nil
     }
-    static func makeInternalFileURL(_ rawHref: String) -> URL? { var comps = URLComponents(); comps.scheme = internalScheme; comps.host = "open"; comps.queryItems = [URLQueryItem(name: "href", value: rawHref)]; return comps.url }
+    private static let internalQueryValueAllowedChars: CharacterSet = {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+")
+        return allowed
+    }()
+    private static let internalURLPrefix = "pebble-link://open?href="
+    private static let internalURLPrefixBytes: [UInt8] = Array("pebble-link://open?href=".utf8)
+    @inline(__always) private static func isUnescapedQueryPathByte(_ b: UInt8) -> Bool {
+        (b >= 0x41 && b <= 0x5A) // A-Z
+            || (b >= 0x61 && b <= 0x7A) // a-z
+            || (b >= 0x30 && b <= 0x39) // 0-9
+            || b == 0x2F // /
+            || b == 0x2E // .
+            || b == 0x2D // -
+            || b == 0x5F // _
+            || b == 0x7E // ~
+    }
+    static func makeInternalFileURL(_ rawHref: String) -> URL? {
+        var allSafe = true
+        for b in rawHref.utf8 {
+            if !isUnescapedQueryPathByte(b) { allSafe = false; break }
+        }
+        if allSafe {
+            return URL(string: internalURLPrefix + rawHref)
+        }
+        if let encoded = rawHref.addingPercentEncoding(withAllowedCharacters: internalQueryValueAllowedChars),
+           let direct = URL(string: internalURLPrefix + encoded) {
+            return direct
+        }
+        var comps = URLComponents(); comps.scheme = internalScheme; comps.host = "open"; comps.queryItems = [URLQueryItem(name: "href", value: rawHref)]; return comps.url
+    }
     static func extractInternalFileHref(_ url: URL) -> String? {
+        let abs = url.absoluteString
+        let utf8 = abs.utf8
+        let prefixLen = internalURLPrefixBytes.count
+        if utf8.count >= prefixLen {
+            var idx = utf8.startIndex
+            var prefixMatches = true
+            for target in internalURLPrefixBytes {
+                if utf8[idx] != target { prefixMatches = false; break }
+                idx = utf8.index(after: idx)
+            }
+            if prefixMatches {
+                var hasSpecial = false
+                var hasPercent = false
+                var scan = idx
+                let end = utf8.endIndex
+                while scan < end {
+                    let b = utf8[scan]
+                    if b == 0x26 /* & */ || b == 0x23 /* # */ || b == 0x2B /* + */ {
+                        hasSpecial = true; break
+                    }
+                    if b == 0x25 /* % */ { hasPercent = true }
+                    scan = utf8.index(after: scan)
+                }
+                if !hasSpecial {
+                    let tail = abs[idx..<end]
+                    if !hasPercent { return String(tail) }
+                    if let decoded = String(tail).removingPercentEncoding { return decoded }
+                }
+            }
+        }
         guard url.scheme?.lowercased() == internalScheme else { return nil }; guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }; return comps.queryItems?.first(where: { $0.name == "href" })?.value
     }
     static func resolve(_ rawHref: String, botId: String?, botWorkspace: String?, currentFilePath: String? = nil) -> ResolvedWorkspaceLink? {

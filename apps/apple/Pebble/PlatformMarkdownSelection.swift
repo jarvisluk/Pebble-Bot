@@ -48,20 +48,20 @@ struct HubSelectablePlainText: View {
     var body: some View {
         #if os(macOS)
         let fg = color ?? p.text
-        let nsAttr: NSAttributedString = {
-            let baseFont = monospaced
-                ? AppFont.platformMonospacedFont(fontRole)
-                : AppFont.platformFont(fontRole)
+        let (nsAttr, renderKey): (NSAttributedString, MacSelectableRenderKey) = {
             if let attributed {
+                let baseFont = monospaced
+                    ? AppFont.platformMonospacedFont(fontRole)
+                    : AppFont.platformFont(fontRole)
                 let doc = NSMutableAttributedString()
                 doc.beginEditing()
                 appendSwiftAttributedString(attributed, into: doc, baseFont: baseFont, baseColor: NSColor(fg), baseSwiftUIColor: fg, paragraphStyle: macPlainTextParaStyle)
                 doc.endEditing()
-                return doc
+                let rk = MacSelectableRenderKey(id: "plainA|\(p.dark ? 1 : 0)|\(fontRole)|\(monospaced ? 1 : 0)|\(attributed.hashValue)", textLength: doc.length)
+                return (doc, rk)
             }
-            return NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor(fg), .paragraphStyle: macPlainTextParaStyle])
+            return cachedMacPlainRenderPair(text: text, dark: p.dark, fontRole: fontRole, monospaced: monospaced, fg: fg, isDefaultColor: color == nil)
         }()
-        let keyStr = attributed.map { "\($0.hashValue)" } ?? text; let renderKey = MacSelectableRenderKey(id: "plain|\(p.dark ? 1 : 0)|\(fontRole)|\(monospaced ? 1 : 0)|\(keyStr.hashValue)", textLength: nsAttr.length)
         HubMacSelectableTextView(
             attributedText: nsAttr,
             renderKey: renderKey,
@@ -113,6 +113,49 @@ private struct MacMarkdownAttrCacheKey: Hashable {
     var dynamicTypeSize: DynamicTypeSize
 }
 @MainActor private var macMarkdownAttrCache: [MacMarkdownAttrCacheKey: (attr: NSAttributedString, renderKey: MacSelectableRenderKey)] = [:]
+private struct MacPlainAttrCacheKey: Hashable {
+    var text: String
+    var dark: Bool
+    var fontRole: AppFont.Role
+    var monospaced: Bool
+    func hash(into h: inout Hasher) {
+        h.combine(dark)
+        h.combine(fontRole)
+        h.combine(monospaced)
+        let utf8 = text.utf8
+        let n = utf8.count
+        h.combine(n)
+        let hashed = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            if n <= 64 {
+                h.combine(bytes: UnsafeRawBufferPointer(buf))
+            } else {
+                h.combine(bytes: UnsafeRawBufferPointer(start: buf.baseAddress, count: 32))
+                h.combine(bytes: UnsafeRawBufferPointer(start: buf.baseAddress?.advanced(by: n - 32), count: 32))
+            }
+            return true
+        } ?? false
+        if !hashed { h.combine(text) }
+    }
+}
+@MainActor private var macPlainAttrCache: [MacPlainAttrCacheKey: (attr: NSAttributedString, renderKey: MacSelectableRenderKey)] = [:]
+@MainActor internal func macPlainAttrCacheCountForTesting() -> Int { macPlainAttrCache.count }
+@MainActor internal func resetMacPlainAttrCacheForTesting() { macPlainAttrCache.removeAll(keepingCapacity: true) }
+@MainActor internal func cachedMacPlainRenderPair(text: String, dark: Bool, fontRole: AppFont.Role, monospaced: Bool, fg: Color, isDefaultColor: Bool) -> (NSAttributedString, MacSelectableRenderKey) {
+    if isDefaultColor && text.utf8.count <= 4096 {
+        let key = MacPlainAttrCacheKey(text: text, dark: dark, fontRole: fontRole, monospaced: monospaced)
+        if let hit = macPlainAttrCache[key] { return (hit.attr, hit.renderKey) }
+        let baseFont = monospaced ? AppFont.platformMonospacedFont(fontRole) : AppFont.platformFont(fontRole)
+        let attr = NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor(fg), .paragraphStyle: macPlainTextParaStyle])
+        let rk = MacSelectableRenderKey(id: "plain|\(dark ? 1 : 0)|\(fontRole)|\(monospaced ? 1 : 0)|\(key.hashValue)", textLength: attr.length)
+        if macPlainAttrCache.count >= 256 { macPlainAttrCache.removeAll(keepingCapacity: true) }
+        macPlainAttrCache[key] = (attr, rk)
+        return (attr, rk)
+    }
+    let baseFont = monospaced ? AppFont.platformMonospacedFont(fontRole) : AppFont.platformFont(fontRole)
+    let attr = NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor(fg), .paragraphStyle: macPlainTextParaStyle])
+    let rk = MacSelectableRenderKey(id: "plain|\(dark ? 1 : 0)|\(fontRole)|\(monospaced ? 1 : 0)|\(text.hashValue)", textLength: attr.length)
+    return (attr, rk)
+}
 @MainActor internal func macMarkdownAttrCacheCountForTesting() -> Int { macMarkdownAttrCache.count }
 @MainActor internal func resetMacMarkdownAttrCacheForTesting() { macMarkdownAttrCache.removeAll() }
 @MainActor internal func cachedMacMarkdownRenderPair(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> (NSAttributedString, MacSelectableRenderKey) {
@@ -159,6 +202,50 @@ private let macFootnoteParaNormal: NSParagraphStyle = {
 private let macFootnoteParaLast: NSParagraphStyle = {
     let p = NSMutableParagraphStyle(); p.lineSpacing = 3; p.paragraphSpacing = 0; return p.copy() as! NSParagraphStyle
 }()
+private struct MacListParaKey: Hashable { let indent: Int; let wideMarker: Bool; let spacing: Int }
+private let macListParaCacheLock = NSLock()
+private var macListParaCache: [MacListParaKey: NSParagraphStyle] = [:]
+private func macListParaStyle(indent: Int, wideMarker: Bool, spacing: CGFloat) -> NSParagraphStyle {
+    let key = MacListParaKey(indent: indent, wideMarker: wideMarker, spacing: Int(spacing))
+    macListParaCacheLock.lock()
+    if let hit = macListParaCache[key] { macListParaCacheLock.unlock(); return hit }
+    macListParaCacheLock.unlock()
+    let indentPx = CGFloat(indent) * 16
+    let markerGap: CGFloat = wideMarker ? 26 : 18
+    let p = NSMutableParagraphStyle()
+    p.lineSpacing = 4
+    p.firstLineHeadIndent = indentPx
+    p.headIndent = indentPx + markerGap
+    p.tabStops = [NSTextTab(textAlignment: .left, location: indentPx + markerGap)]
+    p.paragraphSpacing = spacing
+    let immutable = p.copy() as! NSParagraphStyle
+    macListParaCacheLock.lock()
+    if macListParaCache.count >= 64 { macListParaCache.removeAll(keepingCapacity: true) }
+    macListParaCache[key] = immutable
+    macListParaCacheLock.unlock()
+    return immutable
+}
+private let macQuoteParaStyles: [NSParagraphStyle] = {
+    // Index: (clamped - 1) * 2 + (isLastBlock ? 1 : 0) for clamped in 1...4
+    var out: [NSParagraphStyle] = []
+    out.reserveCapacity(8)
+    for clamped in 1...4 {
+        let indent = CGFloat(clamped) * 11 + 4
+        for isLast in [false, true] {
+            let p = NSMutableParagraphStyle()
+            p.lineSpacing = 4
+            p.firstLineHeadIndent = indent
+            p.headIndent = indent
+            p.paragraphSpacing = isLast ? 0 : 10
+            out.append(p.copy() as! NSParagraphStyle)
+        }
+    }
+    return out
+}()
+@inline(__always)
+private func macQuoteParaStyle(clamped: Int, isLastBlock: Bool) -> NSParagraphStyle {
+    macQuoteParaStyles[(clamped - 1) * 2 + (isLastBlock ? 1 : 0)]
+}
 private struct FontTraitCacheKey: Hashable { let fontName: String; let sizeBits: UInt64; let traitMask: UInt }
 private let fontTraitCacheLock = NSLock()
 private var fontTraitCache: [FontTraitCacheKey: NSFont] = [:]
@@ -244,7 +331,7 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
         case let .list(items):
             for (itemIdx, item) in items.enumerated() {
                 if itemIdx > 0 { doc.append(macNewlineAttr) }
-                let isLastItem = itemIdx == items.count - 1; let indentPx = CGFloat(item.indent) * 16; let markerGap: CGFloat = item.marker.count > 2 ? 26 : 18; let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.firstLineHeadIndent = indentPx; para.headIndent = indentPx + markerGap; para.tabStops = [NSTextTab(textAlignment: .left, location: indentPx + markerGap)]; para.paragraphSpacing = isLastItem ? (isLastBlock ? 0 : 8) : 5
+                let isLastItem = itemIdx == items.count - 1; let para = macListParaStyle(indent: item.indent, wideMarker: item.marker.count > 2, spacing: isLastItem ? (isLastBlock ? 0 : 8) : 5)
                 let markerText: String; let markerColor: NSColor
                 if item.task { markerText = (item.checked ? "☑" : "☐") + "\t"; markerColor = item.checked ? accentNSColor : muteNSColor } else { markerText = item.marker + "\t"; markerColor = muteNSColor }
                 doc.append(NSAttributedString(string: markerText, attributes: [.font: bodyFont, .foregroundColor: markerColor, .paragraphStyle: para]))
@@ -252,7 +339,7 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
                 appendSwiftAttributedString(inlineAttr, into: doc, baseFont: bodyFont, baseColor: itemNSColor, baseSwiftUIColor: itemBaseColor, paragraphStyle: para, strikethroughOverride: item.task && item.checked)
             }
         case let .quote(level, t):
-            let clamped = max(1, min(level, 4)); let indent = CGFloat(clamped) * 11 + 4; let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.firstLineHeadIndent = indent; para.headIndent = indent; para.paragraphSpacing = isLastBlock ? 0 : 10; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: useCache)
+            let clamped = max(1, min(level, 4)); let para = macQuoteParaStyle(clamped: clamped, isLastBlock: isLastBlock); let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: useCache)
             let startLoc = doc.length
             appendSwiftAttributedString(inlineAttr, into: doc, baseFont: bodyFont, baseColor: text2NSColor, baseSwiftUIColor: palette.text2, paragraphStyle: para)
             let addedLen = doc.length - startLoc
@@ -342,11 +429,27 @@ internal final class HubSelectableNSTextView: NSTextView {
     private static weak var activeSelectionOwner: HubSelectableNSTextView?
     static func makeTextKit1() -> HubSelectableNSTextView { let storage = NSTextStorage(); let lm = NSLayoutManager(); let tc = NSTextContainer(size: NSSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)); tc.lineFragmentPadding = 0; tc.widthTracksTextView = false; lm.addTextContainer(tc); storage.addLayoutManager(lm); let tv = HubSelectableNSTextView(frame: .zero, textContainer: tc); tv.isEditable = false; tv.isSelectable = true; tv.isRichText = true; tv.drawsBackground = false; tv.isVerticallyResizable = false; tv.isHorizontallyResizable = false; tv.textContainerInset = .zero; tv.linkTextAttributes = [.cursor: NSCursor.pointingHand]; tv.usesAdaptiveColorMappingForDarkAppearance = false; return tv }
     private(set) var appliedRenderKey: MacSelectableRenderKey?
+    private var hasInlineBackgroundAttrs = false
+    private var hasQuoteLevelAttrs = false
     @discardableResult
     func applyAttributedTextIfNeeded(_ attributedText: NSAttributedString, renderKey: MacSelectableRenderKey, invalidateIntrinsic: Bool) -> Bool {
         guard appliedRenderKey != renderKey else { return false }
         let prevRange = selectedRange()
         textStorage?.setAttributedString(attributedText)
+        var foundInlineBg = false
+        var foundQuote = false
+        let fullLen = attributedText.length
+        if fullLen > 0 {
+            let fullRange = NSRange(location: 0, length: fullLen)
+            attributedText.enumerateAttribute(pebbleInlineBackgroundColorAttrKey, in: fullRange, options: [.longestEffectiveRangeNotRequired]) { value, _, stop in
+                if value != nil { foundInlineBg = true; stop.pointee = true }
+            }
+            attributedText.enumerateAttribute(pebbleQuoteLevelAttrKey, in: fullRange, options: [.longestEffectiveRangeNotRequired]) { value, _, stop in
+                if let lvl = value as? Int, lvl > 0 { foundQuote = true; stop.pointee = true }
+            }
+        }
+        hasInlineBackgroundAttrs = foundInlineBg
+        hasQuoteLevelAttrs = foundQuote
         if prevRange.length > 0, prevRange.location + prevRange.length <= attributedText.length { setSelectedRange(prevRange) } else if prevRange.length > 0 { setSelectedRange(NSRange(location: 0, length: 0)) }
         appliedRenderKey = renderKey
         if invalidateIntrinsic { invalidateIntrinsicContentSize() }
@@ -359,9 +462,11 @@ internal final class HubSelectableNSTextView: NSTextView {
     override func mouseDown(with event: NSEvent) { if let prev = Self.activeSelectionOwner, prev !== self, prev.selectedRange().length > 0 { prev.setSelectedRange(NSRange(location: 0, length: 0)) }; Self.activeSelectionOwner = self; super.mouseDown(with: event) }
     override func layout() { super.layout(); if let tc = textContainer, bounds.width > 0 { let target = NSSize(width: bounds.width, height: .greatestFiniteMagnitude); if abs(tc.containerSize.width - target.width) > 0.5 { tc.containerSize = target; layoutManager?.ensureLayout(for: tc) } } }
     override func drawBackground(in rect: NSRect) {
-        for segment in inlineBackgroundSegments(in: rect) { segment.color.setFill(); NSBezierPath(roundedRect: segment.rect, xRadius: 4, yRadius: 4).fill() }
+        if hasInlineBackgroundAttrs {
+            for segment in inlineBackgroundSegments(in: rect) { segment.color.setFill(); NSBezierPath(roundedRect: segment.rect, xRadius: 4, yRadius: 4).fill() }
+        }
         super.drawBackground(in: rect)
-        guard let storage = textStorage, let lm = layoutManager, let tc = textContainer, storage.length > 0 else { return }; let fullRange = NSRange(location: 0, length: storage.length)
+        guard hasQuoteLevelAttrs, let storage = textStorage, let lm = layoutManager, let tc = textContainer, storage.length > 0 else { return }; let fullRange = NSRange(location: 0, length: storage.length)
         quoteBarColor.setFill()
         storage.enumerateAttribute(pebbleQuoteLevelAttrKey, in: fullRange, options: []) { value, range, _ in
             guard let level = value as? Int, level > 0 else { return }; let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil); let blockRect = lm.boundingRect(forGlyphRange: glyphRange, in: tc); guard blockRect.height > 1 else { return }; let clamped = max(1, min(level, 4))

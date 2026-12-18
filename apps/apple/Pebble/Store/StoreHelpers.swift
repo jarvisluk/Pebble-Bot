@@ -2294,3 +2294,371 @@ func firstTwoLinesPreview(_ text: String) -> String {
     let l2 = secondStart.map { String(text[$0..<secondEnd]) } ?? ""
     return "\(l1) \(l2)…"
 }
+
+func combineDeltaMessagesList(existing: [ChatMessage], delta: [ChatMessage], limit: Int = 200) -> [ChatMessage] {
+    if delta.isEmpty { return existing }
+    var uniqueDelta: [ChatMessage] = []
+    uniqueDelta.reserveCapacity(delta.count)
+    if delta.count <= 8 {
+        // Fast path for typical small delta syncs (1-8 messages): avoid allocating & hashing
+        // a Set<String> of all ~200 existing message IDs on every poll/reconnect.
+        for m in delta {
+            let id = m.id
+            if !id.isEmpty {
+                var dup = false
+                for idx in stride(from: existing.count - 1, through: 0, by: -1) {
+                    if existing[idx].id == id { dup = true; break }
+                }
+                if dup { continue }
+                for prev in uniqueDelta where prev.id == id {
+                    dup = true; break
+                }
+                if dup { continue }
+            }
+            uniqueDelta.append(m)
+        }
+    } else {
+        var seen = Set<String>(minimumCapacity: existing.count + delta.count)
+        for m in existing where !m.id.isEmpty {
+            seen.insert(m.id)
+        }
+        for m in delta {
+            if !m.id.isEmpty && !seen.insert(m.id).inserted { continue }
+            uniqueDelta.append(m)
+        }
+    }
+    if uniqueDelta.isEmpty {
+        return existing.count > limit ? Array(existing.suffix(limit)) : existing
+    }
+    let total = existing.count + uniqueDelta.count
+    let keepCount = min(total, limit)
+    let dropFromExisting = max(0, total - limit)
+    var out: [ChatMessage] = []
+    out.reserveCapacity(keepCount)
+    if dropFromExisting < existing.count {
+        out.append(contentsOf: existing[dropFromExisting...])
+        out.append(contentsOf: uniqueDelta)
+    } else {
+        let dropFromDelta = dropFromExisting - existing.count
+        if dropFromDelta < uniqueDelta.count {
+            out.append(contentsOf: uniqueDelta[dropFromDelta...])
+        }
+    }
+    return out
+}
+
+struct TaskStepEntry: Identifiable, Equatable {
+    let id: String; let toolName: String?; let text: String; let createdAt: String?
+}
+enum TaskStreamItem: Identifiable, Equatable {
+    case user(id: String, text: String, media: [MessageMedia], createdAt: String?, delegated: Bool, steered: Bool, botReadAt: String)
+    case assistant(id: String, text: String, media: [MessageMedia], createdAt: String?)
+    case steps(id: String, tools: [String], entries: [TaskStepEntry], createdAt: String?)
+    case error(id: String, text: String, createdAt: String?)
+    var id: String {
+        switch self {
+        case let .user(id, _, _, _, _, _, _): return id
+        case let .assistant(id, _, _, _): return id
+        case let .steps(id, _, _, _): return id
+        case let .error(id, _, _): return id
+        }
+    }
+    var createdAt: String? {
+        switch self {
+        case let .user(_, _, _, ts, _, _, _): return ts
+        case let .assistant(_, _, _, ts): return ts
+        case let .steps(_, _, _, ts): return ts
+        case let .error(_, _, ts): return ts
+        }
+    }
+}
+@MainActor final class TaskStreamItemsCache {
+    static let shared = TaskStreamItemsCache()
+    private struct Entry {
+        let prompt: String
+        let createdAt: String?
+        let output: String?
+        let finishedAt: String?
+        let startedAt: String?
+        let lang: String
+        let nodesSig: Int
+        var eventsCount: Int
+        var firstSeq: Int64?
+        var lastSeq: Int64?
+        let trimmedPrompt: String
+        let trimmedOutput: String
+        var hadFirstMessage: Bool
+        var hasAssistantMsg: Bool
+        var hasSyntheticOutput: Bool
+        var items: [TaskStreamItem]
+    }
+    private var entries: [String: Entry] = [:]
+    private let maxEntries = 32
+    func resetForTesting() { entries.removeAll() }
+    func items(
+        task: BotTask,
+        events: [BotTaskEvent],
+        lang: String,
+        nodesSig: Int,
+        translate: (String) -> String,
+        statusText: (String) -> String,
+        placementDetail: (TaskPlacementView) -> String?
+    ) -> [TaskStreamItem] {
+        let curCount = events.count
+        let curFirstSeq = events.first?.seq
+        let curLastSeq = events.last?.seq
+        if var cached = entries[task.id],
+           cached.prompt == task.prompt,
+           cached.createdAt == task.createdAt,
+           cached.output == task.output,
+           cached.finishedAt == task.finishedAt,
+           cached.startedAt == task.startedAt,
+           cached.lang == lang,
+           cached.nodesSig == nodesSig {
+            if cached.eventsCount == curCount && cached.firstSeq == curFirstSeq && cached.lastSeq == curLastSeq {
+                return cached.items
+            }
+            if curCount == cached.eventsCount + 1,
+               (cached.eventsCount == 0 || (curFirstSeq == cached.firstSeq && events[curCount - 2].seq == cached.lastSeq)),
+               let appended = Self.tryAppendEvent(
+                   events[curCount - 1],
+                   task: task,
+                   entry: &cached,
+                   translate: translate,
+                   statusText: statusText,
+                   placementDetail: placementDetail
+               ) {
+                cached.eventsCount = curCount
+                cached.firstSeq = curFirstSeq
+                cached.lastSeq = curLastSeq
+                entries[task.id] = cached
+                return appended
+            }
+        }
+        let rebuilt = Self.buildEntry(
+            task: task,
+            events: events,
+            lang: lang,
+            nodesSig: nodesSig,
+            translate: translate,
+            statusText: statusText,
+            placementDetail: placementDetail
+        )
+        if entries.count >= maxEntries && entries[task.id] == nil {
+            entries.removeAll(keepingCapacity: true)
+        }
+        entries[task.id] = rebuilt
+        return rebuilt.items
+    }
+    private static func tryAppendEvent(
+        _ ev: BotTaskEvent,
+        task: BotTask,
+        entry: inout Entry,
+        translate: (String) -> String,
+        statusText: (String) -> String,
+        placementDetail: (TaskPlacementView) -> String?
+    ) -> [TaskStreamItem]? {
+        if ev.eventType == "chunk" {
+            return entry.items
+        }
+        if ev.eventType == "message" {
+            let role = eventField(ev.payload, "role") ?? "assistant"
+            let txt = (eventField(ev.payload, "text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !entry.hadFirstMessage {
+                if role == "user" && txt == entry.trimmedPrompt && !entry.trimmedPrompt.isEmpty {
+                    return nil
+                }
+                entry.hadFirstMessage = true
+            }
+            let media = parseEventMedia(ev.payload)
+            guard !txt.isEmpty || !media.isEmpty else { return entry.items }
+            if entry.hasSyntheticOutput {
+                entry.items.removeLast()
+                entry.hasSyntheticOutput = false
+            }
+            if role == "user" {
+                let isSteered = (eventField(ev.payload, "intent") ?? "") == "steer"
+                let readAt = (eventField(ev.payload, "botReadAt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                entry.items.append(.user(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt, delegated: false, steered: isSteered, botReadAt: readAt))
+            } else {
+                entry.hasAssistantMsg = true
+                entry.items.append(.assistant(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt))
+            }
+            if !entry.hasAssistantMsg && !entry.trimmedOutput.isEmpty {
+                entry.items.append(.assistant(id: "out_\(task.id)", text: entry.trimmedOutput, media: [], createdAt: task.finishedAt ?? task.startedAt))
+                entry.hasSyntheticOutput = true
+            }
+            return entry.items
+        }
+        if ev.eventType == "error" {
+            if entry.hasSyntheticOutput {
+                entry.items.removeLast()
+                entry.hasSyntheticOutput = false
+            }
+            let msg = eventField(ev.payload, "error") ?? translate("opFailed")
+            entry.items.append(.error(id: "err_\(ev.seq)", text: msg, createdAt: ev.createdAt))
+            if !entry.hasAssistantMsg && !entry.trimmedOutput.isEmpty {
+                entry.items.append(.assistant(id: "out_\(task.id)", text: entry.trimmedOutput, media: [], createdAt: task.finishedAt ?? task.startedAt))
+                entry.hasSyntheticOutput = true
+            }
+            return entry.items
+        }
+        if entry.hasSyntheticOutput {
+            entry.items.removeLast()
+            entry.hasSyntheticOutput = false
+        }
+        let (txt, toolName) = formatStep(ev, translate: translate, statusText: statusText, placementDetail: placementDetail)
+        let step = TaskStepEntry(id: "\(ev.seq)", toolName: toolName, text: txt, createdAt: ev.createdAt)
+        if case let .steps(gid, tools, stepEntries, ts) = entry.items.last {
+            var nextTools = tools
+            if let toolName { nextTools.append(toolName) }
+            var nextEntries = stepEntries
+            nextEntries.append(step)
+            entry.items[entry.items.count - 1] = .steps(id: gid, tools: nextTools, entries: nextEntries, createdAt: ts)
+        } else {
+            entry.items.append(.steps(id: "steps_\(step.id)", tools: toolName.map { [$0] } ?? [], entries: [step], createdAt: step.createdAt))
+        }
+        if !entry.hasAssistantMsg && !entry.trimmedOutput.isEmpty {
+            entry.items.append(.assistant(id: "out_\(task.id)", text: entry.trimmedOutput, media: [], createdAt: task.finishedAt ?? task.startedAt))
+            entry.hasSyntheticOutput = true
+        }
+        return entry.items
+    }
+    private static func buildEntry(
+        task: BotTask,
+        events: [BotTaskEvent],
+        lang: String,
+        nodesSig: Int,
+        translate: (String) -> String,
+        statusText: (String) -> String,
+        placementDetail: (TaskPlacementView) -> String?
+    ) -> Entry {
+        var items: [TaskStreamItem] = []
+        items.reserveCapacity(min(events.count + 2, 128))
+        var pendingSteps: [TaskStepEntry] = []
+        var hasAssistantMsg = false
+        func flushSteps() {
+            guard !pendingSteps.isEmpty else { return }
+            let tools = pendingSteps.compactMap(\.toolName)
+            let gid = "steps_\(pendingSteps.first!.id)"
+            items.append(.steps(id: gid, tools: tools, entries: pendingSteps, createdAt: pendingSteps.first?.createdAt))
+            pendingSteps.removeAll(keepingCapacity: true)
+        }
+        let trimmedPrompt = task.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstMsg = events.first(where: { $0.eventType == "message" })
+        let firstIsDupPrompt: Bool = {
+            guard let fm = firstMsg else { return false }
+            let role = eventField(fm.payload, "role") ?? ""
+            let txt = (eventField(fm.payload, "text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return role == "user" && txt == trimmedPrompt
+        }()
+        if !trimmedPrompt.isEmpty && !firstIsDupPrompt {
+            items.append(.user(id: "prompt_\(task.id)", text: trimmedPrompt, media: [], createdAt: task.createdAt, delegated: true, steered: false, botReadAt: ""))
+        }
+        for ev in events {
+            if ev.eventType == "chunk" { continue }
+            if ev.eventType == "message" {
+                flushSteps()
+                let role = eventField(ev.payload, "role") ?? "assistant"
+                let txt = (eventField(ev.payload, "text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let media = parseEventMedia(ev.payload)
+                guard !txt.isEmpty || !media.isEmpty else { continue }
+                if role == "user" {
+                    let isSteered = (eventField(ev.payload, "intent") ?? "") == "steer"
+                    let readAt = (eventField(ev.payload, "botReadAt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    items.append(.user(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt, delegated: false, steered: isSteered, botReadAt: readAt))
+                } else {
+                    hasAssistantMsg = true
+                    items.append(.assistant(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt))
+                }
+                continue
+            }
+            if ev.eventType == "error" {
+                flushSteps()
+                let msg = eventField(ev.payload, "error") ?? translate("opFailed")
+                items.append(.error(id: "err_\(ev.seq)", text: msg, createdAt: ev.createdAt))
+                continue
+            }
+            let (txt, toolName) = formatStep(ev, translate: translate, statusText: statusText, placementDetail: placementDetail)
+            pendingSteps.append(TaskStepEntry(id: "\(ev.seq)", toolName: toolName, text: txt, createdAt: ev.createdAt))
+        }
+        flushSteps()
+        let trimmedOutput = task.output?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var hasSyntheticOutput = false
+        if !hasAssistantMsg && !trimmedOutput.isEmpty {
+            items.append(.assistant(id: "out_\(task.id)", text: trimmedOutput, media: [], createdAt: task.finishedAt ?? task.startedAt))
+            hasSyntheticOutput = true
+        }
+        return Entry(
+            prompt: task.prompt,
+            createdAt: task.createdAt,
+            output: task.output,
+            finishedAt: task.finishedAt,
+            startedAt: task.startedAt,
+            lang: lang,
+            nodesSig: nodesSig,
+            eventsCount: events.count,
+            firstSeq: events.first?.seq,
+            lastSeq: events.last?.seq,
+            trimmedPrompt: trimmedPrompt,
+            trimmedOutput: trimmedOutput,
+            hadFirstMessage: firstMsg != nil,
+            hasAssistantMsg: hasAssistantMsg,
+            hasSyntheticOutput: hasSyntheticOutput,
+            items: items
+        )
+    }
+    private static func eventField(_ payload: JSONValue?, _ key: String) -> String? {
+        guard case let .object(dict) = payload else { return nil }
+        return dict[key]?.stringValue
+    }
+    private static func parseEventMedia(_ payload: JSONValue?) -> [MessageMedia] {
+        guard case let .object(dict) = payload, case let .array(arr) = dict["media"] else { return [] }
+        var out: [MessageMedia] = []
+        out.reserveCapacity(arr.count)
+        for item in arr {
+            guard case let .object(m) = item else { continue }
+            let id = m["id"]?.stringValue ?? ""
+            let url = m["url"]?.stringValue ?? ""
+            guard !id.isEmpty || !url.isEmpty else { continue }
+            let sizeVal: Int64? = {
+                if case let .number(n) = m["size"] { return Int64(n) }
+                return nil
+            }()
+            out.append(MessageMedia(id: id.isEmpty ? url : id, kind: m["kind"]?.stringValue, url: url.isEmpty ? "/api/media/\(id)" : url, mimeType: m["mimeType"]?.stringValue, name: m["name"]?.stringValue, alt: m["alt"]?.stringValue, size: sizeVal))
+        }
+        return out
+    }
+    private static func formatStep(
+        _ ev: BotTaskEvent,
+        translate: (String) -> String,
+        statusText: (String) -> String,
+        placementDetail: (TaskPlacementView) -> String?
+    ) -> (String, String?) {
+        switch ev.eventType {
+        case "status":
+            let st = eventField(ev.payload, "status") ?? ""
+            return ("\(translate("taskEvent_status")): \(statusText(st))", nil)
+        case "tool_use":
+            let tool = eventField(ev.payload, "tool") ?? "tool"
+            return ("\(translate("taskEvent_tool_use")): \(tool)", tool)
+        case "approval":
+            let tool = eventField(ev.payload, "toolName") ?? eventField(ev.payload, "title") ?? ""
+            return ("\(translate("taskEvent_approval")): \(tool.isEmpty ? translate("approvalTitle") : tool)", nil)
+        case "question":
+            let title = eventField(ev.payload, "title") ?? translate("questionTitle")
+            return ("\(translate("taskEvent_question")): \(title)", nil)
+        case "takeover":
+            let target = eventField(ev.payload, "target") ?? "local"
+            return ("\(translate("taskEvent_takeover")): \(target)", nil)
+        case "placement":
+            let pv = TaskPlacementView(mode: eventField(ev.payload, "mode") ?? "", agentHostId: eventField(ev.payload, "agentHostId"), agentHostName: eventField(ev.payload, "agentHostName"), targetDeviceId: eventField(ev.payload, "targetDeviceId"), targetDeviceName: eventField(ev.payload, "targetDeviceName"))
+            if let detail = placementDetail(pv) {
+                return ("\(translate("taskRoutingLabel")): \(detail)", nil)
+            }
+            return (translate("taskRoutingLabel"), nil)
+        default:
+            return (ev.eventType, nil)
+        }
+    }
+}

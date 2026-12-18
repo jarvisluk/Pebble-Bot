@@ -69,36 +69,27 @@ struct StageTaskView: View {
         guard let t = task, !t.isActive else { return false }; let hasCp = !(diff?.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(t.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasWt = t.isolation == "worktree" && !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return hasCp || hasWt
     }
     private var worktreeRefreshKey: String { let base = task?.baseRef ?? ""; let cp = task?.checkpointRef ?? ""; let wt = task?.worktreePath ?? ""; return "\(base)|\(cp)|\(wt)" }
-    private struct StepEntry: Identifiable {
-    let id: String; let toolName: String?; let text: String; let createdAt: String?
-    }
-    private enum StreamItem: Identifiable {
-        case user(id: String, text: String, media: [MessageMedia], createdAt: String?, delegated: Bool, steered: Bool, botReadAt: String); case assistant(id: String, text: String, media: [MessageMedia], createdAt: String?); case steps(id: String, tools: [String], entries: [StepEntry], createdAt: String?); case error(id: String, text: String, createdAt: String?)
-        var id: String {
-            switch self { case let .user(id, _, _, _, _, _, _): return id; case let .assistant(id, _, _, _): return id; case let .steps(id, _, _, _): return id; case let .error(id, _, _): return id }
-        }
-        var createdAt: String? {
-            switch self { case let .user(_, _, _, ts, _, _, _): return ts; case let .assistant(_, _, _, ts): return ts; case let .steps(_, _, _, ts): return ts; case let .error(_, _, ts): return ts }
-        }
-    }
+    private typealias StepEntry = TaskStepEntry
+    private typealias StreamItem = TaskStreamItem
     private var streamItems: [StreamItem] {
-        guard let t = task else { return [] }; let events = hub.taskLiveChannel(taskId).events; var items: [StreamItem] = []; var pendingSteps: [StepEntry] = []; var hasAssistantMsg = false
-        func flushSteps() {
-            guard !pendingSteps.isEmpty else { return }; let tools = pendingSteps.compactMap(\.toolName); let gid = "steps_\(pendingSteps.first!.id)"; items.append(.steps(id: gid, tools: tools, entries: pendingSteps, createdAt: pendingSteps.first?.createdAt)); pendingSteps = []
-        }
-        let trimmedPrompt = t.prompt.trimmingCharacters(in: .whitespacesAndNewlines); let firstMsg = events.first(where: { $0.eventType == "message" })
-        let firstIsDupPrompt: Bool = {
-            guard let fm = firstMsg else { return false }; let role = eventField(fm.payload, "role") ?? ""; let txt = (eventField(fm.payload, "text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return role == "user" && txt == trimmedPrompt
-        }()
-        if !trimmedPrompt.isEmpty && !firstIsDupPrompt { items.append(.user(id: "prompt_\(t.id)", text: trimmedPrompt, media: [], createdAt: t.createdAt, delegated: true, steered: false, botReadAt: "")) }
-        for ev in events {
-            if ev.eventType == "chunk" { continue }
-            if ev.eventType == "message" {
-                flushSteps(); let role = eventField(ev.payload, "role") ?? "assistant"; let txt = (eventField(ev.payload, "text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let media = parseEventMedia(ev.payload); guard !txt.isEmpty || !media.isEmpty else { continue }; if role == "user" { let isSteered = (eventField(ev.payload, "intent") ?? "") == "steer"; let readAt = (eventField(ev.payload, "botReadAt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines); items.append(.user(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt, delegated: false, steered: isSteered, botReadAt: readAt)) } else { hasAssistantMsg = true; items.append(.assistant(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt)) }; continue
+        guard let t = task else { return [] }
+        let events = hub.taskLiveChannel(taskId).events
+        let nodes = hub.nodes
+        var nodesSig = nodes.count
+        if let first = nodes.first { nodesSig = nodesSig &* 31 &+ first.id.hashValue }
+        if let last = nodes.last { nodesSig = nodesSig &* 31 &+ last.name.hashValue }
+        return TaskStreamItemsCache.shared.items(
+            task: t,
+            events: events,
+            lang: hub.lang,
+            nodesSig: nodesSig,
+            translate: { hub.t($0) },
+            statusText: { taskStatusText($0, hub: hub) },
+            placementDetail: { pv in
+                guard let routing = taskRoutingDisplay(for: pv, nodes: nodes, hub: hub) else { return nil }
+                return routing.summary.map { "\(routing.modeLabel) · \($0)" } ?? routing.modeLabel
             }
-            if ev.eventType == "error" { flushSteps(); let msg = eventField(ev.payload, "error") ?? hub.t("opFailed"); items.append(.error(id: "err_\(ev.seq)", text: msg, createdAt: ev.createdAt)); continue }; let (txt, toolName) = formatStep(ev); pendingSteps.append(StepEntry(id: "\(ev.seq)", toolName: toolName, text: txt, createdAt: ev.createdAt))
-        }
-        flushSteps(); if !hasAssistantMsg, let out = t.output?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty { items.append(.assistant(id: "out_\(t.id)", text: out, media: [], createdAt: t.finishedAt ?? t.startedAt)) }; return items
+        )
     }
     private func visibleStampTexts(items: [StreamItem], startIdx: Int) -> [String?] {
         guard startIdx < items.count else { return [] }
@@ -779,32 +770,6 @@ struct StageTaskView: View {
                 let updated = try await hub.cancelTask(taskId); fallbackTask = updated
                 await refreshEventsIncremental()
             } catch { err = errText(error, hub.t("taskCancelFailed")) }
-        }
-    }
-    private func eventField(_ payload: JSONValue?, _ key: String) -> String? {
-        guard case let .object(dict) = payload else { return nil }; return dict[key]?.stringValue
-    }
-    private func parseEventMedia(_ payload: JSONValue?) -> [MessageMedia] {
-        guard case let .object(dict) = payload, case let .array(arr) = dict["media"] else { return [] }; var out: [MessageMedia] = []
-        for item in arr {
-            guard case let .object(m) = item else { continue }; let id = m["id"]?.stringValue ?? ""; let url = m["url"]?.stringValue ?? ""; guard !id.isEmpty || !url.isEmpty else { continue }
-            let sizeVal: Int64? = {
-                if case let .number(n) = m["size"] { return Int64(n) }; return nil
-            }()
-            out.append(MessageMedia(id: id.isEmpty ? url : id, kind: m["kind"]?.stringValue, url: url.isEmpty ? "/api/media/\(id)" : url, mimeType: m["mimeType"]?.stringValue, name: m["name"]?.stringValue, alt: m["alt"]?.stringValue, size: sizeVal))
-        }
-        return out
-    }
-    private func formatStep(_ ev: BotTaskEvent) -> (String, String?) {
-        switch ev.eventType {
-        case "status": let st = eventField(ev.payload, "status") ?? ""; return ("\(hub.t("taskEvent_status")): \(taskStatusText(st, hub: hub))", nil); case "tool_use": let tool = eventField(ev.payload, "tool") ?? "tool"; return ("\(hub.t("taskEvent_tool_use")): \(tool)", tool); case "approval": let tool = eventField(ev.payload, "toolName") ?? eventField(ev.payload, "title") ?? ""; return ("\(hub.t("taskEvent_approval")): \(tool.isEmpty ? hub.t("approvalTitle") : tool)", nil); case "question": let title = eventField(ev.payload, "title") ?? hub.t("questionTitle"); return ("\(hub.t("taskEvent_question")): \(title)", nil); case "takeover": let target = eventField(ev.payload, "target") ?? "local"; return ("\(hub.t("taskEvent_takeover")): \(target)", nil)
-        case "placement":
-            let pv = TaskPlacementView(mode: eventField(ev.payload, "mode") ?? "", agentHostId: eventField(ev.payload, "agentHostId"), agentHostName: eventField(ev.payload, "agentHostName"), targetDeviceId: eventField(ev.payload, "targetDeviceId"), targetDeviceName: eventField(ev.payload, "targetDeviceName"))
-            if let routing = taskRoutingDisplay(for: pv, nodes: hub.nodes, hub: hub) {
-                let detail = routing.summary.map { "\(routing.modeLabel) · \($0)" } ?? routing.modeLabel; return ("\(hub.t("taskRoutingLabel")): \(detail)", nil)
-            }
-            return (hub.t("taskRoutingLabel"), nil)
-        default: return (ev.eventType, nil)
         }
     }
 }

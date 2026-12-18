@@ -80,11 +80,58 @@ extension EnvironmentValues {
     }
 }
 private let runnableShellLangs: Set<String> = ["bash", "sh", "zsh", "shell", "console", "fish", "powershell", "pwsh", "cmd"]
+@inline(__always) private func shellAsciiLower(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b }
+@inline(__always) private func shellIsASCIIWS(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C || b == 0x0B }
 func isRunnableShellLang(_ lang: String) -> Bool {
-    let token = lang.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
-        .first
-        .map { String($0).lowercased() } ?? ""
-    return runnableShellLangs.contains(token)
+    let utf8 = lang.utf8
+    guard !utf8.isEmpty else { return false }
+    var idx = utf8.startIndex
+    let end = utf8.endIndex
+    while idx < end {
+        let b = utf8[idx]
+        if b >= 0x80 {
+            let token = lang.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+            return runnableShellLangs.contains(token)
+        }
+        if !shellIsASCIIWS(b) { break }
+        idx = utf8.index(after: idx)
+    }
+    let start = idx
+    var count = 0
+    while idx < end {
+        let b = utf8[idx]
+        if b >= 0x80 {
+            let token = lang.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+            return runnableShellLangs.contains(token)
+        }
+        if shellIsASCIIWS(b) { break }
+        count += 1
+        if count > 10 { return false }
+        idx = utf8.index(after: idx)
+    }
+    @inline(__always) func byteAt(_ offset: Int) -> UInt8 {
+        shellAsciiLower(utf8[utf8.index(start, offsetBy: offset)])
+    }
+    switch count {
+    case 2: // sh
+        return byteAt(0) == 0x73 && byteAt(1) == 0x68
+    case 3: // zsh, cmd
+        let b0 = byteAt(0), b1 = byteAt(1), b2 = byteAt(2)
+        return (b0 == 0x7A && b1 == 0x73 && b2 == 0x68) || (b0 == 0x63 && b1 == 0x6D && b2 == 0x64)
+    case 4: // bash, fish, pwsh
+        let b0 = byteAt(0), b1 = byteAt(1), b2 = byteAt(2), b3 = byteAt(3)
+        return (b0 == 0x62 && b1 == 0x61 && b2 == 0x73 && b3 == 0x68)
+            || (b0 == 0x66 && b1 == 0x69 && b2 == 0x73 && b3 == 0x68)
+            || (b0 == 0x70 && b1 == 0x77 && b2 == 0x73 && b3 == 0x68)
+    case 5: // shell
+        return byteAt(0) == 0x73 && byteAt(1) == 0x68 && byteAt(2) == 0x65 && byteAt(3) == 0x6C && byteAt(4) == 0x6C
+    case 7: // console
+        return byteAt(0) == 0x63 && byteAt(1) == 0x6F && byteAt(2) == 0x6E && byteAt(3) == 0x73 && byteAt(4) == 0x6F && byteAt(5) == 0x6C && byteAt(6) == 0x65
+    case 10: // powershell
+        return byteAt(0) == 0x70 && byteAt(1) == 0x6F && byteAt(2) == 0x77 && byteAt(3) == 0x65 && byteAt(4) == 0x72 && byteAt(5) == 0x73 && byteAt(6) == 0x68 && byteAt(7) == 0x65 && byteAt(8) == 0x6C && byteAt(9) == 0x6C
+    default:
+        return false
+    }
 }
 struct CodeCard: View {
     @Environment(\.palette) private var p; @Environment(\.runCodeBlock) private var runCodeBlock; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var lang: String; var code: String; @State private var copied = false; @State private var copyFeedbackSeq = 0; @State private var runFeedbackSeq = 0

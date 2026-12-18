@@ -179,35 +179,7 @@ extension HubStore {
         let inMem = msgs[botId] ?? []; let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem); hydratedMessageBots.insert(botId); if !dirty && !entry.etag.isEmpty { messageEtags[botId] = entry.etag } else { messageEtags.removeValue(forKey: botId) }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16); if last[botId] == nil, let prev = pickLastPreviewMessage(from: merged) { last[botId] = prev }; if dirty { persistBotCacheImmediate(botId: botId, messages: merged, etag: "") }
     }
     func combineDeltaMessages(existing: [ChatMessage], delta: [ChatMessage], limit: Int = 200) -> [ChatMessage] {
-        if delta.isEmpty { return existing }
-        var seen = Set<String>(minimumCapacity: existing.count + delta.count)
-        for m in existing where !m.id.isEmpty {
-            seen.insert(m.id)
-        }
-        var uniqueDelta: [ChatMessage] = []
-        uniqueDelta.reserveCapacity(delta.count)
-        for m in delta {
-            if !m.id.isEmpty && !seen.insert(m.id).inserted { continue }
-            uniqueDelta.append(m)
-        }
-        if uniqueDelta.isEmpty {
-            return existing.count > limit ? Array(existing.suffix(limit)) : existing
-        }
-        let total = existing.count + uniqueDelta.count
-        let keepCount = min(total, limit)
-        let dropFromExisting = max(0, total - limit)
-        var out: [ChatMessage] = []
-        out.reserveCapacity(keepCount)
-        if dropFromExisting < existing.count {
-            out.append(contentsOf: existing[dropFromExisting...])
-            out.append(contentsOf: uniqueDelta)
-        } else {
-            let dropFromDelta = dropFromExisting - existing.count
-            if dropFromDelta < uniqueDelta.count {
-                out.append(contentsOf: uniqueDelta[dropFromDelta...])
-            }
-        }
-        return out
+        combineDeltaMessagesList(existing: existing, delta: delta, limit: limit)
     }
     func loadMessages(_ botId: String, force: Bool = false) async throws {
         await ensureBotHydratedFromCache(botId); guard !baseURL.isEmpty, isConnected || force else { return }; if !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) && !messageGapBots.contains(botId) { return }; let seq = (messageLoadSeq[botId] ?? 0) + 1; messageLoadSeq[botId] = seq; let connSeqAtStart = connSeq; let scopeAtStart = activeCacheScope; let sseOnlineAtStart = online; let sseGenAtStart = sseGen; let hasSyncGap = messageGapBots.contains(botId); let sentEtag = hasSyncGap ? "" : (messageEtags[botId] ?? ""); let sentAfterId = resolveMessageDeltaAfterId(etag: sentEtag, isHydrated: hydratedMessageBots.contains(botId), hasSyncGap: hasSyncGap, messages: msgs[botId] ?? []); let fetchStartUpdateSeq = messageUpdateSeq; let preFetchIds = Set((msgs[botId] ?? []).map(\.id).filter { !$0.isEmpty }); loadingMessageBots.insert(botId)

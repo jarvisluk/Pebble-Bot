@@ -98,7 +98,7 @@ final class DesktopGridClient {
                 }
             }
         )
-        ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); if isPaused { sendJSON(["type": "pause"], over: ws) } else { sendSubscribe(targets: targets, maxDim: maxDim, maxFps: maxFps, over: ws) }; let connectTimeoutNs = UInt64(DesktopSessionTiming.wsConnectTimeoutMs) * 1_000_000
+        ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); if isPaused { sendPause(over: ws) } else { sendSubscribe(targets: targets, maxDim: maxDim, maxFps: maxFps, over: ws) }; let connectTimeoutNs = UInt64(DesktopSessionTiming.wsConnectTimeoutMs) * 1_000_000
         connectTimer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: connectTimeoutNs); guard let self, !Task.isCancelled, self.connGen == gen, self.task === ws, !self.wsOpen else { return }; self.handleSocketLost(ws: ws, gen: gen)
         }
@@ -117,20 +117,193 @@ final class DesktopGridClient {
         let coalescer = jpegCoalescer
         receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, targetsBox, coalescer] in await self?.readLoop(ws: ws, gen: gen, targetsBox: targetsBox, coalescer: coalescer) }
     }
-    private func sendSubscribe(targets: [String], maxDim: Int, maxFps: Double, over wsOverride: URLSessionWebSocketTask? = nil) { sendJSON(["type": "subscribe", "targets": targets, "maxDim": maxDim, "maxFps": maxFps], over: wsOverride) }
+    private static let pauseJSON = #"{"type":"pause"}"#
+    private func sendPause(over wsOverride: URLSessionWebSocketTask? = nil) {
+        guard let ws = wsOverride ?? task else { return }
+        ws.send(.string(Self.pauseJSON)) { _ in }
+    }
+    nonisolated static func encodeSubscribeJSON(targets: [String], maxDim: Int, maxFps: Double) -> String? {
+        var canFastEncode = true
+        for t in targets {
+            for b in t.utf8 {
+                if b == 0x22 /* " */ || b == 0x5C /* \ */ || b < 0x20 { canFastEncode = false; break }
+            }
+            if !canFastEncode { break }
+        }
+        if canFastEncode && maxFps.isFinite {
+            var out = #"{"type":"subscribe","targets":["#
+            out.reserveCapacity(64 + targets.count * 16)
+            for (idx, t) in targets.enumerated() {
+                if idx > 0 { out.append(",") }
+                out.append("\"")
+                out.append(t)
+                out.append("\"")
+            }
+            out.append(#"],"maxDim":"#)
+            out.append(String(maxDim))
+            out.append(#","maxFps":"#)
+            out.append(String(maxFps))
+            out.append("}")
+            return out
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["type": "subscribe", "targets": targets, "maxDim": maxDim, "maxFps": maxFps]),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+    private func sendSubscribe(targets: [String], maxDim: Int, maxFps: Double, over wsOverride: URLSessionWebSocketTask? = nil) {
+        guard let ws = wsOverride ?? task,
+              let text = Self.encodeSubscribeJSON(targets: targets, maxDim: maxDim, maxFps: maxFps) else { return }
+        ws.send(.string(text)) { _ in }
+    }
     private func sendJSON(_ obj: [String: Any], over wsOverride: URLSessionWebSocketTask? = nil) {
         guard let ws = wsOverride ?? task, let data = try? JSONSerialization.data(withJSONObject: obj), let text = String(data: data, encoding: .utf8)
         else { return }
         ws.send(.string(text)) { _ in }
     }
-    private enum GridTextEvent: Sendable {
+    enum GridTextEvent: Sendable, Equatable {
         case subscribed([String])
         case targetState(target: String, state: String)
         case permissionDenied
         case pong
         case none
     }
-    private nonisolated static func parseTextEvent(_ text: String) -> GridTextEvent {
+    private nonisolated static func fastExtractJSONStringField(_ utf8: String.UTF8View, keyBytes: [UInt8]) -> String? {
+        let end = utf8.endIndex
+        let kCount = keyBytes.count
+        var i = utf8.startIndex
+        while i < end {
+            if utf8[i] == 0x22 /* " */ {
+                var kIdx = utf8.index(after: i)
+                var matched = true
+                for kb in keyBytes {
+                    if kIdx >= end || utf8[kIdx] != kb { matched = false; break }
+                    kIdx = utf8.index(after: kIdx)
+                }
+                if matched && kIdx < end && utf8[kIdx] == 0x22 /* " */ {
+                    var p = utf8.index(after: kIdx)
+                    while p < end && (utf8[p] == 0x20 || utf8[p] == 0x09 || utf8[p] == 0x0A || utf8[p] == 0x0D) { p = utf8.index(after: p) }
+                    if p < end && utf8[p] == 0x3A /* : */ {
+                        p = utf8.index(after: p)
+                        while p < end && (utf8[p] == 0x20 || utf8[p] == 0x09 || utf8[p] == 0x0A || utf8[p] == 0x0D) { p = utf8.index(after: p) }
+                        guard p < end && utf8[p] == 0x22 /* " */ else { return nil }
+                        let valStart = utf8.index(after: p)
+                        var valEnd = valStart
+                        while valEnd < end {
+                            let b = utf8[valEnd]
+                            if b == 0x5C /* \ */ { return nil } // Fallback for escaped strings
+                            if b == 0x22 /* " */ {
+                                return String(utf8[valStart..<valEnd])
+                            }
+                            valEnd = utf8.index(after: valEnd)
+                        }
+                        return nil
+                    }
+                }
+                // Skip rest of this string literal safely
+                var s = utf8.index(after: i)
+                while s < end {
+                    let b = utf8[s]
+                    if b == 0x5C { s = utf8.index(after: s); if s < end { s = utf8.index(after: s) }; continue }
+                    if b == 0x22 { s = utf8.index(after: s); break }
+                    s = utf8.index(after: s)
+                }
+                i = s
+                _ = kCount
+                continue
+            }
+            i = utf8.index(after: i)
+        }
+        return nil
+    }
+    private nonisolated static func fastExtractJSONStringArrayField(_ utf8: String.UTF8View, keyBytes: [UInt8]) -> [String]? {
+        let end = utf8.endIndex
+        var i = utf8.startIndex
+        while i < end {
+            if utf8[i] == 0x22 /* " */ {
+                var kIdx = utf8.index(after: i)
+                var matched = true
+                for kb in keyBytes {
+                    if kIdx >= end || utf8[kIdx] != kb { matched = false; break }
+                    kIdx = utf8.index(after: kIdx)
+                }
+                if matched && kIdx < end && utf8[kIdx] == 0x22 /* " */ {
+                    var p = utf8.index(after: kIdx)
+                    while p < end && (utf8[p] == 0x20 || utf8[p] == 0x09 || utf8[p] == 0x0A || utf8[p] == 0x0D) { p = utf8.index(after: p) }
+                    if p < end && utf8[p] == 0x3A /* : */ {
+                        p = utf8.index(after: p)
+                        while p < end && (utf8[p] == 0x20 || utf8[p] == 0x09 || utf8[p] == 0x0A || utf8[p] == 0x0D) { p = utf8.index(after: p) }
+                        guard p < end && utf8[p] == 0x5B /* [ */ else { return nil }
+                        p = utf8.index(after: p)
+                        var out: [String] = []
+                        while p < end {
+                            while p < end && (utf8[p] == 0x20 || utf8[p] == 0x09 || utf8[p] == 0x0A || utf8[p] == 0x0D) { p = utf8.index(after: p) }
+                            guard p < end else { return nil }
+                            if utf8[p] == 0x5D /* ] */ { return out }
+                            guard utf8[p] == 0x22 /* " */ else { return nil }
+                            let valStart = utf8.index(after: p)
+                            var valEnd = valStart
+                            while valEnd < end {
+                                let b = utf8[valEnd]
+                                if b == 0x5C { return nil }
+                                if b == 0x22 { break }
+                                valEnd = utf8.index(after: valEnd)
+                            }
+                            guard valEnd < end else { return nil }
+                            if let s = String(utf8[valStart..<valEnd]) { out.append(s) } else { return nil }
+                            p = utf8.index(after: valEnd)
+                            while p < end && (utf8[p] == 0x20 || utf8[p] == 0x09 || utf8[p] == 0x0A || utf8[p] == 0x0D) { p = utf8.index(after: p) }
+                            guard p < end else { return nil }
+                            if utf8[p] == 0x2C /* , */ { p = utf8.index(after: p); continue }
+                            if utf8[p] == 0x5D /* ] */ { return out }
+                            return nil
+                        }
+                        return nil
+                    }
+                }
+                var s = utf8.index(after: i)
+                while s < end {
+                    let b = utf8[s]
+                    if b == 0x5C { s = utf8.index(after: s); if s < end { s = utf8.index(after: s) }; continue }
+                    if b == 0x22 { s = utf8.index(after: s); break }
+                    s = utf8.index(after: s)
+                }
+                i = s
+                continue
+            }
+            i = utf8.index(after: i)
+        }
+        return nil
+    }
+    private nonisolated static let keyTypeBytes: [UInt8] = Array("type".utf8)
+    private nonisolated static let keyTargetBytes: [UInt8] = Array("target".utf8)
+    private nonisolated static let keyTargetsBytes: [UInt8] = Array("targets".utf8)
+    private nonisolated static let keyStateBytes: [UInt8] = Array("state".utf8)
+    private nonisolated static let keyCodeBytes: [UInt8] = Array("code".utf8)
+    nonisolated static func parseTextEvent(_ text: String) -> GridTextEvent {
+        let utf8 = text.utf8
+        if !utf8.isEmpty && utf8.first == 0x7B /* { */ && utf8.last == 0x7D /* } */ {
+            if let type = fastExtractJSONStringField(utf8, keyBytes: keyTypeBytes) {
+                switch type {
+                case "pong":
+                    return .pong
+                case "target_state":
+                    if let target = fastExtractJSONStringField(utf8, keyBytes: keyTargetBytes),
+                       let st = fastExtractJSONStringField(utf8, keyBytes: keyStateBytes) {
+                        return .targetState(target: target, state: st)
+                    }
+                case "subscribed":
+                    if let list = fastExtractJSONStringArrayField(utf8, keyBytes: keyTargetsBytes) {
+                        return .subscribed(list)
+                    }
+                case "error":
+                    if let code = fastExtractJSONStringField(utf8, keyBytes: keyCodeBytes) {
+                        return code == "screen_recording_denied" ? .permissionDenied : .none
+                    }
+                default:
+                    return .none
+                }
+            }
+        }
         guard let data = text.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = json["type"] as? String else { return .none }

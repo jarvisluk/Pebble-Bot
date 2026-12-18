@@ -18,25 +18,30 @@ private let latexFunctionCmds: Set<String> = ["sin", "cos", "tan", "cot", "sec",
     }
     return false
 }
-private final class MathAttrBox {
-    let attr: AttributedString
-    init(_ attr: AttributedString) { self.attr = attr }
+@inline(__always) private func needsMathParens(_ attr: AttributedString) -> Bool {
+    var count = 0
+    var hasOp = false
+    for ch in attr.characters {
+        count &+= 1
+        if !hasOp {
+            switch ch {
+            case " ", "+", "-", "*", "/", "=", "<", ">": hasOp = true
+            default: break
+            }
+        }
+        if count > 1 && hasOp { return true }
+    }
+    return false
 }
-private final class MathRenderCacheKey: NSObject {
+private struct MathRenderCacheKey: Hashable {
     let expr: String
     let sizeKey: Int
     let displayMode: Bool
-    let colorDesc: String
-    private let cachedHash: Int
-    init(expr: String, sizeKey: Int, displayMode: Bool, colorDesc: String) {
-        self.expr = expr
-        self.sizeKey = sizeKey
-        self.displayMode = displayMode
-        self.colorDesc = colorDesc
-        var h = Hasher()
+    let color: Color
+    func hash(into h: inout Hasher) {
         h.combine(sizeKey)
         h.combine(displayMode)
-        h.combine(colorDesc)
+        h.combine(color)
         let utf8 = expr.utf8
         let n = utf8.count
         h.combine(n)
@@ -50,24 +55,22 @@ private final class MathRenderCacheKey: NSObject {
             return true
         } ?? false
         if !hashed { h.combine(expr) }
-        self.cachedHash = h.finalize()
     }
-    override var hash: Int { cachedHash }
-    override func isEqual(_ object: Any?) -> Bool {
-        guard let other = object as? MathRenderCacheKey else { return false }
-        if self === other { return true }
-        return cachedHash == other.cachedHash
-            && sizeKey == other.sizeKey
-            && displayMode == other.displayMode
-            && colorDesc == other.colorDesc
-            && expr == other.expr
+    static func == (lhs: MathRenderCacheKey, rhs: MathRenderCacheKey) -> Bool {
+        lhs.sizeKey == rhs.sizeKey
+            && lhs.displayMode == rhs.displayMode
+            && lhs.expr == rhs.expr
+            && lhs.color == rhs.color
     }
 }
-private let mathRenderCache: NSCache<MathRenderCacheKey, MathAttrBox> = {
-    let c = NSCache<MathRenderCacheKey, MathAttrBox>()
-    c.countLimit = 1024
-    return c
-}()
+private let mathRenderCacheLock = NSLock()
+private var mathRenderCache: [MathRenderCacheKey: AttributedString] = [:]
+private let mathRenderCacheLimit = 1024
+internal func resetMathRenderCacheForTesting() {
+    mathRenderCacheLock.lock()
+    mathRenderCache.removeAll(keepingCapacity: true)
+    mathRenderCacheLock.unlock()
+}
 @inline(__always) private func isASCIILetterByte(_ b: UInt8) -> Bool {
     (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
 }
@@ -120,21 +123,33 @@ extension MarkdownText {
     static func renderMathAttributed(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, depth: Int = 0) -> AttributedString {
         if expr.isEmpty { return AttributedString() }
         if depth > 8 { var a = AttributedString(expr); a.foregroundColor = baseColor; return a }
-        let cacheKey: MathRenderCacheKey?
         if depth == 0 && expr.utf8.count <= 2048 {
-            cacheKey = MathRenderCacheKey(expr: expr, sizeKey: Int((baseSize * 10).rounded()), displayMode: displayMode, colorDesc: baseColor.description)
-        } else {
-            cacheKey = nil
+            let cacheKey = MathRenderCacheKey(expr: expr, sizeKey: Int((baseSize * 10).rounded()), displayMode: displayMode, color: baseColor)
+            mathRenderCacheLock.lock()
+            if let hit = mathRenderCache[cacheKey] {
+                mathRenderCacheLock.unlock()
+                return hit
+            }
+            mathRenderCacheLock.unlock()
+            let result = renderMathAttributedUncached(expr, baseColor: baseColor, baseSize: baseSize, displayMode: displayMode, depth: depth)
+            mathRenderCacheLock.lock()
+            if mathRenderCache.count >= mathRenderCacheLimit { mathRenderCache.removeAll(keepingCapacity: true) }
+            mathRenderCache[cacheKey] = result
+            mathRenderCacheLock.unlock()
+            return result
         }
-        if let cacheKey, let cached = mathRenderCache.object(forKey: cacheKey) { return cached.attr }
-        let result = renderMathAttributedUncached(expr, baseColor: baseColor, baseSize: baseSize, displayMode: displayMode, depth: depth)
-        if let cacheKey { mathRenderCache.setObject(MathAttrBox(result), forKey: cacheKey) }
-        return result
+        return renderMathAttributedUncached(expr, baseColor: baseColor, baseSize: baseSize, displayMode: displayMode, depth: depth)
     }
-    static func renderMathAttributedUncached(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, depth: Int = 0) -> AttributedString {
+    static func renderMathAttributedUncached(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, depth: Int = 0, extraOffset: CGFloat = 0, forceBold: Bool = false) -> AttributedString {
         var result = AttributedString()
         if expr.isEmpty { return result }
-        if depth > 8 { var a = AttributedString(expr); a.foregroundColor = baseColor; return a }
+        if depth > 8 {
+            var a = AttributedString(expr)
+            a.foregroundColor = baseColor
+            if extraOffset != 0 { a.baselineOffset = extraOffset }
+            if forceBold { a.inlinePresentationIntent = .stronglyEmphasized }
+            return a
+        }
         let u = expr.utf8
         let end = u.endIndex
         var i = u.startIndex
@@ -142,9 +157,15 @@ extension MarkdownText {
         buf.reserveCapacity(expr.utf8.count)
         let serifFont = Font.system(size: baseSize, design: .serif)
         let italicSerifFont = serifFont.italic()
+        @inline(__always)
+        func applyInheritedAttrs(_ a: inout AttributedString) {
+            if extraOffset != 0 { a.baselineOffset = extraOffset }
+            if forceBold { a.inlinePresentationIntent = .stronglyEmphasized }
+        }
         func flushBuf(size: CGFloat = baseSize, bold: Bool = false, italic: Bool = true, offset: CGFloat = 0) {
             guard !buf.isEmpty else { return }
             var a = AttributedString(buf)
+            let effOffset = offset != 0 ? offset : extraOffset
             if size == baseSize && !bold && offset == 0 {
                 a.font = italic ? italicSerifFont : serifFont
             } else {
@@ -153,7 +174,8 @@ extension MarkdownText {
                 a.font = font
             }
             a.foregroundColor = baseColor
-            if offset != 0 { a.baselineOffset = offset }
+            if effOffset != 0 { a.baselineOffset = effOffset }
+            if forceBold { a.inlinePresentationIntent = .stronglyEmphasized }
             result.append(a)
             buf.removeAll(keepingCapacity: true)
         }
@@ -195,22 +217,22 @@ extension MarkdownText {
                     let r2 = readLatexArg(expr, from: r1.next)
                     i = r2.next
                     flushBuf()
-                    let numAttr = renderMathAttributed(r1.arg, baseColor: baseColor, baseSize: max(11, baseSize * 0.85), depth: depth + 1)
-                    let denAttr = renderMathAttributed(r2.arg, baseColor: baseColor, baseSize: max(11, baseSize * 0.85), depth: depth + 1)
-                    let numPlain = String(numAttr.characters)
-                    let denPlain = String(denAttr.characters)
-                    let needNumParen = numPlain.count > 1 && hasMathWrapOp(numPlain)
-                    let needDenParen = denPlain.count > 1 && hasMathWrapOp(denPlain)
-                    if needNumParen { result.append(AttributedString("(")) }
+                    let subSize = max(11, baseSize * 0.85)
+                    let numAttr = renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: subSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
+                    let denAttr = renderMathAttributedUncached(r2.arg, baseColor: baseColor, baseSize: subSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
+                    let needNumParen = needsMathParens(numAttr)
+                    let needDenParen = needsMathParens(denAttr)
+                    if needNumParen { var lp = AttributedString("("); applyInheritedAttrs(&lp); result.append(lp) }
                     result.append(numAttr)
-                    if needNumParen { result.append(AttributedString(")")) }
+                    if needNumParen { var rp = AttributedString(")"); applyInheritedAttrs(&rp); result.append(rp) }
                     var slash = AttributedString("/")
                     slash.font = serifFont
                     slash.foregroundColor = baseColor
+                    applyInheritedAttrs(&slash)
                     result.append(slash)
-                    if needDenParen { result.append(AttributedString("(")) }
+                    if needDenParen { var lp = AttributedString("("); applyInheritedAttrs(&lp); result.append(lp) }
                     result.append(denAttr)
-                    if needDenParen { result.append(AttributedString(")")) }
+                    if needDenParen { var rp = AttributedString(")"); applyInheritedAttrs(&rp); result.append(rp) }
                     continue
                 }
                 if cmd == "sqrt" {
@@ -227,18 +249,19 @@ extension MarkdownText {
                     i = r1.next
                     flushBuf()
                     if let deg {
-                        var degAttr = renderMathAttributed(deg, baseColor: baseColor, baseSize: max(10, baseSize * 0.7), depth: depth + 1)
-                        for run in degAttr.runs { degAttr[run.range].baselineOffset = 4 }
+                        let degAttr = renderMathAttributedUncached(deg, baseColor: baseColor, baseSize: max(10, baseSize * 0.7), depth: depth + 1, extraOffset: 4, forceBold: forceBold)
                         result.append(degAttr)
                     }
                     var radSign = AttributedString("√(")
                     radSign.font = serifFont
                     radSign.foregroundColor = baseColor
+                    applyInheritedAttrs(&radSign)
                     result.append(radSign)
-                    result.append(renderMathAttributed(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1))
+                    result.append(renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold))
                     var closeRad = AttributedString(")")
                     closeRad.font = serifFont
                     closeRad.foregroundColor = baseColor
+                    applyInheritedAttrs(&closeRad)
                     result.append(closeRad)
                     continue
                 }
@@ -249,6 +272,7 @@ extension MarkdownText {
                     var rm = AttributedString(r1.arg)
                     rm.font = serifFont
                     rm.foregroundColor = baseColor
+                    applyInheritedAttrs(&rm)
                     result.append(rm)
                     continue
                 }
@@ -256,8 +280,7 @@ extension MarkdownText {
                     let r1 = readLatexArg(expr, from: i)
                     i = r1.next
                     flushBuf()
-                    var boldAttr = renderMathAttributed(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1)
-                    for run in boldAttr.runs { boldAttr[run.range].inlinePresentationIntent = .stronglyEmphasized }
+                    let boldAttr = renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1, extraOffset: extraOffset, forceBold: true)
                     result.append(boldAttr)
                     continue
                 }
@@ -265,8 +288,10 @@ extension MarkdownText {
                     let r1 = readLatexArg(expr, from: i)
                     i = r1.next
                     flushBuf()
-                    var inner = renderMathAttributed(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1)
-                    inner.append(AttributedString(accent))
+                    var inner = renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
+                    var accAttr = AttributedString(accent)
+                    applyInheritedAttrs(&accAttr)
+                    inner.append(accAttr)
                     result.append(inner)
                     continue
                 }
@@ -275,6 +300,7 @@ extension MarkdownText {
                     var fnAttr = AttributedString(cmd)
                     fnAttr.font = serifFont
                     fnAttr.foregroundColor = baseColor
+                    applyInheritedAttrs(&fnAttr)
                     result.append(fnAttr)
                     continue
                 }
@@ -288,8 +314,7 @@ extension MarkdownText {
                 flushBuf()
                 let subSize = max(10, baseSize * 0.72)
                 let offset: CGFloat = b == 0x5E ? 5 : -3
-                var scriptAttr = renderMathAttributed(r1.arg, baseColor: baseColor, baseSize: subSize, depth: depth + 1)
-                for run in scriptAttr.runs { scriptAttr[run.range].baselineOffset = offset }
+                let scriptAttr = renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: subSize, depth: depth + 1, extraOffset: offset, forceBold: forceBold)
                 result.append(scriptAttr)
                 continue
             }
@@ -298,7 +323,7 @@ extension MarkdownText {
                 let r1 = readLatexArg(expr, from: i)
                 i = r1.next
                 flushBuf()
-                result.append(renderMathAttributed(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1))
+                result.append(renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold))
                 continue
             }
             if b == 0x7D /* } */ {
