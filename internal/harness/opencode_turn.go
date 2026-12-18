@@ -1048,11 +1048,38 @@ func clampCacheWrite1h(cacheWrite int, candidates ...int) int {
 	return w
 }
 
-func openCodeProviderInputIncludesCache(provider, model string) bool {
-	p := strings.ToLower(strings.TrimSpace(provider))
-	m := strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(p, "anthropic") || strings.Contains(m, "claude") {
+func isCleanLowerASCII(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return true
+	}
+	if s[0] <= ' ' || s[n-1] <= ' ' {
 		return false
+	}
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func openCodeProviderInputIncludesCache(provider, model string) bool {
+	p := provider
+	if !isCleanLowerASCII(p) {
+		p = strings.ToLower(strings.TrimSpace(p))
+	}
+	m := model
+	if !isCleanLowerASCII(m) {
+		m = strings.ToLower(strings.TrimSpace(m))
+	}
+	if p == "anthropic" || strings.Contains(p, "anthropic") || strings.Contains(m, "claude") {
+		return false
+	}
+	switch p {
+	case "openai", "codex", "google", "gemini", "deepseek", "xai", "grok", "azure":
+		return true
 	}
 	switch {
 	case strings.Contains(p, "openai"), strings.Contains(p, "codex"), strings.Contains(p, "google"), strings.Contains(p, "gemini"), strings.Contains(p, "deepseek"), strings.Contains(p, "xai"), strings.Contains(p, "grok"), strings.Contains(p, "azure"):

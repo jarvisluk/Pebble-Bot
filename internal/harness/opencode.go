@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -294,17 +296,81 @@ func isPersistentOpenCodeTaskDir(opts RunOptions) bool {
 func isPersistentOpenCodeIsoDir(opts RunOptions) bool {
 	return !opts.Ephemeral && !opts.ProbeMode && !opts.isTextOnly()
 }
+type ocIsoDirCacheEntry struct {
+	botID, botWS, cfgWS, sysAppend, tmpDir string
+	isCU                                   bool
+	out                                    string
+}
+
+var ocIsoDirCache [64]atomic.Pointer[ocIsoDirCacheEntry]
+
+func fastHashHarnessStr(h uint32, s string) uint32 {
+	n := len(s)
+	h ^= uint32(n)
+	h *= 16777619
+	if n > 0 {
+		h ^= uint32(s[0]) | (uint32(s[n>>1]) << 8) | (uint32(s[n-1]) << 16)
+		h *= 16777619
+	}
+	return h
+}
+
 func openCodeDeterministicIsoConfigDir(opts RunOptions) string {
-	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\x00%t\x00%s",
-		strings.TrimSpace(opts.Bot.ID),
-		filepath.Clean(strings.TrimSpace(opts.Bot.Workspace)),
-		filepath.Clean(strings.TrimSpace(opts.ConfigWorkspace)),
-		opts.isComputerUseRole(),
-		strings.TrimSpace(opts.SystemPromptAppend),
-	)
-	sum := h.Sum(nil)
-	return filepath.Join(os.TempDir(), "pebble-oc-iso", fmt.Sprintf("%x", sum[:8]))
+	isCU := opts.isComputerUseRole()
+	tmpDir := os.TempDir()
+	var kh uint32 = 2166136261
+	if isCU {
+		kh ^= 1
+		kh *= 16777619
+	}
+	kh = fastHashHarnessStr(kh, opts.Bot.ID)
+	kh = fastHashHarnessStr(kh, opts.Bot.Workspace)
+	kh = fastHashHarnessStr(kh, opts.ConfigWorkspace)
+	kh = fastHashHarnessStr(kh, opts.SystemPromptAppend)
+	kh = fastHashHarnessStr(kh, tmpDir)
+	slot := kh & 63
+	if e := ocIsoDirCache[slot].Load(); e != nil &&
+		e.isCU == isCU &&
+		e.botID == opts.Bot.ID &&
+		e.botWS == opts.Bot.Workspace &&
+		e.cfgWS == opts.ConfigWorkspace &&
+		e.sysAppend == opts.SystemPromptAppend &&
+		e.tmpDir == tmpDir {
+		return e.out
+	}
+	botID := strings.TrimSpace(opts.Bot.ID)
+	botWS := filepath.Clean(strings.TrimSpace(opts.Bot.Workspace))
+	cfgWS := filepath.Clean(strings.TrimSpace(opts.ConfigWorkspace))
+	sysAppend := strings.TrimSpace(opts.SystemPromptAppend)
+	var stackBuf [256]byte
+	buf := stackBuf[:0]
+	buf = append(buf, botID...)
+	buf = append(buf, 0)
+	buf = append(buf, botWS...)
+	buf = append(buf, 0)
+	buf = append(buf, cfgWS...)
+	buf = append(buf, 0)
+	if isCU {
+		buf = append(buf, "true"...)
+	} else {
+		buf = append(buf, "false"...)
+	}
+	buf = append(buf, 0)
+	buf = append(buf, sysAppend...)
+	sum := sha256.Sum256(buf)
+	var hexBuf [16]byte
+	hex.Encode(hexBuf[:], sum[:8])
+	out := filepath.Join(tmpDir, "pebble-oc-iso", string(hexBuf[:]))
+	ocIsoDirCache[slot].Store(&ocIsoDirCacheEntry{
+		botID:     opts.Bot.ID,
+		botWS:     opts.Bot.Workspace,
+		cfgWS:     opts.ConfigWorkspace,
+		sysAppend: opts.SystemPromptAppend,
+		tmpDir:    tmpDir,
+		isCU:      isCU,
+		out:       out,
+	})
+	return out
 }
 func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJSON []byte, err error) {
 	persistentDir := isPersistentOpenCodeIsoDir(opts)

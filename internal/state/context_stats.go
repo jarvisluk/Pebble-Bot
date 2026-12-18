@@ -462,6 +462,10 @@ func (s *Store) countPrematureRotations(whereSQL string, args []any) int {
 		return 0
 	}
 	defer rotRows.Close()
+	type hpmKey struct {
+		harness, provider, model string
+	}
+	resolvedLB := make(map[hpmKey]int, len(lowerByKey))
 	count := 0
 	for rotRows.Next() {
 		var harness, provider, model string
@@ -469,12 +473,18 @@ func (s *Store) countPrematureRotations(whereSQL string, args []any) int {
 		if err := rotRows.Scan(&harness, &provider, &model, &idleSec); err != nil || idleSec <= 0 {
 			continue
 		}
-		canonKey := cachewindow.NormalizeTarget(harness, provider, model, "").Key()
-		lb, ok := lowerByKey[canonKey]
-		if !ok {
-			lb, ok = lowerByKey[cachewindow.ProfileKey(harness, provider, model)]
+		k := hpmKey{harness: harness, provider: provider, model: model}
+		lb, cached := resolvedLB[k]
+		if !cached {
+			canonKey := cachewindow.NormalizeTarget(harness, provider, model, "").Key()
+			var ok bool
+			lb, ok = lowerByKey[canonKey]
+			if !ok {
+				lb = lowerByKey[cachewindow.ProfileKey(harness, provider, model)]
+			}
+			resolvedLB[k] = lb
 		}
-		if ok && lb > idleSec {
+		if lb > idleSec {
 			count++
 		}
 	}

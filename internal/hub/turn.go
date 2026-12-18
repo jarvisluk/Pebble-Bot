@@ -91,6 +91,7 @@ type botLane struct {
 	turnSentCount                                                                                                                    atomic.Int64
 	turnSteeredByUser                                                                                                                atomic.Bool
 	turnSentAfterUserSteer                                                                                                           atomic.Int64
+	lastTurnDurationSec                                                                                                              atomic.Int64
 	turnMu                                                                                                                           sync.Mutex
 	activeSessionID                                                                                                                  string
 	activeTurn                                                                                                                       int
@@ -2134,7 +2135,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						sessionTTL = binding.LastCacheTTLSec
 					}
 					dec = cachewindow.DecideRotation(cachewindow.RotationInput{
-						Target: target, Profile: prof, IdleSec: idleSec, CurrentContextTokens: curCtx, ContextWindowTokens: effCtxWindow, EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true,
+						Target: target, Profile: prof, IdleSec: idleSec, LastTurnDurationSec: int(lane.lastTurnDurationSec.Load()), CurrentContextTokens: curCtx, ContextWindowTokens: effCtxWindow, EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true,
 						ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID),
 					})
 					if dec.ShouldRotate && isRetiredWarmRotationReason(dec.Reason) {
@@ -3472,6 +3473,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 			}
 		}
+		if res.DurationMs > 0 {
+			lane.lastTurnDurationSec.Store((res.DurationMs + 500) / 1000)
+		}
 		lane.rotateMu.Lock()
 		doRotate, handoff, rotateStatus := lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus
 		pendingRotateBeforeTok, pendingRotateAfterTok := lane.pendingRotateBeforeTokens, lane.pendingRotateAfterTokens
@@ -3678,7 +3682,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				passiveSkipReason = "no_prev_touch"
 			} else if idleSec := int(turnStart.Sub(lastTouch).Seconds()); idleSec < 0 {
 				passiveSkipReason = "no_prev_touch"
-			} else if usable, hit, _ := cachewindow.ClassifyHit(prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
+			} else if usable, hit, _ := cachewindow.ClassifyHitWithPrior(cachewindow.LookupPrior(target), prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
 				shortMissFloor := cachewindow.ImplicitShortMissFloorSec(target)
 				if hit || shortMissFloor <= 0 || idleSec >= shortMissFloor {
 					h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)

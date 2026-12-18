@@ -990,47 +990,65 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 	return spawned, nil
 }
 func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkContext string) string {
-	var headerLines []string
-	if headerLines = append(headerLines, "[Ripple Member Session]", fmt.Sprintf("Ripple: %s (id=%s)", r.Title, r.ID), "Overall goal: "+r.Goal); strings.TrimSpace(r.ProjectID) != "" {
-		headerLines = append(headerLines, "Project ID: "+r.ProjectID)
+	var b strings.Builder
+	b.Grow(1024 + len(r.Title) + len(r.ID)*3 + len(r.Goal) + len(r.ProjectID) + len(r.DeviceID) + len(r.Workdir) + len(r.TargetBranch)*2 + len(r.TargetWorktreePath)*2 + len(forkContext) + len(alias) + len(role) + len(brief))
+	b.WriteString("[Ripple Member Session]\nRipple: ")
+	b.WriteString(r.Title)
+	b.WriteString(" (id=")
+	b.WriteString(r.ID)
+	b.WriteString(")\nOverall goal: ")
+	b.WriteString(r.Goal)
+	if strings.TrimSpace(r.ProjectID) != "" {
+		b.WriteString("\nProject ID: ")
+		b.WriteString(r.ProjectID)
 	}
 	if strings.TrimSpace(r.DeviceID) != "" && r.DeviceID != "local" {
-		headerLines = append(headerLines, "Execution device: "+r.DeviceID)
+		b.WriteString("\nExecution device: ")
+		b.WriteString(r.DeviceID)
 	}
 	if strings.TrimSpace(r.Workdir) != "" {
-		headerLines = append(headerLines, "Project workdir: "+r.Workdir)
+		b.WriteString("\nProject workdir: ")
+		b.WriteString(r.Workdir)
 	}
 	if strings.TrimSpace(r.TargetBranch) != "" {
-		line := "Target integration branch: " + r.TargetBranch
+		b.WriteString("\nTarget integration branch: ")
+		b.WriteString(r.TargetBranch)
 		if strings.TrimSpace(r.TargetWorktreePath) != "" {
-			line += " (integration worktree: " + r.TargetWorktreePath + ")"
+			b.WriteString(" (integration worktree: ")
+			b.WriteString(r.TargetWorktreePath)
+			b.WriteByte(')')
 		}
-		headerLines = append(headerLines, line)
 	}
-	var parts []string
-	parts = append(parts, strings.Join(headerLines, "\n"))
-	parts = append(parts, strings.Join([]string{
-		"Execution rules:",
-		"- Focus strictly on your assigned slice/files; respect other members' ownership.",
-		"- Run relevant local checks or tests for your changes before finishing.",
-		"- On blockers, missing credentials, or decisions needing user input, use interactive primitives (`request_secret`, `request_takeover`, `send_card`) or escalate to `@coordinator`.",
-		"- End with a concise, evidence-backed summary (changed files, verification commands/results, any risks or blockers). Your final output is automatically recorded and reported to @coordinator. If a wake-up requires no action or reply, output ONLY `NO_REPLY` to finish silently without posting.",
-		fmt.Sprintf("- Use `pebble ripple post --id %s --body \"...\"` when you need to coordinate mid-run or explicitly ping a teammate (bare `@alias` outside code spans wakes them; wrap names in backticks `` `@alias` `` for passive references).", r.ID),
-	}, "\n"))
+	b.WriteString("\n\nExecution rules:\n- Focus strictly on your assigned slice/files; respect other members' ownership.\n- Run relevant local checks or tests for your changes before finishing.\n- On blockers, missing credentials, or decisions needing user input, use interactive primitives (`request_secret`, `request_takeover`, `send_card`) or escalate to `@coordinator`.\n- End with a concise, evidence-backed summary (changed files, verification commands/results, any risks or blockers). Your final output is automatically recorded and reported to @coordinator. If a wake-up requires no action or reply, output ONLY `NO_REPLY` to finish silently without posting.\n- Use `pebble ripple post --id ")
+	b.WriteString(r.ID)
+	b.WriteString(" --body \"...\"` when you need to coordinate mid-run or explicitly ping a teammate (bare `@alias` outside code spans wakes them; wrap names in backticks `` `@alias` `` for passive references).")
 	if strings.TrimSpace(forkContext) != "" {
-		parts = append(parts, forkContext)
+		b.WriteString("\n\n")
+		b.WriteString(forkContext)
 	}
 	// Place per-member identity & role lines directly above Assigned brief so all sibling workers share a maximal identical prefix.
-	parts = append(parts, fmt.Sprintf("Your alias: @%s | Role: %s", alias, role))
+	b.WriteString("\n\nYour alias: @")
+	b.WriteString(alias)
+	b.WriteString(" | Role: ")
+	b.WriteString(role)
 	if role == state.TaskRoleVerifier || role == state.TaskRoleReviewer {
-		targetNote := ""
+		b.WriteString("\n\nReview role note: inspect worker diffs via `pebble ripple diff --id ")
+		b.WriteString(r.ID)
+		b.WriteString(" --alias <worker>`, locate each worker's isolated `worktreePath` via `pebble ripple status --id ")
+		b.WriteString(r.ID)
+		b.WriteString("`, and run build/test checks inside that `worktreePath`.")
 		if strings.TrimSpace(r.TargetBranch) != "" && strings.TrimSpace(r.TargetWorktreePath) != "" {
-			targetNote = fmt.Sprintf(" If reviewing landed changes on `%s`, inspect and test inside `%s`.", r.TargetBranch, r.TargetWorktreePath)
+			b.WriteString(" If reviewing landed changes on `")
+			b.WriteString(r.TargetBranch)
+			b.WriteString("`, inspect and test inside `")
+			b.WriteString(r.TargetWorktreePath)
+			b.WriteString("`.")
 		}
-		parts = append(parts, fmt.Sprintf("Review role note: inspect worker diffs via `pebble ripple diff --id %s --alias <worker>`, locate each worker's isolated `worktreePath` via `pebble ripple status --id %s`, and run build/test checks inside that `worktreePath`.%s Report concrete pass/fail findings and risks clearly for @coordinator.", r.ID, r.ID, targetNote))
+		b.WriteString(" Report concrete pass/fail findings and risks clearly for @coordinator.")
 	}
-	parts = append(parts, "Assigned brief:\n"+brief)
-	return strings.Join(parts, "\n\n")
+	b.WriteString("\n\nAssigned brief:\n")
+	b.WriteString(brief)
+	return b.String()
 }
 func (h *Hub) buildRippleForkContext(r state.Ripple, source string) string {
 	if source == "coordinator" {

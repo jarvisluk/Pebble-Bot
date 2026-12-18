@@ -1,6 +1,9 @@
 package cachewindow
 
-import "strings"
+import (
+	"strings"
+	"sync/atomic"
+)
 
 const TTLSourceResponse1h, TTLSourceResponse, TTLSourceManual, TTLSourceProbed, TTLSourceLearned, TTLSourcePrior, TTLSourceFallback, Explicit1hCacheTTLSec, Extended12hCacheTTLSec, MinCacheWrite1hTokens, DefaultShortPriorTTLSec, DefaultOpenAI30mPriorTTLSec, DefaultLongPriorTTLSec = "response_1h", "response", "manual", "probed", "learned", "prior", "fallback", 3600, 43200, 1024, 300, 1800, 3600
 const TTLAnchorRequestStart, TTLAnchorResponseEnd = "request_start", "response_end"
@@ -57,7 +60,30 @@ func IsMultiProviderDefault(target Target) bool {
 	return target.Provider == defaultProvider
 }
 
+type priorCacheEntry struct {
+	target Target
+	spec   PriorSpec
+}
+
+var priorLookupCache [256]atomic.Pointer[priorCacheEntry]
+
+func fnv1aTarget(t Target) uint32 {
+	h := fastHashStr(2166136261, t.Harness)
+	h = fastHashStr(h, t.Provider)
+	return fastHashStr(h, t.Model)
+}
+
 func LookupPrior(target Target) PriorSpec {
+	slot := fnv1aTarget(target) & 255
+	if e := priorLookupCache[slot].Load(); e != nil && e.target == target {
+		return e.spec
+	}
+	spec := lookupPriorUncached(target)
+	priorLookupCache[slot].Store(&priorCacheEntry{target: target, spec: spec})
+	return spec
+}
+
+func lookupPriorUncached(target Target) PriorSpec {
 	h, p, m := cleanToken(target.Harness), cleanToken(target.Provider), cleanToken(target.Model)
 	if h == "" && p == "" && m == "" {
 		return PriorSpec{TTLSec: DefaultFallbackTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.0, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: false}

@@ -270,7 +270,7 @@ func TestManualCacheProbeLifecycleCancelAndUnsupported(t *testing.T) {
 	}
 	h.probeOptsOverride = func() cachewindow.ProbeOptions {
 		flake := false
-		return cachewindow.ProbeOptions{SmokeDelaySec: 15, AnchorsSec: []int{120, 360}, MaxBinarySteps: 3, StepAlignSec: 15, MinBracketSec: 30, EnableFlakeGuard: &flake}
+		return cachewindow.ProbeOptions{SmokeDelaySec: 15, AnchorsSec: []int{120, 360}, MaxBinarySteps: 3, StepAlignSec: 15, MinBracketSec: 30, EnableFlakeGuard: &flake, ForceDeterministic: true}
 	}
 	sessionDelays := map[string]int{}
 	var sdMu sync.Mutex
@@ -686,11 +686,13 @@ func TestCacheHitRateSkipsColdFreshRuntimeAndKeepsWarmMiss(t *testing.T) {
 			t.Fatalf("expected turn 2 cold handoff CacheHitRate=0.0 for footer display, got nil")
 		}
 		tbFailIf(t, *m2.CacheHitRate != 0, "expected turn 2 cold handoff CacheHitRate=0.0, got %v", *m2.CacheHitRate)
+		tbFailIf(t, m2.ColdReason != state.ColdReasonMissingRuntimeSession, "expected missing_runtime_session cold reason, got %q", m2.ColdReason)
 		stats := tbVal(h.store.GetContextStats("agy-handoff", 30, 10))(t, "GetContextStats: %v")
 		if len(stats.HarnessEvaluations) != 1 {
 			t.Fatalf("expected 1 harness evaluation, got %+v", stats.HarnessEvaluations)
 		}
-		tbFailIf(t, stats.HarnessEvaluations[0].WarmTurnCount != 0, "expected cold handoff turn excluded from WarmTurnCount, got %+v", stats.HarnessEvaluations[0])
+		// Missing runtime session is a real resume failure (not an expected cold start) and counts as a 0% hit.
+		tbFailIf(t, stats.HarnessEvaluations[0].WarmTurnCount != 1 || stats.HarnessEvaluations[0].AvgCacheHitRate != 0, "expected missing_runtime_session counted as 0%% warm miss, got %+v", stats.HarnessEvaluations[0])
 	})
 	t.Run("model_switch_force_fresh_runtime_skips_zero_cache_hit_rate", func(t *testing.T) {
 		t.Parallel()

@@ -6,7 +6,16 @@ import (
 	"encoding/hex"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
+
+type probePromptCacheEntry struct {
+	nonce       string
+	recordCount int
+	prompt      string
+}
+
+var probePromptCache [32]atomic.Pointer[probePromptCacheEntry]
 
 const ProbeFollowUpPrompt = "Confirm with exactly: OK. Do not call any tools."
 const probeInstruction, probeRecordCount, defaultProbeMinTokens = "Do not call any tools. Reply with exactly: OK", 105, 4600
@@ -32,9 +41,15 @@ func BuildProbePromptForTarget(target Target, nonce string) string {
 }
 
 func buildProbePromptWithRecords(nonce string, recordCount int) string {
-	zzIf(strings.TrimSpace(nonce) == "", func() { nonce = "default-nonce" })
+	if strings.TrimSpace(nonce) == "" {
+		nonce = "default-nonce"
+	}
 	if recordCount < probeRecordCount {
 		recordCount = probeRecordCount
+	}
+	slot := fastHashStr(2166136261^uint32(recordCount), nonce) & 31
+	if e := probePromptCache[slot].Load(); e != nil && e.recordCount == recordCount && e.nonce == nonce {
+		return e.prompt
 	}
 	var b strings.Builder
 	b.Grow(recordCount*192 + 256)
@@ -44,9 +59,15 @@ func buildProbePromptWithRecords(nonce string, recordCount int) string {
 	b.WriteString(probeInstruction)
 	b.WriteString("\n\nReference Manifest (read-only calibration payload):\n")
 
-	// Reuse one SHA-256 hasher, input buffer, hex buffer, and integer scratch buffer across all records.
+	// Reuse one SHA-256 hasher, stack input buffer (when small), hex buffer, and integer scratch buffer across all records.
 	h := sha256.New()
-	inBuf := make([]byte, len(nonce)+1+9)
+	var stackIn [128]byte
+	var inBuf []byte
+	if need := len(nonce) + 10; need <= len(stackIn) {
+		inBuf = stackIn[:need]
+	} else {
+		inBuf = make([]byte, need)
+	}
 	copy(inBuf, nonce)
 	inBuf[len(nonce)] = 0
 	idxOff := len(nonce) + 1
@@ -104,7 +125,9 @@ func buildProbePromptWithRecords(nonce string, recordCount int) string {
 	b.WriteByte('\n')
 	b.WriteString(probeInstruction)
 	b.WriteByte('\n')
-	return b.String()
+	out := b.String()
+	probePromptCache[slot].Store(&probePromptCacheEntry{nonce: nonce, recordCount: recordCount, prompt: out})
+	return out
 }
 
 func writeZeroPaddedUint(b *strings.Builder, v uint64, width int, scratch []byte) {

@@ -114,10 +114,18 @@ type weightedObs struct {
 	weight        float64
 	prefixMiss    float64
 	prefixMinMiss float64
+	obsAtNano     int64
 	obsIdx        int32
 	prefixFlags   uint8
 	hit           bool
 	isProbe       bool
+}
+
+func compareWeightedObs(a, b weightedObs) int {
+	if c := cmp.Compare(a.idleSec, b.idleSec); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.obsAtNano, b.obsAtNano)
 }
 
 // twoSessionSet tracks whether at least two distinct non-empty session IDs
@@ -213,11 +221,12 @@ func recomputeProfileInternal(obs []Observation, now time.Time, shortMissFloorSe
 		w := observationWeight(*o, now)
 		isProbe := o.Source == SourceProbe
 		items = append(items, weightedObs{
-			idleSec: o.IdleSec,
-			weight:  w,
-			obsIdx:  int32(idx),
-			hit:     o.Hit,
-			isProbe: isProbe,
+			idleSec:   o.IdleSec,
+			weight:    w,
+			obsAtNano: o.ObservedAt.UnixNano(),
+			obsIdx:    int32(idx),
+			hit:       o.Hit,
+			isProbe:   isProbe,
 		})
 		totalWeight += w
 		if isProbe {
@@ -236,18 +245,13 @@ func recomputeProfileInternal(obs []Observation, now time.Time, shortMissFloorSe
 	alreadySorted := true
 	for i := 1; i < len(items); i++ {
 		if items[i-1].idleSec > items[i].idleSec ||
-			(items[i-1].idleSec == items[i].idleSec && obs[items[i].obsIdx].ObservedAt.Before(obs[items[i-1].obsIdx].ObservedAt)) {
+			(items[i-1].idleSec == items[i].idleSec && items[i].obsAtNano < items[i-1].obsAtNano) {
 			alreadySorted = false
 			break
 		}
 	}
 	if !alreadySorted {
-		slices.SortFunc(items, func(a, b weightedObs) int {
-			if c := cmp.Compare(a.idleSec, b.idleSec); c != 0 {
-				return c
-			}
-			return obs[a.obsIdx].ObservedAt.Compare(obs[b.obsIdx].ObservedAt)
-		})
+		slices.SortFunc(items, compareWeightedObs)
 	}
 	lowerBound := computeLowerBound(items, obs)
 	upperBound := computeUpperBound(items, obs, lowerBound)
@@ -685,11 +689,14 @@ func DecideRotation(in RotationInput) RotationDecision {
 			anchorElapsedSec += RequestStartTTLSafetyBufferSec
 		}
 	}
-	hitProb := HitProbability(in.Profile, anchorElapsedSec, effTTL)
-	if explicitTTL {
+	var hitProb float64
+	if resolved.Source == TTLSourceResponse1h && anchorElapsedSec < effTTL {
+		hitProb = 0.95
+	} else if explicitTTL {
 		hitProb = HitProbability(Profile{}, anchorElapsedSec, effTTL)
+	} else {
+		hitProb = HitProbability(in.Profile, anchorElapsedSec, effTTL)
 	}
-	zzSet(resolved.Source == TTLSourceResponse1h && anchorElapsedSec < effTTL, &hitProb, 0.95)
 	decision := func(rotate bool, reason string) RotationDecision {
 		return RotationDecision{ShouldRotate: rotate, Reason: reason, IdleSec: in.IdleSec, EffectiveTTLSec: effTTL, TTLSource: resolved.Source, HitProb: hitProb}
 	}

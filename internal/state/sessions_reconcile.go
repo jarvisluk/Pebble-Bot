@@ -91,6 +91,14 @@ func reconcileActiveSessionsTx(tx *sql.Tx, botID, now string) (int, error) {
 	if tx == nil || botID == "" {
 		return 0, nil
 	}
+	// Fast path: 99%+ of bots have at most 1 active session; skip meta & correlated subqueries.
+	var activeCount int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM sessions WHERE bot_id = ? AND status = 'active' LIMIT 2)`, botID).Scan(&activeCount); err != nil {
+		return 0, err
+	}
+	if activeCount <= 1 {
+		return 0, nil
+	}
 	var localHostID string
 	_ = tx.QueryRow(`SELECT value FROM meta WHERE key = 'sync_host_id'`).Scan(&localHostID)
 	localHostID = strings.TrimSpace(localHostID)

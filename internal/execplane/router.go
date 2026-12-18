@@ -33,7 +33,7 @@ func normalizeTaskKind(raw string) string {
 }
 
 type brainCandidate struct {
-	peer            PeerCapability
+	peer            *PeerCapability
 	selectedHarness string
 	harnessFallback bool
 	score           int
@@ -46,7 +46,14 @@ func matchesPreferredPeer(p PeerCapability, preferredPeerID string) bool {
 	if pref == "" {
 		return false
 	}
-	if strings.EqualFold(pref, "local") {
+	return matchesPreferredPeerTrimmed(&p, pref, strings.EqualFold(pref, "local"))
+}
+
+func matchesPreferredPeerTrimmed(p *PeerCapability, pref string, prefIsLocal bool) bool {
+	if pref == "" {
+		return false
+	}
+	if prefIsLocal {
 		return p.IsLocal || strings.EqualFold(strings.TrimSpace(p.PeerID), "local")
 	}
 	return strings.TrimSpace(p.PeerID) == pref
@@ -181,21 +188,21 @@ func findTargetPeer(peers []PeerCapability, explicitDeviceID, preferredPeerID, t
 	if dev := strings.TrimSpace(explicitDeviceID); dev != "" {
 		wantLocal := strings.EqualFold(dev, "local")
 		for i := range peers {
-			p := peers[i]
+			p := &peers[i]
 			if wantLocal {
 				if p.IsLocal || strings.EqualFold(strings.TrimSpace(p.PeerID), "local") {
-					cp := p
-					return &cp, true, nil
+					return p, true, nil
 				}
 				continue
 			}
 			if strings.TrimSpace(p.PeerID) == dev {
-				cp := p
-				return &cp, true, nil
+				return p, true, nil
 			}
 		}
 		return nil, true, &PlacementError{Code: ErrCodeTargetPeerNotFound, TargetPeerID: dev, Message: fmt.Sprintf("remote device %q not found", dev)}
 	}
+	pref := strings.TrimSpace(preferredPeerID)
+	prefIsLocal := pref != "" && strings.EqualFold(pref, "local")
 	if wsID := strings.TrimSpace(targetWorkspaceID); wsID != "" {
 		firstIdx, firstOnlineIdx, localOnlineIdx, preferredOnlineIdx := -1, -1, -1, -1
 		for i := range peers {
@@ -206,7 +213,7 @@ func findTargetPeer(peers []PeerCapability, explicitDeviceID, preferredPeerID, t
 				firstIdx = i
 			}
 			if peers[i].Online {
-				if matchesPreferredPeer(peers[i], preferredPeerID) && preferredOnlineIdx < 0 {
+				if pref != "" && preferredOnlineIdx < 0 && matchesPreferredPeerTrimmed(&peers[i], pref, prefIsLocal) {
 					preferredOnlineIdx = i
 				}
 				if firstOnlineIdx < 0 {
@@ -218,35 +225,29 @@ func findTargetPeer(peers []PeerCapability, explicitDeviceID, preferredPeerID, t
 			}
 		}
 		if preferredOnlineIdx >= 0 {
-			cp := peers[preferredOnlineIdx]
-			return &cp, false, nil
+			return &peers[preferredOnlineIdx], false, nil
 		}
 		if localOnlineIdx >= 0 {
-			cp := peers[localOnlineIdx]
-			return &cp, false, nil
+			return &peers[localOnlineIdx], false, nil
 		}
 		if firstOnlineIdx >= 0 {
-			cp := peers[firstOnlineIdx]
-			return &cp, false, nil
+			return &peers[firstOnlineIdx], false, nil
 		}
 		if firstIdx >= 0 {
-			cp := peers[firstIdx]
-			return &cp, false, nil
+			return &peers[firstIdx], false, nil
 		}
 	}
 	if taskKind == TaskKindDesktop {
-		if strings.TrimSpace(preferredPeerID) != "" {
+		if pref != "" {
 			for i := range peers {
-				if matchesPreferredPeer(peers[i], preferredPeerID) && peers[i].Online && peers[i].HasDesktop {
-					cp := peers[i]
-					return &cp, false, nil
+				if peers[i].Online && peers[i].HasDesktop && matchesPreferredPeerTrimmed(&peers[i], pref, prefIsLocal) {
+					return &peers[i], false, nil
 				}
 			}
 		}
 		for i := range peers {
 			if peers[i].IsLocal && peers[i].Online && peers[i].HasDesktop {
-				cp := peers[i]
-				return &cp, false, nil
+				return &peers[i], false, nil
 			}
 		}
 	}
@@ -336,6 +337,8 @@ func (r *Router) decidePass(peers []PeerCapability, req PlacementRequest, wantHa
 		}
 		var bestHigher, bestOnDemand brainCandidate
 		hasHigher, hasOnDemand := false, false
+		pref := strings.TrimSpace(req.PreferredPeerID)
+		prefIsLocal := pref != "" && strings.EqualFold(pref, "local")
 		for i := range peers {
 			p := &peers[i]
 			if p.PeerID == target.PeerID && p.IsLocal == target.IsLocal {
@@ -345,7 +348,7 @@ func (r *Router) decidePass(peers []PeerCapability, req PlacementRequest, wantHa
 			if !ok {
 				continue
 			}
-			c := brainCandidate{peer: *p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeer(*p), isOnDemand: p.EffectiveTier() == PriorityOnDemand, isPreferred: matchesPreferredPeer(*p, req.PreferredPeerID)}
+			c := brainCandidate{peer: p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeer(*p), isOnDemand: p.EffectiveTier() == PriorityOnDemand, isPreferred: matchesPreferredPeerTrimmed(p, pref, prefIsLocal)}
 			if c.isOnDemand && !c.isPreferred {
 				if !hasOnDemand || compareBrainCandidates(c, bestOnDemand) < 0 {
 					bestOnDemand, hasOnDemand = c, true
@@ -386,6 +389,8 @@ func (r *Router) decidePass(peers []PeerCapability, req PlacementRequest, wantHa
 	}
 	var bestHigher, bestOnDemand brainCandidate
 	hasHigher, hasOnDemand := false, false
+	pref := strings.TrimSpace(req.PreferredPeerID)
+	prefIsLocal := pref != "" && strings.EqualFold(pref, "local")
 	for i := range peers {
 		p := &peers[i]
 		if taskKind == TaskKindDesktop && !p.HasDesktop {
@@ -398,7 +403,7 @@ func (r *Router) decidePass(peers []PeerCapability, req PlacementRequest, wantHa
 		if !ok {
 			continue
 		}
-		c := brainCandidate{peer: *p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeer(*p), isOnDemand: p.EffectiveTier() == PriorityOnDemand, isPreferred: matchesPreferredPeer(*p, req.PreferredPeerID)}
+		c := brainCandidate{peer: p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeer(*p), isOnDemand: p.EffectiveTier() == PriorityOnDemand, isPreferred: matchesPreferredPeerTrimmed(p, pref, prefIsLocal)}
 		if c.isOnDemand && !c.isPreferred {
 			if !hasOnDemand || compareBrainCandidates(c, bestOnDemand) < 0 {
 				bestOnDemand, hasOnDemand = c, true
@@ -485,7 +490,7 @@ func formatSamePeerReason(peerID, tier string, score int, selected, wantHarness 
 
 func formatSplitReason(splitMode PlacementMode, targetPeerID, wantHarness string, best brainCandidate, usedOnDemand, explicitTarget bool) string {
 	var b strings.Builder
-	b.Grow(160 + len(targetPeerID) + len(wantHarness) + len(best.peer.PeerID) + len(best.selectedHarness))
+	b.Grow(256 + len(targetPeerID) + len(wantHarness) + len(best.peer.PeerID) + len(best.selectedHarness))
 	b.WriteString("brain-hands split (")
 	b.WriteString(string(splitMode))
 	b.WriteString("): target ")
@@ -524,7 +529,7 @@ func formatSplitReason(splitMode PlacementMode, targetPeerID, wantHarness string
 
 func formatPriorityReason(best brainCandidate, wantHarness string, usedOnDemand bool) string {
 	var b strings.Builder
-	b.Grow(144 + len(best.peer.PeerID) + len(best.selectedHarness) + len(wantHarness))
+	b.Grow(240 + len(best.peer.PeerID) + len(best.selectedHarness) + len(wantHarness))
 	b.WriteString("priority-weighted placement selected ")
 	b.WriteString(best.peer.PeerID)
 	b.WriteString(" (")

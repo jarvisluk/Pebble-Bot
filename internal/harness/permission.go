@@ -8,11 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 )
 
 const approvalTurnMinTimeoutSec, idleExtendMinTimeoutSec, maxTurnTimeoutCapSec = 900, 60, 7200
@@ -115,62 +116,93 @@ func isTransientPoolEnvKey(key string) bool {
 	return key == "PEBBLE_HOP" || key == "PEBBLE_PROJECT_TARGET"
 }
 
+var (
+	sha256LiteralOne  = sha256.Sum256([]byte("1"))
+	sha256LiteralZero = sha256.Sum256([]byte("0"))
+)
+
+func sha256String(s string) [32]byte {
+	if len(s) == 0 {
+		return sha256.Sum256(nil)
+	}
+	return sha256.Sum256(unsafe.Slice(unsafe.StringData(s), len(s)))
+}
+
 func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFingerprint {
 	h := sha256.New()
-	fpKeys := make(map[string][32]byte)
+	capHint := len(opts.Bot.Env) + len(opts.ExtraEnv) + 3
+	if scope&poolDigestIncludeMCP != 0 {
+		capHint += len(opts.MCPEnv)
+	}
+	fpKeys := make(map[string][32]byte, capHint)
+	var stackKeys [24]string
+	keys := stackKeys[:0]
+	var stackBuf [256]byte
+	buf := stackBuf[:0]
+
 	writeMap := func(tag string, m map[string]string, skipTransient bool) {
-		_, _ = io.WriteString(h, tag)
-		if _, _ = io.WriteString(h, "\x00"); len(m) == 0 {
-			_, _ = io.WriteString(h, "\x00")
+		buf = append(buf[:0], tag...)
+		buf = append(buf, 0)
+		if len(m) == 0 {
+			buf = append(buf, 0)
+			_, _ = h.Write(buf)
 			return
 		}
-		keys := make([]string, 0, len(m))
+		keys = keys[:0]
 		for k := range m {
 			if k == "" || (skipTransient && isTransientPoolEnvKey(k)) {
 				continue
 			}
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			v := m[k]
-			fpKeys[tag+":"+k] = sha256.Sum256([]byte(v))
-			_, _ = io.WriteString(h, strconv.Itoa(len(k)))
-			_, _ = io.WriteString(h, ":")
-			_, _ = io.WriteString(h, k)
-			_, _ = io.WriteString(h, "=")
-			_, _ = io.WriteString(h, strconv.Itoa(len(v)))
-			_, _ = io.WriteString(h, ":")
-			_, _ = io.WriteString(h, v)
-			_, _ = io.WriteString(h, "\x00")
+			fpKeys[tag+":"+k] = sha256String(v)
+			buf = strconv.AppendInt(buf, int64(len(k)), 10)
+			buf = append(buf, ':')
+			buf = append(buf, k...)
+			buf = append(buf, '=')
+			buf = strconv.AppendInt(buf, int64(len(v)), 10)
+			buf = append(buf, ':')
+			buf = append(buf, v...)
+			buf = append(buf, 0)
 		}
-		_, _ = io.WriteString(h, "\x00")
+		buf = append(buf, 0)
+		_, _ = h.Write(buf)
 	}
 	writeMap("bot", opts.Bot.Env, false)
 	writeMap("extra", opts.ExtraEnv, true)
 	if scope&poolDigestIncludeMCP != 0 {
 		writeMap("mcp", opts.MCPEnv, true)
 	}
-	if _, _ = io.WriteString(h, "workspace_sandbox\x00"); opts.WorkspaceSandbox {
-		fpKeys["workspace_sandbox"] = sha256.Sum256([]byte("1"))
-		_, _ = io.WriteString(h, "1\x00")
+	if opts.WorkspaceSandbox {
+		fpKeys["workspace_sandbox"] = sha256LiteralOne
+		_, _ = h.Write([]byte("workspace_sandbox\x001\x00"))
 	} else {
-		fpKeys["workspace_sandbox"] = sha256.Sum256([]byte("0"))
-		_, _ = io.WriteString(h, "0\x00")
+		fpKeys["workspace_sandbox"] = sha256LiteralZero
+		_, _ = h.Write([]byte("workspace_sandbox\x000\x00"))
 	}
 	if scope&poolDigestIncludeWindow != 0 {
-		cw := strconv.Itoa(opts.ContextWindowTokens)
-		cp := strconv.Itoa(opts.AutoCompactThresholdPct)
-		fpKeys["context_window"] = sha256.Sum256([]byte(cw))
-		fpKeys["compact_pct"] = sha256.Sum256([]byte(cp))
-		_, _ = io.WriteString(h, "context_window\x00")
-		_, _ = io.WriteString(h, cw)
-		_, _ = io.WriteString(h, "\x00compact_pct\x00")
-		_, _ = io.WriteString(h, cp)
-		_, _ = io.WriteString(h, "\x00")
+		var cwBuf [24]byte
+		cwBytes := strconv.AppendInt(cwBuf[:0], int64(opts.ContextWindowTokens), 10)
+		var cpBuf [24]byte
+		cpBytes := strconv.AppendInt(cpBuf[:0], int64(opts.AutoCompactThresholdPct), 10)
+		fpKeys["context_window"] = sha256.Sum256(cwBytes)
+		fpKeys["compact_pct"] = sha256.Sum256(cpBytes)
+		buf = append(buf[:0], "context_window\x00"...)
+		buf = append(buf, cwBytes...)
+		buf = append(buf, "\x00compact_pct\x00"...)
+		buf = append(buf, cpBytes...)
+		buf = append(buf, 0)
+		_, _ = h.Write(buf)
 	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	var hexBuf [64]byte
+	hex.Encode(hexBuf[:], sum[:])
 	return poolEnvFingerprint{
-		Digest: hex.EncodeToString(h.Sum(nil)),
+		Digest: string(hexBuf[:]),
 		Keys:   fpKeys,
 	}
 }

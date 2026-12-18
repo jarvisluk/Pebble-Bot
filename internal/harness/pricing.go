@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // ModelPricing defines official API token pricing in USD per 1,000,000 tokens.
@@ -331,7 +332,14 @@ type cachedPricingLookup struct {
 	ok      bool
 }
 
+type pricingFastCacheEntry struct {
+	model   string
+	pricing ModelPricing
+	ok      bool
+}
+
 var (
+	pricingFastCache   [256]atomic.Pointer[pricingFastCacheEntry]
 	pricingLookupMu    sync.RWMutex
 	pricingLookupCache = make(map[string]cachedPricingLookup)
 )
@@ -340,12 +348,18 @@ var (
 // It normalizes provider prefixes and effort/date suffixes, checking exact IDs
 // first and then the longest canonical prefix on a token boundary.
 func LookupModelPricing(model string) (ModelPricing, bool) {
+	slot := fastHashHarnessStr(2166136261, model) & 255
+	if e := pricingFastCache[slot].Load(); e != nil && e.model == model {
+		return e.pricing, e.ok
+	}
 	if p, ok := modelPricingTable[model]; ok {
+		pricingFastCache[slot].Store(&pricingFastCacheEntry{model: model, pricing: p, ok: true})
 		return p, true
 	}
 	pricingLookupMu.RLock()
 	if hit, ok := pricingLookupCache[model]; ok {
 		pricingLookupMu.RUnlock()
+		pricingFastCache[slot].Store(&pricingFastCacheEntry{model: model, pricing: hit.pricing, ok: hit.ok})
 		return hit.pricing, hit.ok
 	}
 	pricingLookupMu.RUnlock()
@@ -357,6 +371,7 @@ func LookupModelPricing(model string) (ModelPricing, bool) {
 	}
 	pricingLookupCache[model] = cachedPricingLookup{pricing: p, ok: ok}
 	pricingLookupMu.Unlock()
+	pricingFastCache[slot].Store(&pricingFastCacheEntry{model: model, pricing: p, ok: ok})
 	return p, ok
 }
 

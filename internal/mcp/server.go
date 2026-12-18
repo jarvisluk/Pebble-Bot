@@ -438,7 +438,7 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) (resp rpcResponse) 
 	case "ping":
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: mcpEmptyObject{}}
 	case "tools/list":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: s.visibleToolsJSON(ctx)}
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: s.visibleToolsJSONAny(ctx)}
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
@@ -1141,8 +1141,9 @@ var (
 	toolDefsOnce          sync.Once
 	cachedToolDefs        []map[string]any
 	cachedToolMap         map[string]map[string]any
-	cachedToolJSONMap     map[string][]byte
-	visibleToolsJSONTable [128]atomic.Pointer[json.RawMessage]
+	cachedToolJSONMap        map[string][]byte
+	visibleToolsJSONTable    [128]atomic.Pointer[json.RawMessage]
+	visibleToolsJSONAnyTable [128]atomic.Pointer[any]
 )
 
 func cachedToolDefinitionsByName() map[string]map[string]any {
@@ -1249,6 +1250,17 @@ func visibleToolNamesForKey(key uint8) []string {
 	}
 }
 
+func (s *Server) visibleToolsJSONAny(ctx context.Context) any {
+	key := s.frozenVisibleToolsKey()
+	if p := visibleToolsJSONAnyTable[key].Load(); p != nil {
+		return *p
+	}
+	out := s.visibleToolsJSON(ctx)
+	var boxed any = out
+	visibleToolsJSONAnyTable[key].Store(&boxed)
+	return boxed
+}
+
 func (s *Server) visibleToolsJSON(_ context.Context) json.RawMessage {
 	key := s.frozenVisibleToolsKey()
 	if p := visibleToolsJSONTable[key].Load(); p != nil {
@@ -1274,7 +1286,9 @@ func (s *Server) visibleToolsJSON(_ context.Context) json.RawMessage {
 	}
 	buf.WriteString(`]}`)
 	out := json.RawMessage(buf.Bytes())
+	var boxed any = out
 	visibleToolsJSONTable[key].Store(&out)
+	visibleToolsJSONAnyTable[key].Store(&boxed)
 	return out
 }
 

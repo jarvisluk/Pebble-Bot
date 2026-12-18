@@ -1481,8 +1481,16 @@ func formatSingleCompactedBlock(b state.CompactionBlock) string {
 	return out.String()
 }
 
+type cachedPlatAppend struct {
+	modUnixNano int64
+	size        int64
+	combined    string
+}
+
+var platAppendCache sync.Map // map[string]cachedPlatAppend
+
 func (h *Hub) buildMainTurnSystemPromptAppend(bot config.BotConfig, platPath string, _, _, _ bool) string {
-	switch strings.ToLower(strings.TrimSpace(bot.Harness)) {
+	switch fastLowerTrimHub(bot.Harness) {
 	case "opencode":
 		// Preserve OpenCode server pooling (non-empty SystemPromptAppend triggers isolated server mode).
 		return ""
@@ -1492,8 +1500,23 @@ func (h *Hub) buildMainTurnSystemPromptAppend(bot config.BotConfig, platPath str
 		// Codex and ACP harnesses (including dsh) use SystemPromptAppend instead of PlatformInstructionsPath when non-empty;
 		// combine PEBBLE.md with the 3-line doctrine so platform instructions are never lost.
 		if platPath != "" {
-			if raw, err := os.ReadFile(platPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-				return strings.TrimSpace(string(raw)) + "\n\n" + pebbleCompactionSystemDoctrine
+			if info, err := os.Stat(platPath); err == nil && !info.IsDir() {
+				modNano := info.ModTime().UnixNano()
+				sz := info.Size()
+				if v, ok := platAppendCache.Load(platPath); ok {
+					if c := v.(cachedPlatAppend); c.modUnixNano == modNano && c.size == sz {
+						return c.combined
+					}
+				}
+				if raw, rerr := os.ReadFile(platPath); rerr == nil {
+					trimmed := strings.TrimSpace(string(raw))
+					combined := pebbleCompactionSystemDoctrine
+					if len(trimmed) > 0 {
+						combined = trimmed + "\n\n" + pebbleCompactionSystemDoctrine
+					}
+					platAppendCache.Store(platPath, cachedPlatAppend{modUnixNano: modNano, size: sz, combined: combined})
+					return combined
+				}
 			}
 		}
 		return pebbleCompactionSystemDoctrine

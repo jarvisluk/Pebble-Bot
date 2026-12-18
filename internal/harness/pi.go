@@ -3,6 +3,8 @@ package harness
 import (
 	"bot-hub/internal/config"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -807,17 +810,70 @@ func piWorkspaceDefinesPebbleMCP(workspace string) bool {
 	}
 	return doc.MCPServers[config.MCPServerName] != nil || doc.MCPServers[config.LegacyMCPServerName] != nil
 }
+type piIsoDirCacheEntry struct {
+	botID, botWS, role, stateDir, baseAgentDir string
+	strict                                     bool
+	out                                        string
+}
+
+var piIsoDirCache [64]atomic.Pointer[piIsoDirCacheEntry]
+
 func piDeterministicIsoAgentDir(opts RunOptions, strict bool, stateDir, baseAgentDir string) string {
 	role := strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"])
 	if role == "" {
 		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
-	keyInput := fmt.Sprintf("%s\x00%s\x00%t\x00%s\x00%s", strings.TrimSpace(opts.Bot.ID), filepath.Clean(strings.TrimSpace(opts.Bot.Workspace)), strict, role, baseAgentDir)
-	digest := stringDigest(keyInput)
-	if len(digest) > 16 {
-		digest = digest[:16]
+	var kh uint32 = 2166136261
+	if strict {
+		kh ^= 1
+		kh *= 16777619
 	}
-	return filepath.Join(effectiveHarnessStateDir(stateDir, "pi"), "iso", digest)
+	kh = fastHashHarnessStr(kh, opts.Bot.ID)
+	kh = fastHashHarnessStr(kh, opts.Bot.Workspace)
+	kh = fastHashHarnessStr(kh, role)
+	kh = fastHashHarnessStr(kh, stateDir)
+	kh = fastHashHarnessStr(kh, baseAgentDir)
+	slot := kh & 63
+	if e := piIsoDirCache[slot].Load(); e != nil &&
+		e.strict == strict &&
+		e.botID == opts.Bot.ID &&
+		e.botWS == opts.Bot.Workspace &&
+		e.role == role &&
+		e.stateDir == stateDir &&
+		e.baseAgentDir == baseAgentDir {
+		return e.out
+	}
+	botID := strings.TrimSpace(opts.Bot.ID)
+	botWS := filepath.Clean(strings.TrimSpace(opts.Bot.Workspace))
+	var stackBuf [256]byte
+	buf := stackBuf[:0]
+	buf = append(buf, botID...)
+	buf = append(buf, 0)
+	buf = append(buf, botWS...)
+	buf = append(buf, 0)
+	if strict {
+		buf = append(buf, "true"...)
+	} else {
+		buf = append(buf, "false"...)
+	}
+	buf = append(buf, 0)
+	buf = append(buf, role...)
+	buf = append(buf, 0)
+	buf = append(buf, baseAgentDir...)
+	sum := sha256.Sum256(buf)
+	var hexBuf [16]byte
+	hex.Encode(hexBuf[:], sum[:8])
+	out := filepath.Join(effectiveHarnessStateDir(stateDir, "pi"), "iso", string(hexBuf[:]))
+	piIsoDirCache[slot].Store(&piIsoDirCacheEntry{
+		botID:        opts.Bot.ID,
+		botWS:        opts.Bot.Workspace,
+		role:         role,
+		stateDir:     stateDir,
+		baseAgentDir: baseAgentDir,
+		strict:       strict,
+		out:          out,
+	})
+	return out
 }
 func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir string) (tmpDir, sessionDir string, removeDir bool, err error) {
 	baseAgentDir, hasSessionsLink := piAgentDir(opts), false

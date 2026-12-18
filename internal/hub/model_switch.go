@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -222,17 +223,60 @@ func stripModelThinkingSuffix(model string) (string, string) {
 	}
 	return base, suffix
 }
+type normModelIdentityEntry struct {
+	raw, norm string
+}
+
+var normModelIdentityCache [128]atomic.Pointer[normModelIdentityEntry]
+
+func isCleanLowerASCIIHub(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return true
+	}
+	if s[0] <= ' ' || s[n-1] <= ' ' {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func fastLowerTrimHub(s string) string {
+	if isCleanLowerASCIIHub(s) {
+		return s
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
 func normalizeModelIdentityName(model string) string {
+	n := len(model)
+	var h uint32 = 2166136261 ^ uint32(n)
+	h *= 16777619
+	if n > 0 {
+		h ^= uint32(model[0]) | (uint32(model[n>>1]) << 8) | (uint32(model[n-1]) << 16)
+		h *= 16777619
+	}
+	slot := h & 127
+	if e := normModelIdentityCache[slot].Load(); e != nil && e.raw == model {
+		return e.norm
+	}
 	m := stripModelContextSuffix(model)
 	m, _ = stripModelThinkingSuffix(m)
-	return stripModelContextSuffix(m)
+	norm := stripModelContextSuffix(m)
+	normModelIdentityCache[slot].Store(&normModelIdentityEntry{raw: model, norm: norm})
+	return norm
 }
 func isGeminiModelOrGoogleProvider(provider, model string) bool {
-	p := strings.ToLower(strings.TrimSpace(provider))
+	p := fastLowerTrimHub(provider)
 	if p == "google" || p == "gemini" || p == "vertex-google" {
 		return true
 	}
-	m := strings.ToLower(strings.TrimSpace(model))
+	m := fastLowerTrimHub(model)
 	if _, rest, ok := strings.Cut(m, "/"); ok {
 		m = strings.TrimSpace(rest)
 	}
@@ -284,7 +328,11 @@ func modelOptionsThinkingChangedForTarget(harnessKind, prevModel, nextModel stri
 }
 
 func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, configuredModel string, botEnv ...map[string]string) bool {
-	if cfgModel := strings.ToLower(strings.TrimSpace(configuredModel)); cfgModel == "" || cfgModel == "default" || cfgModel == "auto" {
+	cfgModel := fastLowerTrimHub(configuredModel)
+	if cfgModel == "" || cfgModel == "default" || cfgModel == "auto" {
+		return true
+	}
+	if prev.Model == next.Model && prev.Provider == next.Provider && prev.Model != "" && prev.Model != "default" {
 		return true
 	}
 	if desiredProviderIsAuthoritative(harnessKind, configuredModel, botEnv...) &&
@@ -294,7 +342,7 @@ func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, config
 		return false
 	}
 	// Gemini/Google serializes thinking_level at token 0, so thinking-suffix changes bust 100% of KV cache.
-	if isGeminiModelOrGoogleProvider(prev.Provider, prev.Model) || isGeminiModelOrGoogleProvider(next.Provider, next.Model) || isGeminiModelOrGoogleProvider("", configuredModel) {
+	if isGeminiModelOrGoogleProvider(prev.Provider, prev.Model) || isGeminiModelOrGoogleProvider(next.Provider, next.Model) || isGeminiModelOrGoogleProvider("", cfgModel) {
 		_, prevThink := stripModelThinkingSuffix(stripModelContextSuffix(prev.Model))
 		_, nextThink := stripModelThinkingSuffix(stripModelContextSuffix(next.Model))
 		if prevThink != nextThink {

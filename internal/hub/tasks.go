@@ -591,7 +591,18 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	placementTarget, placementTaskKind := h.resolvePlacementTargetDevice(kind, rawDeviceID), h.inferPlacementTaskKind(req, kind)
 	projectGitSynced := h.isProjectGitSyncedForTask(rawProjectID, placementTarget, rawWorkspaceID)
-	decision, placeErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{RequestedHarness: targetHarness, RequestedModel: targetModel, ExplicitDeviceID: placementTarget, TargetWorkspaceID: rawWorkspaceID, ProjectID: rawProjectID, ProjectGitSynced: projectGitSynced, TaskKind: placementTaskKind, RequireTargetEnv: req.RequireTargetEnv, AllowHarnessFallback: req.AllowHarnessFallback})
+	preferredPeerID := ""
+	if placementTarget == "" {
+		if snap, ok := h.BotExecutionHostSnapshot(bot.ID); ok && strings.TrimSpace(snap.HostID) != "" {
+			hostID := strings.TrimSpace(snap.HostID)
+			if selfHost := strings.TrimSpace(h.HostID()); selfHost != "" && strings.EqualFold(hostID, selfHost) {
+				preferredPeerID = "local"
+			} else {
+				preferredPeerID = hostID
+			}
+		}
+	}
+	decision, placeErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{RequestedHarness: targetHarness, RequestedModel: targetModel, ExplicitDeviceID: placementTarget, PreferredPeerID: preferredPeerID, TargetWorkspaceID: rawWorkspaceID, ProjectID: rawProjectID, ProjectGitSynced: projectGitSynced, TaskKind: placementTaskKind, RequireTargetEnv: req.RequireTargetEnv, AllowHarnessFallback: req.AllowHarnessFallback})
 	if placeErr != nil {
 		var pe *execplane.PlacementError
 		if kind == state.TaskKindDesktop && errors.As(placeErr, &pe) && pe.Code == execplane.ErrCodeTargetPeerNotFound {
