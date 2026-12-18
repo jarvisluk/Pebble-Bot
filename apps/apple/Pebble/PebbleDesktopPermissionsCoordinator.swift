@@ -71,7 +71,9 @@ public final class PebbleDesktopPermissionsCoordinator {
     @ObservationIgnored private var advancingGuidedChain: Bool = false
     @ObservationIgnored private var lastRefreshFinishedAt: Date = .distantPast
     @ObservationIgnored private var lastAutoDaemonReloadAt: Date = .distantPast
+    @ObservationIgnored private var autoReloadAttemptedKey: String = ""
     @ObservationIgnored private var activeBoostUntil: Date = .distantPast
+    @ObservationIgnored var localBundleTrustOverride: (@MainActor () -> (axTrusted: Bool, srTrusted: Bool, bundlePath: String))? = nil
     #if os(macOS)
     @ObservationIgnored private var axDistributedObserver: NSObjectProtocol?
     #endif
@@ -249,6 +251,16 @@ public final class PebbleDesktopPermissionsCoordinator {
         PebblePermissionDragGuidePanel.shared.dismiss()
     }
 
+    nonisolated static func isSameAppBundle(hostBundlePath: String?, currentBundlePath: String) -> Bool {
+        let hostTrimmed = (hostBundlePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostTrimmed.isEmpty else { return true }
+        let curTrimmed = currentBundlePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !curTrimmed.isEmpty else { return true }
+        let hostNorm = URL(fileURLWithPath: hostTrimmed).standardizedFileURL.path
+        let curNorm = URL(fileURLWithPath: curTrimmed).standardizedFileURL.path
+        return hostNorm == curNorm
+    }
+
     public func refresh(silent: Bool = false, force: Bool = false) async {
         guard !refreshInFlight else { return }
         if silent && !force && !items.isEmpty && Date().timeIntervalSince(lastRefreshFinishedAt) < 0.12 {
@@ -279,22 +291,34 @@ public final class PebbleDesktopPermissionsCoordinator {
 
         let localTarget = isLocalTargetFn()
         var detectedDivergenceOrRestart = hostResp?.needsRestart == true
-        #if os(macOS)
-        let mainBundleAXTrusted = localTarget ? AXIsProcessTrusted() : false
-        let mainBundleSRTrusted = localTarget ? CGPreflightScreenCaptureAccess() : false
-        let bundlePath = Bundle.main.bundleURL.path
+        let mainBundleAXTrusted: Bool
+        let mainBundleSRTrusted: Bool
+        let bundlePath: String
+        if let override = localBundleTrustOverride {
+            let probe = override()
+            mainBundleAXTrusted = localTarget ? probe.axTrusted : false
+            mainBundleSRTrusted = localTarget ? probe.srTrusted : false
+            bundlePath = probe.bundlePath
+        } else {
+            #if os(macOS)
+            mainBundleAXTrusted = localTarget ? AXIsProcessTrusted() : false
+            mainBundleSRTrusted = localTarget ? CGPreflightScreenCaptureAccess() : false
+            bundlePath = Bundle.main.bundleURL.path
+            #else
+            mainBundleAXTrusted = false
+            mainBundleSRTrusted = false
+            bundlePath = ""
+            #endif
+        }
         isTranslocatedOrDMG = (hostResp?.translocated == true)
             || (localTarget && (bundlePath.hasPrefix("/Volumes/") || bundlePath.contains("/AppTranslocation/")))
-        #else
-        let mainBundleAXTrusted = false
-        let mainBundleSRTrusted = false
-        isTranslocatedOrDMG = hostResp?.translocated == true
-        #endif
+        let matchesCurrentBundle = Self.isSameAppBundle(hostBundlePath: hostResp?.bundlePath, currentBundlePath: bundlePath)
 
         var built: [PebbleDesktopPermissionItem] = []
+        var divergentIds: [String] = []
         for var hp in (hostResp?.items ?? []) where hp.permissionStatus != .unsupported {
             var itemNeedsRestart = hp.needsRestart == true
-            if localTarget {
+            if localTarget && matchesCurrentBundle {
                 if hp.id == "accessibility" && mainBundleAXTrusted && !hp.isGranted {
                     hp.status = "granted"
                     itemNeedsRestart = true
@@ -304,6 +328,9 @@ public final class PebbleDesktopPermissionsCoordinator {
                     itemNeedsRestart = true
                     detectedDivergenceOrRestart = true
                 }
+            }
+            if itemNeedsRestart {
+                divergentIds.append(hp.id)
             }
             hp.needsRestart = itemNeedsRestart
             built.append(hp)
@@ -330,14 +357,26 @@ public final class PebbleDesktopPermissionsCoordinator {
 
         PebblePermissionDragGuidePanel.shared.refreshContent()
 
+        let divergenceKey: String
+        if detectedDivergenceOrRestart {
+            divergenceKey = divergentIds.isEmpty ? "host" : divergentIds.sorted().joined(separator: ",")
+        } else {
+            divergenceKey = ""
+            autoReloadAttemptedKey = ""
+        }
+
         let allowAutoReload = shouldAllowAutoReloadFn?() ?? (Date() < activeBoostUntil)
         let deferReloadForActiveChain = guidedAutoChain && hasPendingRemoteDesktop
         if localTarget,
+           matchesCurrentBundle,
            detectedDivergenceOrRestart,
+           !divergenceKey.isEmpty,
+           autoReloadAttemptedKey != divergenceKey,
            !deferReloadForActiveChain,
            let reloadDaemonFn,
            allowAutoReload,
            Date().timeIntervalSince(lastAutoDaemonReloadAt) > 4.0 {
+            autoReloadAttemptedKey = divergenceKey
             lastAutoDaemonReloadAt = Date()
             if await reloadDaemonFn(), let refreshed = try? await fetchPermissionsFn() {
                 let reloaded = (refreshed.items ?? []).filter { $0.permissionStatus != .unsupported }
@@ -364,6 +403,7 @@ public final class PebbleDesktopPermissionsCoordinator {
         }
         guidedAutoChain = true
         guidedActiveItemId = firstPending.id
+        autoReloadAttemptedKey = ""
         activeBoostUntil = Date().addingTimeInterval(60)
         let alreadyTried = hasAttempted(firstPending)
         await performPermissionRequest(itemId: firstPending.id, openSettings: alreadyTried, reset: false)
@@ -378,6 +418,7 @@ public final class PebbleDesktopPermissionsCoordinator {
         busyItemId = id
         feedback = ""
         lastError = nil
+        autoReloadAttemptedKey = ""
         activeBoostUntil = Date().addingTimeInterval(60)
         defer { busyItemId = "" }
         await performPermissionRequest(itemId: id, openSettings: openSettings, reset: reset)
@@ -388,6 +429,7 @@ public final class PebbleDesktopPermissionsCoordinator {
         busyItemId = "reset_all"
         feedback = ""
         lastError = nil
+        autoReloadAttemptedKey = ""
         activeBoostUntil = Date().addingTimeInterval(60)
         defer { busyItemId = "" }
 
@@ -416,6 +458,7 @@ public final class PebbleDesktopPermissionsCoordinator {
         guard busyItemId.isEmpty, let reloadDaemonFn else { return }
         busyItemId = "reload"
         lastError = nil
+        autoReloadAttemptedKey = ""
         defer { busyItemId = "" }
         if await reloadDaemonFn() {
             await refresh(silent: true, force: true)
