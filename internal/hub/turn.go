@@ -1398,7 +1398,7 @@ func harnessColdStartTokens(harnessKind string) int {
 		return 12000
 	case "agy":
 		return 14000
-	case "codebuddy", "qoder", "grok", "trae":
+	case "codebuddy", "qoder", "grok", "trae", "copilot", "kimi", "qwen", "minimax":
 		return 12000
 	default:
 		return 10000

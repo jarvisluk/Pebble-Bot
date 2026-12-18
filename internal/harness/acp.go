@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +20,11 @@ type ACPOptions struct {
 	Kind, Label                                   string
 	Binaries, Args                                []string
 	EnvPrefix, ConfigDir, StateDir, ConfigDirFlag string
+	Env                                           map[string]string
 	DefaultModels                                 []string
 	BuiltinCommands                               []SlashCommand
+	Summary                                       string
+	Custom                                        bool
 }
 type ACPHarness struct {
 	opts              ACPOptions
@@ -57,9 +61,38 @@ func NewTraeHarness() *ACPHarness {
 func NewGrokHarness() *ACPHarness {
 	return NewACPHarness(ACPOptions{Kind: "grok", Label: "Grok CLI", Binaries: []string{"grok"}, Args: []string{"agent", "stdio"}, EnvPrefix: "GROK", ConfigDir: ".grok", DefaultModels: []string{"grok-4", "grok-code-fast-1"}})
 }
+func NewCopilotHarness() *ACPHarness {
+	return NewACPHarness(ACPOptions{Kind: "copilot", Label: "GitHub Copilot CLI", Binaries: []string{"copilot"}, Args: []string{"--acp"}, EnvPrefix: "COPILOT", ConfigDir: ".copilot", DefaultModels: []string{"claude-sonnet-4.5", "gpt-5.4", "gemini-2.5-pro"}})
+}
+func NewKimiHarness() *ACPHarness {
+	return NewACPHarness(ACPOptions{Kind: "kimi", Label: "Kimi Code CLI", Binaries: []string{"kimi"}, Args: []string{"acp"}, EnvPrefix: "KIMI", ConfigDir: ".kimi", DefaultModels: []string{"kimi-for-coding", "kimi-k2.5"}})
+}
+func NewQwenHarness() *ACPHarness {
+	return NewACPHarness(ACPOptions{Kind: "qwen", Label: "Qwen Code", Binaries: []string{"qwen"}, Args: []string{"--acp"}, EnvPrefix: "QWEN", ConfigDir: ".qwen", DefaultModels: []string{"qwen3-coder-plus", "qwen3-coder-flash"}})
+}
+func NewMinimaxHarness() *ACPHarness {
+	return NewACPHarness(ACPOptions{Kind: "minimax", Label: "MiniMax Code", Binaries: []string{"minimax", "minimax-code"}, Args: []string{"acp"}, EnvPrefix: "MINIMAX", ConfigDir: ".minimax", DefaultModels: []string{"MiniMax-M2.5", "MiniMax-M2.5-highspeed"}})
+}
+func NewCustomACPHarness(cfg config.CustomHarnessConfig, stateDir string) *ACPHarness {
+	return NewACPHarness(ACPOptions{
+		Kind:          strings.TrimSpace(cfg.ID),
+		Label:         cmp.Or(strings.TrimSpace(cfg.Label), strings.TrimSpace(cfg.ID)),
+		Binaries:      []string{strings.TrimSpace(cfg.Command)},
+		Args:          append([]string(nil), cfg.Args...),
+		Env:           maps.Clone(cfg.Env),
+		ConfigDirFlag: strings.TrimSpace(cfg.ConfigDirFlag),
+		ConfigDir:     strings.TrimSpace(cfg.ConfigDir),
+		StateDir:      strings.TrimSpace(stateDir),
+		DefaultModels: append([]string(nil), cfg.DefaultModels...),
+		Summary:       strings.TrimSpace(cfg.Summary),
+		Custom:        true,
+	})
+}
 func NewACPHarness(opts ACPOptions) *ACPHarness { return &ACPHarness{opts: opts} }
 func (h *ACPHarness) Kind() string              { return h.opts.Kind }
 func (h *ACPHarness) Label() string             { return h.opts.Label }
+func (h *ACPHarness) IsCustom() bool            { return h.opts.Custom }
+func (h *ACPHarness) Summary() string           { return h.opts.Summary }
 func (h *ACPHarness) SupportsSteer() bool       { return true }
 func (h *ACPHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
@@ -129,6 +162,35 @@ func (h *ACPHarness) CleanupSession(ctx context.Context, sessionID string) error
 	}
 	return nil
 }
+func (h *ACPHarness) DetectBinary() (bool, string) {
+	if h.opts.EnvPrefix != "" {
+		if v := strings.TrimSpace(os.Getenv(h.opts.EnvPrefix + "_BIN")); v != "" {
+			if info, err := os.Stat(v); err == nil && !info.IsDir() {
+				return true, v
+			}
+			if p, ok := findBinary(v); ok {
+				return true, p
+			}
+			return false, ""
+		}
+	}
+	for _, bin := range h.opts.Binaries {
+		bin = strings.TrimSpace(bin)
+		if bin == "" {
+			continue
+		}
+		if filepath.IsAbs(bin) {
+			if info, err := os.Stat(bin); err == nil && !info.IsDir() {
+				return true, bin
+			}
+			continue
+		}
+		if p, ok := findBinary(bin); ok {
+			return true, p
+		}
+	}
+	return false, ""
+}
 func (h *ACPHarness) resolveBinary() (string, error) {
 	if h.opts.EnvPrefix != "" {
 		if v := strings.TrimSpace(os.Getenv(h.opts.EnvPrefix + "_BIN")); v != "" {
@@ -136,6 +198,16 @@ func (h *ACPHarness) resolveBinary() (string, error) {
 		}
 	}
 	for _, bin := range h.opts.Binaries {
+		bin = strings.TrimSpace(bin)
+		if bin == "" {
+			continue
+		}
+		if filepath.IsAbs(bin) {
+			if info, err := os.Stat(bin); err == nil && !info.IsDir() {
+				return bin, nil
+			}
+			continue
+		}
 		if p, ok := findBinary(bin); ok {
 			return p, nil
 		}
@@ -145,7 +217,22 @@ func (h *ACPHarness) resolveBinary() (string, error) {
 	}
 	return "", fmt.Errorf("no binary configured for harness %q", h.opts.Kind)
 }
+func (h *ACPHarness) withHarnessEnv(opts RunOptions) RunOptions {
+	if len(h.opts.Env) == 0 {
+		return opts
+	}
+	merged := make(map[string]string, len(h.opts.Env)+len(opts.Bot.Env))
+	for k, v := range h.opts.Env {
+		merged[k] = v
+	}
+	for k, v := range opts.Bot.Env {
+		merged[k] = v
+	}
+	opts.Bot.Env = merged
+	return opts
+}
 func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpProc, func(), poolAcquireInfo, error) {
+	opts = h.withHarnessEnv(opts)
 	bot, wantAuto := opts.Bot, EffectivePermissionMode(opts) == config.PermissionModeAuto
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	return h.pool.acquireObserved(bot.ID, func(p *acpProc) (bool, string, string) {
@@ -173,6 +260,7 @@ func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpP
 	)
 }
 func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, error) {
+	opts = h.withHarnessEnv(opts)
 	bot := opts.Bot
 	bin, err := h.resolveBinary()
 	if err != nil {
@@ -180,9 +268,15 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	}
 	var iso isolatedDirHandle
 	args := append([]string(nil), h.opts.Args...)
-	if flag := strings.TrimSpace(h.opts.ConfigDirFlag); flag != "" && h.opts.Kind == "qoder" {
-		if iso, err = prepareQoderConfigDir(h.opts.StateDir, opts); err != nil {
-			return nil, err
+	if flag := strings.TrimSpace(h.opts.ConfigDirFlag); flag != "" {
+		if h.opts.Kind == "qoder" {
+			if iso, err = prepareQoderConfigDir(h.opts.StateDir, opts); err != nil {
+				return nil, err
+			}
+		} else {
+			if iso, err = prepareCustomACPConfigDir(h.opts.Kind, h.opts.StateDir, h.opts.ConfigDir, opts); err != nil {
+				return nil, err
+			}
 		}
 		if iso.dir != "" {
 			args = append([]string{flag, iso.dir}, args...)

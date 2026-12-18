@@ -20,7 +20,7 @@ func orderedGlobalHarnesses(harnesses: [HarnessInfo], defaultHarness: String, mo
 
 @MainActor func settingsHarnessList(from hub: HubStore) -> [HarnessInfo] {
     if let h = hub.settings?.harnesses, !h.isEmpty { return h }
-    return ["opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy"].map { HarnessInfo(id: $0, label: $0) }
+    return ["opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy", "copilot", "kimi", "qwen", "minimax"].map { HarnessInfo(id: $0, label: $0) }
 }
 
 @MainActor func installedHarnessList(from hub: HubStore) -> [HarnessInfo] {

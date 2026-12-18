@@ -57,6 +57,7 @@ type settingsBody struct {
 	PrimaryBotID           *string                         `json:"primaryBotId,omitempty"`
 	PinnedBots             *[]string                       `json:"pinnedBots,omitempty"`
 	DefaultHarness         *string                         `json:"defaultHarness,omitempty"`
+	CustomHarnesses        *[]config.CustomHarnessConfig   `json:"customHarnesses,omitempty"`
 	DefaultPermissionMode  *string                         `json:"defaultPermissionMode,omitempty"`
 	DefaultRunningSendMode *string                         `json:"defaultRunningSendMode,omitempty"`
 	DefaultModel           *string                         `json:"defaultModel,omitempty"`
@@ -310,7 +311,7 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 			"meshMs":      strconv.FormatInt(meshMs, 10),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "backgroundModel": s.hub.BackgroundModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
+	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "backgroundModel": s.hub.BackgroundModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "customHarnesses": s.hub.CustomHarnesses(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
 }
 func sortedMapKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
@@ -344,8 +345,20 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		nextPrimaryBotID = trimmed
 	}
+	if body.CustomHarnesses != nil {
+		if _, err := config.NormalizeCustomHarnesses(*body.CustomHarnesses, harness.BuiltinHarnessIDs()); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	curDefaultHarness := s.hub.DefaultHarness()
 	nextDefaultHarness := curDefaultHarness
+	if body.CustomHarnesses != nil {
+		if err := s.hub.SetCustomHarnesses(*body.CustomHarnesses); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.DefaultHarness != nil {
 		if trimmed := strings.TrimSpace(*body.DefaultHarness); trimmed != "" {
 			if err := s.hub.ValidateHarnessKey(trimmed); err != nil {
@@ -563,6 +576,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.CustomHarnesses != nil {
+		if err := s.hub.SetCustomHarnesses(*body.CustomHarnesses); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.DefaultHarness != nil {
 		if err := s.hub.SetDefaultHarness(*body.DefaultHarness); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -645,7 +664,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			s.intranetMesh.DisconnectAllPeers()
 		}
 	}
-	if body.DefaultHarness != nil || body.Node != nil || body.Intranet != nil {
+	if body.DefaultHarness != nil || body.CustomHarnesses != nil || body.Node != nil || body.Intranet != nil {
 		s.invalidateSettingsTopoCache()
 	}
 	if body.Desktop != nil {

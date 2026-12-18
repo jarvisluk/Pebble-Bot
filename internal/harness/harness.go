@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -340,6 +341,10 @@ type SessionCleaner interface {
 }
 type RuntimeSessionChecker interface {
 	HasRuntimeSession(bot config.BotConfig, sessionID string) bool
+}
+type BinaryDetector interface {
+	IsCustom() bool
+	DetectBinary() (bool, string)
 }
 
 func HasRuntimeSession(h Harness, bot config.BotConfig, sessionID string) bool {
@@ -1001,11 +1006,16 @@ func mergeSlashCommands(groups ...[]SlashCommand) []SlashCommand {
 }
 
 type Registry struct {
-	items map[string]Harness
+	mu            sync.RWMutex
+	items         map[string]Harness
+	customConfigs map[string]config.CustomHarnessConfig
 }
 
 func NewDefaultRegistry(cfg *config.HubConfig) *Registry {
-	r := &Registry{items: make(map[string]Harness)}
+	r := &Registry{
+		items:         make(map[string]Harness),
+		customConfigs: make(map[string]config.CustomHarnessConfig),
+	}
 	var ocURL string
 	if cfg != nil {
 		ocURL = cfg.OpenCodeServerURL
@@ -1021,26 +1031,127 @@ func NewDefaultRegistry(cfg *config.HubConfig) *Registry {
 	r.Register(NewPiHarnessWithStateDir(filepath.Join(stateRoot, "pi")))
 	r.Register(NewDshHarness())
 	r.Register(NewAgyHarnessWithStateDir(filepath.Join(stateRoot, "agy")))
+	r.Register(NewCopilotHarness())
+	r.Register(NewKimiHarness())
+	r.Register(NewQwenHarness())
+	r.Register(NewMinimaxHarness())
+	if cfg != nil && len(cfg.CustomHarnesses) > 0 {
+		r.SyncCustomHarnesses(cfg.CustomHarnesses, stateRoot)
+	}
 	return r
 }
-func NewRegistry() *Registry           { return &Registry{items: make(map[string]Harness)} }
-func (r *Registry) Register(h Harness) { r.items[h.Kind()] = h }
+func NewRegistry() *Registry {
+	return &Registry{
+		items:         make(map[string]Harness),
+		customConfigs: make(map[string]config.CustomHarnessConfig),
+	}
+}
+func (r *Registry) Register(h Harness) {
+	r.mu.Lock()
+	if r.items == nil {
+		r.items = make(map[string]Harness)
+	}
+	r.items[h.Kind()] = h
+	r.mu.Unlock()
+}
 func (r *Registry) Get(kind string) (Harness, error) {
 	kind = cmp.Or(kind, "opencode")
+	r.mu.RLock()
 	h, ok := r.items[kind]
+	r.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("unsupported harness %q", kind)
 	}
 	return h, nil
 }
+func (r *Registry) SyncCustomHarnesses(list []config.CustomHarnessConfig, stateRoot string) {
+	if r == nil {
+		return
+	}
+	norm, err := config.NormalizeCustomHarnesses(list, BuiltinHarnessIDs())
+	if err != nil {
+		return
+	}
+	nextByID := make(map[string]config.CustomHarnessConfig, len(norm))
+	for _, item := range norm {
+		nextByID[item.ID] = item
+	}
+	var toClose []Harness
+	r.mu.Lock()
+	if r.items == nil {
+		r.items = make(map[string]Harness)
+	}
+	if r.customConfigs == nil {
+		r.customConfigs = make(map[string]config.CustomHarnessConfig)
+	}
+	for id, h := range r.items {
+		bd, isCustom := h.(BinaryDetector)
+		if !isCustom || !bd.IsCustom() {
+			continue
+		}
+		nextCfg, keep := nextByID[id]
+		if !keep {
+			delete(r.items, id)
+			delete(r.customConfigs, id)
+			toClose = append(toClose, h)
+			continue
+		}
+		if prevCfg, ok := r.customConfigs[id]; !ok || !reflect.DeepEqual(prevCfg, nextCfg) {
+			r.items[id] = NewCustomACPHarness(nextCfg, filepath.Join(stateRoot, nextCfg.ID))
+			r.customConfigs[id] = config.CloneCustomHarnesses([]config.CustomHarnessConfig{nextCfg})[0]
+			toClose = append(toClose, h)
+		}
+	}
+	for _, nextCfg := range norm {
+		if _, exists := r.items[nextCfg.ID]; exists {
+			continue
+		}
+		r.items[nextCfg.ID] = NewCustomACPHarness(nextCfg, filepath.Join(stateRoot, nextCfg.ID))
+		r.customConfigs[nextCfg.ID] = config.CloneCustomHarnesses([]config.CustomHarnessConfig{nextCfg})[0]
+	}
+	r.mu.Unlock()
+	for _, h := range toClose {
+		h.Close()
+	}
+}
 
-var harnessOrder = map[string]int{"opencode": 1, "codebuddy": 2, "qoder": 3, "codex": 4, "claude": 5, "grok": 6, "trae": 7, "pi": 8, "dsh": 9, "agy": 10}
+var harnessOrder = map[string]int{
+	"opencode":  1,
+	"codebuddy": 2,
+	"qoder":     3,
+	"codex":     4,
+	"claude":    5,
+	"grok":      6,
+	"trae":      7,
+	"pi":        8,
+	"dsh":       9,
+	"agy":       10,
+	"copilot":   11,
+	"kimi":      12,
+	"qwen":      13,
+	"minimax":   14,
+}
+
+func BuiltinHarnessIDs() map[string]bool {
+	out := make(map[string]bool, len(harnessOrder))
+	for k := range harnessOrder {
+		out[k] = true
+	}
+	return out
+}
+
+func IsBuiltinHarness(kind string) bool {
+	_, ok := harnessOrder[strings.ToLower(strings.TrimSpace(kind))]
+	return ok
+}
 
 func (r *Registry) All() []Harness {
+	r.mu.RLock()
 	out := make([]Harness, 0, len(r.items))
 	for _, h := range r.items {
 		out = append(out, h)
 	}
+	r.mu.RUnlock()
 	rank := func(k string) int {
 		if n, ok := harnessOrder[k]; ok {
 			return n
@@ -1056,7 +1167,13 @@ func (r *Registry) All() []Harness {
 	return out
 }
 func (r *Registry) Close() {
+	r.mu.RLock()
+	items := make([]Harness, 0, len(r.items))
 	for _, h := range r.items {
+		items = append(items, h)
+	}
+	r.mu.RUnlock()
+	for _, h := range items {
 		h.Close()
 	}
 }

@@ -117,6 +117,8 @@ type PortableBundle struct {
 	PinnedBotsUpdatedAt             string                   `json:"pinnedBotsUpdatedAt,omitempty"`
 	DefaultHarness                  *string                  `json:"defaultHarness,omitempty"`
 	DefaultHarnessUpdatedAt         string                   `json:"defaultHarnessUpdatedAt,omitempty"`
+	CustomHarnesses                 *[]CustomHarnessConfig   `json:"customHarnesses,omitempty"`
+	CustomHarnessesUpdatedAt        string                   `json:"customHarnessesUpdatedAt,omitempty"`
 	DefaultModel                    *string                  `json:"defaultModel,omitempty"`
 	DefaultModels                   *map[string]string       `json:"defaultModels,omitempty"`
 	DefaultModelsUpdatedAt          string                   `json:"defaultModelsUpdatedAt,omitempty"`
@@ -436,6 +438,23 @@ func exportPortableDefaultHarness(cfg *HubConfig) (*string, string) {
 	}
 	return portableStrPtr(h), at
 }
+func exportPortableCustomHarnesses(cfg *HubConfig) (*[]CustomHarnessConfig, string) {
+	if cfg == nil {
+		return nil, ""
+	}
+	at := strings.TrimSpace(cfg.CustomHarnessesUpdatedAt)
+	list := CloneCustomHarnesses(cfg.CustomHarnesses)
+	if norm, err := NormalizeCustomHarnesses(list, nil); err == nil {
+		list = norm
+	}
+	if len(list) == 0 && at == "" {
+		return nil, ""
+	}
+	if list == nil {
+		list = []CustomHarnessConfig{}
+	}
+	return &list, at
+}
 func exportPortableDefaultModels(cfg *HubConfig) (*string, *map[string]string, string) {
 	if cfg == nil {
 		return nil, nil, ""
@@ -682,6 +701,7 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		defRunSend = m
 	}
 	defHarness, defHarnessAt := exportPortableDefaultHarness(cfg)
+	customHarnesses, customHarnessesAt := exportPortableCustomHarnesses(cfg)
 	defModel, defModels, defModelsAt := exportPortableDefaultModels(cfg)
 	deskHarness, deskModel, deskWorkerAt := exportPortableDesktopWorker(cfg)
 	b := PortableBundle{
@@ -693,6 +713,8 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		PinnedBotsUpdatedAt:             strings.TrimSpace(cfg.PinnedBotsUpdatedAt),
 		DefaultHarness:                  defHarness,
 		DefaultHarnessUpdatedAt:         defHarnessAt,
+		CustomHarnesses:                 customHarnesses,
+		CustomHarnessesUpdatedAt:        customHarnessesAt,
 		DefaultModel:                    defModel,
 		DefaultModels:                   defModels,
 		DefaultModelsUpdatedAt:          defModelsAt,
@@ -786,6 +808,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		defRunSend = m
 	}
 	defHarness, defHarnessAt := exportPortableDefaultHarness(cfg)
+	customHarnesses, customHarnessesAt := exportPortableCustomHarnesses(cfg)
 	defModel, defModels, defModelsAt := exportPortableDefaultModels(cfg)
 	deskHarness, deskModel, deskWorkerAt := exportPortableDesktopWorker(cfg)
 	out, activeBots := PortableBundle{
@@ -798,6 +821,8 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		PinnedBotsUpdatedAt:             strings.TrimSpace(cfg.PinnedBotsUpdatedAt),
 		DefaultHarness:                  defHarness,
 		DefaultHarnessUpdatedAt:         defHarnessAt,
+		CustomHarnesses:                 customHarnesses,
+		CustomHarnessesUpdatedAt:        customHarnessesAt,
 		DefaultModel:                    defModel,
 		DefaultModels:                   defModels,
 		DefaultModelsUpdatedAt:          defModelsAt,
@@ -1316,6 +1341,29 @@ func applyPortableDefaultHarness(localVal, localAt string, remoteVal *string, re
 	changed := curVal != remVal || curAt != remAt
 	return remVal, remAt, changed
 }
+func applyPortableCustomHarnesses(localList []CustomHarnessConfig, localAt string, remoteList *[]CustomHarnessConfig, remoteAt, remoteHost, localHost string) ([]CustomHarnessConfig, string, bool) {
+	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
+	if remoteList == nil {
+		return localList, curAt, false
+	}
+	remNorm, err := NormalizeCustomHarnesses(*remoteList, nil)
+	if err != nil {
+		return localList, curAt, false
+	}
+	curNorm := CloneCustomHarnesses(localList)
+	if len(remNorm) == 0 && remAt == "" {
+		return localList, curAt, false
+	}
+	if curAt != "" {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(remNorm), canonicalTieValue(curNorm)) {
+			return localList, curAt, false
+		}
+	} else if len(curNorm) > 0 && remAt == "" {
+		return localList, curAt, false
+	}
+	changed := !reflect.DeepEqual(curNorm, remNorm) || curAt != remAt
+	return remNorm, remAt, changed
+}
 func applyPortableDefaultModels(localModel string, localModels map[string]string, localAt string, remoteModel *string, remoteModels *map[string]string, remoteAt, remoteHost, localHost string) (string, map[string]string, string, bool) {
 	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
 	if remoteModel == nil && remoteModels == nil {
@@ -1433,6 +1481,10 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 	nextDefHarness, nextDefHarnessAt, defHarnessChanged := applyPortableDefaultHarness(cfg.DefaultHarness, cfg.DefaultHarnessUpdatedAt, bundle.DefaultHarness, bundle.DefaultHarnessUpdatedAt, remoteHost, localHost)
 	if defHarnessChanged {
 		cfg.DefaultHarness, cfg.DefaultHarnessUpdatedAt, res.Changed = nextDefHarness, nextDefHarnessAt, true
+	}
+	nextCustomHarnesses, nextCustomHarnessesAt, customHarnessesChanged := applyPortableCustomHarnesses(cfg.CustomHarnesses, cfg.CustomHarnessesUpdatedAt, bundle.CustomHarnesses, bundle.CustomHarnessesUpdatedAt, remoteHost, localHost)
+	if customHarnessesChanged {
+		cfg.CustomHarnesses, cfg.CustomHarnessesUpdatedAt, res.Changed = nextCustomHarnesses, nextCustomHarnessesAt, true
 	}
 	nextDefModel, nextDefModels, nextDefModelsAt, defModelsChanged := applyPortableDefaultModels(cfg.DefaultModel, cfg.DefaultModels, cfg.DefaultModelsUpdatedAt, bundle.DefaultModel, bundle.DefaultModels, bundle.DefaultModelsUpdatedAt, remoteHost, localHost)
 	if defModelsChanged {

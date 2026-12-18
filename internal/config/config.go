@@ -5,8 +5,12 @@ import (
 	"bot-hub/internal/protocol"
 	"cmp"
 	"fmt"
+	"maps"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const RoutineDeliveryReceipt, RoutineDeliveryNotify, RoutineDeliveryNone, RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual, RoutineOfflineDefer, RoutineOfflineRunLocal, RoutineOnErrorNotify, RoutineOnErrorTriage, RoutineOnErrorAutoHeal, PermissionModeAuto = "receipt", "notify", "none", "auto", "primary_only", "manual", "defer", "run_local", "notify", "triage", "auto_heal", "auto"
@@ -1288,6 +1292,155 @@ func CloneMeshConfig(m *MeshConfig) *MeshConfig {
 	return &cp
 }
 
+type CustomHarnessConfig struct {
+	ID            string            `json:"id"`
+	Label         string            `json:"label,omitempty"`
+	Command       string            `json:"command"`
+	Args          []string          `json:"args,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	ConfigDirFlag string            `json:"configDirFlag,omitempty"`
+	ConfigDir     string            `json:"configDir,omitempty"`
+	DefaultModels []string          `json:"defaultModels,omitempty"`
+	Summary       string            `json:"summary,omitempty"`
+}
+
+var (
+	customHarnessIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+	customHarnessEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+func CloneCustomHarnesses(in []CustomHarnessConfig) []CustomHarnessConfig {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]CustomHarnessConfig, len(in))
+	for i, item := range in {
+		cp := item
+		if len(item.Args) > 0 {
+			cp.Args = append([]string(nil), item.Args...)
+		} else {
+			cp.Args = nil
+		}
+		if len(item.Env) > 0 {
+			cp.Env = maps.Clone(item.Env)
+		} else {
+			cp.Env = nil
+		}
+		if len(item.DefaultModels) > 0 {
+			cp.DefaultModels = append([]string(nil), item.DefaultModels...)
+		} else {
+			cp.DefaultModels = nil
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bool) ([]CustomHarnessConfig, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]CustomHarnessConfig, 0, len(list))
+	for i, raw := range list {
+		id := strings.ToLower(strings.TrimSpace(raw.ID))
+		if !customHarnessIDRe.MatchString(id) {
+			return nil, fmt.Errorf("customHarnesses[%d]: invalid id %q (must match ^[a-z0-9][a-z0-9_-]{0,47}$)", i, raw.ID)
+		}
+		if reserved[id] {
+			return nil, fmt.Errorf("customHarnesses[%d]: id %q collides with a built-in harness", i, id)
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("customHarnesses[%d]: duplicate id %q", i, id)
+		}
+		seen[id] = true
+
+		label := strings.TrimSpace(raw.Label)
+		if label == "" {
+			label = id
+		}
+		if utf8.RuneCountInString(label) > 64 {
+			return nil, fmt.Errorf("customHarnesses[%d] (%s): label must be at most 64 characters", i, id)
+		}
+
+		cmd := strings.TrimSpace(raw.Command)
+		if cmd == "" {
+			return nil, fmt.Errorf("customHarnesses[%d] (%s): command is required", i, id)
+		}
+		if strings.ContainsAny(cmd, "\x00\r\n") {
+			return nil, fmt.Errorf("customHarnesses[%d] (%s): command contains invalid control characters", i, id)
+		}
+
+		var args []string
+		for _, a := range raw.Args {
+			a = strings.TrimSpace(a)
+			if a == "" {
+				continue
+			}
+			if strings.ContainsRune(a, '\x00') {
+				return nil, fmt.Errorf("customHarnesses[%d] (%s): arg contains NUL byte", i, id)
+			}
+			args = append(args, a)
+		}
+
+		var env map[string]string
+		if len(raw.Env) > 0 {
+			env = make(map[string]string, len(raw.Env))
+			for k, v := range raw.Env {
+				nk := strings.TrimSpace(k)
+				if !customHarnessEnvKeyRe.MatchString(nk) {
+					return nil, fmt.Errorf("customHarnesses[%d] (%s): invalid env key %q", i, id, k)
+				}
+				if strings.ContainsRune(v, '\x00') {
+					return nil, fmt.Errorf("customHarnesses[%d] (%s): env %q contains NUL byte", i, id, nk)
+				}
+				env[nk] = v
+			}
+		}
+
+		cfgDirFlag := strings.TrimSpace(raw.ConfigDirFlag)
+		if cfgDirFlag != "" {
+			if !strings.HasPrefix(cfgDirFlag, "-") || strings.ContainsRune(cfgDirFlag, '\x00') || strings.IndexFunc(cfgDirFlag, unicode.IsSpace) >= 0 {
+				return nil, fmt.Errorf("customHarnesses[%d] (%s): invalid configDirFlag %q", i, id, raw.ConfigDirFlag)
+			}
+		}
+
+		cfgDir := strings.TrimSpace(raw.ConfigDir)
+		if cfgDir != "" {
+			if cfgDir == "." || cfgDir == ".." || strings.Contains(cfgDir, "..") || strings.ContainsAny(cfgDir, "/\\\x00") {
+				return nil, fmt.Errorf("customHarnesses[%d] (%s): invalid configDir %q", i, id, raw.ConfigDir)
+			}
+		}
+
+		var models []string
+		for _, m := range raw.DefaultModels {
+			m = strings.TrimSpace(m)
+			if m == "" {
+				continue
+			}
+			models = append(models, m)
+		}
+
+		summary := strings.TrimSpace(raw.Summary)
+		if utf8.RuneCountInString(summary) > 160 {
+			return nil, fmt.Errorf("customHarnesses[%d] (%s): summary must be at most 160 characters", i, id)
+		}
+
+		out = append(out, CustomHarnessConfig{
+			ID:            id,
+			Label:         label,
+			Command:       cmd,
+			Args:          args,
+			Env:           env,
+			ConfigDirFlag: cfgDirFlag,
+			ConfigDir:     cfgDir,
+			DefaultModels: models,
+			Summary:       summary,
+		})
+	}
+	return out, nil
+}
+
 type HubConfig struct {
 	ProjectRoot, ConfigPath string                  `json:"-"`
 	PrimaryBotID            string                  `json:"primaryBotId,omitempty"`
@@ -1295,6 +1448,8 @@ type HubConfig struct {
 	PinnedBotsUpdatedAt     string                  `json:"pinnedBotsUpdatedAt,omitempty"`
 	DefaultHarness                  string                  `json:"defaultHarness,omitempty"`
 	DefaultHarnessUpdatedAt         string                  `json:"defaultHarnessUpdatedAt,omitempty"`
+	CustomHarnesses                 []CustomHarnessConfig   `json:"customHarnesses,omitempty"`
+	CustomHarnessesUpdatedAt        string                  `json:"customHarnessesUpdatedAt,omitempty"`
 	DefaultPermissionMode           string                  `json:"defaultPermissionMode,omitempty"`
 	DefaultPermissionModeUpdatedAt  string                  `json:"defaultPermissionModeUpdatedAt,omitempty"`
 	DefaultRunningSendMode          string                  `json:"defaultRunningSendMode,omitempty"`

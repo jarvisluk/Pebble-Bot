@@ -67,3 +67,19 @@ suspend fun PebbleStore.loadHarnessQuotas(fresh: Boolean = false, peerId: String
     val suffix = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
     return api.call("/api/harnesses/quota$suffix")
 }
+
+suspend fun PebbleStore.saveCustomHarnesses(list: List<CustomHarnessConfig>): Result<Unit> = try {
+    val updated: SettingsData = api.call(
+        "/api/settings",
+        method = "PUT",
+        body = mapOf("customHarnesses" to list.map { it.toBodyMap() }),
+    )
+    applySettingsFromServer(updated)
+    resetModelsCache()
+    runCatching { loadSettings(fresh = true) }
+    Result.success(Unit)
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (e: Throwable) {
+    Result.failure(e)
+}

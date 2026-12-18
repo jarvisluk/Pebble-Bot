@@ -32,6 +32,7 @@ type HarnessInfo struct {
 	CanAutoInstall         bool                            `json:"canAutoInstall,omitempty"`
 	Category               string                          `json:"category,omitempty"`
 	Summary                string                          `json:"summary,omitempty"`
+	Custom                 bool                            `json:"custom,omitempty"`
 	Permissions            harness.PermissionCapabilities  `json:"permissions"`
 	PermissionCapabilities *harness.PermissionCapabilities `json:"permissionCapabilities,omitempty"`
 	ModelOptions           []harness.ModelOptionDescriptor `json:"modelOptions,omitempty"`
@@ -99,17 +100,57 @@ func (h *Hub) HarnessKinds() []string {
 func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 	runners := h.registry.All()
 	defaultModels := make([]string, len(runners))
+	customByID := make(map[string]config.CustomHarnessConfig)
 	h.lanesMu.RLock()
 	for i, r := range runners {
 		defaultModels[i] = h.cfg.DefaultModelFor(r.Kind())
+	}
+	for _, ch := range h.cfg.CustomHarnesses {
+		customByID[ch.ID] = ch
 	}
 	h.lanesMu.RUnlock()
 	out := make([]HarnessInfo, len(runners))
 	var wg sync.WaitGroup
 	for i, r := range runners {
 		kind := r.Kind()
-		meta, caps := harness.HarnessInstallMeta(kind), harness.CapabilitiesOf(r)
+		bd, hasDetector := r.(harness.BinaryDetector)
+		isCustom := hasDetector && bd.IsCustom()
+		caps := harness.CapabilitiesOf(r)
 		capsCopy := caps
+		if isCustom {
+			cc := customByID[kind]
+			meta := harness.HarnessInstallInfo{
+				Binary:   cc.Command,
+				Category: "custom",
+				Summary:  cc.Summary,
+			}
+			out[i] = HarnessInfo{
+				ID:                     kind,
+				Label:                  r.Label(),
+				DefaultModel:           defaultModels[i],
+				AuthStatus:             "unknown",
+				Category:               "custom",
+				Summary:                cc.Summary,
+				Custom:                 true,
+				Permissions:            caps,
+				PermissionCapabilities: &capsCopy,
+				ModelOptions:           harness.ModelOptionDescriptorsOf(r),
+				SupportsCompact:        harness.SupportsCompact(r),
+				SupportsSteer:          harness.SupportsSteer(r),
+				Install:                meta,
+			}
+			wg.Add(1)
+			go func(idx int, det harness.BinaryDetector) {
+				defer wg.Done()
+				installed, binPath := det.DetectBinary()
+				out[idx].Installed, out[idx].BinaryPath = installed, binPath
+				if installed {
+					out[idx].AuthStatus = "ready"
+				}
+			}(i, bd)
+			continue
+		}
+		meta := harness.HarnessInstallMeta(kind)
 		out[i] = HarnessInfo{ID: kind, Label: r.Label(), DefaultModel: defaultModels[i], AuthStatus: "unknown", RequiresLogin: meta.RequiresLogin, CanAutoInstall: meta.CanAutoInstall, Category: meta.Category, Summary: meta.Summary, Permissions: caps, PermissionCapabilities: &capsCopy, ModelOptions: harness.ModelOptionDescriptorsOf(r), SupportsCompact: harness.SupportsCompact(r), SupportsSteer: harness.SupportsSteer(r), Install: meta}
 		wg.Add(1)
 		go func(idx int, k string, requiresLogin bool) {
@@ -210,8 +251,15 @@ func (h *Hub) PreExpiryWarmHarnesses() []string {
 }
 func (h *Hub) ValidateHarnessInstalled(kind string) error {
 	kind = strings.TrimSpace(kind)
-	if _, err := h.registry.Get(kind); err != nil {
+	r, err := h.registry.Get(kind)
+	if err != nil {
 		return err
+	}
+	if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
+		if installed, _ := bd.DetectBinary(); !installed {
+			return fmt.Errorf("harness %q is not installed", kind)
+		}
+		return nil
 	}
 	if installed, _ := detectHarnessFunc(kind); !installed {
 		return fmt.Errorf("harness %q is not installed", kind)
@@ -227,6 +275,11 @@ func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 	kind = strings.TrimSpace(kind)
 	if err := h.ValidateHarnessInstalled(kind); err != nil {
 		return err
+	}
+	if r, err := h.registry.Get(kind); err == nil {
+		if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
+			return nil
+		}
 	}
 	if status, detail := detectHarnessAuthFunc(ctx, kind); status == "needs_login" {
 		if detail != "" {

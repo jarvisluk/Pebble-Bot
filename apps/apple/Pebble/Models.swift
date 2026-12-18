@@ -305,8 +305,24 @@ struct PermissionCapabilities: Codable, Hashable {
 }
 struct HarnessInstallInfo: Codable, Hashable { var command: String?; var url: String? }
 struct HarnessPeerRef: Codable, Identifiable, Hashable { var id: String; var name: String; var isSelf: Bool?; var online: Bool }
+struct CustomHarnessConfig: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var label: String? = nil
+    var command: String
+    var args: [String]? = nil
+    var env: [String: String]? = nil
+    var configDirFlag: String? = nil
+    var configDir: String? = nil
+    var defaultModels: [String]? = nil
+    var summary: String? = nil
+    var displayTitle: String {
+        let trimmed = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? id : trimmed
+    }
+}
 struct HarnessInfo: Codable, Identifiable, Hashable {
     var id: String; var label: String?; var defaultModel: String?; var installed: Bool?; var binaryPath: String?; var authStatus: String?; var authDetail: String?; var requiresLogin: Bool?; var canAutoInstall: Bool?; var category: String?; var summary: String?; var supportsCompact: Bool?; var install: HarnessInstallInfo?; var permissions: PermissionCapabilities?; var modelOptions: [ModelOptionDescriptor]? = nil
+    var custom: Bool? = nil
     var permissionCapabilities: PermissionCapabilities? = nil; var meshReadyPeers: [HarnessPeerRef]? = nil; var meshInstalledPeers: [HarnessPeerRef]? = nil; var title: String { (label ?? "").isEmpty ? id : label! }; var isAvailableInMesh: Bool { installed == true || !(meshInstalledPeers ?? []).isEmpty }; var supportedModes: [String] { PermissionModes.sanitizeList(permissions?.modes ?? permissionCapabilities?.modes) }; var supportsNativeSandbox: Bool { (permissions?.supportsNativeSandbox ?? permissionCapabilities?.supportsNativeSandbox) == true }
 }
 struct PeerHarnessesResponse: Codable { var peerId: String?; var harnesses: [HarnessInfo]? }
@@ -342,7 +358,7 @@ struct SettingsData: Codable {
     var pinnedBots: [String]? = nil; var pinnedBotsUpdatedAt: String? = nil
     var onboarding: OnboardingInfo?; var desktopHarness: String?; var desktopModel: String?
     var backgroundModel: BackgroundModelConfig? = nil
-    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
+    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil
 }
 struct TailcatStatus: Codable { var state: String?; var link: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String? }

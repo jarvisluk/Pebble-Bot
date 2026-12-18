@@ -161,4 +161,5 @@ fun DeviceHarnessesCard(store: PebbleStore, peers: List<MeshPeerItem>, selectedS
         }
     }
     SectionFooter(store.t("engineMeshOverviewIntro"))
+    CustomAcpHarnessesSection(store = store, onError = onError, onSaved = onSaved)
 }
