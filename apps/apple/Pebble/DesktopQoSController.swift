@@ -267,6 +267,9 @@ public enum DesktopQoSMessageEncoder {
     }
 
     private static func escapeJSONString(_ value: String) -> String {
+        if value.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x22 && $0 != 0x5C }) {
+            return value
+        }
         var out = ""
         out.reserveCapacity(value.utf8.count)
         for scalar in value.unicodeScalars {

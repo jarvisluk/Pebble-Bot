@@ -18,6 +18,8 @@ public final class DesktopPCMAudioPlayer: @unchecked Sendable {
     private var underrunCount: Int = 0
     private let maxQueuedBuffers: Int = 12
     private var active: Bool = false
+    private var freeBuffers: [AVAudioPCMBuffer] = []
+    private var poolGeneration: UInt64 = 0
 
     public init() {}
 
@@ -58,6 +60,8 @@ public final class DesktopPCMAudioPlayer: @unchecked Sendable {
         lock.lock()
         active = false
         scheduledBuffers = 0
+        poolGeneration &+= 1
+        freeBuffers.removeAll(keepingCapacity: false)
         lock.unlock()
         queue.async { [weak self] in
             guard let self else { return }
@@ -70,6 +74,7 @@ public final class DesktopPCMAudioPlayer: @unchecked Sendable {
             self.activeChannels = 0
             self.lock.lock()
             self.scheduledBuffers = 0
+            self.freeBuffers.removeAll(keepingCapacity: false)
             self.lock.unlock()
         }
     }
@@ -105,9 +110,10 @@ public final class DesktopPCMAudioPlayer: @unchecked Sendable {
             let bytesPerFrame = Int(channels) * 2
             guard bytesPerFrame > 0 else { return }
             let frameCount = AVAudioFrameCount(pcmPayload.count / bytesPerFrame)
-            guard frameCount > 0, let buffer = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frameCount) else { return }
+            guard frameCount > 0 else { return }
+            let (buffer, poolGen) = self.acquireBuffer(format: fmt, frameCount: frameCount)
+            guard let buffer, let floatData = buffer.floatChannelData else { return }
             buffer.frameLength = frameCount
-            guard let floatData = buffer.floatChannelData else { return }
 
             let chCount = Int(channels)
             let frames = Int(frameCount)
@@ -123,9 +129,24 @@ public final class DesktopPCMAudioPlayer: @unchecked Sendable {
                 guard let self else { return }
                 self.lock.lock()
                 if self.scheduledBuffers > 0 { self.scheduledBuffers -= 1 }
+                if self.active && self.poolGeneration == poolGen && self.freeBuffers.count < self.maxQueuedBuffers {
+                    self.freeBuffers.append(buffer)
+                }
                 self.lock.unlock()
             }
         }
+    }
+
+    private func acquireBuffer(format: AVAudioFormat, frameCount: AVAudioFrameCount) -> (AVAudioPCMBuffer?, UInt64) {
+        lock.lock()
+        let gen = poolGeneration
+        if let idx = freeBuffers.lastIndex(where: { $0.frameCapacity >= frameCount }) {
+            let recycled = freeBuffers.remove(at: idx)
+            lock.unlock()
+            return (recycled, gen)
+        }
+        lock.unlock()
+        return (AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount), gen)
     }
 
     internal static func convertInt16LEToFloat32(
@@ -138,6 +159,28 @@ public final class DesktopPCMAudioPlayer: @unchecked Sendable {
         pcmPayload.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             let scale: Float = 1.0 / 32768.0
+            #if _endian(little)
+            if (Int(bitPattern: base) & 1) == 0 {
+                let i16 = base.assumingMemoryBound(to: Int16.self)
+                if chCount == 2 {
+                    let left = floatData[0]
+                    let right = floatData[1]
+                    var srcIdx = 0
+                    for frame in 0..<frames {
+                        left[frame] = Float(i16[srcIdx]) * scale
+                        right[frame] = Float(i16[srcIdx + 1]) * scale
+                        srcIdx &+= 2
+                    }
+                    return
+                } else if chCount == 1 {
+                    let mono = floatData[0]
+                    for frame in 0..<frames {
+                        mono[frame] = Float(i16[frame]) * scale
+                    }
+                    return
+                }
+            }
+            #endif
             if chCount == 2 {
                 let left = floatData[0]
                 let right = floatData[1]
@@ -195,6 +238,8 @@ public final class DesktopPCMAudioPlayer: @unchecked Sendable {
         self.activeChannels = channels
         self.lock.lock()
         self.scheduledBuffers = 0
+        self.poolGeneration &+= 1
+        self.freeBuffers.removeAll(keepingCapacity: true)
         self.lock.unlock()
     }
 }

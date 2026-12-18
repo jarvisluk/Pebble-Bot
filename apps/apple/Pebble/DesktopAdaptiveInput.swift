@@ -406,6 +406,9 @@ public enum DesktopFastControlEncoder: Sendable {
 
     /// RFC 8259 JSON string escaping without Foundation `JSONSerialization`.
     public static func escapeJSONString(_ value: String) -> String {
+        if value.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x22 && $0 != 0x5C }) {
+            return value
+        }
         var out = ""
         out.reserveCapacity(value.utf8.count)
         appendEscaped(value, to: &out)
@@ -464,7 +467,12 @@ public enum DesktopFastControlEncoder: Sendable {
         }
     }
 
+    @inline(__always)
     private static func appendEscaped(_ value: String, to out: inout String) {
+        if value.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x22 && $0 != 0x5C }) {
+            out += value
+            return
+        }
         for scalar in value.unicodeScalars {
             switch scalar.value {
             case 0x22: out += "\\\""

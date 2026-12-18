@@ -265,7 +265,11 @@ export class WebDiagnosticsLogger {
     this.pushRing(entry);
     this.pushPending(entry);
     if (isPersistableEntry(entry)) {
-      this.schedulePersistPending();
+      if (entry.level === 'crash' || entry.category === 'crash') {
+        this.persistPending();
+      } else {
+        this.schedulePersistPending();
+      }
     }
     const urgent = entry.level === 'error' || entry.level === 'warn';
     this.scheduleFlush(urgent ? 1000 : 4000);

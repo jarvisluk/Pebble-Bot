@@ -234,23 +234,31 @@ public struct DesktopV2FrameHeader: Equatable, Sendable {
         }
     }
 
+    @inline(__always)
+    internal func writeHeader(into base: UnsafeMutableRawPointer) {
+        base.storeBytes(of: version, toByteOffset: 0, as: UInt8.self)
+        base.storeBytes(of: msgType.rawValue, toByteOffset: 1, as: UInt8.self)
+        base.storeBytes(of: codec.rawValue, toByteOffset: 2, as: UInt8.self)
+        base.storeBytes(of: flags.rawValue, toByteOffset: 3, as: UInt8.self)
+        storeU16BE(base, offset: 4, streamEpoch)
+        storeU16BE(base, offset: 6, reserved)
+        storeU64BE(base, offset: 8, ptsUs)
+        storeU32BE(base, offset: 16, seq)
+        storeU32BE(base, offset: 20, payloadLength)
+        storeU16BE(base, offset: 24, width)
+        storeU16BE(base, offset: 26, height)
+        storeU16BE(base, offset: 28, logicalW)
+        storeU16BE(base, offset: 30, logicalH)
+        storeU16BE(base, offset: 32, UInt16(bitPattern: logicalX))
+        storeU16BE(base, offset: 34, UInt16(bitPattern: logicalY))
+    }
+
     public func encode() -> Data {
-        var out = Data(capacity: DesktopV2Wire.headerSize)
-        out.append(version)
-        out.append(msgType.rawValue)
-        out.append(codec.rawValue)
-        out.append(flags.rawValue)
-        appendUInt16BE(&out, streamEpoch)
-        appendUInt16BE(&out, reserved)
-        appendUInt64BE(&out, ptsUs)
-        appendUInt32BE(&out, seq)
-        appendUInt32BE(&out, payloadLength)
-        appendUInt16BE(&out, width)
-        appendUInt16BE(&out, height)
-        appendUInt16BE(&out, logicalW)
-        appendUInt16BE(&out, logicalH)
-        appendUInt16BE(&out, UInt16(bitPattern: logicalX))
-        appendUInt16BE(&out, UInt16(bitPattern: logicalY))
+        var out = Data(count: DesktopV2Wire.headerSize)
+        out.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            writeHeader(into: base)
+        }
         return out
     }
 }
@@ -279,10 +287,20 @@ public struct DesktopV2Packet: Equatable, Sendable {
 
     public func encode() -> Data {
         var hdr = header
-        hdr.payloadLength = UInt32(payload.count)
-        var out = Data(capacity: DesktopV2Wire.headerSize + payload.count)
-        out.append(hdr.encode())
-        out.append(payload)
+        let payloadCount = payload.count
+        hdr.payloadLength = UInt32(payloadCount)
+        var out = Data(count: DesktopV2Wire.headerSize + payloadCount)
+        out.withUnsafeMutableBytes { dst in
+            guard let base = dst.baseAddress else { return }
+            hdr.writeHeader(into: base)
+            if payloadCount > 0 {
+                payload.withUnsafeBytes { src in
+                    if let srcBase = src.baseAddress {
+                        _ = memcpy(base.advanced(by: DesktopV2Wire.headerSize), srcBase, payloadCount)
+                    }
+                }
+            }
+        }
         return out
     }
 }
@@ -364,14 +382,21 @@ public struct DesktopV2CodecConfig: Equatable, Sendable {
     }
 
     public func encode() -> Data {
-        let strBytes = Array(codecStr.utf8)
-        var out = Data()
-        out.append(UInt8(min(strBytes.count, 255)))
-        out.append(contentsOf: strBytes.prefix(255))
+        let utf8 = codecStr.utf8
+        let strLen = min(utf8.count, 255)
+        let psCount = min(paramSets.count, 255)
+        var total = 1 + strLen + 2 + description.count + 1
+        for i in 0..<psCount {
+            total += 3 + paramSets[i].data.count
+        }
+        var out = Data(capacity: total)
+        out.append(UInt8(strLen))
+        out.append(contentsOf: utf8.prefix(strLen))
         appendUInt16BE(&out, UInt16(description.count))
         out.append(description)
-        out.append(UInt8(min(paramSets.count, 255)))
-        for ps in paramSets.prefix(255) {
+        out.append(UInt8(psCount))
+        for i in 0..<psCount {
+            let ps = paramSets[i]
             out.append(ps.nalType)
             appendUInt16BE(&out, UInt16(ps.data.count))
             out.append(ps.data)
@@ -501,14 +526,24 @@ public struct DesktopV2AudioHeader: Equatable, Sendable {
     }
 
     public func encode(pcmPayload: Data) -> Data {
-        var out = Data(capacity: Self.headerSize + pcmPayload.count)
-        out.append(ver)
-        out.append(codec)
-        out.append(channels)
-        out.append(0)
-        appendUInt32BE(&out, sampleRate)
-        appendUInt64BE(&out, ptsUs)
-        out.append(pcmPayload)
+        let pcmCount = pcmPayload.count
+        var out = Data(count: Self.headerSize + pcmCount)
+        out.withUnsafeMutableBytes { dst in
+            guard let base = dst.baseAddress else { return }
+            base.storeBytes(of: ver, toByteOffset: 0, as: UInt8.self)
+            base.storeBytes(of: codec, toByteOffset: 1, as: UInt8.self)
+            base.storeBytes(of: channels, toByteOffset: 2, as: UInt8.self)
+            base.storeBytes(of: UInt8(0), toByteOffset: 3, as: UInt8.self)
+            storeU32BE(base, offset: 4, sampleRate)
+            storeU64BE(base, offset: 8, ptsUs)
+            if pcmCount > 0 {
+                pcmPayload.withUnsafeBytes { src in
+                    if let srcBase = src.baseAddress {
+                        _ = memcpy(base.advanced(by: Self.headerSize), srcBase, pcmCount)
+                    }
+                }
+            }
+        }
         return out
     }
 }
@@ -642,17 +677,33 @@ public final class PebbleWebSocketTaskDelegate: NSObject, URLSessionWebSocketDel
 
 // MARK: - Big-Endian Encoding Helpers
 
+@inline(__always)
+private func storeU16BE(_ base: UnsafeMutableRawPointer, offset: Int, _ v: UInt16) {
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 8), toByteOffset: offset, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v), toByteOffset: offset + 1, as: UInt8.self)
+}
+
+@inline(__always)
+private func storeU32BE(_ base: UnsafeMutableRawPointer, offset: Int, _ v: UInt32) {
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 24), toByteOffset: offset, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 16), toByteOffset: offset + 1, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 8), toByteOffset: offset + 2, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v), toByteOffset: offset + 3, as: UInt8.self)
+}
+
+@inline(__always)
+private func storeU64BE(_ base: UnsafeMutableRawPointer, offset: Int, _ v: UInt64) {
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 56), toByteOffset: offset, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 48), toByteOffset: offset + 1, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 40), toByteOffset: offset + 2, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 32), toByteOffset: offset + 3, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 24), toByteOffset: offset + 4, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 16), toByteOffset: offset + 5, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v >> 8), toByteOffset: offset + 6, as: UInt8.self)
+    base.storeBytes(of: UInt8(truncatingIfNeeded: v), toByteOffset: offset + 7, as: UInt8.self)
+}
+
 private func appendUInt16BE(_ out: inout Data, _ v: UInt16) {
-    var be = v.bigEndian
-    withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
-}
-
-private func appendUInt32BE(_ out: inout Data, _ v: UInt32) {
-    var be = v.bigEndian
-    withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
-}
-
-private func appendUInt64BE(_ out: inout Data, _ v: UInt64) {
     var be = v.bigEndian
     withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
 }
