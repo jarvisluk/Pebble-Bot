@@ -69,6 +69,7 @@ data class DesktopDisplayMetrics(
 @Immutable
 data class DesktopControlPermissions(val screenRecording: String = "", val accessibility: String = "")
 
+@Immutable
 data class DesktopControlInputEvent(
     val kind: String,
     val nx: Double? = null,

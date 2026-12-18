@@ -94,7 +94,7 @@ fun NetworkSettingsTab(store: PebbleStore, onOpenConnect: () -> Unit, onOpenDesk
                             }
                             TagPill(text = label, bg = bg, fg = fg)
                         }
-                        if (isExpired) { TagPill(text = store.t("meshInviteExpired"), bg = p.s2, fg = p.danger) } else if (expMs != null) { val mins = remainingSec / 60; val secs = remainingSec % 60; val timeStr = "%d:%02d".format(mins, secs); TagPill(text = store.t("meshInviteCountdown", mapOf("time" to timeStr, "left" to inv.remainingUses)), bg = p.s2, fg = p.text2) }
+                        if (isExpired) { TagPill(text = store.t("meshInviteExpired"), bg = p.s2, fg = p.danger) } else if (expMs != null) { val timeStr = formatMinutesSeconds(remainingSec); TagPill(text = store.t("meshInviteCountdown", mapOf("time" to timeStr, "left" to inv.remainingUses)), bg = p.s2, fg = p.text2) }
                     }
                     if (meshInvitePairedName.isNotEmpty()) { Surface(color = p.sage, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth()) { Text(text = store.t("meshInviteJoinedBanner", mapOf("name" to meshInvitePairedName)), color = p.sageInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) } }
                     if (!inv.effectiveChannels.contains("tailcat") && tcCurState != "ready" && tcCurState != "connecting") {
@@ -316,4 +316,16 @@ private fun IntranetSettingsSection(store: PebbleStore, onOpenBrowser: ((ai.pebb
             }
         }
     }
+}
+
+internal fun formatMinutesSeconds(totalSeconds: Int): String {
+    val safe = if (totalSeconds < 0) 0 else totalSeconds
+    val mins = safe / 60
+    val secs = safe % 60
+    val sb = StringBuilder(8)
+    sb.append(mins)
+    sb.append(':')
+    if (secs < 10) sb.append('0')
+    sb.append(secs)
+    return sb.toString()
 }

@@ -23,9 +23,17 @@ import ai.pebble.android.ui.theme.copyToClipboard
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val SCREENSHOT_TS_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US)
+
+internal fun formatScreenshotTimestamp(
+    instant: Instant = Instant.now(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String = SCREENSHOT_TS_FORMATTER.format(instant.atZone(zoneId))
 
 data class LocalClipboardPayload(
     val mime: String,
@@ -145,7 +153,7 @@ internal fun captureDesktopBitmap(
 }
 
 internal fun saveBitmapToPicturesPebble(context: Context, bitmap: Bitmap): Boolean = runCatching {
-    val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    val ts = formatScreenshotTimestamp()
     val fileName = "Pebble_$ts.png"
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val values = ContentValues().apply {

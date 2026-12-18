@@ -15,17 +15,116 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 const val PEBBLE_COLOR_HEX = "#7aaa98"
 val BotColors = listOf("#d9774b", "#e0a23a", "#7fa14a", PEBBLE_COLOR_HEX, "#5b8bb5", "#9a7bc0", "#c4605e")
 
+private val HEX_LOWER_DIGITS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
+private val CONTRAST_DARK_COLOR = colorFromHex("#171717")
+private val CONTRAST_LIGHT_COLOR = colorFromHex("#ffffff")
+private const val RGB_DARK_SOFT_BASE = 0x141416
+private const val RGB_DARK_COLLAB_BASE = 0x171717
+private const val RGB_WHITE = 0xffffff
+private const val BOT_ACCENT_CACHE_MAX = 128
+
+private inline fun hexNibble(c: Char): Int = when (c) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + 10
+    in 'A'..'F' -> c - 'A' + 10
+    else -> -1
+}
+
+internal fun parseRgbPacked(hex: String): Int {
+    val len = hex.length
+    var s = 0
+    while (s < len && hex[s] <= ' ') s++
+    var e = len
+    while (e > s && hex[e - 1] <= ' ') e--
+    if (s < e && hex[s] == '#') s++
+    val n = e - s
+    if (n == 6) {
+        val r1 = hexNibble(hex[s])
+        val r2 = hexNibble(hex[s + 1])
+        val g1 = hexNibble(hex[s + 2])
+        val g2 = hexNibble(hex[s + 3])
+        val b1 = hexNibble(hex[s + 4])
+        val b2 = hexNibble(hex[s + 5])
+        val all = r1 or r2 or g1 or g2 or b1 or b2
+        if (all < 0) return 0
+        return (r1 shl 20) or (r2 shl 16) or (g1 shl 12) or (g2 shl 8) or (b1 shl 4) or b2
+    }
+    if (n == 3) {
+        val r = hexNibble(hex[s])
+        val g = hexNibble(hex[s + 1])
+        val b = hexNibble(hex[s + 2])
+        if ((r or g or b) < 0) return 0
+        return ((r * 17) shl 16) or ((g * 17) shl 8) or (b * 17)
+    }
+    if (n == 0) return 0
+    var acc = 0L
+    var neg = false
+    var i = s
+    if (hex[i] == '-') {
+        neg = true
+        i++
+        if (i >= e) return 0
+    } else if (hex[i] == '+') {
+        i++
+        if (i >= e) return 0
+    }
+    while (i < e) {
+        val d = hexNibble(hex[i])
+        if (d < 0) return 0
+        acc = (acc shl 4) or d.toLong()
+        i++
+    }
+    val v = if (neg) -acc else acc
+    return (v and 0xFFFFFFL).toInt()
+}
+
+private fun colorFromPackedRgb(rgb: Int): Color {
+    val r = (rgb ushr 16) and 0xff
+    val g = (rgb ushr 8) and 0xff
+    val b = rgb and 0xff
+    return Color(red = (r / 255.0).toFloat(), green = (g / 255.0).toFloat(), blue = (b / 255.0).toFloat(), alpha = 1f)
+}
+
+private fun mixRgbToColor(rgbA: Int, rgbB: Int, wa: Double): Color {
+    val w = wa.coerceIn(0.0, 1.0)
+    val inv = 1.0 - w
+    val r = (((rgbA ushr 16) and 0xff) * w + ((rgbB ushr 16) and 0xff) * inv).roundToInt()
+    val g = (((rgbA ushr 8) and 0xff) * w + ((rgbB ushr 8) and 0xff) * inv).roundToInt()
+    val b = ((rgbA and 0xff) * w + (rgbB and 0xff) * inv).roundToInt()
+    return Color(red = (r / 255.0).toFloat(), green = (g / 255.0).toFloat(), blue = (b / 255.0).toFloat(), alpha = 1f)
+}
+
 fun normalizeBotHex(raw: String?): String? {
-    val clean = raw.orEmpty().trim().lowercase()
-    if (clean.length != 7 || !clean.startsWith("#")) return null
-    val hexPart = clean.substring(1)
-    if (!hexPart.all { it in '0'..'9' || it in 'a'..'f' }) return null
-    return clean
+    if (raw.isNullOrEmpty()) return null
+    val len = raw.length
+    var s = 0
+    while (s < len && raw[s] <= ' ') s++
+    var e = len
+    while (e > s && raw[e - 1] <= ' ') e--
+    if (e - s != 7 || raw[s] != '#') return null
+    var needsLower = false
+    for (i in (s + 1) until e) {
+        val c = raw[i]
+        when {
+            c in '0'..'9' || c in 'a'..'f' -> Unit
+            c in 'A'..'F' -> needsLower = true
+            else -> return null
+        }
+    }
+    if (!needsLower && s == 0 && e == len) return raw
+    val chars = CharArray(7)
+    chars[0] = '#'
+    for (i in 1..6) {
+        val c = raw[s + i]
+        chars[i] = if (c in 'A'..'F') (c.code + 32).toChar() else c
+    }
+    return String(chars)
 }
 
 fun botColorHex(id: String, index: Int = -1, custom: String? = null): String {
@@ -36,17 +135,32 @@ fun botColorHex(id: String, index: Int = -1, custom: String? = null): String {
 }
 
 fun mixHex(a: String, b: String, wa: Double): String {
-    val (ar, ag, ab) = parseRgb(a)
-    val (br, bg, bb) = parseRgb(b)
+    val rgbA = parseRgbPacked(a)
+    val rgbB = parseRgbPacked(b)
     val w = wa.coerceIn(0.0, 1.0)
-    fun ch(p: Double, q: Double): String = "%02x".format((p * w + q * (1.0 - w)).roundToInt())
-    return "#${ch(ar, br)}${ch(ag, bg)}${ch(ab, bb)}"
+    val inv = 1.0 - w
+    val r = (((rgbA ushr 16) and 0xff) * w + ((rgbB ushr 16) and 0xff) * inv).roundToInt().coerceIn(0, 255)
+    val g = (((rgbA ushr 8) and 0xff) * w + ((rgbB ushr 8) and 0xff) * inv).roundToInt().coerceIn(0, 255)
+    val bl = ((rgbA and 0xff) * w + (rgbB and 0xff) * inv).roundToInt().coerceIn(0, 255)
+    val digits = HEX_LOWER_DIGITS
+    val chars = CharArray(7)
+    chars[0] = '#'
+    chars[1] = digits[r ushr 4]
+    chars[2] = digits[r and 0x0f]
+    chars[3] = digits[g ushr 4]
+    chars[4] = digits[g and 0x0f]
+    chars[5] = digits[bl ushr 4]
+    chars[6] = digits[bl and 0x0f]
+    return String(chars)
 }
 
 fun contrastText(hex: String): Color {
-    val (r, g, b) = parseRgb(hex)
+    val rgb = parseRgbPacked(hex)
+    val r = (rgb ushr 16) and 0xff
+    val g = (rgb ushr 8) and 0xff
+    val b = rgb and 0xff
     val lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-    return colorFromHex(if (lum > 0.62) "#171717" else "#ffffff")
+    return if (lum > 0.62) CONTRAST_DARK_COLOR else CONTRAST_LIGHT_COLOR
 }
 
 @Immutable
@@ -57,6 +171,26 @@ data class BotAccent(
     val collabBg: Color,
     val collabInk: Color,
 )
+
+private fun computeBotAccent(hex: String, dark: Boolean): BotAccent {
+    val rgb = parseRgbPacked(hex)
+    val r = (rgb ushr 16) and 0xff
+    val g = (rgb ushr 8) and 0xff
+    val b = rgb and 0xff
+    val lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    return BotAccent(
+        accent = colorFromPackedRgb(rgb),
+        onAccent = if (lum > 0.62) CONTRAST_DARK_COLOR else CONTRAST_LIGHT_COLOR,
+        soft = if (dark) mixRgbToColor(rgb, RGB_DARK_SOFT_BASE, 0.34) else mixRgbToColor(rgb, RGB_WHITE, 0.24),
+        collabBg = if (dark) mixRgbToColor(rgb, RGB_DARK_COLLAB_BASE, 0.28) else mixRgbToColor(rgb, RGB_WHITE, 0.16),
+        collabInk = if (dark) mixRgbToColor(rgb, RGB_WHITE, 0.72) else mixRgbToColor(rgb, RGB_DARK_COLLAB_BASE, 0.62),
+    )
+}
+
+private val defaultDarkBotAccents: Array<BotAccent> = Array(BotColors.size) { i -> computeBotAccent(BotColors[i], dark = true) }
+private val defaultLightBotAccents: Array<BotAccent> = Array(BotColors.size) { i -> computeBotAccent(BotColors[i], dark = false) }
+private val customDarkBotAccentCache = ConcurrentHashMap<String, BotAccent>()
+private val customLightBotAccentCache = ConcurrentHashMap<String, BotAccent>()
 
 @Immutable
 data class PebblePalette(
@@ -94,19 +228,34 @@ data class PebblePalette(
     val dustMoteSurface: Color,
 ) {
     fun bot(id: String, index: Int, custom: String? = null): BotAccent {
-        val hex = botColorHex(id, index, custom)
-        return BotAccent(
-            accent = colorFromHex(hex),
-            onAccent = contrastText(hex),
-            soft = colorFromHex(if (dark) mixHex(hex, "#141416", 0.34) else mixHex(hex, "#ffffff", 0.24)),
-            collabBg = colorFromHex(if (dark) mixHex(hex, "#171717", 0.28) else mixHex(hex, "#ffffff", 0.16)),
-            collabInk = colorFromHex(if (dark) mixHex(hex, "#ffffff", 0.72) else mixHex(hex, "#171717", 0.62)),
-        )
+        val customHex = normalizeBotHex(custom)
+        if (customHex == null) {
+            val idx = if (index >= 0) {
+                index % BotColors.size
+            } else {
+                (pebbleHash(id.ifEmpty { "?" }) % BotColors.size.toUInt()).toInt()
+            }
+            return if (dark) defaultDarkBotAccents[idx] else defaultLightBotAccents[idx]
+        }
+        val cache = if (dark) customDarkBotAccentCache else customLightBotAccentCache
+        cache[customHex]?.let { return it }
+        val built = computeBotAccent(customHex, dark)
+        if (cache.size >= BOT_ACCENT_CACHE_MAX) {
+            cache.clear()
+        }
+        cache[customHex] = built
+        return built
     }
 
     companion object {
+        @Volatile
+        private var cachedDark: PebblePalette? = null
+
+        @Volatile
+        private var cachedLight: PebblePalette? = null
+
         fun of(dark: Boolean): PebblePalette = if (dark) {
-            PebblePalette(
+            cachedDark ?: PebblePalette(
                 dark = true,
                 page = PebbleDarkColors.page,
                 card = PebbleDarkColors.card,
@@ -139,9 +288,9 @@ data class PebblePalette(
                 stageDangerInk = PebbleDarkColors.stageDangerInk,
                 dustMoteText = colorFromHex("#e2ddd6"),
                 dustMoteSurface = colorFromHex("#6b6966"),
-            )
+            ).also { cachedDark = it }
         } else {
-            PebblePalette(
+            cachedLight ?: PebblePalette(
                 dark = false,
                 page = colorFromHex("#ffffff"),
                 card = colorFromHex("#f6f6f7"),
@@ -174,7 +323,7 @@ data class PebblePalette(
                 stageDangerInk = colorFromHex("#ff6961"),
                 dustMoteText = colorFromHex("#242429"),
                 dustMoteSurface = colorFromHex("#b8b8c2"),
-            )
+            ).also { cachedLight = it }
         }
     }
 }

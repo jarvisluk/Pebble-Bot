@@ -35,6 +35,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,7 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+@Immutable
 data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float = 0f, val offsetY: Float = 0f) {
     val isZoomed: Boolean
         get() = scale > 1.01f
@@ -226,6 +228,7 @@ data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float
     }
 }
 
+@Immutable
 data class DesktopLandscapeFullscreenState(
     val isFullscreen: Boolean = false,
     val autoEnteredByLandscape: Boolean = false,
@@ -256,6 +259,7 @@ data class DesktopLandscapeFullscreenState(
     fun reset(): DesktopLandscapeFullscreenState = DesktopLandscapeFullscreenState()
 }
 
+@Immutable
 data class DesktopVirtualCursorState(val nx: Double = 0.5, val ny: Double = 0.5, val dragging: Boolean = false) {
     fun synced(nx: Double, ny: Double): DesktopVirtualCursorState =
         copy(nx = nx.coerceIn(0.0, 1.0), ny = ny.coerceIn(0.0, 1.0))
@@ -305,6 +309,7 @@ data class DesktopVirtualCursorState(val nx: Double = 0.5, val ny: Double = 0.5,
     }
 }
 
+@Immutable
 data class DesktopStickyModifiers(
     val ctrl: Boolean = false,
     val alt: Boolean = false,

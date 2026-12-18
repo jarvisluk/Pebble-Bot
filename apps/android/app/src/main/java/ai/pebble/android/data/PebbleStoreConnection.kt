@@ -1,18 +1,81 @@
 package ai.pebble.android.data
 
+import android.content.SharedPreferences
 import android.os.SystemClock
+import java.util.WeakHashMap
 import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.encodeToString; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; internal const val EPHEMERAL_SERVER_ID = "__ephemeral__"; private const val DIRECT_MESH_HINTS_KEY = "pebble.directMeshHints.v1"; private const val MESH_ENTRY_HINTS_KEY = "pebble.meshEntryHints.v1"; internal fun resolveActiveServer(ephemeralServer: ServerProfile?, servers: List<ServerProfile>, activeServerId: String?): ServerProfile? = ephemeralServer ?: servers.firstOrNull { it.id == activeServerId }
-private fun PebbleStore.loadMeshEntryHints(): MutableMap<String, List<String>> {
-    if (isEphemeralSession) return mutableMapOf()
-    val raw = prefs.getString(MESH_ENTRY_HINTS_KEY, null) ?: return mutableMapOf()
-    return runCatching { HubJson.decodeFromString<Map<String, List<String>>>(raw).toMutableMap() }.getOrDefault(mutableMapOf())
+
+internal fun startsWithMeshScheme(s: String): Boolean =
+    s.length >= 7 && s.regionMatches(0, "mesh://", 0, 7, ignoreCase = true)
+
+internal class MeshHintsMemoryCache {
+    private var entryHintsLoaded = false
+    private var entryHints: Map<String, List<String>> = emptyMap()
+    private var directHintsLoaded = false
+    private var directHints: Map<String, String> = emptyMap()
+
+    fun getEntryHints(loader: () -> Map<String, List<String>>): Map<String, List<String>> {
+        if (!entryHintsLoaded) {
+            entryHints = loader()
+            entryHintsLoaded = true
+        }
+        return entryHints
+    }
+
+    fun setEntryHints(map: Map<String, List<String>>) {
+        entryHints = map
+        entryHintsLoaded = true
+    }
+
+    fun getDirectHints(loader: () -> Map<String, String>): Map<String, String> {
+        if (!directHintsLoaded) {
+            directHints = loader()
+            directHintsLoaded = true
+        }
+        return directHints
+    }
+
+    fun setDirectHints(map: Map<String, String>) {
+        directHints = map
+        directHintsLoaded = true
+    }
 }
+
+private val MESH_HINTS_CACHE_LOCK = Any()
+private val MESH_HINTS_CACHE = WeakHashMap<SharedPreferences, MeshHintsMemoryCache>()
+
+private fun PebbleStore.meshHintsCache(): MeshHintsMemoryCache = synchronized(MESH_HINTS_CACHE_LOCK) {
+    MESH_HINTS_CACHE.getOrPut(prefs) { MeshHintsMemoryCache() }
+}
+
+private fun PebbleStore.readMeshEntryHintsMap(): Map<String, List<String>> {
+    if (isEphemeralSession) return emptyMap()
+    val cache = meshHintsCache()
+    return synchronized(cache) {
+        cache.getEntryHints {
+            val raw = prefs.getString(MESH_ENTRY_HINTS_KEY, null) ?: return@getEntryHints emptyMap()
+            runCatching { HubJson.decodeFromString<Map<String, List<String>>>(raw) }.getOrDefault(emptyMap())
+        }
+    }
+}
+
 private fun PebbleStore.meshEntryHints(profile: ServerProfile): List<String> {
     if (isEphemeralSession) return emptyList()
     val key = profileDirectHintKey(profile)
     if (key.isBlank()) return emptyList()
-    return loadMeshEntryHints()[key].orEmpty().filter { it.lowercase().startsWith("mesh://") }
+    val list = readMeshEntryHintsMap()[key] ?: return emptyList()
+    if (list.isEmpty()) return emptyList()
+    var allMatch = true
+    for (i in 0 until list.size) {
+        if (!startsWithMeshScheme(list[i])) {
+            allMatch = false
+            break
+        }
+    }
+    if (allMatch) return list
+    return list.filter { startsWithMeshScheme(it) }
 }
+
 internal fun PebbleStore.saveMeshEntryHints(links: List<String>?, fallbackDirect: String?, profile: ServerProfile) {
     if (isEphemeralSession) return
     val key = profileDirectHintKey(profile)
@@ -20,31 +83,50 @@ internal fun PebbleStore.saveMeshEntryHints(links: List<String>?, fallbackDirect
     val cleaned = mutableListOf<String>()
     for (item in links.orEmpty()) {
         val s = item.trim()
-        if (s.lowercase().startsWith("mesh://") && s !in cleaned) {
+        if (startsWithMeshScheme(s) && s !in cleaned) {
             cleaned.add(s)
             if (cleaned.size >= 8) break
         }
     }
     if (cleaned.isEmpty()) {
         val direct = fallbackDirect.orEmpty().trim()
-        if (direct.lowercase().startsWith("mesh://")) cleaned.add(direct)
+        if (startsWithMeshScheme(direct)) cleaned.add(direct)
     }
     if (cleaned.isEmpty()) return
-    val map = loadMeshEntryHints()
-    if (map[key] == cleaned) return
-    if (map.size >= 16) map.clear()
-    map[key] = cleaned
-    prefs.edit().putString(MESH_ENTRY_HINTS_KEY, HubJson.encodeToString<Map<String, List<String>>>(map)).apply()
+    val cache = meshHintsCache()
+    val encoded: String = synchronized(cache) {
+        val current = cache.getEntryHints {
+            val raw = prefs.getString(MESH_ENTRY_HINTS_KEY, null) ?: return@getEntryHints emptyMap()
+            runCatching { HubJson.decodeFromString<Map<String, List<String>>>(raw) }.getOrDefault(emptyMap())
+        }
+        if (current[key] == cleaned) return
+        val next = if (current.size >= 16) HashMap<String, List<String>>(4) else HashMap(current)
+        next[key] = cleaned
+        cache.setEntryHints(next)
+        HubJson.encodeToString<Map<String, List<String>>>(next)
+    }
+    prefs.edit().putString(MESH_ENTRY_HINTS_KEY, encoded).apply()
 }
+
 private fun PebbleStore.clearMeshEntryHints(profile: ServerProfile) {
     if (isEphemeralSession) return
     val key = profileDirectHintKey(profile)
     if (key.isBlank()) return
-    val map = loadMeshEntryHints()
-    if (map.remove(key) != null) {
-        prefs.edit().putString(MESH_ENTRY_HINTS_KEY, HubJson.encodeToString<Map<String, List<String>>>(map)).apply()
+    val cache = meshHintsCache()
+    val encoded: String = synchronized(cache) {
+        val current = cache.getEntryHints {
+            val raw = prefs.getString(MESH_ENTRY_HINTS_KEY, null) ?: return@getEntryHints emptyMap()
+            runCatching { HubJson.decodeFromString<Map<String, List<String>>>(raw) }.getOrDefault(emptyMap())
+        }
+        if (!current.containsKey(key)) return
+        val next = HashMap(current)
+        next.remove(key)
+        cache.setEntryHints(next)
+        HubJson.encodeToString<Map<String, List<String>>>(next)
     }
+    prefs.edit().putString(MESH_ENTRY_HINTS_KEY, encoded).apply()
 }
+
 private fun PebbleStore.buildRaceCandidates(profile: ServerProfile, fallbackCandidates: List<Pair<String, String>>): List<TunnelRaceCandidate> {
     val out = mutableListOf<TunnelRaceCandidate>()
     val seen = HashSet<String>()
@@ -68,43 +150,82 @@ private fun PebbleStore.buildRaceCandidates(profile: ServerProfile, fallbackCand
     }
     return out
 }
-private fun PebbleStore.loadDirectMeshHints(): MutableMap<String, String> {
-    if (isEphemeralSession) return mutableMapOf()
-    val raw = prefs.getString(DIRECT_MESH_HINTS_KEY, null) ?: return mutableMapOf()
-    return runCatching { HubJson.decodeFromString<Map<String, String>>(raw).toMutableMap() }.getOrDefault(mutableMapOf())
-}
-private fun PebbleStore.directMeshHint(address: String): String? {
-    if (isEphemeralSession || address.isBlank()) return null
-    val v = loadDirectMeshHints()[address] ?: return null
-    return v.takeIf { it.lowercase().startsWith("mesh://") }
-}
-private fun PebbleStore.saveDirectMeshHint(directLink: String?, key: String) {
-    if (isEphemeralSession || key.isBlank()) return
-    val clean = directLink.orEmpty().trim()
-    if (!clean.lowercase().startsWith("mesh://")) return
-    val map = loadDirectMeshHints()
-    if (map[key] == clean) return
-    if (map.size >= 16) map.clear()
-    map[key] = clean
-    prefs.edit().putString(DIRECT_MESH_HINTS_KEY, HubJson.encodeToString<Map<String, String>>(map)).apply()
-}
-private fun PebbleStore.clearDirectMeshHint(key: String) {
-    if (isEphemeralSession || key.isBlank()) return
-    val map = loadDirectMeshHints()
-    if (map.remove(key) != null) {
-        prefs.edit().putString(DIRECT_MESH_HINTS_KEY, HubJson.encodeToString<Map<String, String>>(map)).apply()
+
+private fun PebbleStore.readDirectMeshHintsMap(): Map<String, String> {
+    if (isEphemeralSession) return emptyMap()
+    val cache = meshHintsCache()
+    return synchronized(cache) {
+        cache.getDirectHints {
+            val raw = prefs.getString(DIRECT_MESH_HINTS_KEY, null) ?: return@getDirectHints emptyMap()
+            runCatching { HubJson.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+        }
     }
 }
+
+private fun PebbleStore.directMeshHint(address: String): String? {
+    if (isEphemeralSession || address.isBlank()) return null
+    val v = readDirectMeshHintsMap()[address] ?: return null
+    return v.takeIf { startsWithMeshScheme(it) }
+}
+
+private fun PebbleStore.saveDirectMeshHint(directLink: String?, key: String) {
+    saveDirectMeshHintsBatch(directLink, key, null)
+}
+
+private fun PebbleStore.saveDirectMeshHintsBatch(directLink: String?, key1: String, key2: String?) {
+    if (isEphemeralSession) return
+    val k1 = key1.takeIf { it.isNotBlank() }
+    val k2 = key2?.takeIf { it.isNotBlank() && it != k1 }
+    if (k1 == null && k2 == null) return
+    val clean = directLink.orEmpty().trim()
+    if (!startsWithMeshScheme(clean)) return
+    val cache = meshHintsCache()
+    val encoded: String = synchronized(cache) {
+        val current = cache.getDirectHints {
+            val raw = prefs.getString(DIRECT_MESH_HINTS_KEY, null) ?: return@getDirectHints emptyMap()
+            runCatching { HubJson.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+        }
+        val need1 = k1 != null && current[k1] != clean
+        val need2 = k2 != null && current[k2] != clean
+        if (!need1 && !need2) return
+        val next = if (current.size >= 16) HashMap<String, String>(4) else HashMap(current)
+        if (k1 != null) next[k1] = clean
+        if (k2 != null) next[k2] = clean
+        cache.setDirectHints(next)
+        HubJson.encodeToString<Map<String, String>>(next)
+    }
+    prefs.edit().putString(DIRECT_MESH_HINTS_KEY, encoded).apply()
+}
+
+private fun PebbleStore.clearDirectMeshHint(key: String) {
+    if (isEphemeralSession || key.isBlank()) return
+    val cache = meshHintsCache()
+    val encoded: String = synchronized(cache) {
+        val current = cache.getDirectHints {
+            val raw = prefs.getString(DIRECT_MESH_HINTS_KEY, null) ?: return@getDirectHints emptyMap()
+            runCatching { HubJson.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+        }
+        if (!current.containsKey(key)) return
+        val next = HashMap(current)
+        next.remove(key)
+        cache.setDirectHints(next)
+        HubJson.encodeToString<Map<String, String>>(next)
+    }
+    prefs.edit().putString(DIRECT_MESH_HINTS_KEY, encoded).apply()
+}
+
 private fun profileDirectHintKey(profile: ServerProfile): String {
     val primary = normalizeAddress(profile.address).cleanAddress
     if (profile.id.isBlank() || primary.isBlank()) return ""
     return "profile:${profile.id}|$primary"
 }
+
 private fun PebbleStore.saveDirectMeshHintForProfile(directLink: String?, profile: ServerProfile, endpointAddress: String, isPrimaryOrStandby: Boolean) {
-    saveDirectMeshHint(directLink, endpointAddress)
-    if (isPrimaryOrStandby) {
-        saveDirectMeshHint(directLink, profileDirectHintKey(profile))
-    }
+    saveDirectMeshHintsBatch(
+        directLink = directLink,
+        key1 = endpointAddress,
+        key2 = if (isPrimaryOrStandby) profileDirectHintKey(profile) else null,
+    )
 }
 internal fun is172PrivateIpv4Host(host: String): Boolean {
     if (!host.startsWith("172.")) return false

@@ -6,6 +6,31 @@ import androidx.compose.material3.ButtonDefaults; import androidx.compose.materi
 import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.SubcomposeLayout; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
+
+private val IMMEDIATE_SLASH_COMMANDS = setOf("status", "bots", "reset", "compact", "clear", "cost", "context")
+private val THINKING_OPTION_KEYS = arrayOf("effort", "thought_level", "reasoning_effort", "thinking_level", "thinking")
+private val KNOWN_THINKING_LEVELS = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+internal fun resolveComposerThinkingLabel(
+    compactThinkingLevel: String?,
+    modelOptions: Map<String, String>?,
+    translate: (String) -> String,
+): String? {
+    if (compactThinkingLevel != null) return translate("thinkingLevel_$compactThinkingLevel")
+    if (modelOptions.isNullOrEmpty()) return null
+    var raw: String? = null
+    for (k in THINKING_OPTION_KEYS) {
+        val v = modelOptions[k]?.trim()
+        if (!v.isNullOrEmpty()) {
+            raw = v
+            break
+        }
+    }
+    if (raw == null) return null
+    val low = raw.lowercase()
+    return if (low in KNOWN_THINKING_LEVELS) translate("thinkingLevel_$low") else raw
+}
+
 @OptIn(ExperimentalFoundationApi::class) @Composable
 internal fun BoxScope.ChatComposer(
     store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null,
@@ -33,10 +58,9 @@ internal fun BoxScope.ChatComposer(
                         itemsIndexed(filteredCommands.take(12), key = { _, c -> c.id }) { _, cmd -> Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                     .clickable {
-                                        val immediate = setOf("status", "bots", "reset", "compact", "clear", "cost", "context")
                                         onDismissAutocomplete()
                                         onUpdateInput(
-                                            if (cmd.name in immediate && cmd.argumentHint.isNullOrEmpty()) { "/${cmd.name}" } else { "/${cmd.name} " },
+                                            if (cmd.name in IMMEDIATE_SLASH_COMMANDS && cmd.argumentHint.isNullOrEmpty()) { "/${cmd.name}" } else { "/${cmd.name} " },
                                         )
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -237,7 +261,7 @@ onRemoveAttachment(att.id) },
                         }
                         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
                             if (showContextRing) { ComposerContextRing(store = store, botId = botId, bot = bot, onError = onError) }
-                            val activeThinkingLabel = compactDisplay.thinkingLevel?.let { store.t("thinkingLevel_$it") } ?: bot?.modelOptions?.let { opts -> listOf("effort", "thought_level", "reasoning_effort", "thinking_level", "thinking").firstNotNullOfOrNull { k -> opts[k]?.trim()?.takeIf { it.isNotEmpty() } } }?.let { v -> val low = v.lowercase(); if (low in setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")) store.t("thinkingLevel_$low") else v }
+                            val activeThinkingLabel = remember(compactDisplay.thinkingLevel, bot?.modelOptions, store.langRevision) { resolveComposerThinkingLabel(compactDisplay.thinkingLevel, bot?.modelOptions, store::t) }
                             TextButton(onClick = { chatSettingsOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = p.text), modifier = Modifier .weight(1f, fill = false) .heightIn(min = 40.dp) .semantics { contentDescription = store.t("chatSettings") } .testTag("chat.composer.modelTrigger")) {
                                 SubcomposeLayout { constraints ->
                                     val maxW = constraints.maxWidth

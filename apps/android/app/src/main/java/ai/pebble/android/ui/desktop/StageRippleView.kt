@@ -4,12 +4,79 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.items; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Checkbox; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.ModalBottomSheet; import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.HubException; import ai.pebble.android.data.PebbleStore
+import androidx.compose.runtime.Immutable
 import ai.pebble.android.data.Ripple; import ai.pebble.android.data.RipplePost; import ai.pebble.android.data.chatDraftSyncToken; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.getChatDraft; import ai.pebble.android.data.rippleDraftKey; import ai.pebble.android.data.setChatDraft; import ai.pebble.android.ui.chat.isSubBotBlocked; import ai.pebble.android.ui.chat.isSubBotRunning; import ai.pebble.android.ui.chat.parentBotColorHex; import ai.pebble.android.ui.chat.rippleStatusText; import ai.pebble.android.ui.chat.subBotAvatarSeed; import ai.pebble.android.ui.chat.taskStatusText; import ai.pebble.android.ui.settings.GlobalModelInputWithMenu; import ai.pebble.android.ui.settings.ModelInputWithMenu; import ai.pebble.android.ui.settings.harnessLabelForSelection; import ai.pebble.android.ui.settings.installedHarnessList; import ai.pebble.android.ui.settings.orderedGlobalHarnesses; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.StatusTextBanner; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.launch; import java.util.Locale
-private fun isReviewerRole(role: String?): Boolean { val r = role.orEmpty().trim().lowercase(Locale.ROOT); return r == "reviewer" || r == "verifier" }
+
+private fun isReviewerRole(role: String?): Boolean {
+    if (role.isNullOrEmpty()) return false
+    var s = 0
+    var e = role.length
+    while (s < e && role[s] <= ' ') s++
+    while (e > s && role[e - 1] <= ' ') e--
+    val len = e - s
+    return len == 8 && (role.regionMatches(s, "reviewer", 0, 8, ignoreCase = true) ||
+        role.regionMatches(s, "verifier", 0, 8, ignoreCase = true))
+}
 private fun canLandMember(m: BotTask): Boolean =
     m.isolation == "worktree" &&
         !m.worktreePath.isNullOrBlank() &&
         (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
+
+@Immutable
+internal data class RippleMembersSummary(
+    val workers: List<BotTask>,
+    val reviews: List<BotTask>,
+    val blockedMembers: List<BotTask>,
+    val landableMembers: List<BotTask>,
+    val completedWorkersCount: Int,
+    val runningReviewsCount: Int,
+    val runningAnyCount: Int,
+)
+
+internal fun summarizeRippleMembers(members: List<BotTask>): RippleMembersSummary {
+    if (members.isEmpty()) {
+        return RippleMembersSummary(
+            workers = emptyList(),
+            reviews = emptyList(),
+            blockedMembers = emptyList(),
+            landableMembers = emptyList(),
+            completedWorkersCount = 0,
+            runningReviewsCount = 0,
+            runningAnyCount = 0,
+        )
+    }
+    val workers = ArrayList<BotTask>(members.size)
+    val reviews = ArrayList<BotTask>(4)
+    val blocked = ArrayList<BotTask>(4)
+    val landable = ArrayList<BotTask>(members.size)
+    var completedWorkers = 0
+    var runningReviews = 0
+    var runningAny = 0
+    for (i in 0 until members.size) {
+        val m = members[i]
+        val reviewer = isReviewerRole(m.role)
+        val running = isSubBotRunning(m.status)
+        if (reviewer) {
+            reviews.add(m)
+            if (running) runningReviews++
+        } else {
+            workers.add(m)
+            if (m.status == "completed") completedWorkers++
+        }
+        if (running) runningAny++
+        if (isSubBotBlocked(m.status)) blocked.add(m)
+        if (canLandMember(m)) landable.add(m)
+    }
+    return RippleMembersSummary(
+        workers = workers,
+        reviews = reviews,
+        blockedMembers = blocked,
+        landableMembers = landable,
+        completedWorkersCount = completedWorkers,
+        runningReviewsCount = runningReviews,
+        runningAnyCount = runningAny,
+    )
+}
 internal fun firstReadableLine(raw: String?, maxLen: Int = 110): String {
     if (raw.isNullOrEmpty() || maxLen <= 0) return ""
     val n = raw.length
@@ -54,7 +121,7 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botIndex = store.botIndexOf(botId); val bot = store.botById(botId); val pal = p.bot(botId, botIndex.coerceAtLeast(0), bot?.color); var fallbackRipple by remember(botId, rippleId) { mutableStateOf<Ripple?>(null) }; val draftKey = rippleDraftKey(rippleId); var postDraft by remember(draftKey) { mutableStateOf(store.getChatDraft(draftKey)) }; val draftSyncToken = store.chatDraftSyncToken(draftKey); LaunchedEffect(draftKey, draftSyncToken) { val stored = store.getChatDraft(draftKey); if (postDraft != stored) { postDraft = stored } }
     var posting by remember(botId, rippleId) { mutableStateOf(false) }; var busyAction by remember(botId, rippleId) { mutableStateOf(false) }; var err by remember(botId, rippleId) { mutableStateOf("") }; var notice by remember(botId, rippleId) { mutableStateOf("") }; var landConflicts by remember(botId, rippleId) { mutableStateOf<List<String>>(emptyList()) }; var landConflictBranch by remember(botId, rippleId) { mutableStateOf<String?>(null) }; var timelineOpen by remember(botId, rippleId) { mutableStateOf(false) }; var moreMenuOpen by remember(botId, rippleId) { mutableStateOf(false) }; var showDetailsDialog by remember(botId, rippleId) { mutableStateOf(false) }; var showCloseDialog by remember(botId, rippleId) { mutableStateOf(false) }; var closeCleanupWorktrees by remember(botId, rippleId) { mutableStateOf(true) }; var landMemberTarget by remember(botId, rippleId) { mutableStateOf<BotTask?>(null) }
     var landMemberRemoveWorktree by remember(botId, rippleId) { mutableStateOf(true) }; var showAddMember by remember(botId, rippleId) { mutableStateOf(false) }; var addAlias by remember(botId, rippleId) { mutableStateOf("") }; var addRole by remember(botId, rippleId) { mutableStateOf("worker") }; var addIsolation by remember(botId, rippleId) { mutableStateOf("worktree") }; var addHarness by remember(botId, rippleId) { mutableStateOf("") }; var addModel by remember(botId, rippleId) { mutableStateOf("") }; var addForkFrom by remember(botId, rippleId) { mutableStateOf("") }; var addBrief by remember(botId, rippleId) { mutableStateOf("") }; var addingMember by remember(botId, rippleId) { mutableStateOf(false) }; var addErr by remember(botId, rippleId) { mutableStateOf("") }; val ripple = store.ripples[botId]?.firstOrNull { it.id == rippleId } ?: fallbackRipple
-    val members = remember(store.tasks[botId], ripple?.members, rippleId) { val fromTasks = store.tasks[botId].orEmpty().filter { it.rippleId == rippleId }; val base = if (fromTasks.isNotEmpty()) fromTasks else ripple?.members.orEmpty(); base.sortedBy { it.createdAt.orEmpty() } }; val posts = store.ripplePosts[rippleId].orEmpty(); val live = ripple?.isActive == true; val workers = remember(members) { members.filter { !isReviewerRole(it.role) } }; val reviews = remember(members) { members.filter { isReviewerRole(it.role) } }; val blockedMembers = remember(members) { members.filter { isSubBotBlocked(it.status) } }; val landableMembers = remember(members) { members.filter { canLandMember(it) } }; val completedWorkersCount = remember(workers) { workers.count { it.status == "completed" } }; val runningReviewsCount = remember(reviews) { reviews.count { isSubBotRunning(it.status) } }; val runningAnyCount = remember(members) { members.count { isSubBotRunning(it.status) } }; suspend fun refreshIncremental() { val lastSeq = store.ripplePosts[rippleId]?.lastOrNull()?.seq ?: 0L; runCatching { store.fetchRipplePosts(rippleId, afterSeq = lastSeq, limit = 200) }; runCatching { store.fetchRipple(rippleId) }.onSuccess { updated -> fallbackRipple = updated; updated.members.orEmpty().forEach { store.upsertBotTask(it) } } }
+    val members = remember(store.tasks[botId], ripple?.members, rippleId) { val fromTasks = store.tasks[botId].orEmpty().filter { it.rippleId == rippleId }; val base = if (fromTasks.isNotEmpty()) fromTasks else ripple?.members.orEmpty(); base.sortedBy { it.createdAt.orEmpty() } }; val posts = store.ripplePosts[rippleId].orEmpty(); val live = ripple?.isActive == true; val membersSummary = remember(members) { summarizeRippleMembers(members) }; val workers = membersSummary.workers; val reviews = membersSummary.reviews; val blockedMembers = membersSummary.blockedMembers; val landableMembers = membersSummary.landableMembers; val completedWorkersCount = membersSummary.completedWorkersCount; val runningReviewsCount = membersSummary.runningReviewsCount; val runningAnyCount = membersSummary.runningAnyCount; suspend fun refreshIncremental() { val lastSeq = store.ripplePosts[rippleId]?.lastOrNull()?.seq ?: 0L; runCatching { store.fetchRipplePosts(rippleId, afterSeq = lastSeq, limit = 200) }; runCatching { store.fetchRipple(rippleId) }.onSuccess { updated -> fallbackRipple = updated; updated.members.orEmpty().forEach { store.upsertBotTask(it) } } }
     LaunchedEffect(botId, rippleId) { err = ""; notice = ""; landConflicts = emptyList(); landConflictBranch = null; if (rippleId.isEmpty()) return@LaunchedEffect; runCatching { val fetched = store.fetchRipple(rippleId); fallbackRipple = fetched; fetched.members.orEmpty().forEach { store.upsertBotTask(it) }; store.fetchRipplePosts(rippleId, afterSeq = 0L, limit = 300) }.onFailure { err = errText(it, store.t("opFailed")) } }; val eventSeq = store.rippleEventSeq[rippleId] ?: 0; LaunchedEffect(eventSeq) { if (eventSeq > 0) refreshIncremental() }; val sectionBg = p.card; val pageBg = p.page; val sectionShape = RoundedCornerShape(16.dp)
     fun authorLabel(post: RipplePost): String = when (post.authorKind) {
         "coordinator" -> store.t("rippleAuthorCoordinator"); "user" -> store.t("rippleAuthorUser")

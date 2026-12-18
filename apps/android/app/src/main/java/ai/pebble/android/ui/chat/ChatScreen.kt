@@ -3,7 +3,23 @@ import androidx.activity.compose.BackHandler; import androidx.compose.animation.
 import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.PickVisualMediaRequest; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.background; import androidx.compose.foundation.draganddrop.dragAndDropTarget; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.ime; import androidx.compose.foundation.layout.navigationBars; import androidx.compose.foundation.layout.union; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.lazy.LazyListState; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd; import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Modifier; import androidx.compose.ui.draganddrop.mimeTypes; import androidx.compose.ui.draganddrop.toAndroidDragEvent; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.errText; import ai.pebble.android.data.resolveLoopbackBrowserTab; import ai.pebble.android.ui.nav.ChatScrollRequest; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted
+import ai.pebble.android.data.containsIgnoreCaseAsciiFast
 import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.copyToClipboard; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch
+
+internal fun filterSlashCommands(commands: List<SlashCommandItem>, slashQuery: String?): List<SlashCommandItem> {
+    if (slashQuery == null) return emptyList()
+    if (slashQuery.isEmpty() || commands.isEmpty()) return commands
+    val q = slashQuery.lowercase()
+    val out = ArrayList<SlashCommandItem>(minOf(commands.size, 16))
+    for (i in 0 until commands.size) {
+        val cmd = commands[i]
+        if (containsIgnoreCaseAsciiFast(cmd.name, q) || containsIgnoreCaseAsciiFast(cmd.description, q)) {
+            out.add(cmd)
+        }
+    }
+    return out
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class) @Composable
 fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSidebar: Boolean = false, showSidebarHeader: Boolean = true, onBack: (() -> Unit)? = null, onOpenDesktop: (String, String?) -> Unit = { _, _ -> }, onOpenStage: (String) -> Unit = {}, onOpenStageRef: (String, StageRef) -> Unit = { _, _ -> }, hasUnreadLatestStage: Boolean = false, onToggleDetail: (() -> Unit)? = null, onOpenBotInfo: (() -> Unit)? = null, onSelectBot: ((String) -> Unit)? = null, onCloseSidebar: (() -> Unit)? = null, scrollRequest: ChatScrollRequest? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val density = LocalDensity.current; val scope = rememberCoroutineScope()
@@ -59,7 +75,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             else { val rest = txt.drop(1); if (rest.any { it.isWhitespace() }) null else rest }
         }
     }
-    val filteredCommands = remember(slashQuery, commands) { val q = slashQuery?.lowercase() ?: return@remember emptyList(); if (q.isEmpty()) commands else commands.filter { it.name.lowercase().contains(q) || it.description.orEmpty().lowercase().contains(q) } }
+    val filteredCommands = remember(slashQuery, commands) { filterSlashCommands(commands, slashQuery) }
     val activeMentionRange by remember(textFieldState) {
         derivedStateOf {
             val txt = textFieldState.text.toString()
