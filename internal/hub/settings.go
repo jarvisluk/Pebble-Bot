@@ -151,21 +151,21 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		}
 	}
 	h.lanesMu.Lock()
-	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultHarnessUpdatedAt)
-	if h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawFast(h.cfg, func(raw *config.HubConfig) error {
-			raw.DefaultHarness = harness
-			raw.DefaultHarnessUpdatedAt = updatedAt
-			return nil
-		}); err != nil {
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	if cfgPath != "" {
+		if err := validateConfigFileWritable(cfgPath); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultHarnessUpdatedAt)
 	h.cfg.DefaultHarness = harness
 	h.cfg.DefaultHarnessUpdatedAt = updatedAt
 	effHarness := h.cfg.EffectiveDefaultHarness()
-	var changedSnaps, invalidateSnaps []botLaneSnapshot
+	var changedSnaps []botLaneSnapshot
+	var changedBotIDs []string
+	var invalidateBotIDs []string
+	hasSubs := h.hasActiveSubscribers()
 	for i := range h.cfg.Bots {
 		b := &h.cfg.Bots[i]
 		prevHarness, prevModel := b.Harness, b.Model
@@ -185,24 +185,34 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 					}
 					h.cancelPreExpiryWarmTimer(lane, reason)
 					lane.sessionGen.Add(1)
-					invalidateSnaps = append(invalidateSnaps, h.snapshotLaneLocked(lane))
+					invalidateBotIDs = append(invalidateBotIDs, b.ID)
 				}
-				changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
+				changedBotIDs = append(changedBotIDs, b.ID)
+				if hasSubs {
+					changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
+				}
 			}
 		}
 	}
 	h.lanesMu.Unlock()
-	for _, snap := range invalidateSnaps {
-		if h.store != nil {
-			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
-		}
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "defaultHarness", func(raw *config.HubConfig) error {
+			raw.DefaultHarness = harness
+			raw.DefaultHarnessUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	if h.store != nil && len(invalidateBotIDs) > 0 {
+		idsCopy := invalidateBotIDs
+		h.GoBackground(func() {
+			_ = h.store.InvalidateActiveSessionModelContextBatch(idsCopy)
+		})
+	}
+	for _, id := range changedBotIDs {
+		h.InvalidateBotStatusCache(id)
 	}
 	for _, snap := range changedSnaps {
-		h.InvalidateBotStatusCache(snap.bot.ID)
-		st, err := h.statusOne(snap.bot.ID)
-		if err != nil {
-			st = h.buildBotStatus(snap)
-		}
+		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	h.InvalidateAppliedPortableHashes()
@@ -293,40 +303,26 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 		}
 	}
 	h.lanesMu.Lock()
-	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultModelsUpdatedAt)
-	prevDefault, prevModels := h.cfg.DefaultModel, h.cfg.DefaultModels
-	if h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawFast(
-			h.cfg,
-			func(raw *config.HubConfig) error {
-				if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
-					raw.DefaultModel = defaultModel
-				}
-				if len(clean) == 0 {
-					raw.DefaultModels = nil
-				} else {
-					merged := make(map[string]string, len(clean))
-					for k, v := range clean {
-						if raw.DefaultModels != nil && v == prevModels[k] && config.ContainsEnvRef(raw.DefaultModels[k]) {
-							merged[k] = raw.DefaultModels[k]
-						} else {
-							merged[k] = v
-						}
-					}
-					raw.DefaultModels = merged
-				}
-				raw.DefaultModelsUpdatedAt = updatedAt
-				return nil
-			},
-		); err != nil {
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	if cfgPath != "" {
+		if err := validateConfigFileWritable(cfgPath); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultModelsUpdatedAt)
+	prevDefault := h.cfg.DefaultModel
+	prevModels := make(map[string]string, len(h.cfg.DefaultModels))
+	for k, v := range h.cfg.DefaultModels {
+		prevModels[k] = v
+	}
 	h.cfg.DefaultModel = defaultModel
 	h.cfg.DefaultModels = clean
 	h.cfg.DefaultModelsUpdatedAt = updatedAt
-	var changedSnaps, invalidateSnaps []botLaneSnapshot
+	var changedSnaps []botLaneSnapshot
+	var changedBotIDs []string
+	var invalidateBotIDs []string
+	hasSubs := h.hasActiveSubscribers()
 	for i := range h.cfg.Bots {
 		if b := &h.cfg.Bots[i]; b.ModelInherited {
 			prevModel := b.Model
@@ -336,25 +332,54 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 					if !sameConfiguredModelIdentity(b.Harness, prevModel, b.Model, b.Env) {
 						h.cancelPreExpiryWarmTimer(lane, "model_changed")
 						lane.sessionGen.Add(1)
-						invalidateSnaps = append(invalidateSnaps, h.snapshotLaneLocked(lane))
+						invalidateBotIDs = append(invalidateBotIDs, b.ID)
 					}
-					changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
+					changedBotIDs = append(changedBotIDs, b.ID)
+					if hasSubs {
+						changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
+					}
 				}
 			}
 		}
 	}
 	h.lanesMu.Unlock()
-	for _, snap := range invalidateSnaps {
-		if h.store != nil {
-			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
+	if cfgPath != "" {
+		cleanCopy := make(map[string]string, len(clean))
+		for k, v := range clean {
+			cleanCopy[k] = v
 		}
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "defaultModels", func(raw *config.HubConfig) error {
+			if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
+				raw.DefaultModel = defaultModel
+			}
+			if len(cleanCopy) == 0 {
+				raw.DefaultModels = nil
+			} else {
+				merged := make(map[string]string, len(cleanCopy))
+				for k, v := range cleanCopy {
+					if raw.DefaultModels != nil && v == prevModels[k] && config.ContainsEnvRef(raw.DefaultModels[k]) {
+						merged[k] = raw.DefaultModels[k]
+					} else {
+						merged[k] = v
+					}
+				}
+				raw.DefaultModels = merged
+			}
+			raw.DefaultModelsUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	if h.store != nil && len(invalidateBotIDs) > 0 {
+		idsCopy := invalidateBotIDs
+		h.GoBackground(func() {
+			_ = h.store.InvalidateActiveSessionModelContextBatch(idsCopy)
+		})
+	}
+	for _, id := range changedBotIDs {
+		h.InvalidateBotStatusCache(id)
 	}
 	for _, snap := range changedSnaps {
-		h.InvalidateBotStatusCache(snap.bot.ID)
-		st, err := h.statusOne(snap.bot.ID)
-		if err != nil {
-			st = h.buildBotStatus(snap)
-		}
+		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	h.InvalidateAppliedPortableHashes()
@@ -497,28 +522,30 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 		}
 	}
 	h.lanesMu.Lock()
-	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DesktopWorkerUpdatedAt)
-	if prevExpandedModel := h.cfg.DesktopModel; h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawFast(
-			h.cfg,
-			func(raw *config.HubConfig) error {
-				raw.DesktopHarness = harnessKind
-				raw.DesktopWorkerUpdatedAt = updatedAt
-				if model == prevExpandedModel && config.ContainsEnvRef(raw.DesktopModel) {
-					return nil
-				}
-				raw.DesktopModel = model
-				return nil
-			},
-		); err != nil {
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	if cfgPath != "" {
+		if err := validateConfigFileWritable(cfgPath); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DesktopWorkerUpdatedAt)
+	prevExpandedModel := h.cfg.DesktopModel
 	h.cfg.DesktopHarness = harnessKind
 	h.cfg.DesktopModel = model
 	h.cfg.DesktopWorkerUpdatedAt = updatedAt
 	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "desktopWorker", func(raw *config.HubConfig) error {
+			raw.DesktopHarness = harnessKind
+			raw.DesktopWorkerUpdatedAt = updatedAt
+			if model == prevExpandedModel && config.ContainsEnvRef(raw.DesktopModel) {
+				return nil
+			}
+			raw.DesktopModel = model
+			return nil
+		})
+	}
 	h.InvalidateAppliedPortableHashes()
 	h.broadcast(Event{Type: "settings_changed"})
 	h.notifyLocalSettingsSync()

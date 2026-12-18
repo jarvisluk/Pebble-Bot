@@ -715,3 +715,128 @@ func TestBenchMeshSync_Scenario4_ThreeNodeFanout(t *testing.T) {
 	t.Logf("POST counts:         B=%d (noops=%d) | C=%d (noops=%d)",
 		nodeB.portablePosts.Load(), nodeB.portableNoops.Load(), nodeC.portablePosts.Load(), nodeC.portableNoops.Load())
 }
+
+// Scenario 5: Hot-path benchmark for Bot Model/Thinking/DesktopTarget + Global Defaults + Desktop Worker
+func TestBenchMeshSync_Scenario5_ModelAndSettingsHotPath(t *testing.T) {
+	const botCount = 20
+	const iters = 20
+
+	nodeB := setupBenchSyncNode(t, "bench-b", botCount, nil, true)
+	nodeA := setupBenchSyncNode(t, "bench-a", botCount, []config.SyncPeerConfig{
+		{ID: "bench-b", Label: "Bench B", URL: nodeB.ts.URL, Token: "bench-tok", Priority: 20},
+	}, true)
+
+	subID, evCh := nodeB.hub.Subscribe()
+	defer nodeB.hub.Unsubscribe(subID)
+
+	// Warmup connection & caches
+	{
+		m := "openai/gpt-5.4"
+		if _, err := nodeA.hub.UpdateBot("bot-1", hub.BotUpdate{
+			Model:        &m,
+			ModelOptions: map[string]string{"reasoningEffort": "medium"},
+		}); err != nil {
+			t.Fatalf("warmup UpdateBot: %v", err)
+		}
+		if _, ok := waitSettingsCondition(t, evCh, 3*time.Second, func() bool {
+			sts, err := nodeB.hub.Status("bot-1")
+			return err == nil && len(sts) == 1 && sts[0].Model == m && sts[0].ModelOptions["reasoningEffort"] == "medium"
+		}); !ok {
+			t.Fatal("warmup UpdateBot did not converge")
+		}
+		time.Sleep(20 * time.Millisecond) // archcheck:allow — benchmark cooldown after warmup
+	}
+
+	var (
+		localBotUpdate      = make([]time.Duration, 0, iters)
+		e2eBotUpdate        = make([]time.Duration, 0, iters)
+		localDefHarness     = make([]time.Duration, 0, iters)
+		localDefModels      = make([]time.Duration, 0, iters)
+		localDeskWorker     = make([]time.Duration, 0, iters)
+		e2eDefModels        = make([]time.Duration, 0, iters)
+		e2eDeskWorker       = make([]time.Duration, 0, iters)
+	)
+
+	bytesBeforeBot := nodeB.portableBytes.Load()
+	postsBeforeBot := nodeB.portablePosts.Load()
+	efforts := []string{"low", "medium", "high", "max"}
+	for i := 0; i < iters; i++ {
+		effort := efforts[i%len(efforts)]
+		model := fmt.Sprintf("openai/gpt-5.%d", i%5)
+		dt := fmt.Sprintf("host:bench-a:virtual:slot-%d", i%3)
+		t0 := time.Now()
+		if _, err := nodeA.hub.UpdateBot("bot-1", hub.BotUpdate{
+			Model:         &model,
+			ModelOptions:  map[string]string{"reasoningEffort": effort},
+			DesktopTarget: &dt,
+		}); err != nil {
+			t.Fatalf("iter %d UpdateBot: %v", i, err)
+		}
+		localBotUpdate = append(localBotUpdate, time.Since(t0))
+		if _, ok := waitSettingsCondition(t, evCh, 3*time.Second, func() bool {
+			sts, err := nodeB.hub.Status("bot-1")
+			return err == nil && len(sts) == 1 && sts[0].Model == model && sts[0].ModelOptions["reasoningEffort"] == effort && sts[0].DesktopTarget == dt
+		}); !ok {
+			t.Fatalf("iter %d UpdateBot E2E timeout", i)
+		}
+		e2eBotUpdate = append(e2eBotUpdate, time.Since(t0))
+		time.Sleep(5 * time.Millisecond) // archcheck:allow — benchmark inter-iteration cooldown past 2ms trailing window
+	}
+	botSyncBytes := nodeB.portableBytes.Load() - bytesBeforeBot
+	botSyncPosts := nodeB.portablePosts.Load() - postsBeforeBot
+
+	for i := 0; i < iters; i++ {
+		hKind := "opencode"
+		if i%2 == 1 {
+			hKind = ""
+		}
+		t0 := time.Now()
+		if err := nodeA.hub.SetDefaultHarness(hKind); err != nil {
+			t.Fatalf("iter %d SetDefaultHarness: %v", i, err)
+		}
+		localDefHarness = append(localDefHarness, time.Since(t0))
+		time.Sleep(5 * time.Millisecond) // archcheck:allow — benchmark inter-iteration cooldown past 2ms trailing window
+	}
+
+	for i := 0; i < iters; i++ {
+		dm := fmt.Sprintf("openai/default-%d", i)
+		t0 := time.Now()
+		if err := nodeA.hub.SetDefaultModels(dm, map[string]string{"opencode": dm}); err != nil {
+			t.Fatalf("iter %d SetDefaultModels: %v", i, err)
+		}
+		localDefModels = append(localDefModels, time.Since(t0))
+		if _, ok := waitSettingsCondition(t, evCh, 500*time.Millisecond, func() bool {
+			got, _ := nodeB.hub.DefaultModelsSnapshot()
+			return got == dm
+		}); ok {
+			e2eDefModels = append(e2eDefModels, time.Since(t0))
+		}
+		time.Sleep(5 * time.Millisecond) // archcheck:allow — benchmark inter-iteration cooldown past 2ms trailing window
+	}
+
+	for i := 0; i < iters; i++ {
+		dm := fmt.Sprintf("openai/desk-%d", i)
+		t0 := time.Now()
+		if err := nodeA.hub.SetDesktopWorker("opencode", dm); err != nil {
+			t.Fatalf("iter %d SetDesktopWorker: %v", i, err)
+		}
+		localDeskWorker = append(localDeskWorker, time.Since(t0))
+		if _, ok := waitSettingsCondition(t, evCh, 500*time.Millisecond, func() bool {
+			_, gotM := nodeB.hub.DesktopWorkerSnapshot()
+			return gotM == dm
+		}); ok {
+			e2eDeskWorker = append(e2eDeskWorker, time.Since(t0))
+		}
+		time.Sleep(5 * time.Millisecond) // archcheck:allow — benchmark inter-iteration cooldown past 2ms trailing window
+	}
+
+	t.Logf("=== SCENARIO 5: Model/Thinking/DesktopTarget & Global Defaults (bots=%d, iters=%d) ===", botCount, iters)
+	t.Logf("Local write UpdateBot (model+opt+dt):   %s", calcStats(localBotUpdate))
+	t.Logf("E2E sync UpdateBot (A->B):              %s (posts=%d bytes=%d avgBytes=%d)",
+		calcStats(e2eBotUpdate), botSyncPosts, botSyncBytes, botSyncBytes/max(botSyncPosts, 1))
+	t.Logf("Local write SetDefaultHarness:          %s", calcStats(localDefHarness))
+	t.Logf("Local write SetDefaultModels:           %s", calcStats(localDefModels))
+	t.Logf("E2E sync SetDefaultModels (A->B):       %s", calcStats(e2eDefModels))
+	t.Logf("Local write SetDesktopWorker:           %s", calcStats(localDeskWorker))
+	t.Logf("E2E sync SetDesktopWorker (A->B):       %s", calcStats(e2eDeskWorker))
+}

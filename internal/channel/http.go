@@ -97,6 +97,7 @@ type HTTPServer struct {
 	fastSyncTimer                                                                                      *time.Timer
 	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncFiles bool
 	fastSyncLastPortableDone                                                                           time.Time
+	fastSyncBotIDs                                                                                     map[string]struct{}
 	fastSyncMsgUIDs                                                                                    map[string]struct{}
 	fastSyncDebounceOverride                                                                           time.Duration
 	fastSyncSentHashMu                                                                                 sync.Mutex

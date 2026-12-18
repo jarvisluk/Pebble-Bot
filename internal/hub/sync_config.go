@@ -276,6 +276,116 @@ func (h *Hub) SyncPortableMetaSnapshot() {
 	h.InvalidateAppliedPortableHashes()
 	h.recordPortableEntitiesToEventLog(bots, projects)
 }
+
+// SyncSingleBotPortableMeta updates portable metadata in-memory immediately
+// (so fast peer push sees the fresh timestamp without waiting for SQLite),
+// invokes onCacheReady if non-nil, and persists the single-bot delta to SQLite
+// and the event log without cloning or hashing the rest of the fleet.
+func (h *Hub) SyncSingleBotPortableMeta(botID string) {
+	h.syncSingleBotPortableMetaWithNotify(botID, nil)
+}
+
+func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady func()) {
+	if h == nil || h.store == nil {
+		if onCacheReady != nil {
+			onCacheReady()
+		}
+		return
+	}
+	id := strings.TrimSpace(botID)
+	if id == "" {
+		if onCacheReady != nil {
+			onCacheReady()
+		}
+		return
+	}
+	h.lanesMu.RLock()
+	var (
+		found bool
+		bot   config.BotConfig
+	)
+	if h.cfg != nil {
+		for _, b := range h.cfg.Bots {
+			if b.ID == id {
+				bot = cloneBotsSlice([]config.BotConfig{b})[0]
+				found = true
+				break
+			}
+		}
+	}
+	h.lanesMu.RUnlock()
+	if !found {
+		h.SyncPortableMetaSnapshot()
+		if onCacheReady != nil {
+			onCacheReady()
+		}
+		return
+	}
+	hostID := strings.TrimSpace(h.HostID())
+	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	digest := config.PortableBotDigest(bot)
+
+	applyToMeta := func(meta *state.PortableMetaState) {
+		if meta.Bots == nil {
+			meta.Bots = make(map[string]state.PortableBotMeta)
+		}
+		prev, existed := meta.Bots[id]
+		if prev.Schedules == nil {
+			prev.Schedules = make(map[string]state.PortableScheduleMeta)
+		}
+		activeScheds, schedChanged := make(map[string]bool, len(bot.Schedules)), false
+		for _, sc := range bot.Schedules {
+			sid := sc.EffectiveID()
+			if sid == "" {
+				continue
+			}
+			activeScheds[sid] = true
+			sDigest := config.PortableScheduleDigest(sc)
+			if prevS, sExisted := prev.Schedules[sid]; !sExisted || prevS.Deleted || prevS.Digest != sDigest {
+				prev.Schedules[sid] = state.PortableScheduleMeta{UpdatedAt: nowStr, UpdatedBy: hostID, Deleted: false, Digest: sDigest}
+				if sExisted {
+					schedChanged = true
+				}
+			}
+		}
+		for sid, prevS := range prev.Schedules {
+			if !activeScheds[sid] && !prevS.Deleted {
+				prevS.Deleted, prevS.DeletedAt, prevS.UpdatedAt, prevS.UpdatedBy, prevS.Digest = true, nowStr, nowStr, hostID, ""
+				prev.Schedules[sid] = prevS
+				schedChanged = true
+			}
+		}
+		if !existed || prev.Deleted || prev.Digest != digest || schedChanged {
+			prev.Deleted, prev.DeletedAt, prev.Digest, prev.UpdatedAt, prev.UpdatedBy = false, "", digest, nowStr, hostID
+		}
+		meta.Bots[id] = prev
+	}
+
+	// Update in-memory portableMeta cache first so fast peer push starts immediately.
+	h.portableMetaMu.Lock()
+	applyToMeta(&h.portableMetaCached)
+	h.portableMetaValid = true
+	h.portableEntitiesDirty.Store(false)
+	h.portableMetaMu.Unlock()
+	h.InvalidateAppliedPortableHashes()
+
+	if onCacheReady != nil {
+		onCacheReady()
+	}
+
+	st, err := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
+		applyToMeta(meta)
+		return nil
+	})
+	if err == nil {
+		h.portableMetaMu.Lock()
+		h.portableMetaCached = st
+		h.portableMetaValid = true
+		h.portableEntitiesDirty.Store(false)
+		h.portableMetaMu.Unlock()
+	}
+	h.recordPortableEntitiesToEventLog([]config.BotConfig{bot}, nil)
+}
 func (h *Hub) RecordProjectDeletionTombstone(projectID string) {
 	if h == nil || h.store == nil {
 		return
@@ -419,6 +529,14 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 	cfgSnap := &config.HubConfig{
 		PinnedBots:                      append([]string(nil), h.cfg.PinnedBots...),
 		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
+		DefaultHarness:                  h.cfg.DefaultHarness,
+		DefaultHarnessUpdatedAt:         h.cfg.DefaultHarnessUpdatedAt,
+		DefaultModel:                    h.cfg.DefaultModel,
+		DefaultModels:                   maps.Clone(h.cfg.DefaultModels),
+		DefaultModelsUpdatedAt:          h.cfg.DefaultModelsUpdatedAt,
+		DesktopHarness:                  h.cfg.DesktopHarness,
+		DesktopModel:                    h.cfg.DesktopModel,
+		DesktopWorkerUpdatedAt:          h.cfg.DesktopWorkerUpdatedAt,
 		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
@@ -437,6 +555,78 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 	}
 	return config.ExportPortableSettings(cfgSnap, host)
 }
+
+// ExportPortableBotsBundle exports a lightweight PortableBundle containing only
+// the specified bot IDs without cloning or hashing the rest of the fleet.
+func (h *Hub) ExportPortableBotsBundle(sourceHost string, botIDs []string) config.PortableBundle {
+	if h == nil || len(botIDs) == 0 {
+		return config.PortableBundle{Version: 1}
+	}
+	want := make(map[string]struct{}, len(botIDs))
+	for _, id := range botIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			want[id] = struct{}{}
+		}
+	}
+	if len(want) == 0 {
+		return config.PortableBundle{Version: 1}
+	}
+	h.lanesMu.RLock()
+	if h.cfg == nil {
+		h.lanesMu.RUnlock()
+		return config.PortableBundle{Version: 1}
+	}
+	matched := make([]config.BotConfig, 0, len(want))
+	for _, b := range h.cfg.Bots {
+		if _, ok := want[b.ID]; ok {
+			matched = append(matched, b)
+		}
+	}
+	bots := cloneBotsSlice(matched)
+	h.lanesMu.RUnlock()
+	if len(bots) == 0 {
+		return config.PortableBundle{Version: 1}
+	}
+	host := strings.TrimSpace(sourceHost)
+	if host == "" {
+		host = h.HostID()
+	}
+	var botMeta map[string]config.PortableBotMeta
+	h.portableMetaMu.RLock()
+	if h.portableMetaValid {
+		st := h.portableMetaCached
+		h.portableMetaMu.RUnlock()
+		botMeta = make(map[string]config.PortableBotMeta, len(bots))
+		for _, b := range bots {
+			if bm, ok := st.Bots[b.ID]; ok {
+				cm := config.PortableBotMeta{UpdatedAt: bm.UpdatedAt, UpdatedBy: bm.UpdatedBy, Deleted: bm.Deleted}
+				if len(bm.Schedules) > 0 {
+					var delIDs []string
+					delAt := make(map[string]string)
+					for sid, sm := range bm.Schedules {
+						if sm.Deleted {
+							delIDs = append(delIDs, sid)
+							if sm.DeletedAt != "" {
+								delAt[sid] = sm.DeletedAt
+							} else if sm.UpdatedAt != "" {
+								delAt[sid] = sm.UpdatedAt
+							}
+						}
+					}
+					if len(delIDs) > 0 {
+						sort.Strings(delIDs)
+						cm.DeletedSchedules, cm.DeletedScheduleAt = delIDs, delAt
+					}
+				}
+				botMeta[b.ID] = cm
+			}
+		}
+	} else {
+		h.portableMetaMu.RUnlock()
+	}
+	return config.ExportPortableBotsSubset(bots, host, config.PortableExportOptions{BotMeta: botMeta})
+}
+
 func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 	if h == nil {
 		return config.PortableBundle{}
@@ -450,6 +640,14 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		PrimaryBotID:                    h.cfg.PrimaryBotID,
 		PinnedBots:                      append([]string(nil), h.cfg.PinnedBots...),
 		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
+		DefaultHarness:                  h.cfg.DefaultHarness,
+		DefaultHarnessUpdatedAt:         h.cfg.DefaultHarnessUpdatedAt,
+		DefaultModel:                    h.cfg.DefaultModel,
+		DefaultModels:                   maps.Clone(h.cfg.DefaultModels),
+		DefaultModelsUpdatedAt:          h.cfg.DefaultModelsUpdatedAt,
+		DesktopHarness:                  h.cfg.DesktopHarness,
+		DesktopModel:                    h.cfg.DesktopModel,
+		DesktopWorkerUpdatedAt:          h.cfg.DesktopWorkerUpdatedAt,
 		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
@@ -932,10 +1130,11 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.CancelApprovalsByBot(id)
 		h.clearSessionAllow(id)
 	}
-	if h.store != nil {
-		for _, id := range modelChangedBots {
-			_ = h.store.InvalidateActiveSessionModelContext(id)
-		}
+	if h.store != nil && len(modelChangedBots) > 0 {
+		idsCopy := modelChangedBots
+		h.GoBackground(func() {
+			_ = h.store.InvalidateActiveSessionModelContextBatch(idsCopy)
+		})
 	}
 	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || defModelsChanged || deskWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
 		h.broadcast(Event{Type: "settings_changed"})

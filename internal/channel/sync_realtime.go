@@ -62,6 +62,7 @@ func (s *HTTPServer) stopFastPeerSync() {
 	s.fastSyncMessages = false
 	s.fastSyncEventLog = false
 	s.fastSyncFiles = false
+	s.fastSyncBotIDs = nil
 	s.fastSyncMsgUIDs = nil
 	s.fastSyncMu.Unlock()
 }
@@ -117,17 +118,43 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 	switch kind {
 	case "settings":
 		if !s.fastSyncPortable {
-			s.fastSyncSettingsOnly = true
+			if len(s.fastSyncBotIDs) > 0 {
+				s.fastSyncPortable = true
+				s.fastSyncSettingsOnly = false
+				s.fastSyncBotIDs = nil
+			} else {
+				s.fastSyncSettingsOnly = true
+			}
 		}
 		isLeadingEligible = true
 	case "portable":
 		if msgID == "settings" {
 			if !s.fastSyncPortable {
-				s.fastSyncSettingsOnly = true
+				if len(s.fastSyncBotIDs) > 0 {
+					s.fastSyncPortable = true
+					s.fastSyncSettingsOnly = false
+					s.fastSyncBotIDs = nil
+				} else {
+					s.fastSyncSettingsOnly = true
+				}
+			}
+		} else if botID, isBotDelta := strings.CutPrefix(msgID, "bot:"); isBotDelta && strings.TrimSpace(botID) != "" {
+			if !s.fastSyncPortable {
+				if s.fastSyncSettingsOnly {
+					s.fastSyncPortable = true
+					s.fastSyncSettingsOnly = false
+					s.fastSyncBotIDs = nil
+				} else {
+					if s.fastSyncBotIDs == nil {
+						s.fastSyncBotIDs = make(map[string]struct{}, 4)
+					}
+					s.fastSyncBotIDs[strings.TrimSpace(botID)] = struct{}{}
+				}
 			}
 		} else {
 			s.fastSyncPortable = true
 			s.fastSyncSettingsOnly = false
+			s.fastSyncBotIDs = nil
 		}
 		isLeadingEligible = true
 	case "eventlog":
@@ -198,7 +225,7 @@ func (s *HTTPServer) startFastPeerSyncWorker() {
 	}
 	ctx := s.serverBaseContext()
 	s.fastSyncMu.Lock()
-	if s.fastSyncTimer = nil; ctx.Err() != nil || s.fastSyncRunning || (!s.fastSyncPortable && !s.fastSyncSettingsOnly && !s.fastSyncMessages && !s.fastSyncEventLog && !s.fastSyncFiles) {
+	if s.fastSyncTimer = nil; ctx.Err() != nil || s.fastSyncRunning || (!s.fastSyncPortable && !s.fastSyncSettingsOnly && len(s.fastSyncBotIDs) == 0 && !s.fastSyncMessages && !s.fastSyncEventLog && !s.fastSyncFiles) {
 		s.fastSyncMu.Unlock()
 		return
 	}
@@ -211,7 +238,7 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 	defer func() {
 		s.fastSyncMu.Lock()
 		s.fastSyncRunning = false
-		hasPortable := s.fastSyncPortable || s.fastSyncSettingsOnly
+		hasPortable := s.fastSyncPortable || s.fastSyncSettingsOnly || len(s.fastSyncBotIDs) > 0
 		hasOther := s.fastSyncMessages || s.fastSyncEventLog || s.fastSyncFiles
 		if ctx.Err() == nil && (hasPortable || hasOther) && s.fastSyncTimer == nil {
 			var wait time.Duration
@@ -237,6 +264,13 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 		s.fastSyncMu.Lock()
 		doPortable := s.fastSyncPortable
 		doSettingsOnly := s.fastSyncSettingsOnly && !doPortable
+		var botIDs []string
+		if !doPortable && !doSettingsOnly && len(s.fastSyncBotIDs) > 0 {
+			botIDs = make([]string, 0, len(s.fastSyncBotIDs))
+			for id := range s.fastSyncBotIDs {
+				botIDs = append(botIDs, id)
+			}
+		}
 		doMessages := s.fastSyncMessages
 		doEventLog := s.fastSyncEventLog
 		doFiles := s.fastSyncFiles
@@ -249,21 +283,22 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 		}
 		s.fastSyncPortable = false
 		s.fastSyncSettingsOnly = false
+		s.fastSyncBotIDs = nil
 		s.fastSyncMessages = false
 		s.fastSyncEventLog = false
 		s.fastSyncFiles = false
 		s.fastSyncMsgUIDs = nil
 		s.fastSyncMu.Unlock()
-		if !doPortable && !doSettingsOnly && !doMessages && !doEventLog && !doFiles {
+		if !doPortable && !doSettingsOnly && len(botIDs) == 0 && !doMessages && !doEventLog && !doFiles {
 			return
 		}
-		s.runFastPeerSyncBatch(ctx, doPortable, doSettingsOnly, doMessages, doEventLog, doFiles, msgUIDs)
-		if doPortable || doSettingsOnly {
+		s.runFastPeerSyncBatch(ctx, doPortable, doSettingsOnly, botIDs, doMessages, doEventLog, doFiles, msgUIDs)
+		if doPortable || doSettingsOnly || len(botIDs) > 0 {
 			s.fastSyncMu.Lock()
 			s.fastSyncLastPortableDone = time.Now()
 			// If more portable/settings mutations arrived while we were pushing,
 			// yield to the short trailing cooldown timer to coalesce burst writes.
-			morePortable := s.fastSyncPortable || s.fastSyncSettingsOnly
+			morePortable := s.fastSyncPortable || s.fastSyncSettingsOnly || len(s.fastSyncBotIDs) > 0
 			moreOther := s.fastSyncMessages || s.fastSyncEventLog || s.fastSyncFiles
 			s.fastSyncMu.Unlock()
 			if morePortable && !moreOther {
@@ -272,7 +307,7 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 		}
 	}
 }
-func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSettingsOnly, doMessages, doEventLog, doFiles bool, msgUIDs []string) {
+func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSettingsOnly bool, botIDs []string, doMessages, doEventLog, doFiles bool, msgUIDs []string) {
 	if s == nil || s.hub == nil || ctx.Err() != nil {
 		return
 	}
@@ -297,12 +332,21 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 		portableHash string
 		portableKind string
 	)
-	if !doFiles && (doPortable || doSettingsOnly) {
+	if !doFiles && (doPortable || doSettingsOnly || len(botIDs) > 0) {
 		if doPortable {
 			portableKind = "full"
 			if entry, err := s.getOrBuildPortableExport(); err == nil && entry != nil {
 				portableHash = entry.snap.Bundle.ContentHash
 				portableRaw = entry.snap.JSONBytes
+			}
+		} else if len(botIDs) > 0 {
+			bundle := s.hub.ExportPortableBotsBundle(svc.HostID(), botIDs)
+			if len(bundle.Bots) > 0 {
+				portableKind = "bots"
+				portableHash = bundle.ContentHash
+				if raw, err := json.Marshal(bundle); err == nil {
+					portableRaw = raw
+				}
 			}
 		} else {
 			bundle := s.hub.ExportPortableSettingsBundle(svc.HostID())
@@ -342,7 +386,7 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 				}
 			}
 			peerHashKey := ""
-			needPortablePush := (doPortable || doSettingsOnly) && len(portableRaw) > 0
+			needPortablePush := (doPortable || doSettingsOnly || len(botIDs) > 0) && len(portableRaw) > 0
 			if needPortablePush && portableHash != "" {
 				peerHashKey = strings.ToLower(strings.TrimSpace(peer.ID)) + "|" + portableKind
 				if s.hasSentPortableHash(peerHashKey, portableHash) {
