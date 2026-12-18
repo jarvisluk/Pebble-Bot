@@ -200,7 +200,9 @@ struct DevicesMatrixCard: View {
                 }
                 ForEach(st.mobileClients) { m in Text(m.name).font(AppFont.font(.caption)).foregroundStyle(p.text2) }
                 Spacer(minLength: 4)
-                if let activeHost = st.hosts.first(where: { $0.hostId == st.activeHostId }) ?? st.hosts.first { Text(hub.t("devicesConnectedTo", ["host": activeHost.name])).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
+                let connectedHostId = st.selfHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let targetHostId = connectedHostId.isEmpty ? st.activeHostId : connectedHostId
+                if let connectedHost = st.hosts.first(where: { $0.hostId == targetHostId }) ?? st.hosts.first { Text(hub.t("devicesConnectedTo", ["host": connectedHost.name])).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
             }
         }
     }

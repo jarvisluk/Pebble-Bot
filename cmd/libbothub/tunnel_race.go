@@ -56,6 +56,15 @@ func isPrivateLANHostPort(rawAddr string) bool {
 	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback() || cgnatIPv4Prefix.Contains(ip)
 }
 
+func hasPrivateLANAddr(addrs []string) bool {
+	for _, a := range addrs {
+		if isPrivateLANHostPort(a) {
+			return true
+		}
+	}
+	return false
+}
+
 type raceMeshPeer struct {
 	peerID      mesh.PeerID
 	directAddrs []string
@@ -478,16 +487,28 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 	directDone := make(chan struct{})
 
 	if len(directPeers) > 0 {
+		var lanDirectPeers, wanDirectPeers []*raceMeshPeer
+		for _, mp := range directPeers {
+			if hasPrivateLANAddr(mp.directAddrs) {
+				lanDirectPeers = append(lanDirectPeers, mp)
+			} else {
+				wanDirectPeers = append(wanDirectPeers, mp)
+			}
+		}
+
 		var directWG sync.WaitGroup
 		directWG.Add(len(directPeers))
 		go func() {
 			directWG.Wait()
 			close(directDone)
 		}()
-		for _, mp := range directPeers {
-			peer := mp
+
+		launchDirect := func(peer *raceMeshPeer, wg *sync.WaitGroup) {
 			go func() {
 				defer directWG.Done()
+				if wg != nil {
+					defer wg.Done()
+				}
 				dctx, dcancel := context.WithTimeout(raceCtx, directTimeout)
 				defer dcancel()
 				if _, err := sharedTr.Node().DialPeerDirect(dctx, peer.peerID); err != nil {
@@ -507,6 +528,51 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 				}
 				resCh <- cand
 			}()
+		}
+
+		lanDone := make(chan struct{})
+		if len(lanDirectPeers) > 0 {
+			var lanWG sync.WaitGroup
+			lanWG.Add(len(lanDirectPeers))
+			go func() {
+				lanWG.Wait()
+				close(lanDone)
+			}()
+			for _, mp := range lanDirectPeers {
+				launchDirect(mp, &lanWG)
+			}
+		} else {
+			close(lanDone)
+		}
+
+		if len(wanDirectPeers) > 0 {
+			if len(lanDirectPeers) == 0 {
+				for _, mp := range wanDirectPeers {
+					launchDirect(mp, nil)
+				}
+			} else {
+				lanHeadStart := stagger
+				if lanHeadStart > 80*time.Millisecond {
+					lanHeadStart = 80 * time.Millisecond
+				}
+				go func() {
+					timer := time.NewTimer(lanHeadStart)
+					defer timer.Stop()
+					select {
+					case <-raceCtx.Done():
+						for range wanDirectPeers {
+							directWG.Done()
+							resCh <- raceDialOutcome{err: raceCtx.Err()}
+						}
+						return
+					case <-lanDone:
+					case <-timer.C:
+					}
+					for _, mp := range wanDirectPeers {
+						launchDirect(mp, nil)
+					}
+				}()
+			}
 		}
 		if enableMDNSRecovery {
 			browseFn := browseLANPeersForRaceFn

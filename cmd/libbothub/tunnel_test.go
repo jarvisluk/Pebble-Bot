@@ -448,3 +448,18 @@ func TestExtractMeshDirectTimeoutAndFastCancel(t *testing.T) {
 		t.Fatalf("fast timeout took too long: %v", elapsed)
 	}
 }
+
+func TestHasPrivateLANAddr(t *testing.T) {
+	if !hasPrivateLANAddr([]string{"192.168.31.86:4433", "[2409:8a55:2a2:b930::264]:4433"}) {
+		t.Fatal("expected RFC1918 LAN + public IPv6 peer to be classified as LAN peer")
+	}
+	if !hasPrivateLANAddr([]string{"Junrongs-Mac-mini.local:4433"}) {
+		t.Fatal("expected .local peer to be classified as LAN peer")
+	}
+	if hasPrivateLANAddr([]string{"[240e:3bd:21b:74b0:fdab:6d58:b2ce:5eb2]:43237"}) {
+		t.Fatal("expected public IPv6-only peer to NOT be classified as LAN peer")
+	}
+	if hasPrivateLANAddr(nil) {
+		t.Fatal("expected empty addr slice to return false")
+	}
+}
