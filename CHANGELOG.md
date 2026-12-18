@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.325] - 2026-12-18
+
+### Features
+- **metrics**: compute TPS from net model generation duration (`352e1bab`)
+- **site**: auto-detect browser language with persistent manual override (`f57c3934`)
+- **auth**: grant Chief bot token admin-equivalent Hub permissions (`bf80ba18`)
+- **security**: wire RedactWriter on envRefs streams, sync WinWindowControls, add 120Hz displayLink hint and win-syso check (`bab1de25`)
+- **clients**: unify fatal WS fail-fast, honest reconnect progress, and 401 refresh via pebble-kit SSOT (`6035937b`)
+- **vault**: add biometric/passcode lock parity and host owner auth gates (`a1f2d7ed`)
+
+### Bug Fixes
+- **site**: restore blackout-to-reveal intro and align mobile opening parade with desktop (`b3e65fdb`)
+- **chat**: keep pre-steer tool history between messages and unwrap live tool text (`c9e54550`)
+- **sync**: supersede duplicate unresolved conflicts per path and deduplicate iOS banner (`408b957e`)
+- **hub**: pass bot.Model when resolving context window after model switch (`56ab3428`)
+- **harness**: align warm-compact UI, guard Windows install, add workload MCP tools, fix steer fallback (`7faedcfa`)
+- **site**: enable hero BOT splash parade animation on mobile viewports (`0f1f9576`)
+- **mesh**: mount T2/T3/T4 fallback listeners, emit ?ep= endpoints, keep relay/tailcat in MultiProtocolDialer, and add mesh status CLI (`cd0fc680`)
+- **vault**: harden browser extension PSL/HTTP/TTL capture and Apple AutoFill LAContext + origin validation (`a7df220a`)
+- **channel**: use atomic manifestHTTPPayload slot in scheduleManifestPrewarm after rebase (`1bc04245`)
+- **apple**: pass maxWaitMs: 3000 to DesktopHostManager.waitUntilReady (`c16a1b26`)
+- **syncer**: exclude volatile tmp, lock, swap, and SQLite session files from workspace sync (`2d01057b`)
+- **web**: use APIError in VaultTab owner-auth error mapping (`e0d68537`)
+- **auth**: block upstream peer 401 passthrough and refresh local/external tokens on 401 (`470d3e34`)
+- **sync**: preserve individual SSE events on WAN bursts and widen mesh sync timeout (`24dbf6bb`)
+
+### Performance
+- **android**: filter unreachable Tailscale CGNAT 100.64/10 on pure cellular without VPN (`f3a08850`)
+- **lan-connect**: 3-tier cached LAN racing, 0ms Bonjour/NSD matching, and parallel mDNS tunnel recovery (`41d2c781`)
+- **android**: skip unreachable private LAN targets on cellular and reconnect on network switch (`4ef8f9c3`)
+- **desktop**: lock-free fallback token/peer caches, skip doomed local capture/input, and fix non-darwin fallback (`5b4dfebe`)
+- **sync-api**: optimize manifest, cluster status, portable export, and mesh sync hot paths (`f61ba4e0`)
+- **channel**: wire SyncWithPeer and single-tx ImportSyncDelta into peer sync & delta handlers (`4654d769`)
+- **channel**: debounce manifest prewarm, coalesce async memory disk sync, and add gzip/empty-delta fast path for vault sync (`e35e0897`)
+- **state**: single-tx ImportSyncDelta, coherent sync_files cache & no-op batch filtering (`d47d6f4f`)
+- **project**: add stat-validated singleflight info/refs cache with lazy gzip and ETag (`4bf0a275`)
+- **syncer**: add unified SyncWithPeer, portable short-circuits, and dir-mtime listing cache (`daaf8970`)
+
+### Documentation
+- **site**: sync multi-protocol mesh copy across EN/zh-CN READMEs and promo site (`0abe79a7`)
+
+### Maintenance
+- **deps**: bump pebble-kit to c058831 (`a426bf53`)
+- **android**: deflake wall-clock speedup assertions across perf benchmark suites (R2-R8, R18) (`832eab07`)
+- **ci**: harden pre-push-check timeout/gradle cache and add origin sync guard to deploy targets (`b701d17c`)
+
 ## [v0.2.324] - 2026-12-18
 
 ### Features
