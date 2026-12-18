@@ -151,7 +151,9 @@ private func diagUncaughtExceptionHandler(_ exception: NSException) {
 #if canImport(MetricKit)
 @available(iOS 14.0, macOS 12.0, *)
 private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber {
+    #if !os(macOS)
     nonisolated func didReceive(_ payloads: [MXMetricPayload]) {}
+    #endif
 
     nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
         for payload in payloads {

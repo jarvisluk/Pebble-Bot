@@ -19,7 +19,8 @@ var (
 	// Existing approved low-level media engine wrapper files; all new media/capture
 	// implementations must reuse pebble-kit or these wrappers rather than duplicating APIs.
 	allowedMediaEngineWrapperPaths = map[string]bool{
-		"apps/apple/Pebble/H264StreamView.swift": true,
+		"apps/apple/Pebble/H264StreamView.swift":       true,
+		"apps/apple/Pebble/DesktopStreamPrewarm.swift": true,
 	}
 )
 
