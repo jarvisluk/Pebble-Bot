@@ -6,90 +6,117 @@ enum L {
         guard !vars.isEmpty else { return s }
         return interpolate(s, vars: vars)
     }
+    @inline(__always)
+    private static func utf8IndexOf(_ byte: UInt8, in u: String.UTF8View, from start: String.Index, to end: String.Index) -> String.Index? {
+        var idx = start
+        while idx < end {
+            if u[idx] == byte { return idx }
+            idx = u.index(after: idx)
+        }
+        return nil
+    }
+    @inline(__always)
+    private static func lookupVar(_ slice: Substring, in vars: [String: Any]) -> Any? {
+        if vars.count <= 4 {
+            let su = slice.utf8
+            for (k, v) in vars {
+                if k.utf8.elementsEqual(su) { return v }
+            }
+            return nil
+        }
+        return vars[String(slice)]
+    }
     static func interpolate(_ template: String, vars: [String: Any]) -> String {
-        guard !vars.isEmpty, template.utf8.contains(0x7B) else { return template }
+        let u = template.utf8
+        let end = u.endIndex
+        guard !vars.isEmpty, let firstOpen = utf8IndexOf(0x7B, in: u, from: u.startIndex, to: end) else { return template }
         var out = ""
-        out.reserveCapacity(template.utf8.count + 16)
-        var cursor = template.startIndex
-        while cursor < template.endIndex {
-            guard let open = template[cursor...].firstIndex(of: "{") else {
-                out.append(contentsOf: template[cursor...])
+        out.reserveCapacity(u.count + 16)
+        var cursor = u.startIndex
+        var nextOpen: String.Index? = firstOpen
+        while cursor < end {
+            guard let open = nextOpen ?? utf8IndexOf(0x7B, in: u, from: cursor, to: end) else {
+                out.append(contentsOf: template[cursor..<end])
                 break
             }
+            nextOpen = nil
             if open > cursor { out.append(contentsOf: template[cursor..<open]) }
-            let afterOpen = template.index(after: open)
-            guard afterOpen < template.endIndex,
-                  let close = template[afterOpen...].firstIndex(of: "}") else {
-                out.append(contentsOf: template[open...])
+            let afterOpen = u.index(after: open)
+            guard afterOpen < end,
+                  let close = utf8IndexOf(0x7D, in: u, from: afterOpen, to: end) else {
+                out.append(contentsOf: template[open..<end])
                 break
             }
-            let inner = template[afterOpen..<close]
-            if let pipe1 = inner.firstIndex(of: "|") {
-                let afterPipe1 = inner.index(after: pipe1)
-                if let pipe2 = inner[afterPipe1...].firstIndex(of: "|"),
-                   inner[inner.index(after: pipe2)...].firstIndex(of: "|") == nil {
-                    let varName = String(inner[..<pipe1])
-                    if let raw = vars[varName] {
-                        let isOne = numericCount(raw) == 1
-                        out.append(contentsOf: isOne ? inner[afterPipe1..<pipe2] : inner[inner.index(after: pipe2)...])
-                        cursor = template.index(after: close)
-                        continue
-                    }
+            if let pipe1 = utf8IndexOf(0x7C, in: u, from: afterOpen, to: close) {
+                let afterPipe1 = u.index(after: pipe1)
+                if let pipe2 = utf8IndexOf(0x7C, in: u, from: afterPipe1, to: close),
+                   utf8IndexOf(0x7C, in: u, from: u.index(after: pipe2), to: close) == nil,
+                   let raw = lookupVar(template[afterOpen..<pipe1], in: vars) {
+                    let isOne = numericCount(raw) == 1
+                    out.append(contentsOf: isOne ? template[afterPipe1..<pipe2] : template[u.index(after: pipe2)..<close])
+                    cursor = u.index(after: close)
+                    continue
                 }
-            } else if let raw = vars[String(inner)] {
+            } else if let raw = lookupVar(template[afterOpen..<close], in: vars) {
                 if let str = raw as? String { out.append(str) }
                 else if let n = raw as? Int { out.append(String(n)) }
                 else if let n64 = raw as? Int64 { out.append(String(n64)) }
                 else { out.append("\(raw)") }
-                cursor = template.index(after: close)
+                cursor = u.index(after: close)
                 continue
             }
-            if inner.utf8.contains(0x7B) {
+            if utf8IndexOf(0x7B, in: u, from: afterOpen, to: close) != nil {
                 out.append("{")
                 cursor = afterOpen
             } else {
-                out.append(contentsOf: template[open...close])
-                cursor = template.index(after: close)
+                let afterClose = u.index(after: close)
+                out.append(contentsOf: template[open..<afterClose])
+                cursor = afterClose
             }
         }
         return out
     }
     static func hasKey(_ key: String) -> Bool { lang == "en" ? (enStrings[key] != nil || zhStrings[key] != nil) : (zhStrings[key] != nil || enStrings[key] != nil) }
     static func resolvePlurals(_ text: String, vars: [String: Any]) -> String {
-        guard text.utf8.contains(0x7C), text.utf8.contains(0x7B) else { return text }
+        let u = text.utf8
+        let end = u.endIndex
+        guard utf8IndexOf(0x7C, in: u, from: u.startIndex, to: end) != nil,
+              let firstOpen = utf8IndexOf(0x7B, in: u, from: u.startIndex, to: end) else { return text }
         var result = ""
-        result.reserveCapacity(text.utf8.count)
-        var cursor = text.startIndex
-        while cursor < text.endIndex {
-            guard let open = text[cursor...].firstIndex(of: "{") else {
-                result.append(contentsOf: text[cursor...])
+        result.reserveCapacity(u.count)
+        var cursor = u.startIndex
+        var nextOpen: String.Index? = firstOpen
+        while cursor < end {
+            guard let open = nextOpen ?? utf8IndexOf(0x7B, in: u, from: cursor, to: end) else {
+                result.append(contentsOf: text[cursor..<end])
                 break
             }
+            nextOpen = nil
             if open > cursor { result.append(contentsOf: text[cursor..<open]) }
-            let afterOpen = text.index(after: open)
-            guard afterOpen < text.endIndex,
-                  let close = text[afterOpen...].firstIndex(of: "}") else {
-                result.append(contentsOf: text[open...])
+            let afterOpen = u.index(after: open)
+            guard afterOpen < end,
+                  let close = utf8IndexOf(0x7D, in: u, from: afterOpen, to: end) else {
+                result.append(contentsOf: text[open..<end])
                 break
             }
-            let inner = text[afterOpen..<close]
-            if let pipe1 = inner.firstIndex(of: "|") {
-                let afterPipe1 = inner.index(after: pipe1)
-                if let pipe2 = inner[afterPipe1...].firstIndex(of: "|"),
-                   inner[inner.index(after: pipe2)...].firstIndex(of: "|") == nil,
-                   let raw = vars[String(inner[..<pipe1])] {
+            if let pipe1 = utf8IndexOf(0x7C, in: u, from: afterOpen, to: close) {
+                let afterPipe1 = u.index(after: pipe1)
+                if let pipe2 = utf8IndexOf(0x7C, in: u, from: afterPipe1, to: close),
+                   utf8IndexOf(0x7C, in: u, from: u.index(after: pipe2), to: close) == nil,
+                   let raw = lookupVar(text[afterOpen..<pipe1], in: vars) {
                     let isOne = numericCount(raw) == 1
-                    result.append(contentsOf: isOne ? inner[afterPipe1..<pipe2] : inner[inner.index(after: pipe2)...])
-                    cursor = text.index(after: close)
+                    result.append(contentsOf: isOne ? text[afterPipe1..<pipe2] : text[u.index(after: pipe2)..<close])
+                    cursor = u.index(after: close)
                     continue
                 }
             }
-            if inner.utf8.contains(0x7B) {
+            if utf8IndexOf(0x7B, in: u, from: afterOpen, to: close) != nil {
                 result.append("{")
                 cursor = afterOpen
             } else {
-                result.append(contentsOf: text[open...close])
-                cursor = text.index(after: close)
+                let afterClose = u.index(after: close)
+                result.append(contentsOf: text[open..<afterClose])
+                cursor = afterClose
             }
         }
         return result

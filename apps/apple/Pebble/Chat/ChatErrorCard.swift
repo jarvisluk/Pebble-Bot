@@ -412,10 +412,12 @@ private enum ChatErrorParser {
 
     static func collapseWhitespace(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
+        let u = text.utf8
         var needsWork = false
+        var hasNonASCII = false
         var prevSpace = true
-        for b in text.utf8 {
-            if b >= 0x80 { needsWork = true; break }
+        for b in u {
+            if b >= 0x80 { hasNonASCII = true; needsWork = true; break }
             if b == 0x20 {
                 if prevSpace { needsWork = true; break }
                 prevSpace = true
@@ -426,8 +428,29 @@ private enum ChatErrorParser {
             }
         }
         if !needsWork && !prevSpace { return text }
+        if !hasNonASCII {
+            var buf: [UInt8] = []
+            buf.reserveCapacity(u.count)
+            var pendingSpace = false
+            var asciiOnly = true
+            for b in u {
+                if b >= 0x80 { asciiOnly = false; break }
+                if b == 0x20 || (b >= 0x09 && b <= 0x0D) {
+                    if !buf.isEmpty { pendingSpace = true }
+                } else {
+                    if pendingSpace {
+                        buf.append(0x20)
+                        pendingSpace = false
+                    }
+                    buf.append(b)
+                }
+            }
+            if asciiOnly {
+                return String(decoding: buf, as: UTF8.self)
+            }
+        }
         var out = ""
-        out.reserveCapacity(text.utf8.count)
+        out.reserveCapacity(u.count)
         var pendingSpace = false
         for sc in text.unicodeScalars {
             if sc.properties.isWhitespace {
@@ -443,21 +466,269 @@ private enum ChatErrorParser {
         return out
     }
 
-    static func extractJsonErrorMessage(_ text: String) -> String? {
-        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), end > start else { return nil }
-        let slice = String(text[start...end])
-        if let data = slice.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let errDict = obj["error"] as? [String: Any], let msg = errDict["message"] as? String {
-                let clean = msg.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty { return clean }
+    private enum FastJsonErrorScanResult {
+        case matched(String)
+        case noMessage
+        case fallback
+    }
+
+    @inline(__always)
+    private static func skipJsonWS(_ u: String.UTF8View, _ idx: inout String.Index, _ end: String.Index) {
+        while idx < end {
+            let b = u[idx]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                idx = u.index(after: idx)
+            } else {
+                break
             }
-            for key in ["error", "message", "detail", "error_description"] {
-                if let msg = obj[key] as? String {
+        }
+    }
+
+    private static func scanJsonString(_ text: String, _ u: String.UTF8View, _ idx: inout String.Index, _ end: String.Index) -> String? {
+        guard idx < end && u[idx] == 0x22 /* " */ else { return nil }
+        idx = u.index(after: idx)
+        let contentStart = idx
+        var hasEscape = false
+        while idx < end {
+            let b = u[idx]
+            if b == 0x22 /* " */ {
+                let contentEnd = idx
+                idx = u.index(after: idx)
+                if !hasEscape {
+                    return String(text[contentStart..<contentEnd])
+                }
+                var bytes: [UInt8] = []
+                bytes.reserveCapacity(u.distance(from: contentStart, to: contentEnd))
+                var p = contentStart
+                while p < contentEnd {
+                    let c = u[p]
+                    if c == 0x5C /* \ */ {
+                        p = u.index(after: p)
+                        guard p < contentEnd else { return nil }
+                        let esc = u[p]
+                        switch esc {
+                        case 0x22: bytes.append(0x22)
+                        case 0x5C: bytes.append(0x5C)
+                        case 0x2F: bytes.append(0x2F)
+                        case 0x62: bytes.append(0x08)
+                        case 0x66: bytes.append(0x0C)
+                        case 0x6E: bytes.append(0x0A)
+                        case 0x72: bytes.append(0x0D)
+                        case 0x74: bytes.append(0x09)
+                        default: return nil // \uXXXX or unknown escape -> fallback
+                        }
+                        p = u.index(after: p)
+                    } else {
+                        bytes.append(c)
+                        p = u.index(after: p)
+                    }
+                }
+                return String(decoding: bytes, as: UTF8.self)
+            } else if b == 0x5C /* \ */ {
+                hasEscape = true
+                idx = u.index(after: idx)
+                guard idx < end else { return nil }
+                idx = u.index(after: idx)
+            } else if b < 0x20 {
+                return nil
+            } else {
+                idx = u.index(after: idx)
+            }
+        }
+        return nil
+    }
+
+    private static func skipJsonValue(_ u: String.UTF8View, _ idx: inout String.Index, _ end: String.Index) -> Bool {
+        skipJsonWS(u, &idx, end)
+        guard idx < end else { return false }
+        let b = u[idx]
+        if b == 0x22 /* " */ {
+            idx = u.index(after: idx)
+            while idx < end {
+                let c = u[idx]
+                if c == 0x22 { idx = u.index(after: idx); return true }
+                if c == 0x5C {
+                    idx = u.index(after: idx)
+                    guard idx < end else { return false }
+                } else if c < 0x20 {
+                    return false
+                }
+                idx = u.index(after: idx)
+            }
+            return false
+        } else if b == 0x7B /* { */ || b == 0x5B /* [ */ {
+            var depth = 0
+            while idx < end {
+                let c = u[idx]
+                if c == 0x22 {
+                    idx = u.index(after: idx)
+                    while idx < end {
+                        let sc = u[idx]
+                        if sc == 0x22 { idx = u.index(after: idx); break }
+                        if sc == 0x5C {
+                            idx = u.index(after: idx)
+                            guard idx < end else { return false }
+                        } else if sc < 0x20 {
+                            return false
+                        }
+                        idx = u.index(after: idx)
+                    }
+                    continue
+                } else if c == 0x7B || c == 0x5B {
+                    depth += 1
+                } else if c == 0x7D || c == 0x5D {
+                    depth -= 1
+                    if depth == 0 { idx = u.index(after: idx); return true }
+                }
+                idx = u.index(after: idx)
+            }
+            return false
+        } else {
+            let start = idx
+            while idx < end {
+                let c = u[idx]
+                if c == 0x2C || c == 0x7D || c == 0x5D || c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D {
+                    break
+                }
+                idx = u.index(after: idx)
+            }
+            return idx > start
+        }
+    }
+
+    private static func fastExtractJsonErrorMessage(_ text: String, start: String.Index, end: String.Index) -> FastJsonErrorScanResult {
+        let u = text.utf8
+        let afterEnd = u.index(after: end)
+        var idx = u.index(after: start)
+        skipJsonWS(u, &idx, afterEnd)
+        if idx < afterEnd && u[idx] == 0x7D /* } */ {
+            idx = u.index(after: idx)
+            return idx == afterEnd ? .noMessage : .fallback
+        }
+
+        var nestedErrorMsg: String? = nil
+        var topError: String? = nil
+        var topMessage: String? = nil
+        var topDetail: String? = nil
+        var topErrorDesc: String? = nil
+
+        while idx < afterEnd {
+            skipJsonWS(u, &idx, afterEnd)
+            guard let key = scanJsonString(text, u, &idx, afterEnd) else { return .fallback }
+            skipJsonWS(u, &idx, afterEnd)
+            guard idx < afterEnd && u[idx] == 0x3A /* : */ else { return .fallback }
+            idx = u.index(after: idx)
+            skipJsonWS(u, &idx, afterEnd)
+            guard idx < afterEnd else { return .fallback }
+
+            if key == "error" {
+                let vb = u[idx]
+                if vb == 0x7B /* { */ {
+                    idx = u.index(after: idx)
+                    skipJsonWS(u, &idx, afterEnd)
+                    if idx < afterEnd && u[idx] == 0x7D {
+                        idx = u.index(after: idx)
+                    } else {
+                        while idx < afterEnd {
+                            skipJsonWS(u, &idx, afterEnd)
+                            guard let subKey = scanJsonString(text, u, &idx, afterEnd) else { return .fallback }
+                            skipJsonWS(u, &idx, afterEnd)
+                            guard idx < afterEnd && u[idx] == 0x3A else { return .fallback }
+                            idx = u.index(after: idx)
+                            skipJsonWS(u, &idx, afterEnd)
+                            guard idx < afterEnd else { return .fallback }
+                            if subKey == "message" && u[idx] == 0x22 {
+                                guard let s = scanJsonString(text, u, &idx, afterEnd) else { return .fallback }
+                                nestedErrorMsg = s
+                            } else {
+                                guard skipJsonValue(u, &idx, afterEnd) else { return .fallback }
+                            }
+                            skipJsonWS(u, &idx, afterEnd)
+                            guard idx < afterEnd else { return .fallback }
+                            if u[idx] == 0x2C /* , */ {
+                                idx = u.index(after: idx)
+                                continue
+                            } else if u[idx] == 0x7D /* } */ {
+                                idx = u.index(after: idx)
+                                break
+                            } else {
+                                return .fallback
+                            }
+                        }
+                    }
+                } else if vb == 0x22 /* " */ {
+                    guard let s = scanJsonString(text, u, &idx, afterEnd) else { return .fallback }
+                    topError = s
+                } else {
+                    guard skipJsonValue(u, &idx, afterEnd) else { return .fallback }
+                }
+            } else if key == "message" && u[idx] == 0x22 {
+                guard let s = scanJsonString(text, u, &idx, afterEnd) else { return .fallback }
+                topMessage = s
+            } else if key == "detail" && u[idx] == 0x22 {
+                guard let s = scanJsonString(text, u, &idx, afterEnd) else { return .fallback }
+                topDetail = s
+            } else if key == "error_description" && u[idx] == 0x22 {
+                guard let s = scanJsonString(text, u, &idx, afterEnd) else { return .fallback }
+                topErrorDesc = s
+            } else {
+                guard skipJsonValue(u, &idx, afterEnd) else { return .fallback }
+            }
+
+            skipJsonWS(u, &idx, afterEnd)
+            guard idx < afterEnd else { return .fallback }
+            if u[idx] == 0x2C /* , */ {
+                idx = u.index(after: idx)
+                continue
+            } else if u[idx] == 0x7D /* } */ {
+                idx = u.index(after: idx)
+                break
+            } else {
+                return .fallback
+            }
+        }
+        guard idx == afterEnd else { return .fallback }
+
+        for candidate in [nestedErrorMsg, topError, topMessage, topDetail, topErrorDesc] {
+            if let raw = candidate {
+                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { return .matched(clean) }
+            }
+        }
+        return .noMessage
+    }
+
+    static func extractJsonErrorMessage(_ text: String) -> String? {
+        let u = text.utf8
+        guard let start = u.firstIndex(of: 0x7B),
+              let end = u.lastIndex(of: 0x7D),
+              end > start else { return nil }
+        switch fastExtractJsonErrorMessage(text, start: start, end: end) {
+        case .matched(let clean):
+            return clean
+        case .noMessage:
+            break
+        case .fallback:
+            let slice = String(text[start...end])
+            if let data = slice.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let errDict = obj["error"] as? [String: Any], let msg = errDict["message"] as? String {
                     let clean = msg.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !clean.isEmpty { return clean }
                 }
+                for key in ["error", "message", "detail", "error_description"] {
+                    if let msg = obj[key] as? String {
+                        let clean = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !clean.isEmpty { return clean }
+                    }
+                }
             }
+            if let rawMsg = matchJsonMessageFallback(in: slice) {
+                let unescaped = rawMsg.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                if unescaped.count >= 4 { return unescaped }
+            }
+            return nil
         }
+        let slice = String(text[start...end])
         if let rawMsg = matchJsonMessageFallback(in: slice) {
             let unescaped = rawMsg.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             if unescaped.count >= 4 { return unescaped }

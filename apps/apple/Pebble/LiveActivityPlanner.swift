@@ -14,17 +14,72 @@ enum LiveActivityReuseDecision: Equatable { case startNew; case reuseExisting; c
 enum LiveActivityStatePlanner {
     static let unifiedActivityKey = "bots"; static let maxDisplayBots = 4; static let idleDismissDelaySeconds: TimeInterval = 120; static let updateCoalesceNanoseconds: UInt64 = 150_000_000
     static func aggregateActive(_ inputs: [LiveActivityBotSnapshot], now: Double) -> LiveActivitySessionSnapshot? {
-        guard !inputs.isEmpty else { return nil }
-        let sorted = inputs.sorted { lhs, rhs in
-            let lhsApproval = lhs.phase == "approval"; let rhsApproval = rhs.phase == "approval"; if lhsApproval != rhsApproval { return lhsApproval }; if lhs.startedAt != rhs.startedAt { return lhs.startedAt < rhs.startedAt }; return lhs.botId < rhs.botId
+        let total = inputs.count
+        guard total > 0 else { return nil }
+        @inline(__always)
+        func comesBefore(_ lhs: LiveActivityBotSnapshot, _ rhs: LiveActivityBotSnapshot) -> Bool {
+            let lhsApproval = lhs.phase == "approval"
+            let rhsApproval = rhs.phase == "approval"
+            if lhsApproval != rhsApproval { return lhsApproval }
+            if lhs.startedAt != rhs.startedAt { return lhs.startedAt < rhs.startedAt }
+            return lhs.botId < rhs.botId
         }
-        let total = sorted.count
-        let displayed = Array(sorted.prefix(maxDisplayBots)).map { item -> LiveActivityBotSnapshot in
-            var copy = item; if total > 1 { copy.recentTools = [] }; return copy
+        var topIndices: [Int] = []
+        topIndices.reserveCapacity(min(total, maxDisplayBots))
+        var anyApproval = false
+        var hasPositiveStart = false
+        var earliestStarted = Double.greatestFiniteMagnitude
+        var totalSteps = 0
+        for idx in inputs.indices {
+            let item = inputs[idx]
+            if item.phase == "approval" { anyApproval = true }
+            if item.startedAt > 0 {
+                if !hasPositiveStart || item.startedAt < earliestStarted {
+                    earliestStarted = item.startedAt
+                    hasPositiveStart = true
+                }
+            }
+            totalSteps += item.stepCount
+            if topIndices.count == maxDisplayBots && !comesBefore(item, inputs[topIndices[maxDisplayBots - 1]]) {
+                continue
+            }
+            var insertAt = topIndices.count
+            while insertAt > 0 && comesBefore(item, inputs[topIndices[insertAt - 1]]) {
+                insertAt -= 1
+            }
+            if topIndices.count < maxDisplayBots {
+                topIndices.insert(idx, at: insertAt)
+            } else {
+                topIndices.removeLast()
+                topIndices.insert(idx, at: insertAt)
+            }
         }
-        let primary = displayed[0]; let anyApproval = sorted.contains { $0.phase == "approval" }; let earliestStarted = sorted.map(\.startedAt).filter { $0 > 0 }.min() ?? now; let totalSteps = sorted.reduce(0) { $0 + $1.stepCount }; let aggPhase = anyApproval ? "approval" : "running"
-    let aggSummary: String?; let aggActiveTasks: Int?; let aggQueued: Int?; let aggRecentTools: [String]?
-        if total == 1 { aggSummary = primary.summary; aggActiveTasks = primary.activeTaskCount > 0 ? primary.activeTaskCount : nil; aggQueued = primary.queuedCount > 0 ? primary.queuedCount : nil; aggRecentTools = primary.recentTools.isEmpty ? nil : primary.recentTools } else { aggSummary = anyApproval ? primary.summary : nil; aggActiveTasks = nil; aggQueued = nil; aggRecentTools = nil }; return LiveActivitySessionSnapshot(phase: aggPhase, statusText: primary.statusText, stepCount: totalSteps, startedAt: earliestStarted, summary: aggSummary, activeTaskCount: aggActiveTasks, queuedCount: aggQueued, recentTools: aggRecentTools, botId: primary.botId, botName: primary.botName, botAvatar: primary.botAvatar, botColor: primary.botColor, bots: displayed, totalActiveBots: total)
+        var displayed: [LiveActivityBotSnapshot] = []
+        displayed.reserveCapacity(topIndices.count)
+        for idx in topIndices {
+            var copy = inputs[idx]
+            if total > 1 { copy.recentTools = [] }
+            displayed.append(copy)
+        }
+        let primary = displayed[0]
+        let resolvedEarliest = hasPositiveStart ? earliestStarted : now
+        let aggPhase = anyApproval ? "approval" : "running"
+        let aggSummary: String?
+        let aggActiveTasks: Int?
+        let aggQueued: Int?
+        let aggRecentTools: [String]?
+        if total == 1 {
+            aggSummary = primary.summary
+            aggActiveTasks = primary.activeTaskCount > 0 ? primary.activeTaskCount : nil
+            aggQueued = primary.queuedCount > 0 ? primary.queuedCount : nil
+            aggRecentTools = primary.recentTools.isEmpty ? nil : primary.recentTools
+        } else {
+            aggSummary = anyApproval ? primary.summary : nil
+            aggActiveTasks = nil
+            aggQueued = nil
+            aggRecentTools = nil
+        }
+        return LiveActivitySessionSnapshot(phase: aggPhase, statusText: primary.statusText, stepCount: totalSteps, startedAt: resolvedEarliest, summary: aggSummary, activeTaskCount: aggActiveTasks, queuedCount: aggQueued, recentTools: aggRecentTools, botId: primary.botId, botName: primary.botName, botAvatar: primary.botAvatar, botColor: primary.botColor, bots: displayed, totalActiveBots: total)
     }
     static func completedSnapshot(lastBot: LiveActivityBotSnapshot, completedStatusText: String, latestSummary: String?, fallbackSummary: String = "Task completed") -> LiveActivitySessionSnapshot {
         let cleaned = (latestSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

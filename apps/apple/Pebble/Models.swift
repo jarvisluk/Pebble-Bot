@@ -1043,7 +1043,26 @@ struct IntranetForwardMutationResponse: Decodable, Equatable { var forward: Intr
 struct IntranetDeleteForwardResponse: Decodable, Equatable { var deleted: Bool? = nil; var forwards: [IntranetForwardView]? = nil }
 struct IntranetHiddenPortsResponse: Decodable, Equatable { var ok: Bool? = nil; var hiddenPorts: [Int]? = nil }
 struct ParsedLoopbackLink: Equatable, Hashable { var port: Int; var path: String; var url: String }
-func parseLoopbackHttpLink(_ rawHref: String) -> ParsedLoopbackLink? {
+@inline(__always)
+private func isLoopbackASCIIWhitespace(_ b: UInt8) -> Bool {
+    b == 0x20 || (b >= 0x09 && b <= 0x0D)
+}
+
+@inline(__always)
+private func isLoopbackSafeURLByte(_ b: UInt8) -> Bool {
+    // Printable ASCII excluding characters that URL(string:)/URLComponents reject or re-encode.
+    guard b > 0x20 && b < 0x7F else { return false }
+    switch b {
+    case 0x22 /* " */, 0x25 /* % */, 0x3C /* < */, 0x3E /* > */,
+         0x5C /* \ */, 0x5E /* ^ */, 0x60 /* ` */,
+         0x7B /* { */, 0x7C /* | */, 0x7D /* } */:
+        return false
+    default:
+        return true
+    }
+}
+
+private func parseLoopbackHttpLinkSlow(_ rawHref: String) -> ParsedLoopbackLink? {
     let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty,
           let url = URL(string: trimmed),
@@ -1051,6 +1070,178 @@ func parseLoopbackHttpLink(_ rawHref: String) -> ParsedLoopbackLink? {
     let scheme = (comps.scheme ?? "").lowercased(); guard scheme == "http" || scheme == "https" else { return nil }; let host = (comps.host ?? "").lowercased(); guard host == "localhost" || host == "127.0.0.1" || host == "::1" else { return nil }; guard let port = comps.port, (1...65535).contains(port) else { return nil }; var path = comps.percentEncodedPath.isEmpty ? "/" : comps.percentEncodedPath; if !path.hasPrefix("/") { path = "/" + path }; if let q = comps.percentEncodedQuery, !q.isEmpty { path += "?" + q }
     if let f = comps.percentEncodedFragment, !f.isEmpty { path += "#" + f }
     let httpPrefix = "http" + "://"; return ParsedLoopbackLink(port: port, path: path, url: "\(httpPrefix)localhost:\(port)\(path)")
+}
+
+func parseLoopbackHttpLink(_ rawHref: String) -> ParsedLoopbackLink? {
+    let u = rawHref.utf8
+    var start = u.startIndex
+    var end = u.endIndex
+    while start < end && isLoopbackASCIIWhitespace(u[start]) {
+        start = u.index(after: start)
+    }
+    while end > start {
+        let prev = u.index(before: end)
+        if isLoopbackASCIIWhitespace(u[prev]) {
+            end = prev
+        } else {
+            break
+        }
+    }
+    guard start < end else { return nil }
+    if u[start] >= 0x80 || u[u.index(before: end)] >= 0x80 {
+        return parseLoopbackHttpLinkSlow(rawHref)
+    }
+
+    // Match "http://" or "https://" case-insensitively.
+    @inline(__always)
+    func lower(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b }
+
+    var idx = start
+    guard idx < end && lower(u[idx]) == 0x68 /* h */ else { return nil }; idx = u.index(after: idx)
+    guard idx < end && lower(u[idx]) == 0x74 /* t */ else { return nil }; idx = u.index(after: idx)
+    guard idx < end && lower(u[idx]) == 0x74 /* t */ else { return nil }; idx = u.index(after: idx)
+    guard idx < end && lower(u[idx]) == 0x70 /* p */ else { return nil }; idx = u.index(after: idx)
+    if idx < end && lower(u[idx]) == 0x73 /* s */ { idx = u.index(after: idx) }
+    guard idx < end && u[idx] == 0x3A /* : */ else { return nil }; idx = u.index(after: idx)
+    guard idx < end && u[idx] == 0x2F /* / */ else { return nil }; idx = u.index(after: idx)
+    guard idx < end && u[idx] == 0x2F /* / */ else { return nil }; idx = u.index(after: idx)
+
+    let hostStart = idx
+    var hostMatched = false
+    if hostStart < end {
+        let b0 = lower(u[hostStart])
+        if b0 == 0x6C /* l */ {
+            // "localhost" (9 bytes)
+            let target: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (0x6C, 0x6F, 0x63, 0x61, 0x6C, 0x68, 0x6F, 0x73, 0x74)
+            var p = hostStart
+            if p < end && lower(u[p]) == target.0 { p = u.index(after: p)
+            if p < end && lower(u[p]) == target.1 { p = u.index(after: p)
+            if p < end && lower(u[p]) == target.2 { p = u.index(after: p)
+            if p < end && lower(u[p]) == target.3 { p = u.index(after: p)
+            if p < end && lower(u[p]) == target.4 { p = u.index(after: p)
+            if p < end && lower(u[p]) == target.5 { p = u.index(after: p)
+            if p < end && lower(u[p]) == target.6 { p = u.index(after: p)
+            if p < end && lower(u[p]) == target.7 { p = u.index(after: p)
+            if p < end && lower(u[p]) == target.8 { p = u.index(after: p); idx = p; hostMatched = true } } } } } } } } }
+        } else if b0 == 0x31 /* 1 */ {
+            // "127.0.0.1" (9 bytes)
+            var p = hostStart
+            if p < end && u[p] == 0x31 { p = u.index(after: p)
+            if p < end && u[p] == 0x32 { p = u.index(after: p)
+            if p < end && u[p] == 0x37 { p = u.index(after: p)
+            if p < end && u[p] == 0x2E { p = u.index(after: p)
+            if p < end && u[p] == 0x30 { p = u.index(after: p)
+            if p < end && u[p] == 0x2E { p = u.index(after: p)
+            if p < end && u[p] == 0x30 { p = u.index(after: p)
+            if p < end && u[p] == 0x2E { p = u.index(after: p)
+            if p < end && u[p] == 0x31 { p = u.index(after: p); idx = p; hostMatched = true } } } } } } } } }
+        } else if b0 == 0x5B /* [ */ {
+            // "[::1]" (5 bytes)
+            var p = hostStart
+            if p < end && u[p] == 0x5B { p = u.index(after: p)
+            if p < end && u[p] == 0x3A { p = u.index(after: p)
+            if p < end && u[p] == 0x3A { p = u.index(after: p)
+            if p < end && u[p] == 0x31 { p = u.index(after: p)
+            if p < end && u[p] == 0x5D { p = u.index(after: p); idx = p; hostMatched = true } } } } }
+        }
+    }
+
+    if !hostMatched {
+        // Check if userinfo '@' exists before path/query/fragment; if not, definitely not loopback.
+        var scan = hostStart
+        while scan < end {
+            let b = u[scan]
+            if b == 0x40 /* @ */ { return parseLoopbackHttpLinkSlow(rawHref) }
+            if b == 0x2F || b == 0x3F || b == 0x23 { return nil }
+            scan = u.index(after: scan)
+        }
+        return nil
+    }
+
+    // Require ":<port>" immediately after loopback host.
+    guard idx < end && u[idx] == 0x3A /* : */ else { return nil }
+    idx = u.index(after: idx)
+    var port = 0
+    var digits = 0
+    while idx < end {
+        let b = u[idx]
+        if b >= 0x30 && b <= 0x39 {
+            port = port * 10 + Int(b - 0x30)
+            digits += 1
+            if digits > 5 || port > 65535 { return nil }
+            idx = u.index(after: idx)
+        } else {
+            break
+        }
+    }
+    guard digits > 0 && port >= 1 && port <= 65535 else { return nil }
+
+    // Validate remainder starts with end, '/', '?', or '#'.
+    let restStart = idx
+    if restStart < end {
+        let first = u[restStart]
+        if first != 0x2F && first != 0x3F && first != 0x23 {
+            if first == 0x40 /* @ */ { return parseLoopbackHttpLinkSlow(rawHref) }
+            return nil
+        }
+    }
+
+    // Scan remainder for safe ASCII URL bytes and locate '?' and '#'.
+    var qIdx: String.Index? = nil
+    var fIdx: String.Index? = nil
+    var scan = restStart
+    while scan < end {
+        let b = u[scan]
+        if !isLoopbackSafeURLByte(b) {
+            return parseLoopbackHttpLinkSlow(rawHref)
+        }
+        if b == 0x3F /* ? */ && qIdx == nil && fIdx == nil {
+            qIdx = scan
+        } else if b == 0x23 /* # */ {
+            if fIdx != nil { return parseLoopbackHttpLinkSlow(rawHref) }
+            fIdx = scan
+        }
+        scan = u.index(after: scan)
+    }
+
+    let pathEnd = qIdx ?? fIdx ?? end
+    let hasEmptyQuery: Bool = {
+        guard let q = qIdx else { return false }
+        let qStart = u.index(after: q)
+        let qEnd = fIdx ?? end
+        return qStart == qEnd
+    }()
+    let hasEmptyFrag: Bool = {
+        guard let f = fIdx else { return false }
+        return u.index(after: f) == end
+    }()
+
+    let path: String
+    if restStart == end {
+        path = "/"
+    } else if u[restStart] == 0x2F && !hasEmptyQuery && !hasEmptyFrag {
+        path = String(rawHref[restStart..<end])
+    } else {
+        var built = ""
+        built.reserveCapacity(u.distance(from: restStart, to: end) + 1)
+        if restStart == pathEnd {
+            built.append("/")
+        } else {
+            if u[restStart] != 0x2F { built.append("/") }
+            built.append(contentsOf: rawHref[restStart..<pathEnd])
+        }
+        if let q = qIdx, !hasEmptyQuery {
+            let qEnd = fIdx ?? end
+            built.append(contentsOf: rawHref[q..<qEnd])
+        }
+        if let f = fIdx, !hasEmptyFrag {
+            built.append(contentsOf: rawHref[f..<end])
+        }
+        path = built
+    }
+
+    let httpPrefix = "http" + "://"
+    return ParsedLoopbackLink(port: port, path: path, url: "\(httpPrefix)localhost:\(port)\(path)")
 }
 
 struct QuotaBucket: Codable, Identifiable, Hashable {

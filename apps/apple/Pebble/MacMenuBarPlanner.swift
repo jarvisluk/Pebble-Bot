@@ -12,31 +12,134 @@ enum MacMenuBarPlanner {
         return fallback
     }
     static func build(bots: [BotStatus], unread: [String: Int], tools: [String: String], lastMessages: [String: ChatMessage], tasks: [String: [BotTask]], pinnedIds: [String], approvals: [PendingApproval], questions: [PendingQuestion], secrets: [PendingSecretRequest], takeovers: [TakeoverRequest], desktopTargets: [DesktopTarget], resolveDesktopName: (DesktopTarget) -> String, isSelfControlDesktop: (String) -> Bool, isConnected: Bool, connIsError: Bool, hostMode: String, hostLink: String, hostStatusState: String, hostDaemonError: String, failoverActive: Bool, canFailback: Bool, remoteFallbackName: String) -> MacMenuBarSnapshot {
-        let botNameById = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0.displayName) }); let botMetaById: [String: (avatar: String?, color: String?, index: Int)] = Dictionary(uniqueKeysWithValues: bots.enumerated().map { idx, bot in (bot.id, (bot.avatar, bot.color, idx)) }); var allAttentions: [MacMenuBarAttentionItem] = []
-        for to in takeovers {
-            let botId = (to.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedName: String = {
-                let raw = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !raw.isEmpty { return raw }; if let mapped = botNameById[botId], !mapped.isEmpty { return mapped }; return botId.isEmpty ? remoteFallbackName : botId
-            }()
-            let meta = botMetaById[botId]; let target = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines); allAttentions.append(MacMenuBarAttentionItem(id: "takeover:\(to.id)", botId: botId, botName: resolvedName, botAvatar: meta?.avatar, botColor: meta?.color, botIndex: meta?.index ?? -1, kind: .takeover, desktopTarget: target.isEmpty ? "local" : target, taskId: to.taskId, rippleId: nil, createdAt: to.createdAt ?? ""))
-        }
-        for ap in approvals { let name = (ap.botName ?? "").isEmpty ? (botNameById[ap.botId] ?? ap.botId) : ap.botName!; let meta = botMetaById[ap.botId]; allAttentions.append(MacMenuBarAttentionItem(id: "approval:\(ap.id)", botId: ap.botId, botName: name, botAvatar: meta?.avatar, botColor: meta?.color, botIndex: meta?.index ?? -1, kind: .approval, desktopTarget: nil, taskId: ap.taskId, rippleId: ap.rippleId, createdAt: ap.createdAt ?? "")) }; for q in questions { let name = (q.botName ?? "").isEmpty ? (botNameById[q.botId] ?? q.botId) : q.botName!; let meta = botMetaById[q.botId]; allAttentions.append(MacMenuBarAttentionItem(id: "question:\(q.id)", botId: q.botId, botName: name, botAvatar: meta?.avatar, botColor: meta?.color, botIndex: meta?.index ?? -1, kind: .question, desktopTarget: nil, taskId: q.taskId, rippleId: q.rippleId, createdAt: q.createdAt ?? "")) }
-        for sec in secrets { let name = (sec.botName ?? "").isEmpty ? (botNameById[sec.botId] ?? sec.botId) : sec.botName!; let meta = botMetaById[sec.botId]; allAttentions.append(MacMenuBarAttentionItem(id: "secret:\(sec.id)", botId: sec.botId, botName: name, botAvatar: meta?.avatar, botColor: meta?.color, botIndex: meta?.index ?? -1, kind: .secret, desktopTarget: nil, taskId: sec.taskId, rippleId: sec.rippleId, createdAt: sec.createdAt ?? "")) }; let attentionTotal = allAttentions.count; let displayedAttentions = Array(allAttentions.prefix(maxAttentionItems)); let pinnedOrder = Dictionary(uniqueKeysWithValues: pinnedIds.enumerated().map { ($0.element, $0.offset) }); let botEntries: [(index: Int, item: MacMenuBarBotItem, lastTime: String, pinRank: Int)] = bots.enumerated().map { idx, bot in let cloneActive = LiveActivityCloneTracker.activeCloneCount(in: tasks[bot.id] ?? []) > 0; let busy = bot.isBusy || cloneActive; let unreadCount = max(0, unread[bot.id] ?? 0); let pinRank = pinnedOrder[bot.id] ?? Int.max; let lastTime = lastMessages[bot.id]?.createdAt ?? bot.session?.lastCacheTouchAt ?? ""; let tool = (tools[bot.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return (idx, MacMenuBarBotItem( id: bot.id, name: bot.displayName, avatar: bot.avatar, color: bot.color, botIndex: idx, isBusy: busy, unreadCount: unreadCount, isPinned: pinRank != Int.max, activeTool: tool ), lastTime, pinRank) }
-        let sortedBots = botEntries.sorted { a, b in
-            if a.item.isBusy != b.item.isBusy { return a.item.isBusy }; let aUnread = a.item.unreadCount > 0; let bUnread = b.item.unreadCount > 0; if aUnread != bUnread { return aUnread }; if a.pinRank != b.pinRank { return a.pinRank < b.pinRank }; if a.lastTime != b.lastTime { return a.lastTime > b.lastTime }; return a.index < b.index
-        }
-        let displayedBots = Array(sortedBots.prefix(maxBotItems).map(\.item)); let hasBusyBots = displayedBots.contains(where: \.isBusy)
-        let takeoverTargets = Set(takeovers.compactMap { to -> String? in
-            let t = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? "local" : t
-        })
-        let mappedDesktops: [MacMenuBarDesktopItem] = desktopTargets
-            .map { tr in MacMenuBarDesktopItem(id: tr.id, name: resolveDesktopName(tr), hasTakeover: takeoverTargets.contains(tr.id), isSelfControl: isSelfControlDesktop(tr.id)) }
-            .sorted { a, b in
-                if a.hasTakeover != b.hasTakeover { return a.hasTakeover }; if a.isSelfControl != b.isSelfControl { return !a.isSelfControl }; return false
+        let attentionTotal = takeovers.count + approvals.count + questions.count + secrets.count
+        var displayedAttentions: [MacMenuBarAttentionItem] = []
+        if attentionTotal > 0 {
+            var botIndexById: [String: Int] = [:]
+            botIndexById.reserveCapacity(bots.count)
+            for idx in bots.indices { botIndexById[bots[idx].id] = idx }
+            displayedAttentions.reserveCapacity(min(attentionTotal, maxAttentionItems))
+            for to in takeovers where displayedAttentions.count < maxAttentionItems {
+                let botId = (to.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let botIdx = botIndexById[botId]
+                let bot = botIdx.map { bots[$0] }
+                let rawName = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedName: String = !rawName.isEmpty ? rawName : ((bot?.displayName.isEmpty == false ? bot!.displayName : nil) ?? (botId.isEmpty ? remoteFallbackName : botId))
+                let target = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                displayedAttentions.append(MacMenuBarAttentionItem(id: "takeover:\(to.id)", botId: botId, botName: resolvedName, botAvatar: bot?.avatar, botColor: bot?.color, botIndex: botIdx ?? -1, kind: .takeover, desktopTarget: target.isEmpty ? "local" : target, taskId: to.taskId, rippleId: nil, createdAt: to.createdAt ?? ""))
             }
+            for ap in approvals where displayedAttentions.count < maxAttentionItems {
+                let botIdx = botIndexById[ap.botId]
+                let bot = botIdx.map { bots[$0] }
+                let name = (ap.botName ?? "").isEmpty ? (bot?.displayName ?? ap.botId) : ap.botName!
+                displayedAttentions.append(MacMenuBarAttentionItem(id: "approval:\(ap.id)", botId: ap.botId, botName: name, botAvatar: bot?.avatar, botColor: bot?.color, botIndex: botIdx ?? -1, kind: .approval, desktopTarget: nil, taskId: ap.taskId, rippleId: ap.rippleId, createdAt: ap.createdAt ?? ""))
+            }
+            for q in questions where displayedAttentions.count < maxAttentionItems {
+                let botIdx = botIndexById[q.botId]
+                let bot = botIdx.map { bots[$0] }
+                let name = (q.botName ?? "").isEmpty ? (bot?.displayName ?? q.botId) : q.botName!
+                displayedAttentions.append(MacMenuBarAttentionItem(id: "question:\(q.id)", botId: q.botId, botName: name, botAvatar: bot?.avatar, botColor: bot?.color, botIndex: botIdx ?? -1, kind: .question, desktopTarget: nil, taskId: q.taskId, rippleId: q.rippleId, createdAt: q.createdAt ?? ""))
+            }
+            for sec in secrets where displayedAttentions.count < maxAttentionItems {
+                let botIdx = botIndexById[sec.botId]
+                let bot = botIdx.map { bots[$0] }
+                let name = (sec.botName ?? "").isEmpty ? (bot?.displayName ?? sec.botId) : sec.botName!
+                displayedAttentions.append(MacMenuBarAttentionItem(id: "secret:\(sec.id)", botId: sec.botId, botName: name, botAvatar: bot?.avatar, botColor: bot?.color, botIndex: botIdx ?? -1, kind: .secret, desktopTarget: nil, taskId: sec.taskId, rippleId: sec.rippleId, createdAt: sec.createdAt ?? ""))
+            }
+        }
+
+        var pinnedOrder: [String: Int] = [:]
+        if !pinnedIds.isEmpty {
+            pinnedOrder.reserveCapacity(pinnedIds.count)
+            for idx in pinnedIds.indices { pinnedOrder[pinnedIds[idx]] = idx }
+        }
+
+        struct RankedBot {
+            var index: Int
+            var isBusy: Bool
+            var unreadCount: Int
+            var pinRank: Int
+            var lastTime: String
+        }
+        @inline(__always)
+        func comesBefore(_ a: RankedBot, _ b: RankedBot) -> Bool {
+            if a.isBusy != b.isBusy { return a.isBusy }
+            let aUnread = a.unreadCount > 0
+            let bUnread = b.unreadCount > 0
+            if aUnread != bUnread { return aUnread }
+            if a.pinRank != b.pinRank { return a.pinRank < b.pinRank }
+            if a.lastTime != b.lastTime { return a.lastTime > b.lastTime }
+            return a.index < b.index
+        }
+
+        var topBots: [RankedBot] = []
+        topBots.reserveCapacity(min(bots.count, maxBotItems))
+        for idx in bots.indices {
+            let bot = bots[idx]
+            let cloneActive: Bool
+            if bot.isBusy {
+                cloneActive = false
+            } else if let botTasks = tasks[bot.id], !botTasks.isEmpty {
+                cloneActive = botTasks.contains(where: LiveActivityCloneTracker.isActiveClone)
+            } else {
+                cloneActive = false
+            }
+            let busy = bot.isBusy || cloneActive
+            let unreadCount = max(0, unread[bot.id] ?? 0)
+            let pinRank = pinnedOrder.isEmpty ? Int.max : (pinnedOrder[bot.id] ?? Int.max)
+            let lastTime = lastMessages[bot.id]?.createdAt ?? bot.session?.lastCacheTouchAt ?? ""
+            let candidate = RankedBot(index: idx, isBusy: busy, unreadCount: unreadCount, pinRank: pinRank, lastTime: lastTime)
+            if topBots.count == maxBotItems && !comesBefore(candidate, topBots[maxBotItems - 1]) {
+                continue
+            }
+            var insertAt = topBots.count
+            while insertAt > 0 && comesBefore(candidate, topBots[insertAt - 1]) {
+                insertAt -= 1
+            }
+            if topBots.count < maxBotItems {
+                topBots.insert(candidate, at: insertAt)
+            } else {
+                topBots.removeLast()
+                topBots.insert(candidate, at: insertAt)
+            }
+        }
+
+        var displayedBots: [MacMenuBarBotItem] = []
+        displayedBots.reserveCapacity(topBots.count)
+        var hasBusyBots = false
+        for entry in topBots {
+            let bot = bots[entry.index]
+            if entry.isBusy { hasBusyBots = true }
+            let tool = (tools[bot.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            displayedBots.append(MacMenuBarBotItem(id: bot.id, name: bot.displayName, avatar: bot.avatar, color: bot.color, botIndex: entry.index, isBusy: entry.isBusy, unreadCount: entry.unreadCount, isPinned: entry.pinRank != Int.max, activeTool: tool))
+        }
+
+        var takeoverTargets: Set<String> = []
+        if !takeovers.isEmpty {
+            takeoverTargets.reserveCapacity(takeovers.count)
+            for to in takeovers {
+                let t = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                takeoverTargets.insert(t.isEmpty ? "local" : t)
+            }
+        }
+        var mappedDesktops: [MacMenuBarDesktopItem] = []
+        mappedDesktops.reserveCapacity(desktopTargets.count)
+        for tr in desktopTargets {
+            mappedDesktops.append(MacMenuBarDesktopItem(id: tr.id, name: resolveDesktopName(tr), hasTakeover: takeoverTargets.contains(tr.id), isSelfControl: isSelfControlDesktop(tr.id)))
+        }
+        if mappedDesktops.count > 1 {
+            mappedDesktops.sort { a, b in
+                if a.hasTakeover != b.hasTakeover { return a.hasTakeover }
+                if a.isSelfControl != b.isSelfControl { return !a.isSelfControl }
+                return false
+            }
+        }
         let hostLabel = hostDisplayName(link: hostLink, fallback: remoteFallbackName)
         let hostBanner: MacMenuBarHostBanner = {
-            if failoverActive && canFailback { return .localFailover(hostLabel: hostLabel) }; let isOffline = hostMode == "remote" && !isConnected && (connIsError || hostStatusState == "error" || !hostDaemonError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty); if isOffline { return .remoteOffline(hostLabel: hostLabel) }; return .none
+            if failoverActive && canFailback { return .localFailover(hostLabel: hostLabel) }
+            let isOffline = hostMode == "remote" && !isConnected && (connIsError || hostStatusState == "error" || !hostDaemonError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if isOffline { return .remoteOffline(hostLabel: hostLabel) }
+            return .none
         }()
         return MacMenuBarSnapshot(attentionCount: attentionTotal, hostBanner: hostBanner, attentions: displayedAttentions, bots: displayedBots, hasBusyBots: hasBusyBots, desktopTargets: mappedDesktops)
     }

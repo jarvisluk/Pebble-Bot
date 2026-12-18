@@ -64,72 +64,273 @@ private final class InlineCacheKey: NSObject {
     }
 }
 private let inlineCache: NSCache<InlineCacheKey, InlineAttrBox> = { let c = NSCache<InlineCacheKey, InlineAttrBox>(); c.countLimit = 4096; return c }()
-private let safeInlineTags = Set(["sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark"])
 private let bareURLPrecedingChars: Set<Character> = Set("([:：，。、；！？（「『【《") // i18n:allow-cjk
-private let inlineEscapableChars: Set<Character> = Set("\\`*_{}[]()#+-.!|>~$")
 private let bareURLTrailingPunct: Set<Character> = Set(".,;:!?。，；：！？、）】」』》\"'") // i18n:allow-cjk
+
+private enum SafeInlineTagKind {
+    case sup, sub, u, s, del, b, strong, i, em, code, kbd, mark
+    var tagBytes: [UInt8] {
+        switch self {
+        case .sup: return [115, 117, 112]
+        case .sub: return [115, 117, 98]
+        case .u: return [117]
+        case .s: return [115]
+        case .del: return [100, 101, 108]
+        case .b: return [98]
+        case .strong: return [115, 116, 114, 111, 110, 103]
+        case .i: return [105]
+        case .em: return [101, 109]
+        case .code: return [99, 111, 100, 101]
+        case .kbd: return [107, 98, 100]
+        case .mark: return [109, 97, 114, 107]
+        }
+    }
+}
+
 extension MarkdownText {
     static func hasCachedInline(_ src: String, palette: Palette, colorTag: UInt8 = 1, mathBaseSize: CGFloat = AppFont.body) -> Bool {
         let key = InlineCacheKey(lang: L.lang, isDark: palette.dark, mathSize: Int(mathBaseSize.rounded()), colorTag: colorTag, colorDesc: "", src: src)
         return inlineCache.object(forKey: key) != nil
     }
-    private static func isWordChar(_ ch: Character?) -> Bool { guard let ch else { return false }; return ch.isLetter || ch.isNumber || ch == "_" }
-    private static func isASCIILetter(_ ch: Character) -> Bool { guard let v = ch.asciiValue else { return false }; return (v >= 65 && v <= 90) || (v >= 97 && v <= 122) }
-    private static func asciiLower(_ ch: Character) -> UInt8? { guard let v = ch.asciiValue else { return nil }; if v >= 65 && v <= 90 { return v + 32 }; return v }
-    private static func isBrTag(_ chars: [Character], start: Int, gtIdx: Int) -> Bool {
-        guard gtIdx >= start + 3 else { return false }
-        guard asciiLower(chars[start + 1]) == 98 /* b */, asciiLower(chars[start + 2]) == 114 /* r */ else { return false }
-        var p = start + 3
-        while p < gtIdx && chars[p].isWhitespace { p += 1 }
-        if p < gtIdx && chars[p] == "/" { p += 1 }
+    @inline(__always) private static func isASCIILetterByte(_ b: UInt8) -> Bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+    @inline(__always) private static func asciiLowerByte(_ b: UInt8) -> UInt8 { (b >= 65 && b <= 90) ? (b &+ 32) : b }
+    @inline(__always) private static func isASCIIWSByte(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C }
+    @inline(__always) private static func isASCIIWordByte(_ b: UInt8) -> Bool {
+        (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+    }
+    @inline(__always) private static func isInlineEscapableASCII(_ b: UInt8) -> Bool {
+        // \`*_{}[]()#+-.!|>~$
+        switch b {
+        case 92, 96, 42, 95, 123, 125, 91, 93, 40, 41, 35, 43, 45, 46, 33, 124, 62, 126, 36:
+            return true
+        default:
+            return false
+        }
+    }
+    @inline(__always) private static func isWhitespaceAt(_ src: String, _ u: String.UTF8View, _ idx: String.Index) -> Bool {
+        let b = u[idx]
+        if b < 0x80 { return isASCIIWSByte(b) }
+        return src[idx].isWhitespace
+    }
+    @inline(__always) private static func isWhitespaceBefore(_ src: String, _ u: String.UTF8View, _ idx: String.Index) -> Bool {
+        guard idx > u.startIndex else { return false }
+        let prev = u.index(before: idx)
+        let b = u[prev]
+        if b < 0x80 { return isASCIIWSByte(b) }
+        return src[src.index(before: idx)].isWhitespace
+    }
+    @inline(__always) private static func isWordCharAt(_ src: String, _ u: String.UTF8View, _ idx: String.Index) -> Bool {
+        guard idx < u.endIndex else { return false }
+        let b = u[idx]
+        if b < 0x80 { return isASCIIWordByte(b) }
+        let ch = src[idx]
+        return ch.isLetter || ch.isNumber
+    }
+    @inline(__always) private static func isWordCharBefore(_ src: String, _ u: String.UTF8View, _ idx: String.Index) -> Bool {
+        guard idx > u.startIndex else { return false }
+        let prev = u.index(before: idx)
+        let b = u[prev]
+        if b < 0x80 { return isASCIIWordByte(b) }
+        let ch = src[src.index(before: idx)]
+        return ch.isLetter || ch.isNumber
+    }
+    @inline(__always) private static func isNumberAt(_ src: String, _ u: String.UTF8View, _ idx: String.Index) -> Bool {
+        guard idx < u.endIndex else { return false }
+        let b = u[idx]
+        if b < 0x80 { return b >= 48 && b <= 57 }
+        return src[idx].isNumber
+    }
+    @inline(__always) private static func isBareURLPreceding(_ src: String, _ u: String.UTF8View, before idx: String.Index) -> Bool {
+        if idx == u.startIndex { return true }
+        let prev = u.index(before: idx)
+        let b = u[prev]
+        if b < 0x80 {
+            return isASCIIWSByte(b) || b == 0x28 /* ( */ || b == 0x5B /* [ */ || b == 0x3A /* : */
+        }
+        let ch = src[src.index(before: idx)]
+        return ch.isWhitespace || bareURLPrecedingChars.contains(ch)
+    }
+    @inline(__always) private static func asciiLower(_ ch: Character) -> UInt8? { guard let v = ch.asciiValue else { return nil }; if v >= 65 && v <= 90 { return v + 32 }; return v }
+    private static func isBrTagUTF8(_ src: String, _ u: String.UTF8View, start: String.Index, gtIdx: String.Index) -> Bool {
+        let i1 = u.index(after: start)
+        guard i1 < gtIdx, asciiLowerByte(u[i1]) == 98 /* b */ else { return false }
+        let i2 = u.index(after: i1)
+        guard i2 < gtIdx, asciiLowerByte(u[i2]) == 114 /* r */ else { return false }
+        var p = u.index(after: i2)
+        while p < gtIdx {
+            let b = u[p]
+            if b < 0x80 {
+                if isASCIIWSByte(b) { p = u.index(after: p); continue }
+                break
+            } else if src[p].isWhitespace {
+                p = src.index(after: p); continue
+            } else {
+                break
+            }
+        }
+        if p < gtIdx && u[p] == 0x2F /* / */ { p = u.index(after: p) }
         return p == gtIdx
     }
-    private static func matchASCIIPrefixLower(_ chars: [Character], from start: Int, limit: Int, bytes: [UInt8]) -> Bool {
-        guard start + bytes.count <= limit else { return false }
-        for k in 0..<bytes.count {
-            if asciiLower(chars[start + k]) != bytes[k] { return false }
+    private static func matchASCIIPrefixLowerUTF8(_ u: String.UTF8View, from start: String.Index, limit: String.Index, bytes: [UInt8]) -> Bool {
+        var p = start
+        for target in bytes {
+            guard p < limit, asciiLowerByte(u[p]) == target else { return false }
+            p = u.index(after: p)
         }
         return true
     }
-    private static func extractAutolink(_ chars: [Character], start: Int, gtIdx: Int) -> String? {
-        let s = start + 1
+    private static let httpsPrefixBytes: [UInt8] = [104, 116, 116, 112, 115, 58, 47, 47]
+    private static let httpPrefixBytes: [UInt8] = [104, 116, 116, 112, 58, 47, 47]
+    private static let mailtoPrefixBytes: [UInt8] = [109, 97, 105, 108, 116, 111, 58]
+    private static let filePrefixBytes: [UInt8] = [102, 105, 108, 101, 58, 47, 47]
+    private static func extractAutolinkUTF8(_ src: String, _ u: String.UTF8View, start: String.Index, gtIdx: String.Index) -> String? {
+        let s = u.index(after: start)
         guard s < gtIdx else { return nil }
         let matchedPrefix =
-            matchASCIIPrefixLower(chars, from: s, limit: gtIdx, bytes: [104, 116, 116, 112, 115, 58, 47, 47]) || // https://
-            matchASCIIPrefixLower(chars, from: s, limit: gtIdx, bytes: [104, 116, 116, 112, 58, 47, 47]) || // http://
-            matchASCIIPrefixLower(chars, from: s, limit: gtIdx, bytes: [109, 97, 105, 108, 116, 111, 58]) || // mailto:
-            matchASCIIPrefixLower(chars, from: s, limit: gtIdx, bytes: [102, 105, 108, 101, 58, 47, 47]) // file://
+            matchASCIIPrefixLowerUTF8(u, from: s, limit: gtIdx, bytes: httpsPrefixBytes) ||
+            matchASCIIPrefixLowerUTF8(u, from: s, limit: gtIdx, bytes: httpPrefixBytes) ||
+            matchASCIIPrefixLowerUTF8(u, from: s, limit: gtIdx, bytes: mailtoPrefixBytes) ||
+            matchASCIIPrefixLowerUTF8(u, from: s, limit: gtIdx, bytes: filePrefixBytes)
         guard matchedPrefix else { return nil }
         var p = s
         while p < gtIdx {
-            if chars[p].isWhitespace { return nil }
-            p += 1
+            let b = u[p]
+            if b < 0x80 {
+                if isASCIIWSByte(b) { return nil }
+                p = u.index(after: p)
+            } else {
+                if src[p].isWhitespace { return nil }
+                p = src.index(after: p)
+            }
         }
-        return String(chars[s..<gtIdx])
+        return String(src[s..<gtIdx])
     }
-    private static func isNumericOnly(_ chars: [Character], start: Int, end: Int) -> Bool {
+    private static func classifySafeInlineTagUTF8(_ u: String.UTF8View, start: String.Index, end: String.Index) -> SafeInlineTagKind? {
+        let len = u.distance(from: start, to: end)
+        switch len {
+        case 1:
+            switch asciiLowerByte(u[start]) {
+            case 98: return .b
+            case 105: return .i
+            case 115: return .s
+            case 117: return .u
+            default: return nil
+            }
+        case 2:
+            if asciiLowerByte(u[start]) == 101 && asciiLowerByte(u[u.index(after: start)]) == 109 { return .em }
+            return nil
+        case 3:
+            let b0 = asciiLowerByte(u[start])
+            let i1 = u.index(after: start)
+            let b1 = asciiLowerByte(u[i1])
+            let b2 = asciiLowerByte(u[u.index(after: i1)])
+            if b0 == 115 && b1 == 117 {
+                if b2 == 112 { return .sup }
+                if b2 == 98 { return .sub }
+            } else if b0 == 100 && b1 == 101 && b2 == 108 {
+                return .del
+            } else if b0 == 107 && b1 == 98 && b2 == 100 {
+                return .kbd
+            }
+            return nil
+        case 4:
+            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: [99, 111, 100, 101]) { return .code }
+            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: [109, 97, 114, 107]) { return .mark }
+            return nil
+        case 6:
+            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: [115, 116, 114, 111, 110, 103]) { return .strong }
+            return nil
+        default:
+            return nil
+        }
+    }
+    private static func isNumericOnlyUTF8(_ u: String.UTF8View, start: String.Index, end: String.Index) -> Bool {
         guard start < end else { return false }
         var p = start
         var digitsBefore = 0
-        while p < end, let v = chars[p].asciiValue, v >= 48 && v <= 57 {
-            digitsBefore += 1
-            p += 1
+        while p < end {
+            let b = u[p]
+            if b >= 48 && b <= 57 { digitsBefore += 1; p = u.index(after: p) } else { break }
         }
         guard digitsBefore > 0 else { return false }
         if p == end { return true }
-        if chars[p] == "." || chars[p] == "," {
-            p += 1
+        let sep = u[p]
+        if sep == 0x2E /* . */ || sep == 0x2C /* , */ {
+            p = u.index(after: p)
             var digitsAfter = 0
-            while p < end, let v = chars[p].asciiValue, v >= 48 && v <= 57 {
-                digitsAfter += 1
-                p += 1
+            while p < end {
+                let b = u[p]
+                if b >= 48 && b <= 57 { digitsAfter += 1; p = u.index(after: p) } else { break }
             }
             return digitsAfter > 0 && p == end
         }
         return false
     }
-    private static func findClosingHTMLTag(_ chars: [Character], from start: Int, tagBytes: [UInt8]) -> (closeStart: Int, closeEnd: Int)? { let n = chars.count; let tagLen = tagBytes.count; var j = start; let limit = n - (tagLen + 3); while j <= limit { if chars[j] == "<", chars[j + 1] == "/", chars[j + 2 + tagLen] == ">" { var matched = true; for k in 0..<tagLen { if asciiLower(chars[j + 2 + k]) != tagBytes[k] { matched = false; break } }; if matched { return (j, j + tagLen + 3) } }; j += 1 }; return nil }
-    private static let hrefAttrBytes: [UInt8] = [104, 114, 101, 102] // "href"
+    private static func findClosingHTMLTagUTF8(_ u: String.UTF8View, from start: String.Index, tagBytes: [UInt8]) -> (closeStart: String.Index, closeEnd: String.Index)? {
+        let end = u.endIndex
+        let tagLen = tagBytes.count
+        var j = start
+        while j < end {
+            if u[j] == 0x3C /* < */ {
+                let slash = u.index(after: j)
+                if slash < end && u[slash] == 0x2F /* / */ {
+                    var p = u.index(after: slash)
+                    var k = 0
+                    var matched = true
+                    while k < tagLen {
+                        if p >= end || asciiLowerByte(u[p]) != tagBytes[k] { matched = false; break }
+                        p = u.index(after: p)
+                        k += 1
+                    }
+                    if matched && p < end && u[p] == 0x3E /* > */ {
+                        return (j, u.index(after: p))
+                    }
+                }
+            }
+            j = u.index(after: j)
+        }
+        return nil
+    }
+    private static func extractSafeAnchorHrefUTF8(_ src: String, _ u: String.UTF8View, from start: String.Index, gtIdx: String.Index) -> String? {
+        var p = start
+        while p < gtIdx {
+            if asciiLowerByte(u[p]) == 104 /* h */ {
+                let p1 = u.index(after: p)
+                if p1 < gtIdx && asciiLowerByte(u[p1]) == 114 /* r */ {
+                    let p2 = u.index(after: p1)
+                    if p2 < gtIdx && asciiLowerByte(u[p2]) == 101 /* e */ {
+                        let p3 = u.index(after: p2)
+                        if p3 < gtIdx && asciiLowerByte(u[p3]) == 102 /* f */ {
+                            var q = u.index(after: p3)
+                            while q < gtIdx && isWhitespaceAt(src, u, q) { q = u[q] < 0x80 ? u.index(after: q) : src.index(after: q) }
+                            if q < gtIdx && u[q] == 0x3D /* = */ {
+                                q = u.index(after: q)
+                                while q < gtIdx && isWhitespaceAt(src, u, q) { q = u[q] < 0x80 ? u.index(after: q) : src.index(after: q) }
+                                if q < gtIdx && (u[q] == 0x22 /* " */ || u[q] == 0x27 /* ' */) {
+                                    let quote = u[q]
+                                    let valStart = u.index(after: q)
+                                    var valEnd = valStart
+                                    while valEnd < gtIdx && u[valEnd] != quote { valEnd = u.index(after: valEnd) }
+                                    if valEnd < gtIdx && valEnd > valStart {
+                                        var s = valStart
+                                        var e = valEnd
+                                        while s < e && isWhitespaceAt(src, u, s) { s = u[s] < 0x80 ? u.index(after: s) : src.index(after: s) }
+                                        while e > s && isWhitespaceBefore(src, u, e) {
+                                            let prev = u.index(before: e)
+                                            e = u[prev] < 0x80 ? prev : src.index(before: e)
+                                        }
+                                        return s < e ? String(src[s..<e]) : ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            p = u.index(after: p)
+        }
+        return nil
+    }
     static func extractSafeAnchorHref(in chars: [Character], from start: Int, gtIdx: Int) -> String? {
         var p = start
         while p + 5 < gtIdx {
@@ -162,16 +363,26 @@ extension MarkdownText {
         return nil
     }
     static func matchSafeAnchor(_ src: String) -> (href: String, inner: String, length: Int)? {
-        let chars = Array(src)
-        let n = chars.count
-        guard n >= 11, chars[0] == "<", asciiLower(chars[1]) == 97, chars[2].isWhitespace else { return nil }
-        var gtIdx: Int? = nil
-        var j = 3
-        while j < n { if chars[j] == ">" { gtIdx = j; break }; j += 1 }
+        let u = src.utf8
+        let end = u.endIndex
+        guard u.count >= 11 else { return nil }
+        let i0 = u.startIndex
+        guard u[i0] == 0x3C /* < */ else { return nil }
+        let i1 = u.index(after: i0)
+        guard asciiLowerByte(u[i1]) == 97 /* a */ else { return nil }
+        let i2 = u.index(after: i1)
+        guard isWhitespaceAt(src, u, i2) else { return nil }
+        let afterWs = u[i2] < 0x80 ? u.index(after: i2) : src.index(after: i2)
+        var gtIdx: String.Index? = nil
+        var j = afterWs
+        while j < end {
+            if u[j] == 0x3E /* > */ { gtIdx = j; break }
+            j = u.index(after: j)
+        }
         guard let gt = gtIdx,
-              let href = extractSafeAnchorHref(in: chars, from: 3, gtIdx: gt),
-              let (closeStart, closeEnd) = findClosingHTMLTag(chars, from: gt + 1, tagBytes: [97]) else { return nil }
-        return (href, String(chars[(gt + 1)..<closeStart]), closeEnd)
+              let href = extractSafeAnchorHrefUTF8(src, u, from: afterWs, gtIdx: gt),
+              let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gt), tagBytes: [97]) else { return nil }
+        return (href, String(src[u.index(after: gt)..<closeStart]), src.distance(from: src.startIndex, to: closeEnd))
     }
     private static func resolvedLinkURL(_ rawHref: String) -> URL? { switch WorkspaceLinkResolver.classifyHref(rawHref, allowMailto: true) { case .external: return WorkspaceLinkResolver.makeExternalURL(rawHref); case .file: return WorkspaceLinkResolver.makeInternalFileURL(rawHref); case .unsafe: return nil } }
     private static func hasNoInlineSyntax(_ src: String) -> Bool {
@@ -224,136 +435,516 @@ extension MarkdownText {
             if let cacheKey { inlineCache.setObject(InlineAttrBox(plain), forKey: cacheKey) }
             return plain
         }
-        let chars = Array(src); let n = chars.count; var i = 0; var plainBuf = ""; var plainRunStart = -1
-        // Bitmask of delimiter kinds already proven to have no closing match in the remainder of `chars`:
+        let u = src.utf8
+        let end = u.endIndex
+        var i = u.startIndex
+        var plainBuf = ""
+        var plainRunStart: String.Index? = nil
+        // Bitmask of delimiter kinds already proven to have no closing match in the remainder of `src`:
         // bit 0: ***, bit 1: ___, bit 2: **, bit 3: __, bit 4: ~~, bit 5: *, bit 6: _, bit 7: single `
         var exhaustedDelims: UInt8 = 0
         // Index up to which no closing ']' exists on the current line (avoids O(N^2) rescan on unclosed '[' runs).
-        var noCloseBracketBefore = -1
-        func commitPlainRun(upTo limit: Int) {
-            if plainRunStart >= 0 {
-                if limit > plainRunStart {
-                    plainBuf.append(contentsOf: chars[plainRunStart..<limit])
+        var noCloseBracketBefore: String.Index? = nil
+        @inline(__always)
+        func commitPlainRun(upTo limit: String.Index) {
+            if let start = plainRunStart {
+                if limit > start {
+                    plainBuf.append(contentsOf: src[start..<limit])
                 }
-                plainRunStart = -1
+                plainRunStart = nil
             }
         }
-        func flushPlain(upTo limit: Int? = nil) {
-            if let limit { commitPlainRun(upTo: limit) } else { commitPlainRun(upTo: i) }
-            if !plainBuf.isEmpty { var a = AttributedString(plainBuf); a.foregroundColor = baseColor; result.append(a); plainBuf.removeAll(keepingCapacity: true) }
+        @inline(__always)
+        func flushPlain(upTo limit: String.Index? = nil) {
+            commitPlainRun(upTo: limit ?? i)
+            if !plainBuf.isEmpty {
+                var a = AttributedString(plainBuf)
+                a.foregroundColor = baseColor
+                result.append(a)
+                plainBuf.removeAll(keepingCapacity: true)
+            }
         }
-        func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) { var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache); for run in inner.runs { if bold { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.stronglyEmphasized) }; if italic { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.emphasized) }; if strike { inner[run.range].strikethroughStyle = .single; inner[run.range].foregroundColor = palette.text2 }; if underline { inner[run.range].underlineStyle = .single } }; result.append(inner) }
-        while i < n {
-            let ch = chars[i]
-            if ch == "\\", i + 1 < n, inlineEscapableChars.contains(chars[i + 1]) { commitPlainRun(upTo: i); plainBuf.append(chars[i + 1]); i += 2; continue }
-            if ch == "`" { var ticks = 0; while i + ticks < n, chars[i + ticks] == "`" { ticks += 1 }; if ticks == 1 && (exhaustedDelims & 128) != 0 { if plainRunStart < 0 { plainRunStart = i }; i += 1; continue }; if let end = findCharRun(chars, from: i + ticks, char: "`", count: ticks) { flushPlain(); var content = String(chars[(i + ticks)..<end]); if ticks >= 2, content.hasPrefix(" "), content.hasSuffix(" "), !content.trimmingCharacters(in: .whitespaces).isEmpty { content = String(content.dropFirst().dropLast()) }; var codeAttr = AttributedString(content); codeAttr.font = AppFont.font(.secondary, design: .monospaced); codeAttr.inlinePresentationIntent = .code; codeAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06); codeAttr.foregroundColor = baseColor; result.append(codeAttr); i = end + ticks; continue } else if ticks == 1 { exhaustedDelims |= 128 } }
-            if ch == "<", i + 1 < n, isASCIILetter(chars[i + 1]) {
-                let searchLimit = min(n, i + 512); var gtIdx: Int? = nil
-                var j = i + 2
-                while j < searchLimit { if chars[j] == ">" { gtIdx = j; break }; j += 1 }
-                if let gtIdx {
-                    if isBrTag(chars, start: i, gtIdx: gtIdx) { commitPlainRun(upTo: i); plainBuf.append("\n"); i = gtIdx + 1; continue }
-                    if let urlStr = extractAutolink(chars, start: i, gtIdx: gtIdx), let url = resolvedLinkURL(urlStr) { flushPlain(); var linkAttr = AttributedString(urlStr); linkAttr.link = url; linkAttr.foregroundColor = palette.accent; linkAttr.underlineStyle = .single; result.append(linkAttr); i = gtIdx + 1; continue }
-                    var tagEnd = i + 1
-                    while tagEnd < gtIdx, isASCIILetter(chars[tagEnd]) { tagEnd += 1 }
-                    let tagName = String(chars[(i + 1)..<tagEnd]).lowercased()
-                    if tagName == "a", tagEnd < gtIdx, chars[tagEnd].isWhitespace,
-                       let (closeStart, closeEnd) = findClosingHTMLTag(chars, from: gtIdx + 1, tagBytes: [97]),
-                       let anchorHref = extractSafeAnchorHref(in: chars, from: tagEnd + 1, gtIdx: gtIdx) { let anchorInner = String(chars[(gtIdx + 1)..<closeStart]); flushPlain(); if let url = resolvedLinkURL(anchorHref) { var linkAttr = buildInlineAttributed(anchorInner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache); for run in linkAttr.runs { linkAttr[run.range].link = url; linkAttr[run.range].foregroundColor = palette.accent; linkAttr[run.range].underlineStyle = .single }; result.append(linkAttr) } else { result.append(buildInlineAttributed(anchorInner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)) }; i = closeEnd; continue } else if tagEnd == gtIdx, safeInlineTags.contains(tagName),
-                              let (closeStart, closeEnd) = findClosingHTMLTag(chars, from: gtIdx + 1, tagBytes: Array(tagName.utf8)) {
-                        let inner = String(chars[(gtIdx + 1)..<closeStart])
-                        flushPlain()
-                        switch tagName {
-                        case "code", "kbd":
-                            var tagAttr = AttributedString(inner); tagAttr.font = AppFont.font(.secondary, design: .monospaced); tagAttr.inlinePresentationIntent = .code; tagAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06); tagAttr.foregroundColor = baseColor
-                            result.append(tagAttr)
-                        case "sup", "sub":
-                            var scriptAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache); let scale = max(1.0, mathBaseSize / AppFont.body)
-                            for run in scriptAttr.runs { scriptAttr[run.range].font = AppFont.font(.caption); scriptAttr[run.range].baselineOffset = (tagName == "sup" ? 5 : -3) * scale }
-                            result.append(scriptAttr)
-                        case "mark":
-                            var markAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
-                            for run in markAttr.runs { markAttr[run.range].backgroundColor = palette.s2 }
-                            result.append(markAttr)
-                        case "b", "strong": appendStyled(inner, bold: true)
-                        case "i", "em": appendStyled(inner, italic: true)
-                        case "s", "del": appendStyled(inner, strike: true)
-                        case "u": appendStyled(inner, underline: true)
-                        default: result.append(buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache))
+        func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) {
+            var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
+            for run in inner.runs {
+                if bold { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.stronglyEmphasized) }
+                if italic { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.emphasized) }
+                if strike { inner[run.range].strikethroughStyle = .single; inner[run.range].foregroundColor = palette.text2 }
+                if underline { inner[run.range].underlineStyle = .single }
+            }
+            result.append(inner)
+        }
+        while i < end {
+            let b = u[i]
+            if b >= 0x80 {
+                if plainRunStart == nil { plainRunStart = i }
+                i = u.index(after: i)
+                while i < end && u[i] >= 0x80 { i = u.index(after: i) }
+                continue
+            }
+            if b == 0x5C /* \ */ {
+                let next = u.index(after: i)
+                if next < end && isInlineEscapableASCII(u[next]) {
+                    commitPlainRun(upTo: i)
+                    let afterEsc = u.index(after: next)
+                    plainBuf.append(contentsOf: src[next..<afterEsc])
+                    i = afterEsc
+                    continue
+                }
+            }
+            if b == 0x60 /* ` */ {
+                var ticks = 0
+                var tIdx = i
+                while tIdx < end && u[tIdx] == 0x60 { ticks += 1; tIdx = u.index(after: tIdx) }
+                if ticks == 1 && (exhaustedDelims & 128) != 0 {
+                    if plainRunStart == nil { plainRunStart = i }
+                    i = tIdx
+                    continue
+                }
+                if let closeIdx = findByteRunUTF8(u, from: tIdx, byte: 0x60, count: ticks) {
+                    flushPlain()
+                    var content = String(src[tIdx..<closeIdx])
+                    if ticks >= 2, content.hasPrefix(" "), content.hasSuffix(" "), !content.trimmingCharacters(in: .whitespaces).isEmpty {
+                        content = String(content.dropFirst().dropLast())
+                    }
+                    var codeAttr = AttributedString(content)
+                    codeAttr.font = AppFont.font(.secondary, design: .monospaced)
+                    codeAttr.inlinePresentationIntent = .code
+                    codeAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06)
+                    codeAttr.foregroundColor = baseColor
+                    result.append(codeAttr)
+                    i = u.index(closeIdx, offsetBy: ticks)
+                    continue
+                } else if ticks == 1 {
+                    exhaustedDelims |= 128
+                }
+            }
+            if b == 0x3C /* < */ {
+                let i1 = u.index(after: i)
+                if i1 < end && isASCIILetterByte(u[i1]) {
+                    var gtIdx: String.Index? = nil
+                    var j = u.index(after: i1)
+                    var steps = 0
+                    while j < end && steps < 512 {
+                        if u[j] == 0x3E /* > */ { gtIdx = j; break }
+                        j = u.index(after: j)
+                        steps += 1
+                    }
+                    if let gtIdx {
+                        if isBrTagUTF8(src, u, start: i, gtIdx: gtIdx) {
+                            commitPlainRun(upTo: i)
+                            plainBuf.append("\n")
+                            i = u.index(after: gtIdx)
+                            continue
                         }
-                        i = closeEnd; continue
+                        if let urlStr = extractAutolinkUTF8(src, u, start: i, gtIdx: gtIdx), let url = resolvedLinkURL(urlStr) {
+                            flushPlain()
+                            var linkAttr = AttributedString(urlStr)
+                            linkAttr.link = url
+                            linkAttr.foregroundColor = palette.accent
+                            linkAttr.underlineStyle = .single
+                            result.append(linkAttr)
+                            i = u.index(after: gtIdx)
+                            continue
+                        }
+                        var tagEnd = i1
+                        while tagEnd < gtIdx && isASCIILetterByte(u[tagEnd]) { tagEnd = u.index(after: tagEnd) }
+                        if u.distance(from: i1, to: tagEnd) == 1 && asciiLowerByte(u[i1]) == 97 /* a */,
+                           tagEnd < gtIdx, isWhitespaceAt(src, u, tagEnd),
+                           let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gtIdx), tagBytes: [97]),
+                           let anchorHref = extractSafeAnchorHrefUTF8(src, u, from: u[tagEnd] < 0x80 ? u.index(after: tagEnd) : src.index(after: tagEnd), gtIdx: gtIdx) {
+                            let anchorInner = String(src[u.index(after: gtIdx)..<closeStart])
+                            flushPlain()
+                            if let url = resolvedLinkURL(anchorHref) {
+                                var linkAttr = buildInlineAttributed(anchorInner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache)
+                                for run in linkAttr.runs {
+                                    linkAttr[run.range].link = url
+                                    linkAttr[run.range].foregroundColor = palette.accent
+                                    linkAttr[run.range].underlineStyle = .single
+                                }
+                                result.append(linkAttr)
+                            } else {
+                                result.append(buildInlineAttributed(anchorInner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache))
+                            }
+                            i = closeEnd
+                            continue
+                        } else if tagEnd == gtIdx,
+                                  let tagKind = classifySafeInlineTagUTF8(u, start: i1, end: tagEnd),
+                                  let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gtIdx), tagBytes: tagKind.tagBytes) {
+                            let inner = String(src[u.index(after: gtIdx)..<closeStart])
+                            flushPlain()
+                            switch tagKind {
+                            case .code, .kbd:
+                                var tagAttr = AttributedString(inner)
+                                tagAttr.font = AppFont.font(.secondary, design: .monospaced)
+                                tagAttr.inlinePresentationIntent = .code
+                                tagAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06)
+                                tagAttr.foregroundColor = baseColor
+                                result.append(tagAttr)
+                            case .sup, .sub:
+                                var scriptAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
+                                let scale = max(1.0, mathBaseSize / AppFont.body)
+                                let offset: CGFloat = (tagKind == .sup ? 5 : -3) * scale
+                                for run in scriptAttr.runs {
+                                    scriptAttr[run.range].font = AppFont.font(.caption)
+                                    scriptAttr[run.range].baselineOffset = offset
+                                }
+                                result.append(scriptAttr)
+                            case .mark:
+                                var markAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
+                                for run in markAttr.runs { markAttr[run.range].backgroundColor = palette.s2 }
+                                result.append(markAttr)
+                            case .b, .strong: appendStyled(inner, bold: true)
+                            case .i, .em: appendStyled(inner, italic: true)
+                            case .s, .del: appendStyled(inner, strike: true)
+                            case .u: appendStyled(inner, underline: true)
+                            }
+                            i = closeEnd
+                            continue
+                        }
                     }
                 }
             }
-            if ch == "!", i + 1 < n, chars[i + 1] == "[" {
-                if i + 2 >= noCloseBracketBefore {
-                    let scan = findSingleCharWithLineStop(chars, from: i + 2, target: "]")
+            if b == 0x21 /* ! */ {
+                let i1 = u.index(after: i)
+                if i1 < end && u[i1] == 0x5B /* [ */ {
+                    let afterBracket = u.index(after: i1)
+                    if noCloseBracketBefore == nil || afterBracket >= noCloseBracketBefore! {
+                        let scan = findSingleByteWithLineStopUTF8(src, u, from: afterBracket, target: 0x5D /* ] */)
+                        if let closeB = scan.found {
+                            let afterCloseB = u.index(after: closeB)
+                            if afterCloseB < end && u[afterCloseB] == 0x28 /* ( */,
+                               let closeP = findMatchingParenUTF8(src, u, openIdx: afterCloseB) {
+                                var altStart = afterBracket
+                                var altEnd = closeB
+                                while altStart < altEnd && isWhitespaceAt(src, u, altStart) { altStart = u[altStart] < 0x80 ? u.index(after: altStart) : src.index(after: altStart) }
+                                while altEnd > altStart && isWhitespaceBefore(src, u, altEnd) {
+                                    let prev = u.index(before: altEnd)
+                                    altEnd = u[prev] < 0x80 ? prev : src.index(before: altEnd)
+                                }
+                                let alt = altStart < altEnd ? String(src[altStart..<altEnd]) : ""
+                                var urlStart = u.index(after: afterCloseB)
+                                while urlStart < closeP && isWhitespaceAt(src, u, urlStart) { urlStart = u[urlStart] < 0x80 ? u.index(after: urlStart) : src.index(after: urlStart) }
+                                var urlEnd = urlStart
+                                while urlEnd < closeP && !isWhitespaceAt(src, u, urlEnd) { urlEnd = u[urlEnd] < 0x80 ? u.index(after: urlEnd) : src.index(after: urlEnd) }
+                                let urlStr = urlStart < urlEnd ? String(src[urlStart..<urlEnd]) : ""
+                                flushPlain()
+                                let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt])
+                                var imgAttr = AttributedString(label)
+                                if let url = URL(string: urlStr), WorkspaceLinkResolver.classifyHref(urlStr, allowMailto: false) == .external {
+                                    imgAttr.link = url
+                                    imgAttr.foregroundColor = palette.accent
+                                    imgAttr.underlineStyle = .single
+                                } else {
+                                    imgAttr.foregroundColor = palette.text2
+                                    imgAttr.backgroundColor = palette.s1
+                                }
+                                result.append(imgAttr)
+                                i = u.index(after: closeP)
+                                continue
+                            }
+                        } else {
+                            noCloseBracketBefore = scan.stoppedAt
+                        }
+                    }
+                }
+            }
+            if b == 0x5B /* [ */ {
+                let i1 = u.index(after: i)
+                if i1 < end && u[i1] == 0x5E /* ^ */ {
+                    let idStart = u.index(after: i1)
+                    var closeIdx: String.Index? = nil
+                    var j = idStart
+                    var steps = 0
+                    while j < end && steps < 126 {
+                        let jb = u[j]
+                        if jb == 0x0A /* \n */ { break }
+                        if jb == 0x5D /* ] */ {
+                            let afterClose = u.index(after: j)
+                            if j > idStart && !(afterClose < end && u[afterClose] == 0x3A /* : */) { closeIdx = j }
+                            break
+                        }
+                        j = u.index(after: j)
+                        steps += 1
+                    }
+                    if let closeIdx {
+                        let id = String(src[idStart..<closeIdx])
+                        flushPlain()
+                        var fnAttr = AttributedString("[\(id)]")
+                        let fnScale = max(1.0, mathBaseSize / AppFont.body)
+                        fnAttr.font = AppFont.font(.caption, weight: .semibold)
+                        fnAttr.foregroundColor = palette.text2
+                        fnAttr.baselineOffset = 4 * fnScale
+                        result.append(fnAttr)
+                        i = u.index(after: closeIdx)
+                        continue
+                    }
+                }
+                if noCloseBracketBefore == nil || i1 >= noCloseBracketBefore! {
+                    let scan = findSingleByteWithLineStopUTF8(src, u, from: i1, target: 0x5D /* ] */)
                     if let closeB = scan.found {
-                        if closeB + 1 < n, chars[closeB + 1] == "(",
-                           let closeP = findMatchingParen(chars, openIdx: closeB + 1) { var altStart = i + 2; var altEnd = closeB; while altStart < altEnd && chars[altStart].isWhitespace { altStart += 1 }; while altEnd > altStart && chars[altEnd - 1].isWhitespace { altEnd -= 1 }; let alt = altStart < altEnd ? String(chars[altStart..<altEnd]) : ""; var urlStart = closeB + 2; while urlStart < closeP && chars[urlStart].isWhitespace { urlStart += 1 }; var urlEnd = urlStart; while urlEnd < closeP && !chars[urlEnd].isWhitespace { urlEnd += 1 }; let urlStr = urlStart < urlEnd ? String(chars[urlStart..<urlEnd]) : ""; flushPlain(); let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt]); var imgAttr = AttributedString(label); if let url = URL(string: urlStr), WorkspaceLinkResolver.classifyHref(urlStr, allowMailto: false) == .external { imgAttr.link = url; imgAttr.foregroundColor = palette.accent; imgAttr.underlineStyle = .single } else { imgAttr.foregroundColor = palette.text2; imgAttr.backgroundColor = palette.s1 }; result.append(imgAttr); i = closeP + 1; continue }
+                        let afterCloseB = u.index(after: closeB)
+                        if afterCloseB < end && u[afterCloseB] == 0x28 /* ( */,
+                           let closeP = findMatchingParenUTF8(src, u, openIdx: afterCloseB) {
+                            let label = String(src[i1..<closeB])
+                            let rawTarget = String(src[u.index(after: afterCloseB)..<closeP])
+                            let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget)
+                            if let url = resolvedLinkURL(urlStr) {
+                                flushPlain()
+                                var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache)
+                                for run in linkAttr.runs {
+                                    linkAttr[run.range].link = url
+                                    linkAttr[run.range].foregroundColor = palette.accent
+                                    linkAttr[run.range].underlineStyle = .single
+                                }
+                                result.append(linkAttr)
+                                i = u.index(after: closeP)
+                                continue
+                            }
+                        }
                     } else {
                         noCloseBracketBefore = scan.stoppedAt
                     }
                 }
             }
-            if ch == "[", i + 1 < n, chars[i + 1] == "^" { let searchLimit = min(n, i + 128); var closeIdx: Int? = nil; var j = i + 2; while j < searchLimit { if chars[j] == "\n" { break }; if chars[j] == "]" { if j > i + 2 && !(j + 1 < n && chars[j + 1] == ":") { closeIdx = j }; break }; j += 1 }; if let closeIdx { let id = String(chars[(i + 2)..<closeIdx]); flushPlain(); var fnAttr = AttributedString("[\(id)]"); let fnScale = max(1.0, mathBaseSize / AppFont.body); fnAttr.font = AppFont.font(.caption, weight: .semibold); fnAttr.foregroundColor = palette.text2; fnAttr.baselineOffset = 4 * fnScale; result.append(fnAttr); i = closeIdx + 1; continue } }
-            if ch == "[" {
-                if i + 1 >= noCloseBracketBefore {
-                    let scan = findSingleCharWithLineStop(chars, from: i + 1, target: "]")
-                    if let closeB = scan.found {
-                        if closeB + 1 < n, chars[closeB + 1] == "(",
-                           let closeP = findMatchingParen(chars, openIdx: closeB + 1) { let label = String(chars[(i + 1)..<closeB]); let rawTarget = String(chars[(closeB + 2)..<closeP]); let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget); if let url = resolvedLinkURL(urlStr) { flushPlain(); var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache); for run in linkAttr.runs { linkAttr[run.range].link = url; linkAttr[run.range].foregroundColor = palette.accent; linkAttr[run.range].underlineStyle = .single }; result.append(linkAttr); i = closeP + 1; continue } }
-                    } else {
-                        noCloseBracketBefore = scan.stoppedAt
+            if b == 0x24 /* $ */ {
+                let prevIsDollar = i > u.startIndex && u[u.index(before: i)] == 0x24
+                let i1 = u.index(after: i)
+                if !prevIsDollar && i1 < end && u[i1] != 0x24 && !isWhitespaceAt(src, u, i1) {
+                    var mathEnd: String.Index? = nil
+                    var j = i1
+                    while j < end {
+                        let jb = u[j]
+                        if jb == 0x5C /* \ */ {
+                            let afterSlash = u.index(after: j)
+                            if afterSlash < end {
+                                j = u[afterSlash] < 0x80 ? u.index(after: afterSlash) : src.index(after: afterSlash)
+                                continue
+                            }
+                        }
+                        if jb == 0x0A /* \n */ { break }
+                        if jb == 0x24 /* $ */ {
+                            let afterEnd = u.index(after: j)
+                            if j > i1 && !isWhitespaceBefore(src, u, j) && !isNumberAt(src, u, afterEnd) {
+                                mathEnd = j
+                            }
+                            break
+                        }
+                        j = u.index(after: j)
+                    }
+                    if let mathEnd, !isNumericOnlyUTF8(u, start: i1, end: mathEnd) {
+                        let expr = String(src[i1..<mathEnd])
+                        flushPlain()
+                        var padL = AttributedString(" ")
+                        padL.backgroundColor = palette.s1
+                        result.append(padL)
+                        var mathAttr = renderMathAttributed(expr, baseColor: baseColor, baseSize: mathBaseSize)
+                        for run in mathAttr.runs { mathAttr[run.range].backgroundColor = palette.s1 }
+                        result.append(mathAttr)
+                        var padR = AttributedString(" ")
+                        padR.backgroundColor = palette.s1
+                        result.append(padR)
+                        i = u.index(after: mathEnd)
+                        continue
                     }
                 }
             }
-            if ch == "$", (i == 0 || chars[i - 1] != "$"), i + 1 < n, chars[i + 1] != "$", !chars[i + 1].isWhitespace { var end: Int? = nil; var j = i + 1; while j < n { if chars[j] == "\\", j + 1 < n { j += 2; continue }; if chars[j] == "\n" { break }; if chars[j] == "$" { if j > i + 1, !chars[j - 1].isWhitespace, !(j + 1 < n && chars[j + 1].isNumber) { end = j }; break }; j += 1 }; if let end, !isNumericOnly(chars, start: i + 1, end: end) { let expr = String(chars[(i + 1)..<end]); flushPlain(); var padL = AttributedString(" "); padL.backgroundColor = palette.s1; result.append(padL); var mathAttr = renderMathAttributed(expr, baseColor: baseColor, baseSize: mathBaseSize); for run in mathAttr.runs { mathAttr[run.range].backgroundColor = palette.s1 }; result.append(mathAttr); var padR = AttributedString(" "); padR.backgroundColor = palette.s1; result.append(padR); i = end + 1; continue } }
-            if i + 2 < n, ((chars[i] == "*" && chars[i + 1] == "*" && chars[i + 2] == "*") || (chars[i] == "_" && chars[i + 1] == "_" && chars[i + 2] == "_")),
-               i + 3 < n, !chars[i + 3].isWhitespace { let delim = chars[i]; let isUnder = delim == "_"; let bit: UInt8 = isUnder ? 2 : 1; if (exhaustedDelims & bit) == 0 && (!isUnder || !isWordChar(i > 0 ? chars[i - 1] : nil)) { if let end = findClosingDelim(chars, from: i + 3, delim: delim, count: 3, checkWord: isUnder) { flushPlain(); appendStyled(String(chars[(i + 3)..<end]), bold: true, italic: true); i = end + 3; continue } else { exhaustedDelims |= bit } } }
-            if i + 1 < n, ((chars[i] == "*" && chars[i + 1] == "*") || (chars[i] == "_" && chars[i + 1] == "_")),
-               i + 2 < n, !chars[i + 2].isWhitespace { let delim = chars[i]; let isUnder = delim == "_"; let bit: UInt8 = isUnder ? 8 : 4; if (exhaustedDelims & bit) == 0 && (!isUnder || !isWordChar(i > 0 ? chars[i - 1] : nil)) { if let end = findClosingDelim(chars, from: i + 2, delim: delim, count: 2, checkWord: isUnder) { flushPlain(); appendStyled(String(chars[(i + 2)..<end]), bold: true); i = end + 2; continue } else { exhaustedDelims |= bit } } }
-            if i + 1 < n, chars[i] == "~", chars[i + 1] == "~", i + 2 < n, !chars[i + 2].isWhitespace { if (exhaustedDelims & 16) == 0 { if let end = findClosingDelim(chars, from: i + 2, delim: "~", count: 2, checkWord: false) { flushPlain(); appendStyled(String(chars[(i + 2)..<end]), strike: true); i = end + 2; continue } else { exhaustedDelims |= 16 } } }
-            if (ch == "*" || ch == "_"), i + 1 < n, !chars[i + 1].isWhitespace, chars[i + 1] != ch { let isUnder = ch == "_"; let bit: UInt8 = isUnder ? 64 : 32; if (exhaustedDelims & bit) == 0 && (!isUnder || !isWordChar(i > 0 ? chars[i - 1] : nil)) { if let end = findClosingDelim(chars, from: i + 1, delim: ch, count: 1, checkWord: isUnder) { flushPlain(); appendStyled(String(chars[(i + 1)..<end]), italic: true); i = end + 1; continue } else { exhaustedDelims |= bit } } }
-            if ch == "h",
-               i + 7 < n,
-               chars[i + 1] == "t",
-               chars[i + 2] == "t",
-               chars[i + 3] == "p",
-               ((chars[i + 4] == ":" && chars[i + 5] == "/" && chars[i + 6] == "/") || (chars[i + 4] == "s" && chars[i + 5] == ":" && chars[i + 6] == "/" && chars[i + 7] == "/")),
-               (i == 0 || chars[i - 1].isWhitespace || bareURLPrecedingChars.contains(chars[i - 1])) { var end = i; while end < n, !chars[end].isWhitespace, chars[end] != "<" { end += 1 }; let rawUrl = String(chars[i..<end]); let (cleanUrl, trailing) = splitTrailingPunct(rawUrl); if cleanUrl.count > 8, let url = WorkspaceLinkResolver.makeExternalURL(cleanUrl) { flushPlain(); var linkAttr = AttributedString(cleanUrl); linkAttr.link = url; linkAttr.foregroundColor = palette.accent; linkAttr.underlineStyle = .single; result.append(linkAttr); plainBuf.append(trailing); i = end; continue } }
-            if plainRunStart < 0 { plainRunStart = i }
-            i += 1
+            if b == 0x2A /* * */ || b == 0x5F /* _ */ {
+                let isUnder = (b == 0x5F)
+                let i1 = u.index(after: i)
+                let i2 = i1 < end ? u.index(after: i1) : end
+                let i3 = i2 < end ? u.index(after: i2) : end
+                if i2 < end && u[i1] == b && u[i2] == b && i3 < end && !isWhitespaceAt(src, u, i3) {
+                    let bit: UInt8 = isUnder ? 2 : 1
+                    if (exhaustedDelims & bit) == 0 && (!isUnder || !isWordCharBefore(src, u, i)) {
+                        if let closeIdx = findClosingDelimUTF8(src, u, from: i3, delimByte: b, count: 3, checkWord: isUnder) {
+                            flushPlain()
+                            appendStyled(String(src[i3..<closeIdx]), bold: true, italic: true)
+                            i = u.index(closeIdx, offsetBy: 3)
+                            continue
+                        } else {
+                            exhaustedDelims |= bit
+                        }
+                    }
+                }
+                if i1 < end && u[i1] == b && i2 < end && !isWhitespaceAt(src, u, i2) {
+                    let bit: UInt8 = isUnder ? 8 : 4
+                    if (exhaustedDelims & bit) == 0 && (!isUnder || !isWordCharBefore(src, u, i)) {
+                        if let closeIdx = findClosingDelimUTF8(src, u, from: i2, delimByte: b, count: 2, checkWord: isUnder) {
+                            flushPlain()
+                            appendStyled(String(src[i2..<closeIdx]), bold: true)
+                            i = u.index(closeIdx, offsetBy: 2)
+                            continue
+                        } else {
+                            exhaustedDelims |= bit
+                        }
+                    }
+                }
+                if i1 < end && !isWhitespaceAt(src, u, i1) && u[i1] != b {
+                    let bit: UInt8 = isUnder ? 64 : 32
+                    if (exhaustedDelims & bit) == 0 && (!isUnder || !isWordCharBefore(src, u, i)) {
+                        if let closeIdx = findClosingDelimUTF8(src, u, from: i1, delimByte: b, count: 1, checkWord: isUnder) {
+                            flushPlain()
+                            appendStyled(String(src[i1..<closeIdx]), italic: true)
+                            i = u.index(after: closeIdx)
+                            continue
+                        } else {
+                            exhaustedDelims |= bit
+                        }
+                    }
+                }
+            }
+            if b == 0x7E /* ~ */ {
+                let i1 = u.index(after: i)
+                if i1 < end && u[i1] == 0x7E {
+                    let i2 = u.index(after: i1)
+                    if i2 < end && !isWhitespaceAt(src, u, i2) && (exhaustedDelims & 16) == 0 {
+                        if let closeIdx = findClosingDelimUTF8(src, u, from: i2, delimByte: 0x7E, count: 2, checkWord: false) {
+                            flushPlain()
+                            appendStyled(String(src[i2..<closeIdx]), strike: true)
+                            i = u.index(closeIdx, offsetBy: 2)
+                            continue
+                        } else {
+                            exhaustedDelims |= 16
+                        }
+                    }
+                }
+            }
+            if b == 0x68 /* h */ {
+                if (matchASCIIPrefixExactUTF8(u, from: i, bytes: httpsPrefixBytes) ||
+                    matchASCIIPrefixExactUTF8(u, from: i, bytes: httpPrefixBytes)),
+                   isBareURLPreceding(src, u, before: i) {
+                    var urlEnd = i
+                    while urlEnd < end && u[urlEnd] != 0x3C /* < */ && !isWhitespaceAt(src, u, urlEnd) {
+                        urlEnd = u[urlEnd] < 0x80 ? u.index(after: urlEnd) : src.index(after: urlEnd)
+                    }
+                    let rawUrl = String(src[i..<urlEnd])
+                    let (cleanUrl, trailing) = splitTrailingPunct(rawUrl)
+                    if cleanUrl.count > 8, let url = WorkspaceLinkResolver.makeExternalURL(cleanUrl) {
+                        flushPlain()
+                        var linkAttr = AttributedString(cleanUrl)
+                        linkAttr.link = url
+                        linkAttr.foregroundColor = palette.accent
+                        linkAttr.underlineStyle = .single
+                        result.append(linkAttr)
+                        plainBuf.append(trailing)
+                        i = urlEnd
+                        continue
+                    }
+                }
+            }
+            if plainRunStart == nil { plainRunStart = i }
+            i = u.index(after: i)
         }
-        flushPlain(upTo: n)
+        flushPlain(upTo: end)
         if let cacheKey { inlineCache.setObject(InlineAttrBox(result), forKey: cacheKey) }
         return result
     }
-    private static func findCharRun(_ chars: [Character], from: Int, char: Character, count: Int) -> Int? { var i = from; while i <= chars.count - count { var ok = true; for k in 0..<count { if chars[i + k] != char { ok = false; break } }; if ok { return i }; i += 1 }; return nil }
-    private static func findSingleCharWithLineStop(_ chars: [Character], from: Int, target: Character) -> (found: Int?, stoppedAt: Int) {
-        var i = from
-        let n = chars.count
-        while i < n {
-            if chars[i] == "\\", i + 1 < n { i += 2; continue }
-            if chars[i] == "\n" { return (nil, i + 1) }
-            if chars[i] == target { return (i, i) }
-            i += 1
+    private static func matchASCIIPrefixExactUTF8(_ u: String.UTF8View, from start: String.Index, bytes: [UInt8]) -> Bool {
+        let end = u.endIndex
+        var p = start
+        for target in bytes {
+            guard p < end, u[p] == target else { return false }
+            p = u.index(after: p)
         }
-        return (nil, n)
+        return true
     }
-    private static func findMatchingParen(_ chars: [Character], openIdx: Int) -> Int? {
-        var depth = 0
-        var i = openIdx
-        while i < chars.count {
-            if chars[i] == "\\", i + 1 < chars.count { i += 2; continue }
-            if chars[i] == "\n" { return nil }
-            if chars[i] == "(" { depth += 1 }
-            else if chars[i] == ")" { depth -= 1; if depth == 0 { return i } }
-            i += 1
+    private static func findByteRunUTF8(_ u: String.UTF8View, from start: String.Index, byte: UInt8, count: Int) -> String.Index? {
+        let end = u.endIndex
+        var i = start
+        while i < end {
+            if u[i] == byte {
+                if count == 1 { return i }
+                var p = u.index(after: i)
+                var k = 1
+                while k < count && p < end && u[p] == byte {
+                    p = u.index(after: p)
+                    k += 1
+                }
+                if k == count { return i }
+            }
+            i = u.index(after: i)
         }
         return nil
     }
-    private static func findClosingDelim(_ chars: [Character], from: Int, delim: Character, count: Int, checkWord: Bool) -> Int? { var i = from; while i <= chars.count - count { if chars[i] == "\\", i + 1 < chars.count { i += 2; continue }; if chars[i] == "`" { var ticks = 0; while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }; if let end = findCharRun(chars, from: i + ticks, char: "`", count: ticks) { i = end + ticks; continue } }; var ok = true; for k in 0..<count { if chars[i + k] != delim { ok = false; break } }; if ok { let prev: Character? = i > 0 ? chars[i - 1] : nil; if let prev, !prev.isWhitespace { let next: Character? = (i + count < chars.count) ? chars[i + count] : nil; if !checkWord || !isWordChar(next) { return i } } }; i += 1 }; return nil }
+    private static func findSingleByteWithLineStopUTF8(_ src: String, _ u: String.UTF8View, from start: String.Index, target: UInt8) -> (found: String.Index?, stoppedAt: String.Index) {
+        let end = u.endIndex
+        var i = start
+        while i < end {
+            let b = u[i]
+            if b == 0x5C /* \ */ {
+                let next = u.index(after: i)
+                if next < end {
+                    i = u[next] < 0x80 ? u.index(after: next) : src.index(after: next)
+                    continue
+                }
+            }
+            if b == 0x0A /* \n */ { return (nil, u.index(after: i)) }
+            if b == target { return (i, i) }
+            i = u.index(after: i)
+        }
+        return (nil, end)
+    }
+    private static func findMatchingParenUTF8(_ src: String, _ u: String.UTF8View, openIdx: String.Index) -> String.Index? {
+        let end = u.endIndex
+        var depth = 0
+        var i = openIdx
+        while i < end {
+            let b = u[i]
+            if b == 0x5C /* \ */ {
+                let next = u.index(after: i)
+                if next < end {
+                    i = u[next] < 0x80 ? u.index(after: next) : src.index(after: next)
+                    continue
+                }
+            }
+            if b == 0x0A /* \n */ { return nil }
+            if b == 0x28 /* ( */ { depth += 1 }
+            else if b == 0x29 /* ) */ { depth -= 1; if depth == 0 { return i } }
+            i = u.index(after: i)
+        }
+        return nil
+    }
+    private static func findClosingDelimUTF8(_ src: String, _ u: String.UTF8View, from start: String.Index, delimByte: UInt8, count: Int, checkWord: Bool) -> String.Index? {
+        let end = u.endIndex
+        var i = start
+        while i < end {
+            let b = u[i]
+            if b == 0x5C /* \ */ {
+                let next = u.index(after: i)
+                if next < end {
+                    i = u[next] < 0x80 ? u.index(after: next) : src.index(after: next)
+                    continue
+                }
+            }
+            if b == 0x60 /* ` */ {
+                var ticks = 0
+                var tIdx = i
+                while tIdx < end && u[tIdx] == 0x60 { ticks += 1; tIdx = u.index(after: tIdx) }
+                if let closeIdx = findByteRunUTF8(u, from: tIdx, byte: 0x60, count: ticks) {
+                    i = u.index(closeIdx, offsetBy: ticks)
+                    continue
+                }
+            }
+            if b == delimByte {
+                var p = u.index(after: i)
+                var k = 1
+                while k < count && p < end && u[p] == delimByte {
+                    p = u.index(after: p)
+                    k += 1
+                }
+                if k == count {
+                    if i > u.startIndex && !isWhitespaceBefore(src, u, i) {
+                        if !checkWord || !isWordCharAt(src, u, p) {
+                            return i
+                        }
+                    }
+                }
+            }
+            i = u.index(after: i)
+        }
+        return nil
+    }
     static func splitTrailingPunct(_ url: String) -> (String, String) {
         let utf8 = url.utf8
         var cutIdx = utf8.endIndex
