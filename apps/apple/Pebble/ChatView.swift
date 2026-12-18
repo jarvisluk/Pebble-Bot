@@ -106,14 +106,19 @@ struct ChatView: View {
                 resetHistoryWindow()
             }
             .task(id: "\(botId)-\(isSyncingMessages)-\(hub.isConnected)-\(list.isEmpty)") {
-                guard isSyncingMessages else { showSyncIndicator = false; return }
-                let delayMs: Int64 = list.isEmpty ? 400 : 600
-                try? await Task.sleep(for: .milliseconds(delayMs))
-                guard !Task.isCancelled, isSyncingMessages else { return }; showSyncIndicator = true
+                guard ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: isSyncingMessages, hasMessages: !list.isEmpty) else {
+                    showSyncIndicator = false
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(ChatSyncIndicatorPolicy.emptyLoadDelayMs))
+                guard !Task.isCancelled,
+                      ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: isSyncingMessages, hasMessages: !list.isEmpty) else { return }
+                showSyncIndicator = true
             }
-            .task(id: hub.connState == .connecting) {
+            .task(id: "\(hub.connState == .connecting)-\(hub.bots.isEmpty)") {
                 guard hub.connState == .connecting else { showDelayedConnecting = false; return }
-                try? await Task.sleep(for: .milliseconds(800))
+                let delayMs = ConnectionBannerPolicy.delayMilliseconds(hasCachedContent: !hub.bots.isEmpty)
+                try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled, hub.connState == .connecting else { return }
                 showDelayedConnecting = true
             }
@@ -394,15 +399,6 @@ struct ChatView: View {
                 botPendingCardsView(pal: pal)
                 QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
-                if showSyncIndicator {
-                    HStack(spacing: 6) {
-                        Spacer(minLength: 0)
-                        ProgressView()
-                            .controlSize(platformInlineProgressControlSize)
-                        Text(hub.t("loading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                        Spacer(minLength: 0)
-                    }.opacity(0.75).padding(.vertical, 6).transition(.opacity)
-                }
                 Color.clear
                     .frame(height: 1).id("bottom")
                     .onAppear {

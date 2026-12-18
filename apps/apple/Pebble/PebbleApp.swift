@@ -1020,9 +1020,10 @@ struct RootView: View {
                     }
                 }
             }
-        }.task(id: hub.connState == .connecting) {
+        }.task(id: "\(hub.connState == .connecting)-\(hub.bots.isEmpty)") {
             guard hub.connState == .connecting else { showDelayedConnecting = false; return }
-            try? await Task.sleep(for: .milliseconds(800))
+            let delayMs = ConnectionBannerPolicy.delayMilliseconds(hasCachedContent: !hub.bots.isEmpty)
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, hub.connState == .connecting else { return }
             showDelayedConnecting = true
         }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubDesktopStageOccluded, router.desktop != nil).environment(\.colorScheme, resolvedScheme)

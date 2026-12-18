@@ -138,3 +138,36 @@ enum MessageLoadRetryPolicy {
         return delaysNanoseconds[attempt]
     }
 }
+enum ConnectionBannerPolicy {
+    static let emptyContentDelayMs: Int64 = 800
+    static let cachedContentDelayMs: Int64 = 2_500
+    static let silentReconnectGraceMs: Int64 = 2_500
+    static func delayMilliseconds(hasCachedContent: Bool) -> Int64 {
+        hasCachedContent ? cachedContentDelayMs : emptyContentDelayMs
+    }
+}
+enum ChatSyncIndicatorPolicy {
+    static let emptyLoadDelayMs: Int64 = 400
+    static func shouldShowMessageLoader(isSyncingMessages: Bool, hasMessages: Bool) -> Bool {
+        !hasMessages && isSyncingMessages
+    }
+}
+enum ForegroundFailoverPolicy {
+    static let sseConsecutiveFailureThreshold = 2
+    static let failoverCooldownSeconds: TimeInterval = 8
+    static func shouldTriggerFailover(
+        consecutiveFailures: Int,
+        isAppActive: Bool,
+        hasActiveServer: Bool,
+        isManagedMode: Bool,
+        lastFailoverAt: Date?,
+        now: Date = Date()
+    ) -> Bool {
+        guard isAppActive, hasActiveServer, !isManagedMode else { return false }
+        guard consecutiveFailures >= sseConsecutiveFailureThreshold else { return false }
+        if let lastFailoverAt, now.timeIntervalSince(lastFailoverAt) < failoverCooldownSeconds {
+            return false
+        }
+        return true
+    }
+}

@@ -300,14 +300,6 @@ Icon(
         botSecrets.forEach { sec -> item(key = "sec_${sec.id}", contentType = "secret") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { SecretRequestCardView(store = store, request = sec, showTaskOrigin = true, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) } } }
         if (revealedQueue.hasVisible || botWakeups.isNotEmpty()) { item(key = "queued_bubbles", contentType = "queued") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { QueuedTray(store = store, items = queuedItems, queuedCount = queuedCount, queueHeld = queueHeld, running = bot?.isBusy == true || bot?.compacting == true, supportsSteer = bot?.supportsSteer == true, pal = pal, inSidebar = inDesktopSidebar, compact = compact, wakeups = botWakeups, onFireWakeupNow = { id -> store.fireWakeupNow(id, "bot", botId) }, onCancelWakeup = { id -> store.cancelWakeup(id, "bot", botId) }, onResume = { store.resumeBotQueue(botId) }, onSteerItem = { itemId -> store.steerBotQueueItem(botId, itemId) }, onEditItem = { itemId, text -> store.updateBotQueueItem(botId, itemId, text) }, onDeleteItem = { itemId -> store.deleteBotQueueItem(botId, itemId) }, onError = onQueueError, revealedOverride = revealedQueue) } } }
         if (sendErr.isNotEmpty()) { item(key = "send_err", contentType = "send_err") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { StatusTextBanner(text = sendErr, error = true) } } }
-        if (showSyncIndicator && !messagesIsEmpty) {
-item(key = "sync_indicator", contentType = "sync_indicator") {
-Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = p.mute.copy(alpha = 0.75f))
-Spacer(Modifier.size(6.dp))
-Text(text = store.t("loading"), color = p.mute.copy(alpha = 0.75f), fontSize = PebbleFont.caption)
-}
-} }
         item(key = "bottom_pad", contentType = "spacer") { Spacer(Modifier.height(4.dp)) }
     }
 }

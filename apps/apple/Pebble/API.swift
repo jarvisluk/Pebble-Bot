@@ -353,11 +353,11 @@ final class EventStream {
     func isStale(threshold: TimeInterval = 35, now: Date = Date()) -> Bool { guard let age = secondsSinceLastActivity(now: now) else { return true }; return age >= threshold }
     private func initialCursor(for base: String) -> SSECursorTracker { cursorLock.lock(); defer { cursorLock.unlock() }; if storedBase != base { storedBase = base; storedCursor = SSECursorTracker() }; return storedCursor }
     private func persistCursor(_ cursor: SSECursorTracker, for base: String) { cursorLock.lock(); if storedBase == base { storedCursor = cursor }; cursorLock.unlock() }
-    func start(base: String, token: String, onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor () -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
+    func start(base: String, token: String, onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor () -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
         stop(); let seedCursor = initialCursor(for: base)
         task = Task.detached { [weak self] in
-            var delay = 1.0; var openedCount = 0; var cursor = seedCursor; let decoder = JSONDecoder()
-            let idleTimeoutSec: TimeInterval = 45
+            var delay = 1.0; var openedCount = 0; var consecutiveFailures = 0; var cursor = seedCursor; let decoder = JSONDecoder()
+            let idleTimeoutSec: TimeInterval = 38
             while !Task.isCancelled {
                 var unauthorized = false
                 do {
@@ -432,12 +432,17 @@ final class EventStream {
                         return (localCursor, localOpened, false)
                     }
                     let watchdog = Task { while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000_000); if Task.isCancelled { return }; if let age = self?.secondsSinceLastActivity(), age >= idleTimeoutSec { readerTask.cancel(); return } } }
-                    defer { watchdog.cancel(); readerTask.cancel() }; self?.touchActivity(); let (nextCursor, nextOpened, got401) = try await readerTask.value; cursor = nextCursor; if nextOpened > openedCount { delay = 1 }; openedCount = nextOpened
+                    defer { watchdog.cancel(); readerTask.cancel() }; self?.touchActivity(); let (nextCursor, nextOpened, got401) = try await readerTask.value; cursor = nextCursor; if nextOpened > openedCount { delay = 1; consecutiveFailures = 0 }; openedCount = nextOpened
                     unauthorized = got401
                 } catch { if Task.isCancelled { return } }
                 if Task.isCancelled { return }
                 if unauthorized { await onStatus(false); if Task.isCancelled { return }; await onUnauthorized(); return }
-                await onStatus(false); try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)); delay = min(delay * 1.8, 12)
+                consecutiveFailures += 1
+                await onStatus(false)
+                if Task.isCancelled { return }
+                await onConsecutiveFailure?(consecutiveFailures)
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)); delay = min(delay * 1.8, 12)
             }
         }
     }

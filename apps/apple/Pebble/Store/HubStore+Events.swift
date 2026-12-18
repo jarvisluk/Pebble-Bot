@@ -217,6 +217,21 @@ extension HubStore {
                              await self.resyncSnapshot()
                          }
                      },
+                     onConsecutiveFailure: { [weak self] failures in
+                         guard let self, self.connSeq == seq else { return }
+                         guard ForegroundFailoverPolicy.shouldTriggerFailover(
+                             consecutiveFailures: failures,
+                             isAppActive: self.isAppActive,
+                             hasActiveServer: self.activeServer != nil,
+                             isManagedMode: self.managedMode,
+                             lastFailoverAt: self.lastSilentFailoverAt
+                         ) else { return }
+                         self.lastSilentFailoverAt = Date()
+                         Task { @MainActor [weak self] in
+                             guard let self, self.connSeq == seq else { return }
+                             await self.reconnect(silent: true)
+                         }
+                     },
                      onEvent: { [weak self] ev in
                          guard let self, self.connSeq == seq else { return }
                          self.handleEvent(ev, url: url, tok: tok)

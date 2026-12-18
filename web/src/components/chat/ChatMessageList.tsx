@@ -1015,12 +1015,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               onCancelWakeup={onCancelWakeup}
               onJumpTarget={onJumpWakeupTarget}
             />
-            {showSyncIndicator && (
-              <div className="chat-sync-row" role="status" aria-live="polite">
-                <span className="cset-spin" aria-hidden="true" />
-                <span>{t('loading')}</span>
-              </div>
-            )}
           </>
         )}
       </div>

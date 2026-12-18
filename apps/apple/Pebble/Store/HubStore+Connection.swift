@@ -168,11 +168,26 @@ extension HubStore {
     private func appendDirectTimeout(_ meshLink: String, ms: Int) -> String {
         meshLink.contains("?") ? "\(meshLink)&directTimeoutMs=\(ms)" : "\(meshLink)?directTimeoutMs=\(ms)"
     }
-    func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil) async {
+    func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil, silent: Bool = false) async {
         let connectStartedAt = CFAbsoluteTimeGetCurrent()
-        connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false; let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
+        let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
+        let keepConnectedDuringRace = silent && connState == .connected && !bots.isEmpty && targetScope == activeCacheScope
+        connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false
         if targetScope != activeCacheScope { cancelAllPersistTasks(); derivedCache.resetAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
-        connState = .connecting; connError = ""; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; meshStatus = nil; clusterStatus = nil
+        var silentGraceTask: Task<Void, Never>? = nil
+        if keepConnectedDuringRace {
+            connError = ""
+            silentGraceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(ConnectionBannerPolicy.silentReconnectGraceMs))
+                guard let self, !Task.isCancelled, self.connSeq == seq else { return }
+                if self.connState == .connected && !self.online {
+                    self.connState = .connecting
+                }
+            }
+        } else {
+            connState = .connecting; connError = ""; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; meshStatus = nil; clusterStatus = nil
+        }
+        defer { silentGraceTask?.cancel() }
         if let reused = reusedTunnel, !reused.url.isEmpty, !profile.token.isEmpty {
             do {
                 let (data, boot): (BotsResp, BootstrapResp?)
@@ -291,7 +306,7 @@ extension HubStore {
 
         #if os(iOS)
         if !raceCandidates.isEmpty {
-            let tunnelPriority: PebbleEndpointRacePriority = (cachedRoute?.isTunnel == true && seenHTTP.isEmpty)
+            let tunnelPriority: PebbleEndpointRacePriority = (cachedRoute?.isTunnel == true)
                 ? .cachedWinner
                 : (isTunnelPrimary ? .lanDirect : .remoteFallback)
             let directTimeoutMs = PebbleEndpointRacer.defaultDirectTimeoutMs
@@ -544,7 +559,9 @@ extension HubStore {
                 if norm.isTailscale { if mobileTailscale?.state != "running" { let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, let u = validatedExternalWebURL(auth) { openExternalURL(u) } }; let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else if norm.isMesh || norm.isTailcat { let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { await Tunnel.stop() }
                 guard seq == connSeq else { return }
                 let client = APIClient(base: url, token: tok)
-                let bootTimeout: TimeInterval = (hasFallback && isPrivateLANHTTPAddress(norm.cleanAddress)) ? 2.5 : 45
+                let bootTimeout: TimeInterval = hasFallback
+                    ? (isPrivateLANHTTPAddress(norm.cleanAddress) ? 2.5 : 8)
+                    : (isPrivateLANHTTPAddress(norm.cleanAddress) ? 4 : 10)
                 fetchedPair = try await fetchBootstrapOrBots(client: client, targetScope: nextScope, timeout: bootTimeout)
             }
             guard seq == connSeq, let (data, boot) = fetchedPair else { return }
@@ -628,7 +645,7 @@ extension HubStore {
         do {
             let client = APIClient(base: baseURL, token: authToken)
             let isLoopbackTunnel = baseURL.hasPrefix("http://127.0.0.1:") || baseURL.hasPrefix("http://localhost:")
-            let timeout: TimeInterval = managedMode ? 10 : ((isLoopbackTunnel && !online) ? 0.8 : 1.5)
+            let timeout: TimeInterval = managedMode ? 10 : ((isLoopbackTunnel && !online) ? 2.0 : 4.0)
             let d: BotsResp
             let boot: BootstrapResp?
             if !bots.isEmpty, !bootstrapEtag.isEmpty {
@@ -674,7 +691,7 @@ extension HubStore {
                 if let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
                 refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: d.botPreviewsIncluded == true)
             }
-        } catch { guard seq == connSeq else { return }; await reconnect() }
+        } catch { guard seq == connSeq else { return }; await reconnect(silent: true) }
     }
     func resyncSnapshot() async {
         guard !baseURL.isEmpty, connState == .connected else { return }; if resyncInFlight { resyncPending = true; return }; resyncInFlight = true; defer { resyncInFlight = false; resyncPending = false }
@@ -766,5 +783,5 @@ extension HubStore {
         connSeq += 1; sseGen += 1; cancelAllMessageRetries(); cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; bootstrapEtag = ""; projectsEtag = ""; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; managedIsRemote = false; baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); LiveActivityManager.shared.endAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; unread = [:]; resetModelsCache(); routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; rippleFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; takeovers = []; questions = []; secrets = []; approvals = []
         syncAppBadge(force: true); cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; settings = nil; meshStatus = nil; clusterStatus = nil; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; managedStatusText = ""; connState = .idle; connError = ""
     }
-    func reconnect() async { if managedMode { if !baseURL.isEmpty { await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote) } else { connState = .connecting; connError = ""; await onManagedRetry?() }; return }; if let s = activeServer { await connectProfile(s) } }
+    func reconnect(silent: Bool = false) async { if managedMode { if !baseURL.isEmpty { await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote) } else { connState = .connecting; connError = ""; await onManagedRetry?() }; return }; if let s = activeServer { await connectProfile(s, silent: silent) } }
 }

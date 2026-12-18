@@ -93,6 +93,7 @@ final class HubStore {
         }
     }
     @ObservationIgnored var connSeq = 0
+    @ObservationIgnored var lastSilentFailoverAt: Date? = nil
     @ObservationIgnored var managedIsRemote = false
     @ObservationIgnored let stream = EventStream()
     @ObservationIgnored let desktopStream = DesktopStreamHub()
