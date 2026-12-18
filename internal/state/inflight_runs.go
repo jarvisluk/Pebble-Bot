@@ -129,6 +129,11 @@ func (s *Store) UpdateInFlightRunProgress(runID string, lastSeq int64, runtimeSe
 	}
 	partialText = truncateUTF8Tail(partialText, maxInFlightPartialTextBytes)
 	now := formatFixedUTC(time.Now())
+	rtSID := strings.TrimSpace(runtimeSessionID)
+	if s.stmtUpdateInFlightRunProgress != nil {
+		_, err := s.stmtUpdateInFlightRunProgress.Exec(lastSeq, lastSeq, rtSID, rtSID, partialText, toolsJSON, now, runID)
+		return err
+	}
 	_, err := s.db.Exec(
 		`
 		UPDATE inflight_runs
@@ -139,7 +144,7 @@ func (s *Store) UpdateInFlightRunProgress(runID string, lastSeq int64, runtimeSe
 		    updated_at = ?
 		WHERE run_id = ?
 	`,
-		lastSeq, lastSeq, strings.TrimSpace(runtimeSessionID), strings.TrimSpace(runtimeSessionID), partialText, toolsJSON, now, runID,
+		lastSeq, lastSeq, rtSID, rtSID, partialText, toolsJSON, now, runID,
 	)
 	return err
 }

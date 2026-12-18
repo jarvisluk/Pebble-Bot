@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -154,25 +155,62 @@ type HTTPStatusError struct {
 }
 
 func (e *HTTPStatusError) Error() string {
-	base := e.Message
-	zzSet(base == "", &base, fmt.Sprintf("HTTP %d", e.StatusCode))
-	var details []string
-	if e.Code != "" && (len(e.Conflicts) > 0 || len(e.Files) > 0 || e.Branch != "") {
-		details = append(details, "code="+e.Code)
+	hasCode := e.Code != "" && (len(e.Conflicts) > 0 || len(e.Files) > 0 || e.Branch != "")
+	hasDetails := hasCode || e.Branch != "" || len(e.Conflicts) > 0 || len(e.Files) > 0
+	if !hasDetails {
+		if e.Message != "" {
+			return e.Message
+		}
+		return "HTTP " + strconv.Itoa(e.StatusCode)
+	}
+	var b strings.Builder
+	b.Grow(len(e.Message) + 64)
+	if e.Message != "" {
+		b.WriteString(e.Message)
+	} else {
+		b.WriteString("HTTP ")
+		b.WriteString(strconv.Itoa(e.StatusCode))
+	}
+	b.WriteString(" (")
+	first := true
+	writeSep := func() {
+		if !first {
+			b.WriteString("; ")
+		}
+		first = false
+	}
+	if hasCode {
+		writeSep()
+		b.WriteString("code=")
+		b.WriteString(e.Code)
 	}
 	if e.Branch != "" {
-		details = append(details, "branch="+e.Branch)
+		writeSep()
+		b.WriteString("branch=")
+		b.WriteString(e.Branch)
 	}
 	if len(e.Conflicts) > 0 {
-		details = append(details, "conflicts="+strings.Join(e.Conflicts, ", "))
+		writeSep()
+		b.WriteString("conflicts=")
+		for i, c := range e.Conflicts {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(c)
+		}
 	}
 	if len(e.Files) > 0 {
-		details = append(details, "files="+strings.Join(e.Files, ", "))
+		writeSep()
+		b.WriteString("files=")
+		for i, f := range e.Files {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(f)
+		}
 	}
-	if len(details) > 0 {
-		return base + " (" + strings.Join(details, "; ") + ")"
-	}
-	return base
+	b.WriteByte(')')
+	return b.String()
 }
 func isExternalAgentTokenEndpoint(method, reqPath string) bool {
 	cleanPath, _, _ := strings.Cut(reqPath, "?")
@@ -339,6 +377,107 @@ var apiRespBufPool = sync.Pool{
 	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
 }
 
+var jsonContentTypeHeader = []string{"application/json"}
+
+const upperHexDigits = "0123456789ABCDEF"
+
+func isQueryUnescapedByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+}
+
+func appendQueryEscaped(dst []byte, s string) []byte {
+	needsEscape := false
+	for i := 0; i < len(s); i++ {
+		if !isQueryUnescapedByte(s[i]) {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return append(dst, s...)
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isQueryUnescapedByte(c) {
+			dst = append(dst, c)
+		} else if c == ' ' {
+			dst = append(dst, '+')
+		} else {
+			dst = append(dst, '%', upperHexDigits[c>>4], upperHexDigits[c&0x0F])
+		}
+	}
+	return dst
+}
+
+type queryPathBuilder struct {
+	b        []byte
+	buf      [256]byte
+	hasQuery bool
+}
+
+func newQueryPathBuilder(basePath string) queryPathBuilder {
+	var qb queryPathBuilder
+	qb.b = append(qb.buf[:0], basePath...)
+	return qb
+}
+
+func (qb *queryPathBuilder) sep() {
+	if !qb.hasQuery {
+		qb.b = append(qb.b, '?')
+		qb.hasQuery = true
+	} else {
+		qb.b = append(qb.b, '&')
+	}
+}
+
+func (qb *queryPathBuilder) Add(key, val string) {
+	if val == "" {
+		return
+	}
+	qb.sep()
+	qb.b = append(qb.b, key...)
+	qb.b = append(qb.b, '=')
+	qb.b = appendQueryEscaped(qb.b, val)
+}
+
+func (qb *queryPathBuilder) AddJoined(key string, vals []string) {
+	if len(vals) == 0 {
+		return
+	}
+	qb.sep()
+	qb.b = append(qb.b, key...)
+	qb.b = append(qb.b, '=')
+	for i, v := range vals {
+		if i > 0 {
+			qb.b = append(qb.b, "%2C"...)
+		}
+		qb.b = appendQueryEscaped(qb.b, v)
+	}
+}
+
+func (qb *queryPathBuilder) AddInt(key string, val int) {
+	if val <= 0 {
+		return
+	}
+	qb.sep()
+	qb.b = append(qb.b, key...)
+	qb.b = append(qb.b, '=')
+	qb.b = strconv.AppendInt(qb.b, int64(val), 10)
+}
+
+func (qb *queryPathBuilder) AddBoolOne(key string, on bool) {
+	if !on {
+		return
+	}
+	qb.sep()
+	qb.b = append(qb.b, key...)
+	qb.b = append(qb.b, "=1"...)
+}
+
+func (qb *queryPathBuilder) String() string {
+	return string(qb.b)
+}
+
 func readResponseBodySized(r io.Reader, contentLength int64) ([]byte, error) {
 	if contentLength == 0 {
 		return []byte{}, nil
@@ -402,10 +541,10 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 			return 0, nil, err
 		}
 		if rawBody != nil {
-			req.Header.Set("Content-Type", "application/json")
+			req.Header["Content-Type"] = jsonContentTypeHeader
 		}
 		if authHdr != "" {
-			req.Header.Set("Authorization", authHdr)
+			req.Header["Authorization"] = []string{authHdr}
 		}
 		resp, err := hc.Do(req)
 		if err != nil {
@@ -482,6 +621,7 @@ func AppendValidateDryRunQuery(path string, validate, dryRun bool) string {
 }
 func PrettyJSON(raw []byte) string {
 	var buf bytes.Buffer
+	buf.Grow(len(raw) + len(raw)/2 + 64)
 	if err := json.Indent(&buf, raw, "", "  "); err != nil {
 		return string(raw)
 	}

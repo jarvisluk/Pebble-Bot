@@ -73,35 +73,46 @@ func (s *Store) RecordSyncConflict(c SyncConflict) (SyncConflict, error) {
 	`,
 		c.ConflictID, c.Path, c.LocalHost, c.RemoteHost, c.WinnerSHA, c.ConflictSHA, c.ConflictPath, c.Status, c.Resolution, c.CreatedAt, c.ResolvedAt,
 	)
+	if err == nil {
+		s.syncConflictsCache.bump()
+	}
 	return c, err
 }
 func (s *Store) ListSyncConflicts(includeResolved bool) ([]SyncConflict, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil
 	}
-	q := `
-		SELECT conflict_id, path, local_host, remote_host, winner_sha, conflict_sha,
-		       conflict_path, status, resolution, created_at, resolved_at
-		FROM sync_conflicts
-	`
-	if !includeResolved {
-		q += ` WHERE status = 'unresolved'`
-	}
-	q += ` ORDER BY created_at DESC`
-	rows, err := s.reader().Query(q)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []SyncConflict
-	for rows.Next() {
-		var c SyncConflict
-		if err := rows.Scan(&c.ConflictID, &c.Path, &c.LocalHost, &c.RemoteHost, &c.WinnerSHA, &c.ConflictSHA, &c.ConflictPath, &c.Status, &c.Resolution, &c.CreatedAt, &c.ResolvedAt); err != nil {
+	if cached, ver, hit := s.syncConflictsCache.get(includeResolved); hit {
+		return cloneSyncConflicts(cached), nil
+	} else {
+		q := `
+			SELECT conflict_id, path, local_host, remote_host, winner_sha, conflict_sha,
+			       conflict_path, status, resolution, created_at, resolved_at
+			FROM sync_conflicts
+		`
+		if !includeResolved {
+			q += ` WHERE status = 'unresolved'`
+		}
+		q += ` ORDER BY created_at DESC`
+		rows, err := s.reader().Query(q)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		defer rows.Close()
+		var out []SyncConflict
+		for rows.Next() {
+			var c SyncConflict
+			if err := rows.Scan(&c.ConflictID, &c.Path, &c.LocalHost, &c.RemoteHost, &c.WinnerSHA, &c.ConflictSHA, &c.ConflictPath, &c.Status, &c.Resolution, &c.CreatedAt, &c.ResolvedAt); err != nil {
+				return nil, err
+			}
+			out = append(out, c)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		s.syncConflictsCache.put(includeResolved, ver, cloneSyncConflicts(out), 4)
+		return out, nil
 	}
-	return out, rows.Err()
 }
 func (s *Store) GetSyncConflict(conflictID string) (SyncConflict, bool, error) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(conflictID) == "" {
@@ -146,6 +157,7 @@ func (s *Store) ResolveSyncConflict(conflictID, resolution string) (SyncConflict
 	if n, _ := res.RowsAffected(); n == 0 {
 		return SyncConflict{}, fmt.Errorf("sync conflict %q not found", conflictID)
 	}
+	s.syncConflictsCache.bump()
 	c, _, err := s.GetSyncConflict(conflictID)
 	return c, err
 }
@@ -392,6 +404,7 @@ func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
 	s.activeSessionCache.bump()
 	s.bumpTaskVersion()
 	s.routineErrCache.bump()
+	s.latestRoutineRunCache.bump()
 	s.syncFilesCache.bump()
 	return nil
 }

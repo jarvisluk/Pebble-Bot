@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -531,7 +530,7 @@ func isTerminalTaskStatus(status string) bool {
 }
 
 func truncateRunesWithEllipsis(s string, maxRunes int) string {
-	if maxRunes <= 0 || len(s) <= maxRunes || utf8.RuneCountInString(s) <= maxRunes {
+	if maxRunes <= 0 || len(s) <= maxRunes {
 		return s
 	}
 	count := 0

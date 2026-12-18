@@ -49,6 +49,7 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 		return run, err
 	}
 	s.routineErrCache.bump()
+	s.latestRoutineRunCache.bump()
 	return run, nil
 }
 func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRun, error) {
@@ -96,21 +97,31 @@ func (s *Store) GetRoutineRun(id string) (RoutineRun, bool, error) {
 	return r, true, nil
 }
 func (s *Store) LatestRoutineRun(botID, routineID string) (RoutineRun, bool) {
-	row := s.reader().QueryRow(
-		`
-		SELECT `+routineRunSelectCols+`
-		FROM routine_runs
-		WHERE bot_id = ? AND routine_id = ?
-		ORDER BY started_at DESC, rowid DESC
-		LIMIT 1
-	`,
-		botID, routineID,
-	)
-	r, err := scanRoutineRunRow(row)
-	if err != nil {
+	if s == nil || s.reader() == nil {
 		return RoutineRun{}, false
 	}
-	return r, true
+	key := routinePairKey{botID: botID, routineID: routineID}
+	if cached, ver, hit := s.latestRoutineRunCache.get(key); hit {
+		return cached.val, cached.ok
+	} else {
+		row := s.reader().QueryRow(
+			`
+			SELECT `+routineRunSelectCols+`
+			FROM routine_runs
+			WHERE bot_id = ? AND routine_id = ?
+			ORDER BY started_at DESC, rowid DESC
+			LIMIT 1
+		`,
+			botID, routineID,
+		)
+		r, err := scanRoutineRunRow(row)
+		if err != nil {
+			s.latestRoutineRunCache.put(key, ver, optVal[RoutineRun]{}, 256)
+			return RoutineRun{}, false
+		}
+		s.latestRoutineRunCache.put(key, ver, optVal[RoutineRun]{val: r, ok: true}, 256)
+		return r, true
+	}
 }
 func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []string) int {
 	if s == nil || s.reader() == nil || len(routineIDs) == 0 {
@@ -233,53 +244,64 @@ func IsWatchErrorAcked(ack RoutineErrorAck, lastCheckedAt string) bool {
 	}
 	return NormalizeTimestampUTC(ackedAt) >= NormalizeTimestampUTC(checked)
 }
+func (s *Store) loadRoutineErrorAckMap(botID string) (map[string]RoutineErrorAck, error) {
+	if cached, ver, hit := s.routineAckMapCache.get(botID); hit {
+		return cached, nil
+	} else {
+		rows, err := s.reader().Query(
+			`
+			SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+			FROM routine_error_acks
+			WHERE bot_id = ?
+		`,
+			botID,
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := make(map[string]RoutineErrorAck)
+		for rows.Next() {
+			var ack RoutineErrorAck
+			if err := rows.Scan(&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost); err != nil {
+				return nil, err
+			}
+			out[ack.RoutineID] = ack
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		s.routineAckMapCache.put(botID, ver, out, 128)
+		return out, nil
+	}
+}
 func (s *Store) GetRoutineErrorAck(botID, routineID string) (RoutineErrorAck, bool) {
 	if s == nil || s.reader() == nil {
 		return RoutineErrorAck{}, false
 	}
-	var ack RoutineErrorAck
-	if err := s.reader().QueryRow(
-		`
-		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
-		FROM routine_error_acks
-		WHERE bot_id = ? AND routine_id = ?
-	`,
-		strings.TrimSpace(botID), strings.TrimSpace(routineID),
-	).Scan(
-		&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost,
-	); err != nil {
+	bid, rid := strings.TrimSpace(botID), strings.TrimSpace(routineID)
+	if bid == "" || rid == "" {
 		return RoutineErrorAck{}, false
 	}
-	return ack, true
+	acks, err := s.loadRoutineErrorAckMap(bid)
+	if err != nil {
+		return RoutineErrorAck{}, false
+	}
+	ack, ok := acks[rid]
+	return ack, ok
 }
 func (s *Store) ListRoutineErrorAcks(botID string) (map[string]RoutineErrorAck, error) {
-	out := make(map[string]RoutineErrorAck)
 	if s == nil || s.reader() == nil {
-		return out, nil
+		return make(map[string]RoutineErrorAck), nil
 	}
 	if botID = strings.TrimSpace(botID); botID == "" {
-		return out, nil
+		return make(map[string]RoutineErrorAck), nil
 	}
-	rows, err := s.reader().Query(
-		`
-		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
-		FROM routine_error_acks
-		WHERE bot_id = ?
-	`,
-		botID,
-	)
+	acks, err := s.loadRoutineErrorAckMap(botID)
 	if err != nil {
-		return out, err
+		return make(map[string]RoutineErrorAck), err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var ack RoutineErrorAck
-		if err := rows.Scan(&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost); err != nil {
-			return out, err
-		}
-		out[ack.RoutineID] = ack
-	}
-	return out, rows.Err()
+	return cloneRoutineAckMap(acks), nil
 }
 func (s *Store) AckRoutineError(botID, routineID, ackedRunID, ackedWatchAt string) (RoutineErrorAck, error) {
 	botID, routineID = strings.TrimSpace(botID), strings.TrimSpace(routineID)
@@ -304,6 +326,7 @@ func (s *Store) AckRoutineError(botID, routineID, ackedRunID, ackedWatchAt strin
 	)
 	if err == nil {
 		s.routineErrCache.bump()
+		s.routineAckMapCache.bump()
 	}
 	return ack, err
 }
@@ -381,20 +404,27 @@ func (s *Store) GetRoutineWatchState(botID, routineID string) (RoutineWatchState
 	if s == nil || s.reader() == nil {
 		return RoutineWatchState{}, false
 	}
-	var st RoutineWatchState
-	if err := s.reader().QueryRow(
-		`
-		SELECT bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at
-		FROM routine_watch_state
-		WHERE bot_id = ? AND routine_id = ?
-	`,
-		strings.TrimSpace(botID), strings.TrimSpace(routineID),
-	).Scan(
-		&st.BotID, &st.RoutineID, &st.LastHash, &st.LastExitCode, &st.LastCheckedAt, &st.LastTriggeredAt,
-	); err != nil {
-		return RoutineWatchState{}, false
+	key := routinePairKey{botID: strings.TrimSpace(botID), routineID: strings.TrimSpace(routineID)}
+	if cached, ver, hit := s.routineWatchCache.get(key); hit {
+		return cached.val, cached.ok
+	} else {
+		var st RoutineWatchState
+		if err := s.reader().QueryRow(
+			`
+			SELECT bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at
+			FROM routine_watch_state
+			WHERE bot_id = ? AND routine_id = ?
+		`,
+			key.botID, key.routineID,
+		).Scan(
+			&st.BotID, &st.RoutineID, &st.LastHash, &st.LastExitCode, &st.LastCheckedAt, &st.LastTriggeredAt,
+		); err != nil {
+			s.routineWatchCache.put(key, ver, optVal[RoutineWatchState]{}, 256)
+			return RoutineWatchState{}, false
+		}
+		s.routineWatchCache.put(key, ver, optVal[RoutineWatchState]{val: st, ok: true}, 256)
+		return st, true
 	}
-	return st, true
 }
 func (s *Store) UpsertRoutineWatchState(st RoutineWatchState) error {
 	if s == nil || s.db == nil {
@@ -419,6 +449,7 @@ func (s *Store) UpsertRoutineWatchState(st RoutineWatchState) error {
 	)
 	if err == nil {
 		s.routineErrCache.bump()
+		s.routineWatchCache.bump()
 	}
 	return err
 }
@@ -432,6 +463,7 @@ func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
 	`, strings.TrimSpace(botID), strings.TrimSpace(routineID))
 	if err == nil {
 		s.routineErrCache.bump()
+		s.routineWatchCache.bump()
 	}
 	return err
 }
@@ -490,6 +522,7 @@ func (s *Store) MarkReceiptsInjected(ids []string) error {
 		return err
 	}
 	s.bumpTaskVersion()
+	s.latestRoutineRunCache.bump()
 	return nil
 }
 func dismissPendingReceiptsTx(tx *sql.Tx, botID string) error {
@@ -528,5 +561,6 @@ func (s *Store) DismissPendingReceipts(botID string) error {
 		return err
 	}
 	s.bumpTaskVersion()
+	s.latestRoutineRunCache.bump()
 	return nil
 }

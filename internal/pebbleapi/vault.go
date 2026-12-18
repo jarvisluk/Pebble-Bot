@@ -62,18 +62,10 @@ func (c *Client) UpdateVaultConfig(ctx context.Context, externalAgentEnabled, ss
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/config", body)
 }
 func (c *Client) ListVaultItems(ctx context.Context, kind, query string) ([]byte, error) {
-	v := url.Values{}
-	if strings.TrimSpace(kind) != "" {
-		v.Set("kind", strings.TrimSpace(kind))
-	}
-	if strings.TrimSpace(query) != "" {
-		v.Set("q", strings.TrimSpace(query))
-	}
-	path := "/api/vault/items"
-	if enc := v.Encode(); enc != "" {
-		path += "?" + enc
-	}
-	return c.DoJSON(ctx, http.MethodGet, path, nil)
+	qb := newQueryPathBuilder("/api/vault/items")
+	qb.Add("kind", strings.TrimSpace(kind))
+	qb.Add("q", strings.TrimSpace(query))
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) CreateVaultItem(ctx context.Context, body any) ([]byte, error) {
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/items", body)

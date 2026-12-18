@@ -252,6 +252,7 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 	}
 	if len(in.InjectedReceiptIDs) > 0 || in.ArchiveAfterTurn {
 		s.bumpTaskVersion()
+		s.latestRoutineRunCache.bump()
 	}
 	if NormalizeColdReason(string(in.SetPendingColdReason)) != ColdReasonNone {
 		s.metaCache.bump()

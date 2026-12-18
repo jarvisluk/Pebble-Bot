@@ -194,6 +194,10 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 	if err := tx.Commit(); err != nil {
 		return rep, fmt.Errorf("commit storage maintenance tx: %w", err)
 	}
+	if rep.RoutineRunsPruned > 0 {
+		s.routineErrCache.bump()
+		s.latestRoutineRunCache.bump()
+	}
 
 	isFileDB := s.dbPath != "" && s.dbPath != ":memory:"
 

@@ -121,6 +121,61 @@ type pendingDelivCacheKey struct {
 	targetID   string
 }
 
+type routinePairKey struct {
+	botID     string
+	routineID string
+}
+
+func cloneRipplePost(p *RipplePost) *RipplePost {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if len(p.Mentions) > 0 {
+		cp.Mentions = append([]string(nil), p.Mentions...)
+	}
+	if len(p.Attachments) > 0 {
+		m := make(map[string]any, len(p.Attachments))
+		for k, v := range p.Attachments {
+			m[k] = cloneAnyValue(v)
+		}
+		cp.Attachments = m
+	}
+	return &cp
+}
+
+func cloneAttachmentRecord(rec AttachmentRecord) AttachmentRecord {
+	if len(rec.Meta.CSVColumns) > 0 {
+		rec.Meta.CSVColumns = append([]string(nil), rec.Meta.CSVColumns...)
+	}
+	if len(rec.Meta.ArchiveEntries) > 0 {
+		rec.Meta.ArchiveEntries = append([]string(nil), rec.Meta.ArchiveEntries...)
+	}
+	return rec
+}
+
+func cloneSyncConflicts(in []SyncConflict) []SyncConflict {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SyncConflict, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneTrashedBots(in []TrashedBotRecord) []TrashedBotRecord {
+	out := make([]TrashedBotRecord, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneRoutineAckMap(in map[string]RoutineErrorAck) map[string]RoutineErrorAck {
+	if len(in) == 0 {
+		return make(map[string]RoutineErrorAck)
+	}
+	return maps.Clone(in)
+}
+
 func cloneVaultRecord(r vault.StoredRecord) vault.StoredRecord {
 	if len(r.Hosts) > 0 {
 		r.Hosts = append([]string(nil), r.Hosts...)

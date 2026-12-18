@@ -41,6 +41,9 @@ func (s *Store) PutTrashedBot(rec TrashedBotRecord) error {
 	`,
 		id, rec.BotJSON, rec.Instructions, deletedAt, expiresAt, strings.TrimSpace(rec.DeletedBy),
 	)
+	if err == nil {
+		s.trashedBotsCache.bump()
+	}
 	return err
 }
 func (s *Store) GetTrashedBot(id string) (TrashedBotRecord, bool, error) {
@@ -71,24 +74,32 @@ func (s *Store) ListTrashedBots() ([]TrashedBotRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.reader().Query(`
-		SELECT id, bot_json, instructions, deleted_at, expires_at, deleted_by
-		FROM trashed_bots
-		ORDER BY deleted_at DESC, id ASC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]TrashedBotRecord, 0)
-	for rows.Next() {
-		var rec TrashedBotRecord
-		if err := rows.Scan(&rec.ID, &rec.BotJSON, &rec.Instructions, &rec.DeletedAt, &rec.ExpiresAt, &rec.DeletedBy); err != nil {
+	if cached, ver, hit := s.trashedBotsCache.get(struct{}{}); hit {
+		return cloneTrashedBots(cached), nil
+	} else {
+		rows, err := s.reader().Query(`
+			SELECT id, bot_json, instructions, deleted_at, expires_at, deleted_by
+			FROM trashed_bots
+			ORDER BY deleted_at DESC, id ASC
+		`)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, rec)
+		defer rows.Close()
+		out := make([]TrashedBotRecord, 0)
+		for rows.Next() {
+			var rec TrashedBotRecord
+			if err := rows.Scan(&rec.ID, &rec.BotJSON, &rec.Instructions, &rec.DeletedAt, &rec.ExpiresAt, &rec.DeletedBy); err != nil {
+				return nil, err
+			}
+			out = append(out, rec)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		s.trashedBotsCache.put(struct{}{}, ver, cloneTrashedBots(out), 2)
+		return out, nil
 	}
-	return out, rows.Err()
 }
 func (s *Store) DeleteTrashedBot(id string) (bool, error) {
 	if s == nil || s.db == nil {
@@ -102,6 +113,9 @@ func (s *Store) DeleteTrashedBot(id string) (bool, error) {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.trashedBotsCache.bump()
+	}
 	return n > 0, nil
 }
 func (s *Store) ListExpiredTrashedBots(now time.Time) ([]TrashedBotRecord, error) {
@@ -169,6 +183,11 @@ func (s *Store) PurgeBotData(botID string) error {
 	s.activeSessionCache.bump()
 	s.bindingCache.bump()
 	s.routineErrCache.bump()
+	s.latestRoutineRunCache.bump()
 	s.latestStageCache.bump()
+	s.rippleByIDCache.bump()
+	s.ripplePostCountCache.bump()
+	s.rippleLatestPostCache.bump()
+	s.attachmentByIDCache.bump()
 	return nil
 }

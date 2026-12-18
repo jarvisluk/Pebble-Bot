@@ -680,6 +680,7 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 	}
 	if inserted > 0 {
 		s.routineErrCache.bump()
+		s.latestRoutineRunCache.bump()
 	}
 	return inserted, nil
 }
@@ -777,6 +778,7 @@ func (s *Store) ImportRoutineErrorAcks(acks []RoutineErrorAck) (int, error) {
 	}
 	if updated > 0 {
 		s.routineErrCache.bump()
+		s.routineAckMapCache.bump()
 	}
 	return updated, nil
 }

@@ -158,6 +158,7 @@ type Store struct {
 	stmtGetAttachment                             *sql.Stmt
 	stmtInsertCacheWindowObs                      *sql.Stmt
 	stmtMarkMessageBotRead                        *sql.Stmt
+	stmtUpdateInFlightRunProgress                 *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -192,6 +193,15 @@ type Store struct {
 	cacheWindowObsCounts                          map[string]int
 	vaultRecordsCache                             versionedCache[struct{}, vaultRecordsSnapshot]
 	pendingDelivCountCache                        versionedCache[pendingDelivCacheKey, int]
+	rippleByIDCache                               versionedCache[string, optVal[Ripple]]
+	ripplePostCountCache                          versionedCache[string, int]
+	rippleLatestPostCache                         versionedCache[string, *RipplePost]
+	latestRoutineRunCache                         versionedCache[routinePairKey, optVal[RoutineRun]]
+	routineWatchCache                             versionedCache[routinePairKey, optVal[RoutineWatchState]]
+	routineAckMapCache                            versionedCache[string, map[string]RoutineErrorAck]
+	attachmentByIDCache                           versionedCache[string, optVal[AttachmentRecord]]
+	syncConflictsCache                            versionedCache[bool, []SyncConflict]
+	trashedBotsCache                              versionedCache[struct{}, []TrashedBotRecord]
 	vaultAuditWrites                              atomic.Uint64
 	vaultRecVer                                   atomic.Uint64
 }
@@ -274,6 +284,15 @@ func NewStore(filePath string) (*Store, error) {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	s.stmtMarkMessageBotRead, _ = db.Prepare(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`)
+	s.stmtUpdateInFlightRunProgress, _ = db.Prepare(`
+		UPDATE inflight_runs
+		SET last_seq = CASE WHEN ? > last_seq THEN ? ELSE last_seq END,
+		    runtime_session_id = CASE WHEN ? <> '' THEN ? ELSE runtime_session_id END,
+		    partial_text = ?,
+		    tools_json = ?,
+		    updated_at = ?
+		WHERE run_id = ?
+	`)
 	s.stmtInsertCompactionBlock, _ = db.Prepare(`
 		INSERT INTO compaction_blocks (
 			id, bot_id, session_id, tier, topic, summary,
@@ -327,6 +346,7 @@ func (s *Store) Close() error {
 		s.stmtGetAttachment,
 		s.stmtInsertCacheWindowObs,
 		s.stmtMarkMessageBotRead,
+		s.stmtUpdateInFlightRunProgress,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -344,6 +364,7 @@ func (s *Store) Close() error {
 	s.stmtGetAttachment = nil
 	s.stmtInsertCacheWindowObs = nil
 	s.stmtMarkMessageBotRead = nil
+	s.stmtUpdateInFlightRunProgress = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

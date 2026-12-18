@@ -59,19 +59,19 @@ func (s *HTTPServer) handleListRipples(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	p, q := authPrincipalFromRequest(r), r.URL.Query()
-	botID := strings.TrimSpace(q.Get("botId"))
+	p, rawQ := authPrincipalFromRequest(r), r.URL.RawQuery
+	botID := strings.TrimSpace(queryParamFast(rawQ, "botId"))
 	if botID != "" && s.isBotPrivateForPrincipal(botID, p) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot ripples are private"})
 		return
 	}
 	limit := 30
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	ripples, err := s.hub.ListRipples(botID, state.RippleListFilter{Status: q.Get("status"), Limit: limit})
+	ripples, err := s.hub.ListRipples(botID, state.RippleListFilter{Status: queryParamFast(rawQ, "status"), Limit: limit})
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -95,13 +95,13 @@ func (s *HTTPServer) handleListBotRipples(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot ripples are private"})
 		return
 	}
-	q, limit := r.URL.Query(), 30
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+	rawQ, limit := r.URL.RawQuery, 30
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	ripples, err := s.hub.ListRipples(botID, state.RippleListFilter{Status: q.Get("status"), Limit: limit})
+	ripples, err := s.hub.ListRipples(botID, state.RippleListFilter{Status: queryParamFast(rawQ, "status"), Limit: limit})
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -147,13 +147,17 @@ func (s *HTTPServer) handleGetRipple(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rippleID := r.PathValue("rippleId")
-	if !s.ensureRippleAccessible(w, r, rippleID) {
-		return
-	}
 	ripple, err := s.hub.GetRipple(rippleID)
 	if err != nil {
 		writeHubErr(w, err)
 		return
+	}
+	p := authPrincipalFromRequest(r)
+	if !(p.Kind == principalAdmin || (p.Kind == principalDevice && !p.isRestrictedDeviceToken())) {
+		if s.isBotPrivateForPrincipal(ripple.BotID, p) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot ripple is private"})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, ripple)
 }
@@ -329,9 +333,9 @@ func (s *HTTPServer) handleListRipplePosts(w http.ResponseWriter, r *http.Reques
 	if !s.ensureRippleAccessible(w, r, rippleID) {
 		return
 	}
-	q := r.URL.Query()
+	rawQ := r.URL.RawQuery
 	var afterSeq int64
-	if raw := strings.TrimSpace(q.Get("afterSeq")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "afterSeq")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || v < 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid afterSeq"})
@@ -340,12 +344,12 @@ func (s *HTTPServer) handleListRipplePosts(w http.ResponseWriter, r *http.Reques
 		afterSeq = v
 	}
 	limit := 200
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	posts, err := s.hub.ListRipplePosts(rippleID, state.RipplePostFilter{AfterSeq: afterSeq, Limit: limit, Member: q.Get("member")})
+	posts, err := s.hub.ListRipplePosts(rippleID, state.RipplePostFilter{AfterSeq: afterSeq, Limit: limit, Member: queryParamFast(rawQ, "member")})
 	if err != nil {
 		writeHubErr(w, err)
 		return

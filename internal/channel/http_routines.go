@@ -64,11 +64,14 @@ type routineDTO struct {
 }
 
 func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt map[string]scheduler.RoutineRuntimeStatus) routineDTO {
-	rid, botName := sc.EffectiveID(), ""
+	botName := ""
 	if b, ok := s.hub.GetBot(botID); ok {
-		botName = strings.TrimSpace(b.Name)
-		botName = cmp.Or(botName, b.ID)
+		botName = cmp.Or(strings.TrimSpace(b.Name), b.ID)
 	}
+	return s.buildRoutineDTOWithBotName(botID, botName, sc, rt)
+}
+func (s *HTTPServer) buildRoutineDTOWithBotName(botID, botName string, sc config.ScheduleConfig, rt map[string]scheduler.RoutineRuntimeStatus) routineDTO {
+	rid := sc.EffectiveID()
 	dto := routineDTO{ID: rid, BotID: botID, BotName: botName, Name: sc.Name, EveryMinutes: sc.EveryMinutes, DailyAt: sc.DailyAt, Cron: sc.Cron, RunAt: sc.RunAt, Timezone: sc.Timezone, WebhookTrigger: sc.WebhookTrigger, WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "", WebhookURL: sc.WebhookURL, WatchCommand: sc.WatchCommand, WatchTimeoutSec: sc.WatchTimeoutSec, Prompt: sc.Prompt, Harness: sc.Harness, Model: sc.Model, PermissionMode: sc.PermissionMode, MainDelivery: sc.EffectiveMainDelivery(), TargetDevice: strings.TrimSpace(sc.TargetDevice), FailoverPolicy: sc.EffectiveFailoverPolicy(), OnError: sc.EffectiveOnError(), EnvRefs: config.CloneEnvRefs(sc.EnvRefs), RequiresBins: config.CloneStringSlice(sc.RequiresBins), SetupCommand: strings.TrimSpace(sc.SetupCommand), WorkloadKey: strings.TrimSpace(sc.WorkloadKey), Enabled: sc.IsEnabled()}
 	if dto.WorkloadKey != "" && s.hub != nil {
 		if lease, _, ok := s.hub.ResolveWorkloadOwner(context.Background(), dto.WorkloadKey); ok && lease != nil {
@@ -110,8 +113,8 @@ func (s *HTTPServer) routineStatusMap(botID string) map[string]scheduler.Routine
 	return nil
 }
 func (s *HTTPServer) handleListAllRoutines(w http.ResponseWriter, r *http.Request) {
-	p, q := authPrincipalFromRequest(r), r.URL.Query()
-	filterBotID, filterStatus := strings.TrimSpace(q.Get("botId")), strings.ToLower(strings.TrimSpace(q.Get("status")))
+	p, rawQ := authPrincipalFromRequest(r), r.URL.RawQuery
+	filterBotID, filterStatus := strings.TrimSpace(queryParamFast(rawQ, "botId")), strings.ToLower(strings.TrimSpace(queryParamFast(rawQ, "status")))
 	if filterBotID != "" {
 		if p.Kind == principalScoped && s.hub.IsPrivateFor(filterBotID, p.BotID) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot routines are private"})
@@ -133,9 +136,10 @@ func (s *HTTPServer) handleListAllRoutines(w http.ResponseWriter, r *http.Reques
 		if len(bot.Schedules) == 0 {
 			continue
 		}
+		botName := cmp.Or(strings.TrimSpace(bot.Name), bot.ID)
 		rt := s.routineStatusMap(bot.ID)
 		for _, sc := range bot.Schedules {
-			dto := s.buildRoutineDTO(bot.ID, sc, rt)
+			dto := s.buildRoutineDTOWithBotName(bot.ID, botName, sc, rt)
 			if !matchesRoutineStatusFilter(dto, filterStatus) {
 				continue
 			}
@@ -180,9 +184,13 @@ func (s *HTTPServer) handleListRoutines(w http.ResponseWriter, r *http.Request) 
 		writeHubErr(w, err)
 		return
 	}
+	botName := ""
+	if b, ok := s.hub.GetBot(botID); ok {
+		botName = cmp.Or(strings.TrimSpace(b.Name), b.ID)
+	}
 	rt, out := s.routineStatusMap(botID), make([]routineDTO, 0, len(list))
 	for _, sc := range list {
-		out = append(out, s.buildRoutineDTO(botID, sc, rt))
+		out = append(out, s.buildRoutineDTOWithBotName(botID, botName, sc, rt))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"routines": out})
 }

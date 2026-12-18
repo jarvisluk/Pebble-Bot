@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -54,24 +53,20 @@ func (c *Client) SearchMemory(ctx context.Context, req MemorySearchRequest) ([]b
 	}
 	zzIf(scope == "bot" && botID == "", func() { botID = c.selfBotID })
 	zzIf(scope == "project" && projectID == "", func() { projectID = c.projectID })
-	q := url.Values{}
-	zzIf(scope != "", func() { q.Set("scope", scope) })
-	zzIf(botID != "", func() { q.Set("botId", botID) })
-	zzIf(projectID != "", func() { q.Set("projectId", projectID) })
-	zzIf(c.selfBotID != "", func() { q.Set("callerBotId", c.selfBotID) })
-	zzIf(strings.TrimSpace(req.Query) != "", func() { q.Set("query", strings.TrimSpace(req.Query)) })
-	zzIf(strings.TrimSpace(req.Kind) != "", func() { q.Set("kind", strings.TrimSpace(req.Kind)) })
-	zzIf(len(req.Tags) > 0, func() { q.Set("tags", strings.Join(req.Tags, ",")) })
-	zzIf(strings.TrimSpace(req.Status) != "", func() { q.Set("status", strings.TrimSpace(req.Status)) })
-	zzIf(req.IncludeSessions, func() { q.Set("includeSessions", "1") })
-	zzIf(req.IncludeDaily, func() { q.Set("includeDaily", "1") })
-	zzIf(req.Compact, func() { q.Set("compact", "1") })
-	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
-	apiPath := "/api/memory"
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
-	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb := newQueryPathBuilder("/api/memory")
+	qb.Add("botId", botID)
+	qb.Add("callerBotId", c.selfBotID)
+	qb.AddBoolOne("compact", req.Compact)
+	qb.AddBoolOne("includeDaily", req.IncludeDaily)
+	qb.AddBoolOne("includeSessions", req.IncludeSessions)
+	qb.Add("kind", strings.TrimSpace(req.Kind))
+	qb.AddInt("limit", req.Limit)
+	qb.Add("projectId", projectID)
+	qb.Add("query", strings.TrimSpace(req.Query))
+	qb.Add("scope", scope)
+	qb.Add("status", strings.TrimSpace(req.Status))
+	qb.AddJoined("tags", req.Tags)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) ReadMemory(ctx context.Context, req MemoryReadRequest) ([]byte, error) {
 	if err := c.Check(CapMemoryRead, "read_memory"); err != nil {
@@ -81,26 +76,21 @@ func (c *Client) ReadMemory(ctx context.Context, req MemoryReadRequest) ([]byte,
 	if id == "" && rawPath == "" {
 		return nil, errors.New("id or path is required")
 	}
-	seg := id
-	seg = cmp.Or(seg, "_")
-	q := url.Values{}
-	zzIf(rawPath != "", func() { q.Set("path", rawPath) })
+	seg := cmp.Or(id, "_")
 	scope, projectID := strings.TrimSpace(req.Scope), strings.TrimSpace(req.ProjectID)
 	zzIf(scope == "" && projectID != "", func() { scope = "project" })
 	zzIf(strings.EqualFold(scope, "project") && projectID == "", func() { projectID = c.projectID })
-	zzIf(scope != "", func() { q.Set("scope", scope) })
 	botID := strings.TrimSpace(req.BotID)
 	zzIf(botID == "" && id == "" && projectID == "" && !strings.EqualFold(scope, "project") && !strings.EqualFold(scope, "global") && c.selfBotID != "", func() { botID = c.selfBotID })
-	zzIf(botID != "", func() { q.Set("botId", botID) })
-	zzIf(projectID != "", func() { q.Set("projectId", projectID) })
-	zzIf(c.selfBotID != "", func() { q.Set("callerBotId", c.selfBotID) })
-	zzIf(req.StartLine > 0, func() { q.Set("startLine", strconv.Itoa(req.StartLine)) })
-	zzIf(req.EndLine > 0, func() { q.Set("endLine", strconv.Itoa(req.EndLine)) })
-	apiPath := "/api/memory/" + url.PathEscape(seg)
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
-	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb := newQueryPathBuilder("/api/memory/" + url.PathEscape(seg))
+	qb.Add("botId", botID)
+	qb.Add("callerBotId", c.selfBotID)
+	qb.AddInt("endLine", req.EndLine)
+	qb.Add("path", rawPath)
+	qb.Add("projectId", projectID)
+	qb.Add("scope", scope)
+	qb.AddInt("startLine", req.StartLine)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) SaveMemory(ctx context.Context, req MemorySaveRequest) ([]byte, error) {
 	if err := c.Check(CapMemoryMutate, "save_memory"); err != nil {
@@ -151,31 +141,21 @@ func (c *Client) ForgetMemory(ctx context.Context, req MemoryForgetRequest) ([]b
 	if id == "" {
 		return nil, errors.New("id is required")
 	}
-	q := url.Values{}
-	zzIf(c.selfBotID != "", func() { q.Set("callerBotId", c.selfBotID) })
-	zzIf(strings.TrimSpace(req.Reason) != "", func() { q.Set("reason", strings.TrimSpace(req.Reason)) })
-	zzIf(req.HardDelete, func() { q.Set("hard", "1") })
-	zzIf(req.Dismiss, func() { q.Set("dismiss", "1") })
-	apiPath := "/api/memory/" + url.PathEscape(id)
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
-	}
-	return c.DoJSON(ctx, http.MethodDelete, apiPath, nil)
+	qb := newQueryPathBuilder("/api/memory/" + url.PathEscape(id))
+	qb.Add("callerBotId", c.selfBotID)
+	qb.AddBoolOne("dismiss", req.Dismiss)
+	qb.AddBoolOne("hard", req.HardDelete)
+	qb.Add("reason", strings.TrimSpace(req.Reason))
+	return c.DoJSON(ctx, http.MethodDelete, qb.String(), nil)
 }
 func (c *Client) MemoryStatus(ctx context.Context, botID string) ([]byte, error) {
 	if err := c.Check(CapMemoryRead, "memory status"); err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	if b := strings.TrimSpace(botID); b != "" {
-		q.Set("botId", b)
-	}
-	zzIf(c.selfBotID != "", func() { q.Set("callerBotId", c.selfBotID) })
-	apiPath := "/api/memory/status"
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
-	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb := newQueryPathBuilder("/api/memory/status")
+	qb.Add("botId", strings.TrimSpace(botID))
+	qb.Add("callerBotId", c.selfBotID)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) MemoryDream(ctx context.Context, req MemoryDreamRequest) ([]byte, error) {
 	if err := c.Check(CapMemoryMutate, "memory dream"); err != nil {

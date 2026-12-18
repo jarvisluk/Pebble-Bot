@@ -23,13 +23,13 @@ func (s *HTTPServer) handleListBotTasks(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot tasks are private"})
 		return
 	}
-	q, limit := r.URL.Query(), 50
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+	rawQ, limit := r.URL.RawQuery, 50
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	tasks, err := s.hub.ListTasks(botID, state.TaskListFilter{Kind: q.Get("kind"), Status: q.Get("status"), RippleID: q.Get("rippleId"), Limit: limit})
+	tasks, err := s.hub.ListTasks(botID, state.TaskListFilter{Kind: queryParamFast(rawQ, "kind"), Status: queryParamFast(rawQ, "status"), RippleID: queryParamFast(rawQ, "rippleId"), Limit: limit})
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -169,9 +169,9 @@ func (s *HTTPServer) handleListTaskEvents(w http.ResponseWriter, r *http.Request
 	if !s.ensureTaskAccessible(w, r, taskID) {
 		return
 	}
-	q := r.URL.Query()
+	rawQ := r.URL.RawQuery
 	var afterSeq int64
-	if raw := strings.TrimSpace(q.Get("afterSeq")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "afterSeq")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || v < 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid afterSeq"})
@@ -180,13 +180,13 @@ func (s *HTTPServer) handleListTaskEvents(w http.ResponseWriter, r *http.Request
 		afterSeq = v
 	}
 	limit := 200
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
 	excludeChunks := false
-	if v := strings.TrimSpace(q.Get("excludeChunks")); v == "1" || v == "true" {
+	if v := strings.TrimSpace(queryParamFast(rawQ, "excludeChunks")); v == "1" || v == "true" {
 		excludeChunks = true
 	}
 	events, err := s.hub.ListTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)

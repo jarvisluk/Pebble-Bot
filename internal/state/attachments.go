@@ -105,6 +105,9 @@ func (s *Store) UpsertAttachment(rec AttachmentRecord) error {
 	`,
 		id, strings.TrimSpace(rec.BotID), strings.TrimSpace(rec.SessionID), strings.TrimSpace(rec.MessageUID), strings.TrimSpace(rec.BlobHash), strings.ToLower(strings.TrimSpace(rec.SHA256)), strings.TrimSpace(rec.Filename), strings.TrimSpace(rec.Kind), strings.TrimSpace(rec.MimeType), rec.Size, strings.TrimSpace(rec.Status), strings.TrimSpace(rec.OriginHost), strings.TrimSpace(rec.OriginPeer), metaJSON, rec.CreatedAt, rec.UpdatedAt, rec.ExpiresAt,
 	)
+	if err == nil {
+		s.attachmentByIDCache.bump()
+	}
 	return err
 }
 func scanAttachmentRow(scan func(dest ...any) error) (AttachmentRecord, error) {
@@ -133,20 +136,29 @@ func (s *Store) GetAttachment(id string) (AttachmentRecord, bool, error) {
 	if cleanID == "" {
 		return AttachmentRecord{}, false, nil
 	}
-	var row *sql.Row
-	if s.stmtGetAttachment != nil {
-		row = s.stmtGetAttachment.QueryRow(cleanID)
+	if cached, ver, hit := s.attachmentByIDCache.get(cleanID); hit {
+		if !cached.ok {
+			return AttachmentRecord{}, false, nil
+		}
+		return cloneAttachmentRecord(cached.val), true, nil
 	} else {
-		row = s.reader().QueryRow(`SELECT `+attachmentSelectCols+` FROM attachments WHERE id = ?`, cleanID)
+		var row *sql.Row
+		if s.stmtGetAttachment != nil {
+			row = s.stmtGetAttachment.QueryRow(cleanID)
+		} else {
+			row = s.reader().QueryRow(`SELECT `+attachmentSelectCols+` FROM attachments WHERE id = ?`, cleanID)
+		}
+		rec, err := scanAttachmentRow(row.Scan)
+		if errors.Is(err, sql.ErrNoRows) {
+			s.attachmentByIDCache.put(cleanID, ver, optVal[AttachmentRecord]{}, 512)
+			return AttachmentRecord{}, false, nil
+		}
+		if err != nil {
+			return AttachmentRecord{}, false, err
+		}
+		s.attachmentByIDCache.put(cleanID, ver, optVal[AttachmentRecord]{val: cloneAttachmentRecord(rec), ok: true}, 512)
+		return rec, true, nil
 	}
-	rec, err := scanAttachmentRow(row.Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AttachmentRecord{}, false, nil
-	}
-	if err != nil {
-		return AttachmentRecord{}, false, err
-	}
-	return rec, true, nil
 }
 func (s *Store) GetAttachmentBySHA256(sha256Hex string) (AttachmentRecord, bool, error) {
 	if s == nil || s.reader() == nil {
@@ -254,7 +266,11 @@ func (s *Store) CommitAttachments(ids []string, sessionID, messageUID string) er
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.attachmentByIDCache.bump()
+	return nil
 }
 func (s *Store) UpdateAttachmentBlobHash(id, blobHash, originPeer string) error {
 	if s == nil || s.db == nil {
@@ -275,6 +291,9 @@ func (s *Store) UpdateAttachmentBlobHash(id, blobHash, originPeer string) error 
 	`,
 		blobHash, strings.TrimSpace(originPeer), strings.TrimSpace(originPeer), now, id,
 	)
+	if err == nil {
+		s.attachmentByIDCache.bump()
+	}
 	return err
 }
 func (s *Store) DeleteAttachment(id string) error {
@@ -285,6 +304,9 @@ func (s *Store) DeleteAttachment(id string) error {
 		return nil
 	}
 	_, err := s.db.Exec(`DELETE FROM attachments WHERE id = ?`, id)
+	if err == nil {
+		s.attachmentByIDCache.bump()
+	}
 	return err
 }
 func (s *Store) ListExpiredStagedAttachments(now time.Time, limit int) ([]AttachmentRecord, error) {

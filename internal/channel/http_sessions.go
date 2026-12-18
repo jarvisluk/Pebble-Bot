@@ -39,20 +39,20 @@ func (s *HTTPServer) handleRotate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 func (s *HTTPServer) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	s.serveSessionList(w, r, r.URL.Query().Get("botId"))
+	s.serveSessionList(w, r, queryParamFast(r.URL.RawQuery, "botId"))
 }
 func (s *HTTPServer) handleListBotSessions(w http.ResponseWriter, r *http.Request) {
 	s.serveSessionList(w, r, r.PathValue("id"))
 }
 func (s *HTTPServer) serveSessionList(w http.ResponseWriter, r *http.Request, botID string) {
-	q, limit := r.URL.Query(), 20
-	if raw := q.Get("limit"); raw != "" {
+	rawQ, limit := r.URL.RawQuery, 20
+	if raw := queryParamFast(rawQ, "limit"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
-	list, err := s.hub.ListSessions(callerBotID, state.SessionListOptions{BotID: botID, Query: q.Get("query"), Limit: limit, IncludeActive: q.Get("includeActive") != "false"})
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
+	list, err := s.hub.ListSessions(callerBotID, state.SessionListOptions{BotID: botID, Query: queryParamFast(rawQ, "query"), Limit: limit, IncludeActive: queryParamFast(rawQ, "includeActive") != "false"})
 	if err != nil {
 		status := http.StatusBadRequest
 		zzIf(errors.Is(err, hub.ErrForbidden), func() { status = http.StatusForbidden })
@@ -62,23 +62,23 @@ func (s *HTTPServer) serveSessionList(w http.ResponseWriter, r *http.Request, bo
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
 }
 func (s *HTTPServer) handleRecallSession(w http.ResponseWriter, r *http.Request) {
-	s.serveSessionRecall(w, r, r.URL.Query().Get("botId"), r.PathValue("sessionId"))
+	s.serveSessionRecall(w, r, queryParamFast(r.URL.RawQuery, "botId"), r.PathValue("sessionId"))
 }
 func (s *HTTPServer) handleRecallBotSession(w http.ResponseWriter, r *http.Request) {
 	s.serveSessionRecall(w, r, r.PathValue("id"), r.PathValue("sessionId"))
 }
 func (s *HTTPServer) serveSessionRecall(w http.ResponseWriter, r *http.Request, botID, sessionID string) {
-	q := r.URL.Query()
+	rawQ := r.URL.RawQuery
 	parseInt := func(name string) int {
-		if v := q.Get(name); v != "" {
+		if v := queryParamFast(rawQ, name); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				return n
 			}
 		}
 		return 0
 	}
-	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
-	res, err := s.hub.RecallSession(callerBotID, state.RecallOptions{SessionID: sessionID, BotID: botID, Tail: parseInt("tail"), Offset: parseInt("offset"), Limit: parseInt("limit"), Query: q.Get("query"), MaxChars: parseInt("maxChars"), MessageID: q.Get("messageId")})
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
+	res, err := s.hub.RecallSession(callerBotID, state.RecallOptions{SessionID: sessionID, BotID: botID, Tail: parseInt("tail"), Offset: parseInt("offset"), Limit: parseInt("limit"), Query: queryParamFast(rawQ, "query"), MaxChars: parseInt("maxChars"), MessageID: queryParamFast(rawQ, "messageId")})
 	if err != nil {
 		status := http.StatusBadRequest
 		switch {
@@ -93,23 +93,23 @@ func (s *HTTPServer) serveSessionRecall(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, res)
 }
 func (s *HTTPServer) handleSearchHistory(w http.ResponseWriter, r *http.Request) {
-	s.serveHistorySearch(w, r, r.URL.Query().Get("botId"))
+	s.serveHistorySearch(w, r, queryParamFast(r.URL.RawQuery, "botId"))
 }
 func (s *HTTPServer) handleSearchBotHistory(w http.ResponseWriter, r *http.Request) {
 	s.serveHistorySearch(w, r, r.PathValue("id"))
 }
 func (s *HTTPServer) serveHistorySearch(w http.ResponseWriter, r *http.Request, botID string) {
-	q := r.URL.Query()
+	rawQ := r.URL.RawQuery
 	parseInt := func(name string) int {
-		if v := q.Get(name); v != "" {
+		if v := queryParamFast(rawQ, name); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				return n
 			}
 		}
 		return 0
 	}
-	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
-	res, err := s.hub.SearchHistory(callerBotID, state.HistorySearchOptions{Query: q.Get("query"), BotID: botID, SessionID: q.Get("sessionId"), Before: q.Get("before"), After: q.Get("after"), Limit: parseInt("limit"), MaxChars: parseInt("maxChars")})
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
+	res, err := s.hub.SearchHistory(callerBotID, state.HistorySearchOptions{Query: queryParamFast(rawQ, "query"), BotID: botID, SessionID: queryParamFast(rawQ, "sessionId"), Before: queryParamFast(rawQ, "before"), After: queryParamFast(rawQ, "after"), Limit: parseInt("limit"), MaxChars: parseInt("maxChars")})
 	if err != nil {
 		status := http.StatusBadRequest
 		zzIf(errors.Is(err, hub.ErrForbidden), func() { status = http.StatusForbidden })

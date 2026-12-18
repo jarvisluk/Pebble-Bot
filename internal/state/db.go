@@ -435,6 +435,10 @@ CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created
   ON cache_window_observations(profile_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created_id
   ON cache_window_observations(profile_key, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_created
+  ON cache_window_observations(source, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_bot_created
+  ON cache_window_observations(source, bot_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS context_rotations (
   id                               TEXT PRIMARY KEY,
   bot_id                           TEXT NOT NULL,
@@ -465,6 +469,8 @@ CREATE INDEX IF NOT EXISTS idx_context_rotations_bot_created
   ON context_rotations(bot_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session
   ON context_rotations(new_session_id);
+CREATE INDEX IF NOT EXISTS idx_context_rotations_created
+  ON context_rotations(created_at DESC);
 CREATE TABLE IF NOT EXISTS harness_bindings (
   owner_kind                 TEXT NOT NULL, -- 'session' | 'task'
   owner_id                   TEXT NOT NULL, -- sessions.id or bot_tasks.id
