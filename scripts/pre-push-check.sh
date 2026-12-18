@@ -160,7 +160,7 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
   echo "[pre-push] -> arch check + go vet + changed package race tests + cross-compile"
   make check-arch
   go vet "${go_tag_args[@]}" ./...
-  go_pkgs="$(printf '%s\n' "$changed_files" | grep '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
+  go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
   if [[ -n "$go_pkgs" ]]; then
     go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-180s}"
     if [[ "${PRE_PUSH_FULL:-0}" == "1" ]]; then
@@ -172,17 +172,29 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
     fi
   fi
 
-  tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' EXIT
-  linux_desktop_tags="purego"
-  if [[ -n "$GO_TAGS" ]]; then
-    linux_desktop_tags="${GO_TAGS},purego"
+  # Skip heavy cross-compiles & Windows vet when only *_test.go files changed.
+  needs_cross_build=0
+  if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/archcheck/)'; then
+    needs_cross_build=1
+  elif printf '%s\n' "$changed_files" | grep -E '\.go$' | grep -vqE '_test\.go$'; then
+    needs_cross_build=1
   fi
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/pebble-windows-amd64.exe" ./cmd/pebble
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet "${go_tag_args[@]}" ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
-  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/pebble-linux-arm64" ./cmd/pebble
-  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$linux_desktop_tags" -o "$tmp_dir/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
+
+  if [[ "$needs_cross_build" == "1" ]]; then
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$tmp_dir"' EXIT
+    linux_desktop_tags="purego"
+    if [[ -n "$GO_TAGS" ]]; then
+      linux_desktop_tags="${GO_TAGS},purego"
+    fi
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/pebble-windows-amd64.exe" ./cmd/pebble
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet "${go_tag_args[@]}" ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/pebble-linux-arm64" ./cmd/pebble
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$linux_desktop_tags" -o "$tmp_dir/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
+  else
+    echo "[pre-push] -> skipping cross-compile (only *_test.go changed)"
+  fi
 fi
 
 if has_match '^rust/'; then
@@ -194,17 +206,30 @@ if has_match '^rust/'; then
   fi
 fi
 
-if has_match '^apps/apple/'; then
+if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|txt)$|/\.gitignore$'; then
   if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "[pre-push] -> skipping Xcode build (non-Darwin host: $(uname -s))"
   elif ! command -v xcodebuild >/dev/null 2>&1; then
     echo "[pre-push] -> skipping Xcode build (xcodebuild not installed)"
   else
-    echo "[pre-push] -> unsigned Xcode build (macOS + iOS)"
-    xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac \
-      -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build -quiet
-    xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble \
-      -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build -quiet
+    xcode_cache_args=(ONLY_ACTIVE_ARCH=YES)
+    # Reuse a persistent per-repo DerivedData & SPM clone dir across worktrees when
+    # serialized by the local build queue (compile.lock) so worktrees build incrementally.
+    if [[ "${BUILD_QUEUE_DISABLE:-0}" != "1" && "${XCODEBUILD_NO_QUEUE:-0}" != "1" ]]; then
+      dd_root="${PRE_PUSH_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData.noindex/Pebble-PrePush}"
+      spm_root="${PRE_PUSH_SPM_CLONE_DIR:-$HOME/Library/Developer/Xcode/DerivedData.noindex/Pebble-PrePush-SPM}"
+      xcode_cache_args+=(-derivedDataPath "$dd_root" -clonedSourcePackagesDirPath "$spm_root")
+    fi
+    apple_platforms="${PRE_PUSH_APPLE_PLATFORMS:-all}"
+    echo "[pre-push] -> unsigned Xcode build (${apple_platforms}, incremental cache)"
+    if [[ "$apple_platforms" == "all" || "$apple_platforms" == "macos" ]]; then
+      xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac \
+        -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO "${xcode_cache_args[@]}" build -quiet
+    fi
+    if [[ "$apple_platforms" == "all" || "$apple_platforms" == "ios" ]]; then
+      xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble \
+        -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO "${xcode_cache_args[@]}" build -quiet
+    fi
   fi
 fi
 
