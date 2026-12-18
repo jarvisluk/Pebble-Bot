@@ -51,6 +51,9 @@ func (s *HTTPServer) handleStartCacheProbe(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	// Manual HTTP probes are explicitly user-initiated, so run even for providers
+	// with deterministic TTLs (automatic background probes skip them).
+	req.ForceDeterministic = true
 	job, err := s.hub.StartCacheWindowProbe(req)
 	if err != nil {
 		status := http.StatusBadRequest

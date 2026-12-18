@@ -146,6 +146,7 @@ func TestOpenCodeVariantPreservedOnSlashFallbackAndSteer(t *testing.T) {
 	var mu sync.Mutex
 	var promptBodies []map[string]any
 	eventCh := make(chan string, 16)
+	firstPromptSent := make(chan struct{}, 1)
 	steerReceived := make(chan struct{}, 1)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -182,6 +183,12 @@ func TestOpenCodeVariantPreservedOnSlashFallbackAndSteer(t *testing.T) {
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"data":{"executionId":"exec-1"}}`))
+			if n == 1 {
+				select {
+				case firstPromptSent <- struct{}{}:
+				default:
+				}
+			}
 			if n == 2 {
 				select {
 				case steerReceived <- struct{}{}:
@@ -204,16 +211,11 @@ func TestOpenCodeVariantPreservedOnSlashFallbackAndSteer(t *testing.T) {
 
 	steerCh := make(chan SteerRequest, 1)
 	go func() {
-		// Wait briefly for initial slash fallback prompt to be sent, then send steer.
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			mu.Lock()
-			got := len(promptBodies)
-			mu.Unlock()
-			if got >= 1 {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
+		// Wait for initial slash fallback prompt to be sent, then send steer.
+		select {
+		case <-firstPromptSent:
+		case <-time.After(3 * time.Second):
+			return
 		}
 		resCh := make(chan error, 1)
 		steerCh <- SteerRequest{Prompt: "steer msg", ResultCh: resCh}
