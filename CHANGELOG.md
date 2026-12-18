@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.309] - 2026-12-18
+
+### Features
+- **mesh**: wire startup schema migration, signed PeerCard auto-upgrade, and upgrade-status API (`bf9a30c7`)
+- **apple**: wire canonical DesktopAdaptiveInput and DesktopCursorAndViewport from pebble-kit (`fd7225b1`)
+- **harness**: weekly upstream sync and compatibility updates across all 14 harnesses (`634a2a9c`)
+
+### Bug Fixes
+- **ci**: allow synced DesktopStreamPrewarm in archcheck, stabilize R6 Android benchmark bounds, and guard macOS MetricKit callback (`38be63b8`)
+- **ci**: close WS reconnect outboundQueue TOCTOU race and relax Android model-picker CI speedup floor (`41cd0b43`)
+- **cache**: satisfy archcheck sync, explicit timing:now in compaction tests, and manual probe ForceDeterministic (`3d1d4106`)
+- **hub,memory**: stabilize KV cache prefixes, compaction staging, and Gemini thinking-level detection (`f251e1ae`)
+- **harness**: resolve P0/P1/P2 prompt caching and cache telemetry bugs (`a262774c`)
+- **cachewindow,state,execplane**: warm-host routing affinity, 2026 provider priors, prober/anchor math, and state telemetry accuracy (`c361cb90`)
+- **mcp,config,pebbleapi,vault**: eliminate prompt-cache invalidation across tools/list, opencode.json, token rotation, and vault SKILL.md (`c147fe34`)
+
+### Performance
+- **mesh**: cache local peer card & pre-encoded upgrade-status JSON (>400x) (`c2ca8e3c`)
+- **web**: Round-15 hot-path optimizations for cache, drafts, liveTurn, desktop input, inlineImages & autocomplete (`102fcc48`)
+- **android**: Round-15 zero-copy V2 video, coalescer, proxy, LiveTurns, URL/LAN parsers & @Immutable sweep (`8653a908`)
+- **apple**: Round-15 audio buffer pooling, zero-copy grid frames, V2 wire & timeline incremental updates (`2135e514`)
+- **channel,config,state**: bound sync body read deadlines, eliminate reflection/regex hot paths, and prepare SQLite statements (`78ba477a`)
+- **r15**: optimize portable sync locks/glue, zero-regex PDF/CSV/YAML/ACP, and pooled ref/blob hot paths (`bbd85cea`)
+- **r15**: zero-reflection MCP/node codecs, SIMD terminal/CDP scans, lock-free tailcat, fast APNs/LaTeX (`a2339413`)
+- **eventlog,syncer,config,project**: hot-path indexing/caching and cleanup (daily audit 2026-12-18) (`24c56fc1`)
+- **web**: Round-14 hot-path optimizations for Desktop V2 video, base64, markdown, memory, tasks & bot layout (`af0741a4`)
+- **android**: Round-14 hot-path optimizations (zero-regex, O(limit) cache, zero-formatter, Compose stability) (`6b637a5a`)
+- **apple**: Round-14 hot-path optimizations across store, proxy, markdown, and desktop control (`e8c6845b`)
+- **r14**: prepared state queries, zero-goroutine warm bootstrap, fast config scans, pooled pebbleapi (`6ccb45b9`)
+- **r14**: zero-regex parsers, fast Codex stream decode, bounded memory top-K, and zero-alloc HLC/conflict hot paths (`1a3d9f88`)
+- **r14**: eliminate reflection codecs & lock contention in node, desktop, browser, push (`2caa968a`)
+- **cachewindow,execplane,mcp,harness,hub,state**: wire Wave-1 cache APIs and optimize hot paths (`74219aef`)
+
+### Refactoring
+- **desktop**: delegate V2 files/audio server and Android MediaCodec tuning to pebble-kit (`4075899e`)
+- **web**: reuse pebble-kit desktopVideoWorkerCore in desktop video worker (`869f544c`)
+- **dedup**: wave 7 pebble-kit vault alias, apple desktop kit sync, and theme/tooling dedup (`7f856321`)
+
+### Maintenance
+- **rust**: remove duplicate pebble-mesh and unused pebble-vault crates (`41041f6c`)
+- **deps**: bump pebble-kit for APFS canonical path deduplication (`9ad9eaad`)
+- **sync**: sync cross-bundle drag guide and tailcat port from pebble-kit (`12558d6c`)
+- **sync**: align Apple desktop kit files verbatim with pebble-kit and deduplicate platformSupportsHardwareHEVC (`59d7c80a`)
+- **sync**: sync PebbleDesktopPermissionsCoordinator auto-reload loop fix from pebble-kit (`42a8d2ec`)
+- wire pebble-kit DesktopStreamPrewarm and DesktopQoSController (`382dfbf7`)
+- **sync**: re-sync site/pebble-core.js via sync-avatar.sh and bump pebble-kit pin (`651e2f2b`)
+- **release**: sync pebble-kit f617298 and bump version (`ebc7528c`)
+- **pebbleapi**: guard mock server state with mutex for parallel ReadTask/ReadRipple (`4ab5a7e7`)
+
 ## [v0.2.305] - 2026-12-18
 
 ### Bug Fixes
