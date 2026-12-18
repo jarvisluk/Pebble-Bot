@@ -70,6 +70,9 @@ struct SSETaskToolUsePayload: Decodable {
     private enum CodingKeys: String, CodingKey { case taskId, tool, botId, tools, seq, createdAt }
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); taskId = try? c.decodeIfPresent(String.self, forKey: .taskId); tool = try? c.decodeIfPresent(String.self, forKey: .tool); botId = try? c.decodeIfPresent(String.self, forKey: .botId); tools = try? c.decodeIfPresent([String].self, forKey: .tools); seq = try? c.decodeIfPresent(Int64.self, forKey: .seq); if let s = try? c.decodeIfPresent(String.self, forKey: .createdAt) { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); if trimmed.isEmpty { createdAt = nil } else if let ms = Int64(trimmed), ms > 0 { createdAt = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) } else { createdAt = trimmed } } else if let ms = decodeFlexibleEpochMs(from: c, forKey: .createdAt), ms > 0 { createdAt = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) } else { createdAt = nil } }
 }
+struct SSEWakeupUpdatedPayload: Decodable {
+    var targetKind: String?; var targetId: String?; var wakeups: [DeferredWakeup]?
+}
 enum DecodedSSEEvent {
     case message(botId: String, message: ChatMessage)
     case messageUpdated(botId: String, message: ChatMessage)
@@ -109,6 +112,7 @@ enum DecodedSSEEvent {
     case cacheProbeUpdated(CacheProbeJob)
     case syncMerged(messagesSynced: Int, botIds: [String])
     case resyncRequired(epoch: String?, latestSeq: UInt64?)
+    case wakeupUpdated(targetKind: String, targetId: String, wakeups: [DeferredWakeup])
     case ignored
 }
 struct DecodedSSEFrame {
@@ -1311,6 +1315,15 @@ enum SSEEventDecoder {
             return decodeFrame(RipplePost.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ripplePost(env.payload))
             }
+        case "wakeup_updated":
+            return decodeFrame(SSEWakeupUpdatedPayload.self, from: rawData, using: decoder) { env in
+                let kind = (env.payload.targetKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let tid = (env.payload.targetId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !kind.isEmpty, !tid.isEmpty else {
+                    return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+                }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .wakeupUpdated(targetKind: kind, targetId: tid, wakeups: env.payload.wakeups ?? []))
+            }
         default:
             return nil
         }
@@ -1353,7 +1366,7 @@ enum SSEEventDecoder {
             return decodeMessageOrBot(event: event, rawData: rawData, decoder: decoder)
         case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "takeover", "questions", "secret_requests", "approvals":
             return decodeMeshAndWorkspace(event: event, rawData: rawData, decoder: decoder)
-        case "routine_updated", "routine_run", "settings_changed", "cluster_status", "cluster_handback", "sync_conflict_resolved", "task_created", "task_updated", "task_event", "task_completed", "task_chunk", "task_tool_use", "ripple_created", "ripple_updated", "ripple_post":
+        case "routine_updated", "routine_run", "settings_changed", "cluster_status", "cluster_handback", "sync_conflict_resolved", "task_created", "task_updated", "task_event", "task_completed", "task_chunk", "task_tool_use", "ripple_created", "ripple_updated", "ripple_post", "wakeup_updated":
             return decodeWorkflowAndTasks(event: event, rawData: rawData, decoder: decoder)
         default:
             return decodeSystemEvents(event: event, rawData: rawData, decoder: decoder)

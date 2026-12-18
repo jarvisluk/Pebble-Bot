@@ -33,6 +33,9 @@ const SidebarBotRow = React.memo<SidebarBotRowProps>(
       previewNode = (<div className="pv run"><span>{subText}</span>{unreadDot}</div>);
     } else if ((b.routineErrorCount || 0) > 0) {
       previewNode = (<div className="pv err"><span>{t('rtBannerErrors', { n: b.routineErrorCount || 0 })}</span>{unreadDot}</div>);
+    } else if (unreadCount === 0 && (b.pendingWakeups || []).some((w) => !w.status || w.status === 'pending')) {
+      const pendingWakeupCount = (b.pendingWakeups || []).filter((w) => !w.status || w.status === 'pending').length;
+      previewNode = (<div className="pv empty"><span>{t('wakeupSidebarPending', { n: pendingWakeupCount })}</span></div>);
     } else if (!m) {
       previewNode = (<div className="pv empty"><span>{b.description || t('noMessages')}</span>{unreadDot}</div>);
     } else {

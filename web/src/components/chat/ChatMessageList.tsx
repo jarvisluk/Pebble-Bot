@@ -3,6 +3,7 @@ import type {
   BotStatus,
   BotTask,
   ChatMessage,
+  DeferredWakeup,
   HarnessInfo,
   PendingApproval,
   PendingQuestion,
@@ -45,6 +46,7 @@ const EMPTY_TASKS: BotTask[] = [];
 const EMPTY_RIPPLES: Ripple[] = [];
 const EMPTY_TASK_TOOL_MAP: Record<string, string> = {};
 const EMPTY_QUEUED_ITEMS: QueuedItem[] = [];
+const EMPTY_WAKEUPS: DeferredWakeup[] = [];
 
 export type TimelineEntry =
   | { kind: 'msg'; msg: ChatMessage }
@@ -110,6 +112,10 @@ interface ChatMessageListProps {
   onSteerQueueItem?: (itemId: number) => Promise<void>;
   onEditQueueItem?: (itemId: number, text: string) => Promise<void>;
   onDeleteQueueItem?: (itemId: number) => Promise<void>;
+  wakeups?: DeferredWakeup[];
+  onFireWakeup?: (id: string) => Promise<void>;
+  onCancelWakeup?: (id: string) => Promise<void>;
+  onJumpWakeupTarget?: (kind: string, id: string) => void;
 }
 
 interface RenderEntry {
@@ -169,6 +175,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onSteerQueueItem,
   onEditQueueItem,
   onDeleteQueueItem,
+  wakeups = EMPTY_WAKEUPS,
+  onFireWakeup,
+  onCancelWakeup,
+  onJumpWakeupTarget,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const minVirtualizeCount = inDesktopSidebar ? SIDEBAR_MIN_VIRTUALIZE_COUNT : MAIN_MIN_VIRTUALIZE_COUNT;
@@ -815,7 +825,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           !liveTurn &&
           queuedItems.length === 0 &&
           queuedCount <= 0 &&
-          !queueHeld ? (
+          !queueHeld &&
+          !wakeups.some((w) => !w.status || w.status === 'pending') ? (
           messagesLoading ? (
             showSyncIndicator ? (
               <div className="hello chat-loading" role="status" aria-live="polite">
@@ -999,6 +1010,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               onSteerItem={onSteerQueueItem}
               onEditItem={onEditQueueItem}
               onDeleteItem={onDeleteQueueItem}
+              wakeups={wakeups}
+              onFireWakeup={onFireWakeup}
+              onCancelWakeup={onCancelWakeup}
+              onJumpTarget={onJumpWakeupTarget}
             />
             {showSyncIndicator && (
               <div className="chat-sync-row" role="status" aria-live="polite">

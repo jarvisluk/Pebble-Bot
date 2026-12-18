@@ -36,9 +36,10 @@ func (c *Client) ListSessions(ctx context.Context, req SessionListRequest) ([]by
 	if err := c.Check(CapSessionRead, "session list"); err != nil {
 		return nil, err
 	}
-	target := c.ResolveBotID(req.BotID)
 	qb := newQueryPathBuilder("/api/sessions")
-	qb.Add("botId", target)
+	if target := strings.TrimSpace(req.BotID); target != "" {
+		qb.Add("botId", target)
+	}
 	qb.Add("callerBotId", c.selfBotID)
 	qb.AddInt("limit", req.Limit)
 	qb.Add("query", strings.TrimSpace(req.Query))

@@ -268,6 +268,37 @@ struct APIClient {
         }
         return req
     }
+    func listWakeups(targetKind: String? = nil, targetId: String? = nil, status: String? = "pending") async throws -> [DeferredWakeup] {
+        var items: [URLQueryItem] = []
+        if let targetKind, !targetKind.isEmpty { items.append(URLQueryItem(name: "targetKind", value: targetKind)) }
+        if let targetId, !targetId.isEmpty { items.append(URLQueryItem(name: "targetId", value: targetId)) }
+        if let status, !status.isEmpty { items.append(URLQueryItem(name: "status", value: status)) }
+        var qs = ""
+        if !items.isEmpty {
+            var comps = URLComponents()
+            comps.queryItems = items
+            qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        }
+        let resp: WakeupsResp = try await call("/api/wakeups\(qs)")
+        return resp.wakeups ?? []
+    }
+    func createWakeup(targetKind: String, targetId: String, waitTargets: [WakeupWaitTarget]? = nil, waitMode: String? = nil, fireAt: String? = nil, timeoutAt: String? = nil, prompt: String, passSummary: Bool? = nil) async throws -> DeferredWakeup {
+        var body: [String: Any] = ["targetKind": targetKind, "targetId": targetId, "prompt": prompt]
+        if let waitTargets, !waitTargets.isEmpty { body["waitTargets"] = waitTargets.map(\.dictionaryValue) }
+        if let waitMode, !waitMode.isEmpty { body["waitMode"] = waitMode }
+        if let fireAt, !fireAt.isEmpty { body["fireAt"] = fireAt }
+        if let timeoutAt, !timeoutAt.isEmpty { body["timeoutAt"] = timeoutAt }
+        if let passSummary { body["passSummary"] = passSummary }
+        let resp: WakeupResp = try await call("/api/wakeups", method: "POST", body: body)
+        return resp.wakeup
+    }
+    func fireWakeupNow(id: String) async throws -> DeferredWakeup {
+        let resp: WakeupResp = try await call("/api/wakeups/\(enc(id))/fire", method: "POST", body: [:])
+        return resp.wakeup
+    }
+    func cancelWakeup(id: String) async throws {
+        _ = try await raw("/api/wakeups/\(enc(id))", method: "DELETE")
+    }
 }
 private final class SSEChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     enum Event: Sendable {

@@ -99,13 +99,13 @@ func contextToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "list_sessions",
-			"description": "List recent active and archived/compacted sessions for this bot.",
+			"description": "List active sessions across all accessible non-private bots (when botId is omitted), or recent active and archived sessions for a specific bot.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"botId": map[string]any{
 						"type":        "string",
-						"description": "Optional target bot ID (defaults to this bot).",
+						"description": "Optional target bot ID (omit to list active sessions across all non-private bots).",
 					},
 					"limit": map[string]any{
 						"type":        "integer",

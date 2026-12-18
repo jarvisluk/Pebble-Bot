@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/memory"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"fmt"
 	"sort"
@@ -121,15 +122,33 @@ func (h *Hub) ListSessions(callerBotID string, opts state.SessionListOptions) ([
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	botFilter := strings.TrimSpace(opts.BotID)
-	if botFilter == "" && callerBotID != "" {
-		botFilter = callerBotID
-		opts.BotID = botFilter
-	}
-	if botFilter != "" && botFilter != "*" && h.isPrivateFor(botFilter, callerBotID) {
+	if botFilter == "" && strings.TrimSpace(opts.Query) == "" {
+		opts.BotID = "*"
+		opts.IncludeActive = true
+		opts.ActiveOnly = true
+	} else if botFilter != "" && botFilter != "*" && h.isPrivateFor(botFilter, callerBotID) {
 		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, botFilter)
 	}
 	opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, h.privateBotIDsExcept(callerBotID)...)
-	return h.store.ListSessions(opts)
+	list, err := h.store.ListSessions(opts)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		s := &list[i]
+		if bot, ok := h.GetBot(s.BotID); ok {
+			s.BotName = cmp.Or(bot.Name, bot.ID)
+		} else {
+			s.BotName = s.BotID
+		}
+		if s.Status == "active" {
+			s.Busy = h.isBotLaneBusy(s.BotID)
+		}
+		if msgs, mErr := h.Messages(s.BotID, 1); mErr == nil && len(msgs) > 0 {
+			s.LastMessagePreview = firstLineSummary(msgs[len(msgs)-1].Text, 140)
+		}
+	}
+	return list, nil
 }
 func (h *Hub) RecallSession(callerBotID string, opts state.RecallOptions) (*state.RecallResult, error) {
 	if h.store == nil {

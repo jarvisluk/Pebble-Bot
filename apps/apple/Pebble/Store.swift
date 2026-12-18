@@ -53,7 +53,7 @@ final class HubStore {
     var serverInfo: ServerInfo?
     var unsupportedCaps: Set<String> = []; var dismissedCompatProto = 0
     var updateStatus: UpdateStatus?
-    var updateChecking = false; var dismissedUpdateVersion = ""; var routines: [String: [RoutineItem]] = [:]; var tasks: [String: [BotTask]] = [:] { didSet { tasksRevision &+= 1 } }
+    var updateChecking = false; var dismissedUpdateVersion = ""; var routines: [String: [RoutineItem]] = [:]; var tasks: [String: [BotTask]] = [:] { didSet { tasksRevision &+= 1 } }; var wakeupsByTarget: [String: [DeferredWakeup]] = [:]
     @ObservationIgnored var taskEvents: [String: [BotTaskEvent]] = [:]
     @ObservationIgnored var taskTools: [String: String] = [:]
     @ObservationIgnored var taskStreamText: [String: String] = [:]

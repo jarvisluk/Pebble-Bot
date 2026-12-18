@@ -359,6 +359,7 @@ struct StageTaskView: View {
                             soft: subPal.soft,
                             inSidebar: inWideStage,
                             subBotStyle: true,
+                            wakeups: hub.pendingWakeups(targetKind: "task", targetId: taskId),
                             onResume: {
                                 let updated = try await hub.resumeTaskQueue(taskId)
                                 fallbackTask = updated
@@ -376,6 +377,12 @@ struct StageTaskView: View {
                             onDeleteItem: { itemId in
                                 let updated = try await hub.deleteTaskQueueItem(taskId, itemId: itemId)
                                 fallbackTask = updated
+                            },
+                            onFireWakeup: { id in
+                                _ = try await hub.fireWakeupNow(id: id, targetKind: "task", targetId: taskId)
+                            },
+                            onCancelWakeup: { id in
+                                try await hub.cancelWakeup(id: id, targetKind: "task", targetId: taskId)
                             },
                             errText: $err
                         )
@@ -470,6 +477,8 @@ struct StageTaskView: View {
                                     queuedCountOverride: t?.queued ?? 0,
                                     queueHeldOverride: t?.queueHeld == true,
                                     queuedItemsOverride: t?.queuedItems ?? [],
+                                    wakeupTargetKind: "task",
+                                    wakeupTargetId: taskId,
                                     onCustomSend: { text, mediaIds, mode in
                                         let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds, mode: mode)
                                         fallbackTask = updated
@@ -537,7 +546,10 @@ struct StageTaskView: View {
             let cached = hub.cachedCommands(for: botId)
             if !cached.isEmpty && commands != cached { commands = cached }
             await loadInspectorData()
-            if let list = try? await hub.fetchCommands(botId), !Task.isCancelled, commands != list { commands = list }
+            async let wakeupsFetch: [DeferredWakeup]? = try? await hub.fetchWakeups(targetKind: "task", targetId: taskId)
+            async let cmdsFetch: [SlashCommandItem]? = try? await hub.fetchCommands(botId)
+            _ = await wakeupsFetch
+            if let list = await cmdsFetch, !Task.isCancelled, commands != list { commands = list }
         }.onChange(of: task?.status) { _, _ in
             Task {
                 await refreshEventsIncremental()

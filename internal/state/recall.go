@@ -13,7 +13,11 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 	limit = min(limit, 100)
 	where := []string{"1=1"}
 	var args []any
-	zzIf(!opts.IncludeActive, func() { where = append(where, "s.status != 'active'") })
+	if opts.ActiveOnly {
+		where = append(where, "s.status = 'active'")
+	} else if !opts.IncludeActive {
+		where = append(where, "s.status != 'active'")
+	}
 	botFilter := strings.TrimSpace(opts.BotID)
 	zzIf(botFilter != "" && botFilter != "*", func() { where, args = append(where, "s.bot_id = ?"), append(args, botFilter) })
 	if len(opts.ExcludedBotIDs) > 0 {

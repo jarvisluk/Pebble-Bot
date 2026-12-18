@@ -381,6 +381,8 @@ struct BotRow: View {
                 return (hub.t("subBotRunningCount", ["n": "\(subSummary.runningCount)"]), p.busyInk)
             }
             if bot.failingRoutineCount > 0 { return (hub.t("rtBannerErrors", ["n": bot.failingRoutineCount]), p.danger) }
+            let pendingWakeupsCount = hub.pendingWakeups(targetKind: "bot", targetId: bot.id).count
+            if pendingWakeupsCount > 0 { return (hub.t("wakeupSidebarPending", ["n": pendingWakeupsCount]), p.mute) }
             if let m = lastMsg { return (hub.cachedBotRowPreview(for: m), p.text2) }
             return (bot.description ?? bot.harness ?? "", p.mute)
         }()

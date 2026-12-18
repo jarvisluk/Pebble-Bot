@@ -168,7 +168,7 @@ class PebbleStore(context: Context) {
         internal set
     var dismissedUpdateVersion by mutableStateOf(prefs.getString("pebble.dismissedUpdate", "").orEmpty())
         internal set
-    val routines = mutableStateMapOf<String, List<RoutineItem>>(); val tasks = KeyedStateMap<List<BotTask>>(); val taskEvents = KeyedStateMap<List<BotTaskEvent>>(); internal val taskFetchedSeq = mutableMapOf<String, Long>(); val taskTools = KeyedStateMap<String>(); val taskToolSeq = KeyedStateMap<Int>(); val taskStreamText = KeyedStateMap<String>(); val ripples = KeyedStateMap<List<Ripple>>(); val ripplePosts = KeyedStateMap<List<RipplePost>>(); val rippleEventSeq = KeyedStateMap<Int>(); var pendingStageOpen by mutableStateOf<StageOpenEvent?>(null)
+    val routines = mutableStateMapOf<String, List<RoutineItem>>(); val tasks = KeyedStateMap<List<BotTask>>(); val taskEvents = KeyedStateMap<List<BotTaskEvent>>(); internal val taskFetchedSeq = mutableMapOf<String, Long>(); val taskTools = KeyedStateMap<String>(); val taskToolSeq = KeyedStateMap<Int>(); val taskStreamText = KeyedStateMap<String>(); val ripples = KeyedStateMap<List<Ripple>>(); val ripplePosts = KeyedStateMap<List<RipplePost>>(); val rippleEventSeq = KeyedStateMap<Int>(); val wakeups = KeyedStateMap<List<DeferredWakeup>>(); var pendingStageOpen by mutableStateOf<StageOpenEvent?>(null)
         internal set
     var pendingChatInsert by mutableStateOf<PendingChatInsert?>(null)
         internal set
@@ -428,5 +428,27 @@ class PebbleStore(context: Context) {
     fun makeDesktopV2ControlWsUrl(target: String, clientId: String? = null) : String? =
         makeDesktopV2ControlWsUrlImpl(target, clientId)
     suspend fun sendDesktopInput(body: Map<String, Any?>) = sendDesktopInputImpl(body); suspend fun resolveTakeover(id: String) = resolveTakeoverImpl(id); suspend fun replyQuestion(id: String, answers: Map<String, Any?>, cancelled: Boolean) = replyQuestionImpl(id, answers, cancelled); suspend fun respondSecret(id: String, action: String, value: String? = null, values: Map<String, String>? = null, provider: String? = null, itemId: String? = null, saveToVault: Boolean? = null) = respondSecretImpl(id, action, value, values, provider, itemId, saveToVault); fun harnessInfo(id: String?) : HarnessInfo? = harnessInfoImpl(id); fun supportsNativeSandbox(harnessId: String?): Boolean = supportsNativeSandboxImpl(harnessId); fun supportedPermissionModes(harnessId: String?) : List<String> = supportedPermissionModesImpl(harnessId); fun clampPermissionMode(raw: String?, harnessId: String?) : String = clampPermissionModeImpl(raw, harnessId); fun permissionModeLabel(raw: String?) : String? = permissionModeLabelImpl(raw); suspend fun replyApproval(id: String, decision: String, optionId: String? = null, reason: String? = null) = replyApprovalImpl(id, decision, optionId, reason); suspend fun respondCard(cardId: String, actionId: String, selectedOption: String? = null, values: Map<String, Any?>? = null) = respondCardImpl(cardId, actionId, selectedOption, values); suspend fun selectNextStep(botId: String, messageId: String, optionId: String): Boolean = selectNextStepImpl(botId, messageId, optionId)
+    fun wakeupKey(targetKind: String, targetId: String): String = "$targetKind:$targetId"
+    fun pendingWakeupsFor(targetKind: String, targetId: String): List<DeferredWakeup> {
+        val key = wakeupKey(targetKind, targetId)
+        val cached = wakeups[key]
+        val raw = cached ?: if (targetKind == "bot") botById(targetId)?.pendingWakeups.orEmpty() else emptyList()
+        return raw.filter { it.status.isBlank() || it.status == "pending" }
+    }
+    internal fun applyWakeupsUpdate(targetKind: String, targetId: String, list: List<DeferredWakeup>) {
+        if (targetKind.isBlank() || targetId.isBlank()) return
+        val pending = list.filter { it.status.isBlank() || it.status == "pending" }
+        wakeups[wakeupKey(targetKind, targetId)] = pending
+        if (targetKind == "bot") {
+            val bot = botById(targetId)
+            if (bot != null && bot.pendingWakeups != pending) {
+                upsertBot(bot.copy(pendingWakeups = pending))
+            }
+        }
+    }
+    suspend fun loadWakeups(targetKind: String, targetId: String, status: String = "pending"): List<DeferredWakeup> = loadWakeupsImpl(targetKind, targetId, status)
+    suspend fun createWakeup(targetKind: String, targetId: String, waitTargets: List<WakeupWaitTarget> = emptyList(), waitMode: String = "all", fireAt: String? = null, timeoutAt: String? = null, prompt: String, passSummary: Boolean = true): DeferredWakeup = createWakeupImpl(targetKind, targetId, waitTargets, waitMode, fireAt, timeoutAt, prompt, passSummary)
+    suspend fun fireWakeupNow(id: String, targetKind: String? = null, targetId: String? = null): DeferredWakeup = fireWakeupNowImpl(id, targetKind, targetId)
+    suspend fun cancelWakeup(id: String, targetKind: String? = null, targetId: String? = null) = cancelWakeupImpl(id, targetKind, targetId)
     suspend fun listWorkspaceFiles(botId: String, path: String = "", showHidden: Boolean = false): WorkspaceListResult = listWorkspaceFilesImpl(botId, path, showHidden); suspend fun readWorkspaceFile(botId: String, path: String): WorkspaceFileContent = readWorkspaceFileImpl(botId, path); suspend fun workspaceFileImageURL(botId: String, path: String) : String = workspaceFileImageURLImpl(botId, path); suspend fun downloadWorkspaceFileToTemp(botId: String, path: String, fileName: String) : java.io.File = downloadWorkspaceFileToTempImpl(botId, path, fileName); fun insertIntoChat(text: String, botId: String? = null) = insertIntoChatImpl(text, botId); fun consumePendingChatInsert(seq: Int) = consumePendingChatInsertImpl(seq); fun consumePendingStageOpen() = consumePendingStageOpenImpl(); suspend fun refreshUpdateStatus() = refreshUpdateStatusImpl(); suspend fun checkForUpdates() = checkForUpdatesImpl(); suspend fun applyUpdate(fromPeer: String? = null) = applyUpdateImpl(fromPeer); suspend fun cancelUpdate() = cancelUpdateImpl(); suspend fun saveUpdateConfig(autoCheck: Boolean? = null, autoFollowPeers: Boolean? = null, interval: String? = null, channel: String? = null) = saveUpdateConfigImpl(autoCheck, autoFollowPeers, interval, channel)
 }

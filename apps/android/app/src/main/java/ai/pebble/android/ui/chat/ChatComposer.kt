@@ -34,9 +34,10 @@ internal fun resolveComposerThinkingLabel(
 @OptIn(ExperimentalFoundationApi::class) @Composable
 internal fun BoxScope.ChatComposer(
     store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null,
-    replyTo: ai.pebble.android.data.MessageReplyTo? = null, onCancelReply: (() -> Unit)? = null
+    replyTo: ai.pebble.android.data.MessageReplyTo? = null, onCancelReply: (() -> Unit)? = null,
+    wakeupTargetKind: String = "bot", wakeupTargetId: String = botId
 ) {
-    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var wakeupSheetOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }
     LaunchedEffect(showStop) { if (showStop && !prevShowStop) { stopGuardActive = true; delay(500); stopGuardActive = false } else if (!showStop) { stopGuardActive = false }; prevShowStop = showStop }
     LaunchedEffect(openSettingsTrigger) { if (openSettingsTrigger > 0) { chatSettingsOpen = true } }
     val showSlashAC = slashQuery != null && filteredCommands.isNotEmpty(); val showMentionAC = activeMentionRange != null && mentions.isNotEmpty()
@@ -45,6 +46,16 @@ internal fun BoxScope.ChatComposer(
     val hasContent = hasText || pendingAttachments.isNotEmpty(); val hasUploading = pendingAttachments.any { it.uploading }; val effectiveHarness = bot?.harness.orEmpty().trim().ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }; val activePermMode = store.clampPermissionMode(bot?.permissionMode, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(bot?.harness)?.title?.takeIf { it.isNotBlank() } ?: bot?.harness?.trim()?.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
     LaunchedEffect(effectiveHarness, rawEffectiveModel, store.isConnected, store.modelsGeneration) { if (effectiveHarness.isNotEmpty() && store.isConnected && rawEffectiveModel.isNotEmpty() && store.models[effectiveHarness].isNullOrEmpty()) { runCatching { store.loadModels(effectiveHarness) } } }
     if (chatSettingsOpen) { ChatSettingsSheet(store = store, botId = bot?.id ?: botId, bot = bot, pal = pal, onDismiss = { chatSettingsOpen = false }, onCustomSave = onCustomUpdateRuntime) }
+    if (wakeupSheetOpen) {
+        WakeupSheet(
+            store = store,
+            targetKind = wakeupTargetKind,
+            targetId = wakeupTargetId,
+            pal = pal,
+            initialPrompt = textFieldState.text.toString().trim(),
+            onDismiss = { wakeupSheetOpen = false },
+        )
+    }
     val inputFocus = remember(botId) { FocusRequester() }; val keyboardController = LocalSoftwareKeyboardController.current
     val focusComposer = remember(inputFocus, keyboardController) { { runCatching { inputFocus.requestFocus() }; keyboardController?.show(); Unit } }
     val latestOnPasteUris by rememberUpdatedState(onPasteUris)
@@ -256,6 +267,12 @@ onRemoveAttachment(att.id) },
                                             onClick = { attachMenuOpen = false; val uris = readClipboardUris(context); if (uris.isNotEmpty()) { onPasteUris(uris) } },
                                         )
                                     }
+                                    HorizontalDivider(color = p.s2)
+                                    DropdownMenuItem(
+                                        text = { Text(store.t("wakeupMenuLabel"), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = { Icon(painterResource(PebbleIcons.Schedule), contentDescription = null, tint = p.text2) },
+                                        onClick = { attachMenuOpen = false; wakeupSheetOpen = true },
+                                    )
                                 }
                             }
                         }

@@ -187,12 +187,42 @@ struct QueuedItem: Codable, Identifiable, Hashable {
     var resolvedKind: String { let explicit = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if !explicit.isEmpty { return explicit }; if !(fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "bot" }; let src = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if src.hasPrefix("bot:") || src.hasPrefix("bot_reply:") { return "bot" }; if src == "task" || src.hasPrefix("task:") { return "task" }; if src == "ripple" || src.hasPrefix("ripple:") { return "ripple" }; if src == "routine" || src.hasPrefix("routine:") { return "routine" }; if src == "system" || src.hasPrefix("system:") || src == "card" || src.hasPrefix("card:") || src == "terminal" || src.hasPrefix("terminal:") || src == "webhook" || src == "auto_compact" { return "system" }; return "user" }
     var isUserItem: Bool { resolvedKind == "user" }; var isEditable: Bool { editable ?? isUserItem }
 }
+struct WakeupWaitTarget: Codable, Hashable, Identifiable {
+    var kind: String; var id: String; var label: String?; var botId: String?; var done: Bool?
+    var targetKey: String { "\(kind):\(id)" }
+    var dictionaryValue: [String: Any] {
+        var d: [String: Any] = ["kind": kind, "id": id]
+        if let label, !label.isEmpty { d["label"] = label }
+        if let botId, !botId.isEmpty { d["botId"] = botId }
+        return d
+    }
+}
+struct DeferredWakeup: Codable, Identifiable, Hashable {
+    var id: String
+    var targetKind: String
+    var targetId: String
+    var waitTargets: [WakeupWaitTarget]?
+    var waitMode: String?
+    var fireAt: String?
+    var timeoutAt: String?
+    var prompt: String
+    var passSummary: Bool?
+    var status: String
+    var triggerReason: String?
+    var createdByBotId: String?
+    var createdByTaskId: String?
+    var createdAt: String
+    var updatedAt: String?
+    var isActivePending: Bool { status == "pending" || status == "ready" }
+}
+struct WakeupsResp: Decodable { var wakeups: [DeferredWakeup]? }
+struct WakeupResp: Decodable { var wakeup: DeferredWakeup }
 struct BotStatus: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var tag: String?; var description: String?; var avatar: String?; var color: String?; var workspace: String?; var harness: String?; var model: String?; var modelOptions: [String: String]? = nil
     var isPrimary: Bool? = nil
     var modelInherited: Bool?; var privateSessions: Bool?; var desktopTarget: String?; var projectTarget: String?; var browserMode: String?; var permissionMode: String?
     var workspaceSandbox: Bool? = nil
-    var allowedProjects: [String]?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var archivedSessions: Int?; var busy: Bool?; var activeTaskCount: Int? = nil; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
+    var allowedProjects: [String]?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var archivedSessions: Int?; var busy: Bool?; var activeTaskCount: Int? = nil; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var pendingWakeups: [DeferredWakeup]? = nil; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
     var lastMessage: ChatMessage? = nil
     var routineErrorCount: Int?
     var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }

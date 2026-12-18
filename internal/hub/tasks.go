@@ -471,6 +471,11 @@ func (h *Hub) notifyTaskWaiters(taskID string) {
 	for _, ch := range waiters {
 		close(ch)
 	}
+	if h.store != nil {
+		if task, ok, err := h.store.GetBotTask(taskID); err == nil && ok && state.IsTaskTerminalStatus(task.Status) {
+			h.onTaskSettled(task)
+		}
+	}
 }
 func (h *Hub) removeTaskWaiter(taskID string, target chan struct{}) {
 	h.tasksMu.Lock()
