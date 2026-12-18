@@ -22,16 +22,26 @@ public struct DesktopViewportState: Equatable, Sendable {
         min(max(raw, minScale), maxScale)
     }
 
-    public static func clampedOffset(_ raw: CGSize, scale: CGFloat, contentSize: CGSize) -> CGSize {
-        guard scale > 1.001, contentSize.width > 0, contentSize.height > 0 else {
+    public static func clampedOffset(
+        _ raw: CGSize,
+        scale: CGFloat,
+        contentSize: CGSize,
+        containerSize: CGSize
+    ) -> CGSize {
+        guard scale > 1.001, contentSize.width > 0, contentSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else {
             return .zero
         }
-        let maxX = max(0, (contentSize.width * scale - contentSize.width) / 2.0)
-        let maxY = max(0, (contentSize.height * scale - contentSize.height) / 2.0)
+        let maxX = max(0, (contentSize.width * scale - containerSize.width) / 2.0)
+        let maxY = max(0, (contentSize.height * scale - containerSize.height) / 2.0)
         return CGSize(
             width: min(max(raw.width, -maxX), maxX),
             height: min(max(raw.height, -maxY), maxY)
         )
+    }
+
+    public static func clampedOffset(_ raw: CGSize, scale: CGFloat, contentSize: CGSize) -> CGSize {
+        clampedOffset(raw, scale: scale, contentSize: contentSize, containerSize: contentSize)
     }
 
     public static func aspectFitRect(containerSize: CGSize, aspect: CGFloat) -> CGRect {
@@ -74,16 +84,26 @@ public struct DesktopViewportState: Equatable, Sendable {
             height: offset.height - relY * (ratio - 1.0)
         )
         scale = clamped
-        offset = Self.clampedOffset(nextOffset, scale: clamped, contentSize: contentRect.size)
+        offset = Self.clampedOffset(
+            nextOffset,
+            scale: clamped,
+            contentSize: contentRect.size,
+            containerSize: containerSize
+        )
     }
 
-    public mutating func applyPan(delta: CGSize, contentSize: CGSize) {
+    public mutating func applyPan(delta: CGSize, contentSize: CGSize, containerSize: CGSize? = nil) {
         guard isZoomed else {
             offset = .zero
             return
         }
         let proposed = CGSize(width: offset.width + delta.width, height: offset.height + delta.height)
-        offset = Self.clampedOffset(proposed, scale: scale, contentSize: contentSize)
+        offset = Self.clampedOffset(
+            proposed,
+            scale: scale,
+            contentSize: contentSize,
+            containerSize: containerSize ?? contentSize
+        )
     }
 
     static func fittedContentSize(boxSize: CGSize, imageSize: CGSize?) -> CGSize {

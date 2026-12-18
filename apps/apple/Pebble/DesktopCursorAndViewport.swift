@@ -255,7 +255,8 @@ public enum DesktopAnchoredZoomHelper: Sendable {
         return DesktopViewportState.clampedOffset(
             proposed,
             scale: clampedScale(scale),
-            contentSize: fitRect.size
+            contentSize: fitRect.size,
+            containerSize: containerSize
         )
     }
 
@@ -307,7 +308,7 @@ public enum DesktopAnchoredZoomHelper: Sendable {
             aspect: remoteAspect
         )
         var next = state
-        next.applyPan(delta: delta, contentSize: fitRect.size)
+        next.applyPan(delta: delta, contentSize: fitRect.size, containerSize: containerSize)
         return next
     }
 }

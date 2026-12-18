@@ -91,6 +91,76 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertFalse(vp.isZoomed)
     }
 
+    func testPortraitLetterbox6xZoomPanClampAndResetToExactFit() {
+        let container = CGSize(width: 390, height: 844)
+        let aspect: CGFloat = 16.0 / 9.0
+        let fit = DesktopLetterboxCoordinateMapper.fittedVideoRect(in: container, aspect: aspect)
+
+        let zoomed2x = DesktopAnchoredZoomHelper.zoomed(
+            state: DesktopViewportState(),
+            toScale: 2.0,
+            anchor: CGPoint(x: 300, y: 422),
+            containerSize: container,
+            remoteAspect: aspect
+        )
+        let panned2x = DesktopAnchoredZoomHelper.panned(
+            state: zoomed2x,
+            by: CGSize(width: 9999, height: 9999),
+            containerSize: container,
+            remoteAspect: aspect
+        )
+        XCTAssertEqual(panned2x.offset.width, (fit.width * 2.0 - container.width) / 2.0, accuracy: 1e-3)
+        XCTAssertEqual(panned2x.offset.height, 0, accuracy: 1e-3)
+
+        var zoomed6x = DesktopAnchoredZoomHelper.zoomed(
+            state: zoomed2x,
+            toScale: 6.0,
+            anchor: CGPoint(x: 240, y: 410),
+            containerSize: container,
+            remoteAspect: aspect
+        )
+        XCTAssertEqual(zoomed6x.scale, 6.0, accuracy: 1e-4)
+        for pt in [CGPoint(x: 0.15, y: 0.2), CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.85, y: 0.82)] {
+            let screenPt = DesktopLetterboxCoordinateMapper.normalizedToViewport(
+                normalizedPoint: pt,
+                containerSize: container,
+                remoteAspect: aspect,
+                viewport: zoomed6x
+            )
+            let mapped = DesktopLetterboxCoordinateMapper.viewportToNormalized(
+                point: screenPt,
+                containerSize: container,
+                remoteAspect: aspect,
+                viewport: zoomed6x,
+                clamp: false
+            )
+            XCTAssertNotNil(mapped)
+            XCTAssertEqual(Double(mapped?.x ?? -1), Double(pt.x), accuracy: 1e-5)
+            XCTAssertEqual(Double(mapped?.y ?? -1), Double(pt.y), accuracy: 1e-5)
+        }
+
+        zoomed6x.reset()
+        XCTAssertEqual(zoomed6x.scale, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(zoomed6x.offset, .zero)
+        XCTAssertFalse(zoomed6x.isZoomed)
+        let topLeft = DesktopLetterboxCoordinateMapper.normalizedToViewport(
+            normalizedPoint: .zero,
+            containerSize: container,
+            remoteAspect: aspect,
+            viewport: zoomed6x
+        )
+        let bottomRight = DesktopLetterboxCoordinateMapper.normalizedToViewport(
+            normalizedPoint: CGPoint(x: 1, y: 1),
+            containerSize: container,
+            remoteAspect: aspect,
+            viewport: zoomed6x
+        )
+        XCTAssertEqual(topLeft.x, fit.minX, accuracy: 1e-4)
+        XCTAssertEqual(topLeft.y, fit.minY, accuracy: 1e-4)
+        XCTAssertEqual(bottomRight.x, fit.maxX, accuracy: 1e-4)
+        XCTAssertEqual(bottomRight.y, fit.maxY, accuracy: 1e-4)
+    }
+
     func testStickyModifiersResetOnBlurAndApplyToKeyEvent() {
         var mods = DesktopStickyModifiers(ctrl: true, alt: false, meta: true, shift: false)
         XCTAssertTrue(mods.hasAny)

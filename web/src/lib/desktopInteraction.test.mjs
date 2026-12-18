@@ -40,6 +40,10 @@ test('viewport zoom clamps bounds and snaps near 1x', () => {
   assert.equal(panned.offsetY, -250);
   const snapped = snapViewportAfterGesture({ scale: 1.02, offsetX: 12, offsetY: -8 }, 400, 600);
   assert.deepEqual(snapped, INITIAL_VIEWPORT);
+  const maxZoom = applyViewportZoom(INITIAL_VIEWPORT, 10, 200, 300, 0, 0, 400, 600);
+  assert.equal(maxZoom.scale, 6);
+  const resetFrom6x = applyViewportZoom(maxZoom, 1 / 6, 200, 300, 0, 0, 400, 600);
+  assert.deepEqual(resetFrom6x, INITIAL_VIEWPORT);
 });
 
 test('extractShortcutKeyDelta matches single ASCII letter or digit', () => {
