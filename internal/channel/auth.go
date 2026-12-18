@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"path"
 	"strings"
@@ -254,13 +255,42 @@ func sha256StringZeroAlloc(s string) [32]byte {
 	return sha256.Sum256([]byte(s))
 }
 
+type authDenial struct {
+	status int
+	code   string
+	reason string
+}
+
+func writeForbidden(w http.ResponseWriter, code, reason string) {
+	if code == "" {
+		code = "forbidden"
+	}
+	if reason == "" {
+		reason = "permission denied"
+	}
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"error":   reason,
+		"code":    code,
+		"reason":  reason,
+		"message": reason,
+	})
+}
+
 func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPrincipal, int, bool) {
+	p, d, ok := s.authenticateRequestDetailed(r, tunneled)
+	if !ok {
+		return authPrincipal{}, d.status, false
+	}
+	return p, 0, true
+}
+
+func (s *HTTPServer) authenticateRequestDetailed(r *http.Request, tunneled bool) (authPrincipal, authDenial, bool) {
 	got := extractBearerOrCookieToken(r)
 	idx := s.loadAuthTokenIndex()
 	hasAuth := idx.hasAuth
 	if got != "" {
 		if idx.apiToken != "" && constantTimeStringEqual(got, idx.apiToken) {
-			return authPrincipal{Kind: principalAdmin}, 0, true
+			return authPrincipal{Kind: principalAdmin}, authDenial{}, true
 		}
 		if strings.HasPrefix(got, hub.ScopedTokenPrefix) {
 			if s.hub != nil {
@@ -272,27 +302,43 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 							IsChief:       true,
 							CanApprove:    true,
 							CanManageBots: true,
-						}, 0, true
+						}, authDenial{}, true
 					}
 					p := authPrincipal{Kind: principalScoped, BotID: claims.BotID, TaskID: claims.TaskID, DeviceID: claims.DeviceID, Role: claims.Role, CanApprove: claims.CanApprove, CanManageBots: claims.CanManageBots, AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects)}
 					if !scopedTokenAllowsRequest(p, r.Method, r.URL.Path) {
-						return authPrincipal{}, http.StatusForbidden, false
+						return authPrincipal{}, authDenial{
+							status: http.StatusForbidden,
+							code:   "scoped_forbidden",
+							reason: scopedTokenDenialReason(p, r.Method, r.URL.Path),
+						}, false
 					}
-					return p, 0, true
+					return p, authDenial{}, true
 				}
 			}
-			return authPrincipal{}, http.StatusUnauthorized, false
+			return authPrincipal{}, authDenial{
+				status: http.StatusUnauthorized,
+				code:   "invalid_scoped_token",
+				reason: "invalid, expired, or revoked bot-scoped token (pbl_s_...)",
+			}, false
 		}
 		if strings.HasPrefix(got, vault.ExternalAgentTokenPrefix) {
 			if s.hub != nil {
 				if svc, vErr := s.hub.EnsureVault(); vErr == nil && svc.VerifyExternalAgentToken(got) {
 					if !externalAgentTokenAllowsRequest(r.Method, r.URL.Path) {
-						return authPrincipal{}, http.StatusForbidden, false
+						return authPrincipal{}, authDenial{
+							status: http.StatusForbidden,
+							code:   "external_agent_forbidden",
+							reason: fmt.Sprintf("external agent token is restricted to vault checkout, OTP, passkey assertion, secret revocation, and health endpoints (denied %s %s)", r.Method, cleanAPIPath(r.URL.Path)),
+						}, false
 					}
-					return authPrincipal{Kind: principalExternalAgent, Role: "external_agent"}, 0, true
+					return authPrincipal{Kind: principalExternalAgent, Role: "external_agent"}, authDenial{}, true
 				}
 			}
-			return authPrincipal{}, http.StatusUnauthorized, false
+			return authPrincipal{}, authDenial{
+				status: http.StatusUnauthorized,
+				code:   "invalid_external_agent_token",
+				reason: "invalid or disabled external agent token",
+			}, false
 		}
 		if len(idx.byHash) > 0 || s.hasDynamicTokens.Load() {
 			sum := sha256StringZeroAlloc(got)
@@ -304,23 +350,39 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 			}
 			if ok {
 				if entry.rawToken != "" && !constantTimeStringEqual(got, entry.rawToken) {
-					return authPrincipal{}, http.StatusUnauthorized, false
+					return authPrincipal{}, authDenial{
+						status: http.StatusUnauthorized,
+						code:   "invalid_token",
+						reason: "invalid or revoked authentication token",
+					}, false
 				}
 				if !entry.allowAll && !deviceTokenAllowsRequest(entry.scopes, r.Method, r.URL.Path) {
-					return authPrincipal{}, http.StatusUnauthorized, false
+					return authPrincipal{}, authDenial{
+						status: http.StatusUnauthorized,
+						code:   "device_scope_denied",
+						reason: fmt.Sprintf("device token scopes [%s] do not allow %s %s", strings.Join(entry.scopes, ", "), r.Method, cleanAPIPath(r.URL.Path)),
+					}, false
 				}
-				return authPrincipal{Kind: principalDevice, TokenID: entry.tokenID, NodeID: entry.nodeID, Scopes: entry.scopes}, 0, true
+				return authPrincipal{Kind: principalDevice, TokenID: entry.tokenID, NodeID: entry.nodeID, Scopes: entry.scopes}, authDenial{}, true
 			}
 		}
 		if hasAuth || tunneled {
-			return authPrincipal{}, http.StatusUnauthorized, false
+			return authPrincipal{}, authDenial{
+				status: http.StatusUnauthorized,
+				code:   "invalid_token",
+				reason: "invalid or revoked authentication token",
+			}, false
 		}
-		return authPrincipal{Kind: principalAdmin}, 0, true
+		return authPrincipal{Kind: principalAdmin}, authDenial{}, true
 	}
 	if hasAuth || tunneled {
-		return authPrincipal{}, http.StatusUnauthorized, false
+		return authPrincipal{}, authDenial{
+			status: http.StatusUnauthorized,
+			code:   "missing_token",
+			reason: "missing authentication token; pass Authorization: Bearer <token> or sign in",
+		}, false
 	}
-	return authPrincipal{Kind: principalAdmin}, 0, true
+	return authPrincipal{Kind: principalAdmin}, authDenial{}, true
 }
 func (s *HTTPServer) authorized(r *http.Request) bool {
 	_, _, ok := s.authenticateRequest(r, true)
@@ -376,7 +438,7 @@ func (s *HTTPServer) isBotPrivateForPrincipal(botID string, p authPrincipal) boo
 }
 func ensureCoordinatorScoped(w http.ResponseWriter, r *http.Request, action string) bool {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.TaskID != "" {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": action + " is restricted to the coordinator session"})
+		writeForbidden(w, "coordinator_only", action+" is restricted to the coordinator session; sub-task tokens cannot perform this action")
 		return false
 	}
 	return true
@@ -828,7 +890,27 @@ func (s *HTTPServer) requireCrossBotApproval(w http.ResponseWriter, r *http.Requ
 		RawInput:    rawInput,
 		AllowAlways: allowAlways,
 	}); err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "cross_bot_approval_denied"})
+		writeForbidden(w, "cross_bot_approval_denied", err.Error())
+		return false
+	}
+	return true
+}
+func (s *HTTPServer) requireSettingsApproval(w http.ResponseWriter, r *http.Request, p authPrincipal, summary string, fields []string) bool {
+	if p.Kind != principalScoped || p.IsChief || p.BotID == "" {
+		return true
+	}
+	if err := s.hub.RequestCrossBotApproval(r.Context(), hub.CrossBotApprovalRequest{
+		CallerBotID: p.BotID,
+		TaskID:      p.TaskID,
+		DeviceID:    p.DeviceID,
+		TargetBotID: "global_settings",
+		Action:      "update_settings",
+		Title:       "Update global Pebble settings",
+		Summary:     summary,
+		RawInput:    map[string]any{"fields": fields},
+		AllowAlways: true,
+	}); err != nil {
+		writeForbidden(w, "settings_approval_denied", err.Error())
 		return false
 	}
 	return true
@@ -868,6 +950,47 @@ func isBotCompactionOrRotateRoute(method, cp string) (string, bool) {
 		}
 	}
 	return "", false
+}
+func isGlobalSettingsRoute(method, cp string) bool {
+	return cp == "/api/settings" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPatch)
+}
+func scopedTokenDenialReason(p authPrincipal, method, reqPath string) string {
+	cp := cleanAPIPath(reqPath)
+	role := strings.ToLower(strings.TrimSpace(p.Role))
+	if role == "computer_use" {
+		if targetNode, ok := nodeCallTargetFromPath(method, cp); ok {
+			allowedNode, _ := allowedComputerUseNodeAndSlot(p.DeviceID, "")
+			if allowedNode == "" {
+				return fmt.Sprintf("computer_use token has no valid remote device binding for %s %s", method, cp)
+			}
+			return fmt.Sprintf("computer_use token is bound to device %q and cannot invoke node %q", allowedNode, targetNode)
+		}
+		return fmt.Sprintf("computer_use role token is restricted to node exec/file on its bound device, takeover requests, secrets, and cards (denied %s %s)", method, cp)
+	}
+	if role == "watch_probe" {
+		return fmt.Sprintf("watch_probe role token is read-only and cannot access %s %s", method, cp)
+	}
+	if p.TaskID != "" && isGlobalSettingsRoute(method, cp) {
+		return fmt.Sprintf("sub-task token (taskId=%s) cannot read or modify global settings (/api/settings); ask the coordinator bot or user", p.TaskID)
+	}
+	if p.TaskID != "" && isCoordinatorOnlyScopedRoute(method, cp) {
+		return fmt.Sprintf("sub-task token (taskId=%s) cannot access coordinator-only route %s %s; delegate to the coordinator bot", p.TaskID, method, cp)
+	}
+	if p.TaskID != "" && isPrimaryBotManageRoute(method, cp) {
+		return fmt.Sprintf("sub-task token (taskId=%s) cannot manage bots on %s %s; delegate to the coordinator bot or Chief", p.TaskID, method, cp)
+	}
+	if targetBotID, ok := isBotCompactionOrRotateRoute(method, cp); ok && p.BotID != "" && targetBotID != p.BotID {
+		return fmt.Sprintf("bot token for %q cannot run compaction or rotation on bot %q", p.BotID, targetBotID)
+	}
+	if strings.HasPrefix(cp, "/api/approvals/") && method == http.MethodPost {
+		if parts := strings.Split(strings.TrimPrefix(cp, "/api/approvals/"), "/"); len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "reply" {
+			return "replying to approvals requires a Chief/coordinator token with approval permissions or an admin/owner token"
+		}
+	}
+	if p.BotID != "" {
+		return fmt.Sprintf("bot-scoped token (botId=%s) is not permitted to access %s %s; requires Chief (Primary Bot) or admin/owner privileges", p.BotID, method, cp)
+	}
+	return fmt.Sprintf("scoped token is not permitted to access %s %s; requires Chief (Primary Bot) or admin/owner privileges", method, cp)
 }
 func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
@@ -918,6 +1041,9 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		return true
 	}
 	if p.TaskID == "" && !isWatchProbe {
+		if p.BotID != "" && isGlobalSettingsRoute(method, cp) {
+			return true
+		}
 		if p.CanManageBots && isPrimaryBotManageRoute(method, cp) {
 			return true
 		}

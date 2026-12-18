@@ -46,11 +46,11 @@ func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 	}
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if !p.CanManageBots || p.TaskID != "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "creating bots is restricted to the primary bot during direct user turns"})
+			writeForbidden(w, "chief_or_admin_required", "creating bots requires Chief (Primary Bot) or admin/owner privileges")
 			return
 		}
 		if req.CoordinatorCanApprove != nil && *req.CoordinatorCanApprove && !p.CanApprove {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot grant coordinatorCanApprove without coordinator approval permission"})
+			writeForbidden(w, "approval_permission_required", "cannot grant coordinatorCanApprove without coordinator approval permission")
 			return
 		}
 		if len(p.AllowedProjects) > 0 {
@@ -59,14 +59,14 @@ func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 			} else {
 				for _, pid := range req.AllowedProjects {
 					if !p.canAccessProject(pid) {
-						writeJSON(w, http.StatusForbidden, map[string]any{"error": "allowedProjects exceeds caller project scope"})
+						writeForbidden(w, "project_scope_exceeded", "allowedProjects exceeds caller project scope")
 						return
 					}
 				}
 			}
 			if pt := strings.TrimSpace(req.ProjectTarget); pt != "" {
 				if pid, _ := config.ParseProjectTarget(pt); pid != "" && !p.canAccessProject(pid) {
-					writeJSON(w, http.StatusForbidden, map[string]any{"error": "projectTarget exceeds caller project scope"})
+					writeForbidden(w, "project_scope_exceeded", "projectTarget exceeds caller project scope")
 					return
 				}
 			}
@@ -703,12 +703,12 @@ func (s *HTTPServer) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 	botID, actor := r.PathValue("id"), "admin"
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if !p.CanManageBots || p.TaskID != "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "deleting bots is restricted to the primary bot during direct user turns"})
+			writeForbidden(w, "chief_or_admin_required", "deleting bots requires Chief (Primary Bot) or admin/owner privileges")
 			return
 		}
 		if targetBot, ok := s.hub.GetBot(botID); ok {
 			if targetBot.PrivateSessions && botID != p.BotID {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot delete a private bot"})
+				writeForbidden(w, "private_bot_forbidden", "cannot delete a private bot with a non-Chief scoped token")
 				return
 			}
 			if botID != p.BotID && !s.hub.IsPrimaryBot(botID) {
@@ -743,7 +743,7 @@ func (s *HTTPServer) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) handleListTrashedBots(w http.ResponseWriter, r *http.Request) {
 	p := authPrincipalFromRequest(r)
 	if p.Kind == principalScoped && (!p.CanManageBots || p.TaskID != "") {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "listing bot trash is restricted to the primary bot during direct user turns"})
+		writeForbidden(w, "chief_or_admin_required", "listing bot trash requires Chief (Primary Bot) or admin/owner privileges")
 		return
 	}
 	items, err := s.hub.ListTrashedBots()
@@ -767,12 +767,12 @@ func (s *HTTPServer) handleRestoreTrashedBot(w http.ResponseWriter, r *http.Requ
 	botID := strings.TrimSpace(r.PathValue("id"))
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if !p.CanManageBots || p.TaskID != "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "restoring trashed bots is restricted to the primary bot during direct user turns"})
+			writeForbidden(w, "chief_or_admin_required", "restoring trashed bots requires Chief (Primary Bot) or admin/owner privileges")
 			return
 		}
 		if sum, _, ok, err := s.hub.GetTrashedBot(botID); err == nil && ok {
 			if sum.PrivateSessions && botID != p.BotID {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot restore a private bot"})
+				writeForbidden(w, "private_bot_forbidden", "cannot restore a private bot with a non-Chief scoped token")
 				return
 			}
 			if botID != p.BotID {
@@ -796,7 +796,7 @@ func (s *HTTPServer) handleRestoreTrashedBot(w http.ResponseWriter, r *http.Requ
 }
 func (s *HTTPServer) handlePurgeTrashedBot(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "permanently deleting trashed bots requires admin permission"})
+		writeForbidden(w, "chief_or_admin_required", "permanently deleting trashed bots requires Chief (Primary Bot) or admin/owner privileges")
 		return
 	}
 	botID := strings.TrimSpace(r.PathValue("id"))

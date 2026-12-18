@@ -55,25 +55,55 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 		return rec
 	}
 	nonPrimaryTok, chiefTok, subTaskPrimaryTok := h.GetOrIssueBotToken("worker"), h.GetOrIssueBotToken("assistant"), h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "assistant", TaskID: "tsk_1", IsChief: true})
-	// Non-Chief bot and Chief sub-task remain strictly least-privileged (403 on settings, create, trash).
+	assertForbiddenWithReason := func(rec *httptest.ResponseRecorder, label, wantSubstr string) {
+		t.Helper()
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s = %d %s, want 403", label, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		tbMust(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		reason, _ := body["reason"].(string)
+		msg, _ := body["message"].(string)
+		if reason == "" || msg == "" || strings.EqualFold(reason, "forbidden") {
+			t.Fatalf("%s missing descriptive reason/message: %s", label, rec.Body.String())
+		}
+		if wantSubstr != "" && !strings.Contains(reason, wantSubstr) {
+			t.Fatalf("%s reason=%q, want substring %q", label, reason, wantSubstr)
+		}
+	}
+	// Helper to run requests that require a human PendingApproval card.
+	doReqWithApproval := func(method, path, tok, body, callerBotID, wantPrefix, decision string) (*httptest.ResponseRecorder, hub.PendingApproval) {
+		aprCh := make(chan hub.PendingApproval, 1)
+		go func() {
+			aprCh <- waitAndReplyCrossBotApproval(t, h, callerBotID, wantPrefix, decision)
+		}()
+		rec := doReq(method, path, tok, body)
+		return rec, <-aprCh
+	}
+	// All regular bots can now read /api/settings and dry-run updates; actual mutations require human approval,
+	// and reassigning primaryBotId remains restricted to Chief/owner.
+	if rec := doReq(http.MethodGet, "/api/settings", nonPrimaryTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("non-primary GET /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPut, "/api/settings?dryRun=1", nonPrimaryTok, `{"defaultRunningSendMode":"queue"}`); rec.Code != http.StatusOK {
+		t.Fatalf("non-primary PUT /api/settings?dryRun=1 = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if rec, _ := doReqWithApproval(http.MethodPatch, "/api/settings", nonPrimaryTok, `{"defaultRunningSendMode":"steer"}`, "worker", "cross_bot:update_settings:global_settings", "allow_once"); rec.Code != http.StatusOK {
+		t.Fatalf("approved non-primary PATCH /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	deniedSetRec, _ := doReqWithApproval(http.MethodPatch, "/api/settings", nonPrimaryTok, `{"defaultRunningSendMode":"queue"}`, "worker", "cross_bot:update_settings:global_settings", "reject")
+	assertForbiddenWithReason(deniedSetRec, "denied non-primary PATCH /api/settings", "denied by user")
+	assertForbiddenWithReason(doReq(http.MethodPut, "/api/settings", nonPrimaryTok, `{"primaryBotId":"worker"}`), "non-primary PUT /api/settings primaryBotId", "primaryBotId")
+	// Chief sub-task remains blocked from /api/settings with descriptive reason.
+	assertForbiddenWithReason(doReq(http.MethodGet, "/api/settings", subTaskPrimaryTok, ""), "subtask-primary GET /api/settings", "sub-task token")
+	assertForbiddenWithReason(doReq(http.MethodPatch, "/api/settings", subTaskPrimaryTok, `{"defaultRunningSendMode":"queue"}`), "subtask-primary PATCH /api/settings", "sub-task token")
+	assertForbiddenWithReason(doReq(http.MethodPut, "/api/settings", subTaskPrimaryTok, `{"primaryBotId":"worker"}`), "subtask-primary PUT /api/settings", "sub-task token")
+	// Non-Chief bot and Chief sub-task remain strictly least-privileged on bot create and trash (403 with reason).
 	for _, tc := range []struct {
-		name, tok string
-	}{{"non-primary", nonPrimaryTok}, {"subtask-primary", subTaskPrimaryTok}} {
-		if rec := doReq(http.MethodGet, "/api/settings", tc.tok, ""); rec.Code != http.StatusForbidden {
-			t.Fatalf("%s GET /api/settings = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
-		}
-		if rec := doReq(http.MethodPatch, "/api/settings", tc.tok, `{"defaultRunningSendMode":"queue"}`); rec.Code != http.StatusForbidden {
-			t.Fatalf("%s PATCH /api/settings = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
-		}
-		if rec := doReq(http.MethodPut, "/api/settings", tc.tok, `{"primaryBotId":"worker"}`); rec.Code != http.StatusForbidden {
-			t.Fatalf("%s PUT /api/settings = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
-		}
-		if rec := doReq(http.MethodPost, "/api/bots", tc.tok, `{"id":"blocked","name":"Blocked","harness":"opencode"}`); rec.Code != http.StatusForbidden {
-			t.Fatalf("%s POST /api/bots = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
-		}
-		if recTrash := doReq(http.MethodGet, "/api/bots/trash", tc.tok, ""); recTrash.Code != http.StatusForbidden {
-			t.Fatalf("%s GET /api/bots/trash = %d %s, want 403", tc.name, recTrash.Code, recTrash.Body.String())
-		}
+		name, tok, wantReason string
+	}{{"non-primary", nonPrimaryTok, "Chief"}, {"subtask-primary", subTaskPrimaryTok, "sub-task token"}} {
+		assertForbiddenWithReason(doReq(http.MethodPost, "/api/bots", tc.tok, `{"id":"blocked","name":"Blocked","harness":"opencode"}`), tc.name+" POST /api/bots", tc.wantReason)
+		assertForbiddenWithReason(doReq(http.MethodGet, "/api/bots/trash", tc.tok, ""), tc.name+" GET /api/bots/trash", tc.wantReason)
 	}
 	// Chief / Primary bot token has admin-equivalent permissions on /api/settings (GET/PATCH/PUT) and bot management.
 	if rec := doReq(http.MethodGet, "/api/settings", chiefTok, ""); rec.Code != http.StatusOK {
@@ -90,14 +120,6 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 		t.Fatalf("chief PATCH /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	// Non-primary bot can update itself without approval, and still requires human approval to update another non-private bot.
-	doReqWithApproval := func(method, path, tok, body, callerBotID, wantPrefix, decision string) (*httptest.ResponseRecorder, hub.PendingApproval) {
-		aprCh := make(chan hub.PendingApproval, 1)
-		go func() {
-			aprCh <- waitAndReplyCrossBotApproval(t, h, callerBotID, wantPrefix, decision)
-		}()
-		rec := doReq(method, path, tok, body)
-		return rec, <-aprCh
-	}
 	if rec := doReq(http.MethodPatch, "/api/bots/worker", nonPrimaryTok, `{"description":"Self updated"}`); rec.Code != http.StatusOK {
 		t.Fatalf("non-primary self PATCH /api/bots/worker = %d %s, want 200", rec.Code, rec.Body.String())
 	}
@@ -138,11 +160,10 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 	if rec := doReq(http.MethodDelete, "/api/bots/trash/secret", chiefTok, ""); rec.Code != http.StatusOK {
 		t.Fatalf("chief permanent purge secret = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	// Raw vault plaintext reveal remains owner-only (403 vault_forbidden even for Chief).
-	if rec := doReq(http.MethodPost, "/api/vault/items/any-id/reveal", chiefTok, ""); rec.Code != http.StatusForbidden {
-		t.Fatalf("chief POST /api/vault/items/any-id/reveal = %d %s, want 403", rec.Code, rec.Body.String())
-	}
-	// Chief can reassign primaryBotId via PUT /api/settings, and immediately loses Chief access afterward.
+	// Raw vault plaintext reveal remains owner-only (403 vault_forbidden with reason even for Chief).
+	assertForbiddenWithReason(doReq(http.MethodPost, "/api/vault/items/any-id/reveal", chiefTok, ""), "chief POST /api/vault/items/any-id/reveal", "owners")
+	// Chief can reassign primaryBotId via PUT /api/settings, and immediately loses Chief admin access afterward
+	// (while keeping regular-bot GET /api/settings access).
 	recSet := doReq(http.MethodPut, "/api/settings", chiefTok, `{"primaryBotId":"worker"}`)
 	tbLazyF(t, recSet.Code != http.StatusOK, "chief PUT /api/settings primaryBotId = %d %s, want 200", func() []any { return []any{recSet.Code, recSet.Body.String()} })
 	var settingsResp struct {
@@ -150,9 +171,10 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 	}
 	tbMust(t, json.Unmarshal(recSet.Body.Bytes(), &settingsResp))
 	tbFailIf(t, settingsResp.PrimaryBotID != "worker", "expected primaryBotId=worker, got %q", settingsResp.PrimaryBotID)
-	if rec := doReq(http.MethodGet, "/api/settings", chiefTok, ""); rec.Code != http.StatusForbidden {
-		t.Fatalf("former chief GET /api/settings after reassignment = %d %s, want 403", rec.Code, rec.Body.String())
+	if rec := doReq(http.MethodGet, "/api/settings", chiefTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("former chief GET /api/settings after reassignment = %d %s, want 200", rec.Code, rec.Body.String())
 	}
+	assertForbiddenWithReason(doReq(http.MethodPost, "/api/bots", chiefTok, `{"id":"after","name":"After","harness":"opencode"}`), "former chief POST /api/bots after reassignment", "Chief")
 	if rec := doReq(http.MethodGet, "/api/settings", nonPrimaryTok, ""); rec.Code != http.StatusOK {
 		t.Fatalf("new chief worker GET /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
 	}

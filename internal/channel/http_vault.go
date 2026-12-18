@@ -21,7 +21,7 @@ import (
 
 func requireVaultOwnerPrincipal(w http.ResponseWriter, r *http.Request) bool {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped || p.Kind == principalExternalAgent {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "vault management and plaintext reveal are restricted to owners", "code": "vault_forbidden"})
+		writeForbidden(w, "vault_forbidden", "vault management and plaintext reveal are restricted to owners (bot/external agent tokens are not permitted)")
 		return false
 	}
 	return true
@@ -244,7 +244,7 @@ func (s *HTTPServer) handleVaultRevealItem(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if p := authPrincipalFromRequest(r); p.IsChief {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "vault plaintext reveal is restricted to owners", "code": "vault_forbidden"})
+		writeForbidden(w, "vault_forbidden", "vault plaintext reveal is restricted to owners (even Chief/Primary Bot cannot reveal plaintext secrets)")
 		return
 	}
 	svc, err := s.ensureVaultWithMirror()

@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -321,6 +322,73 @@ func sortedMapKeys(m map[string]string) []string {
 	sort.Strings(keys)
 	return keys
 }
+func settingsPatchFields(body settingsBody) []string {
+	var fields []string
+	if body.PrimaryBotID != nil {
+		fields = append(fields, "primaryBotId")
+	}
+	if body.PinnedBots != nil {
+		fields = append(fields, "pinnedBots")
+	}
+	if body.DefaultHarness != nil {
+		fields = append(fields, "defaultHarness")
+	}
+	if body.CustomHarnesses != nil {
+		fields = append(fields, "customHarnesses")
+	}
+	if body.DefaultPermissionMode != nil {
+		fields = append(fields, "defaultPermissionMode")
+	}
+	if body.DefaultRunningSendMode != nil {
+		fields = append(fields, "defaultRunningSendMode")
+	}
+	if body.DefaultModel != nil {
+		fields = append(fields, "defaultModel")
+	}
+	if body.DefaultModels != nil {
+		fields = append(fields, "defaultModels")
+	}
+	if body.DefaultModelsPatch != nil {
+		fields = append(fields, "defaultModelsPatch")
+	}
+	if body.DesktopHarness != nil {
+		fields = append(fields, "desktopHarness")
+	}
+	if body.DesktopModel != nil {
+		fields = append(fields, "desktopModel")
+	}
+	if body.BackgroundModel != nil {
+		fields = append(fields, "backgroundModel")
+	}
+	if body.SharedUserMD != nil {
+		fields = append(fields, "sharedUserMd")
+	}
+	if body.OnboardingCompleted != nil {
+		fields = append(fields, "onboardingCompleted")
+	}
+	if body.LocalSetupCompleted != nil {
+		fields = append(fields, "localSetupCompleted")
+	}
+	if body.Memory != nil {
+		fields = append(fields, "memory")
+	}
+	if body.SessionContext != nil {
+		fields = append(fields, "sessionContext")
+	}
+	if body.ShowContextStats != nil {
+		fields = append(fields, "showContextStats")
+	}
+	if body.Node != nil {
+		fields = append(fields, "node")
+	}
+	if body.Desktop != nil {
+		fields = append(fields, "desktop")
+	}
+	if body.Intranet != nil {
+		fields = append(fields, "intranet")
+	}
+	return fields
+}
 func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var body settingsBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
@@ -344,6 +412,11 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		nextPrimaryBotID = trimmed
+	}
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && !p.IsChief && body.PrimaryBotID != nil && nextPrimaryBotID != curPrimaryBotID {
+		writeForbidden(w, "primary_bot_reassign_forbidden", "only Chief (Primary Bot) or an admin/owner token can reassign primaryBotId")
+		return
 	}
 	if body.CustomHarnesses != nil {
 		if _, err := config.NormalizeCustomHarnesses(*body.CustomHarnesses, harness.BuiltinHarnessIDs()); err != nil {
@@ -549,6 +622,14 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if queryBool(r, "dryRun") {
 		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "valid": true, "primaryBotId": nextPrimaryBotID, "defaultHarness": nextDefaultHarness, "defaultModel": nextDefaultModel, "defaultModels": nextPerHarness, "desktopHarness": nextDeskHarness, "desktopModel": nextDeskModel, "affectedBots": s.hub.PreviewDefaultModelsImpact(nextDefaultModel, nextPerHarness)})
 		return
+	}
+	if p.Kind == principalScoped && !p.IsChief {
+		if fields := settingsPatchFields(body); len(fields) > 0 {
+			summary := fmt.Sprintf("Bot %q requests permission to update global Pebble settings (%s).", p.BotID, strings.Join(fields, ", "))
+			if !s.requireSettingsApproval(w, r, p, summary, fields) {
+				return
+			}
+		}
 	}
 	s.hub.BeginSettingsBatch()
 	defer s.hub.EndSettingsBatch()

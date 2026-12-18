@@ -1194,21 +1194,36 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 		tunneled := viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r)
 		if isLoopbackHost(s.cfg.Host) && !tunneled {
 			if !isLoopbackRequestHost(r.Host) {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid host"})
+				writeForbidden(w, "invalid_host", "non-loopback Host header rejected for loopback-bound Hub")
 				return
 			}
 		}
 		publicAssetOrTicket := r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/") || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicRootAsset(r.URL.Path)) || r.URL.Path == "/api/login" || isPublicMeshOnboardingRoute(r.Method, r.URL.Path) || (r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/media/") && s.validMediaTicket(strings.TrimPrefix(r.URL.Path, "/api/media/"), queryParamFast(r.URL.RawQuery, "ticket"))) || (r.Method == http.MethodGet && s.validWorkspaceFileRawRequest(r))
 		if !publicAssetOrTicket {
-			principal, status, ok := s.authenticateRequest(r, tunneled)
+			principal, denial, ok := s.authenticateRequestDetailed(r, tunneled)
 			if !ok {
-				msg := "unauthorized"
-				if status == http.StatusForbidden {
-					msg = "forbidden"
-				} else {
+				status := denial.status
+				if status != http.StatusForbidden {
 					status = http.StatusUnauthorized
 				}
-				writeJSON(w, status, map[string]any{"error": msg})
+				code := denial.code
+				if code == "" {
+					if status == http.StatusForbidden {
+						code = "forbidden"
+					} else {
+						code = "unauthorized"
+					}
+				}
+				reason := denial.reason
+				if reason == "" {
+					reason = code
+				}
+				writeJSON(w, status, map[string]any{
+					"error":   reason,
+					"code":    code,
+					"reason":  reason,
+					"message": reason,
+				})
 				return
 			}
 			r = r.WithContext(withAuthPrincipal(r.Context(), principal))

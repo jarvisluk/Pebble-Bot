@@ -225,8 +225,8 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 	if rec := doReq(http.MethodPatch, "/api/bots/alpha", alphaTok, `{"coordinatorCanApprove":true}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("bot scoped token PATCH /api/bots/alpha = %d, want 403", rec.Code)
 	}
-	if rec := doReq(http.MethodGet, "/api/settings", alphaTok, ""); rec.Code != http.StatusForbidden {
-		t.Fatalf("bot scoped token GET /api/settings = %d, want 403", rec.Code)
+	if rec := doReq(http.MethodGet, "/api/settings", alphaTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("bot scoped token GET /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	for _, p := range []string{"/api/bots/secret/sessions", "/api/bots/secret/sessions?callerBotId=secret", "/api/bots/secret/history?query=classified", "/api/bots/secret/messages", "/api/bots/secret/files", "/api/bots/secret/files/content?path=diary.txt", "/api/bots/secret/mentions", "/api/bots/secret/commands", "/api/bots/secret/routines", "/api/bots/secret/routine-runs", "/api/approvals?botId=secret", "/api/questions?botId=secret", "/api/memory?scope=bot&botId=secret&callerBotId=secret"} {
 		if rec := doReq(http.MethodGet, p, alphaTok, ""); rec.Code != http.StatusForbidden {
