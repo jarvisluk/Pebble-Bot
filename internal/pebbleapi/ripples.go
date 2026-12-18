@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -91,28 +90,22 @@ func (c *Client) ListRipples(ctx context.Context, req RippleListRequest) ([]byte
 	if err := c.Check(CapRippleRead, "ripple list"); err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	zzIf(strings.TrimSpace(req.Status) != "", func() { q.Set("status", strings.TrimSpace(req.Status)) })
-	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
+	status := strings.TrimSpace(req.Status)
 	if req.All {
-		if explicitBot := strings.TrimSpace(req.BotID); explicitBot != "" {
-			q.Set("botId", explicitBot)
-		}
-		apiPath := "/api/ripples"
-		if enc := q.Encode(); enc != "" {
-			apiPath += "?" + enc
-		}
-		return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+		qb := newQueryPathBuilder("/api/ripples")
+		qb.Add("botId", strings.TrimSpace(req.BotID))
+		qb.AddInt("limit", req.Limit)
+		qb.Add("status", status)
+		return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 	}
 	target := c.ResolveBotID(req.BotID)
 	if target == "" {
 		return nil, errors.New("botId is required")
 	}
-	apiPath := "/api/bots/" + url.PathEscape(target) + "/ripples"
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
-	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb := newQueryPathBuilder("/api/bots/" + url.PathEscape(target) + "/ripples")
+	qb.AddInt("limit", req.Limit)
+	qb.Add("status", status)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) GetRipple(ctx context.Context, rippleID string) ([]byte, error) {
 	if err := c.Check(CapRippleRead, "ripple status"); err != nil {
@@ -201,19 +194,16 @@ func (c *Client) ReadRipple(ctx context.Context, req RippleReadRequest) ([]byte,
 	if rid == "" {
 		return nil, errors.New("rippleId is required")
 	}
-	rippleBody, err := c.DoJSON(ctx, http.MethodGet, "/api/ripples/"+url.PathEscape(rid), nil)
+	escRid := url.PathEscape(rid)
+	rippleBody, err := c.DoJSON(ctx, http.MethodGet, "/api/ripples/"+escRid, nil)
 	if err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	zzIf(req.AfterSeq > 0, func() { q.Set("afterSeq", strconv.FormatInt(req.AfterSeq, 10)) })
-	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
-	zzIf(strings.TrimSpace(req.Member) != "", func() { q.Set("member", strings.TrimSpace(req.Member)) })
-	postsPath := "/api/ripples/" + url.PathEscape(rid) + "/posts"
-	if enc := q.Encode(); enc != "" {
-		postsPath += "?" + enc
-	}
-	postsBody, err := c.DoJSON(ctx, http.MethodGet, postsPath, nil)
+	qb := newQueryPathBuilder("/api/ripples/" + escRid + "/posts")
+	qb.AddInt64("afterSeq", req.AfterSeq)
+	qb.AddInt("limit", req.Limit)
+	qb.Add("member", strings.TrimSpace(req.Member))
+	postsBody, err := c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 	if err != nil {
 		return nil, err
 	}

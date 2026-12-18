@@ -1079,6 +1079,31 @@ func originHostMatches(origin, reqHost string) bool {
 	return host == reqHost
 }
 
+var (
+	canonicalHeaderProtocol   = http.CanonicalHeaderKey(protocol.HeaderProtocol)
+	canonicalHeaderVersion    = http.CanonicalHeaderKey(protocol.HeaderVersion)
+	canonicalHeaderH2C        = http.CanonicalHeaderKey("X-Pebble-H2C")
+	canonicalHeaderAcceptGzip = http.CanonicalHeaderKey("X-Pebble-Accept-Gzip")
+	headerValProtocol         = []string{currentProtocolHeaderVal}
+	headerValVersion          = []string{protocol.AppVersion}
+	headerValOne              = []string{"1"}
+)
+
+func isLoopbackRequestHost(host string) bool {
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	// Fast path for standard host:port without net.SplitHostPort.
+	if strings.HasPrefix(host, "127.0.0.1:") || strings.HasPrefix(host, "localhost:") || strings.HasPrefix(host, "[::1]:") {
+		return true
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h == "127.0.0.1" || h == "localhost" || h == "::1"
+	}
+	return false
+}
+
 func (s *HTTPServer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origins := r.Header["Origin"]; len(origins) > 0 && origins[0] != "" {
@@ -1097,11 +1122,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 		}
 		tunneled := viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r)
 		if isLoopbackHost(s.cfg.Host) && !tunneled {
-			host := r.Host
-			if h, _, err := net.SplitHostPort(host); err == nil {
-				host = h
-			}
-			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			if !isLoopbackRequestHost(r.Host) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid host"})
 				return
 			}
@@ -1122,10 +1143,11 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 			r = r.WithContext(withAuthPrincipal(r.Context(), principal))
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			w.Header().Set(protocol.HeaderProtocol, currentProtocolHeaderVal)
-			w.Header().Set(protocol.HeaderVersion, protocol.AppVersion)
-			w.Header().Set("X-Pebble-H2C", "1")
-			w.Header().Set("X-Pebble-Accept-Gzip", "1")
+			hdr := w.Header()
+			hdr[canonicalHeaderProtocol] = headerValProtocol
+			hdr[canonicalHeaderVersion] = headerValVersion
+			hdr[canonicalHeaderH2C] = headerValOne
+			hdr[canonicalHeaderAcceptGzip] = headerValOne
 			if !publicAssetOrTicket {
 				if isNodeAgentRoute(r.Method, r.URL.Path) {
 					if !s.enforceNodeProtocol(w, r, 0) {

@@ -11,26 +11,54 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
-var cronParser = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+var (
+	cronParser      = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+	cronCache       sync.Map // map[string]cron.Schedule (bounded valid schedules)
+	cronCacheCount  atomic.Int32
+	locationCache   sync.Map // map[string]*time.Location (only valid IANA timezones)
+)
+
+const maxCronCacheEntries = 256
 
 func ParseCron(expr string) (cron.Schedule, error) {
-	return cronParser.Parse(strings.TrimSpace(expr))
+	trimmed := strings.TrimSpace(expr)
+	if v, ok := cronCache.Load(trimmed); ok {
+		return v.(cron.Schedule), nil
+	}
+	sched, err := cronParser.Parse(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if cronCacheCount.Load() < maxCronCacheEntries {
+		if _, loaded := cronCache.LoadOrStore(trimmed, sched); !loaded {
+			cronCacheCount.Add(1)
+		}
+	}
+	return sched, nil
 }
 func ResolveLocation(tz string) (*time.Location, error) {
 	if tz = strings.TrimSpace(tz); tz == "" {
 		return time.Local, nil
 	}
+	if tz == "UTC" {
+		return time.UTC, nil
+	}
+	if v, ok := locationCache.Load(tz); ok {
+		return v.(*time.Location), nil
+	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timezone %q: %w", tz, err)
 	}
+	locationCache.Store(tz, loc)
 	return loc, nil
 }
 func ParseRunAt(raw string, loc *time.Location) (time.Time, error) {
@@ -61,7 +89,7 @@ func (s ScheduleConfig) Validate() error {
 	if strings.TrimSpace(s.Prompt) == "" {
 		return errors.New("routine prompt is required")
 	}
-	if id := strings.TrimSpace(s.ID); id != "" && !botIDRe.MatchString(id) {
+	if id := strings.TrimSpace(s.ID); id != "" && !isBotIDValid(id) {
 		return fmt.Errorf("invalid routine id %q (use letters, digits, - or _)", id)
 	}
 	loc, err := ResolveLocation(s.Timezone)
@@ -113,7 +141,7 @@ func (s ScheduleConfig) Validate() error {
 		} else if strings.HasPrefix(lowerTD, "node:") {
 			cleanTD = strings.TrimSpace(cleanTD[len("node:"):])
 		}
-		if cleanTD == "" || (!strings.EqualFold(cleanTD, "auto") && !strings.EqualFold(cleanTD, "local") && !nodeIDRe.MatchString(cleanTD)) {
+		if cleanTD == "" || (!strings.EqualFold(cleanTD, "auto") && !strings.EqualFold(cleanTD, "local") && !isNodeIDValid(cleanTD)) {
 			return fmt.Errorf("invalid targetDevice %q (use device id, local, or auto)", s.TargetDevice)
 		}
 	}
@@ -153,24 +181,48 @@ func isValidDailyAt(v string) bool {
 	if len(v) != 5 || v[2] != ':' {
 		return false
 	}
-	hh, err1 := strconv.Atoi(v[:2])
-	mm, err2 := strconv.Atoi(v[3:])
-	return err1 == nil && err2 == nil && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59
+	h0, h1, m0, m1 := v[0], v[1], v[3], v[4]
+	if h0 < '0' || h0 > '9' || h1 < '0' || h1 > '9' || m0 < '0' || m0 > '9' || m1 < '0' || m1 > '9' {
+		return false
+	}
+	hh := int(h0-'0')*10 + int(h1-'0')
+	mm := int(m0-'0')*10 + int(m1-'0')
+	return hh <= 23 && mm <= 59
 }
 func slugifyRoutineID(name string) string {
-	lower := strings.ToLower(strings.TrimSpace(name))
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "routine"
+	}
 	var b strings.Builder
+	b.Grow(len(trimmed))
 	prevDash := false
-	for _, r := range lower {
-		if isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_'; isAlnum {
-			b.WriteRune(r)
-			prevDash = false
-		} else if !prevDash && b.Len() > 0 {
-			b.WriteByte('-')
-			prevDash = true
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c < 0x80 {
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+				b.WriteByte(c)
+				prevDash = false
+			} else if !prevDash && b.Len() > 0 {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		} else {
+			// Non-ASCII UTF-8 rune: decode width and treat as separator.
+			_, width := utf8.DecodeRuneInString(trimmed[i:])
+			if width > 1 {
+				i += width - 1
+			}
+			if !prevDash && b.Len() > 0 {
+				b.WriteByte('-')
+				prevDash = true
+			}
 		}
 	}
-	slug := strings.Trim(b.String(), "-")
+	slug := strings.TrimRight(b.String(), "-")
 	return cmp.Or(slug, "routine")
 }
 

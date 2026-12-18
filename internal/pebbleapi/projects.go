@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -308,10 +307,10 @@ func (c *Client) GetProjectLog(ctx context.Context, projectID string, req Projec
 	if ref == "" {
 		return nil, errors.New("ref is required")
 	}
-	q := url.Values{}
-	q.Set("ref", ref)
-	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
-	return c.DoJSON(ctx, http.MethodGet, "/api/projects/"+url.PathEscape(id)+"/log?"+q.Encode(), nil)
+	qb := newQueryPathBuilder("/api/projects/" + url.PathEscape(id) + "/log")
+	qb.AddInt("limit", req.Limit)
+	qb.Add("ref", ref)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) GetProjectDiff(ctx context.Context, projectID string, req ProjectDiffRequest) ([]byte, error) {
 	if err := c.Check(CapProjectRead, "project diff"); err != nil {
@@ -325,11 +324,11 @@ func (c *Client) GetProjectDiff(ctx context.Context, projectID string, req Proje
 	if fromRef == "" || toRef == "" {
 		return nil, errors.New("from and to refs are required")
 	}
-	q := url.Values{}
-	q.Set("from", fromRef)
-	q.Set("to", toRef)
-	zzIf(req.MaxBytes > 0, func() { q.Set("maxBytes", strconv.Itoa(req.MaxBytes)) })
-	return c.DoJSON(ctx, http.MethodGet, "/api/projects/"+url.PathEscape(id)+"/diff?"+q.Encode(), nil)
+	qb := newQueryPathBuilder("/api/projects/" + url.PathEscape(id) + "/diff")
+	qb.Add("from", fromRef)
+	qb.AddInt("maxBytes", req.MaxBytes)
+	qb.Add("to", toRef)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) GetProjectContext(ctx context.Context, req ProjectContextRequest) ([]byte, error) {
 	if err := c.Check(CapProjectRead, "project context"); err != nil {
@@ -339,18 +338,17 @@ func (c *Client) GetProjectContext(ctx context.Context, req ProjectContextReques
 	if id == "" && wsID == "" && p == "" {
 		return nil, errors.New("project ID, workspace ID, or path is required")
 	}
-	q := url.Values{}
-	zzIf(nodeID != "", func() { q.Set("node", nodeID) })
-	zzIf(wsID != "", func() { q.Set("workspaceId", wsID) })
-	zzIf(p != "", func() { q.Set("path", p) })
-	zzIf(ref != "", func() { q.Set("ref", ref) })
-	zzIf(req.MaxChars > 0, func() { q.Set("maxChars", strconv.Itoa(req.MaxChars)) })
-	apiPath := "/api/project-context"
-	zzIf(id != "", func() { apiPath = "/api/projects/" + url.PathEscape(id) + "/context" })
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
+	basePath := "/api/project-context"
+	if id != "" {
+		basePath = "/api/projects/" + url.PathEscape(id) + "/context"
 	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb := newQueryPathBuilder(basePath)
+	qb.AddInt("maxChars", req.MaxChars)
+	qb.Add("node", nodeID)
+	qb.Add("path", p)
+	qb.Add("ref", ref)
+	qb.Add("workspaceId", wsID)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 
 type SetBotProjectFocusRequest struct {

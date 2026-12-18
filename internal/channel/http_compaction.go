@@ -7,12 +7,22 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 )
 
-var validCompactionBlockIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+func isValidCompactionBlockID(id string) bool {
+	if len(id) == 0 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 func (s *HTTPServer) handleCheckpointSession(w http.ResponseWriter, r *http.Request) {
 	botID := strings.TrimSpace(r.PathValue("id"))
@@ -27,7 +37,7 @@ func (s *HTTPServer) handleCheckpointSession(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	callerBotID := s.effectiveCallerBotID(r, r.URL.Query().Get("callerBotId"))
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(r.URL.RawQuery, "callerBotId"))
 	res, err := s.hub.CheckpointSession(callerBotID, botID, in)
 	if err != nil {
 		writeCompactionError(w, err)
@@ -42,7 +52,7 @@ func (s *HTTPServer) handleGetContextStatus(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot access another bot context status"})
 		return
 	}
-	callerBotID := s.effectiveCallerBotID(r, r.URL.Query().Get("callerBotId"))
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(r.URL.RawQuery, "callerBotId"))
 	res, err := s.hub.GetContextStatus(callerBotID, botID)
 	if err != nil {
 		writeCompactionError(w, err)
@@ -57,9 +67,9 @@ func (s *HTTPServer) handleListCompactionBlocks(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot list another bot compaction blocks"})
 		return
 	}
-	q := r.URL.Query()
+	rawQ := r.URL.RawQuery
 	activeOnly := true
-	if raw := strings.TrimSpace(q.Get("activeOnly")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "activeOnly")); raw != "" {
 		v, err := strconv.ParseBool(raw)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid activeOnly parameter"})
@@ -68,7 +78,7 @@ func (s *HTTPServer) handleListCompactionBlocks(w http.ResponseWriter, r *http.R
 		activeOnly = v
 	}
 	limit := 0
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "limit")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid limit parameter"})
@@ -76,7 +86,7 @@ func (s *HTTPServer) handleListCompactionBlocks(w http.ResponseWriter, r *http.R
 		}
 		limit = v
 	}
-	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
 	blocks, err := s.hub.ListCompactionBlocks(callerBotID, botID, activeOnly, limit)
 	if err != nil {
 		writeCompactionError(w, err)
@@ -92,7 +102,7 @@ func (s *HTTPServer) handleExpandCompactedBlock(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot expand another bot compaction block"})
 		return
 	}
-	if !validCompactionBlockIDRe.MatchString(blockID) {
+	if !isValidCompactionBlockID(blockID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid blockId"})
 		return
 	}
@@ -116,7 +126,7 @@ func (s *HTTPServer) handleExpandCompactedBlock(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode must be 'file' or 'inline'"})
 		return
 	}
-	callerBotID := s.effectiveCallerBotID(r, r.URL.Query().Get("callerBotId"))
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(r.URL.RawQuery, "callerBotId"))
 	res, err := s.hub.ExpandCompactedBlock(callerBotID, botID, blockID, body.Mode, body.Offset, body.Limit, body.MaxChars)
 	if err != nil {
 		writeCompactionError(w, err)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -99,12 +98,12 @@ func (c *Client) ListCompactionBlocks(ctx context.Context, botID string, activeO
 	if target == "" {
 		return nil, errors.New("bot ID is required (--bot or PEBBLE_BOT_ID)")
 	}
-	q := url.Values{}
-	q.Set("activeOnly", strconv.FormatBool(activeOnly))
-	zzIf(limit > 0, func() { q.Set("limit", strconv.Itoa(limit)) })
-	apiPath := "/api/bots/" + url.PathEscape(target) + "/compaction-blocks"
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
+	qb := newQueryPathBuilder("/api/bots/" + url.PathEscape(target) + "/compaction-blocks")
+	if activeOnly {
+		qb.Add("activeOnly", "true")
+	} else {
+		qb.Add("activeOnly", "false")
 	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb.AddInt("limit", limit)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }

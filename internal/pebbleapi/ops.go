@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -41,22 +40,16 @@ func (c *Client) Health(ctx context.Context, opts HealthOptions) ([]byte, error)
 	if err := c.Check(CapBotRead, "health"); err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	if opts.StuckSec > 0 {
-		q.Set("stuckSec", strconv.Itoa(opts.StuckSec))
-	}
+	qb := newQueryPathBuilder("/api/health")
 	if opts.CheckHarnesses != nil {
 		if *opts.CheckHarnesses {
-			q.Set("checkHarnesses", "1")
+			qb.Add("checkHarnesses", "1")
 		} else {
-			q.Set("checkHarnesses", "0")
+			qb.Add("checkHarnesses", "0")
 		}
 	}
-	apiPath := "/api/health"
-	if encoded := q.Encode(); encoded != "" {
-		apiPath += "?" + encoded
-	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb.AddInt("stuckSec", opts.StuckSec)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) GetSettings(ctx context.Context, fresh bool) ([]byte, error) {
 	if err := c.Check(CapSettingsRead, "settings get"); err != nil {
@@ -94,9 +87,9 @@ func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, er
 		}
 	}
 	targetHarness = cmp.Or(targetHarness, "opencode")
-	q := url.Values{}
-	q.Set("harness", targetHarness)
-	body, err := c.DoJSON(ctx, http.MethodGet, "/api/models?"+q.Encode(), nil)
+	qb := newQueryPathBuilder("/api/models")
+	qb.Add("harness", targetHarness)
+	body, err := c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 	if err != nil {
 		return nil, err
 	}

@@ -760,19 +760,20 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
 		return
 	}
+	rawQ := r.URL.RawQuery
 	var afterMsgID int64
-	if raw := strings.TrimSpace(r.URL.Query().Get("afterMsgId")); raw != "" {
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "afterMsgId")); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
 			afterMsgID = n
 		}
 	}
-	afterRunAt := strings.TrimSpace(r.URL.Query().Get("afterRunAt"))
-	afterAckAt := strings.TrimSpace(r.URL.Query().Get("afterAckAt"))
-	hasSessionParam := r.URL.Query().Has("afterSessionAt")
-	afterSessionAt := strings.TrimSpace(r.URL.Query().Get("afterSessionAt"))
-	excludeOrigin := strings.TrimSpace(r.URL.Query().Get("excludeOrigin"))
+	afterRunAt := strings.TrimSpace(queryParamFast(rawQ, "afterRunAt"))
+	afterAckAt := strings.TrimSpace(queryParamFast(rawQ, "afterAckAt"))
+	rawSessionAt, hasSessionParam := queryParamFastOK(rawQ, "afterSessionAt")
+	afterSessionAt := strings.TrimSpace(rawSessionAt)
+	excludeOrigin := strings.TrimSpace(queryParamFast(rawQ, "excludeOrigin"))
 	limit := 1000
-	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+	if rawLim := strings.TrimSpace(queryParamFast(rawQ, "limit")); rawLim != "" {
 		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2000 {
 			limit = n
 		}

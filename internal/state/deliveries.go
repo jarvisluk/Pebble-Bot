@@ -2,8 +2,10 @@ package state
 
 import (
 	"cmp"
+	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -194,15 +196,22 @@ func (s *Store) EnqueueAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	if err != nil {
 		return AgentDelivery{}, err
 	}
-	res, err := s.db.Exec(
-		`
+	var res sql.Result
+	if s.stmtEnqueueDelivery != nil {
+		res, err = s.stmtEnqueueDelivery.Exec(
+			d.TargetKind, d.TargetID, d.Source, d.BoardSeq, d.PayloadJSON, d.Status, d.DispatchSeq, d.Priority, d.Mode, d.CreatedAt, d.UpdatedAt,
+		)
+	} else {
+		res, err = s.db.Exec(
+			`
 		INSERT INTO agent_deliveries(
 			target_kind, target_id, source, board_seq, payload_json,
 			status, dispatch_seq, priority, mode, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		d.TargetKind, d.TargetID, d.Source, d.BoardSeq, d.PayloadJSON, d.Status, d.DispatchSeq, d.Priority, d.Mode, d.CreatedAt, d.UpdatedAt,
-	)
+			d.TargetKind, d.TargetID, d.Source, d.BoardSeq, d.PayloadJSON, d.Status, d.DispatchSeq, d.Priority, d.Mode, d.CreatedAt, d.UpdatedAt,
+		)
+	}
 	if err != nil {
 		return AgentDelivery{}, err
 	}
@@ -223,6 +232,40 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 		limit = 100
 	}
 	limit = min(limit, 1000)
+	now := formatFixedUTC(time.Now())
+	if s.stmtClaimPendingDeliveries != nil {
+		rows, err := s.stmtClaimPendingDeliveries.Query(dispatchSeq, now, targetKind, targetID, limit)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]AgentDelivery, 0, min(limit, 16))
+		for rows.Next() {
+			d, scanErr := scanAgentDelivery(rows)
+			if scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			out = append(out, d)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+		if len(out) == 0 {
+			return []AgentDelivery{}, nil
+		}
+		if len(out) > 1 {
+			slices.SortFunc(out, func(a, b AgentDelivery) int {
+				if c := cmp.Compare(a.Priority, b.Priority); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.ID, b.ID)
+			})
+		}
+		s.bumpDeliveryVersion()
+		return out, nil
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -257,7 +300,6 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 	if _ = rows.Close(); len(claimed) == 0 {
 		return []AgentDelivery{}, nil
 	}
-	now := formatFixedUTC(time.Now())
 	stmt, err := tx.Prepare(`
 		UPDATE agent_deliveries
 		SET status = 'in_flight', dispatch_seq = ?, updated_at = ?
@@ -297,14 +339,20 @@ func (s *Store) AckDeliveriesByDispatch(targetKind, targetID string, dispatchSeq
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(
-		`
+	var res sql.Result
+	var err error
+	if s.stmtAckDeliveries != nil {
+		res, err = s.stmtAckDeliveries.Exec(now, targetKind, targetID, dispatchSeq)
+	} else {
+		res, err = s.db.Exec(
+			`
 		UPDATE agent_deliveries
 		SET status = 'acked', updated_at = ?
 		WHERE target_kind = ? AND target_id = ? AND status = 'in_flight' AND dispatch_seq = ?
 	`,
-		now, targetKind, targetID, dispatchSeq,
-	)
+			now, targetKind, targetID, dispatchSeq,
+		)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -323,14 +371,20 @@ func (s *Store) ReleaseInFlightDeliveries(targetKind, targetID string, dispatchS
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(
-		`
+	var res sql.Result
+	var err error
+	if s.stmtReleaseDeliveries != nil {
+		res, err = s.stmtReleaseDeliveries.Exec(now, targetKind, targetID, dispatchSeq)
+	} else {
+		res, err = s.db.Exec(
+			`
 		UPDATE agent_deliveries
 		SET status = 'pending', dispatch_seq = 0, updated_at = ?
 		WHERE target_kind = ? AND target_id = ? AND status = 'in_flight' AND dispatch_seq = ?
 	`,
-		now, targetKind, targetID, dispatchSeq,
-	)
+			now, targetKind, targetID, dispatchSeq,
+		)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -392,21 +446,27 @@ func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([
 		limit = 100
 	}
 	limit = min(limit, 1000)
-	rows, err := s.reader().Query(
-		`
+	var rows *sql.Rows
+	var err error
+	if s.stmtListPendingDeliveries != nil {
+		rows, err = s.stmtListPendingDeliveries.Query(targetKind, targetID, limit)
+	} else {
+		rows, err = s.reader().Query(
+			`
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries
 		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
 		ORDER BY priority ASC, id ASC
 		LIMIT ?
 	`,
-		targetKind, targetID, limit,
-	)
+			targetKind, targetID, limit,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []AgentDelivery{}
+	out := make([]AgentDelivery, 0, min(limit, 32))
 	for rows.Next() {
 		d, scanErr := scanAgentDelivery(rows)
 		if scanErr != nil {

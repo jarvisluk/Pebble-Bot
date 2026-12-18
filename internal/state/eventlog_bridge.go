@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -32,19 +31,50 @@ const (
 	maxEventLogMediaBytes              = 50 << 20
 )
 
-var validEventLogMediaIDRe = regexp.MustCompile(`^med_[0-9]+_[a-f0-9]+(\.[a-z0-9]{1,12})?$`)
-
+// IsSafeMediaBlobID validates `^med_[0-9]+_[a-f0-9]+(\.[a-z0-9]{1,12})?$` without regex overhead.
 func IsSafeMediaBlobID(id string) bool {
-	if id == "" || strings.TrimSpace(id) != id {
+	if !strings.HasPrefix(id, "med_") {
 		return false
 	}
-	if strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+	i, n := 4, len(id)
+	digitsStart := i
+	for i < n && id[i] >= '0' && id[i] <= '9' {
+		i++
+	}
+	if i == digitsStart || i >= n || id[i] != '_' {
 		return false
 	}
-	if filepath.Base(id) != id {
+	i++
+	hexStart := i
+	for i < n {
+		c := id[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			i++
+			continue
+		}
+		break
+	}
+	if i == hexStart {
 		return false
 	}
-	return validEventLogMediaIDRe.MatchString(id)
+	if i == n {
+		return true
+	}
+	if id[i] != '.' {
+		return false
+	}
+	i++
+	extLen := n - i
+	if extLen < 1 || extLen > 12 {
+		return false
+	}
+	for ; i < n; i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 func MediaStreamID(mediaID string) string {
 	return "media:" + strings.TrimSpace(mediaID)

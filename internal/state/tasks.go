@@ -308,14 +308,20 @@ func (s *Store) UpdateBotTaskLastReadSeq(taskID string, seq int64) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
-	res, err := s.db.Exec(
-		`
+	var res sql.Result
+	var err error
+	if s.stmtUpdateBotTaskLastReadSeq != nil {
+		res, err = s.stmtUpdateBotTaskLastReadSeq.Exec(seq, strings.TrimSpace(taskID))
+	} else {
+		res, err = s.db.Exec(
+			`
 		UPDATE bot_tasks
 		SET last_read_seq = MAX(last_read_seq, ?)
 		WHERE id = ?
 	`,
-		seq, strings.TrimSpace(taskID),
-	)
+			seq, strings.TrimSpace(taskID),
+		)
+	}
 	if err != nil {
 		return err
 	}
@@ -396,6 +402,17 @@ func (s *Store) BumpBotTaskDispatchSeq(taskID string) (int64, error) {
 	id := strings.TrimSpace(taskID)
 	if id == "" {
 		return 0, ErrTaskNotFound
+	}
+	if s.stmtBumpBotTaskDispatchSeq != nil {
+		var next int64
+		if err := s.stmtBumpBotTaskDispatchSeq.QueryRow(id).Scan(&next); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, ErrTaskNotFound
+			}
+			return 0, err
+		}
+		s.bumpTaskVersion()
+		return next, nil
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -523,12 +540,18 @@ func (s *Store) AppendBotTaskEventsBatch(items []BotTaskEventInput) ([]BotTaskEv
 		return nil, err
 	}
 	defer func() { zzIf(tx != nil, func() { _ = tx.Rollback() }) }()
-	stmt, err := tx.Prepare(`
+	var stmt *sql.Stmt
+	if s.stmtAppendBotTaskEvent != nil {
+		stmt = tx.Stmt(s.stmtAppendBotTaskEvent)
+	} else {
+		var pErr error
+		stmt, pErr = tx.Prepare(`
 		INSERT INTO bot_task_events(task_id, bot_id, event_type, payload_json, created_at)
 		VALUES (?, ?, ?, ?, ?)
 	`)
-	if err != nil {
-		return nil, err
+		if pErr != nil {
+			return nil, pErr
+		}
 	}
 	defer stmt.Close()
 	now, out := formatFixedUTC(time.Now()), make([]BotTaskEvent, 0, len(items))
@@ -563,10 +586,16 @@ func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any)
 		}
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(`
+	var res sql.Result
+	var err error
+	if s.stmtAppendBotTaskEvent != nil {
+		res, err = s.stmtAppendBotTaskEvent.Exec(taskID, botID, eventType, payloadJSON, now)
+	} else {
+		res, err = s.db.Exec(`
 		INSERT INTO bot_task_events(task_id, bot_id, event_type, payload_json, created_at)
 		VALUES (?, ?, ?, ?, ?)
 	`, taskID, botID, eventType, payloadJSON, now)
+	}
 	if err != nil {
 		return BotTaskEvent{}, err
 	}
@@ -689,24 +718,33 @@ func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit i
 	}
 	zzIf(limit <= 0, func() { limit = 200 })
 	limit = min(limit, 1000)
-	query := `
+	tid := strings.TrimSpace(taskID)
+	var rows *sql.Rows
+	var err error
+	if excludeChunks && s.stmtListBotTaskEventsNonChunk != nil {
+		rows, err = s.stmtListBotTaskEventsNonChunk.Query(tid, afterSeq, limit)
+	} else if !excludeChunks && s.stmtListBotTaskEvents != nil {
+		rows, err = s.stmtListBotTaskEvents.Query(tid, afterSeq, limit)
+	} else {
+		query := `
 		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
 		FROM bot_task_events
 		WHERE task_id = ? AND seq > ?
 	`
-	args := []any{strings.TrimSpace(taskID), afterSeq}
-	if excludeChunks {
-		// Use literal 'chunk' so SQLite matches partial index idx_bot_task_events_nonchunk.
-		query += ` AND event_type != 'chunk'`
+		args := []any{tid, afterSeq}
+		if excludeChunks {
+			// Use literal 'chunk' so SQLite matches partial index idx_bot_task_events_nonchunk.
+			query += ` AND event_type != 'chunk'`
+		}
+		query += ` ORDER BY seq ASC LIMIT ?`
+		args = append(args, limit)
+		rows, err = s.reader().Query(query, args...)
 	}
-	query += ` ORDER BY seq ASC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.reader().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []BotTaskEvent{}
+	out := make([]BotTaskEvent, 0, min(limit, 32))
 	for rows.Next() {
 		var ev BotTaskEvent
 		var payloadJSON string
@@ -738,16 +776,22 @@ func (s *Store) GetLatestBotTaskEventByType(taskID, eventType string) (BotTaskEv
 	}
 	var ev BotTaskEvent
 	var payloadJSON string
-	err := s.reader().QueryRow(
-		`
+	var row *sql.Row
+	if s.stmtGetLatestBotTaskEventByType != nil {
+		row = s.stmtGetLatestBotTaskEventByType.QueryRow(id, et)
+	} else {
+		row = s.reader().QueryRow(
+			`
 		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
 		FROM bot_task_events
 		WHERE task_id = ? AND event_type = ?
 		ORDER BY seq DESC
 		LIMIT 1
 	`,
-		id, et,
-	).Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt)
+			id, et,
+		)
+	}
+	err := row.Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BotTaskEvent{}, false, nil
 	}

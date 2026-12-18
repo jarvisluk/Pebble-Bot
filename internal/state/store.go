@@ -159,6 +159,17 @@ type Store struct {
 	stmtInsertCacheWindowObs                      *sql.Stmt
 	stmtMarkMessageBotRead                        *sql.Stmt
 	stmtUpdateInFlightRunProgress                 *sql.Stmt
+	stmtEnqueueDelivery                           *sql.Stmt
+	stmtClaimPendingDeliveries                    *sql.Stmt
+	stmtAckDeliveries                             *sql.Stmt
+	stmtReleaseDeliveries                         *sql.Stmt
+	stmtListPendingDeliveries                     *sql.Stmt
+	stmtAppendBotTaskEvent                        *sql.Stmt
+	stmtBumpBotTaskDispatchSeq                    *sql.Stmt
+	stmtUpdateBotTaskLastReadSeq                  *sql.Stmt
+	stmtGetLatestBotTaskEventByType               *sql.Stmt
+	stmtListBotTaskEvents                         *sql.Stmt
+	stmtListBotTaskEventsNonChunk                 *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -255,7 +266,7 @@ func NewStore(filePath string) (*Store, error) {
 	s.stmtTouchSession, _ = db.Prepare(`
 		UPDATE sessions
 		SET title = CASE WHEN title = '' THEN ? ELSE title END,
-		    last_active_at = ?
+		    last_active_at = CASE WHEN last_active_at = '' OR ? > last_active_at THEN ? ELSE last_active_at END
 		WHERE id = ?
 	`)
 	s.stmtGetMessageByUID, _ = s.reader().Prepare(`SELECT ` + messageSelectCols + ` FROM messages WHERE msg_uid = ? LIMIT 1`)
@@ -300,6 +311,70 @@ func NewStore(filePath string) (*Store, error) {
 			msg_count, token_before, token_after, child_block_ids_json,
 			superseded_by, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	s.stmtEnqueueDelivery, _ = db.Prepare(`
+		INSERT INTO agent_deliveries(
+			target_kind, target_id, source, board_seq, payload_json,
+			status, dispatch_seq, priority, mode, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	s.stmtClaimPendingDeliveries, _ = db.Prepare(`
+		UPDATE agent_deliveries
+		SET status = 'in_flight', dispatch_seq = ?, updated_at = ?
+		WHERE id IN (
+			SELECT id FROM agent_deliveries
+			WHERE target_kind = ? AND target_id = ? AND status = 'pending'
+			ORDER BY priority ASC, id ASC
+			LIMIT ?
+		)
+		RETURNING ` + agentDeliverySelectCols)
+	s.stmtAckDeliveries, _ = db.Prepare(`
+		UPDATE agent_deliveries
+		SET status = 'acked', updated_at = ?
+		WHERE target_kind = ? AND target_id = ? AND status = 'in_flight' AND dispatch_seq = ?
+	`)
+	s.stmtReleaseDeliveries, _ = db.Prepare(`
+		UPDATE agent_deliveries
+		SET status = 'pending', dispatch_seq = 0, updated_at = ?
+		WHERE target_kind = ? AND target_id = ? AND status = 'in_flight' AND dispatch_seq = ?
+	`)
+	s.stmtListPendingDeliveries, _ = s.reader().Prepare(`
+		SELECT ` + agentDeliverySelectCols + `
+		FROM agent_deliveries
+		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
+		ORDER BY priority ASC, id ASC
+		LIMIT ?
+	`)
+	s.stmtAppendBotTaskEvent, _ = db.Prepare(`
+		INSERT INTO bot_task_events(task_id, bot_id, event_type, payload_json, created_at)
+		VALUES (?, ?, ?, ?, ?)
+	`)
+	s.stmtBumpBotTaskDispatchSeq, _ = db.Prepare(`
+		UPDATE bot_tasks SET dispatch_seq = dispatch_seq + 1 WHERE id = ? RETURNING dispatch_seq
+	`)
+	s.stmtUpdateBotTaskLastReadSeq, _ = db.Prepare(`
+		UPDATE bot_tasks SET last_read_seq = MAX(last_read_seq, ?) WHERE id = ?
+	`)
+	s.stmtGetLatestBotTaskEventByType, _ = s.reader().Prepare(`
+		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
+		FROM bot_task_events
+		WHERE task_id = ? AND event_type = ?
+		ORDER BY seq DESC
+		LIMIT 1
+	`)
+	s.stmtListBotTaskEvents, _ = s.reader().Prepare(`
+		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
+		FROM bot_task_events
+		WHERE task_id = ? AND seq > ?
+		ORDER BY seq ASC
+		LIMIT ?
+	`)
+	s.stmtListBotTaskEventsNonChunk, _ = s.reader().Prepare(`
+		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
+		FROM bot_task_events
+		WHERE task_id = ? AND seq > ? AND event_type != 'chunk'
+		ORDER BY seq ASC
+		LIMIT ?
 	`)
 	return s, nil
 }
@@ -347,6 +422,17 @@ func (s *Store) Close() error {
 		s.stmtInsertCacheWindowObs,
 		s.stmtMarkMessageBotRead,
 		s.stmtUpdateInFlightRunProgress,
+		s.stmtEnqueueDelivery,
+		s.stmtClaimPendingDeliveries,
+		s.stmtAckDeliveries,
+		s.stmtReleaseDeliveries,
+		s.stmtListPendingDeliveries,
+		s.stmtAppendBotTaskEvent,
+		s.stmtBumpBotTaskDispatchSeq,
+		s.stmtUpdateBotTaskLastReadSeq,
+		s.stmtGetLatestBotTaskEventByType,
+		s.stmtListBotTaskEvents,
+		s.stmtListBotTaskEventsNonChunk,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -365,6 +451,17 @@ func (s *Store) Close() error {
 	s.stmtInsertCacheWindowObs = nil
 	s.stmtMarkMessageBotRead = nil
 	s.stmtUpdateInFlightRunProgress = nil
+	s.stmtEnqueueDelivery = nil
+	s.stmtClaimPendingDeliveries = nil
+	s.stmtAckDeliveries = nil
+	s.stmtReleaseDeliveries = nil
+	s.stmtListPendingDeliveries = nil
+	s.stmtAppendBotTaskEvent = nil
+	s.stmtBumpBotTaskDispatchSeq = nil
+	s.stmtUpdateBotTaskLastReadSeq = nil
+	s.stmtGetLatestBotTaskEventByType = nil
+	s.stmtListBotTaskEvents = nil
+	s.stmtListBotTaskEventsNonChunk = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

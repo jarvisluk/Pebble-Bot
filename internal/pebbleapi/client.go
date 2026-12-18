@@ -37,8 +37,9 @@ func (c *Client) shouldRetryDialOnRestart() bool {
 }
 
 type cachedAuthEntry struct {
-	token      string
-	authHeader string
+	token           string
+	authHeader      string
+	authHeaderSlice []string
 }
 
 type Client struct {
@@ -76,7 +77,7 @@ func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 	}
 	cli := &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias}
 	if resolved.Token != "" {
-		cli.cachedAuth.Store(&cachedAuthEntry{token: resolved.Token, authHeader: authHdr})
+		cli.cachedAuth.Store(&cachedAuthEntry{token: resolved.Token, authHeader: authHdr, authHeaderSlice: []string{authHdr}})
 	}
 	return cli
 }
@@ -227,32 +228,41 @@ func isExternalAgentTokenEndpoint(method, reqPath string) bool {
 	}
 	return false
 }
-func (c *Client) tokenAndAuthHeaderForRequest(method, reqPath string) (string, string) {
+func (c *Client) tokenAndAuthSliceForRequest(method, reqPath string) (string, []string) {
 	if ent := c.cachedAuth.Load(); ent != nil && ent.token != "" {
-		return ent.token, ent.authHeader
+		return ent.token, ent.authHeaderSlice
 	}
 	if c.configPath != "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
 		c.mu.Lock()
 		ent := c.cachedAuth.Load()
 		if ent == nil || ent.token == "" {
 			if tok := config.ReadAPIToken(c.configPath); tok != "" {
-				ent = &cachedAuthEntry{token: tok, authHeader: "Bearer " + tok}
+				hdr := "Bearer " + tok
+				ent = &cachedAuthEntry{token: tok, authHeader: hdr, authHeaderSlice: []string{hdr}}
 				c.cachedAuth.Store(ent)
 			}
 		}
 		c.mu.Unlock()
 		if ent != nil && ent.token != "" {
-			return ent.token, ent.authHeader
+			return ent.token, ent.authHeaderSlice
 		}
 	}
 	if c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() && isExternalAgentTokenEndpoint(method, reqPath) {
 		ext := readLocalExternalAgentToken()
 		if ext != "" {
-			return ext, "Bearer " + ext
+			return ext, []string{"Bearer " + ext}
 		}
-		return "", ""
+		return "", nil
 	}
-	return "", ""
+	return "", nil
+}
+
+func (c *Client) tokenAndAuthHeaderForRequest(method, reqPath string) (string, string) {
+	tok, slice := c.tokenAndAuthSliceForRequest(method, reqPath)
+	if len(slice) > 0 {
+		return tok, slice[0]
+	}
+	return tok, ""
 }
 
 func (c *Client) tokenForRequest(method, reqPath string) string {
@@ -465,6 +475,16 @@ func (qb *queryPathBuilder) AddInt(key string, val int) {
 	qb.b = strconv.AppendInt(qb.b, int64(val), 10)
 }
 
+func (qb *queryPathBuilder) AddInt64(key string, val int64) {
+	if val <= 0 {
+		return
+	}
+	qb.sep()
+	qb.b = append(qb.b, key...)
+	qb.b = append(qb.b, '=')
+	qb.b = strconv.AppendInt(qb.b, val, 10)
+}
+
 func (qb *queryPathBuilder) AddBoolOne(key string, on bool) {
 	if !on {
 		return
@@ -531,7 +551,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	}
 	hc := c.clientForRequest(method, path)
 	fullURL := c.hubURL + path
-	doOnce := func(authHdr string) (int, []byte, error) {
+	doOnce := func(authSlice []string) (int, []byte, error) {
 		var bodyReader io.Reader
 		if rawBody != nil {
 			bodyReader = bytes.NewReader(rawBody)
@@ -543,8 +563,8 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		if rawBody != nil {
 			req.Header["Content-Type"] = jsonContentTypeHeader
 		}
-		if authHdr != "" {
-			req.Header["Authorization"] = []string{authHdr}
+		if len(authSlice) > 0 {
+			req.Header["Authorization"] = authSlice
 		}
 		resp, err := hc.Do(req)
 		if err != nil {
@@ -554,8 +574,8 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		b, err := readResponseBodySized(resp.Body, resp.ContentLength)
 		return resp.StatusCode, b, err
 	}
-	tok, authHdr := c.tokenAndAuthHeaderForRequest(method, path)
-	code, b, err := doOnce(authHdr)
+	tok, authSlice := c.tokenAndAuthSliceForRequest(method, path)
+	code, b, err := doOnce(authSlice)
 	if err != nil && c.shouldRetryDialOnRestart() && isDialConnectError(err) {
 		for _, delay := range dialRetryBackoffs {
 			if ctx.Err() != nil {
@@ -570,7 +590,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 			if ctx.Err() != nil {
 				break
 			}
-			if code, b, err = doOnce(authHdr); err == nil || !isDialConnectError(err) {
+			if code, b, err = doOnce(authSlice); err == nil || !isDialConnectError(err) {
 				break
 			}
 		}
@@ -581,10 +601,11 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	if code == http.StatusUnauthorized && c.configPath != "" && tok != "" && !strings.HasPrefix(strings.TrimSpace(tok), ScopedTokenPrefix) && !c.policy.IsComputerUse() {
 		if fresh := config.ReadAPIToken(c.configPath); fresh != "" && fresh != tok {
 			freshHdr := "Bearer " + fresh
+			freshSlice := []string{freshHdr}
 			c.mu.Lock()
-			c.cachedAuth.Store(&cachedAuthEntry{token: fresh, authHeader: freshHdr})
+			c.cachedAuth.Store(&cachedAuthEntry{token: fresh, authHeader: freshHdr, authHeaderSlice: freshSlice})
 			c.mu.Unlock()
-			if code, b, err = doOnce(freshHdr); err != nil {
+			if code, b, err = doOnce(freshSlice); err != nil {
 				return nil, err
 			}
 		}

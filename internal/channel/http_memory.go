@@ -38,8 +38,38 @@ func writeMemoryErr(w http.ResponseWriter, err error) {
 func parseTagsQuery(raw []string) []string {
 	var out []string
 	for _, entry := range raw {
-		for _, part := range strings.Split(entry, ",") {
+		for part := range strings.SplitSeq(entry, ",") {
 			if t := strings.TrimSpace(part); t != "" {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+func parseTagsFromRawQuery(rawQuery string) []string {
+	if rawQuery == "" || !strings.Contains(rawQuery, "tags=") {
+		return nil
+	}
+	var out []string
+	q := rawQuery
+	for q != "" {
+		var part string
+		if idx := strings.IndexByte(q, '&'); idx >= 0 {
+			part, q = q[:idx], q[idx+1:]
+		} else {
+			part, q = q, ""
+		}
+		if !strings.HasPrefix(part, "tags=") {
+			continue
+		}
+		val := part[5:]
+		if strings.IndexByte(val, '%') >= 0 || strings.IndexByte(val, '+') >= 0 {
+			if unesc, err := url.QueryUnescape(val); err == nil {
+				val = unesc
+			}
+		}
+		for seg := range strings.SplitSeq(val, ",") {
+			if t := strings.TrimSpace(seg); t != "" {
 				out = append(out, t)
 			}
 		}
@@ -49,14 +79,14 @@ func parseTagsQuery(raw []string) []string {
 func (s *HTTPServer) handleMemorySearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	q, limit := r.URL.Query(), 30
-	if raw := q.Get("limit"); raw != "" {
+	rawQ, limit := r.URL.RawQuery, 30
+	if raw := queryParamFast(rawQ, "limit"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
-	res, err := s.hub.MemorySearch(ctx, callerBotID, memory.SearchOpts{Scope: q.Get("scope"), BotID: q.Get("botId"), ProjectID: q.Get("projectId"), Query: q.Get("query"), Kind: q.Get("kind"), Tags: parseTagsQuery(q["tags"]), Status: q.Get("status"), IncludeSessions: queryBool(r, "includeSessions"), IncludeDaily: queryBool(r, "includeDaily"), Compact: queryBool(r, "compact"), Limit: limit})
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
+	res, err := s.hub.MemorySearch(ctx, callerBotID, memory.SearchOpts{Scope: queryParamFast(rawQ, "scope"), BotID: queryParamFast(rawQ, "botId"), ProjectID: queryParamFast(rawQ, "projectId"), Query: queryParamFast(rawQ, "query"), Kind: queryParamFast(rawQ, "kind"), Tags: parseTagsFromRawQuery(rawQ), Status: queryParamFast(rawQ, "status"), IncludeSessions: queryBool(r, "includeSessions"), IncludeDaily: queryBool(r, "includeDaily"), Compact: queryBool(r, "compact"), Limit: limit})
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
@@ -66,13 +96,13 @@ func (s *HTTPServer) handleMemorySearch(w http.ResponseWriter, r *http.Request) 
 func (s *HTTPServer) handleMemoryGet(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	q, id := r.URL.Query(), strings.TrimSpace(r.PathValue("id"))
-	rawPath := strings.TrimSpace(q.Get("path"))
+	rawQ, id := r.URL.RawQuery, strings.TrimSpace(r.PathValue("id"))
+	rawPath := strings.TrimSpace(queryParamFast(rawQ, "path"))
 	zzIf(rawPath != "" && (id == "_" || id == "_file" || id == "by-path"), func() { id = "" })
-	startLine, _ := strconv.Atoi(q.Get("startLine"))
-	endLine, _ := strconv.Atoi(q.Get("endLine"))
-	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
-	res, err := s.hub.MemoryGet(ctx, callerBotID, memory.GetOpts{ID: id, Path: rawPath, Scope: q.Get("scope"), BotID: q.Get("botId"), ProjectID: q.Get("projectId"), StartLine: startLine, EndLine: endLine})
+	startLine, _ := strconv.Atoi(queryParamFast(rawQ, "startLine"))
+	endLine, _ := strconv.Atoi(queryParamFast(rawQ, "endLine"))
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
+	res, err := s.hub.MemoryGet(ctx, callerBotID, memory.GetOpts{ID: id, Path: rawPath, Scope: queryParamFast(rawQ, "scope"), BotID: queryParamFast(rawQ, "botId"), ProjectID: queryParamFast(rawQ, "projectId"), StartLine: startLine, EndLine: endLine})
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
@@ -193,8 +223,8 @@ func (s *HTTPServer) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
 }
 func (s *HTTPServer) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
-	id, q := strings.TrimSpace(r.PathValue("id")), r.URL.Query()
-	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
+	id, rawQ := strings.TrimSpace(r.PathValue("id")), r.URL.RawQuery
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
 		if ownerBot := s.hub.MemoryItemOwnerBot(r.Context(), id); ownerBot != "" && ownerBot != p.BotID {
 			if s.hub.IsPrivateFor(ownerBot, p.BotID) {
@@ -208,7 +238,7 @@ func (s *HTTPServer) handleMemoryDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	res, err := s.hub.MemoryForget(ctx, callerBotID, id, memory.ForgetOpts{HardDelete: queryBool(r, "hard"), Dismiss: queryBool(r, "dismiss"), Reason: q.Get("reason")})
+	res, err := s.hub.MemoryForget(ctx, callerBotID, id, memory.ForgetOpts{HardDelete: queryBool(r, "hard"), Dismiss: queryBool(r, "dismiss"), Reason: queryParamFast(rawQ, "reason")})
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
@@ -217,10 +247,10 @@ func (s *HTTPServer) handleMemoryDelete(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": res.ID, "action": res.Action, "dismissed": res.Dismissed, "message": fmt.Sprintf("Memory %s %s", res.ID, res.Action)})
 }
 func (s *HTTPServer) handleMemoryIndexGet(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	rawQ := r.URL.RawQuery
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	doc, err := s.hub.MemoryReadIndexFor(ctx, s.effectiveCallerBotID(r, q.Get("callerBotId")), q.Get("scope"), q.Get("botId"), q.Get("projectId"))
+	doc, err := s.hub.MemoryReadIndexFor(ctx, s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId")), queryParamFast(rawQ, "scope"), queryParamFast(rawQ, "botId"), queryParamFast(rawQ, "projectId"))
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
@@ -270,8 +300,8 @@ func (s *HTTPServer) handleMemoryIndexPut(w http.ResponseWriter, r *http.Request
 func (s *HTTPServer) handleMemoryStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	q := r.URL.Query()
-	st, err := s.hub.MemoryStatus(ctx, s.effectiveCallerBotID(r, q.Get("callerBotId")), q.Get("botId"))
+	rawQ := r.URL.RawQuery
+	st, err := s.hub.MemoryStatus(ctx, s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId")), queryParamFast(rawQ, "botId"))
 	if err != nil {
 		writeMemoryErr(w, err)
 		return

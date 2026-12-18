@@ -213,9 +213,10 @@ func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	upsert := queryParamFast(r.URL.RawQuery, "upsert") == "1"
 	var saved config.ScheduleConfig
 	var err error
-	if r.URL.Query().Get("upsert") == "1" {
+	if upsert {
 		saved, err = s.hub.UpsertRoutine(botID, req)
 	} else {
 		saved, err = s.hub.CreateRoutine(botID, req)
@@ -225,7 +226,7 @@ func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	dto, status := s.buildRoutineDTO(botID, saved, s.routineStatusMap(botID)), http.StatusCreated
-	zzSet(r.URL.Query().Get("upsert") == "1", &status, http.StatusOK)
+	zzSet(upsert, &status, http.StatusOK)
 	writeJSON(w, status, dto)
 }
 func (s *HTTPServer) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {

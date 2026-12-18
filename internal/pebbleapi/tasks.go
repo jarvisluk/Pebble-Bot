@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -50,16 +49,12 @@ func (c *Client) ListTasks(ctx context.Context, req TaskListRequest) ([]byte, er
 	if target == "" {
 		return nil, errors.New("botId or taskId is required")
 	}
-	q := url.Values{}
-	zzIf(strings.TrimSpace(req.Kind) != "", func() { q.Set("kind", strings.TrimSpace(req.Kind)) })
-	zzIf(strings.TrimSpace(req.Status) != "", func() { q.Set("status", strings.TrimSpace(req.Status)) })
-	zzIf(strings.TrimSpace(req.RippleID) != "", func() { q.Set("rippleId", strings.TrimSpace(req.RippleID)) })
-	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
-	apiPath := "/api/bots/" + url.PathEscape(target) + "/tasks"
-	if enc := q.Encode(); enc != "" {
-		apiPath += "?" + enc
-	}
-	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+	qb := newQueryPathBuilder("/api/bots/" + url.PathEscape(target) + "/tasks")
+	qb.Add("kind", strings.TrimSpace(req.Kind))
+	qb.AddInt("limit", req.Limit)
+	qb.Add("rippleId", strings.TrimSpace(req.RippleID))
+	qb.Add("status", strings.TrimSpace(req.Status))
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) GetTask(ctx context.Context, taskID string) ([]byte, error) {
 	if err := c.Check(CapTaskRead, "task_status"); err != nil {
@@ -113,19 +108,16 @@ func (c *Client) ReadTask(ctx context.Context, req TaskReadRequest) ([]byte, err
 	if tid == "" {
 		return nil, errors.New("taskId is required")
 	}
-	taskBody, err := c.DoJSON(ctx, http.MethodGet, "/api/tasks/"+url.PathEscape(tid), nil)
+	escTid := url.PathEscape(tid)
+	taskBody, err := c.DoJSON(ctx, http.MethodGet, "/api/tasks/"+escTid, nil)
 	if err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	zzIf(req.AfterSeq > 0, func() { q.Set("afterSeq", strconv.FormatInt(req.AfterSeq, 10)) })
-	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
-	zzIf(!req.IncludeChunks, func() { q.Set("excludeChunks", "1") })
-	evPath := "/api/tasks/" + url.PathEscape(tid) + "/events"
-	if enc := q.Encode(); enc != "" {
-		evPath += "?" + enc
-	}
-	evBody, err := c.DoJSON(ctx, http.MethodGet, evPath, nil)
+	qb := newQueryPathBuilder("/api/tasks/" + escTid + "/events")
+	qb.AddInt64("afterSeq", req.AfterSeq)
+	qb.AddBoolOne("excludeChunks", !req.IncludeChunks)
+	qb.AddInt("limit", req.Limit)
+	evBody, err := c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 	if err != nil {
 		return nil, err
 	}
