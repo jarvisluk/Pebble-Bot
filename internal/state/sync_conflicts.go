@@ -61,6 +61,12 @@ func (s *Store) RecordSyncConflict(c SyncConflict) (SyncConflict, error) {
 	if strings.TrimSpace(c.CreatedAt) == "" {
 		c.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	if c.Status == "unresolved" && strings.TrimSpace(c.Path) != "" && strings.TrimSpace(c.ConflictPath) != "" {
+		_, _ = s.db.Exec(
+			`UPDATE sync_conflicts SET status = 'resolved', resolution = 'superseded', resolved_at = ? WHERE status = 'unresolved' AND path = ? AND conflict_path = ? AND conflict_id != ?`,
+			c.CreatedAt, c.Path, c.ConflictPath, c.ConflictID,
+		)
+	}
 	_, err := s.db.Exec(
 		`
 		INSERT INTO sync_conflicts(

@@ -89,7 +89,6 @@ struct DevicesMatrixCard: View {
         }.sensoryFeedback(.selection, trigger: feedbackSeq)
     }
     @ViewBuilder private func headerRow(_ st: ClusterStatus) -> some View {
-        let unresolvedCount = conflicts.filter { $0.status != "resolved" }.count
         FlowLayout(spacing: 8) {
             Button(hub.t("clusterJoinBtn")) {
                 feedbackSeq += 1
@@ -109,10 +108,6 @@ struct DevicesMatrixCard: View {
             }.buttonStyle(.bordered)
             .controlSize(platformControlSize)
             .disabled(busy)
-            if unresolvedCount > 0 {
-                Button(hub.t("devicesConflictBanner", ["n": "\(unresolvedCount)"])) { showConflictsSheet = true }.buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-            }
         }
     }
     @ViewBuilder private func summaryStrip(_ st: ClusterStatus, peers: [MeshPeerItem]) -> some View {
