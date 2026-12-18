@@ -25,10 +25,79 @@ extension HubStore {
         }
         guard !cleaned.isEmpty else { return }
         var map = (UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]) ?? [:]
-        if map[key] == cleaned { return }
-        if map.count >= 16 { map.removeAll(keepingCapacity: true) }
-        map[key] = cleaned
-        UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+        if map[key] != cleaned {
+            if map.count >= 16 { map.removeAll(keepingCapacity: true) }
+            map[key] = cleaned
+            UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+        }
+        upgradeLegacyServerAddressIfNeeded(meshEntryLinks: links, directMeshLink: fallbackDirect, for: profile)
+    }
+    /// Selects the best WAN-capable `mesh://` URL to auto-upgrade a legacy `tailcat://` saved
+    /// server address. Returns `nil` for non-`tailcat://` addresses or when only LAN-only
+    /// `mesh://` links are available (so a remote-reachable `tailcat://` profile is never
+    /// downgraded to a LAN-only address).
+    static func preferredUpgradedMeshAddress(
+        currentAddress: String,
+        meshEntryLinks: [String]?,
+        directMeshLink: String?
+    ) -> String? {
+        let curNorm = normalizeAddress(currentAddress)
+        guard curNorm.isTailcat else { return nil }
+        let curClean = curNorm.cleanAddress
+        let legacyTailcatID: String = {
+            let lower = curClean.lowercased()
+            guard let range = lower.range(of: "tailcat://connect/") else { return "" }
+            let rest = curClean[range.upperBound...]
+            let idPart = rest.split(whereSeparator: { $0 == "?" || $0 == "#" || $0 == "/" }).first
+            return idPart.map { String($0).lowercased() } ?? ""
+        }()
+        var candidates: [String] = []
+        if let direct = directMeshLink {
+            candidates.append(direct)
+        }
+        if let links = meshEntryLinks {
+            candidates.append(contentsOf: links)
+        }
+        var firstDualPath: String? = nil
+        for raw in candidates {
+            let norm = normalizeAddress(raw)
+            guard norm.isMesh else { continue }
+            let lower = norm.cleanAddress.lowercased()
+            guard lower.contains("tailcat=") || lower.contains("relay=") || lower.contains("ep=") else { continue }
+            if !legacyTailcatID.isEmpty, lower.contains(legacyTailcatID) {
+                return norm.cleanAddress
+            }
+            if firstDualPath == nil {
+                firstDualPath = norm.cleanAddress
+            }
+        }
+        return firstDualPath
+    }
+    private func upgradeLegacyServerAddressIfNeeded(meshEntryLinks: [String]?, directMeshLink: String?, for profile: ServerProfile) {
+        guard !ephemeralPrefs, ephemeralServer?.id != profile.id else { return }
+        guard let upgraded = Self.preferredUpgradedMeshAddress(
+            currentAddress: profile.address,
+            meshEntryLinks: meshEntryLinks,
+            directMeshLink: directMeshLink
+        ) else { return }
+        let oldHintKey = profileDirectHintKey(profile)
+        guard let i = servers.firstIndex(where: { $0.id == profile.id }) else { return }
+        guard normalizeAddress(servers[i].address).isTailcat else { return }
+        servers[i].address = upgraded
+        persistServers()
+        let updatedProfile = servers[i]
+        let newHintKey = profileDirectHintKey(updatedProfile)
+        if !newHintKey.isEmpty, newHintKey != oldHintKey {
+            if let map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]],
+               let oldHints = map[oldHintKey], !oldHints.isEmpty {
+                var nextMap = map
+                if nextMap[newHintKey] == nil { nextMap[newHintKey] = oldHints }
+                UserDefaults.standard.set(nextMap, forKey: Self.meshEntryHintsKey)
+            }
+            if let direct = directMeshHint(for: oldHintKey) {
+                saveDirectMeshHint(direct, for: newHintKey)
+            }
+        }
     }
     private func promoteMeshEntryHint(_ matchedLink: String, for profile: ServerProfile) {
         guard !ephemeralPrefs else { return }
