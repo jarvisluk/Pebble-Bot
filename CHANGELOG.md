@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.305] - 2026-12-18
+
+### Bug Fixes
+- **web**: stabilize webPerfR5 virtual scroll benchmark against CI jitter (`5c5655cb`)
+- **ci**: eliminate tunnel race hook data race, 4K QUIC stream drop starvation, and Android R6 perf flake (`eec51423`)
+- **model-picker**: default to active model, show thinking level, harden & 100x speedup (`0a632f7a`)
+
+### Refactoring
+- **desktop**: replace legacy internal/desktop mirrors with pebble-kit/desktop alias (`b8d5d9af`)
+- wave 6 deduplication onto pebble-kit v2wire, Apple runtime, and tooling (`11b1cea6`)
+
 ## [v0.2.303] - 2026-12-18
 
 ### Features
