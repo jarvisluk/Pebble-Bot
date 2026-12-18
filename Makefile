@@ -260,7 +260,22 @@ PREDATOR_SERVICE ?= pebble.service
 RES_BIN = $(APP)/Contents/Resources/bin
 CODESIGN_IDENTITY ?=
 
-app:
+.PHONY: check-origin-sync
+check-origin-sync:
+	@if [ "$${ALLOW_STALE_DEPLOY:-0}" != "1" ] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+		git fetch origin main --quiet 2>/dev/null || true; \
+		behind="$$(git rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"; \
+		ahead="$$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"; \
+		if [ "$$behind" -gt 0 ]; then \
+			echo "[sync-guard] WARNING: local HEAD is $$behind commit(s) behind origin/main. Run 'git pull --rebase origin main' first so builds do not miss remote changes (set ALLOW_STALE_DEPLOY=1 to silence)." >&2; \
+			if [ "$${STRICT_ORIGIN_SYNC:-0}" = "1" ]; then exit 1; fi; \
+		fi; \
+		if [ "$$ahead" -gt 0 ]; then \
+			echo "[sync-guard] NOTE: local HEAD is $$ahead commit(s) ahead of origin/main. Push to origin/main so other machines stay in sync." >&2; \
+		fi; \
+	fi
+
+app: check-origin-sync
 	@APP="$(APP)" APP_CONFIG="$(APP_CONFIG)" UNIVERSAL="$(UNIVERSAL)" DSYM="$(DSYM)" WHOLE_MODULE="$(WHOLE_MODULE)" \
 		XCODE_CAS_PATH="$(XCODE_CAS_PATH)" REBUILD_SIDECAR="$(REBUILD_SIDECAR)" \
 		CODESIGN_IDENTITY="$(CODESIGN_IDENTITY)" CODESIGN_RUNTIME="$(CODESIGN_RUNTIME)" \
@@ -387,10 +402,10 @@ test-web: ensure-web-deps
 e2e-remote:
 	python3 scripts/e2e/remote_regression.py $(E2E_ARGS)
 
-deploy-mac-mini:
+deploy-mac-mini: check-origin-sync
 	./scripts/deploy-mac-mini.sh "$(APP)" "$(MAC_MINI_SSH)" "$(MAC_MINI_APP)"
 
-deploy-predator:
+deploy-predator: check-origin-sync
 	./scripts/deploy-predator.sh "$(PREDATOR_SSH)" "$(PREDATOR_BIN)" "$(PREDATOR_SERVICE)"
 
 ios-tunnel:

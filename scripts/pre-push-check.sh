@@ -156,12 +156,13 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
   go vet "${go_tag_args[@]}" ./...
   go_pkgs="$(printf '%s\n' "$changed_files" | grep '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
   if [[ -n "$go_pkgs" ]]; then
+    go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-180s}"
     if [[ "${PRE_PUSH_FULL:-0}" == "1" ]]; then
       # shellcheck disable=SC2086
-      go test -race -count=1 "${go_tag_args[@]}" $go_pkgs
+      go test -race -count=1 -timeout="$go_test_timeout" "${go_tag_args[@]}" $go_pkgs
     else
       # shellcheck disable=SC2086
-      go test -race -short -count=1 "${go_tag_args[@]}" $go_pkgs
+      go test -race -short -count=1 -timeout="$go_test_timeout" "${go_tag_args[@]}" $go_pkgs
     fi
   fi
 
@@ -222,7 +223,7 @@ fi
 
 if has_match '^apps/android/' && [[ -x apps/android/gradlew ]]; then
   echo "[pre-push] -> Android unit tests"
-  (cd apps/android && ./gradlew testDebugUnitTest --quiet)
+  (cd apps/android && ./gradlew testDebugUnitTest --no-configuration-cache --quiet)
 fi
 
 echo "[pre-push] Pebble-Bot: all checks passed."
