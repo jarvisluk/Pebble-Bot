@@ -1379,6 +1379,9 @@ func extractACPChunkText(raw json.RawMessage) string {
 		}
 		return ""
 	case '[':
+		if txt, ok := decodeFastACPContentArray(trimmed); ok {
+			return txt
+		}
 		var list []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`

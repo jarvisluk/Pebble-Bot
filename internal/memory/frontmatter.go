@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -182,6 +181,8 @@ func parseFrontmatterBlock(block string) Frontmatter {
 }
 func RenderMarkdownItem(fm Frontmatter, body string) string {
 	var b strings.Builder
+	trimmedBody := strings.TrimSpace(body)
+	b.Grow(320 + len(fm.Title) + len(fm.Why) + len(trimmedBody))
 	b.WriteString("---\n")
 	writeYAMLField(&b, "id", fm.ID)
 	writeYAMLField(&b, "scope", fm.Scope)
@@ -198,7 +199,10 @@ func RenderMarkdownItem(fm Frontmatter, body string) string {
 	if conf <= 0 {
 		conf = DefaultConfidence
 	}
-	b.WriteString(fmt.Sprintf("confidence: %s\n", strconv.FormatFloat(conf, 'f', -1, 64)))
+	var numBuf [32]byte
+	b.WriteString("confidence: ")
+	b.Write(strconv.AppendFloat(numBuf[:0], conf, 'f', -1, 64))
+	b.WriteByte('\n')
 	if fm.Pin {
 		b.WriteString("pin: true\n")
 	} else {
@@ -213,7 +217,9 @@ func RenderMarkdownItem(fm Frontmatter, body string) string {
 		b.WriteString("tags: []\n")
 	}
 	if fm.EvidenceCount > 0 {
-		b.WriteString(fmt.Sprintf("evidence_count: %d\n", fm.EvidenceCount))
+		b.WriteString("evidence_count: ")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(fm.EvidenceCount), 10))
+		b.WriteByte('\n')
 	}
 	if bots := dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries); len(bots) > 0 {
 		writeYAMLStringList(&b, "evidence_bots", bots)
@@ -252,39 +258,87 @@ func RenderMarkdownItem(fm Frontmatter, body string) string {
 		writeYAMLField(&b, "why", fm.Why)
 	}
 	b.WriteString("---\n\n")
-	if trimmed := strings.TrimSpace(body); trimmed != "" {
-		b.WriteString(trimmed)
+	if trimmedBody != "" {
+		b.WriteString(trimmedBody)
 		b.WriteByte('\n')
 	}
 	return b.String()
 }
+
+var yamlNeedsQuoteByte = [256]bool{
+	':': true, '#': true, '[': true, ']': true, '{': true, '}': true,
+	'\n': true, '\r': true, '\t': true, '"': true, '\'': true, '&': true,
+	'*': true, '!': true, '|': true, '>': true, '%': true, '@': true,
+	'`': true, '?': true, ',': true,
+}
+
+func yamlScalarNeedsQuote(s string) bool {
+	if s[0] == ' ' || s[len(s)-1] == ' ' {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		if yamlNeedsQuoteByte[s[i]] {
+			return true
+		}
+	}
+	switch len(s) {
+	case 1:
+		if s[0] == '~' {
+			return true
+		}
+	case 4:
+		if strings.EqualFold(s, "true") || strings.EqualFold(s, "null") {
+			return true
+		}
+	case 5:
+		if strings.EqualFold(s, "false") {
+			return true
+		}
+	}
+	c0 := s[0]
+	if (c0 >= '0' && c0 <= '9') || c0 == '+' || c0 == '-' || c0 == '.' || c0 == 'i' || c0 == 'I' || c0 == 'n' || c0 == 'N' {
+		if _, err := strconv.ParseFloat(s, 64); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func writeYAMLScalar(b *strings.Builder, s string) {
+	if s == "" {
+		b.WriteString(`""`)
+		return
+	}
+	if !yamlScalarNeedsQuote(s) {
+		b.WriteString(s)
+		return
+	}
+	var stack [128]byte
+	b.Write(strconv.AppendQuote(stack[:0], s))
+}
+
 func writeYAMLField(b *strings.Builder, key, val string) {
 	b.WriteString(key)
 	b.WriteString(": ")
-	b.WriteString(formatYAMLScalar(val))
+	writeYAMLScalar(b, val)
 	b.WriteByte('\n')
 }
 func writeYAMLStringList(b *strings.Builder, key string, items []string) {
-	quoted := make([]string, len(items))
-	for i, item := range items {
-		quoted[i] = formatYAMLScalar(item)
-	}
 	b.WriteString(key)
 	b.WriteString(": [")
-	b.WriteString(strings.Join(quoted, ", "))
+	for i, item := range items {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		writeYAMLScalar(b, item)
+	}
 	b.WriteString("]\n")
 }
 func formatYAMLScalar(s string) string {
 	if s == "" {
 		return `""`
 	}
-	needsQuote := strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") || strings.ContainsAny(s, ":#[]{}\n\r\t\"'&*!|>%@`?,") || strings.EqualFold(s, "true") || strings.EqualFold(s, "false") || strings.EqualFold(s, "null") || strings.EqualFold(s, "~")
-	if !needsQuote {
-		if _, err := strconv.ParseFloat(s, 64); err == nil {
-			needsQuote = true
-		}
-	}
-	if !needsQuote {
+	if !yamlScalarNeedsQuote(s) {
 		return s
 	}
 	return strconv.Quote(s)

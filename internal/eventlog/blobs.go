@@ -41,23 +41,38 @@ type BlobRef struct {
 }
 
 func (b BlobRef) Hex() string {
-	return hex.EncodeToString(b.Hash[:])
+	var dst [64]byte
+	hex.Encode(dst[:], b.Hash[:])
+	return string(dst[:])
 }
 func ParseBlobHash(s string) ([32]byte, error) {
-	raw, err := hex.DecodeString(strings.TrimSpace(s))
-	if err != nil || len(raw) != 32 {
+	s = strings.TrimSpace(s)
+	if len(s) != 64 {
 		return [32]byte{}, ErrInvalidBlobHash
 	}
+	var src [64]byte
+	copy(src[:], s)
 	var out [32]byte
-	copy(out[:], raw)
+	if _, err := hex.Decode(out[:], src[:]); err != nil {
+		return [32]byte{}, ErrInvalidBlobHash
+	}
 	return out, nil
 }
 func (l *Log) BlobPath(hash [32]byte) string {
 	if l == nil || l.blobDir == "" {
 		return ""
 	}
-	h := hex.EncodeToString(hash[:])
-	return filepath.Join(l.blobDir, h[:2], h)
+	var h [64]byte
+	hex.Encode(h[:], hash[:])
+	dir := strings.TrimRight(l.blobDir, string(os.PathSeparator))
+	var b strings.Builder
+	b.Grow(len(dir) + 1 + 2 + 1 + 64)
+	b.WriteString(dir)
+	b.WriteByte(os.PathSeparator)
+	b.Write(h[:2])
+	b.WriteByte(os.PathSeparator)
+	b.Write(h[:])
+	return b.String()
 }
 func (l *Log) PutBlob(ctx context.Context, mime string, r io.Reader) (BlobRef, error) {
 	if err := l.ensureOpen(); err != nil {

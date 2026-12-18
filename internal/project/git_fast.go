@@ -873,29 +873,37 @@ func listRefNamesUnderPrefixFast(commonDir, prefix string) ([]string, bool) {
 	if normPrefix == "" {
 		return nil, false
 	}
-	seen := make(map[string]struct{})
-	prefixSlash := normPrefix + "/"
+	seen := make(map[string]struct{}, 32)
 	if f, err := os.Open(filepath.Join(commonDir, "packed-refs")); err == nil {
+		bufPtr := packedRefsBufPool.Get().(*[]byte)
 		sc := bufio.NewScanner(f)
-		buf := make([]byte, 0, 16*1024)
-		sc.Buffer(buf, 1024*1024)
+		sc.Buffer((*bufPtr)[:0], 1024*1024)
+		normPrefixLen := len(normPrefix)
 		for sc.Scan() {
-			line := sc.Text()
-			if line == "" || line[0] == '#' || line[0] == '^' {
+			line := sc.Bytes()
+			if len(line) == 0 || line[0] == '#' || line[0] == '^' {
 				continue
 			}
-			_, name, hasSpace := strings.Cut(line, " ")
-			if hasSpace && (name == normPrefix || strings.HasPrefix(name, prefixSlash)) {
-				seen[name] = struct{}{}
+			sp := bytes.IndexByte(line, ' ')
+			if sp <= 0 || sp+1 >= len(line) {
+				continue
+			}
+			nameBytes := line[sp+1:]
+			if len(nameBytes) >= normPrefixLen && string(nameBytes[:normPrefixLen]) == normPrefix &&
+				(len(nameBytes) == normPrefixLen || nameBytes[normPrefixLen] == '/') {
+				seen[string(nameBytes)] = struct{}{}
 			}
 		}
+		scanErr := sc.Err()
+		packedRefsBufPool.Put(bufPtr)
 		_ = f.Close()
-		if sc.Err() != nil {
+		if scanErr != nil {
 			return nil, false
 		}
 	}
 	root := filepath.Join(commonDir, filepath.FromSlash(normPrefix))
 	if _, err := os.Stat(root); err == nil {
+		rootPrefixLen := len(root)
 		walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if os.IsNotExist(err) {
@@ -906,11 +914,23 @@ func listRefNamesUnderPrefixFast(commonDir, prefix string) ([]string, bool) {
 			if d.IsDir() || strings.HasSuffix(d.Name(), ".lock") {
 				return nil
 			}
-			rel, rerr := filepath.Rel(commonDir, p)
-			if rerr != nil {
-				return rerr
+			var refName string
+			if len(p) > rootPrefixLen+1 && p[:rootPrefixLen] == root && p[rootPrefixLen] == os.PathSeparator {
+				tail := p[rootPrefixLen+1:]
+				if os.PathSeparator != '/' {
+					tail = filepath.ToSlash(tail)
+				}
+				refName = normPrefix + "/" + tail
+			} else if p == root {
+				refName = normPrefix
+			} else {
+				rel, rerr := filepath.Rel(commonDir, p)
+				if rerr != nil {
+					return rerr
+				}
+				refName = filepath.ToSlash(rel)
 			}
-			seen[filepath.ToSlash(rel)] = struct{}{}
+			seen[refName] = struct{}{}
 			return nil
 		})
 		if walkErr != nil {

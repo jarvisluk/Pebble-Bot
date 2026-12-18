@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -1540,11 +1541,25 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return "", err
 	}
-	inSumBytes := sha256.Sum256(data)
-	inSum := hex.EncodeToString(inSumBytes[:])
 	if fi, statErr := os.Lstat(abs); statErr == nil && fi.Mode().IsRegular() {
-		if curSum, sumErr := fileSHA256(abs); sumErr == nil && curSum == inSum {
-			return "", nil
+		var localData []byte
+		var haveLocalData bool
+		if fi.Size() == int64(len(data)) {
+			if fi.Size() <= smallSyncFileReadCutoff {
+				if rawLocal, rErr := os.ReadFile(abs); rErr == nil {
+					if bytes.Equal(rawLocal, data) {
+						return "", nil
+					}
+					localData = rawLocal
+					haveLocalData = true
+				}
+			} else {
+				inSumBytes := sha256.Sum256(data)
+				inSum := encodeSHA256Hex(inSumBytes)
+				if curSum, sumErr := fileSHA256Sized(abs, fi.Size()); sumErr == nil && curSum == inSum {
+					return "", nil
+				}
+			}
 		}
 		if hostTag := sanitizeHostTag(sourceHost); !remoteModTime.IsZero() && fi.ModTime().After(remoteModTime) {
 			conflictRel := conflictRelPath(relPath, hostTag)
@@ -1557,7 +1572,13 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 			}
 			return conflictRel, nil
 		}
-		if localData, rErr := os.ReadFile(abs); rErr == nil {
+		if !haveLocalData {
+			if rawLocal, rErr := os.ReadFile(abs); rErr == nil {
+				localData = rawLocal
+				haveLocalData = true
+			}
+		}
+		if haveLocalData {
 			conflictRel := conflictRelPath(relPath, "local")
 			if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
 				_ = atomicWriteFile(conflictAbs, localData, 0o644, fi.ModTime())
@@ -1569,6 +1590,41 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 		return "", err
 	}
 	return conflictPath, nil
+}
+func rebuildSingleBotWorkspaceGlue(b config.BotConfig, projectRoot, sharedDir string) error {
+	ws := b.Workspace
+	if ws == "" && projectRoot != "" {
+		ws = filepath.Join(projectRoot, "workspaces", b.ID)
+	}
+	if ws == "" {
+		return nil
+	}
+	needMkdir := true
+	if sharedDir != "" {
+		linkPath := filepath.Join(ws, "_shared")
+		if _, err := os.Lstat(linkPath); err == nil {
+			needMkdir = false
+		} else if os.IsNotExist(err) {
+			if err := os.MkdirAll(ws, 0o755); err != nil {
+				return err
+			}
+			needMkdir = false
+			relTarget, rErr := filepath.Rel(ws, sharedDir)
+			if rErr != nil {
+				relTarget = "../_shared"
+			}
+			_ = os.Symlink(relTarget, linkPath)
+		}
+	}
+	if needMkdir {
+		if err := os.MkdirAll(ws, 0o755); err != nil {
+			return err
+		}
+	}
+	bCopy := b
+	bCopy.Workspace = ws
+	_ = config.EnsureWorkspaceSkill(&bCopy)
+	return nil
 }
 func RebuildWorkspaceGlue(cfg *config.HubConfig) error {
 	if cfg == nil {
@@ -1583,30 +1639,40 @@ func RebuildWorkspaceGlue(cfg *config.HubConfig) error {
 			return err
 		}
 	}
-	for _, b := range cfg.Bots {
-		ws := b.Workspace
-		if ws == "" && cfg.ProjectRoot != "" {
-			ws = filepath.Join(cfg.ProjectRoot, "workspaces", b.ID)
-		}
-		if ws == "" {
-			continue
-		}
-		if err := os.MkdirAll(ws, 0o755); err != nil {
-			return err
-		}
-		if sharedDir != "" {
-			linkPath := filepath.Join(ws, "_shared")
-			if _, err := os.Lstat(linkPath); os.IsNotExist(err) {
-				relTarget, rErr := filepath.Rel(ws, sharedDir)
-				if rErr != nil {
-					relTarget = "../_shared"
-				}
-				_ = os.Symlink(relTarget, linkPath)
+	n := len(cfg.Bots)
+	if n < 4 {
+		for _, b := range cfg.Bots {
+			if err := rebuildSingleBotWorkspaceGlue(b, cfg.ProjectRoot, sharedDir); err != nil {
+				return err
 			}
 		}
-		bCopy := b
-		bCopy.Workspace = ws
-		_ = config.EnsureWorkspaceSkill(&bCopy)
+		return nil
+	}
+	workers := 8
+	if n < workers {
+		workers = n
+	}
+	errs := make([]error, n)
+	var nextIdx atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(nextIdx.Add(1) - 1)
+				if i >= n {
+					return
+				}
+				errs[i] = rebuildSingleBotWorkspaceGlue(cfg.Bots[i], cfg.ProjectRoot, sharedDir)
+			}
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

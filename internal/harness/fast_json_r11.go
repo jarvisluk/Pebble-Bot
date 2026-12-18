@@ -1,6 +1,9 @@
 package harness
 
-import "bytes"
+import (
+	"bytes"
+	"strings"
+)
 
 var (
 	acpSessionUpdateBytes = []byte(`"session/update"`)
@@ -274,6 +277,58 @@ func decodeFastACPContentObject(buf []byte) (text string, ok bool) {
 		return "", false
 	}
 	return txt, true
+}
+
+func decodeFastACPContentArray(buf []byte) (text string, ok bool) {
+	i := skipJSONWS(buf, 0)
+	n := len(buf)
+	if i >= n || buf[i] != '[' {
+		return "", false
+	}
+	i = skipJSONWS(buf, i+1)
+	if i < n && buf[i] == ']' {
+		return "", skipJSONWS(buf, i+1) == n
+	}
+	var firstText string
+	var sb strings.Builder
+	usingBuilder := false
+	for {
+		txt, next, itemOK := parseFastACPContentObjectAt(buf, i)
+		if !itemOK {
+			return "", false
+		}
+		if txt != "" {
+			if !usingBuilder {
+				if firstText == "" {
+					firstText = txt
+				} else {
+					sb.Grow(len(firstText) + len(txt))
+					sb.WriteString(firstText)
+					sb.WriteString(txt)
+					usingBuilder = true
+				}
+			} else {
+				sb.WriteString(txt)
+			}
+		}
+		i = skipJSONWS(buf, next)
+		if i >= n {
+			return "", false
+		}
+		if buf[i] == ']' {
+			if skipJSONWS(buf, i+1) != n {
+				return "", false
+			}
+			if usingBuilder {
+				return sb.String(), true
+			}
+			return firstText, true
+		}
+		if buf[i] != ',' {
+			return "", false
+		}
+		i = skipJSONWS(buf, i+1)
+	}
 }
 
 func parseFastACPUpdateAt(buf []byte, i int) (kind string, isThought bool, messageID string, text string, next int, ok bool) {

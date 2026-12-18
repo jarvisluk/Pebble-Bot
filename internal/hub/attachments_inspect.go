@@ -13,14 +13,86 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 )
 
 const maxInspectTextBytes, maxInspectPDFBytes, maxInspectZipEntries, maxInspectCSVColHeader = 2 << 20, 8 << 20, 15, 12
 
-var pdfPageTypeRe, pdfCountRe = regexp.MustCompile(`/Type\s*/Page\b`), regexp.MustCompile(`/Count\s+(\d+)`)
+var (
+	pdfTypeTokenBytes  = []byte("/Type")
+	pdfPageTokenBytes  = []byte("/Page")
+	pdfCountTokenBytes = []byte("/Count")
+)
+
+func isPDFRegexSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
+}
+
+func isPDFWordByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+}
+
+// countPDFPageTypeTokens matches `/Type\s*/Page\b` without regexp overhead or allocations.
+func countPDFPageTypeTokens(raw []byte) int {
+	count := 0
+	for off := 0; off < len(raw); {
+		idx := bytes.Index(raw[off:], pdfTypeTokenBytes)
+		if idx < 0 {
+			break
+		}
+		p := off + idx + len(pdfTypeTokenBytes)
+		for p < len(raw) && isPDFRegexSpace(raw[p]) {
+			p++
+		}
+		if p+len(pdfPageTokenBytes) <= len(raw) && bytes.Equal(raw[p:p+len(pdfPageTokenBytes)], pdfPageTokenBytes) {
+			after := p + len(pdfPageTokenBytes)
+			if after == len(raw) || !isPDFWordByte(raw[after]) {
+				count++
+				off = after
+				continue
+			}
+		}
+		off = off + idx + len(pdfTypeTokenBytes)
+	}
+	return count
+}
+
+// maxPDFCountToken matches `/Count\s+(\d+)` and returns the maximum valid count (< 100000).
+func maxPDFCountToken(raw []byte) int {
+	best := 0
+	for off := 0; off < len(raw); {
+		idx := bytes.Index(raw[off:], pdfCountTokenBytes)
+		if idx < 0 {
+			break
+		}
+		p := off + idx + len(pdfCountTokenBytes)
+		wsStart := p
+		for p < len(raw) && isPDFRegexSpace(raw[p]) {
+			p++
+		}
+		if p > wsStart && p < len(raw) && raw[p] >= '0' && raw[p] <= '9' {
+			n := 0
+			overflow := false
+			for p < len(raw) && raw[p] >= '0' && raw[p] <= '9' {
+				if !overflow {
+					n = n*10 + int(raw[p]-'0')
+					if n >= 100000 {
+						overflow = true
+					}
+				}
+				p++
+			}
+			if !overflow && n > best && n < 100000 {
+				best = n
+			}
+			off = p
+			continue
+		}
+		off = off + idx + len(pdfCountTokenBytes)
+	}
+	return best
+}
 
 func inspectAttachmentFile(filePath, filename, mimeType, kind string) state.AttachmentMetadata {
 	var meta state.AttachmentMetadata
@@ -151,6 +223,7 @@ func inspectCSVFile(filePath string, isTSV bool) ([]string, int) {
 			break
 		}
 	}
+	cr.ReuseRecord = true
 	rows := 0
 	for {
 		if _, rerr := cr.Read(); rerr != nil {
@@ -170,18 +243,10 @@ func estimatePDFPages(filePath string) int {
 	if err != nil || len(raw) == 0 {
 		return 0
 	}
-	if matches := pdfPageTypeRe.FindAll(raw, -1); len(matches) > 0 {
-		return len(matches)
+	if n := countPDFPageTypeTokens(raw); n > 0 {
+		return n
 	}
-	best := 0
-	for _, m := range pdfCountRe.FindAllSubmatch(raw, -1) {
-		if len(m) == 2 {
-			var n int
-			_, _ = fmt.Sscanf(string(m[1]), "%d", &n)
-			zzIf(n > best && n < 100000, func() { best = n })
-		}
-	}
-	return best
+	return maxPDFCountToken(raw)
 }
 func inspectZipEntries(filePath string) ([]string, int) {
 	zr, err := zip.OpenReader(filePath)
