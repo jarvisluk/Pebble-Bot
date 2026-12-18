@@ -586,9 +586,11 @@ func TestSteerCheckpointsPreSteerToolsAndAvoidsPrematureRead(t *testing.T) {
 	tbFailIf(t, stAfter[0].LiveTurn.ToolCount != 0 || len(stAfter[0].LiveTurn.Steps) != 0, "expected reset live turn with 0 steps, got %+v", stAfter[0].LiveTurn)
 
 	msgsMid, err := store.ListMessages("alpha", 20)
-	tbFailIf(t, err != nil || len(msgsMid) != 2, "expected [user1, steered user2] (pre-steer trace stored as internal), got %d err=%v: %+v", len(msgsMid), err, msgsMid)
-	tbFailIf(t, msgsMid[0].ID != rec1.MessageID || msgsMid[1].ID != steerRec.MessageID, "unexpected mid-turn order: %+v", msgsMid)
-	tbFailIf(t, !msgsMid[1].Steered || msgsMid[1].BotReadAt != "", "expected steered user message unread immediately after steer: %+v", msgsMid[1])
+	tbFailIf(t, err != nil || len(msgsMid) != 3, "expected [user1, pre-steer agent_reply, steered user2], got %d err=%v: %+v", len(msgsMid), err, msgsMid)
+	tbFailIf(t, msgsMid[0].ID != rec1.MessageID || msgsMid[1].Role != "agent_reply" || msgsMid[2].ID != steerRec.MessageID, "unexpected mid-turn order: %+v", msgsMid)
+	tbFailIf(t, len(msgsMid[1].Tools) != 2 || msgsMid[1].Tools[0] != "read_file" || msgsMid[1].Tools[1] != "shell", "expected pre-steer checkpoint tools [read_file, shell], got %+v", msgsMid[1].Tools)
+	tbFailIf(t, msgsMid[1].Text != "Inspecting cache metrics before steer", "expected pre-steer checkpoint trace, got %q", msgsMid[1].Text)
+	tbFailIf(t, !msgsMid[2].Steered || msgsMid[2].BotReadAt != "", "expected steered user message unread immediately after steer: %+v", msgsMid[2])
 
 	close(allowInFlightChunk)
 	select {
@@ -616,8 +618,9 @@ func TestSteerCheckpointsPreSteerToolsAndAvoidsPrematureRead(t *testing.T) {
 		return false
 	})
 	msgsFinal, err := store.ListMessages("alpha", 20)
-	tbFailIf(t, err != nil || len(msgsFinal) != 3, "expected [user1, steered user2, assistant] (intermediate traces stored as internal), got %d: %+v", len(msgsFinal), msgsFinal)
-	tbFailIf(t, msgsFinal[2].Role != "assistant" || len(msgsFinal[2].Tools) != 3, "expected final assistant with all 3 turn tools, got %+v", msgsFinal[2])
+	tbFailIf(t, err != nil || len(msgsFinal) != 4, "expected [user1, pre-steer agent_reply, steered user2, assistant], got %d: %+v", len(msgsFinal), msgsFinal)
+	tbFailIf(t, msgsFinal[1].Role != "agent_reply" || len(msgsFinal[1].Tools) != 2, "expected pre-steer agent_reply retained between user1 and user2, got %+v", msgsFinal[1])
+	tbFailIf(t, msgsFinal[3].Role != "assistant" || len(msgsFinal[3].Tools) != 3, "expected final assistant with all 3 turn tools, got %+v", msgsFinal[3])
 }
 
 func TestTaskSteerAvoidsPrematureRead(t *testing.T) {

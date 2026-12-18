@@ -12,6 +12,34 @@ internal fun orderMessagesForDisplay(messages: List<ChatMessage>): List<ChatMess
     for (m in messages) { if (m.role == "agent_reply") { val mTurn = m.turn ?: 0; val mSession = m.sessionId.orEmpty(); if (mTurn <= 0) { out.add(m); continue }; var idx = out.size; while (idx > 0) { val prev = out[idx - 1]; val prevTurn = prev.turn ?: 0; val prevSession = prev.sessionId.orEmpty(); if ((prev.role == "assistant" || prev.role == "stage" || prev.role == "card" || prev.role == "bot_out" || prev.role == "bot_in") && prevTurn == mTurn && prevSession == mSession) { idx -= 1; continue }; if (prev.role == "user" && (mSession.isEmpty() || prevSession.isEmpty() || prevSession == mSession)) { if (prev.steered == true) { break }; if (prevTurn > mTurn && (mSession.isEmpty() || prevSession == mSession)) { idx -= 1; continue }; if ((prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(idx - 1, mTurn, mSession)) { idx -= 1; continue } }; break }; out.add(idx, m) } else { out.add(m) } }
     return out
 }
+internal fun shouldDisplayAgentReply(ordered: List<ChatMessage>, index: Int): Boolean {
+    if (index !in ordered.indices) return false
+    val m = ordered[index]
+    if (m.role != "agent_reply") return false
+    val hasTools = !m.tools.isNullOrEmpty()
+    val hasText = m.body.isNotBlank()
+    if (!hasTools && !hasText) return false
+    val mTurn = m.turn ?: 0
+    val mSession = m.sessionId.orEmpty()
+    for (j in (index + 1) until ordered.size) {
+        val next = ordered[j]
+        if (next.role == "internal") continue
+        if (next.role == "user") {
+            if (next.steered == true) return true
+            break
+        }
+        if (next.role == "assistant") {
+            val nextTurn = next.turn ?: 0
+            val nextSession = next.sessionId.orEmpty()
+            val sameSession = mSession.isEmpty() || nextSession.isEmpty() || mSession == nextSession
+            val sameTurn = mTurn <= 0 || nextTurn <= 0 || mTurn == nextTurn
+            if (sameSession && sameTurn) return false
+            break
+        }
+        if (next.role == "system" || next.role == "context_rotation") break
+    }
+    return true
+}
 internal fun findLiveTurnInsertIndex(entries: List<TimelineEntry>, sessionId: String?, turn: Int?, queuedCount: Int = 0, liveStartedAtMs: Long = 0L): Int {
     if (entries.isEmpty()) return 0; val targetSession = sessionId.orEmpty(); val hasTurn = turn != null && turn > 0; var remainingQueued = queuedCount.coerceAtLeast(0); if (!hasTurn && remainingQueued == 0 && liveStartedAtMs <= 0L) return entries.size; fun sameSessionStrict(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sessionId.orEmpty() == targetSession
 fun sameSession(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sessionId.isNullOrEmpty() || msg.sessionId == targetSession
@@ -55,8 +83,10 @@ internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats:
     var pendingCollabCreatedAt: String? = null
     var pendingCollabItems: ArrayList<ChatMessage>? = null
 
-    for (m in ordered) {
-        if (m.role == "agent_reply" || m.role == "internal") continue
+    for (idx in ordered.indices) {
+        val m = ordered[idx]
+        if (m.role == "internal") continue
+        if (m.role == "agent_reply" && !shouldDisplayAgentReply(ordered, idx)) continue
         if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact") continue
         if (m.role == "bot_out" || m.role == "bot_in") {
             val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty()

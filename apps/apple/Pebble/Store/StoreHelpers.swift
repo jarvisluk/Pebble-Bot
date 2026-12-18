@@ -1776,6 +1776,36 @@ func orderMessagesForDisplay(_ messages: [ChatMessage]) -> [ChatMessage] {
     }
     return out
 }
+func shouldDisplayAgentReply(at index: Int, in ordered: [ChatMessage]) -> Bool {
+    guard index >= 0 && index < ordered.count else { return false }
+    let m = ordered[index]
+    guard m.role == "agent_reply" else { return false }
+    let hasTools = !(m.tools ?? []).isEmpty
+    let hasText = !m.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    guard hasTools || hasText else { return false }
+    let mTurn = m.turn ?? 0
+    let mSession = m.sessionId ?? ""
+    var j = index + 1
+    while j < ordered.count {
+        let next = ordered[j]
+        j += 1
+        if next.role == "internal" { continue }
+        if next.role == "user" {
+            if next.steered == true { return true }
+            break
+        }
+        if next.role == "assistant" {
+            let nextTurn = next.turn ?? 0
+            let nextSession = next.sessionId ?? ""
+            let sameSession = mSession.isEmpty || nextSession.isEmpty || mSession == nextSession
+            let sameTurn = mTurn <= 0 || nextTurn <= 0 || mTurn == nextTurn
+            if sameSession && sameTurn { return false }
+            break
+        }
+        if next.role == "system" || next.role == "context_rotation" { break }
+    }
+    return true
+}
 func findSubBotLiveInsertIndex(count: Int, isUserAt: (Int) -> Bool, isRunContentAt: (Int) -> Bool, isBarrierAt: (Int) -> Bool) -> Int { var idx = count; while idx > 0 && isUserAt(idx - 1) { var hasEarlierInRun = false; var i = idx - 2; while i >= 0 { if isUserAt(i) || isRunContentAt(i) { hasEarlierInRun = true; break }; if isBarrierAt(i) { break }; i -= 1 }; if hasEarlierInRun { idx -= 1 } else { break } }; return idx }
 func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, collabMessageAt: ((Int) -> ChatMessage?)? = nil, live: LiveTurn?, isBusy: Bool, queuedCount: Int, isCompacting: Bool) -> Int {
     guard !isCompacting else { return count }; let queued = max(0, queuedCount)

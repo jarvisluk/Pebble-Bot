@@ -59,6 +59,66 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
   }
   return out;
 }
+export function shouldDisplayAgentReply(messages: ChatMessage[], index: number): boolean {
+  const m = messages[index];
+  if (!m || m.role !== 'agent_reply') return false;
+  const hasTools = Boolean(m.tools && m.tools.length > 0);
+  const hasText = Boolean(m.text && m.text.trim());
+  if (!hasTools && !hasText) return false;
+  const mTurn = m.turn ?? 0;
+  const mSession = m.sessionId ?? '';
+  for (let j = index + 1; j < messages.length; j += 1) {
+    const next = messages[j];
+    if (!next || next.role === 'internal') continue;
+    if (next.role === 'user') {
+      if (next.steered) return true;
+      break;
+    }
+    if (next.role === 'assistant') {
+      const nextTurn = next.turn ?? 0;
+      const nextSession = next.sessionId ?? '';
+      const sameSession = !mSession || !nextSession || mSession === nextSession;
+      const sameTurn = mTurn <= 0 || nextTurn <= 0 || mTurn === nextTurn;
+      if (sameSession && sameTurn) return false;
+      break;
+    }
+    if (next.role === 'system' || next.role === 'context_rotation') break;
+  }
+  return true;
+}
+export function shouldDisplayAgentReplyEntry(
+  entries: Array<{ kind: string; msg?: ChatMessage }>,
+  index: number
+): boolean {
+  const cur = entries[index];
+  if (!cur || cur.kind !== 'msg' || !cur.msg || cur.msg.role !== 'agent_reply') return false;
+  const m = cur.msg;
+  const hasTools = Boolean(m.tools && m.tools.length > 0);
+  const hasText = Boolean(m.text && m.text.trim());
+  if (!hasTools && !hasText) return false;
+  const mTurn = m.turn ?? 0;
+  const mSession = m.sessionId ?? '';
+  for (let j = index + 1; j < entries.length; j += 1) {
+    const e = entries[j];
+    if (!e || e.kind !== 'msg' || !e.msg) continue;
+    const next = e.msg;
+    if (next.role === 'internal') continue;
+    if (next.role === 'user') {
+      if (next.steered) return true;
+      break;
+    }
+    if (next.role === 'assistant') {
+      const nextTurn = next.turn ?? 0;
+      const nextSession = next.sessionId ?? '';
+      const sameSession = !mSession || !nextSession || mSession === nextSession;
+      const sameTurn = mTurn <= 0 || nextTurn <= 0 || mTurn === nextTurn;
+      if (sameSession && sameTurn) return false;
+      break;
+    }
+    if (next.role === 'system' || next.role === 'context_rotation') break;
+  }
+  return true;
+}
 export function findLiveTurnInsertIndex(
   entries: Array<{ kind: string; msg?: ChatMessage; items?: ChatMessage[]; }>, sessionId?: string, turn?: number, queuedCount = 0, liveStartedAtMs = 0
 ): number {

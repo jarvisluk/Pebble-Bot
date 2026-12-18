@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTimelineItem; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.LiveTurnSegment; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.ToolSummaryCategory; import ai.pebble.android.data.aggregateToolChips; import ai.pebble.android.data.buildLiveTurnTimeline; import ai.pebble.android.data.visibleLiveTimelineItems; import ai.pebble.android.data.classifyToolName; import ai.pebble.android.data.coalesceChunkBatch; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.mergeLiveTurnStatus; import ai.pebble.android.data.mergeTaskToolEvent; import ai.pebble.android.data.reconcileLiveTurnsFromBots; import ai.pebble.android.data.reduceToolUseEvent; import ai.pebble.android.data.reduceTurnChunkEvent; import ai.pebble.android.data.reduceTurnPlanEvent; import ai.pebble.android.ui.chat.TimelineEntry; import ai.pebble.android.ui.chat.findLiveTurnInsertIndex; import ai.pebble.android.ui.chat.insertImageTokensAtCursor; import ai.pebble.android.ui.chat.isImageFileName; import ai.pebble.android.ui.chat.isLiveTurnAlreadyPersisted; import ai.pebble.android.ui.chat.orderMessagesForDisplay; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.ui.desktop.buildLiveTaskSteps; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.jsonObject; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
+import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTimelineItem; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.LiveTurnSegment; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.ToolSummaryCategory; import ai.pebble.android.data.aggregateToolChips; import ai.pebble.android.data.buildLiveTurnTimeline; import ai.pebble.android.data.visibleLiveTimelineItems; import ai.pebble.android.data.classifyToolName; import ai.pebble.android.data.coalesceChunkBatch; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.mergeLiveTurnStatus; import ai.pebble.android.data.mergeTaskToolEvent; import ai.pebble.android.data.reconcileLiveTurnsFromBots; import ai.pebble.android.data.reduceToolUseEvent; import ai.pebble.android.data.reduceTurnChunkEvent; import ai.pebble.android.data.reduceTurnPlanEvent; import ai.pebble.android.ui.chat.TimelineEntry; import ai.pebble.android.ui.chat.buildTimelineEntries; import ai.pebble.android.ui.chat.findLiveTurnInsertIndex; import ai.pebble.android.ui.chat.insertImageTokensAtCursor; import ai.pebble.android.ui.chat.isImageFileName; import ai.pebble.android.ui.chat.isLiveTurnAlreadyPersisted; import ai.pebble.android.ui.chat.orderMessagesForDisplay; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.ui.chat.shouldDisplayAgentReply; import ai.pebble.android.ui.desktop.buildLiveTaskSteps; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.jsonObject; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
 class LiveTurnsAndComposerTest {
     private fun jsonObj(raw: String): JsonObject = HubJson.parseToJsonElement(raw).jsonObject
     @Test fun mergeLiveTurnStatusIsMonotonicAndNeverRegressesNewerSseState() {
@@ -244,5 +244,33 @@ class LiveTurnsAndComposerTest {
         assertEquals(listOf("p1", "b2"), visibleLiveTimelineItems(items, expanded = false).map { it.id })
         assertEquals(listOf("t1", "b1", "p1", "b2"), visibleLiveTimelineItems(items, expanded = true).map { it.id })
         assertEquals(listOf("p1"), visibleLiveTimelineItems(items.dropLast(1), expanded = false).map { it.id })
+    }
+    @Test fun midTurnSteerShowsPreSteerToolHistoryBetweenUsersAndKeepsLiveTurnAtBottom() {
+        val u1 = ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 5, text = "first", createdAt = "2026-12-12T10:00:00.000Z")
+        val rPre = ChatMessage(id = "r_pre", role = "agent_reply", sessionId = "s1", turn = 5, text = "Inspecting cache metrics", tools = listOf("read_file", "shell"), createdAt = "2026-12-12T10:00:05.000Z")
+        val u2 = ChatMessage(id = "u2", role = "user", sessionId = "s1", turn = 5, text = "switch approach", steered = true, createdAt = "2026-12-12T10:00:06.000Z")
+        val mid = listOf(u1, rPre, u2)
+        assertTrue(shouldDisplayAgentReply(mid, 1))
+        val midEntries = buildTimelineEntries(mid, showContextStats = false)
+        assertEquals(listOf("u1", "r_pre", "u2"), midEntries.map { (it as TimelineEntry.Message).msg.id })
+        assertEquals(3, findLiveTurnInsertIndex(midEntries, "s1", 5, queuedCount = 0, liveStartedAtMs = 1_765_533_606_500L))
+
+        val aFinal = ChatMessage(id = "a_final", role = "assistant", sessionId = "s1", turn = 5, text = "final reply", createdAt = "2026-12-12T10:00:15.000Z")
+        val doneEntries = buildTimelineEntries(mid + aFinal, showContextStats = false)
+        assertEquals(listOf("u1", "r_pre", "u2", "a_final"), doneEntries.map { (it as TimelineEntry.Message).msg.id })
+
+        val rPre2 = ChatMessage(id = "r_pre2", role = "agent_reply", sessionId = "s1", turn = 5, tools = listOf("grep"), createdAt = "2026-12-12T10:00:10.000Z")
+        val u3 = ChatMessage(id = "u3", role = "user", sessionId = "s1", turn = 5, text = "one more", steered = true, createdAt = "2026-12-12T10:00:11.000Z")
+        val multiEntries = buildTimelineEntries(mid + listOf(rPre2, u3), showContextStats = false)
+        assertEquals(listOf("u1", "r_pre", "u2", "r_pre2", "u3"), multiEntries.map { (it as TimelineEntry.Message).msg.id })
+        assertEquals(5, findLiveTurnInsertIndex(multiEntries, "s1", 5, queuedCount = 0, liveStartedAtMs = 1_765_533_611_500L))
+
+        val legacy = listOf(
+            u1,
+            ChatMessage(id = "r_legacy", role = "agent_reply", sessionId = "s1", turn = 5, text = "trace", tools = listOf("shell")),
+            ChatMessage(id = "int_1", role = "internal", sessionId = "s1", turn = 5, text = "hidden", tools = listOf("shell")),
+            aFinal,
+        )
+        assertEquals(listOf("u1", "a_final"), buildTimelineEntries(legacy, showContextStats = false).map { (it as TimelineEntry.Message).msg.id })
     }
 }

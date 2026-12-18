@@ -18,7 +18,7 @@ import type {
 import { translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { botColor, parseIsoMs } from '../../lib/theme';
-import { findLiveTurnInsertIndex } from '../../lib/chatTimeline';
+import { findLiveTurnInsertIndex, shouldDisplayAgentReplyEntry } from '../../lib/chatTimeline';
 import {
   MAIN_MIN_VIRTUALIZE_COUNT,
   SIDEBAR_MIN_VIRTUALIZE_COUNT,
@@ -247,8 +247,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       const entry = timelineItems[i];
       if (
         entry.kind === 'msg' &&
-        (entry.msg.role === 'agent_reply' ||
-          entry.msg.role === 'internal' ||
+        (entry.msg.role === 'internal' ||
+          (entry.msg.role === 'agent_reply' && !shouldDisplayAgentReplyEntry(timelineItems, i)) ||
           (entry.msg.role === 'context_rotation' &&
             !showContextStats &&
             entry.msg.rotation?.reason !== 'auto_compact'))

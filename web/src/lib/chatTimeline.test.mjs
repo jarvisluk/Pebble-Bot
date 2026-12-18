@@ -1,4 +1,4 @@
-import test from 'node:test'; import assert from 'node:assert/strict'; import { findLiveTurnInsertIndex, findSubBotLiveInsertIndex, orderMessagesForDisplay } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant and stage bubbles', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'r1', 'a1', 'st1', 'u2', 'r2', 'a2']); });
+import test from 'node:test'; import assert from 'node:assert/strict'; import { findLiveTurnInsertIndex, findSubBotLiveInsertIndex, orderMessagesForDisplay, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant and stage bubbles', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'r1', 'a1', 'st1', 'u2', 'r2', 'a2']); });
 test('orderMessagesForDisplay does not cross different turns or sessions', () => { const msgs = [{ id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a3', botId: 'b1', role: 'assistant', sessionId: 's2', turn: 2, text: '', createdAt: '' }, { id: 'r3', botId: 'b1', role: 'agent_reply', sessionId: 's2', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['a1', 'r2', 'r3', 'a3']); }); test('findLiveTurnInsertIndex places active live turn before same-turn outbound bubbles', () => { const entries = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(entries, 's1', 3), 1); assert.equal(findLiveTurnInsertIndex(entries, 's1', 4), 3); });
 test('findLiveTurnInsertIndex anchors active live turn above trailing queued user messages', () => {
   const singleQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 1), 1); assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 0), 2); const outboundThenTwoQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'interim', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u3', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 2', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(outboundThenTwoQueued, 's1', 3, 2), 1); const interleavedOutbound = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }, { kind: 'msg', msg: { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 2', createdAt: '' } }];
@@ -25,4 +25,47 @@ test('orderMessagesForDisplay keeps pre-steer and post-steer agent_reply on thei
     { id: 'r_post', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 5, text: 'post trace', tools: ['read_file'], createdAt: '' },
   ];
   assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'r_pre', 'u2', 'r_post', 'a_post', 'uq']);
+});
+test('mid-turn steer displays pre-steer tool history between user 1 and steered user 2 while keeping live turn at bottom', () => {
+  const mid = [
+    { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'first', createdAt: '2026-12-12T10:00:00.000Z' },
+    { id: 'r_pre', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 5, text: 'Inspecting cache metrics', tools: ['read_file', 'shell'], createdAt: '2026-12-12T10:00:05.000Z' },
+    { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'switch approach', steered: true, createdAt: '2026-12-12T10:00:06.000Z' },
+  ];
+  const orderedMid = orderMessagesForDisplay(mid);
+  assert.deepEqual(orderedMid.map((m) => m.id), ['u1', 'r_pre', 'u2']);
+  assert.equal(shouldDisplayAgentReply(orderedMid, 1), true);
+  const midEntries = orderedMid.map((msg) => ({ kind: 'msg', msg }));
+  assert.equal(shouldDisplayAgentReplyEntry(midEntries, 1), true);
+  assert.equal(findLiveTurnInsertIndex(midEntries, 's1', 5, 0, Date.parse('2026-12-12T10:00:06.500Z')), 3);
+
+  const completed = [
+    ...orderedMid,
+    { id: 'a_final', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 5, text: 'final reply', createdAt: '2026-12-12T10:00:15.000Z' },
+  ];
+  assert.equal(shouldDisplayAgentReply(completed, 1), true);
+
+  const multiSteer = [
+    ...orderedMid,
+    { id: 'r_pre2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 5, text: '', tools: ['grep'], createdAt: '2026-12-12T10:00:10.000Z' },
+    { id: 'u3', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'one more thing', steered: true, createdAt: '2026-12-12T10:00:11.000Z' },
+  ];
+  assert.equal(shouldDisplayAgentReply(multiSteer, 1), true);
+  assert.equal(shouldDisplayAgentReply(multiSteer, 3), true);
+  const multiEntries = multiSteer.map((msg) => ({ kind: 'msg', msg }));
+  assert.equal(findLiveTurnInsertIndex(multiEntries, 's1', 5, 0, Date.parse('2026-12-12T10:00:11.500Z')), 5);
+
+  const legacyShadowed = [
+    { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'first', createdAt: '' },
+    { id: 'r_legacy', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 5, text: 'trace', tools: ['shell'], createdAt: '' },
+    { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 5, text: 'answer', createdAt: '' },
+  ];
+  assert.equal(shouldDisplayAgentReply(legacyShadowed, 1), false);
+
+  const emptyCheckpoint = [
+    { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'first', createdAt: '' },
+    { id: 'r_empty', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 5, text: '   ', tools: [], createdAt: '' },
+    { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'steer', steered: true, createdAt: '' },
+  ];
+  assert.equal(shouldDisplayAgentReply(emptyCheckpoint, 1), false);
 });

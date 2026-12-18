@@ -129,8 +129,6 @@ private fun InterimShimmerFooter(text: String, color: Color, reducedMotion: Bool
         text = text,
         color = color,
         fontSize = PebbleFont.caption,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
         modifier = Modifier.graphicsLayer { alpha = alphaState?.value ?: 0.82f },
     )
 }
@@ -235,8 +233,6 @@ private fun ToolBurstRow(chips: List<String>, expanded: Boolean, compact: Boolea
                     color = p.text2,
                     fontSize = PebbleFont.caption,
                     fontFamily = MonoFont,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }

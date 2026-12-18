@@ -238,7 +238,7 @@ struct AgentReplyBubble: View {
                     VStack(alignment: .leading, spacing: 6) {
                         if !toolList.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
-                                ForEach(Array(toolList.enumerated()), id: \.offset) { _, tool in Text(tool).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading) }
+                                ForEach(Array(toolList.enumerated()), id: \.offset) { _, tool in Text(tool).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
                             }
                         }
                         if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
