@@ -5,10 +5,15 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrSyncConflictAlreadyResolved is returned when ResolveSyncConflict is called
+// on a conflict that has already been resolved (by the user or superseded).
+var ErrSyncConflictAlreadyResolved = errors.New("sync conflict already resolved")
 
 type SyncConflict struct {
 	ConflictID   string `json:"conflictId"`
@@ -61,13 +66,38 @@ func (s *Store) RecordSyncConflict(c SyncConflict) (SyncConflict, error) {
 	if strings.TrimSpace(c.CreatedAt) == "" {
 		c.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	s.syncConflictsWriteMu.Lock()
+	defer s.syncConflictsWriteMu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return c, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// If this exact conflict_id was already explicitly resolved by the user
+	// (not merely auto-superseded), do not reopen it and do not supersede any
+	// newer active conflict on the same path.
+	var existingStatus, existingResolution string
+	qErr := tx.QueryRow(`SELECT status, resolution FROM sync_conflicts WHERE conflict_id = ?`, c.ConflictID).Scan(&existingStatus, &existingResolution)
+	if qErr == nil && existingStatus == "resolved" && existingResolution != "superseded" {
+		c.Status = existingStatus
+		c.Resolution = existingResolution
+		return c, nil
+	}
+	if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+		return c, qErr
+	}
+
 	if c.Status == "unresolved" && strings.TrimSpace(c.Path) != "" && strings.TrimSpace(c.ConflictPath) != "" {
-		_, _ = s.db.Exec(
+		if _, err := tx.Exec(
 			`UPDATE sync_conflicts SET status = 'resolved', resolution = 'superseded', resolved_at = ? WHERE status = 'unresolved' AND path = ? AND conflict_path = ? AND conflict_id != ?`,
 			c.CreatedAt, c.Path, c.ConflictPath, c.ConflictID,
-		)
+		); err != nil {
+			return c, err
+		}
 	}
-	_, err := s.db.Exec(
+	if _, err := tx.Exec(
 		`
 		INSERT INTO sync_conflicts(
 			conflict_id, path, local_host, remote_host, winner_sha, conflict_sha,
@@ -75,14 +105,20 @@ func (s *Store) RecordSyncConflict(c SyncConflict) (SyncConflict, error) {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(conflict_id) DO UPDATE SET
 			conflict_path = CASE WHEN excluded.conflict_path != '' THEN excluded.conflict_path ELSE sync_conflicts.conflict_path END,
-			status        = CASE WHEN sync_conflicts.status = 'resolved' THEN 'resolved' ELSE excluded.status END
+			status        = CASE WHEN sync_conflicts.status = 'resolved' AND sync_conflicts.resolution != 'superseded' THEN 'resolved' ELSE excluded.status END,
+			resolution    = CASE WHEN sync_conflicts.status = 'resolved' AND sync_conflicts.resolution != 'superseded' THEN sync_conflicts.resolution ELSE excluded.resolution END,
+			resolved_at   = CASE WHEN sync_conflicts.status = 'resolved' AND sync_conflicts.resolution != 'superseded' THEN sync_conflicts.resolved_at ELSE excluded.resolved_at END,
+			created_at    = CASE WHEN sync_conflicts.status = 'resolved' AND sync_conflicts.resolution = 'superseded' AND excluded.status = 'unresolved' THEN excluded.created_at ELSE sync_conflicts.created_at END
 	`,
 		c.ConflictID, c.Path, c.LocalHost, c.RemoteHost, c.WinnerSHA, c.ConflictSHA, c.ConflictPath, c.Status, c.Resolution, c.CreatedAt, c.ResolvedAt,
-	)
-	if err == nil {
-		s.syncConflictsCache.bump()
+	); err != nil {
+		return c, err
 	}
-	return c, err
+	if err := tx.Commit(); err != nil {
+		return c, err
+	}
+	s.syncConflictsCache.bump()
+	return c, nil
 }
 func (s *Store) ListSyncConflicts(includeResolved bool) ([]SyncConflict, error) {
 	if s == nil || s.reader() == nil {
@@ -148,23 +184,40 @@ func (s *Store) ResolveSyncConflict(conflictID, resolution string) (SyncConflict
 	if s == nil || s.db == nil {
 		return SyncConflict{}, fmt.Errorf("store unavailable")
 	}
+	id := strings.TrimSpace(conflictID)
+	resVal := strings.TrimSpace(resolution)
 	now := time.Now().UTC().Format(time.RFC3339)
+
+	s.syncConflictsWriteMu.Lock()
 	res, err := s.db.Exec(
 		`
 		UPDATE sync_conflicts
 		SET status = 'resolved', resolution = ?, resolved_at = ?
-		WHERE conflict_id = ?
+		WHERE conflict_id = ? AND status = 'unresolved'
 	`,
-		strings.TrimSpace(resolution), now, strings.TrimSpace(conflictID),
+		resVal, now, id,
 	)
 	if err != nil {
+		s.syncConflictsWriteMu.Unlock()
 		return SyncConflict{}, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return SyncConflict{}, fmt.Errorf("sync conflict %q not found", conflictID)
+	affected, _ := res.RowsAffected()
+	if affected > 0 {
+		s.syncConflictsCache.bump()
 	}
-	s.syncConflictsCache.bump()
-	c, _, err := s.GetSyncConflict(conflictID)
+	s.syncConflictsWriteMu.Unlock()
+
+	if affected == 0 {
+		existing, ok, gErr := s.GetSyncConflict(id)
+		if gErr != nil {
+			return SyncConflict{}, gErr
+		}
+		if !ok {
+			return SyncConflict{}, fmt.Errorf("sync conflict %q not found", conflictID)
+		}
+		return existing, fmt.Errorf("%w: %q (resolution=%q)", ErrSyncConflictAlreadyResolved, conflictID, existing.Resolution)
+	}
+	c, _, err := s.GetSyncConflict(id)
 	return c, err
 }
 func (s *Store) FindMessageByClientMsgID(botID, clientMsgID string) (string, bool) {

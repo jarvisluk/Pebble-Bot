@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestR16ManifestHashCacheAndPreFilterParity(t *testing.T) {
@@ -47,6 +48,10 @@ func TestR16ManifestHashCacheAndPreFilterParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(abs, bytes.Repeat([]byte("abc123"), 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-5 * time.Second)
+	if err := os.Chtimes(abs, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
 	svc := NewWithStore(&config.HubConfig{ProjectRoot: root}, nil)

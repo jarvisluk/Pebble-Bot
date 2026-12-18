@@ -421,11 +421,15 @@ func ShouldSyncPath(relPath string) bool {
 		}
 	}
 	if strings.IndexByte(base, '.') >= 0 {
-		if containsFold(base, ".conflict-") || hasDisallowedSyncExt(base) {
+		if hasSyncTempPrefix(base) || containsFold(base, ".conflict-") || hasDisallowedSyncExt(base) {
 			return false
 		}
 	}
 	return true
+}
+
+func hasSyncTempPrefix(base string) bool {
+	return len(base) >= 6 && strings.EqualFold(base[:6], ".sync-")
 }
 
 func hasDisallowedSyncExt(base string) bool {
@@ -448,16 +452,25 @@ func hasDisallowedSyncExt(base string) bool {
 			strings.EqualFold(ext, ".lock")
 	case 7:
 		return strings.EqualFold(ext, ".db-wal") ||
-			strings.EqualFold(ext, ".db-shm")
+			strings.EqualFold(ext, ".db-shm") ||
+			strings.EqualFold(ext, ".sqlite")
 	case 8:
-		return strings.EqualFold(ext, ".session")
+		return strings.EqualFold(ext, ".session") ||
+			strings.EqualFold(ext, ".sqlite3")
 	case 11:
-		return strings.EqualFold(ext, ".db-journal")
+		return strings.EqualFold(ext, ".db-journal") ||
+			strings.EqualFold(ext, ".sqlite-wal") ||
+			strings.EqualFold(ext, ".sqlite-shm")
 	case 12:
 		return strings.EqualFold(ext, ".session-wal") ||
-			strings.EqualFold(ext, ".session-shm")
+			strings.EqualFold(ext, ".session-shm") ||
+			strings.EqualFold(ext, ".sqlite3-wal") ||
+			strings.EqualFold(ext, ".sqlite3-shm")
+	case 15:
+		return strings.EqualFold(ext, ".sqlite-journal")
 	case 16:
-		return strings.EqualFold(ext, ".session-journal")
+		return strings.EqualFold(ext, ".session-journal") ||
+			strings.EqualFold(ext, ".sqlite3-journal")
 	}
 	return false
 }
@@ -539,6 +552,9 @@ func shouldSyncWalkedFile(rel, base string) bool {
 	if len(base) == len(legacyPlatformInstructionsLower) && strings.EqualFold(base, legacyPlatformInstructionsLower) {
 		return false
 	}
+	if hasSyncTempPrefix(base) {
+		return false
+	}
 	if len(base) >= 10 && containsFold(base, ".conflict-") {
 		return false
 	}
@@ -551,7 +567,7 @@ func shouldSyncWalkedFile(rel, base string) bool {
 // shouldSkipWalkedFileName performs the filename-only exclusion checks before
 // allocating joined absolute/relative path strings or issuing Lstat syscalls.
 func shouldSkipWalkedFileName(base string) bool {
-	if isDisallowedSyncSegment(base) {
+	if isDisallowedSyncSegment(base) || hasSyncTempPrefix(base) {
 		return true
 	}
 	switch len(base) {
@@ -649,7 +665,14 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		subTasks []subWalkTask
 	)
 
-	safeCutoffNano := time.Now().Add(-dirMTimeCacheSafeAge).UnixNano()
+	now := time.Now()
+	safeCutoffNano := now.Add(-dirMTimeCacheSafeAge).UnixNano()
+	// Racy-second guard (same principle as racy-git / dirMTimeCacheSafeAge):
+	// sync_files and fileHashCache key on 1-second MTimeUnix + Size, so a file
+	// overwritten in the same second with the same size would otherwise poison
+	// the cached SHA256 permanently. Only trust cached SHA256 for files whose
+	// mtime is strictly older than now - 1s.
+	safeFileMTimeUnix := now.Unix() - 1
 
 	appendStattedFile := func(dstFiles *[]FileEntry, dstJobs *[]hashJob, dstSkipped *[]string, dstSymDirs *[]string, absDir, rel, p string, d fs.DirEntry, fromCache bool) {
 		isReg, isSym, size, mtimeUnix, err := lstatWalkEntry(p, d)
@@ -664,17 +687,19 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 			return
 		}
 		var sum string
-		if trackedIdx != nil {
-			if tidx, ok := trackedIdx[rel]; ok {
-				rec := &tracked[tidx]
-				if !rec.Deleted && rec.SHA256 != "" && size == rec.Size && mtimeUnix == rec.MTimeUnix {
-					sum = rec.SHA256
+		if mtimeUnix < safeFileMTimeUnix {
+			if trackedIdx != nil {
+				if tidx, ok := trackedIdx[rel]; ok {
+					rec := &tracked[tidx]
+					if !rec.Deleted && rec.SHA256 != "" && size == rec.Size && mtimeUnix == rec.MTimeUnix {
+						sum = rec.SHA256
+					}
 				}
 			}
-		}
-		if sum == "" && hashLookup != nil {
-			if cached, ok := hashLookup(rel, size, mtimeUnix); ok && cached != "" {
-				sum = cached
+			if sum == "" && hashLookup != nil {
+				if cached, ok := hashLookup(rel, size, mtimeUnix); ok && cached != "" {
+					sum = cached
+				}
 			}
 		}
 		idx := len(*dstFiles)
@@ -1349,7 +1374,7 @@ func applyRemoteFileEntryWithBatch(
 			return false, "", fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, remote.Path, MaxSyncFileSize)
 		}
 		var diskSHA string
-		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix {
+		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix && fi.ModTime().Unix() < time.Now().Unix()-1 {
 			diskSHA = rec.SHA256
 		} else {
 			var hErr error
@@ -1453,6 +1478,26 @@ func applyRemoteFileEntryWithBatch(
 			upsertRec(rec)
 			return false, "", nil
 		}
+		if strings.EqualFold(path.Base(remote.Path), "AGENTS.md") {
+			localData, rErr := os.ReadFile(abs)
+			localBootstrap := rErr == nil && isBootstrapAgentsMD(localData)
+			remoteBootstrap := isBootstrapAgentsMD(data)
+			if localBootstrap && !remoteBootstrap {
+				if err := ensureParentDir(filepath.Dir(abs)); err != nil {
+					return false, "", err
+				}
+				if err := atomicWriteFile(abs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
+					return false, "", err
+				}
+				upsertRec(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: mergedVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
+				return true, "", nil
+			}
+			if remoteBootstrap && !localBootstrap {
+				rec.VCJSON = mergedVC.MarshalJSONString()
+				upsertRec(rec)
+				return false, "", nil
+			}
+		}
 		if remoteWinsConflict(rec, localVC, remote, remoteVC) {
 			if localData, rErr := os.ReadFile(abs); rErr == nil {
 				conflictRel := conflictRelPath(remote.Path, sanitizeHostTag(rec.UpdatedBy))
@@ -1519,6 +1564,33 @@ func remoteWinsConflict(localRec state.SyncFileRecord, localVC VectorClock, remo
 	}
 	return remote.UpdatedBy > localRec.UpdatedBy
 }
+
+// isBootstrapAgentsMD reports whether data is an untouched cold-start default
+// AGENTS.md template generated by config.EnsureWorkspace. Any user customization
+// (modified lines or extra content) returns false so genuine edits still conflict.
+func isBootstrapAgentsMD(data []byte) bool {
+	if len(data) == 0 || len(data) > 2048 {
+		return false
+	}
+	s := strings.ReplaceAll(string(data), "\r\n", "\n")
+	s = strings.TrimSuffix(s, "\n")
+	lines := strings.Split(s, "\n")
+	if len(lines) != 7 {
+		return false
+	}
+	if !strings.HasPrefix(lines[0], "# ") || lines[1] != "" || strings.TrimSpace(lines[2]) == "" || lines[3] != "" {
+		return false
+	}
+	if lines[4] != "## Role & Focus" {
+		return false
+	}
+	if lines[5] != "- Your persona defines your focus and communication style; use your available tools across domains and escalate blockers or user decisions through Pebble's interactive tools." {
+		return false
+	}
+	wantLine6Current := "- Follow platform conventions in `_shared/" + config.PlatformInstructionsFilename + "` and shared user preferences in `_shared/USER.md`."
+	wantLine6Legacy := "- Follow platform conventions in `_shared/" + config.LegacyPlatformInstructionsFilename + "` and shared user preferences in `_shared/USER.md`."
+	return lines[6] == wantLine6Current || lines[6] == wantLine6Legacy
+}
 func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 	if !ShouldSyncPath(relPath) {
 		return nil, FileEntry{}, fmt.Errorf("path %q is not syncable", relPath)
@@ -1576,16 +1648,18 @@ func openSyncedFileWithLookup(
 	}
 	mtimeUnix := fi.ModTime().Unix()
 	var cachedSHA string
-	if memLookup != nil {
-		if sha, ok := memLookup(cleanRel, fi.Size(), mtimeUnix); ok && sha != "" {
-			cachedSHA = sha
+	if mtimeUnix < time.Now().Unix()-1 {
+		if memLookup != nil {
+			if sha, ok := memLookup(cleanRel, fi.Size(), mtimeUnix); ok && sha != "" {
+				cachedSHA = sha
+			}
 		}
-	}
-	if cachedSHA == "" && store != nil {
-		if rec, ok, gErr := store.GetSyncFile(cleanRel); gErr == nil && ok && !rec.Deleted && rec.SHA256 != "" && rec.Size == fi.Size() && rec.MTimeUnix == mtimeUnix {
-			cachedSHA = rec.SHA256
-			if memStore != nil {
-				memStore(cleanRel, fi.Size(), mtimeUnix, cachedSHA)
+		if cachedSHA == "" && store != nil {
+			if rec, ok, gErr := store.GetSyncFile(cleanRel); gErr == nil && ok && !rec.Deleted && rec.SHA256 != "" && rec.Size == fi.Size() && rec.MTimeUnix == mtimeUnix {
+				cachedSHA = rec.SHA256
+				if memStore != nil {
+					memStore(cleanRel, fi.Size(), mtimeUnix, cachedSHA)
+				}
 			}
 		}
 	}
@@ -1657,7 +1731,7 @@ func readSyncedFileForPush(projectRoot string, entry FileEntry) ([]byte, FileEnt
 		return nil, entry, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
 	}
 	mtimeUnix := fi.ModTime().Unix()
-	if entry.SHA256 == "" || int64(len(data)) != entry.Size || mtimeUnix != entry.ModTimeUnix {
+	if entry.SHA256 == "" || int64(len(data)) != entry.Size || mtimeUnix != entry.ModTimeUnix || mtimeUnix >= time.Now().Unix()-1 {
 		sum := sha256.Sum256(data)
 		entry.SHA256 = hex.EncodeToString(sum[:])
 		entry.Size = int64(len(data))

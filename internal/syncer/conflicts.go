@@ -9,9 +9,12 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
+
+var conflictResolveMu sync.Mutex
 
 type ConflictDetail struct {
 	state.SyncConflict
@@ -72,6 +75,18 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 	if store == nil {
 		return state.SyncConflict{}, errors.New("state store unavailable")
 	}
+	act := strings.ToLower(strings.TrimSpace(action))
+	switch act {
+	case "keep_local", "keep_winner":
+		act = "keep_local"
+	case "keep_conflict", "keep_both":
+	default:
+		return state.SyncConflict{}, fmt.Errorf("invalid conflict resolution action %q (want keep_local, keep_conflict, or keep_both)", action)
+	}
+
+	conflictResolveMu.Lock()
+	defer conflictResolveMu.Unlock()
+
 	c, ok, err := store.GetSyncConflict(conflictID)
 	if err != nil {
 		return state.SyncConflict{}, err
@@ -79,10 +94,18 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 	if !ok {
 		return state.SyncConflict{}, fmt.Errorf("sync conflict %q not found", conflictID)
 	}
-	act := strings.ToLower(strings.TrimSpace(action))
+	// Never touch disk (or delete a shared conflict_path that may now belong to a
+	// newer superseding conflict) once a conflict row is already resolved.
+	if c.Status == "resolved" {
+		if c.Resolution == act {
+			return c, nil
+		}
+		return c, fmt.Errorf("%w: conflict %q already resolved as %q", state.ErrSyncConflictAlreadyResolved, conflictID, c.Resolution)
+	}
+
 	switch act {
-	case "keep_local", "keep_winner":
-		if act = "keep_local"; strings.TrimSpace(c.ConflictPath) != "" {
+	case "keep_local":
+		if strings.TrimSpace(c.ConflictPath) != "" {
 			if abs, jerr := safeJoin(projectRoot, c.ConflictPath); jerr == nil {
 				_ = os.Remove(abs)
 			}
@@ -115,8 +138,6 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 		vc = vc.Increment(hostID)
 		_ = store.UpsertSyncFile(state.SyncFileRecord{Path: c.Path, SHA256: sha, Size: int64(len(data)), MTimeUnix: now.Unix(), Deleted: false, VCJSON: vc.MarshalJSONString(), UpdatedBy: hostID, UpdatedAt: now.Format(time.RFC3339)})
 	case "keep_both":
-	default:
-		return state.SyncConflict{}, fmt.Errorf("invalid conflict resolution action %q (want keep_local, keep_conflict, or keep_both)", action)
 	}
 	return store.ResolveSyncConflict(conflictID, act)
 }

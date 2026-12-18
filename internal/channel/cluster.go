@@ -1707,6 +1707,7 @@ func (s *HTTPServer) handleSyncConflictResolve(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	s.syncService().InvalidateManifestCache()
 	s.fleetRuntime().InvalidateStatus()
 	s.hub.BroadcastEvent("sync_conflict_resolved", "", resolved)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conflict": resolved})

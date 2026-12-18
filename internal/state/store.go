@@ -277,6 +277,7 @@ type Store struct {
 	sessionsNoLegacyTS                            atomic.Bool
 	metaCache                                     versionedCache[string, string]
 	syncFilesWriteMu                              sync.Mutex
+	syncConflictsWriteMu                          sync.Mutex
 	syncFilesCache                                versionedCache[struct{}, syncFilesSnapshot]
 	portableMetaCache                             versionedCache[struct{}, portableMetaSnapshot]
 	activeSessionCache                            versionedCache[string, optVal[SessionRecord]]

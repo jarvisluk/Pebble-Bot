@@ -28,6 +28,8 @@ func TestBuildManifestWithStoreReusesCachedSHA256(t *testing.T) {
 	abs := filepath.Join(root, filepath.FromSlash(rel))
 	tbMust(t, os.MkdirAll(filepath.Dir(abs), 0o755))
 	tbMust(t, os.WriteFile(abs, []byte("hello world"), 0o644))
+	oldTime := time.Now().Add(-5 * time.Second)
+	tbMust(t, os.Chtimes(abs, oldTime, oldTime))
 	fi, m1 := tbVal(os.Stat(abs))(t), tbVal(BuildManifestWithStore(root, "host-a", st, false))(t)
 	tbLazyF(t, len(m1.Files) != 1 || m1.Files[0].SHA256 == "", "unexpected manifest1: %+v", func() []any { return []any{m1.Files} })
 	origSHA, sentinelSHA := m1.Files[0].SHA256, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -70,6 +72,8 @@ func TestOpenSyncedFileWithStoreReusesCachedSHA256AndStreams(t *testing.T) {
 	tbMust(t, os.MkdirAll(filepath.Dir(abs), 0o755))
 	largePayload := bytes.Repeat([]byte("FLV-DATA-0123456789"), 70000) // ~1.33 MB
 	tbMust(t, os.WriteFile(abs, largePayload, 0o644))
+	oldTime := time.Now().Add(-5 * time.Second)
+	tbMust(t, os.Chtimes(abs, oldTime, oldTime))
 	wantSum := sha256.Sum256(largePayload)
 	wantSHA := hex.EncodeToString(wantSum[:])
 

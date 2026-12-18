@@ -1204,9 +1204,8 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	}
 	entry := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(queryParamFast(rawQ, "vc")), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
 	svc := s.syncService()
-	applied, conflict, err := syncer.ApplyRemoteFileEntryVerified(
+	applied, conflict, err := svc.ApplyRemoteFileEntryVerified(
 		s.hub.Config().ProjectRoot,
-		svc.HostID(),
 		s.hub.Store(),
 		entry,
 		data,

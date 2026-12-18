@@ -470,6 +470,25 @@ func (s *Syncer) OpenSyncedFile(projectRoot, relPath string, store *state.Store)
 	return openSyncedFileWithLookup(projectRoot, relPath, store, s.lookupFileHash, s.storeFileHash)
 }
 
+// ApplyRemoteFileEntryVerified serializes incoming remote file writes against
+// concurrent PUT /api/sync/file handlers and PullFromPeer apply batches on the
+// same Syncer instance, preventing vector-clock regressions and lost updates.
+func (s *Syncer) ApplyRemoteFileEntryVerified(
+	projectRoot string,
+	store *state.Store,
+	remote FileEntry,
+	data []byte,
+	verifiedSHA256 string,
+) (applied bool, conflictPath string, err error) {
+	if s == nil {
+		return ApplyRemoteFileEntryVerified(projectRoot, "", store, remote, data, verifiedSHA256)
+	}
+	hostID := s.HostID()
+	s.fileSyncMu.Lock()
+	defer s.fileSyncMu.Unlock()
+	return ApplyRemoteFileEntryVerified(projectRoot, hostID, store, remote, data, verifiedSHA256)
+}
+
 // ExportPortableCoalesced deduplicates concurrent GET /api/sync/portable
 // exports and JSON marshaling across simultaneous peer polls without caching
 // across sequential requests (preserving immediate freshness after mutations).
