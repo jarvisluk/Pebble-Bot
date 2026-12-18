@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -91,9 +91,122 @@ func (ms *ManifestSnapshot) JSONBytes() ([]byte, error) {
 		return nil, errors.New("manifest snapshot is nil")
 	}
 	ms.jsonOnce.Do(func() {
-		ms.jsonBytes, ms.jsonErr = json.Marshal(ms.Manifest)
+		ms.jsonBytes, ms.jsonErr = MarshalManifestJSON(ms.Manifest)
 	})
 	return ms.jsonBytes, ms.jsonErr
+}
+
+// MarshalManifestJSON encodes m into JSON with exact encoding/json byte parity
+// while avoiding reflection and per-entry allocations.
+func MarshalManifestJSON(m *Manifest) ([]byte, error) {
+	if m == nil {
+		return []byte("null"), nil
+	}
+	est := 64 + len(m.HostID) + len(m.GeneratedAt)
+	for i := range m.Files {
+		f := &m.Files[i]
+		est += 96 + len(f.Path) + len(f.SHA256) + len(f.UpdatedBy) + len(f.UpdatedAt) + len(f.VC)*24
+	}
+	dst := make([]byte, 0, est)
+	dst = append(dst, `{"hostId":`...)
+	dst = appendJSONStringSyncer(dst, m.HostID)
+	dst = append(dst, `,"generatedAt":`...)
+	dst = appendJSONStringSyncer(dst, m.GeneratedAt)
+	if m.Files == nil {
+		dst = append(dst, `,"files":null}`...)
+		return dst, nil
+	}
+	dst = append(dst, `,"files":[`...)
+	for i := range m.Files {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		f := &m.Files[i]
+		dst = append(dst, `{"path":`...)
+		dst = appendJSONStringSyncer(dst, f.Path)
+		dst = append(dst, `,"size":`...)
+		dst = strconv.AppendInt(dst, f.Size, 10)
+		dst = append(dst, `,"modTimeUnix":`...)
+		dst = strconv.AppendInt(dst, f.ModTimeUnix, 10)
+		dst = append(dst, `,"sha256":`...)
+		dst = appendJSONStringSyncer(dst, f.SHA256)
+		if f.Deleted {
+			dst = append(dst, `,"deleted":true`...)
+		}
+		if len(f.VC) > 0 {
+			dst = append(dst, `,"vc":`...)
+			dst = f.VC.appendJSON(dst)
+		}
+		if f.UpdatedBy != "" {
+			dst = append(dst, `,"updatedBy":`...)
+			dst = appendJSONStringSyncer(dst, f.UpdatedBy)
+		}
+		if f.UpdatedAt != "" {
+			dst = append(dst, `,"updatedAt":`...)
+			dst = appendJSONStringSyncer(dst, f.UpdatedAt)
+		}
+		dst = append(dst, '}')
+	}
+	dst = append(dst, ']', '}')
+	return dst, nil
+}
+
+const syncerHexDigits = "0123456789abcdef"
+
+func appendJSONStringSyncer(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '\\', '"':
+				dst = append(dst, '\\', b)
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', syncerHexDigits[b>>4], syncerHexDigits[b&0x0f])
+			}
+			i++
+			start = i
+			continue
+		}
+		c, size := utf8.DecodeRuneInString(s[i:])
+		if c == utf8.RuneError && size == 1 {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, `\ufffd`...)
+			i += size
+			start = i
+			continue
+		}
+		if c == '\u2028' || c == '\u2029' {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, '\\', 'u', '2', '0', '2', syncerHexDigits[c&0xf])
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	dst = append(dst, '"')
+	return dst
 }
 
 // GzipJSONBytes returns the cached gzip-compressed JSON encoding when

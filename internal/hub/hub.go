@@ -154,6 +154,9 @@ func encodeSSEFrameWithID(id string, evt Event) ([]byte, error) {
 	return buf, nil
 }
 func preMarshalEventSuffix(evt Event) ([]byte, error) {
+	if out, ok := appendEventSuffixFast(make([]byte, 0, 256), evt); ok {
+		return out, nil
+	}
 	evt.Seq = 0
 	raw, err := json.Marshal(evt)
 	if err != nil {
@@ -163,6 +166,24 @@ func preMarshalEventSuffix(evt Event) ([]byte, error) {
 		return nil, errors.New("unexpected marshaled event json")
 	}
 	return raw[1:], nil
+}
+func preMarshalEventSuffixPooled(evt Event) ([]byte, *[]byte, error) {
+	bp := sseSuffixBufPool.Get().(*[]byte)
+	if out, ok := appendEventSuffixFast((*bp)[:0], evt); ok {
+		*bp = out
+		return out, bp, nil
+	}
+	*bp = (*bp)[:0]
+	sseSuffixBufPool.Put(bp)
+	evt.Seq = 0
+	raw, err := json.Marshal(evt)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(raw) < 2 || raw[0] != '{' {
+		return nil, nil, errors.New("unexpected marshaled event json")
+	}
+	return raw[1:], nil, nil
 }
 func buildSSEFrameFromSuffix(epoch string, seq uint64, evtType string, bodySuffix []byte) []byte {
 	var seqBuf [20]byte
@@ -1019,9 +1040,10 @@ func (h *Hub) broadcast(evt Event) { h.broadcastInternal(evt, false) }
 func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
 	h.enrichBroadcastEvent(&evt)
 	var bodySuffix []byte
+	var pooledSuffix *[]byte
 	var preErr error
 	if h.sseSubCount.Load() > 0 {
-		bodySuffix, preErr = preMarshalEventSuffix(evt)
+		bodySuffix, pooledSuffix, preErr = preMarshalEventSuffixPooled(evt)
 	}
 	h.subsMu.Lock()
 	h.eventSeq++
@@ -1032,6 +1054,12 @@ func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
 			wire = buildSSEFrameFromSuffix(h.hubEpoch, evt.Seq, evt.Type, bodySuffix)
 		} else if encoded, err := EncodeSSEFrameWithEpoch(h.hubEpoch, evt); err == nil {
 			wire = encoded
+		}
+	}
+	if pooledSuffix != nil {
+		if cap(*pooledSuffix) <= 64*1024 {
+			*pooledSuffix = (*pooledSuffix)[:0]
+			sseSuffixBufPool.Put(pooledSuffix)
 		}
 	}
 	if h.eventRingCap > 0 {

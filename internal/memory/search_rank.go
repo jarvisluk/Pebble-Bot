@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,22 +40,28 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 			vecList = append(vecList, c)
 		}
 	}
-	sort.Slice(lexList, func(i, j int) bool {
-		if lexList[i].lexScore != lexList[j].lexScore {
-			return lexList[i].lexScore > lexList[j].lexScore
+	slices.SortFunc(lexList, func(a, b *searchCandidate) int {
+		if a.lexScore != b.lexScore {
+			if a.lexScore > b.lexScore {
+				return -1
+			}
+			return 1
 		}
-		return lexList[i].updatedAt > lexList[j].updatedAt
+		return cmp.Compare(b.updatedAt, a.updatedAt)
 	})
 	const rrfK = 60.0
 	for i, c := range lexList {
 		c.rrfScore += 1.0 / (rrfK + float64(i+1))
 	}
 	if vecActive && len(vecList) > 0 {
-		sort.Slice(vecList, func(i, j int) bool {
-			if vecList[i].vecScore != vecList[j].vecScore {
-				return vecList[i].vecScore > vecList[j].vecScore
+		slices.SortFunc(vecList, func(a, b *searchCandidate) int {
+			if a.vecScore != b.vecScore {
+				if a.vecScore > b.vecScore {
+					return -1
+				}
+				return 1
 			}
-			return vecList[i].updatedAt > vecList[j].updatedAt
+			return cmp.Compare(b.updatedAt, a.updatedAt)
 		})
 		for i, c := range vecList {
 			c.rrfScore += 1.0 / (rrfK + float64(i+1))
@@ -75,11 +82,14 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 		c.finalScore = base * recency * pinBoost * freqBoost
 		pool = append(pool, c)
 	}
-	sort.Slice(pool, func(i, j int) bool {
-		if pool[i].finalScore != pool[j].finalScore {
-			return pool[i].finalScore > pool[j].finalScore
+	slices.SortFunc(pool, func(a, b *searchCandidate) int {
+		if a.finalScore != b.finalScore {
+			if a.finalScore > b.finalScore {
+				return -1
+			}
+			return 1
 		}
-		return pool[i].updatedAt > pool[j].updatedAt
+		return cmp.Compare(b.updatedAt, a.updatedAt)
 	})
 	if len(pool) <= 1 {
 		return pool
@@ -301,14 +311,29 @@ func (s *Store) queryCounts(ctx context.Context, opts SearchOpts) (Counts, error
 	}
 	return countsFromMetaCache(snap, opts), nil
 }
+func stringSliceContainsTrimmed(items []string, target string) bool {
+	if target == "" {
+		return false
+	}
+	for _, item := range items {
+		if strings.TrimSpace(item) == target {
+			return true
+		}
+	}
+	return false
+}
+
 func countsFromMetaCache(snap *metaCacheSnapshot, opts SearchOpts) Counts {
 	var c Counts
 	if snap == nil {
 		return c
 	}
-	excluded := toStringSet(opts.ExcludedBotIDs, false)
+	var excluded map[string]struct{}
+	if len(opts.ExcludedBotIDs) > 4 {
+		excluded = toStringSet(opts.ExcludedBotIDs, false)
+	}
 	var allowedProj map[string]struct{}
-	if opts.ProjectACLRestricted {
+	if opts.ProjectACLRestricted && len(opts.AllowedProjects) > 4 {
 		allowedProj = toStringSet(opts.AllowedProjects, true)
 	}
 	for _, b := range snap.buckets {
@@ -339,13 +364,21 @@ func countsFromMetaCache(snap *metaCacheSnapshot, opts SearchOpts) Counts {
 				continue
 			}
 		}
-		if len(excluded) > 0 && b.scope == ScopeBot {
-			if _, skip := excluded[b.botID]; skip {
+		if len(opts.ExcludedBotIDs) > 0 && b.scope == ScopeBot {
+			if excluded != nil {
+				if _, skip := excluded[b.botID]; skip {
+					continue
+				}
+			} else if slices.Contains(opts.ExcludedBotIDs, b.botID) {
 				continue
 			}
 		}
 		if opts.ProjectACLRestricted && b.scope == ScopeProject {
-			if _, ok := allowedProj[b.projectID]; !ok {
+			if allowedProj != nil {
+				if _, ok := allowedProj[b.projectID]; !ok {
+					continue
+				}
+			} else if !stringSliceContainsTrimmed(opts.AllowedProjects, b.projectID) {
 				continue
 			}
 		}

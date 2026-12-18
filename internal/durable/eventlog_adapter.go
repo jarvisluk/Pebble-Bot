@@ -2,7 +2,6 @@ package durable
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -105,7 +104,7 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 			continue
 		}
 		var env leaseEnvelope
-		if err := json.Unmarshal(e.Payload, &env); err != nil {
+		if err := unmarshalLeaseEnvelopeFast(e.Payload, &env); err != nil {
 			continue
 		}
 		if !found {
@@ -181,7 +180,7 @@ func (s *EventLogStepStore) acquireLease(ctx context.Context, taskID, ownerPeer 
 		nextEpoch = cur.Epoch + 1
 	}
 	lease := Lease{TaskID: taskID, OwnerPeer: ownerPeer, Epoch: nextEpoch, AcquiredAt: now, ExpiresAt: now.Add(ttl), Active: true}
-	raw, err := json.Marshal(leaseEnvelope{Lease: lease, UpdatedAt: now})
+	raw, err := marshalLeaseEnvelopeFast(leaseEnvelope{Lease: lease, UpdatedAt: now})
 	if err != nil {
 		return Lease{}, err
 	}
@@ -209,7 +208,7 @@ func (s *EventLogStepStore) RenewLease(ctx context.Context, lease Lease, ttl tim
 	renewed := cur
 	renewed.ExpiresAt = now.Add(ttl)
 	renewed.Active = true
-	raw, err := json.Marshal(leaseEnvelope{Lease: renewed, UpdatedAt: now})
+	raw, err := marshalLeaseEnvelopeFast(leaseEnvelope{Lease: renewed, UpdatedAt: now})
 	if err != nil {
 		return Lease{}, err
 	}
@@ -238,7 +237,7 @@ func (s *EventLogStepStore) ReleaseLease(ctx context.Context, lease Lease) error
 	}
 	released := cur
 	released.Active = false
-	raw, err := json.Marshal(leaseEnvelope{Lease: released, UpdatedAt: now})
+	raw, err := marshalLeaseEnvelopeFast(leaseEnvelope{Lease: released, UpdatedAt: now})
 	if err != nil {
 		return err
 	}
@@ -270,7 +269,7 @@ func (s *EventLogStepStore) AppendStep(ctx context.Context, record StepRecord) e
 	if record.CreatedAt.IsZero() {
 		record.CreatedAt = now
 	}
-	raw, err := json.Marshal(record)
+	raw, err := marshalStepRecordFast(record)
 	if err != nil {
 		return err
 	}
@@ -292,7 +291,7 @@ func (s *EventLogStepStore) LoadSteps(ctx context.Context, taskID string) ([]Ste
 			continue
 		}
 		var rec StepRecord
-		if err := json.Unmarshal(e.Payload, &rec); err != nil {
+		if err := unmarshalStepRecordFast(e.Payload, &rec); err != nil {
 			return nil, fmt.Errorf("decode durable step from eventlog stream %q: %w", e.StreamID, err)
 		}
 		seq++
@@ -330,7 +329,7 @@ func (m *MirroredStepLog) mirrorLease(ctx context.Context, lease Lease) error {
 	if m.sink == nil {
 		return nil
 	}
-	raw, err := json.Marshal(leaseEnvelope{Lease: lease, UpdatedAt: m.now()})
+	raw, err := marshalLeaseEnvelopeFast(leaseEnvelope{Lease: lease, UpdatedAt: m.now()})
 	if err != nil {
 		return err
 	}
@@ -343,7 +342,7 @@ func (m *MirroredStepLog) AppendStep(ctx context.Context, record StepRecord) err
 	if m.sink == nil {
 		return nil
 	}
-	raw, err := json.Marshal(record)
+	raw, err := marshalStepRecordFast(record)
 	if err != nil {
 		return err
 	}

@@ -18,7 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -177,7 +177,7 @@ func (s *Scheduler) Sync() {
 		return
 	}
 	for key, job := range s.jobs {
-		if want, ok := desired[key]; !ok || !reflect.DeepEqual(job.spec, want.spec) {
+		if want, ok := desired[key]; !ok || !scheduleConfigsEqual(job.spec, want.spec) {
 			job.cancel()
 			delete(s.jobs, key)
 			delete(s.watchFailState, key)
@@ -339,6 +339,68 @@ func scheduleLocation(tz string) *time.Location {
 	schedLocCacheMu.Unlock()
 	return loc
 }
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func stringSliceDeepEqual(a, b []string) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return slices.Equal(a, b)
+}
+
+func scheduleConfigsEqual(a, b config.ScheduleConfig) bool {
+	return a.ID == b.ID &&
+		a.Name == b.Name &&
+		a.EveryMinutes == b.EveryMinutes &&
+		a.DailyAt == b.DailyAt &&
+		a.Cron == b.Cron &&
+		a.RunAt == b.RunAt &&
+		a.WebhookTrigger == b.WebhookTrigger &&
+		a.WebhookSecret == b.WebhookSecret &&
+		a.WebhookURL == b.WebhookURL &&
+		a.WatchCommand == b.WatchCommand &&
+		a.WatchTimeoutSec == b.WatchTimeoutSec &&
+		a.Prompt == b.Prompt &&
+		a.Harness == b.Harness &&
+		a.Model == b.Model &&
+		a.MainDelivery == b.MainDelivery &&
+		a.TargetDevice == b.TargetDevice &&
+		a.FailoverPolicy == b.FailoverPolicy &&
+		a.OfflinePolicy == b.OfflinePolicy &&
+		a.OnError == b.OnError &&
+		a.Timezone == b.Timezone &&
+		a.PermissionMode == b.PermissionMode &&
+		a.SetupCommand == b.SetupCommand &&
+		a.WorkloadKey == b.WorkloadKey &&
+		boolPtrEqual(a.Enabled, b.Enabled) &&
+		stringSliceDeepEqual(a.EnvRefs, b.EnvRefs) &&
+		stringSliceDeepEqual(a.RequiresBins, b.RequiresBins)
+}
+
+func formatDateYYYYMMDD(t time.Time) string {
+	y, m, d := t.Date()
+	if y < 0 || y > 9999 {
+		return t.Format("2006-01-02")
+	}
+	var buf [10]byte
+	buf[0] = byte('0' + (y/1000)%10)
+	buf[1] = byte('0' + (y/100)%10)
+	buf[2] = byte('0' + (y/10)%10)
+	buf[3] = byte('0' + y%10)
+	buf[4] = '-'
+	buf[5] = byte('0' + int(m)/10)
+	buf[6] = byte('0' + int(m)%10)
+	buf[7] = '-'
+	buf[8] = byte('0' + d/10)
+	buf[9] = byte('0' + d%10)
+	return string(buf[:])
+}
+
 func isPureOneShot(spec config.ScheduleConfig) bool {
 	return strings.TrimSpace(spec.RunAt) != "" && spec.EveryMinutes <= 0 && !parseDailyAt(spec.DailyAt) && strings.TrimSpace(spec.Cron) == ""
 }
@@ -348,7 +410,7 @@ func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now ti
 		intervalNext = nextAlignedInterval(now, spec.EveryMinutes)
 	}
 	if parseDailyAt(spec.DailyAt) {
-		ranToday := s.hub.HasDailyRunOnDateInLocation(botID, spec.EffectiveID(), now.In(loc).Format("2006-01-02"), loc)
+		ranToday := s.hub.HasDailyRunOnDateInLocation(botID, spec.EffectiveID(), formatDateYYYYMMDD(now.In(loc)), loc)
 		dailyNext = nextDailyTimeInLocation(now, spec.DailyAt, ranToday, loc)
 	}
 	if strings.TrimSpace(spec.Cron) != "" {
@@ -392,7 +454,7 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 	defer s.wg.Done()
 	loc, hasDaily, lastDailyDate := scheduleLocation(job.spec.Timezone), parseDailyAt(job.spec.DailyAt), ""
 	if hasDaily {
-		today := s.currentTime().In(loc).Format("2006-01-02")
+		today := formatDateYYYYMMDD(s.currentTime().In(loc))
 		zzSet(s.hub.HasDailyRunOnDateInLocation(job.botID, job.spec.EffectiveID(), today, loc), &lastDailyDate, today)
 	}
 	var cronSched cron.Schedule
@@ -419,7 +481,7 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 			intervalNext = nextAlignedInterval(advanceBase, job.spec.EveryMinutes)
 		}
 		if firedDaily {
-			lastDailyDate = advanceBase.In(loc).Format("2006-01-02")
+			lastDailyDate = formatDateYYYYMMDD(advanceBase.In(loc))
 		}
 		if firedCron {
 			cronNext = cronSched.Next(advanceBase.In(loc))
@@ -447,7 +509,7 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 		zzSet(now.Before(advanceBase), &now, advanceBase)
 		dailyNext = time.Time{}
 		if hasDaily {
-			today := now.In(loc).Format("2006-01-02")
+			today := formatDateYYYYMMDD(now.In(loc))
 			ranToday := lastDailyDate == today || s.hub.HasDailyRunOnDateInLocation(job.botID, job.spec.EffectiveID(), today, loc)
 			zzSet(ranToday, &lastDailyDate, today)
 			dailyNext = nextDailyTimeInLocation(now, job.spec.DailyAt, ranToday, loc)

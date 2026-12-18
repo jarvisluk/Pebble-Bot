@@ -21,6 +21,9 @@ type ocDeltaEvent struct {
 }
 
 func decodeOpenCodeDelta(raw json.RawMessage) ocDeltaEvent {
+	if d, ok := decodeOpenCodeDeltaFast(raw); ok {
+		return d
+	}
 	var d ocDeltaEvent
 	_ = json.Unmarshal(raw, &d)
 	return d

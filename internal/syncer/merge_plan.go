@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -168,11 +167,70 @@ func diffPortableBot(local config.BotConfig, remote config.PortableBotConfig) []
 	localAllowed, remoteAllowed := config.SanitizePortableAllowedProjects(local.AllowedProjects), config.SanitizePortableAllowedProjects(remote.AllowedProjects)
 	zzIf(!slices.Equal(localAllowed, remoteAllowed), func() { diffs = append(diffs, "allowedProjects") })
 	localScheds, remoteScheds := config.SanitizePortableSchedules(local.Schedules), config.SanitizePortableSchedules(remote.Schedules)
-	zzIf(!reflect.DeepEqual(localScheds, remoteScheds), func() { diffs = append(diffs, "schedules") })
+	zzIf(!portableSchedulesEqual(localScheds, remoteScheds), func() { diffs = append(diffs, "schedules") })
 	return diffs
 }
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+func stringSliceDeepEqual(a, b []string) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return slices.Equal(a, b)
+}
+func portableScheduleEqual(a, b config.ScheduleConfig) bool {
+	return a.ID == b.ID &&
+		a.Name == b.Name &&
+		a.EveryMinutes == b.EveryMinutes &&
+		a.DailyAt == b.DailyAt &&
+		a.Cron == b.Cron &&
+		a.RunAt == b.RunAt &&
+		a.WebhookTrigger == b.WebhookTrigger &&
+		a.WebhookSecret == b.WebhookSecret &&
+		a.WebhookURL == b.WebhookURL &&
+		a.WatchCommand == b.WatchCommand &&
+		a.WatchTimeoutSec == b.WatchTimeoutSec &&
+		a.Prompt == b.Prompt &&
+		a.Harness == b.Harness &&
+		a.Model == b.Model &&
+		a.MainDelivery == b.MainDelivery &&
+		a.TargetDevice == b.TargetDevice &&
+		a.FailoverPolicy == b.FailoverPolicy &&
+		a.OfflinePolicy == b.OfflinePolicy &&
+		a.OnError == b.OnError &&
+		a.Timezone == b.Timezone &&
+		a.PermissionMode == b.PermissionMode &&
+		a.SetupCommand == b.SetupCommand &&
+		a.WorkloadKey == b.WorkloadKey &&
+		boolPtrEqual(a.Enabled, b.Enabled) &&
+		stringSliceDeepEqual(a.EnvRefs, b.EnvRefs) &&
+		stringSliceDeepEqual(a.RequiresBins, b.RequiresBins)
+}
+func portableSchedulesEqual(a, b []config.ScheduleConfig) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !portableScheduleEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+func projectSyncEqual(a, b project.SyncPolicy) bool {
+	return boolPtrEqual(a.AutoPush, b.AutoPush) &&
+		boolPtrEqual(a.AutoFetch, b.AutoFetch) &&
+		a.IntervalSec == b.IntervalSec &&
+		a.ShadowWIP == b.ShadowWIP &&
+		boolPtrEqual(a.ShadowWIPUntracked, b.ShadowWIPUntracked) &&
+		a.AutoFastForward == b.AutoFastForward
+}
 func projectsPortableEqual(a, b project.ProjectConfig) bool {
-	return strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) && strings.TrimSpace(a.Description) == strings.TrimSpace(b.Description) && strings.TrimSpace(a.DefaultBranch) == strings.TrimSpace(b.DefaultBranch) && strings.EqualFold(strings.TrimSpace(a.RootCommit), strings.TrimSpace(b.RootCommit)) && strings.TrimSpace(a.CanonicalOrigin) == strings.TrimSpace(b.CanonicalOrigin) && reflect.DeepEqual(a.Sync, b.Sync)
+	return strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) && strings.TrimSpace(a.Description) == strings.TrimSpace(b.Description) && strings.TrimSpace(a.DefaultBranch) == strings.TrimSpace(b.DefaultBranch) && strings.EqualFold(strings.TrimSpace(a.RootCommit), strings.TrimSpace(b.RootCommit)) && strings.TrimSpace(a.CanonicalOrigin) == strings.TrimSpace(b.CanonicalOrigin) && projectSyncEqual(a.Sync, b.Sync)
 }
 func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.PortableBundle, localHostID string) JoinMergePlan {
 	plan, localBots, usedBotIDs := JoinMergePlan{LocalHostID: strings.TrimSpace(localHostID), RemoteHostID: strings.TrimSpace(remoteBundle.SourceHost), GeneratedAt: time.Now().UTC().Format(time.RFC3339), Bots: []BotMergeItem{}, Projects: []ProjectMergeItem{}}, make(map[string]config.BotConfig), make(map[string]bool)

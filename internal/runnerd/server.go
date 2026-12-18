@@ -54,6 +54,7 @@ type managedRun struct {
 	doneCh                                            chan struct{}
 	baseSeq, lastSeq                                  int64
 	events                                            []Frame
+	eventHead, eventCount                             int
 	notify                                            chan struct{}
 	subEpoch                                          uint64
 	subReplaced                                       chan struct{}
@@ -73,20 +74,29 @@ func (r *managedRun) signal() {
 func (r *managedRun) appendEventLocked(f Frame) int64 {
 	r.lastSeq++
 	f.Seq, f.RunID = r.lastSeq, r.runID
-	if len(r.events) == 0 {
+	if r.eventCount == 0 {
 		r.baseSeq = f.Seq
-	} else if len(r.events) >= maxBufferedEventsPerRun {
-		trim := maxBufferedEventsPerRun / 4
-		if trim = max(trim, 1); trim > len(r.events) {
-			trim = len(r.events)
+		r.eventHead = 0
+		if len(r.events) == 0 {
+			r.events = append(r.events, f)
+		} else {
+			r.events[0] = f
 		}
-		rem := len(r.events) - trim
-		copy(r.events, r.events[trim:])
-		clear(r.events[rem:])
-		r.events = r.events[:rem]
-		r.baseSeq += int64(trim)
+		r.eventCount = 1
+		return f.Seq
 	}
-	r.events = append(r.events, f)
+	if len(r.events) < maxBufferedEventsPerRun {
+		r.events = append(r.events, f)
+		r.eventCount++
+		return f.Seq
+	}
+	// Ring buffer is full: overwrite the oldest entry in O(1) without shifting.
+	r.events[r.eventHead] = f
+	r.eventHead++
+	if r.eventHead == maxBufferedEventsPerRun {
+		r.eventHead = 0
+	}
+	r.baseSeq++
 	return f.Seq
 }
 func (r *managedRun) sliceEventsAfterLocked(cursor int64) []Frame {
@@ -94,7 +104,7 @@ func (r *managedRun) sliceEventsAfterLocked(cursor int64) []Frame {
 }
 func (r *managedRun) sliceEventsAfterIntoLocked(cursor int64, dst []Frame) []Frame {
 	dst = dst[:0]
-	n := len(r.events)
+	n := r.eventCount
 	if n == 0 || cursor >= r.lastSeq {
 		return dst
 	}
@@ -106,15 +116,27 @@ func (r *managedRun) sliceEventsAfterIntoLocked(cursor int64, dst []Frame) []Fra
 		}
 		start = int(offset)
 	}
-	return append(dst, r.events[start:]...)
+	want := n - start
+	capN := len(r.events)
+	idx := r.eventHead + start
+	if idx >= capN {
+		idx -= capN
+	}
+	first := min(want, capN-idx)
+	dst = append(dst, r.events[idx:idx+first]...)
+	if rem := want - first; rem > 0 {
+		dst = append(dst, r.events[:rem]...)
+	}
+	return dst
 }
 
 type runChunkBatcher struct {
-	run   *managedRun
-	mu    sync.Mutex
-	kind  string
-	buf   strings.Builder
-	timer *time.Timer
+	run         *managedRun
+	mu          sync.Mutex
+	kind        string
+	buf         strings.Builder
+	timer       *time.Timer
+	timerActive bool
 }
 
 func newRunChunkBatcher(run *managedRun) *runChunkBatcher { return &runChunkBatcher{run: run} }
@@ -130,8 +152,13 @@ func (b *runChunkBatcher) append(kind, chunk string) {
 	b.buf.WriteString(chunk)
 	if b.buf.Len() >= runnerTextBatchBytes {
 		b.flushLocked()
-	} else if b.timer == nil {
-		b.timer = time.AfterFunc(runnerTextBatchDelay, b.Flush)
+	} else if !b.timerActive {
+		if b.timer == nil {
+			b.timer = time.AfterFunc(runnerTextBatchDelay, b.Flush)
+		} else {
+			b.timer.Reset(runnerTextBatchDelay)
+		}
+		b.timerActive = true
 	}
 	b.mu.Unlock()
 }
@@ -141,9 +168,9 @@ func (b *runChunkBatcher) Flush() {
 	b.mu.Unlock()
 }
 func (b *runChunkBatcher) flushLocked() {
-	if b.timer != nil {
+	if b.timerActive {
 		b.timer.Stop()
-		b.timer = nil
+		b.timerActive = false
 	}
 	if b.buf.Len() == 0 {
 		return

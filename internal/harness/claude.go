@@ -217,6 +217,12 @@ func decodeClaudeStreamDelta(line []byte) (claudeStreamDeltaFast, bool) {
 	if !bytes.Contains(line, claudeStreamEventToken) || !bytes.Contains(line, claudeContentBlockDeltaToken) {
 		return claudeStreamDeltaFast{}, false
 	}
+	if fast, handled := decodeClaudeStreamDeltaFast(line); handled {
+		if fast.Type != "stream_event" || fast.Event.Type != "content_block_delta" {
+			return claudeStreamDeltaFast{}, false
+		}
+		return fast, true
+	}
 	var fast claudeStreamDeltaFast
 	if json.Unmarshal(line, &fast) != nil {
 		return claudeStreamDeltaFast{}, false

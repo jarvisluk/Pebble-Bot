@@ -209,15 +209,31 @@ func deleteDocTx(ctx context.Context, tx *sql.Tx, docID string) error {
 	return nil
 }
 func frontmatterBodyStartLine(raw string) int {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	if !strings.HasPrefix(norm, "---\n") {
+	pos := 0
+	if strings.HasPrefix(raw, "---\n") {
+		pos = 4
+	} else if strings.HasPrefix(raw, "---\r\n") {
+		pos = 5
+	} else {
 		return 1
 	}
-	endIdx := strings.Index(norm[4:], "\n---\n")
-	if endIdx < 0 {
-		return 1
+	lineNo := 2
+	for pos < len(raw) {
+		nl := strings.IndexByte(raw[pos:], '\n')
+		if nl < 0 {
+			return 1
+		}
+		line := raw[pos : pos+nl]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if lineNo > 2 && line == "---" {
+			return lineNo + 1
+		}
+		pos += nl + 1
+		lineNo++
 	}
-	return 1 + strings.Count(norm[:4+endIdx+5], "\n")
+	return 1
 }
 func splitLongLine(line string, maxRunes int) []string {
 	runes := []rune(line)

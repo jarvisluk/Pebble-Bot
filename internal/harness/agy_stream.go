@@ -4,7 +4,6 @@ import (
 	"bot-hub/internal/config"
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -145,8 +144,26 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 				timing.applyTo(ctx, partial)
 				return partial, fmt.Errorf("agy failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
-			var evt agyEvent
-			if json.Unmarshal(line, &evt) != nil {
+			fastDelta, isFastDelta, evt, okDecode := decodeAgyEventLine(line)
+			if !okDecode {
+				continue
+			}
+			if isFastDelta {
+				zzIf(fastDelta.ConversationID != "", func() { partial.SessionID, p.sessionID = fastDelta.ConversationID, fastDelta.ConversationID })
+				zzIf(fastDelta.StepConversationID != "", func() { partial.SessionID, p.sessionID = fastDelta.StepConversationID, fastDelta.StepConversationID })
+				if fastDelta.TextDelta != "" {
+					timing.markFirstEvent()
+					stepID := ""
+					if fastDelta.StepIndex > 0 {
+						if fastDelta.StepIndex != lastStepIdx {
+							lastStepIdx = fastDelta.StepIndex
+							lastStepID = "step-" + strconv.Itoa(fastDelta.StepIndex)
+						}
+						stepID = lastStepID
+					}
+					zzIf(textTracker.appendChunk(stepID, fastDelta.TextDelta) && opts.OnTextBreak != nil, func() { opts.OnTextBreak() })
+					zzIf(opts.OnText != nil, func() { opts.OnText(fastDelta.TextDelta) })
+				}
 				continue
 			}
 			zzIf(evt.ConversationID != "", func() { partial.SessionID, p.sessionID = evt.ConversationID, evt.ConversationID })
