@@ -25,14 +25,25 @@ struct ChatComposerView: View {
     }
     private var effectiveSupportsSteer: Bool { supportsSteerOverride ?? (currentBot?.supportsSteer == true) }; private var effectiveQueuedItems: [QueuedItem] { queuedItemsOverride ?? (currentBot?.queuedItems ?? []) }; private var effectiveQueuedCount: Int { queuedCountOverride ?? (currentBot?.queued ?? effectiveQueuedItems.count) }; private var effectiveQueueHeld: Bool { queueHeldOverride ?? (currentBot?.queueHeld == true) }; private var defaultRunningSendMode: String { hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer" }
     private var isSlashDraft: Bool {
-        input.trimmingCharacters(in: .whitespaces).hasPrefix("/")
+        let u = input.utf8
+        for b in u {
+            if b == 0x20 || b == 0x09 { continue }
+            return b == 0x2F // '/'
+        }
+        return false
+    }
+    private var hasNonWhitespaceInput: Bool {
+        for b in input.utf8 {
+            if b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D { return true }
+        }
+        return false
     }
     private var effectiveRunningMode: String {
         if isSlashDraft { return "queue" }
         if commandModifierHeld { return defaultRunningSendMode == "steer" ? "queue" : "steer" }
         return defaultRunningSendMode
     }
-    private var showResume: Bool { !isBusy && effectiveQueueHeld && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty && (effectiveQueuedCount > 0 || !effectiveQueuedItems.isEmpty) }
+    private var showResume: Bool { !isBusy && effectiveQueueHeld && !hasNonWhitespaceInput && pendingAttachments.isEmpty && (effectiveQueuedCount > 0 || !effectiveQueuedItems.isEmpty) }
     private var currentBot: BotStatus? {
         hub.bot(for: botId)
     }
@@ -60,7 +71,7 @@ struct ChatComposerView: View {
     private var ringFillState: ContextFillState? {
         guard runtimeOverride == nil, currentBot != nil else { return nil }; return computeContextFillState(session: currentBot?.session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId))
     }
-    private var showStop: Bool { isBusy && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty }
+    private var showStop: Bool { isBusy && !hasNonWhitespaceInput && pendingAttachments.isEmpty }
     private var slashQuery: String? {
         guard !acDismissed, input.hasPrefix("/") else { return nil }; let rest = String(input.dropFirst())
         if rest.contains(where: { $0.isWhitespace }) { return nil }
@@ -86,7 +97,7 @@ struct ChatComposerView: View {
         activeMentionRange(slashQuery: slashQuery)
     }
     var body: some View {
-        let readyMediaIds = pendingAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasUploading = pendingAttachments.contains { $0.uploading }; let hasText = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasContent = hasText || !readyMediaIds.isEmpty; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
+        let readyMediaIds = pendingAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasUploading = pendingAttachments.contains { $0.uploading }; let hasText = hasNonWhitespaceInput; let hasContent = hasText || !readyMediaIds.isEmpty; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
         VStack(spacing: 8) {
             if showSlashAC || showMentionAC {
                 ScrollView {
@@ -218,7 +229,7 @@ struct ChatComposerView: View {
                 hub.setChatDraft("", for: key)
             } else {
                 draftSyncTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(150))
+                    try? await Task.sleep(for: .milliseconds(450))
                     guard !Task.isCancelled, hydratedDraftKey == key else { return }; draftSyncTask = nil
                     hub.setChatDraft(next, for: key)
                 }
@@ -283,7 +294,7 @@ struct ChatComposerView: View {
             ).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             .onTapGesture { focusRequestSeq += 1 }.onChange(of: input) { _, v in
                     acDismissed = false
-                    if v.count > 8000 { input = String(v.prefix(8000)) }
+                    if v.utf8.count > 8000 && v.count > 8000 { input = String(v.prefix(8000)) }
                     mentionTask?.cancel()
                     if let m = activeMentionRange {
                         let q = m.query

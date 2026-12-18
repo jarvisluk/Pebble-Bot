@@ -29,11 +29,8 @@ struct MarkdownText: View {
                 let useSegCache = !isStreaming || idx < lastSegIdx
                 switch seg {
                 case let .prose(proseBlocks):
-                    HubSelectableMarkdownProse(blocks: proseBlocks, baseColor: color, useInlineCache: useSegCache) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(proseBlocks.enumerated()), id: \.offset) { pIdx, b in block(b, isFirst: idx == 0 && pIdx == 0, useInlineCache: useSegCache || pIdx < proseBlocks.count - 1) }
-                        }
-                    }
+                    MarkdownProseSegmentView(blocks: proseBlocks, isFirstSegment: idx == 0, color: color, useInlineCache: useSegCache)
+                        .equatable()
                 case let .widget(b): block(b, isFirst: idx == 0, useInlineCache: useSegCache)
                 }
             }
@@ -47,7 +44,10 @@ struct MarkdownText: View {
             return .systemAction
         })
     }
-    @ViewBuilder private func block(_ b: Block, isFirst: Bool = true, useInlineCache: Bool) -> some View {
+    @ViewBuilder fileprivate func block(_ b: Block, isFirst: Bool = true, useInlineCache: Bool) -> some View {
+        Self.renderBlock(b, palette: p, dynamicTypeSize: dynamicTypeSize, color: color, isFirst: isFirst, useInlineCache: useInlineCache)
+    }
+    @ViewBuilder fileprivate static func renderBlock(_ b: Block, palette p: Palette, dynamicTypeSize: DynamicTypeSize, color: Color?, isFirst: Bool = true, useInlineCache: Bool) -> some View {
         let fg = color ?? p.text; let fgTag: UInt8 = color == nil ? 1 : 0
         switch b {
         case let .code(lang, body): CodeCard(lang: lang, code: body)
@@ -55,39 +55,68 @@ struct MarkdownText: View {
         case let .details(summary, isOpen, inner):
             DetailsBlockView(summary: summary, initiallyOpen: isOpen) {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(inner.enumerated()), id: \.offset) { subIdx, sub in AnyView(block(sub, isFirst: subIdx == 0, useInlineCache: useInlineCache)) }
+                    ForEach(Array(inner.enumerated()), id: \.offset) { subIdx, sub in AnyView(renderBlock(sub, palette: p, dynamicTypeSize: dynamicTypeSize, color: color, isFirst: subIdx == 0, useInlineCache: useInlineCache)) }
                 }
             }
         case let .heading(level, t):
             let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body
-            inline(t, baseColor: level >= 5 ? p.text2 : fg, colorTag: level >= 5 ? 2 : fgTag, useCache: useInlineCache).font(AppFont.font(role, weight: .bold)).foregroundStyle(level >= 5 ? p.text2 : fg).lineSpacing(2).padding(.top, isFirst ? 0 : 4)
+            renderInline(t, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: level >= 5 ? p.text2 : fg, colorTag: level >= 5 ? 2 : fgTag, useCache: useInlineCache).font(AppFont.font(role, weight: .bold)).foregroundStyle(level >= 5 ? p.text2 : fg).lineSpacing(2).padding(.top, isFirst ? 0 : 4)
         case .rule: Rectangle().fill(p.s3).frame(height: 1).padding(.vertical, 4)
         case let .quote(level, t):
             HStack(alignment: .top, spacing: 8) {
                 ForEach(0..<max(1, min(level, 4)), id: \.self) { _ in RoundedRectangle(cornerRadius: 2).fill(p.s3).frame(width: 3) }
-                inline(t, baseColor: p.text2, colorTag: 2, useCache: useInlineCache).font(AppFont.font(.body)).foregroundStyle(p.text2).lineSpacing(4)
+                renderInline(t, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: p.text2, colorTag: 2, useCache: useInlineCache).font(AppFont.font(.body)).foregroundStyle(p.text2).lineSpacing(4)
             }.fixedSize(horizontal: false, vertical: true)
-        case let .table(headers, aligns, rows): TableBlockView(headers: headers, aligns: aligns, rows: rows, inlineBuilder: { cellText, bold in inline(cellText, baseColor: fg, colorTag: fgTag, useCache: useInlineCache).font(AppFont.font(.secondary, weight: bold ? .semibold : .regular)).foregroundStyle(fg) })
+        case let .table(headers, aligns, rows): TableBlockView(headers: headers, aligns: aligns, rows: rows, inlineBuilder: { cellText, bold, rowIsStable in renderInline(cellText, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: fg, colorTag: fgTag, useCache: useInlineCache || rowIsStable).font(AppFont.font(.secondary, weight: bold ? .semibold : .regular)).foregroundStyle(fg) })
         case let .list(items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { itemIdx, item in
                     let groupBreak = itemIdx > 0 && item.indent < items[itemIdx - 1].indent
+                    let itemStable = useInlineCache || itemIdx < items.count - 1
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if item.task { Image(systemName: item.checked ? "checkmark.square.fill" : "square").font(AppFont.font(.secondary)).foregroundStyle(item.checked ? p.accent : p.mute) } else { Text(item.marker).foregroundStyle(p.mute).monospacedDigit() }
-                        inline(item.text, baseColor: item.task && item.checked ? p.text2 : fg, colorTag: item.task && item.checked ? 2 : fgTag, useCache: useInlineCache).foregroundStyle(item.task && item.checked ? p.text2 : fg).strikethrough(item.task && item.checked).lineSpacing(4)
+                        if item.task { Image(systemName: item.checked ? "checkmark.square.fill" : "square").font(AppFont.font(.secondary)).foregroundStyle(item.checked ? p.accent : p.mute).fixedSize(horizontal: true, vertical: false) } else { Text(item.marker).foregroundStyle(p.mute).monospacedDigit().fixedSize(horizontal: true, vertical: false) }
+                        renderInline(item.text, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: item.task && item.checked ? p.text2 : fg, colorTag: item.task && item.checked ? 2 : fgTag, useCache: itemStable).foregroundStyle(item.task && item.checked ? p.text2 : fg).strikethrough(item.task && item.checked).lineSpacing(4).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     }.font(AppFont.font(.body)).padding(.leading, CGFloat(item.indent) * 16).padding(.top, groupBreak ? 6 : 0)
                 }
             }
         case let .footnote(id, t):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("[\(id)]").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute)
-                inline(t, baseColor: p.text2, colorTag: 2, useCache: useInlineCache).font(AppFont.font(.caption)).foregroundStyle(p.text2)
+                renderInline(t, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: p.text2, colorTag: 2, useCache: useInlineCache).font(AppFont.font(.caption)).foregroundStyle(p.text2)
             }
         case let .image(alt, urlStr): MarkdownImageView(alt: alt, urlString: urlStr)
-        case let .para(t): inline(t, baseColor: fg, colorTag: fgTag, useCache: useInlineCache).font(AppFont.font(.body)).foregroundStyle(fg).lineSpacing(4)
+        case let .para(t): renderInline(t, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: fg, colorTag: fgTag, useCache: useInlineCache).font(AppFont.font(.body)).foregroundStyle(fg).lineSpacing(4)
         }
     }
     static func compileRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern, options: options) }
     static func firstRange(_ rx: NSRegularExpression, in s: String, anchored: Bool = false) -> Range<String.Index>? { let nsRange = NSRange(s.startIndex..., in: s); let opts: NSRegularExpression.MatchingOptions = anchored ? [.anchored] : []; guard let m = rx.firstMatch(in: s, options: opts, range: nsRange) else { return nil }; return Range(m.range, in: s) }
-    static func hasMatch(_ rx: NSRegularExpression, in s: String) -> Bool { firstRange(rx, in: s) != nil }; private func inline(_ s: String, baseColor: Color, colorTag: UInt8, useCache: Bool) -> Text { let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); return Text(Self.buildInlineAttributed(s, palette: p, baseColor: baseColor, mathBaseSize: mathSize, colorTag: colorTag, useCache: useCache)) }
+    static func hasMatch(_ rx: NSRegularExpression, in s: String) -> Bool { firstRange(rx, in: s) != nil }
+    private static func renderInline(_ s: String, palette p: Palette, dynamicTypeSize: DynamicTypeSize, baseColor: Color, colorTag: UInt8, useCache: Bool) -> Text {
+        let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize)
+        return Text(Self.buildInlineAttributed(s, palette: p, baseColor: baseColor, mathBaseSize: mathSize, colorTag: colorTag, useCache: useCache))
+    }
+}
+
+private struct MarkdownProseSegmentView: View, Equatable {
+    @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var blocks: [MarkdownText.Block]
+    var isFirstSegment: Bool
+    var color: Color?
+    var useInlineCache: Bool
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.useInlineCache && rhs.useInlineCache &&
+            lhs.isFirstSegment == rhs.isFirstSegment &&
+            lhs.color == rhs.color &&
+            lhs.blocks == rhs.blocks
+    }
+    var body: some View {
+        HubSelectableMarkdownProse(blocks: blocks, baseColor: color, useInlineCache: useInlineCache) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { pIdx, b in
+                    MarkdownText.renderBlock(b, palette: p, dynamicTypeSize: dynamicTypeSize, color: color, isFirst: isFirstSegment && pIdx == 0, useInlineCache: useInlineCache || pIdx < blocks.count - 1)
+                }
+            }
+        }
+    }
 }

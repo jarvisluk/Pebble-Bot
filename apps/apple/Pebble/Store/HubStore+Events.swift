@@ -246,7 +246,7 @@ extension HubStore {
     }
     private func scheduleTurnChunkFlush() {
         guard turnChunkFlushTask == nil else { return }
-        let trailingWindow: TimeInterval = 0.008
+        let trailingWindow: TimeInterval = 0.045
         let now = Date().timeIntervalSinceReferenceDate
         let elapsed = now - lastTurnChunkFlushAt
         if elapsed >= trailingWindow {
@@ -267,14 +267,14 @@ extension HubStore {
                 cur.text = fastBoundedAppend(cur.text ?? "", chunk: chunk, maxChars: maxLiveChars)
             }
             let fallbackInterim = !hasInterim && !chunk.isEmpty
-                ? (cur.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                ? fastTrimWhitespace(cur.text ?? "")
                 : interimText
             let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind; mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: fallbackKind, interimText: fallbackInterim, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
             setLiveTurn(bid, cur)
         } else {
             if let old = liveTurns[bid] { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId)) }; let trimmedChunk = chunk.utf8.count <= maxLiveChars ? chunk : (chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk)
             let effectiveInterim = (interimText ?? "").isEmpty
-                ? trimmedChunk.trimmingCharacters(in: .whitespacesAndNewlines)
+                ? fastTrimWhitespace(trimmedChunk)
                 : (interimText ?? "")
             let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind; setLiveTurn(bid, LiveTurn(turnId: turnId, sessionId: sessionId, turn: turnNum, startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000), steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: trimmedChunk.isEmpty ? nil : trimmedChunk, segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1), interimKind: effectiveKind, interimText: effectiveInterim.isEmpty ? nil : effectiveInterim, interimOrder: interimOrder, segments: segments, plan: nil))
         }

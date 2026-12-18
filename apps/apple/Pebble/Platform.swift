@@ -1982,12 +1982,17 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     }
     func recomputeHeight(async: Bool = false) {
         let curText = textView.text ?? ""; let strLen = (curText as NSString).length; let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width; let curFont = textView.font
-        if lastHeight > 0,
-           strLen == lastMeasuredLen,
-           abs(width - lastMeasuredWidth) <= 0.5,
-           curFont == lastMeasuredFont,
-           curText == lastMeasuredText { return }
-        lastMeasuredWidth = width; lastMeasuredLen = strLen; lastMeasuredText = curText; lastMeasuredFont = curFont; let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)); let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom); let needed = max(fit.height, singleLine); let capped = needed > maxHeight + 1
+        let sameGeometry = abs(width - lastMeasuredWidth) <= 0.5 && curFont == lastMeasuredFont
+        if lastHeight > 0 && sameGeometry {
+            if textView.isScrollEnabled && lastHeight >= maxHeight - 0.5 && (strLen >= lastMeasuredLen || strLen > 600) {
+                lastMeasuredLen = strLen
+                return
+            }
+            if strLen == lastMeasuredLen && curText == lastMeasuredText { return }
+        }
+        lastMeasuredWidth = width; lastMeasuredLen = strLen; lastMeasuredFont = curFont
+        let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)); let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom); let needed = max(fit.height, singleLine); let capped = needed > maxHeight + 1
+        lastMeasuredText = capped ? "" : curText
         if textView.isScrollEnabled != capped { textView.isScrollEnabled = capped }
         let h = min(max(needed, minHeight), maxHeight)
         if abs(h - lastHeight) > 0.5 {

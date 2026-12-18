@@ -121,7 +121,20 @@ struct HubSheetScaffold<Content: View>: View {
     }
 }
 @MainActor final class HubChatScrollController {
-    var isPinnedToBottom = true; var hasUserScrolledAway = false; var isUserScrolling = false; var isJumpingToLatest = false; var didInitialScroll = false; var suppressAwayUntil = Date.distantPast; var syncBaselineIds: Set<String> = []; var scrollBottomTask: Task<Void, Never>? = nil; var jumpSettleTask: Task<Void, Never>? = nil; var searchScrollTask: Task<Void, Never>? = nil; var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil; func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool = false) { onScrollEdge?(edge, animated, force) }; func cancelAutoScroll() { scrollBottomTask?.cancel(); scrollBottomTask = nil }; func cancelJumpToLatest() { jumpSettleTask?.cancel(); jumpSettleTask = nil; isJumpingToLatest = false }; func cancelAllTasks() { cancelAutoScroll(); searchScrollTask?.cancel(); searchScrollTask = nil; cancelJumpToLatest() }
+    var isPinnedToBottom = true; var hasUserScrolledAway = false; var isUserScrolling = false; var isJumpingToLatest = false; var didInitialScroll = false; var suppressAwayUntil = Date.distantPast; var syncBaselineIds: Set<String> = []; var scrollBottomTask: Task<Void, Never>? = nil; var jumpSettleTask: Task<Void, Never>? = nil; var searchScrollTask: Task<Void, Never>? = nil; var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil
+    private var lastBottomScrollAt: TimeInterval = 0
+    private var lastBottomScrollAnimated = false
+    func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool = false) {
+        if edge == .bottom && !force {
+            let now = Date().timeIntervalSinceReferenceDate
+            if now - lastBottomScrollAt < 0.045 && (!animated || lastBottomScrollAnimated) { return }
+            lastBottomScrollAt = now; lastBottomScrollAnimated = animated
+        } else if edge == .bottom {
+            lastBottomScrollAt = Date().timeIntervalSinceReferenceDate; lastBottomScrollAnimated = animated
+        }
+        onScrollEdge?(edge, animated, force)
+    }
+    func cancelAutoScroll() { scrollBottomTask?.cancel(); scrollBottomTask = nil }; func cancelJumpToLatest() { jumpSettleTask?.cancel(); jumpSettleTask = nil; isJumpingToLatest = false }; func cancelAllTasks() { cancelAutoScroll(); searchScrollTask?.cancel(); searchScrollTask = nil; cancelJumpToLatest() }
 }
 private struct HubChatScrollMetrics: Equatable { let isNearBottom: Bool; let isCloseToBottom: Bool; let isNearTop: Bool; let isScrollable: Bool; let scrollZone: ChatSearchLogic.ScrollZone; let contentHeightBucket: Int; let containerWidthBucket: Int; let viewportHeightBucket: Int; let bottomInsetBucket: Int; let offsetBucket: Int; let needsBottomSnap: Bool }
 private final class HubScrollObserverState { var userScrolling = false; var lastReportedPin: Bool? = nil; var contentHeight: Double = 0; var normalizedY: Double = 0; var inAction = false }
@@ -153,7 +166,7 @@ private struct HubChatScrollObserverModifier: ViewModifier {
                     let bottomInsetBucket = safeScrollBucket(bottomInset, step: 4.0)
                     let offsetBucket = safeScrollBucket(offsetY, step: 4.0)
                     let zone = ChatSearchLogic.scrollZone(distance: dist, viewport: containerH)
-                    return HubChatScrollMetrics(isNearBottom: dist <= 96, isCloseToBottom: dist <= 40, isNearTop: normalizedY <= ChatTimelineWindow.nearTopThreshold, isScrollable: containerH > 0 && contentH > containerH + 100, scrollZone: zone, contentHeightBucket: heightBucket, containerWidthBucket: widthBucket, viewportHeightBucket: viewportHeightBucket, bottomInsetBucket: bottomInsetBucket, offsetBucket: offsetBucket, needsBottomSnap: containerH > 0 && contentH > 0 && dist > 4)
+                    return HubChatScrollMetrics(isNearBottom: dist <= 96, isCloseToBottom: dist <= 40, isNearTop: normalizedY <= ChatTimelineWindow.nearTopThreshold, isScrollable: containerH > 0 && contentH > containerH + 100, scrollZone: zone, contentHeightBucket: heightBucket, containerWidthBucket: widthBucket, viewportHeightBucket: viewportHeightBucket, bottomInsetBucket: bottomInsetBucket, offsetBucket: offsetBucket, needsBottomSnap: containerH > 0 && contentH > containerH + 1 && dist > 4)
                 } action: { oldVal, newVal in
                     guard !obs.inAction, newVal.viewportHeightBucket > 0, newVal.contentHeightBucket > 0 else { return }
                     obs.inAction = true; defer { obs.inAction = false }
@@ -173,20 +186,22 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
     private func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool) {
         guard !geoBox.isApplyingScroll else { return }
         if !force, controller?.isUserScrolling == true { return }
-        if edge == .bottom, geoBox.hasContainer, !ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: geoBox.distanceToBottom, force: force) { return }
-        let safeY = geoBox.targetY.isFinite ? max(0, geoBox.targetY) : 0
+        if edge == .bottom, geoBox.hasContainer {
+            if geoBox.contentHeight <= geoBox.containerHeight + 1 { return }
+            if !ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: geoBox.distanceToBottom, force: force) { return }
+        }
         geoBox.isApplyingScroll = true
         defer { geoBox.isApplyingScroll = false }
         let perform = {
             if edge == .top {
-                scrollPosition.scrollTo(point: .zero)
+                scrollPosition.scrollTo(edge: .top)
             } else if geoBox.hasContainer {
-                scrollPosition.scrollTo(point: CGPoint(x: 0, y: safeY))
+                scrollPosition.scrollTo(edge: .bottom)
             } else {
                 fallbackProxy.scrollTo(bottomId, anchor: .bottom)
             }
         }
-        if !animated || reduceMotion { perform() } else { withAnimation(.smooth(duration: 0.34)) { perform() } }
+        if !animated || reduceMotion { perform() } else { withAnimation(.smooth(duration: 0.28)) { perform() } }
     }
     private func applyPrependIfReady(contentHeight: Double) {
         guard !geoBox.isApplyingScroll, contentHeight.isFinite, let anchor = prependAnchor, anchor.seq != geoBox.appliedPrependSeq, contentHeight > anchor.prevContentHeight + 1.0 else { return }

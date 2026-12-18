@@ -290,7 +290,7 @@ struct ChatView: View {
     private var titleView: some View {
         let av = headerAvatarState
         return HStack(spacing: 6) {
-            BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
+            BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy && !hasLiveTurnSection, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
             Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
             if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
         }.dynamicTypeSize(...DynamicTypeSize.xLarge).hubNavPrincipalPill()
@@ -409,7 +409,7 @@ struct ChatView: View {
                     }
         }
         return ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 6) { stackContent }
+            LazyVStack(alignment: .leading, spacing: 6) { stackContent }
                 .environment(\.runCodeBlock, runCodeAction)
                 .hubSplitThreadMotion()
             .padding(.horizontal, hPad)
@@ -507,13 +507,13 @@ struct ChatView: View {
                 } else {
                     snapToLatestAfterSync()
                 }
-            }.onChange(of: list.last?.body) { _, _ in requestScrollToBottom(animated: false, force: false) }
+            }.onChange(of: list.last.map { "\($0.id):\($0.body.utf8.count)" }) { _, _ in requestScrollToBottom(animated: false, force: false) }
     }
     private func applyLiveScrollObservers<V: View>(to view: V) -> some View {
         view
             .onChange(of: pendingPromptCount) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: bot?.isBusy) { _, _ in requestScrollToBottom(animated: false, force: false) }.onChange(of: bot?.isCompacting) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: bot?.queuedItems) { _, _ in requestScrollToBottom(animated: true, force: false) }
             .background {
-                ChatLiveTurnObserver(botId: botId) { oldLive, nextLive in handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive) }
+                ChatLiveTurnObserver(botId: botId) { requestScrollToBottom(animated: false, force: false) }
             }.onChange(of: botId) { _, _ in
                 scrollCtl.cancelAllTasks()
                 scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
@@ -536,6 +536,7 @@ struct ChatView: View {
                 if flashEntryId == row.entry.id { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.sel).padding(.horizontal, -8).padding(.vertical, -3).opacity(flashVisible ? 1 : 0).allowsHitTesting(false) }
             }
         }
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
     }
     private var stageTaskIds: Set<String> {
         var ids: Set<String> = []
@@ -590,21 +591,6 @@ struct ChatView: View {
                 guard !Task.isCancelled, ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: force) else { return }
                 emitScrollEdge(.bottom, animated: false, force: force)
             }
-        }
-    }
-    private func handleLiveTurnChange(oldLive: LiveTurn?, nextLive: LiveTurn?) {
-        guard let nextLive else {
-            if oldLive != nil { requestScrollToBottom(animated: false, force: false) }
-            return
-        }
-        if oldLive?.turnId != nextLive.turnId ||
-            oldLive?.segmentSeq != nextLive.segmentSeq ||
-            oldLive?.segments?.count != nextLive.segments?.count ||
-            oldLive?.steps?.count != nextLive.steps?.count ||
-            oldLive?.text != nextLive.text ||
-            oldLive?.interimText != nextLive.interimText ||
-            oldLive?.plan != nextLive.plan {
-            requestScrollToBottom(animated: false, force: false)
         }
     }
     private func performInitialBottomScroll() {
@@ -829,11 +815,11 @@ struct ChatView: View {
     }
 }
 private struct ChatLiveTurnObserver: View {
-    @Environment(HubStore.self) private var hub; var botId: String; var onChange: (LiveTurn?, LiveTurn?) -> Void
+    @Environment(HubStore.self) private var hub; var botId: String; var onRevisionChange: () -> Void
     var body: some View {
         let ch = hub.botLiveChannel(botId)
         Color.clear
-            .frame(width: 0, height: 0).allowsHitTesting(false).onChange(of: ch.liveTurn) { oldLive, nextLive in onChange(oldLive, nextLive) }
+            .frame(width: 0, height: 0).allowsHitTesting(false).onChange(of: ch.revision) { _, _ in onRevisionChange() }
     }
 }
 extension ChatMessage: ChatSearchMessage {}

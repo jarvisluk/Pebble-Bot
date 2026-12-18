@@ -70,7 +70,7 @@ struct BotAvatar: View {
         let blob = Color(hex: botColorHex(id, index, custom: color)); let seed = resolvePebbleSeed(id: id, avatar: avatar); let params = pebbleParams(seed); let moving = busy || mood != nil || subBotBusyCount > 0; let visible = windowVisible && !desktopStageOccluded; let animating = visible && ((pressActive && !reduceMotion) || (moving && !reduceMotion))
         Group {
             if animating {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: false)) { timeline in
                     let t = reduceMotion ? 0.0 : max(0.0, timeline.date.timeIntervalSince(startTime)); let fx = pressEffect(at: timeline.date.timeIntervalSinceReferenceDate)
                     Canvas { ctx, sz in
                         drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: t, busy: busy, fx: fx, subBot: subBot, mood: mood)

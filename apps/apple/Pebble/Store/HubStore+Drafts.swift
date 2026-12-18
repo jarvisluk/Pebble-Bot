@@ -1,6 +1,6 @@
 import Foundation; import SwiftUI
 extension HubStore {
-    private static let draftStoragePrefix = "pebble.chatDrafts.v1."; private static let maxPersistedDrafts = 100; static func botDraftKey(_ botId: String) -> String { let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "bot:\(trimmed)" }; static func taskDraftKey(_ taskId: String) -> String { let trimmed = taskId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "task:\(trimmed)" }; static func rippleDraftKey(_ rippleId: String) -> String { let trimmed = rippleId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "ripple:\(trimmed)" }
+    private static let draftStoragePrefix = "pebble.chatDrafts.v1."; nonisolated private static let maxPersistedDrafts = 100; static func botDraftKey(_ botId: String) -> String { let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "bot:\(trimmed)" }; static func taskDraftKey(_ taskId: String) -> String { let trimmed = taskId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "task:\(trimmed)" }; static func rippleDraftKey(_ rippleId: String) -> String { let trimmed = rippleId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "ripple:\(trimmed)" }
     private var activeDraftScope: String {
         if let sid = activeServerId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty { return sid }; let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines); return url.isEmpty ? "default" : url
     }
@@ -48,10 +48,13 @@ extension HubStore {
     private func scheduleChatDraftPersist() {
         guard !ephemeralPrefs else { return }; let storageKey = draftStorageKey; let snapshot = chatDrafts; chatDraftPersistTask?.cancel()
         chatDraftPersistTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 150_000_000); guard !Task.isCancelled else { return }; Self.writeDraftSnapshot(snapshot, forKey: storageKey)
+            try? await Task.sleep(nanoseconds: 600_000_000); guard !Task.isCancelled else { return }
+            await Task.detached(priority: .utility) {
+                Self.writeDraftSnapshot(snapshot, forKey: storageKey)
+            }.value
         }
     }
-    static func writeDraftSnapshot(_ snapshot: [String: String], forKey storageKey: String) {
+    nonisolated static func writeDraftSnapshot(_ snapshot: [String: String], forKey storageKey: String) {
         let filtered = snapshot.filter { !$0.key.isEmpty && !$0.value.isEmpty }; if filtered.isEmpty { UserDefaults.standard.removeObject(forKey: storageKey); return }; let capped: [String: String]
         if filtered.count > maxPersistedDrafts {
             let keys = filtered.keys.sorted().suffix(maxPersistedDrafts)

@@ -20,7 +20,7 @@ struct DetailsBlockView<Content: View>: View {
     }
 }
 struct TableBlockView<Cell: View>: View {
-    @Environment(\.palette) private var p; var headers: [String]; var aligns: [MarkdownText.TableAlign]; var rows: [[String]]; var inlineBuilder: (String, Bool) -> Cell
+    @Environment(\.palette) private var p; var headers: [String]; var aligns: [MarkdownText.TableAlign]; var rows: [[String]]; var inlineBuilder: (String, Bool, Bool) -> Cell
     var body: some View {
         let colCount = max(headers.count, aligns.count)
         ScrollView(.horizontal, showsIndicators: false) {
@@ -28,7 +28,7 @@ struct TableBlockView<Cell: View>: View {
                 GridRow {
                     ForEach(0..<colCount, id: \.self) { col in
                         let align = col < aligns.count ? aligns[col] : .left
-                        inlineBuilder(col < headers.count ? headers[col] : "", true).multilineTextAlignment(align.swiftUI).frame(maxWidth: 240, alignment: align.frameAlign).padding(.horizontal, 10).padding(.vertical, 7).background(p.s1)
+                        inlineBuilder(col < headers.count ? headers[col] : "", true, true).multilineTextAlignment(align.swiftUI).frame(maxWidth: 240, alignment: align.frameAlign).padding(.horizontal, 10).padding(.vertical, 7).background(p.s1)
                             .overlay(alignment: .trailing) {
                                 if col < colCount - 1 { Rectangle().fill(p.s2).frame(width: 0.5) }
                             }
@@ -36,10 +36,11 @@ struct TableBlockView<Cell: View>: View {
                 }
                 Rectangle().fill(p.s2).frame(height: 0.5)
                 ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                    let rowStable = rIdx < rows.count - 1
                     GridRow {
                         ForEach(0..<colCount, id: \.self) { col in
                             let align = col < aligns.count ? aligns[col] : .left
-                            inlineBuilder(col < row.count ? row[col] : "", false).multilineTextAlignment(align.swiftUI).frame(maxWidth: 240, alignment: align.frameAlign).padding(.horizontal, 10).padding(.vertical, 7)
+                            inlineBuilder(col < row.count ? row[col] : "", false, rowStable).multilineTextAlignment(align.swiftUI).frame(maxWidth: 240, alignment: align.frameAlign).padding(.horizontal, 10).padding(.vertical, 7)
                                 .overlay(alignment: .trailing) {
                                     if col < colCount - 1 { Rectangle().fill(p.s2).frame(width: 0.5) }
                                 }
@@ -48,7 +49,7 @@ struct TableBlockView<Cell: View>: View {
                     if rIdx < rows.count - 1 { Rectangle().fill(p.s2).frame(height: 0.5) }
                 }
             }.overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 0.5)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
+        }.fixedSize(horizontal: false, vertical: true)
     }
 }
 struct MarkdownImageView: View {
@@ -159,7 +160,7 @@ struct CodeCard: View {
                 .buttonStyle(.plain)
                 .padding(.vertical, platformIsTouch ? -8 : -4).sensoryFeedback(.success, trigger: copyFeedbackSeq)
             }.padding(.horizontal, 12).padding(.top, 8)
-            ScrollView(.horizontal, showsIndicators: false) { Text(code).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).padding(12) }
+            ScrollView(.horizontal, showsIndicators: false) { Text(code).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).padding(12) }.fixedSize(horizontal: false, vertical: true)
         }.background(p.s2.opacity(p.dark ? 0.6 : 0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

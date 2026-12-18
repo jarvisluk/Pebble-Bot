@@ -148,6 +148,22 @@ extension MarkdownText {
         }
         return s[start..<stop]
     }
+    @inline(__always)
+    private static func isTopLevelBulletStart(_ buf: UnsafeBufferPointer<UInt8>, at pos: Int, end nl: Int) -> Bool {
+        guard pos + 1 < nl else { return false }
+        let b0 = buf[pos]
+        if (b0 == 0x2D || b0 == 0x2A || b0 == 0x2B) && (buf[pos + 1] == 0x20 || buf[pos + 1] == 0x09) {
+            return true
+        }
+        if b0 >= 0x30 && b0 <= 0x39 {
+            var k = pos + 1
+            while k < nl && buf[k] >= 0x30 && buf[k] <= 0x39 && k - pos < 4 { k &+= 1 }
+            if k + 1 < nl && (buf[k] == 0x2E || buf[k] == 0x29) && (buf[k + 1] == 0x20 || buf[k + 1] == 0x09) {
+                return true
+            }
+        }
+        return false
+    }
     internal static func findSafeStreamingSplitIndex(in normalized: String, from start: String.Index) -> String.Index {
         let utf8 = normalized.utf8
         let startOffset = utf8.distance(from: utf8.startIndex, to: start)
@@ -160,6 +176,7 @@ extension MarkdownText {
             var fenceLen = 0
             var inMath = false
             var inDetails = false
+            var listItemRun = 0
             while pos < total {
                 guard let hit = memchr(base.advanced(by: pos), 0x0A, total - pos) else { break }
                 let nl = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
@@ -167,11 +184,24 @@ extension MarkdownText {
                 var ls = pos
                 while ls < nl && (buf[ls] == 0x20 || buf[ls] == 0x09) { ls &+= 1 }
                 if ls == nl {
+                    listItemRun = 0
                     if fenceLen == 0 && !inMath && !inDetails {
                         safeSplit = nextPos
                     }
                     pos = nextPos
                     continue
+                }
+                if fenceLen == 0 && !inMath && !inDetails {
+                    if ls == pos && isTopLevelBulletStart(buf, at: pos, end: nl) {
+                        if listItemRun >= 6 {
+                            safeSplit = pos
+                            listItemRun = 1
+                        } else {
+                            listItemRun &+= 1
+                        }
+                    } else if ls == pos {
+                        listItemRun = 0
+                    }
                 }
                 let firstByte = buf[ls]
                 if fenceLen == 0 && !inMath && !inDetails && firstByte < 0x80 && firstByte != 0x60 && firstByte != 0x7E && firstByte != 0x24 && firstByte != 0x3C {

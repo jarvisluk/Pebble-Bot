@@ -55,7 +55,7 @@ struct ChatBubbleRowLayout: Layout {
         let childSize: CGSize
         if abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 { childSize = cache.lastSingleSize } else { childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil)); cache.lastSingleCappedWidth = cappedW; cache.lastSingleSize = childSize }
         let w = min(childSize.width, cappedW); let x: CGFloat = alignment == .trailing ? bounds.maxX - w : bounds.minX
-        first.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: w, height: childSize.height))
+        first.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: w, height: nil))
     }
 }
 private struct ChatBubbleSurface<Content: View>: View {
@@ -65,8 +65,10 @@ private struct ChatBubbleSurface<Content: View>: View {
 
     var body: some View {
         ChatBubbleRowLayout(alignment: alignment, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: alignment == .trailing), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
-            content().padding(.horizontal, hPad).padding(.vertical, vPad)
+            content()
+                .padding(.horizontal, hPad)
+                .padding(.vertical, vPad)
+                .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill))
         }
     }
 }
