@@ -37,32 +37,34 @@ fun encodeURIComponent(s: String): String {
             sb.append('%').append(HEX_UPPER[b ushr 4]).append(HEX_UPPER[b and 0x0F])
             i += 1
         } else {
-            val cp = Character.codePointAt(s, i)
-            val charCount = Character.charCount(cp)
-            when {
-                cp <= 0x7FF -> {
-                    appendPercentByte(sb, 0xC0 or (cp ushr 6))
-                    appendPercentByte(sb, 0x80 or (cp and 0x3F))
-                }
-                cp in 0xD800..0xDFFF -> {
-                    appendPercentByte(sb, 0x3F)
-                }
-                cp <= 0xFFFF -> {
-                    appendPercentByte(sb, 0xE0 or (cp ushr 12))
-                    appendPercentByte(sb, 0x80 or ((cp ushr 6) and 0x3F))
-                    appendPercentByte(sb, 0x80 or (cp and 0x3F))
-                }
-                else -> {
-                    appendPercentByte(sb, 0xF0 or (cp ushr 18))
-                    appendPercentByte(sb, 0x80 or ((cp ushr 12) and 0x3F))
-                    appendPercentByte(sb, 0x80 or ((cp ushr 6) and 0x3F))
-                    appendPercentByte(sb, 0x80 or (cp and 0x3F))
-                }
-            }
-            i += charCount
+            i += appendNonAsciiPercentEncoded(sb, s, i)
         }
     }
     return sb.toString()
+}
+private fun appendNonAsciiPercentEncoded(sb: StringBuilder, s: String, i: Int): Int {
+    val cp = Character.codePointAt(s, i)
+    when {
+        cp <= 0x7FF -> {
+            appendPercentByte(sb, 0xC0 or (cp ushr 6))
+            appendPercentByte(sb, 0x80 or (cp and 0x3F))
+        }
+        cp in 0xD800..0xDFFF -> {
+            appendPercentByte(sb, 0x3F)
+        }
+        cp <= 0xFFFF -> {
+            appendPercentByte(sb, 0xE0 or (cp ushr 12))
+            appendPercentByte(sb, 0x80 or ((cp ushr 6) and 0x3F))
+            appendPercentByte(sb, 0x80 or (cp and 0x3F))
+        }
+        else -> {
+            appendPercentByte(sb, 0xF0 or (cp ushr 18))
+            appendPercentByte(sb, 0x80 or ((cp ushr 12) and 0x3F))
+            appendPercentByte(sb, 0x80 or ((cp ushr 6) and 0x3F))
+            appendPercentByte(sb, 0x80 or (cp and 0x3F))
+        }
+    }
+    return Character.charCount(cp)
 }
 private fun appendPercentByte(sb: StringBuilder, b: Int) {
     sb.append('%').append(HEX_UPPER[(b ushr 4) and 0x0F]).append(HEX_UPPER[b and 0x0F])

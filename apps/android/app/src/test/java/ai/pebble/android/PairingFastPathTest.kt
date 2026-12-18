@@ -240,6 +240,8 @@ class PairingFastPathTest {
 
     @Test
     fun outerCancellationCancelsAllInFlightCandidates() = runBlocking {
+        val cand1Started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val cand2Started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val cand1Cancelled = AtomicBoolean(false)
         val cand2Cancelled = AtomicBoolean(false)
         val job = launch {
@@ -247,6 +249,7 @@ class PairingFastPathTest {
                 candidates = listOf(
                     RaceCandidate(id = "c1", isLanLocal = true) {
                         try {
+                            cand1Started.complete(Unit)
                             delay(10_000L)
                             "1"
                         } catch (ce: CancellationException) {
@@ -256,6 +259,7 @@ class PairingFastPathTest {
                     },
                     RaceCandidate(id = "c2", isLanLocal = false) {
                         try {
+                            cand2Started.complete(Unit)
                             delay(10_000L)
                             "2"
                         } catch (ce: CancellationException) {
@@ -267,7 +271,8 @@ class PairingFastPathTest {
                 staggerMs = 10L,
             )
         }
-        delay(60L)
+        cand1Started.await()
+        cand2Started.await()
         job.cancel()
         job.join()
         assertTrue(cand1Cancelled.get())
