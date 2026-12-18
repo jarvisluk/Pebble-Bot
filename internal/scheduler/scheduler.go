@@ -1166,7 +1166,7 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 }
 func isMeshPeerTarget(raw string) bool {
 	clean, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(raw))
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(clean)), "mesh://")
+	return tunnel.IsMeshURL(clean)
 }
 func hasOnlyMeshTargets(targets []string) bool {
 	if len(targets) == 0 {
@@ -1366,7 +1366,7 @@ func probeHealthzWithMesh(ctx context.Context, peerURL string, tsDial func(conte
 	cleanLink = strings.TrimSpace(cleanLink)
 	lower, cli, healthURL := strings.ToLower(cleanLink), &http.Client{Timeout: 3 * time.Second}, strings.TrimRight(cleanLink, "/")+"/healthz"
 	switch {
-	case strings.HasPrefix(lower, "mesh://"):
+	case tunnel.IsMeshURL(cleanLink):
 		if meshNode == nil {
 			return false
 		}

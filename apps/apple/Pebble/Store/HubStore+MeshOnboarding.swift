@@ -60,7 +60,7 @@ extension LANDiscoveredPeer {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pid.isEmpty, !h.isEmpty, port > 0 else { return urlString }
         let formattedHost = (h.contains(":") && !h.hasPrefix("[")) ? "[\(h)]" : h
-        return "mesh://\(pid)@\(formattedHost):\(port)"
+        return "\(PebbleMeshURL.canonicalPrefix)\(pid)@\(formattedHost):\(port)"
     }
 
     var multiAddrMeshLink: String {
@@ -76,10 +76,10 @@ extension LANDiscoveredPeer {
             let entry = "\(fmtHost):\(ap)"
             if !addrs.contains(entry) { addrs.append(entry) }
         }
-        if addrs.count == 1 { return "mesh://\(pid)@\(addrs[0])" }
+        if addrs.count == 1 { return "\(PebbleMeshURL.canonicalPrefix)\(pid)@\(addrs[0])" }
         let extras = addrs.dropFirst().joined(separator: ",")
         let enc = extras.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? extras
-        return "mesh://\(pid)@\(addrs[0])?a=\(enc)"
+        return "\(PebbleMeshURL.canonicalPrefix)\(pid)@\(addrs[0])?a=\(enc)"
     }
 }
 
@@ -304,8 +304,8 @@ extension HubStore {
             "targetMeshName": resolvedMeshName,
             "targetInviteUri": invite.uri,
         ]
-        let activeAddrLower = (activeServer?.address ?? "").lowercased()
-        let needsTunnelRestore = activeAddrLower.hasPrefix("mesh://") || activeAddrLower.hasPrefix("tailcat://")
+        let activeAddr = activeServer?.address ?? ""
+        let needsTunnelRestore = PebbleMeshURL.isAnyMesh(activeAddr) || PebbleMeshURL.isTailcat(activeAddr)
         defer {
             if needsTunnelRestore {
                 Task { @MainActor [weak self] in await self?.reconnect() }
@@ -476,7 +476,7 @@ extension HubStore {
                 servers[idx].fallbackHosts = fallbacks
                 persistServers()
             }
-            let meshLinks = allLinks.filter { $0.lowercased().hasPrefix("mesh://") }
+            let meshLinks = allLinks.filter { PebbleMeshURL.isAnyMesh($0) }
             if !meshLinks.isEmpty {
                 saveMeshEntryHints(meshLinks, fallbackDirect: primaryAddress, for: servers[idx])
             }

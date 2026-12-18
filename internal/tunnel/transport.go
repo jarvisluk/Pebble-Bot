@@ -67,19 +67,20 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 	}
 	cleanLink, tok := ExtractTokenFromLink(trimmed)
 	cleanLink = strings.TrimSpace(cleanLink)
-	u, err := url.Parse(cleanLink)
-	if err != nil || u.Scheme == "" {
-		return nil, fmt.Errorf("invalid link %q", raw)
-	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	switch scheme {
-	case "mesh":
+	if mesh.IsMeshURL(cleanLink) {
 		cleanTrim := strings.TrimRight(cleanLink, "/")
 		parsed, merr := mesh.ParseMeshEndpoints(cleanTrim)
 		if merr != nil {
 			return nil, merr
 		}
 		return &ParsedLink{Scheme: "mesh", CleanLink: cleanTrim, Token: tok, MeshPeerID: parsed.Peer, Addr: parsed.PrimaryAddr, Relay: parsed.Relay, TailcatAddr: parsed.TailcatAddr, Endpoints: parsed.Endpoints}, nil
+	}
+	u, err := url.Parse(cleanLink)
+	if err != nil || u.Scheme == "" {
+		return nil, fmt.Errorf("invalid link %q", raw)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
 	case "tailcat":
 		addr, port, terr := ParseLink(cleanLink)
 		if terr != nil {

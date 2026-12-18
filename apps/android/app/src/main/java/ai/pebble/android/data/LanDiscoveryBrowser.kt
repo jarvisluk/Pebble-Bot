@@ -123,7 +123,7 @@ private fun mergeLanPeer(existing: LANDiscoveredPeer, incoming: LANDiscoveredPee
     }
     val bestPort = if (existing.meshPort > 0) existing.meshPort else incoming.meshPort
     val bestLink = if (mergedAddrs.isNotEmpty() && isValidFullPeerId(bestPeerId)) {
-        "mesh://${bestPeerId.lowercase()}@${mergedAddrs.first()}"
+        "$CANONICAL_MESH_URL_PREFIX${bestPeerId.lowercase()}@${mergedAddrs.first()}"
     } else {
         existing.meshLink.ifBlank { incoming.meshLink }
     }
@@ -166,7 +166,7 @@ internal fun deduplicateLanPeers(peers: List<LANDiscoveredPeer>): List<LANDiscov
     for (peer in peers) {
         val pid = peer.peerId.trim().lowercase()
         if (!isValidFullPeerId(pid) || peer.addrs.isEmpty() || peer.meshPort <= 0) continue
-        if (!peer.meshLink.trim().startsWith("mesh://")) continue
+        if (!startsWithMeshScheme(peer.meshLink)) continue
         var matchIdx = byPeerId[pid]
         if (matchIdx == null) {
             for (a in peer.addrs) {
@@ -194,7 +194,7 @@ internal fun deduplicateLanPeers(peers: List<LANDiscoveredPeer>): List<LANDiscov
                 peerId = pid,
                 name = cleanDiscoveredHostName(peer.name),
                 addrs = peer.addrs.filter { it.isNotBlank() }.distinct(),
-                meshLink = "mesh://$pid@${peer.addrs.first()}",
+                meshLink = "$CANONICAL_MESH_URL_PREFIX$pid@${peer.addrs.first()}",
             )
             out.add(normalized)
             index(out.lastIndex)
@@ -232,9 +232,9 @@ data class LANDiscoveredPeer(
         get() {
             val cleanAddrs = addrs.map { it.trim() }.filter { it.isNotEmpty() }
             if (cleanAddrs.isEmpty() || peerId.isEmpty()) return meshLink
-            if (cleanAddrs.size == 1) return "mesh://$peerId@${cleanAddrs[0]}"
+            if (cleanAddrs.size == 1) return "$CANONICAL_MESH_URL_PREFIX$peerId@${cleanAddrs[0]}"
             val extras = cleanAddrs.drop(1).joinToString(",")
-            return "mesh://$peerId@${cleanAddrs[0]}?a=${encodeURIComponent(extras)}"
+            return "$CANONICAL_MESH_URL_PREFIX$peerId@${cleanAddrs[0]}?a=${encodeURIComponent(extras)}"
         }
 }
 
@@ -372,7 +372,7 @@ class LanDiscoveryBrowser(private val context: Context) {
         for (peer in payload.peers) {
             val key = peer.peerId.lowercase()
             if (!isValidFullPeerId(key) || peer.addrs.isEmpty() || peer.meshPort <= 0) continue
-            if (!peer.meshLink.startsWith("mesh://")) continue
+            if (!startsWithMeshScheme(peer.meshLink)) continue
             if (isLocalSelfPeerAddrs(peer.addrs, localIPs)) continue
             discoveredByPeer[key] = peer.copy(peerId = key, name = cleanDiscoveredHostName(peer.name))
             loaded = true
@@ -497,7 +497,7 @@ class LanDiscoveryBrowser(private val context: Context) {
             httpPort = txt("hport").toIntOrNull() ?: 0,
             version = txt("ver"),
             addrs = addrs,
-            meshLink = "mesh://$peerId@${addrs.first()}",
+            meshLink = "$CANONICAL_MESH_URL_PREFIX$peerId@${addrs.first()}",
         )
         mainHandler.post {
             serviceKeyToPeer[serviceKey] = peer.peerId
@@ -533,7 +533,7 @@ class LanDiscoveryBrowser(private val context: Context) {
                     isValidFullPeerId(pid) &&
                         peer.addrs.isNotEmpty() &&
                         peer.meshPort > 0 &&
-                        peer.meshLink.trim().startsWith("mesh://") &&
+                        startsWithMeshScheme(peer.meshLink) &&
                         !isLocalSelfPeerAddrs(peer.addrs, localIPs)
                 },
             )
@@ -543,8 +543,7 @@ class LanDiscoveryBrowser(private val context: Context) {
             val known = HashSet<String>()
             for (raw in profileAddresses) {
                 val trimmed = raw.trim()
-                if (!trimmed.regionMatches(0, "mesh://", 0, 7, ignoreCase = true)) continue
-                val rest = trimmed.substring(7)
+                val rest = stripMeshSchemePrefix(trimmed) ?: continue
                 val endIdx = rest.indexOfAny(charArrayOf('@', '?', '#', '/')).let { if (it < 0) rest.length else it }
                 val pid = rest.substring(0, endIdx).trim().lowercase()
                 if (pid.isNotEmpty()) known.add(pid)
@@ -609,7 +608,7 @@ class LanDiscoveryBrowser(private val context: Context) {
             val seen = HashSet<String>()
             for (peer in matched) {
                 val link = peer.multiAddrMeshLink.trim()
-                if (link.startsWith("mesh://") && seen.add(link)) links.add(link)
+                if (startsWithMeshScheme(link) && seen.add(link)) links.add(link)
             }
             return links
         }

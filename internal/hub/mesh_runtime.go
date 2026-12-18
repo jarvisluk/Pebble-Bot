@@ -420,10 +420,14 @@ func clusterManifestRevokesPeer(m cluster.ClusterManifest, peer mesh.PeerID) boo
 }
 func extractMeshURLPeerID(rawURL string) (mesh.PeerID, bool) {
 	u := strings.TrimSpace(rawURL)
-	if len(u) < len("mesh://")+64 || !strings.HasPrefix(strings.ToLower(u), "mesh://") {
+	var rest string
+	if len(u) >= len(mesh.CanonicalMeshURLPrefix)+64 && strings.EqualFold(u[:len(mesh.CanonicalMeshURLPrefix)], mesh.CanonicalMeshURLPrefix) {
+		rest = u[len(mesh.CanonicalMeshURLPrefix):]
+	} else if len(u) >= len(mesh.LegacyMeshURLPrefix)+64 && strings.EqualFold(u[:len(mesh.LegacyMeshURLPrefix)], mesh.LegacyMeshURLPrefix) {
+		rest = u[len(mesh.LegacyMeshURLPrefix):]
+	} else {
 		return mesh.ZeroPeerID, false
 	}
-	rest := u[len("mesh://"):]
 	for i, ch := range rest {
 		if ch == '@' || ch == '/' || ch == '?' || ch == '#' {
 			rest = rest[:i]

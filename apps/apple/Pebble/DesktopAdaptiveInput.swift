@@ -248,12 +248,33 @@ public enum DesktopFastControlEncoder: Sendable {
         buttons: Int? = nil,
         seq: UInt64? = nil
     ) -> String {
-        String(unsafeUninitializedCapacity: 160) { buf in
+        encodeMouseMove(xKey: "\"x\":", yKey: ",\"y\":", x: x, y: y, buttons: buttons, seq: seq)
+    }
+
+    public static func mouseMove(
+        nx: Double,
+        ny: Double,
+        buttons: Int? = nil,
+        seq: UInt64? = nil
+    ) -> String {
+        encodeMouseMove(xKey: "\"nx\":", yKey: ",\"ny\":", x: nx, y: ny, buttons: buttons, seq: seq)
+    }
+
+    private static func encodeMouseMove(
+        xKey: StaticString,
+        yKey: StaticString,
+        x: Double,
+        y: Double,
+        buttons: Int?,
+        seq: UInt64?
+    ) -> String {
+        String(unsafeUninitializedCapacity: 168) { buf in
             guard let base = buf.baseAddress else { return 0 }
             var pos = 0
-            writeLiteral("{\"type\":\"mouse_move\",\"x\":", to: base, pos: &pos)
+            writeLiteral("{\"type\":\"mouse_move\",", to: base, pos: &pos)
+            writeLiteral(xKey, to: base, pos: &pos)
             writeNumber(x, to: base, pos: &pos)
-            writeLiteral(",\"y\":", to: base, pos: &pos)
+            writeLiteral(yKey, to: base, pos: &pos)
             writeNumber(y, to: base, pos: &pos)
             if let buttons {
                 writeLiteral(",\"buttons\":", to: base, pos: &pos)
@@ -275,18 +296,16 @@ public enum DesktopFastControlEncoder: Sendable {
         button: String = "left",
         seq: UInt64? = nil
     ) -> String {
-        var s = ""
-        s.reserveCapacity(88)
-        s += "{\"type\":\"mouse_down\",\"x\":"
-        appendNumber(x, to: &s)
-        s += ",\"y\":"
-        appendNumber(y, to: &s)
-        s += ",\"button\":\""
-        appendEscaped(button, to: &s)
-        s += "\""
-        appendSeq(seq, to: &s)
-        s += "}"
-        return s
+        encodePointerButton(type: "mouse_down", normalized: false, x: x, y: y, button: button, seq: seq)
+    }
+
+    public static func mouseDown(
+        nx: Double,
+        ny: Double,
+        button: String = "left",
+        seq: UInt64? = nil
+    ) -> String {
+        encodePointerButton(type: "mouse_down", normalized: true, x: nx, y: ny, button: button, seq: seq)
     }
 
     public static func mouseUp(
@@ -295,18 +314,16 @@ public enum DesktopFastControlEncoder: Sendable {
         button: String = "left",
         seq: UInt64? = nil
     ) -> String {
-        var s = ""
-        s.reserveCapacity(88)
-        s += "{\"type\":\"mouse_up\",\"x\":"
-        appendNumber(x, to: &s)
-        s += ",\"y\":"
-        appendNumber(y, to: &s)
-        s += ",\"button\":\""
-        appendEscaped(button, to: &s)
-        s += "\""
-        appendSeq(seq, to: &s)
-        s += "}"
-        return s
+        encodePointerButton(type: "mouse_up", normalized: false, x: x, y: y, button: button, seq: seq)
+    }
+
+    public static func mouseUp(
+        nx: Double,
+        ny: Double,
+        button: String = "left",
+        seq: UInt64? = nil
+    ) -> String {
+        encodePointerButton(type: "mouse_up", normalized: true, x: nx, y: ny, button: button, seq: seq)
     }
 
     public static func click(
@@ -315,18 +332,16 @@ public enum DesktopFastControlEncoder: Sendable {
         button: String = "left",
         seq: UInt64? = nil
     ) -> String {
-        var s = ""
-        s.reserveCapacity(80)
-        s += "{\"type\":\"click\",\"x\":"
-        appendNumber(x, to: &s)
-        s += ",\"y\":"
-        appendNumber(y, to: &s)
-        s += ",\"button\":\""
-        appendEscaped(button, to: &s)
-        s += "\""
-        appendSeq(seq, to: &s)
-        s += "}"
-        return s
+        encodePointerButton(type: "click", normalized: false, x: x, y: y, button: button, seq: seq)
+    }
+
+    public static func click(
+        nx: Double,
+        ny: Double,
+        button: String = "left",
+        seq: UInt64? = nil
+    ) -> String {
+        encodePointerButton(type: "click", normalized: true, x: nx, y: ny, button: button, seq: seq)
     }
 
     public static func doubleClick(
@@ -335,11 +350,33 @@ public enum DesktopFastControlEncoder: Sendable {
         button: String = "left",
         seq: UInt64? = nil
     ) -> String {
+        encodePointerButton(type: "double_click", normalized: false, x: x, y: y, button: button, seq: seq)
+    }
+
+    public static func doubleClick(
+        nx: Double,
+        ny: Double,
+        button: String = "left",
+        seq: UInt64? = nil
+    ) -> String {
+        encodePointerButton(type: "double_click", normalized: true, x: nx, y: ny, button: button, seq: seq)
+    }
+
+    private static func encodePointerButton(
+        type: String,
+        normalized: Bool,
+        x: Double,
+        y: Double,
+        button: String,
+        seq: UInt64?
+    ) -> String {
         var s = ""
-        s.reserveCapacity(88)
-        s += "{\"type\":\"double_click\",\"x\":"
+        s.reserveCapacity(96)
+        s += "{\"type\":\""
+        s += type
+        s += normalized ? "\",\"nx\":" : "\",\"x\":"
         appendNumber(x, to: &s)
-        s += ",\"y\":"
+        s += normalized ? ",\"ny\":" : ",\"y\":"
         appendNumber(y, to: &s)
         s += ",\"button\":\""
         appendEscaped(button, to: &s)
@@ -356,12 +393,35 @@ public enum DesktopFastControlEncoder: Sendable {
         dy: Int,
         seq: UInt64? = nil
     ) -> String {
-        String(unsafeUninitializedCapacity: 160) { buf in
+        encodeScroll(xKey: "\"x\":", yKey: ",\"y\":", x: x, y: y, dx: dx, dy: dy, seq: seq)
+    }
+
+    public static func scroll(
+        nx: Double,
+        ny: Double,
+        dx: Int,
+        dy: Int,
+        seq: UInt64? = nil
+    ) -> String {
+        encodeScroll(xKey: "\"nx\":", yKey: ",\"ny\":", x: nx, y: ny, dx: dx, dy: dy, seq: seq)
+    }
+
+    private static func encodeScroll(
+        xKey: StaticString,
+        yKey: StaticString,
+        x: Double,
+        y: Double,
+        dx: Int,
+        dy: Int,
+        seq: UInt64?
+    ) -> String {
+        String(unsafeUninitializedCapacity: 168) { buf in
             guard let base = buf.baseAddress else { return 0 }
             var pos = 0
-            writeLiteral("{\"type\":\"scroll\",\"x\":", to: base, pos: &pos)
+            writeLiteral("{\"type\":\"scroll\",", to: base, pos: &pos)
+            writeLiteral(xKey, to: base, pos: &pos)
             writeNumber(x, to: base, pos: &pos)
-            writeLiteral(",\"y\":", to: base, pos: &pos)
+            writeLiteral(yKey, to: base, pos: &pos)
             writeNumber(y, to: base, pos: &pos)
             writeLiteral(",\"dx\":", to: base, pos: &pos)
             writeInt(dx, to: base, pos: &pos)

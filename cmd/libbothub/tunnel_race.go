@@ -186,7 +186,7 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 		}
 		tok := cmp.Or(strings.TrimSpace(cand.Token), fragTok, strings.TrimSpace(defaultToken))
 		lower := strings.ToLower(cleanLink)
-		if strings.HasPrefix(lower, "mesh://") {
+		if tunnel.IsMeshURL(cleanLink) {
 			cleanLink, _ = extractMeshDirectTimeout(cleanLink)
 			parsed, err := tunnel.ParseMeshLinkFull(cleanLink)
 			if err != nil || parsed.Peer == nil || parsed.Peer.IsZero() {

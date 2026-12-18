@@ -202,7 +202,7 @@ func isIdempotentRetryable(req *http.Request) bool {
 func sanitizeDirectMeshLink(raw string) string {
 	clean, _ := ExtractTokenFromLink(raw)
 	clean = strings.TrimRight(strings.TrimSpace(clean), "/")
-	if clean == "" || !strings.HasPrefix(strings.ToLower(clean), "mesh://") {
+	if clean == "" || !mesh.IsMeshURL(clean) {
 		return ""
 	}
 	parsed, err := ParseMeshLinkFull(clean)

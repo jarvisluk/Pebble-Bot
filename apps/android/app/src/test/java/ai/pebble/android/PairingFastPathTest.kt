@@ -132,7 +132,7 @@ class PairingFastPathTest {
         val cellularLinks = buildInviteCandidateLinks(invite, onPureCellular = true)
         assertTrue("Public IPv6 should be first on cellular", cellularLinks.first().contains("[2409:8a55:2010:1::1]:55615"))
         assertTrue("Private LAN IPv4s should be omitted on pure cellular", cellularLinks.none { it.contains("192.168.") })
-        assertTrue("Underlay mesh link should be included", cellularLinks.any { it.startsWith("mesh://12D3KooWTestPeer?") })
+        assertTrue("Underlay mesh link should be included", cellularLinks.any { it.startsWith("pebble://mesh/12D3KooWTestPeer?") })
         assertTrue("Tailcat fallback should be included", cellularLinks.any { it.startsWith("tailcat://connect/tc-node-1") })
 
         val wifiLinks = buildInviteCandidateLinks(invite, onPureCellular = false)
@@ -329,7 +329,7 @@ class PairingFastPathTest {
         val links = group.candidateMeshLinks()
         assertEquals(2, links.size)
         assertTrue(links[0].contains("192.168.31.13:3789") && links[0].contains("192.168.31.14"))
-        assertEquals("mesh://peer2@192.168.31.20:3789", links[1])
+        assertEquals("pebble://mesh/peer2@192.168.31.20:3789", links[1])
 
         val bs = HubJson.decodeFromString<MeshJoinBootstrap>(
             """{"meshId":"mesh-1","meshLink":"mesh://peer1@192.168.31.13:3789","peers":[{"peerId":"peer2","name":"Mac Mini","link":"mesh://peer2@192.168.31.20:3789","online":true},{"peerId":"peer3","name":"MacBook","link":"mesh://peer3@192.168.31.21:3789","online":true}]}"""

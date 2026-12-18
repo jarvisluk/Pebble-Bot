@@ -625,7 +625,7 @@ func (s *HTTPServer) resolveKnownPeerMeshID(p config.SyncPeerConfig) (mesh.PeerI
 		return mesh.ZeroPeerID, false
 	}
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
-	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); tunnel.IsMeshURL(cleanURL) {
 		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {

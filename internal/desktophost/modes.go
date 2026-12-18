@@ -173,7 +173,7 @@ func isJoinableLANMeshPeer(p mesh.LANDiscoveredPeer) bool {
 		return false
 	}
 	link := strings.TrimSpace(p.MeshLink)
-	if !strings.HasPrefix(link, "mesh://") || !strings.Contains(link, "@") {
+	if !mesh.IsMeshURL(link) || !strings.Contains(link, "@") {
 		return false
 	}
 	return len(p.Addrs) > 0 && strings.TrimSpace(p.PeerID) != ""

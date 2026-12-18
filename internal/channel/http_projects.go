@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/project"
+	"bot-hub/internal/tunnel"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -577,8 +578,8 @@ type cachedLocalGitProxy struct {
 
 func needsLocalGitProxy(peerURL, base string) bool {
 	trimmed := strings.TrimSpace(peerURL)
-	return strings.HasPrefix(trimmed, "tailcat://") ||
-		strings.HasPrefix(trimmed, "mesh://") ||
+	return strings.HasPrefix(strings.ToLower(trimmed), "tailcat://") ||
+		tunnel.IsMeshURL(trimmed) ||
 		strings.EqualFold(base, "http://tailcat.local") ||
 		strings.EqualFold(base, "http://mesh.local")
 }

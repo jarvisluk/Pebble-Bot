@@ -5,8 +5,113 @@ import android.os.SystemClock
 import java.util.WeakHashMap
 import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.encodeToString; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; internal const val EPHEMERAL_SERVER_ID = "__ephemeral__"; private const val DIRECT_MESH_HINTS_KEY = "pebble.directMeshHints.v1"; private const val MESH_ENTRY_HINTS_KEY = "pebble.meshEntryHints.v1"; private const val LAN_ROUTE_WINNERS_KEY = "pebble.lanRouteWinners.v1"; private const val LAN_ROUTE_WINNER_TTL_MS = 24L * 3600L * 1000L; internal fun resolveActiveServer(ephemeralServer: ServerProfile?, servers: List<ServerProfile>, activeServerId: String?): ServerProfile? = ephemeralServer ?: servers.firstOrNull { it.id == activeServerId }
 
-internal fun startsWithMeshScheme(s: String): Boolean =
-    s.length >= 7 && s.regionMatches(0, "mesh://", 0, 7, ignoreCase = true)
+internal const val CANONICAL_MESH_URL_PREFIX = "pebble://mesh/"
+internal const val LEGACY_MESH_URL_PREFIX = "mesh://"
+internal const val LEGACY_TAILCAT_URL_PREFIX = "tailcat://"
+
+internal fun startsWithMeshScheme(s: String): Boolean {
+    val trimmed = s.trim()
+    return (trimmed.length >= CANONICAL_MESH_URL_PREFIX.length &&
+        trimmed.regionMatches(0, CANONICAL_MESH_URL_PREFIX, 0, CANONICAL_MESH_URL_PREFIX.length, ignoreCase = true)) ||
+        (trimmed.length >= LEGACY_MESH_URL_PREFIX.length &&
+            trimmed.regionMatches(0, LEGACY_MESH_URL_PREFIX, 0, LEGACY_MESH_URL_PREFIX.length, ignoreCase = true))
+}
+
+internal fun stripMeshSchemePrefix(s: String): String? {
+    val trimmed = s.trim()
+    return when {
+        trimmed.length >= CANONICAL_MESH_URL_PREFIX.length &&
+            trimmed.regionMatches(0, CANONICAL_MESH_URL_PREFIX, 0, CANONICAL_MESH_URL_PREFIX.length, ignoreCase = true) ->
+            trimmed.substring(CANONICAL_MESH_URL_PREFIX.length)
+        trimmed.length >= LEGACY_MESH_URL_PREFIX.length &&
+            trimmed.regionMatches(0, LEGACY_MESH_URL_PREFIX, 0, LEGACY_MESH_URL_PREFIX.length, ignoreCase = true) ->
+            trimmed.substring(LEGACY_MESH_URL_PREFIX.length)
+        else -> null
+    }
+}
+
+internal fun canonicalizeMeshUrl(s: String): String {
+    val trimmed = s.trim()
+    val rest = stripMeshSchemePrefix(trimmed) ?: return trimmed
+    return CANONICAL_MESH_URL_PREFIX + rest
+}
+
+internal fun isLegacyMeshOrTailcatPrefix(s: String): Boolean {
+    val trimmed = s.trim()
+    return (trimmed.length >= LEGACY_MESH_URL_PREFIX.length &&
+        trimmed.regionMatches(0, LEGACY_MESH_URL_PREFIX, 0, LEGACY_MESH_URL_PREFIX.length, ignoreCase = true)) ||
+        (trimmed.length >= LEGACY_TAILCAT_URL_PREFIX.length &&
+            trimmed.regionMatches(0, LEGACY_TAILCAT_URL_PREFIX, 0, LEGACY_TAILCAT_URL_PREFIX.length, ignoreCase = true))
+}
+
+internal fun hasRemoteMeshEndpoint(raw: String): Boolean {
+    val lower = raw.trim().lowercase()
+    if (lower.startsWith(LEGACY_TAILCAT_URL_PREFIX)) return true
+    return lower.contains("tailcat=") || lower.contains("relay=") || lower.contains("ep=")
+}
+
+private fun extractMeshPeerIdFromUrl(raw: String): String? {
+    val rest = stripMeshSchemePrefix(raw) ?: return null
+    val endIdx = rest.indexOfAny(charArrayOf('@', '?', '#', '/')).let { if (it < 0) rest.length else it }
+    val pid = rest.substring(0, endIdx).trim().lowercase()
+    return pid.ifEmpty { null }
+}
+
+internal fun preferredUpgradedMeshAddress(
+    currentAddress: String,
+    meshEntryLinks: List<String>?,
+    directMeshLink: String?,
+): String? {
+    val trimmed = currentAddress.trim()
+    if (!isLegacyMeshOrTailcatPrefix(trimmed)) return null
+
+    val candidates = ArrayList<String>()
+    directMeshLink?.trim()?.takeIf { it.isNotEmpty() }?.let { candidates.add(it) }
+    meshEntryLinks?.forEach { raw ->
+        val c = raw.trim()
+        if (c.isNotEmpty()) candidates.add(c)
+    }
+
+    if (trimmed.regionMatches(0, LEGACY_TAILCAT_URL_PREFIX, 0, LEGACY_TAILCAT_URL_PREFIX.length, ignoreCase = true)) {
+        val lower = trimmed.lowercase()
+        val legacyTailcatId = run {
+            val idx = lower.indexOf("tailcat://connect/")
+            if (idx < 0) "" else {
+                val rest = trimmed.substring(idx + "tailcat://connect/".length)
+                val end = rest.indexOfAny(charArrayOf('?', '#', '/')).let { if (it < 0) rest.length else it }
+                rest.substring(0, end).lowercase()
+            }
+        }
+        var firstRemote: String? = null
+        for (raw in candidates) {
+            if (!startsWithMeshScheme(raw) || !hasRemoteMeshEndpoint(raw)) continue
+            val canonical = canonicalizeMeshUrl(raw)
+            if (legacyTailcatId.isNotEmpty() && canonical.lowercase().contains(legacyTailcatId)) {
+                return canonical
+            }
+            if (firstRemote == null) firstRemote = canonical
+        }
+        return firstRemote
+    }
+
+    // Legacy bare mesh://...
+    val currentPeerId = extractMeshPeerIdFromUrl(trimmed)
+    val currentHasRemote = hasRemoteMeshEndpoint(trimmed)
+    var firstRemoteMatch: String? = null
+    var firstRemoteAny: String? = null
+    for (raw in candidates) {
+        if (!startsWithMeshScheme(raw) || !hasRemoteMeshEndpoint(raw)) continue
+        val canonical = canonicalizeMeshUrl(raw)
+        if (currentPeerId != null && extractMeshPeerIdFromUrl(canonical) == currentPeerId) {
+            if (firstRemoteMatch == null) firstRemoteMatch = canonical
+        } else if (firstRemoteAny == null) {
+            firstRemoteAny = canonical
+        }
+    }
+    if (firstRemoteMatch != null) return firstRemoteMatch
+    if (!currentHasRemote && firstRemoteAny != null) return firstRemoteAny
+    return canonicalizeMeshUrl(trimmed)
+}
 
 internal class MeshHintsMemoryCache {
     private var entryHintsLoaded = false
@@ -98,29 +203,81 @@ internal fun PebbleStore.saveMeshEntryHints(links: List<String>?, fallbackDirect
     val cleaned = mutableListOf<String>()
     for (item in links.orEmpty()) {
         val s = item.trim()
-        if (startsWithMeshScheme(s) && s !in cleaned) {
-            cleaned.add(s)
-            if (cleaned.size >= 8) break
+        if (startsWithMeshScheme(s)) {
+            val canon = canonicalizeMeshUrl(s)
+            if (canon !in cleaned) {
+                cleaned.add(canon)
+                if (cleaned.size >= 8) break
+            }
         }
     }
     if (cleaned.isEmpty()) {
         val direct = fallbackDirect.orEmpty().trim()
-        if (startsWithMeshScheme(direct)) cleaned.add(direct)
+        if (startsWithMeshScheme(direct)) cleaned.add(canonicalizeMeshUrl(direct))
     }
-    if (cleaned.isEmpty()) return
-    val cache = meshHintsCache()
-    val encoded: String = synchronized(cache) {
-        val current = cache.getEntryHints {
-            val raw = prefs.getString(MESH_ENTRY_HINTS_KEY, null) ?: return@getEntryHints emptyMap()
-            runCatching { HubJson.decodeFromString<Map<String, List<String>>>(raw) }.getOrDefault(emptyMap())
+    if (cleaned.isNotEmpty()) {
+        val cache = meshHintsCache()
+        val encoded: String? = synchronized(cache) {
+            val current = cache.getEntryHints {
+                val raw = prefs.getString(MESH_ENTRY_HINTS_KEY, null) ?: return@getEntryHints emptyMap()
+                runCatching { HubJson.decodeFromString<Map<String, List<String>>>(raw) }.getOrDefault(emptyMap())
+            }
+            if (current[key] == cleaned) {
+                null
+            } else {
+                val next = if (current.size >= 16) HashMap<String, List<String>>(4) else HashMap(current)
+                next[key] = cleaned
+                cache.setEntryHints(next)
+                HubJson.encodeToString<Map<String, List<String>>>(next)
+            }
         }
-        if (current[key] == cleaned) return
-        val next = if (current.size >= 16) HashMap<String, List<String>>(4) else HashMap(current)
-        next[key] = cleaned
-        cache.setEntryHints(next)
-        HubJson.encodeToString<Map<String, List<String>>>(next)
+        if (encoded != null) {
+            prefs.edit().putString(MESH_ENTRY_HINTS_KEY, encoded).apply()
+        }
     }
-    prefs.edit().putString(MESH_ENTRY_HINTS_KEY, encoded).apply()
+    upgradeLegacyServerAddressIfNeeded(links, fallbackDirect, profile)
+}
+
+internal fun PebbleStore.upgradeLegacyServerAddressIfNeeded(
+    meshEntryLinks: List<String>?,
+    directMeshLink: String?,
+    profile: ServerProfile,
+) {
+    if (isEphemeralSession) return
+    val upgraded = preferredUpgradedMeshAddress(
+        currentAddress = profile.address,
+        meshEntryLinks = meshEntryLinks,
+        directMeshLink = directMeshLink,
+    ) ?: return
+    val oldHintKey = profileDirectHintKey(profile)
+    val idx = servers.indexOfFirst { it.id == profile.id }
+    if (idx < 0) return
+    if (!isLegacyMeshOrTailcatPrefix(servers[idx].address)) return
+    val updatedProfile = servers[idx].copy(address = upgraded)
+    servers = servers.toMutableList().also { it[idx] = updatedProfile }
+    persistServers()
+    val newHintKey = profileDirectHintKey(updatedProfile)
+    if (newHintKey.isNotBlank() && newHintKey != oldHintKey) {
+        val oldHints = readMeshEntryHintsMap()[oldHintKey]
+        if (!oldHints.isNullOrEmpty()) {
+            val cache = meshHintsCache()
+            val encoded: String? = synchronized(cache) {
+                val current = cache.getEntryHints {
+                    val raw = prefs.getString(MESH_ENTRY_HINTS_KEY, null) ?: return@getEntryHints emptyMap()
+                    runCatching { HubJson.decodeFromString<Map<String, List<String>>>(raw) }.getOrDefault(emptyMap())
+                }
+                if (current[newHintKey] != null) null else {
+                    val next = HashMap(current)
+                    next[newHintKey] = oldHints
+                    cache.setEntryHints(next)
+                    HubJson.encodeToString<Map<String, List<String>>>(next)
+                }
+            }
+            if (encoded != null) {
+                prefs.edit().putString(MESH_ENTRY_HINTS_KEY, encoded).apply()
+            }
+        }
+    }
 }
 
 private fun PebbleStore.clearMeshEntryHints(profile: ServerProfile) {
@@ -331,21 +488,21 @@ internal fun isPrivateLANHTTPAddress(cleanAddress: String): Boolean {
     return is172PrivateIpv4Host(host)
 }
 internal fun hasDualPathMeshLink(cleanAddress: String): Boolean {
-    if (cleanAddress.length < 14 || !cleanAddress.regionMatches(0, "mesh://", 0, 7, ignoreCase = true)) return false
-    if (cleanAddress.indexOf('@', 7) < 0) return false
-    return cleanAddress.indexOf("relay=", 7, ignoreCase = true) >= 0 ||
-        cleanAddress.indexOf("tailcat=", 7, ignoreCase = true) >= 0
+    val rest = stripMeshSchemePrefix(cleanAddress) ?: return false
+    if (rest.indexOf('@') < 0) return false
+    return rest.indexOf("relay=", ignoreCase = true) >= 0 ||
+        rest.indexOf("tailcat=", ignoreCase = true) >= 0
 }
 internal fun isPrivateLanOnlyMeshLink(cleanAddress: String): Boolean {
     val s = cleanAddress.trim()
-    if (!startsWithMeshScheme(s)) return false
+    val rest = stripMeshSchemePrefix(s) ?: return false
     if (hasDualPathMeshLink(s)) return false
-    val withoutFrag = s.substringBefore('#')
+    val withoutFrag = rest.substringBefore('#')
     val qIdx = withoutFrag.indexOf('?')
     val head = if (qIdx >= 0) withoutFrag.substring(0, qIdx) else withoutFrag
-    val atIdx = head.indexOf('@', 7)
+    val atIdx = head.indexOf('@')
     val addrs = ArrayList<String>(4)
-    if (atIdx > 7 && atIdx + 1 < head.length) {
+    if (atIdx > 0 && atIdx + 1 < head.length) {
         val primary = head.substring(atIdx + 1).trimEnd('/')
         if (primary.isNotEmpty()) addrs.add(primary)
     }

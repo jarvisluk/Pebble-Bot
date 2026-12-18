@@ -307,7 +307,7 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
     private let autoAssignSeq: Bool
     private let customEncoder: (@Sendable ([String: Any]) -> String?)?
     private var lastPointerSentAt: TimeInterval = 0
-    private var pendingPointerPoint: (x: Double, y: Double)?
+    private var pendingPointerPoint: (x: Double, y: Double, normalized: Bool)?
     private var pendingMovePayload: [String: Any]?
     private var pendingMoveTimer: DispatchWorkItem?
     private var highPriorityQueue: [[String: Any]] = []
@@ -326,7 +326,7 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
     ]
 
     public init(
-        pointerMinInterval: TimeInterval = 1.0 / 60.0,
+        pointerMinInterval: TimeInterval = 1.0 / 120.0,
         customEncoder: (@Sendable ([String: Any]) -> String?)? = nil,
         autoAssignSeq: Bool = true
     ) {
@@ -367,26 +367,40 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         _ payload: [String: Any],
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
-        if let type = payload["type"] as? String, type == "mouse_move",
-           let x = payload["x"] as? Double, let y = payload["y"] as? Double {
-            lock.lock()
-            if now - lastPointerSentAt >= pointerMinInterval {
-                lastPointerSentAt = now
-                pendingPointerPoint = nil
-                pendingMoveTimer?.cancel()
-                pendingMoveTimer = nil
-                pendingMovePayload = nil
-                var enriched = payload
-                enriched["x"] = x
-                enriched["y"] = y
-                enqueueLocked(enriched, priority: .high)
+        if let type = payload["type"] as? String, type == "mouse_move" {
+            let coords: (x: Double, y: Double, normalized: Bool)?
+            if let nx = payload["nx"] as? Double, let ny = payload["ny"] as? Double {
+                coords = (nx, ny, true)
+            } else if let x = payload["x"] as? Double, let y = payload["y"] as? Double {
+                coords = (x, y, false)
             } else {
-                pendingPointerPoint = (x, y)
-                pendingMovePayload = payload
-                scheduleMoveFlushLocked()
+                coords = nil
             }
-            lock.unlock()
-            return
+            if let coords {
+                lock.lock()
+                if now - lastPointerSentAt >= pointerMinInterval {
+                    lastPointerSentAt = now
+                    pendingPointerPoint = nil
+                    pendingMoveTimer?.cancel()
+                    pendingMoveTimer = nil
+                    pendingMovePayload = nil
+                    var enriched = payload
+                    if coords.normalized {
+                        enriched["nx"] = coords.x
+                        enriched["ny"] = coords.y
+                    } else {
+                        enriched["x"] = coords.x
+                        enriched["y"] = coords.y
+                    }
+                    enqueueLocked(enriched, priority: .high)
+                } else {
+                    pendingPointerPoint = coords
+                    pendingMovePayload = payload
+                    scheduleMoveFlushLocked()
+                }
+                lock.unlock()
+                return
+            }
         }
 
         // Zero-delay HID action: atomically flush any coalesced pointer move first, then enqueue high priority.
@@ -450,8 +464,13 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         pendingPointerPoint = nil
         lastPointerSentAt = now
         var enriched = pending
-        enriched["x"] = pt.x
-        enriched["y"] = pt.y
+        if pt.normalized {
+            enriched["nx"] = pt.x
+            enriched["ny"] = pt.y
+        } else {
+            enriched["x"] = pt.x
+            enriched["y"] = pt.y
+        }
         pendingMovePayload = nil
         enqueueLocked(enriched, priority: .high)
     }
@@ -493,41 +512,54 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         let seqBonus = seq == nil ? 0 : 1
         switch type {
         case "mouse_move":
-            guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             let buttons = obj["buttons"] as? Int
             let expectedCount = 3 + seqBonus + (buttons == nil ? 0 : 1)
             guard obj.count == expectedCount else { return nil }
+            if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
+                return DesktopFastControlEncoder.mouseMove(nx: nx, ny: ny, buttons: buttons, seq: seq)
+            }
+            guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.mouseMove(x: x, y: y, buttons: buttons, seq: seq)
         case "mouse_down":
             guard obj.count == 4 + seqBonus,
-                  let x = obj["x"] as? Double,
-                  let y = obj["y"] as? Double,
                   let button = obj["button"] as? String else { return nil }
+            if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
+                return DesktopFastControlEncoder.mouseDown(nx: nx, ny: ny, button: button, seq: seq)
+            }
+            guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.mouseDown(x: x, y: y, button: button, seq: seq)
         case "mouse_up":
             guard obj.count == 4 + seqBonus,
-                  let x = obj["x"] as? Double,
-                  let y = obj["y"] as? Double,
                   let button = obj["button"] as? String else { return nil }
+            if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
+                return DesktopFastControlEncoder.mouseUp(nx: nx, ny: ny, button: button, seq: seq)
+            }
+            guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.mouseUp(x: x, y: y, button: button, seq: seq)
         case "click":
             guard obj.count == 4 + seqBonus,
-                  let x = obj["x"] as? Double,
-                  let y = obj["y"] as? Double,
                   let button = obj["button"] as? String else { return nil }
+            if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
+                return DesktopFastControlEncoder.click(nx: nx, ny: ny, button: button, seq: seq)
+            }
+            guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.click(x: x, y: y, button: button, seq: seq)
         case "double_click":
             guard obj.count == 4 + seqBonus,
-                  let x = obj["x"] as? Double,
-                  let y = obj["y"] as? Double,
                   let button = obj["button"] as? String else { return nil }
+            if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
+                return DesktopFastControlEncoder.doubleClick(nx: nx, ny: ny, button: button, seq: seq)
+            }
+            guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.doubleClick(x: x, y: y, button: button, seq: seq)
         case "scroll":
             guard obj.count == 5 + seqBonus,
-                  let x = obj["x"] as? Double,
-                  let y = obj["y"] as? Double,
                   let dx = obj["dx"] as? Int,
                   let dy = obj["dy"] as? Int else { return nil }
+            if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
+                return DesktopFastControlEncoder.scroll(nx: nx, ny: ny, dx: dx, dy: dy, seq: seq)
+            }
+            guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.scroll(x: x, y: y, dx: dx, dy: dy, seq: seq)
         case "key", "key_down", "key_up":
             guard let key = obj["key"] as? String,

@@ -61,6 +61,9 @@ func (t *MeshTransport) Addr() net.Addr                            { return t.no
 func (t *MeshTransport) Link() string                              { return t.node.Link() }
 func (t *MeshTransport) AddPeer(peer mesh.PeerID, addrs ...string) { t.node.AddPeer(peer, addrs...) }
 func ParseMeshLink(raw string) (*mesh.PeerID, string, error)       { return mesh.ParsePeerTarget(raw) }
+func IsMeshURL(raw string) bool                                    { return mesh.IsMeshURL(raw) }
+func IsLegacyMeshURL(raw string) bool                              { return mesh.IsLegacyMeshURL(raw) }
+func CanonicalizeMeshURL(raw string) string                        { return mesh.CanonicalizeMeshURL(raw) }
 func ParseMeshLinkFull(raw string) (mesh.ParsedPeerTarget, error) {
 	return mesh.ParsePeerTargetFull(raw)
 }

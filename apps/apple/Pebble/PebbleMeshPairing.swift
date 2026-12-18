@@ -442,9 +442,9 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
         }
         let suffix = queryParts.isEmpty ? "" : "?\(queryParts.joined(separator: "&"))"
         if let primary = orderedAddrs.first {
-            out.append("mesh://\(peerId)@\(primary)\(suffix)")
+            out.append("\(PebbleMeshURL.canonicalPrefix)\(peerId)@\(primary)\(suffix)")
         } else if hasIndirect {
-            out.append("mesh://\(peerId)\(suffix)")
+            out.append("\(PebbleMeshURL.canonicalPrefix)\(peerId)\(suffix)")
         }
         if !tailcat.isEmpty {
             let lowerTC = tailcat.lowercased()
@@ -454,6 +454,159 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
             }
         }
         return out
+    }
+}
+
+// MARK: - Canonical pebble://mesh/... URL Helpers
+
+/// Shared canonical `pebble://mesh/...` URL helpers with full backward compatibility
+/// for legacy `mesh://` and `tailcat://` links and automatic on-connect upgrade selection.
+public enum PebbleMeshURL {
+    public static let canonicalPrefix = "pebble://mesh/"
+    public static let legacyMeshPrefix = "mesh://"
+    public static let legacyTailcatPrefix = "tailcat://"
+
+    public static func isCanonicalMesh(_ raw: String) -> Bool {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix(canonicalPrefix)
+    }
+
+    public static func isLegacyMesh(_ raw: String) -> Bool {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix(legacyMeshPrefix)
+    }
+
+    public static func isTailcat(_ raw: String) -> Bool {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix(legacyTailcatPrefix)
+    }
+
+    /// Returns `true` for either canonical `pebble://mesh/...` or legacy `mesh://...`.
+    public static func isAnyMesh(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix(canonicalPrefix) || lower.hasPrefix(legacyMeshPrefix)
+    }
+
+    /// Returns `true` for legacy `mesh://...` or `tailcat://...` links that should upgrade
+    /// to canonical `pebble://mesh/...` upon successful connection.
+    public static func isLegacyPrefix(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix(legacyMeshPrefix) || lower.hasPrefix(legacyTailcatPrefix)
+    }
+
+    /// Strips either `pebble://mesh/` or `mesh://` prefix and returns the remaining body.
+    public static func stripMeshPrefix(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix(canonicalPrefix) {
+            return String(trimmed.dropFirst(canonicalPrefix.count))
+        }
+        if lower.hasPrefix(legacyMeshPrefix) {
+            return String(trimmed.dropFirst(legacyMeshPrefix.count))
+        }
+        return nil
+    }
+
+    /// Converts legacy `mesh://...` into canonical `pebble://mesh/...` while preserving
+    /// path, query, and fragment verbatim. Leaves `tailcat://` and HTTP(S) URLs unchanged.
+    public static func canonicalize(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rest = stripMeshPrefix(trimmed) {
+            return canonicalPrefix + rest
+        }
+        return trimmed
+    }
+
+    /// Extracts the peer ID component (before `@` or `?`/`#`/`/`) from a mesh URL.
+    public static func extractPeerID(_ raw: String) -> String? {
+        guard let rest = stripMeshPrefix(raw) else { return nil }
+        let beforeQuery = rest.split(whereSeparator: { $0 == "?" || $0 == "#" || $0 == "/" }).first.map(String.init) ?? rest
+        let candidate: String
+        if let atIdx = beforeQuery.firstIndex(of: "@") {
+            candidate = String(beforeQuery[..<atIdx])
+        } else {
+            candidate = beforeQuery
+        }
+        let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return clean.isEmpty ? nil : clean
+    }
+
+    /// Reports whether a mesh/tailcat URL carries a WAN/remote-reachable transport endpoint.
+    public static func hasRemoteEndpoint(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix(legacyTailcatPrefix) { return true }
+        return lower.contains("tailcat=") || lower.contains("relay=") || lower.contains("ep=")
+    }
+
+    /// Selects the canonical `pebble://mesh/...` URL to auto-upgrade a legacy `tailcat://`
+    /// or bare `mesh://` saved server address immediately after a successful connection.
+    ///
+    /// - Returns `nil` if `currentAddress` is already canonical `pebble://mesh/...` or not a legacy mesh/tailcat URL.
+    /// - For `tailcat://`: only upgrades when a WAN-capable (`tailcat=`/`relay=`/`ep=`) replacement is available
+    ///   (never downgrades a remote-reachable `tailcat://` profile to a LAN-only address).
+    /// - For legacy `mesh://`: prefers a WAN-capable canonical replacement from `directMeshLink`/`meshEntryLinks`
+    ///   (matching peer ID when available), and if none is available (or the current address is already WAN-capable),
+    ///   upgrades the prefix directly to `pebble://mesh/...` preserving all existing endpoints/query parameters.
+    public static func preferredUpgradedAddress(
+        currentAddress: String,
+        meshEntryLinks: [String]?,
+        directMeshLink: String?
+    ) -> String? {
+        let trimmed = currentAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isLegacyPrefix(trimmed) else { return nil }
+
+        var candidates: [String] = []
+        if let direct = directMeshLink?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+            candidates.append(direct)
+        }
+        if let links = meshEntryLinks {
+            for raw in links {
+                let c = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !c.isEmpty { candidates.append(c) }
+            }
+        }
+
+        if isTailcat(trimmed) {
+            let lower = trimmed.lowercased()
+            let legacyTailcatID: String = {
+                guard let range = lower.range(of: "tailcat://connect/") else { return "" }
+                let rest = trimmed[range.upperBound...]
+                let idPart = rest.split(whereSeparator: { $0 == "?" || $0 == "#" || $0 == "/" }).first
+                return idPart.map { String($0).lowercased() } ?? ""
+            }()
+            var firstRemote: String? = nil
+            for raw in candidates {
+                guard isAnyMesh(raw), hasRemoteEndpoint(raw) else { continue }
+                let canonical = canonicalize(raw)
+                if !legacyTailcatID.isEmpty, canonical.lowercased().contains(legacyTailcatID) {
+                    return canonical
+                }
+                if firstRemote == nil {
+                    firstRemote = canonical
+                }
+            }
+            return firstRemote
+        }
+
+        // Legacy bare `mesh://...`:
+        let currentPeerID = extractPeerID(trimmed)
+        let currentHasRemote = hasRemoteEndpoint(trimmed)
+        var firstRemoteMatch: String? = nil
+        var firstRemoteAny: String? = nil
+        for raw in candidates {
+            guard isAnyMesh(raw), hasRemoteEndpoint(raw) else { continue }
+            let canonical = canonicalize(raw)
+            if let curPID = currentPeerID, extractPeerID(canonical) == curPID {
+                if firstRemoteMatch == nil { firstRemoteMatch = canonical }
+            } else if firstRemoteAny == nil {
+                firstRemoteAny = canonical
+            }
+        }
+        if let match = firstRemoteMatch {
+            return match
+        }
+        if !currentHasRemote, let remote = firstRemoteAny {
+            return remote
+        }
+        // Preserve existing endpoints/query parameters while upgrading bare `mesh://` -> `pebble://mesh/`.
+        return canonicalize(trimmed)
     }
 }
 

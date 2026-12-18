@@ -293,7 +293,7 @@ func extractMeshDirectTimeout(rawMeshLink string) (string, time.Duration) {
 func startTunnelInternal(rawLink, explicitToken string) (string, string, error) {
 	cleanLink, fragTok := tunnel.ExtractTokenFromLink(rawLink)
 	lowerLink := strings.ToLower(strings.TrimSpace(cleanLink))
-	isMesh, isTailscale := strings.HasPrefix(lowerLink, "mesh://"), strings.HasPrefix(lowerLink, "tailscale://")
+	isMesh, isTailscale := tunnel.IsMeshURL(cleanLink), strings.HasPrefix(lowerLink, "tailscale://")
 	var tsTarget string
 	var meshDialTimeout time.Duration
 	var targetPeerID string

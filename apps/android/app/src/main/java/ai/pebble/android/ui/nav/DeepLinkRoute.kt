@@ -45,6 +45,14 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
             val trimmed = raw.trim(); if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it.isWhitespace() }) return false; val withoutFragment = trimmed.substringBefore('#'); val lower = withoutFragment.lowercase(Locale.ROOT)
             return when {
                 lower.startsWith("http://") || lower.startsWith("https://") -> { val parsed = withoutFragment.toHttpUrlOrNull() ?: return false; parsed.host.isNotBlank() && parsed.username.isEmpty() && parsed.password.isEmpty() }
+                lower.startsWith("pebble://mesh/") -> {
+                    val rest = withoutFragment.substring("pebble://mesh/".length).substringBefore('?')
+                    rest.isNotBlank()
+                }
+                lower.startsWith("mesh://") -> {
+                    val rest = withoutFragment.substring("mesh://".length).substringBefore('?')
+                    rest.isNotBlank()
+                }
                 lower.startsWith("tailcat://") || lower.startsWith("tailscale://") -> {
                     val rest = withoutFragment.substringAfter("://"); val authority = rest.substringBefore('/').substringBefore('?'); authority.isNotBlank() && !authority.contains('@')
                 } else -> false

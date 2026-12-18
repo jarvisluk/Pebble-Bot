@@ -1412,13 +1412,13 @@ func samePeerOrigin(a, b string) bool {
 	if b = strings.TrimRight(strings.TrimSpace(b), "/"); a == "" || b == "" {
 		return false
 	}
-	if strings.HasPrefix(strings.ToLower(a), "mesh://") || strings.HasPrefix(strings.ToLower(b), "mesh://") {
-		if !strings.HasPrefix(strings.ToLower(a), "mesh://") || !strings.HasPrefix(strings.ToLower(b), "mesh://") {
+	if tunnel.IsMeshURL(a) || tunnel.IsMeshURL(b) {
+		if !tunnel.IsMeshURL(a) || !tunnel.IsMeshURL(b) {
 			return false
 		}
 		linkA, _ := tunnel.ExtractTokenFromLink(a)
 		linkB, _ := tunnel.ExtractTokenFromLink(b)
-		return linkA != "" && linkA == linkB
+		return linkA != "" && tunnel.CanonicalizeMeshURL(linkA) == tunnel.CanonicalizeMeshURL(linkB)
 	}
 	if strings.HasPrefix(a, "tailcat://") || strings.HasPrefix(b, "tailcat://") {
 		if !strings.HasPrefix(a, "tailcat://") || !strings.HasPrefix(b, "tailcat://") {
@@ -1483,8 +1483,8 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	}
 	cli := &http.Client{Timeout: 30 * time.Second}
 	var rawMeshLink string
-	if lowerPeer := strings.ToLower(peerURL); strings.HasPrefix(lowerPeer, "mesh://") || strings.HasPrefix(lowerPeer, "tailcat://") || strings.HasPrefix(lowerPeer, "tailscale://") {
-		if strings.HasPrefix(lowerPeer, "mesh://") {
+	if lowerPeer := strings.ToLower(peerURL); tunnel.IsMeshURL(peerURL) || strings.HasPrefix(lowerPeer, "tailcat://") || strings.HasPrefix(lowerPeer, "tailscale://") {
+		if tunnel.IsMeshURL(peerURL) {
 			rawMeshLink = peerURL
 		}
 		dcli, dbase, dtok, cleanup, err := s.dialPeerHTTP(r.Context(), config.SyncPeerConfig{ID: "sync-peer", URL: peerURL, Token: peerToken}, 30*time.Second)

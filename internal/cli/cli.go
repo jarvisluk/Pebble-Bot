@@ -341,7 +341,7 @@ func runConnect(args []string) {
 		os.Exit(1)
 	}
 	link, linkTok := tunnel.ExtractTokenFromLink(fs.Arg(0))
-	isMesh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "mesh://")
+	isMesh := tunnel.IsMeshURL(link)
 	if isMesh {
 		link = strings.TrimRight(strings.TrimSpace(link), "/")
 		if _, _, err := tunnel.ParseMeshLink(link); err != nil {

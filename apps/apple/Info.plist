@@ -35,6 +35,8 @@
 			<array>
 				<string>pebble</string>
 				<string>bothub</string>
+				<string>mesh</string>
+				<string>tailcat</string>
 			</array>
 		</dict>
 	</array>

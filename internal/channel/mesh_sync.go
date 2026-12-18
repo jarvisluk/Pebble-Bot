@@ -261,7 +261,7 @@ func mergeDiscoveredMeshPeerURL(rawURL string, pid mesh.PeerID, addrs []string, 
 	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	cleanURL, tok := tunnel.ExtractTokenFromLink(trimmed)
 	cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
-	if !strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+	if !tunnel.IsMeshURL(cleanURL) {
 		return ""
 	}
 	parsed, err := tunnel.ParseMeshLinkFull(cleanURL)
@@ -294,7 +294,7 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 		return mesh.ZeroPeerID, false
 	}
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
-	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); tunnel.IsMeshURL(cleanURL) {
 		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {
@@ -391,7 +391,7 @@ func (s *HTTPServer) resolvePeerMeshIDFast(p config.SyncPeerConfig) (mesh.PeerID
 		return mesh.ZeroPeerID, false
 	}
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
-	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); tunnel.IsMeshURL(cleanURL) {
 		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {

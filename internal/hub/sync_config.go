@@ -1926,7 +1926,7 @@ func rewriteMeshPeerURLAddr(rawURL string, peerID mesh.PeerID, newAddr string) (
 	}
 	clean, frag, hasFrag := strings.Cut(trimmed, "#")
 	clean = strings.TrimRight(strings.TrimSpace(clean), "/")
-	if !strings.HasPrefix(strings.ToLower(clean), "mesh://") {
+	if !mesh.IsMeshURL(clean) {
 		return rawURL, false
 	}
 	parsed, err := mesh.ParsePeerTargetFull(clean)

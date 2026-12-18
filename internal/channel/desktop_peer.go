@@ -190,7 +190,7 @@ func (s *HTTPServer) isPeerTargetOnline(peer config.SyncPeerConfig, obs cluster.
 		return false
 	}
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(peer.URL))
-	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); tunnel.IsMeshURL(cleanURL) {
 		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 			if connectedMeshPeers[*parsed.Peer] {
 				return true
@@ -265,7 +265,7 @@ func normalizePeerTarget(peer config.SyncPeerConfig) (key, kind, dialTarget, bas
 	cleanLink, token = strings.TrimRight(strings.TrimSpace(cleanLink), "/"), strings.TrimSpace(peer.Token)
 	zzIf(token == "", func() { token = strings.TrimSpace(linkTok) })
 	lower := strings.ToLower(cleanLink)
-	if strings.HasPrefix(lower, "mesh://") {
+	if tunnel.IsMeshURL(cleanLink) {
 		pid, _, merr := tunnel.ParseMeshLink(cleanLink)
 		if merr != nil {
 			return "", "", "", "", "", mesh.ZeroPeerID, merr

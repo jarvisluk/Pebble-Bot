@@ -73,7 +73,7 @@ func dialMeshHTTPClient(ctx context.Context, rawLink string, id *mesh.Identity) 
 		tr := &http.Transport{}
 		return &http.Client{Transport: tr, Timeout: 15 * time.Second}, u.Scheme + "://" + u.Host, func() { tr.CloseIdleConnections() }, nil
 	}
-	if strings.HasPrefix(lower, "mesh://") {
+	if mesh.IsMeshURL(clean) {
 		dial, closeFn, err := ConnectMesh(ctx, clean, MeshTransportOptions{Identity: id, StreamKind: mesh.StreamHTTP})
 		if err != nil {
 			return nil, "", nil, err
@@ -221,9 +221,9 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 		Link   string `json:"link"`
 	}
 	_, _, _ = doJoinJSON(dctx, cli, http.MethodGet, base+"/api/mesh/status", tok, nil, nil, &ms)
-	linkOut := strings.TrimSpace(cleanLink)
-	if strings.HasPrefix(strings.ToLower(ms.Link), "mesh://") && !strings.HasPrefix(strings.ToLower(linkOut), "mesh://") {
-		return MeshBootstrapResult{MeshID: mesh.MeshIDFromSeed(ms.PeerID), RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, FallbackLinks: []string{strings.TrimSpace(ms.Link)}, Token: tok, Role: role}, nil
+	linkOut := mesh.CanonicalizeMeshURL(strings.TrimSpace(cleanLink))
+	if mesh.IsMeshURL(ms.Link) && !mesh.IsMeshURL(linkOut) {
+		return MeshBootstrapResult{MeshID: mesh.MeshIDFromSeed(ms.PeerID), RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, FallbackLinks: []string{mesh.CanonicalizeMeshURL(strings.TrimSpace(ms.Link))}, Token: tok, Role: role}, nil
 	}
 	return MeshBootstrapResult{MeshID: mesh.MeshIDFromSeed(ms.PeerID), RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, Token: tok, Role: role}, nil
 }

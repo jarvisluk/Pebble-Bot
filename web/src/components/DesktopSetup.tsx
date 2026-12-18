@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'; import 
 function isValidJoinableLanPeer(peer: LANMeshGroup['primaryPeer'] | undefined): boolean {
   if (!peer) return false;
   const link = (peer.meshLink || '').trim();
-  if (!link.startsWith('mesh://') || !link.includes('@')) return false;
+  const lowerLink = link.toLowerCase();
+  if ((!lowerLink.startsWith('pebble://mesh/') && !lowerLink.startsWith('mesh://')) || !link.includes('@')) return false;
   const meta = peer as { serviceType?: string; service?: string };
   const svcType = (meta.serviceType || '').trim().toLowerCase();
   if (svcType && (svcType.includes('_pebble-remote') || svcType.includes('_pebble-desktop'))) return false;

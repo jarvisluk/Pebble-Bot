@@ -2,7 +2,7 @@ import Foundation; enum MacMenuBarAttentionKind: String, Equatable, Hashable { c
 enum MacMenuBarPlanner {
     static let maxAttentionItems = 5; static let maxBotItems = 5
     static func hostDisplayName(link: String, fallback: String) -> String {
-        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return fallback }; let noFragment = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed; let lower = noFragment.lowercased(); if lower.hasPrefix("tailcat://") || lower.hasPrefix("mesh://") { return fallback }
+        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return fallback }; let noFragment = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed; let lower = noFragment.lowercased(); if lower.hasPrefix("tailcat://") || lower.hasPrefix("mesh://") || lower.hasPrefix("pebble://mesh/") { return fallback }
         if let url = URL(string: noFragment), let host = url.host, !host.isEmpty {
             if lower.hasPrefix("tailscale://") {
                 if let first = host.split(separator: ".").first, !first.isEmpty { return String(first) }

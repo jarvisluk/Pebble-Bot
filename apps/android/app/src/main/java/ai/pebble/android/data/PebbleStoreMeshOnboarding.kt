@@ -145,10 +145,10 @@ internal fun buildInviteCandidateLinks(parsed: ParsedMeshInvite, onPureCellular:
         return if (params.isEmpty()) base else "$base?${params.joinToString("&")}"
     }
     for (addr in orderedAddrs) {
-        out.add(appendQuery("mesh://${parsed.peerId}@$addr"))
+        out.add(appendQuery("$CANONICAL_MESH_URL_PREFIX${parsed.peerId}@$addr"))
     }
     if (hasRemoteFallback) {
-        out.add(appendQuery("mesh://${parsed.peerId}"))
+        out.add(appendQuery("$CANONICAL_MESH_URL_PREFIX${parsed.peerId}"))
     }
     if (parsed.tailcat.isNotEmpty()) {
         val tcLink = if (parsed.tailcat.lowercase().startsWith("tailcat://")) { parsed.tailcat } else {
@@ -376,8 +376,8 @@ suspend fun PebbleStore.pullHostIntoCurrentMesh(
         "targetMeshName" to resolvedMeshName,
         "targetInviteUri" to invite.uri,
     )
-    val activeAddrLower = activeServer?.address?.lowercase().orEmpty()
-    val needsTunnelRestore = activeAddrLower.startsWith("mesh://") || activeAddrLower.startsWith("tailcat://")
+    val activeAddr = activeServer?.address.orEmpty()
+    val needsTunnelRestore = startsWithMeshScheme(activeAddr) || activeAddr.lowercase().startsWith("tailcat://")
     try {
         val tun = try {
             PebbleTunnel.startRace(
@@ -551,7 +551,7 @@ private suspend fun PebbleStore.saveJoinedBootstrapServer(
     servers = list
     activeServerId = target.id
     persistServers()
-    val meshLinks = allCandidateLinks.filter { it.lowercase().startsWith("mesh://") }
+    val meshLinks = allCandidateLinks.filter { startsWithMeshScheme(it) }
     if (meshLinks.isNotEmpty()) {
         saveMeshEntryHints(meshLinks, norm.cleanAddress, target)
     }

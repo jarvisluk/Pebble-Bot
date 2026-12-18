@@ -81,7 +81,7 @@ func (s *HTTPServer) liveSyncReapInterval() time.Duration {
 
 func isMeshPeerURL(rawURL string) bool {
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(rawURL))
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(cleanURL)), "mesh://")
+	return tunnel.IsMeshURL(cleanURL)
 }
 
 func (s *HTTPServer) isMeshPeerConnected(mn *mesh.Node, pid mesh.PeerID) bool {

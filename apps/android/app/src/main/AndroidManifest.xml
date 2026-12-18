@@ -41,6 +41,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="pebble" />
                 <data android:scheme="bothub" />
+                <data android:scheme="mesh" />
+                <data android:scheme="tailcat" />
             </intent-filter>
         </activity>
 

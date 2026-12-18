@@ -6,7 +6,7 @@ extension HubStore {
         guard !ephemeralPrefs, !key.isEmpty else { return [] }
         let map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]
         let raw = map?[key] ?? []
-        return raw.filter { $0.lowercased().hasPrefix("mesh://") }
+        return raw.filter { PebbleMeshURL.isAnyMesh($0) }
     }
     func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile) {
         guard !ephemeralPrefs else { return }
@@ -15,63 +15,39 @@ extension HubStore {
         var cleaned: [String] = []
         for item in (links ?? []) {
             let s = item.trimmingCharacters(in: .whitespacesAndNewlines)
-            if s.lowercased().hasPrefix("mesh://"), !cleaned.contains(s) {
-                cleaned.append(s)
-                if cleaned.count >= 8 { break }
+            if PebbleMeshURL.isAnyMesh(s) {
+                let canon = PebbleMeshURL.canonicalize(s)
+                if !cleaned.contains(canon) {
+                    cleaned.append(canon)
+                    if cleaned.count >= 8 { break }
+                }
             }
         }
-        if cleaned.isEmpty, let direct = fallbackDirect?.trimmingCharacters(in: .whitespacesAndNewlines), direct.lowercased().hasPrefix("mesh://") {
-            cleaned.append(direct)
+        if cleaned.isEmpty, let direct = fallbackDirect?.trimmingCharacters(in: .whitespacesAndNewlines), PebbleMeshURL.isAnyMesh(direct) {
+            cleaned.append(PebbleMeshURL.canonicalize(direct))
         }
-        guard !cleaned.isEmpty else { return }
-        var map = (UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]) ?? [:]
-        if map[key] != cleaned {
-            if map.count >= 16 { map.removeAll(keepingCapacity: true) }
-            map[key] = cleaned
-            UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+        if !cleaned.isEmpty {
+            var map = (UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]) ?? [:]
+            if map[key] != cleaned {
+                if map.count >= 16 { map.removeAll(keepingCapacity: true) }
+                map[key] = cleaned
+                UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+            }
         }
         upgradeLegacyServerAddressIfNeeded(meshEntryLinks: links, directMeshLink: fallbackDirect, for: profile)
     }
-    /// Selects the best WAN-capable `mesh://` URL to auto-upgrade a legacy `tailcat://` saved
-    /// server address. Returns `nil` for non-`tailcat://` addresses or when only LAN-only
-    /// `mesh://` links are available (so a remote-reachable `tailcat://` profile is never
-    /// downgraded to a LAN-only address).
+    /// Selects the canonical `pebble://mesh/...` URL to auto-upgrade a legacy `tailcat://` or
+    /// bare `mesh://` saved server address on connect without losing WAN reachability.
     static func preferredUpgradedMeshAddress(
         currentAddress: String,
         meshEntryLinks: [String]?,
         directMeshLink: String?
     ) -> String? {
-        let curNorm = normalizeAddress(currentAddress)
-        guard curNorm.isTailcat else { return nil }
-        let curClean = curNorm.cleanAddress
-        let legacyTailcatID: String = {
-            let lower = curClean.lowercased()
-            guard let range = lower.range(of: "tailcat://connect/") else { return "" }
-            let rest = curClean[range.upperBound...]
-            let idPart = rest.split(whereSeparator: { $0 == "?" || $0 == "#" || $0 == "/" }).first
-            return idPart.map { String($0).lowercased() } ?? ""
-        }()
-        var candidates: [String] = []
-        if let direct = directMeshLink {
-            candidates.append(direct)
-        }
-        if let links = meshEntryLinks {
-            candidates.append(contentsOf: links)
-        }
-        var firstDualPath: String? = nil
-        for raw in candidates {
-            let norm = normalizeAddress(raw)
-            guard norm.isMesh else { continue }
-            let lower = norm.cleanAddress.lowercased()
-            guard lower.contains("tailcat=") || lower.contains("relay=") || lower.contains("ep=") else { continue }
-            if !legacyTailcatID.isEmpty, lower.contains(legacyTailcatID) {
-                return norm.cleanAddress
-            }
-            if firstDualPath == nil {
-                firstDualPath = norm.cleanAddress
-            }
-        }
-        return firstDualPath
+        PebbleMeshURL.preferredUpgradedAddress(
+            currentAddress: currentAddress,
+            meshEntryLinks: meshEntryLinks,
+            directMeshLink: directMeshLink
+        )
     }
     private func upgradeLegacyServerAddressIfNeeded(meshEntryLinks: [String]?, directMeshLink: String?, for profile: ServerProfile) {
         guard !ephemeralPrefs, ephemeralServer?.id != profile.id else { return }
@@ -82,7 +58,7 @@ extension HubStore {
         ) else { return }
         let oldHintKey = profileDirectHintKey(profile)
         guard let i = servers.firstIndex(where: { $0.id == profile.id }) else { return }
-        guard normalizeAddress(servers[i].address).isTailcat else { return }
+        guard PebbleMeshURL.isLegacyPrefix(servers[i].address) else { return }
         servers[i].address = upgraded
         persistServers()
         let updatedProfile = servers[i]
@@ -102,21 +78,22 @@ extension HubStore {
     private func promoteMeshEntryHint(_ matchedLink: String, for profile: ServerProfile) {
         guard !ephemeralPrefs else { return }
         let clean = matchedLink.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.lowercased().hasPrefix("mesh://") else { return }
+        guard PebbleMeshURL.isAnyMesh(clean) else { return }
+        let canon = PebbleMeshURL.canonicalize(clean)
         let key = profileDirectHintKey(profile)
         guard !key.isEmpty else { return }
         var map = (UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]) ?? [:]
         var cur = map[key] ?? []
-        cur.removeAll { $0 == clean }
-        cur.insert(clean, at: 0)
+        cur.removeAll { PebbleMeshURL.canonicalize($0) == canon }
+        cur.insert(canon, at: 0)
         if cur.count > 8 { cur = Array(cur.prefix(8)) }
         if map[key] == cur { return }
         map[key] = cur
         UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
     }
     private func hasDualPathMeshLink(_ cleanAddress: String) -> Bool {
+        guard PebbleMeshURL.isAnyMesh(cleanAddress) else { return false }
         let lower = cleanAddress.lowercased()
-        guard lower.hasPrefix("mesh://") else { return false }
         return lower.contains("tailcat=") || lower.contains("relay=") || lower.contains("addr=")
     }
     private func buildRaceCandidates(profile: ServerProfile, fallbackCandidates: [(String, String)], includeDirectHint: Bool = true) -> [(link: String, token: String)] {
@@ -149,17 +126,18 @@ extension HubStore {
     private func directMeshHint(for address: String) -> String? {
         guard !ephemeralPrefs, !address.isEmpty else { return nil }
         let map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String]
-        guard let v = map?[address], v.lowercased().hasPrefix("mesh://") else { return nil }
+        guard let v = map?[address], PebbleMeshURL.isAnyMesh(v) else { return nil }
         return v
     }
     private func saveDirectMeshHint(_ directLink: String?, for address: String) {
         guard !ephemeralPrefs, !address.isEmpty else { return }
         let clean = (directLink ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.lowercased().hasPrefix("mesh://") else { return }
+        guard PebbleMeshURL.isAnyMesh(clean) else { return }
+        let canon = PebbleMeshURL.canonicalize(clean)
         var map = (UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String]) ?? [:]
-        if map[address] == clean { return }
+        if map[address] == canon { return }
         if map.count >= 16 { map.removeAll(keepingCapacity: true) }
-        map[address] = clean
+        map[address] = canon
         UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
     }
     private func clearDirectMeshHint(for address: String) {

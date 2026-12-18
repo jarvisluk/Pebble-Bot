@@ -161,7 +161,7 @@ func (s *HTTPServer) findConfiguredPeerByMeshID(pid mesh.PeerID) (config.SyncPee
 		}
 		cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
 		cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
-		if strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+		if tunnel.IsMeshURL(cleanURL) {
 			if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && *parsed.Peer == pid {
 				return p, true
 			}
@@ -699,7 +699,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			}
 			s.hub.SetPeerProjectWorkspaces(p.ID, peerName, obs.Online, obs.Workspaces)
 			cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cleanURL)), "mesh://") {
+			if tunnel.IsMeshURL(cleanURL) {
 				if parsed, perr := tunnel.ParseMeshLinkFull(strings.TrimSpace(cleanURL)); perr == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 					s.hub.RegisterDeviceMeshPeer(p.ID, *parsed.Peer)
 					if parsed.Addr != "" {

@@ -128,7 +128,7 @@ fun normalizeAddress(raw: String): NormalizedAddress {
         }
     }
     val s = base.trim()
-    if (s.length >= 7 && s.regionMatches(0, "mesh://", 0, 7, ignoreCase = true)) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = false, isMesh = true) }
+    if (startsWithMeshScheme(s)) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = false, isMesh = true) }
     if (s.length >= 10 && s.regionMatches(0, "tailcat://", 0, 10, ignoreCase = true)) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = true, isTailscale = false) }
     if (s.length >= 12 && s.regionMatches(0, "tailscale://", 0, 12, ignoreCase = true)) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = true) }
     if (s.isEmpty()) { return NormalizedAddress(cleanAddress = "", token = token, isTailcat = false, isTailscale = false) }

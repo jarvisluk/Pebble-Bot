@@ -132,7 +132,7 @@ func (s *HTTPServer) cachedMeshEntryLinks() []string {
 			}
 			cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(sp.URL))
 			cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
-			if strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+			if tunnel.IsMeshURL(cleanURL) {
 				if parsed, perr := tunnel.ParseMeshLinkFull(cleanURL); perr == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 					if pid.IsZero() {
 						pid = *parsed.Peer

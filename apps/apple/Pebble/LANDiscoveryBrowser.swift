@@ -378,9 +378,7 @@ public final class LANDiscoveryBrowser: NSObject {
         for raw in addresses {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let lower = trimmed.lowercased()
-            if lower.hasPrefix("mesh://") {
-                let afterScheme = trimmed.dropFirst(7)
+            if let afterScheme = PebbleMeshURL.stripMeshPrefix(trimmed) {
                 if let atIdx = afterScheme.firstIndex(of: "@") {
                     let pid = String(afterScheme[..<atIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     if !pid.isEmpty { targetPeerIds.insert(pid) }
