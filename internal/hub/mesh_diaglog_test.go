@@ -90,17 +90,17 @@ func TestMeshDiagLogRoundTripAndRevocation(t *testing.T) {
 		t.Fatalf("expected non-empty PeerHostName")
 	}
 	for _, e := range resp.Entries {
-		if e.Fields["hub"] != resp.PeerHostName {
-			t.Fatalf("expected entry fields[hub]=%q, got %+v", resp.PeerHostName, e.Fields)
+		if e.Fields["peer"] != resp.PeerHostName {
+			t.Fatalf("expected entry fields[peer]=%q, got %+v", resp.PeerHostName, e.Fields)
 		}
 	}
 	if resp.Entries[0].Fields["slot"] != "0" {
 		t.Fatalf("expected existing field preserved, got %+v", resp.Entries[0].Fields)
 	}
-	// Verify in-memory store on hubB was not mutated with fields["hub"].
+	// Verify in-memory store on hubB was not mutated with fields["peer"].
 	localB := hubB.DiagLogs().Query(diaglog.QueryFilter{SinceTS: 2000, Limit: 10})
 	for _, e := range localB.Entries {
-		if _, exists := e.Fields["hub"]; exists {
+		if _, exists := e.Fields["peer"]; exists {
 			t.Fatalf("in-memory store entry on hubB was mutated: %+v", e.Fields)
 		}
 	}

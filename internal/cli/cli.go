@@ -551,7 +551,7 @@ func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, st
 	if cfgFlag == "" {
 		if _, err := config.ResolvePath(root, ""); err != nil {
 			if path, created, cerr := config.EnsureStarterConfig(root, harness.PreferredInstalledHarness()); cerr == nil && created {
-				log.Printf("[hub] initialized starter config at %s", path)
+				log.Printf("[pebble] initialized starter config at %s", path)
 			}
 		}
 	}
@@ -664,7 +664,7 @@ func shutdownDrainTimeout() time.Duration {
 	}
 	sec, err := strconv.Atoi(raw)
 	if err != nil {
-		log.Printf("[hub] invalid PEBBLE_SHUTDOWN_DRAIN_SEC=%q; using default %ds", raw, defaultShutdownDrainSec)
+		log.Printf("[pebble] invalid PEBBLE_SHUTDOWN_DRAIN_SEC=%q; using default %ds", raw, defaultShutdownDrainSec)
 		return defaultShutdownDrainSec * time.Second
 	}
 	if sec <= 0 {
@@ -681,9 +681,9 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	defer cancelService()
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
-	log.Printf("[hub] loaded config %s (%d bots)", cfgPath, len(h.Bots()))
+	log.Printf("[pebble] loaded config %s (%d bots)", cfgPath, len(h.Bots()))
 	for _, b := range h.Bots() {
-		log.Printf("[hub] bot=%s workspace=%s model=%s", b.ID, b.Workspace, b.Model)
+		log.Printf("[pebble] bot=%s workspace=%s model=%s", b.ID, b.Workspace, b.Model)
 	}
 	if err := h.StartMesh(); err != nil {
 		log.Printf("[mesh] failed to start peer mesh: %v", err)
@@ -742,7 +742,7 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 		}()
 	}
 	<-ctx.Done()
-	log.Printf("[hub] shutting down...")
+	log.Printf("[pebble] shutting down...")
 	restartMu.Lock()
 	pendingRestart := restartReq
 	restartMu.Unlock()
@@ -756,7 +756,7 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	}
 	if pendingRestart == nil && srvStartErr == nil {
 		detachCleanly := func(cur hub.DrainActivity, waitLimit time.Duration) {
-			log.Printf("[hub] detaching %d active runner-daemon run(s) cleanly for restart (turns=%d tasks=%d)", h.DetachedRunnerRuns(), cur.ActiveTurns, cur.ActiveTasks)
+			log.Printf("[pebble] detaching %d active runner-daemon run(s) cleanly for restart (turns=%d tasks=%d)", h.DetachedRunnerRuns(), cur.ActiveTurns, cur.ActiveTasks)
 			h.BeginDetach()
 			if waitLimit > 0 {
 				detachCtx, detachCancel := context.WithTimeout(context.Background(), waitLimit)
@@ -767,7 +767,7 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 		if act := h.BeginDrain("shutdown"); act.Total() > 0 && h.HasOnlyDetachedRunnerActivity(act) {
 			detachCleanly(act, 5*time.Second)
 		} else if drainTimeout > 0 && act.Total() > 0 {
-			log.Printf("[hub] draining in-flight work (turns=%d queued=%d tasks=%d, timeout=%s; send signal again to force immediate shutdown)...", act.ActiveTurns, act.QueuedTurns, act.ActiveTasks, drainTimeout)
+			log.Printf("[pebble] draining in-flight work (turns=%d queued=%d tasks=%d, timeout=%s; send signal again to force immediate shutdown)...", act.ActiveTurns, act.QueuedTurns, act.ActiveTasks, drainTimeout)
 			drainCtx, drainCancel := context.WithTimeout(context.Background(), drainTimeout)
 			abortSigCh := make(chan os.Signal, 1)
 			signal.Notify(abortSigCh, os.Interrupt, syscall.SIGTERM)
@@ -778,17 +778,17 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 				defer abortWG.Done()
 				select {
 				case sig := <-abortSigCh:
-					log.Printf("[hub] received second signal (%v); aborting graceful drain", sig)
+					log.Printf("[pebble] received second signal (%v); aborting graceful drain", sig)
 					drainCancel()
 				case <-abortDrain:
-					log.Printf("[hub] drain abort requested; forcing immediate shutdown")
+					log.Printf("[pebble] drain abort requested; forcing immediate shutdown")
 					drainCancel()
 				case <-abortDone:
 				}
 			}()
 			waitErr := h.WaitDrainedOrDetachable(drainCtx, func(cur hub.DrainActivity) {
 				if cur.Total() > 0 {
-					log.Printf("[hub] draining in-flight work (turns=%d queued=%d tasks=%d)...", cur.ActiveTurns, cur.QueuedTurns, cur.ActiveTasks)
+					log.Printf("[pebble] draining in-flight work (turns=%d queued=%d tasks=%d)...", cur.ActiveTurns, cur.QueuedTurns, cur.ActiveTasks)
 				}
 			})
 			close(abortDone)
@@ -799,16 +799,16 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 				if rem := h.DrainActivity(); rem.Total() > 0 && h.HasOnlyDetachedRunnerActivity(rem) {
 					detachCleanly(rem, 5*time.Second)
 				} else {
-					log.Printf("[hub] graceful drain completed cleanly")
+					log.Printf("[pebble] graceful drain completed cleanly")
 				}
 			} else if errors.Is(waitErr, context.DeadlineExceeded) {
 				rem := h.DrainActivity()
-				log.Printf("[hub] graceful drain timed out after %s (remaining turns=%d queued=%d tasks=%d); forcing shutdown", drainTimeout, rem.ActiveTurns, rem.QueuedTurns, rem.ActiveTasks)
+				log.Printf("[pebble] graceful drain timed out after %s (remaining turns=%d queued=%d tasks=%d); forcing shutdown", drainTimeout, rem.ActiveTurns, rem.QueuedTurns, rem.ActiveTasks)
 				if h.DetachedRunnerRuns() > 0 {
 					detachCleanly(rem, 2*time.Second)
 				}
 			} else {
-				log.Printf("[hub] graceful drain aborted: %v", waitErr)
+				log.Printf("[pebble] graceful drain aborted: %v", waitErr)
 				if rem := h.DrainActivity(); h.DetachedRunnerRuns() > 0 {
 					detachCleanly(rem, 2*time.Second)
 				}
@@ -825,7 +825,7 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	}
 	sched.Wait()
 	upd.Wait()
-	log.Printf("[hub] stopped")
+	log.Printf("[pebble] stopped")
 	if srvStartErr != nil {
 		return nil, srvStartErr
 	}

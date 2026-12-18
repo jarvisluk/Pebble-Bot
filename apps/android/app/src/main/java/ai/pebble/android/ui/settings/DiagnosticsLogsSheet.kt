@@ -40,7 +40,7 @@ fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
             loading = false
         }
     }
-    LaunchedEffect(sourceFilter, levelFilter, searchQuery) { loadLogs() }; val sources = remember(store.resolvedLang) { listOf("all" to store.t("debugLogsSourceAll"), "hub" to store.t("debugLogsSrcHub"), "node" to store.t("debugLogsSrcNode"), "ios" to store.t("debugLogsSrcIOS"), "ipados" to store.t("debugLogsSrcIPadOS"), "macos" to store.t("debugLogsSrcMacOS"), "android" to store.t("debugLogsSrcAndroid"), "web" to store.t("debugLogsSrcWeb")) }; val levels = remember(store.resolvedLang) { listOf("all" to store.t("debugLogsLevelAll"), "debug" to "DEBUG", "info" to "INFO", "warn" to "WARN", "error" to "ERROR") }
+    LaunchedEffect(sourceFilter, levelFilter, searchQuery) { loadLogs() }; val sources = remember(store.resolvedLang) { listOf("all" to store.t("debugLogsSourceAll"), "peer" to store.t("debugLogsSrcHub"), "node" to store.t("debugLogsSrcNode"), "ios" to store.t("debugLogsSrcIOS"), "ipados" to store.t("debugLogsSrcIPadOS"), "macos" to store.t("debugLogsSrcMacOS"), "android" to store.t("debugLogsSrcAndroid"), "web" to store.t("debugLogsSrcWeb")) }; val levels = remember(store.resolvedLang) { listOf("all" to store.t("debugLogsLevelAll"), "debug" to "DEBUG", "info" to "INFO", "warn" to "WARN", "error" to "ERROR") }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.card) {
         Column(modifier = Modifier .fillMaxWidth() .fillMaxHeight(0.88f) .imePadding() .padding(horizontal = 16.dp) .padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(store.t("debugLogsTitle"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); TextButton(onClick = onDismiss) { Text(store.t("close"), fontSize = PebbleFont.secondary) } }
@@ -105,7 +105,7 @@ fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
 }
 private fun formatDiagSource(store: PebbleStore, entry: DiagLogEntry): String {
     val base = when (entry.source.lowercase()) {
-        "hub" -> store.t("debugLogsSrcHub"); "node" -> store.t("debugLogsSrcNode"); "ios" -> store.t("debugLogsSrcIOS"); "ipados" -> store.t("debugLogsSrcIPadOS"); "macos" -> store.t("debugLogsSrcMacOS"); "android" -> store.t("debugLogsSrcAndroid")
+        "peer", "hub" -> store.t("debugLogsSrcHub"); "node" -> store.t("debugLogsSrcNode"); "ios" -> store.t("debugLogsSrcIOS"); "ipados" -> store.t("debugLogsSrcIPadOS"); "macos" -> store.t("debugLogsSrcMacOS"); "android" -> store.t("debugLogsSrcAndroid")
         "web" -> store.t("debugLogsSrcWeb")
         else -> entry.source
     }

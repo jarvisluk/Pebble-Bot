@@ -213,14 +213,14 @@ func readMeshDiagLogFrame(r io.Reader, dst any) error {
 	return json.Unmarshal(buf, dst)
 }
 
-func tagDiagEntryHub(e diaglog.Entry, hubName string) diaglog.Entry {
+func tagDiagEntryPeer(e diaglog.Entry, peerName string) diaglog.Entry {
 	cp := e
 	cloned := make(map[string]string, len(e.Fields)+1)
 	for k, v := range e.Fields {
 		cloned[k] = v
 	}
-	if hubName != "" {
-		cloned["hub"] = hubName
+	if peerName != "" {
+		cloned["peer"] = peerName
 	}
 	if len(cloned) > 0 {
 		cp.Fields = cloned
@@ -291,7 +291,7 @@ func (s *meshDiagLogServer) handleStream(_ context.Context, peer mesh.PeerID, st
 	})
 	entries := make([]diaglog.Entry, len(res.Entries))
 	for i, e := range res.Entries {
-		entries[i] = tagDiagEntryHub(e, hostName)
+		entries[i] = tagDiagEntryPeer(e, hostName)
 	}
 	_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{
 		OK:           true,
@@ -348,8 +348,8 @@ func CallMeshDiagLog(ctx context.Context, n *mesh.Node, peer mesh.PeerID, req Me
 	}
 	if resp.PeerHostName != "" {
 		for i, e := range resp.Entries {
-			if e.Fields["hub"] == "" {
-				resp.Entries[i] = tagDiagEntryHub(e, resp.PeerHostName)
+			if e.Fields["peer"] == "" {
+				resp.Entries[i] = tagDiagEntryPeer(e, resp.PeerHostName)
 			}
 		}
 	}

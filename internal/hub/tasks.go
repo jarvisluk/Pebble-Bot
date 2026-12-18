@@ -3407,7 +3407,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	h.injectVaultEnv(bot, req.EnvRefs, task.ID, extraEnv)
 	if task.Kind != state.TaskKindRoutine && strings.TrimSpace(bot.SetupCommand) != "" {
 		if _, bErr := h.EnsureBotRuntimeReady(ctx, bot.ID, "", req.EnvRefs, false); bErr != nil {
-			log.Printf("[hub] runtime bootstrap warning for task %s (bot %s): %v", task.ID, bot.ID, bErr)
+			log.Printf("[pebble] runtime bootstrap warning for task %s (bot %s): %v", task.ID, bot.ID, bErr)
 		}
 	}
 	if (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindRoutine) && task.ID != "" {

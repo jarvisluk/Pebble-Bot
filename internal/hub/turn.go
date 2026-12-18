@@ -1801,7 +1801,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	h.injectVaultEnv(bot, nil, "", extraEnv)
 	if strings.TrimSpace(bot.SetupCommand) != "" {
 		if _, bErr := h.EnsureBotRuntimeReady(ctx, bot.ID, "", nil, false); bErr != nil {
-			log.Printf("[hub] runtime bootstrap warning for bot %s: %v", bot.ID, bErr)
+			log.Printf("[pebble] runtime bootstrap warning for bot %s: %v", bot.ID, bErr)
 		}
 	}
 	h.hopsMu.Lock()
@@ -1983,7 +1983,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 				if localTouch == "" || lastExecAt > localTouch {
 					staleRemoteOwner = true
-					log.Printf("[hub] local harness binding for bot=%s session=%s harness=%s superseded by newer turn on host %s (local=%s localTouch=%s remoteExec=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, lastHost, localHost, localTouch, lastExecAt)
+					log.Printf("[pebble] local harness binding for bot=%s session=%s harness=%s superseded by newer turn on host %s (local=%s localTouch=%s remoteExec=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, lastHost, localHost, localTouch, lastExecAt)
 				}
 			}
 		} else if !hasBinding && !hasOtherHarnessBinding && pendingColdReason != state.ColdReasonHarnessSwitched && sess.TurnCount > 0 && sameHarness && localHost != "" {
@@ -1997,7 +1997,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if remoteHost != "" {
 				staleRemoteOwner = true
-				log.Printf("[hub] session without local harness binding for bot=%s session=%s harness=%s was last owned by host %s (local=%s); starting cross-host handoff", bot.ID, sess.ID, bot.Harness, remoteHost, localHost)
+				log.Printf("[pebble] session without local harness binding for bot=%s session=%s harness=%s was last owned by host %s (local=%s); starting cross-host handoff", bot.ID, sess.ID, bot.Harness, remoteHost, localHost)
 			}
 		}
 		preClearContextTokens := sess.LastContextTokens
@@ -2006,7 +2006,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		if staleRemoteOwner {
 			if strings.TrimSpace(binding.HostID) != "" && !strings.EqualFold(strings.TrimSpace(binding.HostID), localHost) {
-				log.Printf("[hub] harness binding for bot=%s session=%s harness=%s owned by host %s (local=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, binding.HostID, localHost)
+				log.Printf("[pebble] harness binding for bot=%s session=%s harness=%s owned by host %s (local=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, binding.HostID, localHost)
 			}
 			crossHostSuperseded = true
 			if h.store != nil && sess.ID != "" && bot.Harness != "" {
@@ -2024,7 +2024,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			effectiveRuntimeSessionID = ""
 		}
 		if effectiveRuntimeSessionID != "" && !harness.HasRuntimeSession(runner, bot, effectiveRuntimeSessionID) {
-			log.Printf("[hub] runtime session %s for bot=%s harness=%s not found locally; clearing stale binding for fresh handoff", effectiveRuntimeSessionID, bot.ID, bot.Harness)
+			log.Printf("[pebble] runtime session %s for bot=%s harness=%s not found locally; clearing stale binding for fresh handoff", effectiveRuntimeSessionID, bot.ID, bot.Harness)
 			missingRuntimeCleared = true
 			if h.store != nil && sess.ID != "" && bot.Harness != "" {
 				dbT0 := h.now()
@@ -2903,7 +2903,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 				_ = h.store.ClearSessionHarnessRuntimeWithReason(sess.ID, bot.Harness, state.ColdReasonResumeFailedFallback)
 				h.InvalidateBotStatusCache(bot.ID)
-				log.Printf("[hub] runtime session %s for bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context", effectiveRuntimeSessionID, bot.ID, bot.Harness, err)
+				log.Printf("[pebble] runtime session %s for bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context", effectiveRuntimeSessionID, bot.ID, bot.Harness, err)
 				clearCurrentInFlight()
 				rec.attachRunID, rec.inFlightRunID = "", ""
 				h.emitStatus(lane)
@@ -2937,7 +2937,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if sentCount := lane.turnSentCount.Load(); transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(ctx, err, toolCount, sentCount) {
 				delay, classified := h.retryBackoffDuration(transientRetries), harness.ClassifyError(err, "")
-				log.Printf("[hub] transient error on bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s", bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
+				log.Printf("[pebble] transient error on bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s", bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
 				h.LogDiag("warn", "turn", fmt.Sprintf("transient_error_retry attempt=%d/%d kind=%s: %v", transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err), map[string]string{
 					"runId":     runID,
 					"botId":     bot.ID,
@@ -3296,7 +3296,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if turnNum > 1 && !coldFreshRuntime && !isCompactTurn && turnIdleSec >= 0 && firstCacheRead == 0 && firstExact && telemetryPresent && firstTotal > 0 {
 			if ttl := resolveCurrentTTL(); ttl.TTLSec > 0 && turnIdleSec < ttl.TTLSec {
 				prevTurnCold := hasBinding && state.NormalizeColdReason(string(binding.LastColdReason)) != state.ColdReasonNone
-				log.Printf("[hub] acp_resume_diag bot=%s session=%s harness=%s model=%s reusedProc=%t prevTurnCold=%t poolColdReason=%s idleSec=%d ttlSec=%d firstStepContextTokens=%d turnCacheReadTokens=%d coldReason=%s",
+				log.Printf("[pebble] acp_resume_diag bot=%s session=%s harness=%s model=%s reusedProc=%t prevTurnCold=%t poolColdReason=%s idleSec=%d ttlSec=%d firstStepContextTokens=%d turnCacheReadTokens=%d coldReason=%s",
 					bot.ID, sess.ID, bot.Harness, modelToSave, res.PoolReused, prevTurnCold, strings.TrimSpace(res.PoolColdReason), turnIdleSec, ttl.TTLSec, firstStepContextTokens, res.Usage.CacheReadTokens, coldReason)
 			}
 		}
@@ -3320,9 +3320,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if coldReason != state.ColdReasonNone && coldReason != state.ColdReasonNewSession {
 			detail := strings.TrimSpace(res.PoolEvictDetail)
 			if detail != "" {
-				log.Printf("[hub] cold turn bot=%s session=%s harness=%s reason=%s detail=%s", bot.ID, sess.ID, bot.Harness, coldReason, detail)
+				log.Printf("[pebble] cold turn bot=%s session=%s harness=%s reason=%s detail=%s", bot.ID, sess.ID, bot.Harness, coldReason, detail)
 			} else {
-				log.Printf("[hub] cold turn bot=%s session=%s harness=%s reason=%s", bot.ID, sess.ID, bot.Harness, coldReason)
+				log.Printf("[pebble] cold turn bot=%s session=%s harness=%s reason=%s", bot.ID, sess.ID, bot.Harness, coldReason)
 			}
 			coldFields := map[string]string{
 				"runId":      runID,

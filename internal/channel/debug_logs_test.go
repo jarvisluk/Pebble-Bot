@@ -215,8 +215,8 @@ func TestDebugLogsMeshScopeFanOutAndMerge(t *testing.T) {
 	if body.Entries[0].Message != "a-first" || body.Entries[1].Message != "b-middle" || body.Entries[2].Message != "a-last" {
 		t.Fatalf("entries not sorted by TS: %+v", body.Entries)
 	}
-	if body.Entries[1].Fields["hub"] == "" {
-		t.Fatalf("expected peer entry tagged with fields[hub], got %+v", body.Entries[1].Fields)
+	if body.Entries[1].Fields["peer"] == "" {
+		t.Fatalf("expected peer entry tagged with fields[peer], got %+v", body.Entries[1].Fields)
 	}
 	tbFailIf(t, len(body.Sources) < 2, "expected merged sources >= 2, got %+v", body.Sources)
 

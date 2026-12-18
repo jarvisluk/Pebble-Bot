@@ -39,7 +39,7 @@ func (h *Hub) LogDiag(level, category, msg string, fields map[string]string) {
 	if hostName == "" {
 		hostName = hostID
 	}
-	h.diagLogs.Append(diaglog.Entry{Level: level, Source: "hub", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
+	h.diagLogs.Append(diaglog.Entry{Level: level, Source: "peer", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
 }
 func (h *Hub) logCacheDiag(level, msg string, fields map[string]string) {
 	if h == nil {
@@ -61,7 +61,7 @@ func (h *Hub) logCacheDiag(level, msg string, fields map[string]string) {
 				b.WriteString(v)
 			}
 		}
-		log.Printf("[hub] cache %s%s", msg, b.String())
+		log.Printf("[pebble] cache %s%s", msg, b.String())
 	}
 }
 func coldTurnDiagLevel(reason state.ColdReason) string {

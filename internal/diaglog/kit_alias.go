@@ -48,7 +48,8 @@ var (
 	NormalizeSource   = kit.NormalizeSource
 	NewHTTPHandler      = kit.NewHTTPHandler
 	NewSpeedtestHandler = kit.NewSpeedtestHandler
-	CloneEntryWithHub = kit.CloneEntryWithHub
+	CloneEntryWithPeer = kit.CloneEntryWithPeer
+	CloneEntryWithHub  = kit.CloneEntryWithHub
 	DedupeEntries     = kit.DedupeEntries
 	MergeSources      = kit.MergeSources
 	Emit              = kit.Emit

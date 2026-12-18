@@ -427,10 +427,10 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 	overridePrompt, attachRunID := "", ""
 	if attachMode {
 		attachRunID = row.RunID
-		log.Printf("[hub] reattaching in-flight bot turn bot=%s run=%s", row.BotID, row.RunID)
+		log.Printf("[pebble] reattaching in-flight bot turn bot=%s run=%s", row.BotID, row.RunID)
 	} else {
 		overridePrompt = buildCrashRecoveryPrompt(row.Prompt, row.Tools, row.PartialText)
-		log.Printf("[hub] auto-recovering interrupted bot turn bot=%s run=%s attempt=%d/%d", row.BotID, row.RunID, row.RecoveryCount, maxAutoRecoveries)
+		log.Printf("[pebble] auto-recovering interrupted bot turn bot=%s run=%s attempt=%d/%d", row.BotID, row.RunID, row.RecoveryCount, maxAutoRecoveries)
 	}
 	lane.enqueueMu.Lock()
 	if lane.stopping {

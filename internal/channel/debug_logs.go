@@ -30,7 +30,7 @@ func (s *HTTPServer) logDiag(level, category, msg string, fields map[string]stri
 	}
 	lvl, hostID := diaglog.NormalizeLevel(level), s.selfHostID()
 	hostName := s.localDiagHostName()
-	st.Append(diaglog.Entry{Level: lvl, Source: "hub", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
+	st.Append(diaglog.Entry{Level: lvl, Source: "peer", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
 	zzIf(lvl == "warn" || lvl == "error", func() { log.Printf("[diag/%s][%s] %s %v", category, lvl, msg, fields) })
 }
 

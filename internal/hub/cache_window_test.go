@@ -891,7 +891,7 @@ func TestCacheHitRateSkipsColdFreshRuntimeAndKeepsWarmMiss(t *testing.T) {
 
 		m2 := findAssistantTurn(t, h, "agy-imp", 2)
 		tbFailIf(t, m2.ColdReason != state.ColdReasonImplicitCacheMiss, "expected short-idle implicit miss ColdReason=%q, got %q", state.ColdReasonImplicitCacheMiss, m2.ColdReason)
-		tbFailIf(t, !strings.Contains(logBuf.String(), "[hub] acp_resume_diag "), "expected [hub] acp_resume_diag log line, got %q", logBuf.String())
+		tbFailIf(t, !strings.Contains(logBuf.String(), "[pebble] acp_resume_diag "), "expected [pebble] acp_resume_diag log line, got %q", logBuf.String())
 
 		// Verify short-idle implicit miss did not pollute passive observations.
 		tgt := cachewindow.NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", "")
