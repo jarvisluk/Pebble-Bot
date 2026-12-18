@@ -18,11 +18,11 @@ import (
 const (
 	defaultFastPeerSyncDebounce     = 6 * time.Millisecond
 	defaultPortableTrailingCooldown = 2 * time.Millisecond
-	fastPeerSyncTimeout             = 5 * time.Second
+	fastPeerSyncTimeout             = 10 * time.Second
 	fastPeerSyncMaxConcurrency      = 8
 	fastPeerSyncBaseCooldown        = 2 * time.Second
 	fastPeerSyncMaxCooldown         = 20 * time.Second
-	fastPeerSyncFailureThreshold    = 2
+	fastPeerSyncFailureThreshold    = 3
 	inlineSyncedMsgLimit            = 20
 )
 

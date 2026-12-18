@@ -406,6 +406,9 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 	if clientTransport, ok := desktop.ParseTransportClass(req.TransportClass); ok {
 		effTransport = desktop.MinTransportClass(peerTransport, clientTransport)
 	}
+	if effTransport != desktop.TransportLAN && mw.writeTimeout < 10*time.Second {
+		mw.writeTimeout = 10 * time.Second
+	}
 	cleanReqPreset := strings.ToLower(strings.TrimSpace(req.Preset))
 	if cleanReqPreset == "balanced" {
 		cleanReqPreset = ""
@@ -721,7 +724,11 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 		}
 		if subErr != nil {
 			code := mapDesktopErrorCode(subErr)
-			closeReason = "error:" + code
+			if code != "" {
+				closeReason = "error:" + code
+			} else {
+				closeReason = "error:" + subErr.Error()
+			}
 			if sessionOpenLogged.CompareAndSwap(false, true) {
 				b.srv.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "mesh_quic", effTransport, reqCodec, preset, presetCfg.FPS, "error", subErr.Error())
 			}
