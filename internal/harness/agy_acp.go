@@ -107,7 +107,7 @@ func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions
 	bot := opts.Bot
 	agent := strings.TrimSpace(bot.Agent)
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
-	hostAuthFP := agyHostAuthFingerprint()
+	hostAuthFP := agyHostAuthFingerprint(opts)
 	return h.acpPool.acquireObserved(bot.ID, func(p *agyACPProc) (bool, string, string) {
 		if p.binary != bin {
 			return false, "binary_changed", ""
@@ -169,7 +169,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir, hostAuthFP: agyHostAuthFingerprint()}
+	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir, hostAuthFP: agyHostAuthFingerprint(opts)}
 	ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	if err := ap.initialize(ctx); err != nil {
 		ap.kill()

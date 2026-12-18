@@ -654,7 +654,7 @@ func TestAgyUnifiedOAuthMigrationAndStaleRegularFileSync(t *testing.T) {
 	legacyDst := filepath.Join(appDir, agyLegacyOAuthToken)
 	tbMust(t, os.Remove(legacyDst))
 	tbMust(t, os.WriteFile(legacyDst, []byte("legacy-refreshed-regular-file"), 0o600))
-	fpLegacy := agyHostAuthFingerprint()
+	fpLegacy := agyHostAuthFingerprint(opts)
 	tbFailIf(t, fpLegacy == "", "expected non-empty legacy host auth fingerprint")
 
 	// Step 2: Host logs out legacy and logs into unified OAuth.
@@ -664,7 +664,7 @@ func TestAgyUnifiedOAuthMigrationAndStaleRegularFileSync(t *testing.T) {
 	tbMust(t, os.WriteFile(unifiedHost, []byte("unified-account-a"), 0o600))
 	tbMust(t, os.WriteFile(sessionHost, []byte(""), 0o600))
 
-	fpUnifiedA := agyHostAuthFingerprint()
+	fpUnifiedA := agyHostAuthFingerprint(opts)
 	tbFailIf(t, fpUnifiedA == "" || fpUnifiedA == fpLegacy, "expected fingerprint to change on legacy->unified switch: legacy=%s unified=%s", fpLegacy, fpUnifiedA)
 
 	_, err = prepareAgyGeminiDir(stateDir, opts)
@@ -685,7 +685,7 @@ func TestAgyUnifiedOAuthMigrationAndStaleRegularFileSync(t *testing.T) {
 	newer := time.Now().Add(-10 * time.Second)
 	tbMust(t, os.Chtimes(unifiedHost, newer, newer))
 
-	fpUnifiedB := agyHostAuthFingerprint()
+	fpUnifiedB := agyHostAuthFingerprint(opts)
 	tbFailIf(t, fpUnifiedB == fpUnifiedA, "expected fingerprint to change when host unified token updates")
 
 	_, err = prepareAgyGeminiDir(stateDir, opts)
@@ -732,4 +732,97 @@ func TestCodexAuthReLoginReplacesStaleRegularFile(t *testing.T) {
 	_, err = prepareCodexHome(stateDir, opts)
 	tbMust(t, err)
 	tbFailIf(t, string(tbVal(os.ReadFile(dstAuth))(t)) != `{"token":"new-account"}`, "expected newer codex host auth.json to replace stale regular file")
+}
+func TestPiAndHostAuthFingerprintsAcrossHarnesses(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	ws := filepath.Join(tmp, "ws")
+	piBase := filepath.Join(fakeHome, ".pi", "agent")
+	codexHost := filepath.Join(fakeHome, ".codex")
+	qoderHost := filepath.Join(fakeHome, ".qoder", ".auth")
+	customHost := filepath.Join(fakeHome, ".myacp")
+	for _, d := range []string{ws, piBase, codexHost, qoderHost, customHost} {
+		tbMust(t, os.MkdirAll(d, 0o700))
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PI_CODING_AGENT_DIR", piBase)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("QODERCN_CONFIG_DIR", "")
+
+	// 1. Pi: non-strict isolated dir replaces stale regular auth.json on newer host re-login + fingerprint changes.
+	piAuth := filepath.Join(piBase, "auth.json")
+	tbMust(t, os.WriteFile(piAuth, []byte(`{"user":"a"}`), 0o600))
+	fpPiA := piHostAuthFingerprint(piBase)
+	tbFailIf(t, fpPiA == "", "expected non-empty pi auth fingerprint")
+	opts := RunOptions{Bot: config.BotConfig{ID: "pi-bot", Workspace: ws}}
+	isoPi, _, _, err := buildIsolatedPiAgentDir(opts, false, false, filepath.Join(tmp, "state", "pi"))
+	tbMust(t, err)
+	dstPiAuth := filepath.Join(isoPi, "auth.json")
+	tbMust(t, os.Remove(dstPiAuth))
+	tbMust(t, os.WriteFile(dstPiAuth, []byte(`{"user":"a-refreshed"}`), 0o600))
+	older := time.Now().Add(-2 * time.Minute)
+	tbMust(t, os.Chtimes(dstPiAuth, older, older))
+	tbMust(t, os.WriteFile(piAuth, []byte(`{"user":"b"}`), 0o600))
+	newer := time.Now().Add(-5 * time.Second)
+	tbMust(t, os.Chtimes(piAuth, newer, newer))
+	fpPiB := piHostAuthFingerprint(piBase)
+	tbFailIf(t, fpPiB == "" || fpPiB == fpPiA, "expected pi auth fingerprint to change: %s vs %s", fpPiA, fpPiB)
+	_, _, _, err = buildIsolatedPiAgentDir(opts, false, false, filepath.Join(tmp, "state", "pi"))
+	tbMust(t, err)
+	tbFailIf(t, string(tbVal(os.ReadFile(dstPiAuth))(t)) != `{"user":"b"}`, "expected newer pi host auth.json to replace stale regular file")
+
+	// 2. Codex fingerprint changes on auth.json update.
+	codexAuth := filepath.Join(codexHost, "auth.json")
+	tbMust(t, os.WriteFile(codexAuth, []byte(`{"acct":"1"}`), 0o600))
+	fpCx1 := codexHostAuthFingerprint(opts)
+	tbMust(t, os.WriteFile(codexAuth, []byte(`{"acct":"2"}`), 0o600))
+	fpCx2 := codexHostAuthFingerprint(opts)
+	tbFailIf(t, fpCx1 == "" || fpCx2 == "" || fpCx1 == fpCx2, "expected codex auth fingerprint change: %s vs %s", fpCx1, fpCx2)
+
+	// 3. Qoder fingerprint changes when .auth/cred.json updates.
+	qoderCred := filepath.Join(qoderHost, "cred.json")
+	tbMust(t, os.WriteFile(qoderCred, []byte(`{"acct":"1"}`), 0o600))
+	fpQd1 := qoderHostAuthFingerprint("/usr/local/bin/qodercli", opts)
+	tbMust(t, os.WriteFile(qoderCred, []byte(`{"acct":"2"}`), 0o600))
+	fpQd2 := qoderHostAuthFingerprint("/usr/local/bin/qodercli", opts)
+	tbFailIf(t, fpQd1 == "" || fpQd2 == "" || fpQd1 == fpQd2, "expected qoder auth fingerprint change: %s vs %s", fpQd1, fpQd2)
+
+	// 4. Custom ACP fingerprint changes when token file updates.
+	customTok := filepath.Join(customHost, "oauth_creds.json")
+	tbMust(t, os.WriteFile(customTok, []byte(`{"tok":"1"}`), 0o600))
+	fpCa1 := customACPHostAuthFingerprint(".myacp")
+	tbMust(t, os.WriteFile(customTok, []byte(`{"tok":"2"}`), 0o600))
+	fpCa2 := customACPHostAuthFingerprint(".myacp")
+	tbFailIf(t, fpCa1 == "" || fpCa2 == "" || fpCa1 == fpCa2, "expected custom acp auth fingerprint change: %s vs %s", fpCa1, fpCa2)
+
+	// 5. Sidecar FP beats mtime race (T1 host switch < T2 isolated refresh) & host logout cleans managed regular files.
+	raceSrc := filepath.Join(tmp, "host-tok")
+	raceDst := filepath.Join(tmp, "iso-tok")
+	tbMust(t, os.WriteFile(raceSrc, []byte("acct-A"), 0o600))
+	syncAuthFile(raceSrc, raceDst)
+	// T1: host switches to acct-B; T2 (newer): old running proc refreshes iso-tok into a regular file.
+	tbMust(t, os.WriteFile(raceSrc, []byte("acct-B"), 0o600))
+	t1 := time.Now().Add(-30 * time.Second)
+	tbMust(t, os.Chtimes(raceSrc, t1, t1))
+	tbMust(t, os.Remove(raceDst))
+	tbMust(t, os.WriteFile(raceDst, []byte("acct-A-refreshed-later"), 0o600))
+	t2 := time.Now().Add(-5 * time.Second)
+	tbMust(t, os.Chtimes(raceDst, t2, t2))
+	syncAuthFile(raceSrc, raceDst)
+	tbFailIf(t, string(tbVal(os.ReadFile(raceDst))(t)) != "acct-B", "expected sidecar FP mismatch to replace regular file even when dst mtime > src mtime")
+
+	// Host logout removes a Pebble-managed regular file (after CLI turned symlink into regular file).
+	tbMust(t, os.Remove(raceDst))
+	tbMust(t, os.WriteFile(raceDst, []byte("acct-B-refreshed"), 0o600))
+	tbMust(t, os.Remove(raceSrc))
+	syncAuthFile(raceSrc, raceDst)
+	_, err = os.Lstat(raceDst)
+	tbFailIf(t, !os.IsNotExist(err), "expected managed regular auth file to be removed after host logout, got err=%v", err)
+
+	// Unmanaged standalone regular file (no sidecar) is preserved when host has no auth file.
+	standaloneDst := filepath.Join(tmp, "standalone-tok")
+	tbMust(t, os.WriteFile(standaloneDst, []byte("manual-login"), 0o600))
+	syncAuthFile(filepath.Join(tmp, "nonexistent-host-tok"), standaloneDst)
+	tbFailIf(t, string(tbVal(os.ReadFile(standaloneDst))(t)) != "manual-login", "expected unmanaged standalone auth file to be preserved")
 }

@@ -29,7 +29,7 @@ type PiHarness struct {
 type piProc struct {
 	*lineProc
 	binary, workspace, model, thinkingLevel, agent, sessionID, permissionMode string
-	appendSystemPromptDigest                                                  string
+	appendSystemPromptDigest, hostAuthFP                                      string
 	envFP                                                                     poolEnvFingerprint
 	seq, contextWindow                                                        int
 	stateChecked                                                              bool
@@ -710,6 +710,7 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), po
 	bot, bin, envFP := opts.Bot, h.effectiveBinary(), computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	reqModel, reqAgent, permMode := strings.TrimSpace(bot.Model), strings.TrimSpace(bot.Agent), EffectivePermissionMode(opts)
 	appendPromptDigest := stringDigest(effectivePiAppendSystemPrompt(opts))
+	hostAuthFP := piHostAuthFingerprint(piAgentDir(opts))
 	return h.pool.acquireObserved(bot.ID, func(p *piProc) (bool, string, string) {
 		if p.binary != bin {
 			return false, "binary_changed", ""
@@ -731,6 +732,9 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), po
 		}
 		if p.appendSystemPromptDigest != appendPromptDigest {
 			return false, "system_prompt_changed", ""
+		}
+		if p.hostAuthFP != hostAuthFP {
+			return false, "host_auth_changed", ""
 		}
 		if p.envFP.Digest != envFP.Digest {
 			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
@@ -853,7 +857,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 		return nil, err
 	}
-	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, thinkingLevel: thinkingLevel, agent: reqAgent, sessionID: sessionID, permissionMode: permMode, appendSystemPromptDigest: stringDigest(appendPrompt), envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP), tempDir: tempDir}, nil
+	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, thinkingLevel: thinkingLevel, agent: reqAgent, sessionID: sessionID, permissionMode: permMode, appendSystemPromptDigest: stringDigest(appendPrompt), hostAuthFP: piHostAuthFingerprint(piAgentDir(opts)), envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP), tempDir: tempDir}, nil
 }
 func piAgentDir(opts RunOptions) string {
 	if dir := lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env); dir != "" {
@@ -978,17 +982,21 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 		}
 	}
 	if baseAgentDir != "" {
+		isolationMu.Lock()
 		if strict {
-			for _, name := range []string{"auth.json", "models.json"} {
-				ensureSymlinkOrCopy(filepath.Join(baseAgentDir, name), filepath.Join(tmpDir, name))
-			}
+			syncAuthFile(filepath.Join(baseAgentDir, "auth.json"), filepath.Join(tmpDir, "auth.json"))
+			ensureSymlinkOrCopy(filepath.Join(baseAgentDir, "models.json"), filepath.Join(tmpDir, "models.json"))
 		} else if entries, rerr := os.ReadDir(baseAgentDir); rerr == nil {
 			for _, ent := range entries {
 				name := ent.Name()
-				if name == "mcp.json" {
+				if name == "mcp.json" || strings.HasSuffix(strings.ToLower(name), authHostFPSidecarSuffix) {
 					continue
 				}
 				src, dst := filepath.Join(baseAgentDir, name), filepath.Join(tmpDir, name)
+				if low := strings.ToLower(name); !ent.IsDir() && (strings.Contains(low, "auth") || strings.Contains(low, "cred") || strings.Contains(low, "token")) {
+					syncAuthFile(src, dst)
+					continue
+				}
 				if existingTarget, lerr := os.Readlink(dst); lerr == nil && existingTarget == src {
 					if name == "sessions" {
 						hasSessionsLink = true
@@ -1000,6 +1008,7 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 				}
 			}
 		}
+		isolationMu.Unlock()
 	}
 	if !ephemeral && !opts.ProbeMode && !hasSessionsLink {
 		if lookupEnvMaps("PI_CODING_AGENT_SESSION_DIR", opts.ExtraEnv, opts.Bot.Env) == "" && strings.TrimSpace(os.Getenv("PI_CODING_AGENT_SESSION_DIR")) == "" {

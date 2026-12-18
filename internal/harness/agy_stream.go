@@ -15,6 +15,7 @@ func (h *AgyHarness) drop(botID string, p *agyProc) { h.pool.drop(botID, p) }
 func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), poolAcquireInfo, error) {
 	bot, mode, effort := opts.Bot, EffectivePermissionMode(opts), agyStreamEffortArg(opts.Bot.ModelOptions)
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
+	hostAuthFP := agyHostAuthFingerprint(opts)
 	return h.pool.acquireObserved(bot.ID, func(p *agyProc) (bool, string, string) {
 		if p.binary != bin {
 			return false, "binary_changed", ""
@@ -33,6 +34,9 @@ func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), poolAc
 		}
 		if p.permissionMode != mode {
 			return false, "permission_mode_changed", ""
+		}
+		if p.hostAuthFP != hostAuthFP {
+			return false, "host_auth_changed", ""
 		}
 		if p.envFP.Digest != envFP.Digest {
 			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
@@ -84,7 +88,7 @@ func (h *AgyHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*ag
 	if err != nil {
 		return nil, err
 	}
-	return &agyProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, effort: effort, sessionID: opts.SessionID, permissionMode: mode, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)}, nil
+	return &agyProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, effort: effort, sessionID: opts.SessionID, permissionMode: mode, hostAuthFP: agyHostAuthFingerprint(opts), envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)}, nil
 }
 func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOptions, started time.Time) (*TurnResult, error) {
 	bot := opts.Bot

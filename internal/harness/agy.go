@@ -31,7 +31,7 @@ type AgyHarness struct {
 }
 type agyProc struct {
 	*lineProc
-	binary, workspace, model, effort, sessionID, permissionMode string
+	binary, workspace, model, effort, sessionID, permissionMode, hostAuthFP string
 	envFP                                                       poolEnvFingerprint
 	prevInput, prevOutput, prevCacheRead, prevCacheWrite        int
 	hasUsageBaseline                                            bool

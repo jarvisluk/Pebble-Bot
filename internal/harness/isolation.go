@@ -155,33 +155,72 @@ func ensureSymlinkOrCopy(src, dst string) {
 		}
 	}
 }
+const authHostFPSidecarSuffix = ".pebble-host-fp"
+
+func fileContentFP(path string) string {
+	h := sha256.New()
+	if !hashAuthPath(h, path) {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+func removeManagedAuthFile(dst string) {
+	sidecar := dst + authHostFPSidecarSuffix
+	if _, err := os.Stat(sidecar); err == nil {
+		_ = os.Remove(dst)
+		_ = os.Remove(sidecar)
+		return
+	}
+	removeSymlinkIfPresent(dst)
+}
 func syncAuthFile(src, dst string) {
 	srcInfo, err := os.Stat(src)
 	if err != nil {
-		removeSymlinkIfPresent(dst)
+		removeManagedAuthFile(dst)
 		return
+	}
+	sidecar := dst + authHostFPSidecarSuffix
+	srcFP := ""
+	if !srcInfo.IsDir() {
+		srcFP = fileContentFP(src)
 	}
 	if dstInfo, lerr := os.Lstat(dst); lerr == nil {
 		if dstInfo.Mode()&os.ModeSymlink != 0 {
 			if cur, rerr := os.Readlink(dst); rerr == nil && cur == src {
+				if srcFP != "" {
+					_ = writeFileIfChanged(sidecar, []byte(srcFP), 0o600)
+				}
 				return
 			}
 			_ = os.Remove(dst)
-		} else if !srcInfo.IsDir() && !dstInfo.IsDir() && srcInfo.ModTime().After(dstInfo.ModTime()) {
+		} else if !srcInfo.IsDir() && !dstInfo.IsDir() {
+			lastHostFP := ""
+			if raw, rerr := os.ReadFile(sidecar); rerr == nil {
+				lastHostFP = strings.TrimSpace(string(raw))
+			}
 			// CLIs atomically replace symlinked OAuth files with regular files on token refresh.
-			// When the host auth file is newer (e.g. user switched accounts / re-logged in on host),
-			// replace the stale isolated regular file so the new host credentials propagate.
-			_ = os.Remove(dst)
+			// Replace the isolated regular file if the host auth content changed since Pebble last synced it
+			// (handles host re-login even when an already-running proc refreshes dst later), or if src is newer.
+			if (lastHostFP != "" && srcFP != "" && lastHostFP != srcFP) || srcInfo.ModTime().After(dstInfo.ModTime()) {
+				_ = os.Remove(dst)
+			} else {
+				return
+			}
 		} else {
 			return
 		}
 	}
 	if err := os.Symlink(src, dst); err == nil {
+		if srcFP != "" {
+			_ = writeFileIfChanged(sidecar, []byte(srcFP), 0o600)
+		}
 		return
 	}
 	if !srcInfo.IsDir() {
 		if raw, rerr := os.ReadFile(src); rerr == nil {
-			_ = writeFileIfChanged(dst, raw, srcInfo.Mode().Perm())
+			if writeFileIfChanged(dst, raw, srcInfo.Mode().Perm()) == nil && srcFP != "" {
+				_ = writeFileIfChanged(sidecar, []byte(srcFP), 0o600)
+			}
 		}
 	}
 }
@@ -206,7 +245,7 @@ func syncAgyHostAuth(hostGemini, appDir string) {
 	srcDir, isUnified := findAgyHostAuthDir(hostGemini)
 	if srcDir == "" {
 		for _, name := range []string{agyUnifiedOAuthToken, agyUnifiedOAuthSession, agyLegacyOAuthToken} {
-			removeSymlinkIfPresent(filepath.Join(appDir, name))
+			removeManagedAuthFile(filepath.Join(appDir, name))
 		}
 		return
 	}
@@ -214,6 +253,7 @@ func syncAgyHostAuth(hostGemini, appDir string) {
 		// Remove any stale legacy OAuth token (even if agy previously turned the symlink into a regular file)
 		// so agy acp cannot stay pinned to a logged-out legacy account.
 		_ = os.Remove(filepath.Join(appDir, agyLegacyOAuthToken))
+		_ = os.Remove(filepath.Join(appDir, agyLegacyOAuthToken+authHostFPSidecarSuffix))
 		syncAuthFile(filepath.Join(srcDir, agyUnifiedOAuthToken), filepath.Join(appDir, agyUnifiedOAuthToken))
 		sessSrc := filepath.Join(srcDir, agyUnifiedOAuthSession)
 		sessDst := filepath.Join(appDir, agyUnifiedOAuthSession)
@@ -221,19 +261,29 @@ func syncAgyHostAuth(hostGemini, appDir string) {
 			syncAuthFile(sessSrc, sessDst)
 		} else {
 			_ = os.Remove(sessDst)
+			_ = os.Remove(sessDst + authHostFPSidecarSuffix)
 		}
 		return
 	}
 	_ = os.Remove(filepath.Join(appDir, agyUnifiedOAuthToken))
+	_ = os.Remove(filepath.Join(appDir, agyUnifiedOAuthToken+authHostFPSidecarSuffix))
 	_ = os.Remove(filepath.Join(appDir, agyUnifiedOAuthSession))
+	_ = os.Remove(filepath.Join(appDir, agyUnifiedOAuthSession+authHostFPSidecarSuffix))
 	syncAuthFile(filepath.Join(srcDir, agyLegacyOAuthToken), filepath.Join(appDir, agyLegacyOAuthToken))
 }
-func agyHostAuthFingerprint() string {
-	home := hostUserHomeDir()
-	if home == "" {
-		return ""
+func agyHostAuthFingerprint(opts RunOptions) string {
+	hostGemini := ""
+	if !isStrictHarnessIsolation(opts) {
+		hostGemini = lookupConfigDirOverride([]string{"PEBBLE_AGY_GEMINI_DIR", "AGY_GEMINI_DIR"}, opts)
 	}
-	srcDir, isUnified := findAgyHostAuthDir(filepath.Join(home, ".gemini"))
+	if hostGemini == "" {
+		home := hostUserHomeDir()
+		if home == "" {
+			return ""
+		}
+		hostGemini = filepath.Join(home, ".gemini")
+	}
+	srcDir, isUnified := findAgyHostAuthDir(hostGemini)
 	if srcDir == "" {
 		return ""
 	}
@@ -255,6 +305,163 @@ func agyHostAuthFingerprint() string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+func hashAuthPath(h io.Writer, path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	const maxAuthFileBytes = 512 * 1024
+	if !info.IsDir() {
+		if info.Size() > maxAuthFileBytes {
+			return false
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return false
+		}
+		_, _ = io.WriteString(h, path+"\x00")
+		_, _ = h.Write(raw)
+		_, _ = io.WriteString(h, "\n")
+		return true
+	}
+	var files []string
+	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() {
+			return nil
+		}
+		files = append(files, p)
+		return nil
+	})
+	if len(files) == 0 {
+		return false
+	}
+	sort.Strings(files)
+	hashed := false
+	for _, f := range files {
+		fi, serr := os.Stat(f)
+		if serr != nil || fi.IsDir() || fi.Size() > maxAuthFileBytes {
+			continue
+		}
+		raw, rerr := os.ReadFile(f)
+		if rerr != nil {
+			continue
+		}
+		_, _ = io.WriteString(h, f+"\x00")
+		_, _ = h.Write(raw)
+		_, _ = io.WriteString(h, "\n")
+		hashed = true
+	}
+	return hashed
+}
+func codexHostAuthDir(opts RunOptions) string {
+	if explicit := lookupConfigDirOverride([]string{"CODEX_HOME"}, opts); explicit != "" {
+		return explicit
+	}
+	if home := hostUserHomeDir(); home != "" {
+		return filepath.Join(home, ".codex")
+	}
+	return ""
+}
+func codexHostAuthFingerprint(opts RunOptions) string {
+	hostDir := codexHostAuthDir(opts)
+	if hostDir == "" {
+		return ""
+	}
+	h := sha256.New()
+	if !hashAuthPath(h, filepath.Join(hostDir, "auth.json")) {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+func qoderHostAuthDir(binary string, opts RunOptions) string {
+	isCN := isQoderCNBinary(binary)
+	overrideKeys := []string{"QODER_CONFIG_DIR"}
+	if isCN {
+		overrideKeys = []string{"QODERCN_CONFIG_DIR", "QODER_CONFIG_DIR"}
+	}
+	if explicit := lookupConfigDirOverride(overrideKeys, opts); explicit != "" {
+		return explicit
+	}
+	home := hostUserHomeDir()
+	if home == "" {
+		return ""
+	}
+	if isCN {
+		cnDir := filepath.Join(home, ".qoder-cn")
+		intlDir := filepath.Join(home, ".qoder")
+		if _, err := os.Stat(cnDir); err == nil {
+			return cnDir
+		}
+		if _, err := os.Stat(intlDir); err == nil {
+			return intlDir
+		}
+		return cnDir
+	}
+	return filepath.Join(home, ".qoder")
+}
+func qoderHostAuthFingerprint(binary string, opts RunOptions) string {
+	hostDir := qoderHostAuthDir(binary, opts)
+	if hostDir == "" {
+		return ""
+	}
+	h := sha256.New()
+	if !hashAuthPath(h, filepath.Join(hostDir, ".auth")) {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+func dirAuthFilesFingerprint(hostDir string) string {
+	dir := strings.TrimSpace(hostDir)
+	if dir == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var names []string
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		low := strings.ToLower(ent.Name())
+		if strings.HasSuffix(low, authHostFPSidecarSuffix) {
+			continue
+		}
+		if strings.Contains(low, "auth") || strings.Contains(low, "cred") || strings.Contains(low, "token") {
+			names = append(names, ent.Name())
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	h := sha256.New()
+	hashed := false
+	for _, name := range names {
+		if hashAuthPath(h, filepath.Join(dir, name)) {
+			hashed = true
+		}
+	}
+	if !hashed {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+func customACPHostAuthFingerprint(configDir string) string {
+	cfgName := strings.TrimSpace(configDir)
+	if cfgName == "" {
+		return ""
+	}
+	home := hostUserHomeDir()
+	if home == "" {
+		return ""
+	}
+	return dirAuthFilesFingerprint(filepath.Join(home, cfgName))
+}
+func piHostAuthFingerprint(baseAgentDir string) string {
+	return dirAuthFilesFingerprint(baseAgentDir)
 }
 func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict bool) (isolatedDirHandle, error) {
 	if opts.ProbeMode && strings.TrimSpace(opts.Bot.Workspace) != "" {

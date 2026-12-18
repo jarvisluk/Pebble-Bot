@@ -103,7 +103,7 @@ func classifyCodexThreadResumeError(sessionID string, err error, stderr string) 
 type codexAppProc struct {
 	*lineProc
 	acpTurnState
-	binary, workspace, threadID, model, effort, agent, appliedModel, provider, serverName, serverVersion, permissionMode string
+	binary, workspace, threadID, model, effort, agent, appliedModel, provider, serverName, serverVersion, permissionMode, hostAuthFP string
 	workspaceSandbox, fastMode, windowConverged                                                                          bool
 	contextWindowTokens                                                                                                  int
 	envFP                                                                                                                poolEnvFingerprint
@@ -145,6 +145,7 @@ func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptio
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
 	_, effort, fastMode := resolveCodexModelOptions(bot)
 	agent, explicitDefault := strings.TrimSpace(bot.Agent), strings.EqualFold(strings.TrimSpace(bot.Model), "default")
+	hostAuthFP := codexHostAuthFingerprint(opts)
 	return h.pool.acquireObserved(bot.ID, func(p *codexAppProc) (bool, string, string) {
 		if explicitDefault && p.model != "" {
 			return false, "model_reset", ""
@@ -163,6 +164,9 @@ func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptio
 		}
 		if p.agent != agent {
 			return false, "agent_changed", ""
+		}
+		if p.hostAuthFP != hostAuthFP {
+			return false, "host_auth_changed", ""
 		}
 		if opts.SessionID == "" || p.threadID != opts.SessionID {
 			return false, "session_changed", ""
@@ -231,7 +235,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, contextWindowTokens: opts.ContextWindowTokens, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
+	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), hostAuthFP: codexHostAuthFingerprint(opts), workspaceSandbox: opts.WorkspaceSandbox, contextWindowTokens: opts.ContextWindowTokens, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
 	initStart := time.Now()
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
 		ap.kill()

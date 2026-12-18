@@ -36,6 +36,7 @@ type ACPHarness struct {
 type acpProc struct {
 	*acpClient
 	binary            string
+	hostAuthFP        string
 	needsInstructions bool
 	readOnlyPaths     map[string]struct{}
 	tempDir           string
@@ -242,17 +243,30 @@ func (h *ACPHarness) withHarnessEnv(opts RunOptions) RunOptions {
 	opts.Bot.Env = merged
 	return opts
 }
+func (h *ACPHarness) hostAuthFingerprint(bin string, opts RunOptions) string {
+	if strings.TrimSpace(h.opts.ConfigDirFlag) == "" {
+		return ""
+	}
+	if h.opts.Kind == "qoder" {
+		return qoderHostAuthFingerprint(bin, opts)
+	}
+	return customACPHostAuthFingerprint(h.opts.ConfigDir)
+}
 func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpProc, func(), poolAcquireInfo, error) {
 	opts = h.withHarnessEnv(opts)
 	bot, wantAuto := opts.Bot, EffectivePermissionMode(opts) == config.PermissionModeAuto
 	bin, _ := h.resolveBinary()
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
+	hostAuthFP := h.hostAuthFingerprint(bin, opts)
 	return h.pool.acquireObserved(bot.ID, func(p *acpProc) (bool, string, string) {
 		if bin != "" && p.binary != bin {
 			return false, "binary_changed", ""
 		}
 		if p.workspace != bot.Workspace {
 			return false, "workspace_changed", ""
+		}
+		if p.hostAuthFP != hostAuthFP {
+			return false, "host_auth_changed", ""
 		}
 		if opts.SessionID == "" || p.sessionID != opts.SessionID {
 			return false, "session_changed", ""
@@ -318,7 +332,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 			readOnlySet[dir] = struct{}{}
 		}
 	}
-	ap := &acpProc{acpClient: newACPClient(lp, bot.Workspace, "acp", nil), binary: bin, readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
+	ap := &acpProc{acpClient: newACPClient(lp, bot.Workspace, "acp", nil), binary: bin, hostAuthFP: h.hostAuthFingerprint(bin, opts), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
 	if ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP); EffectivePermissionMode(opts) == config.PermissionModeAuto {
 		ap.bypassSession = true
 	}
