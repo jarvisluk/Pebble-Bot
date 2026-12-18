@@ -36,50 +36,129 @@ function compareDescTimestamp(ta: string, tb: string): number {
   return ta < tb ? 1 : -1;
 }
 
+interface CachedBotSearchFields {
+  bot: BotLike;
+  rawName: string;
+  rawTag: string | undefined;
+  rawId: string;
+  rawDesc: string | undefined;
+  name: string;
+  tag: string;
+  id: string;
+  desc: string;
+}
+const botListSearchIndexCache = new WeakMap<BotLike[], CachedBotSearchFields[]>();
+function buildBotSearchFields(b: BotLike): CachedBotSearchFields {
+  return {
+    bot: b,
+    rawName: b.name,
+    rawTag: b.tag,
+    rawId: b.id,
+    rawDesc: b.description,
+    name: b.name.toLowerCase(),
+    tag: b.tag ? b.tag.toLowerCase() : '',
+    id: b.id.toLowerCase(),
+    desc: b.description ? b.description.toLowerCase() : '',
+  };
+}
+function getBotListSearchIndex(bots: BotLike[]): CachedBotSearchFields[] {
+  let arr = botListSearchIndexCache.get(bots);
+  if (!arr || arr.length !== bots.length) {
+    arr = new Array<CachedBotSearchFields>(bots.length);
+    for (let i = 0; i < bots.length; i += 1) {
+      arr[i] = buildBotSearchFields(bots[i]);
+    }
+    botListSearchIndexCache.set(bots, arr);
+    return arr;
+  }
+  for (let i = 0; i < bots.length; i += 1) {
+    const b = bots[i];
+    const f = arr[i];
+    if (
+      f.bot !== b ||
+      f.rawName !== b.name ||
+      f.rawTag !== b.tag ||
+      f.rawId !== b.id ||
+      f.rawDesc !== b.description
+    ) {
+      arr[i] = buildBotSearchFields(b);
+    }
+  }
+  return arr;
+}
+
 export function resolveBotList<T extends BotLike>(
   state: BotListLayoutState, bots: T[], lastTimestamps: Record<string, string>, query: string
 ): ResolvedBotList<T> {
   const q = query.trim().toLowerCase();
   if (q) {
-    const pinnedRank = new Map<string, number>();
-    for (let i = 0; i < state.pinnedIds.length; i += 1) {
-      pinnedRank.set(state.pinnedIds[i], i);
-    }
+    const index = getBotListSearchIndex(bots);
     const matched: T[] = [];
     for (let i = 0; i < bots.length; i += 1) {
-      const b = bots[i];
+      const f = index[i];
       if (
-        b.name.toLowerCase().includes(q) ||
-        (b.tag && b.tag.toLowerCase().includes(q)) ||
-        b.id.toLowerCase().includes(q) ||
-        (b.description && b.description.toLowerCase().includes(q))
+        f.name.includes(q) ||
+        (f.tag && f.tag.includes(q)) ||
+        f.id.includes(q) ||
+        (f.desc && f.desc.includes(q))
       ) {
-        matched.push(b);
+        matched.push(bots[i]);
       }
     }
-    const flatRank =
-      state.sortMode === 'manual'
-        ? new Map(flattenedManualBotIds(state).map((id, i) => [id, i]))
-        : null;
-    matched.sort((a, b) => {
-      const ap = pinnedRank.get(a.id);
-      const bp = pinnedRank.get(b.id);
-      if (ap !== undefined && bp !== undefined) return ap - bp;
-      if (ap !== undefined) return -1;
-      if (bp !== undefined) return 1;
-      if (flatRank) {
-        const ma = flatRank.get(a.id);
-        const mb = flatRank.get(b.id);
-        if (ma !== undefined && mb !== undefined) return ma - mb;
-        if (ma !== undefined) return -1;
-        if (mb !== undefined) return 1;
-        return 0;
+    if (matched.length > 1) {
+      const hasPinned = state.pinnedIds.length > 0;
+      if (!hasPinned && state.sortMode !== 'manual') {
+        let alreadySorted = true;
+        for (let i = 1; i < matched.length; i += 1) {
+          const ta = lastTimestamps[matched[i - 1].id] || '';
+          const tb = lastTimestamps[matched[i].id] || '';
+          if (ta < tb) {
+            alreadySorted = false;
+            break;
+          }
+        }
+        if (!alreadySorted) {
+          matched.sort((a, b) => {
+            const ta = lastTimestamps[a.id] || '';
+            const tb = lastTimestamps[b.id] || '';
+            if (ta !== tb) return compareDescTimestamp(ta, tb);
+            return 0;
+          });
+        }
+      } else {
+        const pinnedRank = hasPinned ? new Map<string, number>() : null;
+        if (pinnedRank) {
+          for (let i = 0; i < state.pinnedIds.length; i += 1) {
+            pinnedRank.set(state.pinnedIds[i], i);
+          }
+        }
+        const flatRank =
+          state.sortMode === 'manual'
+            ? new Map(flattenedManualBotIds(state).map((id, i) => [id, i]))
+            : null;
+        matched.sort((a, b) => {
+          if (pinnedRank) {
+            const ap = pinnedRank.get(a.id);
+            const bp = pinnedRank.get(b.id);
+            if (ap !== undefined && bp !== undefined) return ap - bp;
+            if (ap !== undefined) return -1;
+            if (bp !== undefined) return 1;
+          }
+          if (flatRank) {
+            const ma = flatRank.get(a.id);
+            const mb = flatRank.get(b.id);
+            if (ma !== undefined && mb !== undefined) return ma - mb;
+            if (ma !== undefined) return -1;
+            if (mb !== undefined) return 1;
+            return 0;
+          }
+          const ta = lastTimestamps[a.id] || '';
+          const tb = lastTimestamps[b.id] || '';
+          if (ta !== tb) return compareDescTimestamp(ta, tb);
+          return 0;
+        });
       }
-      const ta = lastTimestamps[a.id] || '';
-      const tb = lastTimestamps[b.id] || '';
-      if (ta !== tb) return compareDescTimestamp(ta, tb);
-      return 0;
-    });
+    }
     return { pinned: [], recentUnpinned: [], manualItems: [], searchResults: matched, isSearching: true, showPinnedDivider: false, isEmpty: matched.length === 0 };
   }
   if (state.sortMode === 'recent') {
@@ -102,12 +181,23 @@ export function resolveBotList<T extends BotLike>(
         if (b) pinned.push(b);
       }
     }
-    recentUnpinned.sort((a, b) => {
-      const ta = lastTimestamps[a.id] || '';
-      const tb = lastTimestamps[b.id] || '';
-      if (ta !== tb) return compareDescTimestamp(ta, tb);
-      return 0;
-    });
+    let alreadySorted = true;
+    for (let i = 1; i < recentUnpinned.length; i += 1) {
+      const ta = lastTimestamps[recentUnpinned[i - 1].id] || '';
+      const tb = lastTimestamps[recentUnpinned[i].id] || '';
+      if (ta < tb) {
+        alreadySorted = false;
+        break;
+      }
+    }
+    if (!alreadySorted) {
+      recentUnpinned.sort((a, b) => {
+        const ta = lastTimestamps[a.id] || '';
+        const tb = lastTimestamps[b.id] || '';
+        if (ta !== tb) return compareDescTimestamp(ta, tb);
+        return 0;
+      });
+    }
     return { pinned, recentUnpinned, manualItems: [], searchResults: [], isSearching: false, showPinnedDivider: pinned.length > 0 && recentUnpinned.length > 0, isEmpty: pinned.length === 0 && recentUnpinned.length === 0 };
   }
   const byId = new Map<string, T>();

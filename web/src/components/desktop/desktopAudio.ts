@@ -37,6 +37,43 @@ export function buildDesktopAudioWsUrl(
   return `${wsProto}//${host}/api/desktop/v2/audio/ws?${params.toString()}`;
 }
 
+class ParsedDesktopAudioFrame implements DesktopAudioFrame {
+  readonly ver: number;
+  readonly codec: number;
+  readonly channels: number;
+  readonly sampleRate: number;
+  readonly ptsUs: number;
+  readonly samples: Int16Array;
+  readonly frameCount: number;
+  private readonly _ptsHi: number;
+  private readonly _ptsLo: number;
+
+  constructor(
+    ver: number,
+    codec: number,
+    channels: number,
+    sampleRate: number,
+    ptsHi: number,
+    ptsLo: number,
+    samples: Int16Array,
+    frameCount: number
+  ) {
+    this.ver = ver;
+    this.codec = codec;
+    this.channels = channels;
+    this.sampleRate = sampleRate;
+    this._ptsHi = ptsHi;
+    this._ptsLo = ptsLo;
+    this.ptsUs = ptsHi * 4294967296 + ptsLo;
+    this.samples = samples;
+    this.frameCount = frameCount;
+  }
+
+  get ptsUsBigInt(): bigint {
+    return (BigInt(this._ptsHi) << 32n) | BigInt(this._ptsLo);
+  }
+}
+
 export function parseDesktopAudioFrame(
   input: ArrayBuffer | Uint8Array,
   opts?: ParseDesktopAudioFrameOptions
@@ -55,8 +92,6 @@ export function parseDesktopAudioFrame(
   if (sampleRate < 8000 || sampleRate > 192000) return null;
   const ptsHi = ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
   const ptsLo = ((bytes[12] << 24) | (bytes[13] << 16) | (bytes[14] << 8) | bytes[15]) >>> 0;
-  const ptsUsBigInt = (BigInt(ptsHi) << 32n) | BigInt(ptsLo);
-  const ptsUs = ptsHi * 4294967296 + ptsLo;
   const payloadBytes = byteLen - DESKTOP_AUDIO_HEADER_SIZE;
   const totalInt16 = payloadBytes >> 1;
   const frameCount = Math.floor(totalInt16 / channels);
@@ -80,16 +115,16 @@ export function parseDesktopAudioFrame(
       }
     }
   }
-  return {
+  return new ParsedDesktopAudioFrame(
     ver,
     codec,
     channels,
     sampleRate,
-    ptsUs,
-    ptsUsBigInt,
+    ptsHi,
+    ptsLo,
     samples,
-    frameCount,
-  };
+    frameCount
+  );
 }
 
 export function encodeDesktopAudioFrame(opts: {

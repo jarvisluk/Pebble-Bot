@@ -1,10 +1,19 @@
 import type { BotStatus, ChatMessage, ServerInfo } from '../types'; import { isSyntheticLocalMessage, mergeMessageUpdate } from './hubSync.ts'; export const MAX_CACHED_MESSAGES = 200; export const MAX_CACHED_BOT_ENTRIES = 200; const DB_NAME = 'pebble-chat-cache'; const DB_VERSION = 1; const STORE_NAME = 'bots'; const SCOPE_INDEX = 'by_scope'; const BOT_SNAPSHOT_STORAGE_PREFIX = 'pebble.botsSnapshot.v1.'; export interface CachedBotSnapshot { version: number; origin: string; updatedAt: number; bots: BotStatus[]; last: Record<string, ChatMessage>; } export function sanitizeCachedBots(bots: BotStatus[]): BotStatus[] { if (!Array.isArray(bots)) return []; return bots .filter((b): b is BotStatus => Boolean(b && typeof b.id === 'string' && b.id)) .map((b) => ({ ...b, busy: false, compacting: false, queued: 0, liveTurn: undefined })); } function resolveSnapshotStorageKey(origin?: string): string { const resolved = origin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local'); return `${BOT_SNAPSHOT_STORAGE_PREFIX}${resolved}`; }
 const lastSnapshotPayloadByStorage = new WeakMap<object, Map<string, string>>();
+const lastSnapshotRefsByStorage = new WeakMap<object, Map<string, { bots: BotStatus[]; last: Record<string, ChatMessage> }>>();
 function getStorageSnapshotMap(store: object): Map<string, string> {
   let map = lastSnapshotPayloadByStorage.get(store);
   if (!map) {
     map = new Map<string, string>();
     lastSnapshotPayloadByStorage.set(store, map);
+  }
+  return map;
+}
+function getStorageSnapshotRefMap(store: object): Map<string, { bots: BotStatus[]; last: Record<string, ChatMessage> }> {
+  let map = lastSnapshotRefsByStorage.get(store);
+  if (!map) {
+    map = new Map<string, { bots: BotStatus[]; last: Record<string, ChatMessage> }>();
+    lastSnapshotRefsByStorage.set(store, map);
   }
   return map;
 }
@@ -18,12 +27,14 @@ export function readCachedBotsSnapshot(
     const raw = store.getItem(key);
     if (!raw) {
       lastSnapshotPayloadByStorage.get(store)?.delete(key);
+      lastSnapshotRefsByStorage.get(store)?.delete(key);
       return null;
     }
     const parsed = JSON.parse(raw) as Partial<CachedBotSnapshot>;
     if (parsed.version !== 1 || !Array.isArray(parsed.bots)) {
       store.removeItem(key);
       lastSnapshotPayloadByStorage.get(store)?.delete(key);
+      lastSnapshotRefsByStorage.get(store)?.delete(key);
       return null;
     }
     const bots = sanitizeCachedBots(parsed.bots);
@@ -42,6 +53,7 @@ export function readCachedBotsSnapshot(
   } catch {
     try { store.removeItem(key); } catch {}
     lastSnapshotPayloadByStorage.get(store)?.delete(key);
+    lastSnapshotRefsByStorage.get(store)?.delete(key);
     return null;
   }
 }
@@ -50,6 +62,9 @@ export function writeCachedBotsSnapshot(bots: BotStatus[], last: Record<string, 
   if (!store) return;
   const resolved = origin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local');
   const key = resolveSnapshotStorageKey(resolved);
+  const refMap = getStorageSnapshotRefMap(store);
+  const prevRefs = refMap.get(key);
+  if (prevRefs && prevRefs.bots === bots && prevRefs.last === last) return;
   const cleanBots = sanitizeCachedBots(bots);
   const validIds = new Set(cleanBots.map((b) => b.id));
   const cleanLast: Record<string, ChatMessage> = {};
@@ -60,10 +75,14 @@ export function writeCachedBotsSnapshot(bots: BotStatus[], last: Record<string, 
   }
   const canonical = JSON.stringify({ version: 1, origin: resolved, bots: cleanBots, last: cleanLast });
   const cacheMap = getStorageSnapshotMap(store);
-  if (cacheMap.get(key) === canonical) return;
+  if (cacheMap.get(key) === canonical) {
+    refMap.set(key, { bots, last });
+    return;
+  }
   try {
     store.setItem(key, `{"updatedAt":${Date.now()},${canonical.slice(1)}`);
     cacheMap.set(key, canonical);
+    refMap.set(key, { bots, last });
   } catch {}
 } export interface CachedBotHistory { key: string; scope: string; botId: string; etag: string; messages: ChatMessage[]; updatedAt: number; } export function resolveWebCacheScope(serverInfo?: ServerInfo | null, fallbackOrigin?: string): string { const hostId = serverInfo?.hostId?.trim(); if (hostId) return `hub:${hostId}`; const origin = fallbackOrigin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local'); return `origin:${origin}`; } export function makeCacheKey(scope: string, botId: string): string { return `${scope}::${botId}`; } export function prepareMessagesForCache(messages: ChatMessage[], limit = MAX_CACHED_MESSAGES): ChatMessage[] { if (!Array.isArray(messages) || messages.length === 0) return []; const durable = messages.filter((m) => m && m.id && !isSyntheticLocalMessage(m)); if (durable.length <= limit) return durable; return durable.slice(durable.length - limit); }
 function insertMessageOrdered(list: ChatMessage[], msg: ChatMessage): void { if (msg.role === 'context_rotation' && msg.sessionId && (msg.turn ?? 0) === 0) { const insertAt = list.findIndex((x) => x.sessionId === msg.sessionId && x.role !== 'context_rotation'); if (insertAt >= 0) { list.splice(insertAt, 0, msg); return; } } list.push(msg); }
@@ -80,12 +99,18 @@ export function areMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   ) {
     return false;
   }
-  const aTools = a.tools || []; const bTools = b.tools || [];
-  if (aTools.length !== bTools.length) return false;
-  for (let i = 0; i < aTools.length; i++) { if (aTools[i] !== bTools[i]) return false; }
-  const aMedia = a.media || []; const bMedia = b.media || [];
-  if (aMedia.length !== bMedia.length) return false;
-  for (let i = 0; i < aMedia.length; i++) { if (aMedia[i].id !== bMedia[i].id || aMedia[i].url !== bMedia[i].url) return false; }
+  if (a.tools !== b.tools) {
+    const aTools = a.tools; const bTools = b.tools;
+    const aToolsLen = aTools ? aTools.length : 0; const bToolsLen = bTools ? bTools.length : 0;
+    if (aToolsLen !== bToolsLen) return false;
+    for (let i = 0; i < aToolsLen; i += 1) { if (aTools![i] !== bTools![i]) return false; }
+  }
+  if (a.media !== b.media) {
+    const aMedia = a.media; const bMedia = b.media;
+    const aMediaLen = aMedia ? aMedia.length : 0; const bMediaLen = bMedia ? bMedia.length : 0;
+    if (aMediaLen !== bMediaLen) return false;
+    for (let i = 0; i < aMediaLen; i += 1) { if (aMedia![i].id !== bMedia![i].id || aMedia![i].url !== bMedia![i].url) return false; }
+  }
   if ((a.stage?.id || a.stage?.path || a.stage?.kind) !== (b.stage?.id || b.stage?.path || b.stage?.kind)) { return false; }
   if (Boolean(a.rotation) !== Boolean(b.rotation)) return false;
   if (a.rotation && b.rotation) {

@@ -31,7 +31,23 @@ export function blockedTasksForDock(tasks: BotTask[]): BotTask[] {
   return out;
 }
 export interface SubBotHeaderSummary { runningCount: number; blockedCount: number; totalLiveCount: number; }
-export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary { let runningCount = 0; let blockedCount = 0; for (const tk of tasks) { if (isSubBotBlocked(tk.status)) { blockedCount += 1; } else if (isSubBotRunning(tk.status)) { runningCount += 1; } } return { runningCount, blockedCount, totalLiveCount: runningCount + blockedCount }; } export function isRippleIdle(ripple: Ripple, tasks: BotTask[]): boolean { if (!isRippleActive(ripple.status)) return false; const linked = tasks.filter((tk) => tk.rippleId === ripple.id); const members = linked.length > 0 ? linked : ripple.members || []; if (members.some((m) => isSubBotLive(m.status))) return false; if (linked.length === 0 && (ripple.activeCount || 0) > 0) return false; return true; } export function tasksForStageLauncher(tasks: BotTask[], limit = 8): BotTask[] { const active = tasks.filter((t) => isTaskActive(t.status)); const recent = tasks.filter((t) => isTaskTerminal(t.status)); return [...active, ...recent].slice(0, limit); } export function taskDisplayTitle(task: BotTask): string { const title = (task.title || task.routineName || '').trim(); if (title) return title; const line = (task.prompt || '').trim().split(/\r?\n/)[0] || task.id; return line.length > 80 ? `${line.slice(0, 77)}…` : line; } export function resolveRemoteDeviceName(deviceId: string | undefined, nodes: NodeInfo[]): string { if (!deviceId || deviceId === 'local') return ''; const found = nodes.find((n) => n.id === deviceId); return found?.name || deviceId; } export interface TaskPlacementDisplay { mode: string; modeLabel: string; isSplit: boolean; agentHostLabel: string; targetDeviceLabel: string; summary: string; reason?: string; } export function isSplitPlacementMode(mode?: string): boolean { return (mode === 'split_git_sync' || mode === 'split_remote_shell' || mode === 'split_remote_tools'); } export function taskRoutingModeKey(mode?: string): string { switch (mode) { case 'local_same_peer': return 'taskRoutingLocalSamePeer'; case 'remote_same_peer': return 'taskRoutingRemoteSamePeer'; case 'split_git_sync': return 'taskRoutingSplitGitSync'; case 'split_remote_shell': return 'taskRoutingSplitRemoteShell'; case 'split_remote_tools': return 'taskRoutingSplitRemoteTools'; default: return ''; } }
+export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary { let runningCount = 0; let blockedCount = 0; for (const tk of tasks) { if (isSubBotBlocked(tk.status)) { blockedCount += 1; } else if (isSubBotRunning(tk.status)) { runningCount += 1; } } return { runningCount, blockedCount, totalLiveCount: runningCount + blockedCount }; } export function isRippleIdle(ripple: Ripple, tasks: BotTask[]): boolean { if (!isRippleActive(ripple.status)) return false; const linked = tasks.filter((tk) => tk.rippleId === ripple.id); const members = linked.length > 0 ? linked : ripple.members || []; if (members.some((m) => isSubBotLive(m.status))) return false; if (linked.length === 0 && (ripple.activeCount || 0) > 0) return false; return true; } export function tasksForStageLauncher(tasks: BotTask[], limit = 8): BotTask[] {
+  if (limit <= 0 || tasks.length === 0) return [];
+  const out: BotTask[] = [];
+  for (let i = 0; i < tasks.length; i += 1) {
+    if (isTaskActive(tasks[i].status)) {
+      out.push(tasks[i]);
+      if (out.length >= limit) return out;
+    }
+  }
+  for (let i = 0; i < tasks.length; i += 1) {
+    if (isTaskTerminal(tasks[i].status)) {
+      out.push(tasks[i]);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+} export function taskDisplayTitle(task: BotTask): string { const title = (task.title || task.routineName || '').trim(); if (title) return title; const line = (task.prompt || '').trim().split(/\r?\n/)[0] || task.id; return line.length > 80 ? `${line.slice(0, 77)}…` : line; } export function resolveRemoteDeviceName(deviceId: string | undefined, nodes: NodeInfo[]): string { if (!deviceId || deviceId === 'local') return ''; const found = nodes.find((n) => n.id === deviceId); return found?.name || deviceId; } export interface TaskPlacementDisplay { mode: string; modeLabel: string; isSplit: boolean; agentHostLabel: string; targetDeviceLabel: string; summary: string; reason?: string; } export function isSplitPlacementMode(mode?: string): boolean { return (mode === 'split_git_sync' || mode === 'split_remote_shell' || mode === 'split_remote_tools'); } export function taskRoutingModeKey(mode?: string): string { switch (mode) { case 'local_same_peer': return 'taskRoutingLocalSamePeer'; case 'remote_same_peer': return 'taskRoutingRemoteSamePeer'; case 'split_git_sync': return 'taskRoutingSplitGitSync'; case 'split_remote_shell': return 'taskRoutingSplitRemoteShell'; case 'split_remote_tools': return 'taskRoutingSplitRemoteTools'; default: return ''; } }
 export function formatTaskPlacement(
   task: Pick<BotTask, 'placement' | 'deviceId'>, nodes: NodeInfo[], t: (k: string, vars?: Record<string, string | number>) => string
 ): TaskPlacementDisplay | null {
@@ -47,14 +63,28 @@ function upsertSortedDescByTs<T extends { id: string }>(
   if (len === 0) return [item];
   const itemTs = getTs(item);
   let idx = -1;
+  let oldTs = 0;
   let sortedDesc = true;
   let prevTs = Infinity;
+  let insertLeIdx = len;
+  let foundLe = false;
+  let insertLtIdx = len;
+  let foundLt = false;
   for (let i = 0; i < len; i += 1) {
     const cur = list[i];
+    const curTs = getTs(cur);
     if (idx < 0 && cur.id === item.id) {
       idx = i;
+      oldTs = curTs;
     }
-    const curTs = getTs(cur);
+    if (!foundLe && curTs <= itemTs) {
+      insertLeIdx = i;
+      foundLe = true;
+    }
+    if (!foundLt && curTs < itemTs) {
+      insertLtIdx = i;
+      foundLt = true;
+    }
     if (curTs > prevTs) {
       sortedDesc = false;
     }
@@ -63,7 +93,6 @@ function upsertSortedDescByTs<T extends { id: string }>(
   const merged = idx >= 0 && mergeExisting ? mergeExisting(list[idx], item) : item;
   if (sortedDesc) {
     if (idx >= 0) {
-      const oldTs = getTs(list[idx]);
       if (itemTs === oldTs) {
         const copy = list.slice();
         copy[idx] = merged;
@@ -71,30 +100,29 @@ function upsertSortedDescByTs<T extends { id: string }>(
       }
       const copy = list.slice();
       if (itemTs > oldTs) {
-        let pos = idx;
-        while (pos > 0 && getTs(copy[pos - 1]) < itemTs) {
+        const target = insertLtIdx < idx ? insertLtIdx : idx;
+        for (let pos = idx; pos > target; pos -= 1) {
           copy[pos] = copy[pos - 1];
-          pos -= 1;
         }
-        copy[pos] = merged;
+        copy[target] = merged;
       } else {
-        let pos = idx;
-        while (pos < len - 1 && getTs(copy[pos + 1]) > itemTs) {
-          copy[pos] = copy[pos + 1];
-          pos += 1;
+        let targetPos = idx;
+        for (let j = idx + 1; j < len; j += 1) {
+          if (getTs(copy[j]) > itemTs) {
+            copy[j - 1] = copy[j];
+            targetPos = j;
+          } else {
+            break;
+          }
         }
-        copy[pos] = merged;
+        copy[targetPos] = merged;
       }
       return copy;
     }
-    let insertAt = 0;
-    while (insertAt < len && getTs(list[insertAt]) > itemTs) {
-      insertAt += 1;
-    }
     const out = new Array<T>(len + 1);
-    for (let i = 0; i < insertAt; i += 1) out[i] = list[i];
-    out[insertAt] = merged;
-    for (let i = insertAt; i < len; i += 1) out[i + 1] = list[i];
+    for (let i = 0; i < insertLeIdx; i += 1) out[i] = list[i];
+    out[insertLeIdx] = merged;
+    for (let i = insertLeIdx; i < len; i += 1) out[i + 1] = list[i];
     return out;
   }
   const decorated: Array<{ entry: T; ts: number }> =

@@ -47,6 +47,7 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
   const wsRef = useRef<WebSocket | null>(null);
   const mutedRef = useRef(true);
   const nextPlayTimeRef = useRef(0);
+  const channelTargetsRef = useRef<Float32Array[]>([]);
 
   const stopAudio = useCallback(() => {
     const ws = wsRef.current;
@@ -172,17 +173,13 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
       }
       try {
         const buf = audioCtx.createBuffer(frame.channels, frame.frameCount, frame.sampleRate);
-        if (frame.channels === 2) {
-          deinterleavePcm16Into(frame.samples, 2, [buf.getChannelData(0), buf.getChannelData(1)]);
-        } else if (frame.channels === 1) {
-          deinterleavePcm16Into(frame.samples, 1, [buf.getChannelData(0)]);
-        } else {
-          const targets = new Array<Float32Array>(frame.channels);
-          for (let ch = 0; ch < frame.channels; ch += 1) {
-            targets[ch] = buf.getChannelData(ch);
-          }
-          deinterleavePcm16Into(frame.samples, frame.channels, targets);
+        const targets = channelTargetsRef.current;
+        targets.length = frame.channels;
+        for (let ch = 0; ch < frame.channels; ch += 1) {
+          targets[ch] = buf.getChannelData(ch);
         }
+        deinterleavePcm16Into(frame.samples, frame.channels, targets);
+        targets.length = 0;
         const now = audioCtx.currentTime;
         let startAt = nextPlayTimeRef.current;
         if (startAt < now + MIN_LEAD_SEC || startAt > now + MAX_LEAD_SEC) {

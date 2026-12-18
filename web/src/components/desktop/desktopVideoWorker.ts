@@ -40,7 +40,13 @@ let lastCodecConfig: { header: DesktopV2Header; cfg: DesktopV2CodecConfig } | nu
 let pendingFrames: Array<{ header: DesktopV2Header; payload: Uint8Array }> = [];
 let jpegBusy = false;
 let pendingJpeg: { buf: Uint8Array<ArrayBuffer>; header: DesktopV2Header } | null = null;
-let lastMetricsKey = '';
+let hasLastMetrics = false;
+let lastMetricsW = 0;
+let lastMetricsH = 0;
+let lastMetricsLX = 0;
+let lastMetricsLY = 0;
+let lastMetricsLW = 0;
+let lastMetricsLH = 0;
 
 // V1 state
 let v1StreamFps = 30;
@@ -81,7 +87,13 @@ function resetSessionState(): void {
   pendingFrames = [];
   jpegBusy = false;
   pendingJpeg = null;
-  lastMetricsKey = '';
+  hasLastMetrics = false;
+  lastMetricsW = 0;
+  lastMetricsH = 0;
+  lastMetricsLX = 0;
+  lastMetricsLY = 0;
+  lastMetricsLW = 0;
+  lastMetricsLH = 0;
   v1CurCodec = '';
   v1CurWidth = 0;
   v1CurHeight = 0;
@@ -110,9 +122,24 @@ function drawFrameToCanvas(source: VideoFrame | ImageBitmap, fallbackW = 0, fall
 }
 
 function emitMetricsIfChanged(sessionId: number, h: DesktopV2Header): void {
-  const key = `${h.width}|${h.height}|${h.logicalX}|${h.logicalY}|${h.logicalW}|${h.logicalH}`;
-  if (key === lastMetricsKey) return;
-  lastMetricsKey = key;
+  if (
+    hasLastMetrics &&
+    h.width === lastMetricsW &&
+    h.height === lastMetricsH &&
+    h.logicalX === lastMetricsLX &&
+    h.logicalY === lastMetricsLY &&
+    h.logicalW === lastMetricsLW &&
+    h.logicalH === lastMetricsLH
+  ) {
+    return;
+  }
+  hasLastMetrics = true;
+  lastMetricsW = h.width;
+  lastMetricsH = h.height;
+  lastMetricsLX = h.logicalX;
+  lastMetricsLY = h.logicalY;
+  lastMetricsLW = h.logicalW;
+  lastMetricsLH = h.logicalH;
   const metrics: DesktopFrameMetricsPayload = {
     width: h.width,
     height: h.height,
