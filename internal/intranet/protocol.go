@@ -253,22 +253,29 @@ func DiscoverPeerServices(ctx context.Context, node *mesh.Node, peer mesh.PeerID
 	defer func() { _ = st.Close() }()
 	reqBytes, _ := json.Marshal(StreamRequest{Action: ActionDiscover})
 	reqBytes = append(reqBytes, '\n')
-	if _, err := st.Write(reqBytes); err != nil {
-		return nil, err
-	}
+	_, writeErr := st.Write(reqBytes)
 	br := bufio.NewReaderSize(io.LimitReader(st, 256*1024), 4096)
-	line, err := br.ReadBytes('\n')
-	if err != nil {
-		return nil, err
+	line, readErr := br.ReadBytes('\n')
+	if readErr != nil {
+		if writeErr != nil {
+			return nil, writeErr
+		}
+		return nil, readErr
 	}
 	var resp StreamResponse
 	if err := json.Unmarshal(line, &resp); err != nil {
+		if writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, err
 	}
 	if !resp.OK {
 		code := resp.Code
 		code = cmp.Or(code, ErrCodePortUnreachable)
 		return nil, &IntranetError{Code: code, Message: resp.Error}
+	}
+	if writeErr != nil {
+		return nil, writeErr
 	}
 	return resp.Services, nil
 }
@@ -285,19 +292,22 @@ func DialPeerPort(ctx context.Context, node *mesh.Node, peer mesh.PeerID, port i
 	}
 	reqBytes, _ := json.Marshal(StreamRequest{Action: ActionDial, Port: port})
 	reqBytes = append(reqBytes, '\n')
-	if _, err := st.Write(reqBytes); err != nil {
-		_ = st.Close()
-		return nil, err
-	}
+	_, writeErr := st.Write(reqBytes)
 	br := bufio.NewReaderSize(st, 4096)
-	line, err := br.ReadBytes('\n')
-	if err != nil {
+	line, readErr := br.ReadBytes('\n')
+	if readErr != nil {
 		_ = st.Close()
-		return nil, err
+		if writeErr != nil {
+			return nil, writeErr
+		}
+		return nil, readErr
 	}
 	var resp StreamResponse
 	if err := json.Unmarshal(line, &resp); err != nil {
 		_ = st.Close()
+		if writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, err
 	}
 	if !resp.OK {
@@ -305,6 +315,10 @@ func DialPeerPort(ctx context.Context, node *mesh.Node, peer mesh.PeerID, port i
 		code := resp.Code
 		code = cmp.Or(code, ErrCodePortUnreachable)
 		return nil, &IntranetError{Code: code, Message: resp.Error}
+	}
+	if writeErr != nil {
+		_ = st.Close()
+		return nil, writeErr
 	}
 	var reader io.Reader = st
 	if buffered := br.Buffered(); buffered > 0 {

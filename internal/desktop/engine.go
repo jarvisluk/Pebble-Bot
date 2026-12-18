@@ -241,6 +241,7 @@ type Engine struct {
 	displaysCachedAt    time.Time
 	displaysCacheEnvKey string
 	frameCacheMu        sync.Mutex
+	frameCacheTTL       time.Duration
 	frameCache          map[engineFrameKey]engineFrameEntry
 	frameInflight       map[engineFrameKey]*engineFrameCall
 	captureFrameFn      func(ctx context.Context, env []string, windowID string, maxDim, quality int) (*FrameResult, error)
@@ -723,6 +724,13 @@ func (e *Engine) Focus(ctx context.Context, app, windowID string) error {
 	e.invalidateFrameCache()
 	return focusFallbackWindow(ctx, e.Env(), app, windowID)
 }
+func (e *Engine) effectiveFrameCacheTTL() time.Duration {
+	if e != nil && e.frameCacheTTL > 0 {
+		return e.frameCacheTTL
+	}
+	return engineFrameCacheTTL
+}
+
 func (e *Engine) Frame(ctx context.Context, windowID string, maxDim, quality int) (*FrameResult, error) {
 	if err := e.prepareActive(ctx); err != nil {
 		return nil, err
@@ -735,8 +743,9 @@ func (e *Engine) Frame(ctx context.Context, windowID string, maxDim, quality int
 	key := engineFrameKey{windowID: windowID, maxDim: maxDim, quality: quality}
 	if e != nil {
 		now := time.Now()
+		ttl := e.effectiveFrameCacheTTL()
 		e.frameCacheMu.Lock()
-		if ent, ok := e.frameCache[key]; ok && ent.frame != nil && now.Sub(ent.fetchedAt) < engineFrameCacheTTL {
+		if ent, ok := e.frameCache[key]; ok && ent.frame != nil && now.Sub(ent.fetchedAt) < ttl {
 			fr := ent.frame
 			e.frameCacheMu.Unlock()
 			return fr, nil

@@ -130,6 +130,9 @@ func TestFrameHashMatchesFNV64a(t *testing.T) {
 func TestEngineFrameCacheAndSingleflight(t *testing.T) {
 	eng := NewEngine()
 	defer eng.Close()
+	// Use a generous TTL so slow Windows/Linux CI scheduling jitter between
+	// wg.Wait() and the immediate cache-hit check never expires the 80ms default.
+	eng.frameCacheTTL = 5 * time.Second
 	var calls atomic.Int32
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
