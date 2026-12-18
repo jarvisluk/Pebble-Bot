@@ -159,16 +159,13 @@ func (h *Hub) ScheduleWakeup(ctx context.Context, callerBotID string, req Schedu
 		resolvedTargets = append(resolvedTargets, wt)
 	}
 
-	// Cycle detection (DFS over pending wakeups).
+	// Cycle detection (DFS over incremental in-memory pending dependency graph).
 	if len(resolvedTargets) > 0 {
-		pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
-			Status: state.WakeupStatusPending,
-			Limit:  500,
-		})
+		hasCycle, err := h.hasWakeupDependencyCycle(targetKind, targetID, resolvedTargets)
 		if err != nil {
 			return ScheduleWakeupResult{}, err
 		}
-		if detectWakeupCycle(pending, wakeupNodeKey(targetKind, targetID), resolvedTargets) {
+		if hasCycle {
 			return ScheduleWakeupResult{}, errors.New("dependency cycle detected in deferred wakeups")
 		}
 	}
@@ -243,7 +240,18 @@ func (h *Hub) ListWakeups(callerBotID string, filter state.WakeupListFilter) ([]
 			}
 		}
 	}
-	list, err := h.store.ListDeferredWakeups(filter)
+	var (
+		list []state.DeferredWakeup
+		err  error
+	)
+	if filter.Status == state.WakeupStatusPending || strings.EqualFold(strings.TrimSpace(filter.Status), state.WakeupStatusPending) {
+		list, err = h.store.ListPendingWakeupsReadOnly(filter.TargetKind, filter.TargetID, filter.Limit)
+		if err == nil && list == nil {
+			list = []state.DeferredWakeup{}
+		}
+	} else {
+		list, err = h.store.ListDeferredWakeups(filter)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -412,6 +420,13 @@ func waitTargetGraphKeys(wt state.WakeupWaitTarget) []string {
 	}
 }
 
+func (h *Hub) hasWakeupDependencyCycle(targetKind, targetID string, newWaitTargets []state.WakeupWaitTarget) (bool, error) {
+	if h == nil || h.store == nil {
+		return false, nil
+	}
+	return h.store.HasPendingWakeupCycle(targetKind, targetID, newWaitTargets)
+}
+
 func detectWakeupCycle(pending []state.DeferredWakeup, newTargetNode string, newWaitTargets []state.WakeupWaitTarget) bool {
 	adj := make(map[string][]string, len(pending)+1)
 	for _, w := range pending {
@@ -562,22 +577,38 @@ func (h *Hub) onBotTurnFinished(botID, sessionID string, _ error) {
 	if botID == "" {
 		return
 	}
-	var turnCount int
-	if sessionID != "" {
-		if rec, ok := h.store.GetSessionByID(sessionID); ok {
+
+	pending, needsSessionLookup, err := h.store.MatchPendingWakeupsForBotTurn(botID, sessionID)
+	if err != nil {
+		return
+	}
+	var (
+		turnCount    int
+		haveTurnInfo bool
+	)
+	if needsSessionLookup && sessionID == "" {
+		if rec, ok := h.store.Get(botID); ok {
+			sessionID = rec.ID
+			turnCount = rec.TurnCount
+			haveTurnInfo = true
+		}
+		pending, _, err = h.store.MatchPendingWakeupsForBotTurn(botID, sessionID)
+		if err != nil {
+			return
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	if !haveTurnInfo {
+		if sessionID != "" {
+			if rec, ok := h.store.GetSessionByID(sessionID); ok {
+				turnCount = rec.TurnCount
+			}
+		} else if rec, ok := h.store.Get(botID); ok {
+			sessionID = rec.ID
 			turnCount = rec.TurnCount
 		}
-	} else if rec, ok := h.store.Get(botID); ok {
-		sessionID = rec.ID
-		turnCount = rec.TurnCount
-	}
-
-	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
-		Status: state.WakeupStatusPending,
-		Limit:  500,
-	})
-	if err != nil || len(pending) == 0 {
-		return
 	}
 
 	for _, w := range pending {
@@ -623,13 +654,11 @@ func (h *Hub) onTaskSettled(task state.BotTask) {
 	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
 		return
 	}
-	if !state.IsTaskTerminalStatus(task.Status) || strings.TrimSpace(task.ID) == "" {
+	taskID := strings.TrimSpace(task.ID)
+	if !state.IsTaskTerminalStatus(task.Status) || taskID == "" {
 		return
 	}
-	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
-		Status: state.WakeupStatusPending,
-		Limit:  500,
-	})
+	pending, err := h.store.MatchPendingWakeupsForTask(taskID)
 	if err != nil || len(pending) == 0 {
 		return
 	}
@@ -848,14 +877,12 @@ func (h *Hub) broadcastWakeupsUpdated(targetKind, targetID string) {
 	if h == nil || h.store == nil {
 		return
 	}
-	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
-		TargetKind: targetKind,
-		TargetID:   targetID,
-		Status:     state.WakeupStatusPending,
-		Limit:      100,
-	})
+	pending, err := h.store.ListPendingWakeupsReadOnly(targetKind, targetID, 100)
 	if err != nil {
 		return
+	}
+	if pending == nil {
+		pending = []state.DeferredWakeup{}
 	}
 	ownerBotID := h.wakeupOwnerBotID(targetKind, targetID)
 	h.broadcast(Event{

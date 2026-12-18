@@ -531,7 +531,7 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 	}
 	var pendingWakeups []state.DeferredWakeup
 	if h.store != nil {
-		if list, err := h.store.ListDeferredWakeups(state.WakeupListFilter{TargetKind: state.WakeupTargetBot, TargetID: snap.bot.ID, Status: state.WakeupStatusPending, Limit: 50}); err == nil && len(list) > 0 {
+		if list, err := h.store.ListPendingWakeupsReadOnly(state.WakeupTargetBot, snap.bot.ID, 50); err == nil && len(list) > 0 {
 			pendingWakeups = list
 		}
 	}

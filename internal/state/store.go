@@ -151,6 +151,11 @@ type Store struct {
 	delivCacheMu                                  sync.RWMutex
 	taskDelivCnt                                  int64
 	taskDelivVer                                  uint64
+	wakeupIdx                                     wakeupPendingIndex
+	stmtCreateWakeup                              *sql.Stmt
+	stmtGetWakeup                                 *sql.Stmt
+	stmtUpdateWakeup                              *sql.Stmt
+	stmtTransitionWakeup                          *sql.Stmt
 	stmtInsertMessage, stmtTouchSession           *sql.Stmt
 	stmtGetMessageByUID                           *sql.Stmt
 	stmtUpdateMessageCard                         *sql.Stmt
@@ -546,6 +551,25 @@ func NewStore(filePath string) (*Store, error) {
 		UPDATE bot_tasks
 		SET checkpoint_ref = ?
 		WHERE id = ?
+	`)
+	s.stmtCreateWakeup, _ = db.Prepare(`
+		INSERT INTO deferred_wakeups (
+			id, target_kind, target_id, wait_targets_json, wait_mode,
+			fire_at, timeout_at, prompt, pass_summary, status, trigger_reason,
+			hop, created_by_bot_id, created_by_task_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	s.stmtGetWakeup, _ = s.reader().Prepare(`SELECT ` + deferredWakeupSelectCols + ` FROM deferred_wakeups WHERE id = ?`)
+	s.stmtUpdateWakeup, _ = db.Prepare(`
+		UPDATE deferred_wakeups
+		SET wait_targets_json = ?, wait_mode = ?, fire_at = ?, timeout_at = ?,
+		    prompt = ?, pass_summary = ?, status = ?, trigger_reason = ?, updated_at = ?
+		WHERE id = ?
+	`)
+	s.stmtTransitionWakeup, _ = db.Prepare(`
+		UPDATE deferred_wakeups
+		SET status = ?, trigger_reason = ?, updated_at = ?
+		WHERE id = ? AND status = ?
 	`)
 	s.stmtGetRipple, _ = s.reader().Prepare(`SELECT ` + rippleSelectCols + ` FROM ripples WHERE id = ?`)
 	s.stmtUpdateRipple, _ = db.Prepare(`
@@ -944,6 +968,10 @@ func (s *Store) Close() error {
 		s.stmtUpdateBotTaskFenced,
 		s.stmtUpdateBotTaskWorktree,
 		s.stmtUpdateBotTaskCheckpoint,
+		s.stmtCreateWakeup,
+		s.stmtGetWakeup,
+		s.stmtUpdateWakeup,
+		s.stmtTransitionWakeup,
 		s.stmtGetRipple,
 		s.stmtUpdateRipple,
 		s.stmtIncrementRippleStats,
@@ -1046,6 +1074,10 @@ func (s *Store) Close() error {
 	s.stmtUpdateBotTaskFenced = nil
 	s.stmtUpdateBotTaskWorktree = nil
 	s.stmtUpdateBotTaskCheckpoint = nil
+	s.stmtCreateWakeup = nil
+	s.stmtGetWakeup = nil
+	s.stmtUpdateWakeup = nil
+	s.stmtTransitionWakeup = nil
 	s.stmtGetRipple = nil
 	s.stmtUpdateRipple = nil
 	s.stmtIncrementRippleStats = nil
