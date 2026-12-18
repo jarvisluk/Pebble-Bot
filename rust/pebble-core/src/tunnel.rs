@@ -151,7 +151,7 @@ pub struct TunnelStatus {
     pub bytes_proxied: u64,
 }
 
-/// Trait abstracting bidirectional upstream streams (TCP now, QUIC/Mesh streams via `pebble-mesh`).
+/// Trait abstracting bidirectional upstream streams (TCP now, or bridged QUIC/Mesh streams from Go `pebble-kit/mesh`).
 pub trait AsyncByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncByteStream for T {}
 
