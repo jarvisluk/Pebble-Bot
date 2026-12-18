@@ -45,7 +45,9 @@ export function initHeroPebbleParade() {
         syncConstellationAvatarSizes(constellation);
         if (window.innerWidth <= 768) {
           const host = document.getElementById('hero-confetti');
-          if (host) host.innerHTML = '';
+          if (host) {
+            host.querySelectorAll('.hc-piece.is-settled').forEach((node) => node.remove());
+          }
         }
       },
       { passive: true },
@@ -69,8 +71,6 @@ export function initHeroPebbleParade() {
   const hasDeepHash = Boolean(location.hash && location.hash !== '#top') && !isReloadAtTop;
   const skip =
     reduced ||
-    isCoarse ||
-    window.innerWidth <= 900 ||
     typeof Element.prototype.animate !== 'function' ||
     hasDeepHash;
 
@@ -85,13 +85,29 @@ export function initHeroPebbleParade() {
     return;
   }
 
-  const order = ['.flock-2', '.flock-1', '.flock-6', '.flock-4', '.flock-3', '.flock-5'];
-  const items = order.map((sel) => constellation.querySelector(sel)).filter(Boolean);
-  if (items.length < 2) {
+  const flockSpecs = [
+    { sel: '.flock-2', pose: { x: -136, y: 14, z: 5, rot: -10 } }, // blue (left anchor)
+    { sel: '.flock-1', pose: { x: -58, y: -40, z: 3, rot: 11 } }, // coral (peeking over shoulder)
+    { sel: '.flock-6', pose: { x: -28, y: 38, z: 6, rot: -7 } }, // olive (snuggled low in front)
+    { sel: '.flock-4', pose: { x: 16, y: -56, z: 7, rot: 15 } }, // tiny mint (perched playfully high)
+    { sel: '.flock-3', pose: { x: 64, y: -2, z: 4, rot: -6 } }, // big mint (flagship right-center)
+    { sel: '.flock-5', pose: { x: 154, y: 20, z: 3, rot: 12 } }, // lavender (snuggled right)
+  ];
+  const entries = flockSpecs
+    .map(({ sel, pose }) => {
+      const el = constellation.querySelector(sel);
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return { el, pose, rect };
+    })
+    .filter(Boolean);
+  if (entries.length < 2) {
     clearIntro();
     return;
   }
-  const stageRect = constellation.getBoundingClientRect();
+  const stageEl = constellation.closest('.hero-stage') || constellation;
+  const stageRect = stageEl.getBoundingClientRect();
   if (stageRect.width < 100) {
     clearIntro();
     return;
@@ -99,35 +115,36 @@ export function initHeroPebbleParade() {
 
   clearIntro();
   constellation.classList.add('is-parading');
-  const PARADE_SCALE = 1.14;
+  const isStacked = window.innerWidth <= 1040;
+  const isCompact = window.innerWidth <= 768;
+  const PARADE_SCALE = isCompact ? 1.18 : 1.14;
   const cx = stageRect.width / 2;
-  const cy = Math.round(stageRect.height * 0.42);
-  const huddlePos = [
-    { x: -136, y: 14, z: 5, rot: -10 }, // .flock-2 blue (left anchor)
-    { x: -58, y: -40, z: 3, rot: 11 }, // .flock-1 coral (peeking over shoulder)
-    { x: -28, y: 38, z: 6, rot: -7 }, // .flock-6 olive (snuggled low in front)
-    { x: 16, y: -56, z: 7, rot: 15 }, // .flock-4 tiny mint (perched playfully high)
-    { x: 64, y: -2, z: 4, rot: -6 }, // .flock-3 big mint (flagship right-center)
-    { x: 154, y: 20, z: 3, rot: 12 }, // .flock-5 lavender (snuggled right)
-  ];
-  const rects = items.map((el) => el.getBoundingClientRect());
+  const cy = isStacked
+    ? Math.round(Math.min(stageRect.height * 0.32, 148))
+    : Math.round(stageRect.height * 0.42);
+  const huddleScaleX = isStacked
+    ? Math.max(0.42, Math.min(0.82, (stageRect.width - 76) / 310))
+    : 1;
+  const huddleScaleY = isStacked
+    ? Math.max(0.46, Math.min(0.84, huddleScaleX * 1.05))
+    : 1;
+  const arcLift = isCompact ? 40 : isStacked ? 68 : 108;
+  const arcJitter = isCompact ? 12 : 26;
   const burstTimer = setTimeout(() => {
     fireHeroConfettiBurst({ reduced: false });
   }, 820);
 
   const animations = [];
-  items.forEach((el, i) => {
-    const rect = rects[i];
-    const pose = huddlePos[i] || { x: 0, y: 0, z: 4, rot: 0 };
+  entries.forEach(({ el, pose, rect }, i) => {
     el.style.zIndex = String(pose.z);
     const homeX = rect.left - stageRect.left + rect.width / 2;
     const homeY = rect.top - stageRect.top + rect.height / 2;
-    const slotX = cx + pose.x;
-    const slotY = cy + pose.y;
+    const slotX = cx + Math.round(pose.x * huddleScaleX);
+    const slotY = cy + Math.round(pose.y * huddleScaleY);
     const dx = Math.round(slotX - homeX);
     const dy = Math.round(slotY - homeY);
     const midX = Math.round(dx * 0.46);
-    const midY = Math.round(Math.min(dy, 0) - 108 - (i % 2) * 26);
+    const midY = Math.round(Math.min(dy, 0) - arcLift - (i % 2) * arcJitter);
     const rot0 = pose.rot;
     const tilt = dx > 0 ? -18 : 18;
     const popDelay = 35 + i * 55;
@@ -185,7 +202,7 @@ export function initHeroPebbleParade() {
 
   Promise.all(animations).then(() => {
     clearTimeout(burstTimer);
-    items.forEach((el) => {
+    entries.forEach(({ el }) => {
       el.style.zIndex = '';
     });
     constellation.classList.remove('is-parading');
@@ -240,12 +257,13 @@ function fireHeroConfettiBurst({ reduced = false } = {}) {
   const host = document.getElementById('hero-confetti');
   if (!host) return;
   host.innerHTML = '';
-  if (window.innerWidth <= 768) return;
+  const isCompact = window.innerWidth <= 768;
+  if (isCompact && reduced) return;
 
   const rect = host.getBoundingClientRect();
-  const maxSafeHalfW = Math.max(120, Math.min(rect.width / 2, window.innerWidth / 2) - 32);
-  const halfW = Math.min(Math.max(220, rect.width / 2), maxSafeHalfW);
-  const halfH = Math.max(160, Math.min(rect.height / 2, window.innerHeight * 0.44));
+  const maxSafeHalfW = Math.max(100, Math.min(rect.width / 2, window.innerWidth / 2) - (isCompact ? 20 : 32));
+  const halfW = Math.min(Math.max(isCompact ? 140 : 220, rect.width / 2), maxSafeHalfW);
+  const halfH = Math.max(isCompact ? 120 : 160, Math.min(rect.height / 2, window.innerHeight * 0.44));
 
   const settledSpecs = [
     { rx: -0.72, ry: -0.96, rot: -34, kind: 'wave', color: '#d9774b' },
@@ -266,68 +284,71 @@ function fireHeroConfettiBurst({ reduced = false } = {}) {
     { rx: 0.34, ry: 0.98, rot: -68, kind: 'strip', color: '#7aaa98' },
   ];
 
-  settledSpecs.forEach((s, idx) => {
-    const node = makeConfettiNode(s.kind, s.color);
-    const tx = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(s.rx * halfW * 0.9)));
-    const ty = Math.round(s.ry * halfH * 0.88);
-    node.style.setProperty('--tx', `${tx}px`);
-    node.style.setProperty('--ty', `${ty}px`);
-    node.style.setProperty('--tr', `${s.rot}deg`);
-    node.style.setProperty('--sx', `${idx % 2 === 0 ? 4 : -4}px`);
-    node.style.setProperty('--sway-delay', `${(-idx * 0.45).toFixed(2)}s`);
-    host.append(node);
-    if (reduced || typeof node.animate !== 'function') {
-      node.style.opacity = '0.9';
-      node.classList.add('is-settled');
-      return;
-    }
-    const spin = s.rot + (idx % 2 === 0 ? 240 : -240);
-    const overshootX = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(tx * 1.14)));
-    const overshootY = Math.round(ty * 1.14 - 16);
-    const anim = node.animate(
-      [
-        { offset: 0, opacity: 0, transform: 'translate(0px, 0px) scale(0.2) rotate(0deg)' },
-        {
-          offset: 0.14,
-          opacity: 1,
-          transform: `translate(${Math.round(tx * 0.36)}px, ${Math.round(ty * 0.36 - 28)}px) scale(1.22, 0.7) rotate(${Math.round(spin * 0.45)}deg)`,
-        },
-        {
-          offset: 0.62,
-          opacity: 0.98,
-          transform: `translate(${overshootX}px, ${overshootY}px) scale(1.05, 0.9) rotate(${Math.round(spin * 0.92)}deg)`,
-          easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-        },
-        { offset: 1, opacity: 0.9, transform: `translate(${tx}px, ${ty}px) scale(1, 1) rotate(${s.rot}deg)` },
-      ],
-      {
-        duration: 940 + (idx % 4) * 65,
-        delay: (idx % 5) * 20,
-        fill: 'forwards',
-        easing: 'cubic-bezier(0.12, 0.9, 0.24, 1)',
-      },
-    );
-    anim.finished
-      .then(() => {
+  if (!isCompact) {
+    settledSpecs.forEach((s, idx) => {
+      const node = makeConfettiNode(s.kind, s.color);
+      const tx = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(s.rx * halfW * 0.9)));
+      const ty = Math.round(s.ry * halfH * 0.88);
+      node.style.setProperty('--tx', `${tx}px`);
+      node.style.setProperty('--ty', `${ty}px`);
+      node.style.setProperty('--tr', `${s.rot}deg`);
+      node.style.setProperty('--sx', `${idx % 2 === 0 ? 4 : -4}px`);
+      node.style.setProperty('--sway-delay', `${(-idx * 0.45).toFixed(2)}s`);
+      host.append(node);
+      if (reduced || typeof node.animate !== 'function') {
         node.style.opacity = '0.9';
         node.classList.add('is-settled');
-        anim.cancel();
-      })
-      .catch(() => {
-        node.style.opacity = '0.9';
-        node.classList.add('is-settled');
-      });
-  });
+        return;
+      }
+      const spin = s.rot + (idx % 2 === 0 ? 240 : -240);
+      const overshootX = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(tx * 1.14)));
+      const overshootY = Math.round(ty * 1.14 - 16);
+      const anim = node.animate(
+        [
+          { offset: 0, opacity: 0, transform: 'translate(0px, 0px) scale(0.2) rotate(0deg)' },
+          {
+            offset: 0.14,
+            opacity: 1,
+            transform: `translate(${Math.round(tx * 0.36)}px, ${Math.round(ty * 0.36 - 28)}px) scale(1.22, 0.7) rotate(${Math.round(spin * 0.45)}deg)`,
+          },
+          {
+            offset: 0.62,
+            opacity: 0.98,
+            transform: `translate(${overshootX}px, ${overshootY}px) scale(1.05, 0.9) rotate(${Math.round(spin * 0.92)}deg)`,
+            easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+          },
+          { offset: 1, opacity: 0.9, transform: `translate(${tx}px, ${ty}px) scale(1, 1) rotate(${s.rot}deg)` },
+        ],
+        {
+          duration: 940 + (idx % 4) * 65,
+          delay: (idx % 5) * 20,
+          fill: 'forwards',
+          easing: 'cubic-bezier(0.12, 0.9, 0.24, 1)',
+        },
+      );
+      anim.finished
+        .then(() => {
+          node.style.opacity = '0.9';
+          node.classList.add('is-settled');
+          anim.cancel();
+        })
+        .catch(() => {
+          node.style.opacity = '0.9';
+          node.classList.add('is-settled');
+        });
+    });
+  }
 
   if (reduced || typeof Element.prototype.animate !== 'function') return;
   const kinds = ['wave', 'curl', 'arc', 'long', 'strip', 'tag'];
-  for (let i = 0; i < 22; i++) {
-    const angle = (Math.PI * 2 * i) / 22 + ((i % 3) - 1) * 0.12;
-    const dist = 220 + (i % 5) * 76;
-    const rawBx = Math.round(Math.cos(angle) * dist * 1.38);
+  const burstCount = isCompact ? 14 : 22;
+  for (let i = 0; i < burstCount; i++) {
+    const angle = (Math.PI * 2 * i) / burstCount + ((i % 3) - 1) * 0.12;
+    const dist = isCompact ? 76 + (i % 4) * 28 : 220 + (i % 5) * 76;
+    const rawBx = Math.round(Math.cos(angle) * dist * (isCompact ? 1.15 : 1.38));
     const bx = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, rawBx));
-    const by = Math.round(Math.sin(angle) * dist * 0.88 - 30);
-    const fallY = by + 84 + (i % 4) * 26;
+    const by = Math.round(Math.sin(angle) * dist * 0.88 - (isCompact ? 18 : 30));
+    const fallY = by + (isCompact ? 56 : 84) + (i % 4) * (isCompact ? 16 : 26);
     const spin = (i % 2 === 0 ? 1 : -1) * (280 + (i % 4) * 100);
     const node = makeConfettiNode(kinds[i % kinds.length], CONFETTI_COLORS[i % CONFETTI_COLORS.length]);
     host.append(node);
@@ -349,7 +370,7 @@ function fireHeroConfettiBurst({ reduced = false } = {}) {
         { offset: 1, opacity: 0, transform: `translate(${endBx}px, ${fallY}px) scale(0.7, 0.45) rotate(${spin}deg)` },
       ],
       {
-        duration: 1220 + (i % 4) * 130,
+        duration: (isCompact ? 1020 : 1220) + (i % 4) * 110,
         delay: (i % 6) * 20,
         fill: 'forwards',
         easing: 'cubic-bezier(0.14, 0.88, 0.28, 1)',
