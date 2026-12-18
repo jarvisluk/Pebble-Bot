@@ -542,10 +542,47 @@ export function createDesktopVideoWorkerHandler(
   let lastDecodeMs = 0;
 
   const cachedDecoderAccelByCodec = new Map<string, HardwareAcceleration>();
-  const submittedAtByTs = new Map<
-    number,
-    { t0: number; idle: boolean; epoch: number; codec: DesktopActiveCodec }
-  >();
+  // Zero-allocation 32-slot parallel typed-array ring for in-flight frame decode timing
+  const SUB_RING_CAP = 32;
+  const subTs = new Float64Array(SUB_RING_CAP);
+  const subT0 = new Float64Array(SUB_RING_CAP);
+  const subIdle = new Uint8Array(SUB_RING_CAP);
+  const subEpoch = new Uint16Array(SUB_RING_CAP);
+  const subCodec: DesktopActiveCodec[] = new Array(SUB_RING_CAP).fill('');
+  const subUsed = new Uint8Array(SUB_RING_CAP);
+  let subCursor = 0;
+
+  function recordSubmittedFrame(
+    ts: number,
+    t0: number,
+    idle: boolean,
+    epoch: number,
+    codec: DesktopActiveCodec
+  ): number {
+    const slot = subCursor;
+    subCursor = (subCursor + 1) & (SUB_RING_CAP - 1);
+    subTs[slot] = ts;
+    subT0[slot] = t0;
+    subIdle[slot] = idle ? 1 : 0;
+    subEpoch[slot] = epoch & 0xffff;
+    subCodec[slot] = codec;
+    subUsed[slot] = 1;
+    return slot;
+  }
+
+  function findSubmittedFrameSlot(ts: number): number {
+    for (let i = 0; i < SUB_RING_CAP; i++) {
+      if (subUsed[i] === 1 && subTs[i] === ts) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function clearSubmittedFrames(): void {
+    subUsed.fill(0);
+    subCursor = 0;
+  }
 
   function post(msg: DesktopWorkerToMainMessage): void {
     scope.postMessage(msg);
@@ -623,15 +660,18 @@ export function createDesktopVideoWorkerHandler(
     fpsCount = 0;
     droppedFrames = 0;
     lastDecodeMs = 0;
-    submittedAtByTs.clear();
+    clearSubmittedFrames();
     closeDecoder();
   }
+
+  let lastDrawnW = 0;
+  let lastDrawnH = 0;
 
   function drawFrameToCanvas(
     source: VideoFrame | ImageBitmap,
     fallbackW = 0,
     fallbackH = 0
-  ): { w: number; h: number } {
+  ): void {
     const w =
       'displayWidth' in source
         ? source.displayWidth || fallbackW
@@ -640,6 +680,8 @@ export function createDesktopVideoWorkerHandler(
       'displayHeight' in source
         ? source.displayHeight || fallbackH
         : source.height || fallbackH;
+    lastDrawnW = w;
+    lastDrawnH = h;
     if (canvas && ctx && w > 0 && h > 0) {
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
@@ -647,7 +689,6 @@ export function createDesktopVideoWorkerHandler(
       }
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
     }
-    return { w, h };
   }
 
   function emitMetricsIfChanged(sessionId: number, h: V2FrameHeader): void {
@@ -735,16 +776,13 @@ export function createDesktopVideoWorkerHandler(
     if (isKey) lastKeyframeRequestAt = 0;
     const ts = header.ptsUs;
     lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
-    if (submittedAtByTs.size > 32) {
-      const oldest = submittedAtByTs.keys().next().value;
-      if (oldest !== undefined) submittedAtByTs.delete(oldest);
-    }
-    submittedAtByTs.set(ts, {
-      t0: nowFn(),
-      idle: isIdle,
-      epoch: header.streamEpoch,
-      codec: lastFrameCodec,
-    });
+    const subSlot = recordSubmittedFrame(
+      ts,
+      nowFn(),
+      isIdle,
+      header.streamEpoch,
+      lastFrameCodec
+    );
     try {
       dec.decode(
         new EncodedVideoChunk({
@@ -754,7 +792,7 @@ export function createDesktopVideoWorkerHandler(
         })
       );
     } catch (err) {
-      submittedAtByTs.delete(ts);
+      subUsed[subSlot] = 0;
       closeDecoder();
       post({
         type: 'decoder_failed',
@@ -839,11 +877,17 @@ export function createDesktopVideoWorkerHandler(
           return;
         }
         const now = nowFn();
-        const meta = submittedAtByTs.get(vf.timestamp);
+        const slot = findSubmittedFrameSlot(vf.timestamp);
         let decodeMs = 0;
-        if (meta) {
-          submittedAtByTs.delete(vf.timestamp);
-          decodeMs = Math.max(0, now - meta.t0);
+        let frameCodec: DesktopActiveCodec = lastFrameCodec;
+        let frameEpoch = activeEpoch;
+        let frameIdle = false;
+        if (slot !== -1) {
+          subUsed[slot] = 0;
+          decodeMs = Math.max(0, now - subT0[slot]);
+          frameCodec = subCodec[slot] || lastFrameCodec;
+          frameEpoch = subEpoch[slot] || activeEpoch;
+          frameIdle = subIdle[slot] === 1;
         }
         drawFrameToCanvas(vf, header.width, header.height);
         vf.close();
@@ -851,9 +895,9 @@ export function createDesktopVideoWorkerHandler(
         post({
           type: 'frame_rendered',
           sessionId,
-          codec: meta?.codec || lastFrameCodec,
-          streamEpoch: meta?.epoch || activeEpoch,
-          isIdle: Boolean(meta?.idle),
+          codec: frameCodec,
+          streamEpoch: frameEpoch,
+          isIdle: frameIdle,
           decodeMs,
           queueDepth: activeDecoder?.decodeQueueSize ?? 0,
           decodedFps,
@@ -1167,7 +1211,9 @@ export function createDesktopVideoWorkerHandler(
             bmp.close();
             return;
           }
-          const { w, h } = drawFrameToCanvas(bmp);
+          drawFrameToCanvas(bmp);
+          const w = lastDrawnW;
+          const h = lastDrawnH;
           bmp.close();
           const now = nowFn();
           const decodeMs = Math.max(0, now - t0);
@@ -1322,7 +1368,9 @@ export function createDesktopVideoWorkerHandler(
         const blob = createJpegBlob(new Uint8Array(msg.buf));
         createImageBitmap(blob)
           .then((bmp) => {
-            const { w, h } = drawFrameToCanvas(bmp);
+            drawFrameToCanvas(bmp);
+            const w = lastDrawnW;
+            const h = lastDrawnH;
             bmp.close();
             post({
               type: 'draw_jpeg_done',

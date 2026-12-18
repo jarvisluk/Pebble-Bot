@@ -92,6 +92,7 @@ export class WebDiagnosticsLogger {
   private pendingHead = 0;
   private seq = 0;
   private timer: number | null = null;
+  private persistTimer: number | null = null;
   private flushing = false;
   private uploadEnabled = false;
   private readonly transport: DiagLogTransport;
@@ -191,7 +192,23 @@ export class WebDiagnosticsLogger {
     }
   }
 
+  private schedulePersistPending(): void {
+    if (this.persistTimer !== null) return;
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+      this.persistPending();
+      return;
+    }
+    this.persistTimer = window.setTimeout(() => {
+      this.persistTimer = null;
+      this.persistPending();
+    }, 150);
+  }
+
   private persistPending(): void {
+    if (this.persistTimer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
     try {
       const toSave: DiagLogEntry[] = [];
       for (let i = this.pending.length - 1; i >= this.pendingHead && toSave.length < MAX_PERSISTED_PENDING; i--) {
@@ -248,7 +265,7 @@ export class WebDiagnosticsLogger {
     this.pushRing(entry);
     this.pushPending(entry);
     if (isPersistableEntry(entry)) {
-      this.persistPending();
+      this.schedulePersistPending();
     }
     const urgent = entry.level === 'error' || entry.level === 'warn';
     this.scheduleFlush(urgent ? 1000 : 4000);

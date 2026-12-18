@@ -178,30 +178,45 @@ object PebbleDesktopAudioProtocol {
         return "$wsBase/api/desktop/v2/audio/ws?target=$encodedTarget"
     }
 
+    private const val NEEDLE_SAMPLE_RATE = "\"sampleRate\""
+    private const val NEEDLE_SAMPLE_RATE_SNAKE = "\"sample_rate\""
+    private const val NEEDLE_CHANNELS = "\"channels\""
+
     /**
-     * Lightweight zero-DOM parser for JSON audio format messages such as
+     * Lightweight zero-DOM, zero-allocation parser for JSON audio format messages such as
      * `{"sampleRate":48000,"channels":2}` or `{"sample_rate":48000,"channels":2}`.
      */
     fun parseJsonFormatFast(text: String): Pair<Int, Int>? {
-        val rate = extractIntField(text, "sampleRate")
-            ?: extractIntField(text, "sample_rate")
-            ?: return null
+        val rate = extractIntField(text, NEEDLE_SAMPLE_RATE)
+            .let { if (it >= 0) it else extractIntField(text, NEEDLE_SAMPLE_RATE_SNAKE) }
         if (rate < MIN_SAMPLE_RATE || rate > MAX_SAMPLE_RATE) return null
-        val channels = (extractIntField(text, "channels") ?: DEFAULT_CHANNELS).coerceIn(1, 2)
+        val rawChannels = extractIntField(text, NEEDLE_CHANNELS)
+        val channels = (if (rawChannels >= 0) rawChannels else DEFAULT_CHANNELS).coerceIn(1, 2)
         return rate to channels
     }
 
-    private fun extractIntField(text: String, key: String): Int? {
-        val needle = "\"$key\""
+    private fun extractIntField(text: String, needle: String): Int {
         val keyIdx = text.indexOf(needle)
-        if (keyIdx < 0) return null
+        if (keyIdx < 0) return -1
         var i = keyIdx + needle.length
         val len = text.length
-        while (i < len && (text[i] == ' ' || text[i] == '\t' || text[i] == ':')) i++
+        while (i < len) {
+            val ch = text[i]
+            if (ch == ' ' || ch == '\t' || ch == ':') i++ else break
+        }
         val start = i
-        while (i < len && text[i] in '0'..'9') i++
-        if (i == start) return null
-        return text.substring(start, i).toIntOrNull()
+        var value = 0
+        while (i < len) {
+            val ch = text[i]
+            if (ch in '0'..'9') {
+                if (value > 200_000_000) return -1
+                value = value * 10 + (ch - '0')
+                i++
+            } else {
+                break
+            }
+        }
+        return if (i == start) -1 else value
     }
 }
 
@@ -359,25 +374,38 @@ class PebbleDesktopAudioClient(
     }
 
     /**
-     * Parses a Desktop V2 16-byte framed PCM16 packet from [ByteString], auto-configures format
-     * and starts playback if needed, and enqueues the PCM payload with zero intermediate array copy.
+     * Parses a Desktop V2 16-byte framed PCM16 packet from [ByteString] with zero intermediate
+     * header or byte-array allocation, auto-configures format and starts playback if needed,
+     * and enqueues the PCM payload.
      */
     fun enqueueFramedPacket(raw: ByteString): Boolean {
-        val header = PebbleDesktopAudioProtocol.parseAudioHeader(raw) ?: return false
-        enqueueFramedPayload(header, raw)
-        return true
-    }
-
-    private fun enqueueFramedPayload(header: PebbleDesktopAudioFrameHeader, raw: ByteString) {
-        configure(header.sampleRate, header.channels)
+        val totalLen = raw.size
+        if (totalLen <= PebbleDesktopAudioProtocol.HEADER_SIZE) return false
+        if ((raw[0].toInt() and 0xFF) != PebbleDesktopAudioProtocol.VERSION) return false
+        if ((raw[1].toInt() and 0xFF) != PebbleDesktopAudioProtocol.CODEC_PCM16) return false
+        val channels = raw[2].toInt() and 0xFF
+        if (channels !in 1..2) return false
+        val sampleRate = ((raw[4].toInt() and 0xFF) shl 24) or
+            ((raw[5].toInt() and 0xFF) shl 16) or
+            ((raw[6].toInt() and 0xFF) shl 8) or
+            (raw[7].toInt() and 0xFF)
+        if (sampleRate < PebbleDesktopAudioProtocol.MIN_SAMPLE_RATE ||
+            sampleRate > PebbleDesktopAudioProtocol.MAX_SAMPLE_RATE
+        ) {
+            return false
+        }
+        val payloadLen = totalLen - PebbleDesktopAudioProtocol.HEADER_SIZE
+        if (payloadLen <= 0 || payloadLen % (2 * channels) != 0) return false
+        configure(sampleRate, channels)
         if (!running.get()) {
             start()
         }
-        if (muted.get()) return
+        if (muted.get()) return true
         val buf = raw.asByteBuffer()
-        buf.position(header.payloadOffset)
-        buf.limit(header.payloadOffset + header.payloadLength)
+        buf.position(PebbleDesktopAudioProtocol.HEADER_SIZE)
+        buf.limit(totalLen)
         enqueuePcmFrame(buf)
+        return true
     }
 
     /**
@@ -440,8 +468,7 @@ class PebbleDesktopAudioClient(
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (connGen != myGen) return
                     if (framedV2) {
-                        val header = PebbleDesktopAudioProtocol.parseAudioHeader(bytes) ?: return
-                        enqueueFramedPayload(header, bytes)
+                        enqueueFramedPacket(bytes)
                     } else {
                         if (!running.get()) start()
                         enqueuePcmFrame(bytes.asByteBuffer())
@@ -577,10 +604,10 @@ class PebbleDesktopAudioClient(
                 }
 
                 runCatching {
-                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    val written = track.write(chunk, chunk.remaining(), AudioTrack.WRITE_BLOCKING)
+                    if (written < 0 && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
                         track.play()
                     }
-                    track.write(chunk, chunk.remaining(), AudioTrack.WRITE_BLOCKING)
                 }
             }
         } finally {

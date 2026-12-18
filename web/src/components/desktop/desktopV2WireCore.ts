@@ -148,6 +148,7 @@ export class DesktopV2ProtocolError extends Error {
 const utf8DecoderLenient = new TextDecoder();
 const utf8DecoderFatal = new TextDecoder('utf-8', { fatal: true });
 const utf8Encoder = new TextEncoder();
+const EMPTY_U8 = new Uint8Array(0);
 
 function toUint8Array(input: ArrayBuffer | Uint8Array): Uint8Array {
   return input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -426,17 +427,16 @@ export function parseDesktopV2CodecConfig(
   input: ArrayBuffer | Uint8Array
 ): DesktopV2CodecConfig {
   const bytes = toUint8Array(input);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const totalLen = bytes.byteLength;
   let off = 0;
-  if (off + 1 > bytes.byteLength) {
+  if (off + 1 > totalLen) {
     throw new DesktopV2ProtocolError(
       'truncated_codec_config',
       'missing codecStrLen'
     );
   }
-  const codecStrLen = view.getUint8(off);
-  off += 1;
-  if (codecStrLen === 0 || off + codecStrLen > bytes.byteLength) {
+  const codecStrLen = bytes[off++];
+  if (codecStrLen === 0 || off + codecStrLen > totalLen) {
     throw new DesktopV2ProtocolError(
       'invalid_codec_str',
       'invalid or truncated codecStr'
@@ -454,54 +454,53 @@ export function parseDesktopV2CodecConfig(
     );
   }
   off += codecStrLen;
-  if (off + 2 > bytes.byteLength) {
+  if (off + 2 > totalLen) {
     throw new DesktopV2ProtocolError(
       'truncated_codec_config',
       'missing descLen'
     );
   }
-  const descLen = view.getUint16(off, false);
+  const descLen = (bytes[off] << 8) | bytes[off + 1];
   off += 2;
-  if (off + descLen > bytes.byteLength) {
+  if (off + descLen > totalLen) {
     throw new DesktopV2ProtocolError(
       'truncated_codec_config',
       'truncated avcC/hvcC description'
     );
   }
-  const description = bytes.slice(off, off + descLen);
+  const description = descLen > 0 ? bytes.slice(off, off + descLen) : EMPTY_U8;
   off += descLen;
-  if (off + 1 > bytes.byteLength) {
+  if (off + 1 > totalLen) {
     throw new DesktopV2ProtocolError(
       'truncated_codec_config',
       'missing psCount'
     );
   }
-  const psCount = view.getUint8(off);
-  off += 1;
-  const paramSets: DesktopV2ParamSet[] = [];
+  const psCount = bytes[off++];
+  const paramSets: DesktopV2ParamSet[] = new Array(psCount);
   for (let i = 0; i < psCount; i++) {
-    if (off + 3 > bytes.byteLength) {
+    if (off + 3 > totalLen) {
       throw new DesktopV2ProtocolError(
         'truncated_codec_config',
         `truncated parameter set header at index ${i}`
       );
     }
-    const nalType = view.getUint8(off);
-    const nalLen = view.getUint16(off + 1, false);
+    const nalType = bytes[off];
+    const nalLen = (bytes[off + 1] << 8) | bytes[off + 2];
     off += 3;
-    if (off + nalLen > bytes.byteLength) {
+    if (off + nalLen > totalLen) {
       throw new DesktopV2ProtocolError(
         'truncated_codec_config',
         `truncated parameter set data at index ${i}`
       );
     }
-    paramSets.push({ nalType, data: bytes.slice(off, off + nalLen) });
+    paramSets[i] = { nalType, data: bytes.slice(off, off + nalLen) };
     off += nalLen;
   }
-  if (off !== bytes.byteLength) {
+  if (off !== totalLen) {
     throw new DesktopV2ProtocolError(
       'trailing_bytes',
-      `CodecConfig has ${bytes.byteLength - off} trailing byte(s)`
+      `CodecConfig has ${totalLen - off} trailing byte(s)`
     );
   }
   return {
@@ -518,33 +517,127 @@ export function encodeDesktopV2CodecConfig(cfg: {
   paramSets?: DesktopV2ParamSet[];
 }): Uint8Array {
   const codecBytes = utf8Encoder.encode(cfg.codecStr);
-  const desc = cfg.description ?? new Uint8Array(0);
+  const desc = cfg.description ?? EMPTY_U8;
   const sets = cfg.paramSets ?? [];
   let total = 1 + codecBytes.byteLength + 2 + desc.byteLength + 1;
-  for (const ps of sets) {
-    total += 3 + ps.data.byteLength;
+  for (let i = 0; i < sets.length; i++) {
+    total += 3 + sets[i].data.byteLength;
   }
   const out = new Uint8Array(total);
-  const view = new DataView(out.buffer);
   let off = 0;
-  view.setUint8(off, codecBytes.byteLength);
-  off += 1;
+  out[off++] = codecBytes.byteLength & 0xff;
   out.set(codecBytes, off);
   off += codecBytes.byteLength;
-  view.setUint16(off, desc.byteLength, false);
-  off += 2;
-  out.set(desc, off);
-  off += desc.byteLength;
-  view.setUint8(off, sets.length);
-  off += 1;
-  for (const ps of sets) {
-    view.setUint8(off, ps.nalType);
-    view.setUint16(off + 1, ps.data.byteLength, false);
-    off += 3;
+  const descLen = desc.byteLength;
+  out[off++] = (descLen >>> 8) & 0xff;
+  out[off++] = descLen & 0xff;
+  if (descLen > 0) {
+    out.set(desc, off);
+    off += descLen;
+  }
+  out[off++] = sets.length & 0xff;
+  for (let i = 0; i < sets.length; i++) {
+    const ps = sets[i];
+    const nalLen = ps.data.byteLength;
+    out[off++] = ps.nalType & 0xff;
+    out[off++] = (nalLen >>> 8) & 0xff;
+    out[off++] = nalLen & 0xff;
     out.set(ps.data, off);
-    off += ps.data.byteLength;
+    off += nalLen;
   }
   return out;
+}
+
+/**
+ * Zero-allocation packet encoder writing the 36-byte big-endian V2 header + payload
+ * directly into `dst` at `offset` (no `DataView` or `BigInt` allocations).
+ * Returns total bytes written, or -1 if `dst` does not have enough space.
+ */
+export function encodeDesktopV2PacketInto(
+  header: Omit<
+    DesktopV2Header,
+    'ver' | 'payloadLen' | 'ptsUsBigInt' | 'reserved'
+  > & { ver?: number; reserved?: number; ptsUsBigInt?: bigint },
+  payload: Uint8Array,
+  dst: Uint8Array,
+  offset = 0
+): number {
+  const payloadLen = payload.byteLength;
+  const total = DESKTOP_V2_HEADER_SIZE + payloadLen;
+  if (offset < 0 || offset + total > dst.byteLength) return -1;
+
+  dst[offset] = (header.ver ?? DESKTOP_V2_VERSION) & 0xff;
+  dst[offset + 1] = header.msgType & 0xff;
+  dst[offset + 2] = header.codec & 0xff;
+  dst[offset + 3] = header.flags & 0xff;
+
+  const epoch = header.streamEpoch;
+  dst[offset + 4] = (epoch >>> 8) & 0xff;
+  dst[offset + 5] = epoch & 0xff;
+
+  const reserved = header.reserved ?? 0;
+  dst[offset + 6] = (reserved >>> 8) & 0xff;
+  dst[offset + 7] = reserved & 0xff;
+
+  let ptsHi: number;
+  let ptsLo: number;
+  if (header.ptsUsBigInt !== undefined) {
+    const big = header.ptsUsBigInt;
+    ptsHi = Number((big >> 32n) & 0xffffffffn);
+    ptsLo = Number(big & 0xffffffffn);
+  } else {
+    const pts = header.ptsUs > 0 ? Math.trunc(header.ptsUs) : 0;
+    ptsHi = Math.floor(pts / 4294967296) >>> 0;
+    ptsLo = pts >>> 0;
+  }
+  dst[offset + 8] = (ptsHi >>> 24) & 0xff;
+  dst[offset + 9] = (ptsHi >>> 16) & 0xff;
+  dst[offset + 10] = (ptsHi >>> 8) & 0xff;
+  dst[offset + 11] = ptsHi & 0xff;
+  dst[offset + 12] = (ptsLo >>> 24) & 0xff;
+  dst[offset + 13] = (ptsLo >>> 16) & 0xff;
+  dst[offset + 14] = (ptsLo >>> 8) & 0xff;
+  dst[offset + 15] = ptsLo & 0xff;
+
+  const seq = header.seq >>> 0;
+  dst[offset + 16] = (seq >>> 24) & 0xff;
+  dst[offset + 17] = (seq >>> 16) & 0xff;
+  dst[offset + 18] = (seq >>> 8) & 0xff;
+  dst[offset + 19] = seq & 0xff;
+
+  dst[offset + 20] = (payloadLen >>> 24) & 0xff;
+  dst[offset + 21] = (payloadLen >>> 16) & 0xff;
+  dst[offset + 22] = (payloadLen >>> 8) & 0xff;
+  dst[offset + 23] = payloadLen & 0xff;
+
+  const width = header.width;
+  dst[offset + 24] = (width >>> 8) & 0xff;
+  dst[offset + 25] = width & 0xff;
+
+  const height = header.height;
+  dst[offset + 26] = (height >>> 8) & 0xff;
+  dst[offset + 27] = height & 0xff;
+
+  const logicalW = header.logicalW;
+  dst[offset + 28] = (logicalW >>> 8) & 0xff;
+  dst[offset + 29] = logicalW & 0xff;
+
+  const logicalH = header.logicalH;
+  dst[offset + 30] = (logicalH >>> 8) & 0xff;
+  dst[offset + 31] = logicalH & 0xff;
+
+  const logicalX = header.logicalX & 0xffff;
+  dst[offset + 32] = (logicalX >>> 8) & 0xff;
+  dst[offset + 33] = logicalX & 0xff;
+
+  const logicalY = header.logicalY & 0xffff;
+  dst[offset + 34] = (logicalY >>> 8) & 0xff;
+  dst[offset + 35] = logicalY & 0xff;
+
+  if (payloadLen > 0) {
+    dst.set(payload, offset + DESKTOP_V2_HEADER_SIZE);
+  }
+  return total;
 }
 
 export function encodeDesktopV2Packet(
@@ -555,27 +648,7 @@ export function encodeDesktopV2Packet(
   payload: Uint8Array
 ): Uint8Array {
   const out = new Uint8Array(DESKTOP_V2_HEADER_SIZE + payload.byteLength);
-  const view = new DataView(out.buffer);
-  view.setUint8(0, header.ver ?? DESKTOP_V2_VERSION);
-  view.setUint8(1, header.msgType);
-  view.setUint8(2, header.codec);
-  view.setUint8(3, header.flags);
-  view.setUint16(4, header.streamEpoch, false);
-  view.setUint16(6, header.reserved ?? 0, false);
-  view.setBigUint64(
-    8,
-    header.ptsUsBigInt ?? BigInt(Math.max(0, Math.trunc(header.ptsUs))),
-    false
-  );
-  view.setUint32(16, header.seq, false);
-  view.setUint32(20, payload.byteLength, false);
-  view.setUint16(24, header.width, false);
-  view.setUint16(26, header.height, false);
-  view.setUint16(28, header.logicalW, false);
-  view.setUint16(30, header.logicalH, false);
-  view.setInt16(32, header.logicalX, false);
-  view.setInt16(34, header.logicalY, false);
-  out.set(payload, DESKTOP_V2_HEADER_SIZE);
+  encodeDesktopV2PacketInto(header, payload, out, 0);
   return out;
 }
 
@@ -607,8 +680,9 @@ export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> = {
 
 export function desktopErrorCodeToI18nKey(code?: string | null): string | null {
   if (!code) return null;
-  const normalized = code.trim().toLowerCase();
-  return DESKTOP_ERROR_I18N_KEYS[normalized] ?? null;
+  const direct = DESKTOP_ERROR_I18N_KEYS[code];
+  if (direct !== undefined) return direct;
+  return DESKTOP_ERROR_I18N_KEYS[code.trim().toLowerCase()] ?? null;
 }
 
 export const TERMINAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -622,5 +696,6 @@ export const TERMINAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
 
 export function isTerminalV2Error(code?: string | null): boolean {
   if (!code) return false;
+  if (TERMINAL_V2_ERROR_CODES.has(code)) return true;
   return TERMINAL_V2_ERROR_CODES.has(code.trim().toLowerCase());
 }

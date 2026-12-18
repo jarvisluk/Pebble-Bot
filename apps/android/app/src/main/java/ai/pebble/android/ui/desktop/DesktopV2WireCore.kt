@@ -4,6 +4,7 @@
 package ai.pebble.android.ui.desktop
 
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Canonical Pebble Desktop V2 binary wire protocol core (36-byte big-endian header) matching
@@ -126,6 +127,35 @@ object DesktopV2WireCore {
         val codecName: String get() = codecLabel(codec)
     }
 
+    /**
+     * Reusable mutable V2 frame header for zero-allocation 60fps+ parsing via [parseHeaderInto].
+     */
+    class MutableFrameHeader {
+        var version: Int = WIRE_VERSION
+        var msgType: Int = 0
+        var codec: Int = 0
+        var flags: Int = 0
+        var streamEpoch: Int = 0
+        var reserved: Int = 0
+        var ptsUs: Long = 0L
+        var seq: Long = 0L
+        var payloadLen: Long = 0L
+        var width: Int = 0
+        var height: Int = 0
+        var logicalW: Int = 0
+        var logicalH: Int = 0
+        var logicalX: Int = 0
+        var logicalY: Int = 0
+
+        val isKey: Boolean get() = (flags and FLAG_KEY) != 0
+        val isConfigChanged: Boolean get() = (flags and FLAG_CONFIG_CHANGED) != 0
+        val isDiscontinuity: Boolean get() = (flags and FLAG_DISCONTINUITY) != 0
+        val isRemoteFallback: Boolean get() = (flags and FLAG_REMOTE_FALLBACK) != 0
+        val isIdleHeartbeat: Boolean get() = (flags and FLAG_IDLE_HEARTBEAT) != 0
+        val isHevc: Boolean get() = codec == CODEC_HEVC
+        val codecName: String get() = codecLabel(codec)
+    }
+
     data class ParamSet(
         val nalType: Int,
         val data: ByteArray,
@@ -164,9 +194,11 @@ object DesktopV2WireCore {
         }
     }
 
-    fun errorI18nKey(code: String): String? = ERROR_I18N_MAP[code.trim().lowercase()]
+    fun errorI18nKey(code: String): String? =
+        ERROR_I18N_MAP[code] ?: ERROR_I18N_MAP[code.trim().lowercase()]
 
-    fun isTerminalSessionError(code: String): Boolean = code.trim().lowercase() in TERMINAL_SESSION_CODES
+    fun isTerminalSessionError(code: String): Boolean =
+        code in TERMINAL_SESSION_CODES || code.trim().lowercase() in TERMINAL_SESSION_CODES
 
     fun codecLabel(codec: Int): String = when (codec) {
         CODEC_H264 -> "H.264"
@@ -194,6 +226,97 @@ object DesktopV2WireCore {
             "jpeg", "jpg", "mjpeg" -> CODEC_JPEG
             else -> 0
         }
+    }
+
+    /**
+     * Zero-allocation header parser populating [out] in place from a read-only [ByteBuffer].
+     * Returns `true` when the header is valid, or `false` on malformed packets.
+     */
+    fun parseHeaderInto(
+        src: ByteBuffer,
+        out: MutableFrameHeader,
+        offset: Int = src.position(),
+        totalLen: Int = src.remaining(),
+        requirePositiveDimensions: Boolean = true,
+    ): Boolean {
+        if (offset < 0 || totalLen < HEADER_SIZE || offset + totalLen > src.limit()) return false
+        val version = u8(src, offset)
+        if (version != WIRE_VERSION) return false
+        val msgType = u8(src, offset + 1)
+        if (msgType != MSG_CODEC_CONFIG && msgType != MSG_VIDEO_FRAME && msgType != MSG_STILL_JPEG) {
+            return false
+        }
+        val codec = u8(src, offset + 2)
+        if (codec != CODEC_H264 && codec != CODEC_HEVC && codec != CODEC_JPEG) return false
+        if (msgType == MSG_STILL_JPEG && codec != CODEC_JPEG) return false
+        if ((msgType == MSG_CODEC_CONFIG || msgType == MSG_VIDEO_FRAME) && codec == CODEC_JPEG) return false
+        val payloadLen = u32be(src, offset + 20)
+        if (totalLen.toLong() != HEADER_SIZE.toLong() + payloadLen) return false
+        val width = u16be(src, offset + 24)
+        val height = u16be(src, offset + 26)
+        if (requirePositiveDimensions && (width <= 0 || height <= 0)) return false
+
+        out.version = version
+        out.msgType = msgType
+        out.codec = codec
+        out.flags = u8(src, offset + 3)
+        out.streamEpoch = u16be(src, offset + 4)
+        out.reserved = u16be(src, offset + 6)
+        out.ptsUs = u64be(src, offset + 8)
+        out.seq = u32be(src, offset + 16)
+        out.payloadLen = payloadLen
+        out.width = width
+        out.height = height
+        out.logicalW = u16be(src, offset + 28)
+        out.logicalH = u16be(src, offset + 30)
+        out.logicalX = i16be(src, offset + 32)
+        out.logicalY = i16be(src, offset + 34)
+        return true
+    }
+
+    /**
+     * Zero-allocation header parser populating [out] in place from a [ByteArray].
+     */
+    fun parseHeaderInto(
+        raw: ByteArray,
+        out: MutableFrameHeader,
+        offset: Int = 0,
+        totalLen: Int = raw.size - offset,
+        requirePositiveDimensions: Boolean = true,
+    ): Boolean {
+        if (offset < 0 || totalLen < HEADER_SIZE || offset + totalLen > raw.size) return false
+        val version = u8(raw, offset)
+        if (version != WIRE_VERSION) return false
+        val msgType = u8(raw, offset + 1)
+        if (msgType != MSG_CODEC_CONFIG && msgType != MSG_VIDEO_FRAME && msgType != MSG_STILL_JPEG) {
+            return false
+        }
+        val codec = u8(raw, offset + 2)
+        if (codec != CODEC_H264 && codec != CODEC_HEVC && codec != CODEC_JPEG) return false
+        if (msgType == MSG_STILL_JPEG && codec != CODEC_JPEG) return false
+        if ((msgType == MSG_CODEC_CONFIG || msgType == MSG_VIDEO_FRAME) && codec == CODEC_JPEG) return false
+        val payloadLen = u32be(raw, offset + 20)
+        if (totalLen.toLong() != HEADER_SIZE.toLong() + payloadLen) return false
+        val width = u16be(raw, offset + 24)
+        val height = u16be(raw, offset + 26)
+        if (requirePositiveDimensions && (width <= 0 || height <= 0)) return false
+
+        out.version = version
+        out.msgType = msgType
+        out.codec = codec
+        out.flags = u8(raw, offset + 3)
+        out.streamEpoch = u16be(raw, offset + 4)
+        out.reserved = u16be(raw, offset + 6)
+        out.ptsUs = u64be(raw, offset + 8)
+        out.seq = u32be(raw, offset + 16)
+        out.payloadLen = payloadLen
+        out.width = width
+        out.height = height
+        out.logicalW = u16be(raw, offset + 28)
+        out.logicalH = u16be(raw, offset + 30)
+        out.logicalX = i16be(raw, offset + 32)
+        out.logicalY = i16be(raw, offset + 34)
+        return true
     }
 
     /**
@@ -631,11 +754,15 @@ object DesktopV2WireCore {
         if (offset < 0 || length <= 4 || offset + length > src.limit() || dst.remaining() < length) {
             return -1
         }
+        if (src.hasArray()) {
+            return writeLengthPrefixedAsAnnexB(src.array(), src.arrayOffset() + offset, length, dst)
+        }
         val startPos = dst.position()
         val end = offset + length
         var pos = offset
         var count = 0
         val dup = src.duplicate()
+        val dstBigEndian = dst.order() == ByteOrder.BIG_ENDIAN
         while (pos < end) {
             if (pos + 4 > end) {
                 dst.position(startPos)
@@ -647,7 +774,7 @@ object DesktopV2WireCore {
                 return -1
             }
             val lenInt = nalLen.toInt()
-            dst.put(ANNEX_B_START_CODE)
+            putAnnexBStartCode(dst, dstBigEndian)
             dup.limit(pos + 4 + lenInt)
             dup.position(pos + 4)
             dst.put(dup)
@@ -678,6 +805,7 @@ object DesktopV2WireCore {
         val end = offset + length
         var pos = offset
         var count = 0
+        val dstBigEndian = dst.order() == ByteOrder.BIG_ENDIAN
         while (pos < end) {
             if (pos + 4 > end) {
                 dst.position(startPos)
@@ -689,7 +817,7 @@ object DesktopV2WireCore {
                 return -1
             }
             val lenInt = nalLen.toInt()
-            dst.put(ANNEX_B_START_CODE)
+            putAnnexBStartCode(dst, dstBigEndian)
             dst.put(src, pos + 4, lenInt)
             pos += 4 + lenInt
             count += 1
@@ -699,6 +827,17 @@ object DesktopV2WireCore {
             return -1
         }
         return length
+    }
+
+    private fun putAnnexBStartCode(dst: ByteBuffer, bigEndian: Boolean) {
+        if (bigEndian) {
+            dst.putInt(0x00000001)
+        } else {
+            dst.put(0x00)
+            dst.put(0x00)
+            dst.put(0x00)
+            dst.put(0x01)
+        }
     }
 
     private fun copyFromBuffer(src: ByteBuffer, srcOffset: Int, dst: ByteArray, dstOffset: Int, len: Int) {
