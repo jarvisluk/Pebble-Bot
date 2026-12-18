@@ -2472,6 +2472,8 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private var isApplyingSpring = false
     private var springStartTime: TimeInterval = 0
     private var springTarget: CGFloat = 0
+    private var springMinBound: CGFloat = 160
+    private var springMaxBound: CGFloat = 484
     private var springA: CGFloat = 0
     private var springB: CGFloat = 0
     private let springResponse: Double = 0.34
@@ -2562,7 +2564,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
 
     private func handleSplitDidResize() {
         guard !isApplyingSpring, let sv = splitView, let win = sv.window, !win.inLiveResize else { return }
-        guard var width = currentSidebarWidth() else { return }
+        guard let width = currentSidebarWidth() else { return }
 
         let mouseDown = (NSEvent.pressedMouseButtons & 1) != 0
         if !mouseDown {
@@ -2572,14 +2574,6 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             }
             lastWidth = width
             return
-        }
-
-        if width > hardMaxWidth + 0.5 {
-            snapDivider(to: hardMaxWidth)
-            width = hardMaxWidth
-        } else if width > 1 && width < hardMinWidth - 0.5 {
-            snapDivider(to: hardMinWidth)
-            width = hardMinWidth
         }
 
         let now = CACurrentMediaTime()
@@ -2677,6 +2671,8 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
 
         springStartTime = CACurrentMediaTime()
         springTarget = targetWidth
+        springMinBound = min(hardMinWidth, startWidth)
+        springMaxBound = max(hardMaxWidth, startWidth)
         springA = CGFloat(x0)
         springB = CGFloat((v0 + zeta * omega0 * x0) / omegaD)
         MacTextKitMeasurer.liveSplitResizeActive = true
@@ -2723,7 +2719,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             return
         }
 
-        let nextPos = max(hardMinWidth, min(hardMaxWidth, springTarget + CGFloat(disp)))
+        let nextPos = max(springMinBound, min(springMaxBound, springTarget + CGFloat(disp)))
         if abs(nextPos - lastWidth) >= 0.15 {
             isApplyingSpring = true
             sv.setPosition(nextPos, ofDividerAt: 0)
@@ -2771,6 +2767,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     }
 
     private func captureScrollAnchorIfNeeded() {
+        guard velocitySign >= 0 else { return }
         scrollAnchorReleaseToken &+= 1
         guard !scrollAnchorActive,
               let scroll = targetScrollView,
@@ -2838,10 +2835,9 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     }
 
     private func applyGPUThreadInertia(velocity: CGFloat, currentWidth: CGFloat) {
-        guard let scroll = targetScrollView else { return }
-        let clipView = scroll.contentView
-        clipView.wantsLayer = true
-        guard let layer = clipView.layer else { return }
+        guard let scroll = targetScrollView, let docView = scroll.documentView else { return }
+        docView.wantsLayer = true
+        guard let layer = docView.layer else { return }
 
         let overPull: CGFloat = if currentWidth > maxWidth {
             currentWidth - maxWidth
@@ -2857,23 +2853,14 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         let pullLagX = rubberPull * 0.30 * velocitySign
         let lagX = max(-16.0, min(16.0, velLagX + pullLagX))
 
-        let velStretch = max(-0.022, min(0.026, (clampedVel / 1400.0) * 0.022))
-        let pullStretch = max(-0.020, min(0.024, (rubberPull / 60.0) * 0.022 * velocitySign))
-        let stretchX = max(-0.032, min(0.038, velStretch + pullStretch))
-
-        guard abs(lagX - lastAppliedLagX) >= 0.08 || abs(stretchX - lastAppliedStretchX) >= 0.0004 else { return }
+        guard abs(lagX - lastAppliedLagX) >= 0.08 else { return }
         lastAppliedLagX = lagX
-        lastAppliedStretchX = stretchX
 
-        let cx = clipView.bounds.width * 0.5
-        var t = CATransform3DIdentity
-        t = CATransform3DTranslate(t, cx + lagX, 0, 0)
-        t = CATransform3DScale(t, 1 + stretchX, 1, 1)
-        t = CATransform3DTranslate(t, -cx, 0, 0)
+        let t = CATransform3DMakeTranslation(lagX, 0, 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.removeAnimation(forKey: "pebbleSplitInertiaSettle")
-        layer.sublayerTransform = t
+        layer.transform = t
         CATransaction.commit()
     }
 
@@ -2901,23 +2888,23 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         let wasLive = MacTextKitMeasurer.liveSplitResizeActive
         MacTextKitMeasurer.liveSplitResizeActive = false
 
-        if let scroll = targetScrollView, let layer = scroll.contentView.layer {
-            let current = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+        if let scroll = targetScrollView, let layer = scroll.documentView?.layer {
+            let current = layer.presentation()?.transform ?? layer.transform
             if !CATransform3DIsIdentity(current) {
                 if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
-                    layer.sublayerTransform = CATransform3DIdentity
+                    layer.transform = CATransform3DIdentity
                     CATransaction.commit()
                 } else {
-                    let anim = CASpringAnimation(keyPath: "sublayerTransform")
+                    let anim = CASpringAnimation(keyPath: "transform")
                     anim.fromValue = NSValue(caTransform3D: current)
                     anim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
                     anim.mass = 1.0
                     anim.stiffness = 240.0
                     anim.damping = 17.0
                     anim.duration = anim.settlingDuration
-                    layer.sublayerTransform = CATransform3DIdentity
+                    layer.transform = CATransform3DIdentity
                     layer.add(anim, forKey: "pebbleSplitInertiaSettle")
                 }
             }
