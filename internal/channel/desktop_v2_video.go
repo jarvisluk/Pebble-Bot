@@ -302,10 +302,15 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 		}
 	}
 
+	writeTimeout := s.v2VideoWriteDeadline()
+	if transportClass != desktop.TransportLAN && writeTimeout < 10*time.Second {
+		writeTimeout = 10 * time.Second
+	}
+
 	h := desktopv2.NewHandler(desktopv2.Options{
 		Engine:                eng,
 		StreamHub:             streamHub,
-		WriteTimeout:          s.v2VideoWriteDeadline(),
+		WriteTimeout:          writeTimeout,
 		Target:                target,
 		CanonicalTarget:       target,
 		HEVCSupported:         s.localHEVCSupported,
