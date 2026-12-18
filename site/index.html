@@ -154,6 +154,23 @@ r.setAttribute('data-theme', saved);
 } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
 r.setAttribute('data-theme', 'dark');
 }
+var savedLang = localStorage.getItem('pebble-site-lang');
+var ua = navigator.userAgent || '';
+var isBot = /bot|crawl|spider|slurp|bingpreview|facebookexternalhit|googlebot|baiduspider/i.test(ua);
+if (!isBot && savedLang !== 'en') {
+var wantsZh = savedLang === 'zh';
+if (!savedLang) {
+var langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ''];
+for (var i = 0; i < langs.length; i++) {
+var code = String(langs[i] || '').toLowerCase();
+if (code.indexOf('zh') === 0) { wantsZh = true; break; }
+if (code) break;
+}
+}
+if (wantsZh && !/\/zh(\/|$)/i.test(location.pathname)) {
+location.replace('zh/' + location.search + location.hash);
+}
+}
 } catch (e) {}
 })();
 </script>

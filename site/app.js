@@ -35,10 +35,12 @@ function applyTheme(theme) {
   if (demoController) demoController.render();
 }
 
-function applyLang(lang) {
+function applyLang(lang, { persist = false } = {}) {
   currentLang = lang;
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-  try { localStorage.setItem('pebble-site-lang', lang); } catch {}
+  if (persist) {
+    try { localStorage.setItem('pebble-site-lang', lang); } catch {}
+  }
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = el.getAttribute('data-i18n');
     el.textContent = t(key);
@@ -195,7 +197,7 @@ function init() {
         try { localStorage.setItem('pebble-site-lang', nextLang); } catch {}
         return;
       }
-      applyLang(nextLang);
+      applyLang(nextLang, { persist: true });
     });
   }
   document.getElementById('theme-toggle')?.addEventListener('click', () => {
