@@ -10,9 +10,12 @@ enum DesktopV2ErrorMapper {
         }
     }
     static func isTerminalTargetError(_ code: String) -> Bool {
-        switch code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "target_offline", "peer_view_disabled", "unsupported_slot", "too_many_viewers", "self_control_blocked",
-             "http_401", "http_403", "http_502", "http_503", "unauthorized", "forbidden", "bad_gateway", "service_unavailable",
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if DesktopV2ErrorClassifier.fatalErrorCodes.contains(clean) {
+            return true
+        }
+        switch clean {
+        case "http_502", "http_503", "bad_gateway", "service_unavailable",
              "ws_connect_failed", "network_error":
             return true
         default: return false

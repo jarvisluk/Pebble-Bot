@@ -1513,8 +1513,16 @@ internal fun StageDesktopCanvas(
                     }
                 }
                 val connectOverlayPhase: Pair<PebbleConnectPhase, String>? = when (sessionState) {
-                    DesktopSessionState.Connecting -> PebbleConnectPhase.Handshake to store.t("deskStateConnecting")
-                    DesktopSessionState.WaitingFirstFrame -> PebbleConnectPhase.Decoding to store.t("deskStateWaitingFrame")
+                    DesktopSessionState.Connecting -> PebbleConnectPhase.forSessionState(
+                        isStreaming = false,
+                        isWaitingFirstFrame = false,
+                        isReconnecting = false,
+                    ) to store.t("deskStateConnecting")
+                    DesktopSessionState.WaitingFirstFrame -> PebbleConnectPhase.forSessionState(
+                        isStreaming = false,
+                        isWaitingFirstFrame = true,
+                        isReconnecting = false,
+                    ) to store.t("deskStateWaitingFrame")
                     DesktopSessionState.DegradedPolling -> if (fallbackBitmap == null) {
                         PebbleConnectPhase.Handshake to store.t("deskStateWaitingFrame")
                     } else {

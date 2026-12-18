@@ -71,7 +71,14 @@ export const DesktopV2ErrorCode = {
   SelfControlBlocked: 'self_control_blocked',
   AudioUnavailable: 'audio_unavailable',
   ControlHeld: 'control_held',
+  PermissionDenied: 'permission_denied',
+  Unauthorized: 'unauthorized',
+  Forbidden: 'forbidden',
+  FatalError: 'fatal_error',
+  PolicyViolation: 'policy_violation',
 } as const;
+
+export const WS_CLOSE_POLICY_VIOLATION = 1008;
 export type DesktopV2ErrorCodeValue =
   (typeof DesktopV2ErrorCode)[keyof typeof DesktopV2ErrorCode];
 
@@ -715,10 +722,308 @@ export const TERMINAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
   'peer_view_disabled',
   'self_control_blocked',
   'asleep',
+  'permission_denied',
+  'unauthorized',
+  'forbidden',
+  'fatal_error',
+  'policy_violation',
+  'http_401',
+  'http_403',
 ]);
+
+export const FATAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
+  'screen_recording_denied',
+  'permission_denied',
+  'unsupported_slot',
+  'unauthorized',
+  'forbidden',
+  'fatal_error',
+  'target_offline',
+  'too_many_viewers',
+  'peer_view_disabled',
+  'self_control_blocked',
+  'policy_violation',
+  'http_401',
+  'http_403',
+]);
+
+const FATAL_V2_MESSAGE_MARKERS: readonly string[] = [
+  'screen_recording_denied',
+  'permission_denied',
+  'unsupported_slot',
+  'fatal_error',
+  'target_offline',
+  'too_many_viewers',
+  'peer_view_disabled',
+  'self_control_blocked',
+  'declined tccs',
+  'screen recording permission',
+  'http 401',
+  'http 403',
+  'status 401',
+  'status 403',
+  '401 unauthorized',
+  '403 forbidden',
+  'unauthorized',
+  'forbidden',
+  'invalid token',
+  'authentication required',
+];
+
+export interface DesktopV2ParsedVideoError {
+  code: string;
+  message: string;
+  isFatal: boolean;
+  isPermissionDenied: boolean;
+}
 
 export function isTerminalV2Error(code?: string | null): boolean {
   if (!code) return false;
   if (TERMINAL_V2_ERROR_CODES.has(code)) return true;
   return TERMINAL_V2_ERROR_CODES.has(code.trim().toLowerCase());
+}
+
+export function isPermissionDeniedDesktopV2Error(
+  code?: string | null,
+  message?: string | null
+): boolean {
+  const cleanCode = (code || '').trim().toLowerCase();
+  if (cleanCode === 'screen_recording_denied' || cleanCode === 'permission_denied') {
+    return true;
+  }
+  const lowerMsg = (message || '').trim().toLowerCase();
+  return (
+    lowerMsg.includes('screen_recording_denied') ||
+    lowerMsg.includes('permission_denied') ||
+    lowerMsg.includes('declined tccs') ||
+    lowerMsg.includes('screen recording permission')
+  );
+}
+
+export function isHttp401ErrorMessage(message?: string | null): boolean {
+  const m = (message || '').trim().toLowerCase();
+  if (!m) return false;
+  return (
+    m.includes('http 401') ||
+    m.includes('http_401') ||
+    m.includes('status 401') ||
+    m.includes('code=401') ||
+    m.includes('(401)') ||
+    (m.includes('unauthorized') && m.includes('401'))
+  );
+}
+
+export function isFatalDesktopV2CodeOrMessage(
+  code?: string | null,
+  message?: string | null
+): boolean {
+  const cleanCode = (code || '').trim().toLowerCase();
+  if (cleanCode && FATAL_V2_ERROR_CODES.has(cleanCode)) return true;
+  const lowerMsg = (message || '').trim().toLowerCase();
+  if (lowerMsg) {
+    for (const marker of FATAL_V2_MESSAGE_MARKERS) {
+      if (lowerMsg.includes(marker)) return true;
+    }
+  }
+  return false;
+}
+
+export function desktopV2HumanReadableError(
+  rawMessage?: string | null,
+  code?: string | null
+): string {
+  const trimmedMsg = (rawMessage || '').trim();
+  const cleanCode = (code || '').trim().toLowerCase();
+  if (trimmedMsg && trimmedMsg.toLowerCase() !== cleanCode) {
+    return trimmedMsg;
+  }
+  switch (cleanCode) {
+    case 'screen_recording_denied':
+      return 'Screen Recording permission is required on the remote host.';
+    case 'permission_denied':
+      return 'Permission denied by the remote host.';
+    case 'unsupported_slot':
+      return 'Requested desktop display slot is not supported by the remote host.';
+    case 'unauthorized':
+    case 'http_401':
+      return 'Authentication failed or pairing expired. Please re-pair with the remote host.';
+    case 'forbidden':
+    case 'http_403':
+      return 'Access forbidden by the remote host.';
+    case 'target_offline':
+      return 'Target desktop is offline.';
+    case 'too_many_viewers':
+      return 'Too many active viewers connected to the remote host.';
+    case 'peer_view_disabled':
+      return 'Remote desktop viewing is disabled on this host.';
+    case 'self_control_blocked':
+      return 'Cannot connect a host to itself.';
+    case 'fatal_error':
+      return 'Remote desktop stream failed with a fatal error.';
+    case 'policy_violation':
+      return 'Connection rejected by remote host (policy violation).';
+    default:
+      if (trimmedMsg) return trimmedMsg;
+      if (cleanCode) return cleanCode;
+      return 'Desktop stream error';
+  }
+}
+
+/**
+ * Canonical classifier for Desktop V2 video WebSocket JSON text frames
+ * (`error`, `connect_stage` with `stage === "fatal_error"`, and `target_state`).
+ */
+export function parseDesktopV2ServerTextError(
+  raw: string
+): DesktopV2ParsedVideoError | null {
+  if (
+    !raw ||
+    (!raw.includes('"error"') &&
+      !raw.includes('"connect_stage"') &&
+      !raw.includes('"target_state"') &&
+      !raw.includes('"fatal_error"') &&
+      !raw.includes('"permissionRequired"') &&
+      !raw.includes('"screen_recording_denied"'))
+  ) {
+    return null;
+  }
+  let obj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    obj = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const msgType = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
+  const pickStr = (...keys: string[]): string => {
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+
+  if (msgType === 'error') {
+    const rawCode = pickStr('code', 'errorCode').toLowerCase();
+    const rawMessage = pickStr('error', 'message', 'detail');
+    const retryable = typeof obj.retryable === 'boolean' ? obj.retryable : undefined;
+    const permDenied =
+      obj.permissionRequired === true ||
+      isPermissionDeniedDesktopV2Error(rawCode, rawMessage);
+    const effectiveCode = !rawCode && permDenied ? 'screen_recording_denied' : rawCode;
+    const isFatal =
+      permDenied ||
+      retryable === false ||
+      isFatalDesktopV2CodeOrMessage(effectiveCode, rawMessage);
+    return {
+      code: effectiveCode,
+      message: desktopV2HumanReadableError(rawMessage, effectiveCode),
+      isFatal,
+      isPermissionDenied: permDenied,
+    };
+  }
+
+  if (msgType === 'connect_stage') {
+    const stage = pickStr('stage').toLowerCase();
+    if (stage !== 'fatal_error') return null;
+    const rawCode = pickStr('errorCode', 'code').toLowerCase() || 'fatal_error';
+    const rawMessage = pickStr('error', 'message', 'detail');
+    const permDenied =
+      obj.permissionRequired === true ||
+      isPermissionDeniedDesktopV2Error(rawCode, rawMessage);
+    const effectiveCode =
+      !rawCode && permDenied ? 'screen_recording_denied' : rawCode || 'fatal_error';
+    return {
+      code: effectiveCode,
+      message: desktopV2HumanReadableError(rawMessage, effectiveCode),
+      isFatal: true,
+      isPermissionDenied: permDenied,
+    };
+  }
+
+  if (msgType === 'target_state') {
+    const stateStr = pickStr('state').toLowerCase();
+    const rawCode = pickStr('code', 'errorCode').toLowerCase();
+    const rawMessage = pickStr('error', 'message', 'detail');
+    const permDenied =
+      obj.permissionRequired === true ||
+      stateStr === 'permission_denied' ||
+      isPermissionDeniedDesktopV2Error(rawCode, rawMessage);
+    const isOffline = stateStr === 'offline';
+    if (!permDenied && !isOffline && !rawCode && !rawMessage) return null;
+    const effectiveCode =
+      rawCode || (permDenied ? 'screen_recording_denied' : isOffline ? 'target_offline' : '');
+    const retryable = typeof obj.retryable === 'boolean' ? obj.retryable : undefined;
+    const isFatal =
+      permDenied ||
+      isOffline ||
+      retryable === false ||
+      isFatalDesktopV2CodeOrMessage(effectiveCode, rawMessage);
+    return {
+      code: effectiveCode,
+      message: desktopV2HumanReadableError(rawMessage, effectiveCode),
+      isFatal,
+      isPermissionDenied: permDenied,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Canonical classifier for WebSocket close events (e.g. code 1008 Policy Violation or fatal reason).
+ */
+export function classifyDesktopV2SocketClose(
+  closeCode: number,
+  reason?: string | null,
+  existingErrorMessage?: string | null
+): DesktopV2ParsedVideoError | null {
+  const trimmed = (reason || '').trim();
+  const lower = trimmed.toLowerCase();
+  const existingTrimmed = (existingErrorMessage || '').trim();
+  const isPolicyViolation = closeCode === WS_CLOSE_POLICY_VIOLATION;
+  const reasonFatal = isFatalDesktopV2CodeOrMessage(lower, trimmed);
+  const existingFatal =
+    existingTrimmed.length > 0 && isFatalDesktopV2CodeOrMessage('', existingTrimmed);
+  if (!isPolicyViolation && !reasonFatal && !existingFatal) return null;
+
+  const permDenied =
+    isPermissionDeniedDesktopV2Error(lower, trimmed) ||
+    isPermissionDeniedDesktopV2Error('', existingTrimmed);
+  const effectiveCode = permDenied
+    ? lower.includes('screen_recording_denied') ||
+      existingTrimmed.toLowerCase().includes('screen_recording_denied')
+      ? 'screen_recording_denied'
+      : 'permission_denied'
+    : lower || (isPolicyViolation ? 'policy_violation' : 'fatal_error');
+
+  const message =
+    existingTrimmed && existingTrimmed.toLowerCase() !== effectiveCode
+      ? existingTrimmed
+      : trimmed && trimmed.toLowerCase() !== effectiveCode
+        ? trimmed
+        : isPolicyViolation && !trimmed && !permDenied
+          ? `Connection rejected by remote host (${closeCode})`
+          : desktopV2HumanReadableError(trimmed, effectiveCode);
+
+  return {
+    code: effectiveCode,
+    message,
+    isFatal: true,
+    isPermissionDenied: permDenied,
+  };
+}
+
+/**
+ * Shared loopback hostname check for local-session 401 cookie refresh across Web clients.
+ */
+export function isLoopbackHostname(hostname?: string | null): boolean {
+  const host = (hostname || '').trim().toLowerCase();
+  return (
+    host === '127.0.0.1' ||
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '[::1]'
+  );
 }

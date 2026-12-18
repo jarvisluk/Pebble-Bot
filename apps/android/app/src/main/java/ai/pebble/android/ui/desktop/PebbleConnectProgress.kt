@@ -38,7 +38,23 @@ import androidx.compose.ui.unit.sp
 enum class PebbleConnectPhase(val progress: Float, val percentText: String) {
     Handshake(0.34f, "34%"),
     Decoding(0.78f, "78%"),
-    Ready(1.0f, "100%"),
+    Ready(1.0f, "100%");
+
+    companion object {
+        /**
+         * Canonical phase mapping for Remote Desktop session state.
+         * Reconnecting ALWAYS maps to [Handshake] (34%), never [Decoding] (78%).
+         */
+        fun forSessionState(
+            isStreaming: Boolean,
+            isWaitingFirstFrame: Boolean,
+            isReconnecting: Boolean,
+        ): PebbleConnectPhase = when {
+            isStreaming -> Ready
+            isWaitingFirstFrame && !isReconnecting -> Decoding
+            else -> Handshake
+        }
+    }
 }
 
 /**

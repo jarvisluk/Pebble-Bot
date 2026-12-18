@@ -200,7 +200,26 @@ final class HubStore {
         let usedClient = api
         do { return try await op(usedClient) } catch let err as HubError where err.unauthorized {
             #if os(macOS)
-            if !ephemeralPrefs && managedMode && DesktopHostManager.shared.ready { await DesktopHostManager.shared.refreshStatus(); let snap = DesktopHostManager.shared.snapshot; let snapURL = normalizeEndpointURL(snap.activeUrl); if !snapURL.isEmpty, snapURL == baseURL, snap.activeToken != usedClient.token { if authToken != snap.activeToken { authToken = snap.activeToken; PushManager.shared.configureConnection(base: baseURL, token: snap.activeToken); startStream(baseURL, snap.activeToken) }; do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized { online = false; connState = .unauthorized; connError = L.t("needsToken"); stream.stop(); throw retryErr } } }
+            if !ephemeralPrefs && managedMode {
+                if !DesktopHostManager.shared.ready && DesktopHostManager.shared.isStarting {
+                    _ = await DesktopHostManager.shared.waitUntilReady(timeoutSeconds: 3.0)
+                }
+                if DesktopHostManager.shared.ready {
+                    await DesktopHostManager.shared.refreshStatus()
+                    let snap = DesktopHostManager.shared.snapshot
+                    let snapURL = normalizeEndpointURL(snap.activeUrl)
+                    if !snapURL.isEmpty, snapURL == baseURL, snap.activeToken != usedClient.token {
+                        if authToken != snap.activeToken {
+                            authToken = snap.activeToken
+                            PushManager.shared.configureConnection(base: baseURL, token: snap.activeToken)
+                            startStream(baseURL, snap.activeToken)
+                        }
+                        do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized {
+                            online = false; connState = .unauthorized; connError = L.t("needsToken"); stream.stop(); throw retryErr
+                        }
+                    }
+                }
+            }
             #endif
             online = false; connState = .unauthorized; connError = L.t("needsToken")
             stream.stop()

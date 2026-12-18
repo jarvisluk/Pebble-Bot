@@ -27,6 +27,14 @@ public enum PebbleConnectPhase: Int, Equatable, Sendable {
         case .ready: return "100%"
         }
     }
+
+    /// Canonical phase mapping for DesktopSessionState.
+    /// `.reconnecting` ALWAYS maps to `.handshake` (34%), never `.decoding` (78%).
+    public static func forSessionState(isStreaming: Bool, isWaitingFirstFrame: Bool, isReconnecting: Bool) -> PebbleConnectPhase {
+        if isStreaming { return .ready }
+        if isWaitingFirstFrame && !isReconnecting { return .decoding }
+        return .handshake
+    }
 }
 
 /// A single timestamped milestone step recorded during a Remote Desktop connection attempt.

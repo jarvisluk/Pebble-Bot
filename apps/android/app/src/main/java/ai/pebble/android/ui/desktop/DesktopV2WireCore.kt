@@ -70,6 +70,13 @@ object DesktopV2WireCore {
     const val ERR_SELF_CONTROL_BLOCKED = "self_control_blocked"
     const val ERR_CONTROL_HELD = "control_held"
     const val ERR_AUDIO_UNAVAILABLE = "audio_unavailable"
+    const val ERR_PERMISSION_DENIED = "permission_denied"
+    const val ERR_UNAUTHORIZED = "unauthorized"
+    const val ERR_FORBIDDEN = "forbidden"
+    const val ERR_FATAL_ERROR = "fatal_error"
+    const val ERR_POLICY_VIOLATION = "policy_violation"
+
+    const val WS_CLOSE_POLICY_VIOLATION: Int = 1008
 
     private val ANNEX_B_START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
 
@@ -98,6 +105,47 @@ object DesktopV2WireCore {
         ERR_UNSUPPORTED_SLOT,
         ERR_PEER_VIEW_DISABLED,
         ERR_SELF_CONTROL_BLOCKED,
+        ERR_PERMISSION_DENIED,
+        ERR_UNAUTHORIZED,
+        ERR_FORBIDDEN,
+        ERR_FATAL_ERROR,
+        ERR_POLICY_VIOLATION,
+        "http_401",
+        "http_403",
+    )
+
+    private val FATAL_ERROR_CODES: Set<String> = TERMINAL_SESSION_CODES + setOf(
+        ERR_SCREEN_RECORDING_DENIED,
+    )
+
+    private val FATAL_REASON_MARKERS: Array<String> = arrayOf(
+        ERR_SCREEN_RECORDING_DENIED,
+        ERR_PERMISSION_DENIED,
+        ERR_UNSUPPORTED_SLOT,
+        ERR_UNAUTHORIZED,
+        ERR_FORBIDDEN,
+        ERR_FATAL_ERROR,
+        ERR_TARGET_OFFLINE,
+        ERR_TOO_MANY_VIEWERS,
+        ERR_PEER_VIEW_DISABLED,
+        ERR_SELF_CONTROL_BLOCKED,
+        "declined tccs",
+        "screen recording permission",
+        "http 401",
+        "http 403",
+        "status 401",
+        "status 403",
+        "401 unauthorized",
+        "403 forbidden",
+        "invalid token",
+        "authentication required",
+    )
+
+    data class ParsedVideoError(
+        val code: String,
+        val message: String,
+        val isFatal: Boolean,
+        val isPermissionDenied: Boolean,
     )
 
     data class FrameHeader(
@@ -199,6 +247,184 @@ object DesktopV2WireCore {
 
     fun isTerminalSessionError(code: String): Boolean =
         code in TERMINAL_SESSION_CODES || code.trim().lowercase() in TERMINAL_SESSION_CODES
+
+    fun isFatalErrorCode(code: String): Boolean {
+        val clean = code.trim().lowercase()
+        return clean.isNotEmpty() && clean in FATAL_ERROR_CODES
+    }
+
+    fun isPermissionDeniedError(code: String, message: String = ""): Boolean {
+        val cleanCode = code.trim().lowercase()
+        if (cleanCode == ERR_SCREEN_RECORDING_DENIED || cleanCode == ERR_PERMISSION_DENIED) return true
+        val lowerMsg = message.trim().lowercase()
+        return lowerMsg.contains(ERR_SCREEN_RECORDING_DENIED) ||
+            lowerMsg.contains(ERR_PERMISSION_DENIED) ||
+            lowerMsg.contains("declined tccs") ||
+            lowerMsg.contains("screen recording permission")
+    }
+
+    fun isHttp401ErrorMessage(message: String?): Boolean {
+        val m = message?.trim()?.lowercase() ?: return false
+        if (m.isEmpty()) return false
+        return m.contains("http 401") ||
+            m.contains("http_401") ||
+            m.contains("status 401") ||
+            m.contains("code=401") ||
+            m.contains("(401)") ||
+            (m.contains("unauthorized") && m.contains("401"))
+    }
+
+    fun isFatalCodeOrMessage(code: String, message: String = ""): Boolean {
+        if (isFatalErrorCode(code)) return true
+        val lowerMsg = message.trim().lowercase()
+        if (lowerMsg.isNotEmpty()) {
+            for (marker in FATAL_REASON_MARKERS) {
+                if (lowerMsg.contains(marker)) return true
+            }
+        }
+        return false
+    }
+
+    fun humanReadableError(rawMessage: String, code: String): String {
+        val trimmedMsg = rawMessage.trim()
+        val cleanCode = code.trim().lowercase()
+        if (trimmedMsg.isNotEmpty() && !trimmedMsg.equals(cleanCode, ignoreCase = true)) {
+            return trimmedMsg
+        }
+        return when (cleanCode) {
+            ERR_SCREEN_RECORDING_DENIED -> "Screen Recording permission required on host."
+            ERR_PERMISSION_DENIED -> "Permission denied by the remote host."
+            ERR_UNSUPPORTED_SLOT -> "Requested desktop display slot is not supported by the remote host."
+            ERR_UNAUTHORIZED, "http_401" -> "Authentication failed or pairing expired. Please re-pair with the remote host."
+            ERR_FORBIDDEN, "http_403" -> "Access forbidden by the remote host."
+            ERR_TARGET_OFFLINE -> "Target desktop is offline."
+            ERR_TOO_MANY_VIEWERS -> "Too many active viewers connected to the remote host."
+            ERR_PEER_VIEW_DISABLED -> "Remote desktop viewing is disabled on this host."
+            ERR_SELF_CONTROL_BLOCKED -> "Cannot connect a host to itself."
+            ERR_FATAL_ERROR -> "Remote desktop stream failed with a fatal error."
+            ERR_POLICY_VIOLATION -> "Connection rejected by remote host (policy violation)."
+            else -> trimmedMsg.ifEmpty { cleanCode.ifEmpty { "Desktop stream error" } }
+        }
+    }
+
+    /**
+     * Canonical classifier for `connect_stage` JSON frames carrying `stage == "fatal_error"`.
+     */
+    fun parseConnectStageFatalFast(raw: String): ParsedVideoError? {
+        if (!raw.contains("\"connect_stage\"") || !raw.contains("fatal_error")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("connect_stage", ignoreCase = true)) return null
+        val stage = parseAsciiStringFieldFast(raw, "\"stage\"")?.trim()?.lowercase() ?: return null
+        if (stage != ERR_FATAL_ERROR) return null
+        val rawCode = (parseAsciiStringFieldFast(raw, "\"errorCode\"")
+            ?: parseAsciiStringFieldFast(raw, "\"code\"")
+            ?: ERR_FATAL_ERROR)
+            .trim().lowercase()
+        val rawErr = (parseJsonStringFieldFast(raw, "\"error\"")
+            ?: parseJsonStringFieldFast(raw, "\"message\"")
+            ?: parseJsonStringFieldFast(raw, "\"detail\"")).orEmpty().trim()
+        val permDenied = parseBooleanFieldFast(raw, "\"permissionRequired\"") == true ||
+            isPermissionDeniedError(rawCode, rawErr)
+        val effectiveCode = when {
+            rawCode.isNotEmpty() -> rawCode
+            permDenied -> ERR_SCREEN_RECORDING_DENIED
+            else -> ERR_FATAL_ERROR
+        }
+        return ParsedVideoError(
+            code = effectiveCode,
+            message = humanReadableError(rawErr, effectiveCode),
+            isFatal = true,
+            isPermissionDenied = permDenied,
+        )
+    }
+
+    private fun parseJsonStringFieldFast(raw: String, key: String): String? {
+        parseAsciiStringFieldFast(raw, key)?.let { return it }
+        val idx = raw.indexOf(key)
+        if (idx < 0) return null
+        var pos = idx + key.length
+        val n = raw.length
+        while (pos < n && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ':')) pos++
+        if (pos >= n || raw[pos] != '"') return null
+        pos++
+        val sb = StringBuilder()
+        while (pos < n) {
+            val c = raw[pos++]
+            if (c == '"') return sb.toString()
+            if (c == '\\' && pos < n) {
+                when (val esc = raw[pos++]) {
+                    '"', '\\', '/' -> sb.append(esc)
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    else -> sb.append(esc)
+                }
+            } else {
+                sb.append(c)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Canonical classifier for WebSocket close events (e.g. code 1008 Policy Violation or fatal reason).
+     * Returns null when the close is transient and normal reconnect/close handling should apply.
+     */
+    fun classifySocketClose(
+        code: Int,
+        reason: String,
+        existingErrorMessage: String = "",
+    ): ParsedVideoError? {
+        val trimmed = reason.trim()
+        val lower = trimmed.lowercase()
+        val existingTrimmed = existingErrorMessage.trim()
+        val isPolicyViolation = code == WS_CLOSE_POLICY_VIOLATION
+        val reasonFatal = isFatalCodeOrMessage(lower, trimmed)
+        val existingFatal = existingTrimmed.isNotEmpty() && isFatalCodeOrMessage("", existingTrimmed)
+        if (!isPolicyViolation && !reasonFatal && !existingFatal) return null
+
+        val permDenied = isPermissionDeniedError(lower, trimmed) || isPermissionDeniedError("", existingTrimmed)
+        val effectiveCode = when {
+            permDenied && (lower.contains(ERR_SCREEN_RECORDING_DENIED) || existingTrimmed.lowercase().contains(ERR_SCREEN_RECORDING_DENIED)) ->
+                ERR_SCREEN_RECORDING_DENIED
+            permDenied -> ERR_PERMISSION_DENIED
+            lower.isNotEmpty() -> lower
+            isPolicyViolation -> ERR_POLICY_VIOLATION
+            else -> ERR_FATAL_ERROR
+        }
+        val msg = when {
+            permDenied -> humanReadableError(existingTrimmed.ifEmpty { trimmed }, effectiveCode)
+            existingTrimmed.isNotEmpty() -> existingTrimmed
+            trimmed.isNotEmpty() -> trimmed
+            isPolicyViolation -> "Connection rejected by remote host ($code)"
+            else -> humanReadableError(trimmed, effectiveCode)
+        }
+        return ParsedVideoError(
+            code = effectiveCode,
+            message = msg,
+            isFatal = true,
+            isPermissionDenied = permDenied,
+        )
+    }
+
+    private fun extractJsonBoolean(raw: String, key: String): Boolean? {
+        val needle = "\"$key\""
+        var idx = raw.indexOf(needle)
+        while (idx >= 0) {
+            var p = idx + needle.length
+            val n = raw.length
+            while (p < n && (raw[p] == ' ' || raw[p] == '\t' || raw[p] == '\r' || raw[p] == '\n')) p++
+            if (p < n && raw[p] == ':') {
+                p++
+                while (p < n && (raw[p] == ' ' || raw[p] == '\t' || raw[p] == '\r' || raw[p] == '\n')) p++
+                if (raw.startsWith("true", p)) return true
+                if (raw.startsWith("false", p)) return false
+                return null
+            }
+            idx = raw.indexOf(needle, idx + needle.length)
+        }
+        return null
+    }
 
     fun codecLabel(codec: Int): String = when (codec) {
         CODEC_H264 -> "H.264"

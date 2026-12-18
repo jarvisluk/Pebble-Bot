@@ -642,7 +642,11 @@ struct StageDesktopCanvas: View {
     @ViewBuilder private func centerStateOverlay(for state: DesktopSessionState) -> some View {
         switch state {
         case .connecting, .degradedPolling, .waitingFirstFrame:
-            let phase: PebbleConnectPhase = state == .waitingFirstFrame ? .decoding : .handshake
+            let phase = PebbleConnectPhase.forSessionState(
+                isStreaming: false,
+                isWaitingFirstFrame: state == .waitingFirstFrame,
+                isReconnecting: false
+            )
             let label = state == .waitingFirstFrame ? hub.t("deskStateWaitingFrame") : hub.t("deskStateConnecting")
             let diag = coordinator.connectDiagnostics
             let canSwitchCompat = coordinator.fsm.currentTier != .degradedPolling

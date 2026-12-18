@@ -33,6 +33,7 @@ import {
   parseVideoErrorFast,
 } from './desktopVideoClientCore';
 import { encodePingControl, parsePongTsFast } from './desktopVideoWorkerCore';
+import { classifyDesktopV2SocketClose, parseDesktopV2ServerTextError } from './desktopV2WireCore';
 
 export { extractAvcCodecFromAnnexB };
 
@@ -879,6 +880,16 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
           ) {
             latchAndCall(() => onTargetState(attemptId, msg.state!, msg.code, msg.error));
           }
+        } else if (msg.type === 'connect_stage') {
+          const fatalStage = parseDesktopV2ServerTextError(ev.data);
+          if (fatalStage?.isFatal) {
+            diagLogger.log('error', 'desktop', 'video connect_stage fatal_error', {
+              target,
+              code: fatalStage.code,
+              error: fatalStage.message,
+            });
+            latchAndCall(() => onError(attemptId, fatalStage.code, fatalStage.message, false));
+          }
         } else if (msg.type === 'error') {
           diagLogger.log('error', 'desktop', 'video server error', {
             target,
@@ -917,7 +928,18 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   ws.onerror = () => {
     latchAndCall(() => onError(attemptId, '', '', true));
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    const fatalClose = classifyDesktopV2SocketClose(ev.code, ev.reason);
+    if (fatalClose) {
+      diagLogger.log('error', 'desktop', 'video ws fatal close', {
+        target,
+        code: fatalClose.code,
+        closeCode: String(ev.code),
+        error: fatalClose.message,
+      });
+      latchAndCall(() => onError(attemptId, fatalClose.code, fatalClose.message, false));
+      return;
+    }
     latchAndCall(() => onError(attemptId, '', '', true));
   };
 
@@ -1430,6 +1452,16 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
           ) {
             latchAndCall(() => onTargetState(attemptId, msg.state!, msg.code, msg.error));
           }
+        } else if (msg.type === 'connect_stage') {
+          const fatalStage = parseDesktopV2ServerTextError(ev.data);
+          if (fatalStage?.isFatal) {
+            diagLogger.log('error', 'desktop', 'video connect_stage fatal_error', {
+              target,
+              code: fatalStage.code,
+              error: fatalStage.message,
+            });
+            latchAndCall(() => onError(attemptId, fatalStage.code, fatalStage.message, false));
+          }
         } else if (msg.type === 'error') {
           diagLogger.log('error', 'desktop', 'video server error', {
             target,
@@ -1462,7 +1494,18 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
   ws.onerror = () => {
     latchAndCall(() => onError(attemptId, '', '', true));
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    const fatalClose = classifyDesktopV2SocketClose(ev.code, ev.reason);
+    if (fatalClose) {
+      diagLogger.log('error', 'desktop', 'video ws fatal close', {
+        target,
+        code: fatalClose.code,
+        closeCode: String(ev.code),
+        error: fatalClose.message,
+      });
+      latchAndCall(() => onError(attemptId, fatalClose.code, fatalClose.message, false));
+      return;
+    }
     latchAndCall(() => onError(attemptId, '', '', true));
   };
 

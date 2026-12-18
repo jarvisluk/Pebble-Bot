@@ -125,6 +125,14 @@ class DesktopStreamHub {
                             return
                         }
                     }
+                    "connect_stage" -> {
+                        DesktopV2WireCore.parseConnectStageFatalFast(text)?.let { ev ->
+                            ai.pebble.android.data.ClientDiagnosticsLogger.log("error", "desktop", "video connect_stage fatal_error", mapOf("code" to ev.code, "error" to ev.message))
+                            webSocket.cancel()
+                            emitAttemptError(myGen, myAttemptId, attemptFailedLatch, ev.code, ev.message)
+                            return
+                        }
+                    }
                     "error" -> {
                         DesktopV2WireCore.parseErrorEventFast(text)?.let { ev ->
                             val msg = ev.error.ifEmpty { "stream error" }
@@ -146,14 +154,31 @@ class DesktopStreamHub {
                         }
                         "video_qos" -> { val fps = obj.optInt("fps", 0); val presetName = obj.optString("preset", ""); val bitrate = obj.optInt("bitrateKbps", 0); val updated = synchronized(stateLock) { if (connGen != myGen) return@runCatching; val prev = lastMeta; if (prev != null) { prev.copy(preset = presetName.ifEmpty { prev.preset }, bitrateKbps = if (bitrate > 0) bitrate else prev.bitrateKbps).also { lastMeta = it } } else { null } }; if (fps > 0) { activeView()?.updateStreamFpsSerialized(myAttemptId, fps) }; if (updated != null) { mainHandler.post { if (connGen != myGen) return@post; activeView()?.deliverMeta(updated) } } }
                         "target_state" -> { val st = obj.optString("state", "").lowercase(); val code = obj.optString("code", ""); val errMsg = obj.optString("error", ""); ai.pebble.android.data.ClientDiagnosticsLogger.log(if (st == "live") "info" else "warn", "desktop", "video target_state", mapOf("state" to st, "code" to code, "error" to errMsg)); when { st == "permission_denied" || code == DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED -> { webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED, errMsg) }; st == "offline" || code == DesktopV2Protocol.ERR_TARGET_OFFLINE -> { webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_TARGET_OFFLINE, errMsg) } } }
-                        "error" -> { val code = obj.optString("code", ""); val msg = obj.optString("error", "stream error"); ai.pebble.android.data.ClientDiagnosticsLogger.log("error", "desktop", "video server error", mapOf("code" to code, "error" to msg)); webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, code, msg) }
+                        "connect_stage" -> {
+                        DesktopV2WireCore.parseConnectStageFatalFast(text)?.let { ev ->
+                            ai.pebble.android.data.ClientDiagnosticsLogger.log("error", "desktop", "video connect_stage fatal_error", mapOf("code" to ev.code, "error" to ev.message))
+                            webSocket.cancel()
+                            emitAttemptError(myGen, myAttemptId, attemptFailedLatch, ev.code, ev.message)
+                            return
+                        }
+                    }
+                    "error" -> { val code = obj.optString("code", ""); val msg = obj.optString("error", "stream error"); ai.pebble.android.data.ClientDiagnosticsLogger.log("error", "desktop", "video server error", mapOf("code" to code, "error" to msg)); webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, code, msg) }
                         "pong" -> { val ts = obj.optLong("ts", 0L); if (ts > 0L) { val rtt = (System.currentTimeMillis() - ts).coerceIn(0L, 60_000L).toDouble(); synchronized(qosStatsLock) { lastRttMs = rtt } } }
                     }
                 }
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) { if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; bytesCounter.addAndGet(bytes.size.toLong()); if (lease.isV2) { handleV2BinaryMessage(myGen, myAttemptId, webSocket, attemptFailedLatch, bytes) } else { handleV1BinaryMessage(myGen, myAttemptId, bytes.toByteArray()) } }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { synchronized(stateLock) { if (connGen != myGen) return; attemptEnded.set(true); if (ws === webSocket) ws = null }; emitAttemptError(myGen, myAttemptId, attemptFailedLatch, "", t.message ?: "connection failed") }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { synchronized(stateLock) { if (connGen != myGen) return; attemptEnded.set(true); if (ws === webSocket) ws = null }; emitAttemptError(myGen, myAttemptId, attemptFailedLatch, "", reason.ifBlank { "closed" }) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                synchronized(stateLock) { if (connGen != myGen) return; attemptEnded.set(true); if (ws === webSocket) ws = null }
+                val classified = DesktopV2WireCore.classifySocketClose(code, reason)
+                if (classified != null) {
+                    ai.pebble.android.data.ClientDiagnosticsLogger.log("error", "desktop", "video ws fatal close", mapOf("code" to classified.code, "closeCode" to "$code", "error" to classified.message))
+                    emitAttemptError(myGen, myAttemptId, attemptFailedLatch, classified.code, classified.message)
+                    return
+                }
+                emitAttemptError(myGen, myAttemptId, attemptFailedLatch, "", reason.ifBlank { "closed" })
+            }
         })
         val stillCurrent = synchronized(stateLock) { if (connGen == myGen && !attemptEnded.get()) { ws = socket; true } else { connGen == myGen } }; if (!stillCurrent) { socket.cancel(); return }; val connectTimeout = Runnable { val shouldFail = synchronized(stateLock) { connGen == myGen && !wsOpened }; if (shouldFail) { socket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_STREAM_TIMEOUT, "connect timeout") } }; connectTimeoutRunnable = connectTimeout; val connectTimeoutMs = if (isCellular) CELLULAR_CONNECT_TIMEOUT_MS else DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS; mainHandler.postDelayed(connectTimeout, connectTimeoutMs)
     }

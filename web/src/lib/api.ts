@@ -135,16 +135,53 @@ function reportApiFailure(method: string, path: string, status?: number, err?: u
   const msg = err instanceof Error ? err.message : String(err ?? 'network error');
   apiErrorReporter('error', `${upperMethod} ${cleanPath} network error: ${msg.slice(0, 160)}`, { method: upperMethod, path: cleanPath });
 }
-export async function checkAuthStatus(): Promise<'ok' | 'unauthorized' | 'error'> { try { const res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> }); if (res.status === 401) { unauthorizedHandler?.(); return 'unauthorized'; } return res.ok ? 'ok' : 'error'; } catch { return 'error'; } }
+import { isLoopbackHostname } from '../components/desktop/desktopV2WireCore.ts';
+
+let inFlightLoopbackCookieRefresh: Promise<boolean> | null = null;
+
+function isLoopbackWindowOrigin(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  return isLoopbackHostname(window.location.hostname);
+}
+
+async function refreshLoopbackSessionCookie(): Promise<boolean> {
+  if (!isLoopbackWindowOrigin()) return false;
+  if (!inFlightLoopbackCookieRefresh) {
+    inFlightLoopbackCookieRefresh = fetch('/', {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+    })
+      .then((res) => res.ok)
+      .catch(() => false)
+      .finally(() => {
+        inFlightLoopbackCookieRefresh = null;
+      });
+  }
+  return inFlightLoopbackCookieRefresh;
+}
+
+export async function checkAuthStatus(): Promise<'ok' | 'unauthorized' | 'error'> { try { let res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> }); if (res.status === 401 && isLoopbackWindowOrigin()) { if (await refreshLoopbackSessionCookie()) { res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> }); } } if (res.status === 401) { unauthorizedHandler?.(); return 'unauthorized'; } return res.ok ? 'ok' : 'error'; } catch { return 'error'; } }
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; } = {}): Promise<T> {
   const method = opts.method || 'GET';
   const headers = (opts.body !== undefined ? DEFAULT_JSON_HEADERS : DEFAULT_GET_HEADERS) as Record<string, string>;
+  const reqInit: RequestInit = { method: opts.method, headers, signal: opts.signal, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined };
   let res: Response;
   try {
-    res = await fetch(path, { method: opts.method, headers, signal: opts.signal, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+    res = await fetch(path, reqInit);
   } catch (err) {
     reportApiFailure(method, path, undefined, err);
     throw err;
+  }
+  if (res.status === 401 && path !== '/api/login' && isLoopbackWindowOrigin()) {
+    if (await refreshLoopbackSessionCookie()) {
+      try {
+        res = await fetch(path, reqInit);
+      } catch (err) {
+        reportApiFailure(method, path, undefined, err);
+        throw err;
+      }
+    }
   }
   if (res.status === 401 && path !== '/api/login') { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); }
   let data: unknown = undefined;

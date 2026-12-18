@@ -1440,7 +1440,17 @@ final class H264StreamController {
                     default: ""
                     }
                     await MainActor.run { [weak self] in
-                        guard let self, self.generation == gen, self.task === ws else { return }; let wasOpen = self.wsOpen; self.task = nil; self.taskDelegate = nil; self.heartbeatLoop?.cancel(); self.heartbeatLoop = nil; self.fpsTimer?.cancel(); self.fpsTimer = nil; if self.fps != 0 { self.fps = 0 }; if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }; if self.connected { self.connected = false }; if self.wsOpen { self.wsOpen = false }; if self.error.isEmpty { self.error = msg }; let code = !self.lastErrorCode.isEmpty ? self.lastErrorCode : (!derivedCode.isEmpty ? derivedCode : (wasOpen ? "" : "ws_connect_failed")); self.recordPreFrameFailure(code: code); ClientDiagnosticsLogger.shared.log("warn", category: "desktop", "video ws dropped", fields: ["attemptId": "\(self.activeAttemptId)", "code": code, "error": msg]); self.callbacks.onStreamDropped?(self.activeAttemptId, code, msg)
+                        guard let self, self.generation == gen, self.task === ws else { return }; let wasOpen = self.wsOpen; self.task = nil; self.taskDelegate = nil; self.heartbeatLoop?.cancel(); self.heartbeatLoop = nil; self.fpsTimer?.cancel(); self.fpsTimer = nil; if self.fps != 0 { self.fps = 0 }; if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }; if self.connected { self.connected = false }; if self.wsOpen { self.wsOpen = false }; if self.error.isEmpty { self.error = msg }
+                        if let fatalClose = DesktopV2ErrorClassifier.classifyClose(closeCode: ws.closeCode, reason: ws.closeReason, existingErrorMessage: self.error) {
+                            if fatalClose.isPermissionDenied && !self.screenRecordingDenied { self.screenRecordingDenied = true; self.decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }
+                            self.lastErrorCode = fatalClose.code
+                            self.error = fatalClose.message
+                            self.recordPreFrameFailure(code: fatalClose.code)
+                            ClientDiagnosticsLogger.shared.log("error", category: "desktop", "video ws fatal close", fields: ["attemptId": "\(self.activeAttemptId)", "code": fatalClose.code, "closeCode": "\(ws.closeCode.rawValue)", "error": fatalClose.message])
+                            self.callbacks.onServerError?(self.activeAttemptId, fatalClose.code, fatalClose.message, false)
+                            return
+                        }
+                        let code = !self.lastErrorCode.isEmpty ? self.lastErrorCode : (!derivedCode.isEmpty ? derivedCode : (wasOpen ? "" : "ws_connect_failed")); self.recordPreFrameFailure(code: code); ClientDiagnosticsLogger.shared.log("warn", category: "desktop", "video ws dropped", fields: ["attemptId": "\(self.activeAttemptId)", "code": code, "error": msg]); self.callbacks.onStreamDropped?(self.activeAttemptId, code, msg)
                     }
                 }
                 break
@@ -1484,6 +1494,17 @@ final class H264StreamController {
             if activeTransport.isEmpty && !ev.transport.isEmpty { activeTransport = ev.transport }
             connectTrace?.recordConnectStage(ev)
             callbacks.onConnectStage?(aid, ev)
+            if let fatalStage = DesktopV2ErrorClassifier.parseServerTextMessage(text), fatalStage.isFatal {
+                if fatalStage.isPermissionDenied && !screenRecordingDenied {
+                    screenRecordingDenied = true
+                    decoder.stopAndFlush(generation: gen, removeDisplayedImage: true)
+                }
+                lastErrorCode = fatalStage.code
+                if error != fatalStage.message { error = fatalStage.message }
+                if connected { connected = false }
+                recordPreFrameFailure(code: fatalStage.code)
+                callbacks.onServerError?(aid, fatalStage.code, fatalStage.message, false)
+            }
             return
         }
         if isV2 {

@@ -36,7 +36,7 @@ final class DesktopHostManager {
     @ObservationIgnored private var controlURL = ""; @ObservationIgnored private var controlToken = ""
     @ObservationIgnored private var sseTask: Task<Void, Never>?
     @ObservationIgnored private let jsonDecoder = JSONDecoder()
-    @ObservationIgnored private var starting = false; @ObservationIgnored private var terminatingForUpdate = false; @ObservationIgnored private var reloadingDaemon = false; @ObservationIgnored private var launchGeneration: UInt64 = 0; @ObservationIgnored private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]; private init() { if !Self.hasCustomDataDirEnv { let saved = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""; lastConfiguredMode = saved == "local" ? "local" : "" } }
+    @ObservationIgnored private var starting = false; var isStarting: Bool { starting }; @ObservationIgnored private var terminatingForUpdate = false; @ObservationIgnored private var reloadingDaemon = false; @ObservationIgnored private var launchGeneration: UInt64 = 0; @ObservationIgnored private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]; private init() { if !Self.hasCustomDataDirEnv { let saved = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""; lastConfiguredMode = saved == "local" ? "local" : "" } }
     private func resolveReadyWaiters(_ isReady: Bool) {
         guard !readyWaiters.isEmpty else { return }
         let pending = readyWaiters.values
