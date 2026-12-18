@@ -70,7 +70,7 @@ type cachedSearchDoc struct {
 	chunkStart, chunkEnd             int32
 }
 type ngramIndex struct {
-	postings map[string][]int32
+	postings map[uint64][]int32
 	docLens  []int
 }
 type memUniPosting struct {
@@ -543,17 +543,17 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 }
 func (snap *searchCacheSnapshot) getNgramIndex() *ngramIndex {
 	snap.ngramOnce.Do(func() {
-		postings := make(map[string][]int32, len(snap.docs)*8)
+		postings := make(map[uint64][]int32, len(snap.docs)*8)
 		docLens := make([]int, len(snap.docs))
 		for i := range snap.docs {
 			m := &snap.docs[i].meta
 			if m.docType != DocTypeItem || m.status != StatusActive {
 				continue
 			}
-			grams := textNgrams(snap.docs[i].item.Title + " " + snap.docs[i].item.Text)
-			docLens[i] = len(grams)
-			for g := range grams {
-				postings[g] = append(postings[g], int32(i))
+			hashes := snap.getDocNgramHashes(int32(i))
+			docLens[i] = len(hashes)
+			for _, h := range hashes {
+				postings[h] = append(postings[h], int32(i))
 			}
 		}
 		snap.ngramIdx = &ngramIndex{postings: postings, docLens: docLens}
@@ -598,7 +598,7 @@ func matchesSimilarScope(m *cachedDocMeta, scope, botID, projectID string) bool 
 	}
 	return true
 }
-func (snap *searchCacheSnapshot) findSimilar(scope, botID, projectID string, targetGrams map[string]struct{}, limit int) []Item {
+func (snap *searchCacheSnapshot) findSimilar(scope, botID, projectID string, targetHashes []uint64, limit int) []Item {
 	idx := snap.getNgramIndex()
 	maxDocIdx := len(snap.docs) - 1
 	if len(snap.docs) > 200 {
@@ -624,7 +624,7 @@ func (snap *searchCacheSnapshot) findSimilar(scope, botID, projectID string, tar
 		sim  float64
 	}
 	var hits []scored
-	tLen := len(targetGrams)
+	tLen := len(targetHashes)
 	evalHit := func(dIdx int32, inter int) {
 		union := tLen + idx.docLens[dIdx] - inter
 		if union <= 0 {
@@ -641,8 +641,8 @@ func (snap *searchCacheSnapshot) findSimilar(scope, botID, projectID string, tar
 		var counts [256]uint16
 		var touched [256]int32
 		nTouched := 0
-		for g := range targetGrams {
-			for _, dIdx := range idx.postings[g] {
+		for _, h := range targetHashes {
+			for _, dIdx := range idx.postings[h] {
 				if int(dIdx) > maxDocIdx {
 					break
 				}
@@ -662,8 +662,8 @@ func (snap *searchCacheSnapshot) findSimilar(scope, botID, projectID string, tar
 		}
 	} else {
 		counts := make(map[int32]int, 32)
-		for g := range targetGrams {
-			for _, dIdx := range idx.postings[g] {
+		for _, h := range targetHashes {
+			for _, dIdx := range idx.postings[h] {
 				if int(dIdx) > maxDocIdx {
 					break
 				}

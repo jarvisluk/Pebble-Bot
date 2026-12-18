@@ -100,6 +100,16 @@ func (e *acpRPCError) Error() string {
 	}
 	return fmt.Sprintf("acp rpc error (%d)", e.code)
 }
+var acpMethodUnsupportedPatterns = [...]string{
+	"method not found", "method not supported", "unknown method", "unsupported method",
+	"not implemented", "resume not supported", "resume is not supported", "resume unsupported",
+	"does not support resume", "does not support session/resume", "session/resume is not supported",
+	"session/resume not supported", "session/resume unsupported", "load not supported",
+	"load is not supported", "load unsupported", "does not support load",
+	"does not support session/load", "session/load is not supported",
+	"session/load not supported", "session/load unsupported",
+}
+
 func isACPMethodUnsupported(err error) bool {
 	if err == nil {
 		return false
@@ -115,7 +125,7 @@ func isACPMethodUnsupported(err error) bool {
 	if msg == "" {
 		return false
 	}
-	for _, pat := range []string{"method not found", "method not supported", "unknown method", "unsupported method", "not implemented", "resume not supported", "resume is not supported", "resume unsupported", "does not support resume", "does not support session/resume", "session/resume is not supported", "session/resume not supported", "session/resume unsupported", "load not supported", "load is not supported", "load unsupported", "does not support load", "does not support session/load", "session/load is not supported", "session/load not supported", "session/load unsupported"} {
+	for _, pat := range acpMethodUnsupportedPatterns {
 		if strings.Contains(msg, pat) {
 			return true
 		}
@@ -259,6 +269,12 @@ func acpInitializeParams() map[string]any {
 func acpInitializeParamsV1() map[string]any {
 	return map[string]any{"protocolVersion": 1, "clientCapabilities": acpClientCapabilities(), "clientInfo": map[string]any{"name": config.MCPServerName, "version": "1.0.0"}}
 }
+var (
+	acpProtocolVersionMismatchPatterns = [...]string{"protocolversion", "protocol version", "unsupported version", "unsupported protocol", "unknown field"}
+	acpJSONTrueBytes                   = []byte("true")
+	acpJSONFalseBytes                  = []byte("false")
+)
+
 func isACPProtocolVersionMismatchError(err error) bool {
 	if err == nil {
 		return false
@@ -271,7 +287,7 @@ func isACPProtocolVersionMismatchError(err error) bool {
 		return true
 	}
 	msg := strings.ToLower(strings.TrimSpace(rpcErr.message))
-	for _, pat := range []string{"protocolversion", "protocol version", "unsupported version", "unsupported protocol", "unknown field"} {
+	for _, pat := range acpProtocolVersionMismatchPatterns {
 		if strings.Contains(msg, pat) {
 			return true
 		}
@@ -292,18 +308,20 @@ type acpAgentCapabilities struct {
 }
 
 func parseACPCapabilityFlag(raw json.RawMessage) (present bool, enabled bool) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		return false, false
 	}
-	if trimmed == "null" {
+	if bytes.Equal(trimmed, acpJSONNullBytes) {
 		return true, false
 	}
-	var b bool
-	if json.Unmarshal(raw, &b) == nil {
-		return true, b
+	if bytes.Equal(trimmed, acpJSONTrueBytes) {
+		return true, true
 	}
-	if strings.HasPrefix(trimmed, "{") {
+	if bytes.Equal(trimmed, acpJSONFalseBytes) {
+		return true, false
+	}
+	if trimmed[0] == '{' {
 		return true, true
 	}
 	return true, false

@@ -28,6 +28,10 @@ func (t *stepTextTracker) appendChunk(msgID, chunk string) bool {
 	if chunk == "" {
 		return false
 	}
+	if !t.sealed && msgID == t.curID {
+		t.cur = append(t.cur, chunk...)
+		return false
+	}
 	msgID = strings.TrimSpace(msgID)
 	broke, idChanged := false, msgID != "" && t.curID != "" && msgID != t.curID
 	if idChanged || t.sealed {

@@ -159,16 +159,40 @@ func (s *fsContextSource) readFile(_ context.Context, rel string, maxBytes int) 
 		return nil, false, false
 	}
 	full := filepath.Join(s.rootReal, filepath.FromSlash(norm))
-	resolved, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		return nil, false, false
-	}
-	if resolved = filepath.Clean(resolved); !isWithinCleanRoot(s.rootReal, resolved) {
-		return nil, false, false
-	}
-	info, err := os.Stat(resolved)
-	if err != nil || info.IsDir() {
-		return nil, false, false
+	resolved := full
+	if strings.IndexByte(norm, '/') < 0 {
+		// s.rootReal is already symlink-free; a single Lstat verifies a top-level entry is not a symlink.
+		linfo, lerr := os.Lstat(full)
+		if lerr != nil {
+			return nil, false, false
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			r, err := filepath.EvalSymlinks(full)
+			if err != nil {
+				return nil, false, false
+			}
+			if resolved = filepath.Clean(r); !isWithinCleanRoot(s.rootReal, resolved) {
+				return nil, false, false
+			}
+			info, err := os.Stat(resolved)
+			if err != nil || info.IsDir() {
+				return nil, false, false
+			}
+		} else if linfo.IsDir() {
+			return nil, false, false
+		}
+	} else {
+		r, err := filepath.EvalSymlinks(full)
+		if err != nil {
+			return nil, false, false
+		}
+		if resolved = filepath.Clean(r); !isWithinCleanRoot(s.rootReal, resolved) {
+			return nil, false, false
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || info.IsDir() {
+			return nil, false, false
+		}
 	}
 	f, err := os.Open(resolved)
 	if err != nil {
@@ -227,6 +251,20 @@ func (s *fsContextSource) listFiles(_ context.Context, relDir string, maxDepth i
 				continue
 			}
 			childRel, childAbs := curRel+"/"+name, filepath.Join(curAbs, name)
+			// curAbs is already symlink-free and inside s.rootReal; non-symlink entries
+			// (regular files and subdirectories) need neither EvalSymlinks nor Stat.
+			if typ := ent.Type(); typ != 0 && typ&os.ModeSymlink == 0 {
+				if ent.IsDir() {
+					if depth < maxDepth {
+						walk(childAbs, childRel, depth+1)
+					}
+					continue
+				}
+				if typ.IsRegular() {
+					out = append(out, childRel)
+					continue
+				}
+			}
 			resolved, rerr := filepath.EvalSymlinks(childAbs)
 			if rerr != nil {
 				continue

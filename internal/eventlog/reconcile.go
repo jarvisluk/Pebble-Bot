@@ -148,10 +148,32 @@ var (
 )
 
 func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
-	raw, err := cborEncMode.Marshal(v)
-	if err != nil {
+	encBuf := reconcileFrameBufPool.Get().(*bytes.Buffer)
+	encBuf.Reset()
+	defer func() {
+		if encBuf.Cap() <= reconcileMaxPooledBufBytes {
+			reconcileFrameBufPool.Put(encBuf)
+		}
+	}()
+	if !allowCompress {
+		var hdr [4]byte
+		encBuf.Write(hdr[:])
+		if err := cborEncMode.NewEncoder(encBuf).Encode(v); err != nil {
+			return fmt.Errorf("marshal reconcile frame: %w", err)
+		}
+		rawLen := encBuf.Len() - 4
+		if rawLen > reconcileMaxFrameBytes {
+			return fmt.Errorf("%w: outgoing frame size %d exceeds limit %d", ErrInvalidReconcileFrame, rawLen, reconcileMaxFrameBytes)
+		}
+		out := encBuf.Bytes()
+		binary.BigEndian.PutUint32(out[:4], uint32(rawLen))
+		_, err := w.Write(out)
+		return err
+	}
+	if err := cborEncMode.NewEncoder(encBuf).Encode(v); err != nil {
 		return fmt.Errorf("marshal reconcile frame: %w", err)
 	}
+	raw := encBuf.Bytes()
 	if len(raw) > reconcileMaxFrameBytes {
 		return fmt.Errorf("%w: outgoing frame size %d exceeds limit %d", ErrInvalidReconcileFrame, len(raw), reconcileMaxFrameBytes)
 	}
@@ -164,7 +186,7 @@ func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
 	}()
 	var hdr [4]byte
 	frameBuf.Write(hdr[:])
-	if allowCompress && len(raw) >= reconcileCompressMinBytes {
+	if len(raw) >= reconcileCompressMinBytes {
 		gz := reconcileGzipWriterPool.Get().(*gzip.Writer)
 		gz.Reset(frameBuf)
 		_, werr := gz.Write(raw)
@@ -175,7 +197,7 @@ func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
 		if werr == nil && cerr == nil && compLen > 0 && compLen < len(raw) {
 			out := frameBuf.Bytes()
 			binary.BigEndian.PutUint32(out[:4], uint32(compLen)|reconcileCompressedMask)
-			_, err = w.Write(out)
+			_, err := w.Write(out)
 			return err
 		}
 		frameBuf.Truncate(4)
@@ -183,7 +205,7 @@ func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
 	frameBuf.Write(raw)
 	out := frameBuf.Bytes()
 	binary.BigEndian.PutUint32(out[:4], uint32(len(raw)))
-	_, err = w.Write(out)
+	_, err := w.Write(out)
 	return err
 }
 func readFramedCBOR(r io.Reader, dst any) error {

@@ -15,7 +15,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,6 +24,32 @@ import (
 const maxWatchCaptureBytes, maxWatchPromptBytes = 1 << 20, 16 * 1024
 
 var watchBlockedHostEnvKeys = map[string]struct{}{"PEBBLE_API_TOKEN": {}, "BOT_HUB_API_TOKEN": {}, "PEBBLE_WEBHOOK_SECRET": {}, "BOT_HUB_WEBHOOK_SECRET": {}}
+
+func isBlockedWatchHostEnvKey(k string) bool {
+	switch len(k) {
+	case 16:
+		return strings.EqualFold(k, "PEBBLE_API_TOKEN")
+	case 17:
+		return strings.EqualFold(k, "BOT_HUB_API_TOKEN")
+	case 21:
+		return strings.EqualFold(k, "PEBBLE_WEBHOOK_SECRET")
+	case 22:
+		return strings.EqualFold(k, "BOT_HUB_WEBHOOK_SECRET")
+	default:
+		return false
+	}
+}
+
+var watchProbeExecFailurePatterns = [...]string{
+	"no such file or directory", "can't open file", "cannot open file", "cannot open input file",
+	"could not open input file", "cannot find module", "err_module_not_found", "module not found",
+	"command not found", ": not found", "permission denied", "cannot execute",
+	"is not recognized as an internal or external command", "cannot find the path specified",
+	"syntax error", "syntaxerror", "indentationerror", "taberror", "modulenotfounderror",
+	"importerror", "referenceerror", "err_require_esm", "cannot find package",
+	"unexpected end of file", "bad substitution", "unterminated quoted string",
+	"unexpected token", "loaderror", "cannot load such file",
+}
 
 type limitedBuffer struct {
 	buf       bytes.Buffer
@@ -153,13 +179,18 @@ func redactVaultValues(text string, vaultEnv map[string]string) string {
 	return out
 }
 func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string, vaultEnv ...map[string]string) []string {
-	merged, trimmedMaster := make(map[string]string), strings.TrimSpace(masterToken)
-	for _, entry := range os.Environ() {
+	hostEnv := os.Environ()
+	extraCap := len(bot.Env) + 4
+	if len(vaultEnv) > 0 {
+		extraCap += len(vaultEnv[0])
+	}
+	merged, trimmedMaster := make(map[string]string, len(hostEnv)+extraCap), strings.TrimSpace(masterToken)
+	for _, entry := range hostEnv {
 		k, v, ok := strings.Cut(entry, "=")
 		if !ok || k == "" {
 			continue
 		}
-		if _, blocked := watchBlockedHostEnvKeys[strings.ToUpper(k)]; blocked {
+		if isBlockedWatchHostEnvKey(k) {
 			continue
 		}
 		if len(trimmedMaster) >= 8 && v == trimmedMaster {
@@ -184,8 +215,8 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string
 	if merged["PEBBLE_BOT_ID"] = bot.ID; strings.TrimSpace(hubURL) != "" {
 		merged["PEBBLE_URL"] = strings.TrimSpace(hubURL)
 	}
-	if strings.TrimSpace(scopedToken) != "" {
-		merged["PEBBLE_API_TOKEN"] = strings.TrimSpace(scopedToken)
+	if trimmedToken := strings.TrimSpace(scopedToken); trimmedToken != "" {
+		merged["PEBBLE_API_TOKEN"] = trimmedToken
 	} else {
 		delete(merged, "PEBBLE_API_TOKEN")
 	}
@@ -193,10 +224,10 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string
 	for k := range merged {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, k+"="+merged[k])
+	slices.Sort(keys)
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = k + "=" + merged[k]
 	}
 	if dirs := runtimeenv.WorkspaceBinDirs(bot.Workspace); len(dirs) > 0 {
 		out = runtimeenv.PrependPathEnv(out, dirs)
@@ -230,7 +261,7 @@ func isWatchProbeExecFailure(res watchProbeResult) bool {
 		return false
 	}
 	lower := strings.ToLower(res.Stderr)
-	for _, pat := range []string{"no such file or directory", "can't open file", "cannot open file", "cannot open input file", "could not open input file", "cannot find module", "err_module_not_found", "module not found", "command not found", ": not found", "permission denied", "cannot execute", "is not recognized as an internal or external command", "cannot find the path specified", "syntax error", "syntaxerror", "indentationerror", "taberror", "modulenotfounderror", "importerror", "referenceerror", "err_require_esm", "cannot find package", "unexpected end of file", "bad substitution", "unterminated quoted string", "unexpected token", "loaderror", "cannot load such file"} {
+	for _, pat := range watchProbeExecFailurePatterns {
 		if strings.Contains(lower, pat) {
 			return true
 		}

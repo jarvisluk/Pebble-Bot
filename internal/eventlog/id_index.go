@@ -174,9 +174,7 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 	merged = append(merged, dedup[b:]...)
 	idx.ids = merged
 	for _, id := range dedup {
-		for j := 0; j < 16; j++ {
-			idx.fullFP[j] ^= id[j]
-		}
+		xorFingerprint16(&idx.fullFP, id)
 	}
 	idx.prefixValid = false
 }
@@ -236,6 +234,8 @@ func (idx *idIndex) splitOrListRange(lower, upper []byte, threshold, factor int)
 		factor = n
 	}
 	ranges := make([]RangeFingerprint, 0, factor)
+	splitBounds := make([][32]byte, factor-1)
+	splitIdx := 0
 	curLower := cloneBound(lower)
 	startIdx := 0
 	for b := 0; b < factor; b++ {
@@ -253,7 +253,9 @@ func (idx *idIndex) splitOrListRange(lower, upper []byte, threshold, factor int)
 				endIdx = n
 				nextUpper = cloneBound(upper)
 			} else {
-				nextUpper = cloneBound(idx.ids[lo+endIdx][:])
+				splitBounds[splitIdx] = idx.ids[lo+endIdx]
+				nextUpper = splitBounds[splitIdx][:]
+				splitIdx++
 			}
 		}
 		ranges = append(ranges, RangeFingerprint{

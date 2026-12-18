@@ -548,6 +548,7 @@ func (h *Hub) setPortableMetaCacheLocked(st state.PortableMetaState) portableMet
 	h.portableProjMetaCached = projMeta
 	h.portableMetaValid = true
 	h.portableMetaHasBase = true
+	h.portableMetaGen++
 	h.portableEntitiesDirty.Store(false)
 	return portableMetaConverted{
 		state:               st,
@@ -658,6 +659,7 @@ func (h *Hub) invalidatePortableMetaCache() {
 	h.portableMetaMu.Lock()
 	h.portableMetaValid = false
 	h.portableMetaHasBase = false
+	h.portableMetaGen++
 	h.portableBotMetaCached = nil
 	h.portableProjMetaCached = nil
 	h.portableEntitiesDirty.Store(true)
@@ -1217,9 +1219,12 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		prevBotsByID        map[string]config.BotConfig
 		prevEffectiveSCByID map[string]*config.SessionContextConfig
 	)
+	hasProjectUpdates := len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0
 	if !settingsOnlyFast {
 		prevBots = cloneBotsSlice(h.cfg.Bots)
-		prevProjects = config.CloneProjects(h.cfg.Projects)
+		if hasProjectUpdates {
+			prevProjects = config.CloneProjects(h.cfg.Projects)
+		}
 		prevBotsByID = make(map[string]config.BotConfig, len(prevBots))
 		for _, b := range prevBots {
 			prevBotsByID[b.ID] = b
@@ -1253,7 +1258,9 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.cfg.DesktopWorkerUpdatedAt = prevDeskWorkerAt
 		if !settingsOnlyFast {
 			h.cfg.Bots = prevBots
-			h.cfg.Projects = prevProjects
+			if hasProjectUpdates {
+				h.cfg.Projects = prevProjects
+			}
 		}
 		h.cfg.Memory = prevMem
 		h.cfg.BackgroundModel = prevBackgroundModel
@@ -1273,7 +1280,11 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, PrimaryBotID: h.cfg.PrimaryBotID}
 		} else {
 			// prevProjects and prevBots are already fresh deep clones of the unchanged config.
-			cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, Projects: prevProjects, Bots: prevBots, PrimaryBotID: h.cfg.PrimaryBotID}
+			snapProjs := prevProjects
+			if snapProjs == nil && len(h.cfg.Projects) > 0 {
+				snapProjs = config.CloneProjects(h.cfg.Projects)
+			}
+			cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, Projects: snapProjs, Bots: prevBots, PrimaryBotID: h.cfg.PrimaryBotID}
 		}
 		h.lanesMu.Unlock()
 		return res, cfgSnap, nil
@@ -1291,7 +1302,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	defRunSendChanged := prevDefRunSend != h.cfg.DefaultRunningSendMode || prevDefRunSendAt != h.cfg.DefaultRunningSendModeUpdatedAt
 	coordApproveChanged := !boolPtrEqualHub(prevCoordApprove, h.cfg.CoordinatorCanApprove) || prevCoordApproveAt != h.cfg.CoordinatorCanApproveUpdatedAt
 	bgModelChanged := !backgroundModelEqualHub(prevBackgroundModel, h.cfg.BackgroundModel)
-	projectsChanged := !settingsOnlyFast && !projectsSliceEqualHub(prevProjects, h.cfg.Projects)
+	projectsChanged := !settingsOnlyFast && hasProjectUpdates && !projectsSliceEqualHub(prevProjects, h.cfg.Projects)
 	meshScheduleChanged := !meshConfigEqualHub(prevMesh, h.cfg.Mesh)
 	primaryChanged := h.cfg.PrimaryBotID != prevPrimary
 	type removedLane struct {
@@ -1508,7 +1519,13 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 				projDigestByID[pid] = config.PortableProjectDigest(curProj)
 			}
 		}
-		if updatedMeta, merr := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
+		applyMetaDelta := func(meta *state.PortableMetaState) error {
+			if meta.Bots == nil {
+				meta.Bots = make(map[string]state.PortableBotMeta)
+			}
+			if meta.Projects == nil {
+				meta.Projects = make(map[string]state.PortableProjectMeta)
+			}
 			if cfgSnap.PrimaryBotID != prevPrimary && cfgSnap.PrimaryBotID != "" {
 				meta.PrimaryBotID = cfgSnap.PrimaryBotID
 				ts := state.NormalizeTimestampUTC(bundle.PrimaryBotUpdatedAt)
@@ -1614,10 +1631,31 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 				meta.Projects[pid] = state.PortableProjectMeta{UpdatedAt: ts, UpdatedBy: by, Deleted: true, DeletedAt: ts}
 			}
 			return nil
-		}); merr == nil {
-			h.portableMetaMu.Lock()
-			h.setPortableMetaCacheLocked(updatedMeta)
-			h.portableMetaMu.Unlock()
+		}
+		h.portableMetaMu.Lock()
+		canFastApply := h.portableMetaHasBase
+		var expectedGen uint64
+		if canFastApply {
+			_ = applyMetaDelta(&h.portableMetaCached)
+			h.setPortableMetaCacheLocked(h.portableMetaCached)
+			expectedGen = h.portableMetaGen
+		}
+		h.portableMetaMu.Unlock()
+		persistMeta := func() {
+			if updatedMeta, merr := h.store.UpdatePortableMeta(applyMetaDelta); merr == nil {
+				h.portableMetaMu.Lock()
+				if !canFastApply || h.portableMetaGen == expectedGen {
+					h.setPortableMetaCacheLocked(updatedMeta)
+				}
+				h.portableMetaMu.Unlock()
+			}
+		}
+		if canFastApply {
+			if !h.GoBackground(persistMeta) {
+				persistMeta()
+			}
+		} else {
+			persistMeta()
 		}
 	}
 	for _, rem := range removed {
@@ -1667,17 +1705,36 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()
+	needUpdatedBroadcast := hasSubs || !settingsOnlyFast
+	totalStatusBuilds := len(addedSnaps)
+	if needUpdatedBroadcast {
+		totalStatusBuilds += len(updatedSnaps)
+	}
+	var activeCounts map[string]int
+	if totalStatusBuilds > 1 {
+		activeCounts = h.activeTaskCountsByBot()
+	}
 	for _, snap := range addedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		h.InvalidateBotCommandsCache(snap.bot.ID)
-		st := h.buildBotStatus(snap)
+		var st BotStatus
+		if activeCounts != nil {
+			st = h.buildBotStatusWithActiveCount(snap, activeCounts[snap.bot.ID])
+		} else {
+			st = h.buildBotStatus(snap)
+		}
 		h.broadcast(Event{Type: "bot_created", BotID: st.ID, Payload: st})
 	}
 	for _, snap := range updatedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		h.InvalidateBotCommandsCache(snap.bot.ID)
-		if hasSubs || !settingsOnlyFast {
-			st := h.buildBotStatus(snap)
+		if needUpdatedBroadcast {
+			var st BotStatus
+			if activeCounts != nil {
+				st = h.buildBotStatusWithActiveCount(snap, activeCounts[snap.bot.ID])
+			} else {
+				st = h.buildBotStatus(snap)
+			}
 			h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 		}
 	}
@@ -1693,7 +1750,10 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 				}
 			}
 			if memChanged && nextMemEngineCfg != nil && nextMemEngineCfg.Embedding != nil && nextMemEngineCfg.Embedding.UpdatedAt != "" {
-				h.recordMeshEmbeddingPolicyToEventLog(nextMemEngineCfg.Embedding)
+				embCopy := *nextMemEngineCfg.Embedding
+				if !h.GoBackground(func() { h.recordMeshEmbeddingPolicyToEventLog(&embCopy) }) {
+					h.recordMeshEmbeddingPolicyToEventLog(&embCopy)
+				}
 			}
 		}
 		if projectsChanged {
@@ -1702,7 +1762,9 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 		if bundle.MeshSchedule != nil && cfgSnap != nil {
 			sched := h.MeshDeviceScheduleSnapshot()
-			h.recordMeshScheduleToEventLog(sched)
+			if !h.GoBackground(func() { h.recordMeshScheduleToEventLog(sched) }) {
+				h.recordMeshScheduleToEventLog(sched)
+			}
 			if meshScheduleChanged {
 				h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHost, "deviceOrder": sched.DeviceOrder, "onDemandDevices": sched.OnDemandDevices})
 			}
@@ -1710,7 +1772,9 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			sched := h.MeshDeviceScheduleSnapshot()
 			h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHost, "deviceOrder": sched.DeviceOrder, "onDemandDevices": sched.OnDemandDevices})
 		}
-		h.notifySchedulesChanged()
+		if len(schedulesChangedBots) > 0 || len(res.Added) > 0 || len(removed) > 0 || memChanged || bgModelChanged {
+			h.notifySchedulesChanged()
+		}
 	}
 	return res, cfgSnap, nil
 }

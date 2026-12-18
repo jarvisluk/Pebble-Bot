@@ -247,15 +247,15 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 		return nil, err
 	}
 	zzSet(limit <= 0, &limit, 5)
-	targetGrams := textNgrams(title + " " + text)
-	if len(targetGrams) == 0 {
+	targetHashes := textNgramHashes(title + " " + text)
+	if len(targetHashes) == 0 {
 		return nil, nil
 	}
 	s.vecCacheMu.RLock()
 	snap := s.searchCache
 	s.vecCacheMu.RUnlock()
 	if snap != nil {
-		return snap.findSimilar(scope, botID, projectID, targetGrams, limit), nil
+		return snap.findSimilar(scope, botID, projectID, targetHashes, limit), nil
 	}
 	where, args := []string{"doc_type = ?", "status = ?", "scope = ?"}, []any{DocTypeItem, StatusActive, scope}
 	if scope == ScopeBot {
@@ -288,7 +288,7 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 		if err != nil {
 			continue
 		}
-		if sim := jaccardSets(targetGrams, textNgrams(it.Title+" "+it.Text)); sim >= 0.45 {
+		if sim := jaccardHashes(targetHashes, textNgramHashes(it.Title+" "+it.Text)); sim >= 0.45 {
 			it.Score = math.Round(sim*1000) / 1000
 			it.Snippet = buildSnippet(it.Text, "", 200)
 			hits = append(hits, scored{item: it, sim: sim})

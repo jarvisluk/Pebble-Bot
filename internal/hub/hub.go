@@ -461,6 +461,7 @@ type Hub struct {
 	portableProjMetaCached                                       map[string]config.PortableProjectMeta
 	portableMetaValid                                            bool
 	portableMetaHasBase                                          bool
+	portableMetaGen                                              uint64
 	portableReconcileMu                                          sync.Mutex
 	portableReconcileFlight                                      *portableMetaReconcileFlight
 	portableEntitiesDirty                                        atomic.Bool
