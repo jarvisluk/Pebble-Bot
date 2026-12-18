@@ -20,36 +20,55 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	}
 	return s[:end]
 }
-func readLatexGroupBounds(r []rune, pos int) (start, end, next int) {
-	for pos < len(r) && (r[pos] == ' ' || r[pos] == '\t') {
+func truncateMaxRunes(s string, maxRunes int) string {
+	if len(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
+func readLatexGroupBoundsStr(s string, pos int) (start, end, next int) {
+	n := len(s)
+	for pos < n && (s[pos] == ' ' || s[pos] == '\t') {
 		pos++
 	}
-	if pos >= len(r) {
+	if pos >= n {
 		return pos, pos, pos
 	}
-	if r[pos] != '{' {
-		if r[pos] == '\\' {
+	if s[pos] != '{' {
+		if s[pos] == '\\' {
 			e := pos + 1
-			for e < len(r) && ((r[e] >= 'a' && r[e] <= 'z') || (r[e] >= 'A' && r[e] <= 'Z')) {
+			for e < n && ((s[e] >= 'a' && s[e] <= 'z') || (s[e] >= 'A' && s[e] <= 'Z')) {
 				e++
 			}
-			zzIf(e == pos+1 && e < len(r), func() { e++ })
+			if e == pos+1 && e < n {
+				_, sz := utf8.DecodeRuneInString(s[e:])
+				e += sz
+			}
 			return pos, e, e
 		}
-		return pos, pos + 1, pos + 1
+		_, sz := utf8.DecodeRuneInString(s[pos:])
+		return pos, pos + sz, pos + sz
 	}
-	depth, s := 0, pos+1
-	for i := pos; i < len(r); i++ {
-		if r[i] == '{' {
+	depth, gStart := 0, pos+1
+	for i := pos; i < n; i++ {
+		if s[i] == '{' {
 			depth++
-		} else if r[i] == '}' {
+		} else if s[i] == '}' {
 			depth--
 			if depth == 0 {
-				return s, i, i + 1
+				return gStart, i, i + 1
 			}
 		}
 	}
-	return s, len(r), len(r)
+	return gStart, n, n
 }
 func wrapMathArgIfComplex(s string) string {
 	if s = strings.TrimSpace(s); s == "" {
@@ -68,6 +87,12 @@ func writeBoundedString(b *strings.Builder, s string, maxOut int) {
 	zzIf(len(s) > rem, func() { s = truncateUTF8Bytes(s, rem) })
 	b.WriteString(s)
 }
+func writeBoundedByte(b *strings.Builder, ch byte, maxOut int) {
+	if b.Len()+1 > maxOut {
+		return
+	}
+	b.WriteByte(ch)
+}
 func writeBoundedRune(b *strings.Builder, ch rune, maxOut int) {
 	if b.Len()+utf8.RuneLen(ch) > maxOut {
 		return
@@ -79,91 +104,102 @@ func latexToPlain(expr string) string {
 		return ""
 	}
 	expr = truncateUTF8Bytes(expr, maxPreviewInputBytes)
-	r := []rune(expr)
-	zzIf(len(r) > maxLatexInputRunes, func() { r = r[:maxLatexInputRunes] })
+	expr = truncateMaxRunes(expr, maxLatexInputRunes)
 	var b strings.Builder
 	b.Grow(min(len(expr), maxLatexOutputBytes))
-	latexToPlainSlice(r, 0, &b, maxLatexOutputBytes)
+	latexToPlainStr(expr, 0, &b, maxLatexOutputBytes)
 	return strings.TrimSpace(b.String())
 }
-func latexSubToString(r []rune, depth, maxOut int) string {
-	if len(r) == 0 || maxOut <= 0 {
+func latexSubToStringStr(s string, depth, maxOut int) string {
+	if len(s) == 0 || maxOut <= 0 {
 		return ""
 	}
 	var sub strings.Builder
-	latexToPlainSlice(r, depth, &sub, maxOut)
+	sub.Grow(min(len(s), maxOut))
+	latexToPlainStr(s, depth, &sub, maxOut)
 	return strings.TrimSpace(sub.String())
 }
-func latexToPlainSlice(r []rune, depth int, b *strings.Builder, maxOut int) {
-	if b.Len() >= maxOut || len(r) == 0 {
+func latexToPlainStr(s string, depth int, b *strings.Builder, maxOut int) {
+	n := len(s)
+	if b.Len() >= maxOut || n == 0 {
 		return
 	}
 	if depth >= maxLatexDepth {
-		for _, ch := range r {
-			if b.Len() >= maxOut {
-				return
-			}
-			if ch == '{' || ch == '}' || ch == '\\' {
+		for i := 0; i < n && b.Len() < maxOut; {
+			c := s[i]
+			if c < 0x80 {
+				if c != '{' && c != '}' && c != '\\' {
+					writeBoundedByte(b, c, maxOut)
+				}
+				i++
 				continue
 			}
+			ch, sz := utf8.DecodeRuneInString(s[i:])
 			writeBoundedRune(b, ch, maxOut)
+			i += sz
 		}
 		return
 	}
-	for i := 0; i < len(r) && b.Len() < maxOut; {
-		ch := r[i]
-		if ch == '\\' {
-			if i+1 < len(r) && r[i+1] == '\\' {
-				writeBoundedRune(b, ' ', maxOut)
+	for i := 0; i < n && b.Len() < maxOut; {
+		c := s[i]
+		if c == '\\' {
+			if i+1 < n && s[i+1] == '\\' {
+				writeBoundedByte(b, ' ', maxOut)
 				i += 2
 				continue
 			}
-			if i+1 < len(r) && !((r[i+1] >= 'a' && r[i+1] <= 'z') || (r[i+1] >= 'A' && r[i+1] <= 'Z')) {
-				if mapped, ok := latexPlainMap[string(r[i+1])]; ok {
-					writeBoundedString(b, mapped, maxOut)
+			if i+1 < n && !((s[i+1] >= 'a' && s[i+1] <= 'z') || (s[i+1] >= 'A' && s[i+1] <= 'Z')) {
+				if s[i+1] < 0x80 {
+					if mapped, ok := latexPlainMap[s[i+1:i+2]]; ok {
+						writeBoundedString(b, mapped, maxOut)
+					} else {
+						writeBoundedByte(b, s[i+1], maxOut)
+					}
+					i += 2
 				} else {
-					writeBoundedRune(b, r[i+1], maxOut)
+					ch, sz := utf8.DecodeRuneInString(s[i+1:])
+					writeBoundedRune(b, ch, maxOut)
+					i += 1 + sz
 				}
-				i += 2
 				continue
 			}
 			end := i + 1
-			for end < len(r) && ((r[end] >= 'a' && r[end] <= 'z') || (r[end] >= 'A' && r[end] <= 'Z')) {
+			for end < n && ((s[end] >= 'a' && s[end] <= 'z') || (s[end] >= 'A' && s[end] <= 'Z')) {
 				end++
 			}
-			cmd := string(r[i+1 : end])
+			cmd := s[i+1 : end]
 			i = end
 			switch cmd {
 			case "left", "right", "big", "Big", "bigg", "Bigg":
 				continue
 			case "frac", "dfrac", "tfrac":
-				s1, e1, next1 := readLatexGroupBounds(r, i)
-				s2, e2, next2 := readLatexGroupBounds(r, next1)
+				s1, e1, next1 := readLatexGroupBoundsStr(s, i)
+				s2, e2, next2 := readLatexGroupBoundsStr(s, next1)
 				i = next2
 				rem := maxOut - b.Len()
-				num := wrapMathArgIfComplex(latexSubToString(r[s1:e1], depth+1, rem))
+				num := wrapMathArgIfComplex(latexSubToStringStr(s[s1:e1], depth+1, rem))
 				writeBoundedString(b, num, maxOut)
-				writeBoundedRune(b, '/', maxOut)
+				writeBoundedByte(b, '/', maxOut)
 				rem = maxOut - b.Len()
-				den := wrapMathArgIfComplex(latexSubToString(r[s2:e2], depth+1, rem))
+				den := wrapMathArgIfComplex(latexSubToStringStr(s[s2:e2], depth+1, rem))
 				writeBoundedString(b, den, maxOut)
 			case "sqrt":
-				s1, e1, next := readLatexGroupBounds(r, i)
+				s1, e1, next := readLatexGroupBoundsStr(s, i)
 				i = next
 				rem := maxOut - b.Len()
-				plainArg := latexSubToString(r[s1:e1], depth+1, rem)
-				writeBoundedRune(b, '√', maxOut)
+				plainArg := latexSubToStringStr(s[s1:e1], depth+1, rem)
+				writeBoundedString(b, "√", maxOut)
 				if utf8.RuneCountInString(plainArg) <= 1 {
 					writeBoundedString(b, plainArg, maxOut)
 				} else {
-					writeBoundedRune(b, '(', maxOut)
+					writeBoundedByte(b, '(', maxOut)
 					writeBoundedString(b, plainArg, maxOut)
-					writeBoundedRune(b, ')', maxOut)
+					writeBoundedByte(b, ')', maxOut)
 				}
 			case "text", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "boldsymbol", "operatorname", "hat", "bar", "vec", "tilde":
-				s1, e1, next := readLatexGroupBounds(r, i)
+				s1, e1, next := readLatexGroupBoundsStr(s, i)
 				i = next
-				latexToPlainSlice(r[s1:e1], depth+1, b, maxOut)
+				latexToPlainStr(s[s1:e1], depth+1, b, maxOut)
 			default:
 				if mapped, ok := latexPlainMap[cmd]; ok {
 					writeBoundedString(b, mapped, maxOut)
@@ -173,19 +209,25 @@ func latexToPlainSlice(r []rune, depth int, b *strings.Builder, maxOut int) {
 			}
 			continue
 		}
-		if ch == '^' || ch == '_' {
-			s1, e1, next := readLatexGroupBounds(r, i+1)
+		if c == '^' || c == '_' {
+			s1, e1, next := readLatexGroupBoundsStr(s, i+1)
 			i = next
-			writeBoundedRune(b, ch, maxOut)
-			latexToPlainSlice(r[s1:e1], depth+1, b, maxOut)
+			writeBoundedByte(b, c, maxOut)
+			latexToPlainStr(s[s1:e1], depth+1, b, maxOut)
 			continue
 		}
-		if ch == '{' || ch == '}' {
+		if c == '{' || c == '}' {
 			i++
 			continue
 		}
-		writeBoundedRune(b, ch, maxOut)
-		i++
+		if c < 0x80 {
+			writeBoundedByte(b, c, maxOut)
+			i++
+		} else {
+			ch, sz := utf8.DecodeRuneInString(s[i:])
+			writeBoundedRune(b, ch, maxOut)
+			i += sz
+		}
 	}
 }
 func hasPreviewMarkdownMeta(s string) bool {

@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,13 +59,14 @@ type cdpMessage struct {
 	Error  *cdpError       `json:"error,omitempty"`
 }
 type CDPClient struct {
-	conn     *websocket.Conn
-	nextID   atomic.Int64
-	mu       sync.Mutex
-	pending  map[int64]chan cdpMessage
-	eventSub map[string][]chan json.RawMessage
-	closed   bool
-	closeErr error
+	conn          *websocket.Conn
+	nextID        atomic.Int64
+	eventSubCount atomic.Int32
+	mu            sync.Mutex
+	pending       map[int64]chan cdpMessage
+	eventSub      map[string][]chan json.RawMessage
+	closed        bool
+	closeErr      error
 }
 
 func DialCDP(ctx context.Context, wsURL string) (*CDPClient, error) {
@@ -98,47 +100,53 @@ func skipCDPJSONSpace(data []byte, i int) int {
 	return i
 }
 
+func scanCDPJSONStringEnd(data []byte, i int) (int, bool) {
+	for i < len(data) {
+		q := bytes.IndexByte(data[i:], '"')
+		if q < 0 {
+			return 0, false
+		}
+		seg := data[i : i+q]
+		if bs := bytes.IndexByte(seg, '\\'); bs < 0 {
+			for _, c := range seg {
+				if c < 0x20 {
+					return 0, false
+				}
+			}
+			return i + q + 1, true
+		} else {
+			for _, c := range seg[:bs] {
+				if c < 0x20 {
+					return 0, false
+				}
+			}
+			i += bs + 2
+			if i > len(data) {
+				return 0, false
+			}
+		}
+	}
+	return 0, false
+}
+
 func scanCDPJSONValue(data []byte, i int) (int, bool) {
 	if i >= len(data) {
 		return 0, false
 	}
 	switch data[i] {
 	case '"':
-		i++
-		for i < len(data) {
-			c := data[i]
-			if c == '"' {
-				return i + 1, true
-			}
-			if c == '\\' {
-				i += 2
-				continue
-			}
-			if c < 0x20 {
-				return 0, false
-			}
-			i++
-		}
-		return 0, false
+		return scanCDPJSONStringEnd(data, i+1)
 	case '{', '[':
 		depth := 0
-		inStr := false
 		for i < len(data) {
-			c := data[i]
-			if inStr {
-				if c == '\\' {
-					i += 2
-					continue
-				}
-				if c == '"' {
-					inStr = false
-				}
-				i++
-				continue
-			}
-			switch c {
+			switch data[i] {
 			case '"':
-				inStr = true
+				end, ok := scanCDPJSONStringEnd(data, i+1)
+				if !ok {
+					return 0, false
+				}
+				i = end
+				continue
 			case '{', '[':
 				depth++
 			case '}', ']':
@@ -510,7 +518,7 @@ func (c *CDPClient) readLoop() {
 			}
 			continue
 		}
-		if msg.Method != "" {
+		if msg.Method != "" && c.eventSubCount.Load() > 0 {
 			c.mu.Lock()
 			list := c.eventSub[msg.Method]
 			switch len(list) {
@@ -560,17 +568,22 @@ func (c *CDPClient) Subscribe(method string) (<-chan json.RawMessage, func()) {
 	ch := make(chan json.RawMessage, 8)
 	c.mu.Lock()
 	c.eventSub[method] = append(c.eventSub[method], ch)
+	c.eventSubCount.Add(1)
 	c.mu.Unlock()
+	var unsubOnce sync.Once
 	unsub := func() {
-		c.mu.Lock()
-		subs := c.eventSub[method]
-		for i, s := range subs {
-			if s == ch {
-				c.eventSub[method] = append(subs[:i], subs[i+1:]...)
-				break
+		unsubOnce.Do(func() {
+			c.mu.Lock()
+			subs := c.eventSub[method]
+			for i, s := range subs {
+				if s == ch {
+					c.eventSub[method] = append(subs[:i], subs[i+1:]...)
+					c.eventSubCount.Add(-1)
+					break
+				}
 			}
-		}
-		c.mu.Unlock()
+			c.mu.Unlock()
+		})
 	}
 	return ch, unsub
 }

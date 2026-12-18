@@ -26,15 +26,25 @@ type tailcatServerFlow struct {
 	writeMu sync.Mutex
 }
 type tailcatServerUnderlay struct {
-	ln        net.Listener
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-	seq       atomic.Uint64
-	recvCh    chan tailcatUnderlayPacket
-	mu        sync.RWMutex
-	flows     map[string]*tailcatServerFlow
+	ln         net.Listener
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	closeOnce  sync.Once
+	closedFlag atomic.Bool
+	seq        atomic.Uint64
+	recvCh     chan tailcatUnderlayPacket
+	flowsSnap  atomic.Pointer[map[string]*tailcatServerFlow]
+	mu         sync.RWMutex
+	flows      map[string]*tailcatServerFlow
+}
+
+func (u *tailcatServerUnderlay) publishFlowsLocked() {
+	cp := make(map[string]*tailcatServerFlow, len(u.flows))
+	for k, v := range u.flows {
+		cp[k] = v
+	}
+	u.flowsSnap.Store(&cp)
 }
 
 func newTailcatServerUnderlay(ln net.Listener) *tailcatServerUnderlay {
@@ -61,6 +71,7 @@ func (u *tailcatServerUnderlay) acceptLoop() {
 			return
 		}
 		u.flows[key] = flow
+		u.publishFlowsLocked()
 		u.mu.Unlock()
 		u.wg.Add(1)
 		go u.readFlow(key, flow)
@@ -72,6 +83,7 @@ func (u *tailcatServerUnderlay) readFlow(key string, flow *tailcatServerFlow) {
 		u.mu.Lock()
 		if cur := u.flows[key]; cur == flow {
 			delete(u.flows, key)
+			u.publishFlowsLocked()
 		}
 		u.mu.Unlock()
 		_ = flow.conn.Close()
@@ -85,6 +97,9 @@ func (u *tailcatServerUnderlay) readFlow(key string, flow *tailcatServerFlow) {
 		if n <= 0 {
 			continue
 		}
+		if len(u.recvCh) >= cap(u.recvCh) {
+			continue
+		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
 		select {
@@ -96,7 +111,7 @@ func (u *tailcatServerUnderlay) readFlow(key string, flow *tailcatServerFlow) {
 	}
 }
 func (u *tailcatServerUnderlay) Send(ctx context.Context, addr mesh.UnderlayAddr, payload []byte) error {
-	if u.ctx.Err() != nil {
+	if u.closedFlag.Load() {
 		return net.ErrClosed
 	}
 	if ctx != nil && ctx.Err() != nil {
@@ -105,9 +120,10 @@ func (u *tailcatServerUnderlay) Send(ctx context.Context, addr mesh.UnderlayAddr
 	if len(payload) > tailcat.MaxUDPPayload {
 		return fmt.Errorf("tailcat udp payload %d exceeds %d", len(payload), tailcat.MaxUDPPayload)
 	}
-	u.mu.RLock()
-	flow := u.flows[addr.Key]
-	u.mu.RUnlock()
+	var flow *tailcatServerFlow
+	if snap := u.flowsSnap.Load(); snap != nil {
+		flow = (*snap)[addr.Key]
+	}
 	if flow == nil {
 		return errors.New("tailcat server flow closed")
 	}
@@ -121,7 +137,9 @@ func (u *tailcatServerUnderlay) Send(ctx context.Context, addr mesh.UnderlayAddr
 		}
 	}
 	n, err := flow.conn.Write(payload)
-	zzIf(hasDeadline, func() { _ = flow.conn.SetWriteDeadline(time.Time{}) })
+	if hasDeadline {
+		_ = flow.conn.SetWriteDeadline(time.Time{})
+	}
 	if err != nil {
 		return err
 	}
@@ -144,6 +162,7 @@ func (u *tailcatServerUnderlay) Receive(ctx context.Context) (mesh.UnderlayAddr,
 func (u *tailcatServerUnderlay) Close() error {
 	var firstErr error
 	u.closeOnce.Do(func() {
+		u.closedFlag.Store(true)
 		u.cancel()
 		if u.ln != nil {
 			if err := u.ln.Close(); err != nil {
@@ -156,6 +175,7 @@ func (u *tailcatServerUnderlay) Close() error {
 			flows = append(flows, f)
 			delete(u.flows, k)
 		}
+		u.flowsSnap.Store(nil)
 		u.mu.Unlock()
 		for _, f := range flows {
 			if err := f.conn.Close(); err != nil && firstErr == nil {
@@ -262,15 +282,25 @@ func (f *tailcatClientFlow) close() {
 }
 
 type tailcatClientUnderlay struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-	seq       atomic.Uint64
-	recvCh    chan tailcatUnderlayPacket
-	mu        sync.RWMutex
-	closed    bool
-	flows     map[string]*tailcatClientFlow
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	closeOnce  sync.Once
+	closedFlag atomic.Bool
+	seq        atomic.Uint64
+	recvCh     chan tailcatUnderlayPacket
+	flowsSnap  atomic.Pointer[map[string]*tailcatClientFlow]
+	mu         sync.RWMutex
+	closed     bool
+	flows      map[string]*tailcatClientFlow
+}
+
+func (u *tailcatClientUnderlay) publishFlowsLocked() {
+	cp := make(map[string]*tailcatClientFlow, len(u.flows))
+	for k, v := range u.flows {
+		cp[k] = v
+	}
+	u.flowsSnap.Store(&cp)
 }
 
 func newTailcatClientUnderlay() mesh.PacketUnderlay {
@@ -312,6 +342,7 @@ func (u *tailcatClientUnderlay) DialFlow(ctx context.Context, tcAddr tailcat.Add
 		return mesh.UnderlayAddr{}, net.ErrClosed
 	}
 	u.flows[key] = flow
+	u.publishFlowsLocked()
 	u.mu.Unlock()
 	u.wg.Add(2)
 	go u.readFlow(key, addr, flow)
@@ -351,6 +382,7 @@ func (u *tailcatClientUnderlay) readFlow(key string, addr mesh.UnderlayAddr, flo
 		u.mu.Lock()
 		if cur := u.flows[key]; cur == flow {
 			delete(u.flows, key)
+			u.publishFlowsLocked()
 		}
 		u.mu.Unlock()
 		flow.close()
@@ -362,6 +394,9 @@ func (u *tailcatClientUnderlay) readFlow(key string, addr mesh.UnderlayAddr, flo
 			return
 		}
 		if n <= 0 {
+			continue
+		}
+		if len(u.recvCh) >= cap(u.recvCh) {
 			continue
 		}
 		pkt := make([]byte, n)
@@ -377,12 +412,17 @@ func (u *tailcatClientUnderlay) readFlow(key string, addr mesh.UnderlayAddr, flo
 func (u *tailcatClientUnderlay) Release(addr mesh.UnderlayAddr) {
 	u.mu.Lock()
 	flow := u.flows[addr.Key]
-	zzIf(flow != nil, func() { delete(u.flows, addr.Key) })
+	if flow != nil {
+		delete(u.flows, addr.Key)
+		u.publishFlowsLocked()
+	}
 	u.mu.Unlock()
-	zzIf(flow != nil, func() { flow.close() })
+	if flow != nil {
+		flow.close()
+	}
 }
 func (u *tailcatClientUnderlay) Send(ctx context.Context, addr mesh.UnderlayAddr, payload []byte) error {
-	if u.ctx.Err() != nil {
+	if u.closedFlag.Load() {
 		return net.ErrClosed
 	}
 	if ctx != nil && ctx.Err() != nil {
@@ -391,9 +431,10 @@ func (u *tailcatClientUnderlay) Send(ctx context.Context, addr mesh.UnderlayAddr
 	if len(payload) > tailcat.MaxUDPPayload {
 		return fmt.Errorf("tailcat udp payload %d exceeds %d", len(payload), tailcat.MaxUDPPayload)
 	}
-	u.mu.RLock()
-	flow := u.flows[addr.Key]
-	u.mu.RUnlock()
+	var flow *tailcatClientFlow
+	if snap := u.flowsSnap.Load(); snap != nil {
+		flow = (*snap)[addr.Key]
+	}
 	if flow == nil {
 		return errors.New("tailcat client flow closed")
 	}
@@ -407,7 +448,9 @@ func (u *tailcatClientUnderlay) Send(ctx context.Context, addr mesh.UnderlayAddr
 		}
 	}
 	n, err := flow.conn.Write(payload)
-	zzIf(hasDeadline, func() { _ = flow.conn.SetWriteDeadline(time.Time{}) })
+	if hasDeadline {
+		_ = flow.conn.SetWriteDeadline(time.Time{})
+	}
 	if err != nil {
 		return err
 	}
@@ -429,6 +472,7 @@ func (u *tailcatClientUnderlay) Receive(ctx context.Context) (mesh.UnderlayAddr,
 }
 func (u *tailcatClientUnderlay) Close() error {
 	u.closeOnce.Do(func() {
+		u.closedFlag.Store(true)
 		u.mu.Lock()
 		u.closed = true
 		flows := make([]*tailcatClientFlow, 0, len(u.flows))
@@ -436,6 +480,7 @@ func (u *tailcatClientUnderlay) Close() error {
 			flows = append(flows, f)
 			delete(u.flows, k)
 		}
+		u.flowsSnap.Store(nil)
 		u.mu.Unlock()
 		u.cancel()
 		for _, f := range flows {

@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -575,6 +577,7 @@ type Session struct {
 	replay, transcript                                byteRing
 	transcriptBase, transcriptEnd, lastSyncedSeq      int64
 	subs                                              map[uint64]chan []byte
+	subCount                                          atomic.Int32
 	nextSubID                                         uint64
 	doneCh                                            chan struct{}
 	doneOnce                                          sync.Once
@@ -680,6 +683,7 @@ func (s *Session) Subscribe() ([]byte, <-chan []byte, <-chan struct{}, func()) {
 		s.nextSubID++
 		id = s.nextSubID
 		s.subs[id] = ch
+		s.subCount.Store(int32(len(s.subs)))
 	} else {
 		close(ch)
 	}
@@ -690,6 +694,7 @@ func (s *Session) Subscribe() ([]byte, <-chan []byte, <-chan struct{}, func()) {
 			s.mu.Lock()
 			if c, ok := s.subs[id]; ok {
 				delete(s.subs, id)
+				s.subCount.Store(int32(len(s.subs)))
 				close(c)
 			}
 			s.mu.Unlock()
@@ -716,21 +721,56 @@ func (r *byteRing) tailStartOffset(wantNewlines, maxWindowBytes int) int64 {
 	if r.count > maxWindowBytes {
 		limit = r.count - maxWindowBytes
 	}
+	length := r.count - limit
+	physStart := r.head + limit
+	if physStart >= r.cap {
+		physStart -= r.cap
+	}
+	var seg1, seg2 []byte
+	var seg1Logical, seg2Logical int
+	if physStart+length <= r.cap {
+		seg1 = r.buf[physStart : physStart+length]
+		seg1Logical = limit
+	} else {
+		firstLen := r.cap - physStart
+		seg1 = r.buf[physStart:r.cap]
+		seg1Logical = limit
+		seg2 = r.buf[:length-firstLen]
+		seg2Logical = limit + firstLen
+	}
 	nlCount := 0
-	for i := r.count - 1; i >= limit; i-- {
-		if r.byteAt(i) == '\n' {
+	scanBack := func(seg []byte, logicalStart int) (int64, bool) {
+		end := len(seg)
+		for end > 0 {
+			idx := bytes.LastIndexByte(seg[:end], '\n')
+			if idx < 0 {
+				return 0, false
+			}
 			nlCount++
 			if nlCount >= wantNewlines {
-				return int64(i + 1)
+				return int64(logicalStart + idx + 1), true
 			}
+			end = idx
 		}
+		return 0, false
+	}
+	if len(seg2) > 0 {
+		if off, ok := scanBack(seg2, seg2Logical); ok {
+			return off
+		}
+	}
+	if off, ok := scanBack(seg1, seg1Logical); ok {
+		return off
 	}
 	if limit == 0 {
 		return 0
 	}
-	for i := limit; i < r.count; i++ {
-		if r.byteAt(i) == '\n' {
-			return int64(i + 1)
+	if idx := bytes.IndexByte(seg1, '\n'); idx >= 0 {
+		return int64(seg1Logical + idx + 1)
+	}
+	if len(seg2) > 0 {
+		if idx := bytes.IndexByte(seg2, '\n'); idx >= 0 {
+			return int64(seg2Logical + idx + 1)
 		}
 	}
 	return 0
@@ -843,6 +883,11 @@ func (s *Session) readLoop(b Backend) {
 }
 func (s *Session) appendOutput(data []byte) {
 	now := time.Now().UTC()
+	var chunk []byte
+	if s.subCount.Load() > 0 {
+		chunk = make([]byte, len(data))
+		copy(chunk, data)
+	}
 	s.mu.Lock()
 	if s.replay.cap == 0 {
 		s.replay.cap = defaultReplayCapBytes
@@ -858,8 +903,10 @@ func (s *Session) appendOutput(data []byte) {
 		s.transcriptBase += int64(excess)
 	}
 	if len(s.subs) > 0 {
-		chunk := make([]byte, len(data))
-		copy(chunk, data)
+		if chunk == nil {
+			chunk = make([]byte, len(data))
+			copy(chunk, data)
+		}
 		for _, ch := range s.subs {
 			select {
 			case ch <- chunk:
@@ -898,6 +945,7 @@ func (s *Session) Close() {
 		delete(s.subs, id)
 		close(ch)
 	}
+	s.subCount.Store(0)
 	s.mu.Unlock()
 	if b != nil {
 		_ = b.Close()

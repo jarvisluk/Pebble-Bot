@@ -786,15 +786,19 @@ func TailLinesAndBytes(text string, maxLines, maxBytes int) (string, bool) {
 	truncated, res := false, text
 	if maxLines > 0 {
 		nlCount := 0
-		for i := len(res) - 1; i >= 0; i-- {
-			if res[i] == '\n' {
-				nlCount++
-				if nlCount == maxLines {
-					res = res[i+1:]
-					truncated = true
-					break
-				}
+		end := len(res)
+		for end > 0 {
+			idx := strings.LastIndexByte(res[:end], '\n')
+			if idx < 0 {
+				break
 			}
+			nlCount++
+			if nlCount == maxLines {
+				res = res[idx+1:]
+				truncated = true
+				break
+			}
+			end = idx
 		}
 	}
 	if maxBytes > 0 && len(res) > maxBytes {

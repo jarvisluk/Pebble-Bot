@@ -511,6 +511,26 @@ func (s *APNsSender) now() time.Time {
 	}
 	return time.Now()
 }
+func buildAPNsHeaders(authHeader string, pushType PushType, topic, priorityStr, collapseID string) http.Header {
+	var vals [6]string
+	vals[0] = authHeader
+	vals[1] = "application/json"
+	vals[2] = string(pushType)
+	vals[3] = topic
+	vals[4] = priorityStr
+	h := make(http.Header, 6)
+	h["Authorization"] = vals[0:1:1]
+	h["Content-Type"] = vals[1:2:2]
+	h["Apns-Push-Type"] = vals[2:3:3]
+	h["Apns-Topic"] = vals[3:4:4]
+	h["Apns-Priority"] = vals[4:5:5]
+	if collapseID != "" {
+		vals[5] = collapseID
+		h["Apns-Collapse-Id"] = vals[5:6:6]
+	}
+	return h
+}
+
 func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 	if plat := strings.TrimSpace(req.Platform); plat != "" && !s.SupportsPlatform(plat) {
 		return fmt.Errorf("%w: %s", ErrUnsupportedPlatform, plat)
@@ -560,12 +580,7 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 		if err != nil {
 			return err
 		}
-		httpReq.Header.Set("Authorization", authHeader)
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("apns-push-type", string(pushType))
-		httpReq.Header.Set("apns-topic", topic)
-		httpReq.Header.Set("apns-priority", priorityStr)
-		zzIf(collapseID != "", func() { httpReq.Header.Set("apns-collapse-id", collapseID) })
+		httpReq.Header = buildAPNsHeaders(authHeader, pushType, topic, priorityStr, collapseID)
 		resp, err := s.client.Do(httpReq)
 		if err != nil {
 			return err

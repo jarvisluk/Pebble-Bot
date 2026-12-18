@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/textproto"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,11 @@ const (
 	defaultDirectUpgradeTimeout  = 2500 * time.Millisecond
 	defaultDirectUpgradeCooldown = 30 * time.Second
 	defaultDirectStreamDialCap   = 3 * time.Second
+)
+
+var (
+	canonicalHeaderPebbleH2C        = textproto.CanonicalMIMEHeaderKey(HeaderPebbleH2C)
+	canonicalHeaderPebbleDirectMesh = textproto.CanonicalMIMEHeaderKey(HeaderPebbleDirectMesh)
 )
 
 type DirectMeshConnectFunc func(ctx context.Context, directLink string) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error)
@@ -161,13 +167,13 @@ func (t *AdaptiveTransport) IsH2CEnabled() bool {
 }
 
 func isUpgradeHTTPRequest(req *http.Request) bool {
-	if req == nil {
+	if req == nil || len(req.Header) == 0 {
 		return false
 	}
-	if strings.TrimSpace(req.Header.Get("Upgrade")) != "" {
+	if vals := req.Header["Upgrade"]; len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
 		return true
 	}
-	for _, v := range req.Header.Values("Connection") {
+	for _, v := range req.Header["Connection"] {
 		for rem := v; rem != ""; {
 			var tok string
 			if idx := strings.IndexByte(rem, ','); idx >= 0 {
@@ -339,15 +345,17 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 }
 
 func (t *AdaptiveTransport) observeResponse(resp *http.Response) {
-	if resp == nil {
+	if resp == nil || len(resp.Header) == 0 {
 		return
 	}
-	if strings.TrimSpace(resp.Header.Get(HeaderPebbleH2C)) == "1" {
+	if vals := resp.Header[canonicalHeaderPebbleH2C]; len(vals) > 0 && strings.TrimSpace(vals[0]) == "1" {
 		t.h2cState.CompareAndSwap(h2cStateUnknown, h2cStateEnabled)
 	}
 	if t.allowDirect {
-		if link := strings.TrimSpace(resp.Header.Get(HeaderPebbleDirectMesh)); link != "" {
-			t.maybeUpgradeDirectMesh(link)
+		if vals := resp.Header[canonicalHeaderPebbleDirectMesh]; len(vals) > 0 {
+			if link := strings.TrimSpace(vals[0]); link != "" {
+				t.maybeUpgradeDirectMesh(link)
+			}
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -556,6 +557,59 @@ func appendDesktopFastInputFrameJSON(dst []byte, f DesktopFastInputFrame) ([]byt
 	return append(dst, "}}"...), true
 }
 
+func appendCommandJSON(dst []byte, c Command) ([]byte, bool) {
+	if len(c.Args) > 0 && !json.Valid(c.Args) {
+		return dst, false
+	}
+	dst = append(dst, `{"callId":`...)
+	dst = appendWSJSONString(dst, c.CallID)
+	dst = append(dst, `,"action":`...)
+	dst = appendWSJSONString(dst, c.Action)
+	if len(c.Args) > 0 {
+		dst = append(dst, `,"args":`...)
+		dst = append(dst, c.Args...)
+	}
+	if c.TimeoutSec != 0 {
+		dst = append(dst, `,"timeoutSec":`...)
+		dst = strconv.AppendInt(dst, int64(c.TimeoutSec), 10)
+	}
+	return append(dst, '}'), true
+}
+
+func appendResultJSON(dst []byte, r Result) ([]byte, bool) {
+	dst = append(dst, `{"callId":`...)
+	dst = appendWSJSONString(dst, r.CallID)
+	dst = append(dst, `,"nodeId":`...)
+	dst = appendWSJSONString(dst, r.NodeID)
+	dst = append(dst, `,"ok":`...)
+	dst = strconv.AppendBool(dst, r.OK)
+	if r.Output != "" {
+		dst = append(dst, `,"output":`...)
+		dst = appendWSJSONString(dst, r.Output)
+	}
+	if r.DataBase64 != "" {
+		dst = append(dst, `,"dataBase64":`...)
+		dst = appendWSJSONString(dst, r.DataBase64)
+	}
+	if r.MimeType != "" {
+		dst = append(dst, `,"mimeType":`...)
+		dst = appendWSJSONString(dst, r.MimeType)
+	}
+	if r.ExitCode != 0 {
+		dst = append(dst, `,"exitCode":`...)
+		dst = strconv.AppendInt(dst, int64(r.ExitCode), 10)
+	}
+	if r.Error != "" {
+		dst = append(dst, `,"error":`...)
+		dst = appendWSJSONString(dst, r.Error)
+	}
+	if r.SavedPath != "" {
+		dst = append(dst, `,"savedPath":`...)
+		dst = appendWSJSONString(dst, r.SavedPath)
+	}
+	return append(dst, '}'), true
+}
+
 func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 	if isSafeWSJSONStringASCII(frameType) {
 		switch p := payload.(type) {
@@ -616,6 +670,42 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 				buf = append(buf, frameType...)
 				buf = append(buf, `","payload":`...)
 				if out, ok := appendDesktopFastInputFrameJSON(buf, *p); ok {
+					return append(out, '}'), nil
+				}
+			}
+		case Command:
+			buf := make([]byte, 0, 64+len(frameType)+len(p.CallID)+len(p.Action)+len(p.Args))
+			buf = append(buf, `{"type":"`...)
+			buf = append(buf, frameType...)
+			buf = append(buf, `","payload":`...)
+			if out, ok := appendCommandJSON(buf, p); ok {
+				return append(out, '}'), nil
+			}
+		case *Command:
+			if p != nil {
+				buf := make([]byte, 0, 64+len(frameType)+len(p.CallID)+len(p.Action)+len(p.Args))
+				buf = append(buf, `{"type":"`...)
+				buf = append(buf, frameType...)
+				buf = append(buf, `","payload":`...)
+				if out, ok := appendCommandJSON(buf, *p); ok {
+					return append(out, '}'), nil
+				}
+			}
+		case Result:
+			buf := make([]byte, 0, 96+len(frameType)+len(p.CallID)+len(p.NodeID)+len(p.Output)+len(p.DataBase64)+len(p.Error))
+			buf = append(buf, `{"type":"`...)
+			buf = append(buf, frameType...)
+			buf = append(buf, `","payload":`...)
+			if out, ok := appendResultJSON(buf, p); ok {
+				return append(out, '}'), nil
+			}
+		case *Result:
+			if p != nil {
+				buf := make([]byte, 0, 96+len(frameType)+len(p.CallID)+len(p.NodeID)+len(p.Output)+len(p.DataBase64)+len(p.Error))
+				buf = append(buf, `{"type":"`...)
+				buf = append(buf, frameType...)
+				buf = append(buf, `","payload":`...)
+				if out, ok := appendResultJSON(buf, *p); ok {
 					return append(out, '}'), nil
 				}
 			}
@@ -711,6 +801,35 @@ func skipWSJSONSpace(data []byte, i int) int {
 	return i
 }
 
+func scanWSJSONStringEnd(data []byte, i int) (int, bool) {
+	for i < len(data) {
+		q := bytes.IndexByte(data[i:], '"')
+		if q < 0 {
+			return 0, false
+		}
+		seg := data[i : i+q]
+		if bs := bytes.IndexByte(seg, '\\'); bs < 0 {
+			for _, c := range seg {
+				if c < 0x20 {
+					return 0, false
+				}
+			}
+			return i + q + 1, true
+		} else {
+			for _, c := range seg[:bs] {
+				if c < 0x20 {
+					return 0, false
+				}
+			}
+			i += bs + 2
+			if i > len(data) {
+				return 0, false
+			}
+		}
+	}
+	return 0, false
+}
+
 // scanWSJSONValue scans one complete JSON value starting at i (already trimmed)
 // and returns the index immediately after the value.
 func scanWSJSONValue(data []byte, i int) (int, bool) {
@@ -719,41 +838,18 @@ func scanWSJSONValue(data []byte, i int) (int, bool) {
 	}
 	switch data[i] {
 	case '"':
-		i++
-		for i < len(data) {
-			c := data[i]
-			if c == '"' {
-				return i + 1, true
-			}
-			if c == '\\' {
-				i += 2
-				continue
-			}
-			if c < 0x20 {
-				return 0, false
-			}
-			i++
-		}
-		return 0, false
+		return scanWSJSONStringEnd(data, i+1)
 	case '{', '[':
 		depth := 0
-		inStr := false
 		for i < len(data) {
-			c := data[i]
-			if inStr {
-				if c == '\\' {
-					i += 2
-					continue
-				}
-				if c == '"' {
-					inStr = false
-				}
-				i++
-				continue
-			}
-			switch c {
+			switch data[i] {
 			case '"':
-				inStr = true
+				end, ok := scanWSJSONStringEnd(data, i+1)
+				if !ok {
+					return 0, false
+				}
+				i = end
+				continue
 			case '{', '[':
 				depth++
 			case '}', ']':
@@ -775,6 +871,295 @@ func scanWSJSONValue(data []byte, i int) (int, bool) {
 			i++
 		}
 		return i, i > start
+	}
+}
+
+func parseWSJSONInt64(data []byte, i int) (int64, int, bool) {
+	if i >= len(data) {
+		return 0, i, false
+	}
+	neg := false
+	if data[i] == '-' {
+		neg = true
+		i++
+		if i >= len(data) {
+			return 0, i, false
+		}
+	}
+	if data[i] < '0' || data[i] > '9' {
+		return 0, i, false
+	}
+	start := i
+	var v uint64
+	for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+		if v > (math.MaxInt64/10)-1 {
+			return 0, i, false
+		}
+		v = v*10 + uint64(data[i]-'0')
+		i++
+	}
+	if i < len(data) && (data[i] == '.' || data[i] == 'e' || data[i] == 'E') {
+		return 0, i, false
+	}
+	if i == start {
+		return 0, i, false
+	}
+	if neg {
+		return -int64(v), i, true
+	}
+	return int64(v), i, true
+}
+
+func parseWSJSONBool(data []byte, i int) (bool, int, bool) {
+	if i+4 <= len(data) && data[i] == 't' && data[i+1] == 'r' && data[i+2] == 'u' && data[i+3] == 'e' {
+		return true, i + 4, true
+	}
+	if i+5 <= len(data) && data[i] == 'f' && data[i+1] == 'a' && data[i+2] == 'l' && data[i+3] == 's' && data[i+4] == 'e' {
+		return false, i + 5, true
+	}
+	return false, i, false
+}
+
+func parseWSJSONSimpleString(data []byte, i int) ([]byte, int, bool) {
+	if i >= len(data) || data[i] != '"' {
+		return nil, i, false
+	}
+	valStart := i + 1
+	q := bytes.IndexByte(data[valStart:], '"')
+	if q < 0 {
+		return nil, i, false
+	}
+	val := data[valStart : valStart+q]
+	if bytes.IndexByte(val, '\\') >= 0 {
+		return nil, i, false
+	}
+	for _, c := range val {
+		if c < 0x20 {
+			return nil, i, false
+		}
+	}
+	return val, valStart + q + 1, true
+}
+
+func unmarshalWSPingPayload(data []byte) (WSPingPayload, error) {
+	i := skipWSJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var dst WSPingPayload
+		return dst, json.Unmarshal(data, &dst)
+	}
+	i = skipWSJSONSpace(data, i+1)
+	var out WSPingPayload
+	if i < len(data) && data[i] == '}' {
+		if skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst WSPingPayload
+		return dst, json.Unmarshal(data, &dst)
+	}
+	for {
+		key, nextI, ok := parseWSJSONSimpleString(data, i)
+		if !ok {
+			var dst WSPingPayload
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, nextI)
+		if i >= len(data) || data[i] != ':' {
+			var dst WSPingPayload
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, i+1)
+		switch string(key) {
+		case "ts":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Timestamp, i = v, ni
+		case "priorityTier":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.PriorityTier, i = string(val), ni
+		case "priorityWeight":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.PriorityWeight, i = int(v), ni
+		case "activeTaskCount":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			iv := int(v)
+			out.ActiveTaskCount, i = &iv, ni
+		case "onBattery":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.OnBattery, i = &b, ni
+		case "harnessesProbed":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.HarnessesProbed, i = &b, ni
+		case "embeddingWarm":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.EmbeddingWarm, i = &b, ni
+		case "harnesses", "embeddingModels":
+			var dst WSPingPayload
+			return dst, json.Unmarshal(data, &dst)
+		default:
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			i = end
+		}
+		i = skipWSJSONSpace(data, i)
+		if i >= len(data) {
+			var dst WSPingPayload
+			return dst, json.Unmarshal(data, &dst)
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst WSPingPayload
+		return dst, json.Unmarshal(data, &dst)
+	}
+}
+
+func unmarshalRPCResult(data []byte) (Result, error) {
+	i := skipWSJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var dst Result
+		return dst, json.Unmarshal(data, &dst)
+	}
+	i = skipWSJSONSpace(data, i+1)
+	var out Result
+	if i < len(data) && data[i] == '}' {
+		if skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst Result
+		return dst, json.Unmarshal(data, &dst)
+	}
+	for {
+		key, nextI, ok := parseWSJSONSimpleString(data, i)
+		if !ok {
+			var dst Result
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, nextI)
+		if i >= len(data) || data[i] != ':' {
+			var dst Result
+			return dst, json.Unmarshal(data, &dst)
+		}
+		i = skipWSJSONSpace(data, i+1)
+		switch string(key) {
+		case "callId":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.CallID, i = string(val), ni
+		case "nodeId":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.NodeID, i = string(val), ni
+		case "ok":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.OK, i = b, ni
+		case "output":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Output, i = string(val), ni
+		case "dataBase64":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.DataBase64, i = string(val), ni
+		case "mimeType":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.MimeType, i = string(val), ni
+		case "exitCode":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.ExitCode, i = int(v), ni
+		case "error":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.Error, i = string(val), ni
+		case "savedPath":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.SavedPath, i = string(val), ni
+		default:
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			i = end
+		}
+		i = skipWSJSONSpace(data, i)
+		if i >= len(data) {
+			var dst Result
+			return dst, json.Unmarshal(data, &dst)
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var dst Result
+		return dst, json.Unmarshal(data, &dst)
 	}
 }
 
@@ -1185,19 +1570,18 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 				}
 			}
 		case FramePing:
-			var p WSPingPayload
-			if json.Unmarshal(frame.Payload, &p) == nil {
+			if p, err := unmarshalWSPingPayload(frame.Payload); err == nil {
 				zzIf(r.applyWSHeartbeat(nodeID, wsc, p, false), func() { r.notify() })
+				_ = wsc.writeFrame(connCtx, FramePong, WSPingPayload{Timestamp: p.Timestamp})
+			} else {
+				_ = wsc.writeFrame(connCtx, FramePong, WSPingPayload{})
 			}
-			_ = wsc.writeFrame(connCtx, FramePong, WSPingPayload{Timestamp: p.Timestamp})
 		case FramePong:
-			var p WSPingPayload
-			if json.Unmarshal(frame.Payload, &p) == nil {
+			if p, err := unmarshalWSPingPayload(frame.Payload); err == nil {
 				zzIf(r.applyWSHeartbeat(nodeID, wsc, p, true), func() { r.notify() })
 			}
 		case FrameRPCResult:
-			var res Result
-			if json.Unmarshal(frame.Payload, &res) == nil {
+			if res, err := unmarshalRPCResult(frame.Payload); err == nil {
 				res.NodeID = nodeID
 				r.DeliverFromNode(nodeID, res)
 			}

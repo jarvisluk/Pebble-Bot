@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -115,6 +116,468 @@ type mcpToolCallResult struct {
 
 var mcpRespBufPool = sync.Pool{New: func() any { return bytes.NewBuffer(make([]byte, 0, 512)) }}
 
+const mcpHexDigits = "0123456789abcdef"
+
+func writeMCPJSONString(buf *bytes.Buffer, s string) {
+	buf.WriteByte('"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < 0x80 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			i++
+			continue
+		}
+		if c >= 0x80 {
+			if c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && (s[i+2] == 0xa8 || s[i+2] == 0xa9) {
+				if start < i {
+					buf.WriteString(s[start:i])
+				}
+				if s[i+2] == 0xa8 {
+					buf.WriteString(`\u2028`)
+				} else {
+					buf.WriteString(`\u2029`)
+				}
+				i += 3
+				start = i
+				continue
+			}
+			i++
+			continue
+		}
+		if start < i {
+			buf.WriteString(s[start:i])
+		}
+		switch c {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			var esc [6]byte
+			esc[0], esc[1], esc[2], esc[3] = '\\', 'u', '0', '0'
+			esc[4], esc[5] = mcpHexDigits[c>>4], mcpHexDigits[c&0x0f]
+			buf.Write(esc[:])
+		}
+		i++
+		start = i
+	}
+	if start < len(s) {
+		buf.WriteString(s[start:])
+	}
+	buf.WriteByte('"')
+}
+
+func skipMCPJSONSpace(data []byte, i int) int {
+	for i < len(data) {
+		c := data[i]
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			break
+		}
+		i++
+	}
+	return i
+}
+
+// scanMCPJSONStringEnd scans from just after the opening '"' to the index
+// immediately after the closing '"', using SIMD bytes.IndexByte for runs
+// without escapes.
+func scanMCPJSONStringEnd(data []byte, i int) (int, bool) {
+	for i < len(data) {
+		q := bytes.IndexByte(data[i:], '"')
+		if q < 0 {
+			return 0, false
+		}
+		seg := data[i : i+q]
+		if bs := bytes.IndexByte(seg, '\\'); bs < 0 {
+			for _, c := range seg {
+				if c < 0x20 {
+					return 0, false
+				}
+			}
+			return i + q + 1, true
+		} else {
+			for _, c := range seg[:bs] {
+				if c < 0x20 {
+					return 0, false
+				}
+			}
+			i += bs + 2
+			if i > len(data) {
+				return 0, false
+			}
+		}
+	}
+	return 0, false
+}
+
+func scanMCPJSONValue(data []byte, i int) (int, bool) {
+	if i >= len(data) {
+		return 0, false
+	}
+	switch data[i] {
+	case '"':
+		return scanMCPJSONStringEnd(data, i+1)
+	case '{', '[':
+		depth := 0
+		for i < len(data) {
+			switch data[i] {
+			case '"':
+				end, ok := scanMCPJSONStringEnd(data, i+1)
+				if !ok {
+					return 0, false
+				}
+				i = end
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	default:
+		start := i
+		for i < len(data) {
+			c := data[i]
+			if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				break
+			}
+			i++
+		}
+		return i, i > start
+	}
+}
+
+func internMCPMethod(b []byte) string {
+	switch string(b) {
+	case "tools/call":
+		return "tools/call"
+	case "tools/list":
+		return "tools/list"
+	case "ping":
+		return "ping"
+	case "initialize":
+		return "initialize"
+	case "notifications/initialized":
+		return "notifications/initialized"
+	case "notifications/cancelled":
+		return "notifications/cancelled"
+	default:
+		return string(b)
+	}
+}
+
+func unmarshalRPCRequest(data []byte) (rpcRequest, error) {
+	i := skipMCPJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var req rpcRequest
+		return req, json.Unmarshal(data, &req)
+	}
+	i = skipMCPJSONSpace(data, i+1)
+	var out rpcRequest
+	if i < len(data) && data[i] == '}' {
+		if skipMCPJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var req rpcRequest
+		return req, json.Unmarshal(data, &req)
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			var req rpcRequest
+			return req, json.Unmarshal(data, &req)
+		}
+		keyStart := i + 1
+		q := bytes.IndexByte(data[keyStart:], '"')
+		if q < 0 {
+			var req rpcRequest
+			return req, json.Unmarshal(data, &req)
+		}
+		key := data[keyStart : keyStart+q]
+		for _, c := range key {
+			if c == '\\' || c < 0x20 {
+				var req rpcRequest
+				return req, json.Unmarshal(data, &req)
+			}
+		}
+		i = skipMCPJSONSpace(data, keyStart+q+1)
+		if i >= len(data) || data[i] != ':' {
+			var req rpcRequest
+			return req, json.Unmarshal(data, &req)
+		}
+		i = skipMCPJSONSpace(data, i+1)
+		switch string(key) {
+		case "jsonrpc":
+			if i >= len(data) || data[i] != '"' {
+				var req rpcRequest
+				return req, json.Unmarshal(data, &req)
+			}
+			valStart := i + 1
+			vq := bytes.IndexByte(data[valStart:], '"')
+			if vq < 0 {
+				var req rpcRequest
+				return req, json.Unmarshal(data, &req)
+			}
+			val := data[valStart : valStart+vq]
+			for _, c := range val {
+				if c == '\\' || c < 0x20 {
+					var req rpcRequest
+					return req, json.Unmarshal(data, &req)
+				}
+			}
+			if len(val) == 3 && val[0] == '2' && val[1] == '.' && val[2] == '0' {
+				out.JSONRPC = "2.0"
+			} else {
+				out.JSONRPC = string(val)
+			}
+			i = valStart + vq + 1
+		case "method":
+			if i >= len(data) || data[i] != '"' {
+				var req rpcRequest
+				return req, json.Unmarshal(data, &req)
+			}
+			valStart := i + 1
+			vq := bytes.IndexByte(data[valStart:], '"')
+			if vq < 0 {
+				var req rpcRequest
+				return req, json.Unmarshal(data, &req)
+			}
+			val := data[valStart : valStart+vq]
+			for _, c := range val {
+				if c == '\\' || c < 0x20 {
+					var req rpcRequest
+					return req, json.Unmarshal(data, &req)
+				}
+			}
+			out.Method = internMCPMethod(val)
+			i = valStart + vq + 1
+		case "id":
+			valStart := i
+			end, ok := scanMCPJSONValue(data, i)
+			if !ok {
+				var req rpcRequest
+				return req, json.Unmarshal(data, &req)
+			}
+			out.ID = data[valStart:end]
+			i = end
+		case "params":
+			valStart := i
+			end, ok := scanMCPJSONValue(data, i)
+			if !ok {
+				var req rpcRequest
+				return req, json.Unmarshal(data, &req)
+			}
+			out.Params = data[valStart:end]
+			i = end
+		default:
+			end, ok := scanMCPJSONValue(data, i)
+			if !ok {
+				var req rpcRequest
+				return req, json.Unmarshal(data, &req)
+			}
+			i = end
+		}
+		i = skipMCPJSONSpace(data, i)
+		if i >= len(data) {
+			var req rpcRequest
+			return req, json.Unmarshal(data, &req)
+		}
+		if data[i] == ',' {
+			i = skipMCPJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipMCPJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var req rpcRequest
+		return req, json.Unmarshal(data, &req)
+	}
+}
+
+type mcpToolCallParams struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+func unmarshalToolCallParams(data []byte) (mcpToolCallParams, error) {
+	i := skipMCPJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var p mcpToolCallParams
+		return p, json.Unmarshal(data, &p)
+	}
+	i = skipMCPJSONSpace(data, i+1)
+	var out mcpToolCallParams
+	if i < len(data) && data[i] == '}' {
+		if skipMCPJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var p mcpToolCallParams
+		return p, json.Unmarshal(data, &p)
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			var p mcpToolCallParams
+			return p, json.Unmarshal(data, &p)
+		}
+		keyStart := i + 1
+		q := bytes.IndexByte(data[keyStart:], '"')
+		if q < 0 {
+			var p mcpToolCallParams
+			return p, json.Unmarshal(data, &p)
+		}
+		key := data[keyStart : keyStart+q]
+		for _, c := range key {
+			if c == '\\' || c < 0x20 {
+				var p mcpToolCallParams
+				return p, json.Unmarshal(data, &p)
+			}
+		}
+		i = skipMCPJSONSpace(data, keyStart+q+1)
+		if i >= len(data) || data[i] != ':' {
+			var p mcpToolCallParams
+			return p, json.Unmarshal(data, &p)
+		}
+		i = skipMCPJSONSpace(data, i+1)
+		switch string(key) {
+		case "name":
+			if i >= len(data) || data[i] != '"' {
+				var p mcpToolCallParams
+				return p, json.Unmarshal(data, &p)
+			}
+			valStart := i + 1
+			vq := bytes.IndexByte(data[valStart:], '"')
+			if vq < 0 {
+				var p mcpToolCallParams
+				return p, json.Unmarshal(data, &p)
+			}
+			val := data[valStart : valStart+vq]
+			for _, c := range val {
+				if c == '\\' || c < 0x20 {
+					var p mcpToolCallParams
+					return p, json.Unmarshal(data, &p)
+				}
+			}
+			out.Name = string(val)
+			i = valStart + vq + 1
+		case "arguments":
+			valStart := i
+			end, ok := scanMCPJSONValue(data, i)
+			if !ok {
+				var p mcpToolCallParams
+				return p, json.Unmarshal(data, &p)
+			}
+			out.Arguments = data[valStart:end]
+			i = end
+		default:
+			end, ok := scanMCPJSONValue(data, i)
+			if !ok {
+				var p mcpToolCallParams
+				return p, json.Unmarshal(data, &p)
+			}
+			i = end
+		}
+		i = skipMCPJSONSpace(data, i)
+		if i >= len(data) {
+			var p mcpToolCallParams
+			return p, json.Unmarshal(data, &p)
+		}
+		if data[i] == ',' {
+			i = skipMCPJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipMCPJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var p mcpToolCallParams
+		return p, json.Unmarshal(data, &p)
+	}
+}
+
+func encodeRPCResponseToBuf(buf *bytes.Buffer, resp rpcResponse) error {
+	if resp.Error == nil {
+		switch res := resp.Result.(type) {
+		case json.RawMessage:
+			if len(res) > 0 {
+				buf.Grow(len(res) + len(resp.ID) + 40)
+				buf.WriteString(`{"jsonrpc":"2.0"`)
+				if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
+					buf.WriteString(`,"id":`)
+					buf.Write(id)
+				}
+				buf.WriteString(`,"result":`)
+				buf.Write(res)
+				buf.WriteString("}\n")
+				return nil
+			}
+		case mcpEmptyObject:
+			buf.WriteString(`{"jsonrpc":"2.0"`)
+			if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
+				buf.WriteString(`,"id":`)
+				buf.Write(id)
+			}
+			buf.WriteString(",\"result\":{}}\n")
+			return nil
+		case mcpToolCallResult:
+			c := res.Content[0]
+			buf.Grow(len(resp.ID) + len(c.Type) + len(c.Text) + 88)
+			buf.WriteString(`{"jsonrpc":"2.0"`)
+			if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
+				buf.WriteString(`,"id":`)
+				buf.Write(id)
+			}
+			buf.WriteString(`,"result":{"content":[{"type":`)
+			writeMCPJSONString(buf, c.Type)
+			buf.WriteString(`,"text":`)
+			writeMCPJSONString(buf, c.Text)
+			if res.IsError {
+				buf.WriteString("}],\"isError\":true}}\n")
+			} else {
+				buf.WriteString("}],\"isError\":false}}\n")
+			}
+			return nil
+		case mcpInitializeResult:
+			buf.Grow(len(resp.ID) + len(res.ProtocolVersion) + len(res.ServerInfo.Name) + len(res.ServerInfo.Version) + 128)
+			buf.WriteString(`{"jsonrpc":"2.0"`)
+			if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
+				buf.WriteString(`,"id":`)
+				buf.Write(id)
+			}
+			buf.WriteString(`,"result":{"protocolVersion":`)
+			writeMCPJSONString(buf, res.ProtocolVersion)
+			buf.WriteString(`,"capabilities":{"tools":{}},"serverInfo":{"name":`)
+			writeMCPJSONString(buf, res.ServerInfo.Name)
+			buf.WriteString(`,"version":`)
+			writeMCPJSONString(buf, res.ServerInfo.Version)
+			buf.WriteString("}}}\n")
+			return nil
+		}
+		return json.NewEncoder(buf).Encode(resp)
+	}
+	var numBuf [24]byte
+	buf.Grow(len(resp.ID) + len(resp.Error.Message) + 72)
+	buf.WriteString(`{"jsonrpc":"2.0"`)
+	if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
+		buf.WriteString(`,"id":`)
+		buf.Write(id)
+	}
+	buf.WriteString(`,"error":{"code":`)
+	buf.Write(strconv.AppendInt(numBuf[:0], int64(resp.Error.Code), 10))
+	buf.WriteString(`,"message":`)
+	writeMCPJSONString(buf, resp.Error.Message)
+	buf.WriteString("}}\n")
+	return nil
+}
+
 func readRPCFrame(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	zzSet(maxBytes <= 0, &maxBytes, defaultMaxRPCFrameBytes)
 	var buf []byte
@@ -124,6 +587,20 @@ func readRPCFrame(br *bufio.Reader, maxBytes int) ([]byte, error) {
 		part := chunk
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			part = bytes.TrimRight(chunk, "\r\n")
+			if buf == nil && !overflow && (err == nil || errors.Is(err, io.EOF)) {
+				if len(part) > maxBytes {
+					return nil, errRPCFrameTooLarge
+				}
+				if len(part) == 0 {
+					if errors.Is(err, io.EOF) {
+						return nil, io.EOF
+					}
+					return nil, nil
+				}
+				out := make([]byte, len(part))
+				copy(out, part)
+				return out, nil
+			}
 		}
 		if !overflow {
 			if len(buf)+len(part) > maxBytes {
@@ -233,31 +710,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	writeResp := func(resp rpcResponse) error {
 		buf := mcpRespBufPool.Get().(*bytes.Buffer)
 		buf.Reset()
-		var err error
-		if resp.Error == nil {
-			if rawRes, ok := resp.Result.(json.RawMessage); ok && len(rawRes) > 0 {
-				buf.Grow(len(rawRes) + len(resp.ID) + 40)
-				buf.WriteString(`{"jsonrpc":"2.0"`)
-				if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
-					buf.WriteString(`,"id":`)
-					buf.Write(id)
-				}
-				buf.WriteString(`,"result":`)
-				buf.Write(rawRes)
-				buf.WriteString("}\n")
-			} else if _, ok := resp.Result.(mcpEmptyObject); ok {
-				buf.WriteString(`{"jsonrpc":"2.0"`)
-				if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
-					buf.WriteString(`,"id":`)
-					buf.Write(id)
-				}
-				buf.WriteString(",\"result\":{}}\n")
-			} else {
-				err = json.NewEncoder(buf).Encode(resp)
-			}
-		} else {
-			err = json.NewEncoder(buf).Encode(resp)
-		}
+		err := encodeRPCResponseToBuf(buf, resp)
 		if err == nil {
 			writeMu.Lock()
 			_, err = w.Write(buf.Bytes())
@@ -368,8 +821,8 @@ readLoop:
 		if len(trimmed) == 0 {
 			continue
 		}
-		var req rpcRequest
-		if err := json.Unmarshal(trimmed, &req); err != nil {
+		req, err := unmarshalRPCRequest(trimmed)
+		if err != nil {
 			if encErr := writeResp(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32700, Message: "parse error"}}); encErr != nil {
 				recordWriteErr(encErr)
 				break
@@ -440,11 +893,8 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) (resp rpcResponse) 
 	case "tools/list":
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: s.visibleToolsJSONAny(ctx)}
 	case "tools/call":
-		var params struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
+		params, err := unmarshalToolCallParams(req.Params)
+		if err != nil {
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid tools/call params"}}
 		}
 		text, isErr := s.callTool(ctx, params.Name, params.Arguments)
