@@ -179,7 +179,9 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     var onSelectHarnessModel: ((String, String) -> Void)? = nil
     @ViewBuilder var headerOptions: () -> HeaderOptions
 
-    @State private var initialized = false
+    @State private var seededSignature = ""
+    @State private var userTouchedDraft = false
+    @State private var didAutoScroll = false
     @State private var draftHarness = ""
     @State private var draftModel = ""
     @State private var expandedHarnesses: Set<String> = []
@@ -193,6 +195,12 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     private var trimmedQuery: String { searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var lowerQuery: String { trimmedQuery.lowercased() }
     private var separatorColor: Color { Color.primary.opacity(p.dark ? 0.11 : 0.08) }
+    private var seedSignature: String {
+        let cleanInit = initialHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstHarness = harnesses.first?.id ?? ""
+        return "\(cleanInit)|\(cleanModel)|\(firstHarness)"
+    }
 
     private var orderedHarnesses: [HarnessInfo] {
         var list: [HarnessInfo] = []
@@ -212,24 +220,16 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     }
 
     private var activeThinkingMatch: (group: GroupedModel, variant: ModelVariant)? {
-        let target: String
-        if !draftModel.isEmpty {
-            target = draftModel
-        } else if unifiedHarnessMode && !draftHarness.isEmpty && allowDefault {
-            target = resolveHarnessDefaultModel(draftHarness, settings: hub.settings)
-        } else if allowDefault {
-            target = defaultModelRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            return nil
-        }
-        guard !target.isEmpty else { return nil }
-        if !draftHarness.isEmpty {
-            if let match = hub.cachedModelCatalogIndex(for: draftHarness).match(target), match.group.hasVariants { return match }
-        }
-        for h in orderedHarnesses where h.id != draftHarness {
-            if let match = hub.cachedModelCatalogIndex(for: h.id).match(target), match.group.hasVariants { return match }
-        }
-        return nil
+        resolveActiveThinkingMatch(
+            draftHarness: draftHarness,
+            draftModel: draftModel,
+            orderedHarnesses: orderedHarnesses,
+            allowDefault: allowDefault,
+            unifiedHarnessMode: unifiedHarnessMode,
+            defaultModelRaw: defaultModelRaw,
+            settings: hub.settings,
+            catalogIndexFor: { hub.cachedModelCatalogIndex(for: $0) }
+        )
     }
 
     private func thinkingLevelLabel(_ level: String) -> String {
@@ -254,6 +254,9 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         .hubClearInitialFocus()
         .frame(minWidth: compact ? nil : 340, idealWidth: compact ? nil : 370, minHeight: compact ? nil : 420, idealHeight: compact ? nil : 500)
         .onAppear { seedDraftIfNeeded() }
+        .onChange(of: seedSignature) { _, _ in
+            if !userTouchedDraft { seedDraftIfNeeded() }
+        }
         .task(id: "\(initialHarness)|\(harnesses.map(\.id).joined(separator: ","))") { await initializeAsync() }
         .sensoryFeedback(.selection, trigger: selectionFeedback)
     }
@@ -300,8 +303,8 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         let preferredLevel = thinkingMatch?.variant.level ?? (preferredThinkingLevel.isEmpty ? nil : preferredThinkingLevel)
         let combinedErr = externalError.isEmpty ? err : externalError
         let hasCustomHeader = HeaderOptions.self != EmptyView.self
-        let inAnyCatalog = !draftModel.isEmpty && list.contains { hub.cachedModelCatalogIndex(for: $0.id).match(draftModel) != nil }
-        let matchesAnyExactCatalog = !lowerQuery.isEmpty && list.contains { hub.cachedModelCatalogIndex(for: $0.id).matchesExact(lowerQuery) }
+        let inAnyCatalog = !unifiedHarnessMode && !draftModel.isEmpty && list.contains { hub.cachedModelCatalogIndex(for: $0.id).match(draftModel) != nil }
+        let matchesAnyExactCatalog = !unifiedHarnessMode && !lowerQuery.isEmpty && list.contains { hub.cachedModelCatalogIndex(for: $0.id).matchesExact(lowerQuery) }
         let items = buildFlatItems(
             list: list,
             hasOptionsSection: thinkingMatch != nil || hasCustomHeader,
@@ -309,14 +312,37 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
             inAnyCatalog: inAnyCatalog,
             matchesAnyExactCatalog: matchesAnyExactCatalog
         )
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(items) { item in
-                    flatItemView(item, thinkingMatch: thinkingMatch, hasCustomHeader: hasCustomHeader, preferredLevel: preferredLevel)
-                }
+        let selectedScrollTargetId: String? = {
+            guard !draftModel.isEmpty, !draftHarness.isEmpty else { return nil }
+            let isHarnessVisible = list.count == 1 || expandedHarnesses.contains(draftHarness)
+            guard isHarnessVisible else { return nil }
+            let idx = hub.cachedModelCatalogIndex(for: draftHarness)
+            if let gid = idx.selectedGroupId(for: draftModel) {
+                return "row:\(draftHarness):\(gid)"
             }
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+            return "saved:\(draftHarness):\(draftModel)"
+        }()
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { item in
+                        flatItemView(item, thinkingMatch: thinkingMatch, hasCustomHeader: hasCustomHeader, preferredLevel: preferredLevel)
+                            .id(item.id)
+                    }
+                }
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .onChange(of: selectedScrollTargetId) { _, targetId in
+                guard !didAutoScroll, let targetId else { return }
+                didAutoScroll = true
+                proxy.scrollTo(targetId, anchor: .center)
+            }
+            .onAppear {
+                guard !didAutoScroll, let targetId = selectedScrollTargetId else { return }
+                didAutoScroll = true
+                proxy.scrollTo(targetId, anchor: .center)
+            }
         }
         .scrollDismissesKeyboard(.interactively)
         .hubKeyboardDoneToolbar()
@@ -360,14 +386,30 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
                 matchesAnyExactCatalog: matchesAnyExactCatalog
             )
         } else {
+            let hasQuery = !lowerQuery.isEmpty
             for (idx, harness) in list.enumerated() {
                 let isFirst = idx == 0
                 let isLast = idx == list.count - 1
                 let index = hub.cachedModelCatalogIndex(for: harness.id)
-                let filtered = filteredCatalogRows(from: index.rows)
                 let isLoading = loadingHarnesses.contains(harness.id)
-                let autoExpandForSearch = !trimmedQuery.isEmpty && !filtered.isEmpty
-                let isExpanded = expandedHarnesses.contains(harness.id) || autoExpandForSearch
+                let manuallyExpanded = expandedHarnesses.contains(harness.id)
+                let filtered: [ModelCatalogRow]?
+                let isExpanded: Bool
+                if hasQuery {
+                    if manuallyExpanded {
+                        filtered = index.filterRows(lowerQuery: lowerQuery)
+                        isExpanded = true
+                    } else if index.hasAnyMatch(lowerQuery: lowerQuery) {
+                        filtered = index.filterRows(lowerQuery: lowerQuery)
+                        isExpanded = true
+                    } else {
+                        filtered = nil
+                        isExpanded = false
+                    }
+                } else {
+                    filtered = manuallyExpanded ? index.rows : nil
+                    isExpanded = manuallyExpanded
+                }
                 let isSelectedHarness = unifiedHarnessMode ? (draftHarness == harness.id) : (!draftModel.isEmpty && draftHarness == harness.id)
                 let headerCorners: ModelCardRowCorners = {
                     if isFirst && isLast && !isExpanded { return .single }
@@ -448,7 +490,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     ) {
         let rows = index.rows
         let names = hub.modelNames[harness.id]
-        let filtered = preFilteredRows ?? filteredCatalogRows(from: rows)
+        let filtered = preFilteredRows ?? index.filterRows(lowerQuery: lowerQuery)
         let isLoading = loadingHarnesses.contains(harness.id)
         let perHarnessDef = unifiedHarnessMode
             ? resolveHarnessDefaultModel(harness.id, settings: hub.settings)
@@ -554,6 +596,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
                                 selection: Binding(
                                     get: { match.variant.modelId },
                                     set: { next in
+                                        userTouchedDraft = true
                                         draftModel = next
                                         onDraftChange?(draftHarness, next)
                                     }
@@ -794,6 +837,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     }
 
     private func selectDraft(harnessId: String, model: String) {
+        userTouchedDraft = true
         selectionFeedback += 1
         draftHarness = harnessId
         draftModel = model
@@ -817,26 +861,31 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     }
 
     private func seedDraftIfNeeded() {
-        guard !initialized else { return }
-        initialized = true
-        let cleanModel = currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !userTouchedDraft else { return }
+        let sig = seedSignature
+        guard seededSignature != sig else { return }
+        seededSignature = sig
         let list = orderedHarnesses
-        let cleanInit = initialHarness.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetHarness: String
-        if allowFollowParent && cleanInit.isEmpty && cleanModel.isEmpty {
-            targetHarness = ""
-        } else if !cleanInit.isEmpty {
-            targetHarness = cleanInit
-        } else {
-            let resolved = hub.cachedResolveCatalogForModel(cleanModel, harness: list.count == 1 ? list.first?.id : nil, harnesses: list)
-            targetHarness = resolved.matchedHarnessId ?? (list.first?.id ?? "")
-        }
-        draftModel = cleanModel
-        draftHarness = targetHarness
-        expandedHarnesses = targetHarness.isEmpty ? [] : [targetHarness]
+        let seeded = resolveModelPickerSeed(
+            initialHarness: initialHarness,
+            currentModel: currentModel,
+            orderedHarnesses: list,
+            allowFollowParent: allowFollowParent,
+            resolveCatalog: { rawModel, h, harnesses in
+                hub.cachedResolveCatalogForModel(rawModel, harness: h, harnesses: harnesses).matchedHarnessId
+            }
+        )
+        let prevHarness = draftHarness
+        let prevModel = draftModel
+        draftModel = seeded.model
+        draftHarness = seeded.harness
+        expandedHarnesses = seeded.harness.isEmpty ? [] : [seeded.harness]
+        didAutoScroll = false
         searchQuery = ""
         err = ""
-        onDraftChange?(draftHarness, draftModel)
+        if prevHarness != seeded.harness || prevModel != seeded.model {
+            onDraftChange?(seeded.harness, seeded.model)
+        }
     }
 
     private func initializeAsync() async {

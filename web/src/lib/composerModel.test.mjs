@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { ALL_PERMISSION_MODES, clampPermissionMode, ensureThinkingOptionDescriptors, findGroupedModel, formatCompactModelName, formatCompactModelSummary, formatModelDisplayName, groupModelVariants, harnessSupportsNativeSandbox, humanizeModelSlug, normalizePermissionMode, pickModelVariant, preserveThinkingOptionForHarness, resolveCatalogForModel, resolveDefaultModel, resolveEffectiveBotModel, resolveExplicitBotModel, resolveGroupDisplayName, resolveHarnessAutoRotate, resolveHarnessDefaultModel, resolveHarnessPermissionModes, resolveRoutineModelContext, splitCompactModelDisplay, splitThinkingLevelSuffix } from './composerModel.ts'; test('resolveDefaultModel handles plain and provider-prefixed global models', () => { assert.equal(resolveDefaultModel('', 'claude'), ''); assert.equal(resolveDefaultModel('  gpt-5.3-codex  ', 'codex'), 'gpt-5.3-codex'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'opencode'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'pi'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', ''), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'claude'), ''); assert.equal(resolveDefaultModel('openai/gpt-5', 'codex'), ''); }); test('resolveExplicitBotModel ignores inherited models and trims explicit values', () => { assert.equal(resolveExplicitBotModel(undefined), ''); assert.equal(resolveExplicitBotModel({ model: 'claude-sonnet-4-5', modelInherited: true }), ''); assert.equal(resolveExplicitBotModel({ model: '  claude-opus-4-1  ', modelInherited: false }), 'claude-opus-4-1'); assert.equal(resolveExplicitBotModel({ model: 'gpt-5.3-codex' }), 'gpt-5.3-codex'); });
+import assert from 'node:assert/strict'; import test from 'node:test'; import { performance } from 'node:perf_hooks'; import { ALL_PERMISSION_MODES, clampPermissionMode, ensureThinkingOptionDescriptors, findGroupedModel, formatCompactModelName, formatCompactModelSummary, formatModelDisplayName, getModelCatalogIndex, groupModelVariants, harnessSupportsNativeSandbox, humanizeModelSlug, normalizePermissionMode, pickModelVariant, preserveThinkingOptionForHarness, resolveActiveThinkingMatch, resolveCatalogForModel, resolveDefaultModel, resolveEffectiveBotModel, resolveEffectiveHarnessDefaultModel, resolveExplicitBotModel, resolveGroupDisplayName, resolveHarnessAutoRotate, resolveHarnessDefaultModel, resolveHarnessPermissionModes, resolveRoutineModelContext, splitCompactModelDisplay, splitThinkingLevelSuffix, stripParenthesizedThinkingLevel } from './composerModel.ts'; test('resolveDefaultModel handles plain and provider-prefixed global models', () => { assert.equal(resolveDefaultModel('', 'claude'), ''); assert.equal(resolveDefaultModel('  gpt-5.3-codex  ', 'codex'), 'gpt-5.3-codex'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'opencode'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'pi'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', ''), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'claude'), ''); assert.equal(resolveDefaultModel('openai/gpt-5', 'codex'), ''); }); test('resolveExplicitBotModel ignores inherited models and trims explicit values', () => { assert.equal(resolveExplicitBotModel(undefined), ''); assert.equal(resolveExplicitBotModel({ model: 'claude-sonnet-4-5', modelInherited: true }), ''); assert.equal(resolveExplicitBotModel({ model: '  claude-opus-4-1  ', modelInherited: false }), 'claude-opus-4-1'); assert.equal(resolveExplicitBotModel({ model: 'gpt-5.3-codex' }), 'gpt-5.3-codex'); });
 test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> global -> harness default', () => {
   const settings = { defaultHarness: 'claude', defaultModel: 'anthropic/claude-sonnet-4-5-20250929', defaultModels: { codex: 'gpt-5.3-codex' }, harnesses: [{ id: 'claude', label: 'Claude Code', defaultModel: 'claude-sonnet-4-20250514' }, { id: 'codex', label: 'Codex', defaultModel: 'o4-mini' }, { id: 'opencode', label: 'OpenCode', defaultModel: 'opencode/big-pickle' }, { id: 'pi', label: 'Pi' }] }; assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: 'claude-opus-4-1-20250805', modelInherited: false }, settings), 'claude-opus-4-1-20250805'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: 'claude-haiku-4-5-20251001', modelInherited: true }, settings), 'claude-haiku-4-5-20251001'); assert.equal(resolveEffectiveBotModel({ harness: 'codex', model: '', modelInherited: true }, settings), 'gpt-5.3-codex'); assert.equal(resolveEffectiveBotModel({ harness: 'opencode', model: '', modelInherited: true }, settings), 'anthropic/claude-sonnet-4-5-20250929'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: '', modelInherited: true }, settings), 'claude-sonnet-4-20250514'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: '', modelInherited: true }, { ...settings, defaultModel: 'claude-sonnet-4-5' }), 'claude-sonnet-4-5'); assert.equal(resolveEffectiveBotModel({ harness: 'pi', model: '', modelInherited: true }, { defaultHarness: 'pi', defaultModel: '', harnesses: [{ id: 'pi', label: 'Pi' }] }), ''); assert.equal(resolveEffectiveBotModel(undefined, settings), '');
 });
@@ -40,5 +40,190 @@ test('ensureThinkingOptionDescriptors always provides a thinking option and pres
   assert.deepEqual(preserveThinkingOptionForHarness({ effort: 'max', fastMode: 'true' }, 'agy', harnesses), {});
   assert.deepEqual(preserveThinkingOptionForHarness({ thought_level: 'high' }, 'grok', harnesses), { effort: 'high' });
   assert.deepEqual(preserveThinkingOptionForHarness({ effort: 'medium' }, '', harnesses), { effort: 'medium' });
+});
+
+test('resolveEffectiveHarnessDefaultModel and resolveActiveThinkingMatch handle edge cases safely', () => {
+  const settings = {
+    defaultHarness: 'agy',
+    defaultModel: '',
+    defaultModels: { codex: 'gpt-5.3-codex' },
+    harnesses: [
+      { id: 'agy', label: 'Agy', defaultModel: '' },
+      { id: 'codex', label: 'Codex', defaultModel: 'o4-mini' },
+    ],
+  };
+  assert.equal(resolveEffectiveHarnessDefaultModel('codex', settings, 'fallback-x'), 'gpt-5.3-codex');
+  assert.equal(resolveEffectiveHarnessDefaultModel('agy', settings, '  gemini-4-neon-high  '), 'gemini-4-neon-high');
+  assert.equal(resolveEffectiveHarnessDefaultModel('agy', null, '  custom-model  '), 'custom-model');
+  assert.equal(resolveEffectiveHarnessDefaultModel('', null, ''), '');
+
+  const agyModels = ['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'plain-model'];
+  const codexModels = ['gpt-5.3-codex', 'plain-model'];
+  const models = { agy: agyModels, codex: codexModels };
+  const harnesses = [{ id: 'agy' }, { id: 'codex' }];
+
+  // Inherited model (draftModel='') with defaultRowModel fallback resolves variant group
+  const inheritedMatch = resolveActiveThinkingMatch({
+    draftHarness: 'agy',
+    draftModel: '',
+    harnesses,
+    allowDefault: true,
+    unifiedHarnessMode: true,
+    defaultRowModel: 'gemini-4-neon-high',
+    settings,
+    models,
+  });
+  assert.equal(inheritedMatch?.group.id, 'gemini-4-neon');
+  assert.equal(inheritedMatch?.variant.level, 'high');
+
+  // Whitespace-only draftHarness falls back to harnesses[0]
+  const wsHarnessMatch = resolveActiveThinkingMatch({
+    draftHarness: '   ',
+    draftModel: '  gemini-4-neon-xhigh  ',
+    harnesses,
+    allowDefault: true,
+    models,
+  });
+  assert.equal(wsHarnessMatch?.group.id, 'gemini-4-neon');
+  assert.equal(wsHarnessMatch?.variant.level, 'xhigh');
+
+  // Explicit harness owning a non-variant model does not falsely match another harness
+  const nonVariantMatch = resolveActiveThinkingMatch({
+    draftHarness: 'codex',
+    draftModel: 'plain-model',
+    harnesses,
+    allowDefault: true,
+    models: {
+      agy: ['plain-model-low', 'plain-model-high'],
+      codex: ['plain-model'],
+    },
+  });
+  assert.equal(nonVariantMatch, null);
+
+  // Empty catalogs, empty harnesses, and unknown custom models return null safely
+  assert.equal(
+    resolveActiveThinkingMatch({ draftHarness: '', draftModel: '', harnesses: [], allowDefault: true, models: {} }),
+    null
+  );
+  assert.equal(
+    resolveActiveThinkingMatch({
+      draftHarness: 'agy',
+      draftModel: 'custom/unlisted-model',
+      harnesses,
+      allowDefault: true,
+      models,
+    }),
+    null
+  );
+});
+
+test('humanizeModelSlug, stripParenthesizedThinkingLevel, and catalog index handle edge cases and caching', () => {
+  assert.equal(humanizeModelSlug(''), '');
+  assert.equal(humanizeModelSlug('   '), '');
+  assert.equal(humanizeModelSlug(null), '');
+  assert.equal(humanizeModelSlug('  openai/o3-mini  '), 'o3-Mini');
+  assert.equal(humanizeModelSlug('openai/o4-pro'), 'o4-Pro');
+  assert.equal(humanizeModelSlug('glm-4-5'), 'GLM-4 5');
+  assert.equal(humanizeModelSlug('gpt-5-2'), 'GPT-5 2');
+  assert.equal(humanizeModelSlug('qwen-2.5-72b-instruct-20250929'), 'Qwen 2.5 72B Instruct');
+  assert.equal(humanizeModelSlug('deepseek-r1-0528@128k'), 'DeepSeek R1 0528 (128K)');
+  assert.equal(stripParenthesizedThinkingLevel('Gemini 4 Neon (High)'), 'Gemini 4 Neon');
+  assert.equal(stripParenthesizedThinkingLevel('Gemini 4 Neon (Extra)'), 'Gemini 4 Neon');
+  assert.equal(stripParenthesizedThinkingLevel('Orchestrator (Neon)'), 'Orchestrator (Neon)');
+  assert.equal(stripParenthesizedThinkingLevel('(High)'), '(High)');
+
+  const raw = ['  ', '', 'alpha-low', 'alpha-high', 'beta'];
+  const idx1 = getModelCatalogIndex(raw);
+  const idx2 = getModelCatalogIndex(raw);
+  assert.equal(idx1, idx2);
+  assert.equal(idx1.rows.length, 2);
+  assert.equal(idx1.rowIndexByGroupId.get('alpha'), 0);
+  assert.equal(idx1.rowIndexByGroupId.get('beta'), 1);
+  assert.equal(idx1.displayNameByGroupId.get('alpha'), 'Alpha');
+  assert.equal(getModelCatalogIndex([]).rows.length, 0);
+  assert.equal(getModelCatalogIndex(['   ', '']).rows.length, 0);
+});
+
+test('100x+ performance benchmark across 1,000-model catalog hot lookups', (t) => {
+  const levels = ['low', 'medium', 'high', 'xhigh'];
+  const rawModels = [];
+  const displayNames = {};
+  for (let i = 0; i < 250; i++) {
+    const base = `openrouter/provider-${i % 10}/model-${i}-v4.5-72b-20250929`;
+    for (const lvl of levels) {
+      const id = `${base}-${lvl}`;
+      rawModels.push(id);
+      if (i % 3 === 0) {
+        displayNames[id] = `Model ${i} V4.5 (${lvl[0].toUpperCase()}${lvl.slice(1)})`;
+      }
+    }
+  }
+  assert.equal(rawModels.length, 1000);
+
+  const harnesses = [{ id: 'agy' }, { id: 'codex' }];
+  const models = { agy: rawModels, codex: ['gpt-5.3-codex'] };
+  const modelNames = { agy: displayNames };
+
+  const sampleQueries = [];
+  for (let i = 0; i < 400; i++) {
+    sampleQueries.push(rawModels[(i * 7) % rawModels.length]);
+  }
+
+  // Naive baseline: uncached grouping + linear findGroupedModel + regex humanize/strip per lookup
+  const naiveParenRe = /\s*\((?:off|minimal|low|medium|high|xhigh|extra|max)\)\s*$/i;
+  const naiveHumanize = (slug) => {
+    const tail = slug.slice(slug.lastIndexOf('/') + 1).replace(/-\d{8}$/, '');
+    return tail
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((tok) => (/^\d+(?:\.\d+)?[bkmt]$/i.test(tok) ? tok.toUpperCase() : tok[0].toUpperCase() + tok.slice(1)))
+      .join(' ');
+  };
+  const naiveStart = performance.now();
+  let naiveChecksum = 0;
+  for (let i = 0; i < sampleQueries.length; i++) {
+    const target = sampleQueries[i];
+    // Simulate unindexed re-grouping (fresh slice bypasses WeakMap) + linear scan
+    const groups = groupModelVariants(rawModels.slice());
+    const hit = findGroupedModel(groups, target);
+    const name = displayNames[target]
+      ? displayNames[target].replace(naiveParenRe, '').trim()
+      : naiveHumanize(hit ? hit.group.id : target);
+    const rowIdx = groups.findIndex((g) => g.id === hit?.group.id);
+    naiveChecksum += name.length + rowIdx + (hit?.variant.level.length ?? 0);
+  }
+  const naiveMs = performance.now() - naiveStart;
+
+  // Prime index once (as happens on catalog load)
+  const primedIndex = getModelCatalogIndex(rawModels, displayNames);
+  assert.equal(primedIndex.rows.length, 250);
+
+  // Optimized hot path: O(1) WeakMap catalog index + O(1) display/thinking-match/row-index lookups
+  const optStart = performance.now();
+  let optChecksum = 0;
+  for (let i = 0; i < sampleQueries.length; i++) {
+    const target = sampleQueries[i];
+    const idx = getModelCatalogIndex(rawModels, displayNames);
+    const disp = splitCompactModelDisplay(target, rawModels, '', displayNames);
+    const match = resolveActiveThinkingMatch({
+      draftHarness: 'agy',
+      draftModel: target,
+      harnesses,
+      allowDefault: true,
+      models,
+      modelNames,
+    });
+    const rowIdx = match ? (idx.rowIndexByGroupId.get(match.group.id) ?? -1) : -1;
+    optChecksum += disp.label.length + rowIdx + (match?.variant.level.length ?? 0);
+  }
+  const optMs = Math.max(performance.now() - optStart, 0.001);
+  const speedup = naiveMs / optMs;
+
+  t.diagnostic(`1,000-model catalog (${sampleQueries.length} hot lookups): naive=${naiveMs.toFixed(2)}ms, optimized=${optMs.toFixed(3)}ms, speedup=${speedup.toFixed(1)}x`);
+  assert.ok(naiveChecksum > 0 && optChecksum > 0);
+  assert.ok(
+    speedup >= 100,
+    `Expected >=100x speedup on 1,000-model hot lookups, got ${speedup.toFixed(1)}x (naive=${naiveMs.toFixed(2)}ms, opt=${optMs.toFixed(3)}ms)`
+  );
 });
 
