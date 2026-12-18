@@ -1,121 +1,58 @@
 package ai.pebble.android.ui.desktop
 import java.nio.ByteBuffer
 object DesktopV2Protocol {
-    const val VERSION: Int = 0x02; const val HEADER_SIZE: Int = 36; const val MSG_TYPE_CODEC_CONFIG: Int = 0x01; const val MSG_TYPE_VIDEO_FRAME: Int = 0x02; const val MSG_TYPE_STILL_JPEG: Int = 0x03; const val CODEC_H264: Int = 0x01; const val CODEC_HEVC: Int = 0x02; const val CODEC_JPEG: Int = 0x03; const val FLAG_KEY: Int = 0x01; const val FLAG_CONFIG_CHANGED: Int = 0x02; const val FLAG_DISCONTINUITY: Int = 0x04; const val FLAG_REMOTE_FALLBACK: Int = 0x08; const val FLAG_IDLE_HEARTBEAT: Int = 0x10; const val WS_CONNECT_TIMEOUT_MS: Long = 5_000L; const val FIRST_FRAME_WATCHDOG_MS: Long = 4_000L; const val PING_INTERVAL_MS: Long = 5_000L; const val PONG_TIMEOUT_MS: Long = 15_000L; val RECONNECT_BACKOFF_MS: LongArray = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L); const val RECONNECT_JITTER_FRACTION: Double = 0.20; const val STREAMING_RESET_BACKOFF_MS: Long = 10_000L; const val FRAME_POLL_TIMEOUT_MS: Long = 10_000L; const val FRAME_POLL_MAX_CONSEC_ERRORS: Int = 2
-    const val MAX_RECONNECTS_BEFORE_STEP_DOWN: Int = 3; const val MAX_TOTAL_RECONNECTS: Int = 5; const val MAX_CONSEC_DECODE_FAILS_STREAMING: Int = 3; const val ERR_SCREEN_RECORDING_DENIED = "screen_recording_denied"; const val ERR_ACCESSIBILITY_DENIED = "accessibility_denied"; const val ERR_CAPTURE_STALLED = "capture_stalled"; const val ERR_CAPTURE_INTERRUPTED = "capture_interrupted"; const val ERR_STREAM_TIMEOUT = "stream_timeout"; const val ERR_DECODER_FAILED = "decoder_failed"; const val ERR_TARGET_OFFLINE = "target_offline"; const val ERR_INPUT_DISABLED = "input_disabled"; const val ERR_INPUT_OVERLOADED = "input_overloaded"; const val ERR_TOO_MANY_VIEWERS = "too_many_viewers"; const val ERR_UNSUPPORTED_SLOT = "unsupported_slot"; const val ERR_PEER_VIEW_DISABLED = "peer_view_disabled"; const val ERR_PEER_CONTROL_DISABLED = "peer_control_disabled"; const val ERR_SELF_CONTROL_BLOCKED = "self_control_blocked"; const val ERR_CONTROL_HELD = "control_held"
-    private val ERROR_I18N_MAP: Map<String, String> = mapOf(ERR_SCREEN_RECORDING_DENIED to "deskScreenRecordingDenied", ERR_ACCESSIBILITY_DENIED to "deskAccessibilityDenied", ERR_CAPTURE_STALLED to "deskCaptureStalled", ERR_CAPTURE_INTERRUPTED to "deskCaptureInterrupted", ERR_STREAM_TIMEOUT to "deskStreamTimeout", ERR_DECODER_FAILED to "deskDecoderFailed", ERR_TARGET_OFFLINE to "deskTargetOffline", ERR_INPUT_DISABLED to "deskInputDisabled", ERR_INPUT_OVERLOADED to "deskInputOverloaded", ERR_TOO_MANY_VIEWERS to "deskTooManyViewers", ERR_UNSUPPORTED_SLOT to "deskUnsupportedSlot", ERR_PEER_VIEW_DISABLED to "deskPeerViewDisabled", ERR_PEER_CONTROL_DISABLED to "deskPeerControlDisabled", ERR_SELF_CONTROL_BLOCKED to "deskSelfControlBlocked", ERR_CONTROL_HELD to "deskControlHeld"); private val TERMINAL_SESSION_CODES: Set<String> = setOf(ERR_TARGET_OFFLINE, ERR_TOO_MANY_VIEWERS, ERR_UNSUPPORTED_SLOT, ERR_PEER_VIEW_DISABLED, ERR_SELF_CONTROL_BLOCKED)
-    fun errorI18nKey(code: String): String? = ERROR_I18N_MAP[code.trim().lowercase()]
-    fun isTerminalSessionError(code: String): Boolean = code.trim().lowercase() in TERMINAL_SESSION_CODES
+    const val VERSION: Int = DesktopV2WireCore.VERSION
+    const val HEADER_SIZE: Int = DesktopV2WireCore.HEADER_SIZE
+    const val MSG_TYPE_CODEC_CONFIG: Int = DesktopV2WireCore.MSG_TYPE_CODEC_CONFIG
+    const val MSG_TYPE_VIDEO_FRAME: Int = DesktopV2WireCore.MSG_TYPE_VIDEO_FRAME
+    const val MSG_TYPE_STILL_JPEG: Int = DesktopV2WireCore.MSG_TYPE_STILL_JPEG
+    const val CODEC_H264: Int = DesktopV2WireCore.CODEC_H264
+    const val CODEC_HEVC: Int = DesktopV2WireCore.CODEC_HEVC
+    const val CODEC_JPEG: Int = DesktopV2WireCore.CODEC_JPEG
+    const val FLAG_KEY: Int = DesktopV2WireCore.FLAG_KEY
+    const val FLAG_CONFIG_CHANGED: Int = DesktopV2WireCore.FLAG_CONFIG_CHANGED
+    const val FLAG_DISCONTINUITY: Int = DesktopV2WireCore.FLAG_DISCONTINUITY
+    const val FLAG_REMOTE_FALLBACK: Int = DesktopV2WireCore.FLAG_REMOTE_FALLBACK
+    const val FLAG_IDLE_HEARTBEAT: Int = DesktopV2WireCore.FLAG_IDLE_HEARTBEAT
+    const val WS_CONNECT_TIMEOUT_MS: Long = 5_000L; const val FIRST_FRAME_WATCHDOG_MS: Long = 4_000L; const val PING_INTERVAL_MS: Long = 5_000L; const val PONG_TIMEOUT_MS: Long = 15_000L; val RECONNECT_BACKOFF_MS: LongArray = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L); const val RECONNECT_JITTER_FRACTION: Double = 0.20; const val STREAMING_RESET_BACKOFF_MS: Long = 10_000L; const val FRAME_POLL_TIMEOUT_MS: Long = 10_000L; const val FRAME_POLL_MAX_CONSEC_ERRORS: Int = 2
+    const val MAX_RECONNECTS_BEFORE_STEP_DOWN: Int = 3; const val MAX_TOTAL_RECONNECTS: Int = 5; const val MAX_CONSEC_DECODE_FAILS_STREAMING: Int = 3
+    const val ERR_SCREEN_RECORDING_DENIED = DesktopV2WireCore.ERR_SCREEN_RECORDING_DENIED
+    const val ERR_ACCESSIBILITY_DENIED = DesktopV2WireCore.ERR_ACCESSIBILITY_DENIED
+    const val ERR_CAPTURE_STALLED = DesktopV2WireCore.ERR_CAPTURE_STALLED
+    const val ERR_CAPTURE_INTERRUPTED = DesktopV2WireCore.ERR_CAPTURE_INTERRUPTED
+    const val ERR_STREAM_TIMEOUT = DesktopV2WireCore.ERR_STREAM_TIMEOUT
+    const val ERR_DECODER_FAILED = DesktopV2WireCore.ERR_DECODER_FAILED
+    const val ERR_TARGET_OFFLINE = DesktopV2WireCore.ERR_TARGET_OFFLINE
+    const val ERR_INPUT_DISABLED = DesktopV2WireCore.ERR_INPUT_DISABLED
+    const val ERR_INPUT_OVERLOADED = DesktopV2WireCore.ERR_INPUT_OVERLOADED
+    const val ERR_TOO_MANY_VIEWERS = DesktopV2WireCore.ERR_TOO_MANY_VIEWERS
+    const val ERR_UNSUPPORTED_SLOT = DesktopV2WireCore.ERR_UNSUPPORTED_SLOT
+    const val ERR_PEER_VIEW_DISABLED = DesktopV2WireCore.ERR_PEER_VIEW_DISABLED
+    const val ERR_PEER_CONTROL_DISABLED = DesktopV2WireCore.ERR_PEER_CONTROL_DISABLED
+    const val ERR_SELF_CONTROL_BLOCKED = DesktopV2WireCore.ERR_SELF_CONTROL_BLOCKED
+    const val ERR_CONTROL_HELD = DesktopV2WireCore.ERR_CONTROL_HELD
+    const val ERR_AUDIO_UNAVAILABLE = DesktopV2WireCore.ERR_AUDIO_UNAVAILABLE
+    fun errorI18nKey(code: String): String? = DesktopV2WireCore.errorI18nKey(code)
+    fun isTerminalSessionError(code: String): Boolean = DesktopV2WireCore.isTerminalSessionError(code)
+    fun codecLabel(codec: Int): String = DesktopV2WireCore.codecLabel(codec)
     fun resolveErrorMessage(code: String, rawError: String, translate: (String) -> String, ownerClientName: String = "", translateWithVars: ((String, Map<String, Any>) -> String)? = null): String { val normalized = code.trim().lowercase(); if (normalized == ERR_CONTROL_HELD) { val cleanOwner = ownerClientName.trim(); if (cleanOwner.isNotEmpty() && translateWithVars != null) { return translateWithVars("deskControlHeldBy", mapOf("name" to cleanOwner)) }; return translate("deskControlHeld") }; val key = errorI18nKey(code); if (key != null) return translate(key); return rawError.trim().ifEmpty { translate("connFailed") } }; fun computeReconnectDelayMs(backoffIndex: Int, jitterUnit: Double = (Math.random() * 2.0 - 1.0)): Long { val idx = backoffIndex.coerceIn(0, RECONNECT_BACKOFF_MS.lastIndex); val base = RECONNECT_BACKOFF_MS[idx]; val clampedJitter = jitterUnit.coerceIn(-1.0, 1.0); val factor = 1.0 + clampedJitter * RECONNECT_JITTER_FRACTION; return (base * factor).toLong().coerceAtLeast(100L) }
     fun parseHeader(raw: ByteArray, offset: Int = 0, totalLen: Int = raw.size - offset): DesktopV2FrameHeader? {
-        if (offset < 0 || totalLen < HEADER_SIZE || offset + totalLen > raw.size) return null; val ver = u8(raw, offset + 0); if (ver != VERSION) return null; val msgType = u8(raw, offset + 1); if (msgType != MSG_TYPE_CODEC_CONFIG && msgType != MSG_TYPE_VIDEO_FRAME && msgType != MSG_TYPE_STILL_JPEG) { return null }; val codec = u8(raw, offset + 2); if (codec != CODEC_H264 && codec != CODEC_HEVC && codec != CODEC_JPEG) { return null }; if (msgType == MSG_TYPE_STILL_JPEG && codec != CODEC_JPEG) return null; if ((msgType == MSG_TYPE_CODEC_CONFIG || msgType == MSG_TYPE_VIDEO_FRAME) && codec == CODEC_JPEG) return null; val flags = u8(raw, offset + 3); val streamEpoch = u16be(raw, offset + 4); val reserved = u16be(raw, offset + 6); val ptsUs = u64be(raw, offset + 8); val seq = u32be(raw, offset + 16); val payloadLen = u32be(raw, offset + 20); if (totalLen.toLong() != HEADER_SIZE.toLong() + payloadLen) return null; val width = u16be(raw, offset + 24); val height = u16be(raw, offset + 26); val logicalW = u16be(raw, offset + 28); val logicalH = u16be(raw, offset + 30); val logicalX = i16be(raw, offset + 32); val logicalY = i16be(raw, offset + 34); return DesktopV2FrameHeader(ver = ver, msgType = msgType, codec = codec, flags = flags, streamEpoch = streamEpoch, reserved = reserved, ptsUs = ptsUs, seq = seq, payloadLen = payloadLen, width = width, height = height, logicalW = logicalW, logicalH = logicalH, logicalX = logicalX, logicalY = logicalY)
+        val h = DesktopV2WireCore.parseHeader(raw, offset, totalLen, requirePositiveDimensions = false) ?: return null
+        return DesktopV2FrameHeader(ver = h.version, msgType = h.msgType, codec = h.codec, flags = h.flags, streamEpoch = h.streamEpoch, reserved = h.reserved, ptsUs = h.ptsUs, seq = h.seq, payloadLen = h.payloadLen, width = h.width, height = h.height, logicalW = h.logicalW, logicalH = h.logicalH, logicalX = h.logicalX, logicalY = h.logicalY)
     }
-    fun parseCodecConfig(raw: ByteArray, offset: Int = HEADER_SIZE, length: Int = raw.size - offset): DesktopV2CodecConfig? {
-        if (offset < 0 || length < 4 || offset + length > raw.size) return null; val end = offset + length; var pos = offset; val codecStrLen = u8(raw, pos); pos += 1; if (pos + codecStrLen > end) return null; val codecStr = String(raw, pos, codecStrLen, Charsets.UTF_8); pos += codecStrLen; if (pos + 2 > end) return null; val descLen = u16be(raw, pos); pos += 2; if (pos + descLen > end) return null; val description = if (descLen > 0) raw.copyOfRange(pos, pos + descLen) else ByteArray(0); pos += descLen; if (pos + 1 > end) return null; val psCount = u8(raw, pos); pos += 1; val paramSets = ArrayList<DesktopV2ParamSet>(psCount); for (i in 0 until psCount) { if (pos + 3 > end) return null; val nalType = u8(raw, pos); val nalLen = u16be(raw, pos + 1); pos += 3; if (nalLen == 0 || pos + nalLen > end) return null; val nalData = raw.copyOfRange(pos, pos + nalLen); pos += nalLen; paramSets.add(DesktopV2ParamSet(nalType = nalType, data = nalData)) }; if (pos != end) return null; return DesktopV2CodecConfig(codecStr = codecStr, description = description, paramSets = paramSets)
-    }
-    fun validateLengthPrefixedNalus(buf: ByteArray, offset: Int = 0, length: Int = buf.size - offset): Int { if (offset < 0 || length <= 4 || offset + length > buf.size) return -1; val end = offset + length; var pos = offset; var count = 0; while (pos < end) { if (pos + 4 > end) return -1; val nalLen = u32be(buf, pos); if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) return -1; pos += 4 + nalLen.toInt(); count += 1 }; return if (count > 0 && pos == end) count else -1 }; fun convertLengthPrefixedToAnnexBInPlace(buf: ByteArray, offset: Int = 0, length: Int = buf.size - offset): Int { val count = validateLengthPrefixedNalus(buf, offset, length); if (count <= 0) return -1; val end = offset + length; var pos = offset; while (pos < end) { val nalLen = u32be(buf, pos).toInt(); buf[pos] = 0x00; buf[pos + 1] = 0x00; buf[pos + 2] = 0x00; buf[pos + 3] = 0x01; pos += 4 + nalLen }; return count }
-    private val ANNEX_B_START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
-    fun writeLengthPrefixedAsAnnexB(src: ByteArray, offset: Int, length: Int, dst: ByteBuffer): Int {
-        if (offset < 0 || length <= 4 || offset + length > src.size || dst.remaining() < length) return -1
-        val startPos = dst.position()
-        val end = offset + length
-        var pos = offset
-        var count = 0
-        while (pos < end) {
-            if (pos + 4 > end) { dst.position(startPos); return -1 }
-            val nalLen = u32be(src, pos)
-            if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) { dst.position(startPos); return -1 }
-            val lenInt = nalLen.toInt()
-            dst.put(ANNEX_B_START_CODE)
-            dst.put(src, pos + 4, lenInt)
-            pos += 4 + lenInt
-            count += 1
-        }
-        if (count <= 0 || pos != end) { dst.position(startPos); return -1 }
-        return length
-    }
-    fun buildMediaCodecCsd(config: DesktopV2CodecConfig, isHevc: Boolean): Pair<ByteArray, ByteArray?>? {
-        val paramSets = config.paramSets
-        if (isHevc) {
-            var vpsCount = 0; var spsCount = 0; var ppsCount = 0; var total = 0
-            for (i in paramSets.indices) {
-                val ps = paramSets[i]
-                when (ps.nalType) {
-                    32 -> { vpsCount++; total += 4 + ps.data.size }
-                    33 -> { spsCount++; total += 4 + ps.data.size }
-                    34 -> { ppsCount++; total += 4 + ps.data.size }
-                }
-            }
-            if (vpsCount == 0 || spsCount == 0 || ppsCount == 0) return null
-            val csd0 = ByteArray(total)
-            var pos = 0
-            fun writeType(targetType: Int) {
-                for (i in paramSets.indices) {
-                    val ps = paramSets[i]
-                    if (ps.nalType == targetType) {
-                        System.arraycopy(ANNEX_B_START_CODE, 0, csd0, pos, 4); pos += 4
-                        System.arraycopy(ps.data, 0, csd0, pos, ps.data.size); pos += ps.data.size
-                    }
-                }
-            }
-            writeType(32); writeType(33); writeType(34)
-            return csd0 to null
-        } else {
-            var spsTotal = 0; var ppsTotal = 0
-            for (i in paramSets.indices) {
-                val ps = paramSets[i]
-                when (ps.nalType) {
-                    7 -> spsTotal += 4 + ps.data.size
-                    8 -> ppsTotal += 4 + ps.data.size
-                }
-            }
-            if (spsTotal == 0 || ppsTotal == 0) return null
-            val csd0 = ByteArray(spsTotal)
-            val csd1 = ByteArray(ppsTotal)
-            var pos0 = 0; var pos1 = 0
-            for (i in paramSets.indices) {
-                val ps = paramSets[i]
-                if (ps.nalType == 7) {
-                    System.arraycopy(ANNEX_B_START_CODE, 0, csd0, pos0, 4); pos0 += 4
-                    System.arraycopy(ps.data, 0, csd0, pos0, ps.data.size); pos0 += ps.data.size
-                } else if (ps.nalType == 8) {
-                    System.arraycopy(ANNEX_B_START_CODE, 0, csd1, pos1, 4); pos1 += 4
-                    System.arraycopy(ps.data, 0, csd1, pos1, ps.data.size); pos1 += ps.data.size
-                }
-            }
-            return csd0 to csd1
-        }
-    }
+    fun parseCodecConfig(raw: ByteArray, offset: Int = HEADER_SIZE, length: Int = raw.size - offset): DesktopV2CodecConfig? = DesktopV2WireCore.parseCodecConfig(raw, offset, length)
+    fun validateLengthPrefixedNalus(buf: ByteArray, offset: Int = 0, length: Int = buf.size - offset): Int = DesktopV2WireCore.validateLengthPrefixedNalus(buf, offset, length)
+    fun convertLengthPrefixedToAnnexBInPlace(buf: ByteArray, offset: Int = 0, length: Int = buf.size - offset): Int = DesktopV2WireCore.convertLengthPrefixedToAnnexBInPlace(buf, offset, length)
+    fun writeLengthPrefixedAsAnnexB(src: ByteArray, offset: Int, length: Int, dst: ByteBuffer): Int = DesktopV2WireCore.writeLengthPrefixedAsAnnexB(src, offset, length, dst)
+    fun buildMediaCodecCsd(config: DesktopV2CodecConfig, isHevc: Boolean): Pair<ByteArray, ByteArray?>? = DesktopV2WireCore.buildMediaCodecCsd(config, isHevc)
     fun isNodeDesktopTarget(target: String): Boolean = target.trim().startsWith("node:", ignoreCase = true)
     fun buildFallbackLadder(supportsV2: Boolean, supportsV2Hevc: Boolean, supportsV1H264: Boolean, supportsV1Hevc: Boolean, isLocalTarget: Boolean, clientHwHevc: Boolean, supportsV2RemoteVideo: Boolean = false): List<DesktopTransportTier> { if (supportsV2) { if (!isLocalTarget && !supportsV2RemoteVideo) { return listOf(DesktopTransportTier.V2_JPEG, DesktopTransportTier.DEGRADED_POLLING) }; val list = ArrayList<DesktopTransportTier>(4); if (supportsV2Hevc && clientHwHevc) { list.add(DesktopTransportTier.V2_HEVC) }; list.add(DesktopTransportTier.V2_H264); list.add(DesktopTransportTier.V2_JPEG); list.add(DesktopTransportTier.DEGRADED_POLLING); return list }; if (!isLocalTarget || !supportsV1H264) { return listOf(DesktopTransportTier.DEGRADED_POLLING) }; val list = ArrayList<DesktopTransportTier>(3); if (supportsV1Hevc && clientHwHevc) { list.add(DesktopTransportTier.V1_HEVC) }; list.add(DesktopTransportTier.V1_H264); list.add(DesktopTransportTier.DEGRADED_POLLING); return list }
-    private fun u8(buf: ByteArray, idx: Int): Int = buf[idx].toInt() and 0xFF; private fun u16be(buf: ByteArray, idx: Int): Int = ((buf[idx].toInt() and 0xFF) shl 8) or (buf[idx + 1].toInt() and 0xFF); private fun i16be(buf: ByteArray, idx: Int): Int = (((buf[idx].toInt() and 0xFF) shl 8) or (buf[idx + 1].toInt() and 0xFF)).toShort().toInt(); private fun u32be(buf: ByteArray, idx: Int): Long = ((buf[idx].toLong() and 0xFFL) shl 24) or
-            ((buf[idx + 1].toLong() and 0xFFL) shl 16) or
-            ((buf[idx + 2].toLong() and 0xFFL) shl 8) or
-            (buf[idx + 3].toLong() and 0xFFL)
-    private fun u64be(buf: ByteArray, idx: Int): Long = ((buf[idx].toLong() and 0xFFL) shl 56) or
-            ((buf[idx + 1].toLong() and 0xFFL) shl 48) or
-            ((buf[idx + 2].toLong() and 0xFFL) shl 40) or
-            ((buf[idx + 3].toLong() and 0xFFL) shl 32) or
-            ((buf[idx + 4].toLong() and 0xFFL) shl 24) or
-            ((buf[idx + 5].toLong() and 0xFFL) shl 16) or
-            ((buf[idx + 6].toLong() and 0xFFL) shl 8) or
-            (buf[idx + 7].toLong() and 0xFFL)
 }
 data class DesktopV2FrameHeader(val ver: Int, val msgType: Int, val codec: Int, val flags: Int, val streamEpoch: Int, val reserved: Int, val ptsUs: Long, val seq: Long, val payloadLen: Long, val width: Int, val height: Int, val logicalW: Int, val logicalH: Int, val logicalX: Int, val logicalY: Int) {
     val isKey: Boolean get() = (flags and DesktopV2Protocol.FLAG_KEY) != 0; val isConfigChanged: Boolean get() = (flags and DesktopV2Protocol.FLAG_CONFIG_CHANGED) != 0; val isDiscontinuity: Boolean get() = (flags and DesktopV2Protocol.FLAG_DISCONTINUITY) != 0; val isRemoteFallback: Boolean get() = (flags and DesktopV2Protocol.FLAG_REMOTE_FALLBACK) != 0; val isIdleHeartbeat: Boolean get() = (flags and DesktopV2Protocol.FLAG_IDLE_HEARTBEAT) != 0; val isHevc: Boolean get() = codec == DesktopV2Protocol.CODEC_HEVC; fun toStreamMeta(preset: String = "", bitrateKbps: Int = 0): DesktopStreamMeta? { if (width <= 0 || height <= 0) return null; val lw = if (logicalW > 0) logicalW.toDouble() else width.toDouble(); val lh = if (logicalH > 0) logicalH.toDouble() else height.toDouble(); return DesktopStreamMeta(imageWidth = width.toDouble(), imageHeight = height.toDouble(), logicalX = logicalX.toDouble(), logicalY = logicalY.toDouble(), logicalWidth = lw, logicalHeight = lh, preset = preset, bitrateKbps = bitrateKbps) }
 }
-data class DesktopV2ParamSet(val nalType: Int, val data: ByteArray) {
-    override fun equals(other: Any?): Boolean { if (this === other) return true; if (other !is DesktopV2ParamSet) return false; return nalType == other.nalType && data.contentEquals(other.data) }; override fun hashCode(): Int = 31 * nalType + data.contentHashCode()
-}
-data class DesktopV2CodecConfig(val codecStr: String, val description: ByteArray, val paramSets: List<DesktopV2ParamSet>) {
-    val vps: ByteArray? get() = paramSets.firstOrNull { it.nalType == 32 }?.data; val sps: ByteArray? get() = paramSets.firstOrNull { it.nalType == 7 || it.nalType == 33 }?.data; val pps: ByteArray? get() = paramSets.firstOrNull { it.nalType == 8 || it.nalType == 34 }?.data
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true; if (other !is DesktopV2CodecConfig) return false; return codecStr == other.codecStr &&
-            description.contentEquals(other.description) &&
-            paramSets == other.paramSets
-    }
-    override fun hashCode(): Int { var r = codecStr.hashCode(); r = 31 * r + description.contentHashCode(); r = 31 * r + paramSets.hashCode(); return r }
-}
+typealias DesktopV2ParamSet = DesktopV2WireCore.ParamSet
+typealias DesktopV2CodecConfig = DesktopV2WireCore.CodecConfig
 enum class DesktopSessionState(val wireName: String) {
     Disconnected("disconnected"),
     Connecting("connecting"),

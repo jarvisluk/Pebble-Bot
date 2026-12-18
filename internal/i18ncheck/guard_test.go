@@ -521,9 +521,13 @@ func TestBackendErrorCodeAndCapabilityConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read DesktopV2Protocol.kt: %v", err)
 	}
+	androidWireCoreRaw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/desktop/DesktopV2WireCore.kt"))
+	if err != nil {
+		t.Fatalf("read DesktopV2WireCore.kt: %v", err)
+	}
 	webProto := string(webProtoRaw)
 	appleProto := string(appleProtoRaw)
-	androidProto := string(androidProtoRaw)
+	androidProto := string(androidProtoRaw) + "\n" + string(androidWireCoreRaw)
 
 	wirePath := filepath.Join(root, "internal/channel/desktop_v2_wire.go")
 	wireFset := token.NewFileSet()
