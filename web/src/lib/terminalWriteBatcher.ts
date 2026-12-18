@@ -1,3 +1,6 @@
+// GENERATED FROM pebble-kit/sdk/web/terminalWriteBatcher.ts
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-web-desktop.sh to update.
+
 export interface TerminalWriteScheduler {
   schedule: (cb: () => void) => number;
   cancel: (handle: number) => void;
