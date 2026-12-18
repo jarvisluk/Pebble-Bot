@@ -9,6 +9,7 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
@@ -102,9 +103,49 @@ class PebbleAsyncVideoDecoder(
     private var activeSessionId: Long = 0L
     private val availableInputIndices = ArrayDeque<Int>(16)
     private val readyToFeedFrames = ArrayDeque<PendingVideoFrame>(16)
-    private val idlePtsSet = HashSet<Long>(32)
-    private val queuedInputTimeNs = LinkedHashMap<Long, Long>(32)
+    // Zero-allocation primitive ring table for per-PTS decode latency & idle
+    // tracking on 120Hz streams (replaces boxed LinkedHashMap<Long, Long> +
+    // HashSet<Long> which allocated 3+ GC objects per frame).
+    private val ptsTrackCap = 64
+    private val ptsTrackPts = LongArray(ptsTrackCap)
+    private val ptsTrackTimeNs = LongArray(ptsTrackCap)
+    private val ptsTrackIdle = BooleanArray(ptsTrackCap)
+    private val ptsTrackValid = BooleanArray(ptsTrackCap)
+    private var ptsTrackCursor = 0
+    private var lastReportedQueueDepth = -1
     private var pendingKeyFrame: PendingVideoFrame? = null
+
+    private fun recordQueuedPts(ptsUs: Long, enqNs: Long, isIdle: Boolean) {
+        val idx = ptsTrackCursor
+        ptsTrackCursor = (idx + 1) and (ptsTrackCap - 1)
+        ptsTrackPts[idx] = ptsUs
+        ptsTrackTimeNs[idx] = enqNs
+        ptsTrackIdle[idx] = isIdle
+        ptsTrackValid[idx] = true
+    }
+
+    private fun consumeQueuedPts(ptsUs: Long): Long {
+        for (i in 0 until ptsTrackCap) {
+            if (ptsTrackValid[i] && ptsTrackPts[i] == ptsUs) {
+                ptsTrackValid[i] = false
+                val enqNs = ptsTrackTimeNs[i]
+                return if (ptsTrackIdle[i]) -enqNs else enqNs
+            }
+        }
+        return 0L
+    }
+
+    private fun clearQueuedPts() {
+        ptsTrackValid.fill(false)
+        ptsTrackCursor = 0
+    }
+
+    private fun reportQueueDepth(depth: Int) {
+        if (depth != lastReportedQueueDepth) {
+            lastReportedQueueDepth = depth
+            listener.onQueueDepthChanged(depth)
+        }
+    }
 
     private var csd0: ByteArray? = null
     private var csd1: ByteArray? = null
@@ -134,7 +175,7 @@ class PebbleAsyncVideoDecoder(
                 return@synchronized existing
             }
             isShutdown = false
-            val nextThread = HandlerThread(threadName).apply { start() }
+            val nextThread = HandlerThread(threadName, Process.THREAD_PRIORITY_DISPLAY).apply { start() }
             val nextHandler = Handler(nextThread.looper)
             decodeThread = nextThread
             decodeHandler = nextHandler
@@ -573,8 +614,8 @@ class PebbleAsyncVideoDecoder(
             return
         }
         readyToFeedFrames.addLast(frame)
-        listener.onQueueDepthChanged(readyToFeedFrames.size)
         drainPendingInputsOnDecodeThread()
+        reportQueueDepth(readyToFeedFrames.size)
     }
 
     private fun configureAsyncCodecOnDecodeThread(
@@ -620,8 +661,10 @@ class PebbleAsyncVideoDecoder(
                             runCatching { mcRef.releaseOutputBuffer(index, false) }
                             return
                         }
-                        val isIdle = idlePtsSet.remove(info.presentationTimeUs)
-                        queuedInputTimeNs.remove(info.presentationTimeUs)?.let { enqNs ->
+                        val packed = consumeQueuedPts(info.presentationTimeUs)
+                        val isIdle = packed < 0L
+                        val enqNs = if (packed < 0L) -packed else packed
+                        if (enqNs > 0L) {
                             listener.onDecodeLatencySample((SystemClock.elapsedRealtimeNanos() - enqNs) / 1_000_000.0)
                         }
                         runCatching { mcRef.releaseOutputBuffer(index, true) }
@@ -765,25 +808,14 @@ class PebbleAsyncVideoDecoder(
                     listener.onDecodeError(frame.sessionId, "invalid AVCC/HVCC frame payload")
                     return
                 }
-                if (frame.isIdleHeartbeat) {
-                    if (idlePtsSet.size > 32) idlePtsSet.clear()
-                    idlePtsSet.add(frame.ptsUs)
-                }
-                if (queuedInputTimeNs.size > 32) {
-                    val iter = queuedInputTimeNs.entries.iterator()
-                    if (iter.hasNext()) {
-                        iter.next()
-                        iter.remove()
-                    }
-                }
-                queuedInputTimeNs[frame.ptsUs] = SystemClock.elapsedRealtimeNanos()
+                recordQueuedPts(frame.ptsUs, SystemClock.elapsedRealtimeNanos(), frame.isIdleHeartbeat)
                 val flags = if (frame.isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                 mc.queueInputBuffer(inIdx, 0, written, frame.ptsUs, flags)
                 if (frame.isKey) {
                     needKeyframe = false
                 }
                 recycleFrame(frame)
-                listener.onQueueDepthChanged(readyToFeedFrames.size)
+                reportQueueDepth(readyToFeedFrames.size)
             } catch (e: Exception) {
                 recycleFrame(frame)
                 releaseCodecOnlyOnDecodeThread()
@@ -805,9 +837,8 @@ class PebbleAsyncVideoDecoder(
         codecSessionId = -1L
         availableInputIndices.clear()
         clearReadyQueueOnDecodeThread()
-        idlePtsSet.clear()
-        queuedInputTimeNs.clear()
-        listener.onQueueDepthChanged(0)
+        clearQueuedPts()
+        reportQueueDepth(0)
         configuredCodec = ""
         configuredCsd0 = null
         configuredCsd1 = null
