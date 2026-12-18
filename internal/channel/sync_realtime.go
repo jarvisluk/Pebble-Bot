@@ -19,10 +19,14 @@ const (
 	defaultFastPeerSyncDebounce     = 6 * time.Millisecond
 	defaultPortableTrailingCooldown = 2 * time.Millisecond
 	fastPeerSyncTimeout             = 10 * time.Second
+	fastPeerSyncFlushTimeout        = 1500 * time.Millisecond
+	fastPeerSyncPostFlushTimeout    = 300 * time.Millisecond
+	fastPeerSyncMeshTimeout         = 4 * time.Second
+	fastPeerSyncMaxTrailingPasses   = 3
 	fastPeerSyncMaxConcurrency      = 8
 	fastPeerSyncBaseCooldown        = 2 * time.Second
 	fastPeerSyncMaxCooldown         = 20 * time.Second
-	fastPeerSyncFailureThreshold    = 3
+	fastPeerSyncFailureThreshold    = 4
 	inlineSyncedMsgLimit            = 20
 )
 
@@ -191,6 +195,7 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 	}
 	if kind == "files" {
 		s.syncService().InvalidateManifestCache()
+		s.scheduleManifestPrewarm()
 	} else if kind == "portable" || kind == "settings" {
 		s.invalidatePortableExportCache()
 	}
@@ -509,8 +514,41 @@ func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, tas
 	meshSynced := false
 	if (task.doMessages || task.doEventLog) && s.hub.MeshSync() != nil && hasMeshID {
 		if mn == nil || meshConnected {
-			if _, err := s.syncPeerViaMesh(pctx, peer.ID, peerMeshID); err == nil {
+			evLog := s.hub.EventLog()
+			// Flush the async eventlog mirror worker before capturing genBefore so
+			// newly appended messages are already in eventlog.db prior to reconcile.
+			flushCtx, flushCancel := context.WithTimeout(pctx, fastPeerSyncFlushTimeout)
+			_ = s.hub.FlushEventLog(flushCtx)
+			flushCancel()
+
+			for pass := 0; pass <= fastPeerSyncMaxTrailingPasses; pass++ {
+				if pctx.Err() != nil {
+					break
+				}
+				genBefore := evLog.LocalAppendGen()
+				meshCtx, meshCancel := context.WithTimeout(pctx, fastPeerSyncMeshTimeout)
+				_, err := s.syncPeerViaMesh(meshCtx, peer.ID, peerMeshID)
+				meshCancel()
+				if err != nil {
+					break
+				}
 				meshSynced = true
+				if evLog == nil {
+					break
+				}
+				// Check whether additional local events were appended (or queued for
+				// async mirroring) while the WAN reconciliation was in flight.
+				postFlushCtx, postFlushCancel := context.WithTimeout(pctx, fastPeerSyncPostFlushTimeout)
+				_ = s.hub.FlushEventLog(postFlushCtx)
+				postFlushCancel()
+				if evLog.LocalAppendGen() == genBefore {
+					break
+				}
+				if pass == fastPeerSyncMaxTrailingPasses {
+					// Sustained burst still producing local writes; schedule one more
+					// trailing dispatch so tail messages are never stranded.
+					s.scheduleFastPeerSync("messages", "")
+				}
 			}
 		}
 	}
@@ -555,11 +593,13 @@ func (s *HTTPServer) onPassiveMeshEventSync(peer mesh.PeerID, stats eventlog.Rec
 	if s == nil || s.hub == nil || stats.Received <= 0 {
 		return
 	}
-	s.peerMeshMu.Lock()
-	active := s.activeMeshSync[peer] > 0
-	s.peerMeshMu.Unlock()
-	if active {
-		return
+	if !stats.Passive {
+		s.peerMeshMu.Lock()
+		active := s.activeMeshSync[peer] > 0
+		s.peerMeshMu.Unlock()
+		if active {
+			return
+		}
 	}
 	ctx := s.serverBaseContext()
 	if ctx.Err() != nil {

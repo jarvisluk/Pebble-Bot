@@ -166,6 +166,7 @@ func (m *MeshSync) handleEventSyncStream(ctx context.Context, peer mesh.PeerID, 
 	stats, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
 	m.reportErr(mesh.StreamEventSync, peer, err)
 	if err == nil {
+		stats.Passive = true
 		m.reportEventSync(peer, stats)
 	}
 }

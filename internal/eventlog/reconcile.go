@@ -53,6 +53,9 @@ type ReconcileStats struct {
 	Rounds int
 	MinReceivedHLC HLC
 	ReceivedEvents []Event
+	// Passive is true when this reconciliation was initiated by a remote peer
+	// on an inbound stream (handleEventSyncStream) rather than locally via SyncEventLog.
+	Passive bool
 }
 type RangeFingerprint struct {
 	LowerKey      []byte   `cbor:"1,keyasint,omitempty"`

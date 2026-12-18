@@ -1,14 +1,27 @@
 package channel
 
 import (
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 func TestLiveSyncOfflinePeerDoesNotDelayOnlinePeer(t *testing.T) {
@@ -192,5 +205,246 @@ func TestRealtimeSyncLeadingEdgeAndNoHoLBlocking(t *testing.T) {
 	t.Logf("settings sync to node-b while slow peer stalled: %v", elapsed2)
 	if elapsed2 > 900*time.Millisecond {
 		t.Fatalf("expected settings sync <900ms while slow peer stalled, got %v", elapsed2)
+	}
+}
+
+func TestRealtimeSyncWANBurst10Messages300msLatency(t *testing.T) {
+	t.Parallel()
+
+	rawB := `{
+  "primaryBotId": "alpha",
+  "bots": [{"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}],
+  "sync": {"autoSync": true}
+}`
+	hubB, _, tsB := setupRealtimeSyncNode(t, "node-b-wan", rawB)
+
+	targetURL, err := url.Parse(tsB.URL)
+	tbMust(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	wanProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate 300ms WAN RTT per sync round-trip.
+		select {
+		case <-time.After(300 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer wanProxy.Close()
+
+	rawA := `{
+  "primaryBotId": "alpha",
+  "bots": [{"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "node-b-wan", "label": "Node B WAN", "url": "` + wanProxy.URL + `", "token": "sync-tok", "priority": 10}
+    ]
+  }
+}`
+	hubA, srvA, _ := setupRealtimeSyncNode(t, "node-a-wan", rawA)
+
+	const burstCount = 10
+	wantIDs := make(map[string]bool, burstCount)
+	start := time.Now()
+	for i := 0; i < burstCount; i++ {
+		msgID := fmt.Sprintf("wan-burst-%02d", i)
+		wantIDs[msgID] = true
+		saved, appendErr := hubA.Store().AppendMessage(state.ChatMessage{
+			ID:    msgID,
+			BotID: "alpha",
+			Role:  "user",
+			Text:  fmt.Sprintf("burst payload %02d", i),
+		})
+		tbMust(t, appendErr)
+		srvA.scheduleFastPeerSync("messages", saved.ID)
+		if i < burstCount-1 {
+			time.Sleep(100 * time.Millisecond) // archcheck:allow intentional 100ms burst pacing
+		}
+	}
+
+	deadline := time.Now().Add(6 * time.Second)
+	pollTicker := time.NewTicker(50 * time.Millisecond)
+	defer pollTicker.Stop()
+	for {
+		msgs, listErr := hubB.Store().ListMessages("alpha", 50)
+		tbMust(t, listErr)
+		got := 0
+		for _, m := range msgs {
+			if wantIDs[m.ID] {
+				got++
+			}
+		}
+		if got == burstCount {
+			t.Logf("WAN 300ms-latency 10-msg 100ms burst delivered %d/%d in %v", got, burstCount, time.Since(start))
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("WAN burst stalled: delivered only %d/%d messages within 6s", got, burstCount)
+		}
+		<-pollTicker.C
+	}
+}
+
+func TestMeshSyncPassiveEventNotDroppedDuringActiveSync(t *testing.T) {
+	t.Parallel()
+
+	raw := `{
+  "primaryBotId": "alpha",
+  "bots": [{"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}],
+  "sync": {"autoSync": true}
+}`
+	h, srv, _ := setupRealtimeSyncNode(t, "node-passive-replay", raw)
+	tbMust(t, h.StartMesh())
+	evLog := h.EventLog()
+	if evLog == nil {
+		t.Fatal("expected eventlog to be initialized")
+	}
+
+	// Verify LocalAppendGen advances monotonically on local appends.
+	gen0 := evLog.LocalAppendGen()
+	ev1, err := evLog.AppendLocal(context.Background(), "messages:alpha", state.EventKindMsgAppended, []byte(`{"id":"m1"}`))
+	tbMust(t, err)
+	gen1 := evLog.LocalAppendGen()
+	if gen1 <= gen0 {
+		t.Fatalf("expected LocalAppendGen to advance after AppendLocal: gen0=%d gen1=%d", gen0, gen1)
+	}
+
+	// Append a valid message payload to eventlog for passive replay verification.
+	msgPayload, err := json.Marshal(state.ChatMessage{
+		ID:    "passive-during-active-1",
+		BotID: "alpha",
+		Role:  "user",
+		Text:  "hello during active sync",
+	})
+	tbMust(t, err)
+	msgEv, err := evLog.AppendLocal(context.Background(), "messages:alpha", state.EventKindMsgAppended, msgPayload)
+	tbMust(t, err)
+	if evLog.LocalAppendGen() <= gen1 || ev1.ID == msgEv.ID {
+		t.Fatalf("expected second local append to advance generation and produce distinct event")
+	}
+
+	// Simulate an active outbound mesh sync to remotePeer already in flight.
+	var remotePeer mesh.PeerID
+	remotePeer[0] = 0x42
+	srv.peerMeshMu.Lock()
+	if srv.activeMeshSync == nil {
+		srv.activeMeshSync = make(map[mesh.PeerID]int)
+	}
+	srv.activeMeshSync[remotePeer] = 1
+	srv.peerMeshMu.Unlock()
+	defer func() {
+		srv.peerMeshMu.Lock()
+		delete(srv.activeMeshSync, remotePeer)
+		srv.peerMeshMu.Unlock()
+	}()
+
+	// Passive inbound reconciliation from remotePeer MUST still replay ReceivedEvents
+	// even while activeMeshSync[remotePeer] > 0.
+	srv.onPassiveMeshEventSync(remotePeer, eventlog.ReconcileStats{
+		Received:       1,
+		ReceivedEvents: []eventlog.Event{msgEv},
+		Passive:        true,
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	pollTicker := time.NewTicker(20 * time.Millisecond)
+	defer pollTicker.Stop()
+	for {
+		msgs, listErr := h.Store().ListMessages("alpha", 20)
+		tbMust(t, listErr)
+		found := false
+		for _, m := range msgs {
+			if m.ID == "passive-during-active-1" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("passive mesh event received during active sync was dropped")
+		}
+		<-pollTicker.C
+	}
+}
+
+func TestSyncManifestPrewarmAndConcurrentInvalidation(t *testing.T) {
+	t.Parallel()
+
+	srv, h := newTestServer(t, `{
+		"http":{"apiToken":"sync-tok"},
+		"bots":[{"id":"alpha","name":"Alpha"}]
+	}`)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	wsDir := filepath.Join(h.Config().ProjectRoot, "workspaces", "alpha")
+	tbMust(t, os.MkdirAll(wsDir, 0o755))
+	for i := 0; i < 60; i++ {
+		tbMust(t, os.WriteFile(filepath.Join(wsDir, fmt.Sprintf("doc-%02d.md", i)), []byte("manifest prewarm content"), 0o644))
+	}
+
+	// Trigger background pre-warm and let it populate cache + gzip bytes.
+	srv.scheduleManifestPrewarm()
+
+	doGet := func(ifNoneMatch string, gzipOK bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/sync/manifest?media=1", nil)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer sync-tok")
+		if ifNoneMatch != "" {
+			req.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		if gzipOK {
+			req.Header.Set("Accept-Encoding", "gzip")
+		}
+		rec := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec1 := doGet("", true)
+	if rec1.Code != http.StatusOK || rec1.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip 200, got status=%d ce=%q", rec1.Code, rec1.Header().Get("Content-Encoding"))
+	}
+	etag1 := rec1.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatal("expected non-empty ETag")
+	}
+
+	// Concurrent PUT invalidation + parallel GET readers under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rec := doGet(etag1, idx%2 == 0)
+			if rec.Code != http.StatusOK && rec.Code != http.StatusNotModified {
+				t.Errorf("unexpected status %d", rec.Code)
+			}
+		}(i)
+	}
+	payload := []byte("fresh file triggering prewarm")
+	sum := sha256.Sum256(payload)
+	putReq := httptest.NewRequest(
+		http.MethodPut,
+		"/api/sync/file?path=workspaces/alpha/fresh.md&host=peer-wan&sha256="+hex.EncodeToString(sum[:]),
+		bytes.NewReader(payload),
+	)
+	putReq.Host = "127.0.0.1:3789"
+	putReq.Header.Set("Authorization", "Bearer sync-tok")
+	putRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/sync/file = %d: %s", putRec.Code, putRec.Body.String())
+	}
+	wg.Wait()
+
+	recAfter := doGet(etag1, true)
+	if recAfter.Code != http.StatusOK {
+		t.Fatalf("expected 200 after PUT invalidation, got %d", recAfter.Code)
+	}
+	if recAfter.Header().Get("ETag") == etag1 {
+		t.Fatal("expected new ETag after PUT invalidation")
 	}
 }

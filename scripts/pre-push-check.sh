@@ -9,28 +9,54 @@ if [[ "${SKIP_PRE_PUSH:-0}" == "1" ]]; then
   exit 0
 fi
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
+# Git hooks invoked from worktrees export GIT_DIR/GIT_WORK_TREE/etc., which break
+# nested git commands (sibling repo checks and temp-repo unit tests).
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 
-# 1. Guard against sibling ../pebble-kit having unpushed commits or dirty tracked edits
+resolve_pebble_kit_dir() {
+  if [[ -e "$ROOT/../pebble-kit/.git" ]]; then
+    printf '%s\n' "$ROOT/../pebble-kit"
+    return 0
+  fi
+  local common_dir parent_dir
+  common_dir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  if [[ -n "$common_dir" ]]; then
+    parent_dir="$(cd "$common_dir/../.." 2>/dev/null && pwd || true)"
+    if [[ -n "$parent_dir" && -e "$parent_dir/pebble-kit/.git" ]]; then
+      printf '%s\n' "$parent_dir/pebble-kit"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# 1. Guard against sibling pebble-kit having unpushed commits or dirty tracked edits
 #    (CI clones pebble-kit origin/main as ../pebble-kit, so local-only kit edits will break CI).
-if [[ -d "$ROOT/../pebble-kit/.git" ]]; then
-  kit_ahead="$(git -C "$ROOT/../pebble-kit" rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+#    Unset GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR because git hooks export them for worktrees.
+kit_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$KIT_DIR" "$@"
+}
+
+KIT_DIR="$(resolve_pebble_kit_dir || true)"
+if [[ -n "$KIT_DIR" ]]; then
+  kit_ahead="$(kit_git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
   if [[ "$kit_ahead" -gt 0 ]]; then
-    echo "[pre-push] ERROR: ../pebble-kit is $kit_ahead commit(s) ahead of origin/main. Push pebble-kit first so CI sees the same code!" >&2
+    echo "[pre-push] ERROR: $KIT_DIR is $kit_ahead commit(s) ahead of origin/main. Push pebble-kit first so CI sees the same code!" >&2
     exit 1
   fi
-  if ! git -C "$ROOT/../pebble-kit" diff --quiet 2>/dev/null; then
-    echo "[pre-push] WARNING: ../pebble-kit has uncommitted local edits; make sure this push does not depend on them." >&2
+  if ! kit_git diff --quiet 2>/dev/null; then
+    echo "[pre-push] WARNING: $KIT_DIR has uncommitted local edits; make sure this push does not depend on them." >&2
   fi
 fi
 
 kit_sha="$(awk '/github\.com\/jarvisluk\/pebble-kit[[:space:]]+v/{print $2}' go.mod | head -n1 | awk -F- '{print $NF}')"
-if [[ -n "$kit_sha" && "${#kit_sha}" -ge 12 && -d "$ROOT/../pebble-kit/.git" ]]; then
-  if ! git -C "$ROOT/../pebble-kit" merge-base --is-ancestor "$kit_sha" origin/main 2>/dev/null; then
-    git -C "$ROOT/../pebble-kit" fetch origin main --quiet 2>/dev/null || true
-    if ! git -C "$ROOT/../pebble-kit" merge-base --is-ancestor "$kit_sha" origin/main 2>/dev/null; then
+if [[ -n "$kit_sha" && "${#kit_sha}" -ge 12 && -n "$KIT_DIR" ]]; then
+  if ! kit_git merge-base --is-ancestor "$kit_sha" origin/main 2>/dev/null; then
+    kit_git fetch origin main --quiet 2>/dev/null || true
+    if ! kit_git merge-base --is-ancestor "$kit_sha" origin/main 2>/dev/null; then
       echo "[pre-push] ERROR: go.mod pins pebble-kit commit '$kit_sha' which is not on pebble-kit origin/main. Push pebble-kit first!" >&2
       exit 1
     fi
@@ -68,45 +94,129 @@ has_match() {
   printf '%s\n' "$changed_files" | grep -qE "$1"
 }
 
+GO_TAGS=""
+if [[ -f scripts/go-build-tags.txt ]]; then
+  GO_TAGS="$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)"
+fi
+go_tag_args=()
+if [[ -n "$GO_TAGS" ]]; then
+  go_tag_args=(-tags="$GO_TAGS")
+fi
+
 echo "[pre-push] Pebble-Bot: verifying changed paths..."
 
-if has_match '^(version\.json|scripts/|Makefile)'; then
+if has_match '^(VERSION$|version\.json$|scripts/|Makefile$|apps/apple/.*/project\.yml$|apps/android/app/build\.gradle\.kts$|\.github/workflows/ci\.yml$)'; then
   echo "[pre-push] -> version-check"
   make version-check
 fi
 
-if has_match '(\.go$|^go\.mod$|^go\.sum$)'; then
+resolve_pil_python() {
+  local cand
+  for cand in python3 /usr/bin/python3 /opt/homebrew/bin/python3; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import PIL" >/dev/null 2>&1; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if has_match '^scripts/'; then
+  echo "[pre-push] -> script unit tests"
+  script_py="$(resolve_pil_python || echo python3)"
+  "$script_py" -m unittest discover -s scripts -p 'test_*.py'
+  if [[ -d scripts/e2e ]]; then
+    python3 -m unittest discover -s scripts/e2e -p 'test_*.py'
+  fi
+fi
+
+if has_match '^(apps/apple/|apps/android/|web/|internal/nativecheck/|Makefile$|\.github/workflows/ci\.yml$)'; then
+  echo "[pre-push] -> native static guard"
+  make check-native
+fi
+
+if has_match '^(apps/apple/|apps/android/|web/|i18n/|scripts/sync_i18n\.py$|internal/i18ncheck/|Makefile$|\.github/workflows/ci\.yml$)'; then
+  echo "[pre-push] -> i18n static guard"
+  make check-i18n
+fi
+
+if has_match '^(apps/apple/|apps/android/|web/|site/|scripts/.*icon|build/darwin/AppIcon\.icns$|cmd/bot-hub-desktop/assets/|cmd/bot-hub-desktop/rsrc_windows_.*\.syso$|Makefile$|\.github/workflows/ci\.yml$)'; then
+  echo "[pre-push] -> icons static guard"
+  make check-icons
+fi
+
+if has_match '^(web/|internal/webcheck/|Makefile$|\.github/workflows/ci\.yml$)'; then
+  echo "[pre-push] -> web static guard"
+  make check-web
+fi
+
+if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/archcheck/)'; then
   echo "[pre-push] -> arch check + go vet + changed package race tests + cross-compile"
   make check-arch
-  go vet ./...
+  go vet "${go_tag_args[@]}" ./...
   go_pkgs="$(printf '%s\n' "$changed_files" | grep '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
   if [[ -n "$go_pkgs" ]]; then
     if [[ "${PRE_PUSH_FULL:-0}" == "1" ]]; then
       # shellcheck disable=SC2086
-      go test -race -count=1 $go_pkgs
+      go test -race -count=1 "${go_tag_args[@]}" $go_pkgs
     else
       # shellcheck disable=SC2086
-      go test -race -short -count=1 $go_pkgs
+      go test -race -short -count=1 "${go_tag_args[@]}" $go_pkgs
     fi
   fi
-  GOOS=windows GOARCH=amd64 go build ./cmd/bot-hub
-  GOOS=linux GOARCH=arm64 go build ./cmd/bot-hub
-  rm -f bot-hub bot-hub.exe
+
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' EXIT
+  linux_desktop_tags="purego"
+  if [[ -n "$GO_TAGS" ]]; then
+    linux_desktop_tags="${GO_TAGS},purego"
+  fi
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/pebble-windows-amd64.exe" ./cmd/pebble
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet "${go_tag_args[@]}" ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath "${go_tag_args[@]}" -o "$tmp_dir/pebble-linux-arm64" ./cmd/pebble
+  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$linux_desktop_tags" -o "$tmp_dir/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
 fi
 
-if has_match '^apps/apple/' && [[ "$(uname -s)" == "Darwin" ]]; then
-  echo "[pre-push] -> unsigned Xcode build (macOS + iOS)"
-  xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac \
-    -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build -quiet
-  xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble \
-    -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build -quiet
+if has_match '^rust/'; then
+  if command -v cargo >/dev/null 2>&1; then
+    echo "[pre-push] -> Rust workspace check"
+    (cd rust && cargo check --workspace --all-targets)
+  else
+    echo "[pre-push] -> skipping Rust check (cargo not installed)"
+  fi
 fi
 
-if has_match '^web/'; then
-  echo "[pre-push] -> web checks"
-  make check-web
-  if [[ -d web/node_modules ]]; then
-    npm --prefix web run build
+if has_match '^apps/apple/'; then
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "[pre-push] -> skipping Xcode build (non-Darwin host: $(uname -s))"
+  elif ! command -v xcodebuild >/dev/null 2>&1; then
+    echo "[pre-push] -> skipping Xcode build (xcodebuild not installed)"
+  else
+    echo "[pre-push] -> unsigned Xcode build (macOS + iOS)"
+    xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac \
+      -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build -quiet
+    xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble \
+      -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build -quiet
+  fi
+fi
+
+if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.mjs$)'; then
+  echo "[pre-push] -> web build, unit tests, layout audit & embedded dist tests"
+  if has_match '^(web/|scripts/web-layout-audit\.mjs$)'; then
+    if [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
+      npm --prefix web run build
+      npm --prefix web test
+    fi
+    if [[ -f scripts/web-layout-audit.mjs ]] && command -v node >/dev/null 2>&1; then
+      node scripts/web-layout-audit.mjs
+    fi
+  fi
+  if [[ -f internal/web/dist/index.html ]]; then
+    PEBBLE_REQUIRE_WEB_DIST=1 go test -race -count=1 "${go_tag_args[@]}" ./internal/web
+    PEBBLE_REQUIRE_WEB_DIST=1 go test -race -count=1 "${go_tag_args[@]}" -run 'TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed' ./internal/channel
+  else
+    echo "[pre-push] -> skipping PEBBLE_REQUIRE_WEB_DIST test (internal/web/dist/index.html not built)"
   fi
 fi
 
