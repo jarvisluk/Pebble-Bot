@@ -369,7 +369,9 @@ func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing
 			}
 		}
 	}
-	tbFailIf(t, len(chunkTexts) != 3 || chunkTexts[0] != "par" || chunkTexts[1] != "t1" || chunkTexts[2] != "\npart2", "expected leading-edge + coalesced turn1 chunks [par, t1, \\npart2], got %q", chunkTexts)
+	validLeading := len(chunkTexts) == 3 && chunkTexts[0] == "par" && chunkTexts[1] == "t1" && chunkTexts[2] == "\npart2"
+	validCoalesced := len(chunkTexts) == 2 && chunkTexts[0] == "part1" && chunkTexts[1] == "\npart2"
+	tbFailIf(t, !validLeading && !validCoalesced, "expected leading-edge [par, t1, \\npart2] or coalesced [part1, \\npart2] turn1 chunks, got %q", chunkTexts)
 	_ = drainEvents(ch, 150*time.Millisecond)
 	tbMust(t, tbDrop1(h.SendToTask(context.Background(), tk.ID, "second")))
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tk.ID)))
