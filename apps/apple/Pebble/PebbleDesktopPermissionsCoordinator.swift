@@ -57,6 +57,7 @@ public final class PebbleDesktopPermissionsCoordinator {
     public var attemptCounts: [String: Int] = [:]
     public private(set) var targetBundlePath: String = ""
 
+    @ObservationIgnored private let appName: String
     @ObservationIgnored private let signProfileKey: String
     @ObservationIgnored private let signChangedKey: String
     @ObservationIgnored private let dragGuideStrings: PebblePermissionDragGuideStrings
@@ -122,6 +123,7 @@ public final class PebbleDesktopPermissionsCoordinator {
         feedbackStrings: PebbleDesktopPermissionFeedbackStrings = .default,
         shouldAllowAutoReload: (@MainActor () -> Bool)? = nil
     ) {
+        self.appName = appName
         self.signProfileKey = "\(defaultsPrefix).lastCodeSignProfile"
         self.signChangedKey = "\(defaultsPrefix).codeSignChangedPending"
         self.dragGuideStrings = dragGuideStrings ?? .default(appName: appName)
@@ -201,6 +203,15 @@ public final class PebbleDesktopPermissionsCoordinator {
             return URL(fileURLWithPath: trimmed)
         }
         return Bundle.main.bundleURL
+    }
+
+    func effectiveDragGuideStrings(for targetURL: URL) -> PebblePermissionDragGuideStrings {
+        let currentBundlePath = localBundleTrustOverride?().bundlePath ?? Bundle.main.bundleURL.path
+        guard !Self.isSameAppBundle(hostBundlePath: targetURL.path, currentBundlePath: currentBundlePath),
+              let targetAppName = PebblePermissionDragGuidePanel.bundleDisplayName(for: targetURL) else {
+            return dragGuideStrings
+        }
+        return dragGuideStrings.replacingAppName(from: appName, to: targetAppName)
     }
 
     public func revealRunningAppInFinder() {
@@ -522,10 +533,11 @@ public final class PebbleDesktopPermissionsCoordinator {
         }
 
         if isLocalTargetFn(), PebblePermissionDragGuidePanel.supports(itemId) {
+            let targetURL = resolvedTargetBundleURL
             PebblePermissionDragGuidePanel.shared.show(
                 for: itemId,
-                strings: dragGuideStrings,
-                targetBundleURL: resolvedTargetBundleURL,
+                strings: effectiveDragGuideStrings(for: targetURL),
+                targetBundleURL: targetURL,
                 statusProvider: { [weak self] id in
                     guard let self, let item = self.items.first(where: { $0.id == id }) else { return nil }
                     return PebblePermissionDragGuideStatus(

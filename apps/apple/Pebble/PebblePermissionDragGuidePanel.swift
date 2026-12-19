@@ -74,6 +74,28 @@ public struct PebblePermissionDragGuideStrings: Sendable {
             }
         )
     }
+
+    public func replacingAppName(from oldName: String, to newName: String) -> PebblePermissionDragGuideStrings {
+        guard !oldName.isEmpty, !newName.isEmpty, oldName != newName else { return self }
+        var copy = self
+        copy.hint = hint.replacingOccurrences(of: oldName, with: newName)
+        copy.needsRestart = needsRestart.replacingOccurrences(of: oldName, with: newName)
+        return copy
+    }
+}
+
+public enum PebblePermissionDragGuideBundleInfo {
+    public static func displayName(for bundleURL: URL) -> String? {
+        if let bundle = Bundle(url: bundleURL) {
+            let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            if let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        let fileName = bundleURL.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fileName.isEmpty ? nil : fileName
+    }
 }
 
 #if os(macOS) // nativecheck:allow
@@ -156,6 +178,10 @@ public final class PebblePermissionDragGuidePanel {
 
     public static func revealAppInFinder(bundleURL: URL? = nil) {
         NSWorkspace.shared.activateFileViewerSelecting([bundleURL ?? Bundle.main.bundleURL])
+    }
+
+    public static func bundleDisplayName(for bundleURL: URL) -> String? {
+        PebblePermissionDragGuideBundleInfo.displayName(for: bundleURL)
     }
 
     public func show(
@@ -589,8 +615,16 @@ private final class PebbleDraggableAppIconNSView: NSView, NSDraggingSource {
         refreshIcon()
     }
 
+    private func resolveIcon() -> NSImage {
+        if bundleURL.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL,
+           let appIcon = NSApp?.applicationIconImage {
+            return (appIcon.copy() as? NSImage) ?? appIcon
+        }
+        return NSWorkspace.shared.icon(forFile: bundleURL.path)
+    }
+
     private func refreshIcon() {
-        let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
+        let icon = resolveIcon()
         icon.size = NSSize(width: 60, height: 60)
         cachedIcon = icon
         imageView.image = icon
@@ -640,7 +674,7 @@ private final class PebbleDraggableAppIconNSView: NSView, NSDraggingSource {
         popCursorIfNeeded()
 
         let item = NSDraggingItem(pasteboardWriter: bundleURL as NSURL)
-        let icon = cachedIcon ?? NSWorkspace.shared.icon(forFile: bundleURL.path)
+        let icon = cachedIcon ?? resolveIcon()
         icon.size = NSSize(width: 60, height: 60)
         item.setDraggingFrame(bounds, contents: icon)
         beginDraggingSession(with: [item], event: event, source: self)
@@ -800,6 +834,9 @@ public final class PebblePermissionDragGuidePanel {
     public static func supports(_ permissionId: String) -> Bool { false }
     public static func revealRunningAppInFinder() {}
     public static func revealAppInFinder(bundleURL: URL? = nil) {}
+    public static func bundleDisplayName(for bundleURL: URL) -> String? {
+        PebblePermissionDragGuideBundleInfo.displayName(for: bundleURL)
+    }
     public func show(
         for permissionId: String,
         strings: PebblePermissionDragGuideStrings = .default(),
