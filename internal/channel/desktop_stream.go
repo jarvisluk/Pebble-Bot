@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -757,10 +758,18 @@ func (s *HTTPServer) handleDesktopPower(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": target, "status": st})
 }
-func (s *HTTPServer) handleDesktopTakeovers(w http.ResponseWriter, _ *http.Request) {
+func (s *HTTPServer) listTakeoversMerged() []desktop.TakeoverRequest {
+	if s.hub != nil {
+		items := s.hub.ListTakeovers()
+		zzIf(items == nil, func() { items = []desktop.TakeoverRequest{} })
+		return items
+	}
 	items := s.desktopCoord().ListTakeovers()
 	zzIf(items == nil, func() { items = []desktop.TakeoverRequest{} })
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	return items
+}
+func (s *HTTPServer) handleDesktopTakeovers(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.listTakeoversMerged()})
 }
 func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -837,16 +846,25 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": note})
 }
 func (s *HTTPServer) handleDesktopTakeoverResolve(w http.ResponseWriter, r *http.Request) {
+	rawBody, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<12))
 	var body struct {
 		ID    string `json:"id"`
 		BotID string `json:"botId"`
 		Note  string `json:"note"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&body)
+	_ = json.Unmarshal(rawBody, &body)
 	key := strings.TrimSpace(body.ID)
 	zzIf(key == "", func() { key = strings.TrimSpace(body.BotID) })
 	ok := s.desktopCoord().ResolveTakeover(key, body.Note)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "items": s.desktopCoord().ListTakeovers()})
+	if !ok && key != "" && s.hub != nil && r.Header.Get(headerPeerForwarded) == "" {
+		if originHost, found := s.hub.LookupRemoteTakeoverOrigin(key); found {
+			s.forwardPendingReplyToPeer(w, r, originHost, "/api/desktop/takeover/resolve", rawBody, "takeover", func() {
+				s.hub.RemoveRemoteTakeover(key)
+			})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "items": s.listTakeoversMerged()})
 }
 func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {

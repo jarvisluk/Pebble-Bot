@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/state"
 	"encoding/json"
 	"sort"
@@ -90,6 +91,11 @@ type remoteLiveApprovalsEntry struct {
 	expiresAt time.Time
 }
 
+type remoteLiveTakeoversEntry struct {
+	items     []desktop.TakeoverRequest
+	expiresAt time.Time
+}
+
 func IsCrossNodeLiveEvent(eventType string) bool {
 	switch eventType {
 	case "bot_status",
@@ -106,7 +112,8 @@ func IsCrossNodeLiveEvent(eventType string) bool {
 		"routine_run",
 		"secret_requests",
 		"questions",
-		"approvals":
+		"approvals",
+		"takeover":
 		return true
 	default:
 		return false
@@ -530,6 +537,14 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 			reaped++
 		}
 	}
+	takeoversChanged := false
+	for origin, entry := range h.remoteLiveTakeovers {
+		if entry == nil || now.After(entry.expiresAt) {
+			delete(h.remoteLiveTakeovers, origin)
+			takeoversChanged = true
+			reaped++
+		}
+	}
 	h.remoteLiveMu.Unlock()
 
 	for _, botID := range expiredBots {
@@ -549,6 +564,9 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 	if approvalsChanged {
 		h.broadcastMergedApprovalsLocal()
 	}
+	if takeoversChanged {
+		h.broadcastMergedTakeoversLocal()
+	}
 	return reaped
 }
 
@@ -557,7 +575,7 @@ func (h *Hub) HasRemoteLiveStates() bool {
 		return false
 	}
 	h.remoteLiveMu.RLock()
-	n := len(h.remoteLiveBots) + len(h.remoteLiveTasks) + len(h.remoteLiveSecrets) + len(h.remoteLiveQuestions) + len(h.remoteLiveApprovals)
+	n := len(h.remoteLiveBots) + len(h.remoteLiveTasks) + len(h.remoteLiveSecrets) + len(h.remoteLiveQuestions) + len(h.remoteLiveApprovals) + len(h.remoteLiveTakeovers)
 	h.remoteLiveMu.RUnlock()
 	return n > 0
 }
@@ -679,6 +697,9 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 
 	case "approvals":
 		h.applyRemoteApprovals(origin, rawPayload)
+
+	case "takeover":
+		h.applyRemoteTakeovers(origin, rawPayload)
 	}
 }
 
@@ -1263,6 +1284,231 @@ func (h *Hub) broadcastMergedApprovalsLocal() {
 	h.approvalsMu.Unlock()
 	merged := h.mergeRemoteApprovals(localItems, "")
 	h.BroadcastLocalSSE("approvals", "", map[string]any{"items": merged})
+}
+
+func (h *Hub) ListTakeovers() []desktop.TakeoverRequest {
+	if h == nil {
+		return []desktop.TakeoverRequest{}
+	}
+	var localItems []desktop.TakeoverRequest
+	if h.desktop != nil {
+		localItems = h.desktop.ListTakeovers()
+	}
+	return h.mergeRemoteTakeovers(localItems)
+}
+
+func (h *Hub) SnapshotActiveLocalTakeovers() []desktop.TakeoverRequest {
+	if h == nil || h.desktop == nil {
+		return nil
+	}
+	items := h.desktop.ListTakeovers()
+	if len(items) == 0 {
+		return nil
+	}
+	return items
+}
+
+func (h *Hub) broadcastTakeovers(items []desktop.TakeoverRequest) {
+	if items == nil {
+		items = []desktop.TakeoverRequest{}
+	}
+	h.notifyLocalLiveEvent(Event{Type: "takeover", Payload: map[string]any{"items": items}})
+	merged := h.mergeRemoteTakeovers(items)
+	h.BroadcastLocalSSE("takeover", "", map[string]any{"items": merged})
+	h.notifyDrainState()
+}
+
+func pendingTakeoverListsEquivalent(a, b []desktop.TakeoverRequest) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].BotID != b[i].BotID ||
+			a[i].Target != b[i].Target ||
+			a[i].Reason != b[i].Reason ||
+			a[i].TaskID != b[i].TaskID {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Hub) ApplyRemoteTakeovers(originHost string, items []desktop.TakeoverRequest) {
+	if h == nil {
+		return
+	}
+	origin := strings.TrimSpace(originHost)
+	if origin == "" || strings.EqualFold(origin, h.HostID()) {
+		return
+	}
+	clean := make([]desktop.TakeoverRequest, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.ID) == "" && strings.TrimSpace(it.BotID) == "" {
+			continue
+		}
+		clean = append(clean, it)
+	}
+	now := h.now()
+	changed := false
+	h.remoteLiveMu.Lock()
+	if len(clean) == 0 {
+		if _, existed := h.remoteLiveTakeovers[origin]; existed {
+			delete(h.remoteLiveTakeovers, origin)
+			changed = true
+		}
+	} else {
+		if h.remoteLiveTakeovers == nil {
+			h.remoteLiveTakeovers = make(map[string]*remoteLiveTakeoversEntry)
+		}
+		prev := h.remoteLiveTakeovers[origin]
+		changed = prev == nil || !pendingTakeoverListsEquivalent(prev.items, clean)
+		h.remoteLiveTakeovers[origin] = &remoteLiveTakeoversEntry{
+			items:     clean,
+			expiresAt: now.Add(remoteSecretLiveTTL),
+		}
+	}
+	h.remoteLiveMu.Unlock()
+	if changed {
+		h.broadcastMergedTakeoversLocal()
+	}
+}
+
+func (h *Hub) applyRemoteTakeovers(origin string, rawPayload json.RawMessage) {
+	var p struct {
+		Items []desktop.TakeoverRequest `json:"items"`
+	}
+	if err := json.Unmarshal(rawPayload, &p); err != nil {
+		return
+	}
+	h.ApplyRemoteTakeovers(origin, p.Items)
+}
+
+func (h *Hub) LookupRemoteTakeoverOrigin(key string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", false
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	defer h.remoteLiveMu.RUnlock()
+	for origin, entry := range h.remoteLiveTakeovers {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if it.ID == key || (it.BotID != "" && it.BotID == key) {
+				return origin, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (h *Hub) RemoveRemoteTakeover(key string) bool {
+	if h == nil {
+		return false
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
+	}
+	removed := false
+	h.remoteLiveMu.Lock()
+	for origin, entry := range h.remoteLiveTakeovers {
+		if entry == nil {
+			continue
+		}
+		next := make([]desktop.TakeoverRequest, 0, len(entry.items))
+		originRemoved := false
+		for _, it := range entry.items {
+			if it.ID == key || (it.BotID != "" && it.BotID == key) {
+				originRemoved = true
+				removed = true
+				continue
+			}
+			next = append(next, it)
+		}
+		if originRemoved {
+			if len(next) == 0 {
+				delete(h.remoteLiveTakeovers, origin)
+			} else {
+				entry.items = next
+			}
+		}
+	}
+	h.remoteLiveMu.Unlock()
+	if removed {
+		h.broadcastMergedTakeoversLocal()
+	}
+	return removed
+}
+
+func (h *Hub) mergeRemoteTakeovers(localItems []desktop.TakeoverRequest) []desktop.TakeoverRequest {
+	if h == nil {
+		if localItems == nil {
+			return []desktop.TakeoverRequest{}
+		}
+		return localItems
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	if len(h.remoteLiveTakeovers) == 0 {
+		h.remoteLiveMu.RUnlock()
+		if localItems == nil {
+			return []desktop.TakeoverRequest{}
+		}
+		return localItems
+	}
+	seen := make(map[string]bool, len(localItems))
+	merged := make([]desktop.TakeoverRequest, 0, len(localItems))
+	for _, it := range localItems {
+		if it.ID != "" {
+			seen[it.ID] = true
+		}
+		merged = append(merged, it)
+	}
+	added := false
+	for _, entry := range h.remoteLiveTakeovers {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if it.ID != "" && seen[it.ID] {
+				continue
+			}
+			if it.ID != "" {
+				seen[it.ID] = true
+			}
+			merged = append(merged, it)
+			added = true
+		}
+	}
+	h.remoteLiveMu.RUnlock()
+	if added && len(merged) > 1 {
+		sort.Slice(merged, func(i, j int) bool {
+			if merged[i].CreatedAt != merged[j].CreatedAt {
+				return merged[i].CreatedAt < merged[j].CreatedAt
+			}
+			return merged[i].ID < merged[j].ID
+		})
+	}
+	return merged
+}
+
+func (h *Hub) broadcastMergedTakeoversLocal() {
+	if h == nil {
+		return
+	}
+	var localItems []desktop.TakeoverRequest
+	if h.desktop != nil {
+		localItems = h.desktop.ListTakeovers()
+	}
+	merged := h.mergeRemoteTakeovers(localItems)
+	h.BroadcastLocalSSE("takeover", "", map[string]any{"items": merged})
 }
 
 func (h *Hub) touchRemoteBotLiveTTL(botID, origin string) {

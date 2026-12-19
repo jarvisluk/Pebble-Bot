@@ -391,7 +391,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	if s.hub != nil {
 		activeTarget = s.hub.ActiveDesktopTarget()
 	}
-	resp := map[string]any{"clusterActiveHostId": selfHostID, "machines": machines, "targets": targets, "activeTarget": activeTarget, "viewerFocus": coord.ViewerFocus(r.URL.Query().Get("botId")), "takeovers": coord.ListTakeovers(), "clientSameHost": s.isSameHostInteractiveClient(r)}
+	resp := map[string]any{"clusterActiveHostId": selfHostID, "machines": machines, "targets": targets, "activeTarget": activeTarget, "viewerFocus": coord.ViewerFocus(r.URL.Query().Get("botId")), "takeovers": s.listTakeoversMerged(), "clientSameHost": s.isSameHostInteractiveClient(r)}
 	writeJSON(w, http.StatusOK, resp)
 }
 func (s *HTTPServer) handleDesktopViewerGet(w http.ResponseWriter, r *http.Request) {
@@ -541,7 +541,7 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		err = s.callRemoteDesktop(ctx, spec.NodeID, "desktop_status", withSlotArg(map[string]any{}, spec.VirtualSlot), 6*time.Second, &st)
 	}
 	if err != nil {
-		errPayload := map[string]any{"error": err.Error(), "target": target, "isSelf": isSelf, "allowPeerView": allowPeerView, "allowPeerControl": allowPeerControl, "screen": coord.ScreenState(coordTarget), "takeovers": coord.ListTakeovers()}
+		errPayload := map[string]any{"error": err.Error(), "target": target, "isSelf": isSelf, "allowPeerView": allowPeerView, "allowPeerControl": allowPeerControl, "screen": coord.ScreenState(coordTarget), "takeovers": s.listTakeoversMerged()}
 		var pe *peerHTTPError
 		if errors.As(err, &pe) {
 			if pe.Code != "" {
@@ -554,7 +554,7 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, errPayload)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"target": target, "isSelf": isSelf, "allowPeerView": allowPeerView, "allowPeerControl": allowPeerControl, "status": st, "screen": coord.ScreenState(coordTarget), "takeovers": coord.ListTakeovers()})
+	writeJSON(w, http.StatusOK, map[string]any{"target": target, "isSelf": isSelf, "allowPeerView": allowPeerView, "allowPeerControl": allowPeerControl, "status": st, "screen": coord.ScreenState(coordTarget), "takeovers": s.listTakeoversMerged()})
 }
 func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
 	target := s.resolveDesktopTarget(r, "")

@@ -304,6 +304,7 @@ type Hub struct {
 	remoteLiveSecrets                                            map[string]*remoteLiveSecretsEntry
 	remoteLiveQuestions                                          map[string]*remoteLiveQuestionsEntry
 	remoteLiveApprovals                                          map[string]*remoteLiveApprovalsEntry
+	remoteLiveTakeovers                                          map[string]*remoteLiveTakeoversEntry
 	subsMu                                                       sync.Mutex
 	subs                                                         map[uint64]chan Event
 	subList                                                      []chan Event
@@ -561,8 +562,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	})
 	h.nodes.SetLifecycleHooks(node.NodeLifecycleHooks{OnNodeReconnected: h.handleRemoteNodeReconnected, OnNodeOffline: h.handleRemoteNodeOffline, OnProjectSyncPushed: h.handleProjectSyncPushed})
 	h.desktop = desktop.NewCoordinator(func(st desktop.ScreenState) { h.broadcast(Event{Type: "desktop", Payload: st}) }, func(items []desktop.TakeoverRequest) {
-		h.broadcast(Event{Type: "takeover", Payload: map[string]any{"items": items}})
-		h.notifyDrainState()
+		h.broadcastTakeovers(items)
 	})
 	h.localDeskPool.SetHasTakeover(func(target string) bool {
 		t := desktop.NormalizeTarget(target)

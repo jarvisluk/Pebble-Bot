@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
@@ -651,5 +652,130 @@ func TestCrossNodeQuestionsAndApprovalsSyncAndReplyEndToEnd(t *testing.T) {
 	}
 	if rem := hubB.ListApprovals(""); len(rem) != 0 {
 		t.Fatalf("expected node-b pending approvals to be empty after reply, got %+v", rem)
+	}
+}
+
+func TestCrossNodeTakeoverSyncAndResolveEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	lnA, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	urlA := "http://" + lnA.Addr().String()
+
+	tmpA := t.TempDir()
+	storeA, err := state.NewStore(filepath.Join(tmpA, "hub.db"))
+	tbFailIf(t, err != nil, "node-a NewStore: %v", err)
+	hostIDA := storeA.GetOrCreateHostID("node-a")
+
+	rawB := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "` + hostIDA + `", "label": "Node A", "url": "` + urlA + `", "token": "sync-tok", "priority": 10}
+    ]
+  }
+}`
+	hubB, _, tsB := setupLiveSyncNode(t, "node-b", rawB, nil)
+
+	rawA := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "node-b", "label": "Node B", "url": "` + tsB.URL + `", "token": "sync-tok", "priority": 20}
+    ]
+  }
+}`
+	cfgPathA := filepath.Join(tmpA, "bots.json")
+	tbMust(t, os.WriteFile(cfgPathA, []byte(rawA), 0o600))
+	cfgA, _, err := config.Load(tmpA, cfgPathA)
+	tbFailIf(t, err != nil, "node-a config.Load: %v", err)
+	msgStoreA, _ := state.NewMessageStore(filepath.Join(tmpA, "messages"))
+	regA := harness.NewRegistry()
+	regA.Register(echoSyncHarness{kind: "opencode"})
+	hubA := hub.New(cfgA, storeA, msgStoreA, regA)
+	t.Cleanup(func() { hubA.Close() })
+	srvA := NewHTTPServer(hubA, config.HTTPConfig{Host: "127.0.0.1", APIToken: "sync-tok"})
+	srvA.fastSyncDebounceOverride = 5 * time.Millisecond
+	srvA.liveSyncDebounceOverride = 5 * time.Millisecond
+	srvA.liveSyncHeartbeatOverride = 120 * time.Millisecond
+	srvA.liveSyncReapOverride = 80 * time.Millisecond
+	t.Cleanup(func() { _ = srvA.Shutdown(context.Background()) })
+	httpSrvA := &http.Server{Handler: srvA.srv.Handler}
+	go func() { _ = httpSrvA.Serve(lnA) }()
+	t.Cleanup(func() { _ = httpSrvA.Close() })
+
+	subID, evCh := hubB.Subscribe()
+	defer hubB.Unsubscribe(subID)
+
+	resCh := make(chan struct {
+		note string
+		err  error
+	}, 1)
+	go func() {
+		note, err := hubA.Desktop().RequestTakeoverWithTask(context.Background(), "local", "alpha", "Alpha", "Complete 2FA", "Safari", "", "local")
+		resCh <- struct {
+			note string
+			err  error
+		}{note: note, err: err}
+	}()
+
+	var seenID string
+	deadline := time.After(3 * time.Second)
+	for seenID == "" {
+		select {
+		case ev := <-evCh:
+			if ev.Type != "takeover" {
+				continue
+			}
+			if m, ok := ev.Payload.(map[string]any); ok {
+				if items, ok := m["items"].([]desktop.TakeoverRequest); ok && len(items) == 1 {
+					seenID = items[0].ID
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for takeover SSE event on node-b")
+		}
+	}
+
+	// Verify GET /api/desktop/takeovers on node-b lists the remote takeover.
+	listReq, err := http.NewRequest(http.MethodGet, tsB.URL+"/api/desktop/takeovers", nil)
+	tbMust(t, err)
+	listReq.Header.Set("Authorization", "Bearer sync-tok")
+	listResp, err := http.DefaultClient.Do(listReq)
+	tbMust(t, err)
+	defer listResp.Body.Close()
+	tbFailIf(t, listResp.StatusCode != http.StatusOK, "GET /api/desktop/takeovers on node-b status=%d", listResp.StatusCode)
+	var listBody struct {
+		Items []desktop.TakeoverRequest `json:"items"`
+	}
+	tbMust(t, json.NewDecoder(listResp.Body).Decode(&listBody))
+	tbFailIf(t, len(listBody.Items) != 1 || listBody.Items[0].ID != seenID, "expected takeover %q in node-b GET /api/desktop/takeovers, got %+v", seenID, listBody.Items)
+
+	// Resolve via node-b; it must forward to node-a and unblock RequestTakeoverWithTask.
+	resolveReq, err := http.NewRequest(http.MethodPost, tsB.URL+"/api/desktop/takeover/resolve", bytes.NewBufferString(`{"id":"`+seenID+`","note":"2FA done"}`))
+	tbMust(t, err)
+	resolveReq.Header.Set("Authorization", "Bearer sync-tok")
+	resolveReq.Header.Set("Content-Type", "application/json")
+	resolveResp, err := http.DefaultClient.Do(resolveReq)
+	tbMust(t, err)
+	defer resolveResp.Body.Close()
+	tbFailIf(t, resolveResp.StatusCode != http.StatusOK, "POST /api/desktop/takeover/resolve on node-b status=%d", resolveResp.StatusCode)
+
+	select {
+	case out := <-resCh:
+		tbFailIf(t, out.err != nil || out.note != "2FA done", "RequestTakeoverWithTask failed: note=%q err=%v", out.note, out.err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RequestTakeoverWithTask on node-a to resolve")
+	}
+	if rem := hubB.ListTakeovers(); len(rem) != 0 {
+		t.Fatalf("expected node-b pending takeovers to be empty after resolve, got %+v", rem)
 	}
 }

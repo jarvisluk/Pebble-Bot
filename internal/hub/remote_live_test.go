@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"encoding/json"
@@ -380,5 +381,72 @@ func TestRemoteLiveQuestionsAndApprovalsOverlayLookupAndExpiry(t *testing.T) {
 	}
 	if got := h.ListApprovals(""); len(got) != 0 {
 		t.Fatalf("expected empty ListApprovals after expiry, got %+v", got)
+	}
+}
+
+func TestRemoteLiveTakeoversOverlayLookupAndExpiry(t *testing.T) {
+	if !IsCrossNodeLiveEvent("takeover") {
+		t.Fatal("expected takeover to be classified as a cross-node live event")
+	}
+	h, initialNow := newTestRemoteLiveHub(t, "node-b")
+	baseNow := *initialNow
+	var clockNanos atomic.Int64
+	clockNanos.Store(baseNow.UnixNano())
+	h.setNowFunc(func() time.Time { return time.Unix(0, clockNanos.Load()).UTC() })
+
+	var echoCalls atomic.Int32
+	h.SetOnLocalLiveEvent(func(Event) {
+		echoCalls.Add(1)
+	})
+
+	subID, ch := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	remoteTK := desktop.TakeoverRequest{
+		ID:        "tk_remote_1",
+		Target:    "local",
+		BotID:     "alpha",
+		BotName:   "Alpha",
+		Reason:    "Scan QR code",
+		CreatedAt: baseNow.Format(time.RFC3339Nano),
+	}
+	payload, err := json.Marshal(map[string]any{"items": []desktop.TakeoverRequest{remoteTK}})
+	if err != nil {
+		t.Fatalf("marshal takeover: %v", err)
+	}
+	h.ApplyRemoteLiveEvent("node-a", "takeover", "", payload)
+
+	if echoCalls.Load() != 0 {
+		t.Fatalf("remote takeover must not echo to onLocalLiveEvent, got %d", echoCalls.Load())
+	}
+
+	select {
+	case ev := <-ch:
+		if ev.Type != "takeover" {
+			t.Fatalf("expected takeover event, got %q", ev.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for local SSE takeover event")
+	}
+
+	if got := h.ListTakeovers(); len(got) != 1 || got[0].ID != "tk_remote_1" {
+		t.Fatalf("ListTakeovers() unexpected: %+v", got)
+	}
+	if origin, ok := h.LookupRemoteTakeoverOrigin("tk_remote_1"); !ok || origin != "node-a" {
+		t.Fatalf("LookupRemoteTakeoverOrigin(id) = (%q, %v), want (node-a, true)", origin, ok)
+	}
+	if origin, ok := h.LookupRemoteTakeoverOrigin("alpha"); !ok || origin != "node-a" {
+		t.Fatalf("LookupRemoteTakeoverOrigin(botId) = (%q, %v), want (node-a, true)", origin, ok)
+	}
+	if !h.HasRemoteLiveStates() {
+		t.Fatal("expected HasRemoteLiveStates() == true while remote takeover is pending")
+	}
+
+	clockNanos.Store(baseNow.Add(remoteSecretLiveTTL + time.Second).UnixNano())
+	if reaped := h.ReapExpiredRemoteLiveStates(); reaped != 1 {
+		t.Fatalf("expected 1 reaped takeover entry, got %d", reaped)
+	}
+	if got := h.ListTakeovers(); len(got) != 0 {
+		t.Fatalf("expected empty ListTakeovers after expiry, got %+v", got)
 	}
 }

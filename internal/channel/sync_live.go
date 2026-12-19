@@ -13,6 +13,7 @@ import (
 
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
@@ -47,6 +48,7 @@ type liveSyncBatch struct {
 	ActiveSecrets   []hub.PendingSecretRequest `json:"activeSecrets,omitempty"`
 	ActiveQuestions []hub.PendingQuestion      `json:"activeQuestions,omitempty"`
 	ActiveApprovals []hub.PendingApproval      `json:"activeApprovals,omitempty"`
+	ActiveTakeovers []desktop.TakeoverRequest  `json:"activeTakeovers,omitempty"`
 	Reconcile       bool                       `json:"reconcile,omitempty"`
 }
 
@@ -92,7 +94,7 @@ func (s *HTTPServer) isMeshPeerConnected(mn *mesh.Node, pid mesh.PeerID) bool {
 }
 
 func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent {
-	if ev.Type == "secret_requests" || ev.Type == "questions" || ev.Type == "approvals" {
+	if ev.Type == "secret_requests" || ev.Type == "questions" || ev.Type == "approvals" || ev.Type == "takeover" {
 		for i := len(dst) - 1; i >= 0; i-- {
 			if dst[i].Type == ev.Type {
 				dst[i] = ev
@@ -161,6 +163,7 @@ func mergeLivePeerPayload(prev, next livePeerPayload) livePeerPayload {
 		batch.ActiveSecrets = prev.batch.ActiveSecrets
 		batch.ActiveQuestions = prev.batch.ActiveQuestions
 		batch.ActiveApprovals = prev.batch.ActiveApprovals
+		batch.ActiveTakeovers = prev.batch.ActiveTakeovers
 	}
 	return livePeerPayload{
 		peer:  next.peer,
@@ -307,6 +310,12 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 					scheduleBeat = true
 				}
 			}
+		} else if evt.Type == "takeover" {
+			if m, ok := evt.Payload.(map[string]any); ok {
+				if items, ok := m["items"].([]desktop.TakeoverRequest); ok && len(items) > 0 {
+					scheduleBeat = true
+				}
+			}
 		}
 	}
 
@@ -380,15 +389,17 @@ func (s *HTTPServer) emitLiveSyncPending(p liveSyncPending) {
 		activeSecrets := s.hub.SnapshotActiveLocalSecrets()
 		activeQuestions := s.hub.SnapshotActiveLocalQuestions()
 		activeApprovals := s.hub.SnapshotActiveLocalApprovals()
+		activeTakeovers := s.hub.SnapshotActiveLocalTakeovers()
 		batch.Reconcile = true
 		batch.ActiveStates = activeBots
 		batch.ActiveTasks = activeTasks
 		batch.ActiveSecrets = activeSecrets
 		batch.ActiveQuestions = activeQuestions
 		batch.ActiveApprovals = activeApprovals
+		batch.ActiveTakeovers = activeTakeovers
 
 		s.liveSyncMu.Lock()
-		if len(activeBots) > 0 || len(activeTasks) > 0 || len(activeSecrets) > 0 || len(activeQuestions) > 0 || len(activeApprovals) > 0 {
+		if len(activeBots) > 0 || len(activeTasks) > 0 || len(activeSecrets) > 0 || len(activeQuestions) > 0 || len(activeApprovals) > 0 || len(activeTakeovers) > 0 {
 			if s.liveSyncActiveBots == nil {
 				s.liveSyncActiveBots = make(map[string]bool, len(activeBots))
 			} else {
@@ -629,6 +640,7 @@ func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) 
 			s.hub.ApplyRemoteSecrets(origin, batch.ActiveSecrets)
 			s.hub.ApplyRemoteQuestions(origin, batch.ActiveQuestions)
 			s.hub.ApplyRemoteApprovals(origin, batch.ActiveApprovals)
+			s.hub.ApplyRemoteTakeovers(origin, batch.ActiveTakeovers)
 		}
 		for _, ev := range batch.Events {
 			s.hub.ApplyRemoteLiveEvent(origin, ev.Type, ev.BotID, ev.Payload)

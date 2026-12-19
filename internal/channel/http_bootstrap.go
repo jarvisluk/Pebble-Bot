@@ -532,7 +532,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 	if nodes == nil {
 		nodes = []node.NodeInfo{}
 	}
-	takeovers := s.desktopCoord().ListTakeovers()
+	takeovers := s.listTakeoversMerged()
 	if takeovers == nil {
 		takeovers = []desktop.TakeoverRequest{}
 	}
