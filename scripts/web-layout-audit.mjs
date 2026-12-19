@@ -74,9 +74,9 @@ Options:
 function findBrowser(preferred) {
   if (preferred && fs.existsSync(preferred)) return preferred;
   const macCandidates = [
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
   ];
   for (const c of macCandidates) {
     if (fs.existsSync(c)) return c;
@@ -594,6 +594,8 @@ async function launchBrowser(browserBin) {
     '--disable-extensions',
     '--disable-component-update',
     '--no-first-run',
+    '--use-mock-keychain',
+    '--password-store=basic',
     '--mute-audio',
     `--user-data-dir=${userDataDir}`,
     'about:blank',

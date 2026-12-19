@@ -209,12 +209,16 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     const ev: DesktopV2InputEvent = base
       ? {
           ...base,
+          buttons: sample.buttons,
+          buttonsSet: true,
           ...(sample.nx !== undefined ? { nx: sample.nx } : {}),
           ...(sample.ny !== undefined ? { ny: sample.ny } : {}),
           ...(sample.relative ? { relative: true, dx: sample.dx, dy: sample.dy } : {}),
         }
       : {
           kind: 'move',
+          buttons: sample.buttons,
+          buttonsSet: true,
           ...(sample.nx !== undefined ? { nx: sample.nx } : {}),
           ...(sample.ny !== undefined ? { ny: sample.ny } : {}),
           ...(sample.relative ? { relative: true, dx: sample.dx, dy: sample.dy } : {}),
@@ -256,7 +260,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
       const isMove = event.kind === 'move' || Boolean(sendOpts?.coalesceMove);
       if (isMove) {
         pendingMoveBaseRef.current = event;
-        const buttons = event.button ? 1 : 0;
+        const buttons = typeof event.buttons === 'number' ? event.buttons : event.button ? 1 : 0;
         ensureMoveCoalescer().enqueue({
           nx: event.nx,
           ny: event.ny,

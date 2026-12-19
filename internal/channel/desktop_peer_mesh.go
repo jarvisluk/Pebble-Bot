@@ -619,8 +619,11 @@ func (r *meshHIDRouter) SendDatagramEvent(ctx context.Context, clientID string, 
 // OnPeerCtrlReadError handles unexpected peerCtrlConn disconnect by transitioning to Tier 2
 // and releasing any held buttons across the transport boundary.
 func (r *meshHIDRouter) OnPeerCtrlReadError(enqueueBlur func()) {
+	r.mu.Lock()
+	used := r.peerCtrlUsed
+	r.mu.Unlock()
 	wasAvail, hadHeld := r.tripPeerCtrlDown("peer_ctrl_read_error")
-	if wasAvail && hadHeld {
+	if wasAvail && hadHeld && used {
 		r.ClearHeldButtons()
 		if enqueueBlur != nil {
 			enqueueBlur()
