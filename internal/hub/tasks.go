@@ -1972,7 +1972,8 @@ func (h *Hub) WaitTask(ctx context.Context, taskID string) (*state.BotTask, erro
 			h.tasksMu.Unlock()
 			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 		}
-		if state.IsTaskTerminalStatus(t.Status) {
+		_, active := h.taskRuns[taskID]
+		if state.IsTaskTerminalStatus(t.Status) && !active {
 			h.tasksMu.Unlock()
 			return &t, nil
 		}

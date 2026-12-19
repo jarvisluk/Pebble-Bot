@@ -458,10 +458,10 @@ func TestTargetBranchIntegrationLandingCommitAndCleanup(t *testing.T) {
 	tbFailIf(t, err != nil, "SpawnTask colliding alias: %v", err)
 	tbFailIf(t, tk2.WorktreeBranch == tk1.WorktreeBranch || !strings.HasPrefix(tk2.WorktreeBranch, "pebble/"), "expected distinct collision-fallback branch, got %q vs %q", tk2.WorktreeBranch, tk1.WorktreeBranch)
 	for _, id := range []string{tk1.ID, tk2.ID} {
-		waitForHubCondition(t, 5*time.Second, func() bool {
-			cur, err := h.GetTask(id)
-			return err == nil && cur.Status == state.TaskStatusCompleted
-		}, "ripple member completed: "+id)
+		wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cur, err := h.WaitTask(wctx, id)
+		cancel()
+		tbFailIf(t, err != nil || cur.Status != state.TaskStatusCompleted, "ripple member completed %s: task=%+v err=%v", id, cur, err)
 	}
 	res1, err := h.LandTask(context.Background(), tk1.ID, true)
 	tbFailIf(t, err != nil || !res1.Landed || res1.TargetBranch != targetBranch || res1.CommitSHA == "", "LandTask worker 1 to targetBranch: res=%+v err=%v", res1, err)
@@ -792,10 +792,10 @@ func TestPeriodicWorktreeGCAndTempDirTTL(t *testing.T) {
 	tbMust(t, err)
 	waitingMembers, err := h.AddRippleMembers(ctx, ripple.ID, RippleAddMembersRequest{Alias: "sleeper", Role: state.TaskRoleWorker, Brief: "sleep"})
 	tbFailIf(t, err != nil || len(waitingMembers) != 1, "AddRippleMembers: %v", err)
-	waitForHubCondition(t, 5*time.Second, func() bool {
-		cur, err := h.GetTask(waitingMembers[0].ID)
-		return err == nil && cur.Status == state.TaskStatusCompleted
-	}, "completed active ripple member")
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	cur, err := h.WaitTask(wctx, waitingMembers[0].ID)
+	cancel()
+	tbFailIf(t, err != nil || cur.Status != state.TaskStatusCompleted, "completed active ripple member: task=%+v err=%v", cur, err)
 	entries, err := h.ListWorktrees(ctx, "ops", "", "")
 	tbMust(t, err)
 	byID := make(map[string]WorktreeEntry, len(entries))
