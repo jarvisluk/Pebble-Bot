@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.328] - 2026-12-19
+
+### Features
+- **quota**: add privacy toggle to scramble and blur account names and emails (`d3e20a3f`)
+- **cluster**: clusterFingerprint split-brain veto, lease renewal, schema veto, and client mesh fallback (`169e14ab`)
+- **scheduler**: veto takeover on excessive peer clock skew (>60s) (`607baaca`)
+- **scheduler**: fail-closed leader election, version veto, and anti-catchup guard (`a4e9dc19`)
+- **desktop**: replace mobile draft input box with zero-footprint direct keyboard bridge on iOS and Android (`87562447`)
+- **mesh**: migrate to canonical pebble://mesh/ URL scheme with auto-upgrade on connect (`78c74e82`)
+- **desktop**: add 120Hz FPS selector across Web, Apple, and Android for dual-app parity (`7b232b62`)
+- **auth**: open /api/settings to all regular bots with approval gate and return detailed 403 reasons (`a409ecc4`)
+
+### Bug Fixes
+- **ci**: harden compaction 403, self-control frame, codex resume & pre-push timeout (`2f72ca91`)
+- **quota**: use click-to-expand, Plan B palette, taller chart with hover readout (`6e609e10`)
+- **harness/pi**: fail fast on zero-progress first-response hang (90s default) (`ecc98745`)
+- **apple**: fall back to legacy mesh:// when tunnel race rejects canonical pebble://mesh/ (`78ecfd3d`)
+- **mesh**: add join-request expiry countdown, auto-dismiss, and stale 404/409 cleanup (`35a1fa1f`)
+- **mesh-connect**: reject 401/403 in tunnel race probe and avoid aborting multi-host race on sibling 401 (`738e4d06`)
+- **apple**: auto-upgrade legacy tailcat:// saved server addresses to WAN-capable mesh:// links (`c9ccd589`)
+- **apple**: sync DesktopQoSController.swift from pebble-kit for fps parameter (`8db49533`)
+- **apple**: resolve iOS chat scroll overshoot, bubble layout/truncation, and streaming/composer lag (P0-P2) (`4c53f8bf`)
+- **syncer**: harden conflict lifecycle, racy-second hash cache, and add stress suite (`1bdd265a`)
+- **desktop**: align 6x zoom cap and container-bounded pan clamping across Apple and Web (`f510f764`)
+- **clients**: prevent premature connecting banner and loaded-thread loading spinner (`ef3d310e`)
+- **site**: anchor mobile hero confetti ribbons cleanly above bot parade (`819bfe4f`)
+- **mesh-connect**: prefer LAN direct peers over WAN in tunnel race and show actual connected host (`c218dba9`)
+- **quota**: aggregate online mesh peers/hosts across Apple, Android, and Web (`ad4a940e`)
+
+### Performance
+- **channel**: wire startup prewarm for settings topo and bootstrap subcaches (`ad051815`)
+- **bootstrap**: parallelize activeBot load, prewarm bootstrap subcaches, and eliminate cluster status cold-start stall (`231cbe99`)
+- **channel**: add SWR singleflight cache and parallel hedged peer race for /api/models and /api/settings (`34c7417b`)
+- **desktop**: add active-stream frame throttling, SWR parity, and peer fallback routing (`e8957f99`)
+- **desktop**: bump pebble-kit to 37cb418 and sync zero-alloc 120Hz Android decoder (`9474aaee`)
+- **ci**: reuse shared Xcode DerivedData/SPM cache and skip cross-compile on test-only Go edits (`402775aa`)
+
+### Refactoring
+- **apple**: sync viewport drift and unify direct keyboard bridge via pebble-kit (`6e7afb17`)
+
+### Maintenance
+- **channel**: reuse shared r21PercentileDuration helper across R21 E2E tests (`bac24666`)
+- **deps**: sync pebble-kit to 2a747a9 (`830fe315`)
+- **apple**: sync nativecheck:allow on PebbleDirectKeyboardBridge and pin pebble-kit v0.3.1-0.20261218234527-f7129beca153 (`59bfcdb4`)
+- **deps**: pin pebble-kit v0.3.1-0.20261218233900-cbdd5bf2b397 (`3b8ebda8`)
+- **web**: sync terminalWriteBatcher.ts from pebble-kit (`56037c80`)
+- **desktophost**: widen TestStartLocalDoesNotBlockOnSlowSettings ceiling for loaded CI runners (`0005df50`)
+- **deps**: sync pebble-kit to c73c724 (`33f0138c`)
+- **ci**: stabilize web perf benchmarks and R19 warm-manifest prewarm assertion (`22f01a8d`)
+
 ## [v0.2.325] - 2026-12-18
 
 ### Features
