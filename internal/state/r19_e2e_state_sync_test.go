@@ -457,6 +457,9 @@ func TestR19_SyncFilesCache_CoherencyAndNoOpFiltering(t *testing.T) {
 }
 
 func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping heavy 15k-row WAL latency comparison benchmark in -short mode")
+	}
 	baseTS := time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
 
 	stBefore, syncFilesBefore := seedR19ProductionScaleDB(t)

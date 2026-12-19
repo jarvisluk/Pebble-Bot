@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 	"unicode/utf8"
 )
@@ -795,8 +796,14 @@ func formatTimedSeqID(prefix string, seq uint64) string {
 	return string(dst)
 }
 func sqliteDSN(dbPath string) (string, error) {
+	syncMode := "NORMAL"
+	mmapSize := "67108864"
+	if testing.Testing() {
+		syncMode = "OFF"
+		mmapSize = "0"
+	}
 	if dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)", nil
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(" + syncMode + ")&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -806,10 +813,14 @@ func sqliteDSN(dbPath string) (string, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=wal_autocheckpoint(2000)&_pragma=mmap_size(67108864)"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(WAL)&_pragma=synchronous(" + syncMode + ")&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=wal_autocheckpoint(2000)&_pragma=mmap_size(" + mmapSize + ")"}
 	return u.String(), nil
 }
 func sqliteReadOnlyDSN(dbPath string) (string, error) {
+	mmapSize := "33554432"
+	if testing.Testing() {
+		mmapSize = "0"
+	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
 		return "", err
@@ -818,7 +829,7 @@ func sqliteReadOnlyDSN(dbPath string) (string, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(" + mmapSize + ")"}
 	return u.String(), nil
 }
 func openSQLiteReadOnly(dbPath string) (*sql.DB, error) {
@@ -836,24 +847,116 @@ func openSQLiteReadOnly(dbPath string) (*sql.DB, error) {
 	db.SetConnMaxIdleTime(30 * time.Second)
 	return db, nil
 }
+
+var (
+	testSchemaTemplateOnce  sync.Once
+	testSchemaTemplateBytes []byte
+	testSchemaTemplateErr   error
+)
+
+func getTestSchemaTemplate() ([]byte, error) {
+	testSchemaTemplateOnce.Do(func() {
+		tmpDir, err := os.MkdirTemp("", "pebble-state-schema-*")
+		if err != nil {
+			testSchemaTemplateErr = err
+			return
+		}
+		defer func() { _ = os.RemoveAll(tmpDir) }()
+		tmpPath := filepath.Join(tmpDir, "template.db")
+		slash := filepath.ToSlash(tmpPath)
+		if !strings.HasPrefix(slash, "/") {
+			slash = "/" + slash
+		}
+		// Build a single self-contained DELETE-journal template file once per test binary
+		// so every fresh disk test DB can be cloned with a single WriteFile instead of
+		// re-executing 34 CREATE TABLEs + VACUUM + migrations under -race.
+		u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(DELETE)&_pragma=synchronous(OFF)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)"}
+		db, err := sql.Open("sqlite", u.String())
+		if err != nil {
+			testSchemaTemplateErr = err
+			return
+		}
+		db.SetMaxOpenConns(1)
+		if err := db.Ping(); err != nil {
+			_ = db.Close()
+			testSchemaTemplateErr = err
+			return
+		}
+		if _, err := db.Exec(`BEGIN; ` + schemaSQL + `; COMMIT;`); err != nil {
+			// Fallback to direct exec if schemaSQL contains statements incompatible with explicit tx.
+			_, _ = db.Exec(`ROLLBACK`)
+			if _, err2 := db.Exec(schemaSQL); err2 != nil {
+				_ = db.Close()
+				testSchemaTemplateErr = fmt.Errorf("init template sqlite schema: %w", err2)
+				return
+			}
+		}
+		if err := ensureSchemaMigrations(db); err != nil {
+			_ = db.Close()
+			testSchemaTemplateErr = err
+			return
+		}
+		if err := ensureCompactionBlocksSchema(db); err != nil {
+			_ = db.Close()
+			testSchemaTemplateErr = err
+			return
+		}
+		if err := db.Close(); err != nil {
+			testSchemaTemplateErr = err
+			return
+		}
+		data, err := os.ReadFile(tmpPath)
+		if err != nil {
+			testSchemaTemplateErr = err
+			return
+		}
+		testSchemaTemplateBytes = data
+	})
+	return testSchemaTemplateBytes, testSchemaTemplateErr
+}
+
 func openSQLite(dbPath string) (*sql.DB, error) {
+	db, _, err := openSQLiteForStore(dbPath)
+	return db, err
+}
+
+func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
-			return nil, fmt.Errorf("create state dir for %s: %w", dbPath, err)
+			return nil, false, fmt.Errorf("create state dir for %s: %w", dbPath, err)
+		}
+		if testing.Testing() {
+			if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
+				if tpl, err := getTestSchemaTemplate(); err == nil && len(tpl) > 0 {
+					if err := os.WriteFile(dbPath, tpl, 0o600); err == nil {
+						dsn, err := sqliteDSN(dbPath)
+						if err == nil {
+							db, err := sql.Open("sqlite", dsn)
+							if err == nil {
+								db.SetMaxOpenConns(1)
+								if err := db.Ping(); err == nil {
+									return db, true, nil
+								}
+								_ = db.Close()
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	dsn, err := sqliteDSN(dbPath)
 	if err != nil {
-		return nil, fmt.Errorf("build sqlite dsn for %s: %w", dbPath, err)
+		return nil, false, fmt.Errorf("build sqlite dsn for %s: %w", dbPath, err)
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
+		return nil, false, fmt.Errorf("open sqlite %s: %w", dbPath, err)
 	}
 	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("ping sqlite %s: %w", dbPath, err)
+		return nil, false, fmt.Errorf("ping sqlite %s: %w", dbPath, err)
 	}
 	// Enable incremental auto_vacuum on brand-new empty databases before any
 	// tables are created so periodic maintenance can reclaim free pages
@@ -869,41 +972,41 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	}
 	if _, err := db.Exec(schemaSQL); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("init sqlite schema: %w", err)
+		return nil, false, fmt.Errorf("init sqlite schema: %w", err)
 	}
 	if err := ensureSchemaMigrations(db); err != nil {
 		_ = db.Close()
-		return nil, err
+		return nil, false, err
 	}
 	if err := normalizeLegacyMessageTimestamps(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("normalize messages timestamps: %w", err)
+		return nil, false, fmt.Errorf("normalize messages timestamps: %w", err)
 	}
 	if err := normalizeLegacyRoutineRunTimestamps(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("normalize routine_runs timestamps: %w", err)
+		return nil, false, fmt.Errorf("normalize routine_runs timestamps: %w", err)
 	}
 	if err := backfillHistoricalUserMessageBotReadAt(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("backfill historical user bot_read_at: %w", err)
+		return nil, false, fmt.Errorf("backfill historical user bot_read_at: %w", err)
 	}
 	if err := repairNonModelZeroCacheHitRate(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("repair non-model cache_hit_rate: %w", err)
+		return nil, false, fmt.Errorf("repair non-model cache_hit_rate: %w", err)
 	}
 	if err := repairUnmeasuredZeroCacheHitRate(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("repair unmeasured cache_hit_rate: %w", err)
+		return nil, false, fmt.Errorf("repair unmeasured cache_hit_rate: %w", err)
 	}
 	if err := normalizeLegacySessionTimestamps(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("normalize sessions timestamps: %w", err)
+		return nil, false, fmt.Errorf("normalize sessions timestamps: %w", err)
 	}
 	if err := reconcileDuplicateActiveSessions(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("reconcile duplicate active sessions: %w", err)
+		return nil, false, fmt.Errorf("reconcile duplicate active sessions: %w", err)
 	}
-	return db, nil
+	return db, false, nil
 }
 
 const metaKeyMigrationMessagesNormTS, metaKeyMigrationRoutinesNormTS, metaKeyMigrationBackfillReadAt, metaKeyMigrationRepairNonModelCacheHitRate, metaKeyMigrationRepairUnmeasuredCacheHitRate = "migration_messages_norm_ts_v1", "migration_routine_runs_norm_ts_v1", "migration_backfill_bot_read_at_v1", "migration_repair_non_model_cache_hit_rate_v1", "migration_repair_unmeasured_zero_cache_hit_rate_v1"

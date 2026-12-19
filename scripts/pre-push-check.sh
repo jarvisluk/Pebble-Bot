@@ -15,6 +15,9 @@ cd "$ROOT"
 # Git hooks invoked from worktrees export GIT_DIR/GIT_WORK_TREE/etc., which break
 # nested git commands (sibling repo checks and temp-repo unit tests).
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+# Prevent local HTTP/SOCKS proxies (e.g. Clash/Mihomo on 127.0.0.1:7890) from intercepting test dials.
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+export NO_PROXY='*' no_proxy='*'
 
 resolve_pebble_kit_dir() {
   if [[ -e "$ROOT/../pebble-kit/.git" ]]; then

@@ -328,13 +328,15 @@ func NewStore(filePath string) (*Store, error) {
 	} else if filePath == "" {
 		dbPath = ":memory:"
 	}
-	db, err := openSQLite(dbPath)
+	db, fromTemplate, err := openSQLiteForStore(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureCompactionBlocksSchema(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("init compaction_blocks schema: %w", err)
+	if !fromTemplate {
+		if err := ensureCompactionBlocksSchema(db); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("init compaction_blocks schema: %w", err)
+		}
 	}
 	s := &Store{db: db, dbPath: dbPath, legacySessionsPath: legacySessions, legacyMessagesDir: legacyMsgs, msgVerEpoch: randomIDSuffix(6), msgVers: make(map[string]*atomic.Uint64), msgRewriteVers: make(map[string]*atomic.Uint64)}
 	s.pushDevicesDirty.Store(true)
