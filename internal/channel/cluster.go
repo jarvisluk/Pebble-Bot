@@ -1260,7 +1260,7 @@ func (s *HTTPServer) scheduleClusterStatusPrewarm() {
 	rt := s.fleetRuntime()
 	cache := rt.StatusCache()
 	fast := s.collectClusterStatusFastState(rt)
-	cache.TriggerAsyncFullRefresh(baseCtx, fast.topoHash, func(prev any) any {
+	cache.Prewarm(baseCtx, fast.topoHash, func(prev any) any {
 		var prevSnap *clusterSlowSnapshot
 		if prev != nil {
 			prevSnap, _ = prev.(*clusterSlowSnapshot)
@@ -1580,7 +1580,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		return s.collectClusterStorePart(fast.selfHostID, fast.activeHostID, prevSnap)
 	}
 
-	slowAny, slowUpdatedAt, gotStoreGen, gotTopoHash := cache.GetOrRefreshSlow(
+	slowAny, slowUpdatedAt, gotStoreGen, gotTopoHash := cache.GetOrRefreshSlowWithColdFallback(
 		r.Context(),
 		baseCtx,
 		storeGen,

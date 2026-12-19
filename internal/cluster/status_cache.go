@@ -162,6 +162,18 @@ func (c *StatusCache) StoreRendered(r *RenderedStatusCache) {
 	c.rendered.Store(r)
 }
 
+// Prewarm starts a non-blocking background full refresh if the cache has not yet
+// been populated for topoHash or is older than FreshTTL.
+func (c *StatusCache) Prewarm(baseCtx context.Context, topoHash uint64, fullFn func(prev any) any) {
+	if c == nil || fullFn == nil {
+		return
+	}
+	if snap := c.slowSnap.Load(); snap != nil && snap.topoHash == topoHash && !snap.updatedAt.IsZero() && time.Since(snap.updatedAt) < c.FreshTTL() {
+		return
+	}
+	c.TriggerAsyncFullRefresh(baseCtx, topoHash, fullFn)
+}
+
 // TriggerAsyncFullRefresh starts at most one background full refresh if none is
 // already running and baseCtx is not cancelled.
 func (c *StatusCache) TriggerAsyncFullRefresh(baseCtx context.Context, topoHash uint64, fullFn func(prev any) any) {
@@ -348,5 +360,86 @@ func (c *StatusCache) GetOrRefreshSlow(
 			c.TriggerAsyncFullRefresh(baseCtx, topoHash, fullFn)
 		}
 		return val, updatedAt, gotStoreGen, gotTopoHash
+	}
+}
+
+// GetOrRefreshSlowWithColdFallback behaves like GetOrRefreshSlow except on cold
+// start (slowVal == nil): when storeFn is non-nil it immediately populates a
+// lightweight store-backed snapshot via singleflight (leaving updatedAt zero so
+// it is immediately eligible for full SWR refresh), triggers a non-blocking
+// background full refresh, and returns without stalling cold callers on slow
+// peer/git/harness probes.
+func (c *StatusCache) GetOrRefreshSlowWithColdFallback(
+	reqCtx context.Context,
+	baseCtx context.Context,
+	storeGen uint64,
+	topoHash uint64,
+	fullFn func(prev any) any,
+	storeFn func(prev any) any,
+) (val any, updatedAt time.Time, gotStoreGen uint64, gotTopoHash uint64) {
+	if storeFn == nil {
+		return c.GetOrRefreshSlow(reqCtx, baseCtx, storeGen, topoHash, fullFn, nil)
+	}
+	// Lock-free warm fast path.
+	if snap := c.slowSnap.Load(); snap != nil && snap.storeGen == storeGen && snap.topoHash == topoHash {
+		if !c.fullRefreshing.Load() && (snap.updatedAt.IsZero() || time.Since(snap.updatedAt) >= c.FreshTTL()) {
+			c.TriggerAsyncFullRefresh(baseCtx, topoHash, fullFn)
+		}
+		return snap.val, snap.updatedAt, snap.storeGen, snap.topoHash
+	}
+	for {
+		c.mu.Lock()
+		// Case 1: Cold start — populate immediately via singleflight storeFn instead of blocking on fullFn.
+		if c.slowVal == nil {
+			if c.storeRefreshing {
+				done := c.storeDone
+				c.mu.Unlock()
+				select {
+				case <-done:
+					continue
+				case <-reqCtx.Done():
+					return nil, time.Time{}, storeGen, topoHash
+				}
+			}
+			startStoreGen := c.storeGen.Load()
+			done := make(chan struct{})
+			c.storeRefreshing = true
+			c.storeDone = done
+			c.mu.Unlock()
+
+			var next any
+			func() {
+				defer func() {
+					c.mu.Lock()
+					if next != nil && c.slowVal == nil {
+						c.slowVal = next
+						c.slowUpdatedAt = time.Time{}
+						c.slowStoreGen = startStoreGen
+						c.slowTopoHash = topoHash
+						c.slowSnap.Store(&slowStatusSnap{
+							val:       next,
+							updatedAt: time.Time{},
+							storeGen:  startStoreGen,
+							topoHash:  topoHash,
+						})
+						c.rendered.Store(nil)
+					}
+					c.storeRefreshing = false
+					c.storeDone = nil
+					close(done)
+					c.mu.Unlock()
+				}()
+				next = storeFn(nil)
+			}()
+
+			c.TriggerAsyncFullRefresh(baseCtx, topoHash, fullFn)
+
+			c.mu.Lock()
+			val, updatedAt, gotStoreGen, gotTopoHash = c.slowVal, c.slowUpdatedAt, c.slowStoreGen, c.slowTopoHash
+			c.mu.Unlock()
+			return val, updatedAt, gotStoreGen, gotTopoHash
+		}
+		c.mu.Unlock()
+		return c.GetOrRefreshSlow(reqCtx, baseCtx, storeGen, topoHash, fullFn, storeFn)
 	}
 }

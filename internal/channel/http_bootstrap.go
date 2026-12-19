@@ -212,6 +212,13 @@ func (s *HTTPServer) captureCachedBootstrapSubHandler(key string, fn func(http.R
 	}
 }
 
+// PrewarmBootstrapSubCaches asynchronously warms the 5 cached /api/bootstrap
+// sub-handler snapshots (settings, desktopTargets:remote, tailcat, tailscale,
+// update) so the first client cold-start hits warm caches instead of waiting.
+func (s *HTTPServer) PrewarmBootstrapSubCaches() {
+	s.warmBootstrapCacheAsync(nil)
+}
+
 func (s *HTTPServer) warmBootstrapCacheAsync(baseReq *http.Request) {
 	if s == nil || s.hub == nil {
 		return
@@ -486,6 +493,41 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 		}()
 	}
 
+	var (
+		activeBotRespID      string
+		activeMessagesEtag   string
+		activeMessagesNotMod bool
+		activeMessagesDelta  bool
+		activeMessages       *[]state.ChatMessage
+	)
+	if activeBot != "" && !s.isBotPrivateForPrincipal(activeBot, p) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if epoch, ver, rewriteVer, verr := s.hub.MessagesVersions(activeBot); verr == nil {
+				etag := formatMessagesETagWithRewrite(activeBot, epoch, ver, rewriteVer, messagesLimit)
+				activeBotRespID = activeBot
+				activeMessagesEtag = etag
+				if activeBotEtag != "" && etagMatches(activeBotEtag, etag) {
+					activeMessagesNotMod = true
+					return
+				}
+				if msgs, merr := s.hub.Messages(activeBot, messagesLimit); merr == nil {
+					if activeBotAfterID != "" && activeBotEtag != "" {
+						if prevEpoch, prevRW, ok := parseMessagesETagRewrite(activeBotEtag, activeBot); ok && prevEpoch == epoch && prevRW == rewriteVer {
+							if tail, found := sliceMessagesAfterID(msgs, activeBotAfterID); found {
+								activeMessagesDelta = true
+								activeMessages = &tail
+								return
+							}
+						}
+					}
+					activeMessages = &msgs
+				}
+			}
+		}()
+	}
+
 	nodes := s.nodes().List()
 	if nodes == nil {
 		nodes = []node.NodeInfo{}
@@ -502,49 +544,32 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 	wg.Wait()
 
 	resp := &bootstrapResponse{
-		Bots:                sts,
-		Server:              s.serverInfoForRequest(r),
-		BotPreviewsIncluded: true,
-		TasksByBot:          tasksByBot,
-		RipplesByBot:        ripplesByBot,
-		DirectMeshLink:      s.cachedDirectMeshLink(),
-		Settings:            settingsRaw,
-		Nodes:               nodes,
-		Takeovers:           takeovers,
-		DesktopTargets:      desktopTargetsRaw,
-		Questions:           questions,
-		Secrets:             secrets,
-		Approvals:           approvals,
-		Tailcat:             tailcatRaw,
-		Tailscale:           tailscaleRaw,
-		Update:              updateRaw,
-		LANJoinRequests:     joinReqs,
+		Bots:                      sts,
+		Server:                    s.serverInfoForRequest(r),
+		BotPreviewsIncluded:       true,
+		TasksByBot:                tasksByBot,
+		RipplesByBot:              ripplesByBot,
+		DirectMeshLink:            s.cachedDirectMeshLink(),
+		Settings:                  settingsRaw,
+		Nodes:                     nodes,
+		Takeovers:                 takeovers,
+		DesktopTargets:            desktopTargetsRaw,
+		Questions:                 questions,
+		Secrets:                   secrets,
+		Approvals:                 approvals,
+		Tailcat:                   tailcatRaw,
+		Tailscale:                 tailscaleRaw,
+		Update:                    updateRaw,
+		LANJoinRequests:           joinReqs,
+		ActiveBotID:               activeBotRespID,
+		ActiveMessagesEtag:        activeMessagesEtag,
+		ActiveMessagesNotModified: activeMessagesNotMod,
+		ActiveMessagesDelta:       activeMessagesDelta,
+		ActiveMessages:            activeMessages,
 	}
 	if p.Kind == principalAdmin || (p.Kind == principalDevice && !p.isRestrictedDeviceToken()) {
 		if entryLinks := s.cachedMeshEntryLinks(); len(entryLinks) > 0 {
 			resp.MeshEntryLinks = entryLinks
-		}
-	}
-
-	if activeBot != "" && !s.isBotPrivateForPrincipal(activeBot, p) {
-		if epoch, ver, rewriteVer, verr := s.hub.MessagesVersions(activeBot); verr == nil {
-			etag := formatMessagesETagWithRewrite(activeBot, epoch, ver, rewriteVer, messagesLimit)
-			resp.ActiveBotID = activeBot
-			resp.ActiveMessagesEtag = etag
-			if activeBotEtag != "" && etagMatches(activeBotEtag, etag) {
-				resp.ActiveMessagesNotModified = true
-			} else if msgs, merr := s.hub.Messages(activeBot, messagesLimit); merr == nil {
-				if activeBotAfterID != "" && activeBotEtag != "" {
-					if prevEpoch, prevRW, ok := parseMessagesETagRewrite(activeBotEtag, activeBot); ok && prevEpoch == epoch && prevRW == rewriteVer {
-						if tail, found := sliceMessagesAfterID(msgs, activeBotAfterID); found {
-							resp.ActiveMessagesDelta = true
-							resp.ActiveMessages = &tail
-							return resp, nil
-						}
-					}
-				}
-				resp.ActiveMessages = &msgs
-			}
 		}
 	}
 
