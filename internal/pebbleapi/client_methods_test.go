@@ -117,7 +117,7 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 	var lastMu sync.Mutex
-	var lastMethod, lastPath string
+	var lastMethod, lastPath, lastEventsPath string
 	var lastBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var reqBody map[string]any
@@ -139,6 +139,9 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/models":
 			_, _ = w.Write([]byte(`{"models":["m1","m2"]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks/tsk_1/events":
+			lastMu.Lock()
+			lastEventsPath = r.URL.RequestURI()
+			lastMu.Unlock()
 			_, _ = w.Write([]byte(`{"events":[{"seq":1,"text":"hi"}]}`))
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/nodes/"):
 			action, _ := reqBody["action"].(string)
@@ -348,11 +351,11 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		t.Fatalf("SpawnTask failed: path=%q err=%v", lastPath, err)
 	}
 	tbFailNowIf(t, tbDrop1(c.SpawnTask(ctx, TaskSpawnRequest{})) == nil, "expected SpawnTask empty prompt error")
-	if readOut, err := c.ReadTask(ctx, TaskReadRequest{TaskID: "tsk_1", AfterSeq: 2, Limit: 50}); err != nil || !strings.Contains(string(readOut), `"events"`) || !strings.Contains(lastPath, "excludeChunks=1") {
-		t.Fatalf("ReadTask failed: path=%q out=%s err=%v", lastPath, readOut, err)
+	if readOut, err := c.ReadTask(ctx, TaskReadRequest{TaskID: "tsk_1", AfterSeq: 2, Limit: 50}); err != nil || !strings.Contains(string(readOut), `"events"`) || !strings.Contains(lastEventsPath, "excludeChunks=1") {
+		t.Fatalf("ReadTask failed: eventsPath=%q out=%s err=%v", lastEventsPath, readOut, err)
 	}
-	if readOut, err := c.ReadTask(ctx, TaskReadRequest{TaskID: "tsk_1", IncludeChunks: true}); err != nil || !strings.Contains(string(readOut), `"events"`) || strings.Contains(lastPath, "excludeChunks") {
-		t.Fatalf("ReadTask IncludeChunks=true failed: path=%q out=%s err=%v", lastPath, readOut, err)
+	if readOut, err := c.ReadTask(ctx, TaskReadRequest{TaskID: "tsk_1", IncludeChunks: true}); err != nil || !strings.Contains(string(readOut), `"events"`) || strings.Contains(lastEventsPath, "excludeChunks") {
+		t.Fatalf("ReadTask IncludeChunks=true failed: eventsPath=%q out=%s err=%v", lastEventsPath, readOut, err)
 	}
 	tbFailNowIf(t, tbDrop1(c.ReadTask(ctx, TaskReadRequest{})) == nil, "expected ReadTask empty taskID error")
 	if _, err := c.SendTask(ctx, "tsk_1", "continue"); err != nil || lastPath != "/api/tasks/tsk_1/send" {

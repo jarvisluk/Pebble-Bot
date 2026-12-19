@@ -163,7 +163,7 @@ export function encodeMouseButtonControl(
   type: 'mouse_down' | 'mouse_up',
   nx: number,
   ny: number,
-  button: 'left' | 'middle' | 'right'
+  button: 'left' | 'middle' | 'right' | 'back' | 'forward'
 ): string {
   return `{"id":${id},"type":"${type}","nx":${nx},"ny":${ny},"button":"${button}"}`;
 }
