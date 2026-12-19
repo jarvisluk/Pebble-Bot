@@ -990,7 +990,7 @@ struct H264DisplayView: NSViewRepresentable {
 #endif
 @MainActor @Observable
 final class H264StreamController {
-    var meta: H264StreamMeta?; var stillImage: PlatformImage?; var fps: Int = 0; var liveBitrateKbps: Int = 0; var rttMs: Int? = nil; var connected: Bool = false; var wsOpen: Bool = false; var isV2Mode: Bool = false; var showingCachedPreview: Bool = false; var error: String = ""; var screenRecordingDenied: Bool = false; var lastErrorCode: String = ""; var preFirstFrameFailureSeq: Int = 0; var currentEpoch: UInt16 = 0; @ObservationIgnored private let decoder = H264DecoderWorker()
+    var meta: H264StreamMeta?; var stillImage: PlatformImage?; var fps: Int = 0; var liveBitrateKbps: Int = 0; var liveBitrateExactKbps: Double = 0; var rttMs: Int? = nil; var totalDecodedFramesCount: UInt64 = 0; var totalDroppedFramesCount: UInt64 = 0; var videoReadyMeta: DesktopVideoReadyMeta? = nil; var connected: Bool = false; var wsOpen: Bool = false; var isV2Mode: Bool = false; var showingCachedPreview: Bool = false; var error: String = ""; var screenRecordingDenied: Bool = false; var lastErrorCode: String = ""; var preFirstFrameFailureSeq: Int = 0; var currentEpoch: UInt16 = 0; @ObservationIgnored private let decoder = H264DecoderWorker()
     static func prewarmMediaPipeline() {
         DesktopStreamPrewarmer.prewarm()
     }
@@ -1063,7 +1063,7 @@ final class H264StreamController {
         guard task != nil, fpsTimer == nil else { return }; let gen = generation; _ = decoder.drainQoSStats(); stillFrameCount = 0; byteCounter.reset()
         fpsTimer = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000); guard let self, !Task.isCancelled, self.generation == gen else { break }; let stats = self.decoder.drainQoSStats(); let jpegFps = self.stillFrameCount; self.stillFrameCount = 0; let bytes = self.byteCounter.drain(); let nextFps = stats.decoded + jpegFps; let nextBitrateKbps = Int((Double(bytes) * 8.0 / 1000.0).rounded()); if enabled && self.fps != nextFps { self.fps = nextFps }; if enabled && self.liveBitrateKbps != nextBitrateKbps { self.liveBitrateKbps = nextBitrateKbps }
+                try? await Task.sleep(nanoseconds: 1_000_000_000); guard let self, !Task.isCancelled, self.generation == gen else { break }; let stats = self.decoder.drainQoSStats(); let jpegFps = self.stillFrameCount; self.stillFrameCount = 0; let bytes = self.byteCounter.drain(); let nextFps = stats.decoded + jpegFps; let exactKbps = Double(bytes) * 8.0 / 1000.0; let nextBitrateKbps = Int(exactKbps.rounded()); if enabled && self.fps != nextFps { self.fps = nextFps }; if enabled && self.liveBitrateKbps != nextBitrateKbps { self.liveBitrateKbps = nextBitrateKbps }; if enabled && abs(self.liveBitrateExactKbps - exactKbps) >= 0.1 { self.liveBitrateExactKbps = exactKbps }; if nextFps > 0 { self.totalDecodedFramesCount &+= UInt64(nextFps) }; if stats.dropped > 0 { self.totalDroppedFramesCount &+= UInt64(stats.dropped) }
                 let nowTick = CFAbsoluteTimeGetCurrent()
                 if nextFps > 0 {
                     self.totalDecodedFrames += nextFps
@@ -1155,7 +1155,7 @@ final class H264StreamController {
             let reason = lastErrorCode.isEmpty ? "closed" : "error:\(lastErrorCode)"
             ClientDiagnosticsLogger.shared.log(lastErrorCode.isEmpty ? "info" : "warn", category: "perf", "desktop_session_close \(reason) (\(durationMs)ms)", fields: ["durationMs": "\(durationMs)", "reason": reason, "codec": meta?.codec ?? "", "transport": activeTransport, "framesDecoded": "\(totalDecodedFrames)", "stallCount": "\(decodeStallCount)"])
         }
-        attemptStartedAt = 0; activeTransport = ""; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0; connectTrace = nil; sentInitialVideoReadyKeyframe = false
+        attemptStartedAt = 0; activeTransport = ""; videoReadyMeta = nil; liveBitrateExactKbps = 0; totalDecodedFramesCount = 0; totalDroppedFramesCount = 0; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0; connectTrace = nil; sentInitialVideoReadyKeyframe = false
         generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if clearDisplayedImage && showingCachedPreview { showingCachedPreview = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
     private var activeRequestedFPS: Int = 0
@@ -1517,11 +1517,13 @@ final class H264StreamController {
         if isV2 {
             switch type {
             case "video_ready":
-                let readyCodec = (obj["codec"] as? String) ?? ""
-                let readyBackend = (obj["backend"] as? String) ?? ""
-                let readyTransport = (obj["transportClass"] as? String) ?? ""
+                let readyMeta = DesktopVideoReadyMeta.parse(from: obj)
+                let readyCodec = readyMeta.codec
+                let readyBackend = readyMeta.backend
+                let readyTransport = readyMeta.transportClass
                 let readyEpoch = (obj["streamEpoch"] as? NSNumber)?.uint16Value ?? 0
                 activeTransport = readyTransport
+                if videoReadyMeta != readyMeta { videoReadyMeta = readyMeta }
                 connectTrace?.recordVideoReady(codec: readyCodec, backend: readyBackend, transport: readyTransport, streamEpoch: readyEpoch)
                 ClientDiagnosticsLogger.shared.log("info", category: "desktop", "video_ready", fields: [ "codec": readyCodec, "preset": (obj["preset"] as? String) ?? "", "backend": readyBackend, "transport": readyTransport ]); var next = meta ?? H264StreamMeta(); if !readyCodec.isEmpty { next.codec = readyCodec }; if let preset = obj["preset"] as? String { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }
                 if let epoch = (obj["streamEpoch"] as? NSNumber)?.uint16Value, epoch != currentEpoch {

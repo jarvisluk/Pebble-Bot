@@ -603,7 +603,20 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 			if sessionOpenLogged.CompareAndSwap(false, true) {
 				b.srv.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "mesh_quic", effTransport, c, preset, fps, "ok", "")
 			}
-			return mw.writeJSON(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: "mesh/quic-stream", TransportClass: string(effTransport)})
+			capBackend, hwEnc := v2wire.ClassifyBackendPipeline(meta.Backend)
+			return mw.writeJSON(V2VideoReadyMsg{
+				Type:           "video_ready",
+				StreamEpoch:    ep,
+				Codec:          c,
+				CodecMode:      v2wire.NormalizeCodecMode(c),
+				Preset:         preset,
+				FPS:            fps,
+				BitrateKbps:    qos.CurrentBitrateKbps(),
+				Backend:        "mesh/quic-stream",
+				CaptureBackend: capBackend,
+				HWEncode:       hwEnc,
+				TransportClass: string(effTransport),
+			})
 		}
 
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {

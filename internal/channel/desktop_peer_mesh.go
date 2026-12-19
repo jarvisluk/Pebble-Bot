@@ -3,6 +3,7 @@ package channel
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
@@ -940,7 +941,18 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	_, presetCfg := desktop.ResolveVideoPreset(preset)
 	initBitrate := startResp.BitrateKbps
 	zzSet(initBitrate <= 0, &initBitrate, presetCfg.BitrateKbps)
-	if err := pw.WriteJSON(ctx, V2VideoReadyMsg{Type: "video_ready", StreamEpoch: 1, Codec: codec, Preset: preset, FPS: presetCfg.FPS, BitrateKbps: initBitrate, Backend: "mesh/quic-datagram", TransportClass: string(transportClass)}); err != nil {
+	if err := pw.WriteJSON(ctx, V2VideoReadyMsg{
+		Type:           "video_ready",
+		StreamEpoch:    1,
+		Codec:          codec,
+		CodecMode:      v2wire.NormalizeCodecMode(codec),
+		Preset:         preset,
+		FPS:            presetCfg.FPS,
+		BitrateKbps:    initBitrate,
+		Backend:        "mesh/quic-datagram",
+		TransportClass: string(transportClass),
+		HostIP:         v2wire.ExtractIPFromAddr(peerAddr),
+	}); err != nil {
 		return true
 	}
 	_ = trace.emitStage(ctx, pw, V2ConnectStageFirstFrameProxied, connectStageOpts{
