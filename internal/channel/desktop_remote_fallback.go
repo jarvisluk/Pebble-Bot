@@ -770,7 +770,7 @@ func (s *HTTPServer) proxyToRemoteDesktop(w http.ResponseWriter, r *http.Request
 }
 
 func (s *HTTPServer) tryProxyLocalDesktopWSToRemoteDesktop(w http.ResponseWriter, r *http.Request, upstreamPath string, requireScreen, requireAccessibility bool) bool {
-	if hasDesktopHopHeader(r) {
+	if s.v2LocalHooks != nil || hasDesktopHopHeader(r) {
 		return false
 	}
 	target := s.resolveDesktopTarget(r, "")

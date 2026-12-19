@@ -149,7 +149,7 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 		return
 	default:
 	}
-	if !hasDesktopHopHeader(r) && (s.v2LocalHooks == nil || s.v2LocalHooks.streamHub == nil) {
+	if !hasDesktopHopHeader(r) && s.v2LocalHooks == nil {
 		proxyTarget := s.resolveDesktopTarget(r, "")
 		if spec := desktop.ParseTarget(proxyTarget); spec.IsLocalFor(s.selfHostID()) && spec.VirtualSlot == "" && s.shouldFallbackToRemoteDesktop(r.Context(), true, false) {
 			releaseProxyStream := s.registerActiveVideoStream(proxyTarget)
@@ -218,7 +218,7 @@ func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.R
 		return
 	default:
 	}
-	if !hasDesktopHopHeader(r) && (s.v2LocalHooks == nil || s.v2LocalHooks.streamHub == nil) {
+	if !hasDesktopHopHeader(r) && s.v2LocalHooks == nil {
 		proxyTarget := s.resolveDesktopTarget(r, "")
 		if spec := desktop.ParseTarget(proxyTarget); spec.IsLocalFor(s.selfHostID()) && spec.VirtualSlot == "" && s.shouldFallbackToRemoteDesktop(r.Context(), true, false) {
 			releaseProxyStream := s.registerActiveVideoStream(proxyTarget)
