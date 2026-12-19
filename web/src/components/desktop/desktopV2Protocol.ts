@@ -274,6 +274,8 @@ export interface DesktopV2InputEvent {
   x?: number;
   y?: number;
   button?: DesktopMouseButton;
+  buttons?: number;
+  buttonsSet?: boolean;
   clickCount?: number;
   dx?: number;
   dy?: number;
