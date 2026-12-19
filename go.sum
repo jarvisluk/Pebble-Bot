@@ -117,12 +117,8 @@ github.com/illarion/gonotify/v3 v3.0.2 h1:O7S6vcopHexutmpObkeWsnzMJt/r1hONIEogeV
 github.com/illarion/gonotify/v3 v3.0.2/go.mod h1:HWGPdPe817GfvY3w7cx6zkbzNZfi3QjcBm/wgVvEL1U=
 github.com/insomniacslk/dhcp v0.0.0-20260901064844-234b97448fae h1:nXGg65fXsylSUTNNWwvHuQsXev7mhIzQTnZREPTbWzs=
 github.com/insomniacslk/dhcp v0.0.0-20260901064844-234b97448fae/go.mod h1:tGfUTcnFYGYvVNCaZZhwlJySU/fQQxh9TmpsFzWXnnY=
-github.com/jarvisluk/pebble-kit v0.4.1-0.20261219102646-0357b4d7b5e8 h1:eBXdvDfUuO/J9Cv6ceHaQLs2DvuCHW/qxDf8W7dmdvY=
-github.com/jarvisluk/pebble-kit v0.4.1-0.20261219102646-0357b4d7b5e8/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
-github.com/jarvisluk/pebble-kit v0.4.1-0.20261219132257-2ec63d911945 h1:Ouf0qXzZlibj+zVA68Y/qZDpDnM5dm7uRa+SW4JqJyU=
-github.com/jarvisluk/pebble-kit v0.4.1-0.20261219132257-2ec63d911945/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
-github.com/jarvisluk/pebble-kit v0.4.1-0.20261219134726-1c6426470df1 h1:t/41jdQY65CFwJ9wFWVFHIRafVVNnMc//ePoJzFkjn8=
-github.com/jarvisluk/pebble-kit v0.4.1-0.20261219134726-1c6426470df1/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
+github.com/jarvisluk/pebble-kit v0.4.1-0.20261219150219-ca2cff30d369 h1:H7Z62KKS3DDG8y3et1SA5b8fMUJO8VWwJeByfAjXUos=
+github.com/jarvisluk/pebble-kit v0.4.1-0.20261219150219-ca2cff30d369/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
 github.com/jellydator/ttlcache/v3 v3.4.1 h1:bOdXmXiycyK6E6Qjyuj5vl+/vU3SCOoDs8a86NbHjAQ=
 github.com/jellydator/ttlcache/v3 v3.4.1/go.mod h1:j7LO12PNghFg5+0v9budMAT4rDK4JY969jb9vOdOBBk=
 github.com/jsimonetti/rtnetlink v1.4.2 h1:Df9w9TZ3npHTyDn0Ev9e1uzmN2odmXd0QX+J5GTEn90=
