@@ -1506,7 +1506,10 @@ internal fun StageDesktopCanvas(
                                     onClick = { onTakeOverControl?.invoke() ?: onToggleViewOnly() },
                                     shape = CircleShape,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = p.go),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = p.accent,
+                                        contentColor = p.onAccent,
+                                    ),
                                 ) {
                                     Text(
                                         text = takeOverLabel,
