@@ -1880,7 +1880,7 @@ internal fun StageDesktopCanvas(
                         ink = pillText,
                         accent = stageAccent,
                         warn = p.busy,
-                        danger = p.redInk,
+                        danger = p.danger,
                     )
                     val canSwitchTarget = allTargets.size > 1 || standalone
                     val currentTargetLabel = remember(target, allTargets) {
@@ -2738,7 +2738,7 @@ internal fun StageDesktopCanvas(
                                     Icon(
                                         painter = painterResource(if (standalone) PebbleIcons.Close else PebbleIcons.CloseFullscreen),
                                         contentDescription = null,
-                                        tint = p.redInk,
+                                        tint = p.danger,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
