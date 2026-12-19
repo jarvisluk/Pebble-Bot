@@ -87,6 +87,9 @@ public enum DesktopEncryptedChannelKind: String, Equatable, Sendable {
 public enum DesktopTelemetryDetailFormat {
     public static func rttText(_ rttMs: Int?, live: Bool) -> String {
         guard live, let rttMs, rttMs >= 0 else { return "—" }
+        if rttMs == 0 {
+            return "<1 ms"
+        }
         return "\(rttMs) ms"
     }
 
@@ -143,13 +146,18 @@ public enum DesktopTelemetryDetailFormat {
         lossPercent: Double?
     ) -> DesktopStreamHealthLevel {
         guard live else { return .offline }
-        if fps <= 0 {
-            return .degraded
-        }
         if let loss = lossPercent, loss >= 5.0 {
             return .degraded
         }
         if let rtt = rttMs, rtt >= 180 {
+            return .degraded
+        }
+        if fps <= 0 {
+            // Differentiate an idle/stalled video stream over a healthy control link
+            // from a disconnected or high-latency session.
+            if let rtt = rttMs, rtt >= 0, rtt < 80 {
+                return .warning
+            }
             return .degraded
         }
         if let loss = lossPercent, loss >= 1.5 {

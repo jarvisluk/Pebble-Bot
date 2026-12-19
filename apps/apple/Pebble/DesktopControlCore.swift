@@ -651,3 +651,216 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         }
     }
 }
+
+// MARK: - Canonical Input Error Guard (Reconnect Release-All & Overload Backoff)
+
+/// Shared input reliability state machine for Desktop V2 control clients.
+/// Guarantees two invariants across Pebble and Pebble Remote Desktop:
+/// 1. After a transport drop, the next connected session emits `release_all` before new drags/clicks can stick.
+/// 2. Transient `input_overloaded` backs off pointer moves for 250ms without resetting active drag `heldButtons`.
+public struct DesktopControlInputGuard: Sendable {
+    public static let inputOverloadBackoffSec: TimeInterval = 0.25
+    public static let blockingInputErrorCodes: Set<String> = [
+        "input_overloaded",
+        "control_held",
+        "target_offline",
+        "input_disabled",
+        "accessibility_denied",
+    ]
+
+    public enum BlockingErrorAction: Equatable, Sendable {
+        case none
+        case overloadBackoff
+        case suppressAndReset
+    }
+
+    public private(set) var needsReleaseAllOnReconnect: Bool = false
+    public private(set) var moveSuppressedByError: Bool = false
+    public private(set) var moveBackoffUntil: TimeInterval = 0
+
+    public init() {}
+
+    public mutating func reset() {
+        needsReleaseAllOnReconnect = false
+        moveSuppressedByError = false
+        moveBackoffUntil = 0
+    }
+
+    public mutating func handleTransportDropped() {
+        needsReleaseAllOnReconnect = true
+    }
+
+    public mutating func consumeReconnectReleaseAll() -> Bool {
+        guard needsReleaseAllOnReconnect else { return false }
+        needsReleaseAllOnReconnect = false
+        return true
+    }
+
+    public mutating func notePointerDown() {
+        needsReleaseAllOnReconnect = false
+    }
+
+    public mutating func clearOnLiveOrAck() {
+        moveSuppressedByError = false
+        moveBackoffUntil = 0
+    }
+
+    public mutating func clearSuppressionOnAction(kind: String) {
+        if moveSuppressedByError && (
+            kind == "down" ||
+            kind == "mouse_down" ||
+            kind == "click" ||
+            kind == "right_click" ||
+            kind == "double_click" ||
+            kind == "keydown" ||
+            kind == "key_down" ||
+            kind == "key"
+        ) {
+            moveSuppressedByError = false
+        }
+    }
+
+    public func shouldAllowMove(now: TimeInterval) -> Bool {
+        !moveSuppressedByError && now >= moveBackoffUntil
+    }
+
+    public mutating func handleBlockingInputError(code: String, now: TimeInterval) -> BlockingErrorAction {
+        if code == "input_overloaded" {
+            moveBackoffUntil = now + Self.inputOverloadBackoffSec
+            // Transient overload backoff must not reset active drag heldButtons.
+            return .overloadBackoff
+        }
+        if Self.blockingInputErrorCodes.contains(code) {
+            moveSuppressedByError = true
+            return .suppressAndReset
+        }
+        return .none
+    }
+}
+
+// MARK: - Canonical Fast Control JSON Encoder & Event Normalizer
+
+public enum DesktopControlJSONEncoder {
+    public static func encode(_ obj: [String: Any]) -> String? {
+        var out = ""
+        out.reserveCapacity(192)
+        if appendJSONObject(obj, to: &out, depth: 0) {
+            return out
+        }
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+
+    private static func appendJSONEscapedString(_ s: String, to out: inout String) {
+        out.append("\"")
+        var needsEscape = false
+        for b in s.utf8 {
+            if b == 0x22 || b == 0x5C || b < 0x20 { needsEscape = true; break }
+        }
+        if !needsEscape {
+            out.append(s)
+            out.append("\"")
+            return
+        }
+        for sc in s.unicodeScalars {
+            switch sc.value {
+            case 0x22: out.append("\\\"")
+            case 0x5C: out.append("\\\\")
+            case 0x08: out.append("\\b")
+            case 0x0C: out.append("\\f")
+            case 0x0A: out.append("\\n")
+            case 0x0D: out.append("\\r")
+            case 0x09: out.append("\\t")
+            case 0x00..<0x20:
+                let hex = String(sc.value, radix: 16, uppercase: false)
+                out.append("\\u")
+                if hex.count < 4 { out.append(String(repeating: "0", count: 4 - hex.count)) }
+                out.append(hex)
+            default:
+                out.unicodeScalars.append(sc)
+            }
+        }
+        out.append("\"")
+    }
+
+    private static func appendJSONValue(_ val: Any, to out: inout String, depth: Int) -> Bool {
+        switch val {
+        case let s as String:
+            appendJSONEscapedString(s, to: &out)
+            return true
+        case let b as Bool:
+            out.append(b ? "true" : "false")
+            return true
+        case let i as Int:
+            out.append(String(i))
+            return true
+        case let i64 as Int64:
+            out.append(String(i64))
+            return true
+        case let u64 as UInt64:
+            out.append(String(u64))
+            return true
+        case let d as Double:
+            guard d.isFinite else { return false }
+            out.append(String(d))
+            return true
+        case let f as Float:
+            guard f.isFinite else { return false }
+            out.append(String(f))
+            return true
+        case let dict as [String: Any]:
+            guard depth < 3 else { return false }
+            return appendJSONObject(dict, to: &out, depth: depth + 1)
+        case is NSNull:
+            out.append("null")
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func appendJSONObject(_ dict: [String: Any], to out: inout String, depth: Int) -> Bool {
+        out.append("{")
+        var first = true
+        for (k, v) in dict {
+            if !first { out.append(",") }
+            first = false
+            appendJSONEscapedString(k, to: &out)
+            out.append(":")
+            if !appendJSONValue(v, to: &out, depth: depth) { return false }
+        }
+        out.append("}")
+        return true
+    }
+}
+
+public enum DesktopControlEventNormalizer {
+    public static let coalescedMarkerKey = "_pebbleCoalesced"
+
+    public static func normalizeV2Event(_ raw: [String: Any]) -> [String: Any] {
+        let kind = raw["kind"] as? String
+        let needsKindMap = (kind == "scroll" || kind == "type")
+        let hasCoalesced = raw[coalescedMarkerKey] != nil
+        let hasDeltaX = raw["deltaX"] != nil
+        let hasDeltaY = raw["deltaY"] != nil
+        if !needsKindMap && !hasCoalesced && !hasDeltaX && !hasDeltaY {
+            return raw
+        }
+        var ev = raw
+        if hasCoalesced { ev.removeValue(forKey: coalescedMarkerKey) }
+        if needsKindMap {
+            ev["kind"] = (kind == "scroll") ? "wheel" : "text"
+        }
+        if hasDeltaX {
+            if ev["dx"] == nil, let dx = ev["deltaX"] { ev["dx"] = dx }
+            ev.removeValue(forKey: "deltaX")
+        }
+        if hasDeltaY {
+            if ev["dy"] == nil, let dy = ev["deltaY"] { ev["dy"] = dy }
+            ev.removeValue(forKey: "deltaY")
+        }
+        return ev
+    }
+}

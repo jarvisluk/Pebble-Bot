@@ -1,3 +1,6 @@
+// GENERATED FROM pebble-kit/sdk/web/desktopShortcutMapper.ts
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-web-desktop.sh to update.
+
 export interface DesktopKeyEvent {
   kind: 'key' | 'keydown' | 'keyup';
   key: string;

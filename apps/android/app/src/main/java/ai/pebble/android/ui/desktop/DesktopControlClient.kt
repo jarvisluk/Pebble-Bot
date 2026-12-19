@@ -590,15 +590,11 @@ fun buildControlInputJson(id: Long, event: DesktopControlInputEvent): String = b
 fun buildControlInputMapJson(id: Long, event: Map<String, Any?>): String =
     mapToJsonObject(mapOf("type" to "input", "id" to id, "event" to event)).toString()
 
-fun buildControlBlurJson(): String = """{"type":"blur"}"""
+fun buildControlBlurJson(): String = DesktopControlJsonCore.buildBlurJson()
 
-fun buildControlPingJson(tsMs: Long): String = buildString(40) {
-    append("{\"type\":\"ping\",\"ts\":").append(tsMs).append('}')
-}
+fun buildControlPingJson(tsMs: Long): String = DesktopControlJsonCore.buildPingJson(tsMs)
 
-fun buildControlClipboardGetJson(id: Long): String = buildString(44) {
-    append("{\"type\":\"clipboard_get\",\"id\":").append(id).append('}')
-}
+fun buildControlClipboardGetJson(id: Long): String = DesktopControlJsonCore.buildClipboardGetJson(id)
 
 fun buildControlClipboardSetJson(
     id: Long,
@@ -625,52 +621,32 @@ fun buildControlClipboardSetJson(
     append('}')
 }
 
-fun buildControlSwitchDisplayJson(id: Long, displayId: String): String = buildString(64 + displayId.length) {
-    append("{\"type\":\"switch_display\",\"id\":").append(id).append(",\"displayId\":")
-    appendJsonQuoted(this, displayId)
-    append('}')
-}
+fun buildControlSwitchDisplayJson(id: Long, displayId: String): String =
+    DesktopControlJsonCore.buildSwitchDisplayJson(id, displayId)
 
-fun buildControlResizeDisplayJson(id: Long, width: Int, height: Int, scale: Double): String = buildString(96) {
-    append("{\"type\":\"resize_display\",\"id\":").append(id)
-        .append(",\"width\":").append(width)
-        .append(",\"height\":").append(height)
-        .append(",\"scale\":").append(scale)
-        .append('}')
-}
+fun buildControlResizeDisplayJson(id: Long, width: Int, height: Int, scale: Double): String =
+    DesktopControlJsonCore.buildResizeDisplayJson(id, width, height, scale)
 
-fun buildControlCurtainJson(id: Long, enabled: Boolean): String = buildString(56) {
-    append("{\"type\":\"curtain\",\"id\":").append(id).append(",\"enabled\":").append(enabled).append('}')
-}
+fun buildControlCurtainJson(id: Long, enabled: Boolean): String =
+    DesktopControlJsonCore.buildCurtainJson(id, enabled)
 
-fun buildControlSessionOptionsJson(id: Long, lockOnDisconnect: Boolean): String = buildString(72) {
-    append("{\"type\":\"session_options\",\"id\":").append(id).append(",\"lockOnDisconnect\":").append(lockOnDisconnect).append('}')
-}
+fun buildControlSessionOptionsJson(id: Long, lockOnDisconnect: Boolean): String =
+    DesktopControlJsonCore.buildSessionOptionsJson(id, lockOnDisconnect)
 
-fun buildControlWakeUnlockJson(id: Long): String = buildString(44) {
-    append("{\"type\":\"wake_unlock\",\"id\":").append(id).append('}')
-}
+fun buildControlWakeUnlockJson(id: Long): String =
+    DesktopControlJsonCore.buildWakeUnlockJson(id)
 
-fun buildControlTypeTextJson(id: Long, text: String): String = buildString(48 + text.length) {
-    append("{\"type\":\"type_text\",\"id\":").append(id).append(",\"text\":")
-    appendJsonQuoted(this, text)
-    append('}')
-}
+fun buildControlTypeTextJson(id: Long, text: String): String =
+    DesktopControlJsonCore.buildTypeTextJson(id, text)
 
-fun buildControlReleaseAllJson(id: Long): String = buildString(44) {
-    append("{\"type\":\"release_all\",\"id\":").append(id).append('}')
-}
+fun buildControlReleaseAllJson(id: Long): String =
+    DesktopControlJsonCore.buildReleaseAllJson(id)
 
-fun buildControlRefreshStreamJson(id: Long): String = buildString(48) {
-    append("{\"type\":\"refresh_stream\",\"id\":").append(id).append('}')
-}
+fun buildControlRefreshStreamJson(id: Long): String =
+    DesktopControlJsonCore.buildRefreshStreamJson(id)
 
-fun computeControlRttMs(pongTs: Long, nowMs: Long = System.currentTimeMillis()): Int? {
-    if (pongTs <= 0L) return null
-    val delta = nowMs - pongTs
-    if (delta < 0L || delta > 60_000L) return null
-    return delta.toInt()
-}
+fun computeControlRttMs(pongTs: Long, nowMs: Long = System.currentTimeMillis()): Int? =
+    DesktopControlJsonCore.computeRttMs(pongTs, nowMs)
 
 class DesktopControlClient {
     var connected by mutableStateOf(false)

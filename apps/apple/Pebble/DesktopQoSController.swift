@@ -219,7 +219,7 @@ public enum DesktopQoSMessageEncoder {
         droppedFrames: UInt64,
         queueDepth: Int
     ) -> String {
-        let safeRtt = max(0, rttMs)
+        let safeRtt = rttMs < 0 ? -1 : rttMs
         let safeFps = max(0, decodedFps)
         let safeQueue = max(0, queueDepth)
         let safeDecode = formatFiniteDecimal(decodeMs)
