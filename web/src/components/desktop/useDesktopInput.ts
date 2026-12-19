@@ -534,6 +534,11 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
   const releaseAllInputs = useCallback(() => {
     stopEdgePan();
+    if (wheelTimerRef.current !== null) {
+      window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = null;
+    }
+    wheelAccRef.current = { dx: 0, dy: 0 };
     mousePanRef.current = null;
     physicalCtrlHeldRef.current = false;
     releaseHeldButtons();
@@ -547,7 +552,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         ws.send(JSON.stringify({ type: 'blur' }));
       } catch {}
     }
-  }, [modeRef, releaseHeldButtons, stopEdgePan, wsRef]);
+  }, [modeRef, releaseHeldButtons, stopEdgePan, wheelAccRef, wheelTimerRef, wsRef]);
 
   const releaseStuckKeys = useCallback(() => {
     stopEdgePan();
