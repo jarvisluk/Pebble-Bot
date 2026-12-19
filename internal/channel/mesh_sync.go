@@ -146,7 +146,7 @@ func isUnspecifiedAddrHost(host string) bool {
 }
 func collectConcretePeerAddrs(peerURL string, listenAddrs []string, meshLink string) []string {
 	var fallbackHost string
-	if u, err := url.Parse(strings.TrimSpace(peerURL)); err == nil {
+	if u, err := url.Parse(strings.TrimSpace(peerURL)); err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) {
 		fallbackHost = strings.TrimSpace(u.Hostname())
 	}
 	candidates := make([]string, 0, len(listenAddrs)+1)

@@ -2242,7 +2242,7 @@ func derivePeerHostID(reqID, sourceHost, rawURL string, remoteManifest *cluster.
 			}
 		}
 	}
-	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Hostname() != "" {
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && u.Hostname() != "" {
 		return strings.ToLower(u.Hostname())
 	}
 	return "peer"
