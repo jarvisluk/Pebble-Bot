@@ -69,7 +69,11 @@ struct ChatComposerView: View {
         let fallback = hub.t("defaultModelLabel"); guard currentBot != nil || runtimeOverride != nil else { return (fallback, nil) }; return hub.cachedCompactModelDisplay(rawModel: effectiveRawModel, harnessId: effectiveHarnessId, fallback: fallback)
     }
     private var ringFillState: ContextFillState? {
-        guard runtimeOverride == nil, currentBot != nil else { return nil }; return computeContextFillState(session: currentBot?.session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId))
+        guard runtimeOverride == nil, currentBot != nil else { return nil }
+        let fallbackWindow = hub.effectiveContextWindowTokens(for: botId)
+        if let fill = computeContextFillState(session: currentBot?.session, fallbackWindowTokens: fallbackWindow) { return fill }
+        let window = currentBot?.session?.contextWindowTokens.flatMap { $0 > 0 ? $0 : nil } ?? (fallbackWindow > 0 ? fallbackWindow : defaultContextWindowTokens)
+        return ContextFillState(usedTokens: 0, windowTokens: window, pct: 0, fillRatio: 0, level: .normal)
     }
     private var showStop: Bool { isBusy && !hasNonWhitespaceInput && pendingAttachments.isEmpty }
     private var slashQuery: String? {

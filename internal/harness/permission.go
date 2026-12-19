@@ -97,6 +97,13 @@ func prepareTurnTimeout(ctx context.Context, opts RunOptions) (context.Context, 
 			origPlan(plan)
 		}
 	}
+	origUsage := opts.OnUsage
+	opts.OnUsage = func(usedTokens, windowTokens int) {
+		touch()
+		if origUsage != nil {
+			origUsage(usedTokens, windowTokens)
+		}
+	}
 	return turnCtx, opts, cancel
 }
 type poolDigestScope uint8

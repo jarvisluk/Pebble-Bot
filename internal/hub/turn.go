@@ -2680,6 +2680,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			OnPlan: func(plan harness.PlanProgress) {
 				h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current)
 			},
+			OnUsage: func(usedTokens, windowTokens int) {
+				if isAutoCompact || isSynthCompact || usedTokens <= 0 {
+					return
+				}
+				h.emitLiveUsage(lane, sess.ID, usedTokens, windowTokens)
+			},
 			OnSteerConsumed: func() {
 				h.markLaneSteeredRead(lane)
 			},

@@ -822,20 +822,28 @@ func (s *Store) Reset(botID string) (SessionRecord, bool, error) {
 }
 
 type SyncSessionRow struct {
-	ID           string  `json:"id"`
-	BotID        string  `json:"botId"`
-	Title        string  `json:"title,omitempty"`
-	Status       string  `json:"status,omitempty"`
-	HandoffNote  string  `json:"handoffNote,omitempty"`
-	LastError    string  `json:"lastError,omitempty"`
-	CreatedAt    string  `json:"createdAt"`
-	LastActiveAt string  `json:"lastActiveAt"`
-	EndedAt      string  `json:"endedAt,omitempty"`
-	TurnCount    int     `json:"turnCount,omitempty"`
-	CostUSD      float64 `json:"costUsd,omitempty"`
-	Harness      string  `json:"harness,omitempty"`
-	Model        string  `json:"model,omitempty"`
-	OwnerHost    string  `json:"ownerHost,omitempty"`
+	ID                      string  `json:"id"`
+	BotID                   string  `json:"botId"`
+	Title                   string  `json:"title,omitempty"`
+	Status                  string  `json:"status,omitempty"`
+	HandoffNote             string  `json:"handoffNote,omitempty"`
+	LastError               string  `json:"lastError,omitempty"`
+	CreatedAt               string  `json:"createdAt"`
+	LastActiveAt            string  `json:"lastActiveAt"`
+	EndedAt                 string  `json:"endedAt,omitempty"`
+	TurnCount               int     `json:"turnCount,omitempty"`
+	CostUSD                 float64 `json:"costUsd,omitempty"`
+	Harness                 string  `json:"harness,omitempty"`
+	Model                   string  `json:"model,omitempty"`
+	OwnerHost               string  `json:"ownerHost,omitempty"`
+	Provider                string  `json:"provider,omitempty"`
+	LastInputTokens         int     `json:"lastInputTokens,omitempty"`
+	LastCacheReadTokens     int     `json:"lastCacheReadTokens,omitempty"`
+	LastCacheWriteTokens    int     `json:"lastCacheWriteTokens,omitempty"`
+	LastContextTokens       int     `json:"lastContextTokens,omitempty"`
+	LastContextWindowTokens int     `json:"lastContextWindowTokens,omitempty"`
+	LastCacheTouchAt        string  `json:"lastCacheTouchAt,omitempty"`
+	LastCacheTTLSec         int     `json:"lastCacheTtlSec,omitempty"`
 }
 
 func FormatSessionSyncCursor(ts, id string) string {
@@ -880,7 +888,7 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 			rows *sql.Rows
 			err  error
 		)
-		const cols = `id, bot_id, title, status, handoff_note, last_error, created_at, last_active_at, ended_at, turn_count, total_cost_usd, harness, model, owner_host, MAX(created_at, last_active_at, ended_at)`
+		const cols = `id, bot_id, title, status, handoff_note, last_error, created_at, last_active_at, ended_at, turn_count, total_cost_usd, harness, model, owner_host, provider, last_input_tokens, last_cache_read_tokens, last_cache_write_tokens, last_context_tokens, last_context_window_tokens, last_cache_touch_at, last_cache_ttl_sec, MAX(created_at, last_active_at, ended_at)`
 		switch {
 		case afterTS == "":
 			if s.stmtExportSessionsSinceAll != nil {
@@ -928,9 +936,10 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 		for rows.Next() {
 			var r SyncSessionRow
 			var wm string
-			if err := rows.Scan(&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError, &r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD, &r.Harness, &r.Model, &r.OwnerHost, &wm); err != nil {
+			if err := rows.Scan(&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError, &r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD, &r.Harness, &r.Model, &r.OwnerHost, &r.Provider, &r.LastInputTokens, &r.LastCacheReadTokens, &r.LastCacheWriteTokens, &r.LastContextTokens, &r.LastContextWindowTokens, &r.LastCacheTouchAt, &r.LastCacheTTLSec, &wm); err != nil {
 				return nil, afterCursor, err
 			}
+			r.LastCacheTouchAt = NormalizeTimestampUTC(r.LastCacheTouchAt)
 			out = append(out, r)
 			lastTS = wm
 		}
@@ -946,7 +955,9 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 	rows, err := s.reader().Query(`
 		SELECT id, bot_id, title, status, handoff_note, last_error,
 		       created_at, last_active_at, ended_at, turn_count, total_cost_usd,
-		       harness, model, owner_host
+		       harness, model, owner_host, provider, last_input_tokens, last_cache_read_tokens,
+		       last_cache_write_tokens, last_context_tokens, last_context_window_tokens,
+		       last_cache_touch_at, last_cache_ttl_sec
 		FROM sessions
 	`)
 	if err != nil {
@@ -960,12 +971,13 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 	var matched []stamped
 	for rows.Next() {
 		var r SyncSessionRow
-		if err := rows.Scan(&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError, &r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD, &r.Harness, &r.Model, &r.OwnerHost); err != nil {
+		if err := rows.Scan(&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError, &r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD, &r.Harness, &r.Model, &r.OwnerHost, &r.Provider, &r.LastInputTokens, &r.LastCacheReadTokens, &r.LastCacheWriteTokens, &r.LastContextTokens, &r.LastContextWindowTokens, &r.LastCacheTouchAt, &r.LastCacheTTLSec); err != nil {
 			return nil, afterCursor, err
 		}
 		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
 		r.LastActiveAt = NormalizeTimestampUTC(r.LastActiveAt)
 		r.EndedAt = NormalizeTimestampUTC(r.EndedAt)
+		r.LastCacheTouchAt = NormalizeTimestampUTC(r.LastCacheTouchAt)
 		ts := sessionSyncWatermarkTS(r)
 		if afterTS != "" {
 			if hasID {
@@ -1023,7 +1035,9 @@ func (s *Store) ExportSessionsByIDs(ids []string) ([]SyncSessionRow, error) {
 	rows, err := s.reader().Query(`
 		SELECT id, bot_id, title, status, handoff_note, last_error,
 		       created_at, last_active_at, ended_at, turn_count, total_cost_usd,
-		       harness, model, owner_host
+		       harness, model, owner_host, provider, last_input_tokens, last_cache_read_tokens,
+		       last_cache_write_tokens, last_context_tokens, last_context_window_tokens,
+		       last_cache_touch_at, last_cache_ttl_sec
 		FROM sessions
 		WHERE id IN (`+strings.Join(placeholders, ",")+`)
 	`, args...)
@@ -1034,20 +1048,23 @@ func (s *Store) ExportSessionsByIDs(ids []string) ([]SyncSessionRow, error) {
 	var out []SyncSessionRow
 	for rows.Next() {
 		var r SyncSessionRow
-		if err := rows.Scan(&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError, &r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD, &r.Harness, &r.Model, &r.OwnerHost); err != nil {
+		if err := rows.Scan(&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError, &r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD, &r.Harness, &r.Model, &r.OwnerHost, &r.Provider, &r.LastInputTokens, &r.LastCacheReadTokens, &r.LastCacheWriteTokens, &r.LastContextTokens, &r.LastContextWindowTokens, &r.LastCacheTouchAt, &r.LastCacheTTLSec); err != nil {
 			return nil, err
 		}
 		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
 		r.LastActiveAt = NormalizeTimestampUTC(r.LastActiveAt)
 		r.EndedAt = NormalizeTimestampUTC(r.EndedAt)
+		r.LastCacheTouchAt = NormalizeTimestampUTC(r.LastCacheTouchAt)
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 const (
 	importSessionSelectSQL = `
-		SELECT s.runtime_session_id, s.harness, s.model, s.status, s.title, s.last_error,
+		SELECT s.runtime_session_id, s.harness, s.provider, s.model, s.status, s.title, s.last_error,
 		       s.handoff_note, s.turn_count, s.total_cost_usd, s.owner_host,
+		       s.last_input_tokens, s.last_cache_read_tokens, s.last_cache_write_tokens,
+		       s.last_context_tokens, s.last_context_window_tokens, s.last_cache_touch_at, s.last_cache_ttl_sec,
 		       s.created_at, s.last_active_at, s.ended_at,
 		       EXISTS(
 		           SELECT 1 FROM inflight_runs r
@@ -1063,16 +1080,20 @@ const (
 	`
 	importSessionInsertSQL = `
 		INSERT OR IGNORE INTO sessions(
-			id, bot_id, runtime_session_id, harness, model, status, title,
-			last_error, handoff_note, turn_count, total_cost_usd, last_input_tokens,
+			id, bot_id, runtime_session_id, harness, provider, model, status, title,
+			last_error, handoff_note, turn_count, total_cost_usd,
+			last_input_tokens, last_cache_read_tokens, last_cache_write_tokens,
+			last_context_tokens, last_context_window_tokens, last_cache_touch_at, last_cache_ttl_sec,
 			owner_host, created_at, last_active_at, ended_at
-		) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+		) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	importSessionUpdateSQL = `
 		UPDATE sessions
-		SET harness = ?, model = ?, status = ?, title = ?, last_error = ?,
-		    handoff_note = ?, turn_count = ?, total_cost_usd = ?, owner_host = ?,
-		    created_at = ?, last_active_at = ?, ended_at = ?
+		SET harness = ?, provider = ?, model = ?, status = ?, title = ?, last_error = ?,
+		    handoff_note = ?, turn_count = ?, total_cost_usd = ?,
+		    last_input_tokens = ?, last_cache_read_tokens = ?, last_cache_write_tokens = ?,
+		    last_context_tokens = ?, last_context_window_tokens = ?, last_cache_touch_at = ?, last_cache_ttl_sec = ?,
+		    owner_host = ?, created_at = ?, last_active_at = ?, ended_at = ?
 		WHERE id = ?
 	`
 )
@@ -1160,22 +1181,38 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 		rTurns := max(0, r.TurnCount)
 		rCost := roundCost(max(0, r.CostUSD))
 		rHarness := strings.TrimSpace(r.Harness)
+		rProvider := strings.TrimSpace(r.Provider)
 		rModel := strings.TrimSpace(r.Model)
 		rOwnerHost := strings.TrimSpace(r.OwnerHost)
+		rInput := max(0, r.LastInputTokens)
+		rCacheRead := max(0, r.LastCacheReadTokens)
+		rCacheWrite := max(0, r.LastCacheWriteTokens)
+		rContext := max(0, r.LastContextTokens)
+		rContextWindow := max(0, r.LastContextWindowTokens)
+		rCacheTouch := NormalizeTimestampUTC(r.LastCacheTouchAt)
+		rCacheTTL := max(0, r.LastCacheTTLSec)
 		var (
-			lRuntime, lHarness, lModel, lStatus, lTitle, lLastErr, lHandoff, lOwnerHost string
-			lTurns                                                                      int
-			lCost                                                                       float64
-			lCreatedRaw, lLastRaw, lEndedRaw                                            string
-			hasInFlightInt, hasLocalBindingInt                                          int
+			lRuntime, lHarness, lProvider, lModel, lStatus, lTitle, lLastErr, lHandoff, lOwnerHost string
+			lTurns                                                                                 int
+			lCost                                                                                  float64
+			lInput, lCacheRead, lCacheWrite, lContext, lContextWindow, lCacheTTL                   int
+			lCacheTouchRaw                                                                         string
+			lCreatedRaw, lLastRaw, lEndedRaw                                                       string
+			hasInFlightInt, hasLocalBindingInt                                                     int
 		)
 		scanErr := selStmt.QueryRow(InFlightStatusRunning, HarnessBindingOwnerSession, id).Scan(
-			&lRuntime, &lHarness, &lModel, &lStatus, &lTitle, &lLastErr, &lHandoff,
-			&lTurns, &lCost, &lOwnerHost, &lCreatedRaw, &lLastRaw, &lEndedRaw,
+			&lRuntime, &lHarness, &lProvider, &lModel, &lStatus, &lTitle, &lLastErr, &lHandoff,
+			&lTurns, &lCost, &lOwnerHost,
+			&lInput, &lCacheRead, &lCacheWrite, &lContext, &lContextWindow, &lCacheTouchRaw, &lCacheTTL,
+			&lCreatedRaw, &lLastRaw, &lEndedRaw,
 			&hasInFlightInt, &hasLocalBindingInt,
 		)
 		if errors.Is(scanErr, sql.ErrNoRows) {
-			res, err := insStmt.Exec(id, botID, rHarness, rModel, rStatus, r.Title, r.LastError, r.HandoffNote, rTurns, rCost, rOwnerHost, rCreated, rLast, rEnded)
+			res, err := insStmt.Exec(
+				id, botID, rHarness, rProvider, rModel, rStatus, r.Title, r.LastError, r.HandoffNote, rTurns, rCost,
+				rInput, rCacheRead, rCacheWrite, rContext, rContextWindow, rCacheTouch, rCacheTTL,
+				rOwnerHost, rCreated, rLast, rEnded,
+			)
 			if err != nil {
 				return 0, err
 			}
@@ -1244,16 +1281,36 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 			nextOwnerHost = rOwnerHost
 		}
 		nextHarness := lHarness
+		nextProvider := lProvider
 		nextModel := lModel
-		if strings.TrimSpace(lRuntime) == "" {
+		nextInput := lInput
+		nextCacheRead := lCacheRead
+		nextCacheWrite := lCacheWrite
+		nextContext := lContext
+		nextContextWindow := lContextWindow
+		nextCacheTouch := lCacheTouchRaw
+		nextCacheTTL := lCacheTTL
+		remoteHasTelemetry := rContext > 0 || rContextWindow > 0 || rCacheTouch != "" || rCacheTTL > 0 || rInput > 0 || rCacheRead > 0 || rCacheWrite > 0 || rProvider != ""
+		if strings.TrimSpace(lRuntime) == "" && !localHasInFlight {
 			if rHarness != "" && (lHarness == "" || remoteNewer) {
 				nextHarness = rHarness
 			}
 			if rModel != "" && (lModel == "" || remoteNewer) {
 				nextModel = rModel
 			}
+			if (remoteNewer && remoteHasTelemetry) || (rLast == lLast && lContext == 0 && rContext > 0) {
+				nextProvider = rProvider
+				nextInput = rInput
+				nextCacheRead = rCacheRead
+				nextCacheWrite = rCacheWrite
+				nextContext = rContext
+				nextContextWindow = rContextWindow
+				nextCacheTouch = rCacheTouch
+				nextCacheTTL = rCacheTTL
+			}
 		}
 		if nextHarness == lHarness &&
+			nextProvider == lProvider &&
 			nextModel == lModel &&
 			nextStatus == lStatus &&
 			nextTitle == lTitle &&
@@ -1261,13 +1318,24 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 			nextHandoff == lHandoff &&
 			nextTurns == lTurns &&
 			nextCost == roundCost(lCost) &&
+			nextInput == lInput &&
+			nextCacheRead == lCacheRead &&
+			nextCacheWrite == lCacheWrite &&
+			nextContext == lContext &&
+			nextContextWindow == lContextWindow &&
+			nextCacheTouch == lCacheTouchRaw &&
+			nextCacheTTL == lCacheTTL &&
 			nextOwnerHost == lOwnerHost &&
 			nextCreated == lCreatedRaw &&
 			nextLast == lLastRaw &&
 			nextEnded == lEndedRaw {
 			continue
 		}
-		if _, err := updStmt.Exec(nextHarness, nextModel, nextStatus, nextTitle, nextLastErr, nextHandoff, nextTurns, nextCost, nextOwnerHost, nextCreated, nextLast, nextEnded, id); err != nil {
+		if _, err := updStmt.Exec(
+			nextHarness, nextProvider, nextModel, nextStatus, nextTitle, nextLastErr, nextHandoff, nextTurns, nextCost,
+			nextInput, nextCacheRead, nextCacheWrite, nextContext, nextContextWindow, nextCacheTouch, nextCacheTTL,
+			nextOwnerHost, nextCreated, nextLast, nextEnded, id,
+		); err != nil {
 			return 0, err
 		}
 		if nextStatus == "active" {

@@ -47,6 +47,9 @@ type LiveTurnStatus struct {
 	InterimText                                                                      string            `json:"interimText,omitempty"`
 	Segments                                                                         []LiveTurnSegment `json:"segments,omitempty"`
 	Plan                                                                             *LiveTurnPlan     `json:"plan,omitempty"`
+	ContextTokens                                                                    int               `json:"contextTokens,omitempty"`
+	ContextWindowTokens                                                              int               `json:"contextWindowTokens,omitempty"`
+	lastUsageEmit                                                                    time.Time
 	nextSeq                                                                          int64
 	nextOrder                                                                        int64
 	toolOrder                                                                        []string
@@ -197,7 +200,7 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	}
 	l.syncThoughtLocked()
 	l.syncTextLocked()
-	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimOrder: l.InterimOrder, InterimKind: l.InterimKind, InterimText: l.InterimText, nextSeq: l.nextSeq, nextOrder: l.nextOrder, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
+	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimOrder: l.InterimOrder, InterimKind: l.InterimKind, InterimText: l.InterimText, ContextTokens: l.ContextTokens, ContextWindowTokens: l.ContextWindowTokens, nextSeq: l.nextSeq, nextOrder: l.nextOrder, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
 	if l.Steps != nil {
 		cp.Steps = append([]LiveTurnStep(nil), l.Steps...)
 	}
@@ -793,6 +796,34 @@ func (h *Hub) emitLivePlan(lane *botLane, done, total int, current string) {
 	evt := Event{Type: "turn_plan", BotID: lane.bot.ID, Payload: liveTurnPlanPayload{BotID: lane.bot.ID, TurnID: lt.TurnID, SessionID: lt.SessionID, Turn: lt.Turn, StartedAt: lt.StartedAt, Plan: plan}}
 	lane.liveMu.Unlock()
 	h.broadcast(evt)
+}
+func (h *Hub) emitLiveUsage(lane *botLane, sessionID string, usedTokens, windowTokens int) {
+	if lane == nil || usedTokens <= 0 {
+		return
+	}
+	lane.liveMu.Lock()
+	lt := lane.live
+	if lt == nil || (sessionID != "" && lt.SessionID != sessionID) {
+		lane.liveMu.Unlock()
+		return
+	}
+	changed := lt.ContextTokens != usedTokens || (windowTokens > 0 && lt.ContextWindowTokens != windowTokens)
+	if !changed {
+		lane.liveMu.Unlock()
+		return
+	}
+	lt.ContextTokens = usedTokens
+	if windowTokens > 0 {
+		lt.ContextWindowTokens = windowTokens
+	}
+	now := h.now()
+	if !lt.lastUsageEmit.IsZero() && now.Sub(lt.lastUsageEmit) < 500*time.Millisecond {
+		lane.liveMu.Unlock()
+		return
+	}
+	lt.lastUsageEmit = now
+	lane.liveMu.Unlock()
+	h.emitStatus(lane)
 }
 func (h *Hub) flushLiveChunk(lane *botLane) {
 	if lane == nil {

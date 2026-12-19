@@ -365,3 +365,115 @@ func TestReconcileActiveSessionsThreeHostCrossHostSuperseded(t *testing.T) {
 		t.Fatalf("expected no cross_host_superseded when winner ran on local host-c, got %q", reasonLocal)
 	}
 }
+
+func TestSyncSessionExportImportPreservesContextTelemetry(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	hostA, err := NewStore(filepath.Join(dir, "a", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostA.Close()
+	hostB, err := NewStore(filepath.Join(dir, "b", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostB.Close()
+
+	touchAt := "2026-12-19T08:00:30.000000000Z"
+	sess, err := hostA.EnsureActiveSession("amber", "agy", "gemini-helium-high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostA.RecordTurnDetail(sess.ID, TurnRecordUpdate{
+		RuntimeSessionID:    "rt-amber-1",
+		Harness:             "agy",
+		Provider:            "google",
+		Model:               "gemini-helium-high",
+		PromptTitle:         "Amber turn",
+		InputTokens:         62444,
+		CacheReadTokens:     279709,
+		CacheWriteTokens:    1024,
+		ContextTokens:       58153,
+		ContextWindowTokens: 1000000,
+		CacheTTLSec:         300,
+		CostUSD:             0.62,
+		TouchAt:             touchAt,
+		IncrementTurn:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an older synced shell on hostB with the same last_active_at but zeroed telemetry.
+	if _, err := hostB.ImportSessions([]SyncSessionRow{{
+		ID:           sess.ID,
+		BotID:        "amber",
+		Status:       "active",
+		Title:        "Amber turn",
+		Harness:      "agy",
+		Model:        "gemini-helium-high",
+		TurnCount:    1,
+		CostUSD:      0.62,
+		OwnerHost:    "predator-a0c1",
+		CreatedAt:    sess.CreatedAt,
+		LastActiveAt: touchAt,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	exported, _, err := hostA.ExportSessionsSince("", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exported) != 1 {
+		t.Fatalf("expected 1 exported session, got %d", len(exported))
+	}
+	if exported[0].LastContextTokens != 58153 || exported[0].LastContextWindowTokens != 1000000 || exported[0].Provider != "google" || exported[0].LastCacheTTLSec != 300 {
+		t.Fatalf("exported session missing telemetry: %+v", exported[0])
+	}
+
+	byID, err := hostA.ExportSessionsByIDs([]string{sess.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byID) != 1 || byID[0].LastContextTokens != 58153 || byID[0].LastCacheTouchAt != touchAt {
+		t.Fatalf("ExportSessionsByIDs missing telemetry: %+v", byID)
+	}
+
+	// Import into hostB must backfill the zeroed telemetry even when LastActiveAt matches.
+	applied, err := hostB.ImportSessions(exported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied != 1 {
+		t.Fatalf("expected 1 applied update for telemetry backfill, got %d", applied)
+	}
+	gotB, ok := hostB.Get("amber")
+	if !ok {
+		t.Fatal("expected amber active session on hostB")
+	}
+	if gotB.LastContextTokens != 58153 || gotB.LastContextWindowTokens != 1000000 || gotB.Provider != "google" || gotB.LastInputTokens != 62444 || gotB.LastCacheReadTokens != 279709 || gotB.LastCacheWriteTokens != 1024 || gotB.LastCacheTTLSec != 300 || gotB.LastCacheTouchAt != touchAt {
+		t.Fatalf("hostB session telemetry mismatch: %+v", gotB)
+	}
+
+	// Backward compatibility: a newer row from an older peer with omitted telemetry must not wipe local context tokens.
+	if _, err := hostB.ImportSessions([]SyncSessionRow{{
+		ID:           sess.ID,
+		BotID:        "amber",
+		Status:       "active",
+		Title:        "Amber turn",
+		Harness:      "agy",
+		Model:        "gemini-helium-high",
+		TurnCount:    2,
+		CostUSD:      0.70,
+		OwnerHost:    "predator-a0c1",
+		CreatedAt:    sess.CreatedAt,
+		LastActiveAt: "2026-12-19T08:05:00.000000000Z",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	gotBAfterOldPeer, _ := hostB.Get("amber")
+	if gotBAfterOldPeer.LastContextTokens != 58153 || gotBAfterOldPeer.LastCacheTouchAt != touchAt {
+		t.Fatalf("older peer update wiped telemetry: %+v", gotBAfterOldPeer)
+	}
+}

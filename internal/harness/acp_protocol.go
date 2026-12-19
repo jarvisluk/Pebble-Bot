@@ -1621,6 +1621,9 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 	case "usage_update":
 		a.usage.applyUsageUpdate(u)
 		a.steerTracker.markStepBoundary()
+		if a.opts.OnUsage != nil && a.usage.contextUsed > 0 {
+			a.opts.OnUsage(a.usage.contextUsed, a.usage.contextSize)
+		}
 	case "user_message_chunk", "user_message":
 		a.steerTracker.confirmConsumed(a.opts.OnSteerConsumed)
 	case "state_update":

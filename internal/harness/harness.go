@@ -274,6 +274,7 @@ type RunOptions struct {
 	OnThought                                                                     func(chunk string)
 	OnToolUse                                                                     func(toolName string)
 	OnPlan                                                                        func(plan PlanProgress)
+	OnUsage                                                                       func(usedTokens, windowTokens int)
 	OnSteerConsumed                                                               func()
 	OnQuestion                                                                    func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
 	OnPermission                                                                  func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)

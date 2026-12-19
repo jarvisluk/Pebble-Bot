@@ -514,7 +514,7 @@ func NewStore(filePath string) (*Store, error) {
 		ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
 		LIMIT ?
 	`)
-	const syncSessionExportCols = `id, bot_id, title, status, handoff_note, last_error, created_at, last_active_at, ended_at, turn_count, total_cost_usd, harness, model, owner_host, MAX(created_at, last_active_at, ended_at)`
+	const syncSessionExportCols = `id, bot_id, title, status, handoff_note, last_error, created_at, last_active_at, ended_at, turn_count, total_cost_usd, harness, model, owner_host, provider, last_input_tokens, last_cache_read_tokens, last_cache_write_tokens, last_context_tokens, last_context_window_tokens, last_cache_touch_at, last_cache_ttl_sec, MAX(created_at, last_active_at, ended_at)`
 	s.stmtExportSessionsSinceAll, _ = s.reader().Prepare(`
 		SELECT ` + syncSessionExportCols + `
 		FROM sessions

@@ -525,6 +525,12 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 			}
 			resolved := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{Target: target, Profile: prof, SessionCacheTTLSec: recCopy.LastCacheTTLSec, ManualTTLSec: snap.effectiveSC.EffectiveManualTTLForHarness(snap.bot.Harness), FallbackTTLSec: snap.effectiveSC.EffectiveFallbackTTLSec()})
 			recCopy.EffectiveTTLSec, recCopy.EffectiveTTLSource = resolved.TTLSec, resolved.Source
+			if snap.live != nil && snap.live.SessionID == recCopy.ID && snap.live.ContextTokens > 0 {
+				recCopy.LastContextTokens = snap.live.ContextTokens
+				if snap.live.ContextWindowTokens > 0 {
+					recCopy.LastContextWindowTokens = snap.live.ContextWindowTokens
+				}
+			}
 			modelForWindow := strings.TrimSpace(snap.bot.Model)
 			if modelForWindow == "" {
 				modelForWindow = strings.TrimSpace(recCopy.Model)
