@@ -18,7 +18,7 @@ import (
 
 type TransportClass string
 
-const ClassLoopback, ClassLAN, ClassWANP2P, ClassRelay TransportClass = "loopback", "lan", "wan_p2p", "relay"
+const ClassLoopback, ClassLAN, ClassTailscale, ClassWANP2P, ClassRelay TransportClass = "loopback", "lan", "tailscale", "wan_p2p", "relay"
 
 type PeerMeta struct {
 	ClusterID, HostID, DeviceID string
@@ -258,7 +258,10 @@ func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
 	if ip.IsLoopback() {
 		return ClassLoopback
 	}
-	return zzPick(ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || mesh.IsCGNATIP(ip) || mesh.IsLocalSubnetIP(ip), ClassLAN, ClassWANP2P)
+	if mesh.IsCGNATIP(ip) {
+		return ClassTailscale
+	}
+	return zzPick(ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || mesh.IsLocalSubnetIP(ip), ClassLAN, ClassWANP2P)
 }
 var proxyCopyBufPool = sync.Pool{
 	New: func() any {

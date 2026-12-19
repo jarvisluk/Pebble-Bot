@@ -675,7 +675,7 @@ func classifyMeshPeerRoute(addr net.Addr, node *mesh.Node, peer mesh.PeerID) (ro
 	switch tunnel.ClassifyMeshRemoteAddr(addr) {
 	case tunnel.ClassLoopback, tunnel.ClassLAN:
 		return "lan-direct", peerAddr
-	case tunnel.ClassWANP2P:
+	case tunnel.ClassTailscale, tunnel.ClassWANP2P:
 		return "wan-direct", peerAddr
 	default:
 		return "relay", peerAddr

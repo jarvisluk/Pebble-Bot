@@ -322,6 +322,8 @@ func desktopTransportFromMeshStream(stream io.ReadWriteCloser, node *mesh.Node, 
 	switch tunnel.ClassifyMeshRemoteAddr(remoteAddr) {
 	case tunnel.ClassLoopback, tunnel.ClassLAN:
 		return desktop.TransportLAN
+	case tunnel.ClassTailscale:
+		return desktop.TransportTailscale
 	case tunnel.ClassRelay:
 		return desktop.TransportTailcat
 	default:
