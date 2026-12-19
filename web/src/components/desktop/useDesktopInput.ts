@@ -314,8 +314,15 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     };
     window.addEventListener('resize', invalidate, { passive: true });
     window.addEventListener('scroll', invalidate, { passive: true, capture: true });
+    window.addEventListener('focus', invalidate, { passive: true });
+    window.addEventListener('blur', invalidate, { passive: true });
+    window.addEventListener('pageshow', invalidate, { passive: true });
+    document.addEventListener('visibilitychange', invalidate);
+    document.addEventListener('fullscreenchange', invalidate);
     let ro: ResizeObserver | null = null;
     const el = canvasRef.current;
+    el?.addEventListener('transitionend', invalidate);
+    el?.addEventListener('animationend', invalidate);
     if (el && typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(invalidate);
       ro.observe(el);
@@ -323,6 +330,13 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     return () => {
       window.removeEventListener('resize', invalidate);
       window.removeEventListener('scroll', invalidate, true);
+      window.removeEventListener('focus', invalidate);
+      window.removeEventListener('blur', invalidate);
+      window.removeEventListener('pageshow', invalidate);
+      document.removeEventListener('visibilitychange', invalidate);
+      document.removeEventListener('fullscreenchange', invalidate);
+      el?.removeEventListener('transitionend', invalidate);
+      el?.removeEventListener('animationend', invalidate);
       ro?.disconnect();
       cachedCanvasRectRef.current = null;
     };
@@ -347,7 +361,11 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         return cached.rect;
       }
       const rect = el.getBoundingClientRect();
-      cachedCanvasRectRef.current = { el, rect, vpScale, vpX, vpY, at: now };
+      if (rect.width > 0 && rect.height > 0) {
+        cachedCanvasRectRef.current = { el, rect, vpScale, vpX, vpY, at: now };
+      } else {
+        cachedCanvasRectRef.current = null;
+      }
       return rect;
     },
     [viewportRef]
@@ -587,14 +605,17 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       releaseHeldButtons(e.clientX, e.clientY);
     };
     const onWindowBlur = () => {
+      cachedCanvasRectRef.current = null;
       composingRef.current = false;
       suppressedKeyUpCodesRef.current.clear();
       releaseAllInputs();
     };
     const onWindowFocus = () => {
+      cachedCanvasRectRef.current = null;
       syncLocalClipboardToRemote(false);
     };
     const onVisibility = () => {
+      cachedCanvasRectRef.current = null;
       if (document.hidden) {
         composingRef.current = false;
         suppressedKeyUpCodesRef.current.clear();
@@ -1013,7 +1034,11 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     onAuxClick: (e: React.MouseEvent<HTMLElement>) => {
       e.preventDefault();
     },
+    onPointerEnter: () => {
+      cachedCanvasRectRef.current = null;
+    },
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      cachedCanvasRectRef.current = null;
       if (e.pointerType === 'touch') {
         e.preventDefault();
         try {

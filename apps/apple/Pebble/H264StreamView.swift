@@ -485,13 +485,17 @@ final class SampleBufferCanvasNSView: NSView {
     private var markedTextStorage = NSMutableAttributedString(); private var markedSelectedRange = NSRange(location: NSNotFound, length: 0)
     private var windowResignObserver: NSObjectProtocol?
     private var windowBecomeKeyObserver: NSObjectProtocol?
+    private var windowChangeScreenObserver: NSObjectProtocol?
     private var appResignObserver: NSObjectProtocol?
+    private var appBecomeActiveObserver: NSObjectProtocol?
     private var systemShortcutMonitor: Any?
     deinit {
         if let systemShortcutMonitor { NSEvent.removeMonitor(systemShortcutMonitor) }
         if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
         if let windowBecomeKeyObserver { NotificationCenter.default.removeObserver(windowBecomeKeyObserver) }
+        if let windowChangeScreenObserver { NotificationCenter.default.removeObserver(windowChangeScreenObserver) }
         if let appResignObserver { NotificationCenter.default.removeObserver(appResignObserver) }
+        if let appBecomeActiveObserver { NotificationCenter.default.removeObserver(appBecomeActiveObserver) }
         pendingMoveWorkItem?.cancel()
         if isCursorDisassociated {
             CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
@@ -510,8 +514,20 @@ final class SampleBufferCanvasNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver); self.windowResignObserver = nil }
         if let windowBecomeKeyObserver { NotificationCenter.default.removeObserver(windowBecomeKeyObserver); self.windowBecomeKeyObserver = nil }
+        if let windowChangeScreenObserver { NotificationCenter.default.removeObserver(windowChangeScreenObserver); self.windowChangeScreenObserver = nil }
         if newWindow == nil { removeSystemShortcutMonitor(); releaseHeldInputs() }
         super.viewWillMove(toWindow: newWindow)
+    }
+    private func syncGeometryAndTracking() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        displayLayer.frame = bounds
+        if let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor {
+            displayLayer.contentsScale = scale
+        }
+        CATransaction.commit()
+        syncTrackingArea()
+        window?.invalidateCursorRects(for: self)
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -520,15 +536,28 @@ final class SampleBufferCanvasNSView: NSView {
                 Task { @MainActor [weak self] in self?.removeSystemShortcutMonitor(); self?.releaseHeldInputs() }
             }
         }
+        if appBecomeActiveObserver == nil {
+            appBecomeActiveObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.syncGeometryAndTracking(); self?.syncSystemShortcutMonitor() }
+            }
+        }
         if let win = window {
             windowResignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: win, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.removeSystemShortcutMonitor(); self?.releaseHeldInputs() }
             }
             windowBecomeKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: win, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.syncSystemShortcutMonitor() }
+                Task { @MainActor [weak self] in self?.syncGeometryAndTracking(); self?.syncSystemShortcutMonitor() }
+            }
+            windowChangeScreenObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification, object: win, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.syncGeometryAndTracking() }
             }
         }
+        syncGeometryAndTracking()
         syncSystemShortcutMonitor()
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncGeometryAndTracking()
     }
     override func accessibilityPerformPress() -> Bool {
         guard !isHidden, !isInputActive, let tap = onReadOnlyTap else { return super.accessibilityPerformPress() }; tap(); return true

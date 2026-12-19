@@ -653,6 +653,18 @@ test('R11 static guards: component-level optimizations remain wired', () => {
   const useInput = readSrc('components/desktop/useDesktopInput.ts');
   assert.ok(useInput.includes('cachedCanvasRectRef'), 'useDesktopInput must cache canvas DOMRect');
   assert.ok(useInput.includes('getCanvasRect'), 'useDesktopInput must use getCanvasRect in mapClientPoint');
+  for (const token of [
+    "window.addEventListener('focus', invalidate",
+    "window.addEventListener('blur', invalidate",
+    "window.addEventListener('pageshow', invalidate",
+    "document.addEventListener('visibilitychange', invalidate)",
+    "document.addEventListener('fullscreenchange', invalidate)",
+    "el?.addEventListener('transitionend', invalidate)",
+    'rect.width > 0 && rect.height > 0',
+    'onPointerEnter: () => {',
+  ]) {
+    assert.ok(useInput.includes(token), `useDesktopInput must include pointer-offset guard: ${token}`);
+  }
 
   const useEvents = readSrc('hooks/useHubEvents.ts');
   assert.ok(
