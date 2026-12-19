@@ -96,6 +96,29 @@ extension HubStore {
         let lower = cleanAddress.lowercased()
         return lower.contains("tailcat=") || lower.contains("relay=") || lower.contains("addr=")
     }
+    nonisolated static func legacyMeshFallbackCandidates(from candidates: [(link: String, token: String)]) -> [(link: String, token: String)] {
+        var changed = false
+        let out: [(link: String, token: String)] = candidates.map { item in
+            guard PebbleMeshURL.isCanonicalMesh(item.link),
+                  let rest = PebbleMeshURL.stripMeshPrefix(item.link) else {
+                return item
+            }
+            changed = true
+            return (PebbleMeshURL.legacyMeshPrefix + rest, item.token)
+        }
+        return changed ? out : []
+    }
+    nonisolated static func legacyMeshFallbackLink(_ link: String) -> String? {
+        guard PebbleMeshURL.isCanonicalMesh(link),
+              let rest = PebbleMeshURL.stripMeshPrefix(link) else {
+            return nil
+        }
+        return PebbleMeshURL.legacyMeshPrefix + rest
+    }
+    nonisolated static func isNoValidTunnelCandidatesError(_ error: Error) -> Bool {
+        guard let e = error as? HubError else { return false }
+        return e.message.lowercased().contains("no valid tunnel race candidates")
+    }
     private func buildRaceCandidates(profile: ServerProfile, fallbackCandidates: [(String, String)], includeDirectHint: Bool = true) -> [(link: String, token: String)] {
         var out: [(link: String, token: String)] = []
         var seen = Set<String>()
@@ -360,14 +383,30 @@ extension HubStore {
             let staggerMs = Int(PebbleEndpointRacer.defaultLanStaggerMs)
             mixedCandidates.append(
                 PebbleEndpointRaceCandidate(id: "tunnel-race", priority: tunnelPriority) {
-                    let r = try await Tunnel.startRace(
-                        candidates: raceCandidates,
-                        defaultToken: profile.token,
-                        directTimeoutMs: directTimeoutMs,
-                        staggerMs: staggerMs,
-                        directOnly: false,
-                        probePath: "/api/health"
-                    )
+                    let r: (url: String, token: String, matchedLink: String)
+                    do {
+                        r = try await Tunnel.startRace(
+                            candidates: raceCandidates,
+                            defaultToken: profile.token,
+                            directTimeoutMs: directTimeoutMs,
+                            staggerMs: staggerMs,
+                            directOnly: false,
+                            probePath: "/api/health"
+                        )
+                    } catch {
+                        let legacyCandidates = Self.legacyMeshFallbackCandidates(from: raceCandidates)
+                        guard Self.isNoValidTunnelCandidatesError(error), !legacyCandidates.isEmpty else {
+                            throw error
+                        }
+                        r = try await Tunnel.startRace(
+                            candidates: legacyCandidates,
+                            defaultToken: profile.token,
+                            directTimeoutMs: directTimeoutMs,
+                            staggerMs: staggerMs,
+                            directOnly: false,
+                            probePath: "/api/health"
+                        )
+                    }
                     let tok = r.token.isEmpty ? profile.token : r.token
                     let (data, boot) = try await self.fetchBootstrapSnapshotForRace(
                         base: r.url,
@@ -605,7 +644,7 @@ extension HubStore {
             }
             #endif
             if fetchedPair == nil {
-                if norm.isTailscale { if mobileTailscale?.state != "running" { let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, let u = validatedExternalWebURL(auth) { openExternalURL(u) } }; let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else if norm.isMesh || norm.isTailcat { let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { await Tunnel.stop() }
+                if norm.isTailscale { if mobileTailscale?.state != "running" { let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, let u = validatedExternalWebURL(auth) { openExternalURL(u) } }; let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else if norm.isMesh || norm.isTailcat { let r: (url: String, token: String); do { r = try await Tunnel.start(link: norm.cleanAddress, token: tok) } catch { guard let legacyLink = Self.legacyMeshFallbackLink(norm.cleanAddress) else { throw error }; r = try await Tunnel.start(link: legacyLink, token: tok) }; guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { await Tunnel.stop() }
                 guard seq == connSeq else { return }
                 let client = APIClient(base: url, token: tok)
                 let bootTimeout: TimeInterval = hasFallback
