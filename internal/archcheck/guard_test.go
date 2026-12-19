@@ -989,6 +989,31 @@ func TestMeshRound2ProductionWiringNotDeadCode(t *testing.T) {
 	}
 }
 
+func TestPendingInteractiveEventsCrossNodeSynced(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("internal/hub/remote_live.go")))
+	if err != nil {
+		t.Fatalf("read remote_live.go: %v", err)
+	}
+	src := string(raw)
+	for _, ev := range []string{`"secret_requests"`, `"questions"`, `"approvals"`} {
+		if !strings.Contains(src, ev) {
+			t.Errorf("internal/hub/remote_live.go must handle cross-node pending interactive event %s", ev)
+		}
+	}
+	syncRaw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("internal/channel/sync_live.go")))
+	if err != nil {
+		t.Fatalf("read sync_live.go: %v", err)
+	}
+	syncSrc := string(syncRaw)
+	for _, field := range []string{"ActiveSecrets", "ActiveQuestions", "ActiveApprovals"} {
+		if !strings.Contains(syncSrc, field) {
+			t.Errorf("internal/channel/sync_live.go must reconcile %s across mesh peers", field)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Matcher self-tests
 // ---------------------------------------------------------------------------

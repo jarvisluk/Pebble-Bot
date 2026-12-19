@@ -481,3 +481,175 @@ func TestCrossNodeSecretRequestSyncAndRespondEndToEnd(t *testing.T) {
 		t.Fatalf("expected node-b pending secrets to be empty after respond, got %+v", rem)
 	}
 }
+
+func TestCrossNodeQuestionsAndApprovalsSyncAndReplyEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	lnA, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	urlA := "http://" + lnA.Addr().String()
+
+	tmpA := t.TempDir()
+	storeA, err := state.NewStore(filepath.Join(tmpA, "hub.db"))
+	tbFailIf(t, err != nil, "node-a NewStore: %v", err)
+	hostIDA := storeA.GetOrCreateHostID("node-a")
+
+	rawB := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "` + hostIDA + `", "label": "Node A", "url": "` + urlA + `", "token": "sync-tok", "priority": 10}
+    ]
+  }
+}`
+	hubB, _, tsB := setupLiveSyncNode(t, "node-b", rawB, nil)
+
+	rawA := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "node-b", "label": "Node B", "url": "` + tsB.URL + `", "token": "sync-tok", "priority": 20}
+    ]
+  }
+}`
+	cfgPathA := filepath.Join(tmpA, "bots.json")
+	tbMust(t, os.WriteFile(cfgPathA, []byte(rawA), 0o600))
+	cfgA, _, err := config.Load(tmpA, cfgPathA)
+	tbFailIf(t, err != nil, "node-a config.Load: %v", err)
+	msgStoreA, _ := state.NewMessageStore(filepath.Join(tmpA, "messages"))
+	regA := harness.NewRegistry()
+	regA.Register(echoSyncHarness{kind: "opencode"})
+	hubA := hub.New(cfgA, storeA, msgStoreA, regA)
+	t.Cleanup(func() { hubA.Close() })
+	srvA := NewHTTPServer(hubA, config.HTTPConfig{Host: "127.0.0.1", APIToken: "sync-tok"})
+	srvA.fastSyncDebounceOverride = 5 * time.Millisecond
+	srvA.liveSyncDebounceOverride = 5 * time.Millisecond
+	srvA.liveSyncHeartbeatOverride = 120 * time.Millisecond
+	srvA.liveSyncReapOverride = 80 * time.Millisecond
+	t.Cleanup(func() { _ = srvA.Shutdown(context.Background()) })
+	httpSrvA := &http.Server{Handler: srvA.srv.Handler}
+	go func() { _ = httpSrvA.Serve(lnA) }()
+	t.Cleanup(func() { _ = httpSrvA.Close() })
+
+	botA, ok := hubA.GetBot("alpha")
+	tbFailIf(t, !ok, "expected alpha bot on node-a")
+
+	subID, evCh := hubB.Subscribe()
+	defer hubB.Unsubscribe(subID)
+
+	// 1. Cross-node question
+	qResCh := make(chan struct {
+		resp harness.QuestionResponse
+		err  error
+	}, 1)
+	go func() {
+		resp, err := hubA.AskQuestion(context.Background(), botA, harness.QuestionRequest{
+			Title:  "Pick target",
+			Fields: []harness.QuestionField{{Key: "target", Title: "Target", Type: "string"}},
+		})
+		qResCh <- struct {
+			resp harness.QuestionResponse
+			err  error
+		}{resp: resp, err: err}
+	}()
+
+	var seenQID string
+	qDeadline := time.After(3 * time.Second)
+	for seenQID == "" {
+		select {
+		case ev := <-evCh:
+			if ev.Type != "questions" {
+				continue
+			}
+			if m, ok := ev.Payload.(map[string]any); ok {
+				if items, ok := m["items"].([]hub.PendingQuestion); ok && len(items) == 1 {
+					seenQID = items[0].ID
+				}
+			}
+		case <-qDeadline:
+			t.Fatal("timed out waiting for questions SSE event on node-b")
+		}
+	}
+
+	qReq, err := http.NewRequest(http.MethodPost, tsB.URL+"/api/questions/"+seenQID+"/reply", bytes.NewBufferString(`{"answers":{"target":"staging"},"cancelled":false}`))
+	tbMust(t, err)
+	qReq.Header.Set("Authorization", "Bearer sync-tok")
+	qReq.Header.Set("Content-Type", "application/json")
+	qResp, err := http.DefaultClient.Do(qReq)
+	tbMust(t, err)
+	defer qResp.Body.Close()
+	tbFailIf(t, qResp.StatusCode != http.StatusOK, "POST /api/questions/{id}/reply on node-b status=%d", qResp.StatusCode)
+
+	select {
+	case out := <-qResCh:
+		tbFailIf(t, out.err != nil || out.resp.Cancelled, "AskQuestion failed: %+v err=%v", out.resp, out.err)
+		tbFailIf(t, out.resp.Answers["target"] != "staging", "unexpected question answer: %+v", out.resp.Answers)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for AskQuestion on node-a to resolve")
+	}
+	if rem := hubB.ListQuestions(""); len(rem) != 0 {
+		t.Fatalf("expected node-b pending questions to be empty after reply, got %+v", rem)
+	}
+
+	// 2. Cross-node approval
+	aResCh := make(chan struct {
+		resp harness.PermissionResponse
+		err  error
+	}, 1)
+	go func() {
+		resp, err := hubA.RequestApproval(context.Background(), botA, "default", harness.PermissionRequest{
+			ToolName: "bash",
+			Kind:     "execute",
+			Title:    "Run build",
+		})
+		aResCh <- struct {
+			resp harness.PermissionResponse
+			err  error
+		}{resp: resp, err: err}
+	}()
+
+	var seenAID string
+	aDeadline := time.After(3 * time.Second)
+	for seenAID == "" {
+		select {
+		case ev := <-evCh:
+			if ev.Type != "approvals" {
+				continue
+			}
+			if m, ok := ev.Payload.(map[string]any); ok {
+				if items, ok := m["items"].([]hub.PendingApproval); ok && len(items) == 1 {
+					seenAID = items[0].ID
+				}
+			}
+		case <-aDeadline:
+			t.Fatal("timed out waiting for approvals SSE event on node-b")
+		}
+	}
+
+	aReq, err := http.NewRequest(http.MethodPost, tsB.URL+"/api/approvals/"+seenAID+"/reply", bytes.NewBufferString(`{"decision":"allow_once"}`))
+	tbMust(t, err)
+	aReq.Header.Set("Authorization", "Bearer sync-tok")
+	aReq.Header.Set("Content-Type", "application/json")
+	aResp, err := http.DefaultClient.Do(aReq)
+	tbMust(t, err)
+	defer aResp.Body.Close()
+	tbFailIf(t, aResp.StatusCode != http.StatusOK, "POST /api/approvals/{id}/reply on node-b status=%d", aResp.StatusCode)
+
+	select {
+	case out := <-aResCh:
+		tbFailIf(t, out.err != nil || out.resp.Decision != "allow_once", "RequestApproval failed: %+v err=%v", out.resp, out.err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RequestApproval on node-a to resolve")
+	}
+	if rem := hubB.ListApprovals(""); len(rem) != 0 {
+		t.Fatalf("expected node-b pending approvals to be empty after reply, got %+v", rem)
+	}
+}

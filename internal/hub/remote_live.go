@@ -80,6 +80,16 @@ type remoteLiveSecretsEntry struct {
 	expiresAt time.Time
 }
 
+type remoteLiveQuestionsEntry struct {
+	items     []PendingQuestion
+	expiresAt time.Time
+}
+
+type remoteLiveApprovalsEntry struct {
+	items     []PendingApproval
+	expiresAt time.Time
+}
+
 func IsCrossNodeLiveEvent(eventType string) bool {
 	switch eventType {
 	case "bot_status",
@@ -94,7 +104,9 @@ func IsCrossNodeLiveEvent(eventType string) bool {
 		"task_tool_use",
 		"task_event",
 		"routine_run",
-		"secret_requests":
+		"secret_requests",
+		"questions",
+		"approvals":
 		return true
 	default:
 		return false
@@ -502,6 +514,22 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 			reaped++
 		}
 	}
+	questionsChanged := false
+	for origin, entry := range h.remoteLiveQuestions {
+		if entry == nil || now.After(entry.expiresAt) {
+			delete(h.remoteLiveQuestions, origin)
+			questionsChanged = true
+			reaped++
+		}
+	}
+	approvalsChanged := false
+	for origin, entry := range h.remoteLiveApprovals {
+		if entry == nil || now.After(entry.expiresAt) {
+			delete(h.remoteLiveApprovals, origin)
+			approvalsChanged = true
+			reaped++
+		}
+	}
 	h.remoteLiveMu.Unlock()
 
 	for _, botID := range expiredBots {
@@ -515,6 +543,12 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 	if secretsChanged {
 		h.broadcastMergedSecretsLocal()
 	}
+	if questionsChanged {
+		h.broadcastMergedQuestionsLocal()
+	}
+	if approvalsChanged {
+		h.broadcastMergedApprovalsLocal()
+	}
 	return reaped
 }
 
@@ -523,7 +557,7 @@ func (h *Hub) HasRemoteLiveStates() bool {
 		return false
 	}
 	h.remoteLiveMu.RLock()
-	n := len(h.remoteLiveBots) + len(h.remoteLiveTasks) + len(h.remoteLiveSecrets)
+	n := len(h.remoteLiveBots) + len(h.remoteLiveTasks) + len(h.remoteLiveSecrets) + len(h.remoteLiveQuestions) + len(h.remoteLiveApprovals)
 	h.remoteLiveMu.RUnlock()
 	return n > 0
 }
@@ -639,6 +673,12 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 
 	case "secret_requests":
 		h.applyRemoteSecretRequests(origin, rawPayload)
+
+	case "questions":
+		h.applyRemoteQuestions(origin, rawPayload)
+
+	case "approvals":
+		h.applyRemoteApprovals(origin, rawPayload)
 	}
 }
 
@@ -834,6 +874,395 @@ func (h *Hub) broadcastMergedSecretsLocal() {
 	h.secretsMu.Unlock()
 	merged := h.mergeRemoteSecrets(localItems, "")
 	h.BroadcastLocalSSE("secret_requests", "", map[string]any{"items": merged})
+}
+
+func pendingQuestionListsEquivalent(a, b []PendingQuestion) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].BotID != b[i].BotID ||
+			a[i].TaskID != b[i].TaskID ||
+			a[i].Title != b[i].Title ||
+			len(a[i].Fields) != len(b[i].Fields) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Hub) ApplyRemoteQuestions(originHost string, items []PendingQuestion) {
+	if h == nil {
+		return
+	}
+	origin := strings.TrimSpace(originHost)
+	if origin == "" || strings.EqualFold(origin, h.HostID()) {
+		return
+	}
+	clean := make([]PendingQuestion, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.ID) == "" || strings.TrimSpace(it.BotID) == "" {
+			continue
+		}
+		clean = append(clean, it)
+	}
+	now := h.now()
+	changed := false
+	h.remoteLiveMu.Lock()
+	if len(clean) == 0 {
+		if _, existed := h.remoteLiveQuestions[origin]; existed {
+			delete(h.remoteLiveQuestions, origin)
+			changed = true
+		}
+	} else {
+		if h.remoteLiveQuestions == nil {
+			h.remoteLiveQuestions = make(map[string]*remoteLiveQuestionsEntry)
+		}
+		prev := h.remoteLiveQuestions[origin]
+		changed = prev == nil || !pendingQuestionListsEquivalent(prev.items, clean)
+		h.remoteLiveQuestions[origin] = &remoteLiveQuestionsEntry{
+			items:     clean,
+			expiresAt: now.Add(remoteSecretLiveTTL),
+		}
+	}
+	h.remoteLiveMu.Unlock()
+	if changed {
+		h.broadcastMergedQuestionsLocal()
+	}
+}
+
+func (h *Hub) applyRemoteQuestions(origin string, rawPayload json.RawMessage) {
+	var p struct {
+		Items []PendingQuestion `json:"items"`
+	}
+	if err := json.Unmarshal(rawPayload, &p); err != nil {
+		return
+	}
+	h.ApplyRemoteQuestions(origin, p.Items)
+}
+
+func (h *Hub) LookupRemoteQuestionOrigin(questionID string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	questionID = strings.TrimSpace(questionID)
+	if questionID == "" {
+		return "", false
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	defer h.remoteLiveMu.RUnlock()
+	for origin, entry := range h.remoteLiveQuestions {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if it.ID == questionID {
+				return origin, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (h *Hub) RemoveRemoteQuestion(questionID string) bool {
+	if h == nil {
+		return false
+	}
+	questionID = strings.TrimSpace(questionID)
+	if questionID == "" {
+		return false
+	}
+	removed := false
+	h.remoteLiveMu.Lock()
+	for origin, entry := range h.remoteLiveQuestions {
+		if entry == nil {
+			continue
+		}
+		idx := -1
+		for i, it := range entry.items {
+			if it.ID == questionID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		removed = true
+		if len(entry.items) == 1 {
+			delete(h.remoteLiveQuestions, origin)
+		} else {
+			next := make([]PendingQuestion, 0, len(entry.items)-1)
+			next = append(next, entry.items[:idx]...)
+			next = append(next, entry.items[idx+1:]...)
+			entry.items = next
+		}
+		break
+	}
+	h.remoteLiveMu.Unlock()
+	if removed {
+		h.broadcastMergedQuestionsLocal()
+	}
+	return removed
+}
+
+func (h *Hub) mergeRemoteQuestions(localItems []PendingQuestion, botID string) []PendingQuestion {
+	if h == nil {
+		if localItems == nil {
+			return []PendingQuestion{}
+		}
+		return localItems
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	if len(h.remoteLiveQuestions) == 0 {
+		h.remoteLiveMu.RUnlock()
+		if localItems == nil {
+			return []PendingQuestion{}
+		}
+		return localItems
+	}
+	seen := make(map[string]bool, len(localItems))
+	merged := make([]PendingQuestion, 0, len(localItems))
+	for _, it := range localItems {
+		seen[it.ID] = true
+		merged = append(merged, it)
+	}
+	added := false
+	for _, entry := range h.remoteLiveQuestions {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if botID != "" && it.BotID != botID {
+				continue
+			}
+			if seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			merged = append(merged, it)
+			added = true
+		}
+	}
+	h.remoteLiveMu.RUnlock()
+	if added && len(merged) > 1 {
+		sort.Slice(merged, func(i, j int) bool {
+			if merged[i].CreatedAt != merged[j].CreatedAt {
+				return merged[i].CreatedAt < merged[j].CreatedAt
+			}
+			return merged[i].ID < merged[j].ID
+		})
+	}
+	return merged
+}
+
+func (h *Hub) broadcastMergedQuestionsLocal() {
+	if h == nil {
+		return
+	}
+	h.questionsMu.Lock()
+	localItems := h.listQuestionsLocked("")
+	h.questionsMu.Unlock()
+	merged := h.mergeRemoteQuestions(localItems, "")
+	h.BroadcastLocalSSE("questions", "", map[string]any{"items": merged})
+}
+
+func pendingApprovalListsEquivalent(a, b []PendingApproval) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].BotID != b[i].BotID ||
+			a[i].TaskID != b[i].TaskID ||
+			a[i].ToolName != b[i].ToolName ||
+			a[i].Title != b[i].Title ||
+			len(a[i].Options) != len(b[i].Options) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Hub) ApplyRemoteApprovals(originHost string, items []PendingApproval) {
+	if h == nil {
+		return
+	}
+	origin := strings.TrimSpace(originHost)
+	if origin == "" || strings.EqualFold(origin, h.HostID()) {
+		return
+	}
+	clean := make([]PendingApproval, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.ID) == "" || strings.TrimSpace(it.BotID) == "" {
+			continue
+		}
+		clean = append(clean, it)
+	}
+	now := h.now()
+	changed := false
+	h.remoteLiveMu.Lock()
+	if len(clean) == 0 {
+		if _, existed := h.remoteLiveApprovals[origin]; existed {
+			delete(h.remoteLiveApprovals, origin)
+			changed = true
+		}
+	} else {
+		if h.remoteLiveApprovals == nil {
+			h.remoteLiveApprovals = make(map[string]*remoteLiveApprovalsEntry)
+		}
+		prev := h.remoteLiveApprovals[origin]
+		changed = prev == nil || !pendingApprovalListsEquivalent(prev.items, clean)
+		h.remoteLiveApprovals[origin] = &remoteLiveApprovalsEntry{
+			items:     clean,
+			expiresAt: now.Add(remoteSecretLiveTTL),
+		}
+	}
+	h.remoteLiveMu.Unlock()
+	if changed {
+		h.broadcastMergedApprovalsLocal()
+	}
+}
+
+func (h *Hub) applyRemoteApprovals(origin string, rawPayload json.RawMessage) {
+	var p struct {
+		Items []PendingApproval `json:"items"`
+	}
+	if err := json.Unmarshal(rawPayload, &p); err != nil {
+		return
+	}
+	h.ApplyRemoteApprovals(origin, p.Items)
+}
+
+func (h *Hub) LookupRemoteApprovalOrigin(approvalID string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	approvalID = strings.TrimSpace(approvalID)
+	if approvalID == "" {
+		return "", false
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	defer h.remoteLiveMu.RUnlock()
+	for origin, entry := range h.remoteLiveApprovals {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if it.ID == approvalID {
+				return origin, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (h *Hub) RemoveRemoteApproval(approvalID string) bool {
+	if h == nil {
+		return false
+	}
+	approvalID = strings.TrimSpace(approvalID)
+	if approvalID == "" {
+		return false
+	}
+	removed := false
+	h.remoteLiveMu.Lock()
+	for origin, entry := range h.remoteLiveApprovals {
+		if entry == nil {
+			continue
+		}
+		idx := -1
+		for i, it := range entry.items {
+			if it.ID == approvalID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		removed = true
+		if len(entry.items) == 1 {
+			delete(h.remoteLiveApprovals, origin)
+		} else {
+			next := make([]PendingApproval, 0, len(entry.items)-1)
+			next = append(next, entry.items[:idx]...)
+			next = append(next, entry.items[idx+1:]...)
+			entry.items = next
+		}
+		break
+	}
+	h.remoteLiveMu.Unlock()
+	if removed {
+		h.broadcastMergedApprovalsLocal()
+	}
+	return removed
+}
+
+func (h *Hub) mergeRemoteApprovals(localItems []PendingApproval, botID string) []PendingApproval {
+	if h == nil {
+		if localItems == nil {
+			return []PendingApproval{}
+		}
+		return localItems
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	if len(h.remoteLiveApprovals) == 0 {
+		h.remoteLiveMu.RUnlock()
+		if localItems == nil {
+			return []PendingApproval{}
+		}
+		return localItems
+	}
+	seen := make(map[string]bool, len(localItems))
+	merged := make([]PendingApproval, 0, len(localItems))
+	for _, it := range localItems {
+		seen[it.ID] = true
+		merged = append(merged, it)
+	}
+	added := false
+	for _, entry := range h.remoteLiveApprovals {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if botID != "" && it.BotID != botID {
+				continue
+			}
+			if seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			merged = append(merged, it)
+			added = true
+		}
+	}
+	h.remoteLiveMu.RUnlock()
+	if added && len(merged) > 1 {
+		sort.Slice(merged, func(i, j int) bool {
+			if merged[i].CreatedAt != merged[j].CreatedAt {
+				return merged[i].CreatedAt < merged[j].CreatedAt
+			}
+			return merged[i].ID < merged[j].ID
+		})
+	}
+	return merged
+}
+
+func (h *Hub) broadcastMergedApprovalsLocal() {
+	if h == nil {
+		return
+	}
+	h.approvalsMu.Lock()
+	localItems := h.listApprovalsLocked("")
+	h.approvalsMu.Unlock()
+	merged := h.mergeRemoteApprovals(localItems, "")
+	h.BroadcastLocalSSE("approvals", "", map[string]any{"items": merged})
 }
 
 func (h *Hub) touchRemoteBotLiveTTL(botID, origin string) {

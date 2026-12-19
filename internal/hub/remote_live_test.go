@@ -39,7 +39,12 @@ func newTestRemoteLiveHub(t *testing.T, hostID string) (*Hub, *time.Time) {
 }
 
 func TestRemoteLiveBotOverlayAndExpiry(t *testing.T) {
-	h, now := newTestRemoteLiveHub(t, "node-b")
+	h, initialNow := newTestRemoteLiveHub(t, "node-b")
+	baseNow := *initialNow
+	var clockNanos atomic.Int64
+	clockNanos.Store(baseNow.UnixNano())
+	h.setNowFunc(func() time.Time { return time.Unix(0, clockNanos.Load()).UTC() })
+	now := &baseNow
 
 	var localLiveHookCalls atomic.Int32
 	h.SetOnLocalLiveEvent(func(Event) {
@@ -131,7 +136,7 @@ func TestRemoteLiveBotOverlayAndExpiry(t *testing.T) {
 		t.Fatalf("expected turn_plan overlay, got %+v", st.LiveTurn.Plan)
 	}
 
-	*now = now.Add(remoteBotLiveTTL + time.Second)
+	clockNanos.Store(baseNow.Add(remoteBotLiveTTL + time.Second).UnixNano())
 	if reaped := h.ReapExpiredRemoteLiveStates(); reaped != 1 {
 		t.Fatalf("ReapExpiredRemoteLiveStates() = %d, want 1", reaped)
 	}
@@ -146,7 +151,12 @@ func TestRemoteLiveBotOverlayAndExpiry(t *testing.T) {
 }
 
 func TestRemoteLiveReconcileAndTaskOverlay(t *testing.T) {
-	h, now := newTestRemoteLiveHub(t, "node-b")
+	h, initialNow := newTestRemoteLiveHub(t, "node-b")
+	baseNow := *initialNow
+	var clockNanos atomic.Int64
+	clockNanos.Store(baseNow.UnixNano())
+	h.setNowFunc(func() time.Time { return time.Unix(0, clockNanos.Load()).UTC() })
+	now := &baseNow
 
 	task := state.BotTask{
 		ID:        "task-remote-1",
@@ -193,7 +203,12 @@ func TestRemoteLiveSecretRequestsOverlayLookupAndExpiry(t *testing.T) {
 	if !IsCrossNodeLiveEvent("secret_requests") {
 		t.Fatal("expected secret_requests to be classified as a cross-node live event")
 	}
-	h, now := newTestRemoteLiveHub(t, "node-b")
+	h, initialNow := newTestRemoteLiveHub(t, "node-b")
+	baseNow := *initialNow
+	var clockNanos atomic.Int64
+	clockNanos.Store(baseNow.UnixNano())
+	h.setNowFunc(func() time.Time { return time.Unix(0, clockNanos.Load()).UTC() })
+	now := &baseNow
 
 	var echoCalls atomic.Int32
 	h.SetOnLocalLiveEvent(func(Event) {
@@ -255,7 +270,7 @@ func TestRemoteLiveSecretRequestsOverlayLookupAndExpiry(t *testing.T) {
 		t.Fatal("expected HasRemoteLiveStates() == true while remote secret is pending")
 	}
 
-	*now = now.Add(remoteSecretLiveTTL + time.Second)
+	clockNanos.Store(baseNow.Add(remoteSecretLiveTTL + time.Second).UnixNano())
 	if reaped := h.ReapExpiredRemoteLiveStates(); reaped != 1 {
 		t.Fatalf("expected 1 reaped secret entry, got %d", reaped)
 	}
@@ -264,5 +279,106 @@ func TestRemoteLiveSecretRequestsOverlayLookupAndExpiry(t *testing.T) {
 	}
 	if _, ok := h.LookupRemoteSecretOrigin("sec_remote_1"); ok {
 		t.Fatal("expected expired secret origin lookup to return false")
+	}
+}
+
+func TestRemoteLiveQuestionsAndApprovalsOverlayLookupAndExpiry(t *testing.T) {
+	if !IsCrossNodeLiveEvent("questions") || !IsCrossNodeLiveEvent("approvals") {
+		t.Fatal("expected questions and approvals to be classified as cross-node live events")
+	}
+	h, initialNow := newTestRemoteLiveHub(t, "node-b")
+	baseNow := *initialNow
+	var clockNanos atomic.Int64
+	clockNanos.Store(baseNow.UnixNano())
+	h.setNowFunc(func() time.Time { return time.Unix(0, clockNanos.Load()).UTC() })
+	now := &baseNow
+	var echoCalls atomic.Int32
+	h.SetOnLocalLiveEvent(func(evt Event) {
+		echoCalls.Add(1)
+	})
+
+	subID, ch := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	remoteQ := PendingQuestion{
+		ID:        "q_remote_1",
+		BotID:     "alpha",
+		BotName:   "Alpha",
+		Title:     "Choose branch",
+		CreatedAt: now.Format(time.RFC3339Nano),
+	}
+	qPayload, err := json.Marshal(map[string]any{"items": []PendingQuestion{remoteQ}})
+	if err != nil {
+		t.Fatalf("marshal questions: %v", err)
+	}
+	h.ApplyRemoteLiveEvent("node-a", "questions", "", qPayload)
+
+	remoteA := PendingApproval{
+		ID:        "apr_remote_1",
+		BotID:     "alpha",
+		BotName:   "Alpha",
+		ToolName:  "bash",
+		Kind:      "execute",
+		Title:     "Run test",
+		CreatedAt: now.Format(time.RFC3339Nano),
+	}
+	aPayload, err := json.Marshal(map[string]any{"items": []PendingApproval{remoteA}})
+	if err != nil {
+		t.Fatalf("marshal approvals: %v", err)
+	}
+	h.ApplyRemoteLiveEvent("node-a", "approvals", "", aPayload)
+
+	if echoCalls.Load() != 0 {
+		t.Fatalf("remote questions/approvals must not echo to onLocalLiveEvent, got %d", echoCalls.Load())
+	}
+
+	gotQEvent, gotAEvent := false, false
+	deadline := time.After(time.Second)
+	for !(gotQEvent && gotAEvent) {
+		select {
+		case ev := <-ch:
+			if ev.Type == "questions" {
+				gotQEvent = true
+			} else if ev.Type == "approvals" {
+				gotAEvent = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for local SSE events (gotQ=%v gotA=%v)", gotQEvent, gotAEvent)
+		}
+	}
+
+	if got := h.ListQuestions("alpha"); len(got) != 1 || got[0].ID != "q_remote_1" {
+		t.Fatalf("ListQuestions(\"alpha\") unexpected: %+v", got)
+	}
+	if got := h.ListQuestions("other"); len(got) != 0 {
+		t.Fatalf("ListQuestions(\"other\") expected empty, got %+v", got)
+	}
+	if origin, ok := h.LookupRemoteQuestionOrigin("q_remote_1"); !ok || origin != "node-a" {
+		t.Fatalf("LookupRemoteQuestionOrigin = (%q, %v), want (node-a, true)", origin, ok)
+	}
+
+	if got := h.ListApprovals("alpha"); len(got) != 1 || got[0].ID != "apr_remote_1" {
+		t.Fatalf("ListApprovals(\"alpha\") unexpected: %+v", got)
+	}
+	if got := h.ListApprovals("other"); len(got) != 0 {
+		t.Fatalf("ListApprovals(\"other\") expected empty, got %+v", got)
+	}
+	if origin, ok := h.LookupRemoteApprovalOrigin("apr_remote_1"); !ok || origin != "node-a" {
+		t.Fatalf("LookupRemoteApprovalOrigin = (%q, %v), want (node-a, true)", origin, ok)
+	}
+
+	if !h.HasRemoteLiveStates() {
+		t.Fatal("expected HasRemoteLiveStates() == true while remote question/approval are pending")
+	}
+
+	clockNanos.Store(baseNow.Add(remoteSecretLiveTTL + time.Second).UnixNano())
+	if reaped := h.ReapExpiredRemoteLiveStates(); reaped != 2 {
+		t.Fatalf("expected 2 reaped entries (question+approval), got %d", reaped)
+	}
+	if got := h.ListQuestions(""); len(got) != 0 {
+		t.Fatalf("expected empty ListQuestions after expiry, got %+v", got)
+	}
+	if got := h.ListApprovals(""); len(got) != 0 {
+		t.Fatalf("expected empty ListApprovals after expiry, got %+v", got)
 	}
 }

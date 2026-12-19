@@ -39,13 +39,15 @@ type liveSyncEvent struct {
 }
 
 type liveSyncBatch struct {
-	OriginHost    string                     `json:"originHost"`
-	SentAt        int64                      `json:"sentAt"`
-	Events        []liveSyncEvent            `json:"events,omitempty"`
-	ActiveStates  []hub.RemoteBotLiveState   `json:"activeStates,omitempty"`
-	ActiveTasks   []state.BotTask            `json:"activeTasks,omitempty"`
-	ActiveSecrets []hub.PendingSecretRequest `json:"activeSecrets,omitempty"`
-	Reconcile     bool                       `json:"reconcile,omitempty"`
+	OriginHost      string                     `json:"originHost"`
+	SentAt          int64                      `json:"sentAt"`
+	Events          []liveSyncEvent            `json:"events,omitempty"`
+	ActiveStates    []hub.RemoteBotLiveState   `json:"activeStates,omitempty"`
+	ActiveTasks     []state.BotTask            `json:"activeTasks,omitempty"`
+	ActiveSecrets   []hub.PendingSecretRequest `json:"activeSecrets,omitempty"`
+	ActiveQuestions []hub.PendingQuestion      `json:"activeQuestions,omitempty"`
+	ActiveApprovals []hub.PendingApproval      `json:"activeApprovals,omitempty"`
+	Reconcile       bool                       `json:"reconcile,omitempty"`
 }
 
 type liveSyncPending struct {
@@ -90,9 +92,9 @@ func (s *HTTPServer) isMeshPeerConnected(mn *mesh.Node, pid mesh.PeerID) bool {
 }
 
 func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent {
-	if ev.Type == "secret_requests" {
+	if ev.Type == "secret_requests" || ev.Type == "questions" || ev.Type == "approvals" {
 		for i := len(dst) - 1; i >= 0; i-- {
-			if dst[i].Type == "secret_requests" {
+			if dst[i].Type == ev.Type {
 				dst[i] = ev
 				return dst
 			}
@@ -157,6 +159,8 @@ func mergeLivePeerPayload(prev, next livePeerPayload) livePeerPayload {
 		batch.ActiveStates = prev.batch.ActiveStates
 		batch.ActiveTasks = prev.batch.ActiveTasks
 		batch.ActiveSecrets = prev.batch.ActiveSecrets
+		batch.ActiveQuestions = prev.batch.ActiveQuestions
+		batch.ActiveApprovals = prev.batch.ActiveApprovals
 	}
 	return livePeerPayload{
 		peer:  next.peer,
@@ -291,6 +295,18 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 					scheduleBeat = true
 				}
 			}
+		} else if evt.Type == "questions" {
+			if m, ok := evt.Payload.(map[string]any); ok {
+				if items, ok := m["items"].([]hub.PendingQuestion); ok && len(items) > 0 {
+					scheduleBeat = true
+				}
+			}
+		} else if evt.Type == "approvals" {
+			if m, ok := evt.Payload.(map[string]any); ok {
+				if items, ok := m["items"].([]hub.PendingApproval); ok && len(items) > 0 {
+					scheduleBeat = true
+				}
+			}
 		}
 	}
 
@@ -362,13 +378,17 @@ func (s *HTTPServer) emitLiveSyncPending(p liveSyncPending) {
 		activeBots := s.hub.SnapshotActiveLocalLiveStates()
 		activeTasks := s.hub.SnapshotActiveLocalLiveTasks()
 		activeSecrets := s.hub.SnapshotActiveLocalSecrets()
+		activeQuestions := s.hub.SnapshotActiveLocalQuestions()
+		activeApprovals := s.hub.SnapshotActiveLocalApprovals()
 		batch.Reconcile = true
 		batch.ActiveStates = activeBots
 		batch.ActiveTasks = activeTasks
 		batch.ActiveSecrets = activeSecrets
+		batch.ActiveQuestions = activeQuestions
+		batch.ActiveApprovals = activeApprovals
 
 		s.liveSyncMu.Lock()
-		if len(activeBots) > 0 || len(activeTasks) > 0 || len(activeSecrets) > 0 {
+		if len(activeBots) > 0 || len(activeTasks) > 0 || len(activeSecrets) > 0 || len(activeQuestions) > 0 || len(activeApprovals) > 0 {
 			if s.liveSyncActiveBots == nil {
 				s.liveSyncActiveBots = make(map[string]bool, len(activeBots))
 			} else {
@@ -607,6 +627,8 @@ func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) 
 		if batch.Reconcile {
 			s.hub.ReconcileRemoteLiveHost(origin, batch.ActiveStates, batch.ActiveTasks)
 			s.hub.ApplyRemoteSecrets(origin, batch.ActiveSecrets)
+			s.hub.ApplyRemoteQuestions(origin, batch.ActiveQuestions)
+			s.hub.ApplyRemoteApprovals(origin, batch.ActiveApprovals)
 		}
 		for _, ev := range batch.Events {
 			s.hub.ApplyRemoteLiveEvent(origin, ev.Type, ev.BotID, ev.Payload)

@@ -302,6 +302,8 @@ type Hub struct {
 	remoteLiveBots                                               map[string]*remoteLiveBotEntry
 	remoteLiveTasks                                              map[string]*remoteLiveTaskEntry
 	remoteLiveSecrets                                            map[string]*remoteLiveSecretsEntry
+	remoteLiveQuestions                                          map[string]*remoteLiveQuestionsEntry
+	remoteLiveApprovals                                          map[string]*remoteLiveApprovalsEntry
 	subsMu                                                       sync.Mutex
 	subs                                                         map[uint64]chan Event
 	subList                                                      []chan Event

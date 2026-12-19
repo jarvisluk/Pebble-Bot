@@ -112,11 +112,28 @@ func (h *Hub) listQuestionsLocked(botID string) []PendingQuestion {
 }
 func (h *Hub) ListQuestions(botID string) []PendingQuestion {
 	h.questionsMu.Lock()
+	localItems := h.listQuestionsLocked(botID)
+	h.questionsMu.Unlock()
+	return h.mergeRemoteQuestions(localItems, botID)
+}
+func (h *Hub) SnapshotActiveLocalQuestions() []PendingQuestion {
+	if h == nil {
+		return nil
+	}
+	h.questionsMu.Lock()
 	defer h.questionsMu.Unlock()
-	return h.listQuestionsLocked(botID)
+	if len(h.questions) == 0 {
+		return nil
+	}
+	return h.listQuestionsLocked("")
 }
 func (h *Hub) broadcastQuestions(items []PendingQuestion) {
-	h.broadcast(Event{Type: "questions", Payload: map[string]any{"items": items}})
+	if items == nil {
+		items = []PendingQuestion{}
+	}
+	h.notifyLocalLiveEvent(Event{Type: "questions", Payload: map[string]any{"items": items}})
+	merged := h.mergeRemoteQuestions(items, "")
+	h.BroadcastLocalSSE("questions", "", map[string]any{"items": merged})
 	h.notifyDrainState()
 }
 func (h *Hub) AskQuestion(ctx context.Context, bot config.BotConfig, req harness.QuestionRequest) (harness.QuestionResponse, error) {
@@ -284,11 +301,28 @@ func (h *Hub) listApprovalsLocked(botID string) []PendingApproval {
 }
 func (h *Hub) ListApprovals(botID string) []PendingApproval {
 	h.approvalsMu.Lock()
+	localItems := h.listApprovalsLocked(botID)
+	h.approvalsMu.Unlock()
+	return h.mergeRemoteApprovals(localItems, botID)
+}
+func (h *Hub) SnapshotActiveLocalApprovals() []PendingApproval {
+	if h == nil {
+		return nil
+	}
+	h.approvalsMu.Lock()
 	defer h.approvalsMu.Unlock()
-	return h.listApprovalsLocked(botID)
+	if len(h.approvals) == 0 {
+		return nil
+	}
+	return h.listApprovalsLocked("")
 }
 func (h *Hub) broadcastApprovals(items []PendingApproval) {
-	h.broadcast(Event{Type: "approvals", Payload: map[string]any{"items": items}})
+	if items == nil {
+		items = []PendingApproval{}
+	}
+	h.notifyLocalLiveEvent(Event{Type: "approvals", Payload: map[string]any{"items": items}})
+	merged := h.mergeRemoteApprovals(items, "")
+	h.BroadcastLocalSSE("approvals", "", map[string]any{"items": merged})
 	h.notifyDrainState()
 }
 func approvalAllowKey(req harness.PermissionRequest) string {
