@@ -80,6 +80,8 @@ export interface DesktopControlHandle {
   screenRecordingDenied: boolean;
   inputEnabled: boolean;
   selfControl: boolean;
+  viewOnly: boolean;
+  controlTakenOver: boolean;
   inputError: DesktopControlInputError | null;
   controlRttMs: number;
   sendControlInput: (event: DesktopV2InputEvent, opts?: { coalesceMove?: boolean }) => boolean;
@@ -94,6 +96,8 @@ export interface DesktopControlHandle {
   sendCurtain: (enabled: boolean) => boolean;
   sendSessionOptions: (opts: { lockOnDisconnect?: boolean }) => boolean;
   sendWakeUnlock: () => boolean;
+  sendTakeOverControl: () => boolean;
+  sendViewOnly: (enabled: boolean) => boolean;
   dismissAccessibilityBanner: () => void;
   reportInputError: (err: Omit<DesktopControlInputError, 'at'>) => void;
   clearInputError: () => void;
@@ -122,6 +126,9 @@ interface ControlServerMsg {
   pixelHeight?: number;
   inputEnabled?: boolean;
   selfControl?: boolean;
+  role?: string;
+  viewOnly?: boolean;
+  reason?: string;
   permissions?: DesktopPermissionsState;
   screenRecording?: string;
   accessibility?: string;
@@ -174,6 +181,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
   const [screenRecordingDenied, setScreenRecordingDenied] = useState(false);
   const [inputEnabled, setInputEnabled] = useState(true);
   const [selfControl, setSelfControl] = useState(false);
+  const [viewOnly, setViewOnly] = useState(false);
+  const [controlTakenOver, setControlTakenOver] = useState(false);
   const [inputError, setInputError] = useState<DesktopControlInputError | null>(null);
   const [controlRttMs, setControlRttMs] = useState(0);
   const [reconnectNonce, setReconnectNonce] = useState(0);
@@ -449,6 +458,32 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     }
   }, []);
 
+  const sendTakeOverControl = useCallback((): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    const id = nextInputIdRef.current++;
+    try {
+      setControlTakenOver(false);
+      ws.send(encodeSimpleControl(id, 'take_over_control'));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const sendViewOnly = useCallback((enabled: boolean): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    const id = nextInputIdRef.current++;
+    try {
+      if (!enabled) setControlTakenOver(false);
+      ws.send(JSON.stringify({ type: 'view_only', id, enabled }));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const dismissAccessibilityBanner = useCallback(() => {
     setAccessibilityDismissed(true);
   }, []);
@@ -497,6 +532,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     setScreenRecordingDenied(false);
     setInputEnabled(true);
     setSelfControl(false);
+    setViewOnly(false);
+    setControlTakenOver(false);
     setInputError(null);
     setTargetState('');
     setCanonicalTarget('');
@@ -758,6 +795,11 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
             }
             if (typeof msg.inputEnabled === 'boolean') setInputEnabled(msg.inputEnabled);
             if (typeof msg.selfControl === 'boolean') setSelfControl(msg.selfControl);
+            if (typeof msg.viewOnly === 'boolean' || typeof msg.role === 'string') {
+              const isVO = msg.viewOnly === true || msg.role === 'view_only';
+              setViewOnly(isVO);
+              if (!isVO) setControlTakenOver(false);
+            }
             if (typeof msg.curtainActive === 'boolean') setCurtainActive(msg.curtainActive);
             else if (typeof msg.screen?.curtainActive === 'boolean') setCurtainActive(msg.screen.curtainActive);
             if (typeof msg.lockOnDisconnect === 'boolean') setLockOnDisconnect(msg.lockOnDisconnect);
@@ -767,6 +809,12 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
             if (msg.screen) {
               onScreenStateRef.current?.(msg.screen);
             }
+            break;
+          }
+          case 'control_role': {
+            const isVO = msg.viewOnly === true || msg.role === 'view_only';
+            setViewOnly(isVO);
+            setControlTakenOver(isVO && msg.reason === 'taken_over');
             break;
           }
           case 'display_metrics': {
@@ -983,6 +1031,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     screenRecordingDenied,
     inputEnabled,
     selfControl,
+    viewOnly,
+    controlTakenOver,
     inputError,
     controlRttMs,
     sendControlInput,
@@ -997,6 +1047,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     sendCurtain,
     sendSessionOptions,
     sendWakeUnlock,
+    sendTakeOverControl,
+    sendViewOnly,
     dismissAccessibilityBanner,
     reportInputError,
     clearInputError,

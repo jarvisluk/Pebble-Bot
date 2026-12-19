@@ -140,7 +140,10 @@ sealed interface DesktopControlMessage {
         val activeDisplayId: String = "",
         val curtain: Boolean = false,
         val lockOnDisconnect: Boolean = false,
+        val viewOnly: Boolean? = null,
     ) : DesktopControlMessage
+
+    data class ControlRole(val viewOnly: Boolean, val reason: String = "") : DesktopControlMessage
 
     data class DisplayMetrics(
         val metrics: DesktopDisplayMetrics,
@@ -406,7 +409,15 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? =
                     ?: obj["curtain"]?.jsonPrimitive?.booleanOrNull
                     ?: false,
                 lockOnDisconnect = obj["lockOnDisconnect"]?.jsonPrimitive?.booleanOrNull ?: false,
+                viewOnly = obj["viewOnly"]?.jsonPrimitive?.booleanOrNull
+                    ?: obj["role"]?.asDisplayString()?.lowercase()?.let { it == "view_only" },
             )
+        }
+        "control_role" -> {
+            val roleStr = obj["role"]?.asDisplayString()?.lowercase().orEmpty()
+            val isVO = obj["viewOnly"]?.jsonPrimitive?.booleanOrNull ?: (roleStr == "view_only")
+            val reason = obj["reason"]?.asDisplayString().orEmpty()
+            DesktopControlMessage.ControlRole(viewOnly = isVO, reason = reason)
         }
         "display_metrics" -> {
             val metrics = parseDisplayMetricsObj(obj) ?: return@runCatching null
@@ -673,6 +684,10 @@ class DesktopControlClient {
     var inputEnabled by mutableStateOf(true)
         private set
     var selfControl by mutableStateOf(false)
+        private set
+    var serverViewOnly by mutableStateOf(false)
+        private set
+    var controlTakenOver by mutableStateOf(false)
         private set
     var targetState by mutableStateOf("")
         private set
@@ -967,6 +982,20 @@ class DesktopControlClient {
         return if (socket.send(buildControlRefreshStreamJson(id))) id else -1L
     }
 
+    fun sendTakeOverControl(): Boolean {
+        val socket = synchronized(stateLock) { ws } ?: return false
+        controlTakenOver = false
+        val id = nextInputId.incrementAndGet()
+        return socket.send("""{"type":"take_over_control","id":$id}""")
+    }
+
+    fun sendViewOnly(enabled: Boolean): Boolean {
+        val socket = synchronized(stateLock) { ws } ?: return false
+        if (!enabled) controlTakenOver = false
+        val id = nextInputId.incrementAndGet()
+        return socket.send("""{"type":"view_only","id":$id,"enabled":$enabled}""")
+    }
+
     fun disconnect() {
         wantActive = false
         cancelTimers()
@@ -1005,6 +1034,8 @@ class DesktopControlClient {
         permissions = DesktopControlPermissions()
         inputEnabled = true
         selfControl = false
+        serverViewOnly = false
+        controlTakenOver = false
         targetState = ""
         screenOwner = ""
         screenOwnerClientName = ""
@@ -1173,6 +1204,10 @@ class DesktopControlClient {
                         inputWarningMessage = ""
                     }
                 }
+                if (msg.viewOnly != null) {
+                    serverViewOnly = msg.viewOnly
+                    if (!msg.viewOnly) controlTakenOver = false
+                }
                 if (msg.selfControl) {
                     inputWarningCode = DesktopV2Protocol.ERR_SELF_CONTROL_BLOCKED
                 } else if (!msg.inputEnabled && inputWarningCode.isEmpty()) {
@@ -1181,6 +1216,10 @@ class DesktopControlClient {
                     inputWarningCode = ""
                     inputWarningMessage = ""
                 }
+            }
+            is DesktopControlMessage.ControlRole -> {
+                serverViewOnly = msg.viewOnly
+                controlTakenOver = msg.viewOnly && msg.reason == "taken_over"
             }
             is DesktopControlMessage.DisplayMetrics -> {
                 displayMetrics = msg.metrics

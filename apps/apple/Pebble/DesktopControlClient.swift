@@ -6,7 +6,7 @@ struct DesktopPermissionsState: Equatable, Sendable { var screenRecording: Strin
 @MainActor @Observable
 final class DesktopControlClient {
     static let coalescedMarkerKey = "_pebbleCoalesced"
-    var connected: Bool = false; var canonicalTarget: String = ""; var platform: String = ""; var targetState: String = ""; var targetStateCode: String = ""; var targetStateError: String = ""; var targetStateSeq: Int = 0; var displayMetrics: DesktopDisplayMetrics? = nil; var inputEnabled: Bool = true; var selfControl: Bool = false; var viewOnly: Bool = false; var rttMs: Int? = nil; var permissions = DesktopPermissionsState(); var screenState: ScreenState? = nil; var accessibilityDenied: Bool = false; var screenRecordingDenied: Bool = false; var lastInputErrorCode: String = ""; var lastInputErrorMessage: String = ""; var lastInputErrorOwnerName: String = ""; var lastInputErrorSeq: Int = 0; var inputResetSeq: Int = 0; var lastAckEditable: Bool = false; var lastAckEditableSeq: Int = 0; var lastClipboardText: String = ""; var lastClipboardMime: String = "text/plain"; var lastClipboardImageBase64: String = ""; var lastClipboardSeq: Int = 0; var displays: [DesktopStageDisplayInfo] = []; var activeDisplayId: String = ""; var remoteCursorShape: DesktopStageCursorShape = .default; var curtainEnabled: Bool = false; var lockOnDisconnect: Bool = false
+    var connected: Bool = false; var canonicalTarget: String = ""; var platform: String = ""; var targetState: String = ""; var targetStateCode: String = ""; var targetStateError: String = ""; var targetStateSeq: Int = 0; var displayMetrics: DesktopDisplayMetrics? = nil; var inputEnabled: Bool = true; var selfControl: Bool = false; var viewOnly: Bool = false; var serverViewOnly: Bool = false; var controlTakenOver: Bool = false; var rttMs: Int? = nil; var permissions = DesktopPermissionsState(); var screenState: ScreenState? = nil; var accessibilityDenied: Bool = false; var screenRecordingDenied: Bool = false; var lastInputErrorCode: String = ""; var lastInputErrorMessage: String = ""; var lastInputErrorOwnerName: String = ""; var lastInputErrorSeq: Int = 0; var inputResetSeq: Int = 0; var lastAckEditable: Bool = false; var lastAckEditableSeq: Int = 0; var lastClipboardText: String = ""; var lastClipboardMime: String = "text/plain"; var lastClipboardImageBase64: String = ""; var lastClipboardSeq: Int = 0; var displays: [DesktopStageDisplayInfo] = []; var activeDisplayId: String = ""; var remoteCursorShape: DesktopStageCursorShape = .default; var curtainEnabled: Bool = false; var lockOnDisconnect: Bool = false
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
@@ -34,7 +34,7 @@ final class DesktopControlClient {
         if activeTarget == target, activeRequest?.url == request.url, activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization"), (task != nil || reconnectTask != nil) { return }; disconnect(); activeRequest = request; activeTarget = target; reconnectAttempt = 0; openSocket(request: request)
     }
     func disconnect() {
-        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; pingTracker.reset(); pendingInputSentAt.removeAll(); needsReleaseAllOnReconnect = false; moveSuppressedByError = false; moveBackoffUntil = 0; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
+        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; pingTracker.reset(); pendingInputSentAt.removeAll(); needsReleaseAllOnReconnect = false; moveSuppressedByError = false; moveBackoffUntil = 0; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; serverViewOnly = false; controlTakenOver = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
     }
     func setSoftPaused(_ paused: Bool) {
         if paused {
@@ -212,6 +212,20 @@ final class DesktopControlClient {
         guard connected, task != nil else { return false }
         let id = nextInputId; nextInputId += 1
         sendControlJSON(["type": "wake_unlock", "id": id])
+        return true
+    }
+    @discardableResult func sendTakeOverControl() -> Bool {
+        guard canSendControl else { return false }
+        controlTakenOver = false
+        let id = nextInputId; nextInputId += 1
+        sendControlJSON(["type": "take_over_control", "id": id])
+        return true
+    }
+    @discardableResult func sendSetViewOnly(_ enabled: Bool) -> Bool {
+        guard canSendControl else { return false }
+        if !enabled { controlTakenOver = false }
+        let id = nextInputId; nextInputId += 1
+        sendControlJSON(["type": "view_only", "id": id, "enabled": enabled])
         return true
     }
     private static func cancelSocketInBackground(_ ws: URLSessionWebSocketTask?) {
@@ -467,7 +481,22 @@ final class DesktopControlClient {
                 curtainEnabled = curtain
             }
             if let lock = obj["lockOnDisconnect"] as? Bool, lockOnDisconnect != lock { lockOnDisconnect = lock }
+            let roleStr = (obj["role"] as? String) ?? ""
+            if obj["viewOnly"] != nil || !roleStr.isEmpty {
+                let isVO = (obj["viewOnly"] as? Bool) ?? (roleStr == "view_only")
+                if serverViewOnly != isVO { serverViewOnly = isVO }
+                if viewOnly != isVO { viewOnly = isVO }
+                if !isVO && controlTakenOver { controlTakenOver = false }
+            }
             flushReconnectReleaseAllIfNeeded()
+        case "control_role":
+            let roleStr = (obj["role"] as? String) ?? ""
+            let isVO = (obj["viewOnly"] as? Bool) ?? (roleStr == "view_only")
+            let reason = (obj["reason"] as? String) ?? ""
+            if serverViewOnly != isVO { serverViewOnly = isVO }
+            if viewOnly != isVO { viewOnly = isVO }
+            let takenOver = isVO && reason == "taken_over"
+            if controlTakenOver != takenOver { controlTakenOver = takenOver }
         case "display_metrics":
             applyDisplayMetrics(obj)
             applyDisplays(from: obj)
@@ -490,7 +519,10 @@ final class DesktopControlClient {
                 let rttMs = max(0, Int((now - sent.0) * 1000))
                 if rttMs >= 120 && (now - lastInputRTTLogAt) >= 2.0 {
                     lastInputRTTLogAt = now
-                    ClientDiagnosticsLogger.shared.log("warn", category: "perf", "desktop_input_rtt \(sent.1) (\(rttMs)ms)", fields: ["target": activeTarget, "kind": sent.1, "rttMs": "\(rttMs)", "ok": ok ? "true" : "false"])
+                    let isWarmup = connectedSince.map { Date().timeIntervalSince($0) < 3.0 } ?? false
+                    var fields: [String: String] = ["target": activeTarget, "kind": sent.1, "rttMs": "\(rttMs)", "ok": ok ? "true" : "false"]
+                    if isWarmup { fields["warmup"] = "true" }
+                    ClientDiagnosticsLogger.shared.log(isWarmup ? "info" : "warn", category: "perf", "desktop_input_rtt \(sent.1) (\(rttMs)ms)", fields: fields)
                 }
             }
             if ok {

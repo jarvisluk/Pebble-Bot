@@ -225,13 +225,15 @@ func TestDesktopV2AudioWSStreamingAndUnavailable(t *testing.T) {
 	ts2 := httptest.NewServer(srv2.srv.Handler)
 	defer ts2.Close()
 
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel2()
 	wsURL2 := "ws" + strings.TrimPrefix(ts2.URL, "http") + "/api/desktop/v2/audio/ws?target=local"
-	conn2, _, err := websocket.Dial(ctx, wsURL2, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer audio-tok"}}})
+	conn2, _, err := websocket.Dial(ctx2, wsURL2, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer audio-tok"}}})
 	if err != nil {
 		t.Fatalf("dial unavailable audio ws: %v", err)
 	}
 	defer conn2.CloseNow()
-	mt2, raw2, err := conn2.Read(ctx)
+	mt2, raw2, err := conn2.Read(ctx2)
 	if err != nil {
 		t.Fatalf("read error msg: %v", err)
 	}

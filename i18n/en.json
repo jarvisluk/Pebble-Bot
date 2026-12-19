@@ -955,6 +955,8 @@
     }
   },
   "shared": {
+    "deskTakeOverControl": "Take over",
+    "deskViewOnlyTakenOver": "View-only mode — control was taken over by another client",
     "aboutSection": "About",
     "accessTokenEnv": "Access Token (Env)",
     "accessTokenEnvHint": "Managed by environment variable {ref}. Edit your .env file to change it.",

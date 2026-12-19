@@ -1009,6 +1009,8 @@
     }
   },
   "shared": {
+    "deskTakeOverControl": "接管控制",
+    "deskViewOnlyTakenOver": "已进入观看模式，控制权已由另一端接管",
     "aboutSection": "关于",
     "accessTokenEnv": "访问口令（环境变量）",
     "accessTokenEnvHint": "当前口令来自环境变量 {ref}，请修改 .env 文件。",

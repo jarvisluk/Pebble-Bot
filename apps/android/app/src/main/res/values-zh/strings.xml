@@ -39,6 +39,8 @@
     <string name="desk_screenshot_failed">截屏失败</string>
     <string name="desk_view_only">仅查看模式</string>
     <string name="desk_view_only_badge">仅查看</string>
+    <string name="desk_view_only_taken_over">已进入观看模式，控制权已由另一端接管</string>
+    <string name="desk_take_over_control">接管控制</string>
     <string name="desk_type_clipboard">键入剪贴板</string>
     <string name="desk_type_clipboard_sent">已键入剪贴板文本</string>
     <string name="desk_release_stuck_keys">释放卡住的按键</string>

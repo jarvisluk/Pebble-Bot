@@ -53,6 +53,27 @@ func (s *HTTPServer) desktopCoord() *desktop.Coordinator {
 	s.deskCoordOnce.Do(func() { s.fallbackDesk = desktop.NewCoordinator(nil, nil) })
 	return s.fallbackDesk
 }
+
+// desktopSessionCoord returns the shared host-side SessionCoordinator for a
+// local desktop slot so multiple concurrent viewers share a single capture/encode
+// stream and enforce the single-active-controller + takeover policy.
+func (s *HTTPServer) desktopSessionCoord(slot string) *desktop.SessionCoordinator {
+	key := strings.TrimSpace(slot)
+	if key == "" {
+		key = "main"
+	}
+	s.desktopSessionCoordsMu.Lock()
+	defer s.desktopSessionCoordsMu.Unlock()
+	if s.desktopSessionCoords == nil {
+		s.desktopSessionCoords = make(map[string]*desktop.SessionCoordinator)
+	}
+	if existing, ok := s.desktopSessionCoords[key]; ok && existing != nil {
+		return existing
+	}
+	sc := desktop.NewSessionCoordinator(nil, nil)
+	s.desktopSessionCoords[key] = sc
+	return sc
+}
 func (s *HTTPServer) localDeskPool() *desktop.EnginePool {
 	if s.hub != nil && s.hub.LocalDesktopPool() != nil {
 		return s.hub.LocalDesktopPool()

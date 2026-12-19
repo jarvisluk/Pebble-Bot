@@ -431,6 +431,8 @@ struct StageDesktopCanvas: View {
             }.onChange(of: controlClient.platform) { _, plat in
                 guard !swapCmdCtrlUserOverridden else { return }
                 swapCmdCtrl = DesktopShortcutMapper.shouldAutoSwapCmdCtrl(remotePlatform: plat)
+            }.onChange(of: controlClient.serverViewOnly) { _, next in
+                if viewOnly != next { viewOnly = next }
             }.onChange(of: viewOnly) { _, next in
                 controlClient.viewOnly = next
                 if next {
@@ -618,21 +620,39 @@ struct StageDesktopCanvas: View {
                             DesktopLiveInfoPanel(sessionState: state, streamMode: activeStreamMode, isPolling: isPolling, isSelfControl: effectiveSelfControl || viewOnly, coordinator: coordinator, streamCtrl: streamCtrl, controlClient: controlClient)
                         }
                         if viewOnly || effectiveSelfControl {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 8) {
                                 Image(systemName: "eye")
                                     .font(AppFont.font(.caption, weight: .semibold))
                                     .accessibilityHidden(true)
-                                Text(hub.t("deskViewOnlyBadge"))
+                                Text(
+                                    (!effectiveSelfControl && controlClient.controlTakenOver)
+                                        ? hub.t("deskViewOnlyTakenOver")
+                                        : hub.t("deskViewOnlyBadge")
+                                )
                                     .font(AppFont.font(.caption, weight: .semibold))
-                                    .lineLimit(1)
+                                    .lineLimit(2)
+                                if !effectiveSelfControl {
+                                    Button {
+                                        viewOnly = false
+                                        controlClient.sendTakeOverControl()
+                                    } label: {
+                                        Text(hub.t("deskTakeOverControl"))
+                                            .font(AppFont.font(.caption, weight: .semibold))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(p.accent)
+                                    .hubProminentForeground()
+                                    .controlSize(platformControlSize)
+                                }
                             }
                             .foregroundStyle(p.stageText)
-                            .padding(.horizontal, 10)
+                            .padding(.leading, 10)
+                            .padding(.trailing, effectiveSelfControl ? 10 : 6)
                             .padding(.vertical, 5)
                             .background(Capsule().fill(p.stagePill.opacity(0.88)))
                             .overlay(Capsule().strokeBorder(p.stageText.opacity(0.12), lineWidth: 0.5))
                             .environment(\.colorScheme, .dark)
-                            .allowsHitTesting(false)
+                            .allowsHitTesting(!effectiveSelfControl)
                         }
                     }
                     .padding(.top, 10 + (hasTopBanner ? 0 : fullscreenSafeInsets.top))

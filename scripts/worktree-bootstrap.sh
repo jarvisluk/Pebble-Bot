@@ -347,6 +347,24 @@ if [ "$WARM_ANDROID" = "1" ]; then
     echo "worktree-bootstrap: apps/android/.gradle not found in main worktree, skipped."
   fi
 fi
+if [ ! -d "$ROOT/../pebble-kit" ]; then
+  KIT_OVERRIDE="${PEBBLE_KIT_DIR:-$MAIN_ROOT/../pebble-kit}"
+  if [ -f "$ROOT/go.work" ] || [ -L "$ROOT/go.work" ]; then
+    echo "worktree-bootstrap: go.work already present, skipped."
+  elif [ -f "$KIT_OVERRIDE/go.mod" ]; then
+    KIT_ABS="$(cd "$KIT_OVERRIDE" && pwd -P)"
+    cat > "$ROOT/go.work" <<EOF
+go $(awk '/^go /{print $2; exit}' "$ROOT/go.mod")
+
+use .
+
+replace github.com/jarvisluk/pebble-kit => $KIT_ABS
+EOF
+    echo "worktree-bootstrap: generated gitignored go.work pointing pebble-kit -> $KIT_ABS."
+  else
+    echo "worktree-bootstrap: ../pebble-kit missing and no PEBBLE_KIT_DIR found, skipped go.work."
+  fi
+fi
 if [ "${PEBBLE_DISABLE_AUTO_GC:-0}" != "1" ] && [ -f "$ROOT/scripts/build-gc.py" ] && command -v python3 >/dev/null 2>&1; then
   (nohup nice -n 15 python3 "$ROOT/scripts/build-gc.py" --root "$MAIN_ROOT" --auto-throttle-hours 24 >/dev/null 2>&1 </dev/null &)
 fi

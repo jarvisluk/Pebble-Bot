@@ -569,6 +569,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 	}
 	opts := desktopv2.Options{
 		Engine:                 eng,
+		SessionCoordinator:     s.desktopSessionCoord(slot),
 		ControlWriteTimeout:    v2ControlWriteTimeout,
 		ControlReadLimit:       v2ControlReadLimit,
 		Target:                 target,

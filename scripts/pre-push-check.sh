@@ -262,4 +262,20 @@ if [[ -x scripts/check-generated-sync.sh ]] && has_match '^(apps/apple/|apps/and
   ./scripts/check-generated-sync.sh --push
 fi
 
+KIT_LAG_DIR=""
+if [[ -d "$ROOT/../pebble-kit/scripts" ]]; then
+  KIT_LAG_DIR="$ROOT/../pebble-kit"
+elif [[ -n "${PEBBLE_KIT_DIR:-}" && -d "${PEBBLE_KIT_DIR}/scripts" ]]; then
+  KIT_LAG_DIR="$PEBBLE_KIT_DIR"
+fi
+if [[ -n "$KIT_LAG_DIR" && -x "$KIT_LAG_DIR/scripts/bump-consumers-gomod.sh" ]]; then
+  if ! BOTHUB_ROOT="$ROOT" PRD_ROOT="/nonexistent-skip-prd" bash "$KIT_LAG_DIR/scripts/bump-consumers-gomod.sh" --check --ref origin/main; then
+    if [[ "${PEBBLE_STRICT_KIT_PIN:-0}" == "1" ]]; then
+      echo "[pre-push] ERROR: go.mod pebble-kit pin lags behind origin/main (PEBBLE_STRICT_KIT_PIN=1)." >&2
+      exit 1
+    fi
+    echo "[pre-push] WARNING: go.mod pebble-kit pin lags behind origin/main. Run $KIT_LAG_DIR/scripts/bump-consumers-gomod.sh to update." >&2
+  fi
+fi
+
 echo "[pre-push] Pebble-Bot: all checks passed."

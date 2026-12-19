@@ -10,6 +10,9 @@ const (
 	CodecWireH264               = kitdesktop.CodecWireH264
 	CodecWireHEVC               = kitdesktop.CodecWireHEVC
 	CodecWireJPEG               = kitdesktop.CodecWireJPEG
+	ControlReasonTakenOver      = kitdesktop.ControlReasonTakenOver
+	ControlRoleController       = kitdesktop.ControlRoleController
+	ControlRoleViewOnly         = kitdesktop.ControlRoleViewOnly
 	DefaultBackpressurePLIGap   = kitdesktop.DefaultBackpressurePLIGap
 	DefaultCaptureInitTimeout   = kitdesktop.DefaultCaptureInitTimeout
 	DefaultExplicitPLIGap       = kitdesktop.DefaultExplicitPLIGap
@@ -208,6 +211,7 @@ var (
 	NewInputSession                    = kitdesktop.NewInputSession
 	NewKeyframeGate                    = kitdesktop.NewKeyframeGate
 	NewQoSController                   = kitdesktop.NewQoSController
+	NewSessionCoordinator              = kitdesktop.NewSessionCoordinator
 	NewStreamHub                       = kitdesktop.NewStreamHub
 	NormalizeTarget                    = kitdesktop.NormalizeTarget
 	NormalizeVideoCodec                = kitdesktop.NormalizeVideoCodec
@@ -233,4 +237,9 @@ var (
 	StepUpPreset                       = kitdesktop.StepUpPreset
 	TransportRank                      = kitdesktop.TransportRank
 	WaitFirstFrame                     = kitdesktop.WaitFirstFrame
+)
+
+type (
+	SessionCoordinator = kitdesktop.SessionCoordinator
+	ControlRoleEvent   = kitdesktop.ControlRoleEvent
 )

@@ -380,6 +380,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 
 	h := desktopv2.NewHandler(desktopv2.Options{
 		Engine:                eng,
+		SessionCoordinator:    s.desktopSessionCoord(slot),
 		StreamHub:             streamHub,
 		WriteTimeout:          writeTimeout,
 		Target:                target,

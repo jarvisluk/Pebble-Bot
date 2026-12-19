@@ -262,11 +262,13 @@ internal fun StageDesktopCanvas(
     keyRemapMode: DesktopKeyRemapMode = DesktopKeyRemapMode.AUTO,
     captureShortcuts: Boolean = true,
     viewOnly: Boolean = false,
+    controlTakenOver: Boolean = false,
     showStatsHud: Boolean = false,
     showAccessoryBar: Boolean = false,
     curtainEnabled: Boolean = false,
     lockOnDisconnect: Boolean = false,
     onSwitchDisplay: (String) -> Unit = {},
+    onTakeOverControl: (() -> Unit)? = null,
     onToggleViewOnly: () -> Unit = {},
     onToggleStatsHud: () -> Unit = {},
     onToggleAccessoryBar: () -> Unit = {},
@@ -1461,26 +1463,29 @@ internal fun StageDesktopCanvas(
                     )
                 }
                 if (viewOnly) {
-                    val viewOnlyLabel = stringResource(R.string.desk_view_only_badge)
+                    val viewOnlyLabel = if (controlTakenOver) {
+                        stringResource(R.string.desk_view_only_taken_over)
+                    } else {
+                        stringResource(R.string.desk_view_only_badge)
+                    }
+                    val takeOverLabel = stringResource(R.string.desk_take_over_control)
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .then(fullscreenCutoutModifier)
                             .padding(start = 10.dp, end = 10.dp, top = if (isFullscreen) 68.dp else 10.dp)
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .clickable(role = Role.Button) { onToggleViewOnly() }
                             .semantics { contentDescription = viewOnlyLabel },
                         contentAlignment = Alignment.TopEnd,
                     ) {
                         Surface(
-                            color = pillBg.copy(alpha = 0.90f),
+                            color = pillBg.copy(alpha = 0.92f),
                             shape = CircleShape,
                             shadowElevation = 4.dp,
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
                                     painter = painterResource(PebbleIcons.Visibility),
@@ -1493,8 +1498,22 @@ internal fun StageDesktopCanvas(
                                     color = pillText,
                                     fontSize = PebbleFont.caption,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
+                                Button(
+                                    onClick = { onTakeOverControl?.invoke() ?: onToggleViewOnly() },
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = p.go),
+                                ) {
+                                    Text(
+                                        text = takeOverLabel,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
                     }

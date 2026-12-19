@@ -47,6 +47,13 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     var fallbackBitmap by remember { mutableStateOf<ImageBitmap?>(router.desktopStream.cachedFallback(target)?.first) }; var frameFps by remember { mutableIntStateOf(0) }; var frameBitrateKbps by remember { mutableIntStateOf(0) }; var streamMeta by remember { mutableStateOf<DesktopStreamMeta?>(router.desktopStream.cachedFallback(target)?.second) }; var streamConnected by remember { mutableStateOf(false) }; var streamFps by remember { mutableIntStateOf(0) }; var streamBitrateKbps by remember { mutableIntStateOf(0) }; var activeCodecLabel by remember { mutableStateOf("") }; var legacyInputError by remember { mutableStateOf("") }; var legacyInputErrorCode by remember { mutableStateOf("") }; var legacyControlHolderName by remember { mutableStateOf("") }; var desktopOwnerClientName by remember { mutableStateOf("") }; val keyboardController = LocalSoftwareKeyboardController.current; val viewerClientId = remember { "android-stage-${java.util.UUID.randomUUID().toString().take(8)}" }; var isClosing by remember { mutableStateOf(false) }; val triggerClose: () -> Unit = { if (!isClosing) { isClosing = true; keyboardController?.hide(); onClose() } }
     fun toggleInputMode() { val next = if (inputMode == DesktopInputMode.TRACKPAD) { DesktopInputMode.DIRECT_TOUCH } else { DesktopInputMode.TRACKPAD }; inputMode = next; store.prefs.edit().putString("desktop_pointer_mode", if (next == DesktopInputMode.TRACKPAD) "trackpad" else "direct").apply() }
     LaunchedEffect(controlClient.lastAckEditableSeq, viewOnly) { if (!viewOnly && controlClient.lastAckEditableSeq > 0 && controlClient.lastAckEditable && activeKind == StageKind.DESKTOP && !controlClient.selfControl && controlClient.inputEnabled && !showText && SystemClock.elapsedRealtime() - lastKeyboardClosedMs >= 1200L) { Unit; showText = true } }
+    val takenOverHintText = stringResource(R.string.desk_view_only_taken_over)
+    LaunchedEffect(controlClient.serverViewOnly, controlClient.controlTakenOver) {
+        viewOnly = controlClient.serverViewOnly
+        if (controlClient.serverViewOnly && controlClient.controlTakenOver) {
+            localHintText = takenOverHintText
+        }
+    }
     LaunchedEffect(localHintText) { if (localHintText.isNotEmpty()) { delay(1800L); localHintText = "" } }
     LaunchedEffect(resolvedBotId) { val bid = resolvedBotId ?: return@LaunchedEffect; router.clearUnreadLatestStage(bid); try { store.fetchBotTasks(bid); store.fetchBotRipples(bid) } catch (e: CancellationException) { throw e } catch (_: Throwable) {} }
     LaunchedEffect(standalone, activeTab?.id, activeTab?.target) { keyboardController?.hide(); if (standalone) return@LaunchedEffect; if (activeKind != StageKind.DESKTOP) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false }; if (fsState.isFullscreen || fsState.dismissedLandscapeAuto) { fsState = fsState.reset() } }; if (activeKind == StageKind.DESKTOP) { val tabTarget = activeTab?.target?.trim().orEmpty().ifEmpty { initialTarget.ifEmpty { "local" } }; if (target != tabTarget) { target = tabTarget } } }
@@ -578,14 +585,20 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     keyRemapMode = keyRemapMode,
                                     captureShortcuts = captureShortcuts,
                                     viewOnly = viewOnly,
+                                    controlTakenOver = controlClient.controlTakenOver,
                                     showStatsHud = showStatsHud,
                                     showAccessoryBar = showAccessoryBar,
                                     curtainEnabled = controlClient.curtainEnabled,
                                     lockOnDisconnect = controlClient.lockOnDisconnect,
                                     onSwitchDisplay = { displayId -> controlClient.sendSwitchDisplay(displayId) },
+                                    onTakeOverControl = {
+                                        viewOnly = false
+                                        controlClient.sendTakeOverControl()
+                                    },
                                     onToggleViewOnly = {
                                         val next = !viewOnly
                                         viewOnly = next
+                                        controlClient.sendViewOnly(next)
                                         if (next) {
                                             if (showText) {
                                                 lastKeyboardClosedMs = SystemClock.elapsedRealtime()

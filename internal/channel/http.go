@@ -71,6 +71,8 @@ type HTTPServer struct {
 	fallbackNodes                                       *node.Registry
 	deskCoordOnce                                       sync.Once
 	fallbackDesk                                        *desktop.Coordinator
+	desktopSessionCoordsMu                              sync.Mutex
+	desktopSessionCoords                                map[string]*desktop.SessionCoordinator
 	deskPoolOnce                                        sync.Once
 	fallbackEngineMu                                    sync.Mutex
 	fallbackEngine                                      *desktop.EnginePool

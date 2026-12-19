@@ -1159,16 +1159,30 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	defer anonConn.CloseNow()
 	for name, c := range map[string]*websocket.Conn{"client-b": otherConn, "anon": anonConn} {
 		tbMustf(t, c.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":11,"event":{"kind":"key","key":"x"}}`)), "%s write input: %v", name)
-		_, rawAck, err := c.Read(ctx)
-		tbFailIf(t, err != nil, "%s read input_ack: %v", name, err)
 		var ack V2InputAckMsg
-		tbFailIf(t, json.Unmarshal(rawAck, &ack) != nil || ack.ID != 11 || ack.OK || ack.Code != "control_held", "%s expected control_held ack, got %s", name, string(rawAck))
+		var rawAck []byte
+		for {
+			var err error
+			_, rawAck, err = c.Read(ctx)
+			tbFailIf(t, err != nil, "%s read input_ack: %v", name, err)
+			if json.Unmarshal(rawAck, &ack) == nil && ack.Type == "input_ack" {
+				break
+			}
+		}
+		tbFailIf(t, ack.ID != 11 || ack.OK || ack.Code != "control_held", "%s expected control_held ack, got %s", name, string(rawAck))
 	}
 	tbMustf(t, otherConn.Write(ctx, websocket.MessageText, []byte(`{"type":"clipboard_set","id":12,"text":"hijack"}`)), "client-b clipboard_set write: %v")
-	_, rawClip, err := otherConn.Read(ctx)
-	tbFailIf(t, err != nil, "client-b clipboard_set read: %v", err)
 	var clipAck V2ClipboardDataMsg
-	tbFailIf(t, json.Unmarshal(rawClip, &clipAck) != nil || clipAck.ID != 12 || clipAck.OK || clipAck.Code != "control_held", "expected control_held on clipboard_set, got %s", string(rawClip))
+	var rawClip []byte
+	for {
+		var err error
+		_, rawClip, err = otherConn.Read(ctx)
+		tbFailIf(t, err != nil, "client-b clipboard_set read: %v", err)
+		if json.Unmarshal(rawClip, &clipAck) == nil && clipAck.ID == 12 {
+			break
+		}
+	}
+	tbFailIf(t, clipAck.OK || clipAck.Code != "control_held", "expected control_held on clipboard_set, got %s", string(rawClip))
 	inMu.Lock()
 	blockedCount := len(recorded)
 	inMu.Unlock()
@@ -1195,6 +1209,19 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 		t.Fatalf("expected client-a lease still active after WS input heartbeats, got %+v", st)
 	}
 	srv.desktopCoord().ReleaseControl("local", "client-a")
+	tbMustf(t, otherConn.Write(ctx, websocket.MessageText, []byte(`{"type":"take_over_control"}`)), "client-b take_over_control write: %v")
+	for {
+		_, rawRole, err := otherConn.Read(ctx)
+		tbFailIf(t, err != nil, "client-b control_role read: %v", err)
+		var env struct {
+			Type string `json:"type"`
+			Role string `json:"role"`
+		}
+		if json.Unmarshal(rawRole, &env) == nil && env.Type == "control_role" {
+			tbFailIf(t, env.Role != string(desktop.ControlRoleController), "expected client-b role=controller after takeover, got %s", string(rawRole))
+			break
+		}
+	}
 	tbMustf(t, otherConn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":31,"event":{"kind":"key","key":"z"}}`)), "client-b post-release write: %v")
 	var postAck V2InputAckMsg
 	for {

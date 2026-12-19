@@ -3,6 +3,8 @@ bin/
 config/bots.json
 .env
 .DS_Store
+go.work
+go.work.sum
 *.log
 worktrees/
 .claude/worktrees/

@@ -18,7 +18,7 @@
   3. 后台无障碍树操作（Background Accessibility / `agent-desktop`）；
   4. 物理桌面（Physical Desktop，仅用于确需可见物理界面，或无法自动化的视觉/硬件/交互屏幕阻塞场景——如 QR、CAPTCHA、Passkey/生物识别、SSO/推送验证、系统弹窗、支付/最终确认等——经 `request_takeover` 交由用户接管；常规账号密码登录与 2FA/OTP 优先经 `request_secret` 凭据卡由 Bot 自主完成，严禁主动拒绝或被动中止）。
 - **远程桌面采集单一真源（`../pebble-kit/desktop`）与零 fork 截图回退**：
-  - `internal/desktop/{sck_darwin.h,sck_darwin.m,sck_darwin.go,sck_other.go,fallback.go}` 是由 `../pebble-kit/scripts/sync-desktop.sh` 生成的受管副本（带 `// GENERATED FROM pebble-kit/desktop/...` 标头）；严禁在 `bot-hub` 直接手改分叉，必须先在 `../pebble-kit/desktop/` 修改并运行 `sync-desktop.sh` 同步，再跑 `make check-arch` 与 `../pebble-kit/scripts/sync-consumers.sh --test` 验证零漂移。
+  - `internal/desktop/kit_alias.go` 直接引用 `github.com/jarvisluk/pebble-kit/desktop`（由 `../pebble-kit/scripts/sync-desktop.sh --check` 守护无遗留受管副本）；严禁在 `bot-hub` 复制或分叉桌面采集/输入/音频实现，必须先在 `../pebble-kit/desktop/` 修改并运行 `make check-arch`、`../pebble-kit/scripts/sync-consumers.sh --test` 验证零漂移。
   - macOS 活跃 `ScreenCaptureKit` 会话存在时，静帧/回退截图必须优先走内存 `CaptureActiveNativeJPEG`（直接编码当前 `CVPixelBuffer`），禁止在流活跃期间高频 `exec` `/usr/sbin/screencapture` + `/usr/bin/sips` 导致菜单栏录屏紫标闪烁与 500ms+ 进程抖动。
 - **物理桌面输入注入必须强制校验租约与物理用户优先**：
   - `Coordinator` 控制租约与让权原语（`ClaimControl`、`WaitHumanYield`、`BeginAITask` / `EndAITask`，见 `internal/desktop/coordinator.go`）必须在真实输入处理与执行链路（`internal/channel/desktop.go`、`internal/desktop/input_darwin.go`、`internal/desktop/input_linux.go`、`internal/node/exec_desktop.go`）中实际拦截与强制执行，禁止仅用于前端 UI 状态提示或仅存在于单元测试的假状态机；
@@ -42,6 +42,6 @@ make check-arch
 1. `internal/state/store_messages.go` 与 `internal/state/sync_cursor.go` 中除本地游标导出（`ExportMessagesSince`）外，面向用户与上下文的 `FROM messages` 查询不得仅按 `ORDER BY id` 排序；
 2. `internal/syncer/manifest.go` 与 Hub 对齐 `state/media/` 单一真源路径，`syncer.ShouldSyncPath` 放行 `state/media/**` 且拒绝 `state/hub.db`、`state/tailcat-identity.json` 等本机私密状态；
 3. `AGENTS.md` 正确链接本规范文档及 [编排、Harness 契约与上下文隔离规范](orchestration-and-context.md) 且文档非空；
-4. `internal/desktop/{sck_darwin.h,sck_darwin.m,sck_darwin.go,sck_other.go,fallback.go}` 必须保留 `// GENERATED FROM pebble-kit/desktop/` 标头（`TestPebbleKitDesktopSyncHeaders`），防止静默分叉。
+4. `internal/desktop/kit_alias.go` 必须直接引用 `github.com/jarvisluk/pebble-kit/desktop` 且目录内不得残留旧的 `.go/.h/.m` 拷贝镜像（`TestPebbleKitDesktopSyncHeaders`），防止静默分叉。
 
 确有正当例外需绕过某项静态规则时，须在对应代码行显式标注 `archcheck:allow` 并注明原因。

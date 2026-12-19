@@ -513,6 +513,10 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     onUnsupportedCap,
   });
 
+  useEffect(() => {
+    setViewOnly(control.viewOnly);
+  }, [control.viewOnly]);
+
   const audio = useDesktopAudio({ open, enabled: supportsV2, target });
 
   const {
@@ -1447,7 +1451,19 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                       <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                       <circle cx="12" cy="12" r="3" />
                     </svg>
-                    <span>{t('deskViewOnlyActive')}</span>
+                    <span>{control.controlTakenOver ? t('deskViewOnlyTakenOver') : t('deskViewOnlyActive')}</span>
+                    {!isSelfControlTarget && (
+                      <button
+                        type="button"
+                        className="d-btn on"
+                        onClick={() => {
+                          setViewOnly(false);
+                          control.sendTakeOverControl();
+                        }}
+                      >
+                        {t('deskTakeOverControl')}
+                      </button>
+                    )}
                   </span>
                 )}
               </div>
