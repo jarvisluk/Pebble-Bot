@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -490,15 +491,17 @@ func TestCompactionEndToEndPebbleAPIClient(t *testing.T) {
 		t.Fatalf("unexpected first inline message text: %q", inlineRes.Messages[0].Text)
 	}
 
-	// 6. Cross-bot calls via pebbleapi.Client must fail with 403 / forbidden.
+	// 6. Cross-bot calls via pebbleapi.Client must fail with HTTP 403.
+	var httpErr *pebbleapi.HTTPStatusError
 	if _, err := client.CheckpointSession(ctx, pebbleapi.CheckpointSessionRequest{
 		BotID:   "beta",
 		Topic:   "cross",
 		Summary: "denied",
-	}); err == nil || (!strings.Contains(strings.ToLower(err.Error()), "forbidden") && !strings.Contains(err.Error(), "403")) {
-		t.Fatalf("expected 403/forbidden for cross-bot CheckpointSession, got %v", err)
+	}); err == nil || !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected HTTP 403 for cross-bot CheckpointSession, got %v", err)
 	}
-	if _, err := client.ContextStatus(ctx, "beta"); err == nil || (!strings.Contains(strings.ToLower(err.Error()), "forbidden") && !strings.Contains(err.Error(), "403")) {
-		t.Fatalf("expected 403/forbidden for cross-bot ContextStatus, got %v", err)
+	httpErr = nil
+	if _, err := client.ContextStatus(ctx, "beta"); err == nil || !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected HTTP 403 for cross-bot ContextStatus, got %v", err)
 	}
 }

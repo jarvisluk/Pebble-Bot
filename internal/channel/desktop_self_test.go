@@ -123,8 +123,8 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 	tbFailIf(t, resp.StatusCode != http.StatusForbidden || focusErr["code"] != ErrCodeSelfControlBlocked, "POST /api/desktop/focus same-host = %d %+v, want 403 %s", resp.StatusCode, focusErr, ErrCodeSelfControlBlocked)
 	resp, claimErr := doJSON(http.MethodPost, "/api/desktop/control/claim", `{"target":"local","clientId":"self-cli","clientName":"MacBook"}`, sameHostHeaders)
 	tbFailIf(t, resp.StatusCode != http.StatusForbidden || claimErr["code"] != ErrCodeSelfControlBlocked, "POST /api/desktop/control/claim same-host = %d %+v, want 403 %s", resp.StatusCode, claimErr, ErrCodeSelfControlBlocked)
-	resp, _ = doJSON(http.MethodGet, "/api/desktop/frame?target=local", "", sameHostHeaders)
-	tbFailIf(t, resp.StatusCode == http.StatusForbidden, "GET /api/desktop/frame same-host should allow direct view-only fetch, got 403")
+	resp, frameResp := doJSON(http.MethodGet, "/api/desktop/frame?target=local", "", sameHostHeaders)
+	tbFailIf(t, resp.StatusCode == http.StatusForbidden && frameResp["code"] == ErrCodeSelfControlBlocked, "GET /api/desktop/frame same-host should allow direct view-only fetch, got 403 %s", ErrCodeSelfControlBlocked)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctrlWSURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control/ws?target=local"

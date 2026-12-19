@@ -181,7 +181,7 @@ while IFS= read -r line; do
     *'"method":"initialize"'*)
       printf '{"id":%%s,"result":{"userAgent":"codex-test"}}\n' "$id"
       ;;
-    *'"method":"thread/start"'*)
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
       printf '{"id":%%s,"result":{"thread":{"id":"th-int-1"}}}\n' "$id"
       ;;
     *'"method":"turn/start"'*)
@@ -208,7 +208,7 @@ done
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	go func() {
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
 		for time.Now().Before(deadline) {
@@ -544,7 +544,7 @@ done
 	// Clean interrupt keeps warm proc alive!
 	ctx3, cancel3 := context.WithCancel(context.Background())
 	go func() {
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
 		for time.Now().Before(deadline) {

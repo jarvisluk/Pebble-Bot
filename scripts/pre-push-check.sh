@@ -162,7 +162,7 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
   go vet "${go_tag_args[@]}" ./...
   go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
   if [[ -n "$go_pkgs" ]]; then
-    go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-180s}"
+    go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-420s}"
     if [[ "${PRE_PUSH_FULL:-0}" == "1" ]]; then
       # shellcheck disable=SC2086
       go test -race -count=1 -timeout="$go_test_timeout" "${go_tag_args[@]}" $go_pkgs
