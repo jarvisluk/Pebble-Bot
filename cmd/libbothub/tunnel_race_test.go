@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/tunnel"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -450,4 +451,81 @@ func TestStartTunnelRaceSkipsUnauthorizedPeerAndConnectsToAuthorizedPeer(t *test
 	tbFailIf(t, resp.Error != "" || resp.URL == "", "expected authorized peer to win despite fast 401 peer, got %+v", resp)
 	tbFailIf(t, !strings.Contains(resp.MatchedLink, authTr.PeerID().String()),
 		"expected authorized peer %s to win, got %q", authTr.PeerID().String(), resp.MatchedLink)
+}
+
+func TestNormalizeRaceProbePath(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"/api/health", "/api/health?checkHarnesses=0"},
+		{"api/health", "/api/health?checkHarnesses=0"},
+		{"/api/health?stuckSec=60", "/api/health?stuckSec=60&checkHarnesses=0"},
+		{"/api/health?checkHarnesses=1", "/api/health?checkHarnesses=1"},
+		{"/api/health?checkHarnesses=0", "/api/health?checkHarnesses=0"},
+		{"/healthz", "/healthz"},
+	}
+	for _, tc := range cases {
+		if got := normalizeRaceProbePath(tc.in); got != tc.want {
+			t.Errorf("normalizeRaceProbePath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestProbeRaceOutcomeNormalizesAPIHealthAndSanitizesTimeout(t *testing.T) {
+	reqURI := make(chan string, 1)
+	release := make(chan struct{})
+	defer close(release)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	defer func() { _ = ln.Close() }()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case reqURI <- r.URL.RequestURI():
+		default:
+		}
+		<-release
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	addr := ln.Addr().String()
+	out := raceDialOutcome{
+		dial: func(dctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(dctx, "tcp", addr)
+		},
+		token: "tok-test",
+	}
+
+	err = probeRaceOutcome(context.Background(), out, "/api/health", 120*time.Millisecond)
+	tbFailIf(t, err == nil, "expected timeout error from hung /api/health handler")
+	gotErr := err.Error()
+	tbFailIf(t, strings.Contains(gotErr, "pebble.race.local"), "error must not leak synthetic race hostname: %q", gotErr)
+	tbFailIf(t, strings.Contains(gotErr, "net/http:"), "error must not leak raw net/http error: %q", gotErr)
+	tbFailIf(t, !strings.Contains(gotErr, "timed out"), "expected clean timeout message, got %q", gotErr)
+
+	select {
+	case gotURI := <-reqURI:
+		tbFailIf(t, gotURI != "/api/health?checkHarnesses=0", "expected probe URI /api/health?checkHarnesses=0, got %q", gotURI)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for server to receive /api/health probe")
+	}
+}
+
+func TestProbeRaceOutcomePreservesCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	out := raceDialOutcome{
+		dial: func(dctx context.Context) (net.Conn, error) {
+			return nil, dctx.Err()
+		},
+	}
+	err := probeRaceOutcome(ctx, out, "/api/health", 500*time.Millisecond)
+	tbFailIf(t, !errors.Is(err, context.Canceled), "expected context.Canceled, got %v", err)
 }

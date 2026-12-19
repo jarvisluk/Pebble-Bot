@@ -336,10 +336,7 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 		}
 		underlayTimeout = time.Duration(ms) * time.Millisecond
 	}
-	probePath := strings.TrimSpace(spec.ProbePath)
-	if probePath != "" && !strings.HasPrefix(probePath, "/") {
-		probePath = "/" + probePath
-	}
+	probePath := normalizeRaceProbePath(spec.ProbePath)
 	probeTimeout := 800 * time.Millisecond
 	if spec.ProbeTimeoutMs > 0 {
 		ms := spec.ProbeTimeoutMs
@@ -400,7 +397,45 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	return localURL, tok, outcome.matchedLink, nil
 }
 
+func normalizeRaceProbePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	pathOnly, query, hasQuery := strings.Cut(p, "?")
+	if pathOnly == "/api/health" {
+		if !hasQuery || query == "" {
+			return "/api/health?checkHarnesses=0"
+		}
+		if !strings.Contains(query, "checkHarnesses=") {
+			return p + "&checkHarnesses=0"
+		}
+	}
+	return p
+}
+
+func sanitizeRaceProbeError(err error, probeTimeout time.Duration) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) ||
+		strings.Contains(err.Error(), "timeout awaiting response headers") {
+		return fmt.Errorf("host health probe timed out after %s", probeTimeout.Round(time.Millisecond))
+	}
+	msg := strings.TrimSpace(strings.ReplaceAll(err.Error(), "http://pebble.race.local", ""))
+	return fmt.Errorf("host health probe failed: %s", msg)
+}
+
 func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string, probeTimeout time.Duration) error {
+	probePath = normalizeRaceProbePath(probePath)
 	if probePath == "" || out.dial == nil {
 		return nil
 	}
@@ -416,14 +451,14 @@ func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string
 	defer tr.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://pebble.race.local"+probePath, nil)
 	if err != nil {
-		return err
+		return sanitizeRaceProbeError(err, probeTimeout)
 	}
 	if tok := strings.TrimSpace(out.token); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
-		return err
+		return sanitizeRaceProbeError(err, probeTimeout)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
