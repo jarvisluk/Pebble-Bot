@@ -162,7 +162,15 @@ fi
 if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/archcheck/)'; then
   echo "[pre-push] -> arch check + go vet + changed package race tests + cross-compile"
   make check-arch
-  go vet "${go_tag_args[@]}" ./...
+  vet_tag_args=("${go_tag_args[@]}")
+  if [[ "$(uname -s)" == "Linux" ]] && ! (command -v pkg-config >/dev/null 2>&1 && pkg-config --exists gtk4 webkitgtk-6.0 2>/dev/null); then
+    linux_vet_tags="purego"
+    if [[ -n "$GO_TAGS" ]]; then
+      linux_vet_tags="${GO_TAGS},purego"
+    fi
+    vet_tag_args=(-tags="$linux_vet_tags")
+  fi
+  go vet "${vet_tag_args[@]}" ./...
   go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
   if [[ -n "$go_pkgs" ]]; then
     go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-420s}"
