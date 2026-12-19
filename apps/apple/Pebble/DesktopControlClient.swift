@@ -83,7 +83,10 @@ final class DesktopControlClient {
     private func handleBlockingInputError(code: String) {
         if code == "input_overloaded" {
             moveBackoffUntil = CACurrentMediaTime() + Self.inputOverloadBackoffSec
-            triggerLocalInputReset()
+            // Transient overload backoff must not increment inputResetSeq or clear active drag heldButtons.
+            moveFlushTask?.cancel()
+            moveFlushTask = nil
+            moveCoalescer.clearPending()
         } else if Self.blockingInputErrorCodes.contains(code) {
             moveSuppressedByError = true
             triggerLocalInputReset()
@@ -141,6 +144,9 @@ final class DesktopControlClient {
             moveCoalescer.clearPending(); moveFlushTask?.cancel(); moveFlushTask = nil
         }
         if kind == "down" || kind == "up" {
+            if kind == "down" {
+                needsReleaseAllOnReconnect = false
+            }
             moveCoalescer.reset()
         }
         let id = nextInputId; nextInputId += 1

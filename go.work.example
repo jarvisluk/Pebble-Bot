@@ -1,0 +1,14 @@
+// Local cross-repo development workspace example.
+// Copy to `go.work` (already gitignored) instead of modifying `go.mod`:
+//
+//   cp go.work.example go.work
+//
+// Then run `go test ./...` / `go build ./...` against your local `../pebble-kit`
+// checkout. Remove or edit `go.work` to test against the pinned remote version.
+
+go 1.27.1
+
+use (
+	.
+	../pebble-kit
+)

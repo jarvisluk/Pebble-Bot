@@ -621,8 +621,11 @@ func (r *meshHIDRouter) SendDatagramEvent(ctx context.Context, clientID string, 
 // OnPeerCtrlReadError handles unexpected peerCtrlConn disconnect by transitioning to Tier 2
 // and releasing any held buttons across the transport boundary.
 func (r *meshHIDRouter) OnPeerCtrlReadError(enqueueBlur func()) {
+	r.mu.Lock()
+	used := r.peerCtrlUsed
+	r.mu.Unlock()
 	wasAvail, hadHeld := r.tripPeerCtrlDown("peer_ctrl_read_error")
-	if wasAvail && hadHeld {
+	if wasAvail && hadHeld && used {
 		r.ClearHeldButtons()
 		if enqueueBlur != nil {
 			enqueueBlur()
@@ -1027,7 +1030,18 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	dgramCodec = codec
 	dgramPreset = preset
 	dgramReadyMs = time.Since(dgramStartAt).Milliseconds()
-	if err := pw.WriteJSON(ctx, V2VideoReadyMsg{Type: "video_ready", StreamEpoch: 1, Codec: codec, Preset: preset, FPS: presetCfg.FPS, BitrateKbps: initBitrate, Backend: "mesh/quic-datagram", TransportClass: string(transportClass)}); err != nil {
+	if err := pw.WriteJSON(ctx, V2VideoReadyMsg{
+		Type:           "video_ready",
+		StreamEpoch:    1,
+		Codec:          codec,
+		CodecMode:      v2wire.NormalizeCodecMode(codec),
+		Preset:         preset,
+		FPS:            presetCfg.FPS,
+		BitrateKbps:    initBitrate,
+		Backend:        "mesh/quic-datagram",
+		TransportClass: string(transportClass),
+		HostIP:         v2wire.ExtractIPFromAddr(peerAddr),
+	}); err != nil {
 		return true
 	}
 	_ = trace.emitStage(ctx, pw, V2ConnectStageFirstFrameProxied, connectStageOpts{

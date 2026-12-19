@@ -653,7 +653,20 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				readyMs.Store(ms)
 				b.srv.logDesktopSessionOpenTrace(traceID, ms, target, "mesh_quic", effTransport, c, preset, fps, "ok", "", "", "")
 			}
-			return mw.writeJSON(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: "mesh/quic-stream", TransportClass: string(effTransport)})
+			capBackend, hwEnc := v2wire.ClassifyBackendPipeline(meta.Backend)
+			return mw.writeJSON(V2VideoReadyMsg{
+				Type:           "video_ready",
+				StreamEpoch:    ep,
+				Codec:          c,
+				CodecMode:      v2wire.NormalizeCodecMode(c),
+				Preset:         preset,
+				FPS:            fps,
+				BitrateKbps:    qos.CurrentBitrateKbps(),
+				Backend:        "mesh/quic-stream",
+				CaptureBackend: capBackend,
+				HWEncode:       hwEnc,
+				TransportClass: string(effTransport),
+			})
 		}
 
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
@@ -709,11 +722,11 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				if werr != nil {
 					return werr
 				}
-				b.framesSent.Add(1)
 				isIdleHeartbeat := pkt.Kind == desktop.PacketVideoFrame && pkt.Flags&desktop.FlagIdleHeartbeat != 0
 				if isIdleHeartbeat {
 					idleFrames.Add(1)
 				} else if pkt.Kind == desktop.PacketVideoFrame {
+					b.framesSent.Add(1)
 					activeFrames.Add(1)
 					bytesSent.Add(uint64(len(wireBytes)))
 					if pkt.Flags&desktop.FlagIDR != 0 {
