@@ -1,0 +1,35 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "automerge": false,
+  "labels": [
+    "dependencies"
+  ],
+  "prHourlyLimit": 4,
+  "packageRules": [
+    {
+      "description": "Group pebble-kit Go updates (manual review, CI gated)",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "github.com/jarvisluk/pebble-kit"
+      ],
+      "groupName": "pebble-kit",
+      "automerge": false
+    },
+    {
+      "description": "Group GitHub Actions minor/patch updates",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "github-actions"
+    }
+  ]
+}
