@@ -59,9 +59,12 @@ type WorkspaceCap struct {
 	SyncEnabled bool   `json:"syncEnabled,omitempty"`
 }
 type PeerCapability struct {
-	PeerID          string         `json:"peerId"`
-	Name            string         `json:"name,omitempty"`
-	IsLocal         bool           `json:"isLocal,omitempty"`
+	PeerID              string         `json:"peerId"`
+	Name                string         `json:"name,omitempty"`
+	Version             string         `json:"version,omitempty"`
+	ProtocolVersion     int            `json:"protocolVersion,omitempty"`
+	MinSupportedVersion string         `json:"minSupportedVersion,omitempty"`
+	IsLocal             bool           `json:"isLocal,omitempty"`
 	Online          bool           `json:"online"`
 	PriorityTier    string         `json:"priorityTier,omitempty"`
 	PriorityWeight  int            `json:"priorityWeight,omitempty"`

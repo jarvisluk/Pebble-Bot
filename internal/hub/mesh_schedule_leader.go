@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
@@ -214,6 +215,13 @@ func (h *Hub) IsMeshScheduleLeaderFor(ctx context.Context, opts ScheduleLeaderOp
 	sortCands()
 	winner := cands[0]
 	if winner.peer.IsLocal {
+		for _, c := range cands[1:] {
+			if c.peer.ProtocolVersion > protocol.CurrentProtocol ||
+				(strings.TrimSpace(c.peer.MinSupportedVersion) != "" && protocol.IsVersionNewer(c.peer.MinSupportedVersion, protocol.AppVersion)) ||
+				(strings.TrimSpace(c.peer.Version) != "" && protocol.IsVersionNewer(c.peer.Version, protocol.AppVersion)) {
+				return false, c.canonicalID, fmt.Sprintf("upgrade_required: mesh peer %s advertises newer version/protocol", c.canonicalID)
+			}
+		}
 		return true, winner.canonicalID, fmt.Sprintf("mesh leader (%s, weight=%d)", winner.peer.EffectiveTier(), winner.peer.EffectiveWeight())
 	}
 	if len(opts.RequiresBins) > 0 && localPeer != nil && binRankFor(*localPeer) > winner.binRank {

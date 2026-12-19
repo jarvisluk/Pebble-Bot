@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bot-hub/internal/protocol"
 	"crypto/ed25519"
 	"crypto/rand"
 	"path/filepath"
@@ -79,5 +80,38 @@ func TestEvaluateOwnershipEqualPriorityDeterminism(t *testing.T) {
 	}
 	if dec := rt.Evaluate("host-a", 10, peers, now.Add(35*time.Second), grace); dec.State != RoleActive {
 		t.Fatalf("expected active after yield window expires, got %+v", dec)
+	}
+}
+
+func TestEvaluateOwnershipDemotesOnNewerHigherPriorityPeer(t *testing.T) {
+	t.Parallel()
+	now, grace := time.Now(), 25*time.Second
+	cases := []struct {
+		name string
+		peer PeerObservation
+	}{
+		{
+			name: "newer protocolVersion",
+			peer: PeerObservation{HostID: "predator", Priority: 10, Online: true, ProtocolVersion: protocol.CurrentProtocol + 1, LastSeenAt: now},
+		},
+		{
+			name: "newer minSupportedVersion",
+			peer: PeerObservation{HostID: "predator", Priority: 10, Online: true, MinSupportedVersion: "9.9.9", LastSeenAt: now},
+		},
+		{
+			name: "newer app version",
+			peer: PeerObservation{HostID: "predator", Priority: 10, Online: true, Version: "9.9.9", LastSeenAt: now},
+		},
+		{
+			name: "incompatible local_version_too_old",
+			peer: PeerObservation{HostID: "predator", Priority: 10, Online: true, Incompatible: true, CompatReason: protocol.ErrCodeLocalVersionTooOld, LastSeenAt: now},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := EvaluateOwnership("macbook", 20, []PeerObservation{tc.peer}, now, grace)
+			tbFailIf(t, d.State != RoleStandby || d.ActiveHostID != "predator" || d.Reason != "upgrade_required_newer_higher_priority_peer", "got %+v, want standby(predator, upgrade_required_newer_higher_priority_peer)", d)
+		})
 	}
 }

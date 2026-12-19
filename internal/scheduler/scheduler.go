@@ -3,9 +3,10 @@ package scheduler
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
-	"github.com/jarvisluk/pebble-kit/mesh"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bytes"
 	"cmp"
 	"context"
@@ -68,6 +69,7 @@ type Scheduler struct {
 	peerProbe                          func(context.Context, string) bool
 	tailscaleDial                      func(context.Context, string) (net.Conn, error)
 	firstUnreachableAt                 map[string]time.Time
+	electionVetoReason                 string
 	probeInterval                      time.Duration
 	nowFn                              func() time.Time
 	standbyGraceStep                   time.Duration
@@ -92,6 +94,22 @@ func (s *Scheduler) SetTailscaleDialer(fn func(context.Context, string) (net.Con
 	s.probeMu.Lock()
 	s.tailscaleDial = fn
 	s.probeMu.Unlock()
+}
+func (s *Scheduler) ElectionVetoReason() string {
+	s.probeMu.Lock()
+	r := s.electionVetoReason
+	s.probeMu.Unlock()
+	return r
+}
+func (s *Scheduler) setElectionVeto(reason string) {
+	reason = strings.TrimSpace(reason)
+	s.probeMu.Lock()
+	prev := s.electionVetoReason
+	s.electionVetoReason = reason
+	s.probeMu.Unlock()
+	if reason != "" && reason != prev {
+		log.Printf("[scheduler] ALERT: local node vetoed from leader election and scheduled routines (%s)", reason)
+	}
 }
 func (s *Scheduler) currentTime() time.Time {
 	s.probeMu.Lock()
@@ -428,6 +446,19 @@ func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now ti
 }
 
 const maxScheduleSleepStep, defaultProbeInterval = 30 * time.Second, 15 * time.Second
+const maxPeriodicCatchupLag = 5 * time.Minute
+
+func isMissedPeriodicWindow(slotKind string, scheduledAt, now time.Time) bool {
+	if scheduledAt.IsZero() {
+		return false
+	}
+	switch slotKind {
+	case "daily", "interval", "cron":
+		return now.Sub(scheduledAt) > maxPeriodicCatchupLag
+	default:
+		return false
+	}
+}
 
 func sleepUntilScheduled(ctx context.Context, target time.Time, nowFn func() time.Time) (time.Time, bool) {
 	var timer *time.Timer
@@ -506,13 +537,17 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 			slotKind = "cron"
 		}
 		execCtx, scheduledAt := s.rootCtx(), next
-		s.wg.Add(1)
-		go func(spec config.ScheduleConfig, schedAt time.Time, kind string) {
-			defer s.wg.Done()
-			if _, err := s.executeWithSlotKind(execCtx, job.botID, spec, "schedule", "", schedAt, kind); err != nil && !errors.Is(err, ErrRoutineAlreadyRunning) && !errors.Is(err, hub.ErrHubDraining) && execCtx.Err() == nil {
-				log.Printf("[scheduler] failed %s/%s: %v", job.botID, spec.EffectiveID(), err)
-			}
-		}(job.spec, scheduledAt, slotKind)
+		if isMissedPeriodicWindow(slotKind, scheduledAt, firedAt) {
+			log.Printf("[scheduler] skipped missed periodic window %s/%s (kind=%s scheduledAt=%s firedAt=%s lag=%s)", job.botID, job.spec.EffectiveID(), slotKind, scheduledAt.UTC().Format(time.RFC3339), firedAt.UTC().Format(time.RFC3339), firedAt.Sub(scheduledAt).Round(time.Second))
+		} else {
+			s.wg.Add(1)
+			go func(spec config.ScheduleConfig, schedAt time.Time, kind string) {
+				defer s.wg.Done()
+				if _, err := s.executeWithSlotKind(execCtx, job.botID, spec, "schedule", "", schedAt, kind); err != nil && !errors.Is(err, ErrRoutineAlreadyRunning) && !errors.Is(err, hub.ErrHubDraining) && execCtx.Err() == nil {
+					log.Printf("[scheduler] failed %s/%s: %v", job.botID, spec.EffectiveID(), err)
+				}
+			}(job.spec, scheduledAt, slotKind)
+		}
 		now := s.currentTime()
 		zzSet(now.Before(advanceBase), &now, advanceBase)
 		dailyNext = time.Time{}
@@ -1056,6 +1091,87 @@ func (s *Scheduler) runHeartbeatLoop(ctx context.Context) {
 		}
 	}
 }
+type probeStatus uint8
+
+const (
+	probeOK probeStatus = iota
+	probeUnreachable
+	probeConfigError
+	probeMismatch
+)
+
+type probeResult struct {
+	status probeStatus
+	detail string
+}
+
+type parsedPeerTarget struct {
+	cleanLink string
+	scheme    string
+	addr      string
+}
+
+func classifyPeerTarget(raw string) (parsedPeerTarget, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return parsedPeerTarget{}, errors.New("empty peer target URL")
+	}
+	cleanLink, _ := tunnel.ExtractTokenFromLink(trimmed)
+	cleanLink = strings.TrimSpace(cleanLink)
+	if tunnel.IsMeshURL(cleanLink) {
+		return parsedPeerTarget{cleanLink: cleanLink, scheme: "mesh"}, nil
+	}
+	u, err := url.Parse(cleanLink)
+	if err != nil || strings.TrimSpace(u.Scheme) == "" {
+		return parsedPeerTarget{}, fmt.Errorf("invalid peer target URL %q", cleanLink)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
+	case "tailcat":
+		return parsedPeerTarget{cleanLink: cleanLink, scheme: "tailcat"}, nil
+	case "tailscale":
+		addr, serr := tunnel.ParseTailscaleLink(cleanLink)
+		if serr != nil {
+			return parsedPeerTarget{}, fmt.Errorf("invalid tailscale peer URL %q: %w", cleanLink, serr)
+		}
+		return parsedPeerTarget{cleanLink: cleanLink, scheme: "tailscale", addr: addr}, nil
+	case "http", "https":
+		host := strings.TrimSpace(u.Host)
+		if host == "" {
+			return parsedPeerTarget{}, fmt.Errorf("invalid %s peer URL %q: missing host", scheme, cleanLink)
+		}
+		addr := host
+		if _, _, splitErr := net.SplitHostPort(host); splitErr != nil {
+			if scheme == "https" {
+				addr = net.JoinHostPort(host, "443")
+			} else {
+				addr = net.JoinHostPort(host, "80")
+			}
+		}
+		return parsedPeerTarget{cleanLink: cleanLink, scheme: scheme, addr: addr}, nil
+	default:
+		return parsedPeerTarget{}, fmt.Errorf("unsupported peer URL scheme %q in %q", scheme, cleanLink)
+	}
+}
+
+func checkHigherPeerConfigVeto(cfg *config.HubConfig) string {
+	if cfg == nil || cfg.Sync == nil {
+		return ""
+	}
+	for _, p := range cfg.Sync.HigherPriorityPeers() {
+		if p.ProtocolVersion > protocol.CurrentProtocol {
+			return fmt.Sprintf("upgrade_required: higher-priority peer %q advertises protocolVersion %d > %d", cmp.Or(p.ID, p.URL), p.ProtocolVersion, protocol.CurrentProtocol)
+		}
+		if minVer := strings.TrimSpace(p.MinSupportedVersion); minVer != "" && protocol.IsVersionNewer(minVer, protocol.AppVersion) {
+			return fmt.Sprintf("upgrade_required: higher-priority peer %q requires minSupportedVersion %s > %s", cmp.Or(p.ID, p.URL), minVer, protocol.AppVersion)
+		}
+		if _, err := classifyPeerTarget(p.URL); err != nil {
+			return fmt.Sprintf("config_error: %s", err.Error())
+		}
+	}
+	return ""
+}
+
 func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, minUnreachable time.Duration, hasTargets bool) {
 	cfg := s.hub.Config()
 	if cfg == nil || cfg.Sync == nil {
@@ -1064,6 +1180,15 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 	targets := higherPeerTargets(cfg)
 	if len(targets) == 0 {
 		return false, 0, false
+	}
+	if veto := checkHigherPeerConfigVeto(cfg); veto != "" {
+		s.probeMu.Lock()
+		for _, t := range targets {
+			delete(s.firstUnreachableAt, t)
+		}
+		s.probeMu.Unlock()
+		s.setElectionVeto(veto)
+		return true, 0, true
 	}
 	if ctx != nil && ctx.Err() != nil {
 		return true, 0, true
@@ -1075,60 +1200,40 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 	if s.hub != nil {
 		meshNode = s.hub.MeshNode()
 	}
-	probeOne := func(peerURL string) bool {
+	probeOne := func(peerURL string) probeResult {
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		switch {
 		case peerProbe != nil && peerURL != "__primary__":
-			return peerProbe(pctx, peerURL)
-		case primaryProbe != nil:
-			return primaryProbe(pctx)
-		case peerURL != "__primary__":
-			return probeHealthzWithMesh(pctx, peerURL, tsDial, meshNode)
-		default:
-			return false
-		}
-	}
-	if len(targets) == 1 {
-		target := targets[0]
-		alive := probeOne(target)
-		if ctx != nil && ctx.Err() != nil {
-			return true, 0, true
-		}
-		now := s.currentTime()
-		s.probeMu.Lock()
-		if s.firstUnreachableAt == nil {
-			s.firstUnreachableAt = make(map[string]time.Time)
-		}
-		for k := range s.firstUnreachableAt {
-			if k != target {
-				delete(s.firstUnreachableAt, k)
+			if peerProbe(pctx, peerURL) {
+				return probeResult{status: probeOK}
 			}
+			return probeResult{status: probeUnreachable}
+		case primaryProbe != nil:
+			if primaryProbe(pctx) {
+				return probeResult{status: probeOK}
+			}
+			return probeResult{status: probeUnreachable}
+		case peerURL != "__primary__":
+			return probeHealthzWithMeshStatus(pctx, peerURL, tsDial, meshNode)
+		default:
+			return probeResult{status: probeUnreachable}
 		}
-		if alive {
-			delete(s.firstUnreachableAt, target)
-			s.probeMu.Unlock()
-			return true, 0, true
-		}
-		t0, ok := s.firstUnreachableAt[target]
-		if !ok || t0.IsZero() || now.Before(t0) {
-			t0 = now
-			s.firstUnreachableAt[target] = t0
-		}
-		minUnreachable = now.Sub(t0)
-		s.probeMu.Unlock()
-		return false, minUnreachable, true
 	}
-	results := make([]bool, len(targets))
-	var wg sync.WaitGroup
-	for i, target := range targets {
-		wg.Add(1)
-		go func(idx int, peerURL string) {
-			defer wg.Done()
-			results[idx] = probeOne(peerURL)
-		}(i, target)
+	results := make([]probeResult, len(targets))
+	if len(targets) == 1 {
+		results[0] = probeOne(targets[0])
+	} else {
+		var wg sync.WaitGroup
+		for i, target := range targets {
+			wg.Add(1)
+			go func(idx int, peerURL string) {
+				defer wg.Done()
+				results[idx] = probeOne(peerURL)
+			}(i, target)
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 	if ctx != nil && ctx.Err() != nil {
 		return true, 0, true
 	}
@@ -1146,22 +1251,38 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 		}
 	}
 	firstMin := true
+	vetoReason := ""
 	for i, target := range targets {
-		if results[i] {
+		switch results[i].status {
+		case probeOK:
 			delete(s.firstUnreachableAt, target)
 			anyAlive = true
-			continue
-		}
-		t0, ok := s.firstUnreachableAt[target]
-		if !ok || t0.IsZero() || now.Before(t0) {
-			t0 = now
-			s.firstUnreachableAt[target] = t0
-		}
-		if unreach := now.Sub(t0); firstMin || unreach < minUnreachable {
-			minUnreachable, firstMin = unreach, false
+		case probeConfigError, probeMismatch:
+			delete(s.firstUnreachableAt, target)
+			anyAlive = true
+			if vetoReason == "" {
+				vetoReason = results[i].detail
+				if vetoReason == "" {
+					if results[i].status == probeConfigError {
+						vetoReason = fmt.Sprintf("config_error: invalid higher-priority peer target %q", target)
+					} else {
+						vetoReason = fmt.Sprintf("handshake_mismatch: higher-priority peer %q transport alive but app handshake failed", target)
+					}
+				}
+			}
+		default:
+			t0, ok := s.firstUnreachableAt[target]
+			if !ok || t0.IsZero() || now.Before(t0) {
+				t0 = now
+				s.firstUnreachableAt[target] = t0
+			}
+			if unreach := now.Sub(t0); firstMin || unreach < minUnreachable {
+				minUnreachable, firstMin = unreach, false
+			}
 		}
 	}
 	s.probeMu.Unlock()
+	s.setElectionVeto(vetoReason)
 	return anyAlive, minUnreachable, true
 }
 func isMeshPeerTarget(raw string) bool {
@@ -1249,6 +1370,15 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 	if cfg == nil {
 		return true
 	}
+	if veto := checkHigherPeerConfigVeto(cfg); veto != "" {
+		s.setElectionVeto(veto)
+		log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), veto)
+		return false
+	}
+	if veto := s.ElectionVetoReason(); veto != "" {
+		log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), veto)
+		return false
+	}
 	targets := higherPeerTargets(cfg)
 	useMeshLeader := len(targets) == 0 || (s.hub.MeshNode() != nil && hasOnlyMeshTargets(targets))
 	if useMeshLeader {
@@ -1312,6 +1442,10 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 		log.Printf("[scheduler] standby waiting for failover timeout before taking over %s (unreachable %s < %s)", sched.EffectiveID(), minUnreachable.Round(time.Second), cfg.Sync.EffectiveFailoverTimeout())
 		return false
 	}
+	if veto := s.ElectionVetoReason(); veto != "" {
+		log.Printf("[scheduler] blocked takeover for %s (%s)", sched.EffectiveID(), veto)
+		return false
+	}
 	log.Printf("[scheduler] host taking over routine %s (higher-priority peers unreachable for %s)", sched.EffectiveID(), minUnreachable.Round(time.Second))
 	return true
 }
@@ -1352,64 +1486,142 @@ func (s *Scheduler) waitStandbyGrace(ctx context.Context, d time.Duration) bool 
 	}
 }
 func probeHealthz(ctx context.Context, peerURL string) bool {
-	return probeHealthzWithMesh(ctx, peerURL, nil, nil)
+	return probeHealthzWithMeshStatus(ctx, peerURL, nil, nil).status == probeOK
 }
 func probeHealthzWithDialer(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error)) bool {
-	return probeHealthzWithMesh(ctx, peerURL, tsDial, nil)
+	return probeHealthzWithMeshStatus(ctx, peerURL, tsDial, nil).status == probeOK
 }
 func probeHealthzWithMesh(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error), meshNode *mesh.Node) bool {
-	peerURL = strings.TrimSpace(peerURL)
-	if peerURL == "" {
-		return false
-	}
-	cleanLink, _ := tunnel.ExtractTokenFromLink(peerURL)
-	cleanLink = strings.TrimSpace(cleanLink)
-	lower, cli, healthURL := strings.ToLower(cleanLink), &http.Client{Timeout: 3 * time.Second}, strings.TrimRight(cleanLink, "/")+"/healthz"
-	switch {
-	case tunnel.IsMeshURL(cleanLink):
+	return probeHealthzWithMeshStatus(ctx, peerURL, tsDial, meshNode).status == probeOK
+}
+func checkTransportAlive(ctx context.Context, target parsedPeerTarget, tsDial func(context.Context, string) (net.Conn, error), meshNode *mesh.Node) bool {
+	dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	switch target.scheme {
+	case "http", "https":
+		var d net.Dialer
+		conn, err := d.DialContext(dctx, "tcp", target.addr)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	case "tailscale":
+		var conn net.Conn
+		var err error
+		if tsDial != nil {
+			conn, err = tsDial(dctx, target.addr)
+		} else {
+			var d net.Dialer
+			conn, err = d.DialContext(dctx, "tcp", target.addr)
+		}
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	case "mesh":
 		if meshNode == nil {
 			return false
 		}
-		mtr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Node: meshNode, OwnsNode: false, StreamKind: mesh.StreamHTTP})
+		pid, _, err := tunnel.ParseMeshLink(target.cleanLink)
+		if err != nil || pid == nil || pid.IsZero() {
+			return false
+		}
+		for _, connected := range meshNode.ConnectedPeers() {
+			if connected == *pid {
+				return true
+			}
+		}
+		return false
+	case "tailcat":
+		dial, closeClient, err := tunnel.Connect(dctx, target.cleanLink)
 		if err != nil {
 			return false
 		}
-		defer func() { _ = mtr.Close() }()
-		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return mtr.Dial(dctx, cleanLink) }}
-		defer tr.CloseIdleConnections()
-		cli, healthURL = &http.Client{Timeout: 5 * time.Second, Transport: tr}, "http://mesh.local/healthz"
-	case strings.HasPrefix(lower, "tailcat://"):
-		dial, closeClient, err := tunnel.Connect(ctx, cleanLink)
+		defer func() { _ = closeClient() }()
+		conn, err := dial(dctx)
 		if err != nil {
 			return false
+		}
+		_ = conn.Close()
+		return true
+	default:
+		return false
+	}
+}
+func probeHealthzWithMeshStatus(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error), meshNode *mesh.Node) probeResult {
+	target, err := classifyPeerTarget(peerURL)
+	if err != nil {
+		return probeResult{status: probeConfigError, detail: fmt.Sprintf("config_error: %s", err.Error())}
+	}
+	cli, healthURL := &http.Client{Timeout: 3 * time.Second}, strings.TrimRight(target.cleanLink, "/")+"/healthz"
+	switch target.scheme {
+	case "mesh":
+		if meshNode == nil {
+			return probeResult{status: probeConfigError, detail: fmt.Sprintf("config_error: local node lacks mesh runtime to probe %q", target.cleanLink)}
+		}
+		mtr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Node: meshNode, OwnsNode: false, StreamKind: mesh.StreamHTTP})
+		if err != nil {
+			return probeResult{status: probeConfigError, detail: fmt.Sprintf("config_error: mesh transport init failed for %q: %v", target.cleanLink, err)}
+		}
+		defer func() { _ = mtr.Close() }()
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return mtr.Dial(dctx, target.cleanLink) }}
+		defer tr.CloseIdleConnections()
+		cli, healthURL = &http.Client{Timeout: 5 * time.Second, Transport: tr}, "http://mesh.local/healthz"
+	case "tailcat":
+		dial, closeClient, err := tunnel.Connect(ctx, target.cleanLink)
+		if err != nil {
+			return probeResult{status: probeUnreachable}
 		}
 		defer func() { _ = closeClient() }()
 		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }}
 		defer tr.CloseIdleConnections()
 		cli, healthURL = &http.Client{Timeout: 3 * time.Second, Transport: tr}, "http://tailcat.local/healthz"
-	case strings.HasPrefix(lower, "tailscale://"):
-		addr, err := tunnel.ParseTailscaleLink(cleanLink)
-		if err != nil {
-			return false
-		}
+	case "tailscale":
 		tr := &http.Transport{}
 		if tsDial != nil {
-			targetAddr := addr
+			targetAddr := target.addr
 			tr.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) { return tsDial(dctx, targetAddr) }
 		}
 		defer tr.CloseIdleConnections()
-		cli, healthURL = &http.Client{Timeout: 3 * time.Second, Transport: tr}, "http://"+addr+"/healthz"
+		cli, healthURL = &http.Client{Timeout: 3 * time.Second, Transport: tr}, "http://"+target.addr+"/healthz"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
 	if err != nil {
-		return false
+		return probeResult{status: probeConfigError, detail: fmt.Sprintf("config_error: failed to build probe request for %q: %v", target.cleanLink, err)}
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return false
+		if checkTransportAlive(ctx, target, tsDial, meshNode) {
+			return probeResult{status: probeMismatch, detail: fmt.Sprintf("handshake_mismatch: higher-priority peer %q transport alive but health probe failed: %v", target.cleanLink, err)}
+		}
+		return probeResult{status: probeUnreachable}
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if protoHdr := strings.TrimSpace(resp.Header.Get(protocol.HeaderProtocol)); protoHdr != "" {
+		if remoteProto, perr := strconv.Atoi(protoHdr); perr == nil && remoteProto > protocol.CurrentProtocol {
+			return probeResult{status: probeMismatch, detail: fmt.Sprintf("upgrade_required: higher-priority peer %q advertises protocol %d > %d", target.cleanLink, remoteProto, protocol.CurrentProtocol)}
+		}
+	}
+	if verHdr := strings.TrimSpace(resp.Header.Get(protocol.HeaderVersion)); verHdr != "" && protocol.IsVersionNewer(verHdr, protocol.AppVersion) {
+		return probeResult{status: probeMismatch, detail: fmt.Sprintf("upgrade_required: higher-priority peer %q advertises version %s > %s", target.cleanLink, verHdr, protocol.AppVersion)}
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return probeResult{status: probeOK}
+	case http.StatusUpgradeRequired:
+		return probeResult{status: probeMismatch, detail: fmt.Sprintf("upgrade_required: higher-priority peer %q returned HTTP 426", target.cleanLink)}
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed:
+		return probeResult{status: probeMismatch, detail: fmt.Sprintf("handshake_mismatch: higher-priority peer %q transport alive but returned HTTP %d", target.cleanLink, resp.StatusCode)}
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return probeResult{status: probeUnreachable}
+	default:
+		if checkTransportAlive(ctx, target, tsDial, meshNode) {
+			return probeResult{status: probeMismatch, detail: fmt.Sprintf("handshake_mismatch: higher-priority peer %q transport alive but returned HTTP %d", target.cleanLink, resp.StatusCode)}
+		}
+		return probeResult{status: probeUnreachable}
+	}
 }
 func isSilentOutput(text string) bool {
 	trimmed := strings.TrimSpace(text)

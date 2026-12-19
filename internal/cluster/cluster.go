@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bot-hub/internal/protocol"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -210,6 +211,8 @@ type PeerObservation struct {
 	ActiveHostID        string          `json:"activeHostId,omitempty"`
 	ActiveHostOnline    bool            `json:"activeHostOnline,omitempty"`
 	Version             string          `json:"version,omitempty"`
+	ProtocolVersion     int             `json:"protocolVersion,omitempty"`
+	MinSupportedVersion string          `json:"minSupportedVersion,omitempty"`
 	Commit              string          `json:"commit,omitempty"`
 	OS                  string          `json:"os,omitempty"`
 	Arch                string          `json:"arch,omitempty"`
@@ -270,6 +273,28 @@ func lookupPeerPriorityLinear(selfHostID string, selfPriority int, peers []PeerO
 	return 0, false
 }
 
+func peerRequiresLocalUpgrade(p *PeerObservation) bool {
+	if p == nil {
+		return false
+	}
+	if p.Incompatible && p.CompatReason == protocol.ErrCodeLocalVersionTooOld {
+		return true
+	}
+	if p.ProtocolVersion > protocol.CurrentProtocol {
+		return true
+	}
+	if strings.TrimSpace(p.MinSupportedVersion) != "" && protocol.IsVersionNewer(p.MinSupportedVersion, protocol.AppVersion) {
+		return true
+	}
+	if strings.TrimSpace(p.MinPeerVersion) != "" && protocol.IsVersionNewer(p.MinPeerVersion, protocol.AppVersion) {
+		return true
+	}
+	if strings.TrimSpace(p.Version) != "" && protocol.IsVersionNewer(p.Version, protocol.AppVersion) {
+		return true
+	}
+	return false
+}
+
 func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
 	if len(peers) == 0 {
 		return OwnershipDecision{State: RoleStandalone, ActiveHostID: selfHostID, Reason: "single_host"}
@@ -281,13 +306,21 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 		prioByHost[selfHostID] = selfPriority
 	}
 	anyPeerReachable, bestHigherOnline, bestHigherPrio := false, "", 0
+	bestUpgradePeer, bestUpgradePrio := "", 0
 	for i := range peers {
 		p := &peers[i]
 		if prioByHost != nil {
 			prioByHost[p.HostID] = p.Priority
 		}
 		if p.Online {
-			if anyPeerReachable = true; p.Incompatible && p.CompatReason == "peer_version_too_old" {
+			anyPeerReachable = true
+			if higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) && peerRequiresLocalUpgrade(p) {
+				if bestUpgradePeer == "" || higherPriorityThan(p.Priority, p.HostID, bestUpgradePrio, bestUpgradePeer) {
+					bestUpgradePrio, bestUpgradePeer = p.Priority, p.HostID
+				}
+				continue
+			}
+			if p.Incompatible && p.CompatReason == "peer_version_too_old" {
 				continue
 			}
 			if higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) {
@@ -296,6 +329,9 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 				}
 			}
 		}
+	}
+	if bestUpgradePeer != "" {
+		return OwnershipDecision{State: RoleStandby, ActiveHostID: bestUpgradePeer, Reason: "upgrade_required_newer_higher_priority_peer"}
 	}
 	if !anyPeerReachable {
 		return OwnershipDecision{State: RoleOfflineLocal, ActiveHostID: selfHostID, Reason: "all_peers_unreachable"}

@@ -697,11 +697,13 @@ func (w SyncWebDAVConfig) EffectivePrefix() string {
 func (w SyncWebDAVConfig) IsReadOnly() bool { return w.ReadOnly == nil || *w.ReadOnly }
 
 type SyncPeerConfig struct {
-	ID       string `json:"id,omitempty"`
-	Label    string `json:"label,omitempty"`
-	URL      string `json:"url"`
-	Token    string `json:"token,omitempty"`
-	Priority int    `json:"priority,omitempty"`
+	ID                  string `json:"id,omitempty"`
+	Label               string `json:"label,omitempty"`
+	URL                 string `json:"url"`
+	Token               string `json:"token,omitempty"`
+	Priority            int    `json:"priority,omitempty"`
+	ProtocolVersion     int    `json:"protocolVersion,omitempty"`
+	MinSupportedVersion string `json:"minSupportedVersion,omitempty"`
 }
 type SyncConfig struct {
 	Role               string            `json:"role,omitempty"`
