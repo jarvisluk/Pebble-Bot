@@ -67,10 +67,10 @@ func resolveToolset(explicit string) string {
 	return ToolsetCore
 }
 func CoreToolNames() []string {
-	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "search_history", "recall_session", "compact_context", "expand_compact", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "list_vault_items", "wakeup_schedule", "wakeup_list", "wakeup_cancel"}
+	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "search_history", "recall_session", "compact_context", "expand_compact", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "list_vault_items", "wakeup_schedule", "wakeup_list", "wakeup_cancel", "doc_search", "discover_tools", "call_tool"}
 }
 func FullToolNames() []string {
-	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "forget_memory", "search_history", "recall_session", "compact_context", "context_status", "expand_compact", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "node_exec", "node_file", "task_spawn", "task_status", "task_read", "task_send", "task_cancel", "task_diff", "task_land", "task_rollback", "task_update", "ripple_start", "ripple_status", "ripple_add", "ripple_post", "ripple_read", "ripple_model", "ripple_land", "ripple_retire", "ripple_close", "list_vault_items", "use_vault_item", "wakeup_schedule", "wakeup_list", "wakeup_cancel", "workload_list", "workload_claim", "workload_heartbeat", "workload_release"}
+	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "forget_memory", "search_history", "recall_session", "compact_context", "context_status", "expand_compact", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "node_exec", "node_file", "task_spawn", "task_status", "task_read", "task_send", "task_cancel", "task_diff", "task_land", "task_rollback", "task_update", "ripple_start", "ripple_status", "ripple_add", "ripple_post", "ripple_read", "ripple_model", "ripple_land", "ripple_retire", "ripple_close", "list_vault_items", "use_vault_item", "wakeup_schedule", "wakeup_list", "wakeup_cancel", "workload_list", "workload_claim", "workload_heartbeat", "workload_release", "doc_search", "discover_tools", "call_tool"}
 }
 func ComputerUseToolNames() []string {
 	return []string{"node_exec", "node_file", "request_takeover", "request_secret", "send_card"}
@@ -927,7 +927,9 @@ func toolDefinitions() []map[string]any {
 	defs = append(defs, wakeupToolDefinitions()...)
 	defs = append(defs, workloadToolDefinitions()...)
 	defs = append(defs, vaultToolDefinitions()...)
-	return append(defs, attachmentToolDefinitions()...)
+	defs = append(defs, attachmentToolDefinitions()...)
+	defs = append(defs, docSearchToolDefinitions()...)
+	return append(defs, proxyToolDefinitions()...)
 }
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool) {
 	if s.toolHandler != nil {
@@ -963,6 +965,12 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		return text, isErr
 	}
 	if text, isErr, handled := s.callAttachmentTool(ctx, name, rawArgs); handled {
+		return text, isErr
+	}
+	if text, isErr, handled := s.callDocSearchTool(name, rawArgs); handled {
+		return text, isErr
+	}
+	if text, isErr, handled := s.callProxyTool(ctx, name, rawArgs); handled {
 		return text, isErr
 	}
 	switch name {
