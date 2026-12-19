@@ -451,6 +451,53 @@ func (s *HTTPServer) fetchPeerModels(ctx context.Context, peerID, kind string) (
 	zzIf(resp.Models == nil, func() { resp.Models = []string{} })
 	return resp.Models, resp.ModelNames, nil
 }
+const eligiblePeerModelsWaveTimeout = 2500 * time.Millisecond
+
+type peerModelsRaceResult struct {
+	models []string
+	names  map[string]string
+	ok     bool
+}
+
+func (s *HTTPServer) racePeerModels(ctx context.Context, candidates []string, kind string, waveTimeout time.Duration) ([]string, map[string]string, bool) {
+	if len(candidates) == 0 || ctx.Err() != nil {
+		return nil, nil, false
+	}
+	if len(candidates) == 1 {
+		pctx, cancel := context.WithTimeout(ctx, waveTimeout)
+		models, names, err := s.fetchPeerModels(pctx, candidates[0], kind)
+		cancel()
+		if err == nil && len(models) > 0 {
+			return models, names, true
+		}
+		return nil, nil, false
+	}
+	raceCtx, raceCancel := context.WithTimeout(ctx, waveTimeout)
+	defer raceCancel()
+	resCh := make(chan peerModelsRaceResult, len(candidates))
+	for _, pid := range candidates {
+		go func(peerID string) {
+			models, names, err := s.fetchPeerModels(raceCtx, peerID, kind)
+			resCh <- peerModelsRaceResult{
+				models: models,
+				names:  names,
+				ok:     err == nil && len(models) > 0,
+			}
+		}(pid)
+	}
+	for i := 0; i < len(candidates); i++ {
+		select {
+		case res := <-resCh:
+			if res.ok {
+				return res.models, res.names, true
+			}
+		case <-raceCtx.Done():
+			return nil, nil, false
+		}
+	}
+	return nil, nil, false
+}
+
 func (s *HTTPServer) fetchModelsFromEligiblePeer(ctx context.Context, kind string) ([]string, map[string]string, bool) {
 	peers, capsByPeerID := s.currentMeshPeersSnapshotWithCaps(ctx)
 	var readyCandidates, installedCandidates []string
@@ -478,14 +525,11 @@ func (s *HTTPServer) fetchModelsFromEligiblePeer(ctx context.Context, kind strin
 			}
 		}
 	}
-	candidates := append(readyCandidates, installedCandidates...)
-	for _, pid := range candidates {
-		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		models, names, err := s.fetchPeerModels(pctx, pid, kind)
-		cancel()
-		if err == nil && len(models) > 0 {
-			return models, names, true
-		}
+	if models, names, ok := s.racePeerModels(ctx, readyCandidates, kind, eligiblePeerModelsWaveTimeout); ok {
+		return models, names, true
+	}
+	if models, names, ok := s.racePeerModels(ctx, installedCandidates, kind, eligiblePeerModelsWaveTimeout); ok {
+		return models, names, true
 	}
 	return nil, nil, false
 }

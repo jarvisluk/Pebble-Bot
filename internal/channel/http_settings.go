@@ -95,9 +95,158 @@ func (s *HTTPServer) handleDesktopReset(w http.ResponseWriter, r *http.Request) 
 }
 const (
 	settingsTopoFreshTTL       = 10 * time.Second
-	settingsTopoStaleTTL       = 60 * time.Second
+	settingsTopoStaleTTL       = 10 * time.Minute
 	settingsTopoRefreshTimeout = 15 * time.Second
+
+	modelsCacheFreshTTL       = 120 * time.Second
+	modelsCacheStaleTTL       = 10 * time.Minute
+	modelsCacheRefreshTimeout = 15 * time.Second
 )
+
+type modelsCacheKey struct {
+	peerID        string
+	kind          string
+	peerForwarded bool
+}
+
+type modelsCacheValue struct {
+	models []string
+	names  map[string]string
+}
+
+type modelsCacheEntry struct {
+	val      modelsCacheValue
+	cachedAt time.Time
+}
+
+type modelsCacheState struct {
+	mu         sync.Mutex
+	gen        uint64
+	entries    map[modelsCacheKey]modelsCacheEntry
+	refreshing map[modelsCacheKey]bool
+	sf         singleflightGroup[modelsCacheKey, modelsCacheValue]
+}
+
+func cloneModelsCacheValue(v modelsCacheValue) modelsCacheValue {
+	var models []string
+	if v.models != nil {
+		models = make([]string, len(v.models))
+		copy(models, v.models)
+	}
+	var names map[string]string
+	if len(v.names) > 0 {
+		names = make(map[string]string, len(v.names))
+		for k, val := range v.names {
+			names[k] = val
+		}
+	}
+	return modelsCacheValue{models: models, names: names}
+}
+
+func (s *HTTPServer) invalidateModelsCache() {
+	if s == nil {
+		return
+	}
+	s.modelsCache.mu.Lock()
+	s.modelsCache.gen++
+	s.modelsCache.entries = nil
+	s.modelsCache.refreshing = nil
+	s.modelsCache.mu.Unlock()
+}
+
+func (s *HTTPServer) storeModelsCache(key modelsCacheKey, gen uint64, val modelsCacheValue) {
+	s.modelsCache.mu.Lock()
+	if s.modelsCache.gen == gen {
+		if s.modelsCache.entries == nil {
+			s.modelsCache.entries = make(map[modelsCacheKey]modelsCacheEntry)
+		}
+		s.modelsCache.entries[key] = modelsCacheEntry{
+			val:      cloneModelsCacheValue(val),
+			cachedAt: time.Now(),
+		}
+	}
+	s.modelsCache.mu.Unlock()
+}
+
+func (s *HTTPServer) loadModelsCached(ctx context.Context, key modelsCacheKey, fresh bool, cacheEmpty bool, fetchFn func(context.Context) (modelsCacheValue, error)) (modelsCacheValue, error) {
+	if fresh {
+		s.modelsCache.mu.Lock()
+		gen := s.modelsCache.gen
+		s.modelsCache.mu.Unlock()
+		val, err := fetchFn(ctx)
+		if err == nil && (cacheEmpty || len(val.models) > 0) {
+			s.storeModelsCache(key, gen, val)
+		}
+		return cloneModelsCacheValue(val), err
+	}
+
+	now := time.Now()
+	s.modelsCache.mu.Lock()
+	if entry, ok := s.modelsCache.entries[key]; ok && !entry.cachedAt.IsZero() && now.Sub(entry.cachedAt) < modelsCacheStaleTTL {
+		val := cloneModelsCacheValue(entry.val)
+		if now.Sub(entry.cachedAt) >= modelsCacheFreshTTL && !s.modelsCache.refreshing[key] {
+			if s.modelsCache.refreshing == nil {
+				s.modelsCache.refreshing = make(map[modelsCacheKey]bool)
+			}
+			s.modelsCache.refreshing[key] = true
+			gen := s.modelsCache.gen
+			s.modelsCache.mu.Unlock()
+			go func() {
+				bgCtx, bgCancel := context.WithTimeout(s.serverBaseContext(), modelsCacheRefreshTimeout)
+				defer bgCancel()
+				defer func() {
+					s.modelsCache.mu.Lock()
+					delete(s.modelsCache.refreshing, key)
+					s.modelsCache.mu.Unlock()
+				}()
+				freshVal, err := fetchFn(bgCtx)
+				if err == nil && (cacheEmpty || len(freshVal.models) > 0) {
+					s.storeModelsCache(key, gen, freshVal)
+				}
+			}()
+			return val, nil
+		}
+		s.modelsCache.mu.Unlock()
+		return val, nil
+	}
+	gen := s.modelsCache.gen
+	s.modelsCache.mu.Unlock()
+
+	val, err, _ := s.modelsCache.sf.Do(ctx, key, func() (modelsCacheValue, error) {
+		s.modelsCache.mu.Lock()
+		if entry, ok := s.modelsCache.entries[key]; ok && !entry.cachedAt.IsZero() && time.Since(entry.cachedAt) < modelsCacheStaleTTL {
+			cached := cloneModelsCacheValue(entry.val)
+			s.modelsCache.mu.Unlock()
+			return cached, nil
+		}
+		s.modelsCache.mu.Unlock()
+
+		sfCtx, sfCancel := context.WithTimeout(s.serverBaseContext(), modelsCacheRefreshTimeout)
+		defer sfCancel()
+		fetched, ferr := fetchFn(sfCtx)
+		if ferr == nil && (cacheEmpty || len(fetched.models) > 0) {
+			s.storeModelsCache(key, gen, fetched)
+		}
+		return fetched, ferr
+	})
+	if err != nil {
+		return modelsCacheValue{}, err
+	}
+	return cloneModelsCacheValue(val), nil
+}
+
+// PrewarmSettingsTopo warms the settings topology snapshot asynchronously
+// so the first client GET /api/settings request does not block on probes.
+func (s *HTTPServer) PrewarmSettingsTopo() {
+	if s == nil {
+		return
+	}
+	go func() {
+		bgCtx, bgCancel := context.WithTimeout(s.serverBaseContext(), settingsTopoRefreshTimeout)
+		defer bgCancel()
+		_, _, _ = s.loadSettingsTopoSnapshot(bgCtx, true)
+	}()
+}
 
 func (s *HTTPServer) invalidateSettingsTopoCache() {
 	if s == nil {
@@ -118,6 +267,9 @@ type settingsTopoSnapshot struct {
 }
 
 func (s *HTTPServer) computeSettingsTopo(ctx context.Context) (settingsTopoSnapshot, int64, int64) {
+	if s.settingsTopoComputeOverride != nil {
+		return s.settingsTopoComputeOverride(ctx)
+	}
 	var (
 		snap        settingsTopoSnapshot
 		harnessesMs int64
@@ -221,7 +373,7 @@ func (s *HTTPServer) loadSettingsTopoSnapshot(ctx context.Context, allowCached b
 
 		snap, harnessesMs, peerCapsMs := s.computeSettingsTopo(ctx)
 		s.settingsTopoCacheMu.Lock()
-		if s.settingsTopoGen == gen {
+		if s.settingsTopoGen == gen && ctx.Err() == nil {
 			s.settingsTopoHarnesses = snap.harnesses
 			s.settingsTopoMeshPeers = snap.meshPeers
 			s.settingsTopoLocalCap = snap.localCap
@@ -748,6 +900,9 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if body.DefaultHarness != nil || body.CustomHarnesses != nil || body.Node != nil || body.Intranet != nil {
 		s.invalidateSettingsTopoCache()
 	}
+	if body.DefaultHarness != nil || body.CustomHarnesses != nil || body.DefaultModel != nil || len(body.DefaultModels) > 0 || len(body.DefaultModelsPatch) > 0 {
+		s.invalidateModelsCache()
+	}
 	if body.Desktop != nil {
 		s.invalidatePeerDesktopStateCache("")
 	}
@@ -886,41 +1041,58 @@ func (s *HTTPServer) handleModels(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	kind := strings.TrimSpace(r.URL.Query().Get("harness"))
+	fresh := r.URL.Query().Get("fresh") == "1"
 	peerID, isRemote, ok := s.resolveRemotePeerID(w, r)
 	if !ok {
 		return
 	}
 	if isRemote {
-		models, names, err := s.fetchPeerModels(ctx, peerID, kind)
+		key := modelsCacheKey{peerID: strings.ToLower(strings.TrimSpace(peerID)), kind: kind}
+		val, err := s.loadModelsCached(ctx, key, fresh, true, func(fctx context.Context) (modelsCacheValue, error) {
+			models, names, ferr := s.fetchPeerModels(fctx, peerID, kind)
+			if ferr != nil {
+				return modelsCacheValue{}, ferr
+			}
+			return modelsCacheValue{models: models, names: names}, nil
+		})
 		if err != nil {
 			writePeerProxyError(w, err)
 			return
 		}
-		resp := map[string]any{"models": models}
-		if len(names) > 0 {
-			resp["modelNames"] = names
+		resp := map[string]any{"models": val.models}
+		if len(val.names) > 0 {
+			resp["modelNames"] = val.names
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	models, err := s.hub.Models(ctx, kind)
-	var names map[string]string
-	if err == nil {
-		names = s.hub.ModelDisplayNames(ctx, kind)
-	}
-	if (err != nil || len(models) == 0) && !isPeerForwardedRequest(r) && kind != "" {
-		if peerModels, peerNames, found := s.fetchModelsFromEligiblePeer(ctx, kind); found {
-			models, names, err = peerModels, peerNames, nil
+	peerForwarded := isPeerForwardedRequest(r)
+	key := modelsCacheKey{peerID: "", kind: kind, peerForwarded: peerForwarded}
+	val, err := s.loadModelsCached(ctx, key, fresh, peerForwarded || kind == "", func(fctx context.Context) (modelsCacheValue, error) {
+		models, ferr := s.hub.Models(fctx, kind)
+		var names map[string]string
+		if ferr == nil {
+			names = s.hub.ModelDisplayNames(fctx, kind)
 		}
-	}
+		if (ferr != nil || len(models) == 0) && !peerForwarded && kind != "" {
+			if peerModels, peerNames, found := s.fetchModelsFromEligiblePeer(fctx, kind); found {
+				models, names, ferr = peerModels, peerNames, nil
+			}
+		}
+		if ferr != nil {
+			return modelsCacheValue{}, ferr
+		}
+		zzSet(models == nil, &models, []string{})
+		return modelsCacheValue{models: models, names: names}, nil
+	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	zzSet(models == nil, &models, []string{})
-	resp := map[string]any{"models": models}
-	if len(names) > 0 {
-		resp["modelNames"] = names
+	zzSet(val.models == nil, &val.models, []string{})
+	resp := map[string]any{"models": val.models}
+	if len(val.names) > 0 {
+		resp["modelNames"] = val.names
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

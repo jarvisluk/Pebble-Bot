@@ -118,6 +118,8 @@ type HTTPServer struct {
 	settingsTopoLocalCap                                                                               execplane.PeerCapability
 	settingsTopoCapsByID                                                                               map[string]execplane.PeerCapability
 	settingsTopoExtraCaps                                                                              []execplane.PeerCapability
+	settingsTopoComputeOverride                                                                        func(context.Context) (settingsTopoSnapshot, int64, int64)
+	modelsCache                                                                                        modelsCacheState
 	peerDesktopStateMu                                                                                 sync.Mutex
 	peerDesktopStateCache                                                                              map[string]*peerDesktopStateCacheEntry
 	intranetServicesMu                                                                                 sync.Mutex
