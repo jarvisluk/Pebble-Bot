@@ -89,7 +89,58 @@ function sampleQuotaAnalytics(a: QuotaAnalytics, rawFrac: number): QuotaChartSam
 }
 
 const QUOTA_CACHE_STORAGE_KEY = 'pebble.quotaCache.v1';
+const QUOTA_HIDE_ACCOUNTS_STORAGE_KEY = 'pebble.quotaHideAccounts.v1';
+const QUOTA_MASK_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 let quotaMemoryCache: Record<string, HarnessQuotasResponse> | null = null;
+
+function readHideAccountsPref(): boolean {
+  try {
+    return window.localStorage.getItem(QUOTA_HIDE_ACCOUNTS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeHideAccountsPref(hidden: boolean): void {
+  try {
+    window.localStorage.setItem(QUOTA_HIDE_ACCOUNTS_STORAGE_KEY, hidden ? '1' : '0');
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function randomMaskSalt(): number {
+  try {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    return buf[0] || 1;
+  } catch {
+    return (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+  }
+}
+
+function scrambleQuotaAccount(raw: string, salt: number): string {
+  let state = (salt ^ 0x9e3779b9) >>> 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    state = Math.imul(state ^ raw.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '@' || ch === '.' || /\s/.test(ch)) {
+      out += ch;
+      continue;
+    }
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const lower = ch.toLowerCase();
+    let idx = state % QUOTA_MASK_ALPHABET.length;
+    if (QUOTA_MASK_ALPHABET[idx] === lower) {
+      idx = (idx + 1) % QUOTA_MASK_ALPHABET.length;
+    }
+    out += QUOTA_MASK_ALPHABET[idx];
+  }
+  return out;
+}
 
 function readQuotaCache(): Record<string, HarnessQuotasResponse> {
   if (quotaMemoryCache) return quotaMemoryCache;
@@ -456,6 +507,19 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
   const [refreshing, setRefreshing] = useState(false);
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   const [pinnedBuckets, setPinnedBuckets] = useState<Record<string, boolean>>({});
+  const [hideAccounts, setHideAccounts] = useState<boolean>(() => readHideAccountsPref());
+  const [maskSalt, setMaskSalt] = useState<number>(() => randomMaskSalt());
+
+  const toggleHideAccounts = useCallback(() => {
+    setHideAccounts((prev) => {
+      const next = !prev;
+      if (next) setMaskSalt(randomMaskSalt());
+      writeHideAccountsPref(next);
+      return next;
+    });
+  }, []);
+
+  const renderAccount = useCallback((raw: string) => (hideAccounts ? scrambleQuotaAccount(raw, maskSalt) : raw), [hideAccounts, maskSalt]);
 
   useEffect(() => {
     if (!active) return;
@@ -676,6 +740,28 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
           <div className="quota-toolbar-acts">
             <button
               type="button"
+              className="btn quota-icon-btn"
+              aria-label={t(hideAccounts ? 'quotaShowAccounts' : 'quotaHideAccounts')}
+              aria-pressed={hideAccounts}
+              title={t(hideAccounts ? 'quotaShowAccounts' : 'quotaHideAccounts')}
+              onClick={toggleHideAccounts}
+            >
+              {hideAccounts ? (
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9.88 9.88A3 3 0 0 0 14.12 14.12" />
+                  <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+                  <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+                  <line x1="2" y1="2" x2="22" y2="22" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
               className="btn"
               disabled={loading || refreshing}
               onClick={() => void loadAll(true)}
@@ -730,7 +816,12 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
                 <span className="quota-machine-title">
                   <span className="quota-machine-name">{mv.machine.name}</span>
                   {mv.accounts.length > 0 && (
-                    <span className="quota-machine-accounts">{mv.accounts.join(' · ')}</span>
+                    <span
+                      className={`quota-machine-accounts${hideAccounts ? ' is-masked' : ''}`}
+                      aria-label={hideAccounts ? t('quotaAccountHidden') : undefined}
+                    >
+                      {mv.accounts.map((acct) => renderAccount(acct)).join(' · ')}
+                    </span>
                   )}
                 </span>
                 <span className="quota-machine-statuses">
@@ -769,8 +860,12 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
                             <span className="quota-harness-name">{q.label || q.harnessId}</span>
                             {q.plan && <span className="quota-plan-text">{q.plan}</span>}
                             {accountText && (
-                              <span className="quota-account-text" title={`${t('quotaAccountLabel')}: ${accountText}`}>
-                                {accountText}
+                              <span
+                                className={`quota-account-text${hideAccounts ? ' is-masked' : ''}`}
+                                title={hideAccounts ? t('quotaAccountHidden') : `${t('quotaAccountLabel')}: ${accountText}`}
+                                aria-label={hideAccounts ? t('quotaAccountHidden') : undefined}
+                              >
+                                {renderAccount(accountText)}
                               </span>
                             )}
                           </div>
@@ -889,7 +984,14 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
                           <div key={q.harnessId} className="quota-other-row">
                             <div className="quota-other-main">
                               <span className="quota-harness-name">{q.label || q.harnessId}</span>
-                              {q.account && <span className="quota-account-text">{q.account}</span>}
+                              {q.account && (
+                                <span
+                                  className={`quota-account-text${hideAccounts ? ' is-masked' : ''}`}
+                                  aria-label={hideAccounts ? t('quotaAccountHidden') : undefined}
+                                >
+                                  {renderAccount(q.account)}
+                                </span>
+                              )}
                               {q.status === 'error' && q.error && <span className="quota-other-err">{q.error}</span>}
                             </div>
                             <span className={`quota-status ${meta.tone}`}>

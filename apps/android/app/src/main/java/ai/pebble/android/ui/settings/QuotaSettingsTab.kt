@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -37,6 +38,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -50,6 +53,8 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,7 +66,9 @@ import ai.pebble.android.data.QuotaBucket
 import ai.pebble.android.data.QuotaCreditBalance
 import ai.pebble.android.data.cachedHarnessQuotas
 import ai.pebble.android.data.loadHarnessQuotas
+import ai.pebble.android.data.quotaHideAccounts
 import ai.pebble.android.data.saveCachedHarnessQuotas
+import ai.pebble.android.data.saveQuotaHideAccounts
 import ai.pebble.android.ui.desktop.PebbleMotion
 import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion
 import ai.pebble.android.ui.nav.PebbleRouter
@@ -83,6 +90,31 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.random.Random
+
+private val quotaMaskAlphabet = "abcdefghjkmnpqrstuvwxyz23456789".toCharArray()
+
+private fun scrambleQuotaAccount(raw: String, salt: Long): String {
+    var state = salt xor -7046029254386353131L
+    for (ch in raw) {
+        state = (state xor ch.code.toLong()) * 1099511628211L
+    }
+    val sb = StringBuilder(raw.length)
+    for (ch in raw) {
+        if (ch == '@' || ch == '.' || ch.isWhitespace()) {
+            sb.append(ch)
+            continue
+        }
+        state = state * 6364136223846793005L + 1442695040888963407L
+        val lower = ch.lowercaseChar()
+        var idx = (((state ushr 33) and 0x7FFFFFFFL) % quotaMaskAlphabet.size.toLong()).toInt()
+        if (quotaMaskAlphabet[idx] == lower) {
+            idx = (idx + 1) % quotaMaskAlphabet.size
+        }
+        sb.append(quotaMaskAlphabet[idx])
+    }
+    return sb.toString()
+}
 
 private data class QuotaMachineTarget(
     val peerId: String,
@@ -184,6 +216,8 @@ fun QuotaSettingsTab(
     var byNode by remember { mutableStateOf(store.cachedHarnessQuotas()) }
     var nodeErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var expandedMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var hideAccounts by remember { mutableStateOf(store.quotaHideAccounts()) }
+    var maskSalt by remember { mutableStateOf(Random.nextLong().let { if (it == 0L) 1L else it }) }
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
 
@@ -335,6 +369,22 @@ fun QuotaSettingsTab(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
+                IconButton(
+                    onClick = {
+                        val next = !hideAccounts
+                        if (next) {
+                            maskSalt = Random.nextLong().let { if (it == 0L) 1L else it }
+                        }
+                        hideAccounts = next
+                        store.saveQuotaHideAccounts(next)
+                    },
+                ) {
+                    Icon(
+                        painter = painterResource(if (hideAccounts) PebbleIcons.Visibility else PebbleIcons.VisibilityOff),
+                        contentDescription = store.t(if (hideAccounts) "quotaShowAccounts" else "quotaHideAccounts"),
+                        tint = p.text2,
+                    )
+                }
                 OutlinedButton(
                     enabled = !loading && !refreshing,
                     onClick = { scope.launch { loadAll(fresh = true) } },
@@ -416,13 +466,12 @@ fun QuotaSettingsTab(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (mv.accounts.isNotEmpty()) {
-                                    Text(
-                                        text = mv.accounts.joinToString(" · "),
+                                    QuotaAccountListText(
+                                        accounts = mv.accounts,
+                                        hidden = hideAccounts,
+                                        salt = maskSalt,
+                                        hiddenLabel = store.t("quotaAccountHidden"),
                                         color = p.mute,
-                                        fontSize = PebbleFont.caption,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -501,13 +550,12 @@ fun QuotaSettingsTab(
                                                     }
                                                     val acct = q.account.orEmpty().trim()
                                                     if (acct.isNotEmpty()) {
-                                                        Text(
-                                                            text = acct,
+                                                        QuotaAccountText(
+                                                            raw = acct,
+                                                            hidden = hideAccounts,
+                                                            salt = maskSalt,
+                                                            hiddenLabel = store.t("quotaAccountHidden"),
                                                             color = p.mute,
-                                                            fontSize = PebbleFont.caption,
-                                                            fontFamily = FontFamily.Monospace,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
                                                         )
                                                     }
                                                 }
@@ -592,11 +640,12 @@ fun QuotaSettingsTab(
                                                         )
                                                         val acct = q.account.orEmpty().trim()
                                                         if (acct.isNotEmpty()) {
-                                                            Text(
-                                                                text = acct,
+                                                            QuotaAccountText(
+                                                                raw = acct,
+                                                                hidden = hideAccounts,
+                                                                salt = maskSalt,
+                                                                hiddenLabel = store.t("quotaAccountHidden"),
                                                                 color = p.mute,
-                                                                fontSize = PebbleFont.caption,
-                                                                fontFamily = FontFamily.Monospace,
                                                             )
                                                         }
                                                     }
@@ -616,6 +665,68 @@ fun QuotaSettingsTab(
             }
         }
     }
+}
+
+@Composable
+private fun QuotaAccountListText(
+    accounts: List<String>,
+    hidden: Boolean,
+    salt: Long,
+    hiddenLabel: String,
+    color: Color,
+) {
+    val display = remember(accounts, hidden, salt) {
+        if (hidden) {
+            accounts.joinToString(" · ") { scrambleQuotaAccount(it, salt) }
+        } else {
+            accounts.joinToString(" · ")
+        }
+    }
+    Text(
+        text = display,
+        color = color,
+        fontSize = PebbleFont.caption,
+        fontFamily = FontFamily.Monospace,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = if (hidden) {
+            Modifier
+                .blur(4.5.dp)
+                .alpha(0.78f)
+                .semantics { contentDescription = hiddenLabel }
+        } else {
+            Modifier
+        },
+    )
+}
+
+@Composable
+private fun QuotaAccountText(
+    raw: String,
+    hidden: Boolean,
+    salt: Long,
+    hiddenLabel: String,
+    color: Color,
+) {
+    val display = remember(raw, hidden, salt) {
+        if (hidden) scrambleQuotaAccount(raw, salt) else raw
+    }
+    Text(
+        text = display,
+        color = color,
+        fontSize = PebbleFont.caption,
+        fontFamily = FontFamily.Monospace,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = if (hidden) {
+            Modifier
+                .blur(4.5.dp)
+                .alpha(0.78f)
+                .semantics { contentDescription = hiddenLabel }
+        } else {
+            Modifier
+        },
+    )
 }
 
 @Composable

@@ -334,6 +334,31 @@ private struct PebbleSilhouetteMark: Shape {
     }
 }
 
+private let quotaMaskAlphabet: [Character] = Array("abcdefghjkmnpqrstuvwxyz23456789")
+
+private func scrambleQuotaAccount(_ raw: String, salt: UInt64) -> String {
+    var state = salt ^ 0x9e3779b97f4a7c15
+    for byte in raw.utf8 {
+        state = (state ^ UInt64(byte)) &* 0x100000001b3
+    }
+    var out = ""
+    out.reserveCapacity(raw.count)
+    for ch in raw {
+        if ch == "@" || ch == "." || ch.isWhitespace {
+            out.append(ch)
+            continue
+        }
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        let lower = Character(ch.lowercased())
+        var idx = Int((state >> 33) % UInt64(quotaMaskAlphabet.count))
+        if quotaMaskAlphabet[idx] == lower {
+            idx = (idx + 1) % quotaMaskAlphabet.count
+        }
+        out.append(quotaMaskAlphabet[idx])
+    }
+    return out
+}
+
 struct SettingsQuotaTab: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
@@ -345,6 +370,8 @@ struct SettingsQuotaTab: View {
     @State private var nodeErrors: [String: String] = [:]
     @State private var expandedMap: [String: Bool] = [:]
     @State private var pinnedBuckets: Set<String> = []
+    @AppStorage("pebble.quota.hideAccounts") private var hideAccounts = false
+    @State private var maskSalt: UInt64 = UInt64.random(in: 1...UInt64.max)
     @State private var hydratedCache = false
     @State private var loading = false
     @State private var refreshing = false
@@ -441,16 +468,31 @@ struct SettingsQuotaTab: View {
                             .foregroundStyle(p.mute)
                     }
                     Spacer(minLength: 4)
-                    Button {
-                        Task { await loadAll(fresh: true) }
-                    } label: {
-                        HubLoadingLabel(loading: refreshing) {
-                            Label(hub.t(refreshing ? "quotaRefreshing" : "quotaRefresh"), systemImage: "arrow.clockwise")
+                    HStack(spacing: 6) {
+                        Button {
+                            let next = !hideAccounts
+                            if next {
+                                maskSalt = UInt64.random(in: 1...UInt64.max)
+                            }
+                            hideAccounts = next
+                        } label: {
+                            Image(systemName: hideAccounts ? "eye" : "eye.slash")
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
+                        .help(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
+                        Button {
+                            Task { await loadAll(fresh: true) }
+                        } label: {
+                            HubLoadingLabel(loading: refreshing) {
+                                Label(hub.t(refreshing ? "quotaRefreshing" : "quotaRefresh"), systemImage: "arrow.clockwise")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(loading || refreshing)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(platformControlSize)
-                    .disabled(loading || refreshing)
                 }
             }
         }
@@ -515,10 +557,7 @@ struct SettingsQuotaTab: View {
                                         .foregroundStyle(p.text)
                                         .lineLimit(1)
                                     if !mv.accounts.isEmpty {
-                                        Text(mv.accounts.joined(separator: " · "))
-                                            .font(AppFont.font(.caption, design: .monospaced))
-                                            .foregroundStyle(p.mute)
-                                            .lineLimit(1)
+                                        accountsText(mv.accounts)
                                     }
                                 }
                                 Spacer(minLength: 4)
@@ -537,6 +576,47 @@ struct SettingsQuotaTab: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func accountsText(_ accounts: [String]) -> some View {
+        let display = hideAccounts
+            ? accounts.map { scrambleQuotaAccount($0, salt: maskSalt) }.joined(separator: " · ")
+            : accounts.joined(separator: " · ")
+        let base = Text(display)
+            .font(AppFont.font(.caption, design: .monospaced))
+            .foregroundStyle(p.mute)
+            .lineLimit(1)
+        if hideAccounts {
+            base
+                .blur(radius: 4.5)
+                .opacity(0.78)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(hub.t("quotaAccountHidden"))
+        } else {
+            base
+        }
+    }
+
+    @ViewBuilder
+    private func accountText(_ raw: String, middleTruncate: Bool = false) -> some View {
+        let display = hideAccounts ? scrambleQuotaAccount(raw, salt: maskSalt) : raw
+        let base = Text(display)
+            .font(AppFont.font(.caption, design: .monospaced))
+            .foregroundStyle(p.mute)
+            .lineLimit(1)
+            .truncationMode(middleTruncate ? .middle : .tail)
+        if hideAccounts {
+            base
+                .blur(radius: 4.5)
+                .opacity(0.78)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(hub.t("quotaAccountHidden"))
+        } else {
+            base
         }
     }
 
@@ -585,11 +665,7 @@ struct SettingsQuotaTab: View {
                             .foregroundStyle(p.mute)
                     }
                     if let acct = q.account?.trimmingCharacters(in: .whitespacesAndNewlines), !acct.isEmpty {
-                        Text(acct)
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(p.mute)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        accountText(acct, middleTruncate: true)
                     }
                     Spacer(minLength: 4)
                     semanticStatus(hub.t("quotaStatusReady"), color: p.sageInk)
@@ -651,10 +727,7 @@ struct SettingsQuotaTab: View {
                             .font(AppFont.font(.body, weight: .medium))
                             .foregroundStyle(p.text)
                         if let acct = q.account?.trimmingCharacters(in: .whitespacesAndNewlines), !acct.isEmpty {
-                            Text(acct)
-                                .font(AppFont.font(.caption, design: .monospaced))
-                                .foregroundStyle(p.mute)
-                                .lineLimit(1)
+                            accountText(acct)
                         }
                         Spacer(minLength: 4)
                         semanticStatus(st.label, color: st.color)

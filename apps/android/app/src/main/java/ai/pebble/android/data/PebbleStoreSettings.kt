@@ -160,7 +160,18 @@ internal suspend fun PebbleStore.refreshUpdateStatusImpl() { if (baseURL.isEmpty
 internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (!fromPeer.isNullOrBlank()) body["fromPeer"] = fromPeer; try { updateStatus = api.call<UpdateStatus>("/api/update/apply", method = "POST", body = body) } catch (err: HubException) { if (err.code != "self_update_unsupported" && err.isUnsupportedCapability) { markUnsupported("update.apply"); return }; val cur = updateStatus; if (cur != null) { updateStatus = cur.copy(state = "error", error = err.message, errorCode = err.code.ifBlank { "apply_failed" }) } } catch (_: Throwable) {} }; internal suspend fun PebbleStore.cancelUpdateImpl() { if (baseURL.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/cancel", method = "POST", body = emptyMap<String, Any?>()) } catch (_: Throwable) {} }
 
 private const val QUOTA_CACHE_PREF_KEY = "pebble.quotaCache.v1"
+private const val QUOTA_HIDE_ACCOUNTS_PREF_KEY = "pebble.quotaHideAccounts.v1"
 private var quotaMemoryCache: Map<String, HarnessQuotasResp>? = null
+
+fun PebbleStore.quotaHideAccounts(): Boolean {
+    if (isEphemeralSession) return false
+    return prefs.getBoolean(QUOTA_HIDE_ACCOUNTS_PREF_KEY, false)
+}
+
+fun PebbleStore.saveQuotaHideAccounts(hidden: Boolean) {
+    if (isEphemeralSession) return
+    prefs.edit().putBoolean(QUOTA_HIDE_ACCOUNTS_PREF_KEY, hidden).apply()
+}
 
 fun PebbleStore.cachedHarnessQuotas(): Map<String, HarnessQuotasResp> {
     quotaMemoryCache?.let { return it }
