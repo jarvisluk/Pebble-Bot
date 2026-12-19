@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"bytes"
@@ -11,8 +12,105 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
+
+const secretPeerListTimeout = 2500 * time.Millisecond
+
+func (s *HTTPServer) listLocalSecretsForPrincipal(botID string, p authPrincipal) []hub.PendingSecretRequest {
+	if s.hub == nil {
+		return []hub.PendingSecretRequest{}
+	}
+	items := s.hub.SnapshotActiveLocalSecrets()
+	if len(items) == 0 {
+		return []hub.PendingSecretRequest{}
+	}
+	filtered := make([]hub.PendingSecretRequest, 0, len(items))
+	for _, item := range items {
+		if botID != "" && item.BotID != botID {
+			continue
+		}
+		if p.Kind == principalScoped && s.hub.IsPrivateFor(item.BotID, p.BotID) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
+func (s *HTTPServer) refreshRemoteSecretsFromPeers(ctx context.Context) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	_, peers, peerURL, peerToken := s.hub.ClusterSyncSnapshot()
+	selfHost := strings.TrimSpace(s.hub.HostID())
+	targets := make([]config.SyncPeerConfig, 0, len(peers)+1)
+	for _, p := range peers {
+		u := strings.TrimRight(strings.TrimSpace(p.URL), "/")
+		if u == "" {
+			continue
+		}
+		id := strings.TrimSpace(p.ID)
+		zzIf(id == "", func() { id = strings.TrimSpace(p.Label) })
+		if id == "" {
+			id = u
+		}
+		if selfHost != "" && strings.EqualFold(id, selfHost) {
+			continue
+		}
+		p.ID, p.URL = id, u
+		targets = append(targets, p)
+	}
+	if len(targets) == 0 && strings.TrimSpace(peerURL) != "" {
+		u := strings.TrimRight(strings.TrimSpace(peerURL), "/")
+		targets = append(targets, config.SyncPeerConfig{ID: "peer", Label: "Peer Host", URL: u, Token: peerToken, Priority: 20})
+	}
+	if len(targets) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, peer := range targets {
+		wg.Add(1)
+		go func(peer config.SyncPeerConfig) {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, secretPeerListTimeout)
+			defer cancel()
+			cli, base, tok, cleanup, err := s.dialPeerHTTP(pCtx, peer, secretPeerListTimeout)
+			if err != nil {
+				return
+			}
+			defer cleanup()
+			req, err := http.NewRequestWithContext(pCtx, http.MethodGet, base+"/api/secrets?localOnly=1", nil)
+			if err != nil {
+				return
+			}
+			req.Header.Set(headerPeerForwarded, "1")
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			if v := strings.TrimSpace(protocol.AppVersion); v != "" {
+				req.Header.Set(protocol.HeaderVersion, v)
+			}
+			resp, err := cli.Do(req)
+			if err != nil {
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return
+			}
+			var out struct {
+				Items []hub.PendingSecretRequest `json:"items"`
+			}
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<18)).Decode(&out); err != nil {
+				return
+			}
+			s.hub.ApplyRemoteSecrets(peer.ID, out.Items)
+		}(peer)
+	}
+	wg.Wait()
+}
 
 func (s *HTTPServer) listSecretsForPrincipal(botID string, p authPrincipal) []hub.PendingSecretRequest {
 	if s.hub == nil {
@@ -39,6 +137,12 @@ func (s *HTTPServer) handleSecretsList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot secret requests are private"})
 		return
 	}
+	localOnly := queryParamFast(r.URL.RawQuery, "localOnly") == "1" || r.Header.Get(headerPeerForwarded) != ""
+	if localOnly {
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.listLocalSecretsForPrincipal(botID, p)})
+		return
+	}
+	s.refreshRemoteSecretsFromPeers(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"items": s.listSecretsForPrincipal(botID, p)})
 }
 func (s *HTTPServer) handleBotSecretRequest(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +218,17 @@ func (s *HTTPServer) handleSecretRespond(w http.ResponseWriter, r *http.Request)
 	items, err := s.hub.RespondSecret(r.Context(), id, body)
 	if err != nil {
 		if errors.Is(err, hub.ErrSecretNotFound) && r.Header.Get(headerPeerForwarded) == "" {
-			if originHost, ok := s.hub.LookupRemoteSecretOrigin(id); ok {
+			originHost, ok := s.hub.LookupRemoteSecretOrigin(id)
+			if !ok {
+				if hint := strings.TrimSpace(body.OriginHost); hint != "" && !strings.EqualFold(hint, strings.TrimSpace(s.hub.HostID())) {
+					originHost, ok = hint, true
+				}
+			}
+			if !ok {
+				s.refreshRemoteSecretsFromPeers(r.Context())
+				originHost, ok = s.hub.LookupRemoteSecretOrigin(id)
+			}
+			if ok {
 				s.forwardSecretRespondToPeer(w, r, originHost, id, rawBody)
 				return
 			}

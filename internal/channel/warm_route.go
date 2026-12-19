@@ -212,22 +212,39 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Request, botID string, req messageReq) bool {
-	if s == nil || s.hub == nil || isPeerForwardedRequest(r) || !shouldRouteBotMessageToWarmHost(req) {
+	if s == nil || s.hub == nil {
+		return false
+	}
+	if isPeerForwardedRequest(r) {
+		log.Printf("[warm-route] local exec bot=%s (reason=peer_forwarded)", botID)
+		return false
+	}
+	if !shouldRouteBotMessageToWarmHost(req) {
 		return false
 	}
 	route := s.hub.ResolveExecutionRoute(botID, hub.ExecutionRouteOptions{
 		TargetHostOverride: req.TargetHostID,
 		IsHostOffline:      s.isPeerKnownOffline,
 	})
-	candidates := make([]string, 0, 1+len(route.FallbackHostIDs))
+	candidates := make([]string, 0, 2+len(route.FallbackHostIDs))
+	stickyOfflineProbe := false
+	// Avoid silently breaking session stickiness on a stale fleetPeerObs offline flap:
+	// attempt a quick liveness probe/dial to the sticky host inside its TTL first.
+	if route.Reason == "sticky_offline_priority" && strings.TrimSpace(route.StickyHostID) != "" &&
+		!strings.EqualFold(strings.TrimSpace(route.StickyHostID), strings.TrimSpace(s.hub.HostID())) {
+		candidates = append(candidates, strings.TrimSpace(route.StickyHostID))
+		stickyOfflineProbe = true
+	}
 	if route.TargetHostID != "" {
 		candidates = append(candidates, route.TargetHostID)
 	}
 	candidates = append(candidates, route.FallbackHostIDs...)
 	if len(candidates) == 0 {
+		log.Printf("[warm-route] local exec bot=%s (reason=no_candidates routeReason=%s stickyHost=%s idle=%ds stickyTtl=%ds)", botID, route.Reason, route.StickyHostID, route.IdleSec, route.StickyTTLSec)
 		return false
 	}
 	seen := make(map[string]bool, len(candidates))
+	missedPeers := 0
 	for i, hostID := range candidates {
 		key := strings.ToLower(strings.TrimSpace(hostID))
 		if key == "" || seen[key] {
@@ -236,16 +253,21 @@ func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Req
 		seen[key] = true
 		peer, ok := s.findPeerHost(hostID)
 		if !ok {
+			missedPeers++
+			log.Printf("[warm-route] findPeerHost_miss bot=%s target=%s routeReason=%s stickyHost=%s", botID, hostID, route.Reason, route.StickyHostID)
 			continue
 		}
 		reason := route.Reason
-		if i > 0 {
+		if stickyOfflineProbe && i == 0 {
+			reason = "sticky_offline_probe"
+		} else if i > 0 {
 			reason = "device_order_fallback"
 		}
 		if s.forwardBotMessageToPeer(w, r, botID, req, peer, route, reason) {
 			return true
 		}
 	}
+	log.Printf("[warm-route] local exec bot=%s (reason=all_candidates_failed routeReason=%s stickyHost=%s candidates=%d missedPeers=%d idle=%ds stickyTtl=%ds)", botID, route.Reason, route.StickyHostID, len(candidates), missedPeers, route.IdleSec, route.StickyTTLSec)
 	return false
 }
 

@@ -236,3 +236,47 @@ func TestStickyBotHostRoutingAndPriorityFallback(t *testing.T) {
 		t.Fatalf("expected sticky_expired_priority -> predator-a0c1 after 3h idle, got %+v", expired)
 	}
 }
+
+func TestStickyHostFromSessionOwnerAndRemoteBinding(t *testing.T) {
+	t.Parallel()
+
+	baseNow := time.Date(2026, 12, 19, 16, 31, 35, 0, time.UTC)
+	h, store := setupWarmRouteHub(t, "luks-macbook-pro-local-4693", "agy", "gemini-helium-high")
+	h.setNowFunc(func() time.Time { return baseNow })
+
+	if _, err := store.ImportSessions([]state.SyncSessionRow{{
+		ID:           "ses_sticky_owner_1",
+		BotID:        "pebble",
+		Status:       "active",
+		Harness:      "agy",
+		Model:        "gemini-helium-high",
+		OwnerHost:    "predator-a0c1",
+		TurnCount:    1,
+		CreatedAt:    baseNow.Add(-10 * time.Minute).Format(state.FixedWidthUTCFormat),
+		LastActiveAt: baseNow.Add(-5 * time.Minute).Format(state.FixedWidthUTCFormat),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	route := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{})
+	if route.TargetHostID != "predator-a0c1" || route.StickyHostID != "predator-a0c1" {
+		t.Fatalf("expected sticky route to session owner_host predator-a0c1, got %+v", route)
+	}
+
+	// Newer remote harness_binding.host_id overrides older session.OwnerHost inside sticky TTL.
+	if err := store.UpsertHarnessBinding(state.HarnessBinding{
+		OwnerKind:        state.HarnessBindingOwnerSession,
+		OwnerID:          "ses_sticky_owner_1",
+		Harness:          "agy",
+		HostID:           "junrongs-mac-mini-local-5c08",
+		RuntimeSessionID: "rt-remote-new",
+		LastCacheTouchAt: baseNow.Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat),
+		UpdatedAt:        baseNow.Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bindingRoute := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{})
+	if bindingRoute.TargetHostID != "junrongs-mac-mini-local-5c08" || bindingRoute.StickyHostID != "junrongs-mac-mini-local-5c08" {
+		t.Fatalf("expected sticky route to newer remote harness_binding host junrongs-mac-mini-local-5c08, got %+v", bindingRoute)
+	}
+}

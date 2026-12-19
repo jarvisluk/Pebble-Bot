@@ -712,6 +712,7 @@ func pendingSecretListsEquivalent(a, b []PendingSecretRequest) bool {
 			a[i].BotID != b[i].BotID ||
 			a[i].Label != b[i].Label ||
 			a[i].ExpiresAt != b[i].ExpiresAt ||
+			a[i].OriginHost != b[i].OriginHost ||
 			len(a[i].ProviderMatches) != len(b[i].ProviderMatches) {
 			return false
 		}
@@ -731,6 +732,9 @@ func (h *Hub) ApplyRemoteSecrets(originHost string, items []PendingSecretRequest
 	for _, it := range items {
 		if strings.TrimSpace(it.ID) == "" || strings.TrimSpace(it.BotID) == "" {
 			continue
+		}
+		if strings.TrimSpace(it.OriginHost) == "" {
+			it.OriginHost = origin
 		}
 		clean = append(clean, it)
 	}
@@ -786,6 +790,9 @@ func (h *Hub) LookupRemoteSecretOrigin(secretID string) (string, bool) {
 		}
 		for _, it := range entry.items {
 			if it.ID == secretID {
+				if oh := strings.TrimSpace(it.OriginHost); oh != "" {
+					return oh, true
+				}
 				return origin, true
 			}
 		}

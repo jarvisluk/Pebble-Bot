@@ -223,10 +223,42 @@ func (h *Hub) BotExecutionHostSnapshot(botID string) (state.BotHostAffinity, boo
 
 	if bot, exists := h.GetBot(botID); exists && hasSess && sess.ID != "" {
 		selfHost := strings.TrimSpace(h.HostID())
+		if ownerHost := strings.TrimSpace(sess.OwnerHost); ownerHost != "" {
+			ownerTouch := state.NormalizeTimestampUTC(sess.LastActiveAt)
+			if ownerTouch == "" {
+				ownerTouch = state.NormalizeTimestampUTC(sess.CreatedAt)
+			}
+			if ownerTouch != "" && (!found || ownerTouch > best.UpdatedAt) {
+				best = state.BotHostAffinity{
+					BotID:     botID,
+					HostID:    ownerHost,
+					LastRunAt: ownerTouch,
+					Source:    state.BotHostAffinitySourceTurn,
+					UpdatedAt: ownerTouch,
+				}
+				found = true
+			}
+		}
 		localTouch := ""
 		if bot.Harness != "" {
 			if binding, hasBinding, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness); err == nil && hasBinding {
 				bHost := strings.TrimSpace(binding.HostID)
+				if bHost != "" {
+					bTouch := state.NormalizeTimestampUTC(binding.LastCacheTouchAt)
+					if bTouch == "" {
+						bTouch = state.NormalizeTimestampUTC(binding.UpdatedAt)
+					}
+					if bTouch != "" && (!found || bTouch > best.UpdatedAt) {
+						best = state.BotHostAffinity{
+							BotID:     botID,
+							HostID:    bHost,
+							LastRunAt: bTouch,
+							Source:    state.BotHostAffinitySourceTurn,
+							UpdatedAt: bTouch,
+						}
+						found = true
+					}
+				}
 				if (bHost == "" || selfHost == "" || strings.EqualFold(bHost, selfHost)) &&
 					strings.TrimSpace(binding.RuntimeSessionID) != "" && strings.TrimSpace(binding.LastCacheTouchAt) != "" {
 					localTouch = state.NormalizeTimestampUTC(binding.LastCacheTouchAt)
@@ -416,7 +448,9 @@ func (h *Hub) ResolveExecutionRoute(botID string, opts ExecutionRouteOptions) Wa
 	}
 
 	if opts.IsHostOffline != nil && opts.IsHostOffline(lastHost) {
-		return allocateByPriority("sticky_offline_priority", lastHost, idleSec)
+		r := allocateByPriority("sticky_offline_priority", lastHost, idleSec)
+		r.StickyHostID = lastHost
+		return r
 	}
 
 	warmTTLSec := 0
