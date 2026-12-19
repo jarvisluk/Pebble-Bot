@@ -70,7 +70,7 @@ func TestV2ControlHelloImmediatelyReportsPermissionDenied(t *testing.T) {
 		t.Fatalf("expected ping/pong to not block on clipboard seed (<120ms), took %v", elapsed)
 	}
 	var pong V2PongMsg
-	if err := json.Unmarshal(pongRaw, &pong); err != nil || pong.Type != "pong" || pong.TS != 12345 {
+	if err := json.Unmarshal(pongRaw, &pong); err != nil || pong.Type != "pong" || pong.TS < pingStart.UnixMilli()-1000 || pong.TS > time.Now().UnixMilli()+1000 {
 		t.Fatalf("unexpected pong: %s (err=%v)", string(pongRaw), err)
 	}
 }

@@ -190,11 +190,12 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 			t.Fatalf("%s unexpected delta header: %+v (idrSeq=%d)", name, h, idrHdr2.Seq)
 		}
 	}
+	pingBefore := time.Now().UnixMilli()
 	tbMustf(t, c2.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":1733180000123}`)), "write ping: %v")
 	typ, data, err := c2.Read(ctx)
 	tbFailIf(t, err != nil || typ != websocket.MessageText, "read pong: typ=%v err=%v", typ, err)
 	var pong V2PongMsg
-	if err := json.Unmarshal(data, &pong); err != nil || pong.Type != "pong" || pong.TS != 1733180000123 {
+	if err := json.Unmarshal(data, &pong); err != nil || pong.Type != "pong" || pong.TS < pingBefore-1000 || pong.TS > time.Now().UnixMilli()+1000 {
 		t.Fatalf("unexpected pong: %s", string(data))
 	}
 	tbMustf(t, c2.Write(ctx, websocket.MessageText, []byte(`{"type":"pause"}`)), "write pause: %v")
@@ -610,7 +611,7 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	_, rawPong, err := conn.Read(ctx)
 	tbFailIf(t, err != nil, "read pong while worker blocked: %v", err)
 	var pong V2PongMsg
-	tbFailIf(t, json.Unmarshal(rawPong, &pong) != nil || pong.Type != "pong" || pong.TS != 998877, "expected immediate pong while input worker blocked, got %s", string(rawPong))
+	tbFailIf(t, json.Unmarshal(rawPong, &pong) != nil || pong.Type != "pong" || pong.TS < tFlood.UnixMilli()-1000 || pong.TS > time.Now().UnixMilli()+1000, "expected immediate pong with host timestamp while input worker blocked, got %s", string(rawPong))
 	inMu.Lock()
 	blockGate = nil
 	inMu.Unlock()
@@ -1363,7 +1364,7 @@ func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
 	for !gotPong {
 		if typ, data := tbVal2(conn.Read(ctx))(t, "read while awaiting pong: %v"); typ == websocket.MessageText {
 			var pong V2PongMsg
-			if json.Unmarshal(data, &pong) == nil && pong.Type == "pong" && pong.TS == 12345678 {
+			if json.Unmarshal(data, &pong) == nil && pong.Type == "pong" && pong.TS >= tPing.UnixMilli()-1000 && pong.TS <= time.Now().UnixMilli()+1000 {
 				gotPong = true
 			}
 		}

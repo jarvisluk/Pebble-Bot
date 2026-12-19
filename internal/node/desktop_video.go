@@ -546,7 +546,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 			}
 			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 			case "ping":
-				_ = pw.writeRawText(ctx, marshalVideoPongMsg(msg.TS))
+				_ = pw.writeRawText(ctx, marshalVideoPongMsg(time.Now().UnixMilli()))
 			case "keyframe":
 				mu.Lock()
 				ctrl := streamCtrl

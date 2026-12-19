@@ -103,7 +103,7 @@ func TestRemoteNodeDesktopV2VideoTunnelE2EAndFastInput(t *testing.T) {
 	for time.Now().Before(pongDeadline) {
 		if typ, data := tbVal2(vConn.Read(ctx))(t, "read pong: %v"); typ == websocket.MessageText {
 			var p V2PongMsg
-			if json.Unmarshal(data, &p) == nil && p.Type == "pong" && p.TS == 998877 {
+			if json.Unmarshal(data, &p) == nil && p.Type == "pong" && p.TS >= pongDeadline.Add(-3*time.Second).UnixMilli() && p.TS <= time.Now().UnixMilli()+1000 {
 				gotPong = true
 				break
 			}
