@@ -346,9 +346,18 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 	if !ok {
 		return false
 	}
+	writeUnavailable := func(msg string) bool {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": msg,
+			"code":  "remote_control_unavailable",
+			"host":  remoteHost,
+		})
+		return true
+	}
 	peer, ok := s.findPeerHost(remoteHost)
 	if !ok {
-		return false
+		log.Printf("[warm-route] control forward failed bot=%s target=%s %s %s: peer host not found", botID, remoteHost, method, endpointPath)
+		return writeUnavailable(fmt.Sprintf("remote host %q for bot %q is unavailable", remoteHost, botID))
 	}
 
 	callCtx, cancel := context.WithTimeout(r.Context(), warmRouteControlTimeout)
@@ -356,7 +365,8 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 
 	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, warmRouteControlTimeout)
 	if err != nil {
-		return false
+		log.Printf("[warm-route] control dial failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, err)
+		return writeUnavailable(fmt.Sprintf("failed to connect to remote host %q", peer.ID))
 	}
 	defer cleanup()
 
@@ -364,13 +374,15 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 	if body != nil {
 		b, merr := json.Marshal(body)
 		if merr != nil {
-			return false
+			log.Printf("[warm-route] control marshal failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, merr)
+			return writeUnavailable("failed to encode remote control request")
 		}
 		reader = bytes.NewReader(b)
 	}
 	httpReq, err := http.NewRequestWithContext(callCtx, method, base+endpointPath, reader)
 	if err != nil {
-		return false
+		log.Printf("[warm-route] control build request failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, err)
+		return writeUnavailable("failed to build remote control request")
 	}
 	httpReq.Header.Set(headerPeerForwarded, "1")
 	if body != nil {
@@ -382,12 +394,18 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 
 	resp, err := cli.Do(httpReq)
 	if err != nil {
-		return false
+		log.Printf("[warm-route] control request failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, err)
+		return writeUnavailable(fmt.Sprintf("remote host %q unreachable for %s", peer.ID, endpointPath))
 	}
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
-	if rerr != nil || resp.StatusCode >= 500 || isUpstreamAuthStatus(resp.StatusCode) {
-		return false
+	if rerr != nil {
+		log.Printf("[warm-route] control read failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, rerr)
+		return writeUnavailable(fmt.Sprintf("failed reading response from remote host %q", peer.ID))
+	}
+	if resp.StatusCode >= 500 || isUpstreamAuthStatus(resp.StatusCode) {
+		log.Printf("[warm-route] control target rejected bot=%s target=%s %s %s status=%d", botID, peer.ID, method, endpointPath, resp.StatusCode)
+		return writeUnavailable(fmt.Sprintf("remote host %q rejected control request (status %d)", peer.ID, resp.StatusCode))
 	}
 
 	w.Header().Set("Content-Type", "application/json")

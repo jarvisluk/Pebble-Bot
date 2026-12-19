@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -301,6 +302,72 @@ func (s *HTTPServer) handleSecretRevoke(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	if removed == 0 && !isPeerForwardedRequest(r) {
+		var targets []string
+		if originHost, ok := s.hub.LookupRemoteSecretOrigin(id); ok {
+			targets = []string{originHost}
+		} else {
+			for _, p := range s.configuredPeerHosts() {
+				if p.ID != "" {
+					targets = append(targets, p.ID)
+				}
+			}
+		}
+		if len(targets) > 0 {
+			var wg sync.WaitGroup
+			var mu sync.Mutex
+			for _, hostID := range targets {
+				peer, ok := s.findPeerHost(hostID)
+				if !ok {
+					continue
+				}
+				wg.Add(1)
+				go func(hostID string) {
+					defer wg.Done()
+					fctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+					defer cancel()
+					cli, base, tok, cleanup, derr := s.dialPeerHTTP(fctx, peer, 5*time.Second)
+					if derr != nil {
+						log.Printf("[secrets] revoke forward dial failed id=%s target=%s: %v", id, peer.ID, derr)
+						return
+					}
+					defer cleanup()
+					req, rerr := http.NewRequestWithContext(fctx, http.MethodDelete, base+"/api/secrets/"+url.PathEscape(id), nil)
+					if rerr != nil {
+						log.Printf("[secrets] revoke forward build failed id=%s target=%s: %v", id, peer.ID, rerr)
+						return
+					}
+					req.Header.Set(headerPeerForwarded, "1")
+					if tok != "" {
+						req.Header.Set("Authorization", "Bearer "+tok)
+					}
+					resp, serr := cli.Do(req)
+					if serr != nil {
+						log.Printf("[secrets] revoke forward failed id=%s target=%s: %v", id, peer.ID, serr)
+						return
+					}
+					raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
+					_ = resp.Body.Close()
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						var parsed struct {
+							Removed int `json:"removed"`
+						}
+						if json.Unmarshal(raw, &parsed) == nil && parsed.Removed > 0 {
+							mu.Lock()
+							removed += parsed.Removed
+							mu.Unlock()
+						}
+					} else {
+						log.Printf("[secrets] revoke forward rejected id=%s target=%s status=%d", id, peer.ID, resp.StatusCode)
+					}
+				}(hostID)
+			}
+			wg.Wait()
+		}
+		if removed > 0 {
+			s.hub.RemoveRemoteSecret(id)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
 }

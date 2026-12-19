@@ -281,6 +281,29 @@ func (h *Hub) commitInboundAttachments(mediaIDs []string, sessionID, messageUID 
 	}
 	zzIf(h.store != nil, func() { _ = h.store.CommitAttachments(mediaIDs, sessionID, messageUID) })
 }
+// AttachmentOriginHost returns the origin host recorded for an attachment, if any.
+func (h *Hub) AttachmentOriginHost(botID, attID string) (string, bool) {
+	if h == nil || h.store == nil {
+		return "", false
+	}
+	attID = strings.TrimSpace(attID)
+	if attID == "" {
+		return "", false
+	}
+	rec, found, err := h.store.GetAttachment(attID)
+	if err != nil || !found {
+		return "", false
+	}
+	if botID != "" && rec.BotID != "" && rec.BotID != botID {
+		return "", false
+	}
+	origin := strings.TrimSpace(rec.OriginHost)
+	if origin == "" || (h.HostID() != "" && strings.EqualFold(origin, h.HostID())) {
+		return "", false
+	}
+	return origin, true
+}
+
 func (h *Hub) DeleteStagedAttachment(botID, attID string) error {
 	if _, ok := h.GetBot(botID); !ok {
 		return ErrBotNotFound

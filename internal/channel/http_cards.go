@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -67,6 +68,11 @@ func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	if botID, ok := s.hub.MessageBotID(cardID); ok {
+		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, "/api/cards/"+url.PathEscape(cardID)+"/respond", req) {
+			return
+		}
+	}
 	res, err := s.hub.RespondChatCard(r.Context(), cardID, req)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -96,6 +102,11 @@ func (s *HTTPServer) handleMessageNextStep(w http.ResponseWriter, r *http.Reques
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
+	}
+	if botID, ok := s.hub.MessageBotID(msgID); ok {
+		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, "/api/messages/"+url.PathEscape(msgID)+"/next-step", req) {
+			return
+		}
 	}
 	updated, woke, err := s.hub.SelectNextStep(r.Context(), msgID, req.OptionID, req.Source)
 	if err != nil {

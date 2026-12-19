@@ -2,13 +2,65 @@ package channel
 
 import (
 	"bot-hub/internal/hub"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
+
+func (s *HTTPServer) tryForwardAttachmentToOrigin(w http.ResponseWriter, r *http.Request, botID, attID, method, endpointPath string) bool {
+	if s == nil || s.hub == nil || isPeerForwardedRequest(r) {
+		return false
+	}
+	originHost, ok := s.hub.AttachmentOriginHost(botID, attID)
+	if !ok {
+		return false
+	}
+	peer, ok := s.findPeerHost(originHost)
+	if !ok {
+		log.Printf("[attach-route] peer host not found bot=%s att=%s origin=%s %s %s", botID, attID, originHost, method, endpointPath)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("origin host %q for attachment is unavailable", originHost), "code": "attachment_origin_unavailable"})
+		return true
+	}
+	callCtx, cancel := context.WithTimeout(r.Context(), warmRouteAttachTimeout)
+	defer cancel()
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, warmRouteAttachTimeout)
+	if err != nil {
+		log.Printf("[attach-route] dial failed bot=%s att=%s origin=%s: %v", botID, attID, peer.ID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("failed to reach origin host %q for attachment", peer.ID), "code": "attachment_origin_unavailable"})
+		return true
+	}
+	defer cleanup()
+	req, err := http.NewRequestWithContext(callCtx, method, base+endpointPath, nil)
+	if err != nil {
+		log.Printf("[attach-route] build request failed bot=%s att=%s origin=%s: %v", botID, attID, peer.ID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "failed to forward attachment request"})
+		return true
+	}
+	req.Header.Set(headerPeerForwarded, "1")
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		log.Printf("[attach-route] forward failed bot=%s att=%s origin=%s: %v", botID, attID, peer.ID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("origin host %q unreachable for attachment", peer.ID), "code": "attachment_origin_unavailable"})
+		return true
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(headerWarmRoutedHost, peer.ID)
+	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
+	_, _ = w.Write(raw)
+	return true
+}
 
 func writeAttachmentErr(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
@@ -62,6 +114,9 @@ func (s *HTTPServer) handleCheckAttachmentHash(w http.ResponseWriter, r *http.Re
 func (s *HTTPServer) handleDeleteStagedAttachment(w http.ResponseWriter, r *http.Request) {
 	botID, attID := r.PathValue("id"), r.PathValue("attId")
 	if err := s.hub.DeleteStagedAttachment(botID, attID); err != nil {
+		if errors.Is(err, hub.ErrAttachmentNotFound) && s.tryForwardAttachmentToOrigin(w, r, botID, attID, http.MethodDelete, "/api/bots/"+url.PathEscape(botID)+"/attachments/"+url.PathEscape(attID)) {
+			return
+		}
 		writeAttachmentErr(w, err)
 		return
 	}
@@ -83,6 +138,9 @@ func (s *HTTPServer) handleMaterializeAttachment(w http.ResponseWriter, r *http.
 	}
 	res, err := s.hub.MaterializeAttachmentByID(r.Context(), botID, attID)
 	if err != nil {
+		if errors.Is(err, hub.ErrAttachmentNotFound) && s.tryForwardAttachmentToOrigin(w, r, botID, attID, http.MethodPost, "/api/bots/"+url.PathEscape(botID)+"/attachments/"+url.PathEscape(attID)+"/materialize") {
+			return
+		}
 		writeAttachmentErr(w, err)
 		return
 	}

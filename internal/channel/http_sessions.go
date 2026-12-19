@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 )
 
 func (s *HTTPServer) handleReset(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
+	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, "/api/bots/"+url.PathEscape(botID)+"/reset", nil) {
+		return
+	}
 	prev, existed, err := s.hub.ResetSession(botID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
@@ -29,6 +33,9 @@ func (s *HTTPServer) handleRotate(w http.ResponseWriter, r *http.Request) {
 		Defer       bool   `json:"defer"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
+	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, "/api/bots/"+url.PathEscape(botID)+"/rotate", body) {
+		return
+	}
 	res, err := s.hub.RotateSession(botID, body.HandoffNote, body.Defer)
 	if err != nil {
 		status := http.StatusBadRequest

@@ -294,6 +294,11 @@ func (h *Hub) FireWakeupNow(_ context.Context, callerBotID, id string) (state.De
 	if err != nil {
 		return state.DeferredWakeup{}, err
 	}
+	h.notifyLocalLiveEvent(Event{
+		Type:    "wakeup_stopped",
+		BotID:   h.wakeupOwnerBotID(fired.TargetKind, fired.TargetID),
+		Payload: map[string]any{"id": id, "status": fired.Status},
+	})
 	return fired, nil
 }
 
@@ -319,6 +324,11 @@ func (h *Hub) CancelWakeup(callerBotID, id string) (state.DeferredWakeup, error)
 	}
 	if transitioned {
 		h.broadcastWakeupsUpdated(updated.TargetKind, updated.TargetID)
+		h.notifyLocalLiveEvent(Event{
+			Type:    "wakeup_stopped",
+			BotID:   h.wakeupOwnerBotID(updated.TargetKind, updated.TargetID),
+			Payload: map[string]any{"id": id, "status": updated.Status},
+		})
 	}
 	return updated, nil
 }

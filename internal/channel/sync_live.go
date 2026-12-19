@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -503,15 +504,36 @@ func (s *HTTPServer) deliverLivePeerPayload(pctx context.Context, _ string, payl
 	if isMeshPeerURL(peer.URL) {
 		if mn := s.hub.MeshNode(); mn != nil {
 			if pid, ok := s.resolveKnownPeerMeshID(peer); ok && !s.isMeshPeerConnected(mn, pid) {
+				s.liveSyncMu.Lock()
+				if s.liveSyncNeedsReconcile == nil {
+					s.liveSyncNeedsReconcile = make(map[string]bool)
+				}
+				s.liveSyncNeedsReconcile[peer.ID] = true
+				s.liveSyncMu.Unlock()
+				log.Printf("[live-sync] dropping batch peer=%s (events=%d reconcile=%v): mesh peer disconnected; flagged reconcile", peer.ID, len(payload.batch.Events), payload.batch.Reconcile)
 				return nil
 			}
 		}
+	}
+	s.liveSyncMu.Lock()
+	needsReconcile := s.liveSyncNeedsReconcile[peer.ID]
+	s.liveSyncMu.Unlock()
+	if needsReconcile && !payload.batch.Reconcile {
+		payload.batch.Reconcile = true
+		payload.batch.ActiveStates = s.hub.SnapshotActiveLocalLiveStates()
+		payload.batch.ActiveTasks = s.hub.SnapshotActiveLocalLiveTasks()
+		payload.batch.ActiveSecrets = s.hub.SnapshotActiveLocalSecrets()
+		payload.batch.ActiveQuestions = s.hub.SnapshotActiveLocalQuestions()
+		payload.batch.ActiveApprovals = s.hub.SnapshotActiveLocalApprovals()
+		payload.batch.ActiveTakeovers = s.hub.SnapshotActiveLocalTakeovers()
+		payload.body = nil
 	}
 	body := payload.body
 	if len(body) == 0 {
 		var err error
 		body, err = json.Marshal(payload.batch)
 		if err != nil {
+			log.Printf("[live-sync] marshal batch failed peer=%s: %v", peer.ID, err)
 			return nil
 		}
 	}
@@ -537,10 +559,20 @@ func (s *HTTPServer) deliverLivePeerPayload(pctx context.Context, _ string, payl
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
+	if isUpstreamAuthStatus(resp.StatusCode) {
+		log.Printf("[live-sync] auth rejected peer=%s status=%d; keeping backoff", peer.ID, resp.StatusCode)
+		s.markLiveSyncPeerFailed(peer.ID)
+		return fmt.Errorf("live sync auth failed status %d", resp.StatusCode)
+	}
 	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusNotFound {
 		return fmt.Errorf("live sync status %d", resp.StatusCode)
 	}
 	s.clearLiveSyncPeerBackoff(peer.ID)
+	if payload.batch.Reconcile {
+		s.liveSyncMu.Lock()
+		delete(s.liveSyncNeedsReconcile, peer.ID)
+		s.liveSyncMu.Unlock()
+	}
 	return nil
 }
 

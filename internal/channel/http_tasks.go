@@ -5,13 +5,90 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/state"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
+
+func (s *HTTPServer) tryForwardRemoteTaskRequest(w http.ResponseWriter, r *http.Request, taskID, method, endpointPath string, body any) bool {
+	if s == nil || s.hub == nil || isPeerForwardedRequest(r) {
+		return false
+	}
+	originHost, ok := s.hub.LookupRemoteTaskOrigin(taskID)
+	if !ok {
+		return false
+	}
+	writeUnavailable := func(msg string) bool {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": msg,
+			"code":  "remote_task_unavailable",
+			"host":  originHost,
+		})
+		return true
+	}
+	peer, ok := s.findPeerHost(originHost)
+	if !ok {
+		log.Printf("[task-route] forward failed task=%s target=%s %s %s: peer host not found", taskID, originHost, method, endpointPath)
+		return writeUnavailable(fmt.Sprintf("remote host %q for task %q is unavailable", originHost, taskID))
+	}
+	callCtx, cancel := context.WithTimeout(r.Context(), warmRouteControlTimeout)
+	defer cancel()
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, warmRouteControlTimeout)
+	if err != nil {
+		log.Printf("[task-route] dial failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, err)
+		return writeUnavailable(fmt.Sprintf("failed to connect to remote host %q", peer.ID))
+	}
+	defer cleanup()
+	var reader io.Reader
+	if body != nil {
+		b, merr := json.Marshal(body)
+		if merr != nil {
+			log.Printf("[task-route] marshal failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, merr)
+			return writeUnavailable("failed to encode remote task request")
+		}
+		reader = bytes.NewReader(b)
+	}
+	httpReq, err := http.NewRequestWithContext(callCtx, method, base+endpointPath, reader)
+	if err != nil {
+		log.Printf("[task-route] build request failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, err)
+		return writeUnavailable("failed to build remote task request")
+	}
+	httpReq.Header.Set(headerPeerForwarded, "1")
+	if body != nil {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	if tok != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := cli.Do(httpReq)
+	if err != nil {
+		log.Printf("[task-route] request failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, err)
+		return writeUnavailable(fmt.Sprintf("remote host %q unreachable for task %q", peer.ID, taskID))
+	}
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	_ = resp.Body.Close()
+	if rerr != nil {
+		log.Printf("[task-route] read failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, rerr)
+		return writeUnavailable(fmt.Sprintf("failed reading response from remote host %q", peer.ID))
+	}
+	if resp.StatusCode >= 500 || isUpstreamAuthStatus(resp.StatusCode) {
+		log.Printf("[task-route] target rejected task=%s target=%s %s %s status=%d", taskID, peer.ID, method, endpointPath, resp.StatusCode)
+		return writeUnavailable(fmt.Sprintf("remote host %q rejected task request (status %d)", peer.ID, resp.StatusCode))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(headerWarmRoutedHost, peer.ID)
+	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
+	_, _ = w.Write(raw)
+	return true
+}
 
 func (s *HTTPServer) handleListBotTasks(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
@@ -224,6 +301,9 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 			ctx = hub.WithCallerTaskID(ctx, p.TaskID)
 		}
 	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/send", body) {
+		return
+	}
 	task, receipt, err := s.hub.SendToTaskWithReceipt(ctx, taskID, body.Message, hub.TaskSendOptions{MediaIDs: body.MediaIDs, Mode: body.Mode})
 	if err != nil {
 		if errors.Is(err, state.ErrTaskNotFound) {
@@ -257,6 +337,9 @@ func (s *HTTPServer) handleTaskQueueDelete(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
 		return
 	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodDelete, fmt.Sprintf("/api/tasks/%s/queue/%d", url.PathEscape(taskID), itemID), nil) {
+		return
+	}
 	task, err := s.hub.DeleteTaskQueueItem(taskID, itemID)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -285,6 +368,9 @@ func (s *HTTPServer) handleTaskQueueUpdate(w http.ResponseWriter, r *http.Reques
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPatch, fmt.Sprintf("/api/tasks/%s/queue/%d", url.PathEscape(taskID), itemID), body) {
 		return
 	}
 	task, item, err := s.hub.UpdateTaskQueueItem(taskID, itemID, body.Text)
@@ -318,6 +404,9 @@ func (s *HTTPServer) handleTaskQueueSteer(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
 		return
 	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, fmt.Sprintf("/api/tasks/%s/queue/%d/steer", url.PathEscape(taskID), itemID), nil) {
+		return
+	}
 	task, receipt, err := s.hub.SteerTaskQueueItem(r.Context(), taskID, itemID)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -341,6 +430,9 @@ func (s *HTTPServer) handleTaskQueueResume(w http.ResponseWriter, r *http.Reques
 	}
 	taskID := r.PathValue("taskId")
 	if !s.ensureTaskOwned(w, r, taskID) {
+		return
+	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/queue/resume", nil) {
 		return
 	}
 	task, err := s.hub.ResumeTaskQueue(r.Context(), taskID)
@@ -373,6 +465,9 @@ func (s *HTTPServer) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPatch, "/api/tasks/"+url.PathEscape(taskID), body) {
+		return
+	}
 	task, err := s.hub.UpdateTask(r.Context(), taskID, hub.TaskUpdate{Harness: body.Harness, Model: body.Model, PermissionMode: body.PermissionMode})
 	if err != nil {
 		if errors.Is(err, state.ErrTaskNotFound) {
@@ -397,6 +492,9 @@ func (s *HTTPServer) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	if !s.ensureTaskOwned(w, r, taskID) {
 		return
 	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/cancel", nil) {
+		return
+	}
 	task, err := s.hub.CancelTask(taskID)
 	if err != nil {
 		writeHubErr(w, err)
@@ -412,6 +510,9 @@ func (s *HTTPServer) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	taskID := r.PathValue("taskId")
 	if !s.ensureTaskAccessible(w, r, taskID) {
+		return
+	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodGet, "/api/tasks/"+url.PathEscape(taskID)+"/diff", nil) {
 		return
 	}
 	diff, err := s.hub.GetTaskDiff(r.Context(), taskID)
@@ -443,6 +544,9 @@ func (s *HTTPServer) handleTaskRollback(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	zzSet(!body.RemoveWorktree && queryBool(r, "removeWorktree"), &body.RemoveWorktree, true)
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/rollback", body) {
+		return
+	}
 	res, err := s.hub.RollbackTask(r.Context(), taskID, body.RemoveWorktree)
 	if err != nil {
 		writeHubErr(w, err)
@@ -484,6 +588,9 @@ func (s *HTTPServer) handleTaskLand(w http.ResponseWriter, r *http.Request) {
 	}
 	zzSet(!body.RemoveWorktree && queryBool(r, "removeWorktree"), &body.RemoveWorktree, true)
 	zzSet(!body.LandToMain && queryBool(r, "landToMain"), &body.LandToMain, true)
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/land", body) {
+		return
+	}
 	res, err := s.hub.LandTaskWithOptions(r.Context(), taskID, hub.TaskLandOptions{RemoveWorktree: body.RemoveWorktree, LandToMain: body.LandToMain, CommitMessage: body.CommitMessage})
 	if err != nil {
 		if errors.Is(err, hub.ErrLandConflict) && res != nil {

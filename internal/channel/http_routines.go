@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -589,6 +590,7 @@ func (s *HTTPServer) maybeForwardRoutineRun(w http.ResponseWriter, r *http.Reque
 			if peer, found := s.findPeerHost(lease.OwnerHostID); found {
 				return s.forwardRoutineRunToPeer(w, r, peer, lease.OwnerHostID, botID, routineID, config.RoutineFailoverAuto)
 			}
+			log.Printf("[routine-route] workload owner peer not found bot=%s routine=%s workload=%s owner=%s; falling back locally", botID, routineID, wk, lease.OwnerHostID)
 			return false
 		}
 	}
@@ -609,6 +611,7 @@ func (s *HTTPServer) maybeForwardRoutineRun(w http.ResponseWriter, r *http.Reque
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("target device %q is offline or unavailable", canonicalID)})
 			return true
 		}
+		log.Printf("[routine-route] target device peer not found bot=%s routine=%s target=%s canonical=%s; failover=auto falling back locally", botID, routineID, targetDev, canonicalID)
 		return false
 	}
 	return s.forwardRoutineRunToPeer(w, r, peer, canonicalID, botID, routineID, spec.EffectiveFailoverPolicy())
@@ -627,6 +630,7 @@ func (s *HTTPServer) forwardRoutineRunToPeer(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("target device %q is offline: %v", canonicalID, err)})
 			return true
 		}
+		log.Printf("[routine-route] dial failed bot=%s routine=%s target=%s failover=%s: %v; falling back locally", botID, routineID, canonicalID, failoverPolicy, err)
 		return false
 	}
 	defer cleanup()
@@ -636,6 +640,7 @@ func (s *HTTPServer) forwardRoutineRunToPeer(w http.ResponseWriter, r *http.Requ
 	}
 	req, err := http.NewRequestWithContext(fctx, http.MethodPost, endpoint, nil)
 	if err != nil {
+		log.Printf("[routine-route] build request failed bot=%s routine=%s target=%s: %v; falling back locally", botID, routineID, canonicalID, err)
 		return false
 	}
 	req.Header.Set(headerPeerForwarded, "1")
@@ -648,6 +653,7 @@ func (s *HTTPServer) forwardRoutineRunToPeer(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("target device %q unreachable: %v", canonicalID, err)})
 			return true
 		}
+		log.Printf("[routine-route] forward failed bot=%s routine=%s target=%s failover=%s: %v; falling back locally", botID, routineID, canonicalID, failoverPolicy, err)
 		return false
 	}
 	defer resp.Body.Close()

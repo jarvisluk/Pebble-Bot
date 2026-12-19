@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -36,6 +37,9 @@ func (s *HTTPServer) handleCheckpointSession(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 			return
 		}
+	}
+	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, "/api/bots/"+url.PathEscape(botID)+"/checkpoint", in) {
+		return
 	}
 	callerBotID := s.effectiveCallerBotID(r, queryParamFast(r.URL.RawQuery, "callerBotId"))
 	res, err := s.hub.CheckpointSession(callerBotID, botID, in)

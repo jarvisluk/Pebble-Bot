@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"github.com/coder/websocket"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -95,11 +96,17 @@ func (s *HTTPServer) findPeerHost(hostID string) (config.SyncPeerConfig, bool) {
 			zzIf(p.Priority <= 0, func() { p.Priority = 20 })
 			return p, true
 		}
+		if pid, ok := s.resolveKnownPeerMeshID(p); ok && strings.EqualFold(pid.String(), want) {
+			p.ID, p.URL = id, u
+			zzIf(p.Priority <= 0, func() { p.Priority = 20 })
+			return p, true
+		}
 	}
 	if !hasAny && strings.TrimSpace(peerURL) != "" && strings.EqualFold("peer", want) {
 		u := strings.TrimRight(strings.TrimSpace(peerURL), "/")
 		return config.SyncPeerConfig{ID: "peer", Label: "Peer Host", URL: u, Token: peerToken, Priority: 20}, true
 	}
+	log.Printf("[peer-lookup] no peer host matched target=%q (configured=%d)", want, len(peers))
 	return config.SyncPeerConfig{}, false
 }
 

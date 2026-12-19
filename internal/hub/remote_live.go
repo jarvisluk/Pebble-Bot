@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/state"
 	"encoding/json"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -113,7 +114,8 @@ func IsCrossNodeLiveEvent(eventType string) bool {
 		"secret_requests",
 		"questions",
 		"approvals",
-		"takeover":
+		"takeover",
+		"wakeup_stopped":
 		return true
 	default:
 		return false
@@ -700,6 +702,18 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 
 	case "takeover":
 		h.applyRemoteTakeovers(origin, rawPayload)
+
+	case "wakeup_stopped":
+		var p struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(rawPayload, &p); err != nil {
+			log.Printf("[remote-live] invalid wakeup_stopped payload from origin=%s: %v", origin, err)
+			return
+		}
+		if id := strings.TrimSpace(p.ID); id != "" {
+			h.stopWakeupTimer(id)
+		}
 	}
 }
 
@@ -768,6 +782,7 @@ func (h *Hub) applyRemoteSecretRequests(origin string, rawPayload json.RawMessag
 		Items []PendingSecretRequest `json:"items"`
 	}
 	if err := json.Unmarshal(rawPayload, &p); err != nil {
+		log.Printf("[remote-live] invalid secret_requests payload from origin=%s: %v", origin, err)
 		return
 	}
 	h.ApplyRemoteSecrets(origin, p.Items)
@@ -1808,6 +1823,29 @@ func (h *Hub) lookupRemoteLiveTask(taskID string) (state.BotTask, bool) {
 	}
 	h.remoteLiveMu.RUnlock()
 	return cp, true
+}
+
+func (h *Hub) LookupRemoteTaskOrigin(taskID string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", false
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	entry := h.remoteLiveTasks[taskID]
+	if entry == nil || now.After(entry.expiresAt) {
+		h.remoteLiveMu.RUnlock()
+		return "", false
+	}
+	origin := strings.TrimSpace(entry.originHost)
+	h.remoteLiveMu.RUnlock()
+	if origin == "" || (h.HostID() != "" && strings.EqualFold(origin, h.HostID())) {
+		return "", false
+	}
+	return origin, true
 }
 
 func (h *Hub) mergeRemoteLiveTasks(tasks []state.BotTask, botID string, filter state.TaskListFilter) []state.BotTask {

@@ -580,6 +580,23 @@ func buildCardWakePrompt(card state.ChatCard, selectedOpt *state.ChatCardOption)
 	}
 	return strings.Join(lines, "\n")
 }
+// MessageBotID returns the owning bot ID for a persisted message or card UID.
+func (h *Hub) MessageBotID(msgID string) (string, bool) {
+	if h == nil || h.store == nil {
+		return "", false
+	}
+	id := strings.TrimSpace(msgID)
+	if id == "" {
+		return "", false
+	}
+	msg, found, err := h.store.GetMessageByUID(id)
+	if err != nil || !found {
+		return "", false
+	}
+	botID := strings.TrimSpace(msg.BotID)
+	return botID, botID != ""
+}
+
 func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRespondRequest) (*ChatCardRespondResult, error) {
 	if h == nil || h.store == nil {
 		return nil, fmt.Errorf("card store unavailable")

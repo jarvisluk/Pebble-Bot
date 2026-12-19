@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -969,10 +970,13 @@ func (s *HTTPServer) triggerAsyncVaultSync() {
 				}
 				cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, p, 10*time.Second)
 				if err != nil {
+					log.Printf("[vault-sync] dial failed peer=%s: %v", p.ID, err)
 					return
 				}
 				defer cleanup()
-				_ = s.syncPeerVault(ctx, cli, base, tok, "both", p.ID)
+				if !s.syncPeerVault(ctx, cli, base, tok, "both", p.ID) {
+					log.Printf("[vault-sync] sync returned unsuccessful peer=%s", p.ID)
+				}
 			}(peer)
 		}
 		wg.Wait()
