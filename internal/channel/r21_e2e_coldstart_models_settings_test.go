@@ -9,29 +9,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
-
-func r21PercentileDuration(samples []time.Duration, pct int) time.Duration {
-	if len(samples) == 0 {
-		return 0
-	}
-	cp := make([]time.Duration, len(samples))
-	copy(cp, samples)
-	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
-	idx := (len(cp)*pct + 99) / 100
-	if idx < 1 {
-		idx = 1
-	}
-	if idx > len(cp) {
-		idx = len(cp)
-	}
-	return cp[idx-1]
-}
 
 func TestR21ModelsParallelHedgedRaceAndSWRSingleflight(t *testing.T) {
 	const (
