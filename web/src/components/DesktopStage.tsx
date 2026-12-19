@@ -166,7 +166,23 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   const [typePopOpen, setTypePopOpen] = useState(false);
   const [fnRowOpen, setFnRowOpen] = useState(false);
   const [filesPopOpen, setFilesPopOpen] = useState(false);
-  const [morePopOpen, setMorePopOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [edgeSide, setEdgeSide] = useState<'right' | 'left'>(() => {
+    try {
+      return window.localStorage.getItem('pebble.desktop.edgeSide') === 'left' ? 'left' : 'right';
+    } catch {
+      return 'right';
+    }
+  });
+  const toggleEdgeSide = useCallback(() => {
+    setEdgeSide((prev) => {
+      const next = prev === 'right' ? 'left' : 'right';
+      try {
+        window.localStorage.setItem('pebble.desktop.edgeSide', next);
+      } catch {}
+      return next;
+    });
+  }, []);
   const [typeDraft, setTypeDraft] = useState('');
   const [stickyMods, setStickyMods] = useState<DesktopStickyModifiers>(INITIAL_STICKY_MODS);
   const [viewOnly, setViewOnly] = useState(false);
@@ -353,7 +369,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     setStickyMods(INITIAL_STICKY_MODS);
     setLiveBitrateKbps(0);
     setFilesPopOpen(false);
-    setMorePopOpen(false);
+    setDrawerOpen(false);
     setDropActive(false);
     dragDepthRef.current = 0;
     frameRef.current = null;
@@ -363,7 +379,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     if (!open) {
       setViewOnlyDialogOpen(false);
       setFilesPopOpen(false);
-      setMorePopOpen(false);
+      setDrawerOpen(false);
       setDropActive(false);
       dragDepthRef.current = 0;
       if (typeof document !== 'undefined' && document.pointerLockElement === canvasRef.current) {
@@ -1338,300 +1354,145 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
           )}
         </div>
 
-        <div className="d-top-stack">
-          <div className="d-top-row">
-            <div className="d-pill tl">
-              <div className="d-tl-row">
+        {/* Contextual top banners only (Scheme B1: zero persistent top bar) */}
+        {(viewOnly || statsHudOpen || activeDeskTarget?.temporary || activeTakeover || isTouchZoomed || zoom1) && (
+          <div className="d-top-stack">
+            <div className="d-top-row">
+              {viewOnly && (
+                <span id="deskViewOnlyPill" className="d-readonly-pill" role="status" aria-live="polite">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                  <span>{control.controlTakenOver ? t('deskViewOnlyTakenOver') : t('deskViewOnlyActive')}</span>
+                  {!isSelfControlTarget && (
+                    <button
+                      type="button"
+                      className="d-btn on"
+                      onClick={() => {
+                        setViewOnly(false);
+                        control.sendTakeOverControl();
+                      }}
+                    >
+                      {t('deskTakeOverControl')}
+                    </button>
+                  )}
+                </span>
+              )}
+
+              {(isTouchZoomed || zoom1) && (
                 <button
                   type="button"
-                  id="deskStatusBtn"
-                  className="d-status-btn"
-                  title={t('deskToggleDetails')}
-                  onClick={() => setDetailsOpen((v) => !v)}
-                >
-                  <span id="deskStatusDot" className={dotClass} />
-                  <span id="deskStatusLabel">{statusLabel}</span>
-                </button>
-                <select
-                  id="deskTarget"
-                  className="d-sel"
-                  aria-label={t('deskTarget')}
-                  value={target}
-                  onChange={(e) => {
-                    setSelectedWindowId('');
-                    onChangeTarget(e.target.value);
-                  }}
-                >
-                  {targets.map((tr) => {
-                    const rawName = (tr.name || '').trim();
-                    const baseLabel =
-                      rawName && rawName !== 'This Device'
-                        ? rawName
-                        : tr.hostId || tr.id.replace(/^host:/, '');
-                    const isSelfOpt = isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets });
-                    return (
-                      <option key={tr.id} value={tr.id}>
-                        {isSelfOpt ? `${baseLabel} (${t('deskSelfControlViewOnlyBadge')})` : baseLabel}
-                      </option>
-                    );
-                  })}
-                  {target && !targets.some((tr) => tr.id === target) && (
-                    <option key={target} value={target}>
-                      {target}
-                    </option>
-                  )}
-                </select>
-                {control.displays.length > 1 && (
-                  <select
-                    id="deskDisplay"
-                    className="d-sel"
-                    aria-label={t('deskDisplay')}
-                    value={control.activeDisplayId || control.displays[0]?.id || ''}
-                    onChange={(e) => {
-                      control.sendSwitchDisplay(e.target.value);
-                    }}
-                  >
-                    {control.displays.map((d, idx) => {
-                      const label = (d.name || '').trim() || `${t('deskDisplay')} ${idx + 1}`;
-                      const suffix = d.primary ? ` (${t('deskDisplayPrimary')})` : '';
-                      return (
-                        <option key={d.id} value={d.id}>
-                          {`${label}${suffix}`}
-                        </option>
-                      );
-                    })}
-                  </select>
-                )}
-                {standalone && targets.length > 1 && onOpenAllScreens && (
-                  <button
-                    type="button"
-                    id="deskAllScreensBtn"
-                    className="d-btn"
-                    title={t('stageAllScreens')}
-                    aria-label={t('stageAllScreens')}
-                    onClick={onOpenAllScreens}
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="3" y="3" width="7.5" height="7.5" rx="1.8" />
-                      <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8" />
-                      <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8" />
-                      <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8" />
-                    </svg>
-                  </button>
-                )}
-                <select
-                  id="deskWindow"
-                  className="d-sel"
-                  aria-label={t('deskWindow')}
-                  disabled={windowScopeDisabled}
-                  value={windowScopeDisabled ? '' : selectedWindowId}
-                  onChange={(e) => {
-                    const wid = e.target.value;
-                    selectedWindowIdRef.current = wid;
-                    frameRef.current = null;
-                    setSelectedWindowId(wid);
-                    const app = windows.find((w) => w.id === wid)?.app || '';
-                    if (app) {
-                      api('/api/desktop/focus', { method: 'POST', body: { target, app, windowId: wid } }).catch(
-                        () => {}
-                      );
+                  id="deskZoomResetPill"
+                  className="d-pill d-zoom-pill"
+                  title={t('deskResetZoom')}
+                  onClick={() => {
+                    if (isTouchZoomed) {
+                      resetZoom();
+                    } else {
+                      setZoom1(false);
                     }
                   }}
                 >
-                  <option value="">{t('entireScreen')}</option>
-                  {windows.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {(w.app || '') + (w.title ? `: ${w.title.slice(0, 22)}` : '')}
-                    </option>
-                  ))}
-                </select>
-                {viewOnly && (
-                  <span id="deskViewOnlyPill" className="d-readonly-pill" role="status" aria-live="polite">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                    <span>{control.controlTakenOver ? t('deskViewOnlyTakenOver') : t('deskViewOnlyActive')}</span>
-                    {!isSelfControlTarget && (
-                      <button
-                        type="button"
-                        className="d-btn on"
-                        onClick={() => {
-                          setViewOnly(false);
-                          control.sendTakeOverControl();
-                        }}
-                      >
-                        {t('deskTakeOverControl')}
-                      </button>
-                    )}
-                  </span>
-                )}
-              </div>
-              <dl id="deskDetails" className="d-details" hidden={!detailsOpen}>
-                <dt>{t('deskInfoStatus')}</dt>
-                <dd id="ddStatus">
-                  {isSelfControlTarget ? `${t('deskSelfControlViewOnlyBadge')} · ${connectionStatusShort}` : connectionStatusShort}
-                </dd>
-                <dt>{t('deskInfoFps')}</dt>
-                <dd id="ddFps">{fpsLabel}</dd>
-                <dt>{t('deskInfoBitrate')}</dt>
-                <dd id="ddBitrate">{bitrateLabel}</dd>
-                <dt>{t('deskMode')}</dt>
-                <dd id="ddMode">{modeDetailsLabel}</dd>
-                <dt>{t('deskLatency')}</dt>
-                <dd id="ddRtt">{effectiveRtt ? `${effectiveRtt} ms` : '—'}</dd>
-                <dt>{t('deskResolution')}</dt>
-                <dd id="ddRes">{effectiveRes}</dd>
-                <dt>{t('deskLockState')}</dt>
-                <dd id="ddLock">
-                  {screen?.owner === 'human'
-                    ? screen.ownerClientName?.trim()
-                      ? t('deskControlHeldBy', { name: screen.ownerClientName.trim() })
-                      : t('deskHumanCtrl')
-                    : t('idle')}
-                </dd>
-                {hostStatus?.virtual && (
-                  <>
-                    <dt>{t('deskPowerState')}</dt>
-                    <dd id="ddPower">
-                      {hostStatus.powerState === 'frozen'
-                        ? t('deskPowerFrozen')
-                        : hostStatus.powerState === 'stopped'
-                          ? t('deskPowerStopped')
-                          : t('deskPowerRunning')}
-                    </dd>
-                  </>
-                )}
-              </dl>
+                  {isTouchZoomed ? `${Math.round(viewport.scale * 100)}%` : '1:1'}
+                </button>
+              )}
             </div>
 
-            {!embeddedInStage && (
-              <div className="d-pill tr">
-                <div className="d-tools">
-                  {!standalone && (
-                    <button
-                      type="button"
-                      id="deskChatBtn"
-                      className={`d-btn d-chat-btn${chatOpen ? ' on' : ''}`}
-                      title={t('deskChatSidebarTitle')}
-                      onClick={onToggleChat}
-                    >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                      </svg>
-                      <span>{activeBotName ? activeBotName : t('deskChatSidebar')}</span>
-                    </button>
-                  )}
+            {statsHudOpen && (
+              <div id="deskStatsHud" className="d-stats-hud" role="status" aria-label={t('deskStatsHud')}>
+                <span className="d-stats-item">
+                  <span className="d-stats-k">{t('deskLatency')}</span>
+                  <span className="d-stats-v">{effectiveRtt ? `${effectiveRtt} ms` : '—'}</span>
+                </span>
+                <span className="d-stats-item">
+                  <span className="d-stats-k">{t('deskInfoFps')}</span>
+                  <span className="d-stats-v">{fpsLabel}</span>
+                </span>
+                <span className="d-stats-item">
+                  <span className="d-stats-k">{t('deskResolution')}</span>
+                  <span className="d-stats-v">{effectiveRes}</span>
+                </span>
+                <span className="d-stats-item">
+                  <span className="d-stats-k">{t('deskInfoBitrate')}</span>
+                  <span className="d-stats-v">{bitrateLabel}</span>
+                </span>
+                <span className="d-stats-item">
+                  <span className="d-stats-k">{t('deskQualityPreset')}</span>
+                  <span className="d-stats-v">{(activePreset || qualityPreset || 'auto').toUpperCase()}</span>
+                </span>
+              </div>
+            )}
+
+            {activeDeskTarget?.temporary && (
+              <div className="d-pill top-alert temp-target">
+                <span className="text-wrap-word">
+                  {t('tempDesktopBanner', { name: activeDeskTarget.name || activeDeskTarget.target })}
+                </span>
+                <button type="button" className="btn" onClick={() => onChangeTarget('local')}>
+                  {t('switchBackLocal')}
+                </button>
+              </div>
+            )}
+
+            {activeTakeover && (
+              <div id="deskAlert" className={`d-pill top-alert takeover${activeTakeoverExpanded ? ' expanded' : ''}`}>
+                <div className="d-takeover-row">
                   <button
                     type="button"
-                    id="deskCloseTopBtn"
-                    className="d-btn"
-                    aria-label={t('closeDesktop')}
-                    title={t('closeDesktop')}
-                    onClick={handleCloseDesktop}
+                    className="d-takeover-trigger"
+                    aria-expanded={activeTakeoverExpanded}
+                    title={activeTakeoverReason || activeTakeoverTitle}
+                    onClick={() => {
+                      if (!activeTakeoverReason) return;
+                      setExpandedTakeoverId((cur) => (cur === activeTakeover.id ? null : activeTakeover.id));
+                    }}
                   >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                      <path d="M6 6l12 12M18 6 6 18" />
+                    <svg className="d-takeover-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M18 11V6a2 2 0 0 0-4 0v4" />
+                      <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+                      <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+                      <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" />
                     </svg>
+                    <span className="d-takeover-title">{activeTakeoverTitle}</span>
+                    {!activeTakeoverExpanded && activeTakeoverReason && (
+                      <>
+                        <span className="d-takeover-sep" aria-hidden="true">·</span>
+                        <span id="deskAlertText" className="d-takeover-reason">{activeTakeoverReason}</span>
+                      </>
+                    )}
+                    {activeTakeoverReason && (
+                      <svg className="d-takeover-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M6 9l6 6 6-6" />
+                      </svg>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    id="deskAlertBtn"
+                    className="btn go"
+                    onClick={() => {
+                      const targetTakeover = activeTakeover;
+                      setResolvingTakeoverIds((prev) => ({ ...prev, [targetTakeover.id]: true }));
+                      void onResolveTakeover(targetTakeover).catch(() => {
+                        setResolvingTakeoverIds((prev) => {
+                          const next = { ...prev };
+                          delete next[targetTakeover.id];
+                          return next;
+                        });
+                      });
+                    }}
+                  >
+                    {t('resumeAI')}
                   </button>
                 </div>
+                {activeTakeoverExpanded && activeTakeoverReason && (
+                  <div id="deskAlertText" className="d-takeover-full text-wrap-word">{activeTakeoverReason}</div>
+                )}
               </div>
             )}
           </div>
-
-          {statsHudOpen && (
-            <div id="deskStatsHud" className="d-stats-hud" role="status" aria-label={t('deskStatsHud')}>
-              <span className="d-stats-item">
-                <span className="d-stats-k">{t('deskLatency')}</span>
-                <span className="d-stats-v">{effectiveRtt ? `${effectiveRtt} ms` : '—'}</span>
-              </span>
-              <span className="d-stats-item">
-                <span className="d-stats-k">{t('deskInfoFps')}</span>
-                <span className="d-stats-v">{fpsLabel}</span>
-              </span>
-              <span className="d-stats-item">
-                <span className="d-stats-k">{t('deskResolution')}</span>
-                <span className="d-stats-v">{effectiveRes}</span>
-              </span>
-              <span className="d-stats-item">
-                <span className="d-stats-k">{t('deskInfoBitrate')}</span>
-                <span className="d-stats-v">{bitrateLabel}</span>
-              </span>
-              <span className="d-stats-item">
-                <span className="d-stats-k">{t('deskQualityPreset')}</span>
-                <span className="d-stats-v">{(activePreset || qualityPreset || 'auto').toUpperCase()}</span>
-              </span>
-            </div>
-          )}
-
-          {activeDeskTarget?.temporary && (
-            <div className="d-pill top-alert temp-target">
-              <span className="text-wrap-word">
-                {t('tempDesktopBanner', { name: activeDeskTarget.name || activeDeskTarget.target })}
-              </span>
-              <button type="button" className="btn" onClick={() => onChangeTarget('local')}>
-                {t('switchBackLocal')}
-              </button>
-            </div>
-          )}
-
-          {activeTakeover && (
-            <div id="deskAlert" className={`d-pill top-alert takeover${activeTakeoverExpanded ? ' expanded' : ''}`}>
-              <div className="d-takeover-row">
-                <button
-                  type="button"
-                  className="d-takeover-trigger"
-                  aria-expanded={activeTakeoverExpanded}
-                  title={activeTakeoverReason || activeTakeoverTitle}
-                  onClick={() => {
-                    if (!activeTakeoverReason) return;
-                    setExpandedTakeoverId((cur) => (cur === activeTakeover.id ? null : activeTakeover.id));
-                  }}
-                >
-                  <svg className="d-takeover-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M18 11V6a2 2 0 0 0-4 0v4" />
-                    <path d="M14 10V4a2 2 0 0 0-4 0v6" />
-                    <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
-                    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" />
-                  </svg>
-                  <span className="d-takeover-title">{activeTakeoverTitle}</span>
-                  {!activeTakeoverExpanded && activeTakeoverReason && (
-                    <>
-                      <span className="d-takeover-sep" aria-hidden="true">·</span>
-                      <span id="deskAlertText" className="d-takeover-reason">{activeTakeoverReason}</span>
-                    </>
-                  )}
-                  {activeTakeoverReason && (
-                    <svg className="d-takeover-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M6 9l6 6 6-6" />
-                    </svg>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  id="deskAlertBtn"
-                  className="btn go"
-                  onClick={() => {
-                    const targetTakeover = activeTakeover;
-                    setResolvingTakeoverIds((prev) => ({ ...prev, [targetTakeover.id]: true }));
-                    void onResolveTakeover(targetTakeover).catch(() => {
-                      setResolvingTakeoverIds((prev) => {
-                        const next = { ...prev };
-                        delete next[targetTakeover.id];
-                        return next;
-                      });
-                    });
-                  }}
-                >
-                  {t('resumeAI')}
-                </button>
-              </div>
-              {activeTakeoverExpanded && activeTakeoverReason && (
-                <div id="deskAlertText" className="d-takeover-full text-wrap-word">{activeTakeoverReason}</div>
-              )}
-            </div>
-          )}
-        </div>
+        )}
 
         {(session.state === 'reconnecting' || showAccessibilityBanner || transientInputError || statusToast) && (
           <div className="d-bottom-stack">
@@ -1697,8 +1558,27 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
           </div>
         )}
 
-        <div className="d-pill br">
-          <div id="deskTypePop" className="d-type-pop" hidden={!typePopOpen}>
+        {/* Floating Keyboard / Type & Files overlays (shown only when toggled open) */}
+        {(typePopOpen || filesPopOpen) && (
+          <div className="d-pill d-float-pop">
+            <div id="deskTypePop" className="d-type-pop" hidden={!typePopOpen}>
+              <div className="d-pop-head">
+                <span className="d-pop-title">{t('textInput')}</span>
+                <button
+                  type="button"
+                  className="d-btn"
+                  aria-label={t('close')}
+                  onClick={() => {
+                    setTypePopOpen(false);
+                    lastTypeClosedAtRef.current = Date.now();
+                    setStickyMods(INITIAL_STICKY_MODS);
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <path d="M6 6l12 12M18 6 6 18" />
+                  </svg>
+                </button>
+              </div>
             <div className="d-key-strip" role="toolbar" aria-label={t('textInput')}>
               <button
                 type="button"
@@ -1937,6 +1817,16 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                     <path d="M21 3v6h-6" />
                   </svg>
                 </button>
+                <button
+                  type="button"
+                  className="d-btn"
+                  aria-label={t('close')}
+                  onClick={() => setFilesPopOpen(false)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <path d="M6 6l12 12M18 6 6 18" />
+                  </svg>
+                </button>
               </div>
             </div>
             <div className="d-files-list">
@@ -1967,11 +1857,316 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               )}
             </div>
           </div>
+        </div>
+        )}
 
-          <div id="deskMorePop" className="d-more-pop" hidden={!morePopOpen}>
-            <div className="d-pop-head">
-              <span className="d-pop-title">{t('deskMoreControls')}</span>
+        {/* Scheme B1 Ultra-Stealth 3px Flush Edge Sliver */}
+        {!drawerOpen && (
+          <button
+            type="button"
+            id="deskEdgeHandle"
+            className={`d-edge-zone d-edge-${edgeSide}${viewOnly || Boolean(activeTakeover) || session.state === 'error' ? ' is-alert' : session.state === 'reconnecting' || session.state === 'connecting' ? ' is-connecting' : ''}`}
+            aria-label={t('deskOpenControls')}
+            title={t('deskControlCenter')}
+            onClick={() => setDrawerOpen(true)}
+          >
+            <span className="d-edge-sliver" aria-hidden="true" />
+            <span className="d-edge-tab" aria-hidden="true">
+              <span className={`d-edge-dot ${dotClass}`} />
+              <span className="d-edge-grip" />
+            </span>
+          </button>
+        )}
+
+        {/* Scheme B1 Control Center Drawer Backdrop */}
+        {drawerOpen && (
+          <div
+            className="d-drawer-backdrop"
+            aria-hidden="true"
+            onClick={() => setDrawerOpen(false)}
+          />
+        )}
+
+        {/* Scheme B1 Control Center Drawer */}
+        <aside
+          id="deskMorePop"
+          className={`d-drawer d-drawer-${edgeSide}${drawerOpen ? ' is-open' : ''}`}
+          role="dialog"
+          aria-label={t('deskControlCenter')}
+          aria-hidden={!drawerOpen}
+        >
+          <div className="d-drawer-grabber" aria-hidden="true" />
+          <div className="d-drawer-head">
+            <button
+              type="button"
+              id="deskStatusBtn"
+              className="d-status-btn d-drawer-status"
+              title={t('deskToggleDetails')}
+              onClick={() => setDetailsOpen((v) => !v)}
+            >
+              <span id="deskStatusDot" className={dotClass} />
+              <span id="deskStatusLabel">{statusLabel}</span>
+            </button>
+            <button
+              type="button"
+              className="d-drawer-close"
+              aria-label={t('close')}
+              onClick={() => setDrawerOpen(false)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+
+          <div className="d-drawer-body">
+            <dl id="deskDetails" className="d-details" hidden={!detailsOpen}>
+              <dt>{t('deskInfoStatus')}</dt>
+              <dd id="ddStatus">
+                {isSelfControlTarget ? `${t('deskSelfControlViewOnlyBadge')} · ${connectionStatusShort}` : connectionStatusShort}
+              </dd>
+              <dt>{t('deskInfoFps')}</dt>
+              <dd id="ddFps">{fpsLabel}</dd>
+              <dt>{t('deskInfoBitrate')}</dt>
+              <dd id="ddBitrate">{bitrateLabel}</dd>
+              <dt>{t('deskMode')}</dt>
+              <dd id="ddMode">{modeDetailsLabel}</dd>
+              <dt>{t('deskLatency')}</dt>
+              <dd id="ddRtt">{effectiveRtt ? `${effectiveRtt} ms` : '—'}</dd>
+              <dt>{t('deskResolution')}</dt>
+              <dd id="ddRes">{effectiveRes}</dd>
+              <dt>{t('deskLockState')}</dt>
+              <dd id="ddLock">
+                {screen?.owner === 'human'
+                  ? screen.ownerClientName?.trim()
+                    ? t('deskControlHeldBy', { name: screen.ownerClientName.trim() })
+                    : t('deskHumanCtrl')
+                  : t('idle')}
+              </dd>
+              {hostStatus?.virtual && (
+                <>
+                  <dt>{t('deskPowerState')}</dt>
+                  <dd id="ddPower">
+                    {hostStatus.powerState === 'frozen'
+                      ? t('deskPowerFrozen')
+                      : hostStatus.powerState === 'stopped'
+                        ? t('deskPowerStopped')
+                        : t('deskPowerRunning')}
+                  </dd>
+                </>
+              )}
+            </dl>
+
+            {/* 2x2 Quick Action Tiles */}
+            <div className="d-drawer-tiles">
+              {!inputReadOnly && (
+                <button
+                  type="button"
+                  id="deskTypeBtn"
+                  className={`d-tile${typePopOpen ? ' on' : ''}`}
+                  aria-pressed={typePopOpen}
+                  onClick={() => {
+                    setFilesPopOpen(false);
+                    setDrawerOpen(false);
+                    setTypePopOpen((v) => {
+                      const next = !v;
+                      if (next) {
+                        setTimeout(() => typeInRef.current?.focus(), 0);
+                      } else {
+                        lastTypeClosedAtRef.current = Date.now();
+                        setStickyMods(INITIAL_STICKY_MODS);
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  <span className="d-tile-ico">Aa</span>
+                  <span className="d-tile-lbl">{t('textInput')}</span>
+                </button>
+              )}
+
+              {supportsV2 && (
+                <button
+                  type="button"
+                  id="deskAudioBtn"
+                  className={`d-tile${!audio.muted ? ' on' : ''}`}
+                  aria-pressed={!audio.muted}
+                  onClick={audio.toggleMute}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                    {audio.muted ? (
+                      <>
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                        <line x1="23" y1="9" x2="17" y2="15" />
+                        <line x1="17" y1="9" x2="23" y2="15" />
+                      </>
+                    ) : (
+                      <>
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                      </>
+                    )}
+                  </svg>
+                  <span className="d-tile-lbl">{audio.muted ? t('deskAudioUnmute') : t('deskAudioMute')}</span>
+                </button>
+              )}
+
+              {!embeddedInStage && !standalone && (
+                <button
+                  type="button"
+                  id="deskChatBtn"
+                  className={`d-tile${chatOpen ? ' on' : ''}`}
+                  aria-pressed={chatOpen}
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    onToggleChat();
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                  </svg>
+                  <span className="d-tile-lbl">{activeBotName ? activeBotName : t('deskChatSidebar')}</span>
+                </button>
+              )}
+
+              {supportsV2 && (
+                <button
+                  type="button"
+                  id="deskFilesBtn"
+                  className={`d-tile${filesPopOpen ? ' on' : ''}`}
+                  aria-pressed={filesPopOpen}
+                  onClick={() => {
+                    setTypePopOpen(false);
+                    setDrawerOpen(false);
+                    setFilesPopOpen((v) => !v);
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                  </svg>
+                  <span className="d-tile-lbl">{t('deskFiles')}</span>
+                </button>
+              )}
             </div>
+
+            {/* Target, Display & Window selectors */}
+            <div className="d-more-row">
+              <label className="d-more-lbl" htmlFor="deskTarget">
+                {t('deskTarget')}
+              </label>
+              <div className="d-drawer-inline">
+                <select
+                  id="deskTarget"
+                  className="d-sel"
+                  aria-label={t('deskTarget')}
+                  value={target}
+                  onChange={(e) => {
+                    setSelectedWindowId('');
+                    onChangeTarget(e.target.value);
+                  }}
+                >
+                  {targets.map((tr) => {
+                    const rawName = (tr.name || '').trim();
+                    const baseLabel =
+                      rawName && rawName !== 'This Device'
+                        ? rawName
+                        : tr.hostId || tr.id.replace(/^host:/, '');
+                    const isSelfOpt = isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets });
+                    return (
+                      <option key={tr.id} value={tr.id}>
+                        {isSelfOpt ? `${baseLabel} (${t('deskSelfControlViewOnlyBadge')})` : baseLabel}
+                      </option>
+                    );
+                  })}
+                  {target && !targets.some((tr) => tr.id === target) && (
+                    <option key={target} value={target}>
+                      {target}
+                    </option>
+                  )}
+                </select>
+                {standalone && targets.length > 1 && onOpenAllScreens && (
+                  <button
+                    type="button"
+                    id="deskAllScreensBtn"
+                    className="d-btn"
+                    title={t('stageAllScreens')}
+                    aria-label={t('stageAllScreens')}
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      onOpenAllScreens();
+                    }}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="3" width="7.5" height="7.5" rx="1.8" />
+                      <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8" />
+                      <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8" />
+                      <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {control.displays.length > 1 && (
+              <div className="d-more-row">
+                <label className="d-more-lbl" htmlFor="deskDisplay">
+                  {t('deskDisplay')}
+                </label>
+                <select
+                  id="deskDisplay"
+                  className="d-sel"
+                  aria-label={t('deskDisplay')}
+                  value={control.activeDisplayId || control.displays[0]?.id || ''}
+                  onChange={(e) => {
+                    control.sendSwitchDisplay(e.target.value);
+                  }}
+                >
+                  {control.displays.map((d, idx) => {
+                    const label = (d.name || '').trim() || `${t('deskDisplay')} ${idx + 1}`;
+                    const suffix = d.primary ? ` (${t('deskDisplayPrimary')})` : '';
+                    return (
+                      <option key={d.id} value={d.id}>
+                        {`${label}${suffix}`}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+
+            <div className="d-more-row">
+              <label className="d-more-lbl" htmlFor="deskWindow">
+                {t('deskWindow')}
+              </label>
+              <select
+                id="deskWindow"
+                className="d-sel"
+                aria-label={t('deskWindow')}
+                disabled={windowScopeDisabled}
+                value={windowScopeDisabled ? '' : selectedWindowId}
+                onChange={(e) => {
+                  const wid = e.target.value;
+                  selectedWindowIdRef.current = wid;
+                  frameRef.current = null;
+                  setSelectedWindowId(wid);
+                  const app = windows.find((w) => w.id === wid)?.app || '';
+                  if (app) {
+                    api('/api/desktop/focus', { method: 'POST', body: { target, app, windowId: wid } }).catch(
+                      () => {}
+                    );
+                  }
+                }}
+              >
+                <option value="">{t('entireScreen')}</option>
+                {windows.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {(w.app || '') + (w.title ? `: ${w.title.slice(0, 22)}` : '')}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="d-more-sep" />
 
             <div className="d-more-row">
               <label className="d-more-lbl" htmlFor="deskQualitySel">
@@ -2007,6 +2202,20 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                 <option value="60">60 fps</option>
                 <option value="120">120 fps</option>
               </select>
+            </div>
+
+            <div className="d-more-row">
+              <span className="d-more-lbl">{t('deskViewOnly')}</span>
+              <button
+                type="button"
+                id="deskViewOnlyBtn"
+                className={`d-key-chip${viewOnly || isSelfControlTarget ? ' on' : ''}`}
+                aria-pressed={viewOnly || isSelfControlTarget}
+                disabled={isSelfControlTarget}
+                onClick={() => setViewOnly((v) => !v)}
+              >
+                {viewOnly || isSelfControlTarget ? 'ON' : 'OFF'}
+              </button>
             </div>
 
             <div className="d-more-row">
@@ -2108,59 +2317,167 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               </button>
             </div>
 
-            {!inputReadOnly && (
-              <div className="d-more-group">
-                <button
-                  type="button"
-                  id="deskTypeClipboardBtn"
-                  className="d-key-chip"
-                  onClick={() => void handleTypeClipboard()}
-                >
-                  {t('deskTypeClipboard')}
-                </button>
-                <button
-                  type="button"
-                  id="deskReleaseKeysBtn"
-                  className="d-key-chip"
-                  onClick={handleReleaseStuckKeys}
-                >
-                  {t('deskReleaseStuckKeys')}
-                </button>
-                <button
-                  type="button"
-                  className="d-key-chip"
-                  onClick={() => sendInput(buildRemoteGestureEvent('mission_control'))}
-                >
-                  {t('deskGestureMissionControl')}
-                </button>
-                <button
-                  type="button"
-                  className="d-key-chip"
-                  onClick={() => sendInput(buildRemoteGestureEvent('app_expose'))}
-                >
-                  {t('deskGestureAppExpose')}
-                </button>
-                <button
-                  type="button"
-                  className="d-key-chip"
-                  onClick={() => sendInput(buildRemoteGestureEvent('swipe_left'))}
-                >
-                  {t('deskGestureSwipeLeft')}
-                </button>
-                <button
-                  type="button"
-                  className="d-key-chip"
-                  onClick={() => sendInput(buildRemoteGestureEvent('swipe_right'))}
-                >
-                  {t('deskGestureSwipeRight')}
-                </button>
-              </div>
-            )}
+            <div className="d-more-row">
+              <span className="d-more-lbl">{t('deskEdgeDockSide')}</span>
+              <button
+                type="button"
+                id="deskEdgeSideBtn"
+                className="d-key-chip"
+                onClick={toggleEdgeSide}
+              >
+                {edgeSide === 'right' ? t('deskEdgeRight') : t('deskEdgeLeft')}
+              </button>
+            </div>
 
             {control.connected && !inputReadOnly && (
               <>
                 <div className="d-more-sep" />
                 <div className="d-more-row">
+                  <span className="d-more-lbl">{t('deskPrivacyCurtain')}</span>
+                  <button
+                    type="button"
+                    id="deskCurtainBtn"
+                    className={`d-key-chip${control.curtainActive ? ' on' : ''}`}
+                    aria-pressed={control.curtainActive}
+                    onClick={() => control.sendCurtain(!control.curtainActive)}
+                  >
+                    {control.curtainActive ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="d-more-row">
+                  <span className="d-more-lbl">{t('deskLockOnDisconnect')}</span>
+                  <button
+                    type="button"
+                    id="deskLockOnDisconnectBtn"
+                    className={`d-key-chip${control.lockOnDisconnect ? ' on' : ''}`}
+                    aria-pressed={control.lockOnDisconnect}
+                    onClick={() => control.sendSessionOptions({ lockOnDisconnect: !control.lockOnDisconnect })}
+                  >
+                    {control.lockOnDisconnect ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            <div className="d-more-sep" />
+
+            {/* Zoom & Quick Actions */}
+            <div className="d-more-group">
+              <button
+                type="button"
+                id="deskZoomOutBtn"
+                className="d-key-chip"
+                title={t('deskZoomOut')}
+                disabled={!isTouchZoomed}
+                onClick={() => zoomByFactor(1 / VIEWPORT_ZOOM_STEP)}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                id="deskZoomBtn"
+                className={`d-key-chip${zoom1 || isTouchZoomed ? ' on' : ''}`}
+                title={isTouchZoomed ? t('deskResetZoom') : t('toggleZoom')}
+                onClick={() => {
+                  if (isTouchZoomed) {
+                    resetZoom();
+                  } else {
+                    setZoom1((v) => !v);
+                  }
+                }}
+              >
+                {isTouchZoomed ? `${Math.round(viewport.scale * 100)}%` : zoom1 ? '1:1' : t('fitZoom')}
+              </button>
+              <button
+                type="button"
+                id="deskZoomInBtn"
+                className="d-key-chip"
+                title={t('deskZoomIn')}
+                onClick={() => zoomByFactor(VIEWPORT_ZOOM_STEP)}
+              >
+                +
+              </button>
+              {isTouchZoomed && (
+                <button
+                  type="button"
+                  id="deskPanBtn"
+                  className={`d-key-chip${panMode ? ' on' : ''}`}
+                  aria-pressed={panMode}
+                  onClick={() => setPanMode((v) => !v)}
+                >
+                  {t('deskPanMode')}
+                </button>
+              )}
+              {!inputReadOnly && (
+                <button
+                  type="button"
+                  id="deskSwapCmdCtrlBtn"
+                  className={`d-key-chip${swapCmdCtrlActive ? ' on' : ''}`}
+                  aria-pressed={swapCmdCtrlActive}
+                  onClick={toggleSwapCmdCtrl}
+                >
+                  ⌘↔⌃
+                </button>
+              )}
+              {!inputReadOnly && (
+                <button
+                  type="button"
+                  id="deskPointerLockBtn"
+                  className={`d-key-chip${pointerLocked ? ' on' : ''}`}
+                  aria-pressed={pointerLocked}
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    togglePointerLock();
+                  }}
+                >
+                  {pointerLocked ? t('deskExitPointerLock') : t('deskPointerLock')}
+                </button>
+              )}
+              <button
+                type="button"
+                id="deskScreenshotBtn"
+                className="d-key-chip"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  handleScreenshot();
+                }}
+              >
+                {t('deskScreenshot')}
+              </button>
+              <button
+                type="button"
+                id="deskRefreshBtn"
+                className="d-key-chip"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  handleRefreshStream();
+                }}
+              >
+                {t('refreshStream')}
+              </button>
+              {!inputReadOnly && (
+                <>
+                  <button
+                    type="button"
+                    id="deskTypeClipboardBtn"
+                    className="d-key-chip"
+                    onClick={() => void handleTypeClipboard()}
+                  >
+                    {t('deskTypeClipboard')}
+                  </button>
+                  <button
+                    type="button"
+                    id="deskReleaseKeysBtn"
+                    className="d-key-chip"
+                    onClick={handleReleaseStuckKeys}
+                  >
+                    {t('deskReleaseStuckKeys')}
+                  </button>
+                </>
+              )}
+              {control.connected && !inputReadOnly && (
+                <>
                   <button
                     type="button"
                     id="deskMatchSizeBtn"
@@ -2187,35 +2504,6 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                   >
                     {t('deskAutoMatchSize')}
                   </button>
-                </div>
-
-                <div className="d-more-row">
-                  <span className="d-more-lbl">{t('deskPrivacyCurtain')}</span>
-                  <button
-                    type="button"
-                    id="deskCurtainBtn"
-                    className={`d-key-chip${control.curtainActive ? ' on' : ''}`}
-                    aria-pressed={control.curtainActive}
-                    onClick={() => control.sendCurtain(!control.curtainActive)}
-                  >
-                    {control.curtainActive ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div className="d-more-row">
-                  <span className="d-more-lbl">{t('deskLockOnDisconnect')}</span>
-                  <button
-                    type="button"
-                    id="deskLockOnDisconnectBtn"
-                    className={`d-key-chip${control.lockOnDisconnect ? ' on' : ''}`}
-                    aria-pressed={control.lockOnDisconnect}
-                    onClick={() => control.sendSessionOptions({ lockOnDisconnect: !control.lockOnDisconnect })}
-                  >
-                    {control.lockOnDisconnect ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div className="d-more-row">
                   <button
                     type="button"
                     id="deskWakeUnlockBtn"
@@ -2224,396 +2512,69 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                   >
                     {t('deskWakeUnlock')}
                   </button>
-                </div>
-              </>
-            )}
-
-            <div className="d-more-mobile-only">
-              <div className="d-more-sep" />
-              <div className="d-more-group">
+                </>
+              )}
+              {hostStatus?.virtual && (
                 <button
                   type="button"
-                  className={`d-key-chip${viewOnly || isSelfControlTarget ? ' on' : ''}`}
-                  disabled={isSelfControlTarget}
-                  onClick={() => setViewOnly((v) => !v)}
-                >
-                  {t('deskViewOnly')}
-                </button>
-                {!inputReadOnly && (
-                  <button
-                    type="button"
-                    className={`d-key-chip${swapCmdCtrlActive ? ' on' : ''}`}
-                    onClick={toggleSwapCmdCtrl}
-                  >
-                    ⌘↔⌃
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={`d-key-chip${statsHudOpen ? ' on' : ''}`}
-                  onClick={() => setStatsHudOpen((v) => !v)}
-                >
-                  {t('deskStatsHud')}
-                </button>
-                {supportsV2 && (
-                  <button
-                    type="button"
-                    className="d-key-chip"
-                    onClick={() => {
-                      setMorePopOpen(false);
-                      setFilesPopOpen(true);
-                    }}
-                  >
-                    {t('deskFiles')}
-                  </button>
-                )}
-                <button
-                  type="button"
+                  id="deskPowerBtn"
                   className="d-key-chip"
+                  disabled={powerBusy}
                   onClick={() => {
-                    setMorePopOpen(false);
-                    handleScreenshot();
+                    const act = hostStatus.powerState === 'running' ? 'freeze' : 'wake';
+                    handlePowerAction(act);
                   }}
                 >
-                  {t('deskScreenshot')}
+                  {hostStatus.powerState === 'running' ? t('deskSleepBtn') : t('deskWakeBtn')}
                 </button>
+              )}
+              {!standalone && (
                 <button
                   type="button"
-                  className="d-key-chip"
+                  id="deskPageFsBtn"
+                  className={`d-key-chip${fullscreenMode === 'page' ? ' on' : ''}`}
+                  aria-pressed={fullscreenMode === 'page'}
                   onClick={() => {
-                    setMorePopOpen(false);
-                    handleRefreshStream();
+                    setDrawerOpen(false);
+                    applyFullscreenAction('toggle_page');
                   }}
                 >
-                  {t('refreshStream')}
+                  {fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
                 </button>
-                {!standalone && (
-                  <button
-                    type="button"
-                    className={`d-key-chip${fullscreenMode === 'page' ? ' on' : ''}`}
-                    onClick={() => {
-                      setMorePopOpen(false);
-                      applyFullscreenAction('toggle_page');
-                    }}
-                  >
-                    {fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
-                  </button>
-                )}
-                {supportsDisplayFs && (
-                  <button
-                    type="button"
-                    className={`d-key-chip${fullscreenMode === 'display' ? ' on' : ''}`}
-                    onClick={() => {
-                      setMorePopOpen(false);
-                      applyFullscreenAction('toggle_display');
-                    }}
-                  >
-                    {fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
-                  </button>
-                )}
-              </div>
+              )}
+              {supportsDisplayFs && (
+                <button
+                  type="button"
+                  id="deskFsBtn"
+                  className={`d-key-chip${fullscreenMode === 'display' ? ' on' : ''}`}
+                  aria-pressed={fullscreenMode === 'display'}
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    applyFullscreenAction('toggle_display');
+                  }}
+                >
+                  {fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="d-tools">
-            <button
-              type="button"
-              id="deskViewOnlyBtn"
-              className={`d-btn d-btn-secondary${viewOnly || isSelfControlTarget ? ' on' : ''}`}
-              title={t('deskViewOnly')}
-              aria-label={t('deskViewOnly')}
-              aria-pressed={viewOnly || isSelfControlTarget}
-              disabled={isSelfControlTarget}
-              onClick={() => setViewOnly((v) => !v)}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
-            </button>
-            {!inputReadOnly && (
+          {!embeddedInStage && (
+            <div className="d-drawer-foot">
               <button
                 type="button"
-                id="deskSwapCmdCtrlBtn"
-                className={`d-btn d-btn-secondary${swapCmdCtrlActive ? ' on' : ''}`}
-                title={t('deskSwapCmdCtrl')}
-                aria-label={t('deskSwapCmdCtrl')}
-                aria-pressed={swapCmdCtrlActive}
-                onClick={toggleSwapCmdCtrl}
-              >
-                ⌘↔⌃
-              </button>
-            )}
-            {!inputReadOnly && (
-              <button
-                type="button"
-                id="deskTypeBtn"
-                className={`d-btn${typePopOpen ? ' on' : ''}`}
-                title={t('textInput')}
+                id="deskCloseBtn"
+                className="d-drawer-danger"
                 onClick={() => {
-                  setFilesPopOpen(false);
-                  setMorePopOpen(false);
-                  setTypePopOpen((v) => {
-                    const next = !v;
-                    if (next) {
-                      setTimeout(() => typeInRef.current?.focus(), 0);
-                    } else {
-                      lastTypeClosedAtRef.current = Date.now();
-                      setStickyMods(INITIAL_STICKY_MODS);
-                    }
-                    return next;
-                  });
+                  setDrawerOpen(false);
+                  handleCloseDesktop();
                 }}
               >
-                Aa
+                {t('closeDesktop')}
               </button>
-            )}
-            <button
-              type="button"
-              id="deskStatsHudBtn"
-              className={`d-btn d-btn-secondary${statsHudOpen ? ' on' : ''}`}
-              title={t('deskStatsHud')}
-              aria-label={t('deskStatsHud')}
-              aria-pressed={statsHudOpen}
-              onClick={() => setStatsHudOpen((v) => !v)}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-              </svg>
-            </button>
-            {supportsV2 && (
-              <button
-                type="button"
-                id="deskAudioBtn"
-                className={`d-btn${!audio.muted ? ' on' : ''}`}
-                title={audio.muted ? t('deskAudioUnmute') : t('deskAudioMute')}
-                aria-label={audio.muted ? t('deskAudioUnmute') : t('deskAudioMute')}
-                aria-pressed={!audio.muted}
-                onClick={audio.toggleMute}
-              >
-                {audio.muted ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                    <line x1="23" y1="9" x2="17" y2="15" />
-                    <line x1="17" y1="9" x2="23" y2="15" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-                  </svg>
-                )}
-              </button>
-            )}
-            {supportsV2 && (
-              <button
-                type="button"
-                id="deskFilesBtn"
-                className={`d-btn d-btn-secondary${filesPopOpen ? ' on' : ''}`}
-                title={t('deskFiles')}
-                aria-label={t('deskFiles')}
-                aria-pressed={filesPopOpen}
-                onClick={() => {
-                  setTypePopOpen(false);
-                  setMorePopOpen(false);
-                  setFilesPopOpen((v) => !v);
-                }}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                </svg>
-              </button>
-            )}
-            {!inputReadOnly && (
-              <button
-                type="button"
-                id="deskPointerLockBtn"
-                className={`d-btn d-btn-secondary${pointerLocked ? ' on' : ''}`}
-                title={pointerLocked ? t('deskExitPointerLock') : t('deskPointerLock')}
-                aria-label={pointerLocked ? t('deskExitPointerLock') : t('deskPointerLock')}
-                aria-pressed={pointerLocked}
-                onClick={togglePointerLock}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="7" />
-                  <line x1="12" y1="2" x2="12" y2="6" />
-                  <line x1="12" y1="18" x2="12" y2="22" />
-                  <line x1="2" y1="12" x2="6" y2="12" />
-                  <line x1="18" y1="12" x2="22" y2="12" />
-                </svg>
-              </button>
-            )}
-            <button
-              type="button"
-              id="deskScreenshotBtn"
-              className="d-btn d-btn-secondary"
-              title={t('deskScreenshot')}
-              aria-label={t('deskScreenshot')}
-              onClick={handleScreenshot}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                <circle cx="12" cy="13" r="4" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              id="deskMoreBtn"
-              className={`d-btn${morePopOpen ? ' on' : ''}`}
-              title={t('deskMoreControls')}
-              aria-label={t('deskMoreControls')}
-              aria-pressed={morePopOpen}
-              onClick={() => {
-                setTypePopOpen(false);
-                setFilesPopOpen(false);
-                setMorePopOpen((v) => !v);
-              }}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="1.5" />
-                <circle cx="19" cy="12" r="1.5" />
-                <circle cx="5" cy="12" r="1.5" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              id="deskZoomOutBtn"
-              className="d-btn d-btn-secondary"
-              title={t('deskZoomOut')}
-              aria-label={t('deskZoomOut')}
-              disabled={!isTouchZoomed}
-              onClick={() => zoomByFactor(1 / VIEWPORT_ZOOM_STEP)}
-            >
-              −
-            </button>
-            <button
-              type="button"
-              id="deskZoomBtn"
-              className={`d-btn${zoom1 || isTouchZoomed ? ' on' : ''}`}
-              title={isTouchZoomed ? t('deskResetZoom') : t('toggleZoom')}
-              onClick={() => {
-                if (isTouchZoomed) {
-                  resetZoom();
-                } else {
-                  setZoom1((v) => !v);
-                }
-              }}
-            >
-              {isTouchZoomed ? `${Math.round(viewport.scale * 100)}%` : zoom1 ? '1:1' : t('fitZoom')}
-            </button>
-            <button
-              type="button"
-              id="deskZoomInBtn"
-              className="d-btn d-btn-secondary"
-              title={t('deskZoomIn')}
-              aria-label={t('deskZoomIn')}
-              onClick={() => zoomByFactor(VIEWPORT_ZOOM_STEP)}
-            >
-              +
-            </button>
-            {isTouchZoomed && (
-              <button
-                type="button"
-                id="deskPanBtn"
-                className={`d-btn${panMode ? ' on' : ''}`}
-                title={t('deskPanMode')}
-                aria-label={t('deskPanMode')}
-                aria-pressed={panMode}
-                onClick={() => setPanMode((v) => !v)}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M18 11V6a2 2 0 0 0-4 0v4" />
-                  <path d="M14 10V4a2 2 0 0 0-4 0v6" />
-                  <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
-                  <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" />
-                </svg>
-              </button>
-            )}
-            {hostStatus?.virtual && (
-              <button
-                type="button"
-                id="deskPowerBtn"
-                className="d-btn"
-                disabled={powerBusy}
-                title={hostStatus.powerState === 'running' ? t('deskSleepBtn') : t('deskWakeBtn')}
-                onClick={() => {
-                  const act = hostStatus.powerState === 'running' ? 'freeze' : 'wake';
-                  handlePowerAction(act);
-                }}
-              >
-                {hostStatus.powerState === 'running' ? t('deskSleepBtn') : t('deskWakeBtn')}
-              </button>
-            )}
-            <button
-              type="button"
-              id="deskRefreshBtn"
-              className="d-btn d-btn-secondary"
-              title={t('refreshStream')}
-              onClick={handleRefreshStream}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                <path d="M21 3v6h-6" />
-              </svg>
-            </button>
-            {!standalone && (
-              <button
-                type="button"
-                id="deskPageFsBtn"
-                className={`d-btn d-btn-secondary${fullscreenMode === 'page' ? ' on' : ''}`}
-                title={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
-                aria-label={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
-                aria-pressed={fullscreenMode === 'page'}
-                onClick={() => applyFullscreenAction('toggle_page')}
-              >
-                {fullscreenMode === 'page' ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
-                    <path d="M16.5 11.5h-3v-3M7.5 12.5h3v3" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
-                    <path d="M13.5 8.5h3.5V12M10.5 15.5H7V12" />
-                  </svg>
-                )}
-              </button>
-            )}
-            {supportsDisplayFs && (
-              <button
-                type="button"
-                id="deskFsBtn"
-                className={`d-btn d-btn-secondary${fullscreenMode === 'display' ? ' on' : ''}`}
-                title={fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
-                aria-label={fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
-                aria-pressed={fullscreenMode === 'display'}
-                onClick={() => applyFullscreenAction('toggle_display')}
-              >
-                {fullscreenMode === 'display' ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
-                  </svg>
-                )}
-              </button>
-            )}
-            <button
-              type="button"
-              id="deskCloseBtn"
-              className="d-btn"
-              title={t('closeDesktop')}
-              onClick={handleCloseDesktop}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <path d="M6 6l12 12M18 6 6 18" />
-              </svg>
-            </button>
-          </div>
-        </div>
+            </div>
+          )}
+        </aside>
       </div>
 
       {viewOnlyDialogOpen && (
