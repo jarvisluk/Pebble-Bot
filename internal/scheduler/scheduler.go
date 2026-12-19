@@ -107,8 +107,13 @@ func (s *Scheduler) setElectionVeto(reason string) {
 	prev := s.electionVetoReason
 	s.electionVetoReason = reason
 	s.probeMu.Unlock()
+	if s.hub != nil {
+		s.hub.SetElectionVetoReason(reason)
+	}
 	if reason != "" && reason != prev {
 		log.Printf("[scheduler] ALERT: local node vetoed from leader election and scheduled routines (%s)", reason)
+	} else if reason == "" && prev != "" {
+		log.Printf("[scheduler] recovered: local node election veto cleared (was: %s)", prev)
 	}
 }
 func (s *Scheduler) currentTime() time.Time {
@@ -1378,17 +1383,33 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 	if cfg == nil {
 		return true
 	}
+	targets := higherPeerTargets(cfg)
+	useMeshLeader := len(targets) == 0 || (s.hub.MeshNode() != nil && hasOnlyMeshTargets(targets))
 	if veto := checkHigherPeerConfigVeto(cfg); veto != "" {
 		s.setElectionVeto(veto)
 		log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), veto)
 		return false
 	}
 	if veto := s.ElectionVetoReason(); veto != "" {
-		log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), veto)
-		return false
+		if useMeshLeader && (strings.HasPrefix(veto, "config_error:") || strings.HasPrefix(veto, "schema_version_too_new:") || strings.HasPrefix(veto, "unknown_schedule_field:") || strings.HasPrefix(veto, "upgrade_required:")) {
+			s.setElectionVeto("")
+		} else if !useMeshLeader {
+			anyHigherAlive, minUnreachable, hasTargets := s.probeHigherPeersOnce(ctx)
+			if v2 := s.ElectionVetoReason(); v2 != "" {
+				log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), v2)
+				return false
+			}
+			if !hasTargets {
+				return true
+			}
+			if anyHigherAlive || minUnreachable < cfg.Sync.EffectiveFailoverTimeout() {
+				return false
+			}
+		} else {
+			log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), veto)
+			return false
+		}
 	}
-	targets := higherPeerTargets(cfg)
-	useMeshLeader := len(targets) == 0 || (s.hub.MeshNode() != nil && hasOnlyMeshTargets(targets))
 	if useMeshLeader {
 		isAutoTarget := strings.TrimSpace(sched.TargetDevice) == "" || strings.EqualFold(strings.TrimSpace(sched.TargetDevice), "auto")
 		if isAutoTarget && !s.hub.IsHighestConfiguredScheduleDevice() && sched.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {

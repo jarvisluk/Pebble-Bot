@@ -19,16 +19,43 @@ import (
 const meshRoutineSlotStreamPrefix, meshRoutineSlotEventKind = "routine:slot:", "routine.slot.recorded"
 const (
 	MeshRoutineLeaseTTL               = 5 * time.Minute
+	LegacyMeshRoutineLeaseTTL         = 30 * time.Minute
 	MeshRoutineLeaseHeartbeatInterval = 90 * time.Second
 )
 
 type meshRoutineSlotEvent struct {
-	SlotKey    string `json:"slotKey"`
-	BotID      string `json:"botId,omitempty"`
-	RoutineID  string `json:"routineId,omitempty"`
-	Status     string `json:"status,omitempty"`
-	HostID     string `json:"hostId,omitempty"`
-	RecordedAt string `json:"recordedAt,omitempty"`
+	SlotKey     string `json:"slotKey"`
+	BotID       string `json:"botId,omitempty"`
+	RoutineID   string `json:"routineId,omitempty"`
+	Status      string `json:"status,omitempty"`
+	HostID      string `json:"hostId,omitempty"`
+	RecordedAt  string `json:"recordedAt,omitempty"`
+	LeaseTTLSec int    `json:"leaseTtlSec,omitempty"`
+}
+
+func (h *Hub) SetElectionVetoReason(reason string) {
+	if h == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		h.electionVetoReason.Store(nil)
+		return
+	}
+	h.electionVetoReason.Store(&trimmed)
+}
+
+func (h *Hub) ElectionVetoReason() string {
+	if h == nil {
+		return ""
+	}
+	if p := h.electionVetoReason.Load(); p != nil && *p != "" {
+		return *p
+	}
+	if cfg := h.Config(); cfg != nil {
+		return strings.TrimSpace(cfg.ConfigVetoReason)
+	}
+	return ""
 }
 
 func (h *Hub) ClusterManifestInfo() (fingerprint string, epoch int64) {
@@ -297,7 +324,11 @@ func (h *Hub) recordMeshRoutineSlot(run state.RoutineRun) {
 	if evLog == nil {
 		return
 	}
-	raw, err := json.Marshal(meshRoutineSlotEvent{SlotKey: slotKey, BotID: strings.TrimSpace(run.BotID), RoutineID: strings.TrimSpace(run.RoutineID), Status: strings.TrimSpace(run.Status), HostID: h.selfCanonicalScheduleID(), RecordedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+	leaseTTLSec := 0
+	if strings.EqualFold(strings.TrimSpace(run.Status), "running") {
+		leaseTTLSec = int(MeshRoutineLeaseTTL.Seconds())
+	}
+	raw, err := json.Marshal(meshRoutineSlotEvent{SlotKey: slotKey, BotID: strings.TrimSpace(run.BotID), RoutineID: strings.TrimSpace(run.RoutineID), Status: strings.TrimSpace(run.Status), HostID: h.selfCanonicalScheduleID(), RecordedAt: time.Now().UTC().Format(time.RFC3339Nano), LeaseTTLSec: leaseTTLSec})
 	if err != nil {
 		return
 	}
@@ -389,7 +420,11 @@ func (h *Hub) HasMeshRoutineSlotKey(slotKey string, completedOnly bool) bool {
 	now := time.Now().UTC()
 	for _, rec := range latestByHost {
 		if strings.EqualFold(strings.TrimSpace(rec.Status), "running") {
-			if recAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.RecordedAt)); err == nil && now.Sub(recAt) > MeshRoutineLeaseTTL {
+			leaseTTL := LegacyMeshRoutineLeaseTTL
+			if rec.LeaseTTLSec > 0 {
+				leaseTTL = time.Duration(rec.LeaseTTLSec) * time.Second
+			}
+			if recAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.RecordedAt)); err == nil && now.Sub(recAt) > leaseTTL {
 				continue
 			}
 			return true

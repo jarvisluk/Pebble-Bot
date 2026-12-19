@@ -275,3 +275,61 @@ func TestMeshRoutineSlotLeaseLoopRenewsAndStops(t *testing.T) {
 		t.Fatal("expected renewed running slot lease to stay active")
 	}
 }
+
+func TestConfigVetoReasonAutoRecoversAndMirrorsToHub(t *testing.T) {
+	t.Parallel()
+	h := newTestFailoverHub(t, "primary", 60)
+	h.Config().ConfigVetoReason = "schema_version_too_new: bots.json schemaVersion 99 > supported 1"
+	s := New(h)
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+	sched := config.ScheduleConfig{ID: "daily-patrol", Name: "Daily Patrol", DailyAt: "09:00", Prompt: "check", FailoverPolicy: config.RoutineFailoverAuto}
+
+	if ok := s.shouldRunScheduled(context.Background(), config.BotConfig{ID: "ops"}, sched, "", "daily"); ok {
+		t.Fatal("expected ConfigVetoReason to block shouldRunScheduled")
+	}
+	if !strings.Contains(h.ElectionVetoReason(), "schema_version_too_new") {
+		t.Fatalf("expected Hub.ElectionVetoReason to mirror veto, got %q", h.ElectionVetoReason())
+	}
+
+	h.Config().ConfigVetoReason = ""
+	if ok := s.shouldRunScheduled(context.Background(), config.BotConfig{ID: "ops"}, sched, "", "daily"); !ok {
+		t.Fatalf("expected shouldRunScheduled to auto-recover once ConfigVetoReason clears (veto=%q)", s.ElectionVetoReason())
+	}
+	if s.ElectionVetoReason() != "" || h.ElectionVetoReason() != "" {
+		t.Fatalf("expected veto to be cleared on both scheduler and hub, got sched=%q hub=%q", s.ElectionVetoReason(), h.ElectionVetoReason())
+	}
+}
+
+func TestMeshRoutineSlotLegacyLeaseTTLCompatibility(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	meshEnabled := true
+	h := hub.New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}}, store, nil, harness.NewRegistry())
+	defer h.Close()
+	tbFailIf(t, h.StartMesh() != nil, "start mesh")
+	evLog := h.EventLog()
+	tbFailNowIf(t, evLog == nil, "expected eventlog")
+
+	oldTime := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339Nano)
+	legacyKey := "ops:legacy-job:once:2026-12-19T09:00:00"
+	legacyPayload := []byte(`{"slotKey":"` + legacyKey + `","botId":"ops","routineId":"legacy-job","status":"running","hostId":"predator","recordedAt":"` + oldTime + `"}`)
+	_, err := evLog.AppendLocal(context.Background(), "routine:slot:"+legacyKey, "routine.slot.recorded", legacyPayload)
+	if err != nil {
+		t.Fatalf("append legacy slot event: %v", err)
+	}
+	if !h.HasMeshRoutineSlotKey(legacyKey, true) {
+		t.Fatal("expected legacy running slot without leaseTtlSec to stay active for 30m during rolling upgrade")
+	}
+
+	modernKey := "ops:modern-job:once:2026-12-19T09:00:00"
+	modernPayload := []byte(`{"slotKey":"` + modernKey + `","botId":"ops","routineId":"modern-job","status":"running","hostId":"predator","recordedAt":"` + oldTime + `","leaseTtlSec":300}`)
+	_, err = evLog.AppendLocal(context.Background(), "routine:slot:"+modernKey, "routine.slot.recorded", modernPayload)
+	if err != nil {
+		t.Fatalf("append modern slot event: %v", err)
+	}
+	if h.HasMeshRoutineSlotKey(modernKey, true) {
+		t.Fatal("expected modern running slot with leaseTtlSec=300 to expire after 10m without renewal")
+	}
+}

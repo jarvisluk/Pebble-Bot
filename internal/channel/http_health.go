@@ -112,6 +112,9 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report, usedSet := HealthReport{CheckedAt: now.Format(time.RFC3339), StuckSec: stuckSec, Summary: HealthSummary{Bots: len(statuses)}, Issues: []HealthIssue{}}, make(map[string]struct{}, len(statuses))
+	if veto := s.hub.ElectionVetoReason(); veto != "" {
+		report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityWarn, Kind: "cluster", Code: "scheduler_election_vetoed", Message: "local node is vetoed from leader election and scheduled routines", Detail: sanitizeHealthSingleLine(veto, 240)})
+	}
 	for _, st := range statuses {
 		hk := strings.TrimSpace(st.Harness)
 		if hk == "" {

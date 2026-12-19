@@ -263,6 +263,7 @@ type Hub struct {
 	bgModelSem                                                   chan struct{}
 	dreamMu                                                      sync.Mutex
 	dreamActive                                                  map[string]bool
+	electionVetoReason                                           atomic.Pointer[string]
 	lanesMu                                                      sync.RWMutex
 	lanes                                                        map[string]*botLane
 	order                                                        []string

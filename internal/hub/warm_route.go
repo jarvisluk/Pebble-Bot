@@ -133,6 +133,7 @@ func (h *Hub) RecordBotExecutionHost(botID, hostID, source string) {
 	}
 	if applied, err := h.store.UpsertBotHostAffinity(rec); err == nil && applied {
 		h.recordBotHostAffinityToEventLog(rec)
+		h.notifyLocalSyncChange("eventlog", "")
 	}
 }
 
