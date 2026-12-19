@@ -13,6 +13,8 @@ permissions:
   contents: read
 
 env:
+  GOPRIVATE: github.com/jarvisluk/*
+  GONOSUMDB: github.com/jarvisluk/*
   LANG: C.UTF-8
   LC_ALL: C.UTF-8
 
@@ -135,6 +137,19 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
+
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
@@ -196,6 +211,19 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
+
       - name: Setup Java 21
         uses: actions/setup-java@v6
         with:
@@ -242,6 +270,19 @@ jobs:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
 
       - name: Check version consistency
         run: python3 scripts/version.py check
@@ -300,6 +341,19 @@ jobs:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -376,6 +430,19 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
+
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
@@ -409,6 +476,19 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
+
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
@@ -441,6 +521,19 @@ jobs:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -502,6 +595,19 @@ jobs:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -571,6 +677,19 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
@@ -613,6 +732,19 @@ jobs:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Configure Go private access to pebble-kit
+        env:
+          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+        run: |
+          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
+            chmod 600 ~/.ssh/pebble_kit_deploy_key
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
+            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@v7
