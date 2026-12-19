@@ -1607,6 +1607,18 @@ func probeHealthzWithMeshStatus(ctx context.Context, peerURL string, tsDial func
 	if verHdr := strings.TrimSpace(resp.Header.Get(protocol.HeaderVersion)); verHdr != "" && protocol.IsVersionNewer(verHdr, protocol.AppVersion) {
 		return probeResult{status: probeMismatch, detail: fmt.Sprintf("upgrade_required: higher-priority peer %q advertises version %s > %s", target.cleanLink, verHdr, protocol.AppVersion)}
 	}
+	if dateHdr := strings.TrimSpace(resp.Header.Get("Date")); dateHdr != "" {
+		if remoteTime, derr := http.ParseTime(dateHdr); derr == nil {
+			skew := time.Since(remoteTime)
+			if skew < 0 {
+				skew = -skew
+			}
+			const maxAllowedClockSkew = 60 * time.Second
+			if skew > maxAllowedClockSkew {
+				return probeResult{status: probeMismatch, detail: fmt.Sprintf("clock_skew: higher-priority peer %q clock differs by %s (> %s)", target.cleanLink, skew.Round(time.Second), maxAllowedClockSkew)}
+			}
+		}
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return probeResult{status: probeOK}

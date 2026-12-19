@@ -118,6 +118,12 @@ func TestTransportAliveHandshakeFailureBlocksTakeover(t *testing.T) {
 			headers:    map[string]string{protocol.HeaderVersion: "9.9.9"},
 			wantSub:    "upgrade_required",
 		},
+		{
+			name:       "excessive clock skew on 200",
+			statusCode: http.StatusOK,
+			headers:    map[string]string{"Date": time.Now().UTC().Add(5 * time.Minute).Format(http.TimeFormat)},
+			wantSub:    "clock_skew",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
