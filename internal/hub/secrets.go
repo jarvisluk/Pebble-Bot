@@ -314,11 +314,28 @@ func (h *Hub) listSecretsLocked(botID string) []PendingSecretRequest {
 }
 func (h *Hub) ListSecrets(botID string) []PendingSecretRequest {
 	h.secretsMu.Lock()
+	localItems := h.listSecretsLocked(botID)
+	h.secretsMu.Unlock()
+	return h.mergeRemoteSecrets(localItems, botID)
+}
+func (h *Hub) SnapshotActiveLocalSecrets() []PendingSecretRequest {
+	if h == nil {
+		return nil
+	}
+	h.secretsMu.Lock()
 	defer h.secretsMu.Unlock()
-	return h.listSecretsLocked(botID)
+	if len(h.secrets) == 0 {
+		return nil
+	}
+	return h.listSecretsLocked("")
 }
 func (h *Hub) broadcastSecrets(items []PendingSecretRequest) {
-	h.broadcast(Event{Type: "secret_requests", Payload: map[string]any{"items": items}})
+	if items == nil {
+		items = []PendingSecretRequest{}
+	}
+	h.notifyLocalLiveEvent(Event{Type: "secret_requests", Payload: map[string]any{"items": items}})
+	merged := h.mergeRemoteSecrets(items, "")
+	h.BroadcastLocalSSE("secret_requests", "", map[string]any{"items": merged})
 	h.notifyDrainState()
 }
 func (h *Hub) hasPendingSecretForTask(taskID string) bool {

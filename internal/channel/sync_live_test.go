@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -347,4 +348,136 @@ func TestCrossNodeLiveSyncHeartbeatReconcileRecovery(t *testing.T) {
 	close(streamH.release)
 	<-sendDone
 	tbFailIf(t, !recovered, "expected node-b to recover mid-turn live state via reconcile heartbeat even after initial peer backoff")
+}
+
+func TestCrossNodeSecretRequestSyncAndRespondEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	lnA, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	urlA := "http://" + lnA.Addr().String()
+
+	tmpA := t.TempDir()
+	storeA, err := state.NewStore(filepath.Join(tmpA, "hub.db"))
+	tbFailIf(t, err != nil, "node-a NewStore: %v", err)
+	hostIDA := storeA.GetOrCreateHostID("node-a")
+
+	rawB := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "` + hostIDA + `", "label": "Node A", "url": "` + urlA + `", "token": "sync-tok", "priority": 10}
+    ]
+  }
+}`
+	hubB, _, tsB := setupLiveSyncNode(t, "node-b", rawB, nil)
+
+	rawA := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "node-b", "label": "Node B", "url": "` + tsB.URL + `", "token": "sync-tok", "priority": 20}
+    ]
+  }
+}`
+	cfgPathA := filepath.Join(tmpA, "bots.json")
+	tbMust(t, os.WriteFile(cfgPathA, []byte(rawA), 0o600))
+	cfgA, _, err := config.Load(tmpA, cfgPathA)
+	tbFailIf(t, err != nil, "node-a config.Load: %v", err)
+	msgStoreA, _ := state.NewMessageStore(filepath.Join(tmpA, "messages"))
+	regA := harness.NewRegistry()
+	regA.Register(echoSyncHarness{kind: "opencode"})
+	hubA := hub.New(cfgA, storeA, msgStoreA, regA)
+	t.Cleanup(func() { hubA.Close() })
+	srvA := NewHTTPServer(hubA, config.HTTPConfig{Host: "127.0.0.1", APIToken: "sync-tok"})
+	srvA.fastSyncDebounceOverride = 5 * time.Millisecond
+	srvA.liveSyncDebounceOverride = 5 * time.Millisecond
+	srvA.liveSyncHeartbeatOverride = 120 * time.Millisecond
+	srvA.liveSyncReapOverride = 80 * time.Millisecond
+	t.Cleanup(func() { _ = srvA.Shutdown(context.Background()) })
+	httpSrvA := &http.Server{Handler: srvA.srv.Handler}
+	go func() { _ = httpSrvA.Serve(lnA) }()
+	t.Cleanup(func() { _ = httpSrvA.Close() })
+
+	subID, evCh := hubB.Subscribe()
+	defer hubB.Unsubscribe(subID)
+
+	type secOutcome struct {
+		res hub.SecretRequestResult
+		err error
+	}
+	resCh := make(chan secOutcome, 1)
+	go func() {
+		res, err := hubA.RequestSecret(context.Background(), "alpha", hub.SecretRequestParams{
+			Label:  "Cross-Node Test Token",
+			Preset: hub.SecretPresetAPIToken,
+		})
+		resCh <- secOutcome{res: res, err: err}
+	}()
+
+	var seenID string
+	deadline := time.After(3 * time.Second)
+	for seenID == "" {
+		select {
+		case ev := <-evCh:
+			if ev.Type != "secret_requests" {
+				continue
+			}
+			if m, ok := ev.Payload.(map[string]any); ok {
+				if items, ok := m["items"].([]hub.PendingSecretRequest); ok && len(items) == 1 {
+					seenID = items[0].ID
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for secret_requests SSE event on node-b")
+		}
+	}
+
+	// Verify GET /api/secrets on node-b lists the remote pending request.
+	listReq, err := http.NewRequest(http.MethodGet, tsB.URL+"/api/secrets", nil)
+	tbMust(t, err)
+	listReq.Header.Set("Authorization", "Bearer sync-tok")
+	listResp, err := http.DefaultClient.Do(listReq)
+	tbMust(t, err)
+	defer listResp.Body.Close()
+	tbFailIf(t, listResp.StatusCode != http.StatusOK, "GET /api/secrets on node-b status=%d", listResp.StatusCode)
+	var listBody struct {
+		Items []hub.PendingSecretRequest `json:"items"`
+	}
+	tbMust(t, json.NewDecoder(listResp.Body).Decode(&listBody))
+	tbFailIf(t, len(listBody.Items) != 1 || listBody.Items[0].ID != seenID, "expected secret %q in node-b GET /api/secrets, got %+v", seenID, listBody.Items)
+
+	// Submit via node-b; it must forward to node-a and resolve cleanly.
+	submitBody := `{"action":"submit","value":"dummy-secret-value-for-test","saveToVault":false}`
+	subReq, err := http.NewRequest(http.MethodPost, tsB.URL+"/api/secrets/"+seenID+"/respond", bytes.NewBufferString(submitBody))
+	tbMust(t, err)
+	subReq.Header.Set("Authorization", "Bearer sync-tok")
+	subReq.Header.Set("Content-Type", "application/json")
+	subResp, err := http.DefaultClient.Do(subReq)
+	tbMust(t, err)
+	defer subResp.Body.Close()
+	tbFailIf(t, subResp.StatusCode != http.StatusOK, "POST /api/secrets/{id}/respond on node-b status=%d", subResp.StatusCode)
+
+	select {
+	case out := <-resCh:
+		tbFailIf(t, out.err != nil, "RequestSecret on node-a failed: %v", out.err)
+		tbFailIf(t, out.res.Status != hub.SecretStatusSaved, "expected saved status, got %+v", out.res)
+		if out.res.File != "" {
+			_ = os.Remove(out.res.File)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RequestSecret on node-a to resolve after node-b respond")
+	}
+
+	if rem := hubB.ListSecrets(""); len(rem) != 0 {
+		t.Fatalf("expected node-b pending secrets to be empty after respond, got %+v", rem)
+	}
 }

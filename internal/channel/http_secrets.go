@@ -2,10 +2,16 @@ package channel
 
 import (
 	"bot-hub/internal/hub"
+	"bot-hub/internal/protocol"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 )
 
 func (s *HTTPServer) listSecretsForPrincipal(botID string, p authPrincipal) []hub.PendingSecretRequest {
@@ -95,13 +101,24 @@ func (s *HTTPServer) handleSecretRespond(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing secret request id"})
 		return
 	}
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<18))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
 	var body hub.SecretRespondParams
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&body); err != nil {
+	if err := json.Unmarshal(rawBody, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
 	items, err := s.hub.RespondSecret(r.Context(), id, body)
 	if err != nil {
+		if errors.Is(err, hub.ErrSecretNotFound) && r.Header.Get(headerPeerForwarded) == "" {
+			if originHost, ok := s.hub.LookupRemoteSecretOrigin(id); ok {
+				s.forwardSecretRespondToPeer(w, r, originHost, id, rawBody)
+				return
+			}
+		}
 		switch {
 		case errors.Is(err, hub.ErrSecretNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "secret_not_found"})
@@ -114,6 +131,47 @@ func (s *HTTPServer) handleSecretRespond(w http.ResponseWriter, r *http.Request)
 	}
 	zzIf(items == nil, func() { items = []hub.PendingSecretRequest{} })
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items})
+}
+func (s *HTTPServer) forwardSecretRespondToPeer(w http.ResponseWriter, r *http.Request, originHost, id string, rawBody []byte) {
+	peer, ok := s.findPeerHost(originHost)
+	if !ok {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "origin host for secret request is unavailable", "code": "secret_origin_unavailable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peer, 15*time.Second)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "failed to reach origin host for secret request", "code": "secret_origin_unavailable"})
+		return
+	}
+	defer cleanup()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/secrets/"+url.PathEscape(id)+"/respond", bytes.NewReader(rawBody))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "failed to build forwarded secret response"})
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(headerPeerForwarded, "1")
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if v := strings.TrimSpace(protocol.AppVersion); v != "" {
+		req.Header.Set(protocol.HeaderVersion, v)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "failed to forward secret response to origin host", "code": "secret_origin_unavailable"})
+		return
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<18))
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict {
+		s.hub.RemoveRemoteSecret(id)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBytes)
 }
 func (s *HTTPServer) handleSecretRevoke(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {

@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	remoteBotLiveTTL  = 15 * time.Second
-	remoteTaskLiveTTL = 30 * time.Second
+	remoteBotLiveTTL    = 15 * time.Second
+	remoteTaskLiveTTL   = 30 * time.Second
+	remoteSecretLiveTTL = 30 * time.Second
 )
 
 type RemoteBotLiveState struct {
@@ -74,6 +75,11 @@ type remoteLiveTaskEntry struct {
 	expiresAt  time.Time
 }
 
+type remoteLiveSecretsEntry struct {
+	items     []PendingSecretRequest
+	expiresAt time.Time
+}
+
 func IsCrossNodeLiveEvent(eventType string) bool {
 	switch eventType {
 	case "bot_status",
@@ -87,7 +93,8 @@ func IsCrossNodeLiveEvent(eventType string) bool {
 		"task_chunk",
 		"task_tool_use",
 		"task_event",
-		"routine_run":
+		"routine_run",
+		"secret_requests":
 		return true
 	default:
 		return false
@@ -487,6 +494,14 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 			reaped++
 		}
 	}
+	secretsChanged := false
+	for origin, entry := range h.remoteLiveSecrets {
+		if entry == nil || now.After(entry.expiresAt) {
+			delete(h.remoteLiveSecrets, origin)
+			secretsChanged = true
+			reaped++
+		}
+	}
 	h.remoteLiveMu.Unlock()
 
 	for _, botID := range expiredBots {
@@ -497,6 +512,9 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 			h.BroadcastLocalSSE("bot_status", botID, st)
 		}
 	}
+	if secretsChanged {
+		h.broadcastMergedSecretsLocal()
+	}
 	return reaped
 }
 
@@ -505,7 +523,7 @@ func (h *Hub) HasRemoteLiveStates() bool {
 		return false
 	}
 	h.remoteLiveMu.RLock()
-	n := len(h.remoteLiveBots) + len(h.remoteLiveTasks)
+	n := len(h.remoteLiveBots) + len(h.remoteLiveTasks) + len(h.remoteLiveSecrets)
 	h.remoteLiveMu.RUnlock()
 	return n > 0
 }
@@ -618,7 +636,204 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 			h.remoteLiveMu.Unlock()
 		}
 		h.BroadcastLocalSSE(eventType, bid, rawPayload)
+
+	case "secret_requests":
+		h.applyRemoteSecretRequests(origin, rawPayload)
 	}
+}
+
+func pendingSecretListsEquivalent(a, b []PendingSecretRequest) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].BotID != b[i].BotID ||
+			a[i].Label != b[i].Label ||
+			a[i].ExpiresAt != b[i].ExpiresAt ||
+			len(a[i].ProviderMatches) != len(b[i].ProviderMatches) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Hub) ApplyRemoteSecrets(originHost string, items []PendingSecretRequest) {
+	if h == nil {
+		return
+	}
+	origin := strings.TrimSpace(originHost)
+	if origin == "" || strings.EqualFold(origin, h.HostID()) {
+		return
+	}
+	clean := make([]PendingSecretRequest, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.ID) == "" || strings.TrimSpace(it.BotID) == "" {
+			continue
+		}
+		clean = append(clean, it)
+	}
+	now := h.now()
+	changed := false
+	h.remoteLiveMu.Lock()
+	if len(clean) == 0 {
+		if _, existed := h.remoteLiveSecrets[origin]; existed {
+			delete(h.remoteLiveSecrets, origin)
+			changed = true
+		}
+	} else {
+		if h.remoteLiveSecrets == nil {
+			h.remoteLiveSecrets = make(map[string]*remoteLiveSecretsEntry)
+		}
+		prev := h.remoteLiveSecrets[origin]
+		changed = prev == nil || !pendingSecretListsEquivalent(prev.items, clean)
+		h.remoteLiveSecrets[origin] = &remoteLiveSecretsEntry{
+			items:     clean,
+			expiresAt: now.Add(remoteSecretLiveTTL),
+		}
+	}
+	h.remoteLiveMu.Unlock()
+	if changed {
+		h.broadcastMergedSecretsLocal()
+	}
+}
+
+func (h *Hub) applyRemoteSecretRequests(origin string, rawPayload json.RawMessage) {
+	var p struct {
+		Items []PendingSecretRequest `json:"items"`
+	}
+	if err := json.Unmarshal(rawPayload, &p); err != nil {
+		return
+	}
+	h.ApplyRemoteSecrets(origin, p.Items)
+}
+
+func (h *Hub) LookupRemoteSecretOrigin(secretID string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	secretID = strings.TrimSpace(secretID)
+	if secretID == "" {
+		return "", false
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	defer h.remoteLiveMu.RUnlock()
+	for origin, entry := range h.remoteLiveSecrets {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if it.ID == secretID {
+				return origin, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (h *Hub) RemoveRemoteSecret(secretID string) bool {
+	if h == nil {
+		return false
+	}
+	secretID = strings.TrimSpace(secretID)
+	if secretID == "" {
+		return false
+	}
+	removed := false
+	h.remoteLiveMu.Lock()
+	for origin, entry := range h.remoteLiveSecrets {
+		if entry == nil {
+			continue
+		}
+		idx := -1
+		for i, it := range entry.items {
+			if it.ID == secretID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		removed = true
+		if len(entry.items) == 1 {
+			delete(h.remoteLiveSecrets, origin)
+		} else {
+			next := make([]PendingSecretRequest, 0, len(entry.items)-1)
+			next = append(next, entry.items[:idx]...)
+			next = append(next, entry.items[idx+1:]...)
+			entry.items = next
+		}
+		break
+	}
+	h.remoteLiveMu.Unlock()
+	if removed {
+		h.broadcastMergedSecretsLocal()
+	}
+	return removed
+}
+
+func (h *Hub) mergeRemoteSecrets(localItems []PendingSecretRequest, botID string) []PendingSecretRequest {
+	if h == nil {
+		if localItems == nil {
+			return []PendingSecretRequest{}
+		}
+		return localItems
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	if len(h.remoteLiveSecrets) == 0 {
+		h.remoteLiveMu.RUnlock()
+		if localItems == nil {
+			return []PendingSecretRequest{}
+		}
+		return localItems
+	}
+	seen := make(map[string]bool, len(localItems))
+	merged := make([]PendingSecretRequest, 0, len(localItems))
+	for _, it := range localItems {
+		seen[it.ID] = true
+		merged = append(merged, it)
+	}
+	added := false
+	for _, entry := range h.remoteLiveSecrets {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if botID != "" && it.BotID != botID {
+				continue
+			}
+			if seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			merged = append(merged, it)
+			added = true
+		}
+	}
+	h.remoteLiveMu.RUnlock()
+	if added && len(merged) > 1 {
+		sort.Slice(merged, func(i, j int) bool {
+			if merged[i].CreatedAt != merged[j].CreatedAt {
+				return merged[i].CreatedAt < merged[j].CreatedAt
+			}
+			return merged[i].ID < merged[j].ID
+		})
+	}
+	return merged
+}
+
+func (h *Hub) broadcastMergedSecretsLocal() {
+	if h == nil {
+		return
+	}
+	h.secretsMu.Lock()
+	localItems := h.listSecretsLocked("")
+	h.secretsMu.Unlock()
+	merged := h.mergeRemoteSecrets(localItems, "")
+	h.BroadcastLocalSSE("secret_requests", "", map[string]any{"items": merged})
 }
 
 func (h *Hub) touchRemoteBotLiveTTL(botID, origin string) {

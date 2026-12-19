@@ -39,12 +39,13 @@ type liveSyncEvent struct {
 }
 
 type liveSyncBatch struct {
-	OriginHost   string                   `json:"originHost"`
-	SentAt       int64                    `json:"sentAt"`
-	Events       []liveSyncEvent          `json:"events,omitempty"`
-	ActiveStates []hub.RemoteBotLiveState `json:"activeStates,omitempty"`
-	ActiveTasks  []state.BotTask          `json:"activeTasks,omitempty"`
-	Reconcile    bool                     `json:"reconcile,omitempty"`
+	OriginHost    string                     `json:"originHost"`
+	SentAt        int64                      `json:"sentAt"`
+	Events        []liveSyncEvent            `json:"events,omitempty"`
+	ActiveStates  []hub.RemoteBotLiveState   `json:"activeStates,omitempty"`
+	ActiveTasks   []state.BotTask            `json:"activeTasks,omitempty"`
+	ActiveSecrets []hub.PendingSecretRequest `json:"activeSecrets,omitempty"`
+	Reconcile     bool                       `json:"reconcile,omitempty"`
 }
 
 type liveSyncPending struct {
@@ -89,6 +90,14 @@ func (s *HTTPServer) isMeshPeerConnected(mn *mesh.Node, pid mesh.PeerID) bool {
 }
 
 func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent {
+	if ev.Type == "secret_requests" {
+		for i := len(dst) - 1; i >= 0; i-- {
+			if dst[i].Type == "secret_requests" {
+				dst[i] = ev
+				return dst
+			}
+		}
+	}
 	if ev.Type == "bot_status" && ev.BotID != "" {
 		var nextState hub.RemoteBotLiveState
 		if json.Unmarshal(ev.Payload, &nextState) == nil {
@@ -147,6 +156,7 @@ func mergeLivePeerPayload(prev, next livePeerPayload) livePeerPayload {
 		batch.Reconcile = true
 		batch.ActiveStates = prev.batch.ActiveStates
 		batch.ActiveTasks = prev.batch.ActiveTasks
+		batch.ActiveSecrets = prev.batch.ActiveSecrets
 	}
 	return livePeerPayload{
 		peer:  next.peer,
@@ -275,6 +285,12 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 		ev = liveSyncEvent{Type: evt.Type, BotID: botID, Payload: raw}
 		if evt.Type == "tool_use" || evt.Type == "turn_chunk" || evt.Type == "turn_plan" || evt.Type == "task_created" || evt.Type == "task_updated" {
 			scheduleBeat = true
+		} else if evt.Type == "secret_requests" {
+			if m, ok := evt.Payload.(map[string]any); ok {
+				if items, ok := m["items"].([]hub.PendingSecretRequest); ok && len(items) > 0 {
+					scheduleBeat = true
+				}
+			}
 		}
 	}
 
@@ -345,12 +361,14 @@ func (s *HTTPServer) emitLiveSyncPending(p liveSyncPending) {
 	if p.reconcile {
 		activeBots := s.hub.SnapshotActiveLocalLiveStates()
 		activeTasks := s.hub.SnapshotActiveLocalLiveTasks()
+		activeSecrets := s.hub.SnapshotActiveLocalSecrets()
 		batch.Reconcile = true
 		batch.ActiveStates = activeBots
 		batch.ActiveTasks = activeTasks
+		batch.ActiveSecrets = activeSecrets
 
 		s.liveSyncMu.Lock()
-		if len(activeBots) > 0 || len(activeTasks) > 0 {
+		if len(activeBots) > 0 || len(activeTasks) > 0 || len(activeSecrets) > 0 {
 			if s.liveSyncActiveBots == nil {
 				s.liveSyncActiveBots = make(map[string]bool, len(activeBots))
 			} else {
@@ -588,6 +606,7 @@ func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) 
 	if !strings.EqualFold(origin, s.selfHostID()) {
 		if batch.Reconcile {
 			s.hub.ReconcileRemoteLiveHost(origin, batch.ActiveStates, batch.ActiveTasks)
+			s.hub.ApplyRemoteSecrets(origin, batch.ActiveSecrets)
 		}
 		for _, ev := range batch.Events {
 			s.hub.ApplyRemoteLiveEvent(origin, ev.Type, ev.BotID, ev.Payload)

@@ -188,3 +188,81 @@ func TestRemoteLiveReconcileAndTaskOverlay(t *testing.T) {
 		t.Fatalf("expected 0 tasks after reconcile clear, got %+v (err=%v)", list, err)
 	}
 }
+
+func TestRemoteLiveSecretRequestsOverlayLookupAndExpiry(t *testing.T) {
+	if !IsCrossNodeLiveEvent("secret_requests") {
+		t.Fatal("expected secret_requests to be classified as a cross-node live event")
+	}
+	h, now := newTestRemoteLiveHub(t, "node-b")
+
+	var echoCalls atomic.Int32
+	h.SetOnLocalLiveEvent(func(Event) {
+		echoCalls.Add(1)
+	})
+
+	subID, ch := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	remoteItem := PendingSecretRequest{
+		ID:        "sec_remote_1",
+		BotID:     "alpha",
+		BotName:   "Alpha",
+		Label:     "Test GitHub Token",
+		Preset:    SecretPresetAPIToken,
+		Delivery:  SecretDeliveryFile,
+		CreatedAt: now.Format(time.RFC3339Nano),
+	}
+	payload, err := json.Marshal(map[string]any{"items": []PendingSecretRequest{remoteItem}})
+	if err != nil {
+		t.Fatalf("marshal secret_requests: %v", err)
+	}
+	h.ApplyRemoteLiveEvent("node-a", "secret_requests", "", payload)
+
+	if echoCalls.Load() != 0 {
+		t.Fatalf("remote secret_requests must not echo to onLocalLiveEvent, got %d", echoCalls.Load())
+	}
+
+	select {
+	case ev := <-ch:
+		if ev.Type != "secret_requests" {
+			t.Fatalf("expected secret_requests event, got %q", ev.Type)
+		}
+		m, ok := ev.Payload.(map[string]any)
+		if !ok {
+			t.Fatalf("unexpected payload type: %T", ev.Payload)
+		}
+		items, _ := m["items"].([]PendingSecretRequest)
+		if len(items) != 1 || items[0].ID != "sec_remote_1" {
+			t.Fatalf("unexpected secret_requests items: %+v", items)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for local SSE secret_requests")
+	}
+
+	if got := h.ListSecrets(""); len(got) != 1 || got[0].ID != "sec_remote_1" {
+		t.Fatalf("ListSecrets(\"\") unexpected: %+v", got)
+	}
+	if got := h.ListSecrets("alpha"); len(got) != 1 || got[0].ID != "sec_remote_1" {
+		t.Fatalf("ListSecrets(\"alpha\") unexpected: %+v", got)
+	}
+	if got := h.ListSecrets("other"); len(got) != 0 {
+		t.Fatalf("ListSecrets(\"other\") expected empty, got %+v", got)
+	}
+	if origin, ok := h.LookupRemoteSecretOrigin("sec_remote_1"); !ok || origin != "node-a" {
+		t.Fatalf("LookupRemoteSecretOrigin = (%q, %v), want (node-a, true)", origin, ok)
+	}
+	if !h.HasRemoteLiveStates() {
+		t.Fatal("expected HasRemoteLiveStates() == true while remote secret is pending")
+	}
+
+	*now = now.Add(remoteSecretLiveTTL + time.Second)
+	if reaped := h.ReapExpiredRemoteLiveStates(); reaped != 1 {
+		t.Fatalf("expected 1 reaped secret entry, got %d", reaped)
+	}
+	if got := h.ListSecrets(""); len(got) != 0 {
+		t.Fatalf("expected empty ListSecrets after expiry, got %+v", got)
+	}
+	if _, ok := h.LookupRemoteSecretOrigin("sec_remote_1"); ok {
+		t.Fatal("expected expired secret origin lookup to return false")
+	}
+}
