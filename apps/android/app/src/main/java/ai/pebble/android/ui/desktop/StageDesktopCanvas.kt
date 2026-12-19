@@ -1869,7 +1869,8 @@ internal fun StageDesktopCanvas(
                 run {
                     var settingsMenuOpen by remember { mutableStateOf(false) }
                     var displayMenuOpen by remember { mutableStateOf(false) }
-                    var isControlsCollapsed by remember { mutableStateOf(false) }
+                    var isDrawerOpen by remember { mutableStateOf(false) }
+                    var edgeSide by remember { mutableStateOf(PebbleStageEdgeSide.END) }
                     var topTargetMenuOpen by remember { mutableStateOf(false) }
                     val isNarrowBar = with(density) { boxW.toDp() } < 540.dp
                     val stageAccent = p.sageInk
@@ -1878,6 +1879,8 @@ internal fun StageDesktopCanvas(
                         border = pillText.copy(alpha = 0.14f),
                         ink = pillText,
                         accent = stageAccent,
+                        warn = p.busy,
+                        danger = p.redInk,
                     )
                     val canSwitchTarget = allTargets.size > 1 || standalone
                     val currentTargetLabel = remember(target, allTargets) {
@@ -2461,229 +2464,283 @@ internal fun StageDesktopCanvas(
                                 }
                     }
                     if (isFullscreen) {
+                        val statusTone = when (sessionState) {
+                            DesktopSessionState.Error,
+                            DesktopSessionState.BlockedPermission,
+                            DesktopSessionState.Disconnected -> PebbleStageStatusTone.OFFLINE
+                            DesktopSessionState.Connecting,
+                            DesktopSessionState.WaitingFirstFrame,
+                            DesktopSessionState.Reconnecting -> PebbleStageStatusTone.CONNECTING
+                            DesktopSessionState.Streaming,
+                            DesktopSessionState.Paused,
+                            DesktopSessionState.DegradedPolling -> PebbleStageStatusTone.CONNECTED
+                        }
                         PebbleStageChromeLayout(
                             isZoomed = viewport.isZoomed,
                             zoomScale = viewport.scale,
                             onResetZoom = { viewport = DesktopViewportState() },
-                            isControlsCollapsed = isControlsCollapsed,
-                            onToggleControlsCollapsed = { isControlsCollapsed = !isControlsCollapsed },
+                            isDrawerOpen = isDrawerOpen,
+                            onDrawerOpenChange = { isDrawerOpen = it },
                             colors = chromeColors,
                             modifier = Modifier.then(fullscreenCutoutModifier),
-                            collapseIcon = { collapsed ->
-                                Icon(
-                                    painter = painterResource(if (collapsed) PebbleIcons.ExpandMore else PebbleIcons.ExpandLess),
-                                    contentDescription = null,
-                                    tint = pillText,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            },
-                            topLeading = { _ ->
-                                PebbleStageCircleButton(
-                                    onClick = onExitFullscreen,
-                                    colors = chromeColors,
+                            edgeSide = edgeSide,
+                            statusTone = statusTone,
+                            drawerContent = { _ ->
+                                // Header: status + target switcher + close drawer
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        painter = painterResource(if (standalone) PebbleIcons.Close else PebbleIcons.CloseFullscreen),
-                                        contentDescription = store.t(if (standalone) "closeDesktop" else "deskExitFullscreen"),
-                                        tint = pillText,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            },
-                            topCenter = { _ ->
-                                if (standalone || canSwitchTarget) {
-                                    Box {
-                                        Surface(
-                                            color = chromeColors.surface,
-                                            shape = CircleShape,
-                                            shadowElevation = 4.dp,
-                                        ) {
-                                            if (canSwitchTarget) {
-                                                TextButton(
-                                                    onClick = { topTargetMenuOpen = true },
-                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(7.dp)
-                                                            .clip(CircleShape)
-                                                            .background(if (sessionState == DesktopSessionState.Streaming) p.sageInk else p.busy),
-                                                    )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(
-                                                        text = currentTargetLabel,
-                                                        color = pillText,
-                                                        fontSize = PebbleFont.secondary,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Icon(
-                                                        painter = painterResource(PebbleIcons.ExpandMore),
-                                                        contentDescription = null,
-                                                        tint = pillMute,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                }
-                                            } else {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(7.dp)
-                                                            .clip(CircleShape)
-                                                            .background(if (sessionState == DesktopSessionState.Streaming) p.sageInk else p.busy),
-                                                    )
-                                                    Text(
-                                                        text = currentTargetLabel,
-                                                        color = pillText,
-                                                        fontSize = PebbleFont.secondary,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        DropdownMenu(
-                                            expanded = topTargetMenuOpen,
-                                            onDismissRequest = { topTargetMenuOpen = false },
-                                            containerColor = p.card,
-                                        ) {
-                                            allTargets.forEach { tr ->
-                                                val lbl = store.desktopTargetDisplayName(tr)
-                                                DropdownMenuItem(
-                                                    text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
-                                                    trailingIcon = {
-                                                        if (target == tr.id) {
-                                                            Icon(
-                                                                painter = painterResource(PebbleIcons.Check),
-                                                                contentDescription = null,
-                                                                tint = p.text,
-                                                                modifier = Modifier.size(16.dp),
-                                                            )
-                                                        }
-                                                    },
-                                                    onClick = {
-                                                        topTargetMenuOpen = false
-                                                        onSelectTarget(tr.id)
-                                                    },
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        if (canSwitchTarget) {
+                                            TextButton(
+                                                onClick = { topTargetMenuOpen = true },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (sessionState == DesktopSessionState.Streaming) p.sageInk else p.busy),
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = currentTargetLabel,
+                                                    color = pillText,
+                                                    fontSize = PebbleFont.secondary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Icon(
+                                                    painter = painterResource(PebbleIcons.ExpandMore),
+                                                    contentDescription = null,
+                                                    tint = pillMute,
+                                                    modifier = Modifier.size(16.dp),
                                                 )
                                             }
-                                            if (standalone) {
-                                                HorizontalDivider(color = p.s2)
-                                                DropdownMenuItem(
-                                                    text = { Text(store.t("stageAllScreens"), color = p.text, fontSize = PebbleFont.body) },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            painter = painterResource(PebbleIcons.Devices),
-                                                            contentDescription = null,
-                                                            tint = p.text2,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        topTargetMenuOpen = false
-                                                        onOpenAllScreens()
-                                                    },
+                                            DropdownMenu(
+                                                expanded = topTargetMenuOpen,
+                                                onDismissRequest = { topTargetMenuOpen = false },
+                                                containerColor = p.card,
+                                            ) {
+                                                allTargets.forEach { tr ->
+                                                    val lbl = store.desktopTargetDisplayName(tr)
+                                                    DropdownMenuItem(
+                                                        text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
+                                                        trailingIcon = {
+                                                            if (target == tr.id) {
+                                                                Icon(
+                                                                    painter = painterResource(PebbleIcons.Check),
+                                                                    contentDescription = null,
+                                                                    tint = p.text,
+                                                                    modifier = Modifier.size(16.dp),
+                                                                )
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            topTargetMenuOpen = false
+                                                            onSelectTarget(tr.id)
+                                                        },
+                                                    )
+                                                }
+                                                if (standalone) {
+                                                    HorizontalDivider(color = p.s2)
+                                                    DropdownMenuItem(
+                                                        text = { Text(store.t("stageAllScreens"), color = p.text, fontSize = PebbleFont.body) },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                painter = painterResource(PebbleIcons.Devices),
+                                                                contentDescription = null,
+                                                                tint = p.text2,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            topTargetMenuOpen = false
+                                                            isDrawerOpen = false
+                                                            onOpenAllScreens()
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (sessionState == DesktopSessionState.Streaming) p.sageInk else p.busy),
+                                                )
+                                                Text(
+                                                    text = currentTargetLabel,
+                                                    color = pillText,
+                                                    fontSize = PebbleFont.secondary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            },
-                            bottomControls = { isCompact ->
-                                // 1. Pointer Mode Toggle
-                                PebbleStageBarIconButton(
-                                    active = inputMode == DesktopInputMode.TRACKPAD,
-                                    accentColor = stageAccent,
-                                    onClick = onToggleInputMode,
-                                ) {
-                                    Icon(
-                                        painter = painterResource(PebbleIcons.PanTool),
-                                        contentDescription = store.t(
-                                            if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch",
-                                        ),
-                                        tint = if (inputMode == DesktopInputMode.TRACKPAD) stageAccent else pillText,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                // 2. Keyboard Toggle
-                                PebbleStageBarIconButton(
-                                    active = showText,
-                                    accentColor = stageAccent,
-                                    onClick = onToggleText,
-                                ) {
-                                    Icon(
-                                        painter = painterResource(PebbleIcons.Keyboard),
-                                        contentDescription = store.t("aaInput"),
-                                        tint = if (showText) stageAccent else pillText,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                // 3. Remote Audio Toggle
-                                PebbleStageBarIconButton(
-                                    active = audioEnabled,
-                                    accentColor = stageAccent,
-                                    onClick = onToggleAudio,
-                                ) {
-                                    Icon(
-                                        imageVector = if (audioEnabled) DesktopAudioIcons.VolumeUp else DesktopAudioIcons.VolumeOff,
-                                        contentDescription = stringResource(
-                                            if (audioEnabled) R.string.desk_audio_mute else R.string.desk_audio_unmute,
-                                        ),
-                                        tint = if (audioEnabled) stageAccent else pillText,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                if (!isCompact) {
                                     PebbleStageBarIconButton(
                                         active = false,
                                         accentColor = stageAccent,
+                                        onClick = { isDrawerOpen = false },
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Close),
+                                            contentDescription = store.t("close"),
+                                            tint = pillMute,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+
+                                // 2x2 Quick Action Tiles
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    PebbleStageDrawerTile(
+                                        title = store.t(if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch"),
+                                        active = inputMode == DesktopInputMode.TRACKPAD,
+                                        colors = chromeColors,
+                                        onClick = onToggleInputMode,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.PanTool),
+                                            contentDescription = null,
+                                            tint = if (inputMode == DesktopInputMode.TRACKPAD) stageAccent else pillText,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    PebbleStageDrawerTile(
+                                        title = store.t("aaInput"),
+                                        active = showText,
+                                        colors = chromeColors,
+                                        onClick = {
+                                            onToggleText()
+                                            isDrawerOpen = false
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Keyboard),
+                                            contentDescription = null,
+                                            tint = if (showText) stageAccent else pillText,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    PebbleStageDrawerTile(
+                                        title = stringResource(if (audioEnabled) R.string.desk_audio_mute else R.string.desk_audio_unmute),
+                                        active = audioEnabled,
+                                        colors = chromeColors,
+                                        onClick = onToggleAudio,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (audioEnabled) DesktopAudioIcons.VolumeUp else DesktopAudioIcons.VolumeOff,
+                                            contentDescription = null,
+                                            tint = if (audioEnabled) stageAccent else pillText,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    PebbleStageDrawerTile(
+                                        title = store.t(if (streaming) "pause" else "resume"),
+                                        active = !streaming,
+                                        colors = chromeColors,
                                         onClick = onToggleStreaming,
+                                        modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
                                             painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
-                                            contentDescription = store.t(if (streaming) "pause" else "resume"),
-                                            tint = pillText,
-                                            modifier = Modifier.size(20.dp),
+                                            contentDescription = null,
+                                            tint = if (!streaming) stageAccent else pillText,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    if (displays.size > 1) {
-                                        Box {
-                                            PebbleStageBarIconButton(
-                                                active = false,
-                                                accentColor = stageAccent,
-                                                onClick = { displayMenuOpen = true },
-                                            ) {
-                                                Icon(
-                                                    painter = painterResource(PebbleIcons.DesktopWindows),
-                                                    contentDescription = stringResource(R.string.desk_displays),
-                                                    tint = pillText,
-                                                    modifier = Modifier.size(20.dp),
-                                                )
-                                            }
-                                            displayDropdown()
+                                }
+
+                                // Displays selector
+                                if (displays.size > 1) {
+                                    Box {
+                                        PebbleStageDrawerRow(
+                                            title = stringResource(R.string.desk_displays),
+                                            colors = chromeColors,
+                                            onClick = { displayMenuOpen = true },
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(PebbleIcons.DesktopWindows),
+                                                contentDescription = null,
+                                                tint = pillText,
+                                                modifier = Modifier.size(18.dp),
+                                            )
                                         }
+                                        displayDropdown()
                                     }
                                 }
-                                // 4. More / Settings Menu
+
+                                // Settings / More
                                 Box {
-                                    PebbleStageBarIconButton(
-                                        active = false,
-                                        accentColor = stageAccent,
+                                    PebbleStageDrawerRow(
+                                        title = store.t("settings"),
+                                        colors = chromeColors,
                                         onClick = { settingsMenuOpen = true },
                                     ) {
                                         Icon(
                                             painter = painterResource(PebbleIcons.Tune),
-                                            contentDescription = store.t("settings"),
+                                            contentDescription = null,
                                             tint = pillText,
-                                            modifier = Modifier.size(20.dp),
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
                                     settingsDropdown()
+                                }
+
+                                // Edge Handle Dock Side toggle
+                                PebbleStageDrawerRow(
+                                    title = store.t("deskEdgeDockSide"),
+                                    value = store.t(if (edgeSide == PebbleStageEdgeSide.END) "deskEdgeRight" else "deskEdgeLeft"),
+                                    colors = chromeColors,
+                                    onClick = {
+                                        edgeSide = if (edgeSide == PebbleStageEdgeSide.END) PebbleStageEdgeSide.START else PebbleStageEdgeSide.END
+                                    },
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.Devices),
+                                        contentDescription = null,
+                                        tint = pillText,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+
+                                // Footer: Exit / Close
+                                PebbleStageDrawerRow(
+                                    title = store.t(if (standalone) "closeDesktop" else "deskExitFullscreen"),
+                                    colors = chromeColors,
+                                    destructive = true,
+                                    onClick = {
+                                        isDrawerOpen = false
+                                        onExitFullscreen()
+                                    },
+                                ) {
+                                    Icon(
+                                        painter = painterResource(if (standalone) PebbleIcons.Close else PebbleIcons.CloseFullscreen),
+                                        contentDescription = null,
+                                        tint = p.redInk,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             },
                         )
