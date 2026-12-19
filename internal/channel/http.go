@@ -728,6 +728,8 @@ func (s *HTTPServer) Start() error {
 		s.scheduleManifestPrewarm()
 		s.schedulePortablePrewarm()
 		s.scheduleClusterStatusPrewarm()
+		s.PrewarmSettingsTopo()
+		s.PrewarmBootstrapSubCaches()
 	}
 	log.Printf("[http] Web UI & API listening on http://%s", s.srv.Addr)
 	err := s.srv.ListenAndServe()
