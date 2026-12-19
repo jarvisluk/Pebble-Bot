@@ -10,15 +10,14 @@
   "prHourlyLimit": 4,
   "packageRules": [
     {
-      "description": "Group pebble-kit Go updates (manual review, CI gated)",
+      "description": "Disable Renovate for pebble-kit; pebble-kit bump-consumers.yml is the sole owner of pebble-kit bump PRs",
       "matchManagers": [
         "gomod"
       ],
       "matchPackageNames": [
         "github.com/jarvisluk/pebble-kit"
       ],
-      "groupName": "pebble-kit",
-      "automerge": false
+      "enabled": false
     },
     {
       "description": "Group GitHub Actions minor/patch updates",

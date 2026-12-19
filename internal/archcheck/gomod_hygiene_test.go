@@ -8,12 +8,9 @@ import (
 	"testing"
 )
 
-// Temporary Expand→Migrate→Contract allowlist for pre-existing sibling replace.
-// Remove once all CI/release workflows configure GOPRIVATE + deploy-key SSH insteadOf
-// and verify zero-sibling-checkout builds.
-var legacyRelativeGoModReplaces = map[string]bool{
-	"github.com/jarvisluk/pebble-kit => ../pebble-kit": true,
-}
+// Relative sibling replace directives are forbidden in committed go.mod.
+// Use a local (gitignored) go.work file for cross-repo development.
+var legacyRelativeGoModReplaces = map[string]bool{}
 
 func checkGoModRelativeReplaces(content string, strict bool) []string {
 	var violations []string
@@ -79,8 +76,8 @@ replace (
 	example.com/other => ../other-repo
 )
 `
-	if got := checkGoModRelativeReplaces(sample, false); len(got) != 1 {
-		t.Fatalf("expected 1 non-allowlisted violation, got %v", got)
+	if got := checkGoModRelativeReplaces(sample, false); len(got) != 2 {
+		t.Fatalf("expected 2 violations with empty legacy allowlist, got %v", got)
 	}
 	if got := checkGoModRelativeReplaces(sample, true); len(got) != 2 {
 		t.Fatalf("expected 2 violations in strict mode, got %v", got)

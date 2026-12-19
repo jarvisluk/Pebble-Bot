@@ -169,19 +169,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -205,6 +196,10 @@ jobs:
           name: release-cli-linux
           path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   build-macos:
     needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
@@ -224,19 +219,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -442,6 +428,10 @@ jobs:
           name: release-macos
           path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   build-windows:
     needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
@@ -461,19 +451,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -497,6 +478,10 @@ jobs:
           name: release-windows
           path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   build-android:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
@@ -516,19 +501,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/setup-go@v7
         with:
@@ -632,6 +608,10 @@ jobs:
           name: release-android
           path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   build-ios:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
@@ -652,19 +632,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/setup-go@v7
         with:
@@ -729,6 +700,10 @@ jobs:
           name: release-ios
           path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   publish:
     needs: [prepare, build-cli-linux, build-macos, build-windows, build-android, build-ios]
     if: needs.prepare.outputs.already_published != 'true'

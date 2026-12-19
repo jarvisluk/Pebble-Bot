@@ -1,0 +1,42 @@
+name: Setup pebble-kit SSH access
+description: Configure ephemeral SSH key, pinned GitHub ed25519 host key, and env-scoped git insteadOf for private jarvisluk/pebble-kit without mutating ~/.ssh or ~/.gitconfig.
+
+inputs:
+  deploy-key:
+    description: Read-only SSH deploy key for jarvisluk/pebble-kit
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Write ephemeral deploy key and export env-scoped Git/Go config
+      shell: bash
+      env:
+        PEBBLE_KIT_DEPLOY_KEY: ${{ inputs.deploy-key }}
+      run: |
+        set -euo pipefail
+        if [ -z "$PEBBLE_KIT_DEPLOY_KEY" ]; then
+          echo "::notice::PEBBLE_KIT_DEPLOY_KEY is empty; skipping SSH setup."
+          exit 0
+        fi
+        KEY_PATH="${RUNNER_TEMP}/pebble_kit_deploy_key"
+        KNOWN_HOSTS="${RUNNER_TEMP}/pebble_kit_known_hosts"
+        umask 077
+        printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > "$KEY_PATH"
+        chmod 600 "$KEY_PATH"
+        # Official GitHub ed25519 host key from https://api.github.com/meta (ssh_keys)
+        printf '%s\n' "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$KNOWN_HOSTS"
+        chmod 600 "$KNOWN_HOSTS"
+        # Normalize Windows backslashes for OpenSSH / Git Bash compatibility
+        KEY_PATH_POSIX="${KEY_PATH//\\//}"
+        KNOWN_HOSTS_POSIX="${KNOWN_HOSTS//\\//}"
+        {
+          echo "GOPRIVATE=github.com/jarvisluk/*"
+          echo "GONOSUMDB=github.com/jarvisluk/*"
+          echo "PEBBLE_KIT_SSH_KEY_PATH=$KEY_PATH"
+          echo "PEBBLE_KIT_KNOWN_HOSTS_PATH=$KNOWN_HOSTS"
+          echo "GIT_SSH_COMMAND=ssh -i \"$KEY_PATH_POSIX\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\"$KNOWN_HOSTS_POSIX\""
+          echo "GIT_CONFIG_COUNT=1"
+          echo "GIT_CONFIG_KEY_0=url.git@github.com:jarvisluk/pebble-kit.insteadOf"
+          echo "GIT_CONFIG_VALUE_0=https://github.com/jarvisluk/pebble-kit"
+        } >> "$GITHUB_ENV"

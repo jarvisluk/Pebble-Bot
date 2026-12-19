@@ -197,6 +197,7 @@ func TestDesktopConnectDatagramFirstFrameWatchdogAndWSFallback(t *testing.T) {
 	hdr := http.Header{"Authorization": []string{"Bearer " + tok}, "Origin": []string{tsA.URL}}
 	conn, _ := tbVal2(websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr}))(t, "dial peer video ws: %v")
 	defer conn.CloseNow()
+	conn.SetReadLimit(16 << 20)
 
 	seenStages := make(map[string]V2ConnectStageMsg)
 	var gotReady, gotConfig, gotIDR bool

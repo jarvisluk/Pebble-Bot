@@ -15,6 +15,7 @@ permissions:
 env:
   GOPRIVATE: github.com/jarvisluk/*
   GONOSUMDB: github.com/jarvisluk/*
+  PEBBLE_STRICT_GOMOD: "1"
   LANG: C.UTF-8
   LC_ALL: C.UTF-8
 
@@ -137,19 +138,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -166,6 +158,10 @@ jobs:
           make check-i18n
           make check-icons
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-web-layout:
     needs: changes
     if: needs.changes.outputs.web_layout == 'true'
@@ -212,19 +208,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Java 21
         uses: actions/setup-java@v6
@@ -252,6 +239,10 @@ jobs:
           fi
           cd apps/android && ./gradlew testDebugUnitTest
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
@@ -273,19 +264,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Check version consistency
         run: python3 scripts/version.py check
@@ -324,6 +306,10 @@ jobs:
           go test -count=1 -tags="$GO_TAGS" ./internal/web
           go test -count=1 -tags="$GO_TAGS" -run 'TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed' ./internal/channel
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-guards:
     needs: changes
     if: needs.changes.outputs.guards == 'true'
@@ -345,19 +331,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -369,6 +346,14 @@ jobs:
       - name: Run architecture, i18n, native, and web static guards
         run: go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
 
+      - name: Lint GitHub Actions workflows
+        run: |
+          if ! command -v actionlint >/dev/null 2>&1; then
+            curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash -s -- latest "$RUNNER_TEMP"
+            export PATH="$RUNNER_TEMP:$PATH"
+          fi
+          actionlint .github/workflows/ci.yml
+
       - name: Check generated pebble-kit mirror sync
         run: bash scripts/check-generated-sync.sh --all
 
@@ -379,6 +364,10 @@ jobs:
               echo "::warning::bot-hub go.mod pebble-kit pin lags behind pebble-kit HEAD. Run pebble-kit/scripts/bump-consumers-gomod.sh to update."
           fi
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -434,19 +423,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -460,6 +440,10 @@ jobs:
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
           go test -race -timeout=8m -parallel=6 -count=1 -tags="$GO_TAGS" ./internal/channel/...
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-go-hub:
     needs: changes
     if: needs.changes.outputs.go == 'true'
@@ -481,19 +465,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -507,6 +482,10 @@ jobs:
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
           go test -race -timeout=8m -parallel=6 -count=1 -tags="$GO_TAGS" ./internal/hub/...
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-go-core:
     needs: changes
     if: needs.changes.outputs.go == 'true'
@@ -528,19 +507,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -582,6 +552,10 @@ jobs:
             echo "$REMAINING_PKGS" | xargs go test -timeout=8m -count=1 -tags="$GO_TAGS"
           fi
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-cross:
     needs: changes
     if: needs.changes.outputs.go == 'true'
@@ -603,19 +577,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -664,6 +629,10 @@ jobs:
           wait "$p_win_arm64"
           wait "$p_linux_arm64"
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-wails:
     needs: changes
     if: needs.changes.outputs.wails == 'true'
@@ -685,19 +654,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -721,6 +681,10 @@ jobs:
           PEBBLE_REQUIRE_WEB_DIST: "1"
         run: make verify-wails
 
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-windows:
     needs: changes
     if: needs.changes.outputs.go == 'true'
@@ -742,19 +706,10 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
-      - name: Configure Go private access to pebble-kit
-        shell: bash
-        env:
-          PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-        run: |
-          if [ -n "$PEBBLE_KIT_DEPLOY_KEY" ]; then
-            install -d -m 700 ~/.ssh
-            printf '%s\n' "$PEBBLE_KIT_DEPLOY_KEY" > ~/.ssh/pebble_kit_deploy_key
-            chmod 600 ~/.ssh/pebble_kit_deploy_key
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
-            git config --global url."git@github.com:jarvisluk/pebble-kit.git".insteadOf "https://github.com/jarvisluk/pebble-kit.git"
-            git config --global core.sshCommand "ssh -i $HOME/.ssh/pebble_kit_deploy_key -o IdentitiesOnly=yes"
-          fi
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -781,3 +736,8 @@ jobs:
             ./internal/harness -run 'TestKillProcessGroupKillsDescendantsCrossPlatform|TestTerminateProcessGroupCrossPlatform|TestBinaryCandidateNamesAndExtraDirLookup|TestProcPool'
           go test -timeout=8m -count=1 "-tags=$tags" `
             ./internal/update ./internal/desktop ./internal/desktophost ./internal/config ./internal/state ./internal/cli ./cmd/bot-hub-desktop
+
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"

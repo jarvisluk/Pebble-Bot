@@ -40,3 +40,7 @@ xcuserdata/
 rust/target/
 !rust/**/src/bin/
 rust/target-*/
+
+# Local multi-repo Go workspace (see go.work.example)
+go.work
+go.work.sum
