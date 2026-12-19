@@ -17,14 +17,34 @@ import (
 	"time"
 )
 
+const defaultPiFirstResponseTimeout = 90 * time.Second
+
 type PiHarness struct {
-	binary, stateDir string
-	mu               sync.Mutex
-	pool             procPool[*piProc]
-	commands         map[string][]SlashCommand
-	modelsMu         sync.Mutex
-	models           []string
-	modelNames       map[string]string
+	binary, stateDir     string
+	firstResponseTimeout time.Duration
+	mu                   sync.Mutex
+	pool                 procPool[*piProc]
+	commands             map[string][]SlashCommand
+	modelsMu             sync.Mutex
+	models               []string
+	modelNames           map[string]string
+}
+
+func (h *PiHarness) effectiveFirstResponseTimeout(ctx context.Context) time.Duration {
+	d := h.firstResponseTimeout
+	if d <= 0 {
+		d = defaultPiFirstResponseTimeout
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem > 0 && rem <= d {
+			return 0
+		}
+	}
+	return d
+}
+
+func piFirstResponseTimeoutErr(botID string, d time.Duration) error {
+	return fmt.Errorf("pi first-response timed out after %s for bot %q (0 steps, 0 tool calls, 0 tokens)", d.Round(time.Millisecond), botID)
 }
 type piProc struct {
 	*lineProc
@@ -1301,16 +1321,31 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	if len(piImages) > 0 {
 		promptReq["images"] = piImages
 	}
-	if _, err := h.call(ctx, p, promptReq); err != nil {
-		if errors.Is(err, errPiCommandHandled) {
+	firstRespDur := h.effectiveFirstResponseTimeout(ctx)
+	promptCtx := ctx
+	var promptCancel context.CancelFunc
+	if firstRespDur > 0 {
+		promptCtx, promptCancel = context.WithTimeout(ctx, firstRespDur)
+	}
+	_, promptErr := h.call(promptCtx, p, promptReq)
+	promptTimedOut := promptErr != nil && ctx.Err() == nil && promptCtx.Err() == context.DeadlineExceeded
+	if promptCancel != nil {
+		promptCancel()
+	}
+	if promptErr != nil {
+		if errors.Is(promptErr, errPiCommandHandled) {
 			timing.applyTo(ctx, partial)
 			return finish(partial, "Command executed.", Usage{}, started), nil
 		}
 		dropProc()
+		if promptTimedOut {
+			timing.applyTo(ctx, partial)
+			return partial, piFirstResponseTimeoutErr(bot.ID, firstRespDur)
+		}
 		if ctx.Err() != nil {
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		}
-		return partial, fmt.Errorf("pi failed for bot %q: %w", bot.ID, err)
+		return partial, fmt.Errorf("pi failed for bot %q: %w", bot.ID, promptErr)
 	}
 	var texts []string
 	var streamedText, needTextBreak bool
@@ -1348,8 +1383,33 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 	}
 	defer failPendingSteers(ErrSteerTurnInactive)
+	var firstRespTimer *time.Timer
+	var firstRespCh <-chan time.Time
+	if firstRespDur > 0 {
+		firstRespTimer = time.NewTimer(firstRespDur)
+		firstRespCh = firstRespTimer.C
+		defer firstRespTimer.Stop()
+	}
+	clearFirstRespTimer := func() {
+		if firstRespTimer != nil {
+			if !firstRespTimer.Stop() {
+				select {
+				case <-firstRespTimer.C:
+				default:
+				}
+			}
+			firstRespTimer = nil
+			firstRespCh = nil
+		}
+	}
 	for {
 		select {
+		case <-firstRespCh:
+			clearFirstRespTimer()
+			partial.Text = lastNonEmptyText(texts)
+			dropProc()
+			timing.applyTo(ctx, partial)
+			return partial, piFirstResponseTimeoutErr(bot.ID, firstRespDur)
 		case <-ctxDone(ctx, interrupted):
 			interrupted, steerCh = true, nil
 			failPendingSteers(ErrSteerTurnInactive)
@@ -1418,6 +1478,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			}
 			if isThought, delta, fastOK := decodePiStreamDelta(line); fastOK {
 				if delta != "" {
+					clearFirstRespTimer()
 					timing.markFirstEvent()
 					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 					if !isThought {
@@ -1475,6 +1536,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				if evt.AME != nil && evt.AME.Delta != "" {
 					switch evt.AME.Type {
 					case "text_delta":
+						clearFirstRespTimer()
 						timing.markFirstEvent()
 						steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 						if streamedText = true; needTextBreak {
@@ -1486,6 +1548,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 							opts.OnText(evt.AME.Delta)
 						}
 					case "thinking_delta", "reasoning_delta":
+						clearFirstRespTimer()
 						timing.markFirstEvent()
 						steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 						if opts.OnThought != nil {
@@ -1494,6 +1557,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					}
 				}
 			case "tool_execution_start":
+				clearFirstRespTimer()
 				timing.onToolStart(evt.ToolCallID)
 				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				openToolCount++
@@ -1540,6 +1604,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 				steerTracker.markStepBoundary()
 				if t := strings.TrimSpace(piText(m.Content)); t != "" {
+					clearFirstRespTimer()
 					timing.markFirstEvent()
 					texts, needTextBreak = append(texts, t), true
 				}
@@ -1586,6 +1651,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					}
 				}
 			case "extension_ui_request":
+				clearFirstRespTimer()
 				if evt.Method == "select" && strings.HasPrefix(evt.Title, piPermRequestPrefix) {
 					permReq, ok := parsePiPermissionRequest(evt)
 					if !ok {

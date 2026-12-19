@@ -1015,3 +1015,107 @@ done
 }
 
 
+
+func TestPiFirstResponseTimeoutAndBypass(t *testing.T) {
+	acquireShellSlot(t)
+	dir := t.TempDir()
+
+	// 1. Subprocess acknowledges prompt, then hangs silently (0 tokens, 0 tool calls).
+	hangAfterAck := filepath.Join(dir, "fake-pi-hang-after-ack.sh")
+	tbMust(t, os.WriteFile(hangAfterAck, []byte(`#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"pi-hang-1"}}\n' "$id"
+      ;;
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
+      sleep 10
+      ;;
+  esac
+done
+`), 0o755))
+
+	h1 := &PiHarness{binary: hangAfterAck, firstResponseTimeout: 150 * time.Millisecond}
+	defer h1.Close()
+	start := time.Now()
+	_, err := h1.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-hang-ack", Workspace: dir, TimeoutSec: 10},
+		Prompt:    "ping",
+		Ephemeral: true,
+	})
+	elapsed := time.Since(start)
+	tbFailIf(t, err == nil, "expected first-response timeout error after prompt ack, got nil")
+	tbFailIf(t, !strings.Contains(err.Error(), "first-response timed out"), "unexpected error: %v", err)
+	tbFailIf(t, elapsed > 3*time.Second, "expected fast timeout, took %s", elapsed)
+
+	// 2. Subprocess hangs before responding to prompt RPC.
+	hangBeforeAck := filepath.Join(dir, "fake-pi-hang-before-ack.sh")
+	tbMust(t, os.WriteFile(hangBeforeAck, []byte(`#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"pi-hang-2"}}\n' "$id"
+      ;;
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      sleep 10
+      ;;
+  esac
+done
+`), 0o755))
+
+	h2 := &PiHarness{binary: hangBeforeAck, firstResponseTimeout: 150 * time.Millisecond}
+	defer h2.Close()
+	start = time.Now()
+	_, err = h2.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-hang-rpc", Workspace: dir, TimeoutSec: 10},
+		Prompt:    "ping",
+		Ephemeral: true,
+	})
+	elapsed = time.Since(start)
+	tbFailIf(t, err == nil, "expected first-response timeout error on prompt RPC, got nil")
+	tbFailIf(t, !strings.Contains(err.Error(), "first-response timed out"), "unexpected error: %v", err)
+	tbFailIf(t, elapsed > 3*time.Second, "expected fast timeout, took %s", elapsed)
+
+	// 3. Healthy run emits a tool/token event before the timeout, then completes after it.
+	healthySlow := filepath.Join(dir, "fake-pi-healthy-slow.sh")
+	tbMust(t, os.WriteFile(healthySlow, []byte(`#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"pi-ok-1"}}\n' "$id"
+      ;;
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
+      printf '{"type":"tool_execution_start","toolCallId":"tc-1","toolName":"bash"}\n'
+      sleep 0.55
+      printf '{"type":"tool_execution_end","toolCallId":"tc-1"}\n'
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"healthy-done"}]}}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+  esac
+done
+`), 0o755))
+
+	h3 := &PiHarness{binary: healthySlow, firstResponseTimeout: 300 * time.Millisecond}
+	defer h3.Close()
+	res, err := h3.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-healthy", Workspace: dir, TimeoutSec: 10},
+		Prompt:    "ping",
+		Ephemeral: true,
+	})
+	tbFailIf(t, err != nil, "expected healthy run to bypass first-response timeout, got: %v", err)
+	tbFailIf(t, res.Text != "healthy-done", "unexpected text: %q", res.Text)
+}
