@@ -2,12 +2,9 @@ package state
 
 import (
 	"bot-hub/internal/cachewindow"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -83,11 +80,7 @@ const contextRotationSelectCols = `
 `
 const defaultMissedColdMinContextTokens = 24000
 
-func NewContextRotationID() string {
-	b := make([]byte, 3)
-	_, _ = rand.Read(b)
-	return fmt.Sprintf("rot_%d_%s", time.Now().UTC().UnixMilli(), hex.EncodeToString(b))
-}
+func NewContextRotationID() string { return formatTimedRandID("rot_") }
 func encodeWarmHit(v *bool) int {
 	if v == nil {
 		return -1

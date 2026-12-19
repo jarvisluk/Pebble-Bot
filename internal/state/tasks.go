@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -192,7 +191,7 @@ func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 		return t, errors.New("state store unavailable")
 	}
 	if strings.TrimSpace(t.ID) == "" {
-		t.ID = fmt.Sprintf("tsk_%d_%d_%s", time.Now().UTC().UnixMilli(), s.seq.Add(1), randomIDSuffix(4))
+		t.ID = formatTimedSeqID("tsk_", s.seq.Add(1))
 	}
 	zzIf(strings.TrimSpace(t.Kind) == "", func() { t.Kind = TaskKindWorker })
 	zzIf(strings.TrimSpace(t.Status) == "", func() { t.Status = TaskStatusQueued })

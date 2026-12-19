@@ -22,7 +22,7 @@ func scanRoutineRunRow(scanner rowScanner) (RoutineRun, error) {
 }
 func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	if run.ID == "" {
-		run.ID = fmt.Sprintf("run_%d_%d_%s", time.Now().UTC().UnixMilli(), s.seq.Add(1), randomIDSuffix(4))
+		run.ID = formatTimedSeqID("run_", s.seq.Add(1))
 	}
 	now := formatFixedUTC(time.Now())
 	if run.StartedAt == "" {

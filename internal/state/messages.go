@@ -183,8 +183,7 @@ func (s *MessageStore) fileFor(botID string) string {
 }
 func (s *MessageStore) Append(msg ChatMessage) (ChatMessage, error) {
 	if msg.ID == "" {
-		n := s.seq.Add(1)
-		msg.ID = fmt.Sprintf("msg_%d_%d_%s", time.Now().UTC().UnixMilli(), n, randomIDSuffix(4))
+		msg.ID = formatTimedSeqID("msg_", s.seq.Add(1))
 	}
 	if msg.CreatedAt == "" {
 		msg.CreatedAt = formatFixedUTC(time.Now())

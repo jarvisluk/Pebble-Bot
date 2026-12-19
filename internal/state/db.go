@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -747,10 +746,53 @@ func NormalizeTimestampUTC(raw string) string {
 	}
 	return s
 }
+const hexDigits = "0123456789abcdef"
+
+func appendHexBytes(dst, src []byte) []byte {
+	for _, c := range src {
+		dst = append(dst, hexDigits[c>>4], hexDigits[c&0x0f])
+	}
+	return dst
+}
+
 func randomIDSuffix(numBytes int) string {
-	b := make([]byte, numBytes)
+	var stack [8]byte
+	var b []byte
+	if numBytes <= len(stack) {
+		b = stack[:numBytes]
+	} else {
+		b = make([]byte, numBytes)
+	}
 	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	var outStack [16]byte
+	if numBytes <= len(stack) {
+		return string(appendHexBytes(outStack[:0], b))
+	}
+	return string(appendHexBytes(make([]byte, 0, numBytes*2), b))
+}
+
+func formatTimedRandID(prefix string) string {
+	var buf [40]byte
+	var rnd [3]byte
+	_, _ = rand.Read(rnd[:])
+	dst := append(buf[:0], prefix...)
+	dst = strconv.AppendInt(dst, time.Now().UTC().UnixMilli(), 10)
+	dst = append(dst, '_')
+	dst = appendHexBytes(dst, rnd[:])
+	return string(dst)
+}
+
+func formatTimedSeqID(prefix string, seq uint64) string {
+	var buf [64]byte
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	dst := append(buf[:0], prefix...)
+	dst = strconv.AppendInt(dst, time.Now().UTC().UnixMilli(), 10)
+	dst = append(dst, '_')
+	dst = strconv.AppendUint(dst, seq, 10)
+	dst = append(dst, '_')
+	dst = appendHexBytes(dst, rnd[:])
+	return string(dst)
 }
 func sqliteDSN(dbPath string) (string, error) {
 	if dbPath == ":memory:" {
@@ -1267,14 +1309,9 @@ func ensureSchemaMigrations(db *sql.DB) error {
 	}
 	return nil
 }
-func newSessionID() string {
-	b := make([]byte, 3)
-	_, _ = rand.Read(b)
-	return fmt.Sprintf("ses_%d_%s", time.Now().UTC().UnixMilli(), hex.EncodeToString(b))
-}
+func newSessionID() string { return formatTimedRandID("ses_") }
 func (s *Store) newMessageUID() string {
-	n := s.seq.Add(1)
-	return fmt.Sprintf("msg_%d_%d_%s", time.Now().UTC().UnixMilli(), n, randomIDSuffix(4))
+	return formatTimedSeqID("msg_", s.seq.Add(1))
 }
 func roundCost(v float64) float64 { return math.Round(v*1e6) / 1e6 }
 func truncateRunes(s string, max int) string {
