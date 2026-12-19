@@ -26,11 +26,281 @@ private struct QuotaBucketAnalytics {
     let rem: Double
     let used: Double
     let elapsedFrac: Double
+    let cycleStart: Date
+    let windowSec: Double
     let willExhaustEarly: Bool
     let depleteFrac: Double
     let depleteEtaText: String
     let apiProjectedUsd: Double
     let points: [QuotaChartPoint]
+}
+
+private struct QuotaChartSample {
+    let frac: Double
+    let valuePct: Double
+    let uniformPct: Double
+    let isProjected: Bool
+    let date: Date
+}
+
+private func sampleQuotaAnalytics(_ a: QuotaBucketAnalytics, at rawFrac: Double) -> QuotaChartSample {
+    let f = max(0, min(1, rawFrac))
+    let uniformPct = max(0, min(100, (1 - f) * 100))
+    let date = a.cycleStart.addingTimeInterval(f * a.windowSec)
+    if f <= a.elapsedFrac + 0.0001 {
+        let pts = a.points
+        var value = a.rem
+        if let first = pts.first, let last = pts.last {
+            if f <= first.x {
+                value = first.y
+            } else if f >= last.x {
+                value = last.y
+            } else {
+                for i in 1..<pts.count {
+                    let prev = pts[i - 1]
+                    let cur = pts[i]
+                    if f <= cur.x {
+                        let span = cur.x - prev.x
+                        let t = span > 0.00001 ? (f - prev.x) / span : 0
+                        value = prev.y + (cur.y - prev.y) * t
+                        break
+                    }
+                }
+            }
+        }
+        return QuotaChartSample(frac: f, valuePct: max(0, min(100, value)), uniformPct: uniformPct, isProjected: false, date: date)
+    }
+    let last = a.points.last ?? QuotaChartPoint(x: a.elapsedFrac, y: a.rem)
+    let projEndX = a.depleteFrac
+    let projEndY = a.willExhaustEarly ? 0 : max(0, 100.0 - (a.used / max(0.02, a.elapsedFrac)))
+    let value: Double
+    if a.willExhaustEarly && f >= projEndX {
+        value = 0
+    } else if projEndX > last.x + 0.0001 {
+        let t = max(0, min(1, (f - last.x) / (projEndX - last.x)))
+        value = last.y + (projEndY - last.y) * t
+    } else {
+        value = last.y
+    }
+    return QuotaChartSample(frac: f, valuePct: max(0, min(100, value)), uniformPct: uniformPct, isProjected: true, date: date)
+}
+
+private struct QuotaBurnChartView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    let analytics: QuotaBucketAnalytics
+    let lineColor: Color
+    let inkColor: Color
+    let formatDate: (Date) -> String
+    @State private var hoverFrac: Double? = nil
+
+    private let plotPadL: CGFloat = 36
+    private let plotPadR: CGFloat = 8
+    private let plotPadT: CGFloat = 8
+    private let plotPadB: CGFloat = 8
+    private let chartHeight: CGFloat = 136
+
+    private func fracFromLocation(x: CGFloat, width: CGFloat) -> Double {
+        let plotW = max(1, width - plotPadL - plotPadR)
+        return max(0, min(1, Double((x - plotPadL) / plotW)))
+    }
+
+    var body: some View {
+        let a = analytics
+        let sample = hoverFrac.map { sampleQuotaAnalytics(a, at: $0) }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Capsule().fill(lineColor).frame(width: 12, height: 2)
+                    Text(hub.t("quotaChartActual"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 5) {
+                    Canvas { ctx, size in
+                        var path = Path()
+                        path.move(to: CGPoint(x: 0, y: size.height / 2))
+                        path.addLine(to: CGPoint(x: size.width, y: size.height / 2))
+                        ctx.stroke(path, with: .color(p.mute), style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
+                    }
+                    .frame(width: 12, height: 4)
+                    Text(hub.t("quotaChartUniform"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if let s = sample {
+                    let pctInt = Int(s.valuePct.rounded())
+                    let paceInt = Int(s.uniformPct.rounded())
+                    let valText = s.isProjected
+                        ? hub.t("quotaChartEstPct", ["pct": pctInt])
+                        : "\(pctInt)%"
+                    Text("\(formatDate(s.date)) · \(valText) · \(hub.t("quotaChartPacePct", ["pct": paceInt]))")
+                        .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(s.isProjected && a.willExhaustEarly ? p.quotaWarnInk : inkColor)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                } else {
+                    Text(hub.t("quotaChartHoverHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                }
+            }
+
+            GeometryReader { geo in
+                let size = geo.size
+                let plotW = max(1, size.width - plotPadL - plotPadR)
+                let plotH = max(1, size.height - plotPadT - plotPadB)
+                ZStack(alignment: .topLeading) {
+                    Canvas { ctx, canvasSize in
+                        let w = max(1, canvasSize.width - plotPadL - plotPadR)
+                        let h = max(1, canvasSize.height - plotPadT - plotPadB)
+                        func ptX(_ f: Double) -> CGFloat { plotPadL + CGFloat(max(0, min(1, f))) * w }
+                        func ptY(_ pct: Double) -> CGFloat { plotPadT + CGFloat(1.0 - max(0, min(100, pct)) / 100.0) * h }
+
+                        for level in [100.0, 50.0] {
+                            var grid = Path()
+                            grid.move(to: CGPoint(x: plotPadL, y: ptY(level)))
+                            grid.addLine(to: CGPoint(x: canvasSize.width - plotPadR, y: ptY(level)))
+                            ctx.stroke(grid, with: .color(p.s2), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                        }
+                        var axis = Path()
+                        axis.move(to: CGPoint(x: plotPadL, y: ptY(0)))
+                        axis.addLine(to: CGPoint(x: canvasSize.width - plotPadR, y: ptY(0)))
+                        ctx.stroke(axis, with: .color(p.s2), lineWidth: 1)
+
+                        var nowLine = Path()
+                        nowLine.move(to: CGPoint(x: ptX(a.elapsedFrac), y: ptY(100)))
+                        nowLine.addLine(to: CGPoint(x: ptX(a.elapsedFrac), y: ptY(0)))
+                        ctx.stroke(nowLine, with: .color(p.s3.opacity(0.65)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+
+                        var uniformPath = Path()
+                        uniformPath.move(to: CGPoint(x: ptX(0), y: ptY(100)))
+                        uniformPath.addLine(to: CGPoint(x: ptX(1), y: ptY(0)))
+                        ctx.stroke(uniformPath, with: .color(p.mute.opacity(0.75)), style: StrokeStyle(lineWidth: 1.3, dash: [4, 3]))
+
+                        if let first = a.points.first, let last = a.points.last {
+                            var line = Path()
+                            line.move(to: CGPoint(x: ptX(first.x), y: ptY(first.y)))
+                            for pt in a.points.dropFirst() {
+                                line.addLine(to: CGPoint(x: ptX(pt.x), y: ptY(pt.y)))
+                            }
+                            var area = line
+                            area.addLine(to: CGPoint(x: ptX(last.x), y: ptY(0)))
+                            area.addLine(to: CGPoint(x: ptX(0), y: ptY(0)))
+                            area.closeSubpath()
+                            ctx.fill(area, with: .color(lineColor.opacity(0.14)))
+                            ctx.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+
+                            if a.rem > 0.5 && a.elapsedFrac < 0.99 {
+                                let projEndX = ptX(a.depleteFrac)
+                                let projEndY = a.willExhaustEarly
+                                    ? ptY(0)
+                                    : ptY(max(0, 100.0 - (a.used / max(0.02, a.elapsedFrac))))
+                                var proj = Path()
+                                proj.move(to: CGPoint(x: ptX(last.x), y: ptY(last.y)))
+                                proj.addLine(to: CGPoint(x: projEndX, y: projEndY))
+                                let projColor = a.willExhaustEarly ? p.quotaWarn : lineColor
+                                ctx.stroke(proj, with: .color(projColor.opacity(0.85)), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                                if a.willExhaustEarly {
+                                    let dotRect = CGRect(x: projEndX - 3, y: projEndY - 3, width: 6, height: 6)
+                                    ctx.fill(Path(ellipseIn: dotRect), with: .color(p.quotaWarn))
+                                }
+                            }
+
+                            let curRect = CGRect(x: ptX(last.x) - 3.5, y: ptY(last.y) - 3.5, width: 7, height: 7)
+                            ctx.fill(Path(ellipseIn: curRect), with: .color(lineColor))
+                        }
+
+                        if let s = sample {
+                            let sx = ptX(s.frac)
+                            let sy = ptY(s.valuePct)
+                            let uy = ptY(s.uniformPct)
+                            var crosshair = Path()
+                            crosshair.move(to: CGPoint(x: sx, y: plotPadT))
+                            crosshair.addLine(to: CGPoint(x: sx, y: canvasSize.height - plotPadB))
+                            ctx.stroke(crosshair, with: .color(p.text2.opacity(0.5)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+
+                            let paceDot = CGRect(x: sx - 2.6, y: uy - 2.6, width: 5.2, height: 5.2)
+                            ctx.fill(Path(ellipseIn: paceDot), with: .color(p.mute))
+
+                            let ringColor = (s.isProjected && a.willExhaustEarly) ? p.quotaWarn : lineColor
+                            let halo = CGRect(x: sx - 6, y: sy - 6, width: 12, height: 12)
+                            ctx.fill(Path(ellipseIn: halo), with: .color(ringColor.opacity(0.24)))
+                            let dot = CGRect(x: sx - 3.6, y: sy - 3.6, width: 7.2, height: 7.2)
+                            ctx.fill(Path(ellipseIn: dot), with: .color(ringColor))
+                        }
+                    }
+
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text("100%")
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                            .offset(y: -4)
+                        Spacer(minLength: 0)
+                        Text("50%")
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                        Spacer(minLength: 0)
+                        Text("0%")
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                            .offset(y: 4)
+                    }
+                    .frame(width: plotPadL - 6, height: plotH, alignment: .trailing)
+                    .padding(.top, plotPadT)
+                    .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+                .onContinuousHover(coordinateSpace: .local) { phase in
+                    switch phase {
+                    case .active(let loc):
+                        hoverFrac = fracFromLocation(x: loc.x, width: size.width)
+                    case .ended:
+                        hoverFrac = nil
+                    }
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in
+                            if abs(value.translation.width) >= abs(value.translation.height) * 0.8 || hoverFrac != nil {
+                                hoverFrac = fracFromLocation(x: value.location.x, width: size.width)
+                            }
+                        }
+                        .onEnded { _ in
+                            hoverFrac = nil
+                        }
+                )
+            }
+            .frame(height: chartHeight)
+
+            GeometryReader { tickGeo in
+                let labelFrac = max(0.12, min(0.88, a.elapsedFrac))
+                ZStack(alignment: .leading) {
+                    HStack {
+                        Text(hub.t("quotaChartStart"))
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                        Spacer()
+                        Text(hub.t("quotaChartReset"))
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                    }
+                    Text(hub.t("quotaChartNow"))
+                        .font(AppFont.font(.caption, design: .monospaced))
+                        .foregroundStyle(p.mute)
+                        .position(x: tickGeo.size.width * CGFloat(labelFrac), y: tickGeo.size.height / 2)
+                }
+            }
+            .frame(height: 16)
+            .padding(.leading, plotPadL)
+            .padding(.trailing, plotPadR)
+        }
+        .padding(.top, 8)
+    }
 }
 
 private struct PebbleSilhouetteMark: Shape {
@@ -74,7 +344,6 @@ struct SettingsQuotaTab: View {
     @State private var byNode: [String: HarnessQuotasResp] = [:]
     @State private var nodeErrors: [String: String] = [:]
     @State private var expandedMap: [String: Bool] = [:]
-    @State private var hoveredBucketKey: String? = nil
     @State private var pinnedBuckets: Set<String> = []
     @State private var hydratedCache = false
     @State private var loading = false
@@ -422,10 +691,10 @@ struct SettingsQuotaTab: View {
     ) -> some View {
         let disabled = b.disabled == true
         let rem = max(0, min(100, Int((b.remainingPercent ?? 0).rounded())))
-        let tintColor: Color = disabled ? p.mute : (rem <= 10 ? p.danger : (rem <= 30 ? p.busyInk : p.sageInk))
-        let barTint: Color = disabled ? p.s3 : (rem <= 10 ? p.danger : (rem <= 30 ? p.busy : p.sageInk))
+        let tintColor: Color = disabled ? p.mute : (rem <= 10 ? p.quotaLowInk : (rem <= 30 ? p.quotaWarnInk : p.quotaOkInk))
+        let barTint: Color = disabled ? p.s3 : (rem <= 10 ? p.quotaLow : (rem <= 30 ? p.quotaWarn : p.quotaOk))
         let analytics = computeAnalytics(b, harnessId: harnessId, plan: plan, groupName: groupName)
-        let isChartOpen = analytics != nil && (hoveredBucketKey == key || pinnedBuckets.contains(key))
+        let isChartOpen = analytics != nil && pinnedBuckets.contains(key)
 
         VStack(alignment: .leading, spacing: 5) {
             VStack(alignment: .leading, spacing: 5) {
@@ -438,19 +707,25 @@ struct SettingsQuotaTab: View {
                         .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
                         .foregroundStyle(tintColor)
                         .pebbleNumericTransition()
+                    if analytics != nil {
+                        Image(systemName: "chevron.right")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .rotationEffect(.degrees(isChartOpen ? 90 : 0))
+                    }
                 }
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(p.s2)
-                            .frame(height: 7)
+                            .frame(height: 6)
                         Capsule()
                             .fill(barTint)
-                            .frame(width: max(0, geo.size.width * (disabled ? 0 : CGFloat(rem) / 100.0)), height: 7)
+                            .frame(width: max(0, geo.size.width * (disabled ? 0 : CGFloat(rem) / 100.0)), height: 6)
                             .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: rem)
                     }
                 }
-                .frame(height: 7)
+                .frame(height: 6)
 
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if let resetText = formatResetTime(b.resetAt), !resetText.isEmpty {
@@ -480,132 +755,17 @@ struct SettingsQuotaTab: View {
             }
 
             if let a = analytics, isChartOpen {
-                quotaBurnChart(a, lineColor: barTint)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                QuotaBurnChartView(
+                    analytics: a,
+                    lineColor: barTint,
+                    inkColor: tintColor,
+                    formatDate: { Self.resetTimeFormatter.string(from: $0) }
+                )
+                .clipped()
+                .transition(.opacity)
             }
         }
-        .onHover { hovering in
-            guard analytics != nil else { return }
-            PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
-                if hovering {
-                    hoveredBucketKey = key
-                } else if hoveredBucketKey == key {
-                    hoveredBucketKey = nil
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func quotaBurnChart(_ a: QuotaBucketAnalytics, lineColor: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    Capsule().fill(lineColor).frame(width: 12, height: 2)
-                    Text(hub.t("quotaChartActual"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
-                }
-                HStack(spacing: 5) {
-                    Canvas { ctx, size in
-                        var path = Path()
-                        path.move(to: CGPoint(x: 0, y: size.height / 2))
-                        path.addLine(to: CGPoint(x: size.width, y: size.height / 2))
-                        ctx.stroke(path, with: .color(p.mute), style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
-                    }
-                    .frame(width: 12, height: 4)
-                    Text(hub.t("quotaChartUniform"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
-                }
-                Spacer(minLength: 4)
-                Text("\(a.depleteEtaText) · \(hub.t("quotaApiEstimate", ["amount": formatUsd(a.apiProjectedUsd)]))")
-                    .font(AppFont.font(.caption, design: .monospaced))
-                    .foregroundStyle(a.willExhaustEarly ? p.busyInk : p.sageInk)
-                    .lineLimit(1)
-            }
-
-            Canvas { ctx, size in
-                let padL: CGFloat = 4
-                let padR: CGFloat = 4
-                let padT: CGFloat = 6
-                let padB: CGFloat = 6
-                let plotW = max(1, size.width - padL - padR)
-                let plotH = max(1, size.height - padT - padB)
-
-                func ptX(_ f: Double) -> CGFloat { padL + CGFloat(max(0, min(1, f))) * plotW }
-                func ptY(_ pct: Double) -> CGFloat { padT + CGFloat(1.0 - max(0, min(100, pct)) / 100.0) * plotH }
-
-                // Subtle hairline grid
-                for level in [100.0, 50.0] {
-                    var grid = Path()
-                    grid.move(to: CGPoint(x: padL, y: ptY(level)))
-                    grid.addLine(to: CGPoint(x: size.width - padR, y: ptY(level)))
-                    ctx.stroke(grid, with: .color(p.s2), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                }
-                var axis = Path()
-                axis.move(to: CGPoint(x: padL, y: ptY(0)))
-                axis.addLine(to: CGPoint(x: size.width - padR, y: ptY(0)))
-                ctx.stroke(axis, with: .color(p.s2), lineWidth: 1)
-
-                // Uniform pace reference line (匀速消耗)
-                var uniformPath = Path()
-                uniformPath.move(to: CGPoint(x: ptX(0), y: ptY(100)))
-                uniformPath.addLine(to: CGPoint(x: ptX(1), y: ptY(0)))
-                ctx.stroke(uniformPath, with: .color(p.mute.opacity(0.75)), style: StrokeStyle(lineWidth: 1.3, dash: [4, 3]))
-
-                // Actual usage curve + soft fill
-                if let first = a.points.first, let last = a.points.last {
-                    var line = Path()
-                    line.move(to: CGPoint(x: ptX(first.x), y: ptY(first.y)))
-                    for pt in a.points.dropFirst() {
-                        line.addLine(to: CGPoint(x: ptX(pt.x), y: ptY(pt.y)))
-                    }
-                    var area = line
-                    area.addLine(to: CGPoint(x: ptX(last.x), y: ptY(0)))
-                    area.addLine(to: CGPoint(x: ptX(0), y: ptY(0)))
-                    area.closeSubpath()
-                    ctx.fill(area, with: .color(lineColor.opacity(0.12)))
-                    ctx.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-
-                    // Projected burn line
-                    if a.rem > 0.5 && a.elapsedFrac < 0.99 {
-                        let projEndX = ptX(a.depleteFrac)
-                        let projEndY = a.willExhaustEarly
-                            ? ptY(0)
-                            : ptY(max(0, 100.0 - (a.used / max(0.02, a.elapsedFrac))))
-                        var proj = Path()
-                        proj.move(to: CGPoint(x: ptX(last.x), y: ptY(last.y)))
-                        proj.addLine(to: CGPoint(x: projEndX, y: projEndY))
-                        let projColor = a.willExhaustEarly ? p.busy : lineColor
-                        ctx.stroke(proj, with: .color(projColor.opacity(0.8)), style: StrokeStyle(lineWidth: 1.4, dash: [3, 3]))
-                        if a.willExhaustEarly {
-                            let dotRect = CGRect(x: projEndX - 2.8, y: projEndY - 2.8, width: 5.6, height: 5.6)
-                            ctx.fill(Path(ellipseIn: dotRect), with: .color(p.busy))
-                        }
-                    }
-
-                    let curRect = CGRect(x: ptX(last.x) - 3.2, y: ptY(last.y) - 3.2, width: 6.4, height: 6.4)
-                    ctx.fill(Path(ellipseIn: curRect), with: .color(lineColor))
-                }
-            }
-            .frame(height: 70)
-
-            HStack {
-                Text(hub.t("quotaChartStart"))
-                    .font(AppFont.font(.caption, design: .monospaced))
-                    .foregroundStyle(p.mute)
-                Spacer()
-                Text(hub.t("quotaChartNow"))
-                    .font(AppFont.font(.caption, design: .monospaced))
-                    .foregroundStyle(p.mute)
-                Spacer()
-                Text(hub.t("quotaChartReset"))
-                    .font(AppFont.font(.caption, design: .monospaced))
-                    .foregroundStyle(p.mute)
-            }
-        }
-        .padding(.top, 6)
+        .clipped()
     }
 
     private func computeAnalytics(
@@ -674,6 +834,8 @@ struct SettingsQuotaTab: View {
             rem: rem,
             used: used,
             elapsedFrac: elapsedFrac,
+            cycleStart: cycleStart,
+            windowSec: windowSec,
             willExhaustEarly: willExhaustEarly,
             depleteFrac: depleteFrac,
             depleteEtaText: depleteEtaText,

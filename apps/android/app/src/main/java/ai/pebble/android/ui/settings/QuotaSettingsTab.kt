@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -36,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -103,12 +107,70 @@ private data class QuotaBucketAnalytics(
     val rem: Double,
     val used: Double,
     val elapsedFrac: Double,
+    val cycleStart: Instant,
+    val windowSec: Double,
     val willExhaustEarly: Boolean,
     val depleteFrac: Double,
     val depleteEtaText: String,
     val apiProjectedUsd: Double,
     val points: List<QuotaChartPt>,
 )
+
+private data class QuotaChartSample(
+    val frac: Float,
+    val valuePct: Double,
+    val uniformPct: Double,
+    val isProjected: Boolean,
+    val instant: Instant,
+)
+
+private fun sampleQuotaAnalytics(a: QuotaBucketAnalytics, rawFrac: Float): QuotaChartSample {
+    val f = rawFrac.coerceIn(0f, 1f)
+    val fd = f.toDouble()
+    val uniformPct = ((1.0 - fd) * 100.0).coerceIn(0.0, 100.0)
+    val instant = a.cycleStart.plusSeconds((fd * a.windowSec).toLong())
+    if (fd <= a.elapsedFrac + 0.0001) {
+        val pts = a.points
+        var value = a.rem
+        if (pts.isNotEmpty()) {
+            val first = pts.first()
+            val last = pts.last()
+            if (f <= first.x) {
+                value = first.y.toDouble()
+            } else if (f >= last.x) {
+                value = last.y.toDouble()
+            } else {
+                for (i in 1 until pts.size) {
+                    val prev = pts[i - 1]
+                    val cur = pts[i]
+                    if (f <= cur.x) {
+                        val span = cur.x - prev.x
+                        val t = if (span > 0.00001f) (f - prev.x) / span else 0f
+                        value = (prev.y + (cur.y - prev.y) * t).toDouble()
+                        break
+                    }
+                }
+            }
+        }
+        return QuotaChartSample(f, value.coerceIn(0.0, 100.0), uniformPct, false, instant)
+    }
+    val last = a.points.lastOrNull() ?: QuotaChartPt(a.elapsedFrac.toFloat(), a.rem.toFloat())
+    val projEndX = a.depleteFrac.toFloat()
+    val projEndY = if (a.willExhaustEarly) {
+        0.0
+    } else {
+        max(0.0, 100.0 - a.used / max(0.02, a.elapsedFrac))
+    }
+    val value = when {
+        a.willExhaustEarly && f >= projEndX -> 0.0
+        projEndX > last.x + 0.0001f -> {
+            val t = ((f - last.x) / (projEndX - last.x)).coerceIn(0f, 1f).toDouble()
+            last.y + (projEndY - last.y) * t
+        }
+        else -> last.y.toDouble()
+    }
+    return QuotaChartSample(f, value.coerceIn(0.0, 100.0), uniformPct, true, instant)
+}
 
 @Composable
 fun QuotaSettingsTab(
@@ -608,93 +670,96 @@ private fun QuotaBucketRow(
     val rem = (bucket.remainingPercent ?: 0.0).roundToInt().coerceIn(0, 100)
     val valueColor = when {
         bucket.disabled -> p.mute
-        rem <= 10 -> p.danger
-        rem <= 30 -> p.busyInk
-        else -> p.sageInk
+        rem <= 10 -> p.quotaLowInk
+        rem <= 30 -> p.quotaWarnInk
+        else -> p.quotaOkInk
     }
     val barColor = when {
         bucket.disabled -> p.s3
-        rem <= 10 -> p.danger
-        rem <= 30 -> p.busy
-        else -> p.sageInk
+        rem <= 10 -> p.quotaLow
+        rem <= 30 -> p.quotaWarn
+        else -> p.quotaOk
     }
     val analytics = remember(bucket, harnessId, plan, groupName) {
         computeBucketAnalytics(bucket, harnessId, plan, groupName, store)
     }
-    var hovered by remember { mutableStateOf(false) }
-    var pinned by remember { mutableStateOf(false) }
-    val chartOpen = analytics != null && (hovered || pinned)
-
-    val hoverModifier = if (analytics != null) {
-        Modifier
-            .pointerInput(bucket.id) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        when (event.type) {
-                            PointerEventType.Enter -> hovered = true
-                            PointerEventType.Exit -> hovered = false
-                            else -> Unit
-                        }
-                    }
-                }
-            }
-            .heightIn(min = 48.dp)
-            .clickable { pinned = !pinned }
-    } else {
-        Modifier
-    }
+    var chartOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(hoverModifier)
             .padding(vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (analytics != null) {
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable { chartOpen = !chartOpen }
+                    } else {
+                        Modifier
+                    }
+                ),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text(text = bucket.label, color = p.text2, fontSize = PebbleFont.caption, modifier = Modifier.weight(1f))
-            Text(
-                text = if (bucket.disabled) store.t("quotaDisabled") else store.t("quotaRemaining", mapOf("pct" to rem)),
-                color = valueColor,
-                fontSize = PebbleFont.caption,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
-        LinearProgressIndicator(
-            progress = { if (bucket.disabled) 0f else rem / 100f },
-            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
-            color = barColor,
-            trackColor = p.s2,
-        )
-        val resetText = remember(bucket.resetAt) { formatResetTime(bucket.resetAt, store) }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (resetText.isNotEmpty()) store.t("quotaResetAt", mapOf("time" to resetText)) else "",
-                color = p.mute,
-                fontSize = PebbleFont.caption,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (analytics != null) {
-                Spacer(Modifier.width(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = bucket.label, color = p.text2, fontSize = PebbleFont.caption, modifier = Modifier.weight(1f))
                 Text(
-                    text = "${analytics.depleteEtaText} · ${store.t("quotaApiEstimate", mapOf("amount" to formatUsd(analytics.apiProjectedUsd)))}",
-                    color = p.text2,
+                    text = if (bucket.disabled) store.t("quotaDisabled") else store.t("quotaRemaining", mapOf("pct" to rem)),
+                    color = valueColor,
                     fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
                 )
+                if (analytics != null) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        painter = painterResource(PebbleIcons.ChevronRight),
+                        contentDescription = null,
+                        tint = p.mute,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .rotate(if (chartOpen) 90f else 0f),
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { if (bucket.disabled) 0f else rem / 100f },
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                color = barColor,
+                trackColor = p.s2,
+            )
+            val resetText = remember(bucket.resetAt) { formatResetTime(bucket.resetAt, store) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (resetText.isNotEmpty()) store.t("quotaResetAt", mapOf("time" to resetText)) else "",
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (analytics != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "${analytics.depleteEtaText} · ${store.t("quotaApiEstimate", mapOf("amount" to formatUsd(analytics.apiProjectedUsd)))}",
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
@@ -704,7 +769,7 @@ private fun QuotaBucketRow(
                 enter = expandVertically(animationSpec = PebbleMotion.panelTween(reducedMotion)) + fadeIn(PebbleMotion.fastTween(reducedMotion)),
                 exit = shrinkVertically(animationSpec = PebbleMotion.panelTween(reducedMotion)) + fadeOut(PebbleMotion.fastTween(reducedMotion)),
             ) {
-                QuotaBurnChart(store = store, analytics = analytics, lineColor = barColor)
+                QuotaBurnChart(store = store, analytics = analytics, lineColor = barColor, inkColor = valueColor)
             }
         }
     }
@@ -715,10 +780,23 @@ private fun QuotaBurnChart(
     store: PebbleStore,
     analytics: QuotaBucketAnalytics,
     lineColor: Color,
+    inkColor: Color,
 ) {
     val p = LocalPalette.current
+    val density = LocalDensity.current
+    val padLDp = 36.dp
+    val padRDp = 8.dp
+    val padTDp = 8.dp
+    val padBDp = 8.dp
+    val padLPx = with(density) { padLDp.toPx() }
+    val padRPx = with(density) { padRDp.toPx() }
+    val padTPx = with(density) { padTDp.toPx() }
+    val padBPx = with(density) { padBDp.toPx() }
+    var hoverFrac by remember { mutableStateOf<Float?>(null) }
+    val sample = hoverFrac?.let { sampleQuotaAnalytics(analytics, it) }
+
     Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -735,7 +813,7 @@ private fun QuotaBurnChart(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(modifier = Modifier.width(12.dp).height(2.dp).background(lineColor))
-                    Text(store.t("quotaChartActual"), color = p.mute, fontSize = PebbleFont.caption)
+                    Text(store.t("quotaChartActual"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 1)
                 }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -750,93 +828,185 @@ private fun QuotaBurnChart(
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f),
                         )
                     }
-                    Text(store.t("quotaChartUniform"), color = p.mute, fontSize = PebbleFont.caption)
+                    Text(store.t("quotaChartUniform"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 1)
                 }
             }
-            Text(
-                text = "${analytics.depleteEtaText} · ${store.t("quotaApiEstimate", mapOf("amount" to formatUsd(analytics.apiProjectedUsd)))}",
-                color = if (analytics.willExhaustEarly) p.busyInk else p.sageInk,
-                fontSize = PebbleFont.caption,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-            )
+            Spacer(Modifier.width(8.dp))
+            if (sample != null) {
+                val pctInt = sample.valuePct.roundToInt()
+                val paceInt = sample.uniformPct.roundToInt()
+                val timeStr = remember(sample.instant) {
+                    quotaResetTimeFormatter.format(sample.instant.atZone(ZoneId.systemDefault()))
+                }
+                val valText = if (sample.isProjected) {
+                    store.t("quotaChartEstPct", mapOf("pct" to pctInt))
+                } else {
+                    "$pctInt%"
+                }
+                Text(
+                    text = "$timeStr · $valText · ${store.t("quotaChartPacePct", mapOf("pct" to paceInt))}",
+                    color = if (sample.isProjected && analytics.willExhaustEarly) p.quotaWarnInk else inkColor,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Text(
+                    text = store.t("quotaChartHoverHint"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
-        Canvas(modifier = Modifier.fillMaxWidth().height(72.dp)) {
-            val padL = 6f
-            val padR = 6f
-            val padT = 8f
-            val padB = 8f
-            val plotW = (size.width - padL - padR).coerceAtLeast(1f)
-            val plotH = (size.height - padT - padB).coerceAtLeast(1f)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(136.dp)
+                .pointerInput(analytics) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull()
+                            val plotW = (size.width - padLPx - padRPx).coerceAtLeast(1f)
+                            when (event.type) {
+                                PointerEventType.Enter,
+                                PointerEventType.Move,
+                                PointerEventType.Press -> {
+                                    if (change != null) {
+                                        hoverFrac = ((change.position.x - padLPx) / plotW).coerceIn(0f, 1f)
+                                    }
+                                }
+                                PointerEventType.Exit,
+                                PointerEventType.Release -> {
+                                    hoverFrac = null
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+                },
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val plotW = (size.width - padLPx - padRPx).coerceAtLeast(1f)
+                val plotH = (size.height - padTPx - padBPx).coerceAtLeast(1f)
 
-            fun ptX(f: Float): Float = padL + f.coerceIn(0f, 1f) * plotW
-            fun ptY(pct: Float): Float = padT + (1f - pct.coerceIn(0f, 100f) / 100f) * plotH
+                fun ptX(f: Float): Float = padLPx + f.coerceIn(0f, 1f) * plotW
+                fun ptY(pct: Float): Float = padTPx + (1f - pct.coerceIn(0f, 100f) / 100f) * plotH
 
-            val gridDash = PathEffect.dashPathEffect(floatArrayOf(4f, 6f), 0f)
-            drawLine(color = p.s2, start = Offset(padL, ptY(100f)), end = Offset(size.width - padR, ptY(100f)), strokeWidth = 1.5f, pathEffect = gridDash)
-            drawLine(color = p.s2, start = Offset(padL, ptY(50f)), end = Offset(size.width - padR, ptY(50f)), strokeWidth = 1.5f, pathEffect = gridDash)
-            drawLine(color = p.s2, start = Offset(padL, ptY(0f)), end = Offset(size.width - padR, ptY(0f)), strokeWidth = 1.5f)
-
-            // Uniform pace reference line (匀速消耗)
-            drawLine(
-                color = p.mute.copy(alpha = 0.75f),
-                start = Offset(ptX(0f), ptY(100f)),
-                end = Offset(ptX(1f), ptY(0f)),
-                strokeWidth = 2.2f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f),
-            )
-
-            val pts = analytics.points
-            if (pts.isNotEmpty()) {
-                val linePath = Path().apply {
-                    moveTo(ptX(pts.first().x), ptY(pts.first().y))
-                    pts.drop(1).forEach { pt -> lineTo(ptX(pt.x), ptY(pt.y)) }
-                }
-                val last = pts.last()
-                val areaPath = Path().apply {
-                    addPath(linePath)
-                    lineTo(ptX(last.x), ptY(0f))
-                    lineTo(ptX(0f), ptY(0f))
-                    close()
-                }
-                drawPath(path = areaPath, color = lineColor.copy(alpha = 0.12f))
-                drawPath(
-                    path = linePath,
-                    color = lineColor,
-                    style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                val gridDash = PathEffect.dashPathEffect(floatArrayOf(4f, 6f), 0f)
+                drawLine(color = p.s2, start = Offset(padLPx, ptY(100f)), end = Offset(size.width - padRPx, ptY(100f)), strokeWidth = 1.5f, pathEffect = gridDash)
+                drawLine(color = p.s2, start = Offset(padLPx, ptY(50f)), end = Offset(size.width - padRPx, ptY(50f)), strokeWidth = 1.5f, pathEffect = gridDash)
+                drawLine(color = p.s2, start = Offset(padLPx, ptY(0f)), end = Offset(size.width - padRPx, ptY(0f)), strokeWidth = 1.5f)
+                drawLine(
+                    color = p.s3.copy(alpha = 0.65f),
+                    start = Offset(ptX(analytics.elapsedFrac.toFloat()), ptY(100f)),
+                    end = Offset(ptX(analytics.elapsedFrac.toFloat()), ptY(0f)),
+                    strokeWidth = 1.5f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f), 0f),
                 )
 
-                if (analytics.rem > 0.5 && analytics.elapsedFrac < 0.99) {
-                    val projEndX = ptX(analytics.depleteFrac.toFloat())
-                    val projEndY = if (analytics.willExhaustEarly) {
-                        ptY(0f)
-                    } else {
-                        ptY(max(0.0, 100.0 - analytics.used / max(0.02, analytics.elapsedFrac)).toFloat())
+                drawLine(
+                    color = p.mute.copy(alpha = 0.75f),
+                    start = Offset(ptX(0f), ptY(100f)),
+                    end = Offset(ptX(1f), ptY(0f)),
+                    strokeWidth = 2.2f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f),
+                )
+
+                val pts = analytics.points
+                if (pts.isNotEmpty()) {
+                    val linePath = Path().apply {
+                        moveTo(ptX(pts.first().x), ptY(pts.first().y))
+                        pts.drop(1).forEach { pt -> lineTo(ptX(pt.x), ptY(pt.y)) }
                     }
-                    val projColor = if (analytics.willExhaustEarly) p.busy else lineColor
-                    drawLine(
-                        color = projColor.copy(alpha = 0.8f),
-                        start = Offset(ptX(last.x), ptY(last.y)),
-                        end = Offset(projEndX, projEndY),
-                        strokeWidth = 2.6f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f), 0f),
+                    val last = pts.last()
+                    val areaPath = Path().apply {
+                        addPath(linePath)
+                        lineTo(ptX(last.x), ptY(0f))
+                        lineTo(ptX(0f), ptY(0f))
+                        close()
+                    }
+                    drawPath(path = areaPath, color = lineColor.copy(alpha = 0.14f))
+                    drawPath(
+                        path = linePath,
+                        color = lineColor,
+                        style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
-                    if (analytics.willExhaustEarly) {
-                        drawCircle(color = p.busy, radius = 5.5f, center = Offset(projEndX, projEndY))
+
+                    if (analytics.rem > 0.5 && analytics.elapsedFrac < 0.99) {
+                        val projEndX = ptX(analytics.depleteFrac.toFloat())
+                        val projEndY = if (analytics.willExhaustEarly) {
+                            ptY(0f)
+                        } else {
+                            ptY(max(0.0, 100.0 - analytics.used / max(0.02, analytics.elapsedFrac)).toFloat())
+                        }
+                        val projColor = if (analytics.willExhaustEarly) p.quotaWarn else lineColor
+                        drawLine(
+                            color = projColor.copy(alpha = 0.85f),
+                            start = Offset(ptX(last.x), ptY(last.y)),
+                            end = Offset(projEndX, projEndY),
+                            strokeWidth = 2.8f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f), 0f),
+                        )
+                        if (analytics.willExhaustEarly) {
+                            drawCircle(color = p.quotaWarn, radius = 6f, center = Offset(projEndX, projEndY))
+                        }
                     }
+                    drawCircle(color = lineColor, radius = 7f, center = Offset(ptX(last.x), ptY(last.y)))
                 }
-                drawCircle(color = lineColor, radius = 6.5f, center = Offset(ptX(last.x), ptY(last.y)))
+
+                if (sample != null) {
+                    val sx = ptX(sample.frac)
+                    val sy = ptY(sample.valuePct.toFloat())
+                    val uy = ptY(sample.uniformPct.toFloat())
+                    drawLine(
+                        color = p.text2.copy(alpha = 0.5f),
+                        start = Offset(sx, padTPx),
+                        end = Offset(sx, size.height - padBPx),
+                        strokeWidth = 2f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f),
+                    )
+                    drawCircle(color = p.mute, radius = 5f, center = Offset(sx, uy))
+                    val ringColor = if (sample.isProjected && analytics.willExhaustEarly) p.quotaWarn else lineColor
+                    drawCircle(color = ringColor.copy(alpha = 0.24f), radius = 12f, center = Offset(sx, sy))
+                    drawCircle(color = ringColor, radius = 7.2f, center = Offset(sx, sy))
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .width(padLDp - 6.dp)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End,
+            ) {
+                Text("100%", color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+                Text("50%", color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+                Text("0%", color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+        val nowLabelFrac = analytics.elapsedFrac.toFloat().coerceIn(0.12f, 0.88f)
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(start = padLDp, end = padRDp),
         ) {
-            Text(store.t("quotaChartStart"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
-            Text(store.t("quotaChartNow"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
-            Text(store.t("quotaChartReset"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(store.t("quotaChartStart"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+                Text(store.t("quotaChartReset"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.weight(nowLabelFrac))
+                Text(store.t("quotaChartNow"), color = p.mute, fontSize = PebbleFont.caption, fontFamily = FontFamily.Monospace)
+                Spacer(modifier = Modifier.weight((1f - nowLabelFrac).coerceAtLeast(0.01f)))
+            }
         }
     }
 }
@@ -912,6 +1082,8 @@ private fun computeBucketAnalytics(
         rem = rem,
         used = used,
         elapsedFrac = elapsedFrac,
+        cycleStart = cycleStart,
+        windowSec = windowSec,
         willExhaustEarly = willExhaustEarly,
         depleteFrac = depleteFrac,
         depleteEtaText = depleteEtaText,

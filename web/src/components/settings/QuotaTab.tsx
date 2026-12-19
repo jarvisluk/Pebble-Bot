@@ -24,6 +24,8 @@ interface QuotaAnalytics {
   rem: number;
   used: number;
   windowMinutes: number;
+  cycleStartMs: number;
+  windowMs: number;
   elapsedFrac: number;
   uniformRem: number;
   willExhaustEarly: boolean;
@@ -32,6 +34,58 @@ interface QuotaAnalytics {
   apiProjectedUsd: number;
   apiUsedUsd: number;
   points: Array<{ x: number; y: number }>;
+}
+
+interface QuotaChartSample {
+  frac: number;
+  valuePct: number;
+  uniformPct: number;
+  isProjected: boolean;
+  timeMs: number;
+}
+
+function sampleQuotaAnalytics(a: QuotaAnalytics, rawFrac: number): QuotaChartSample {
+  const f = Math.max(0, Math.min(1, rawFrac));
+  const uniformPct = Math.max(0, Math.min(100, (1 - f) * 100));
+  const timeMs = a.cycleStartMs + f * a.windowMs;
+  if (f <= a.elapsedFrac + 0.0001) {
+    const pts = a.points;
+    let value = a.rem;
+    if (pts.length > 0) {
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      if (f <= first.x) {
+        value = first.y;
+      } else if (f >= last.x) {
+        value = last.y;
+      } else {
+        for (let i = 1; i < pts.length; i += 1) {
+          const prev = pts[i - 1];
+          const cur = pts[i];
+          if (f <= cur.x) {
+            const span = cur.x - prev.x;
+            const t = span > 0.00001 ? (f - prev.x) / span : 0;
+            value = prev.y + (cur.y - prev.y) * t;
+            break;
+          }
+        }
+      }
+    }
+    return { frac: f, valuePct: Math.max(0, Math.min(100, value)), uniformPct, isProjected: false, timeMs };
+  }
+  const last = a.points[a.points.length - 1] || { x: a.elapsedFrac, y: a.rem };
+  const projEndX = a.depleteFrac;
+  const projEndY = a.willExhaustEarly
+    ? 0
+    : Math.max(0, 100 - (a.used / Math.max(0.02, a.elapsedFrac)));
+  let value = last.y;
+  if (a.willExhaustEarly && f >= projEndX) {
+    value = 0;
+  } else if (projEndX > last.x + 0.0001) {
+    const t = Math.max(0, Math.min(1, (f - last.x) / (projEndX - last.x)));
+    value = last.y + (projEndY - last.y) * t;
+  }
+  return { frac: f, valuePct: Math.max(0, Math.min(100, value)), uniformPct, isProjected: true, timeMs };
 }
 
 const QUOTA_CACHE_STORAGE_KEY = 'pebble.quotaCache.v1';
@@ -216,6 +270,8 @@ function computeBucketAnalytics(
     rem,
     used,
     windowMinutes,
+    cycleStartMs,
+    windowMs,
     elapsedFrac,
     uniformRem,
     willExhaustEarly,
@@ -247,21 +303,21 @@ const PebbleMark: React.FC<{ className?: string }> = ({ className }) => (
 interface BucketChartProps {
   analytics: QuotaAnalytics;
   tone: 'disabled' | 'low' | 'warn' | 'ok';
+  lang: ResolvedLang;
   t: (k: string, vars?: Record<string, string | number>) => string;
 }
 
-const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, t }) => {
+const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, lang, t }) => {
+  const [hoverFrac, setHoverFrac] = useState<number | null>(null);
   const w = 320;
-  const h = 72;
-  const padL = 6;
-  const padR = 6;
+  const h = 120;
   const padT = 8;
   const padB = 8;
-  const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
-  const toX = (f: number) => padL + Math.max(0, Math.min(1, f)) * plotW;
+  const toX = (f: number) => Math.max(0, Math.min(1, f)) * w;
   const toY = (pct: number) => padT + (1 - Math.max(0, Math.min(100, pct)) / 100) * plotH;
+  const toYPct = (pct: number) => (toY(pct) / h) * 100;
 
   const linePath = analytics.points
     .map((pt, i) => `${i === 0 ? 'M' : 'L'}${toX(pt.x).toFixed(1)},${toY(pt.y).toFixed(1)}`)
@@ -273,6 +329,21 @@ const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, t }) => {
   const projEndY = analytics.willExhaustEarly
     ? toY(0)
     : toY(Math.max(0, 100 - (analytics.used / Math.max(0.02, analytics.elapsedFrac))));
+
+  const sample = hoverFrac !== null ? sampleQuotaAnalytics(analytics, hoverFrac) : null;
+  const sampleTimeStr = sample ? formatShortMonthDayTime24(new Date(sample.timeMs), lang) : '';
+  const samplePct = sample ? Math.round(sample.valuePct) : 0;
+  const samplePace = sample ? Math.round(sample.uniformPct) : 0;
+  const activeTone = sample && sample.isProjected && analytics.willExhaustEarly ? 'warn' : tone;
+
+  const updatePointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const f = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    setHoverFrac(f);
+  };
+
+  const nowLabelPct = Math.max(12, Math.min(88, analytics.elapsedFrac * 100));
 
   return (
     <div className="quota-chart-inner">
@@ -287,64 +358,89 @@ const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, t }) => {
             {t('quotaChartUniform')}
           </span>
         </div>
-        <div className="quota-chart-kpis">
-          <span className={`quota-kpi-eta ${analytics.willExhaustEarly ? 'warn' : 'ok'}`}>
-            {analytics.depleteEtaText}
-          </span>
-          <span className="quota-kpi-sep" aria-hidden="true">·</span>
-          <span className="quota-kpi-api">
-            {t('quotaApiUsed', { amount: formatUsd(analytics.apiUsedUsd) })}
-          </span>
-          <span className="quota-kpi-sep" aria-hidden="true">·</span>
-          <span className="quota-kpi-api">
-            {t('quotaApiEstimate', { amount: formatUsd(analytics.apiProjectedUsd) })}
-          </span>
+        <div className="quota-chart-readout">
+          {sample ? (
+            <span className={`quota-chart-sample ${activeTone}`}>
+              {`${sampleTimeStr} · ${sample.isProjected ? t('quotaChartEstPct', { pct: samplePct }) : `${samplePct}%`} · ${t('quotaChartPacePct', { pct: samplePace })}`}
+            </span>
+          ) : (
+            <span className="quota-chart-hover-hint">{t('quotaChartHoverHint')}</span>
+          )}
         </div>
       </div>
 
-      <svg className="quota-chart-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={t('quotaChartActual')}>
-        <line className="quota-chart-grid" vectorEffect="non-scaling-stroke" x1={padL} y1={toY(100)} x2={w - padR} y2={toY(100)} />
-        <line className="quota-chart-grid" vectorEffect="non-scaling-stroke" x1={padL} y1={toY(50)} x2={w - padR} y2={toY(50)} />
-        <line className="quota-chart-axis" vectorEffect="non-scaling-stroke" x1={padL} y1={toY(0)} x2={w - padR} y2={toY(0)} />
+      <div className="quota-chart-body">
+        <div className="quota-chart-yaxis" aria-hidden="true">
+          <span>100%</span>
+          <span>50%</span>
+          <span>0%</span>
+        </div>
+        <div
+          className="quota-chart-plot"
+          onPointerEnter={updatePointer}
+          onPointerMove={updatePointer}
+          onPointerDown={updatePointer}
+          onPointerLeave={() => setHoverFrac(null)}
+          onPointerCancel={() => setHoverFrac(null)}
+        >
+          <svg className="quota-chart-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={t('quotaChartActual')}>
+            <line className="quota-chart-grid" vectorEffect="non-scaling-stroke" x1={0} y1={toY(100)} x2={w} y2={toY(100)} />
+            <line className="quota-chart-grid" vectorEffect="non-scaling-stroke" x1={0} y1={toY(50)} x2={w} y2={toY(50)} />
+            <line className="quota-chart-axis" vectorEffect="non-scaling-stroke" x1={0} y1={toY(0)} x2={w} y2={toY(0)} />
+            <line className="quota-chart-now" vectorEffect="non-scaling-stroke" x1={toX(analytics.elapsedFrac)} y1={toY(100)} x2={toX(analytics.elapsedFrac)} y2={toY(0)} />
+            <line className="quota-chart-uniform" vectorEffect="non-scaling-stroke" x1={toX(0)} y1={toY(100)} x2={toX(1)} y2={toY(0)} />
+            {analytics.rem > 0.5 && analytics.elapsedFrac < 0.99 && (
+              <line
+                className={`quota-chart-proj ${analytics.willExhaustEarly ? 'warn' : tone}`}
+                vectorEffect="non-scaling-stroke"
+                x1={toX(lastPt.x)}
+                y1={toY(lastPt.y)}
+                x2={projEndX}
+                y2={projEndY}
+              />
+            )}
+            <path className={`quota-chart-area ${tone}`} d={areaPath} />
+            <path className={`quota-chart-line ${tone}`} vectorEffect="non-scaling-stroke" d={linePath} />
+          </svg>
 
-        {/* Uniform pace reference line (匀速消耗) */}
-        <line
-          className="quota-chart-uniform"
-          vectorEffect="non-scaling-stroke"
-          x1={toX(0)}
-          y1={toY(100)}
-          x2={toX(1)}
-          y2={toY(0)}
-        />
-
-        {/* Projected trajectory from now to depletion / reset */}
-        {analytics.rem > 0.5 && analytics.elapsedFrac < 0.99 && (
-          <line
-            className={`quota-chart-proj ${analytics.willExhaustEarly ? 'warn' : tone}`}
-            vectorEffect="non-scaling-stroke"
-            x1={toX(lastPt.x)}
-            y1={toY(lastPt.y)}
-            x2={projEndX}
-            y2={projEndY}
+          <span
+            className={`quota-chart-marker ${tone}`}
+            style={{ left: `${lastPt.x * 100}%`, top: `${toYPct(lastPt.y)}%` }}
+            aria-hidden="true"
           />
-        )}
+          {analytics.willExhaustEarly && analytics.rem > 0.5 && (
+            <span
+              className="quota-chart-marker deplete"
+              style={{ left: `${analytics.depleteFrac * 100}%`, top: `${toYPct(0)}%` }}
+              aria-hidden="true"
+            />
+          )}
 
-        {/* Actual remaining fill + stroke */}
-        <path className={`quota-chart-area ${tone}`} d={areaPath} />
-        <path className={`quota-chart-line ${tone}`} vectorEffect="non-scaling-stroke" d={linePath} />
-
-        {/* Current observation dot */}
-        <ellipse className={`quota-chart-dot ${tone}`} cx={toX(lastPt.x)} cy={toY(lastPt.y)} rx="2.4" ry="3.2" />
-
-        {/* Projected early depletion marker on x-axis */}
-        {analytics.willExhaustEarly && analytics.rem > 0.5 && (
-          <ellipse className="quota-chart-deplete-dot" cx={projEndX} cy={projEndY} rx="2.2" ry="2.8" />
-        )}
-      </svg>
+          {sample && (
+            <>
+              <span
+                className="quota-chart-crosshair"
+                style={{ left: `${sample.frac * 100}%` }}
+                aria-hidden="true"
+              />
+              <span
+                className="quota-chart-marker pace"
+                style={{ left: `${sample.frac * 100}%`, top: `${toYPct(sample.uniformPct)}%` }}
+                aria-hidden="true"
+              />
+              <span
+                className={`quota-chart-marker active ${activeTone}`}
+                style={{ left: `${sample.frac * 100}%`, top: `${toYPct(sample.valuePct)}%` }}
+                aria-hidden="true"
+              />
+            </>
+          )}
+        </div>
+      </div>
 
       <div className="quota-chart-ticks">
         <span>{t('quotaChartStart')}</span>
-        <span>{t('quotaChartNow')}</span>
+        <span className="quota-chart-tick-now" style={{ left: `${nowLabelPct}%` }}>{t('quotaChartNow')}</span>
         <span>{t('quotaChartReset')}</span>
       </div>
     </div>
@@ -359,7 +455,6 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
-  const [hoveredBucket, setHoveredBucket] = useState<string | null>(null);
   const [pinnedBuckets, setPinnedBuckets] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -701,13 +796,11 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
                                 const resetText = formatResetTime(b.resetAt, lang, t);
                                 const analytics = computeBucketAnalytics(b, q.harnessId, q.plan, g.name, t);
                                 const bucketKey = `${mv.machine.peerId}:${q.harnessId}:${g.id || gi}:${b.id || bi}`;
-                                const chartOpen = Boolean(analytics) && (hoveredBucket === bucketKey || Boolean(pinnedBuckets[bucketKey]));
+                                const chartOpen = Boolean(analytics) && Boolean(pinnedBuckets[bucketKey]);
                                 return (
                                   <div
                                     key={b.id || `${q.harnessId}-b-${bi}`}
                                     className={`quota-bucket${analytics ? ' has-chart' : ''}${chartOpen ? ' is-open' : ''}`}
-                                    onMouseEnter={analytics ? () => setHoveredBucket(bucketKey) : undefined}
-                                    onMouseLeave={analytics ? () => setHoveredBucket((cur) => (cur === bucketKey ? null : cur)) : undefined}
                                   >
                                     {analytics ? (
                                       <button
@@ -718,8 +811,15 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
                                       >
                                         <span className="quota-bucket-row">
                                           <span className="quota-bucket-label">{b.label}</span>
-                                          <span className={`quota-bucket-val ${tone}`}>
-                                            {t('quotaRemaining', { pct: rem })}
+                                          <span className="quota-bucket-val-wrap">
+                                            <span className={`quota-bucket-val ${tone}`}>
+                                              {t('quotaRemaining', { pct: rem })}
+                                            </span>
+                                            <span className={`quota-bucket-chev${chartOpen ? ' open' : ''}`} aria-hidden="true">
+                                              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                                <path d="M6 4l4 4-4 4" />
+                                              </svg>
+                                            </span>
                                           </span>
                                         </span>
                                         <span className="quota-bar-track" aria-hidden="true">
@@ -760,7 +860,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
                                     {analytics && (
                                       <div className={`quota-chart-collapse${chartOpen ? ' open' : ''}`} data-pebble-motion="">
                                         <div className="quota-chart-clip">
-                                          <QuotaBurnChart analytics={analytics} tone={tone} t={t} />
+                                          <QuotaBurnChart analytics={analytics} tone={tone} lang={lang} t={t} />
                                         </div>
                                       </div>
                                     )}

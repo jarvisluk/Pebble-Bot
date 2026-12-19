@@ -133,6 +133,7 @@ struct Palette {
     var page, card, float, formCard, s1, s2, s3, text, text2, mute: Color
     var accent, onAccent, accentSoft, sel, segmentThumb: Color
     var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, busyInk, danger, eye: Color
+    var quotaOk, quotaOkInk, quotaWarn, quotaWarnInk, quotaLow, quotaLowInk: Color
     var stage, stagePill, stageText, stageMute, stageAccent, swipePinTint: Color
 
     init(dark: Bool) {
@@ -158,6 +159,12 @@ struct Palette {
         lilacInk = Color(hex: dark ? "#b7aaf5" : "#6a55c9")
         sage = Color(hex: dark ? "#14261c" : "#e6f6ec")
         sageInk = Color(hex: dark ? "#30d158" : "#16a34a")
+        quotaOk = Color(hex: dark ? "#7aaa98" : "#5f917e")
+        quotaOkInk = Color(hex: dark ? "#8ebaa9" : "#467363")
+        quotaWarn = Color(hex: dark ? "#e0a23a" : "#cf922e")
+        quotaWarnInk = Color(hex: dark ? "#e0a23a" : "#8c5d14")
+        quotaLow = Color(hex: dark ? "#c4605e" : "#b85553")
+        quotaLowInk = Color(hex: dark ? "#d47775" : "#9e4240")
         busy = Color(hex: dark ? "#ff9f0a" : "#f59e0b")
         busyInk = dark ? Color(hex: "#ff9f0a") : Color(hex: "#92400e")
         danger = Color(hex: dark ? "#ff453a" : "#dc2626")
