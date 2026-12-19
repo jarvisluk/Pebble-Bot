@@ -1120,7 +1120,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 			}
 			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 			case "ping":
-				_ = pw.WriteJSON(ctx, V2PongMsg{Type: "pong", TS: msg.TS})
+				_ = pw.WriteJSON(ctx, V2PongMsg{Type: "pong", TS: time.Now().UnixMilli()})
 			case "keyframe":
 				kctx, kcancel := context.WithTimeout(ctx, time.Second)
 				_ = mn.SendVideoPLI(kctx, remotePeer, displaySlot, 0)
@@ -1363,7 +1363,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 		}
 		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 		case "ping":
-			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
+			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: time.Now().UnixMilli()})
 		case "blur":
 			hidRouter.ClearHeldButtons()
 			dispatcher.EnqueueBlur(0)

@@ -512,7 +512,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 			}
 			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 			case "ping":
-				_ = mw.writeJSON(V2PongMsg{Type: "pong", TS: msg.TS})
+				_ = mw.writeJSON(V2PongMsg{Type: "pong", TS: time.Now().UnixMilli()})
 			case "pause":
 				var cancelFn context.CancelFunc
 				mu.Lock()
