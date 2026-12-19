@@ -3038,6 +3038,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	if task.RippleID != "" && h.shouldRippleMemberWait(task.RippleID) {
 		task.Status, task.Error = state.TaskStatusWaiting, ""
 		updated, uErr := h.store.UpdateBotTaskFenced(task, dispatchSeq)
+		if uErr == nil && updated {
+			if activeRun, ok := h.taskRuns[task.ID]; ok && activeRun == run {
+				delete(h.taskRuns, task.ID)
+			}
+		}
 		h.tasksMu.Unlock()
 		if uErr != nil || !updated {
 			log.Printf("[tasks] fenced out persisting waiting task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
@@ -3056,6 +3061,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	task.Status, task.Error = state.TaskStatusCompleted, ""
 	task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	updated, uErr := h.store.UpdateBotTaskFenced(task, dispatchSeq)
+	if uErr == nil && updated {
+		if activeRun, ok := h.taskRuns[task.ID]; ok && activeRun == run {
+			delete(h.taskRuns, task.ID)
+		}
+	}
 	h.tasksMu.Unlock()
 	if uErr != nil || !updated {
 		log.Printf("[tasks] fenced out persisting completed task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)

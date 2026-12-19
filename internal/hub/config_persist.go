@@ -62,7 +62,7 @@ func (f *configPersistFlusher) enqueue(cfgPath, projectRoot, key string, fn func
 		}
 	}
 	f.ops = append(f.ops, configPersistOp{key: key, fn: fn})
-	if f.timer == nil {
+	if f.batchDepth == 0 && f.timer == nil {
 		delay := f.coalesceDelay
 		if delay <= 0 {
 			delay = defaultConfigPersistCoalesceDelay
@@ -264,6 +264,10 @@ func (f *configPersistFlusher) beginBatch() {
 	}
 	f.mu.Lock()
 	f.batchDepth++
+	if f.timer != nil {
+		f.timer.Stop()
+		f.timer = nil
+	}
 	f.mu.Unlock()
 }
 
@@ -275,10 +279,17 @@ func (f *configPersistFlusher) endBatch() error {
 	if f.batchDepth > 0 {
 		f.batchDepth--
 	}
-	shouldFlush := f.batchDepth == 0 && len(f.ops) > 0
+	batchDone := f.batchDepth == 0
+	shouldFlush := batchDone && len(f.ops) > 0
 	f.mu.Unlock()
 	if shouldFlush {
 		return f.flushNoSync()
+	}
+	if batchDone {
+		// Wait for any flush started before beginBatch so on-disk readers
+		// immediately observe all batched mutations after endBatch returns.
+		f.execMu.Lock()
+		f.execMu.Unlock()
 	}
 	return nil
 }
