@@ -407,11 +407,14 @@ func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTar
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, lastUsed: p.now()}, nil
 	}
 }
+var errPeerTunnelPoolDialInvalidated = errors.New("peer tunnel pool dial invalidated")
+
 func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig) (*peerTunnelEntry, string, error) {
 	key, kind, dialTarget, baseURL, token, meshPeerID, err := normalizePeerTarget(peer)
 	if err != nil {
 		return nil, "", err
 	}
+	retriedInvalidated := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
@@ -465,7 +468,7 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 					entry.evicted = true
 					entry.closed = true
 					closeAfterUnlock = entry
-					call.err = errors.New("peer tunnel pool dial invalidated")
+					call.err = errPeerTunnelPoolDialInvalidated
 				} else {
 					entry.rt = &peerRoundTripper{pool: p, entry: entry}
 					entry.lastUsed = p.now()
@@ -480,6 +483,10 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 		}
 		select {
 		case <-call.done:
+			if errors.Is(call.err, errPeerTunnelPoolDialInvalidated) && ctx.Err() == nil && p.ctx.Err() == nil && !retriedInvalidated {
+				retriedInvalidated = true
+				continue
+			}
 			if call.err != nil {
 				return nil, "", call.err
 			}

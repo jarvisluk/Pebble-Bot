@@ -832,6 +832,13 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	startCancel()
 	if startErr != nil {
 		unsub()
+		s.logDesktopConnectEvent("warn", "desktop_mesh_dgram_start_err", trace.traceID, map[string]string{
+			"target":    target,
+			"hostId":    spec.HostID,
+			"peerId":    remotePeer.String(),
+			"err":       startErr.Error(),
+			"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+		})
 		var pe *peerHTTPError
 		if errors.As(startErr, &pe) && (pe.Status == http.StatusForbidden || pe.Code == ErrCodePeerViewDisabled) {
 			code := cmp.Or(pe.Code, ErrCodePeerViewDisabled)
