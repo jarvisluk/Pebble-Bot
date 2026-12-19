@@ -162,6 +162,7 @@ sealed interface DesktopControlMessage {
         val ownerClientName: String = "",
         val editable: Boolean? = null,
     ) : DesktopControlMessage
+    data class FocusEditable(val id: Long = 0L, val editable: Boolean) : DesktopControlMessage
 
     data class TargetState(val target: String, val state: String, val code: String, val error: String) : DesktopControlMessage
     data class ScreenState(
@@ -373,6 +374,7 @@ internal fun tryParseHotControlMessage(text: String): DesktopControlMessage? {
             ownerClientName = ownerClientNameVal,
             editable = editableVal,
         )
+        "focus_editable" -> editableVal?.let { DesktopControlMessage.FocusEditable(id = idVal, editable = it) }
         "pong" -> DesktopControlMessage.Pong(ts = tsVal)
         "cursor_shape" -> DesktopControlMessage.CursorShape(
             shape = (shapeVal ?: cursorVal ?: "default").trim().lowercase().ifEmpty { "default" },
@@ -457,6 +459,12 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? =
             ownerClientName = obj["ownerClientName"]?.asDisplayString().orEmpty(),
             editable = obj["editable"]?.jsonPrimitive?.booleanOrNull,
         )
+        "focus_editable" -> obj["editable"]?.jsonPrimitive?.booleanOrNull?.let {
+            DesktopControlMessage.FocusEditable(
+                id = obj["id"]?.jsonPrimitive?.longOrNull ?: 0L,
+                editable = it,
+            )
+        }
         "target_state" -> DesktopControlMessage.TargetState(
             target = obj["target"]?.asDisplayString().orEmpty(),
             state = obj["state"]?.asDisplayString().orEmpty(),
@@ -1303,6 +1311,10 @@ class DesktopControlClient {
                         controlHolderName = holder
                     }
                 }
+            }
+            is DesktopControlMessage.FocusEditable -> {
+                lastAckEditable = msg.editable
+                lastAckEditableSeq += 1
             }
             is DesktopControlMessage.TargetState -> {
                 ai.pebble.android.data.ClientDiagnosticsLogger.log(

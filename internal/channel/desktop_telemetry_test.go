@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 )
 
 func TestSpeedtestEndpointPingDownlinkUplinkAndReport(t *testing.T) {
@@ -298,4 +300,152 @@ func TestDesktopTelemetryEventsAndQoS(t *testing.T) {
 	}
 	entries := srv.diagLogs().Query(diaglog.QueryFilter{Category: "perf", Limit: 100}).Entries
 	t.Fatalf("missing expected desktop telemetry events; got %d perf entries: %+v", len(entries), entries)
+}
+
+func TestDesktopTelemetryTraceAndSummary(t *testing.T) {
+	t.Parallel()
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 0})
+	const traceID = "ds_a1b2c3d4"
+
+	now := time.Now()
+	qos := desktop.NewQoSController(desktop.QoSOptions{
+		RequestedPreset: "auto",
+		Transport:       desktop.TransportWAN,
+		Now:             func() time.Time { return now },
+	})
+	_ = qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: 40, DecodedFPS: 30})
+	now = now.Add(2 * time.Second)
+	act := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: 420, DecodedFPS: 20, DroppedFrames: 5, QueueDepth: 5})
+
+	srv.logDesktopSessionOpenTrace(traceID, 120, "local", "v2_local", desktop.TransportLAN, "h264", "medium", 60, "ok", "", "SCK", "true")
+	srv.logDesktopSessionCloseTrace(traceID, 5000, "local", "closed", 300, 102400, 2)
+	srv.logDesktopCaptureFirstFrameTrace(traceID, 85, "sck/h264", "h264", 1280, 720, 60, 4500)
+	srv.logDesktopQoSAdaptTrace(traceID, "local", desktop.TransportWAN, act)
+	srv.logDesktopWSWriteSlowTrace(traceID, 130, 1, 2, 1, 4500, 60, "h264")
+	srv.logDesktopInputRTTTrace(traceID, "local", "click", 140, 0, nil)
+
+	entries := srv.diagLogs().Query(diaglog.QueryFilter{Category: "perf", Query: traceID, Limit: 50}).Entries
+	seen := make(map[string]map[string]string)
+	for _, e := range entries {
+		for _, prefix := range []string{
+			"desktop_session_open ",
+			"desktop_session_close ",
+			"desktop_capture_first_frame ",
+			"desktop_qos_adapt ",
+			"desktop_encode_slow ",
+			"desktop_input_rtt ",
+		} {
+			if strings.HasPrefix(e.Message, prefix) {
+				seen[prefix] = e.Fields
+			}
+		}
+	}
+	for _, prefix := range []string{
+		"desktop_session_open ",
+		"desktop_session_close ",
+		"desktop_capture_first_frame ",
+		"desktop_qos_adapt ",
+		"desktop_encode_slow ",
+		"desktop_input_rtt ",
+	} {
+		f, ok := seen[prefix]
+		if !ok {
+			t.Fatalf("missing %q with traceId=%s", prefix, traceID)
+		}
+		if f["traceId"] != traceID {
+			t.Fatalf("%q traceId=%q, want %q", prefix, f["traceId"], traceID)
+		}
+	}
+	if seen["desktop_session_open "]["capture"] != "SCK" || seen["desktop_session_open "]["hw"] != "true" {
+		t.Fatalf("unexpected open pipeline fields: %+v", seen["desktop_session_open "])
+	}
+	if seen["desktop_encode_slow "]["wsWriteMs"] != "130" {
+		t.Fatalf("expected wsWriteMs=130, got %+v", seen["desktop_encode_slow "])
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/desktop/v2/video/ws?net=cellular", nil)
+	req.RemoteAddr = "192.168.1.10:50000"
+	if got := classifyTransportClass(req); got != desktop.TransportCellular {
+		t.Fatalf("classifyTransportClass(cellular query) = %q, want cellular", got)
+	}
+	reqHdr := httptest.NewRequest(http.MethodGet, "/api/desktop/v2/video/ws", nil)
+	reqHdr.RemoteAddr = "192.168.1.10:50000"
+	reqHdr.Header.Set(desktopv2.HeaderClientTransportClass, string(desktop.TransportTailscale))
+	if got := classifyTransportClass(reqHdr); got != desktop.TransportTailscale {
+		t.Fatalf("classifyTransportClass(header hint) = %q, want tailscale", got)
+	}
+
+	keyWire, err := v2wire.EncodeFrame(v2wire.FrameHeader{MsgType: V2MsgVideoFrame, Codec: V2CodecH264, Flags: V2FlagKey, Width: 16, Height: 16}, []byte{0})
+	if err != nil {
+		t.Fatalf("encode key frame: %v", err)
+	}
+	idleWire, err := v2wire.EncodeFrame(v2wire.FrameHeader{MsgType: V2MsgVideoFrame, Codec: V2CodecH264, Flags: V2FlagIdleHeartbeat, Width: 16, Height: 16}, []byte{0})
+	if err != nil {
+		t.Fatalf("encode idle frame: %v", err)
+	}
+	if actv, idle, key := classifyWireVideoFrame(keyWire); !actv || idle || !key {
+		t.Fatalf("classifyWireVideoFrame(key) = (%v,%v,%v), want (true,false,true)", actv, idle, key)
+	}
+	if actv, idle, key := classifyWireVideoFrame(idleWire); actv || !idle || key {
+		t.Fatalf("classifyWireVideoFrame(idle) = (%v,%v,%v), want (false,true,false)", actv, idle, key)
+	}
+
+	sampleJPEG := makeValidTestJPEG(t)
+	const jpegTraceID = "ds_feed1234"
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		sctx, scancel := context.WithCancel(r.Context())
+		defer scancel()
+		pw := newPriorityWSWriter(conn, 2*time.Second)
+		tr := newDesktopConnectTrace(jpegTraceID, "node:test", desktop.TransportLAN)
+		srv.serveStillJPEGV2LoopWithTrace(sctx, scancel, conn, "node:test", "medium", 1280, 720, "node/v2-jpeg", desktop.TransportLAN, 0,
+			func(v any) error { return pw.WriteJSON(sctx, v) },
+			func(bctx context.Context, p []byte) (time.Duration, error) { return pw.WriteBinary(bctx, p) },
+			tr,
+			func(_ context.Context, _, _ int, _ string) (v2RemoteFrame, error) {
+				return v2RemoteFrame{JPEG: sampleJPEG, Hash: "h1", State: "live", ImageWidth: 16, ImageHeight: 16, LogicalWidth: 16, LogicalHeight: 16}, nil
+			},
+		)
+	}))
+	defer wsSrv.Close()
+	dctx, dcancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dcancel()
+	wsConn, _, err := websocket.Dial(dctx, "ws"+strings.TrimPrefix(wsSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("ws dial failed: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, _, rerr := wsConn.Read(dctx); rerr != nil {
+			t.Fatalf("ws read %d failed: %v", i, rerr)
+		}
+	}
+	_ = wsConn.Close(websocket.StatusNormalClosure, "done")
+
+	deadline := time.Now().Add(2 * time.Second)
+	tick := time.NewTicker(15 * time.Millisecond)
+	defer tick.Stop()
+	var summaries []diaglog.Entry
+	for time.Now().Before(deadline) {
+		summaries = nil
+		for _, e := range srv.diagLogs().Query(diaglog.QueryFilter{Category: "perf", Query: jpegTraceID, Limit: 50}).Entries {
+			if e.Message == "desktop_session_summary" {
+				summaries = append(summaries, e)
+			}
+		}
+		if len(summaries) > 0 {
+			break
+		}
+		<-tick.C
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected exactly 1 desktop_session_summary for %s, got %d: %+v", jpegTraceID, len(summaries), summaries)
+	}
+	sf := summaries[0].Fields
+	if sf["side"] != "server" || sf["traceId"] != jpegTraceID || len(sf) > v2wire.MaxSessionSummaryFields {
+		t.Fatalf("unexpected desktop_session_summary fields (%d): %+v", len(sf), sf)
+	}
 }

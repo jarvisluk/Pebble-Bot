@@ -52,32 +52,55 @@ func TestDesktopV2ControlInputAckEditableHint(t *testing.T) {
 	if err := json.Unmarshal(helloRaw, &hello); err != nil || hello.Type != "hello" {
 		t.Fatalf("unexpected hello: %s (%v)", string(helloRaw), err)
 	}
-	readAck := func(wantID uint64) V2InputAckMsg {
+	readAckAndFocus := func(wantID uint64, wantEditable *bool) (V2InputAckMsg, *bool) {
 		t.Helper()
-		for {
+		var gotAck *V2InputAckMsg
+		var gotEditable *bool
+		for gotAck == nil || (wantEditable != nil && gotEditable == nil) {
 			_, raw, rerr := conn.Read(ctx)
-			tbFailIf(t, rerr != nil, "read ack %d: %v", wantID, rerr)
-			var ack V2InputAckMsg
-			if json.Unmarshal(raw, &ack) == nil && ack.Type == "input_ack" && ack.ID == wantID {
-				return ack
+			tbFailIf(t, rerr != nil, "read msg %d: %v", wantID, rerr)
+			var probe struct {
+				Type     string `json:"type"`
+				ID       uint64 `json:"id"`
+				Editable *bool  `json:"editable"`
+			}
+			if json.Unmarshal(raw, &probe) != nil || probe.ID != wantID {
+				continue
+			}
+			switch probe.Type {
+			case "input_ack":
+				var ack V2InputAckMsg
+				if json.Unmarshal(raw, &ack) == nil {
+					gotAck = &ack
+				}
+			case "focus_editable":
+				if probe.Editable != nil {
+					v := *probe.Editable
+					gotEditable = &v
+				}
 			}
 		}
+		return *gotAck, gotEditable
 	}
 	editableState.Store(true)
 	nx, ny := 0.5, 0.5
 	req1, _ := json.Marshal(V2ControlClientMsg{Type: "input", ID: 1, Event: &V2InputEvent{Kind: "click", NX: &nx, NY: &ny, Button: "left", ClickCount: 1}})
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, req1), "write click: %v")
-	ack1 := readAck(1)
-	tbFailIf(t, !ack1.OK || ack1.Editable == nil || !*ack1.Editable, "expected ack1 ok=true editable=true, got %+v", ack1)
+	wantTrue := true
+	ack1, edit1 := readAckAndFocus(1, &wantTrue)
+	tbFailIf(t, !ack1.OK || ack1.Editable != nil, "expected ack1 ok=true without inline editable, got %+v", ack1)
+	tbFailIf(t, edit1 == nil || !*edit1, "expected async focus_editable=true for id=1, got %v", edit1)
 	editableState.Store(false)
 	req2, _ := json.Marshal(V2ControlClientMsg{Type: "input", ID: 2, Event: &V2InputEvent{Kind: "click", NX: &nx, NY: &ny, Button: "left", ClickCount: 1}})
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, req2), "write click 2: %v")
-	ack2 := readAck(2)
-	tbFailIf(t, !ack2.OK || ack2.Editable == nil || *ack2.Editable, "expected ack2 ok=true editable=false, got %+v", ack2)
+	wantFalse := false
+	ack2, edit2 := readAckAndFocus(2, &wantFalse)
+	tbFailIf(t, !ack2.OK || ack2.Editable != nil, "expected ack2 ok=true without inline editable, got %+v", ack2)
+	tbFailIf(t, edit2 == nil || *edit2, "expected async focus_editable=false for id=2, got %v", edit2)
 	beforeKey := probeCalls.Load()
 	req3, _ := json.Marshal(V2ControlClientMsg{Type: "input", ID: 3, Event: &V2InputEvent{Kind: "key", Key: "Escape", Code: "Escape"}})
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, req3), "write key: %v")
-	ack3 := readAck(3)
+	ack3, _ := readAckAndFocus(3, nil)
 	tbFailIf(t, !ack3.OK || ack3.Editable != nil, "expected key ack to omit editable, got %+v", ack3)
 	tbFailIf(t, probeCalls.Load() != beforeKey, "expected key event not to trigger editable probe")
 }

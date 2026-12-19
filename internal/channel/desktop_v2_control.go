@@ -59,20 +59,11 @@ type desktopV2LocalHooks struct {
 	dgramFirstFrameTimeout time.Duration
 }
 
-const headerClientTransportClass = "X-Pebble-Client-Transport"
-
 func classifyTransportClass(r *http.Request) desktop.TransportClass {
 	if r == nil {
 		return desktop.TransportWAN
 	}
-	localClass := classifyDirectSocketTransport(r)
-	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("net")), "cellular") || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Pebble-Client-Net")), "cellular") {
-		localClass = desktop.MinTransportClass(localClass, desktop.TransportCellular)
-	}
-	if hinted, ok := desktop.ParseTransportClass(r.Header.Get(headerClientTransportClass)); ok {
-		localClass = desktop.MinTransportClass(localClass, hinted)
-	}
-	return localClass
+	return desktopv2.ClassifyTransportClassWithBase(r, classifyDirectSocketTransport(r))
 }
 func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 	if viaTailcat(r) {
@@ -432,19 +423,20 @@ func (s *HTTPServer) handleDesktopV2ControlWS(w http.ResponseWriter, r *http.Req
 	target := s.resolveDesktopTarget(r, "")
 	spec, selfHostID := desktop.ParseTarget(target), s.selfHostID()
 	canonicalTarget, clientID := desktop.CanonicalTarget(target, selfHostID), desktopClientIDFromRequest(r, "")
+	traceID := resolveDesktopTraceID(r)
 	if s.isSelfControlTarget(r, target) {
 		s.serveSelfControlReadOnlyV2ControlWS(ctx, conn, target, canonicalTarget)
 		return
 	}
 	if spec.IsLocalFor(selfHostID) {
-		s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec.VirtualSlot, false, clientID)
+		s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec.VirtualSlot, false, clientID, traceID)
 		return
 	}
 	if spec.IsPeerHost(selfHostID) {
-		s.servePeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID)
+		s.servePeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID, traceID)
 		return
 	}
-	s.serveNodeDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID)
+	s.serveNodeDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID, traceID)
 }
 func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
@@ -488,7 +480,8 @@ func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http
 	selfHostID, target := s.selfHostID(), "local"
 	zzSet(slot != "", &target, "virtual:"+slot)
 	canonicalTarget, clientID := desktop.CanonicalTarget(target, selfHostID), desktopClientIDFromRequest(r, "")
-	s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, slot, true, clientID)
+	traceID := resolveDesktopTraceID(r)
+	s.serveLocalDesktopV2ControlWS(ctx, conn, target, canonicalTarget, slot, true, clientID, traceID)
 }
 
 type v2ControlClientEnvelope struct {
@@ -547,7 +540,7 @@ func (s *HTTPServer) serveSelfControlReadOnlyV2ControlWS(ctx context.Context, co
 		}
 	}
 }
-func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *websocket.Conn, target, canonicalTarget, slot string, peerMode bool, clientID string) {
+func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *websocket.Conn, target, canonicalTarget, slot string, peerMode bool, clientID, traceID string) {
 	eng, err := s.localDeskPool().ForSlot(slot)
 	if err != nil {
 		code := cmp.Or(mapDesktopErrorCode(err), ErrCodeUnsupportedSlot)
@@ -600,7 +593,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 		LookupOSPassword: s.lookupLocalOSPassword,
 		OnSlowInput: func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error) {
 			if inputRTTLimiter.Allow(time.Now()) {
-				s.logDesktopInputRTT(target, ev.Kind, rttMs, queueDepth, err)
+				s.logDesktopInputRTTTrace(traceID, target, ev.Kind, rttMs, queueDepth, err)
 			}
 		},
 	}
@@ -710,17 +703,30 @@ func v2EventToUnified(ev V2InputEvent, metrics V2DisplayMetrics) desktop.Unified
 	}
 	return u
 }
-func (s *HTTPServer) servePeerDesktopV2ControlWS(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID string) {
-	if s.tryServePeerDesktopV2ControlOverMesh(ctx, conn, target, canonicalTarget, spec, clientID) {
+func (s *HTTPServer) servePeerDesktopV2ControlWS(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID, traceID string) {
+	if s.tryServePeerDesktopV2ControlOverMesh(ctx, conn, target, canonicalTarget, spec, clientID, traceID) {
 		return
 	}
 	endpoint := "/api/peer/desktop/v2/control/ws"
+	q := url.Values{}
 	if spec.VirtualSlot != "" {
-		endpoint += "?slot=" + url.QueryEscape(spec.VirtualSlot)
+		q.Set("slot", spec.VirtualSlot)
 	}
-	var extraHeaders http.Header
+	if traceID != "" {
+		q.Set("trace_id", traceID)
+	}
+	if enc := q.Encode(); enc != "" {
+		endpoint += "?" + enc
+	}
+	extraHeaders := make(http.Header)
 	if id := strings.TrimSpace(clientID); id != "" {
-		extraHeaders = http.Header{"X-Pebble-Client-Id": []string{id}}
+		extraHeaders.Set("X-Pebble-Client-Id", id)
+	}
+	if traceID != "" {
+		extraHeaders.Set(headerDesktopTraceID, traceID)
+	}
+	if len(extraHeaders) == 0 {
+		extraHeaders = nil
 	}
 	peerConn, resp, cleanup, err := s.dialPeerWebSocket(ctx, spec.HostID, endpoint, extraHeaders)
 	if err != nil && resp == nil && ctx.Err() == nil {
@@ -758,16 +764,16 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(ctx context.Context, conn *webs
 		return
 	}
 	if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
-		s.serveLegacyPeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID, writeJSONMsg)
+		s.serveLegacyPeerDesktopV2ControlWS(ctx, conn, target, canonicalTarget, spec, clientID, traceID, writeJSONMsg)
 		return
 	}
-	s.logDiag("warn", "desktop", "peer v2 control dial failed", map[string]string{"target": target, "hostId": spec.HostID, "err": err.Error()})
+	s.logDiag("warn", "desktop", "peer v2 control dial failed", map[string]string{"target": target, "hostId": spec.HostID, "traceId": traceID, "err": err.Error()})
 	_ = writeJSONMsg(V2ControlHelloMsg{Type: "hello", Target: target, CanonicalTarget: canonicalTarget, TargetState: "offline", InputEnabled: false, Permissions: V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"}, Screen: v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target)})
 	_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", Target: target, State: "offline", Code: ErrCodeTargetOffline, Error: v2ErrorDetail(ErrCodeTargetOffline, err)})
 	_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeTargetOffline, err.Error()))
 	_ = conn.Close(websocket.StatusGoingAway, "peer offline")
 }
-func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID string, writeJSONMsg func(any) error) {
+func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID, traceID string, writeJSONMsg func(any) error) {
 	coordTarget := s.normalizeCoordTarget(target)
 	var clientIDMu sync.RWMutex
 	activeClientID := strings.TrimSpace(clientID)
@@ -831,7 +837,7 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn
 	peerInputRTTLimiter := newDiagRateLimiter(desktopInputRTTMinInterval)
 	dispatcher.SetSlowInputHook(func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error) {
 		if peerInputRTTLimiter.Allow(time.Now()) {
-			s.logDesktopInputRTT(target, ev.Kind, rttMs, queueDepth, err)
+			s.logDesktopInputRTTTrace(traceID, target, ev.Kind, rttMs, queueDepth, err)
 		}
 	})
 	defer dispatcher.Close()
@@ -900,7 +906,7 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn
 		}
 	}
 }
-func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID string) {
+func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID, traceID string) {
 	coordTarget := s.normalizeCoordTarget(target)
 	var clientIDMu sync.RWMutex
 	activeClientID := strings.TrimSpace(clientID)
@@ -1032,7 +1038,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 	nodeInputRTTLimiter := newDiagRateLimiter(desktopInputRTTMinInterval)
 	dispatcher.SetSlowInputHook(func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error) {
 		if nodeInputRTTLimiter.Allow(time.Now()) {
-			s.logDesktopInputRTT(target, ev.Kind, rttMs, queueDepth, err)
+			s.logDesktopInputRTTTrace(traceID, target, ev.Kind, rttMs, queueDepth, err)
 		}
 	})
 	defer dispatcher.Close()

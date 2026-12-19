@@ -10,6 +10,7 @@ import (
 	"errors"
 	"github.com/coder/websocket"
 	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"image/jpeg"
 	"math"
 	"net/http"
@@ -196,7 +197,7 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 		s.servePeerDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace)
 		return
 	}
-	s.serveNodeDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
+	s.serveNodeDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace)
 }
 func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
@@ -319,8 +320,21 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			code = ErrCodeUnsupportedSlot
 		}
 		pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
-		s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v2_local", transportClass, rawCodec, reqPreset, 0, "error", err.Error())
-		s.logDesktopSessionClose(time.Since(sessionStart).Milliseconds(), target, "error:"+code, 0, 0, 0)
+		durMs := time.Since(sessionStart).Milliseconds()
+		s.logDesktopSessionOpenTrace(trace.traceID, durMs, target, "v2_local", transportClass, rawCodec, reqPreset, 0, "error", err.Error(), "", "")
+		s.logDesktopSessionCloseTrace(trace.traceID, durMs, target, "error:"+code, 0, 0, 0)
+		s.logDesktopSessionSummary("warn", v2wire.SessionSummary{
+			Side:       "server",
+			TraceID:    trace.traceID,
+			Target:     target,
+			Route:      "local",
+			Transport:  string(transportClass),
+			Codec:      v2wire.NormalizeCodecMode(rawCodec),
+			Preset:     reqPreset,
+			Status:     "error",
+			DurationMs: durMs,
+			ErrCode:    code,
+		})
 		_ = pw.WriteJSON(parentCtx, NewV2ErrorMsg(code, err.Error()))
 		_ = trace.emitStage(parentCtx, pw, V2ConnectStageFatalError, connectStageOpts{
 			Detail:    err.Error(),
@@ -426,6 +440,10 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			}))
 		},
 		OnTelemetry: func(level, _, msg string, fields map[string]string) {
+			tid := sanitizeDesktopTraceID(fields["traceId"])
+			if tid == "" {
+				tid = trace.traceID
+			}
 			switch msg {
 			case "desktop_session_open":
 				sessionMs, _ := strconv.ParseInt(fields["sessionMs"], 10, 64)
@@ -434,22 +452,43 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 				if fields["mode"] == "still_jpeg" {
 					mode = "v2_jpeg"
 				}
-				s.logDesktopSessionOpen(sessionMs, target, mode, transportClass, fields["codec"], fields["preset"], fps, fields["status"], fields["err"])
+				s.logDesktopSessionOpenTrace(tid, sessionMs, target, mode, transportClass, fields["codec"], fields["preset"], fps, fields["status"], fields["err"], fields["capture"], fields["hw"])
 			case "desktop_session_close":
 				durationMs, _ := strconv.ParseInt(fields["durationMs"], 10, 64)
 				frames, _ := strconv.ParseUint(fields["framesSent"], 10, 64)
 				bytes, _ := strconv.ParseUint(fields["bytesSent"], 10, 64)
 				dropped, _ := strconv.ParseUint(fields["droppedFrames"], 10, 64)
-				s.logDesktopSessionClose(durationMs, target, fields["reason"], frames, bytes, dropped)
+				s.logDesktopSessionCloseTrace(tid, durationMs, target, fields["reason"], frames, bytes, dropped)
+			case "desktop_session_summary":
+				out := make(map[string]string, v2wire.MaxSessionSummaryFields)
+				for k, v := range fields {
+					if len(out) >= v2wire.MaxSessionSummaryFields {
+						break
+					}
+					out[k] = v
+				}
+				if out["side"] == "" && len(out) < v2wire.MaxSessionSummaryFields {
+					out["side"] = "server"
+				}
+				if out["traceId"] == "" && tid != "" && len(out) < v2wire.MaxSessionSummaryFields {
+					out["traceId"] = tid
+				}
+				if out["target"] == "" && target != "" && len(out) < v2wire.MaxSessionSummaryFields {
+					out["target"] = target
+				}
+				if out["transport"] == "" && transportClass != "" && len(out) < v2wire.MaxSessionSummaryFields {
+					out["transport"] = string(transportClass)
+				}
+				s.logDiag(level, "perf", "desktop_session_summary", out)
 			case "desktop_capture_first_frame":
 				captureStartMs, _ := strconv.ParseInt(fields["captureStartMs"], 10, 64)
 				w, _ := strconv.Atoi(fields["width"])
 				hgt, _ := strconv.Atoi(fields["height"])
 				fps, _ := strconv.Atoi(fields["fps"])
 				kbps, _ := strconv.Atoi(fields["bitrateKbps"])
-				s.logDesktopCaptureFirstFrame(captureStartMs, fields["backend"], fields["codec"], w, hgt, fps, kbps)
+				s.logDesktopCaptureFirstFrameTrace(tid, captureStartMs, fields["backend"], fields["codec"], w, hgt, fps, kbps)
 				if fields["codec"] != "jpeg" {
-					s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
+					s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", tid, map[string]string{
 						"target":    target,
 						"backend":   fields["backend"],
 						"route":     "local",
@@ -457,18 +496,24 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 					})
 				}
 			case "desktop_encode_slow":
-				encodeMs, _ := strconv.ParseInt(fields["encodeMs"], 10, 64)
 				queueDepth, _ := strconv.Atoi(fields["queueDepth"])
 				dropped, _ := strconv.ParseUint(fields["droppedFrames"], 10, 64)
 				kfReqs, _ := strconv.ParseUint(fields["keyframeRequests"], 10, 64)
 				kbps, _ := strconv.Atoi(fields["bitrateKbps"])
 				fps, _ := strconv.Atoi(fields["fps"])
-				s.logDesktopEncodeSlow(encodeMs, queueDepth, dropped, kfReqs, kbps, fps, fields["codec"])
+				if rawWSWrite, ok := fields["wsWriteMs"]; ok && strings.TrimSpace(rawWSWrite) != "" {
+					wsWriteMs, _ := strconv.ParseInt(rawWSWrite, 10, 64)
+					s.logDesktopWSWriteSlowTrace(tid, wsWriteMs, queueDepth, dropped, kfReqs, kbps, fps, fields["codec"])
+				} else {
+					encodeMs, _ := strconv.ParseInt(fields["encodeMs"], 10, 64)
+					s.logDesktopEncodeSlowTrace(tid, encodeMs, queueDepth, dropped, kfReqs, kbps, fps, fields["codec"])
+				}
 			case "desktop_qos_adapt":
-				out := make(map[string]string, len(fields)+2)
+				out := make(map[string]string, len(fields)+3)
 				for k, v := range fields {
 					out[k] = v
 				}
+				putDesktopTraceID(out, tid)
 				if target != "" {
 					out["target"] = target
 				}
@@ -615,7 +660,7 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 	}
 	extraHdr := make(http.Header)
 	if transportClass != "" {
-		extraHdr.Set(headerClientTransportClass, string(transportClass))
+		extraHdr.Set(desktopv2.HeaderClientTransportClass, string(transportClass))
 	}
 	if trace.traceID != "" {
 		extraHdr.Set(headerDesktopTraceID, trace.traceID)
@@ -633,7 +678,24 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 	if err == nil {
 		defer cleanup()
 		defer peerConn.CloseNow()
-		_ = splicePeerV2VideoWebSockets(parentCtx, conn, peerConn, v2VideoReadLimit, v2VideoPeerSpliceReadLimit, s.v2VideoWriteDeadline())
+		spliceStart := time.Now()
+		serr := splicePeerV2VideoWebSockets(parentCtx, conn, peerConn, v2VideoReadLimit, v2VideoPeerSpliceReadLimit, s.v2VideoWriteDeadline())
+		status, lvl, errCode := "ok", "info", ""
+		if serr != nil && parentCtx.Err() == nil {
+			status, lvl, errCode = "error", "warn", mapDesktopErrorCode(serr)
+		}
+		s.logDesktopSessionSummary(lvl, v2wire.SessionSummary{
+			Side:       "server",
+			TraceID:    trace.traceID,
+			Target:     target,
+			Route:      "peer_ws",
+			Transport:  string(transportClass),
+			Codec:      v2wire.NormalizeCodecMode(rawCodec),
+			Preset:     reqPreset,
+			Status:     status,
+			DurationMs: time.Since(spliceStart).Milliseconds(),
+			ErrCode:    errCode,
+		})
 		return
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -648,6 +710,18 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 		if code == "" {
 			code = ErrCodePeerViewDisabled
 		}
+		s.logDesktopSessionSummary("warn", v2wire.SessionSummary{
+			Side:       "server",
+			TraceID:    trace.traceID,
+			Target:     target,
+			Route:      "peer_ws",
+			Transport:  string(transportClass),
+			Codec:      v2wire.NormalizeCodecMode(rawCodec),
+			Preset:     reqPreset,
+			Status:     "error",
+			DurationMs: trace.elapsedMs(),
+			ErrCode:    code,
+		})
 		_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", Target: target, State: "permission_denied", Code: code, Error: v2ErrorDetail(code, errors.New(detail))})
 		_ = writeJSONMsg(NewV2ErrorMsg(code, detail))
 		_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
@@ -660,12 +734,24 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 	}
 	if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
 		preset := stillDefaultPresetForTransport(reqPreset, transportClass)
-		s.serveStillJPEGV2Loop(ctx, cancel, conn, target, preset, reqMaxW, reqMaxH, "peer/v2-jpeg-fallback", transportClass, V2FlagRemoteFallback, writeJSONMsg, writeBinaryMsg, func(fctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error) {
+		s.serveStillJPEGV2LoopWithTrace(ctx, cancel, conn, target, preset, reqMaxW, reqMaxH, "peer/v2-jpeg-fallback", transportClass, V2FlagRemoteFallback, writeJSONMsg, writeBinaryMsg, trace, func(fctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error) {
 			return s.fetchPeerStillJPEGV2(fctx, spec.HostID, spec.VirtualSlot, maxDim, quality, ifNoneMatch)
 		})
 		return
 	}
 	s.logDiag("warn", "desktop", "peer v2 video dial failed", map[string]string{"target": target, "hostId": spec.HostID, "traceId": trace.traceID, "err": err.Error()})
+	s.logDesktopSessionSummary("warn", v2wire.SessionSummary{
+		Side:       "server",
+		TraceID:    trace.traceID,
+		Target:     target,
+		Route:      "peer_ws",
+		Transport:  string(transportClass),
+		Codec:      v2wire.NormalizeCodecMode(rawCodec),
+		Preset:     reqPreset,
+		Status:     "error",
+		DurationMs: trace.elapsedMs(),
+		ErrCode:    ErrCodeTargetOffline,
+	})
 	_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", Target: target, State: "offline", Code: ErrCodeTargetOffline, Error: v2ErrorDetail(ErrCodeTargetOffline, err)})
 	_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeTargetOffline, err.Error()))
 	_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
@@ -730,7 +816,11 @@ func (s *HTTPServer) fetchPeerStillJPEGV2(ctx context.Context, hostID, slot stri
 	}
 	return v2RemoteFrame{JPEG: raw, Hash: h, State: "live", ImageWidth: imgW, ImageHeight: imgH, LogicalX: resp.LogicalX, LogicalY: resp.LogicalY, LogicalWidth: resp.LogicalWidth, LogicalHeight: resp.LogicalHeight}, nil
 }
-func (s *HTTPServer) serveNodeDesktopV2VideoWS(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) {
+func (s *HTTPServer) serveNodeDesktopV2VideoWS(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass, trace *desktopConnectTrace) {
+	if trace == nil {
+		trace = newDesktopConnectTrace("", target, transportClass)
+	}
+	sessionStart := time.Now()
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
@@ -739,15 +829,43 @@ func (s *HTTPServer) serveNodeDesktopV2VideoWS(parentCtx context.Context, conn *
 		return pw.WriteBinary(sctx, payload)
 	}
 	if _, msg, _, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, ""); !ok {
+		durMs := time.Since(sessionStart).Milliseconds()
+		s.logDesktopSessionOpenTrace(trace.traceID, durMs, target, "node", transportClass, rawCodec, reqPreset, 0, "error", msg, "", "")
+		s.logDesktopSessionCloseTrace(trace.traceID, durMs, target, "error:"+ErrCodeUnsupportedSlot, 0, 0, 0)
+		s.logDesktopSessionSummary("warn", v2wire.SessionSummary{
+			Side:       "server",
+			TraceID:    trace.traceID,
+			Target:     target,
+			Route:      "node",
+			Transport:  string(transportClass),
+			Codec:      v2wire.NormalizeCodecMode(rawCodec),
+			Preset:     reqPreset,
+			Status:     "error",
+			DurationMs: durMs,
+			ErrCode:    ErrCodeUnsupportedSlot,
+		})
 		_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeUnsupportedSlot, msg))
 		_ = conn.Close(websocket.StatusUnsupportedData, ErrCodeUnsupportedSlot)
 		return
 	}
 	if s.tryServeNodeDesktopV2VideoTunnel(ctx, conn, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass) {
+		durMs := time.Since(sessionStart).Milliseconds()
+		s.logDesktopSessionCloseTrace(trace.traceID, durMs, target, "closed", 0, 0, 0)
+		s.logDesktopSessionSummary("info", v2wire.SessionSummary{
+			Side:       "server",
+			TraceID:    trace.traceID,
+			Target:     target,
+			Route:      "node_tunnel",
+			Transport:  string(transportClass),
+			Codec:      v2wire.NormalizeCodecMode(rawCodec),
+			Preset:     reqPreset,
+			Status:     "ok",
+			DurationMs: durMs,
+		})
 		return
 	}
 	preset := stillDefaultPresetForTransport(reqPreset, transportClass)
-	s.serveStillJPEGV2Loop(ctx, cancel, conn, target, preset, reqMaxW, reqMaxH, "node/v2-jpeg", transportClass, V2FlagRemoteFallback, writeJSONMsg, writeBinaryMsg, func(fctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error) {
+	s.serveStillJPEGV2LoopWithTrace(ctx, cancel, conn, target, preset, reqMaxW, reqMaxH, "node/v2-jpeg", transportClass, V2FlagRemoteFallback, writeJSONMsg, writeBinaryMsg, trace, func(fctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error) {
 		return s.fetchNodeStillJPEGV2(fctx, spec.NodeID, spec.VirtualSlot, maxDim, quality, ifNoneMatch)
 	})
 }
@@ -816,9 +934,16 @@ func (s *HTTPServer) fetchNodeStillJPEGV2(ctx context.Context, nodeID, slot stri
 	}
 	return v2RemoteFrame{JPEG: raw, Hash: h, State: "live", ImageWidth: imgW, ImageHeight: imgH, LogicalX: resp.LogicalX, LogicalY: resp.LogicalY, LogicalWidth: resp.LogicalWidth, LogicalHeight: resp.LogicalHeight}, nil
 }
-func (s *HTTPServer) serveStillJPEGV2Loop(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, target, initialPreset string, initialMaxW, initialMaxH int, backend string, transportClass desktop.TransportClass, baseFlags uint8, _ func(any) error, _ func(context.Context, []byte) (time.Duration, error), fetchFn func(ctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error)) {
+func (s *HTTPServer) serveStillJPEGV2Loop(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, target, initialPreset string, initialMaxW, initialMaxH int, backend string, transportClass desktop.TransportClass, baseFlags uint8, writeJSONFn func(any) error, writeBinaryFn func(context.Context, []byte) (time.Duration, error), fetchFn func(ctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error)) {
+	s.serveStillJPEGV2LoopWithTrace(ctx, cancel, conn, target, initialPreset, initialMaxW, initialMaxH, backend, transportClass, baseFlags, writeJSONFn, writeBinaryFn, nil, fetchFn)
+}
+
+func (s *HTTPServer) serveStillJPEGV2LoopWithTrace(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, target, initialPreset string, initialMaxW, initialMaxH int, backend string, transportClass desktop.TransportClass, baseFlags uint8, _ func(any) error, _ func(context.Context, []byte) (time.Duration, error), trace *desktopConnectTrace, fetchFn func(ctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error)) {
 	if cancel != nil {
 		defer cancel()
+	}
+	if trace == nil {
+		trace = newDesktopConnectTrace("", target, transportClass)
 	}
 	q := url.Values{}
 	if initialPreset != "" {
@@ -830,7 +955,14 @@ func (s *HTTPServer) serveStillJPEGV2Loop(ctx context.Context, cancel context.Ca
 	if initialMaxH > 0 {
 		q.Set("maxH", strconv.Itoa(initialMaxH))
 	}
-	req := &http.Request{URL: &url.URL{Path: "/api/desktop/v2/video/ws", RawQuery: q.Encode()}}
+	if trace.traceID != "" {
+		q.Set("trace_id", trace.traceID)
+	}
+	hdr := make(http.Header)
+	if trace.traceID != "" {
+		hdr.Set(headerDesktopTraceID, trace.traceID)
+	}
+	req := &http.Request{URL: &url.URL{Path: "/api/desktop/v2/video/ws", RawQuery: q.Encode()}, Header: hdr}
 	h := desktopv2.NewHandler(desktopv2.Options{
 		Target:             target,
 		CanonicalTarget:    target,
@@ -856,25 +988,50 @@ func (s *HTTPServer) serveStillJPEGV2Loop(ctx context.Context, cancel context.Ca
 				LogicalHeight: fr.LogicalHeight,
 			}, err
 		},
-		OnTelemetry: func(_, _, msg string, fields map[string]string) {
+		OnTelemetry: func(level, _, msg string, fields map[string]string) {
+			tid := sanitizeDesktopTraceID(fields["traceId"])
+			if tid == "" {
+				tid = trace.traceID
+			}
 			switch msg {
 			case "desktop_session_open":
 				sessionMs, _ := strconv.ParseInt(fields["sessionMs"], 10, 64)
 				fps, _ := strconv.Atoi(fields["fps"])
-				s.logDesktopSessionOpen(sessionMs, target, "v2_jpeg", transportClass, fields["codec"], fields["preset"], fps, fields["status"], fields["err"])
+				s.logDesktopSessionOpenTrace(tid, sessionMs, target, "v2_jpeg", transportClass, fields["codec"], fields["preset"], fps, fields["status"], fields["err"], fields["capture"], fields["hw"])
 			case "desktop_session_close":
 				durationMs, _ := strconv.ParseInt(fields["durationMs"], 10, 64)
 				frames, _ := strconv.ParseUint(fields["framesSent"], 10, 64)
 				bytesSent, _ := strconv.ParseUint(fields["bytesSent"], 10, 64)
 				dropped, _ := strconv.ParseUint(fields["droppedFrames"], 10, 64)
-				s.logDesktopSessionClose(durationMs, target, fields["reason"], frames, bytesSent, dropped)
+				s.logDesktopSessionCloseTrace(tid, durationMs, target, fields["reason"], frames, bytesSent, dropped)
+			case "desktop_session_summary":
+				out := make(map[string]string, v2wire.MaxSessionSummaryFields)
+				for k, v := range fields {
+					if len(out) >= v2wire.MaxSessionSummaryFields {
+						break
+					}
+					out[k] = v
+				}
+				if out["side"] == "" && len(out) < v2wire.MaxSessionSummaryFields {
+					out["side"] = "server"
+				}
+				if out["traceId"] == "" && tid != "" && len(out) < v2wire.MaxSessionSummaryFields {
+					out["traceId"] = tid
+				}
+				if out["target"] == "" && target != "" && len(out) < v2wire.MaxSessionSummaryFields {
+					out["target"] = target
+				}
+				if out["transport"] == "" && transportClass != "" && len(out) < v2wire.MaxSessionSummaryFields {
+					out["transport"] = string(transportClass)
+				}
+				s.logDiag(level, "perf", "desktop_session_summary", out)
 			case "desktop_capture_first_frame":
 				captureStartMs, _ := strconv.ParseInt(fields["captureStartMs"], 10, 64)
 				w, _ := strconv.Atoi(fields["width"])
 				hgt, _ := strconv.Atoi(fields["height"])
 				fps, _ := strconv.Atoi(fields["fps"])
 				kbps, _ := strconv.Atoi(fields["bitrateKbps"])
-				s.logDesktopCaptureFirstFrame(captureStartMs, fields["backend"], fields["codec"], w, hgt, fps, kbps)
+				s.logDesktopCaptureFirstFrameTrace(tid, captureStartMs, fields["backend"], fields["codec"], w, hgt, fps, kbps)
 			}
 		},
 	})

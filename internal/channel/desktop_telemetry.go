@@ -3,9 +3,9 @@ package channel
 import (
 	"bot-hub/internal/desktop"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
+	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const headerDesktopTraceID = "X-Pebble-Trace-ID"
+const headerDesktopTraceID = v2wire.HeaderTraceID
 
 const (
 	desktopSessionOpenSlowMs        = 1500
@@ -50,7 +50,27 @@ func (l *diagRateLimiter) Allow(now time.Time) bool {
 	return true
 }
 
+func putDesktopTraceID(fields map[string]string, traceID string) {
+	if id := sanitizeDesktopTraceID(traceID); id != "" {
+		fields["traceId"] = id
+	}
+}
+
+func (s *HTTPServer) logDesktopSessionSummary(level string, summary v2wire.SessionSummary) {
+	if s == nil {
+		return
+	}
+	if level == "" {
+		level = "info"
+	}
+	s.logDiag(level, "perf", "desktop_session_summary", summary.Fields())
+}
+
 func (s *HTTPServer) logDesktopSessionOpen(sessionMs int64, target, mode string, transport desktop.TransportClass, codec, preset string, fps int, status, errStr string) {
+	s.logDesktopSessionOpenTrace("", sessionMs, target, mode, transport, codec, preset, fps, status, errStr, "", "")
+}
+
+func (s *HTTPServer) logDesktopSessionOpenTrace(traceID string, sessionMs int64, target, mode string, transport desktop.TransportClass, codec, preset string, fps int, status, errStr, capture, hw string) {
 	if s == nil {
 		return
 	}
@@ -78,6 +98,13 @@ func (s *HTTPServer) logDesktopSessionOpen(sessionMs int64, target, mode string,
 		"fps":       strconv.Itoa(fps),
 		"status":    status,
 	}
+	putDesktopTraceID(fields, traceID)
+	if strings.TrimSpace(capture) != "" {
+		fields["capture"] = strings.TrimSpace(capture)
+	}
+	if strings.TrimSpace(hw) != "" {
+		fields["hw"] = strings.TrimSpace(hw)
+	}
 	if strings.TrimSpace(errStr) != "" {
 		fields["err"] = strings.TrimSpace(errStr)
 	}
@@ -85,6 +112,10 @@ func (s *HTTPServer) logDesktopSessionOpen(sessionMs int64, target, mode string,
 }
 
 func (s *HTTPServer) logDesktopSessionClose(durationMs int64, target, reason string, framesSent, bytesSent, droppedFrames uint64) {
+	s.logDesktopSessionCloseTrace("", durationMs, target, reason, framesSent, bytesSent, droppedFrames)
+}
+
+func (s *HTTPServer) logDesktopSessionCloseTrace(traceID string, durationMs int64, target, reason string, framesSent, bytesSent, droppedFrames uint64) {
 	if s == nil {
 		return
 	}
@@ -106,10 +137,15 @@ func (s *HTTPServer) logDesktopSessionClose(durationMs int64, target, reason str
 		"bytesSent":     strconv.FormatUint(bytesSent, 10),
 		"droppedFrames": strconv.FormatUint(droppedFrames, 10),
 	}
+	putDesktopTraceID(fields, traceID)
 	s.logDiag(level, "perf", fmt.Sprintf("desktop_session_close %s (%dms)", reason, durationMs), fields)
 }
 
 func (s *HTTPServer) logDesktopCaptureFirstFrame(captureStartMs int64, backend, codec string, width, height, fps, bitrateKbps int) {
+	s.logDesktopCaptureFirstFrameTrace("", captureStartMs, backend, codec, width, height, fps, bitrateKbps)
+}
+
+func (s *HTTPServer) logDesktopCaptureFirstFrameTrace(traceID string, captureStartMs int64, backend, codec string, width, height, fps, bitrateKbps int) {
 	if s == nil {
 		return
 	}
@@ -129,10 +165,15 @@ func (s *HTTPServer) logDesktopCaptureFirstFrame(captureStartMs int64, backend, 
 		"fps":            strconv.Itoa(fps),
 		"bitrateKbps":    strconv.Itoa(bitrateKbps),
 	}
+	putDesktopTraceID(fields, traceID)
 	s.logDiag(level, "perf", fmt.Sprintf("desktop_capture_first_frame (%dms)", captureStartMs), fields)
 }
 
 func (s *HTTPServer) logDesktopQoSAdapt(target string, transport desktop.TransportClass, action desktop.QoSAction) {
+	s.logDesktopQoSAdaptTrace("", target, transport, action)
+}
+
+func (s *HTTPServer) logDesktopQoSAdaptTrace(traceID, target string, transport desktop.TransportClass, action desktop.QoSAction) {
 	if s == nil || (!action.PresetChanged && !action.BitrateChanged) {
 		return
 	}
@@ -164,6 +205,7 @@ func (s *HTTPServer) logDesktopQoSAdapt(target string, transport desktop.Transpo
 		"queueDepth":      strconv.Itoa(action.QueueDepth),
 		"idleResume":      strconv.FormatBool(action.IdleResume),
 	}
+	putDesktopTraceID(fields, traceID)
 	if target != "" {
 		fields["target"] = target
 	}
@@ -174,6 +216,10 @@ func (s *HTTPServer) logDesktopQoSAdapt(target string, transport desktop.Transpo
 }
 
 func (s *HTTPServer) logDesktopEncodeSlow(encodeMs int64, queueDepth int, droppedFrames, keyframeRequests uint64, bitrateKbps, fps int, codec string) {
+	s.logDesktopEncodeSlowTrace("", encodeMs, queueDepth, droppedFrames, keyframeRequests, bitrateKbps, fps, codec)
+}
+
+func (s *HTTPServer) logDesktopEncodeSlowTrace(traceID string, encodeMs int64, queueDepth int, droppedFrames, keyframeRequests uint64, bitrateKbps, fps int, codec string) {
 	if s == nil {
 		return
 	}
@@ -189,10 +235,37 @@ func (s *HTTPServer) logDesktopEncodeSlow(encodeMs int64, queueDepth int, droppe
 		"fps":              strconv.Itoa(fps),
 		"codec":            codec,
 	}
+	putDesktopTraceID(fields, traceID)
 	s.logDiag("warn", "perf", fmt.Sprintf("desktop_encode_slow (%dms)", encodeMs), fields)
 }
 
+func (s *HTTPServer) logDesktopWSWriteSlowTrace(traceID string, wsWriteMs int64, queueDepth int, droppedFrames, keyframeRequests uint64, bitrateKbps, fps int, codec string) {
+	if s == nil {
+		return
+	}
+	if wsWriteMs < 0 {
+		wsWriteMs = 0
+	}
+	msStr := strconv.FormatInt(wsWriteMs, 10)
+	fields := map[string]string{
+		"wsWriteMs":        msStr,
+		"encodeMs":         msStr,
+		"queueDepth":       strconv.Itoa(queueDepth),
+		"droppedFrames":    strconv.FormatUint(droppedFrames, 10),
+		"keyframeRequests": strconv.FormatUint(keyframeRequests, 10),
+		"bitrateKbps":      strconv.Itoa(bitrateKbps),
+		"fps":              strconv.Itoa(fps),
+		"codec":            codec,
+	}
+	putDesktopTraceID(fields, traceID)
+	s.logDiag("warn", "perf", fmt.Sprintf("desktop_encode_slow (%dms)", wsWriteMs), fields)
+}
+
 func (s *HTTPServer) logDesktopInputRTT(target, kind string, rttMs int64, queueDepth int, err error) {
+	s.logDesktopInputRTTTrace("", target, kind, rttMs, queueDepth, err)
+}
+
+func (s *HTTPServer) logDesktopInputRTTTrace(traceID, target, kind string, rttMs int64, queueDepth int, err error) {
 	if s == nil || rttMs < desktopInputRTTWarnThresholdMs {
 		return
 	}
@@ -202,6 +275,7 @@ func (s *HTTPServer) logDesktopInputRTT(target, kind string, rttMs int64, queueD
 		"rttMs":      strconv.FormatInt(rttMs, 10),
 		"queueDepth": strconv.Itoa(queueDepth),
 	}
+	putDesktopTraceID(fields, traceID)
 	if err != nil {
 		fields["err"] = err.Error()
 	}
@@ -235,45 +309,29 @@ func (s *HTTPServer) logDesktopAudioPerf(event, target, status string, durationM
 }
 
 func generateDesktopTraceID() string {
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		now := uint32(time.Now().UnixNano())
-		b[0], b[1], b[2], b[3] = byte(now>>24), byte(now>>16), byte(now>>8), byte(now)
-	}
-	return "ds_" + hex.EncodeToString(b[:])
+	return v2wire.GenerateTraceID()
 }
 
 func sanitizeDesktopTraceID(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if len(s) > 64 {
-		s = s[:64]
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' {
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
+	return v2wire.SanitizeTraceID(raw)
 }
 
 func resolveDesktopTraceID(r *http.Request) string {
-	if r != nil {
-		if r.URL != nil {
-			if id := sanitizeDesktopTraceID(r.URL.Query().Get("trace_id")); id != "" {
-				return id
-			}
-		}
-		if id := sanitizeDesktopTraceID(r.Header.Get(headerDesktopTraceID)); id != "" {
-			return id
-		}
+	return desktopv2.ResolveTraceIDFromRequest(r)
+}
+
+func classifyWireVideoFrame(data []byte) (isActive, isIdle, isKey bool) {
+	hdr, err := DecodeV2FrameHeader(data)
+	if err != nil {
+		return false, false, false
 	}
-	return generateDesktopTraceID()
+	if hdr.MsgType != V2MsgVideoFrame && hdr.MsgType != V2MsgStillJPEG {
+		return false, false, false
+	}
+	if hdr.Flags&V2FlagIdleHeartbeat != 0 {
+		return false, true, false
+	}
+	return true, false, hdr.Flags&V2FlagKey != 0
 }
 
 type desktopConnectTrace struct {

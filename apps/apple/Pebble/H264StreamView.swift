@@ -1081,7 +1081,7 @@ final class H264StreamController {
                 if self.isV2Mode, self.hadFirstFrameInCurrentGen, let ws = self.task {
                     let txt = DesktopQoSMessageEncoder.encodeQoSFeedback(
                         rttMs: Int(self.lastRTTMs.rounded()),
-                        decodeMs: 0.0,
+                        decodeMs: stats.decodeMs,
                         decodedFps: nextFps,
                         droppedFrames: UInt64(max(0, stats.dropped)),
                         queueDepth: stats.queueDepth
@@ -1153,7 +1153,9 @@ final class H264StreamController {
         if attemptStartedAt > 0 && (task != nil || hadFirstFrameInCurrentGen) {
             let durationMs = max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000))
             let reason = lastErrorCode.isEmpty ? "closed" : "error:\(lastErrorCode)"
-            ClientDiagnosticsLogger.shared.log(lastErrorCode.isEmpty ? "info" : "warn", category: "perf", "desktop_session_close \(reason) (\(durationMs)ms)", fields: ["durationMs": "\(durationMs)", "reason": reason, "codec": meta?.codec ?? "", "transport": activeTransport, "framesDecoded": "\(totalDecodedFrames)", "stallCount": "\(decodeStallCount)"])
+            var closeFields: [String: String] = ["side": "client", "durationMs": "\(durationMs)", "reason": reason, "codec": meta?.codec ?? "", "transport": activeTransport, "framesDecoded": "\(totalDecodedFrames)", "stallCount": "\(decodeStallCount)"]
+            if let tid = connectTrace?.traceId, !tid.isEmpty { closeFields["traceId"] = tid }
+            ClientDiagnosticsLogger.shared.log(lastErrorCode.isEmpty ? "info" : "warn", category: "perf", "desktop_session_close \(reason) (\(durationMs)ms)", fields: closeFields)
         }
         attemptStartedAt = 0; activeTransport = ""; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0; connectTrace = nil; sentInitialVideoReadyKeyframe = false
         generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if clearDisplayedImage && showingCachedPreview { showingCachedPreview = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
@@ -1560,7 +1562,7 @@ struct DesktopV2PreviewKeyframe: Sendable {
 }
 
 private final class H264DecoderWorker: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "pebble.h264.decode", qos: .userInteractive); private let counterLock = NSLock(); private var frameCounter = 0; private var droppedCounter = 0; private var pendingFrameCount = 0; private var fastNeedKeyframe = true; private var lastKeyframeRequestAt: CFAbsoluteTime = 0
+    private let queue = DispatchQueue(label: "pebble.h264.decode", qos: .userInteractive); private let counterLock = NSLock(); private var frameCounter = 0; private var droppedCounter = 0; private var pendingFrameCount = 0; private var decodeMsSum: Double = 0; private var decodeMsCount: Int = 0; private var fastNeedKeyframe = true; private var lastKeyframeRequestAt: CFAbsoluteTime = 0
     private var latestPreviewSnapshot: DesktopV2PreviewKeyframe?
     private var pendingPreviewOnAttach: DesktopV2PreviewKeyframe?
     private weak var sidebarLayer: AVSampleBufferDisplayLayer?
@@ -1627,13 +1629,13 @@ private final class H264DecoderWorker: @unchecked Sendable {
         if activeGeneration > 0 { needKeyframe = true; onNeedKeyframe() }
     }
     func reset(generation: Int, fpsScale: Int32, removeDisplayedImage: Bool = true, initialPreview: DesktopV2PreviewKeyframe? = nil, trace: DesktopConnectTrace? = nil, onFirstFrame: (@Sendable () -> Void)? = nil, onNeedKeyframe: (@Sendable () -> Void)? = nil, onDecodeFailure: (@Sendable (String) -> Void)? = nil) {
-        counterLock.lock(); frameCounter = 0; droppedCounter = 0; pendingFrameCount = 0; fastNeedKeyframe = true; lastKeyframeRequestAt = 0; latestPreviewSnapshot = nil; counterLock.unlock()
+        counterLock.lock(); frameCounter = 0; droppedCounter = 0; pendingFrameCount = 0; decodeMsSum = 0; decodeMsCount = 0; fastNeedKeyframe = true; lastKeyframeRequestAt = 0; latestPreviewSnapshot = nil; counterLock.unlock()
         queue.async { [weak self] in
             guard let self else { return }; self.activeGeneration = generation; self.connectTrace = trace; self.currentFirstFrameHandler = onFirstFrame; self.currentNeedKeyframeHandler = onNeedKeyframe; self.currentDecodeFailureHandler = onDecodeFailure; self.fpsScale = max(1, fpsScale); self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.droppedInterFramesSinceLastKey = false; self.pendingPreviewOnAttach = initialPreview; self.needKeyframe = true; self.reportedConnected = false; self.ptsCounter = 0; self.lastKeyframeRequestAt = 0; if removeDisplayedImage && initialPreview == nil { self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil) } else { self.stageLayer?.sampleBufferRenderer.flush(); self.sidebarLayer?.sampleBufferRenderer.flush() }; if let preview = initialPreview, let layer = self.activeLayer { self.pendingPreviewOnAttach = nil; self.renderPreviewKeyframe(preview, onto: layer) }
         }
     }
     func stopAndFlush(generation: Int, removeDisplayedImage: Bool = true) {
-        counterLock.lock(); frameCounter = 0; droppedCounter = 0; pendingFrameCount = 0; fastNeedKeyframe = true; lastKeyframeRequestAt = 0; latestPreviewSnapshot = nil; counterLock.unlock()
+        counterLock.lock(); frameCounter = 0; droppedCounter = 0; pendingFrameCount = 0; decodeMsSum = 0; decodeMsCount = 0; fastNeedKeyframe = true; lastKeyframeRequestAt = 0; latestPreviewSnapshot = nil; counterLock.unlock()
         queue.async { [weak self] in
             guard let self else { return }; self.activeGeneration = generation; self.connectTrace = nil; self.currentFirstFrameHandler = nil; self.currentNeedKeyframeHandler = nil; self.currentDecodeFailureHandler = nil; self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.droppedInterFramesSinceLastKey = false; self.pendingPreviewOnAttach = nil; self.needKeyframe = true; self.reportedConnected = false
             if removeDisplayedImage {
@@ -1661,7 +1663,7 @@ private final class H264DecoderWorker: @unchecked Sendable {
     private func requestKeyframeThrottled(_ handler: @escaping @Sendable () -> Void, minInterval: CFAbsoluteTime = 1.5) {
         counterLock.lock(); let shouldSend = shouldRequestKeyframeLocked(minInterval: minInterval); counterLock.unlock(); if shouldSend { handler() }
     }
-    func drainFrameCount() -> Int { counterLock.lock(); let c = frameCounter; frameCounter = 0; counterLock.unlock(); return c }; func drainQoSStats() -> (decoded: Int, dropped: Int, queueDepth: Int) { counterLock.lock(); let dec = frameCounter; let drp = droppedCounter; let qd = pendingFrameCount; frameCounter = 0; droppedCounter = 0; counterLock.unlock(); return (dec, drp, qd) }
+    func drainFrameCount() -> Int { counterLock.lock(); let c = frameCounter; frameCounter = 0; counterLock.unlock(); return c }; func drainQoSStats() -> (decoded: Int, dropped: Int, queueDepth: Int, decodeMs: Double) { counterLock.lock(); let dec = frameCounter; let drp = droppedCounter; let qd = pendingFrameCount; let avgDecodeMs = decodeMsCount > 0 ? (decodeMsSum / Double(decodeMsCount) * 10.0).rounded() / 10.0 : 0.0; frameCounter = 0; droppedCounter = 0; decodeMsSum = 0; decodeMsCount = 0; counterLock.unlock(); return (dec, drp, qd, avgDecodeMs) }
     func enqueueV2Config(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig, generation: Int, onConfigReady: (@Sendable (String, Int, Int) -> Void)? = nil, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in
             guard let self, self.activeGeneration == generation else { return }; let changed = self.cachedV2Config != config || self.cachedV2Codec != header.codec || self.cachedV2ConfigEpoch != header.streamEpoch; self.cachedV2Codec = header.codec; self.cachedV2Config = config; self.cachedV2ConfigEpoch = header.streamEpoch
@@ -1767,6 +1769,7 @@ private final class H264DecoderWorker: @unchecked Sendable {
         let bStatus = CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: UnsafeMutableRawPointer(mutating: nsData.bytes), blockLength: totalLen, blockAllocator: nil, customBlockSource: &customSource, offsetToData: 0, dataLength: totalLen, flags: 0, blockBufferOut: &blockBuf); guard bStatus == noErr, let blockBuf else { Unmanaged<NSData>.fromOpaque(retained).release(); onDecodeFailure("CMBlockBufferCreateWithMemoryBlock failed (OSStatus \(bStatus))"); return false }; return enqueueBlockBuffer(blockBuf, totalLen: totalLen, formatDesc: formatDesc, isKey: isKey, onto: layer, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
     }
     private func enqueueBlockBuffer(_ blockBuf: CMBlockBuffer, totalLen: Int, formatDesc: CMVideoFormatDescription, isKey: Bool, onto layer: AVSampleBufferDisplayLayer, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
+        let decodeStart = CACurrentMediaTime()
         ptsCounter += 1; var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: fpsScale), presentationTimeStamp: CMTime(value: ptsCounter, timescale: fpsScale), decodeTimeStamp: .invalid); var sampleSize = totalLen
     var sampleBuf: CMSampleBuffer?
         let sStatus = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: blockBuf, formatDescription: formatDesc, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuf); guard sStatus == noErr, let sampleBuf else { onDecodeFailure("CMSampleBufferCreateReady failed (OSStatus \(sStatus))"); return false }
@@ -1781,7 +1784,7 @@ private final class H264DecoderWorker: @unchecked Sendable {
         } else if !renderer.isReadyForMoreMediaData {
             if isKey { renderer.flush() } else { counterLock.lock(); droppedCounter += 1; fastNeedKeyframe = true; counterLock.unlock(); needKeyframe = true; requestKeyframeThrottled(onNeedKeyframe); return false }
         }
-        renderer.enqueue(sampleBuf); if renderer.status == .failed { let desc = renderer.error?.localizedDescription ?? "AVSampleBufferDisplayLayer failed after enqueue"; renderer.flush(); needKeyframe = true; setFastNeedKeyframe(true); onDecodeFailure(desc); requestKeyframeThrottled(onNeedKeyframe); return false }; return true
+        renderer.enqueue(sampleBuf); let elapsedMs = max(0.0, (CACurrentMediaTime() - decodeStart) * 1000.0); counterLock.lock(); decodeMsSum += elapsedMs; decodeMsCount += 1; counterLock.unlock(); if renderer.status == .failed { let desc = renderer.error?.localizedDescription ?? "AVSampleBufferDisplayLayer failed after enqueue"; renderer.flush(); needKeyframe = true; setFastNeedKeyframe(true); onDecodeFailure(desc); requestKeyframeThrottled(onNeedKeyframe); return false }; return true
     }
     func enqueueV1Packet(_ packet: Data, generation: Int, onFirstFrame: @escaping @Sendable () -> Void, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in

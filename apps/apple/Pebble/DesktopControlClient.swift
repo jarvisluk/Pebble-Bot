@@ -532,6 +532,11 @@ final class DesktopControlClient {
             } else {
                 let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "accessibility_denied" && !accessibilityDenied { accessibilityDenied = true }; if code == "input_disabled" && inputEnabled { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
             }
+        case "focus_editable":
+            if let editable = obj["editable"] as? Bool {
+                lastAckEditable = editable
+                lastAckEditableSeq += 1
+            }
         case "clipboard_data":
             let ok = (obj["ok"] as? Bool) ?? true
             if !ok {

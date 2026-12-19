@@ -3,6 +3,7 @@ package channel
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
@@ -140,7 +141,8 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 	if sessionID == "" {
 		sessionID = strconv.FormatUint(bridge.nextSessionGen.Add(1), 10)
 	}
-	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{MaxW: req.MaxW, MaxH: req.MaxH, TransportClass: transportClass, SessionID: sessionID, TraceID: strings.TrimSpace(req.TraceID)}); err != nil {
+	traceID := v2wire.ResolveTraceID(req.TraceID, r.Header.Get(v2wire.HeaderTraceID))
+	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{MaxW: req.MaxW, MaxH: req.MaxH, TransportClass: transportClass, SessionID: sessionID, TraceID: traceID}); err != nil {
 		code, status := mapDesktopErrorCode(err), http.StatusBadRequest
 		if code == ErrCodePeerViewDisabled {
 			status = http.StatusForbidden
@@ -830,6 +832,18 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		var pe *peerHTTPError
 		if errors.As(startErr, &pe) && (pe.Status == http.StatusForbidden || pe.Code == ErrCodePeerViewDisabled) {
 			code := cmp.Or(pe.Code, ErrCodePeerViewDisabled)
+			s.logDesktopSessionSummary("warn", v2wire.SessionSummary{
+				Side:       "server",
+				TraceID:    trace.traceID,
+				Target:     target,
+				Route:      "mesh_dgram",
+				Transport:  string(transportClass),
+				Codec:      v2wire.NormalizeCodecMode(rawCodec),
+				Preset:     reqPreset,
+				Status:     "error",
+				DurationMs: trace.elapsedMs(),
+				ErrCode:    code,
+			})
 			_ = pw.WriteJSON(parentCtx, V2TargetStateMsg{Type: "target_state", Target: target, State: "permission_denied", Code: code, Error: v2ErrorDetail(code, startErr)})
 			_ = pw.WriteJSON(parentCtx, NewV2ErrorMsg(code, pe.Msg))
 			_ = trace.emitStage(parentCtx, pw, V2ConnectStageFatalError, connectStageOpts{
@@ -854,6 +868,77 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = s.callPeerDesktopJSON(stopCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/stop", peerDesktopMeshStopReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, DisplaySlot: displaySlot, SessionID: sessionID}, nil)
 		stopCancel()
+	}()
+	dgramStartAt := time.Now()
+	var baseReasmDropped uint64
+	if st, ok := bridge.VideoReassemblerStats(remotePeer); ok {
+		baseReasmDropped = st.Dropped
+	}
+	var emitDgramSummary bool
+	dgramCodec := rawCodec
+	dgramPreset := reqPreset
+	var dgramReadyMs, dgramFirstPktMs, dgramTTFFMs, dgramMaxGapMs, dgramLastActiveNs int64
+	var dgramActiveFrames, dgramIdleFrames, dgramBytes, dgramKeyFrames, dgramStalls uint64
+	recordDgramFrame := func(payload []byte) {
+		isActive, isIdle, isKey := classifyWireVideoFrame(payload)
+		if isIdle {
+			dgramIdleFrames++
+			return
+		}
+		if !isActive {
+			return
+		}
+		dgramActiveFrames++
+		dgramBytes += uint64(len(payload))
+		if isKey {
+			dgramKeyFrames++
+		}
+		if dgramFirstPktMs == 0 {
+			ms := time.Since(dgramStartAt).Milliseconds()
+			dgramFirstPktMs = ms
+			dgramTTFFMs = ms
+		}
+		nowNs := time.Now().UnixNano()
+		if dgramLastActiveNs > 0 {
+			gapMs := (nowNs - dgramLastActiveNs) / int64(time.Millisecond)
+			if gapMs > 250 {
+				dgramStalls++
+			}
+			if gapMs > dgramMaxGapMs {
+				dgramMaxGapMs = gapMs
+			}
+		}
+		dgramLastActiveNs = nowNs
+	}
+	defer func() {
+		if !emitDgramSummary {
+			return
+		}
+		var dropped uint64
+		if st, ok := bridge.VideoReassemblerStats(remotePeer); ok && st.Dropped > baseReasmDropped {
+			dropped = st.Dropped - baseReasmDropped
+		}
+		s.logDesktopSessionSummary("info", v2wire.SessionSummary{
+			Side:         "server",
+			TraceID:      trace.traceID,
+			Target:       target,
+			Route:        "mesh_dgram",
+			Transport:    string(transportClass),
+			Codec:        v2wire.NormalizeCodecMode(dgramCodec),
+			Preset:       dgramPreset,
+			ReadyMs:      dgramReadyMs,
+			FirstPktMs:   dgramFirstPktMs,
+			TTFFMs:       dgramTTFFMs,
+			Status:       "ok",
+			DurationMs:   time.Since(dgramStartAt).Milliseconds(),
+			ActiveFrames: dgramActiveFrames,
+			IdleFrames:   dgramIdleFrames,
+			Bytes:        dgramBytes,
+			Dropped:      dropped,
+			KeyFrames:    dgramKeyFrames,
+			Stalls:       dgramStalls,
+			MaxGapMs:     dgramMaxGapMs,
+		})
 	}()
 	s.logDesktopConnectEvent("info", "desktop_mesh_dgram_start", trace.traceID, map[string]string{
 		"role":        "viewer",
@@ -885,6 +970,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	for !gotFirstFrame {
 		select {
 		case <-parentCtx.Done():
+			emitDgramSummary = true
 			return true
 		case <-bridge.Done():
 			return false
@@ -937,6 +1023,10 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	_, presetCfg := desktop.ResolveVideoPreset(preset)
 	initBitrate := startResp.BitrateKbps
 	zzSet(initBitrate <= 0, &initBitrate, presetCfg.BitrateKbps)
+	emitDgramSummary = true
+	dgramCodec = codec
+	dgramPreset = preset
+	dgramReadyMs = time.Since(dgramStartAt).Milliseconds()
 	if err := pw.WriteJSON(ctx, V2VideoReadyMsg{Type: "video_ready", StreamEpoch: 1, Codec: codec, Preset: preset, FPS: presetCfg.FPS, BitrateKbps: initBitrate, Backend: "mesh/quic-datagram", TransportClass: string(transportClass)}); err != nil {
 		return true
 	}
@@ -948,6 +1038,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	if _, werr := pw.WriteBinary(ctx, firstFrame.Payload); werr != nil {
 		return true
 	}
+	recordDgramFrame(firstFrame.Payload)
 	s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
 		"target":    target,
 		"backend":   "mesh/quic-datagram",
@@ -1060,10 +1151,11 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 			if _, werr := pw.WriteBinary(ctx, fr.Payload); werr != nil {
 				return true
 			}
+			recordDgramFrame(fr.Payload)
 		}
 	}
 }
-func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID string) bool {
+func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID, traceID string) bool {
 	_, mn, _, remotePeer, ok := s.resolvePeerDesktopMeshTarget(ctx, spec.HostID)
 	if !ok {
 		return false
@@ -1107,10 +1199,26 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 	// release_all, refresh_stream, clipboard) and server-to-client push events
 	// (cursor_shape, display_metrics, screen_state, clipboard_data) pass through
 	// with full parity while pointer/key inputs keep the fast mesh datagram path.
-	wsEndpoint := "/api/peer/desktop/v2/control/ws" + q
-	var extraHeaders http.Header
+	wsEndpoint := "/api/peer/desktop/v2/control/ws"
+	ctrlQ := url.Values{}
+	if spec.VirtualSlot != "" {
+		ctrlQ.Set("slot", spec.VirtualSlot)
+	}
+	if traceID != "" {
+		ctrlQ.Set("trace_id", traceID)
+	}
+	if enc := ctrlQ.Encode(); enc != "" {
+		wsEndpoint += "?" + enc
+	}
+	extraHeaders := make(http.Header)
 	if id := strings.TrimSpace(clientID); id != "" {
-		extraHeaders = http.Header{"X-Pebble-Client-Id": []string{id}}
+		extraHeaders.Set("X-Pebble-Client-Id", id)
+	}
+	if traceID != "" {
+		extraHeaders.Set(headerDesktopTraceID, traceID)
+	}
+	if len(extraHeaders) == 0 {
+		extraHeaders = nil
 	}
 	peerCtrlConn, _, peerCtrlCleanup, peerCtrlErr := s.dialPeerWebSocket(mctx, spec.HostID, wsEndpoint, extraHeaders)
 	var peerCtrlMu sync.RWMutex
@@ -1170,14 +1278,16 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			return mn.SendInputEvent(ictx, remotePeer, displaySlot, seq, payload)
 		},
 		func(from, to, reason string, heldButtons uint8) {
-			s.logDiag("warn", "desktop", "desktop_hid_fallback", map[string]string{
+			fields := map[string]string{
 				"target":      target,
 				"peerId":      remotePeer.String(),
 				"from":        from,
 				"to":          to,
 				"reason":      reason,
 				"heldButtons": strconv.Itoa(int(heldButtons)),
-			})
+			}
+			putDesktopTraceID(fields, traceID)
+			s.logDiag("warn", "desktop", "desktop_hid_fallback", fields)
 		},
 	)
 	dispatcher := newInputDispatcher(mctx, func(ictx context.Context, ev desktop.UnifiedInput) error {

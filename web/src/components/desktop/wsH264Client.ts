@@ -47,6 +47,18 @@ function get2dCtx(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
 
 export type DesktopMode = 'idle' | 'connecting' | 'ws-h264' | 'frame' | 'error' | 'sleeping';
 
+function generateDesktopTraceId(): string {
+  const bytes = new Uint8Array(4);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 4; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let hex = '';
+  for (let i = 0; i < 4; i++) hex += bytes[i].toString(16).padStart(2, '0');
+  return `ds_${hex}`;
+}
+
 export function isLocalTarget(tgt: string, ctx?: LocalTargetContext): boolean {
   return isLocalDesktopTarget(tgt, ctx);
 }
@@ -246,8 +258,9 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       : '';
   const fpsQs =
     targetFps > 0 ? `&fps=${Math.max(5, Math.min(120, Math.round(targetFps)))}` : '';
+  const traceId = generateDesktopTraceId();
   const wsURL = withProtocolQuery(
-    `${proto}//${window.location.host}/api/desktop/v2/video/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(codec)}&preset=${encodeURIComponent(preset)}${fpsQs}${maxDimQs}${viewOnlyQs}`
+    `${proto}//${window.location.host}/api/desktop/v2/video/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(codec)}&preset=${encodeURIComponent(preset)}${fpsQs}${maxDimQs}${viewOnlyQs}&trace_id=${encodeURIComponent(traceId)}`
   );
   const ws = new WebSocket(wsURL);
   ws.binaryType = 'arraybuffer';
@@ -267,8 +280,13 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   let configGen = 0;
   let pendingFrames: PendingBufferedFrame[] = [];
   let activeFrameCount = 0;
+  let totalActiveFrames = 0;
   let bytesInWindow = 0;
   let droppedFramesWindow = 0;
+  let totalDroppedFrames = 0;
+  let stallCount = 0;
+  let closeReason = 'closed';
+  let closeLogged = false;
   let decodeMsSum = 0;
   let decodeMsCount = 0;
   let lastRttMs = 0;
@@ -302,6 +320,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     const ms = Math.max(0, Math.round(performance.now() - attemptStartedAt));
     lastActiveDecodeAt = performance.now();
     diagLogger.log(ms >= 1500 ? 'warn' : 'info', 'perf', `video_first_frame (${ms}ms)`, {
+      traceId,
       firstFrameMs: String(ms),
       codec: renderedCodec,
       preset: activePresetLabel,
@@ -346,6 +365,20 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    if (!closeLogged && (opened || hadFrame || failureLatched)) {
+      closeLogged = true;
+      const durationMs = Math.max(0, Math.round(performance.now() - attemptStartedAt));
+      diagLogger.log(closeReason === 'closed' ? 'info' : 'warn', 'perf', `desktop_session_close ${closeReason} (${durationMs}ms)`, {
+        side: 'client',
+        traceId,
+        durationMs: String(durationMs),
+        reason: closeReason,
+        codec: lastFrameCodec,
+        activeFrames: String(totalActiveFrames),
+        dropped: String(totalDroppedFrames),
+        stalls: String(stallCount),
+      });
+    }
     configGen += 1;
     clearAllTimers();
     pendingFrames = [];
@@ -370,9 +403,10 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     }
   };
 
-  const latchAndCall = (fn: () => void) => {
+  const latchAndCall = (fn: () => void, reason?: string) => {
     if (disposed || failureLatched) return;
     failureLatched = true;
+    if (reason) closeReason = reason;
     dispose();
     fn();
   };
@@ -381,7 +415,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     firstFrameTimer = window.setTimeout(() => {
       firstFrameTimer = null;
       if (!disposed && !failureLatched && (!hadFrame || !epochHasFrame)) {
-        latchAndCall(() => onFirstFrameTimeout(attemptId));
+        latchAndCall(() => onFirstFrameTimeout(attemptId), 'first_frame_timeout');
       }
     }, FIRST_FRAME_WATCHDOG_MS);
   };
@@ -490,7 +524,13 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         }
         vf.close();
         if (!meta.isIdle) {
+          const nowActive = performance.now();
+          if (hadFrame && lastActiveDecodeAt > 0 && nowActive - lastActiveDecodeAt > 250) {
+            stallCount += 1;
+          }
+          lastActiveDecodeAt = nowActive;
           activeFrameCount += 1;
+          totalActiveFrames += 1;
         }
         hadFrame = true;
         epochHasFrame = true;
@@ -505,6 +545,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       },
       onKeyframeNeeded: () => {
         droppedFramesWindow += 1;
+        totalDroppedFrames += 1;
         requestKeyframe();
       },
     });
@@ -566,7 +607,13 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         decodeMsSum += Math.max(0, performance.now() - t0);
         decodeMsCount += 1;
         if (!isIdle) {
+          const nowActive = performance.now();
+          if (hadFrame && lastActiveDecodeAt > 0 && nowActive - lastActiveDecodeAt > 250) {
+            stallCount += 1;
+          }
+          lastActiveDecodeAt = nowActive;
           activeFrameCount += 1;
+          totalActiveFrames += 1;
         }
         hadFrame = true;
         epochHasFrame = true;
@@ -677,7 +724,13 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
           decodeMsCount += 1;
         }
         if (!msg.isIdle) {
+          const nowActive = performance.now();
+          if (hadFrame && lastActiveDecodeAt > 0 && nowActive - lastActiveDecodeAt > 250) {
+            stallCount += 1;
+          }
+          lastActiveDecodeAt = nowActive;
           activeFrameCount += 1;
+          totalActiveFrames += 1;
         }
         hadFrame = true;
         epochHasFrame = true;
@@ -687,7 +740,10 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         onFrameRendered(attemptId, msg.codec || lastFrameCodec, msg.streamEpoch || activeEpoch);
         break;
       case 'request_keyframe':
-        if (msg.dropped) droppedFramesWindow += 1;
+        if (msg.dropped) {
+          droppedFramesWindow += 1;
+          totalDroppedFrames += 1;
+        }
         sendRaw('{"type":"keyframe"}');
         break;
       case 'decoder_failed':
@@ -745,7 +801,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   connectTimer = window.setTimeout(() => {
     connectTimer = null;
     if (!opened) {
-      latchAndCall(() => onConnectTimeout(attemptId));
+      latchAndCall(() => onConnectTimeout(attemptId), 'connect_timeout');
     }
   }, WS_CONNECT_TIMEOUT_MS);
 
@@ -765,7 +821,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       if (disposed || failureLatched || ws.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
       if (now - lastPongAt >= PONG_TIMEOUT_MS) {
-        latchAndCall(() => onPongTimeout(attemptId));
+        latchAndCall(() => onPongTimeout(attemptId), 'pong_timeout');
         return;
       }
       sendRaw(encodePingControl(now));
@@ -789,7 +845,9 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         const stallMs = Math.max(Math.round(nowPerf - lastActiveDecodeAt), Math.round(avgDecodeMs));
         if (stallMs >= 250 && nowPerf - lastDecodeStallLogAt >= 5000) {
           lastDecodeStallLogAt = nowPerf;
+          stallCount += 1;
           diagLogger.log('warn', 'perf', `desktop_decode_stall (${stallMs}ms)`, {
+            traceId,
             stallMs: String(stallMs),
             droppedFrames: String(dropped),
             queueDepth: String(qDepth),
@@ -849,6 +907,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
           if (typeof msg.transportClass === 'string') activeTransport = msg.transportClass;
           if (typeof msg.preset === 'string' && msg.preset) activePresetLabel = msg.preset;
           diagLogger.log('info', 'desktop', 'video_ready', {
+            traceId,
             codec: msg.codec || '',
             preset: msg.preset || '',
             transport: msg.transportClass || '',
@@ -930,21 +989,22 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   };
 
   ws.onerror = () => {
-    latchAndCall(() => onError(attemptId, '', '', true));
+    latchAndCall(() => onError(attemptId, '', '', true), 'ws_error');
   };
   ws.onclose = (ev) => {
     const fatalClose = classifyDesktopV2SocketClose(ev.code, ev.reason);
     if (fatalClose) {
       diagLogger.log('error', 'desktop', 'video ws fatal close', {
+        traceId,
         target,
         code: fatalClose.code,
         closeCode: String(ev.code),
         error: fatalClose.message,
       });
-      latchAndCall(() => onError(attemptId, fatalClose.code, fatalClose.message, false));
+      latchAndCall(() => onError(attemptId, fatalClose.code, fatalClose.message, false), `error:${fatalClose.code}`);
       return;
     }
-    latchAndCall(() => onError(attemptId, '', '', true));
+    latchAndCall(() => onError(attemptId, '', '', true), 'ws_close');
   };
 
   return {
@@ -1007,8 +1067,9 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
 
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const viewOnlyQs = viewOnly ? '&viewOnly=1' : '';
+  const traceId = generateDesktopTraceId();
   const wsURL = withProtocolQuery(
-    `${proto}//${window.location.host}/api/desktop/stream/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(codec)}${viewOnlyQs}`
+    `${proto}//${window.location.host}/api/desktop/stream/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(codec)}${viewOnlyQs}&trace_id=${encodeURIComponent(traceId)}`
   );
   const ws = new WebSocket(wsURL);
   ws.binaryType = 'arraybuffer';
@@ -1020,6 +1081,10 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
   let hadFrame = false;
   let needKeyframe = true;
   let frameCount = 0;
+  let totalActiveFrames = 0;
+  const attemptStartedAt = performance.now();
+  let closeReason = 'closed';
+  let closeLogged = false;
   let bytesInWindow = 0;
   let tsCounter = 0;
   let streamFps = 30;
@@ -1068,6 +1133,20 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    if (!closeLogged && (opened || hadFrame || failureLatched)) {
+      closeLogged = true;
+      const durationMs = Math.max(0, Math.round(performance.now() - attemptStartedAt));
+      diagLogger.log(closeReason === 'closed' ? 'info' : 'warn', 'perf', `desktop_session_close ${closeReason} (${durationMs}ms)`, {
+        side: 'client',
+        traceId,
+        durationMs: String(durationMs),
+        reason: closeReason,
+        codec: streamCodec,
+        activeFrames: String(totalActiveFrames),
+        dropped: '0',
+        stalls: '0',
+      });
+    }
     clearAllTimers();
     preInitMeta = null;
     preInitPackets = [];
@@ -1087,9 +1166,10 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
     } catch {}
     if (wsRef.current === ws) wsRef.current = null;
   };
-  const latchAndCall = (fn: () => void) => {
+  const latchAndCall = (fn: () => void, reason?: string) => {
     if (disposed || failureLatched) return;
     failureLatched = true;
+    if (reason) closeReason = reason;
     dispose();
     fn();
   };
@@ -1152,6 +1232,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
         }
         vf.close();
         frameCount += 1;
+        totalActiveFrames += 1;
         hadFrame = true;
         if (firstFrameTimer !== null) {
           window.clearTimeout(firstFrameTimer);
@@ -1211,6 +1292,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
           setResLabel(`${bmp.width}×${bmp.height}`);
           bmp.close();
           frameCount += 1;
+          totalActiveFrames += 1;
           hadFrame = true;
           if (firstFrameTimer !== null) {
             window.clearTimeout(firstFrameTimer);
@@ -1271,6 +1353,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
           setResLabel(`${msg.width}×${msg.height}`);
         }
         frameCount += 1;
+        totalActiveFrames += 1;
         hadFrame = true;
         if (firstFrameTimer !== null) {
           window.clearTimeout(firstFrameTimer);
@@ -1496,21 +1579,22 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
   };
 
   ws.onerror = () => {
-    latchAndCall(() => onError(attemptId, '', '', true));
+    latchAndCall(() => onError(attemptId, '', '', true), 'ws_error');
   };
   ws.onclose = (ev) => {
     const fatalClose = classifyDesktopV2SocketClose(ev.code, ev.reason);
     if (fatalClose) {
       diagLogger.log('error', 'desktop', 'video ws fatal close', {
+        traceId,
         target,
         code: fatalClose.code,
         closeCode: String(ev.code),
         error: fatalClose.message,
       });
-      latchAndCall(() => onError(attemptId, fatalClose.code, fatalClose.message, false));
+      latchAndCall(() => onError(attemptId, fatalClose.code, fatalClose.message, false), `error:${fatalClose.code}`);
       return;
     }
-    latchAndCall(() => onError(attemptId, '', '', true));
+    latchAndCall(() => onError(attemptId, '', '', true), 'ws_close');
   };
 
   return {
