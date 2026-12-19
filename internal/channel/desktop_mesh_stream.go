@@ -659,10 +659,10 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				if werr != nil {
 					return werr
 				}
-				b.framesSent.Add(1)
-				framesSent.Add(1)
 				bytesSent.Add(uint64(len(wireBytes)))
 				if pkt.Kind == desktop.PacketVideoFrame {
+					b.framesSent.Add(1)
+					framesSent.Add(1)
 					if !firstCaptureFrameLogged {
 						firstCaptureFrameLogged = true
 						w := int(pkt.Width)
