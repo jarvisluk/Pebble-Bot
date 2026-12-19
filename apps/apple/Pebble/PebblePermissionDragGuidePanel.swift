@@ -65,7 +65,13 @@ public struct PebblePermissionDragGuideStrings: Sendable {
             permissionName: { id in
                 switch id {
                 case "screen_recording": return "Screen Recording"
-                case "accessibility": return "Accessibility"
+                case "accessibility":
+                    #if os(macOS) // nativecheck:allow
+                    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+                        return "Device Control and Data Access"
+                    }
+                    #endif
+                    return "Accessibility"
                 case "input_monitoring": return "Input Monitoring"
                 case "automation": return "Automation (System Events)"
                 case "full_disk_access": return "Full Disk Access"
