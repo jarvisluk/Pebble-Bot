@@ -1104,9 +1104,26 @@ func isStreamingAPIPath(r *http.Request) bool {
 	return false
 }
 
+func isLongPollApprovalAPIPath(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	p := r.URL.Path
+	// POST /api/bots/{id}/secrets blocks waiting for interactive human approval (up to ~180s).
+	if r.Method == http.MethodPost && strings.HasPrefix(p, "/api/bots/") && strings.HasSuffix(p, "/secrets") {
+		return true
+	}
+	// GET /api/mesh/join-requests/{id}?wait=1|true long-polls up to 25s for host approval.
+	if r.Method == http.MethodGet && strings.HasPrefix(p, "/api/mesh/join-requests/") {
+		waitParam := queryParamFast(r.URL.RawQuery, "wait")
+		return waitParam == "1" || strings.EqualFold(waitParam, "true")
+	}
+	return false
+}
+
 func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isStreamingAPIPath(r) {
+		if isStreamingAPIPath(r) || isLongPollApprovalAPIPath(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
