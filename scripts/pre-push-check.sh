@@ -257,4 +257,9 @@ if has_match '^apps/android/' && [[ -x apps/android/gradlew ]]; then
   (cd apps/android && ./gradlew testDebugUnitTest --no-configuration-cache --quiet)
 fi
 
+if [[ -x scripts/check-generated-sync.sh ]] && has_match '^(apps/apple/|apps/android/|web/|site/|internal/desktop/|internal/vault/|internal/diaglog/|scripts/version\.py$|scripts/sync_i18n\.py$|scripts/release/|scripts/check-generated-sync\.sh$|testdata/pebble/)'; then
+  echo "[pre-push] -> generated pebble-kit mirror sync guard"
+  ./scripts/check-generated-sync.sh --push
+fi
+
 echo "[pre-push] Pebble-Bot: all checks passed."
