@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-19
+
+### Features
+- **mcp**: add on-demand doc_search and discover_tools/call_tool proxy (phase 1) (`56a6e45b`)
+- **stage**: refactor remote desktop controls to Scheme B1 edge sliver + drawer (`04dfa903`)
+- **desktop**: wire traceId, session summaries, real decodeMs, and async focus_editable (`e38bed3e`)
+- **desktop**: upgrade telemetry detail popover to 3-group flat layout synced with pebble-kit (`fbc36409`)
+- **desktop**: land latency/takeover fixes, share SessionCoordinator, fix docs/worktree & bump pebble-kit (`ed7a23f2`)
+
+### Bug Fixes
+- **desktop**: clear pending wheel accumulator on blur and add interaction parity tests (`b8057857`)
+- **mesh**: close cross-host forwarding, originHost routing, and silent fallback gaps (#2-#12) (`329d2bb7`)
+- **mesh**: preserve sticky host across offline flaps and aggregate/forward secret_requests (`9bdc1393`)
+- **desktop**: classify CGNAT/Tailscale mesh peers as ClassTailscale and bump pebble-kit to a3d38e8 (`fd01b54f`)
+- **desktop**: prevent pointer offset after window switch (`aca4dab3`)
+- **tunnel-race**: skip harness checks on /api/health probe and sanitize probe errors (`e136e3bf`)
+- **desktop**: bump pebble-kit to 1c64264, use host Unix ms in node video pong, update pong tests (`83aa50a6`)
+- **channel**: bump pebble-kit to 2ec63d9 and return host Unix ms in V2PongMsg.TS (`841e7249`)
+- **channel**: exclude human-approval long-poll routes from slow_http_api warnings (`21f9fb39`)
+- **hub**: release taskRuns on waiting/completed persist and defer configPersist timer during batch (`f3bccf48`)
+- **android**: replace unresolved PebblePalette.go with accent/onAccent (`aa2a13b9`)
+- **desktop**: bypass remote desktop fallback when v2LocalHooks is set (`a70ae333`)
+- **context**: sync session telemetry across hosts, keep context ring visible, and stream live usage (`8f779e3c`)
+- **desktop**: sync pending takeover requests across mesh nodes and forward resolve (`bc3c13a5`)
+- **approvals**: sync pending questions and approvals across mesh nodes and forward replies (`923a597a`)
+- **secrets**: propagate pending secret_requests across mesh nodes and forward respond (`9efb3e47`)
+- **mesh**: guard url.Parse hostname extraction to http/https schemes (`91dfa91e`)
+- **hub**: wait for taskRuns cleanup in WaitTask before returning terminal task (`3264e4c0`)
+- **web**: declare buttons and buttonsSet on DesktopV2InputEvent (`36344688`)
+- **desktop**: retry invalidated singleflight peer dial and log mesh start errors (`6047f3ca`)
+- **ci**: use shell: bash for pebble-kit SSH setup on Windows runners (`cdb0ca59`)
+- **desktop**: count only PacketVideoFrame in framesSent and pin pebble-kit 86427270eeda (`bc991d74`)
+- **desktop**: debounce QoS/IDR, prefer Chrome, HUD health, drag-after-reconnect, pin pebble-kit 684183089636 (`a5d95033`)
+
+### Performance
+- **test**: cache SQLite schema template in tests, isolate proxies, skip 100s WAL bench in -short (`77737cae`)
+
+### Refactoring
+- **desktop**: bump pebble-kit to 5cc2a5a, sync Apple/Web/Android cores, deduplicate DesktopControlClient (`de409ec7`)
+
+### Maintenance
+- **ci**: append purego tag to pre-push go vet on headless Linux without GTK4 (`4b276644`)
+- **deps**: bump pebble-kit to ca2cff3 (relay frag, dual-stack, pacing, reachability) (`a902c91a`)
+- **channel**: relax LAN peer recovery deadline under -race (`3694e889`)
+- **gomod**: remove legacy pebble-kit relative replace directive (`6e378772`)
+- **gomod**: complete polyrepo contract migration and ci hardening (`2fef6a54`)
+- **sync**: resync PebblePermissionDragGuidePanel from pebble-kit (`ade2a1d1`)
+- **ci**: configure GOPRIVATE and SSH insteadOf for private pebble-kit (`18358b16`)
+- **gomod**: add go.work.example, relative-replace guard, and renovate.json (`47411e09`)
+- **ci**: add generated mirror anti-drift gates and pebble-kit go.mod lag check (`64f698f8`)
+- **sync**: resync Apple SDK mirrors from pebble-kit and move dark quota colors out of generated PebbleThemeCore.kt (`18995fce`)
+
 ## [v0.2.328] - 2026-12-19
 
 ### Features
