@@ -237,3 +237,41 @@ func TestIsMeshScheduleLeaderDemotesOnNewerPeerVersion(t *testing.T) {
 		t.Fatalf("expected older local node to demote to predator-new with upgrade_required, got isLeader=%v winner=%q reason=%q", isLeader, winner, reason)
 	}
 }
+
+func TestConfigVetoReasonBlocksScheduledExecution(t *testing.T) {
+	t.Parallel()
+	h := newTestFailoverHub(t, "primary", 60)
+	h.Config().ConfigVetoReason = "schema_version_too_new: bots.json schemaVersion 99 > supported 1"
+	s := New(h)
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+	sched := config.ScheduleConfig{ID: "daily-patrol", Name: "Daily Patrol", DailyAt: "09:00", Prompt: "check", FailoverPolicy: config.RoutineFailoverAuto}
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "daily"); err != nil || run != nil {
+		t.Fatalf("expected config veto reason to block routine execution, got run=%+v err=%v", run, err)
+	}
+	if !strings.Contains(s.ElectionVetoReason(), "schema_version_too_new") {
+		t.Fatalf("expected ElectionVetoReason to contain schema_version_too_new, got %q", s.ElectionVetoReason())
+	}
+}
+
+func TestMeshRoutineSlotLeaseLoopRenewsAndStops(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	meshEnabled := true
+	h := hub.New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}}, store, nil, harness.NewRegistry())
+	defer h.Close()
+	tbFailIf(t, h.StartMesh() != nil, "start mesh")
+	slotKey := "ops:long-job:once:2026-12-19T09:00:00"
+	h.RecordMeshRoutineSlotStarted("ops", "long-job", slotKey)
+	stop := h.StartMeshRoutineSlotLeaseLoop(context.Background(), "ops", "long-job", slotKey)
+	if !h.HasMeshRoutineSlotKey(slotKey, true) {
+		stop()
+		t.Fatal("expected active running slot lease to block completedOnly check")
+	}
+	h.RenewMeshRoutineSlotLease("ops", "long-job", slotKey)
+	stop()
+	if !h.HasMeshRoutineSlotKey(slotKey, true) {
+		t.Fatal("expected renewed running slot lease to stay active")
+	}
+}

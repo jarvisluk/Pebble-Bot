@@ -1457,8 +1457,12 @@ func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bo
 	return out, nil
 }
 
+const CurrentConfigSchemaVersion = 1
+
 type HubConfig struct {
 	ProjectRoot, ConfigPath         string                  `json:"-"`
+	ConfigVetoReason                string                  `json:"-"`
+	SchemaVersion                   int                     `json:"schemaVersion,omitempty"`
 	PrimaryBotID                    string                  `json:"primaryBotId,omitempty"`
 	PinnedBots                      []string                `json:"pinnedBots,omitempty"`
 	PinnedBotsUpdatedAt             string                  `json:"pinnedBotsUpdatedAt,omitempty"`

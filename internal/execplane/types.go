@@ -64,6 +64,8 @@ type PeerCapability struct {
 	Version             string         `json:"version,omitempty"`
 	ProtocolVersion     int            `json:"protocolVersion,omitempty"`
 	MinSupportedVersion string         `json:"minSupportedVersion,omitempty"`
+	ClusterFingerprint  string         `json:"clusterFingerprint,omitempty"`
+	ManifestEpoch       int64          `json:"manifestEpoch,omitempty"`
 	IsLocal             bool           `json:"isLocal,omitempty"`
 	Online          bool           `json:"online"`
 	PriorityTier    string         `json:"priorityTier,omitempty"`

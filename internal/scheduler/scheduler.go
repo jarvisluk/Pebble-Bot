@@ -842,6 +842,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	started := s.currentTime()
 	if trigger == "schedule" && slotKey != "" {
 		s.hub.RecordMeshRoutineSlotStarted(botID, rid, slotKey)
+		stopLease := s.hub.StartMeshRoutineSlotLeaseLoop(ctx, botID, rid, slotKey)
+		defer stopLease()
 	}
 	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: sched.Name, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: sched.PermissionMode, Delivery: taskDelivery, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, SlotKey: slotKey, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), ManagedDelivery: true})
 	if err != nil {
@@ -1155,7 +1157,13 @@ func classifyPeerTarget(raw string) (parsedPeerTarget, error) {
 }
 
 func checkHigherPeerConfigVeto(cfg *config.HubConfig) string {
-	if cfg == nil || cfg.Sync == nil {
+	if cfg == nil {
+		return ""
+	}
+	if veto := strings.TrimSpace(cfg.ConfigVetoReason); veto != "" {
+		return veto
+	}
+	if cfg.Sync == nil {
 		return ""
 	}
 	for _, p := range cfg.Sync.HigherPriorityPeers() {

@@ -196,7 +196,27 @@ private fun PebbleStore.meshEntryHints(profile: ServerProfile): List<String> {
     return list.filter { startsWithMeshScheme(it) }
 }
 
-internal fun PebbleStore.saveMeshEntryHints(links: List<String>?, fallbackDirect: String?, profile: ServerProfile) {
+internal fun isCanonicalMeshUrl(s: String): Boolean {
+    val trimmed = s.trim()
+    return trimmed.length >= CANONICAL_MESH_URL_PREFIX.length &&
+        trimmed.regionMatches(0, CANONICAL_MESH_URL_PREFIX, 0, CANONICAL_MESH_URL_PREFIX.length, ignoreCase = true)
+}
+
+internal fun legacyMeshFallbackCandidates(candidates: List<TunnelRaceCandidate>): List<TunnelRaceCandidate> {
+    var changed = false
+    val out = candidates.map { item ->
+        if (!isCanonicalMeshUrl(item.link)) return@map item
+        val rest = item.link.trim().substring(CANONICAL_MESH_URL_PREFIX.length)
+        changed = true
+        item.copy(link = LEGACY_MESH_URL_PREFIX + rest)
+    }
+    return if (changed) out else emptyList()
+}
+
+internal fun isNoValidTunnelCandidatesError(error: Throwable): Boolean =
+    error.message.orEmpty().contains("no valid tunnel race candidates", ignoreCase = true)
+
+internal fun PebbleStore.saveMeshEntryHints(links: List<String>?, fallbackDirect: String?, profile: ServerProfile, verifiedCanonicalMesh: Boolean = false) {
     if (isEphemeralSession) return
     val key = profileDirectHintKey(profile)
     if (key.isBlank()) return
@@ -235,15 +255,17 @@ internal fun PebbleStore.saveMeshEntryHints(links: List<String>?, fallbackDirect
             prefs.edit().putString(MESH_ENTRY_HINTS_KEY, encoded).apply()
         }
     }
-    upgradeLegacyServerAddressIfNeeded(links, fallbackDirect, profile)
+    upgradeLegacyServerAddressIfNeeded(links, fallbackDirect, profile, verifiedCanonicalMesh = verifiedCanonicalMesh)
 }
 
 internal fun PebbleStore.upgradeLegacyServerAddressIfNeeded(
     meshEntryLinks: List<String>?,
     directMeshLink: String?,
     profile: ServerProfile,
+    verifiedCanonicalMesh: Boolean = false,
 ) {
     if (isEphemeralSession) return
+    if (!verifiedCanonicalMesh) return
     val upgraded = preferredUpgradedMeshAddress(
         currentAddress = profile.address,
         meshEntryLinks = meshEntryLinks,
@@ -665,15 +687,29 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
                 isLanLocal = false,
                 isCachedWinner = false,
                 action = {
-                    val r = PebbleTunnel.startRace(
-                        candidates = raceCandidates,
-                        defaultToken = profile.token,
-                        directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
-                        staggerMs = 60,
-                        directOnly = false,
-                        onCellular = isOnPureCellular(appContext),
-                        probePath = "/api/health",
-                    )
+                    val r = try {
+                        PebbleTunnel.startRace(
+                            candidates = raceCandidates,
+                            defaultToken = profile.token,
+                            directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
+                            staggerMs = 60,
+                            directOnly = false,
+                            onCellular = isOnPureCellular(appContext),
+                            probePath = "/api/health",
+                        )
+                    } catch (raceErr: Throwable) {
+                        val legacyCandidates = legacyMeshFallbackCandidates(raceCandidates)
+                        if (!isNoValidTunnelCandidatesError(raceErr) || legacyCandidates.isEmpty()) throw raceErr
+                        PebbleTunnel.startRace(
+                            candidates = legacyCandidates,
+                            defaultToken = profile.token,
+                            directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
+                            staggerMs = 60,
+                            directOnly = false,
+                            onCellular = isOnPureCellular(appContext),
+                            probePath = "/api/health",
+                        )
+                    }
                     val tok = r.token.ifEmpty { profile.token }
                     val client = ApiClient(r.url, tok)
                     val (data, boot) = fetchBootstrapOrBots(client, targetScope, fastTimeout = false)
@@ -705,7 +741,12 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
             if (learnedDirect.isNotEmpty()) {
                 saveDirectMeshHintForProfile(learnedDirect, profile, winner.norm.cleanAddress, true)
             }
-            saveMeshEntryHints(winner.boot?.meshEntryLinks, winner.boot?.directMeshLink, profile)
+            saveMeshEntryHints(
+                winner.boot?.meshEntryLinks,
+                winner.boot?.directMeshLink,
+                profile,
+                verifiedCanonicalMesh = winner.usesTunnel && isCanonicalMeshUrl(winner.norm.cleanAddress),
+            )
             finishConnectedProfile(norm = winner.norm, url = winner.url, tok = winner.token, isStandby = winner.isStandby, data = winner.data, boot = winner.boot, nextScope = targetScope, seq = seq, connectStartedAtMs = connectStartedAtMs)
             return
         } catch (ce: CancellationException) {

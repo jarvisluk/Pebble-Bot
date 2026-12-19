@@ -138,6 +138,17 @@ func (m ClusterManifest) Hash() (string, error) {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:]), nil
 }
+func (m ClusterManifest) ClusterFingerprint() string {
+	if root := strings.TrimSpace(m.RootPubKey); root != "" {
+		sum := sha256.Sum256([]byte(root))
+		return hex.EncodeToString(sum[:])[:12]
+	}
+	if cid := strings.TrimSpace(m.ClusterID); cid != "" {
+		sum := sha256.Sum256([]byte("cluster:" + cid))
+		return hex.EncodeToString(sum[:])[:12]
+	}
+	return ""
+}
 func (m *ClusterManifest) SignWithRoot(rootPriv ed25519.PrivateKey) error {
 	if len(rootPriv) != ed25519.PrivateKeySize {
 		return errors.New("invalid root private key")
@@ -213,6 +224,8 @@ type PeerObservation struct {
 	Version             string          `json:"version,omitempty"`
 	ProtocolVersion     int             `json:"protocolVersion,omitempty"`
 	MinSupportedVersion string          `json:"minSupportedVersion,omitempty"`
+	ClusterFingerprint  string          `json:"clusterFingerprint,omitempty"`
+	ManifestEpoch       int64           `json:"manifestEpoch,omitempty"`
 	Commit              string          `json:"commit,omitempty"`
 	OS                  string          `json:"os,omitempty"`
 	Arch                string          `json:"arch,omitempty"`
@@ -296,9 +309,14 @@ func peerRequiresLocalUpgrade(p *PeerObservation) bool {
 }
 
 func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
+	return EvaluateOwnershipWithCluster(selfHostID, selfPriority, "", 0, peers, now, failoverGrace)
+}
+
+func EvaluateOwnershipWithCluster(selfHostID string, selfPriority int, selfClusterFP string, selfManifestEpoch int64, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
 	if len(peers) == 0 {
 		return OwnershipDecision{State: RoleStandalone, ActiveHostID: selfHostID, Reason: "single_host"}
 	}
+	selfClusterFP = strings.TrimSpace(selfClusterFP)
 	zzSet(failoverGrace <= 0, &failoverGrace, 25*time.Second)
 	var prioByHost map[string]int
 	if len(peers) > 16 {
@@ -314,6 +332,12 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 		}
 		if p.Online {
 			anyPeerReachable = true
+			if peerFP := strings.TrimSpace(p.ClusterFingerprint); selfClusterFP != "" && peerFP != "" && peerFP != selfClusterFP {
+				return OwnershipDecision{State: RoleStandby, ActiveHostID: p.HostID, Reason: "split_brain_cluster_fingerprint_mismatch"}
+			}
+			if selfManifestEpoch > 0 && p.ManifestEpoch > selfManifestEpoch && higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) {
+				return OwnershipDecision{State: RoleStandby, ActiveHostID: p.HostID, Reason: "split_brain_manifest_epoch_behind"}
+			}
 			if higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) && peerRequiresLocalUpgrade(p) {
 				if bestUpgradePeer == "" || higherPriorityThan(p.Priority, p.HostID, bestUpgradePrio, bestUpgradePeer) {
 					bestUpgradePrio, bestUpgradePeer = p.Priority, p.HostID

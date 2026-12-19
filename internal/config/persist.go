@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +166,15 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	var cfg HubConfig
 	if err := json.Unmarshal(rawBytes, &cfg); err != nil {
 		return nil, cfgPath, fmt.Errorf("parse config %s: %w", cfgPath, err)
+	}
+	if warnings, veto := ValidateConfigSchemaAndUnknownFields(rawBytes, &cfg); len(warnings) > 0 || veto != "" {
+		for _, w := range warnings {
+			log.Printf("[config] WARNING (%s): %s", cfgPath, w)
+		}
+		if veto != "" {
+			cfg.ConfigVetoReason = veto
+			log.Printf("[config] ALERT (%s): local node vetoed from leader election (%s)", cfgPath, veto)
+		}
 	}
 	cfg.ProjectRoot, cfg.ConfigPath = projectRoot, cfgPath
 	dpm, err := NormalizePermissionMode(cfg.DefaultPermissionMode)

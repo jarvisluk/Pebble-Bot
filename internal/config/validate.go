@@ -5,11 +5,13 @@ import (
 	"bot-hub/internal/protocol"
 	"cmp"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/robfig/cron/v3"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,6 +83,73 @@ func ParseRunAt(raw string, loc *time.Location) (time.Time, error) {
 	}
 	return time.Time{}, fmt.Errorf("invalid runAt %q (expected RFC3339 or YYYY-MM-DD HH:MM)", raw)
 }
+func jsonStructFieldNames(t reflect.Type) map[string]bool {
+	out := make(map[string]bool, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		tag := t.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name := strings.Split(tag, ",")[0]
+		if name != "" && name != "-" {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+var (
+	knownHubConfigKeys      = jsonStructFieldNames(reflect.TypeOf(HubConfig{}))
+	knownScheduleConfigKeys = jsonStructFieldNames(reflect.TypeOf(ScheduleConfig{}))
+	legacyAllowedHubKeys    = map[string]bool{
+		"$schema":  true,
+		"comment":  true,
+		"_comment": true,
+	}
+)
+
+func ValidateConfigSchemaAndUnknownFields(rawBytes []byte, cfg *HubConfig) (warnings []string, vetoReason string) {
+	if cfg != nil && cfg.SchemaVersion > CurrentConfigSchemaVersion {
+		vetoReason = fmt.Sprintf("schema_version_too_new: bots.json schemaVersion %d > supported %d", cfg.SchemaVersion, CurrentConfigSchemaVersion)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(rawBytes, &root); err != nil {
+		return nil, vetoReason
+	}
+	for k := range root {
+		if !knownHubConfigKeys[k] && !legacyAllowedHubKeys[k] {
+			warnings = append(warnings, fmt.Sprintf("unknown top-level config field %q", k))
+		}
+	}
+	if rawBots, ok := root["bots"]; ok {
+		var bots []map[string]json.RawMessage
+		if json.Unmarshal(rawBots, &bots) == nil {
+			for bi, bot := range bots {
+				rawScheds, ok := bot["schedules"]
+				if !ok {
+					continue
+				}
+				var scheds []map[string]json.RawMessage
+				if json.Unmarshal(rawScheds, &scheds) != nil {
+					continue
+				}
+				for si, sc := range scheds {
+					for k := range sc {
+						if !knownScheduleConfigKeys[k] {
+							msg := fmt.Sprintf("unknown_schedule_field: bots[%d].schedules[%d] contains unsupported field %q", bi, si, k)
+							warnings = append(warnings, msg)
+							if vetoReason == "" {
+								vetoReason = msg
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return warnings, vetoReason
+}
+
 func (s ScheduleConfig) Validate() error {
 	if strings.TrimSpace(s.Name) == "" {
 		return errors.New("routine name is required")

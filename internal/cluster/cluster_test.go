@@ -115,3 +115,23 @@ func TestEvaluateOwnershipDemotesOnNewerHigherPriorityPeer(t *testing.T) {
 		})
 	}
 }
+
+func TestClusterFingerprintAndSplitBrainVeto(t *testing.T) {
+	t.Parallel()
+	mA := ClusterManifest{ClusterID: "cls-1", Epoch: 1, RootPubKey: "root-key-A"}
+	mB := ClusterManifest{ClusterID: "cls-1", Epoch: 1, RootPubKey: "root-key-B"}
+	fpA, fpB := mA.ClusterFingerprint(), mB.ClusterFingerprint()
+	if fpA == "" || fpB == "" || fpA == fpB {
+		t.Fatalf("expected distinct non-empty cluster fingerprints, got %q vs %q", fpA, fpB)
+	}
+	now, grace := time.Now(), 25*time.Second
+	d := EvaluateOwnershipWithCluster("macbook", 10, fpA, 1, []PeerObservation{
+		{HostID: "predator", Priority: 20, Online: true, ClusterFingerprint: fpB, ManifestEpoch: 1, LastSeenAt: now},
+	}, now, grace)
+	tbFailIf(t, d.State != RoleStandby || d.Reason != "split_brain_cluster_fingerprint_mismatch", "expected split-brain veto, got %+v", d)
+
+	dEpoch := EvaluateOwnershipWithCluster("macbook", 20, fpA, 1, []PeerObservation{
+		{HostID: "predator", Priority: 10, Online: true, ClusterFingerprint: fpA, ManifestEpoch: 2, LastSeenAt: now},
+	}, now, grace)
+	tbFailIf(t, dEpoch.State != RoleStandby || dEpoch.Reason != "split_brain_manifest_epoch_behind", "expected manifest epoch veto, got %+v", dEpoch)
+}

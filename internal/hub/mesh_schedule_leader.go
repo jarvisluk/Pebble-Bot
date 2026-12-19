@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/protocol"
@@ -9,12 +10,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
 )
 
 const meshRoutineSlotStreamPrefix, meshRoutineSlotEventKind = "routine:slot:", "routine.slot.recorded"
+const (
+	MeshRoutineLeaseTTL               = 5 * time.Minute
+	MeshRoutineLeaseHeartbeatInterval = 90 * time.Second
+)
 
 type meshRoutineSlotEvent struct {
 	SlotKey    string `json:"slotKey"`
@@ -23,6 +29,26 @@ type meshRoutineSlotEvent struct {
 	Status     string `json:"status,omitempty"`
 	HostID     string `json:"hostId,omitempty"`
 	RecordedAt string `json:"recordedAt,omitempty"`
+}
+
+func (h *Hub) ClusterManifestInfo() (fingerprint string, epoch int64) {
+	if h == nil || h.store == nil {
+		return "", 0
+	}
+	raw := strings.TrimSpace(h.store.GetMeta(hubClusterManifestMetaKey))
+	if raw == "" {
+		return "", 0
+	}
+	var cm cluster.ClusterManifest
+	if err := json.Unmarshal([]byte(raw), &cm); err != nil {
+		return "", 0
+	}
+	return cm.ClusterFingerprint(), cm.Epoch
+}
+
+func (h *Hub) ClusterFingerprint() string {
+	fp, _ := h.ClusterManifestInfo()
+	return fp
 }
 
 func (h *Hub) selfCanonicalScheduleID() string {
@@ -215,7 +241,16 @@ func (h *Hub) IsMeshScheduleLeaderFor(ctx context.Context, opts ScheduleLeaderOp
 	sortCands()
 	winner := cands[0]
 	if winner.peer.IsLocal {
+		selfFP, selfEpoch := h.ClusterManifestInfo()
 		for _, c := range cands[1:] {
+			if peerFP := strings.TrimSpace(c.peer.ClusterFingerprint); selfFP != "" && peerFP != "" && peerFP != selfFP {
+				log.Printf("[cluster] ALERT: split-brain detected: local clusterFingerprint=%s != peer %s clusterFingerprint=%s", selfFP, c.canonicalID, peerFP)
+				return false, c.canonicalID, fmt.Sprintf("split_brain_cluster_fingerprint_mismatch: local=%s peer=%s", selfFP, peerFP)
+			}
+			if selfEpoch > 0 && c.peer.ManifestEpoch > selfEpoch {
+				log.Printf("[cluster] ALERT: manifest epoch behind: local epoch=%d < peer %s epoch=%d", selfEpoch, c.canonicalID, c.peer.ManifestEpoch)
+				return false, c.canonicalID, fmt.Sprintf("split_brain_manifest_epoch_behind: local=%d peer=%d", selfEpoch, c.peer.ManifestEpoch)
+			}
 			if c.peer.ProtocolVersion > protocol.CurrentProtocol ||
 				(strings.TrimSpace(c.peer.MinSupportedVersion) != "" && protocol.IsVersionNewer(c.peer.MinSupportedVersion, protocol.AppVersion)) ||
 				(strings.TrimSpace(c.peer.Version) != "" && protocol.IsVersionNewer(c.peer.Version, protocol.AppVersion)) {
@@ -278,6 +313,40 @@ func (h *Hub) RecordMeshRoutineSlotStarted(botID, routineID, slotKey string) {
 	}
 	h.recordMeshRoutineSlot(state.RoutineRun{BotID: botID, RoutineID: routineID, SlotKey: slotKey, Status: "running"})
 }
+func (h *Hub) RenewMeshRoutineSlotLease(botID, routineID, slotKey string) {
+	if h == nil || strings.TrimSpace(slotKey) == "" {
+		return
+	}
+	h.recordMeshRoutineSlot(state.RoutineRun{BotID: botID, RoutineID: routineID, SlotKey: slotKey, Status: "running"})
+}
+func (h *Hub) StartMeshRoutineSlotLeaseLoop(ctx context.Context, botID, routineID, slotKey string) func() {
+	return h.startMeshRoutineSlotLeaseLoopInterval(ctx, botID, routineID, slotKey, MeshRoutineLeaseHeartbeatInterval)
+}
+func (h *Hub) startMeshRoutineSlotLeaseLoopInterval(ctx context.Context, botID, routineID, slotKey string, interval time.Duration) func() {
+	if h == nil || strings.TrimSpace(slotKey) == "" || interval <= 0 {
+		return func() {}
+	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	lctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-lctx.Done():
+				return
+			case <-t.C:
+				h.RenewMeshRoutineSlotLease(botID, routineID, slotKey)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
 func (h *Hub) HasMeshRoutineSlotKey(slotKey string, completedOnly bool) bool {
 	if slotKey = strings.TrimSpace(slotKey); h == nil || slotKey == "" {
 		return false
@@ -320,7 +389,7 @@ func (h *Hub) HasMeshRoutineSlotKey(slotKey string, completedOnly bool) bool {
 	now := time.Now().UTC()
 	for _, rec := range latestByHost {
 		if strings.EqualFold(strings.TrimSpace(rec.Status), "running") {
-			if recAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.RecordedAt)); err == nil && now.Sub(recAt) > 30*time.Minute {
+			if recAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.RecordedAt)); err == nil && now.Sub(recAt) > MeshRoutineLeaseTTL {
 				continue
 			}
 			return true

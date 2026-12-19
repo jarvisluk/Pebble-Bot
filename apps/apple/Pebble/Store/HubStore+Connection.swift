@@ -8,7 +8,7 @@ extension HubStore {
         let raw = map?[key] ?? []
         return raw.filter { PebbleMeshURL.isAnyMesh($0) }
     }
-    func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile) {
+    func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile, verifiedCanonicalMesh: Bool = false) {
         guard !ephemeralPrefs else { return }
         let key = profileDirectHintKey(profile)
         guard !key.isEmpty else { return }
@@ -34,7 +34,7 @@ extension HubStore {
                 UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
             }
         }
-        upgradeLegacyServerAddressIfNeeded(meshEntryLinks: links, directMeshLink: fallbackDirect, for: profile)
+        upgradeLegacyServerAddressIfNeeded(meshEntryLinks: links, directMeshLink: fallbackDirect, for: profile, verifiedCanonicalMesh: verifiedCanonicalMesh)
     }
     /// Selects the canonical `pebble://mesh/...` URL to auto-upgrade a legacy `tailcat://` or
     /// bare `mesh://` saved server address on connect without losing WAN reachability.
@@ -49,8 +49,9 @@ extension HubStore {
             directMeshLink: directMeshLink
         )
     }
-    private func upgradeLegacyServerAddressIfNeeded(meshEntryLinks: [String]?, directMeshLink: String?, for profile: ServerProfile) {
+    private func upgradeLegacyServerAddressIfNeeded(meshEntryLinks: [String]?, directMeshLink: String?, for profile: ServerProfile, verifiedCanonicalMesh: Bool = false) {
         guard !ephemeralPrefs, ephemeralServer?.id != profile.id else { return }
+        guard verifiedCanonicalMesh else { return }
         guard let upgraded = Self.preferredUpgradedMeshAddress(
             currentAddress: profile.address,
             meshEntryLinks: meshEntryLinks,
@@ -459,7 +460,12 @@ extension HubStore {
                 if let learnedDirect = winner.boot?.directMeshLink, !learnedDirect.isEmpty {
                     saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: winner.norm.cleanAddress, isPrimaryOrStandby: true)
                 }
-                saveMeshEntryHints(winner.boot?.meshEntryLinks, fallbackDirect: winner.boot?.directMeshLink, for: profile)
+                saveMeshEntryHints(
+                    winner.boot?.meshEntryLinks,
+                    fallbackDirect: winner.boot?.directMeshLink,
+                    for: profile,
+                    verifiedCanonicalMesh: winner.usesTunnel && PebbleMeshURL.isCanonicalMesh(winner.matchedLink)
+                )
                 if !winner.matchedLink.isEmpty {
                     promoteMeshEntryHint(winner.matchedLink, for: profile)
                 }

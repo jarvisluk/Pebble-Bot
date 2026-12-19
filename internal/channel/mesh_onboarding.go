@@ -59,8 +59,9 @@ type meshInviteUsedEvent struct {
 	JoinedAt      string `json:"joinedAt"`
 }
 type meshJoinBootstrap struct {
-	MeshID        string              `json:"meshId"`
-	RemoteHostID  string              `json:"remoteHostId"`
+	MeshID             string              `json:"meshId"`
+	ClusterFingerprint string              `json:"clusterFingerprint,omitempty"`
+	RemoteHostID       string              `json:"remoteHostId"`
 	InviterPeerID string              `json:"inviterPeerId"`
 	InviterName   string              `json:"inviterName"`
 	MeshLink      string              `json:"meshLink"`
@@ -205,6 +206,12 @@ type meshOnboardingState struct {
 	addrsCacheVal    []string
 }
 
+func (s *HTTPServer) clusterFingerprint() string {
+	if s == nil || s.hub == nil {
+		return ""
+	}
+	return s.hub.ClusterFingerprint()
+}
 func (s *HTTPServer) meshFingerprint() string {
 	if s == nil {
 		return ""
@@ -581,7 +588,7 @@ func (s *HTTPServer) buildMeshBootstrapPayload(role, deviceToken string) meshJoi
 			}
 		}
 	}
-	return meshJoinBootstrap{MeshID: s.meshFingerprint(), RemoteHostID: s.selfHostID(), InviterPeerID: inviterPeerID, InviterName: s.localDeviceDisplayName(), MeshLink: meshLink, FallbackLinks: fallbackLinks, Token: deviceToken, Role: role, Peers: peersOut}
+	return meshJoinBootstrap{MeshID: s.meshFingerprint(), ClusterFingerprint: s.clusterFingerprint(), RemoteHostID: s.selfHostID(), InviterPeerID: inviterPeerID, InviterName: s.localDeviceDisplayName(), MeshLink: meshLink, FallbackLinks: fallbackLinks, Token: deviceToken, Role: role, Peers: peersOut}
 }
 func (s *HTTPServer) registerJoinedMeshPeer(peerIDStr, name, role, tier string, listenAddrs []string) {
 	if s == nil || s.hub == nil {
