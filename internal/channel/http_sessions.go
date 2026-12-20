@@ -8,7 +8,18 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 )
+
+func isBackgroundRecallCaller(r *http.Request, rawQ string) bool {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		role := strings.TrimSpace(p.Role)
+		if strings.TrimSpace(p.TaskID) != "" || strings.EqualFold(role, "computer_use") || strings.EqualFold(role, "watch_probe") {
+			return true
+		}
+	}
+	return strings.TrimSpace(queryParamFast(rawQ, "callerTaskId")) != ""
+}
 
 func (s *HTTPServer) handleReset(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
@@ -85,7 +96,7 @@ func (s *HTTPServer) serveSessionRecall(w http.ResponseWriter, r *http.Request, 
 		return 0
 	}
 	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
-	res, err := s.hub.RecallSession(callerBotID, state.RecallOptions{SessionID: sessionID, BotID: botID, Tail: parseInt("tail"), Offset: parseInt("offset"), Limit: parseInt("limit"), Query: queryParamFast(rawQ, "query"), MaxChars: parseInt("maxChars"), MessageID: queryParamFast(rawQ, "messageId")})
+	res, err := s.hub.RecallSession(callerBotID, state.RecallOptions{SessionID: sessionID, BotID: botID, Tail: parseInt("tail"), Offset: parseInt("offset"), Limit: parseInt("limit"), Query: queryParamFast(rawQ, "query"), MaxChars: parseInt("maxChars"), MessageID: queryParamFast(rawQ, "messageId"), SkipRecallTrack: isBackgroundRecallCaller(r, rawQ)})
 	if err != nil {
 		status := http.StatusBadRequest
 		switch {
@@ -116,7 +127,7 @@ func (s *HTTPServer) serveHistorySearch(w http.ResponseWriter, r *http.Request, 
 		return 0
 	}
 	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
-	res, err := s.hub.SearchHistory(callerBotID, state.HistorySearchOptions{Query: queryParamFast(rawQ, "query"), BotID: botID, SessionID: queryParamFast(rawQ, "sessionId"), Before: queryParamFast(rawQ, "before"), After: queryParamFast(rawQ, "after"), Limit: parseInt("limit"), MaxChars: parseInt("maxChars")})
+	res, err := s.hub.SearchHistory(callerBotID, state.HistorySearchOptions{Query: queryParamFast(rawQ, "query"), BotID: botID, SessionID: queryParamFast(rawQ, "sessionId"), Before: queryParamFast(rawQ, "before"), After: queryParamFast(rawQ, "after"), Limit: parseInt("limit"), MaxChars: parseInt("maxChars"), SkipRecallTrack: isBackgroundRecallCaller(r, rawQ)})
 	if err != nil {
 		status := http.StatusBadRequest
 		zzIf(errors.Is(err, hub.ErrForbidden), func() { status = http.StatusForbidden })

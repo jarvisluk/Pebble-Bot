@@ -166,16 +166,24 @@ func (h *Hub) RecallSession(callerBotID string, opts state.RecallOptions) (*stat
 	if h.isPrivateFor(res.Session.BotID, callerBotID) {
 		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, res.Session.BotID)
 	}
-	h.trackPostRotationRecall(callerBotID, res.Session.BotID)
+	if !opts.SkipRecallTrack && !strings.EqualFold(strings.TrimSpace(res.Session.Status), "active") {
+		h.trackPostRotationRecall(callerBotID, res.Session.BotID, res.Session.SessionID)
+	}
 	return res, nil
 }
-func (h *Hub) trackPostRotationRecall(callerBotID, targetBotID string) {
+func (h *Hub) trackPostRotationRecall(callerBotID, targetBotID, targetSessionID string) {
 	if h == nil || h.store == nil || callerBotID == "" || targetBotID != "" && targetBotID != "*" && targetBotID != callerBotID {
 		return
 	}
-	if active, ok := h.store.Get(callerBotID); ok && active.ID != "" && active.TurnCount <= 2 {
-		_ = h.store.MarkRecentRotationRecalled(callerBotID, active.ID)
+	active, ok := h.store.Get(callerBotID)
+	if !ok || active.ID == "" || active.TurnCount > 2 {
+		return
 	}
+	sid := strings.TrimSpace(targetSessionID)
+	if sid != "" && (sid == active.ID || (active.RuntimeSessionID != "" && sid == active.RuntimeSessionID) || strings.EqualFold(sid, "active") || strings.EqualFold(sid, "current")) {
+		return
+	}
+	_ = h.store.MarkRecentRotationRecalled(callerBotID, active.ID)
 }
 func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions) (*state.HistorySearchResult, error) {
 	queryTrimmed := strings.TrimSpace(opts.Query)
@@ -194,7 +202,9 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 	if privExcluded := h.privateBotIDsExcept(callerBotID); len(privExcluded) > 0 {
 		opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, privExcluded...)
 	}
-	h.trackPostRotationRecall(callerBotID, botFilter)
+	if !opts.SkipRecallTrack {
+		h.trackPostRotationRecall(callerBotID, botFilter, strings.TrimSpace(opts.SessionID))
+	}
 	lexRes, err := h.store.SearchHistory(opts)
 	if err != nil {
 		return nil, err

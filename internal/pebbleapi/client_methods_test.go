@@ -473,3 +473,27 @@ func TestClientSendMessageRejectsSubBotAllowsRoutine(t *testing.T) {
 		t.Fatalf("expected 1 HTTP call for routine SendMessage, got %d", calls.Load())
 	}
 }
+
+func TestPostRotationRecallCallerTaskID(t *testing.T) {
+	t.Setenv("PEBBLE_TASK_ID", "")
+	var gotURI string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURI = r.URL.RequestURI()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	ctx := context.Background()
+
+	sub := NewClient(Options{HubURL: srv.URL, BotID: "ops", TaskID: " tsk_42 "})
+	tbMust(t, tbDrop1(sub.RecallSession(ctx, SessionRecallRequest{SessionID: "previous", Tail: 5})))
+	tbFailIf(t, !strings.Contains(gotURI, "callerTaskId=tsk_42"), "expected RecallSession callerTaskId=tsk_42, got %q", gotURI)
+	tbMust(t, tbDrop1(sub.SearchHistory(ctx, HistorySearchRequest{Query: "deploy", Limit: 5})))
+	tbFailIf(t, !strings.Contains(gotURI, "callerTaskId=tsk_42"), "expected SearchHistory callerTaskId=tsk_42, got %q", gotURI)
+
+	main := NewClient(Options{HubURL: srv.URL, BotID: "ops"})
+	tbMust(t, tbDrop1(main.RecallSession(ctx, SessionRecallRequest{SessionID: "previous", Tail: 5})))
+	tbFailIf(t, strings.Contains(gotURI, "callerTaskId"), "expected RecallSession to omit callerTaskId, got %q", gotURI)
+	tbMust(t, tbDrop1(main.SearchHistory(ctx, HistorySearchRequest{Query: "deploy", Limit: 5})))
+	tbFailIf(t, strings.Contains(gotURI, "callerTaskId"), "expected SearchHistory to omit callerTaskId, got %q", gotURI)
+}

@@ -12,6 +12,7 @@ type HistorySearchOptions struct {
 	ExcludedBotIDs           []string
 	SessionID, Before, After string
 	Limit, MaxChars          int
+	SkipRecallTrack          bool `json:"-"`
 }
 type HistoryHit struct {
 	MessageID string   `json:"messageId"`

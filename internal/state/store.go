@@ -87,6 +87,7 @@ type RecallOptions struct {
 	Query               string
 	MaxChars            int
 	MessageID           string
+	SkipRecallTrack     bool `json:"-"`
 }
 type RecallResult struct {
 	Session    SessionSummary `json:"session"`

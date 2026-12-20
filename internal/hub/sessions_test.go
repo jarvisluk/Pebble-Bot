@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fatalSessionHarness struct {
@@ -145,4 +146,103 @@ func TestDeferredRotateAndMidFlightResetIsolation(t *testing.T) {
 	p2 := sh.prompts[1]
 	sh.mu.Unlock()
 	tbFailIf(t, !strings.Contains(p2, "resume auth refactor"), "expected handoff note in new session turn 1 prompt, got:\n%s", p2)
+}
+
+func TestPostRotationRecallTracking(t *testing.T) {
+	t.Parallel()
+	newFixture := func(t *testing.T) (*Hub, *state.Store, state.SessionRecord, state.SessionRecord, state.ChatMessage) {
+		t.Helper()
+		tmp := t.TempDir()
+		store, err := state.NewStore(filepath.Join(tmp, "pebble.db"))
+		tbMust(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+		reg := harness.NewRegistry()
+		cfg := &config.HubConfig{
+			ProjectRoot: tmp,
+			SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+			StateFile:   filepath.Join(tmp, "pebble.db"),
+			Bots:        []config.BotConfig{{ID: "a", Name: "Bot A", Workspace: filepath.Join(tmp, "workspaces", "a"), Harness: "stub"}},
+		}
+		h := New(cfg, store, nil, reg)
+		t.Cleanup(h.Close)
+
+		oldSess, err := store.EnsureActiveSession("a", "stub", "m1")
+		tbMust(t, err)
+		_, err = store.AppendMessage(state.ChatMessage{BotID: "a", SessionID: oldSess.ID, Turn: 1, Role: "user", From: "user", Text: "archived alpha needle"})
+		tbMust(t, err)
+		archived, existed, err := store.ArchiveActive("a", "reset", "", "")
+		tbFailIf(t, err != nil || !existed, "ArchiveActive: existed=%v err=%v", existed, err)
+
+		active, err := store.EnsureActiveSession("a", "stub", "m1")
+		tbMust(t, err)
+		tbMust(t, tbDrop1(store.RecordTurnDetail(active.ID, state.TurnRecordUpdate{RuntimeSessionID: "rt_active_1", IncrementTurn: true})))
+		active, _ = store.Get("a")
+		activeMsg, err := store.AppendMessage(state.ChatMessage{BotID: "a", SessionID: active.ID, Turn: 1, Role: "user", From: "user", Text: "current beta needle"})
+		tbMust(t, err)
+
+		tbMust(t, tbDrop1(store.InsertContextRotation(state.ContextRotationRecord{
+			ID:           state.NewContextRotationID(),
+			BotID:        "a",
+			OldSessionID: archived.ID,
+			NewSessionID: active.ID,
+			Harness:      "stub",
+			Model:        "m1",
+			Reason:       "cache_expired",
+			CreatedAt:    time.Now().UTC().Format(time.RFC3339Nano),
+		})))
+		return h, store, archived, active, activeMsg
+	}
+
+	recalledCount := func(t *testing.T, store *state.Store) int {
+		t.Helper()
+		stats, err := store.GetContextStats("a", 7, 10)
+		tbMust(t, err)
+		return stats.PostRotationRecallCount
+	}
+
+	t.Run("active session recalls and searches do not mark recalled", func(t *testing.T) {
+		t.Parallel()
+		h, store, _, active, activeMsg := newFixture(t)
+		for _, sid := range []string{"active", "current", "ACTIVE", active.ID, active.RuntimeSessionID} {
+			tbVal(h.RecallSession("a", state.RecallOptions{BotID: "a", SessionID: sid, Tail: 5}))(t, "RecallSession("+sid+"): %v")
+			tbFailIf(t, recalledCount(t, store) != 0, "expected RecallSession(%q) not to mark recalled", sid)
+		}
+		tbVal(h.RecallSession("a", state.RecallOptions{BotID: "a", MessageID: activeMsg.ID}))(t, "RecallSession(active MessageID): %v")
+		tbFailIf(t, recalledCount(t, store) != 0, "expected RecallSession(active MessageID) not to mark recalled")
+
+		for _, sid := range []string{"active", "current", "ACTIVE", active.ID, active.RuntimeSessionID} {
+			tbVal(h.SearchHistory("a", state.HistorySearchOptions{Query: "needle", SessionID: sid, Limit: 5}))(t, "SearchHistory("+sid+"): %v")
+			tbFailIf(t, recalledCount(t, store) != 0, "expected SearchHistory(%q) not to mark recalled", sid)
+		}
+	})
+
+	t.Run("SkipRecallTrack suppresses marking", func(t *testing.T) {
+		t.Parallel()
+		h, store, archived, _, _ := newFixture(t)
+		tbVal(h.RecallSession("a", state.RecallOptions{BotID: "a", SessionID: "previous", Tail: 5, SkipRecallTrack: true}))(t)
+		tbVal(h.RecallSession("a", state.RecallOptions{BotID: "a", SessionID: archived.ID, Tail: 5, SkipRecallTrack: true}))(t)
+		tbVal(h.SearchHistory("a", state.HistorySearchOptions{Query: "archived", Limit: 5, SkipRecallTrack: true}))(t)
+		tbFailIf(t, recalledCount(t, store) != 0, "expected SkipRecallTrack not to mark recalled")
+	})
+
+	t.Run("previous recall marks recalled", func(t *testing.T) {
+		t.Parallel()
+		h, store, _, _, _ := newFixture(t)
+		tbVal(h.RecallSession("a", state.RecallOptions{SessionID: "previous", Tail: 5}))(t)
+		tbFailIf(t, recalledCount(t, store) != 1, "expected recalling previous to mark recalled=1, got %d", recalledCount(t, store))
+	})
+
+	t.Run("unscoped history search marks recalled", func(t *testing.T) {
+		t.Parallel()
+		h, store, _, _, _ := newFixture(t)
+		tbVal(h.SearchHistory("a", state.HistorySearchOptions{Query: "archived", Limit: 5}))(t)
+		tbFailIf(t, recalledCount(t, store) != 1, "expected unscoped SearchHistory to mark recalled=1, got %d", recalledCount(t, store))
+	})
+
+	t.Run("archived session history search marks recalled", func(t *testing.T) {
+		t.Parallel()
+		h, store, archived, _, _ := newFixture(t)
+		tbVal(h.SearchHistory("a", state.HistorySearchOptions{Query: "archived", SessionID: archived.ID, Limit: 5}))(t)
+		tbFailIf(t, recalledCount(t, store) != 1, "expected archived SearchHistory to mark recalled=1, got %d", recalledCount(t, store))
+	})
 }

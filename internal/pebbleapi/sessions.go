@@ -54,6 +54,9 @@ func (c *Client) RecallSession(ctx context.Context, req SessionRecallRequest) ([
 	qb := newQueryPathBuilder("/api/sessions/" + url.PathEscape(sid))
 	qb.Add("botId", targetBot)
 	qb.Add("callerBotId", c.selfBotID)
+	if tid := strings.TrimSpace(c.taskID); tid != "" {
+		qb.Add("callerTaskId", tid)
+	}
 	qb.AddInt("limit", req.Limit)
 	qb.AddInt("maxChars", req.MaxChars)
 	qb.Add("messageId", strings.TrimSpace(req.MessageID))
@@ -94,6 +97,9 @@ func (c *Client) SearchHistory(ctx context.Context, req HistorySearchRequest) ([
 		qb.Add("botId", "*")
 	}
 	qb.Add("callerBotId", c.selfBotID)
+	if tid := strings.TrimSpace(c.taskID); tid != "" {
+		qb.Add("callerTaskId", tid)
+	}
 	qb.AddInt("limit", req.Limit)
 	qb.AddInt("maxChars", req.MaxChars)
 	qb.Add("query", query)
