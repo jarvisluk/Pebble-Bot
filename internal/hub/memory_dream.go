@@ -96,7 +96,7 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	}
 	if !bot.PrivateSessions {
 		if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusCandidate, Limit: 30}); err == nil && list != nil {
-			candidateItems = append(candidateItems, list.Items...)
+			candidateItems = append(candidateItems, h.memory.FilterGlobalCandidatesForBotDream(ctx, list.Items, bot.ID)...)
 		}
 	}
 	dismissed := h.collectDismissedHints(bot.ID)
