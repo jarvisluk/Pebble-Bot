@@ -529,3 +529,133 @@ func TestProbeRaceOutcomePreservesCanceledContext(t *testing.T) {
 	err := probeRaceOutcome(ctx, out, "/api/health", 500*time.Millisecond)
 	tbFailIf(t, !errors.Is(err, context.Canceled), "expected context.Canceled, got %v", err)
 }
+
+func TestProbeRaceOutcomeRetriesOnceOnStaleHeaderTimeout(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	hungLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	defer func() { _ = hungLn.Close() }()
+	hungSrv := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		<-release
+	})}
+	go func() { _ = hungSrv.Serve(hungLn) }()
+	defer func() { _ = hungSrv.Close() }()
+
+	okLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	defer func() { _ = okLn.Close() }()
+	okSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})}
+	go func() { _ = okSrv.Serve(okLn) }()
+	defer func() { _ = okSrv.Close() }()
+
+	var attempts int
+	hungAddr := hungLn.Addr().String()
+	okAddr := okLn.Addr().String()
+	out := raceDialOutcome{
+		dial: func(dctx context.Context) (net.Conn, error) {
+			attempts++
+			if attempts == 1 {
+				return (&net.Dialer{}).DialContext(dctx, "tcp", hungAddr)
+			}
+			return (&net.Dialer{}).DialContext(dctx, "tcp", okAddr)
+		},
+		token: "tok-retry",
+	}
+
+	err = probeRaceOutcome(context.Background(), out, "/api/health", 400*time.Millisecond)
+	tbFailIf(t, err != nil, "expected retry on fresh dial to recover from stale header timeout, got %v", err)
+	tbFailIf(t, attempts != 2, "expected exactly 2 dial attempts, got %d", attempts)
+}
+
+func TestStartTunnelRaceFallsBackWhenFirstCandidateHangsOnResponseHeaders(t *testing.T) {
+	t.Cleanup(stopTunnelInternal)
+	release := make(chan struct{})
+	defer close(release)
+	hungHit := make(chan struct{})
+
+	hungTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = hungTr.Close() }()
+	hungLn, err := hungTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = hungLn.Close() }()
+	hungSrv := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-hungHit:
+		default:
+			close(hungHit)
+		}
+		<-release
+	})}
+	go func() { _ = hungSrv.Serve(hungLn) }()
+	defer func() { _ = hungSrv.Close() }()
+
+	okTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = okTr.Close() }()
+	okLn, err := okTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = okLn.Close() }()
+	okSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-hungHit:
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"node":"healthy"}`))
+	})}
+	go func() { _ = okSrv.Serve(okLn) }()
+	defer func() { _ = okSrv.Close() }()
+
+	spec := tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: hungTr.Link(), Token: "tok-race"},
+			{Link: okTr.Link(), Token: "tok-race"},
+		},
+		DirectTimeoutMs: 1500,
+		StaggerMs:       50,
+		DirectOnly:      true,
+		ProbePath:       "/api/health",
+		ProbeTimeoutMs:  350,
+	}
+	specBytes, err := json.Marshal(spec)
+	tbMust(t, err)
+
+	raw := startTunnelJSON(string(specBytes), "tok-race")
+	var resp tunnelResp
+	tbMust(t, json.Unmarshal([]byte(raw), &resp))
+	tbFailIf(t, resp.Error != "" || resp.URL == "", "expected healthy fallback peer to win over hung-header peer, got %+v", resp)
+	tbFailIf(t, !strings.Contains(resp.MatchedLink, okTr.PeerID().String()),
+		"expected healthy peer %s to win, got %q", okTr.PeerID().String(), resp.MatchedLink)
+}
+
+func TestSanitizeRaceProbeErrorNeverLeaksSyntheticHost(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "header timeout",
+			err:  errors.New(`Get "http://pebble.race.local/api/health": net/http: timeout awaiting response headers`),
+			want: "host health probe timed out after 800ms",
+		},
+		{
+			name: "generic net/http error",
+			err:  errors.New(`Get "http://pebble.race.local/api/health": net/http: connection reset`),
+			want: "host health probe failed:",
+		},
+	}
+	for _, tc := range cases {
+		got := sanitizeRaceProbeError(tc.err, 800*time.Millisecond).Error()
+		tbFailIf(t, strings.Contains(got, "pebble.race.local"), "%s leaked hostname: %q", tc.name, got)
+		tbFailIf(t, strings.Contains(got, "net/http:"), "%s leaked net/http: %q", tc.name, got)
+		tbFailIf(t, !strings.Contains(got, tc.want), "%s = %q, want substring %q", tc.name, got, tc.want)
+	}
+}
