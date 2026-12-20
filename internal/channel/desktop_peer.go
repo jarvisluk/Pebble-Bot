@@ -368,7 +368,7 @@ func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTar
 		if err != nil {
 			return nil, err
 		}
-		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode, OnDirectUpgrade: p.onDirectUpgrade})
+		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, DisableH2C: true, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode, OnDirectUpgrade: p.onDirectUpgrade})
 		origClose := closeFn
 		combinedClose := func() error {
 			err1 := tr.Close()
@@ -387,7 +387,7 @@ func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTar
 		if err != nil {
 			return nil, err
 		}
-		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode, OnDirectUpgrade: p.onDirectUpgrade})
+		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, DisableH2C: true, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode, OnDirectUpgrade: p.onDirectUpgrade})
 		origClose := closeFn
 		combinedClose := func() error {
 			err1 := tr.Close()

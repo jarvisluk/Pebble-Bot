@@ -34,6 +34,7 @@ type DirectMeshConnectFunc func(ctx context.Context, directLink string) (dial fu
 type AdaptiveTransportOptions struct {
 	MaxIdleConnsPerHost    int
 	IdleConnTimeout        time.Duration
+	DisableH2C             bool
 	AllowDirectMeshUpgrade bool
 	DirectUpgradeTimeout   time.Duration
 	DirectUpgradeCooldown  time.Duration
@@ -55,6 +56,7 @@ type AdaptiveTransport struct {
 	h1Tr     *http.Transport
 	h2Tr     *http.Transport
 
+	disableH2C      bool
 	allowDirect     bool
 	upgradeTimeout  time.Duration
 	upgradeCooldown time.Duration
@@ -105,6 +107,7 @@ func NewAdaptiveTransport(baseDial func(context.Context) (net.Conn, error), opts
 		ctx:             ctx,
 		cancel:          cancel,
 		baseDial:        baseDial,
+		disableH2C:      opts.DisableH2C,
 		allowDirect:     opts.AllowDirectMeshUpgrade,
 		upgradeTimeout:  upgradeTimeout,
 		upgradeCooldown: upgradeCooldown,
@@ -348,8 +351,10 @@ func (t *AdaptiveTransport) observeResponse(resp *http.Response) {
 	if resp == nil || len(resp.Header) == 0 {
 		return
 	}
-	if vals := resp.Header[canonicalHeaderPebbleH2C]; len(vals) > 0 && strings.TrimSpace(vals[0]) == "1" {
-		t.h2cState.CompareAndSwap(h2cStateUnknown, h2cStateEnabled)
+	if !t.disableH2C {
+		if vals := resp.Header[canonicalHeaderPebbleH2C]; len(vals) > 0 && strings.TrimSpace(vals[0]) == "1" {
+			t.h2cState.CompareAndSwap(h2cStateUnknown, h2cStateEnabled)
+		}
 	}
 	if t.allowDirect {
 		if vals := resp.Header[canonicalHeaderPebbleDirectMesh]; len(vals) > 0 {
@@ -364,8 +369,12 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if isUpgradeHTTPRequest(req) {
 		return t.h1Tr.RoundTrip(req)
 	}
-	useH2C := t.h2cState.Load() == h2cStateEnabled
 	usedDirect := t.IsDirectUpgraded()
+	// Mesh QUIC already provides native, zero-HoL-blocking stream multiplexing;
+	// layering HTTP/2 (MaxConnsPerHost: 1) over a single QUIC stream reintroduces
+	// head-of-line blocking and prevents per-request write deadlines from isolating
+	// stalled sync/git transfers.
+	useH2C := !t.disableH2C && !usedDirect && t.h2cState.Load() == h2cStateEnabled
 	tr := t.h1Tr
 	if useH2C {
 		tr = t.h2Tr
@@ -384,7 +393,7 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		t.h2Tr.CloseIdleConnections()
 		if isIdempotentRetryable(req) {
 			retryTr := t.h1Tr
-			if t.h2cState.Load() == h2cStateEnabled {
+			if !t.disableH2C && !t.IsDirectUpgraded() && t.h2cState.Load() == h2cStateEnabled {
 				retryTr = t.h2Tr
 			}
 			if r2, e2 := retryTr.RoundTrip(req); e2 == nil {

@@ -300,3 +300,78 @@ func TestAdaptiveTransportDirectMeshUpgradeAndFallback(t *testing.T) {
 		t.Fatal("expected direct upgrade demoted after failure")
 	}
 }
+
+func TestAdaptiveTransportDisableH2CUsesIndependentStreams(t *testing.T) {
+	var dials atomic.Int32
+	gate := make(chan struct{})
+	blockedCh := make(chan struct{}, 1)
+	srv, _ := newH2CTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(HeaderPebbleH2C, "1")
+		if r.URL.Path == "/block" {
+			select {
+			case blockedCh <- struct{}{}:
+			default:
+			}
+			<-gate
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(r.Proto))
+	}))
+	tr := NewAdaptiveTransport(func(ctx context.Context) (net.Conn, error) {
+		dials.Add(1)
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}, AdaptiveTransportOptions{
+		MaxIdleConnsPerHost: 4,
+		DisableH2C:          true,
+	})
+	defer func() { _ = tr.Close() }()
+	cli := &http.Client{Transport: tr}
+
+	// Prime the transport with an X-Pebble-H2C: 1 response; h2c must stay disabled.
+	resp, err := cli.Get("http://pebble.local/prime")
+	if err != nil {
+		t.Fatalf("prime GET: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != "HTTP/1.1" {
+		t.Fatalf("prime proto = %q, want HTTP/1.1", string(body))
+	}
+	if tr.IsH2CEnabled() {
+		t.Fatal("expected IsH2CEnabled() == false when DisableH2C is set")
+	}
+
+	// A blocked request must not prevent a concurrent request from opening a second stream.
+	doneBlock := make(chan error, 1)
+	go func() {
+		r, e := cli.Get("http://pebble.local/block")
+		if e == nil {
+			_ = r.Body.Close()
+		}
+		doneBlock <- e
+	}()
+	select {
+	case <-blockedCh:
+	case <-time.After(2 * time.Second):
+		close(gate)
+		t.Fatal("blocked GET never reached handler")
+	}
+
+	fastResp, err := cli.Get("http://pebble.local/fast")
+	if err != nil {
+		close(gate)
+		t.Fatalf("concurrent fast GET: %v", err)
+	}
+	fastBody, _ := io.ReadAll(fastResp.Body)
+	_ = fastResp.Body.Close()
+	close(gate)
+	if err := <-doneBlock; err != nil {
+		t.Fatalf("blocked GET: %v", err)
+	}
+	if string(fastBody) != "HTTP/1.1" {
+		t.Fatalf("fast proto = %q, want HTTP/1.1", string(fastBody))
+	}
+	if dials.Load() < 2 {
+		t.Fatalf("expected >= 2 independent dials under DisableH2C, got %d", dials.Load())
+	}
+}
