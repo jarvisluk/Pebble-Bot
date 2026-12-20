@@ -21,6 +21,7 @@ import (
 func TestDesktopRemoteFallbackFrameAndInput(t *testing.T) {
 	InvalidateRemoteDesktopFallbackCache()
 	t.Cleanup(InvalidateRemoteDesktopFallbackCache)
+	t.Setenv("PEBBLE_REMOTE_DESKTOP_TOKEN_FILE", filepath.Join(t.TempDir(), "local-session.token"))
 
 	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46}
 	var gotInputHop string
@@ -151,6 +152,9 @@ func TestDesktopRemoteFallbackPermissionsCache(t *testing.T) {
 }
 
 func TestDesktopRemoteFallbackReverseProxyReuseAndHop(t *testing.T) {
+	InvalidateRemoteDesktopFallbackCache()
+	t.Cleanup(InvalidateRemoteDesktopFallbackCache)
+	t.Setenv("PEBBLE_REMOTE_DESKTOP_TOKEN_FILE", filepath.Join(t.TempDir(), "local-session.token"))
 	var gotHop, gotPath, gotQuery string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHop = r.Header.Get(desktopHopHeader)
@@ -742,6 +746,7 @@ func TestDesktopRemoteFallbackNonDarwinNoFalseFallback(t *testing.T) {
 func TestDesktopRemoteFallbackInvalidatesPeerOnTransportError(t *testing.T) {
 	InvalidateRemoteDesktopFallbackCache()
 	t.Cleanup(InvalidateRemoteDesktopFallbackCache)
+	t.Setenv("PEBBLE_REMOTE_DESKTOP_TOKEN_FILE", filepath.Join(t.TempDir(), "local-session.token"))
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/info" {
