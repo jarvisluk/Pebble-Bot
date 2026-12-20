@@ -82,6 +82,62 @@ func TestHarnessSupportsCompactCapabilities(t *testing.T) {
 	tbFailNowIf(t, !IsCompactCommand("/compact") || !IsCompactCommand("  /COMPACT focus on tests  "), "expected IsCompactCommand to match /compact and /compact <args>")
 	tbFailNowIf(t, IsCompactCommand("/compaction") || IsCompactCommand("compact") || IsCompactCommand(""), "expected IsCompactCommand to reject non-/compact prompts")
 }
+
+func TestDefaultRegistry14HarnessCompactionParity(t *testing.T) {
+	t.Parallel()
+	reg := NewDefaultRegistry(&config.HubConfig{})
+	defer reg.Close()
+	all := reg.All()
+	wantCompact := map[string]bool{
+		"opencode":  true,
+		"codebuddy": false,
+		"qoder":     false,
+		"codex":     true,
+		"claude":    true,
+		"grok":      false,
+		"trae":      false,
+		"pi":        true,
+		"dsh":       false,
+		"agy":       true,
+		"copilot":   false,
+		"kimi":      false,
+		"qwen":      false,
+		"minimax":   false,
+	}
+	wantNativeAutoCompact := map[string]bool{
+		"codex": true,
+	}
+	if len(all) != len(wantCompact) {
+		t.Fatalf("NewDefaultRegistry returned %d harnesses, want %d", len(all), len(wantCompact))
+	}
+	seen := make(map[string]bool, len(all))
+	for _, h := range all {
+		kind := h.Kind()
+		seen[kind] = true
+		expCompact, ok := wantCompact[kind]
+		if !ok {
+			t.Fatalf("unexpected built-in harness %q in default registry", kind)
+		}
+		if got := SupportsCompact(h); got != expCompact {
+			t.Fatalf("SupportsCompact(%s) = %v, want %v", kind, got, expCompact)
+		}
+		if h.Label() == "" {
+			t.Fatalf("harness %q returned empty label", kind)
+		}
+		// Verify HandlesNativeAutoCompact contract is deterministic with explicit 200K/75% options.
+		if kind != "claude" {
+			opts := RunOptions{Bot: config.BotConfig{ID: "t-" + kind, Harness: kind}, ContextWindowTokens: 200000, AutoCompactThresholdPct: 75}
+			if got, exp := HandlesNativeAutoCompact(h, opts), wantNativeAutoCompact[kind]; got != exp {
+				t.Fatalf("HandlesNativeAutoCompact(%s) = %v, want %v", kind, got, exp)
+			}
+		}
+	}
+	for kind := range wantCompact {
+		if !seen[kind] {
+			t.Fatalf("missing built-in harness %q in default registry", kind)
+		}
+	}
+}
 func assertHasCommand(t *testing.T, cmds []SlashCommand, name string) {
 	t.Helper()
 	for _, c := range cmds {

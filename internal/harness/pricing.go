@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -488,6 +489,27 @@ func EstimateUsageCostUSD(model string, u Usage) float64 {
 		return 0
 	}
 	return cost
+}
+
+// CacheReadCostFactor returns the cache-read cost ratio relative to input tokens
+// (CacheReadPerMTok / InputPerMTok) for a known model, or (0, false) if unknown
+// or if CacheReadPerMTok is unset.
+func CacheReadCostFactor(model string) (float64, bool) {
+	p, ok := LookupModelPricing(model)
+	if !ok || p.InputPerMTok <= 0 || p.CacheReadPerMTok <= 0 {
+		return 0, false
+	}
+	return math.Round((p.CacheReadPerMTok/p.InputPerMTok)*1e6) / 1e6, true
+}
+
+// LongContextThresholdForModel returns the prompt token threshold where
+// long-context pricing starts (0 if the model has no long-context cliff).
+func LongContextThresholdForModel(model string) int {
+	p, ok := LookupModelPricing(model)
+	if !ok || p.LongContextThreshold <= 0 {
+		return 0
+	}
+	return p.LongContextThreshold
 }
 
 // EnsureUsageCost populates u.CostUSD from the built-in pricing table ONLY when

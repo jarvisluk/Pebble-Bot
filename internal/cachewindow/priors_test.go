@@ -28,7 +28,7 @@ func TestLookupPrior(t *testing.T) {
 		})
 	}
 	agyNeon := LookupPrior(NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""))
-	tbFailIf(t, agyNeon.ReadCostFactor != 0.25 || agyNeon.WriteCostFactor != 1.00 || agyNeon.Write1hCostFactor != 1.00 || !agyNeon.TelemetrySupported || !agyNeon.Known, "unexpected agy neon prior fields: %+v", agyNeon)
+	tbFailIf(t, agyNeon.ReadCostFactor != 0.05 || agyNeon.WriteCostFactor != 1.00 || agyNeon.Write1hCostFactor != 1.00 || !agyNeon.TelemetrySupported || !agyNeon.Known, "unexpected agy neon prior fields: %+v", agyNeon)
 }
 func TestResolveTTLPriorityChain(t *testing.T) {
 	codexTarget, claudeTarget, unknownTarget := NormalizeTarget("codex", "openai", "gpt-5.4", ""), NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""), NormalizeTarget("custom", "unknown", "m1", "")
@@ -166,7 +166,7 @@ func TestLookupPriorBedrockVertexMultiProviderAndAgyFixes(t *testing.T) {
 		NormalizeTarget("pi", "vertex", "publishers/google/models/gemini-2.5-flash", ""),
 	} {
 		p := LookupPrior(tgt)
-		tbFailIf(t, !p.Known || p.CacheMode != CacheModeImplicit || p.ReadCostFactor != 0.25 || p.TTLSec != DefaultShortPriorTTLSec, "expected google implicit prior for %+v, got %+v", tgt, p)
+		tbFailIf(t, !p.Known || p.CacheMode != CacheModeImplicit || p.ReadCostFactor != 0.10 || p.TTLSec != DefaultShortPriorTTLSec, "expected google implicit prior for %+v, got %+v", tgt, p)
 	}
 
 	// Multi-provider harnesses with empty/default provider + bare Claude model must stay implicit.
@@ -352,4 +352,32 @@ func TestPriors2026OpenAIGPT56AndGemini4Floors(t *testing.T) {
 
 	claudeOpus := LookupPrior(NormalizeTarget("claude", "anthropic", "claude-opus-4-6", ""))
 	tbFailIf(t, claudeOpus.MinCacheTokens != 4096 || claudeOpus.TTLAnchor != TTLAnchorRequestStart, "unexpected Claude Opus 4.6 prior: %+v", claudeOpus)
+}
+
+func TestPricingSSOTAndClaude5xModels(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		target     Target
+		wantRead   float64
+		wantMinTok int
+		wantCliff  int
+	}{
+		{name: "claude-fable-5.2", target: NormalizeTarget("claude", "anthropic", "claude-fable-5.2", ""), wantRead: 0.025, wantMinTok: 4096, wantCliff: 0},
+		{name: "claude-fable-5.1", target: NormalizeTarget("claude", "anthropic", "claude-fable-5.1", ""), wantRead: 0.025, wantMinTok: 4096, wantCliff: 0},
+		{name: "claude-mythos-5.2", target: NormalizeTarget("claude", "anthropic", "claude-mythos-5.2", ""), wantRead: 0.025, wantMinTok: 4096, wantCliff: 0},
+		{name: "claude-mythos-5.1", target: NormalizeTarget("claude", "anthropic", "claude-mythos-5.1", ""), wantRead: 0.025, wantMinTok: 4096, wantCliff: 0},
+		{name: "claude-opus-5.5", target: NormalizeTarget("claude", "anthropic", "claude-opus-5.5", ""), wantRead: 0.05, wantMinTok: 4096, wantCliff: 0},
+		{name: "claude-sonnet-5.5", target: NormalizeTarget("claude", "anthropic", "claude-sonnet-5.5", ""), wantRead: 0.05, wantMinTok: 2048, wantCliff: 0},
+		{name: "claude-haiku-5.5", target: NormalizeTarget("claude", "anthropic", "claude-haiku-5.5", ""), wantRead: 0.10, wantMinTok: 4096, wantCliff: 100000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := LookupPrior(tc.target)
+			tbFailIf(t, !p.Known || p.CacheMode != CacheModeExplicit, "expected known explicit prior for %+v, got %+v", tc.target, p)
+			tbFailIf(t, p.ReadCostFactor != tc.wantRead, "ReadCostFactor=%v, want %v", p.ReadCostFactor, tc.wantRead)
+			tbFailIf(t, p.MinCacheTokens != tc.wantMinTok, "MinCacheTokens=%d, want %d", p.MinCacheTokens, tc.wantMinTok)
+			tbFailIf(t, p.LongContextThreshold != tc.wantCliff, "LongContextThreshold=%d, want %d", p.LongContextThreshold, tc.wantCliff)
+		})
+	}
 }

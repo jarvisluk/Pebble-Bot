@@ -919,6 +919,7 @@ type SessionContextConfig struct {
 	AutoRotate              *bool           `json:"autoRotate,omitempty"`
 	HarnessAutoRotate       map[string]bool `json:"harnessAutoRotate,omitempty"`
 	ClearHarnessAutoRotate  bool            `json:"-"`
+	// Deprecated: preExpiryWarmCompact runtime timers were removed; kept for JSON config compatibility.
 	PreExpiryWarmCompact    *bool           `json:"preExpiryWarmCompact,omitempty"`
 	PreExpiryWarmHarnesses  []string        `json:"preExpiryWarmHarnesses,omitempty"`
 	RecentMessages          *int            `json:"recentMessages,omitempty"`
