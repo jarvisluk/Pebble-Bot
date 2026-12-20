@@ -2294,8 +2294,13 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
         }
     }
     private func emitWheel(dx: CGFloat, dy: CGFloat, anchorScreenPt: CGPoint?) {
-        guard !readOnly else { return }; let delta = DesktopTwoFingerGesture.wheelDelta(panDx: dx, panDy: dy); guard abs(delta.dx) > 0.5 || abs(delta.dy) > 0.5 else { return }
-        var body: [String: Any] = ["kind": "wheel", "dx": delta.dx, "dy": delta.dy]; let anchorMapped: DesktopMappedPoint?
+        guard !readOnly else { return }
+        let delta = DesktopTwoFingerGesture.wheelDelta(panDx: dx, panDy: dy)
+        let dxInt = Int(delta.dx.rounded())
+        let dyInt = Int(delta.dy.rounded())
+        guard dxInt != 0 || dyInt != 0 else { return }
+        var body: [String: Any] = ["kind": "wheel", "dx": dxInt, "dy": dyInt]
+        let anchorMapped: DesktopMappedPoint?
         if pointerMode == .trackpad { anchorMapped = mappedCursorPoint() } else if let anchorScreenPt { anchorMapped = mappedPoint(screenPoint: anchorScreenPt, clamp: true) } else { anchorMapped = nil }; if let pt = anchorMapped { body["nx"] = pt.nx; body["ny"] = pt.ny; body["x"] = pt.x; body["y"] = pt.y }; onInput?(body)
     }
     private func queueWheel(dx: CGFloat, dy: CGFloat, anchorScreenPt: CGPoint?, now: TimeInterval) {

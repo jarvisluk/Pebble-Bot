@@ -73,6 +73,25 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertEqual(delta.dy, -27.0, accuracy: 0.01)
     }
 
+    func testWheelScrollEncodingAcceptsIntAndRoundedDoubleDeltas() {
+        let intScroll = DesktopHIDPriorityDispatcher.serializeFastJSON([
+            "type": "scroll", "nx": 0.5, "ny": 0.5, "dx": 18, "dy": -27
+        ])
+        XCTAssertEqual(intScroll, #"{"type":"scroll","nx":0.5,"ny":0.5,"dx":18,"dy":-27}"#)
+
+        let doubleScroll = DesktopHIDPriorityDispatcher.serializeFastJSON([
+            "type": "scroll", "nx": 0.5, "ny": 0.5, "dx": 18.4, "dy": -27.6
+        ])
+        XCTAssertEqual(doubleScroll, #"{"type":"scroll","nx":0.5,"ny":0.5,"dx":18,"dy":-28}"#)
+
+        let normalized = DesktopControlEventNormalizer.normalizeV2Event([
+            "kind": "scroll", "nx": 0.5, "ny": 0.5, "dx": 18, "dy": -27
+        ])
+        XCTAssertEqual(normalized["kind"] as? String, "wheel")
+        XCTAssertEqual(normalized["dx"] as? Int, 18)
+        XCTAssertEqual(normalized["dy"] as? Int, -27)
+    }
+
     func testViewportActualSizeAndZoomRoundTrip() {
         let box = CGSize(width: 800, height: 600)
         let img = CGSize(width: 1920, height: 1080)

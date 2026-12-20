@@ -554,8 +554,8 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
             return DesktopFastControlEncoder.doubleClick(x: x, y: y, button: button, seq: seq)
         case "scroll":
             guard obj.count == 5 + seqBonus,
-                  let dx = obj["dx"] as? Int,
-                  let dy = obj["dy"] as? Int else { return nil }
+                  let dxRaw = obj["dx"], let dx = Self.coerceScrollInt(dxRaw),
+                  let dyRaw = obj["dy"], let dy = Self.coerceScrollInt(dyRaw) else { return nil }
             if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
                 return DesktopFastControlEncoder.scroll(nx: nx, ny: ny, dx: dx, dy: dy, seq: seq)
             }
@@ -597,6 +597,23 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         default:
             return nil
         }
+    }
+
+    private static func coerceScrollInt(_ value: Any) -> Int? {
+        if let i = value as? Int { return i }
+        if let i32 = value as? Int32 { return Int(i32) }
+        if let i64 = value as? Int64, let i = Int(exactly: i64) { return i }
+        if let d = value as? Double {
+            guard d.isFinite, d >= Double(Int.min), d <= Double(Int.max) else { return nil }
+            return Int(d.rounded())
+        }
+        if let f = value as? Float {
+            guard f.isFinite else { return nil }
+            let d = Double(f)
+            guard d >= Double(Int.min), d <= Double(Int.max) else { return nil }
+            return Int(d.rounded())
+        }
+        return nil
     }
 
     private func dequeueNextSerialized() -> String? {
