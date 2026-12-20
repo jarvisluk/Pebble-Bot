@@ -2,7 +2,7 @@
  * DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-web-desktop.sh to update. */
 
 /* Pebble Native Connection Health Dock (A + C + Soft-Jade Pebble)
- * Warm obsidian surfaces (#1f1d1b / #232323), soft sage/amber/coral tokens, zero neon glow. */
+ * Uses canonical tokens.css variables exclusively (zero hardcoded hex or px font sizes). */
 
 .phd-dock-zone {
   position: absolute;
@@ -44,8 +44,8 @@
   background: transparent;
   cursor: pointer;
   touch-action: manipulation;
-  transition: opacity var(--dur-fast, 140ms) var(--ease-out, ease-out),
-    transform var(--dur-fast, 140ms) var(--ease-out, ease-out);
+  transition: opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .phd-side-left .phd-edge-anchor {
@@ -54,7 +54,7 @@
 }
 
 .phd-edge-anchor:focus-visible {
-  outline: 2px solid var(--stage-text, #f3f1ee);
+  outline: 2px solid var(--stage-text);
   outline-offset: 2px;
   border-radius: 8px;
 }
@@ -67,7 +67,7 @@
   align-items: center;
   justify-content: flex-start;
   opacity: 0.64;
-  transition: opacity var(--dur-fast, 140ms) var(--ease-out, ease-out);
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
 .phd-side-left .phd-peek-wrap {
@@ -101,19 +101,19 @@
 .phd-sig-bar {
   width: 3px;
   border-radius: 999px;
-  background: rgba(243, 241, 238, 0.22);
-  transition: background var(--dur-panel, 220ms) var(--ease-out, ease-out);
+  background: color-mix(in srgb, var(--stage-text) 22%, transparent);
+  transition: background var(--dur-panel) var(--ease-out);
 }
 
 .phd-sig-bar.b3 { height: 7px; }
 .phd-sig-bar.b2 { height: 9px; }
 .phd-sig-bar.b1 { height: 11px; }
 
-.phd-sig-bars.st-healthy .phd-sig-bar.on { background: rgba(122, 170, 152, 0.68); }
-.phd-sig-bars.st-healthy.brand-prd .phd-sig-bar.on { background: rgba(90, 142, 200, 0.72); }
-.phd-sig-bars.st-jitter .phd-sig-bar.on { background: rgba(224, 162, 58, 0.86); }
-.phd-sig-bars.st-lag .phd-sig-bar.on { background: rgba(196, 96, 94, 0.92); }
-.phd-sig-bars.st-reconnecting .phd-sig-bar { background: rgba(243, 241, 238, 0.16); }
+.phd-sig-bars.st-healthy .phd-sig-bar.on { background: color-mix(in srgb, var(--quota-ok, var(--stage-ok)) 74%, transparent); }
+.phd-sig-bars.st-healthy.brand-prd .phd-sig-bar.on { background: color-mix(in srgb, var(--stage-connect) 78%, transparent); }
+.phd-sig-bars.st-jitter .phd-sig-bar.on { background: color-mix(in srgb, var(--quota-warn, var(--busy)) 88%, transparent); }
+.phd-sig-bars.st-lag .phd-sig-bar.on { background: color-mix(in srgb, var(--quota-low, var(--danger)) 92%, transparent); }
+.phd-sig-bars.st-reconnecting .phd-sig-bar { background: color-mix(in srgb, var(--stage-text) 16%, transparent); }
 
 /* Quiet Hover Pill */
 .phd-hover-pill {
@@ -123,17 +123,17 @@
   gap: 8px;
   height: 38px;
   padding: 0 10px 0 9px;
-  background: color-mix(in srgb, var(--stage-pill, #1f1d1b) 92%, transparent);
+  background: color-mix(in srgb, var(--stage-pill) 92%, transparent);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
   opacity: 0;
   pointer-events: none;
   white-space: nowrap;
-  transition: opacity var(--dur-fast, 140ms) var(--ease-out, ease-out),
-    transform var(--dur-panel, 220ms) var(--ease-out, ease-out);
+  transition: opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-panel) var(--ease-out);
 }
 
 .phd-side-right .phd-hover-pill {
@@ -174,12 +174,12 @@
   gap: 8px;
   height: 40px;
   padding: 0 8px 0 10px;
-  background: color-mix(in srgb, var(--stage-pill, #1f1d1b) 94%, transparent);
+  background: color-mix(in srgb, var(--stage-pill) 94%, transparent);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
   white-space: nowrap;
 }
 
@@ -239,7 +239,7 @@
 .phd-sig-inline i {
   width: 2.5px;
   border-radius: 999px;
-  background: rgba(243, 241, 238, 0.22);
+  background: color-mix(in srgb, var(--stage-text) 22%, transparent);
   display: block;
 }
 
@@ -247,24 +247,24 @@
 .phd-sig-inline i:nth-child(2) { height: 7px; }
 .phd-sig-inline i:nth-child(3) { height: 10px; }
 
-.phd-sig-inline.st-healthy i.on { background: var(--quota-ok, #7aaa98); }
-.phd-sig-inline.st-healthy.brand-prd i.on { background: var(--stage-connect, #5A8EC8); }
-.phd-sig-inline.st-jitter i.on { background: var(--quota-warn, #e0a23a); }
-.phd-sig-inline.st-lag i.on { background: var(--quota-low, #c4605e); }
+.phd-sig-inline.st-healthy i.on { background: var(--quota-ok, var(--stage-ok)); }
+.phd-sig-inline.st-healthy.brand-prd i.on { background: var(--stage-connect); }
+.phd-sig-inline.st-jitter i.on { background: var(--quota-warn, var(--busy)); }
+.phd-sig-inline.st-lag i.on { background: var(--quota-low, var(--danger)); }
 
 .phd-pill-metrics {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 
-.phd-pill-metrics .sep { color: var(--stage-mute, #a6a09a); opacity: 0.6; }
-.phd-pill-metrics .mute { color: var(--stage-mute, #a6a09a); }
-.phd-pill-metrics .is-warn { color: var(--quota-warn, #e0a23a); font-weight: 600; }
-.phd-pill-metrics .is-low { color: var(--quota-low, #c4605e); font-weight: 600; }
+.phd-pill-metrics .sep { color: var(--stage-mute); opacity: 0.6; }
+.phd-pill-metrics .mute { color: var(--stage-mute); }
+.phd-pill-metrics .is-warn { color: var(--quota-warn, var(--busy)); font-weight: 600; }
+.phd-pill-metrics .is-low { color: var(--quota-low, var(--danger)); font-weight: 600; }
 
 .phd-pill-act {
   height: 24px;
@@ -272,8 +272,8 @@
   border-radius: 999px;
   border: 0;
   background: rgba(255, 255, 255, 0.1);
-  color: var(--stage-text, #f3f1ee);
-  font-size: 11px;
+  color: var(--stage-text);
+  font-size: var(--fs-xs);
   font-weight: 600;
   cursor: pointer;
 }
@@ -291,13 +291,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--stage-mute, #a6a09a);
+  color: var(--stage-mute);
   cursor: pointer;
 }
 
 .phd-pill-dismiss:hover {
   background: rgba(255, 255, 255, 0.12);
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
 }
 
 /* Quick Connection Diagnostics Popover */
@@ -310,12 +310,12 @@
   max-width: calc(100% - 24px);
   padding: 14px;
   border-radius: 18px;
-  background: color-mix(in srgb, var(--stage-pill, #1f1d1b) 94%, transparent);
+  background: color-mix(in srgb, var(--stage-pill) 94%, transparent);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.44);
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -352,14 +352,14 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
 }
 
 .phd-diag-sub {
-  font-size: 11px;
-  color: var(--stage-mute, #a6a09a);
+  font-size: var(--fs-xs);
+  color: var(--stage-mute);
   margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
@@ -374,7 +374,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--stage-mute, #a6a09a);
+  color: var(--stage-mute);
   background: rgba(255, 255, 255, 0.06);
   flex: none;
   cursor: pointer;
@@ -382,7 +382,7 @@
 
 .phd-diag-close:hover {
   background: rgba(255, 255, 255, 0.14);
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
 }
 
 .phd-diag-metrics {
@@ -399,22 +399,22 @@
 }
 
 .phd-diag-mk {
-  font-size: 10px;
-  color: var(--stage-mute, #a6a09a);
+  font-size: var(--fs-xs);
+  color: var(--stage-mute);
 }
 
 .phd-diag-mv {
-  font-family: var(--mono, ui-monospace, monospace);
-  font-size: 13px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
   font-weight: 600;
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.phd-diag-mv.is-ok { color: var(--quota-ok, #7aaa98); }
-.phd-diag-mv.is-warn { color: var(--quota-warn, #e0a23a); }
-.phd-diag-mv.is-low { color: var(--quota-low, #c4605e); }
+.phd-diag-mv.is-ok { color: var(--quota-ok, var(--stage-ok)); }
+.phd-diag-mv.is-warn { color: var(--quota-warn, var(--busy)); }
+.phd-diag-mv.is-low { color: var(--quota-low, var(--danger)); }
 
 .phd-spark-box {
   background: rgba(255, 255, 255, 0.04);
@@ -430,8 +430,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 10px;
-  color: var(--stage-mute, #a6a09a);
+  font-size: var(--fs-xs);
+  color: var(--stage-mute);
   font-variant-numeric: tabular-nums;
 }
 
@@ -442,9 +442,9 @@
 }
 
 .phd-diag-cause {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
-  color: var(--stage-mute, #a6a09a);
+  color: var(--stage-mute);
 }
 
 .phd-diag-actions {
@@ -460,8 +460,8 @@
   border-radius: 10px;
   border: 0;
   background: rgba(255, 255, 255, 0.08);
-  color: var(--stage-text, #f3f1ee);
-  font-size: 11.5px;
+  color: var(--stage-text);
+  font-size: var(--fs-xs);
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -472,8 +472,8 @@
 }
 
 .phd-diag-btn.is-primary {
-  background: var(--stage-text, #f3f1ee);
-  color: var(--stage-dark-ink, #111110);
+  background: var(--stage-text);
+  color: var(--stage-dark-ink);
 }
 
 .phd-diag-btn.is-primary:hover {
@@ -488,9 +488,9 @@
   border-radius: 10px;
   border: 0;
   background: rgba(255, 255, 255, 0.04);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: 500;
-  color: var(--stage-text, #f3f1ee);
+  color: var(--stage-text);
   cursor: pointer;
 }
 
@@ -499,8 +499,8 @@
 }
 
 .phd-diag-foot-link span:last-child {
-  color: var(--stage-mute, #a6a09a);
-  font-size: 11px;
+  color: var(--stage-mute);
+  font-size: var(--fs-xs);
 }
 
 .phd-wait-dot {
