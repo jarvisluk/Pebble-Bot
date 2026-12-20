@@ -39,6 +39,7 @@ func (c *capturePromptHarness) RunTurn(_ context.Context, opts harness.RunOption
 	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: sid, Text: "ack"}, nil
 }
 func TestProjectTargetValidationAndSlashProjectCommand(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in, want string
 	}{{"", ""}, {"pebble", "pebble"}, {"pebble@macbook", "pebble@macbook"}, {"pebble@LOCAL", "pebble@local"}} {
@@ -74,6 +75,7 @@ func TestProjectTargetValidationAndSlashProjectCommand(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(h.HandleInput(context.Background(), "ops", "/project nope", SendOptions{})) == nil, "expected error for unknown project")
 }
 func TestMainBotProjectContextAutoInjectionPromptCacheSafe(t *testing.T) {
+	t.Parallel()
 	tmp, capH := t.TempDir(), &capturePromptHarness{kind: "fake"}
 	h, _ := newTaskTestHub(t, capH, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"} })
 	repo := filepath.Join(tmp, "app")
@@ -100,6 +102,7 @@ func TestMainBotProjectContextAutoInjectionPromptCacheSafe(t *testing.T) {
 	tbLazyF(t, strings.Contains(prompts[4], "[Project Context]") || strings.Contains(prompts[4], "[Focused Project"), "turn 5 should be plain prompt:\n%s", func() []any { return []any{prompts[4]} })
 }
 func TestGetProjectContextOfflineMirrorFallback(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	h, _ := newTaskTestHub(t, &capturePromptHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"} })
 	repo := filepath.Join(tmp, "remote-only-src")
@@ -112,6 +115,7 @@ func TestGetProjectContextOfflineMirrorFallback(t *testing.T) {
 	tbLazyF(t, len(pctx.Instructions) == 0 || !strings.Contains(pctx.Instructions[0].Content, "Mirror fallback rule."), "missing mirror instructions: %+v", func() []any { return []any{pctx.Instructions} })
 }
 func TestSpawnTaskAndRemoteRippleInheritProjectTarget(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	remoteRepo := filepath.Join(tmp, "mac-repo")
 	initHubTestRepo(t, remoteRepo, "AGENTS.md", "# Mac Project\nRun go test ./...\n")
@@ -161,6 +165,7 @@ func TestSpawnTaskAndRemoteRippleInheritProjectTarget(t *testing.T) {
 	_, _ = h.UpdateRipple(context.Background(), r.ID, RippleUpdateRequest{Status: strPtr(state.RippleStatusCancelled), ForceCleanupWorktrees: true})
 }
 func TestLocalExternalWorkdirTaskInjectsBotAndProjectContext(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	extRepo := filepath.Join(tmp, "ext-project")
 	initHubTestRepo(t, extRepo, "AGENTS.md", "# External Project Rules\nProject rule alpha.\n")
@@ -213,6 +218,7 @@ func TestLocalExternalWorkdirTaskInjectsBotAndProjectContext(t *testing.T) {
 	tbFailIf(t, len(afterEntries) != len(beforeEntries), "external project directory was modified: before=%d after=%d", len(beforeEntries), len(afterEntries))
 }
 func TestSessionAndPersistentProjectFocusLifecycle(t *testing.T) {
+	t.Parallel()
 	tmp, capH := t.TempDir(), &capturePromptHarness{kind: "fake"}
 	h, store := newTaskTestHub(t, capH, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"} })
 	repoA, repoB := filepath.Join(tmp, "proj-a"), filepath.Join(tmp, "proj-b")
@@ -256,6 +262,7 @@ func TestSessionAndPersistentProjectFocusLifecycle(t *testing.T) {
 }
 
 func TestGetProjectContextIncludesMeshDivergenceNotice(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	h, _ := newTaskTestHub(t, &capturePromptHarness{kind: "fake"}, func(cfg *config.HubConfig) {
 		cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"}

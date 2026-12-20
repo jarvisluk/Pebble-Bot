@@ -86,6 +86,7 @@ func BenchmarkR7MirrorRefsDigest10Projects(b *testing.B) {
 }
 
 func TestR7MirrorRefsDigestCacheInvalidation(t *testing.T) {
+	t.Parallel()
 	mirrorsDir := t.TempDir()
 	setupR7BareMirror(t, mirrorsDir, "proj-cache", 50, 5)
 	mgr := NewMirrorManager(mirrorsDir)

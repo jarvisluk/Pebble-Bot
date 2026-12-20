@@ -107,6 +107,7 @@ func makeR17ContextFixture(tb testing.TB) (*fsContextSource, string) {
 }
 
 func TestR17FSContextSourceFastPathParityAndSymlinkSafety(t *testing.T) {
+	t.Parallel()
 	src, _ := makeR17ContextFixture(t)
 	ctx := context.Background()
 

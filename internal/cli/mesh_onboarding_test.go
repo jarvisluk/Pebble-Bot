@@ -8,6 +8,7 @@ import (
 )
 
 func TestCLIInitCreatesMeshIdentityAndConfig(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	if code := runInitMain(context.Background(), []string{"--dir", dir, "--name", "Test Box", "--tier", "primary", "--json"}, dir, &stdout, &stderr); code != 0 {

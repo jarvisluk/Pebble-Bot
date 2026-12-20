@@ -20,6 +20,7 @@ import (
 )
 
 func TestUnknownSubcommandAndHelpDoNotMutateCWD(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name             string
 		args             []string
@@ -48,6 +49,7 @@ func TestUnknownSubcommandAndHelpDoNotMutateCWD(t *testing.T) {
 	}
 }
 func TestConnectProxyEnforcesLoopbackHost(t *testing.T) {
+	t.Parallel()
 	var upstreamHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)

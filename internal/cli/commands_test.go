@@ -437,6 +437,7 @@ func TestCLITaskCommands(t *testing.T) {
 	}
 }
 func TestCLISessionSearchCacheAndSettingsSessionContext(t *testing.T) {
+	t.Parallel()
 	var gotProbe, gotCancel, gotDelete, gotSettings map[string]any
 	var gotHistURL, gotStatsURL string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -627,6 +628,7 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 	}
 }
 func TestParseMCPServerOptionsDefaultsAndFlags(t *testing.T) {
+	t.Parallel()
 	opts, err := parseMCPServerOptions(nil, "/tmp/ws", nil)
 	tbFailIf(t, err != nil, "parseMCPServerOptions(nil) failed: %v", err)
 	tbFailIf(t, opts.HubURL != "" || opts.SelfBotID != "" || opts.ConfigPath != "" || opts.Token != "" || opts.Toolset != "" || opts.Cwd != "/tmp/ws", "expected empty flag defaults and preserved cwd, got %+v", opts)

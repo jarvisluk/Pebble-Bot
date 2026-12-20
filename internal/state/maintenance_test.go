@@ -11,6 +11,7 @@ import (
 )
 
 func TestHistoryIndexInPlaceUpdateNoRebuild(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -162,6 +163,7 @@ func TestHistoryIndexInPlaceUpdateNoRebuild(t *testing.T) {
 }
 
 func TestHistoryIndexConcurrentUpdatesAndSearch(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -211,6 +213,7 @@ func TestHistoryIndexConcurrentUpdatesAndSearch(t *testing.T) {
 }
 
 func TestStorageMaintenancePruningAndPreservation(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "hub.db")
 	st, err := NewStore(dbPath)
 	if err != nil {
@@ -360,6 +363,7 @@ func TestStorageMaintenancePruningAndPreservation(t *testing.T) {
 }
 
 func TestStorageMaintenanceStartLoopIdempotentAndSafe(t *testing.T) {
+	t.Parallel()
 	// 1. Safe on :memory: store.
 	memStore, err := NewStore(":memory:")
 	if err != nil {

@@ -3,7 +3,6 @@ package nativecheck
 import (
 	"fmt"
 	"github.com/jarvisluk/pebble-kit/checkkit"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -483,7 +482,7 @@ func TestAppleNoRawSmallOrMiniControlSize(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -499,7 +498,7 @@ func TestAppleNoHandDrawnPrimaryButtonStyle(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -515,7 +514,7 @@ func TestAppleNoUnconditionalMediumDetents(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -531,7 +530,7 @@ func TestAppleProminentButtonContrast(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -547,7 +546,7 @@ func TestAppleNoTinyFixedInteractiveFrames(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -563,7 +562,7 @@ func TestAppleNoBorderedLabelHubTouchTarget(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -579,7 +578,7 @@ func TestAppleNoNestedSelectionListRowStyle(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -595,7 +594,7 @@ func TestAppleNoHardcodedPaletteHex(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -611,7 +610,7 @@ func TestAndroidNoShrunkenIconButtons(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/android/app/src/main/java/ai/pebble/android/ui", ".kt") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -663,7 +662,7 @@ func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/PebbleLiveActivity", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -672,7 +671,7 @@ func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
 		all = append(all, checkLiveActivityNoElapsedTimer(filepath.ToSlash(rel), string(raw))...)
 	}
 	notifPath := filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/notify/NotificationHelper.kt")
-	if raw, err := os.ReadFile(notifPath); err == nil {
+	if raw, err := readFileCached(notifPath); err == nil {
 		all = append(all, checkAndroidNoChronometer("apps/android/app/src/main/java/ai/pebble/android/notify/NotificationHelper.kt", string(raw))...)
 	}
 	if len(all) > 0 {
@@ -682,7 +681,7 @@ func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
 func TestApplePaletteWCAGContrast(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Theme.swift"))
+	raw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/Theme.swift"))
 	if err != nil {
 		t.Fatalf("read Theme.swift: %v", err)
 	}
@@ -808,7 +807,7 @@ func TestAppleInsetGroupedListNoDoubleMinHeight(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -822,11 +821,11 @@ func TestAppleInsetGroupedListNoDoubleMinHeight(t *testing.T) {
 func TestAndroidTypographyMatchesMaterial3Scale(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt"))
+	raw, err := readFileCached(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt"))
 	if err != nil {
 		t.Fatalf("read Theme.kt: %v", err)
 	}
-	coreRaw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleThemeCore.kt"))
+	coreRaw, err := readFileCached(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleThemeCore.kt"))
 	if err != nil {
 		t.Fatalf("read PebbleThemeCore.kt: %v", err)
 	}
@@ -842,7 +841,7 @@ func TestAppleNoNestedSettingsNavigationDestination(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	for _, rel := range []string{"apps/apple/Pebble/BotListView.swift", "apps/apple/Pebble/Settings/SettingsSidebarView.swift"} {
-		raw, err := os.ReadFile(filepath.Join(root, rel))
+		raw, err := readFileCached(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}

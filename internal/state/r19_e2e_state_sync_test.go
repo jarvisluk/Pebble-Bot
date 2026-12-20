@@ -202,6 +202,7 @@ func percentileDuration(sorted []time.Duration, pct float64) time.Duration {
 }
 
 func TestR19_ImportSyncDelta_AtomicityAndSemantics(t *testing.T) {
+	t.Parallel()
 	baseTS := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
 
 	stUnified, err := NewStore(filepath.Join(t.TempDir(), "unified.db"))
@@ -457,6 +458,7 @@ func TestR19_SyncFilesCache_CoherencyAndNoOpFiltering(t *testing.T) {
 }
 
 func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping heavy 15k-row WAL latency comparison benchmark in -short mode")
 	}

@@ -283,6 +283,7 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 	tbFailIf(t, strings.Contains(string(diskBytes), "PREEXISTING_UPSTREAM_VAR"), "expected ${PREEXISTING_UPSTREAM_VAR} cleared on disk too, still found in bots.json:\n%s", string(diskBytes))
 }
 func TestHTTPProjectsAllowedProjectsEnforcement(t *testing.T) {
+	t.Parallel()
 	h, _, ts, tmp := newProjectTestHTTPServer(t)
 	alphaRepo := filepath.Join(tmp, "proj-alpha")
 	initChannelRepo(t, alphaRepo, "alpha.txt", "alpha v1\n")
@@ -369,6 +370,7 @@ func TestHTTPProjectsAllowedProjectsEnforcement(t *testing.T) {
 	}
 }
 func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
+	t.Parallel()
 	h, _, ts, tmp := newProjectTestHTTPServer(t)
 	repoAlpha := filepath.Join(tmp, "repo-alpha")
 	initChannelRepo(t, repoAlpha, "README.md", "alpha\n")
@@ -475,6 +477,7 @@ func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
 	tbFailIf(t, r.StatusCode != http.StatusForbidden, "expected 403 for sub-bot mutating project-focus, got %d (%s)", r.StatusCode, string(b))
 }
 func TestNeedsLocalGitProxyCoversMeshAndTailcat(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		peerURL, base string
 		want          bool

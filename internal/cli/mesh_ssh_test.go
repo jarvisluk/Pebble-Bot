@@ -16,6 +16,7 @@ import (
 )
 
 func TestMeshAndSSHHelpDoNotMutateCWD(t *testing.T) {
+	t.Parallel()
 	cases := [][]string{{"mesh", "--help"}, {"mesh", "help"}, {"ssh", "--help"}}
 	for _, args := range cases {
 		cwd := t.TempDir()
@@ -28,6 +29,7 @@ func TestMeshAndSSHHelpDoNotMutateCWD(t *testing.T) {
 	}
 }
 func TestMeshIDListenPingAndSSHSubcommands(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	serverDir := t.TempDir()

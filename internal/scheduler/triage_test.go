@@ -9,6 +9,7 @@ import (
 )
 
 func TestRoutineTriageCooldownAndDailyCap(t *testing.T) {
+	t.Parallel()
 	s, base := New(nil), time.Date(2026, 12, 14, 9, 0, 0, 0, time.Local)
 	// 1st failure allowed.
 	if !s.allowRoutineTriage("pebble/morning", "timed out after 600s", base) {
@@ -32,6 +33,7 @@ func TestRoutineTriageCooldownAndDailyCap(t *testing.T) {
 	}
 }
 func TestBuildRoutineTriagePromptModes(t *testing.T) {
+	t.Parallel()
 	sched, run := config.ScheduleConfig{ID: "morning", Name: "Morning Check"}, state.RoutineRun{ID: "tsk_123", Error: "timed out after 600s"}
 	triagePrompt := buildRoutineTriagePrompt(sched, run, config.RoutineOnErrorTriage)
 	if !strings.Contains(triagePrompt, `task_read(taskId="tsk_123")`) {

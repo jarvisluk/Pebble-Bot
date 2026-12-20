@@ -276,6 +276,7 @@ func (b *blockingTestHarness) RunTurn(ctx context.Context, opts harness.RunOptio
 	}
 }
 func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	store, bh, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), &blockingTestHarness{kind: "opencode", started: make(chan struct{}, 2), release: make(chan struct{}, 2), done: make(chan error, 2)}, harness.NewRegistry()
 	reg.Register(bh)

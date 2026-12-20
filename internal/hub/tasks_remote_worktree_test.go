@@ -48,6 +48,7 @@ func waitForHubCondition(t *testing.T, timeout time.Duration, fn func() bool, de
 	t.Fatalf("timed out waiting for %s", desc)
 }
 func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
+	t.Parallel()
 	mainWakeCh := make(chan string, 4)
 	localHarness := &taskTestHarness{
 		kind: "remotefake",
@@ -223,6 +224,7 @@ drainSSE:
 	tbFailIf(t, err != nil || cancelled.Status != state.TaskStatusCancelled, "CancelTask remote failed: %+v err=%v", cancelled, err)
 }
 func TestRemoteBotTaskOfflineSettlementAndReconnect(t *testing.T) {
+	t.Parallel()
 	wakeCh := make(chan string, 4)
 	localHarness := &taskTestHarness{
 		kind: "offlinefake",

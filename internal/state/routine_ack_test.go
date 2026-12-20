@@ -7,6 +7,7 @@ import (
 )
 
 func TestRoutineErrorAckWatermarkAndAutoRearm(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -47,6 +48,7 @@ func TestRoutineErrorAckWatermarkAndAutoRearm(t *testing.T) {
 	tbGotEq(t, st.CountRoutineErrors("pebble", []string{"morning-inspection", "disk-watch"}, []string{"disk-watch"}), 2, "after newer watch failure CountRoutineErrors = %d, want 2")
 }
 func TestRoutineErrorAckSyncLWW(t *testing.T) {
+	t.Parallel()
 	s1, err := NewStore(filepath.Join(t.TempDir(), "s1.db"))
 	if err != nil {
 		t.Fatalf("NewStore s1: %v", err)

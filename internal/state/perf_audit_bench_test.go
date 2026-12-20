@@ -320,6 +320,7 @@ func BenchmarkAuditGetBotScopedToken(b *testing.B) {
 }
 
 func TestAuditCacheInvalidationAndCloneSafety(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatal(err)

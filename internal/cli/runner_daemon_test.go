@@ -13,6 +13,7 @@ import (
 )
 
 func TestRunnerDaemonSubprocessSpawnAndUpgradeDrain(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping subprocess build test in short mode")
 	}

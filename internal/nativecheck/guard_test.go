@@ -8,34 +8,82 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
+var (
+	repoRootOnce sync.Once
+	repoRootVal  string
+	repoRootErr  error
+	walkCache    sync.Map
+	fileCache    sync.Map
+	stripCache   sync.Map
+)
+
+type cachedWalk struct {
+	files []string
+	err   error
+}
+
+type cachedFile struct {
+	data []byte
+	err  error
+}
+
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	root, err := checkkit.FindRepoRoot(".")
-	if err != nil {
-		t.Fatal(err)
+	repoRootOnce.Do(func() {
+		repoRootVal, repoRootErr = checkkit.FindRepoRoot(".")
+	})
+	if repoRootErr != nil {
+		t.Fatal(repoRootErr)
 	}
-	return root
+	return repoRootVal
 }
+
+func readFileCached(path string) ([]byte, error) {
+	if v, ok := fileCache.Load(path); ok {
+		cf := v.(cachedFile)
+		return cf.data, cf.err
+	}
+	data, err := os.ReadFile(path)
+	fileCache.Store(path, cachedFile{data: data, err: err})
+	return data, err
+}
+
 func stripCommentsLineByLine(src string) []string {
+	if v, ok := stripCache.Load(src); ok {
+		return v.([]string)
+	}
 	lines := strings.Split(src, "\n")
 	for i, line := range lines {
 		if strings.Contains(line, "nativecheck:allow") {
 			lines[i] = ""
 		}
 	}
-	return strings.Split(checkkit.StripCommentsLineByLine(strings.Join(lines, "\n")), "\n")
+	out := strings.Split(checkkit.StripCommentsLineByLine(strings.Join(lines, "\n")), "\n")
+	stripCache.Store(src, out)
+	return out
 }
+
 func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 	t.Helper()
+	key := root + "\x00" + relDir + "\x00" + ext
+	if v, ok := walkCache.Load(key); ok {
+		cw := v.(cachedWalk)
+		if cw.err != nil {
+			t.Fatalf("walk %s: %v", relDir, cw.err)
+		}
+		return cw.files
+	}
 	absDir := filepath.Join(root, relDir)
 	if _, err := os.Stat(absDir); os.IsNotExist(err) {
+		walkCache.Store(key, cachedWalk{})
 		return nil
 	}
 	var files []string
-	if err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -50,7 +98,9 @@ func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 		}
 		files = append(files, path)
 		return nil
-	}); err != nil {
+	})
+	walkCache.Store(key, cachedWalk{files: files, err: err})
+	if err != nil {
 		t.Fatalf("walk %s: %v", relDir, err)
 	}
 	return files
@@ -293,7 +343,7 @@ func TestAppleBusinessViewsNoUIPlatformBranching(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +363,7 @@ func TestAppleNoSidebarListStyle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,7 +383,7 @@ func TestAppleSheetAndToolbarPrimitives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +402,7 @@ func TestNativeNoHardcodedFontSizes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +417,7 @@ func TestNativeNoHardcodedFontSizes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -403,7 +453,7 @@ func TestAppleNoGlobalRepeatForeverAnimation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatal(err)
 		}

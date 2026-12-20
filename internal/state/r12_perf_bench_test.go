@@ -199,6 +199,7 @@ func BenchmarkR12_IsSafeMediaBlobID(b *testing.B) {
 }
 
 func TestR12_IndexQueryPlans(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "r12_idx.db"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -275,6 +276,7 @@ func containsSubstr(s, sub string) bool {
 }
 
 func TestR12_IsSafeMediaBlobID_Cases(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		id   string
 		want bool
@@ -301,6 +303,7 @@ func TestR12_IsSafeMediaBlobID_Cases(t *testing.T) {
 }
 
 func TestR12_ClaimPendingDeliveries_OrderAndAtomicity(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "r12_claim.db"))
 	if err != nil {
 		t.Fatal(err)

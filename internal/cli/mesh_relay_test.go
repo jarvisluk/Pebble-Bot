@@ -14,6 +14,7 @@ import (
 )
 
 func TestMeshRelayCLIAndPingOverUDPAndWSS(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	relayCtx, relayCancel := context.WithCancel(ctx)

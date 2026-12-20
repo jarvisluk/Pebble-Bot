@@ -66,6 +66,7 @@ func BenchmarkR7ComputeNextCron(b *testing.B) {
 }
 
 func TestR7DailyAtAndSlotKeyEdgeCases(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		v    string
 		want bool

@@ -18,6 +18,7 @@ func findRepoRoot(t *testing.T) string {
 	return root
 }
 func TestDocsAndToolSurfaceConsistency(t *testing.T) {
+	t.Parallel()
 	root := findRepoRoot(t)
 	readmeENBytes, readmeZHBytes := tbVal(os.ReadFile(filepath.Join(root, "README.md")))(t, "read README.md: %v"), tbVal(os.ReadFile(filepath.Join(root, "README.zh-CN.md")))(t, "read README.zh-CN.md: %v")
 	docs, coreTools := map[string]string{"PEBBLE.md": config.PlatformInstructionsText(), "SKILL.md": config.PebbleSetupSkillText(), "README.md": string(readmeENBytes), "README.zh-CN": string(readmeZHBytes)}, mcp.CoreToolNames()

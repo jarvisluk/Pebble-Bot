@@ -12,6 +12,7 @@ import (
 )
 
 func TestHTTPProjectMirrorDigestsETagAndInvalidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	hubA, _, srvA, repos := setupPeerMirrorStressEnv(t, 3)
 

@@ -3,7 +3,6 @@ package nativecheck
 import (
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -396,7 +395,7 @@ func TestAppleMacSheetsHaveFrame(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -412,7 +411,7 @@ func TestAppleNoRaw44ptInSharedViews(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -428,7 +427,7 @@ func TestAppleNoRawControlSize(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -444,7 +443,7 @@ func TestAppleNoHandDrawnCapsulePlainButtonsGlobal(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -460,7 +459,7 @@ func TestApplePopoversAdaptToCompact(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -474,7 +473,7 @@ func TestApplePopoversAdaptToCompact(t *testing.T) {
 func TestAppleCommandsOnBothMacAndIPad(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
+	raw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
 	if err != nil {
 		t.Fatalf("read PebbleApp.swift: %v", err)
 	}
@@ -487,7 +486,7 @@ func TestAppleIconButtonsHaveA11yAndHelp(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -501,7 +500,7 @@ func TestAppleIconButtonsHaveA11yAndHelp(t *testing.T) {
 func TestAppleMacComposerHidesPlaceholderDuringIMEComposition(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
+	raw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
 	if err != nil {
 		t.Fatalf("read Platform.swift: %v", err)
 	}
@@ -560,7 +559,7 @@ func TestAppleNoUnboundedFixedSizeInViewThatFits(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -626,15 +625,15 @@ func checkAppleMacTopScrollFadeGuard(platformSrc, chatSrc, detailSrc string) []s
 func TestAppleMacTopScrollFadeGuard(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	platformRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
+	platformRaw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
 	if err != nil {
 		t.Fatalf("read Platform.swift: %v", err)
 	}
-	chatRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/ChatView.swift"))
+	chatRaw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/ChatView.swift"))
 	if err != nil {
 		t.Fatalf("read ChatView.swift: %v", err)
 	}
-	detailRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/BotDetailView.swift"))
+	detailRaw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/BotDetailView.swift"))
 	if err != nil {
 		t.Fatalf("read BotDetailView.swift: %v", err)
 	}
@@ -649,7 +648,7 @@ func TestAppleChatThreadUsesEagerVStackWithScrollAnchor(t *testing.T) {
 		"apps/apple/Pebble/ChatView.swift",
 		"apps/apple/Pebble/Stage/StageTaskView.swift",
 	} {
-		raw, err := os.ReadFile(filepath.Join(root, rel))
+		raw, err := readFileCached(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
@@ -668,7 +667,7 @@ func TestAppleChatThreadUsesEagerVStackWithScrollAnchor(t *testing.T) {
 func TestAppleRootSplitViewPanesClampMinHeight(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
+	raw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
 	if err != nil {
 		t.Fatalf("read PebbleApp.swift: %v", err)
 	}
@@ -844,14 +843,14 @@ func TestAppleNoBoxedStandaloneSegmentedSection(t *testing.T) {
 	root := repoRoot(t)
 	var violations []string
 	for _, f := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
-		raw, err := os.ReadFile(f)
+		raw, err := readFileCached(f)
 		if err != nil {
 			t.Fatalf("read %s: %v", f, err)
 		}
 		rel, _ := filepath.Rel(root, f)
 		violations = append(violations, checkAppleNoBoxedStandaloneSegmentedSection(filepath.ToSlash(rel), string(raw))...)
 	}
-	primRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/HubPrimitives.swift"))
+	primRaw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/HubPrimitives.swift"))
 	if err != nil {
 		t.Fatalf("read HubPrimitives.swift: %v", err)
 	}
@@ -874,7 +873,7 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 	root := repoRoot(t)
 	read := func(rel string) string {
 		t.Helper()
-		b, err := os.ReadFile(filepath.Join(root, rel))
+		b, err := readFileCached(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
@@ -987,7 +986,7 @@ func checkAppleMacStageCloseDoesNotCrossFadeSplitViews(src string) []string {
 func TestAppleMacStageCloseDoesNotCrossFadeSplitViews(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
+	raw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
 	if err != nil {
 		t.Fatalf("read PebbleApp.swift: %v", err)
 	}
@@ -1054,7 +1053,7 @@ func TestAppleScrollViewAvoidsContainerRelativeFrame(t *testing.T) {
 		if d.IsDir() || !strings.HasSuffix(path, ".swift") {
 			return nil
 		}
-		raw, rerr := os.ReadFile(path)
+		raw, rerr := readFileCached(path)
 		if rerr != nil {
 			return rerr
 		}
@@ -1126,7 +1125,7 @@ func checkAppleChatLayoutUnconstrainedVerticalHeight(src string) []string {
 func TestAppleChatLayoutUnconstrainedVerticalHeight(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "apps", "apple", "Pebble", "Chat", "MessageBubble.swift"))
+	raw, err := readFileCached(filepath.Join(root, "apps", "apple", "Pebble", "Chat", "MessageBubble.swift"))
 	if err != nil {
 		t.Fatalf("read MessageBubble.swift: %v", err)
 	}

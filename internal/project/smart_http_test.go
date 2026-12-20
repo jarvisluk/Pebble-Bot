@@ -14,6 +14,7 @@ import (
 )
 
 func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	mirrorPath, err := mgr.EnsureMirror(ctx, "alpha")
 	tbMust(t, err)
@@ -97,6 +98,7 @@ func TestSmartHTTPv2PushFetchAndNamespaceIsolation(t *testing.T) {
 	}
 }
 func TestSmartHTTPOversizedBodyAndGzipBombGuard(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	tbMust(t, tbDrop1(mgr.EnsureMirror(ctx, "tiny")))
 	h := NewSmartHTTPHandler(SmartHTTPOptions{Mirrors: mgr, PathPrefix: "/api/git/", MaxBodyBytes: 128})
@@ -117,6 +119,7 @@ func TestSmartHTTPOversizedBodyAndGzipBombGuard(t *testing.T) {
 	tbErrIf(t, resp2.StatusCode != http.StatusRequestEntityTooLarge, "gzip bomb status = %d, want 413", resp2.StatusCode)
 }
 func TestSmartHTTPProtocolV2Advertisement(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	tbMust(t, tbDrop1(mgr.EnsureMirror(ctx, "proto2")))
 	h := NewSmartHTTPHandler(SmartHTTPOptions{Mirrors: mgr, PathPrefix: "/api/git/"})
@@ -132,6 +135,7 @@ func TestSmartHTTPProtocolV2Advertisement(t *testing.T) {
 	tbLazyErrF(t, !strings.Contains(body.String(), "version 2"), "expected Git Smart HTTP v2 advertisement containing 'version 2', got:\n%q", func() []any { return []any{body.String()} })
 }
 func TestSmartHTTPAtomicMixedPushRejectionAndConcurrentPushes(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	mirrorPath := tbVal(mgr.EnsureMirror(ctx, "conc"))(t)
 	h := NewSmartHTTPHandler(SmartHTTPOptions{
@@ -181,6 +185,7 @@ func TestSmartHTTPAtomicMixedPushRejectionAndConcurrentPushes(t *testing.T) {
 	}
 }
 func TestSmartHTTPOnPushCallbackNoDeadlockAndStrictPktLine(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	tbMust(t, tbDrop1(mgr.EnsureMirror(ctx, "dl")))
 	var callbackDone bool

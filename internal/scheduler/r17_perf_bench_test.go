@@ -63,6 +63,7 @@ func r17BaselineBuildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedT
 }
 
 func TestR17BuildWatchEnvParity(t *testing.T) {
+	t.Parallel()
 	bot := config.BotConfig{
 		ID:  "watch-bot",
 		Env: map[string]string{"CUSTOM_A": "1", "CUSTOM_B": "two"},

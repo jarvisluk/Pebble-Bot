@@ -280,6 +280,7 @@ func BenchmarkHubLeaveMeshNetwork(b *testing.B) {
 }
 
 func TestMeshLeaveStressConcurrency(t *testing.T) {
+	t.Parallel()
 	env := newMeshLeaveBenchEnv(t)
 	env.populate(t, 50)
 	handler := env.srv.srv.Handler

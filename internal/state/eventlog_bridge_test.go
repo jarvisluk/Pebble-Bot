@@ -19,6 +19,7 @@ import (
 )
 
 func TestStoreOpenEventLogKeyPersistenceAndPermissions(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "hub.db")
 	st := tbVal(NewStore(dbPath))(t, "NewStore: %v")
@@ -107,6 +108,7 @@ func TestEventLogBridgeSyncMessagesAndTaskEventsWithOriginHost(t *testing.T) {
 	}
 }
 func TestStoreOpenEventLogInMemory(t *testing.T) {
+	t.Parallel()
 	ctx, st := context.Background(), tbVal(NewStore(":memory:"))(t, "NewStore :memory:: %v")
 	defer st.Close()
 	bridge := tbVal(st.OpenEventLog())(t, "OpenEventLog :memory:: %v")
@@ -115,6 +117,7 @@ func TestStoreOpenEventLogInMemory(t *testing.T) {
 	tbMustf(t, tbDrop2(bridge.AppendAndRecordMessage(ctx, ChatMessage{BotID: "bot1", Role: "user", Text: "in-memory hello"})), "AppendAndRecordMessage :memory:: %v")
 }
 func TestEventLogBridgeTaskEventSelfReplayNoDuplicate(t *testing.T) {
+	t.Parallel()
 	ctx, st := context.Background(), tbVal(NewStore(filepath.Join(t.TempDir(), "hub.db")))(t, "NewStore: %v")
 	defer st.Close()
 	bridge := tbVal(st.OpenEventLog(WithEventLogOriginHost("host-self")))(t, "OpenEventLog: %v")
@@ -126,12 +129,14 @@ func TestEventLogBridgeTaskEventSelfReplayNoDuplicate(t *testing.T) {
 	tbFailIf(t, len(evs) != 1, "expected exactly 1 bot_task_events row after self-replay, got %d", len(evs))
 }
 func TestIsSafeMediaBlobID(t *testing.T) {
+	t.Parallel()
 	tbFailNowIf(t, !IsSafeMediaBlobID("med_100_aabbcc.png") || !IsSafeMediaBlobID("med_42_01ff"), "expected valid media IDs to be accepted")
 	for _, bad := range []string{"", "../hub.db", "state/hub.db", ".env", "state/media/../hub.db", "state/media/med_1_ab.png", "med_1_a/evil.png", "med_1_ab.png ", "../med_1_ab.png"} {
 		tbErrIf(t, IsSafeMediaBlobID(bad), "expected IsSafeMediaBlobID(%q) == false", bad)
 	}
 }
 func TestEventLogBridgeRecordAndReplayMediaBlobs(t *testing.T) {
+	t.Parallel()
 	ctx, dirA := context.Background(), t.TempDir()
 	storeA, err := NewStore(filepath.Join(dirA, "hub.db"))
 	tbMust(t, err)
@@ -242,6 +247,7 @@ func missEventHLC(t *testing.T, ctx context.Context, l *eventlog.Log) eventlog.H
 	return evs[0].HLC
 }
 func TestEventLogBridgeSyncPreservesCacheTelemetry(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
@@ -322,6 +328,7 @@ func TestEventLogBridgeSyncPreservesCacheTelemetry(t *testing.T) {
 	}
 }
 func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
@@ -379,6 +386,7 @@ func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {
 	}
 }
 func TestEventLogBridgePreservesColdReasonAcrossSync(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
@@ -456,6 +464,7 @@ func TestEventLogBridgePreservesColdReasonAcrossSync(t *testing.T) {
 }
 
 func TestEventLogBridgeCompactionBlocksReplicationAndFTSIdempotency(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -657,6 +666,7 @@ func TestEventLogBridgeCompactionBlocksReplicationAndFTSIdempotency(t *testing.T
 }
 
 func TestEventLogBridgeCompactionBlocksOutOfOrderReplay(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
 	tbFailIf(t, err != nil, "NewStore A: %v", err)

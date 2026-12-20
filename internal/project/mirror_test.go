@@ -65,6 +65,7 @@ func startAuthenticatedUpstreamHTTPServer(t *testing.T, bareRepoPath, wantUser, 
 	return srv
 }
 func TestMirrorManagerEnsureDeleteAndPathTraversal(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	tbFailNowIf(t, tbDrop1(mgr.MirrorPath("../escape")) == nil, "expected traversal rejection")
 	p := tbVal(mgr.EnsureMirror(ctx, "demo"))(t, "EnsureMirror: %v")
@@ -125,6 +126,7 @@ func TestMirrorUpstreamCloneFetchAndCredentialNonLeakage(t *testing.T) {
 	tbFailIf(t, strings.Contains(failErr.Error(), "ghp_WrongSecretValueShouldBeRedacted"), "error message leaked secret token: %v", failErr)
 }
 func TestMirrorInspectLogDiffAndVerifyRootCommit(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	mirrorPath, err := mgr.EnsureMirror(ctx, "proj1")
 	tbMust(t, err)
@@ -214,6 +216,7 @@ func TestMirrorDiffNoExtDiffAndTimezoneSafeTimestamps(t *testing.T) {
 }
 
 func TestMirrorInspectCacheHitInvalidationAndCloneIsolation(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	mirrorPath, err := mgr.EnsureMirror(ctx, "cached-proj")
 	tbMust(t, err)
@@ -272,6 +275,7 @@ func TestMirrorInspectCacheHitInvalidationAndCloneIsolation(t *testing.T) {
 }
 
 func TestMirrorStatusSurfacesDivergedPeersAndWIPRefs(t *testing.T) {
+	t.Parallel()
 	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
 	mirrorPath, err := mgr.EnsureMirror(ctx, "divwip")
 	tbMust(t, err)

@@ -162,6 +162,7 @@ func BenchmarkR13_SetMeta_Prepared(b *testing.B) {
 }
 
 func TestR13_ListVaultRecordsUpdatedAfter_OrderAndDefensiveClone(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatal(err)

@@ -51,6 +51,7 @@ func baselineValidateRefNameR18(ref string) bool {
 }
 
 func TestR18ValidatorsParity(t *testing.T) {
+	t.Parallel()
 	projectIDs := []string{"pebble-bot", "bot_hub.v2", "bad..id", "repo.GIT", "repo.Lock", "-bad", "", " valid", strings.Repeat("a", 65)}
 	for _, id := range projectIDs {
 		got := ValidateProjectID(id) == nil

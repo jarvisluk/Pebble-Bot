@@ -7,6 +7,7 @@ import (
 )
 
 func TestR15_ExtractLegacyResetSessionID_Parity(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(`(?:旧 Session:|previous:)\s*([^\s）)]+)`) // i18n:allow-cjk
 	cases := []string{
 		"",

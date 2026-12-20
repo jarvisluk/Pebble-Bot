@@ -159,6 +159,7 @@ func TestProjectMirrorDigestsCacheAndInvalidation(t *testing.T) {
 }
 
 func TestProjectMirrorDigestsConcurrentSingleflight(t *testing.T) {
+	t.Parallel()
 	h, _ := setupPerfMirrorHub(t, 8)
 	const goroutines = 24
 	const iters = 20
@@ -189,6 +190,7 @@ func TestProjectMirrorDigestsConcurrentSingleflight(t *testing.T) {
 }
 
 func TestBotChangedFilesNoteParallelAndCacheInvalidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
 	botWS := filepath.Join(tmp, "bot-ws-nongit")

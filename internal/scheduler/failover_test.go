@@ -348,6 +348,7 @@ func TestVaultEnvRefsInjectedIntoWatchCommandAndRoutineTask(t *testing.T) {
 	tbFailIf(t, redacted != "secret=[REDACTED]", "expected watch output secret redaction, got %q", redacted)
 }
 func TestRoutineAutoBootstrapPreflightAndWorkloadAffinity(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspaces", "echo")
 	tbMust(t, os.MkdirAll(ws, 0o755))
@@ -490,6 +491,7 @@ func TestMeshStandbyGracePreventsSplitBrainAndClaimsInFlightSlot(t *testing.T) {
 }
 
 func TestMeshHardeningIntervalAlignmentOnDemandAndOnceRunningSlot(t *testing.T) {
+	t.Parallel()
 	// 1. Interval routines align to deterministic UTC buckets across staggered node boot times.
 	sched := config.ScheduleConfig{ID: "live-rolling-summary", EveryMinutes: 10}
 	tA := time.Date(2026, 12, 17, 9, 54, 55, 0, time.UTC)

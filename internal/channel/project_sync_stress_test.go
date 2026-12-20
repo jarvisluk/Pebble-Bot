@@ -70,6 +70,7 @@ func setupPeerMirrorStressEnv(tb testing.TB, projectCount int) (hubA, hubB *hub.
 	return hubA, hubB, srvA, repos
 }
 func TestProjectPeerMirrorSyncIncrementalAndSkipStress(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	hubA, hubB, srvA, repos := setupPeerMirrorStressEnv(t, 12)
 	synced, err := hubB.SyncProjectMirrorsFromPeer(ctx, srvA.URL, "peer-tok")

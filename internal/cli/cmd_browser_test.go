@@ -10,6 +10,7 @@ import (
 )
 
 func TestParseBrowserCLIFlagsBeforeAndAfterSubcommand(t *testing.T) {
+	t.Parallel()
 	cfg1, help1, err := parseBrowserCLI([]string{"--session", "s1", "--auto-connect", "--pin-tab", "open", "https://example.com"})
 	tbFailIf(t, err != nil || help1, "parseBrowserCLI(before): err=%v help=%v", err, help1)
 	tbFailIf(t, cfg1.sub != "open" || cfg1.opts.Session != "s1" || !cfg1.opts.AutoConnect || !cfg1.opts.PinTab || len(cfg1.subArgs) != 1 || cfg1.subArgs[0] != "https://example.com", "unexpected cfg1: %+v", cfg1)
@@ -19,6 +20,7 @@ func TestParseBrowserCLIFlagsBeforeAndAfterSubcommand(t *testing.T) {
 }
 
 func TestBrowserCLIHelpAndPositionalHelp(t *testing.T) {
+	t.Parallel()
 	helpCases := [][]string{
 		nil,
 		{"--help"},

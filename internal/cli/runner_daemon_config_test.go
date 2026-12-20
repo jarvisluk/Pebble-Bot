@@ -8,6 +8,7 @@ import (
 )
 
 func TestResolveRunnerDaemonConfigFromRootCWD(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	cfgDir, stateDir := filepath.Join(root, "config"), filepath.Join(root, "state")
 	tbMust(t, os.MkdirAll(cfgDir, 0o700))
@@ -33,6 +34,7 @@ func TestResolveRunnerDaemonConfigFromRootCWD(t *testing.T) {
 	tbMustf(t, tbDrop1(reg.Get("agy")), "registry missing agy: %v")
 }
 func TestResolveRunnerDaemonConfigExplicitStateDirOverridesMissingOrMismatchedConfig(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	customState := filepath.Join(root, "custom-state")
 	tbMust(t, os.MkdirAll(customState, 0o700))
@@ -46,6 +48,7 @@ func TestResolveRunnerDaemonConfigExplicitStateDirOverridesMissingOrMismatchedCo
 	}
 }
 func TestLoadWithRunnerInfersProjectRootFromConfigPath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, "config")
 	tbMust(t, os.MkdirAll(cfgDir, 0o700))

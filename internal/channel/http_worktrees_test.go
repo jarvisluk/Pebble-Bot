@@ -33,6 +33,7 @@ func initChannelTestGitRepo(t *testing.T, dir string) {
 	run("commit", "--no-verify", "-m", "init")
 }
 func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	alphaWS, betaWS := filepath.Join(tmp, "workspaces", "alpha"), filepath.Join(tmp, "workspaces", "beta")
 	initChannelTestGitRepo(t, alphaWS)

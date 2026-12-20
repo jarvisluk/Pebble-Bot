@@ -9,6 +9,7 @@ import (
 )
 
 func TestProbeRepoFastPathEdgeCasesAndConcurrency(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// 1. Bare repo must report IsGit=false (matching git rev-parse --is-inside-work-tree).

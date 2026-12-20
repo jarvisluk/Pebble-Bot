@@ -175,6 +175,7 @@ func BenchmarkR9ExtractConfirmedRefUpdates(b *testing.B) {
 }
 
 func TestR9MirrorRefsDigestSymrefTrackingInvalidation(t *testing.T) {
+	t.Parallel()
 	mm, _, fromRef, mirrorPath := setupR9MirrorWithSymref(t)
 	ctx := context.Background()
 

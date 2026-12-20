@@ -2,7 +2,6 @@ package nativecheck
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -319,7 +318,7 @@ func TestAndroidNoShrunkenInteractiveControls(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range androidUIWalk(t, root) {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -335,7 +334,7 @@ func TestAndroidNoTinyClickableBox(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range androidUIWalk(t, root) {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -351,7 +350,7 @@ func TestAndroidNoHardcodedColorLiterals(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range androidUIWalk(t, root) {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -365,11 +364,11 @@ func TestAndroidNoHardcodedColorLiterals(t *testing.T) {
 func TestAndroidPaletteWCAGContrast(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt"))
+	raw, err := readFileCached(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt"))
 	if err != nil {
 		t.Fatalf("read Theme.kt: %v", err)
 	}
-	coreRaw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleThemeCore.kt"))
+	coreRaw, err := readFileCached(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleThemeCore.kt"))
 	if err != nil {
 		t.Fatalf("read PebbleThemeCore.kt: %v", err)
 	}
@@ -382,7 +381,7 @@ func TestAndroidIconButtonsRequireLabel(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range androidUIWalk(t, root) {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}
@@ -398,7 +397,7 @@ func TestAndroidEdgeToEdgeAndNoDeprecatedPrimitives(t *testing.T) {
 	root := repoRoot(t)
 	var all []string
 	for _, abs := range androidUIWalk(t, root) {
-		raw, err := os.ReadFile(abs)
+		raw, err := readFileCached(abs)
 		if err != nil {
 			t.Fatalf("read %s: %v", abs, err)
 		}

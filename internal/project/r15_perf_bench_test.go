@@ -82,6 +82,7 @@ func makeR15PackedRefsFixture(tb testing.TB) string {
 }
 
 func TestR15ListRefNamesUnderPrefixFastParity(t *testing.T) {
+	t.Parallel()
 	dir := makeR15PackedRefsFixture(t)
 	want, ok1 := r15BaselineListRefNamesUnderPrefixFast(dir, "refs/heads")
 	got, ok2 := listRefNamesUnderPrefixFast(dir, "refs/heads")

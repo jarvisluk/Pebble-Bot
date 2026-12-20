@@ -10,6 +10,7 @@ import (
 )
 
 func TestTimedIDFormatParity(t *testing.T) {
+	t.Parallel()
 	randRe := regexp.MustCompile(`^(ses|rot)_[0-9]+_[0-9a-f]{6}$`)
 	seqRe := regexp.MustCompile(`^(msg|run|tsk)_[0-9]+_[0-9]+_[0-9a-f]{8}$`)
 	for _, id := range []string{newSessionID(), NewContextRotationID()} {

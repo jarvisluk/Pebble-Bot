@@ -12,6 +12,7 @@ import (
 )
 
 func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
+	t.Parallel()
 	ctx, plain := context.Background(), t.TempDir()
 	probe, err := ProbeRepo(ctx, plain)
 	tbFailIf(t, err != nil || probe.IsGit, "ProbeRepo(non-git) = (%+v, %v), want IsGit=false", probe, err)
@@ -56,6 +57,7 @@ func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
 	_ = os.RemoveAll(rebaseDir)
 }
 func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
+	t.Parallel()
 	ctx, extBare := context.Background(), filepath.Join(t.TempDir(), "ext-relay.git")
 	testRunGit(t, "", "init", "--bare", extBare)
 	nodeA, nodeB := initTestRepo(t, map[string]string{"file.txt": "v1\n"}), filepath.Join(t.TempDir(), "nodeB")
@@ -91,6 +93,7 @@ func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 	tbErrIf(t, selfRefs != "", "nodeB must skip self refs, but found:\n%s", selfRefs)
 }
 func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
+	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
 	testRunGit(t, "", "init", "--bare", bare)
 	repo := initTestRepo(t, map[string]string{"app.go": "package app\n// clean\n", ".env": "PLACEHOLDER=1\n", "config/bots.json": "{}\n", "opencode.json": "{}\n"})
@@ -121,6 +124,7 @@ func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(runGitReadOnly(ctx, bare, "show-ref", "--verify", wipRef)) == nil, "stale WIP ref was not pruned from mirror after working tree became clean")
 }
 func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
+	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
 	testRunGit(t, "", "init", "--bare", bare)
 	nodeA := initTestRepo(t, map[string]string{"a.txt": "base\n"})
@@ -176,6 +180,7 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 	}
 }
 func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
+	t.Parallel()
 	ctx, upBare := context.Background(), filepath.Join(t.TempDir(), "upstream.git")
 	testRunGit(t, "", "init", "--bare", "-b", "main", upBare)
 	seed := initTestRepo(t, map[string]string{"readme.md": "upstream v1\n"})
@@ -234,6 +239,7 @@ func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
 	}
 }
 func TestProbeRepoAndBusyOnLinkedWorktree(t *testing.T) {
+	t.Parallel()
 	ctx, mainRepo, wtDir := context.Background(), initTestRepo(t, map[string]string{"x.txt": "1\n"}), filepath.Join(t.TempDir(), "wt-feature")
 	testRunGit(t, mainRepo, "worktree", "add", "-b", "wt-branch", wtDir)
 	probe := tbVal(ProbeRepo(ctx, wtDir))(t, "ProbeRepo(worktree): %v")
@@ -314,6 +320,7 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(CheckoutProject(ctx, CheckoutOptions{TargetDir: filepath.Join(t.TempDir(), "co-no-false-suffix"), RelayURL: bare, SelfNodeID: "linux", FromRef: "bar"})) == nil, "FromRef \"bar\" must not match \"foo/bar\"")
 }
 func TestAutoFastForwardNewBranchAndDeletionNoResurrection(t *testing.T) {
+	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
 	testRunGit(t, "", "init", "--bare", bare)
 	nodeA, nodeB := initTestRepo(t, map[string]string{"a.txt": "base\n"}), filepath.Join(t.TempDir(), "nodeB")
@@ -368,6 +375,7 @@ func TestAutoFastForwardNewBranchAndDeletionNoResurrection(t *testing.T) {
 }
 
 func TestShadowWIPIncludeUntrackedFiltersIgnoredSensitiveAndLargeFiles(t *testing.T) {
+	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
 	testRunGit(t, "", "init", "--bare", bare)
 	repo := initTestRepo(t, map[string]string{
@@ -438,6 +446,7 @@ func TestShadowWIPIncludeUntrackedFiltersIgnoredSensitiveAndLargeFiles(t *testin
 }
 
 func TestResolveLatestBranchRef(t *testing.T) {
+	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
 	testRunGit(t, "", "init", "--bare", bare)
 
@@ -493,6 +502,7 @@ func TestResolveLatestBranchRef(t *testing.T) {
 }
 
 func TestProbeRepoAndVerifyLocalRootCommitMultiRoot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t, map[string]string{"orig.txt": "original\n"})
 	origRoot := testRunGit(t, repo, "rev-parse", "HEAD")

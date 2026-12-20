@@ -15,6 +15,7 @@ func writeContextTestFile(t *testing.T, root, rel, content string) {
 	tbMustf(t, os.WriteFile(full, []byte(content), 0o644), "write %s: %v", rel)
 }
 func TestCollectProjectContextLocalDedupeAndSupplemental(t *testing.T) {
+	t.Parallel()
 	ctx, repo := context.Background(), t.TempDir()
 	writeContextTestFile(t, repo, "AGENTS.md", "# Repo Rules\nRun `make test` before committing.\n")
 	writeContextTestFile(t, repo, "CLAUDE.md", "@AGENTS.md\n")
@@ -67,6 +68,7 @@ func TestCollectProjectContextLocalDedupeAndSupplemental(t *testing.T) {
 	tbErrIf(t, !strings.Contains(agySup, "Prefer small diffs.") || !strings.Contains(agySup, "ios-debug"), "agy supplemental missing claude rules/skills:\n%s", agySup)
 }
 func TestClaudeSupplementalInjectsAgentsMDWhenClaudeMDAbsent(t *testing.T) {
+	t.Parallel()
 	ctx, repo := context.Background(), t.TempDir()
 	writeContextTestFile(t, repo, "AGENTS.md", "# Only Agents MD\nStrict rule A.\n")
 	got := tbVal(CollectProjectContext(ctx, repo, ContextOptions{}))(t, "CollectProjectContext: %v")
@@ -76,6 +78,7 @@ func TestClaudeSupplementalInjectsAgentsMDWhenClaudeMDAbsent(t *testing.T) {
 	tbGotEq(t, got.FormatSupplementalForHarness("agy"), "", "expected empty supplemental for agy, got:\n%s")
 }
 func TestCollectProjectContextFromMirror(t *testing.T) {
+	t.Parallel()
 	ctx, srcRepo := context.Background(), t.TempDir()
 	mustGit := func(dir string, args ...string) {
 		t.Helper()
@@ -101,6 +104,7 @@ func TestCollectProjectContextFromMirror(t *testing.T) {
 	tbLazyF(t, len(got.Docs) != 1 || got.Docs[0].Path != "README.md", "unexpected mirror docs: %+v", func() []any { return []any{got.Docs} })
 }
 func TestCollectProjectContextBudgetTruncation(t *testing.T) {
+	t.Parallel()
 	ctx, repo := context.Background(), t.TempDir()
 	writeContextTestFile(t, repo, "AGENTS.md", strings.Repeat("A", 500))
 	writeContextTestFile(t, repo, "CLAUDE.md", strings.Repeat("B", 500))
@@ -110,6 +114,7 @@ func TestCollectProjectContextBudgetTruncation(t *testing.T) {
 }
 
 func TestCollectProjectContextSurfacesDivergedAndWIPPeers(t *testing.T) {
+	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
 	testRunGit(t, "", "init", "--bare", bare)
 	nodeLocal := initTestRepo(t, map[string]string{"AGENTS.md": "# Rules\nKeep sync clean.\n"})

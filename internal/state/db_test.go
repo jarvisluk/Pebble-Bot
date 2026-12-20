@@ -335,6 +335,7 @@ func TestChatCardMessagePersistenceUpdateAndSync(t *testing.T) {
 	tbFailIf(t, err != nil || !ok || importedMsg.Card == nil || importedMsg.Card.ResultSummary != "gemini-4-hydrogen-medium", "GetMessageByUID on targetStore: ok=%v err=%v msg=%+v", ok, err, importedMsg)
 }
 func TestBackfillHistoricalUserMessageBotReadAt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "sessions.json")
 	store, err := NewStore(dbPath)

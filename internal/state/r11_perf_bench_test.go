@@ -9,6 +9,7 @@ import (
 )
 
 func TestR11_IndexQueryPlans(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "r11_idx.db"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -66,6 +67,7 @@ func TestR11_IndexQueryPlans(t *testing.T) {
 }
 
 func TestR11_CacheInvalidationConsistency(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "r11_cache.db"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)

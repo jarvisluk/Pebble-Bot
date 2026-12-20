@@ -7,6 +7,7 @@ import (
 )
 
 func TestHTTPInsteadOfOverride(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw     string
 		wantOK  bool
@@ -28,6 +29,7 @@ func TestHTTPInsteadOfOverride(t *testing.T) {
 }
 
 func TestIsLikelySSHRewriteError(t *testing.T) {
+	t.Parallel()
 	positive := []string{
 		"Connection closed by 20.6.7.17 port 22",
 		"Connection to github.com closed by remote host.",
@@ -53,6 +55,7 @@ func TestIsLikelySSHRewriteError(t *testing.T) {
 }
 
 func TestPrepareGitAuthForceHTTPURL(t *testing.T) {
+	t.Parallel()
 	env, err := prepareGitAuth(gitAuthConfig{ForceHTTPURL: "https://github.com/jarvisluk/repo.git"})
 	if err != nil {
 		t.Fatalf("prepareGitAuth failed: %v", err)

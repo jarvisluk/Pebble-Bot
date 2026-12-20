@@ -10,6 +10,7 @@ import (
 )
 
 func TestMeshPushAlertDedupAndClientOnlyGuard(t *testing.T) {
+	t.Parallel()
 	meshEnabled := true
 	hubA, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
 		cfg.Node, cfg.Mesh = &config.NodeConfig{ID: "host-a", PriorityTier: config.PeerPriorityPrimary}, &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
@@ -24,6 +25,7 @@ func TestMeshPushAlertDedupAndClientOnlyGuard(t *testing.T) {
 	tbFailIf(t, clientHub.shouldDispatchPush(context.Background()), "client_only peer must not dispatch pushes")
 }
 func TestMeshPushDeviceReplicationRoundTrip(t *testing.T) {
+	t.Parallel()
 	meshEnabled := true
 	hubA, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
 		cfg.Node, cfg.Mesh = &config.NodeConfig{ID: "host-a"}, &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}

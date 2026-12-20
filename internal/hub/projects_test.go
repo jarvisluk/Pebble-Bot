@@ -133,6 +133,7 @@ func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 	tbFailNowIf(t, strings.Contains(string(mirrorCfg), peerTok), "standby peer token leaked into bare mirror git config")
 }
 func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	var gotEnvProjectID, gotWorkdirContent string
 	fakeH := &taskTestHarness{
@@ -226,6 +227,7 @@ func startTestNodeWSAndGitServer(t *testing.T, h *Hub, gitHandler http.Handler) 
 	return srv
 }
 func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
 		cfg.Node, cfg.Bots[0].PermissionMode = &config.NodeConfig{ID: "hub-hardening"}, config.PermissionModeAuto
@@ -269,6 +271,7 @@ func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 	tbFailIf(t, gotProjectID != "trav-proj", "expected remote task PEBBLE_PROJECT_ID=%q, got %q", "trav-proj", gotProjectID)
 }
 func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	var mu sync.Mutex
 	var prompts []string
@@ -370,6 +373,7 @@ func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 	tbFailIf(t, !strings.Contains(bounded, "truncated"), "expected truncation note in bounded context:\n%s", bounded)
 }
 func TestMeshPeerProjectWorkspacesAggregation(t *testing.T) {
+	t.Parallel()
 	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "mh"}, func(cfg *config.HubConfig) {
 		cfg.Node = &config.NodeConfig{ID: "macbook-local", Name: "MacBook Pro"}
 	})
@@ -383,6 +387,7 @@ func TestMeshPeerProjectWorkspacesAggregation(t *testing.T) {
 	tbFailIf(t, h.peerHasProjectMount("mac-mini-5c08", "missing-proj"), "expected peerHasProjectMount to return false for unmounted project")
 }
 func TestHubLocalPushFansOutToPeerMirrorAndAutoFetchesWithoutLoop(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	h1, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-a", Name: "Hub A"} })
 	h2, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-b", Name: "Hub B"} })
@@ -459,6 +464,7 @@ func TestHubLocalPushFansOutToPeerMirrorAndAutoFetchesWithoutLoop(t *testing.T) 
 }
 
 func TestSnapshotLocalProjectWorkspacesParallel(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	repo1 := filepath.Join(tmp, "repo-1")
 	initHubTestRepo(t, repo1, "a.txt", "v1\n")
@@ -496,6 +502,7 @@ func TestSnapshotLocalProjectWorkspacesParallel(t *testing.T) {
 }
 
 func TestHandoffFlushPushThenFetchAndAutoAlignLatestRef(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	var gotWorkdirFile string
 	fakeH := &taskTestHarness{
@@ -575,6 +582,7 @@ func TestHandoffFlushPushThenFetchAndAutoAlignLatestRef(t *testing.T) {
 }
 
 func TestHandoffFlushNonBlockingWhenPeerDeferred(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	fakeH := &taskTestHarness{
 		kind: "handoff-deferred",
@@ -640,6 +648,7 @@ func TestHandoffFlushNonBlockingWhenPeerDeferred(t *testing.T) {
 }
 
 func TestHandoffDivergenceProtectionAndTaskNotice(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	var sysAppendMu sync.Mutex
 	var gotSysAppend, gotPrompt string

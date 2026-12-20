@@ -16,6 +16,7 @@ import (
 )
 
 func TestHTTPRippleEndToEnd(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	tbMust(t, err)
@@ -79,6 +80,7 @@ func TestHTTPRippleEndToEnd(t *testing.T) {
 	tbFailIf(t, closed.Status != state.RippleStatusCompleted, "expected completed ripple, got %s", closed.Status)
 }
 func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	tbMust(t, err)

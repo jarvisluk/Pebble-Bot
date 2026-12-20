@@ -6,6 +6,7 @@ import (
 )
 
 func TestValidateProjectID(t *testing.T) {
+	t.Parallel()
 	valid := []string{"a", "pebble", "my-app_01", "repo.v2", "App-123"}
 	for _, id := range valid {
 		if err := ValidateProjectID(id); err != nil {
@@ -25,6 +26,7 @@ func TestValidateProjectID(t *testing.T) {
 	}
 }
 func TestSlugifyProjectID(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{"My Awesome App": "my-awesome-app", "pebble.git": "pebble", "  Hello__World ": "hello-world", "///": "project"}
 	for in, want := range cases {
 		if got := SlugifyProjectID(in); got != want {
@@ -33,6 +35,7 @@ func TestSlugifyProjectID(t *testing.T) {
 	}
 }
 func TestNormalizeRefNamespace(t *testing.T) {
+	t.Parallel()
 	if got, err := NormalizeRefNamespace(""); err != nil || got != DefaultRefNamespace {
 		t.Fatalf("NormalizeRefNamespace(\"\") = (%q, %v), want (%q, nil)", got, err, DefaultRefNamespace)
 	}
@@ -50,6 +53,7 @@ func TestNormalizeRefNamespace(t *testing.T) {
 	}
 }
 func TestValidateRemoteURL(t *testing.T) {
+	t.Parallel()
 	valid := []string{"https://github.com/org/repo.git", "http://127.0.0.1:3789/api/git/demo.git", "ssh://git@github.com:22/org/repo.git", "git@github.com:org/repo.git", "file:///tmp/bare.git", "/tmp/bare.git"}
 	for _, u := range valid {
 		if err := ValidateRemoteURL(u); err != nil {
@@ -62,6 +66,7 @@ func TestValidateRemoteURL(t *testing.T) {
 	}
 }
 func TestCanonicalOriginURL(t *testing.T) {
+	t.Parallel()
 	want, equivalents := "github.com/org/pebble", []string{"git@github.com:Org/Pebble.git", "https://github.com/org/pebble", "https://github.com/org/pebble.git", "https://github.com:443/Org/Pebble.git/", "ssh://git@github.com:22/Org/Pebble.git", "https://alice@github.com/Org/Pebble.git"}
 	for _, u := range equivalents {
 		if got := CanonicalOriginURL(u); got != want {
@@ -73,6 +78,7 @@ func TestCanonicalOriginURL(t *testing.T) {
 	}
 }
 func TestValidateRemoteNameAndCredEnv(t *testing.T) {
+	t.Parallel()
 	if err := ValidateRemoteName("origin"); err == nil {
 		t.Fatal("ValidateRemoteName(\"origin\") must fail")
 	}
@@ -87,6 +93,7 @@ func TestValidateRemoteNameAndCredEnv(t *testing.T) {
 	}
 }
 func TestIsSensitiveGitPath(t *testing.T) {
+	t.Parallel()
 	sensitive := []string{".env", "././.env", "a/../.env", ".env.local", "services/api/.env.production", ".pebble/token", "sub/.pebble/state.json", "config/bots.json", "nested/config/bots.json", "opencode.json", "nested/opencode.json", ".agents/mcp_config.json", ".pi/mcp.json", "certs/server.pem", "secrets/private.key", "ssh/id_ed25519", ".npmrc", ".netrc"}
 	for _, p := range sensitive {
 		if !IsSensitiveGitPath(p) {
@@ -101,6 +108,7 @@ func TestIsSensitiveGitPath(t *testing.T) {
 	}
 }
 func TestProjectConfigValidate(t *testing.T) {
+	t.Parallel()
 	valid := ProjectConfig{ID: "demo-proj", DefaultBranch: "main", Relay: RelayConfig{Mode: RelayModeHubMirror}, Upstream: &UpstreamConfig{URL: "https://github.com/org/demo.git", CredEnvVar: "GITHUB_TOKEN"}, Sync: SyncPolicy{IntervalSec: 60, AutoFastForward: AutoFFNonCurrent}}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid config failed: %v", err)

@@ -150,6 +150,7 @@ func makeValidTestJPEG(t *testing.T) []byte {
 }
 
 func TestDebugLogsMeshScopeFanOutAndMerge(t *testing.T) {
+	t.Parallel()
 	dirA, dirB := t.TempDir(), t.TempDir()
 	enabled := true
 	cfgA := &config.HubConfig{StateFile: filepath.Join(dirA, "hub.db"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}}
@@ -278,6 +279,7 @@ func TestHTTPPanicRecoveryLogsCrashDiag(t *testing.T) {
 }
 
 func TestDebugLogsMeshScopeDedupeAndClear(t *testing.T) {
+	t.Parallel()
 	dirA, dirB := t.TempDir(), t.TempDir()
 	enabled := true
 	cfgA := &config.HubConfig{StateFile: filepath.Join(dirA, "hub.db"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}}
@@ -367,6 +369,7 @@ func TestDebugLogsMeshScopeDedupeAndClear(t *testing.T) {
 }
 
 func TestRecordSlowAPI_LogsSlowNonStreamingOnly(t *testing.T) {
+	t.Parallel()
 	s := &HTTPServer{}
 	slowHandler := s.recordSlowAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(520 * time.Millisecond)

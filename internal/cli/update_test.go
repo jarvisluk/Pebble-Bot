@@ -160,6 +160,7 @@ func TestCLIUpdateApplyLocalFromInsideBotTurnIsNonBlocking(t *testing.T) {
 	tbFailIf(t, st.State != update.StateWaitingIdle || !st.LocalSource || st.TargetVersion != "0.4.5+bot123", "unexpected bot apply response: %+v", st)
 }
 func TestParseIdleWaitSeconds(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in      string
 		want    int

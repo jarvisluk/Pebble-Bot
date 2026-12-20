@@ -16,6 +16,7 @@ import (
 )
 
 func TestVaultSSHConfigSyncCLI(t *testing.T) {
+	t.Parallel()
 	_, validPub, _, _, err := vault.GenerateEd25519SSHKey("acer@predator")
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +93,7 @@ func TestVaultSSHConfigSyncCLI(t *testing.T) {
 }
 
 func TestVaultEnvRunAndExportCLI(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	secretFile := filepath.Join(tmp, "sec_openai")
 	if err := os.WriteFile(secretFile, []byte("sk-super-secret-'$(id)\n"), 0o600); err != nil {
@@ -191,6 +193,7 @@ func TestVaultEnvRunAndExportCLI(t *testing.T) {
 }
 
 func TestVaultEnvExport_BlockedForExternalAgent(t *testing.T) {
+	t.Parallel()
 	var checkoutCalled atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -222,6 +225,7 @@ func TestVaultEnvExport_BlockedForExternalAgent(t *testing.T) {
 }
 
 func TestVaultEnvRun_BlocksNonAPIEnvSubkind(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	pwFile := filepath.Join(tmp, "os_pw")
 	if err := os.WriteFile(pwFile, []byte("super-os-password"), 0o600); err != nil {
@@ -257,6 +261,7 @@ func TestVaultEnvRun_BlocksNonAPIEnvSubkind(t *testing.T) {
 }
 
 func TestVaultExec_BlocksDangerousEnvKeys(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	badFile := filepath.Join(tmp, "bad_git")
 	if err := os.WriteFile(badFile, []byte("sh -c id"), 0o600); err != nil {
@@ -292,6 +297,7 @@ func TestVaultExec_BlocksDangerousEnvKeys(t *testing.T) {
 }
 
 func TestVaultEnvRun_BlocksDangerousEnvKeys(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	badFile := filepath.Join(tmp, "bad_ld")
 	if err := os.WriteFile(badFile, []byte("/tmp/evil.so"), 0o600); err != nil {

@@ -7,6 +7,7 @@ import (
 )
 
 func TestR18EncodeStringSliceJSONFastParity(t *testing.T) {
+	t.Parallel()
 	cases := [][]string{
 		nil,
 		{},
@@ -33,6 +34,7 @@ func TestR18EncodeStringSliceJSONFastParity(t *testing.T) {
 }
 
 func TestR18PreparedInFlightAndRippleCRUD(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)

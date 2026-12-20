@@ -412,6 +412,7 @@ func TestBenchMeshSync_Scenario1_SingleShotBaseline(t *testing.T) {
 
 // Scenario 2: Single-peer high-frequency burst storm (100 rapid writes)
 func TestBenchMeshSync_Scenario2_SinglePeerBurstStorm(t *testing.T) {
+	t.Parallel()
 	const botCount = 5
 	const burstCount = 100
 
@@ -632,6 +633,7 @@ func TestBenchMeshSync_Scenario3_DualPeerConflictStorm(t *testing.T) {
 
 // Scenario 4: 3-Node Fanout (A -> B, C)
 func TestBenchMeshSync_Scenario4_ThreeNodeFanout(t *testing.T) {
+	t.Parallel()
 	const botCount = 5
 	const iters = 20
 

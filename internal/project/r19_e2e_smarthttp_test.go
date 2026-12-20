@@ -116,6 +116,7 @@ func gunzipBytes(t *testing.T, gz []byte) []byte {
 }
 
 func TestR19SmartHTTPInfoRefsCacheCorrectnessAndInvalidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mgr := NewMirrorManagerFromStateDir(t.TempDir())
 	mirrorPath, headSHA := seedLargeBareMirrorForR19(t, mgr, "copy-strategy", 900, 400)
@@ -209,6 +210,7 @@ func TestR19SmartHTTPInfoRefsCacheCorrectnessAndInvalidation(t *testing.T) {
 }
 
 func TestR19InfoRefsCacheSingleflightAndMaxBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mgr := NewMirrorManagerFromStateDir(t.TempDir())
 	mirrorPath, err := mgr.EnsureMirror(ctx, "sf-repo")
@@ -271,6 +273,7 @@ func TestR19InfoRefsCacheSingleflightAndMaxBound(t *testing.T) {
 }
 
 func TestR19E2ESmartHTTPInfoRefsBenchmark(t *testing.T) {
+	t.Parallel()
 	mgr := NewMirrorManagerFromStateDir(t.TempDir())
 	// 1,200 branches + 500 tags + 20 loose refs = 1,721 refs (~175KB raw advertisement, matching copy-strategy.git).
 	seedLargeBareMirrorForR19(t, mgr, "copy-strategy", 1200, 500)

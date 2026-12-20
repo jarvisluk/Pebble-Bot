@@ -8,6 +8,7 @@ import (
 )
 
 func TestR12_ScheduleHelpersParity(t *testing.T) {
+	t.Parallel()
 	enT, enF := true, false
 	base := config.ScheduleConfig{
 		ID:           "r1",

@@ -31,6 +31,7 @@ func initMeshGitTestRepo(t *testing.T, dir string) string {
 	return runGit("rev-list", "--max-parents=0", "HEAD")
 }
 func TestCheckoutProjectFromMeshPeerP2PAndRootVerification(t *testing.T) {
+	t.Parallel()
 	meshEnabled, sourceRepo := true, filepath.Join(t.TempDir(), "src-repo")
 	rootCommit := initMeshGitTestRepo(t, sourceRepo)
 	hubB, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
@@ -61,6 +62,7 @@ func TestCheckoutProjectFromMeshPeerP2PAndRootVerification(t *testing.T) {
 }
 
 func TestMeshGitSyncCandidatesOrderingByFreshnessAndWeight(t *testing.T) {
+	t.Parallel()
 	meshEnabled := true
 	hubMain, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
 		cfg.Node = &config.NodeConfig{ID: "peer-local", PriorityTier: config.PeerPriorityStandard}
@@ -124,6 +126,7 @@ func TestMeshGitSyncCandidatesOrderingByFreshnessAndWeight(t *testing.T) {
 }
 
 func TestMeshGitSyncMultiPeerFailoverWhenPrimaryFailsAndMirrorUnavailable(t *testing.T) {
+	t.Parallel()
 	meshEnabled := true
 	badRepo := filepath.Join(t.TempDir(), "bad-repo")
 	tbMustf(t, os.MkdirAll(badRepo, 0o755), "mkdir badRepo: %v")

@@ -73,6 +73,7 @@ func TestShutdownDrainTimeoutEnvParsing(t *testing.T) {
 	}
 }
 func TestRunServeGracefulDrainWaitsForInFlightTurn(t *testing.T) {
+	t.Parallel()
 	dh := &drainTestHarness{started: make(chan struct{}), release: make(chan struct{})}
 	h, cfgPath := newServeDrainTestHub(t, dh)
 	parentCtx, parentCancel := context.WithCancel(context.Background())
@@ -111,6 +112,7 @@ func TestRunServeGracefulDrainWaitsForInFlightTurn(t *testing.T) {
 	}
 }
 func TestRunServeDrainImmediateAndSecondSignalAbort(t *testing.T) {
+	t.Parallel()
 	t.Run(
 		"zero_timeout_returns_immediately",
 		func(t *testing.T) {
@@ -206,6 +208,7 @@ func TestRunServeDrainImmediateAndSecondSignalAbort(t *testing.T) {
 	)
 }
 func TestRunServeGracefulDrainWaitsForRoutineAndDetachesWorker(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	stateFile, runnerDir := filepath.Join(tmp, "state", "sessions.json"), filepath.Join(tmp, "runner")
 	workerStarted, workerRelease := make(chan struct{}), make(chan struct{})

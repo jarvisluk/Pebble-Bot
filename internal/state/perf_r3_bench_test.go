@@ -301,6 +301,7 @@ func explainPlan(t *testing.T, st *Store, query string, args ...any) string {
 }
 
 func TestR3_IndexQueryPlans(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -389,6 +390,7 @@ func TestR3_IndexQueryPlans(t *testing.T) {
 }
 
 func TestR3_StoreOptimizationCorrectness(t *testing.T) {
+	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatal(err)

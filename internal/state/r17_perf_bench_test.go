@@ -19,6 +19,7 @@ func openR17BenchStore(tb testing.TB) *Store {
 }
 
 func TestR17PreparedStatementsCorrectness(t *testing.T) {
+	t.Parallel()
 	st := openR17BenchStore(t)
 
 	// Attachments prepared CRUD + counts

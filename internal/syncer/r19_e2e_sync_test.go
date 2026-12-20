@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -573,38 +574,130 @@ func TestR19_E2E_BidirectionalSync_1500Files(t *testing.T) {
 		return nodeA, nodeB, rels, &applyCount
 	}
 
-	// -------------------------------------------------------------------------
-	// Scenario 1: Steady-state (unchanged) 1,500-file sync across 15 iterations
-	// -------------------------------------------------------------------------
-	oldA, oldB, _, oldApply := setupPair("old-steady")
-	// Simulate pre-R19 sequential PullFromPeer + PushToPeer (no dir cache, no
-	// portable 304 apply skip, no portable push hash skip).
-	oldA.svc.dirCache = nil
-	oldSteadyDurs := make([]time.Duration, 0, iterations)
-	for i := 0; i < iterations; i++ {
-		oldA.svc.mu.Lock()
-		oldA.svc.lastAppliedRemotePortableETag = nil
-		oldA.svc.peerLastPushedPortableHash = nil
-		oldA.svc.mu.Unlock()
+	// Run all 4 independent peer pairs concurrently to keep exact 1,500-file / 15-iter
+	// assertions while cutting wall-clock time ~4x.
+	var (
+		oldB, newB, oldDeltaB, newDeltaB *r19PeerNode
+		oldApply, newApply                *atomic.Int64
+		oldSteadyDurs, newSteadyDurs      []time.Duration
+		oldDeltaDurs, newDeltaDurs        []time.Duration
+	)
 
-		start := time.Now()
-		if _, err := oldA.svc.PullFromPeer(ctx, oldB.srv.Client(), oldB.srv.URL, ""); err != nil {
-			t.Fatalf("old steady pull iter %d: %v", i, err)
+	mutateDelta := func(nodeA, nodeB *r19PeerNode, rels []string, iter int) {
+		t.Helper()
+		// 5 files edited on remote B (to be pulled) + 5 distinct files edited on local A (to be pushed).
+		baseIdx := (iter * 10) % (len(rels) - 10)
+		for k := 0; k < 5; k++ {
+			relPull := rels[baseIdx+k]
+			absPull := filepath.Join(nodeB.dir, filepath.FromSlash(relPull))
+			if err := os.WriteFile(absPull, []byte(fmt.Sprintf("remote-delta-iter-%d-file-%d-content", iter, k)), 0o644); err != nil {
+				t.Errorf("write remote delta: %v", err)
+				return
+			}
+			relPush := rels[baseIdx+5+k]
+			absPush := filepath.Join(nodeA.dir, filepath.FromSlash(relPush))
+			if err := os.WriteFile(absPush, []byte(fmt.Sprintf("local-delta-iter-%d-file-%d-content", iter, k)), 0o644); err != nil {
+				t.Errorf("write local delta: %v", err)
+				return
+			}
 		}
-		if _, err := oldA.svc.PushToPeer(ctx, oldB.srv.Client(), oldB.srv.URL, ""); err != nil {
-			t.Fatalf("old steady push iter %d: %v", i, err)
-		}
-		oldSteadyDurs = append(oldSteadyDurs, time.Since(start))
+		nodeB.svc.InvalidateManifestCache()
 	}
 
-	newA, newB, _, newApply := setupPair("new-steady")
-	newSteadyDurs := make([]time.Duration, 0, iterations)
-	for i := 0; i < iterations; i++ {
-		start := time.Now()
-		if _, err := newA.svc.SyncWithPeer(ctx, newB.srv.Client(), newB.srv.URL, "", "both"); err != nil {
-			t.Fatalf("new steady sync iter %d: %v", i, err)
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		var oldA *r19PeerNode
+		oldA, oldB, _, oldApply = setupPair("old-steady")
+		oldA.svc.dirCache = nil
+		oldSteadyDurs = make([]time.Duration, 0, iterations)
+		for i := 0; i < iterations; i++ {
+			oldA.svc.mu.Lock()
+			oldA.svc.lastAppliedRemotePortableETag = nil
+			oldA.svc.peerLastPushedPortableHash = nil
+			oldA.svc.mu.Unlock()
+			start := time.Now()
+			if _, err := oldA.svc.PullFromPeer(ctx, oldB.srv.Client(), oldB.srv.URL, ""); err != nil {
+				t.Errorf("old steady pull iter %d: %v", i, err)
+				return
+			}
+			if _, err := oldA.svc.PushToPeer(ctx, oldB.srv.Client(), oldB.srv.URL, ""); err != nil {
+				t.Errorf("old steady push iter %d: %v", i, err)
+				return
+			}
+			oldSteadyDurs = append(oldSteadyDurs, time.Since(start))
 		}
-		newSteadyDurs = append(newSteadyDurs, time.Since(start))
+	}()
+	go func() {
+		defer wg.Done()
+		var newA *r19PeerNode
+		newA, newB, _, newApply = setupPair("new-steady")
+		newSteadyDurs = make([]time.Duration, 0, iterations)
+		for i := 0; i < iterations; i++ {
+			start := time.Now()
+			if _, err := newA.svc.SyncWithPeer(ctx, newB.srv.Client(), newB.srv.URL, "", "both"); err != nil {
+				t.Errorf("new steady sync iter %d: %v", i, err)
+				return
+			}
+			newSteadyDurs = append(newSteadyDurs, time.Since(start))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var oldDeltaA *r19PeerNode
+		var oldRels []string
+		oldDeltaA, oldDeltaB, oldRels, _ = setupPair("old-delta")
+		oldDeltaA.svc.dirCache = nil
+		oldDeltaDurs = make([]time.Duration, 0, iterations)
+		for i := 0; i < iterations; i++ {
+			mutateDelta(oldDeltaA, oldDeltaB, oldRels, i)
+			oldDeltaA.svc.mu.Lock()
+			oldDeltaA.svc.lastAppliedRemotePortableETag = nil
+			oldDeltaA.svc.peerLastPushedPortableHash = nil
+			oldDeltaA.svc.mu.Unlock()
+			start := time.Now()
+			pSum, err := oldDeltaA.svc.PullFromPeer(ctx, oldDeltaB.srv.Client(), oldDeltaB.srv.URL, "")
+			if err != nil {
+				t.Errorf("old delta pull iter %d: %v", i, err)
+				return
+			}
+			uSum, err := oldDeltaA.svc.PushToPeer(ctx, oldDeltaB.srv.Client(), oldDeltaB.srv.URL, "")
+			if err != nil {
+				t.Errorf("old delta push iter %d: %v", i, err)
+				return
+			}
+			oldDeltaDurs = append(oldDeltaDurs, time.Since(start))
+			if pSum.FilesSynced != 5 || uSum.FilesSynced != 5 {
+				t.Errorf("old delta iter %d: expected pull=5 push=5, got pull=%d push=%d", i, pSum.FilesSynced, uSum.FilesSynced)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var newDeltaA *r19PeerNode
+		var newRels []string
+		newDeltaA, newDeltaB, newRels, _ = setupPair("new-delta")
+		newDeltaDurs = make([]time.Duration, 0, iterations)
+		for i := 0; i < iterations; i++ {
+			mutateDelta(newDeltaA, newDeltaB, newRels, i)
+			start := time.Now()
+			sums, err := newDeltaA.svc.SyncWithPeer(ctx, newDeltaB.srv.Client(), newDeltaB.srv.URL, "", "both")
+			if err != nil {
+				t.Errorf("new delta sync iter %d: %v", i, err)
+				return
+			}
+			newDeltaDurs = append(newDeltaDurs, time.Since(start))
+			if len(sums) != 2 || sums[0].FilesSynced != 5 || sums[1].FilesSynced != 5 {
+				t.Errorf("new delta iter %d: expected pull=5 push=5, got %+v", i, sums)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	if t.Failed() {
+		t.FailNow()
 	}
 
 	// Verify exact steady-state HTTP request count reductions.
@@ -625,68 +718,6 @@ func TestR19_E2E_BidirectionalSync_1500Files(t *testing.T) {
 	}
 	if newApply.Load() != 0 {
 		t.Fatalf("expected new steady applyPortable=0, got %d", newApply.Load())
-	}
-
-	// -------------------------------------------------------------------------
-	// Scenario 2: 10-file delta sync (5 pull + 5 push per iter) across 15 iters
-	// -------------------------------------------------------------------------
-	mutateDelta := func(nodeA, nodeB *r19PeerNode, rels []string, iter int) {
-		t.Helper()
-		// 5 files edited on remote B (to be pulled) + 5 distinct files edited on local A (to be pushed).
-		baseIdx := (iter * 10) % (len(rels) - 10)
-		for k := 0; k < 5; k++ {
-			relPull := rels[baseIdx+k]
-			absPull := filepath.Join(nodeB.dir, filepath.FromSlash(relPull))
-			if err := os.WriteFile(absPull, []byte(fmt.Sprintf("remote-delta-iter-%d-file-%d-content", iter, k)), 0o644); err != nil {
-				t.Fatalf("write remote delta: %v", err)
-			}
-			relPush := rels[baseIdx+5+k]
-			absPush := filepath.Join(nodeA.dir, filepath.FromSlash(relPush))
-			if err := os.WriteFile(absPush, []byte(fmt.Sprintf("local-delta-iter-%d-file-%d-content", iter, k)), 0o644); err != nil {
-				t.Fatalf("write local delta: %v", err)
-			}
-		}
-		nodeB.svc.InvalidateManifestCache()
-	}
-
-	oldDeltaA, oldDeltaB, oldRels, _ := setupPair("old-delta")
-	oldDeltaA.svc.dirCache = nil
-	oldDeltaDurs := make([]time.Duration, 0, iterations)
-	for i := 0; i < iterations; i++ {
-		mutateDelta(oldDeltaA, oldDeltaB, oldRels, i)
-		oldDeltaA.svc.mu.Lock()
-		oldDeltaA.svc.lastAppliedRemotePortableETag = nil
-		oldDeltaA.svc.peerLastPushedPortableHash = nil
-		oldDeltaA.svc.mu.Unlock()
-
-		start := time.Now()
-		pSum, err := oldDeltaA.svc.PullFromPeer(ctx, oldDeltaB.srv.Client(), oldDeltaB.srv.URL, "")
-		if err != nil {
-			t.Fatalf("old delta pull iter %d: %v", i, err)
-		}
-		uSum, err := oldDeltaA.svc.PushToPeer(ctx, oldDeltaB.srv.Client(), oldDeltaB.srv.URL, "")
-		if err != nil {
-			t.Fatalf("old delta push iter %d: %v", i, err)
-		}
-		oldDeltaDurs = append(oldDeltaDurs, time.Since(start))
-		if pSum.FilesSynced != 5 || uSum.FilesSynced != 5 {
-			t.Fatalf("old delta iter %d: expected pull=5 push=5, got pull=%d push=%d", i, pSum.FilesSynced, uSum.FilesSynced)
-		}
-	}
-
-	newDeltaA, newDeltaB, newRels, _ := setupPair("new-delta")
-	newDeltaDurs := make([]time.Duration, 0, iterations)
-	for i := 0; i < iterations; i++ {
-		mutateDelta(newDeltaA, newDeltaB, newRels, i)
-		start := time.Now()
-		sums, err := newDeltaA.svc.SyncWithPeer(ctx, newDeltaB.srv.Client(), newDeltaB.srv.URL, "", "both")
-		if err != nil {
-			t.Fatalf("new delta sync iter %d: %v", i, err)
-		}
-		newDeltaDurs = append(newDeltaDurs, time.Since(start))
-		if len(sums) != 2 || sums[0].FilesSynced != 5 || sums[1].FilesSynced != 5 {
-			t.Fatalf("new delta iter %d: expected pull=5 push=5, got %+v", i, sums)
-		}
 	}
 
 	if oldDeltaB.counters.manifestGET.Load() != iterations*2 {

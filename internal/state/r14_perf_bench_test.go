@@ -175,6 +175,7 @@ func BenchmarkR14_RecordRoutineRun(b *testing.B) {
 }
 
 func TestR14_RippleAndTaskPreparedParity(t *testing.T) {
+	t.Parallel()
 	st, rid, task := seedR14RippleTaskStore(t, 50, 4)
 
 	members, err := st.ListRippleMembers(rid)

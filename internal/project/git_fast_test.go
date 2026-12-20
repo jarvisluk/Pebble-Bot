@@ -61,6 +61,7 @@ func TestComputeRefsDigestFastMatchesGitExactly(t *testing.T) {
 }
 
 func TestFastProbeBranchAndDirtySWRAndDedup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t, map[string]string{"a.txt": "v1\n"})
 	cacheKey := filepath.Clean(repo)
