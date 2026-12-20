@@ -39,6 +39,11 @@ func TestEffectiveContextWindowTokens(t *testing.T) {
 	tbGotEq(t, effectiveContextWindowTokensForModel(explicit, "deepseek-chat", 0), 128000, "deepseek-chat never exceeds 128K even with 500K cap = %d, want 128000")
 	smallCap := &config.SessionContextConfig{ContextWindowTokens: 100000}
 	tbGotEq(t, effectiveContextWindowTokensForModel(smallCap, "deepseek-chat", 0), 100000, "explicit 100K cap below 128K model = %d, want 100000")
+	// Long-context pricing cliff caps auto-compact threshold strictly below the cliff (90K for Haiku 5.5's 100K cliff).
+	tbGotEq(t, effectiveAutoCompactThresholdTokens(200000, 75, "claude-haiku-5.5"), 90000, "haiku 5.5 200K*75%% capped at 90K = %d, want 90000")
+	tbGotEq(t, effectiveAutoCompactThresholdTokens(200000, 75, "haiku"), 90000, "haiku alias 200K*75%% capped at 90K = %d, want 90000")
+	tbGotEq(t, effectiveAutoCompactThresholdTokens(200000, 40, "claude-haiku-5.5"), 80000, "haiku 5.5 200K*40%% below cliff stays 80K = %d, want 80000")
+	tbGotEq(t, effectiveAutoCompactThresholdTokens(200000, 75, "claude-sonnet-5.5"), 150000, "sonnet 5.5 has no cliff = %d, want 150000")
 }
 func TestContextPolicyColdTurnAndRetiredWarmRotation(t *testing.T) {
 	t.Parallel()

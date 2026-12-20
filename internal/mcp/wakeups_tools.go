@@ -11,41 +11,41 @@ func wakeupToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "wakeup_schedule",
-			"description": "Schedule a deferred or dependency-triggered wakeup for a bot or sub-bot task. Fires after a delay/fireAt time and/or once specified waitTargets (bot, session, or task) settle. Non-blocking; if dependencies are already satisfied on register, fires immediately.",
+			"description": "Schedule a deferred or dependency-triggered wakeup for a bot/task. Non-blocking; fires immediately if waitTargets are already settled.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"targetKind": map[string]any{
 						"type":        "string",
 						"enum":        []string{"bot", "task"},
-						"description": "Target kind to wake ('bot' or 'task'; defaults to 'bot').",
+						"description": "Target kind (default 'bot').",
 					},
 					"targetId": map[string]any{
 						"type":        "string",
-						"description": "Target bot ID or task ID (defaults to this bot when targetKind is 'bot').",
+						"description": "Bot or task ID (default self).",
 					},
 					"waitTargets": map[string]any{
 						"type":        "array",
-						"description": "Optional list of upstream dependencies to wait for before firing.",
+						"description": "Upstream deps to wait for.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
 								"kind": map[string]any{
 									"type":        "string",
 									"enum":        []string{"bot", "session", "task"},
-									"description": "Dependency kind: 'bot', 'session', or 'task'.",
+									"description": "Dep kind.",
 								},
 								"id": map[string]any{
 									"type":        "string",
-									"description": "Bot ID, session ID, or task ID to wait for.",
+									"description": "Dep ID.",
 								},
 								"label": map[string]any{
 									"type":        "string",
-									"description": "Optional human-readable label for the dependency.",
+									"description": "Label.",
 								},
 								"minTurn": map[string]any{
 									"type":        "integer",
-									"description": "Optional minimum session turn count required for bot/session dependencies.",
+									"description": "Min turn count.",
 								},
 							},
 							"required": []string{"kind", "id"},
@@ -54,31 +54,31 @@ func wakeupToolDefinitions() []map[string]any {
 					"waitMode": map[string]any{
 						"type":        "string",
 						"enum":        []string{"all", "any"},
-						"description": "Whether to wait for 'all' or 'any' waitTargets (default 'all').",
+						"description": "Wait mode (default 'all').",
 					},
 					"delaySec": map[string]any{
 						"type":        "integer",
-						"description": "Optional delay in seconds before firing.",
+						"description": "Delay seconds.",
 					},
 					"fireAt": map[string]any{
 						"type":        "string",
-						"description": "Optional RFC3339 timestamp to fire at.",
+						"description": "RFC3339 fire time.",
 					},
 					"timeoutSec": map[string]any{
 						"type":        "integer",
-						"description": "Optional timeout in seconds when waiting on dependencies.",
+						"description": "Wait timeout seconds.",
 					},
 					"timeoutAt": map[string]any{
 						"type":        "string",
-						"description": "Optional RFC3339 timeout timestamp when waiting on dependencies.",
+						"description": "RFC3339 wait timeout.",
 					},
 					"prompt": map[string]any{
 						"type":        "string",
-						"description": "Instruction prompt delivered to the target when the wakeup fires.",
+						"description": "Prompt delivered on wakeup.",
 					},
 					"passSummary": map[string]any{
 						"type":        "boolean",
-						"description": "Include bounded upstream output summaries when firing (default true).",
+						"description": "Include upstream summary (default true).",
 					},
 				},
 				"required": []string{"prompt"},

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
 	"fmt"
 	"strings"
 )
@@ -12,6 +13,7 @@ const (
 	coldTurnOpportunisticMinTokens   = 100_000
 	coldResetRotationRecordMinTokens = 24_000
 	contextBudgetBadgeMinFillPct     = 50
+	longContextCliffSafetyPct        = 90
 )
 
 // modelContextWindowCatalog returns the known native context window size (in tokens) for a model identifier.
@@ -58,6 +60,23 @@ func effectiveContextWindowTokensForModel(sc *config.SessionContextConfig, model
 		return modelWindow
 	}
 	return budgetCap
+}
+
+// effectiveAutoCompactThresholdTokens computes the token threshold for auto-compaction,
+// capped strictly below any model long-context pricing cliff (e.g., 90K for Haiku 5.5's
+// 100K 5x pricing cliff).
+func effectiveAutoCompactThresholdTokens(windowTokens, thresholdPct int, model string) int {
+	if windowTokens <= 0 || thresholdPct <= 0 {
+		return 0
+	}
+	thresh := windowTokens * thresholdPct / 100
+	if cliff := harness.LongContextThresholdForModel(model); cliff > 0 {
+		capTokens := cliff * longContextCliffSafetyPct / 100
+		if capTokens > 0 && (thresh <= 0 || thresh > capTokens) {
+			thresh = capTokens
+		}
+	}
+	return thresh
 }
 
 // isRetiredWarmRotationReason reports whether a cachewindow rotation reason represents a retired mid-burst

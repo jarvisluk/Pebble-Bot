@@ -1,6 +1,7 @@
 package cachewindow
 
 import (
+	"bot-hub/internal/harness"
 	"strings"
 	"sync/atomic"
 )
@@ -25,6 +26,7 @@ type PriorSpec struct {
 	ExtendedWriteCostFactor float64   `json:"extendedWriteCostFactor,omitempty"`
 	MinCacheTokens          int       `json:"minCacheTokens,omitempty"`
 	TrailingRecomputeTokens int       `json:"trailingRecomputeTokens,omitempty"`
+	LongContextThreshold    int       `json:"longContextThreshold,omitempty"`
 	TTLAnchor               string    `json:"ttlAnchor,omitempty"`
 	CacheMode               CacheMode `json:"cacheMode,omitempty"`
 	TelemetrySupported      bool      `json:"telemetrySupported"`
@@ -78,8 +80,22 @@ func LookupPrior(target Target) PriorSpec {
 	if e := priorLookupCache[slot].Load(); e != nil && e.target == target {
 		return e.spec
 	}
-	spec := lookupPriorUncached(target)
+	spec := applyPricingSSOT(lookupPriorUncached(target), target.Model)
 	priorLookupCache[slot].Store(&priorCacheEntry{target: target, spec: spec})
+	return spec
+}
+
+func applyPricingSSOT(spec PriorSpec, model string) PriorSpec {
+	m := cleanToken(model)
+	if m == "" || m == defaultModel {
+		return spec
+	}
+	if f, ok := harness.CacheReadCostFactor(model); ok && f > 0 {
+		spec.ReadCostFactor = f
+	}
+	if thresh := harness.LongContextThresholdForModel(model); thresh > 0 {
+		spec.LongContextThreshold = thresh
+	}
 	return spec
 }
 
@@ -184,7 +200,7 @@ func isClaudeModelToken(model string) bool {
 	if strings.HasPrefix(m, "claude") || strings.Contains(m, ".claude") || strings.Contains(m, "/claude") || strings.Contains(m, ":claude") {
 		return true
 	}
-	return hasClaudeAliasToken(m, "sonnet") || hasClaudeAliasToken(m, "opus") || hasClaudeAliasToken(m, "haiku")
+	return hasClaudeAliasToken(m, "sonnet") || hasClaudeAliasToken(m, "opus") || hasClaudeAliasToken(m, "haiku") || hasClaudeAliasToken(m, "fable") || hasClaudeAliasToken(m, "mythos")
 }
 func hasClaudeAliasToken(m, alias string) bool {
 	if !strings.HasPrefix(m, alias) {
@@ -199,11 +215,17 @@ func hasClaudeAliasToken(m, alias string) bool {
 func claudeMinCacheTokens(m string) int {
 	m = cleanToken(m)
 	switch {
-	case strings.Contains(m, "opus-4-5"), strings.Contains(m, "opus-4.5"),
+	case strings.Contains(m, "fable"), strings.Contains(m, "mythos"),
+		strings.Contains(m, "opus-5"),
+		strings.Contains(m, "opus-4-5"), strings.Contains(m, "opus-4.5"),
 		strings.Contains(m, "opus-4-6"), strings.Contains(m, "opus-4.6"),
+		strings.Contains(m, "opus-4-7"), strings.Contains(m, "opus-4.7"),
+		strings.Contains(m, "opus-4-8"), strings.Contains(m, "opus-4.8"),
+		strings.Contains(m, "haiku-5"),
 		strings.Contains(m, "haiku-4-5"), strings.Contains(m, "haiku-4.5"):
 		return 4096
-	case strings.Contains(m, "sonnet-4-6"), strings.Contains(m, "sonnet-4.6"),
+	case strings.Contains(m, "sonnet-5"),
+		strings.Contains(m, "sonnet-4-6"), strings.Contains(m, "sonnet-4.6"),
 		strings.Contains(m, "haiku-3"):
 		return 2048
 	default:

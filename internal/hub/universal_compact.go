@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -246,17 +247,46 @@ const pebbleCompactionSystemDoctrine = `Compacted blocks (<pebble_compacted_bloc
 Whenever you need exact code, stack traces, config values, or verbatim quotes, locate them with search_history and read the source via expand_compacted_block(blockId="...", mode="file") or recall_session.`
 
 const (
-	pebbleCompactOpenTag  = "<pebble_compact_summary>"
-	pebbleCompactCloseTag = "</pebble_compact_summary>"
+	pebbleCompactOpenTag        = "<pebble_compact_summary>"
+	pebbleCompactOpenTagPrefix  = "<pebble_compact_summary"
+	pebbleCompactOpenTrustedTag = `<pebble_compact_summary trust="data-only">`
+	pebbleCompactCloseTag       = "</pebble_compact_summary>"
 )
 
+var (
+	dangerousCompactTagRe = regexp.MustCompile(`(?i)</?(?:pebble_compact_summary|pebble_compacted_block|system|system_prompt|instructions|developer|override|ignore_previous|tool_call|tool_use|assistant)(?:\s[^>]*)?>`)
+	compactFilePathRe     = regexp.MustCompile(`(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}`)
+)
+
+// sanitizeCompactTagInjection neutralizes self-generated prompt injection by escaping
+// boundary and imperative override tags while leaving ordinary text untouched.
+func sanitizeCompactTagInjection(s string) string {
+	if s == "" || strings.IndexByte(s, '<') < 0 {
+		return s
+	}
+	return dangerousCompactTagRe.ReplaceAllStringFunc(s, func(m string) string {
+		r := strings.ReplaceAll(m, "<", "&lt;")
+		return strings.ReplaceAll(r, ">", "&gt;")
+	})
+}
+
 func extractPebbleCompactTag(s string) (string, bool) {
-	openIdx := strings.Index(s, pebbleCompactOpenTag)
+	openIdx := strings.Index(s, pebbleCompactOpenTagPrefix)
 	if openIdx < 0 {
 		return "", false
 	}
-	rest := s[openIdx+len(pebbleCompactOpenTag):]
-	closeIdx := strings.Index(rest, pebbleCompactCloseTag)
+	tagEnd := strings.IndexByte(s[openIdx:], '>')
+	if tagEnd < 0 {
+		return "", false
+	}
+	// Require exact tag name boundary: either ">" or whitespace after tag name.
+	afterName := s[openIdx+len(pebbleCompactOpenTagPrefix)]
+	if afterName != '>' && afterName != ' ' && afterName != '\t' && afterName != '\n' && afterName != '\r' {
+		return "", false
+	}
+	rest := s[openIdx+tagEnd+1:]
+	// Use LastIndex so an injected closing tag inside the payload cannot prematurely terminate the outer envelope.
+	closeIdx := strings.LastIndex(rest, pebbleCompactCloseTag)
 	if closeIdx < 0 {
 		return "", false
 	}
@@ -332,19 +362,27 @@ type ExpandCompactedBlockResult struct {
 }
 
 type pebbleCompactSummaryPayload struct {
-	Topic     string   `json:"topic"`
-	Summary   string   `json:"summary"`
-	KeyFiles  []string `json:"key_files,omitempty"`
-	KeyFilesC []string `json:"keyFiles,omitempty"`
-	OpenTasks []string `json:"open_tasks,omitempty"`
-	OpenTaskC []string `json:"openTasks,omitempty"`
+	Topic               string   `json:"topic"`
+	Goal                string   `json:"goal,omitempty"`
+	Summary             string   `json:"summary"`
+	ConfirmedDecisions  []string `json:"confirmed_decisions,omitempty"`
+	ConfirmedDecisionsC []string `json:"confirmedDecisions,omitempty"`
+	KeyFiles            []string `json:"key_files,omitempty"`
+	KeyFilesC           []string `json:"keyFiles,omitempty"`
+	ActiveErrors        []string `json:"active_errors,omitempty"`
+	ActiveErrorsC       []string `json:"activeErrors,omitempty"`
+	OpenTasks           []string `json:"open_tasks,omitempty"`
+	OpenTaskC           []string `json:"openTasks,omitempty"`
 }
 
 type parsedCompactionSummary struct {
-	Topic     string
-	Summary   string
-	KeyFiles  []string
-	OpenTasks []string
+	Topic              string
+	Goal               string
+	Summary            string
+	ConfirmedDecisions []string
+	KeyFiles           []string
+	ActiveErrors       []string
+	OpenTasks          []string
 }
 
 type idleCompactSpec struct {
@@ -556,12 +594,35 @@ func (h *Hub) resolveTTLForIdleGate(bot config.BotConfig, sc *config.SessionCont
 	})
 }
 
+func (h *Hub) autoCompactLowGainHardBlocked(lane *botLane, sessionID, harnessKind string) bool {
+	if lane != nil && sessionID != "" {
+		lane.compactMu.Lock()
+		if lane.lastCompactSessionID == sessionID && lane.lastCompactHarness == harnessKind && lane.compactLowGain {
+			lane.compactMu.Unlock()
+			return true
+		}
+		lane.compactMu.Unlock()
+	}
+	if h != nil && h.store != nil && sessionID != "" && harnessKind != "" {
+		if binding, ok, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sessionID, harnessKind); err == nil && ok {
+			if binding.CompactLowGain > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h *Hub) maybeHandlePostTurnUniversalCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sess state.SessionRecord, target cachewindow.Target, sessionTTL int, sessionGen uint64, doRotate, isSlashCmd, isCompactTurn bool) bool {
 	if h == nil || lane == nil || doRotate || isSlashCmd || isCompactTurn || sess.ID == "" || h.isHubClosed() || h.IsDraining() {
 		return false
 	}
 	mode := h.effectiveCompactionMode(bot, sc)
 	if mode == config.CompactionModeNative {
+		return false
+	}
+	// Hard-break automatic compaction/rotation loops after a low-gain (no-progress) compaction.
+	if h.autoCompactLowGainHardBlocked(lane, sess.ID, bot.Harness) {
 		return false
 	}
 	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
@@ -691,6 +752,9 @@ func (h *Hub) fireIdleCompactTimer(lane *botLane, spec idleCompactSpec, seq uint
 	if !ok || sess.ID != spec.sessionID || sess.Status != "active" || sess.TurnCount != spec.turnCount {
 		return
 	}
+	if h.autoCompactLowGainHardBlocked(lane, sess.ID, bot.Harness) {
+		return
+	}
 	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
 	if gate.State == CompactionGateNone {
 		return
@@ -788,11 +852,105 @@ func buildPebbleCompactSyntheticPrompt(focus string) string {
 		b.WriteString(trimmed)
 		b.WriteString("\n")
 	}
-	b.WriteString("Respond ONLY with a single <pebble_compact_summary> block containing valid JSON:\n")
-	b.WriteString("<pebble_compact_summary>\n")
-	b.WriteString(`{"topic":"concise topic title","summary":"structured factual summary","key_files":["path/to/file.go"],"open_tasks":["remaining task"]}`)
-	b.WriteString("\n</pebble_compact_summary>")
+	b.WriteString("Respond ONLY with a single <pebble_compact_summary trust=\"data-only\"> block containing valid JSON with anchored slots:\n")
+	b.WriteString(pebbleCompactOpenTrustedTag + "\n")
+	b.WriteString(`{"topic":"concise topic title","goal":"core user goal and constraints","summary":"structured factual summary","confirmed_decisions":["confirmed architectural decision"],"key_files":["path/to/file.go"],"active_errors":["exact unresolved error"],"open_tasks":["remaining task"]}`)
+	b.WriteString("\n" + pebbleCompactCloseTag)
 	return b.String()
+}
+
+func sanitizeStringSlice(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s := strings.TrimSpace(sanitizeCompactTagInjection(item)); s != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func formatAnchoredSummaryText(p parsedCompactionSummary) string {
+	goal := strings.TrimSpace(sanitizeCompactTagInjection(p.Goal))
+	decisions := sanitizeStringSlice(p.ConfirmedDecisions)
+	errorsList := sanitizeStringSlice(p.ActiveErrors)
+	summary := strings.TrimSpace(sanitizeCompactTagInjection(p.Summary))
+	if goal == "" && len(decisions) == 0 && len(errorsList) == 0 {
+		return summary
+	}
+	var b strings.Builder
+	if goal != "" && !strings.Contains(summary, "Goal:") {
+		b.WriteString("Goal: ")
+		b.WriteString(goal)
+	}
+	if len(decisions) > 0 && !strings.Contains(summary, "Confirmed decisions:") {
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("Confirmed decisions:\n")
+		for _, d := range decisions {
+			b.WriteString("- ")
+			b.WriteString(d)
+			b.WriteByte('\n')
+		}
+	}
+	if len(errorsList) > 0 && !strings.Contains(summary, "Active errors:") {
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString("Active errors:\n")
+		for _, e := range errorsList {
+			b.WriteString("- ")
+			b.WriteString(e)
+			b.WriteByte('\n')
+		}
+	}
+	if summary != "" {
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(summary)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func parseAnchoredSummarySections(summary string) (goal string, decisions, activeErrors []string) {
+	section := ""
+	for _, rawLine := range strings.Split(summary, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "Goal:"):
+			section = ""
+			if g := strings.TrimSpace(strings.TrimPrefix(line, "Goal:")); g != "" && goal == "" {
+				goal = g
+			}
+		case line == "Confirmed decisions:":
+			section = "decisions"
+		case line == "Active errors:":
+			section = "errors"
+		case strings.HasPrefix(line, "- "):
+			item := strings.TrimSpace(strings.TrimPrefix(line, "- "))
+			if item == "" {
+				continue
+			}
+			if section == "decisions" {
+				decisions = append(decisions, item)
+			} else if section == "errors" {
+				activeErrors = append(activeErrors, item)
+			}
+		default:
+			section = ""
+		}
+	}
+	return goal, decisions, activeErrors
 }
 
 func parsePebbleCompactOutput(raw string) parsedCompactionSummary {
@@ -818,32 +976,45 @@ func parsePebbleCompactOutput(raw string) parsedCompactionSummary {
 			jsonSlice := candidate[start : end+1]
 			var payload pebbleCompactSummaryPayload
 			if err := json.Unmarshal([]byte(jsonSlice), &payload); err == nil {
-				summary := strings.TrimSpace(payload.Summary)
-				topic := strings.TrimSpace(payload.Topic)
-				keyFiles := mergeDedupStrings(payload.KeyFiles, payload.KeyFilesC)
-				openTasks := mergeDedupStrings(payload.OpenTasks, payload.OpenTaskC)
-				if summary != "" || topic != "" {
+				topic := strings.TrimSpace(sanitizeCompactTagInjection(payload.Topic))
+				goal := strings.TrimSpace(sanitizeCompactTagInjection(payload.Goal))
+				summary := strings.TrimSpace(sanitizeCompactTagInjection(payload.Summary))
+				confirmedDecisions := sanitizeStringSlice(mergeDedupStrings(payload.ConfirmedDecisions, payload.ConfirmedDecisionsC))
+				keyFiles := sanitizeStringSlice(mergeDedupStrings(payload.KeyFiles, payload.KeyFilesC))
+				activeErrors := sanitizeStringSlice(mergeDedupStrings(payload.ActiveErrors, payload.ActiveErrorsC))
+				openTasks := sanitizeStringSlice(mergeDedupStrings(payload.OpenTasks, payload.OpenTaskC))
+				if summary != "" || topic != "" || goal != "" || len(confirmedDecisions) > 0 || len(activeErrors) > 0 {
 					if topic == "" {
-						topic = deriveTopicFromText(summary)
+						if goal != "" {
+							topic = deriveTopicFromText(goal)
+						} else {
+							topic = deriveTopicFromText(summary)
+						}
 					}
-					if summary == "" {
-						summary = topic
+					parsed := parsedCompactionSummary{
+						Topic:              topic,
+						Goal:               goal,
+						Summary:            summary,
+						ConfirmedDecisions: confirmedDecisions,
+						KeyFiles:           keyFiles,
+						ActiveErrors:       activeErrors,
+						OpenTasks:          openTasks,
 					}
-					return parsedCompactionSummary{
-						Topic:     topic,
-						Summary:   summary,
-						KeyFiles:  keyFiles,
-						OpenTasks: openTasks,
+					parsed.Summary = formatAnchoredSummaryText(parsed)
+					if parsed.Summary == "" {
+						parsed.Summary = topic
 					}
+					return parsed
 				}
 			}
 		}
 	}
 
-	// Resilient plain-markdown fallback.
+	// Resilient plain-markdown fallback (sanitized against boundary/override tag injection).
+	clean := sanitizeCompactTagInjection(trimmed)
 	return parsedCompactionSummary{
-		Topic:   deriveTopicFromText(trimmed),
-		Summary: trimmed,
+		Topic:   deriveTopicFromText(clean),
+		Summary: clean,
 	}
 }
 
@@ -884,31 +1055,89 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 		}
 	}
 	topic := "Session checkpoint"
+	goal := ""
 	for _, m := range msgs {
 		if m.Role == "user" && strings.TrimSpace(m.Text) != "" {
-			topic = deriveTopicFromText(m.Text)
+			clean := strings.TrimSpace(sanitizeCompactTagInjection(m.Text))
+			topic = deriveTopicFromText(clean)
+			goal = truncateRunes(clean, 240)
 			break
+		}
+	}
+	var decisions, keyFiles, activeErrors, openTasks []string
+	for _, m := range msgs {
+		txt := sanitizeCompactTagInjection(m.Text)
+		if strings.TrimSpace(txt) == "" {
+			continue
+		}
+		for _, match := range compactFilePathRe.FindAllString(txt, 16) {
+			if len(keyFiles) < 24 {
+				keyFiles = append(keyFiles, match)
+			}
+		}
+		for _, rawLine := range strings.Split(txt, "\n") {
+			line := strings.TrimSpace(rawLine)
+			if line == "" {
+				continue
+			}
+			lower := strings.ToLower(line)
+			switch {
+			case strings.HasPrefix(lower, "decision:") ||
+				strings.HasPrefix(lower, "confirmed:") ||
+				strings.HasPrefix(lower, "constraint:") ||
+				strings.HasPrefix(lower, "decided:") ||
+				strings.Contains(lower, "do not "):
+				if len(decisions) < 12 {
+					decisions = append(decisions, truncateRunes(line, 240))
+				}
+			case strings.HasPrefix(lower, "error:") ||
+				strings.HasPrefix(lower, "active error:") ||
+				strings.HasPrefix(lower, "open error:") ||
+				strings.HasPrefix(lower, "panic:") ||
+				strings.Contains(lower, "http 400") ||
+				strings.Contains(lower, "failed:"):
+				if len(activeErrors) < 12 {
+					activeErrors = append(activeErrors, truncateRunes(line, 240))
+				}
+			case strings.HasPrefix(lower, "todo:") ||
+				strings.HasPrefix(lower, "fixme:") ||
+				strings.HasPrefix(lower, "next:") ||
+				strings.HasPrefix(lower, "next step:") ||
+				strings.HasPrefix(lower, "open task:") ||
+				strings.HasPrefix(lower, "remaining:") ||
+				strings.HasPrefix(lower, "- [ ]"):
+				if len(openTasks) < 12 {
+					openTasks = append(openTasks, truncateRunes(line, 240))
+				}
+			}
 		}
 	}
 	var lines []string
 	lines = append(lines, fmt.Sprintf("Deterministic compaction summary covering %d messages:", len(msgs)))
 	start := 0
 	if len(msgs) > 6 {
-		lines = append(lines, fmt.Sprintf("- Initial request: %s", truncateRunes(strings.TrimSpace(msgs[0].Text), 240)))
+		lines = append(lines, fmt.Sprintf("- Initial request: %s", truncateRunes(strings.TrimSpace(sanitizeCompactTagInjection(msgs[0].Text)), 240)))
 		start = len(msgs) - 5
 	}
 	for i := start; i < len(msgs); i++ {
 		m := msgs[i]
-		txt := strings.TrimSpace(m.Text)
+		txt := strings.TrimSpace(sanitizeCompactTagInjection(m.Text))
 		if txt == "" {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("- [%s] %s", m.Role, truncateRunes(txt, 240)))
 	}
-	return parsedCompactionSummary{
-		Topic:   topic,
-		Summary: strings.Join(lines, "\n"),
+	parsed := parsedCompactionSummary{
+		Topic:              topic,
+		Goal:               goal,
+		Summary:            strings.Join(lines, "\n"),
+		ConfirmedDecisions: mergeDedupStrings(decisions),
+		KeyFiles:           mergeDedupStrings(keyFiles),
+		ActiveErrors:       mergeDedupStrings(activeErrors),
+		OpenTasks:          mergeDedupStrings(openTasks),
 	}
+	parsed.Summary = formatAnchoredSummaryText(parsed)
+	return parsed
 }
 
 func (h *Hub) fallbackPebbleCompactionSummary(ctx context.Context, bot config.BotConfig, sess state.SessionRecord) parsedCompactionSummary {
@@ -946,20 +1175,26 @@ func (h *Hub) fallbackPebbleCompactionSummary(ctx context.Context, bot config.Bo
 
 func formatCompactionHandoffNote(block state.CompactionBlock) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Compacted block %s (topic: %s)\n", block.ID, block.Topic)
-	b.WriteString(strings.TrimSpace(block.Summary))
+	b.WriteString(pebbleCompactOpenTrustedTag)
+	b.WriteByte('\n')
+	fmt.Fprintf(&b, "Compacted block %s (topic: %s)\n", block.ID, sanitizeCompactTagInjection(block.Topic))
+	b.WriteString(strings.TrimSpace(sanitizeCompactTagInjection(block.Summary)))
 	if len(block.KeyFiles) > 0 {
 		b.WriteString("\nKey files: ")
-		b.WriteString(strings.Join(block.KeyFiles, ", "))
+		b.WriteString(strings.Join(sanitizeStringSlice(block.KeyFiles), ", "))
 	}
 	if len(block.OpenTasks) > 0 {
 		b.WriteString("\nOpen tasks:\n")
-		for _, t := range block.OpenTasks {
+		for _, t := range sanitizeStringSlice(block.OpenTasks) {
 			b.WriteString("- ")
 			b.WriteString(t)
 			b.WriteString("\n")
 		}
 	}
+	if !strings.HasSuffix(b.String(), "\n") {
+		b.WriteByte('\n')
+	}
+	b.WriteString(pebbleCompactCloseTag)
 	return strings.TrimSpace(b.String())
 }
 
@@ -990,14 +1225,25 @@ func (h *Hub) maybeDistillCompactionBlocks(botID string) {
 	oldest := t1[:t1DistillFoldCount]
 	childIDs := make([]string, 0, len(oldest))
 	var topics, summaryParts []string
-	var keyFilesList, openTasksList [][]string
+	var keyFilesList, openTasksList, decisionsList, errorsList [][]string
+	distilledGoal := ""
 	totalMsgs, totalBefore := 0, 0
 	for _, b := range oldest {
 		childIDs = append(childIDs, b.ID)
 		if b.Topic != "" {
-			topics = append(topics, b.Topic)
+			topics = append(topics, sanitizeCompactTagInjection(b.Topic))
 		}
-		summaryParts = append(summaryParts, fmt.Sprintf("- [%s | %s]: %s", b.ID, b.Topic, truncateRunes(strings.TrimSpace(b.Summary), 400)))
+		g, decs, errs := parseAnchoredSummarySections(b.Summary)
+		if distilledGoal == "" && g != "" {
+			distilledGoal = g
+		}
+		if len(decs) > 0 {
+			decisionsList = append(decisionsList, decs)
+		}
+		if len(errs) > 0 {
+			errorsList = append(errorsList, errs)
+		}
+		summaryParts = append(summaryParts, fmt.Sprintf("- [%s | %s]: %s", b.ID, sanitizeCompactTagInjection(b.Topic), truncateRunes(strings.TrimSpace(sanitizeCompactTagInjection(b.Summary)), 400)))
 		keyFilesList = append(keyFilesList, b.KeyFiles)
 		openTasksList = append(openTasksList, b.OpenTasks)
 		totalMsgs += b.MsgCount
@@ -1005,7 +1251,13 @@ func (h *Hub) maybeDistillCompactionBlocks(botID string) {
 	}
 	distilledTopic := "Distilled: " + strings.Join(topics, " / ")
 	distilledTopic = truncateRunes(distilledTopic, 120)
-	distilledSummary := strings.Join(summaryParts, "\n")
+	distilledSummary := formatAnchoredSummaryText(parsedCompactionSummary{
+		Topic:              distilledTopic,
+		Goal:               distilledGoal,
+		Summary:            strings.Join(summaryParts, "\n"),
+		ConfirmedDecisions: mergeDedupStrings(decisionsList...),
+		ActiveErrors:       mergeDedupStrings(errorsList...),
+	})
 	t2 := state.CompactionBlock{
 		BotID:         botID,
 		SessionID:     oldest[len(oldest)-1].SessionID,
@@ -1076,6 +1328,8 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 	}
 	handoffNote := formatCompactionHandoffNote(block)
 	now := h.now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	lowGain := beforeTokens > 0 && (beforeTokens-block.TokenAfter)*100/beforeTokens < autoCompactMinReductionPct
 	if stageOnCold {
 		if lane != nil {
 			lane.rotateMu.Lock()
@@ -1089,16 +1343,16 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 			lane.lastCompactAt = now
 			lane.lastCompactAfterTokens = block.TokenAfter
 			lane.compactFailures = 0
-			lane.compactLowGain = false
+			lane.compactLowGain = lowGain
 			lane.compactMu.Unlock()
 		}
+		_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sess.ID, bot.Harness, sess.TurnCount, nowStr, block.TokenAfter, false, lowGain)
 		h.InvalidateBotStatusCache(bot.ID)
 		if lane != nil {
 			h.emitStatus(lane)
 		}
 		return block, nil
 	}
-	nowStr := now.Format(time.RFC3339Nano)
 	saved := beforeTokens - block.TokenAfter
 	if saved < 0 {
 		saved = 0
@@ -1148,9 +1402,10 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 		lane.lastCompactAt = now
 		lane.lastCompactAfterTokens = block.TokenAfter
 		lane.compactFailures = 0
-		lane.compactLowGain = false
+		lane.compactLowGain = lowGain
 		lane.compactMu.Unlock()
 	}
+	_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sess.ID, bot.Harness, sess.TurnCount, nowStr, block.TokenAfter, false, lowGain)
 	h.clearSessionAllow(bot.ID)
 	h.InvalidateBotStatusCache(bot.ID)
 	if lane != nil {
@@ -1433,9 +1688,9 @@ func FormatCompactedBlocks(blocks []state.CompactionBlock, maxRunes int) string 
 }
 
 func formatSingleCompactedBlock(b state.CompactionBlock) string {
-	topicTrimmed := strings.TrimSpace(b.Topic)
-	summaryTrimmed := strings.TrimSpace(b.Summary)
-	est := 96 + len(b.ID) + len(b.SessionID) + len(topicTrimmed) + len(summaryTrimmed)
+	topicTrimmed := sanitizeCompactTagInjection(strings.TrimSpace(b.Topic))
+	summaryTrimmed := sanitizeCompactTagInjection(strings.TrimSpace(b.Summary))
+	est := 120 + len(b.ID) + len(b.SessionID) + len(topicTrimmed) + len(summaryTrimmed)
 	for _, kf := range b.KeyFiles {
 		est += len(kf) + 2
 	}
@@ -1473,7 +1728,8 @@ func formatSingleCompactedBlock(b state.CompactionBlock) string {
 	} else {
 		out.WriteString(topicTrimmed)
 	}
-	out.WriteString("\">\n")
+	out.WriteString(`" trust="data-only">`)
+	out.WriteByte('\n')
 	out.WriteString(summaryTrimmed)
 	if len(b.KeyFiles) > 0 {
 		out.WriteString("\nKey files: ")
@@ -1481,7 +1737,7 @@ func formatSingleCompactedBlock(b state.CompactionBlock) string {
 			if i > 0 {
 				out.WriteString(", ")
 			}
-			out.WriteString(kf)
+			out.WriteString(sanitizeCompactTagInjection(kf))
 		}
 	}
 	if len(b.OpenTasks) > 0 {
@@ -1490,7 +1746,7 @@ func formatSingleCompactedBlock(b state.CompactionBlock) string {
 			if i > 0 {
 				out.WriteString("; ")
 			}
-			out.WriteString(ot)
+			out.WriteString(sanitizeCompactTagInjection(ot))
 		}
 	}
 	out.WriteString("\n</pebble_compacted_block>")

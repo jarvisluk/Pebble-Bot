@@ -283,7 +283,7 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 	mu.Unlock()
 	tbFailIf(t, !last.TextOnly || !last.SkipWorkspaceWrites || len(last.MCPCommand) != 0, "expected forced dream to run in TextOnly mode, got %+v", last)
 }
-func TestHubDreamCrossBotAutoPromotionAndCandidatePromptInjection(t *testing.T) {
+func TestHubDreamCrossBotAutoPromotionBlockedAndPromptIsolated(t *testing.T) {
 	capH := &memoryCaptureHarness{dreamOut: `{"summary":"capture global pref","operations":[{"action":"ADD","scope":"global","kind":"preference","title":"Short Status Updates","text":"Keep status updates brief and bulleted."}]}`}
 	h, _ := newMemoryTestHub(t, capH, []config.BotConfig{{ID: "a", Name: "A", Harness: "memcap"}, {ID: "b", Name: "B", Harness: "memcap"}})
 	tbMust(t, tbDrop1(h.Send(context.Background(), "a", "please keep status short", SendOptions{})))
@@ -291,14 +291,16 @@ func TestHubDreamCrossBotAutoPromotionAndCandidatePromptInjection(t *testing.T) 
 	tbFailIf(t, err != nil || len(resA) != 1 || resA[0].Applied == nil || resA[0].Applied.Added != 1 || resA[0].Applied.Promoted != 0, "expected bot a to queue global candidate, got %+v err=%v", resA, err)
 	tbMust(t, tbDrop1(h.Send(context.Background(), "b", "keep updates brief too", SendOptions{})))
 	resB, err := h.RunMemoryDream(context.Background(), "b", true)
-	tbFailIf(t, err != nil || len(resB) != 1 || resB[0].Applied == nil || resB[0].Applied.Promoted != 1, "expected bot b dream to auto-promote global candidate, got %+v err=%v", resB, err)
+	tbFailIf(t, err != nil || len(resB) != 1 || resB[0].Applied == nil || resB[0].Applied.Promoted != 0 || resB[0].Applied.Reinforced != 0, "expected bot b dream to NOT auto-promote bot a global candidate, got %+v err=%v", resB, err)
 	capH.mu.Lock()
 	var botBDreamPrompt string
 	for _, c := range capH.calls {
 		tbIf(c.Ephemeral && c.Bot.ID == "b" && strings.Contains(c.Prompt, "Dream memory consolidation engine"), func() { botBDreamPrompt = c.Prompt })
 	}
 	capH.mu.Unlock()
-	tbFailIf(t, !strings.Contains(botBDreamPrompt, "Existing Candidate Memories") || !strings.Contains(botBDreamPrompt, "Short Status Updates"), "expected bot b dream prompt to include existing global candidate:\n%s", botBDreamPrompt)
-	list, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusActive})
-	tbFailIf(t, err != nil || len(list.Items) != 1 || list.Items[0].Title != "Short Status Updates", "expected promoted global preference to be active, got %+v err=%v", list, err)
+	tbFailIf(t, strings.Contains(botBDreamPrompt, "Short Status Updates"), "expected bot b dream prompt to exclude bot a global candidate:\n%s", botBDreamPrompt)
+	active, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusActive})
+	tbFailIf(t, err != nil || len(active.Items) != 0, "expected foreign-bot global candidate not promoted to active, got %+v err=%v", active, err)
+	cands, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusCandidate})
+	tbFailIf(t, err != nil || len(cands.Items) != 1 || cands.Items[0].Title != "Short Status Updates", "expected global candidate to remain candidate, got %+v err=%v", cands, err)
 }

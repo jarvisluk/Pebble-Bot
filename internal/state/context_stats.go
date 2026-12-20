@@ -2,6 +2,7 @@ package state
 
 import (
 	"bot-hub/internal/cachewindow"
+	"bot-hub/internal/harness"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,214 @@ type ContextRotationDiagnostic struct {
 	Rate     float64 `json:"rate,omitempty"`
 	Tokens   int     `json:"tokens,omitempty"`
 }
+type CacheMissAttribution struct {
+	TTLExpired  int `json:"ttl_expired"`
+	ModelSwitch int `json:"model_switch"`
+	PrefixDrift int `json:"prefix_drift"`
+	Compaction  int `json:"compaction"`
+}
+
+func (a *CacheMissAttribution) total() int {
+	if a == nil {
+		return 0
+	}
+	return a.TTLExpired + a.ModelSwitch + a.PrefixDrift + a.Compaction
+}
+
+type TurnCostInput struct {
+	InputTokens        int
+	OutputTokens       int
+	CacheReadTokens    int
+	CacheWriteTokens   int
+	CacheWrite1hTokens int
+	ContextTokens      int
+	InputIncludesCache bool
+}
+
+type ContextCostBreakdown struct {
+	CacheWrite5mUSD          float64 `json:"cacheWrite5mUsd,omitempty"`
+	CacheWrite1hUSD          float64 `json:"cacheWrite1hUsd,omitempty"`
+	CacheReadUSD             float64 `json:"cacheReadUsd,omitempty"`
+	UncachedInputUSD         float64 `json:"uncachedInputUsd,omitempty"`
+	OutputUSD                float64 `json:"outputUsd,omitempty"`
+	LongContextSurchargeUSD  float64 `json:"longContextSurchargeUsd,omitempty"`
+	TotalUSD                 float64 `json:"totalUsd,omitempty"`
+	EstimatedCacheSavingsUSD float64 `json:"estimatedCacheSavingsUsd,omitempty"`
+}
+
+func roundUSD(v float64) float64 {
+	if v <= 0 {
+		return 0
+	}
+	return math.Round(v*1_000_000) / 1_000_000
+}
+
+// ComputeTurnCostBreakdown calculates the itemized USD cost breakdown for a turn
+// using the built-in model pricing table. Returns zero values for unknown models
+// or zero/negative token counts without panicking.
+func ComputeTurnCostBreakdown(model string, in TurnCostInput) ContextCostBreakdown {
+	p, ok := harness.LookupModelPricing(model)
+	if !ok {
+		return ContextCostBreakdown{}
+	}
+	inTok := max(0, in.InputTokens)
+	outTok := max(0, in.OutputTokens)
+	cacheRead := max(0, in.CacheReadTokens)
+	cacheWrite := max(0, in.CacheWriteTokens)
+	cacheWrite1h := max(0, in.CacheWrite1hTokens)
+	if inTok == 0 && outTok == 0 && cacheRead == 0 && cacheWrite == 0 && cacheWrite1h == 0 {
+		return ContextCostBreakdown{}
+	}
+
+	var cacheWrite5m int
+	if cacheWrite > 0 {
+		if cacheWrite1h > cacheWrite {
+			cacheWrite1h = cacheWrite
+		}
+		cacheWrite5m = cacheWrite - cacheWrite1h
+	}
+
+	uncachedIn := inTok
+	if in.InputIncludesCache {
+		uncachedIn = max(0, inTok-cacheRead-cacheWrite5m-cacheWrite1h)
+	}
+
+	baseInRate := p.InputPerMTok
+	baseOutRate := p.OutputPerMTok
+	baseCacheReadRate := p.CacheReadPerMTok
+	if baseCacheReadRate <= 0 {
+		baseCacheReadRate = baseInRate
+	}
+	baseCacheWrite5mRate := p.CacheWritePerMTok
+	if baseCacheWrite5mRate <= 0 {
+		baseCacheWrite5mRate = baseInRate
+	}
+	baseCacheWrite1hRate := baseCacheWrite5mRate
+	if p.CacheWritePerMTok > 0 {
+		baseCacheWrite1hRate = baseInRate * 2.0
+	}
+
+	inRate := baseInRate
+	outRate := baseOutRate
+	cacheReadRate := baseCacheReadRate
+	cacheWrite5mRate := baseCacheWrite5mRate
+	cacheWrite1hRate := baseCacheWrite1hRate
+	isLong := false
+	if p.LongContextThreshold > 0 {
+		promptTokens := in.ContextTokens
+		if promptTokens <= 0 {
+			promptTokens = uncachedIn + cacheRead + cacheWrite5m + cacheWrite1h
+		}
+		isLong = (p.LongContextInclusive && promptTokens >= p.LongContextThreshold) ||
+			(!p.LongContextInclusive && promptTokens > p.LongContextThreshold)
+		if isLong {
+			if p.LongInputPerMTok > 0 {
+				inRate = p.LongInputPerMTok
+			}
+			if p.LongOutputPerMTok > 0 {
+				outRate = p.LongOutputPerMTok
+			}
+			if p.LongCacheReadPerMTok > 0 {
+				cacheReadRate = p.LongCacheReadPerMTok
+			}
+			if p.LongCacheWritePerMTok > 0 {
+				cacheWrite5mRate = p.LongCacheWritePerMTok
+			}
+			if p.CacheWritePerMTok > 0 {
+				cacheWrite1hRate = inRate * 2.0
+			} else {
+				cacheWrite1hRate = cacheWrite5mRate
+			}
+		}
+	}
+
+	const perMillion = 1_000_000.0
+	uncachedInputUSD := float64(uncachedIn) * inRate / perMillion
+	outputUSD := float64(outTok) * outRate / perMillion
+	cacheReadUSD := float64(cacheRead) * cacheReadRate / perMillion
+	cacheWrite5mUSD := float64(cacheWrite5m) * cacheWrite5mRate / perMillion
+	cacheWrite1hUSD := float64(cacheWrite1h) * cacheWrite1hRate / perMillion
+	totalUSD := uncachedInputUSD + outputUSD + cacheReadUSD + cacheWrite5mUSD + cacheWrite1hUSD
+
+	var longSurchargeUSD float64
+	if isLong {
+		baseCost := (float64(uncachedIn)*baseInRate +
+			float64(outTok)*baseOutRate +
+			float64(cacheRead)*baseCacheReadRate +
+			float64(cacheWrite5m)*baseCacheWrite5mRate +
+			float64(cacheWrite1h)*baseCacheWrite1hRate) / perMillion
+		if totalUSD > baseCost {
+			longSurchargeUSD = totalUSD - baseCost
+		}
+	}
+
+	var savingsUSD float64
+	if cacheRead > 0 && inRate > cacheReadRate {
+		savingsUSD = float64(cacheRead) * (inRate - cacheReadRate) / perMillion
+	}
+
+	return ContextCostBreakdown{
+		CacheWrite5mUSD:          cacheWrite5mUSD,
+		CacheWrite1hUSD:          cacheWrite1hUSD,
+		CacheReadUSD:             cacheReadUSD,
+		UncachedInputUSD:         uncachedInputUSD,
+		OutputUSD:                outputUSD,
+		LongContextSurchargeUSD:  longSurchargeUSD,
+		TotalUSD:                 totalUSD,
+		EstimatedCacheSavingsUSD: savingsUSD,
+	}
+}
+
+type CacheMissTurnInput struct {
+	ColdReason       string
+	CacheHitRate     float64 // -1 if unknown
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	ContextTokens    int
+	IdleSec          int
+	EffectiveTTLSec  int
+	Model            string
+	PrevModel        string
+	Provider         string
+	PrevProvider     string
+	AfterCompaction  bool
+	IsFirstTurn      bool
+}
+
+// ClassifyCacheMiss classifies a cache-miss turn into one of:
+// "compaction", "model_switch", "ttl_expired", "prefix_drift", or "" (not a miss).
+func ClassifyCacheMiss(in CacheMissTurnInput) string {
+	isMiss := in.CacheHitRate == 0 || (in.CacheHitRate < 0 && in.CacheWriteTokens > 0 && in.CacheReadTokens == 0)
+	if !isMiss {
+		return ""
+	}
+	cr := NormalizeColdReason(in.ColdReason)
+	if in.AfterCompaction ||
+		cr == ColdReasonAutoCompacted ||
+		cr == ColdReasonAutoRotated ||
+		cr == ColdReasonContextOverflowReset {
+		return "compaction"
+	}
+	modelChanged := in.PrevModel != "" && in.Model != "" &&
+		!strings.EqualFold(strings.TrimSpace(in.PrevModel), strings.TrimSpace(in.Model))
+	providerChanged := in.PrevProvider != "" && in.Provider != "" &&
+		!strings.EqualFold(strings.TrimSpace(in.PrevProvider), strings.TrimSpace(in.Provider))
+	if cr == ColdReasonModelSwitched || cr == ColdReasonHarnessSwitched || modelChanged || providerChanged {
+		return "model_switch"
+	}
+	if in.IsFirstTurn && (cr == ColdReasonNone || cr == ColdReasonNewSession) {
+		return ""
+	}
+	if cr == ColdReasonProviderTTLExpired || cr == ColdReasonProcIdleReaped ||
+		(in.EffectiveTTLSec > 0 && in.IdleSec > in.EffectiveTTLSec) {
+		return "ttl_expired"
+	}
+	if cr == ColdReasonPoolEnvDigestChanged || cr == ColdReasonImplicitCacheMiss || !in.IsFirstTurn {
+		return "prefix_drift"
+	}
+	return ""
+}
+
 type ContextStatsSummary struct {
 	Days                      int                         `json:"days"`
 	BotID                     string                      `json:"botId,omitempty"`
@@ -67,6 +276,15 @@ type ContextStatsSummary struct {
 	PostRotationRecallCount   int                         `json:"postRotationRecallCount"`
 	PostRotationRecallRate    float64                     `json:"postRotationRecallRate"`
 	NegativeSavingsCount      int                         `json:"negativeSavingsCount"`
+	CacheWrite5mUSD           float64                     `json:"cacheWrite5mUsd,omitempty"`
+	CacheWrite1hUSD           float64                     `json:"cacheWrite1hUsd,omitempty"`
+	CacheReadUSD              float64                     `json:"cacheReadUsd,omitempty"`
+	UncachedInputUSD          float64                     `json:"uncachedInputUsd,omitempty"`
+	OutputUSD                 float64                     `json:"outputUsd,omitempty"`
+	LongContextSurchargeUSD   float64                     `json:"longContextSurchargeUsd,omitempty"`
+	TotalUSD                  float64                     `json:"totalUsd,omitempty"`
+	EstimatedCacheSavingsUSD  float64                     `json:"estimatedCacheSavingsUsd,omitempty"`
+	CacheMissAttribution      *CacheMissAttribution       `json:"cacheMissAttribution,omitempty"`
 	Diagnostics               []ContextRotationDiagnostic `json:"diagnostics"`
 	RecentRotations           []ContextRotationRecord     `json:"recentRotations"`
 }
@@ -387,6 +605,9 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		return nil, err
 	}
 	zzIf(evals != nil, func() { summary.HarnessEvaluations = evals })
+	if err := s.aggregateContextCostsAndMisses(botID, cutoff, summary); err != nil {
+		return nil, err
+	}
 	reconcileContextStatsHitRate(summary)
 	summary.Diagnostics = buildContextRotationDiagnostics(summary)
 	listArgs := append(append([]any(nil), args...), limit)
@@ -415,6 +636,265 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		return nil, err
 	}
 	return summary, nil
+}
+
+func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *ContextStatsSummary) error {
+	if s == nil || s.db == nil || summary == nil {
+		return nil
+	}
+	// Load profile estimated TTLs for fallback idle-gap attribution.
+	profileTTLByKey := map[string]int{}
+	if profRows, err := s.reader().Query(`
+		SELECT profile_key, harness, provider, model, estimated_ttl_sec
+		FROM cache_window_profiles
+		WHERE estimated_ttl_sec > 0
+	`); err == nil {
+		for profRows.Next() {
+			var pKey, h, p, m string
+			var ttl int
+			if profRows.Scan(&pKey, &h, &p, &m, &ttl) == nil && ttl > 0 {
+				if k := strings.TrimSpace(pKey); k != "" && ttl > profileTTLByKey[k] {
+					profileTTLByKey[k] = ttl
+				}
+				canonKey := cachewindow.NormalizeTarget(h, p, m, "").Key()
+				if ttl > profileTTLByKey[canonKey] {
+					profileTTLByKey[canonKey] = ttl
+				}
+			}
+		}
+		_ = profRows.Close()
+	}
+
+	// Track sessions created by a rotation or compaction so their first turn is attributed to compaction.
+	rotatedSessions := map[string]bool{}
+	rotWhere, rotArgs := `created_at >= ? AND new_session_id != ''`, []any{cutoff}
+	if botID != "" {
+		rotWhere += ` AND bot_id = ?`
+		rotArgs = append(rotArgs, botID)
+	}
+	if rotRows, err := s.reader().Query(`SELECT new_session_id FROM context_rotations WHERE `+rotWhere, rotArgs...); err == nil {
+		for rotRows.Next() {
+			var newSessID string
+			if rotRows.Scan(&newSessID) == nil && strings.TrimSpace(newSessID) != "" {
+				rotatedSessions[strings.TrimSpace(newSessID)] = true
+			}
+		}
+		_ = rotRows.Close()
+	}
+
+	msgWhere, msgArgs := `m.created_at >= ?`, []any{cutoff}
+	if botID != "" {
+		msgWhere = `m.bot_id = ? AND m.created_at >= ?`
+		msgArgs = []any{botID, cutoff}
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT
+			m.id,
+			m.bot_id,
+			m.session_id,
+			m.turn,
+			m.input_tokens,
+			m.output_tokens,
+			m.cache_read_tokens,
+			m.cache_write_tokens,
+			m.context_tokens,
+			m.first_step_context_tokens,
+			m.cache_hit_rate,
+			m.cold_reason,
+			m.origin_host,
+			m.created_at,
+			COALESCE(s.harness, ''),
+			COALESCE(s.provider, ''),
+			COALESCE(s.model, ''),
+			COALESCE(s.last_cache_ttl_sec, 0)
+		FROM messages m
+		LEFT JOIN sessions s ON s.id = m.session_id
+		WHERE `+msgWhere+`
+		  AND m.turn > 0
+		  AND m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
+		ORDER BY m.created_at ASC, m.id ASC
+	`,
+		msgArgs...,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	type sessionTurnKey struct {
+		sessionID string
+		turn      int
+	}
+	type turnRow struct {
+		id              int64
+		botID           string
+		sessionID       string
+		turn            int
+		inputTokens     int
+		outputTokens    int
+		cacheRead       int64
+		cacheWrite      int64
+		contextTokens   int
+		firstStepTokens int
+		rawHitRate      float64
+		coldReason      string
+		createdAt       string
+		harnessName     string
+		provider        string
+		model           string
+		sessionTTLSec   int
+		rankBits        uint8
+	}
+	bestByTurn := make(map[sessionTurnKey]turnRow, 64)
+	order := make([]sessionTurnKey, 0, 64)
+	for rows.Next() {
+		var r turnRow
+		var originHost string
+		if err := rows.Scan(
+			&r.id, &r.botID, &r.sessionID, &r.turn,
+			&r.inputTokens, &r.outputTokens, &r.cacheRead, &r.cacheWrite,
+			&r.contextTokens, &r.firstStepTokens, &r.rawHitRate, &r.coldReason,
+			&originHost, &r.createdAt,
+			&r.harnessName, &r.provider, &r.model, &r.sessionTTLSec,
+		); err != nil {
+			return err
+		}
+		hasTelemetry := r.rawHitRate > 0 || r.inputTokens > 0 || r.outputTokens > 0 || r.contextTokens > 0 || r.firstStepTokens > 0 || r.cacheRead > 0 || r.cacheWrite > 0
+		var rankBits uint8
+		if hasTelemetry {
+			rankBits |= 4
+		}
+		if strings.TrimSpace(originHost) != "" {
+			rankBits |= 2
+		}
+		if r.rawHitRate >= 0 {
+			rankBits |= 1
+		}
+		key := sessionTurnKey{sessionID: r.sessionID, turn: r.turn}
+		if prev, exists := bestByTurn[key]; exists {
+			if rankBits < prev.rankBits || (rankBits == prev.rankBits && r.id <= prev.id) {
+				continue
+			}
+			bestByTurn[key] = r
+			continue
+		}
+		bestByTurn[key] = r
+		order = append(order, key)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	type botPrevState struct {
+		sessionID string
+		model     string
+		provider  string
+		createdAt time.Time
+		hasTime   bool
+	}
+	prevByBot := make(map[string]botPrevState, 8)
+	seenSession := make(map[string]bool, 16)
+	var sumWrite5m, sumWrite1h, sumCacheRead, sumUncachedIn, sumOutput, sumLongSurcharge, sumTotal, sumSavings float64
+	var missAttr CacheMissAttribution
+
+	for _, key := range order {
+		r := bestByTurn[key]
+		ctxTok := r.contextTokens
+		if ctxTok <= 0 {
+			ctxTok = r.firstStepTokens
+		}
+		cb := ComputeTurnCostBreakdown(r.model, TurnCostInput{
+			InputTokens:      r.inputTokens,
+			OutputTokens:     r.outputTokens,
+			CacheReadTokens:  int(r.cacheRead),
+			CacheWriteTokens: int(r.cacheWrite),
+			ContextTokens:    ctxTok,
+		})
+		sumWrite5m += cb.CacheWrite5mUSD
+		sumWrite1h += cb.CacheWrite1hUSD
+		sumCacheRead += cb.CacheReadUSD
+		sumUncachedIn += cb.UncachedInputUSD
+		sumOutput += cb.OutputUSD
+		sumLongSurcharge += cb.LongContextSurchargeUSD
+		sumTotal += cb.TotalUSD
+		sumSavings += cb.EstimatedCacheSavingsUSD
+
+		createdAt, parseErr := time.Parse(time.RFC3339Nano, r.createdAt)
+		hasTime := parseErr == nil
+		prev, hasPrev := prevByBot[r.botID]
+		idleSec := 0
+		if hasPrev && hasPrevTime(prev.hasTime, hasTime) {
+			if diff := createdAt.Sub(prev.createdAt).Seconds(); diff > 0 {
+				idleSec = int(diff)
+			}
+		}
+		effTTL := r.sessionTTLSec
+		if effTTL <= 0 {
+			canonKey := cachewindow.NormalizeTarget(r.harnessName, r.provider, r.model, "").Key()
+			if ttl := profileTTLByKey[canonKey]; ttl > 0 {
+				effTTL = ttl
+			} else if ttl := profileTTLByKey[cachewindow.ProfileKey(r.harnessName, r.provider, r.model)]; ttl > 0 {
+				effTTL = ttl
+			} else {
+				effTTL = cachewindow.DefaultShortPriorTTLSec
+			}
+		}
+		isFirstInSess := !seenSession[r.sessionID]
+		seenSession[r.sessionID] = true
+		afterCompaction := isFirstInSess && rotatedSessions[r.sessionID]
+
+		bucket := ClassifyCacheMiss(CacheMissTurnInput{
+			ColdReason:       r.coldReason,
+			CacheHitRate:     r.rawHitRate,
+			CacheReadTokens:  r.cacheRead,
+			CacheWriteTokens: r.cacheWrite,
+			ContextTokens:    ctxTok,
+			IdleSec:          idleSec,
+			EffectiveTTLSec:  effTTL,
+			Model:            r.model,
+			PrevModel:        prev.model,
+			Provider:         r.provider,
+			PrevProvider:     prev.provider,
+			AfterCompaction:  afterCompaction,
+			IsFirstTurn:      isFirstInSess && r.turn <= 1 && !hasPrev,
+		})
+		switch bucket {
+		case "ttl_expired":
+			missAttr.TTLExpired++
+		case "model_switch":
+			missAttr.ModelSwitch++
+		case "prefix_drift":
+			missAttr.PrefixDrift++
+		case "compaction":
+			missAttr.Compaction++
+		}
+
+		prevByBot[r.botID] = botPrevState{
+			sessionID: r.sessionID,
+			model:     r.model,
+			provider:  r.provider,
+			createdAt: createdAt,
+			hasTime:   hasTime,
+		}
+	}
+
+	summary.CacheWrite5mUSD = roundUSD(sumWrite5m)
+	summary.CacheWrite1hUSD = roundUSD(sumWrite1h)
+	summary.CacheReadUSD = roundUSD(sumCacheRead)
+	summary.UncachedInputUSD = roundUSD(sumUncachedIn)
+	summary.OutputUSD = roundUSD(sumOutput)
+	summary.LongContextSurchargeUSD = roundUSD(sumLongSurcharge)
+	summary.TotalUSD = roundUSD(sumTotal)
+	summary.EstimatedCacheSavingsUSD = roundUSD(sumSavings)
+	if missAttr.total() > 0 {
+		summary.CacheMissAttribution = &missAttr
+	}
+	return nil
+}
+
+func hasPrevTime(a, b bool) bool {
+	return a && b
 }
 
 func (s *Store) countPrematureRotations(whereSQL string, args []any) int {

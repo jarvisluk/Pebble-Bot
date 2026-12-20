@@ -252,8 +252,9 @@ func TestCallToolProxyDispatchAndErrors(t *testing.T) {
 
 func TestMCPToolsListPrefixByteExactAndDeterminism(t *testing.T) {
 	ctx := context.Background()
-	const coreSchemaCeilingBytes = 32000
-	const coreSchemaCeilingTokens = 8000
+	const coreSchemaCeilingBytes = 25000
+	const coreSchemaCeilingTokens = 6500
+	const coreSingleToolCeilingBytes = 3800
 
 	// Regexes to catch accidental volatile timestamps or UUIDs in cached tool prefix.
 	volatilePatterns := []*regexp.Regexp{
@@ -340,6 +341,12 @@ func TestMCPToolsListPrefixByteExactAndDeterminism(t *testing.T) {
 			if tc.name == "core" {
 				tbFailIf(t, len(base) > coreSchemaCeilingBytes, "core schema bytes %d exceeded pinned ceiling %d", len(base), coreSchemaCeilingBytes)
 				tbFailIf(t, tokens > coreSchemaCeilingTokens, "core schema est tokens %d exceeded pinned ceiling %d", tokens, coreSchemaCeilingTokens)
+				byName := cachedToolDefinitionsByName()
+				for _, name := range CoreToolNames() {
+					b, mErr := json.Marshal(byName[name])
+					tbMust(t, mErr)
+					tbFailIf(t, len(b) > coreSingleToolCeilingBytes, "core tool %q schema bytes %d exceeded single-tool cap %d", name, len(b), coreSingleToolCeilingBytes)
+				}
 			}
 		})
 	}
