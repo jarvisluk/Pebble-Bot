@@ -257,7 +257,7 @@ function renderCodeFenceOpenHtml(lang: string, copyLabel: string, runLabel: stri
   return `<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>`;
 }
 interface StreamScanState { safeSplit: number; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; inMath: boolean; inDetails: boolean; }
-interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; openFencePreHtml: string; openFenceEscapedCode: string; openFenceEscapedEnd: number; inMath: boolean; inDetails: boolean; }
+interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastTailHtml: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; openFencePreHtml: string; openFenceEscapedCode: string; openFenceEscapedEnd: number; inMath: boolean; inDetails: boolean; }
 const streamMdCache: StreamMdEntry[] = [];
 function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafeSplit: number, initFenceChar: string, initFenceLen: number, initOpenFenceStart: number, initOpenFenceBodyStart: number, initOpenFenceLang: string, initInMath: boolean, initInDetails: boolean): StreamScanState {
   const n = normalized.length; let pos = startPos; let safeSplit = initialSafeSplit; let fenceChar = initFenceChar; let fenceCode = initFenceChar ? initFenceChar.charCodeAt(0) : 0; let fenceLen = initFenceLen; let openFenceStart = initOpenFenceStart; let openFenceBodyStart = initOpenFenceBodyStart; let openFenceLang = initOpenFenceLang; let inMath = initInMath; let inDetails = initInDetails;
@@ -312,15 +312,16 @@ function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafe
   }
   return { safeSplit, scanOffset: pos, fenceChar, fenceLen, openFenceStart, openFenceBodyStart, openFenceLang, inMath, inDetails };
 }
-function renderStreamingMarkdownHtml(
+export interface StreamingMarkdownParts { stableHtml: string; tailHtml: string; }
+function renderStreamingMarkdownPartsInternal(
   normalized: string, labelsKey: string, copyLabel: string, resolved: Required<MarkdownLabels>
-): string {
+): StreamingMarkdownParts {
   // 1. O(1) exact-hit fast path for unchanged re-renders during streaming
   for (let i = 0; i < streamMdCache.length; i++) {
     const entry = streamMdCache[i];
     if (entry.labelsKey === labelsKey && entry.lastFullText.length === normalized.length && entry.lastFullText === normalized) {
       if (i > 0) { streamMdCache.splice(i, 1); streamMdCache.unshift(entry); }
-      return entry.lastFullHtml;
+      return { stableHtml: entry.stableHtml, tailHtml: entry.lastTailHtml };
     }
   }
   // 2. O(delta) continuation from lastFullText (resumes scanner checkpoint even with no blank lines yet)
@@ -412,14 +413,14 @@ function renderStreamingMarkdownHtml(
     const tail = nextSplit > 0 ? normalized.slice(nextSplit) : normalized;
     tailHtml = tail ? renderBlocks(tail.split('\n'), copyLabel, resolved).join('') : '';
   }
-  const fullHtml = `<div class="md">${stableHtml}${tailHtml}</div>`;
   const updated: StreamMdEntry = {
     labelsKey,
     stablePrefix,
     stableHtml,
     lastCharCode,
     lastFullText: normalized,
-    lastFullHtml: fullHtml,
+    lastTailHtml: tailHtml,
+    lastFullHtml: '',
     scanOffset: scan.scanOffset,
     fenceChar: scan.fenceChar,
     fenceLen: scan.fenceLen,
@@ -438,6 +439,28 @@ function renderStreamingMarkdownHtml(
     streamMdCache.pop();
   }
   streamMdCache.unshift(updated);
+  return { stableHtml, tailHtml };
+}
+export function renderStreamingMarkdownParts(
+  text: string, copyLabel: string, labels?: MarkdownLabels
+): StreamingMarkdownParts {
+  const raw = String(text || '');
+  const detailsLabel = labels?.details || 'Details';
+  const imageLabel = labels?.image || 'Image';
+  const runLabel = labels?.run || '';
+  const labelsKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${runLabel}`;
+  const normalized = raw.includes('\r') ? raw.replace(/\r\n/g, '\n') : raw;
+  const resolved: Required<MarkdownLabels> = { details: detailsLabel, image: imageLabel, run: runLabel };
+  return renderStreamingMarkdownPartsInternal(normalized, labelsKey, copyLabel, resolved);
+}
+function renderStreamingMarkdownHtml(
+  normalized: string, labelsKey: string, copyLabel: string, resolved: Required<MarkdownLabels>
+): string {
+  const parts = renderStreamingMarkdownPartsInternal(normalized, labelsKey, copyLabel, resolved);
+  const top = streamMdCache[0];
+  if (top && top.lastFullHtml) return top.lastFullHtml;
+  const fullHtml = `<div class="md">${parts.stableHtml}${parts.tailHtml}</div>`;
+  if (top) top.lastFullHtml = fullHtml;
   return fullHtml;
 }
 export function renderMarkdownHtml(

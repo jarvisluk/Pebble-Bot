@@ -38,6 +38,11 @@ private struct LiveProseTailDot: View {
     }
 }
 
+private final class LiveProseTargetBox {
+    var text: String
+    init(_ text: String) { self.text = text }
+}
+
 private struct LiveProseBubbleView: View {
     @Environment(\.palette) private var p
     @Environment(\.hubWindowVisible) private var windowVisible
@@ -52,6 +57,7 @@ private struct LiveProseBubbleView: View {
     @State private var carry: Double = 0
     @State private var riseOffset: CGFloat = 0
     @State private var riseOpacity: Double = 1
+    @State private var targetBox: LiveProseTargetBox
 
     init(text: String, isStreaming: Bool, inSidebar: Bool, compact: Bool) {
         self.text = text
@@ -59,9 +65,11 @@ private struct LiveProseBubbleView: View {
         self.inSidebar = inSidebar
         self.compact = compact
         _displayedText = State(initialValue: isStreaming ? "" : text)
+        _targetBox = State(initialValue: LiveProseTargetBox(text))
     }
 
     var body: some View {
+        let _ = (targetBox.text = text)
         VStack(alignment: .leading, spacing: 6) {
             MarkdownText(text: displayedText, isStreaming: isStreaming)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -76,40 +84,41 @@ private struct LiveProseBubbleView: View {
         .padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16))
         .padding(.vertical, inSidebar ? 9 : 10)
         .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: displayedText.count)
-        .task(id: "\(isStreaming)|\(reduceMotion)|\(windowVisible)|\(text.count)") {
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: displayedText.utf8.count)
+        .task(id: "\(isStreaming)|\(reduceMotion)|\(windowVisible)") {
             if !isStreaming || reduceMotion || !windowVisible {
                 carry = 0
-                displayedText = text
+                displayedText = targetBox.text
                 riseOffset = 0
                 riseOpacity = 1
                 return
             }
-            if text.count < displayedText.count || !text.hasPrefix(displayedText) {
-                carry = 0
-                displayedText = text
-                return
-            }
-            guard displayedText.count < text.count else { return }
+            var cursor = StreamDripPacer.CursorState(target: displayedText)
+            cursor.index = cursor.target.endIndex
+            cursor.charOffset = cursor.targetCharCount
             var lastTick = Date()
-            while !Task.isCancelled && displayedText.count < text.count {
+            while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(16))
                 if Task.isCancelled { break }
                 let now = Date()
                 let dtMs = now.timeIntervalSince(lastTick) * 1000.0
                 lastTick = now
-                let prevCount = displayedText.count
-                let res = StreamDripPacer.advance(
-                    displayed: displayedText,
-                    target: text,
+                let latest = targetBox.text
+                if latest.utf8.count == displayedText.utf8.count && latest == displayedText {
+                    continue
+                }
+                let prevUtf8 = displayedText.utf8.count
+                let res = StreamDripPacer.advanceCursor(
+                    state: &cursor,
+                    target: latest,
                     dtMs: dtMs,
                     carry: carry,
                     isActive: isStreaming,
                     reduceMotion: reduceMotion
                 )
                 carry = res.nextCarry
-                if res.displayed.count > prevCount {
-                    if prevCount == 0 {
+                if res.displayed.utf8.count > prevUtf8 || res.displayed != displayedText {
+                    if prevUtf8 == 0 {
                         riseOffset = 2.5
                         riseOpacity = 0.72
                         displayedText = res.displayed
@@ -121,7 +130,6 @@ private struct LiveProseBubbleView: View {
                         displayedText = res.displayed
                     }
                 }
-                if res.done { break }
             }
         }
     }

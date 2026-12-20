@@ -2201,6 +2201,73 @@ enum StreamDripPacer {
         let done = nextCount >= targetCount
         return AdvanceResult(displayed: nextDisplayed, nextCarry: done ? 0 : step.nextCarry, done: done)
     }
+
+    struct CursorState {
+        var target: String = ""
+        var index: String.Index
+        var charOffset: Int = 0
+        var targetUtf8Count: Int = 0
+        var targetCharCount: Int = 0
+
+        init(target: String = "") {
+            self.target = target
+            self.index = target.startIndex
+            self.targetUtf8Count = target.utf8.count
+            self.targetCharCount = target.count
+        }
+    }
+
+    /// O(step) streaming advancement avoiding per-frame O(N) String.count / hasPrefix / prefix scans.
+    static func advanceCursor(
+        state: inout CursorState,
+        target: String,
+        dtMs: Double,
+        carry: Double,
+        isActive: Bool,
+        reduceMotion: Bool,
+        baseCharsPerSec: Double = defaultCharsPerSec
+    ) -> AdvanceResult {
+        if !isActive || reduceMotion {
+            state = CursorState(target: target)
+            state.index = target.endIndex
+            state.charOffset = state.targetCharCount
+            return AdvanceResult(displayed: target, nextCarry: 0, done: true)
+        }
+        let targetUtf8 = target.utf8.count
+        if targetUtf8 != state.targetUtf8Count || target != state.target {
+            if targetUtf8 >= state.targetUtf8Count && target.hasPrefix(state.target) {
+                let prevOffset = state.charOffset
+                let addedChars = target[target.index(target.startIndex, offsetBy: state.targetCharCount)...].count
+                let newTargetCharCount = state.targetCharCount + addedChars
+                state.target = target
+                state.targetUtf8Count = targetUtf8
+                state.targetCharCount = newTargetCharCount
+                state.index = target.index(target.startIndex, offsetBy: min(prevOffset, newTargetCharCount))
+            } else {
+                state = CursorState(target: target)
+                state.index = target.endIndex
+                state.charOffset = state.targetCharCount
+                return AdvanceResult(displayed: target, nextCarry: 0, done: true)
+            }
+        }
+        let backlog = state.targetCharCount - state.charOffset
+        if backlog <= 0 {
+            return AdvanceResult(displayed: target, nextCarry: 0, done: true)
+        }
+        let step = computeStep(backlog: backlog, dtMs: dtMs, carry: carry, baseCharsPerSec: baseCharsPerSec)
+        if step.count <= 0 {
+            return AdvanceResult(displayed: String(state.target[..<state.index]), nextCarry: step.nextCarry, done: false)
+        }
+        let nextIndex = state.target.index(state.index, offsetBy: step.count, limitedBy: state.target.endIndex) ?? state.target.endIndex
+        state.index = nextIndex
+        state.charOffset = min(state.targetCharCount, state.charOffset + step.count)
+        let done = state.charOffset >= state.targetCharCount || nextIndex == state.target.endIndex
+        return AdvanceResult(
+            displayed: done ? state.target : String(state.target[..<nextIndex]),
+            nextCarry: done ? 0 : step.nextCarry,
+            done: done
+        )
+    }
 }
 /// Maintains an ascending-by-seq array with O(1) in-order append and O(log N) binary-search upsert/insert (no O(N log N) re-sort).
 /// Returns true if the array was mutated.

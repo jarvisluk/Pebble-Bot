@@ -54,6 +54,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -292,6 +293,30 @@ internal object StreamDripPacer {
 }
 
 @Composable
+private fun LiveProseTailDot(color: Color) {
+    val dotTransition = rememberInfiniteTransition(label = "pebble_rise_dot")
+    val dotAlpha by dotTransition.animateFloat(
+        initialValue = 0.32f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pebble_rise_dot_alpha",
+    )
+    Canvas(
+        modifier = Modifier
+            .size(6.dp)
+            .testTag("chat.liveTurn.prose.streamingDot"),
+    ) {
+        drawCircle(
+            color = color.copy(alpha = dotAlpha),
+            radius = size.minDimension / 2f,
+        )
+    }
+}
+
+@Composable
 private fun ProseTimelineBubble(
     text: String,
     isStreaming: Boolean,
@@ -302,6 +327,7 @@ private fun ProseTimelineBubble(
     val reducedMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val riseOffsetPx = remember(density) { with(density) { 2.5.dp.toPx() } }
+    val latestText by rememberUpdatedState(text)
     var displayedText by remember { mutableStateOf(if (isStreaming && !reducedMotion) "" else text) }
     val riseProgress = remember { Animatable(if (reducedMotion || !isStreaming) 1f else 0f) }
 
@@ -316,24 +342,40 @@ private fun ProseTimelineBubble(
         }
     }
 
-    LaunchedEffect(text, isStreaming, reducedMotion) {
-        if (!isStreaming || reducedMotion || text.length < displayedText.length || !text.startsWith(displayedText)) {
-            displayedText = text
+    LaunchedEffect(isStreaming, reducedMotion) {
+        if (!isStreaming || reducedMotion) {
+            displayedText = latestText
             return@LaunchedEffect
         }
-        if (displayedText.length >= text.length) return@LaunchedEffect
+        var lastTarget = latestText
+        var displayedLen = displayedText.length
+        if (lastTarget.length < displayedLen || !lastTarget.startsWith(displayedText)) {
+            displayedText = lastTarget
+            displayedLen = lastTarget.length
+        }
         var lastFrameNanos = withFrameNanos { it }
-        while (displayedText.length < text.length) {
+        while (true) {
             val frameNanos = withFrameNanos { it }
             val dtMs = ((frameNanos - lastFrameNanos) / 1_000_000L).coerceIn(1L, 100L)
             lastFrameNanos = frameNanos
-            displayedText = StreamDripPacer.advance(
-                displayed = displayedText,
-                target = text,
-                dtMs = dtMs,
-                reducedMotion = reducedMotion,
-                isStreaming = isStreaming,
-            )
+            val target = latestText
+            if (target !== lastTarget) {
+                val isAppend = target.length >= lastTarget.length && target.startsWith(lastTarget)
+                lastTarget = target
+                if (!isAppend || target.length < displayedLen) {
+                    displayedText = target
+                    displayedLen = target.length
+                    continue
+                }
+            }
+            if (displayedLen >= target.length) continue
+            val step = StreamDripPacer.stepCount(backlog = target.length - displayedLen, dtMs = dtMs)
+            if (step <= 0) continue
+            val nextLen = (displayedLen + step).coerceAtMost(target.length)
+            if (nextLen > displayedLen) {
+                displayedLen = nextLen
+                displayedText = if (nextLen == target.length) target else target.substring(0, nextLen)
+            }
         }
     }
 
@@ -363,26 +405,7 @@ private fun ProseTimelineBubble(
         ) {
             MarkdownText(text = displayedText, useCache = false)
             if (isStreaming && !reducedMotion) {
-                val dotTransition = rememberInfiniteTransition(label = "pebble_rise_dot")
-                val dotAlpha by dotTransition.animateFloat(
-                    initialValue = 0.32f,
-                    targetValue = 0.92f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 1200),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "pebble_rise_dot_alpha",
-                )
-                Canvas(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .testTag("chat.liveTurn.prose.streamingDot"),
-                ) {
-                    drawCircle(
-                        color = p.mute.copy(alpha = dotAlpha),
-                        radius = size.minDimension / 2f,
-                    )
-                }
+                LiveProseTailDot(color = p.mute)
             }
         }
     }

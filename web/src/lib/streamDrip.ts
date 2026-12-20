@@ -41,6 +41,7 @@ export interface AdvanceDripOptions {
   isActive: boolean;
   reducedMotion: boolean;
   baseCharsPerSec?: number;
+  skipPrefixCheck?: boolean;
 }
 
 export function advanceDripText(
@@ -53,7 +54,7 @@ export function advanceDripText(
   if (!opts.isActive || opts.reducedMotion) {
     return { displayed: target, nextCarry: 0, done: true };
   }
-  if (target.length <= displayed.length || !target.startsWith(displayed)) {
+  if (target.length <= displayed.length || (!opts.skipPrefixCheck && !target.startsWith(displayed))) {
     return { displayed: target, nextCarry: 0, done: true };
   }
   const backlog = target.length - displayed.length;
@@ -78,6 +79,7 @@ export function useStreamDrip(targetText: string, isActive: boolean): string {
   const [displayed, setDisplayed] = useState(() => (!isActive || prefersReducedMotion() ? targetText : ''));
   const displayedRef = useRef(displayed);
   const targetRef = useRef(targetText);
+  const prevTargetRef = useRef(targetText);
   const carryRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const lastTsRef = useRef<number>(0);
@@ -93,6 +95,7 @@ export function useStreamDrip(targetText: string, isActive: boolean): string {
         rafRef.current = null;
       }
       carryRef.current = 0;
+      prevTargetRef.current = targetText;
       if (displayedRef.current !== targetText) {
         displayedRef.current = targetText;
         setDisplayed(targetText);
@@ -100,7 +103,12 @@ export function useStreamDrip(targetText: string, isActive: boolean): string {
       return;
     }
 
-    if (targetText.length < displayedRef.current.length || !targetText.startsWith(displayedRef.current)) {
+    const prevTarget = prevTargetRef.current;
+    prevTargetRef.current = targetText;
+    const isAppend =
+      targetText === prevTarget ||
+      (targetText.length >= prevTarget.length && targetText.startsWith(prevTarget));
+    if (!isAppend || targetText.length < displayedRef.current.length || !targetText.startsWith(displayedRef.current)) {
       carryRef.current = 0;
       displayedRef.current = targetText;
       setDisplayed(targetText);
@@ -117,12 +125,15 @@ export function useStreamDrip(targetText: string, isActive: boolean): string {
     const tick = (now: number) => {
       const dt = now - lastTsRef.current;
       lastTsRef.current = now;
-      const res = advanceDripText(displayedRef.current, targetRef.current, dt, carryRef.current, {
+      const curDisplayed = displayedRef.current;
+      const curTarget = targetRef.current;
+      const res = advanceDripText(curDisplayed, curTarget, dt, carryRef.current, {
         isActive: true,
         reducedMotion: prefersReducedMotion(),
+        skipPrefixCheck: true,
       });
       carryRef.current = res.nextCarry;
-      if (res.displayed !== displayedRef.current) {
+      if (res.displayed !== curDisplayed) {
         displayedRef.current = res.displayed;
         setDisplayed(res.displayed);
       }

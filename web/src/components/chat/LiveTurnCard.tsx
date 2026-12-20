@@ -7,7 +7,7 @@ import {
   type LiveTurnToolStep,
 } from '../../lib/liveTurn';
 import { translate } from '../../lib/i18n';
-import { renderMarkdownHtml } from '../../lib/markdown';
+import { renderMarkdownHtml, renderStreamingMarkdownParts } from '../../lib/markdown';
 import { pebbleMoodFor } from '../../lib/pebbleAvatar';
 import { useStreamDrip } from '../../lib/streamDrip';
 import { formatClockTime, formatDurationMs } from '../../lib/theme';
@@ -184,59 +184,106 @@ interface LiveProseItemProps {
   htmlCache: Map<string, string>;
 }
 
+function findLastNonEmptyTextNode(root: Node | null): Text | null {
+  if (!root) return null;
+  let node: Node | null = root.lastChild;
+  while (node) {
+    if (node.nodeType === 3) {
+      if (node.nodeValue && node.nodeValue.length > 0) {
+        return node as Text;
+      }
+      node = node.previousSibling;
+      continue;
+    }
+    const found = findLastNonEmptyTextNode(node);
+    if (found) return found;
+    node = node.previousSibling;
+  }
+  return null;
+}
+
+const LiveProseStableHtml: React.FC<{ html: string }> = React.memo(({ html }) => {
+  if (!html) return null;
+  return <div className="live-prose-stable" dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
 const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
   ({ seq, text, isActive, lang, shimmerLabel, htmlCache }) => {
     const displayedText = useStreamDrip(text, isActive);
-    const bodyRef = useRef<HTMLDivElement | null>(null);
+    const tailRef = useRef<HTMLDivElement | null>(null);
     const shellRef = useRef<HTMLDivElement | null>(null);
     const innerRef = useRef<HTMLDivElement | null>(null);
     const prevLenRef = useRef(0);
+    const prevTailHtmlRef = useRef<string>('');
 
-    const html = useMemo(() => {
+    const staticHtml = useMemo(() => {
+      if (isActive) return '';
       const copyLabel = translate(lang, 'copy');
       const labels = {
         details: translate(lang, 'mdDetails'),
         image: translate(lang, 'mdImage'),
       };
-      if (!isActive) {
-        const key = `${lang}\u0000${seq}\u0000${text}`;
-        const hit = htmlCache.get(key);
-        if (hit !== undefined) return hit;
-        const rendered = renderMarkdownHtml(text, copyLabel, labels);
-        htmlCache.set(key, rendered);
-        return rendered;
-      }
-      return renderMarkdownHtml(displayedText, copyLabel, labels, { uncached: true });
-    }, [seq, text, displayedText, isActive, lang, htmlCache]);
+      const key = `${lang}\u0000${seq}\u0000${text}`;
+      const hit = htmlCache.get(key);
+      if (hit !== undefined) return hit;
+      const rendered = renderMarkdownHtml(text, copyLabel, labels);
+      htmlCache.set(key, rendered);
+      return rendered;
+    }, [seq, text, isActive, lang, htmlCache]);
 
-    useLayoutEffect(() => {
+    const streamParts = useMemo(() => {
+      if (!isActive) return null;
+      const copyLabel = translate(lang, 'copy');
+      const labels = {
+        details: translate(lang, 'mdDetails'),
+        image: translate(lang, 'mdImage'),
+      };
+      return renderStreamingMarkdownParts(displayedText, copyLabel, labels);
+    }, [displayedText, isActive, lang]);
+
+    // Decoupled height transition via ResizeObserver (avoids synchronous offsetHeight forced reflow).
+    useEffect(() => {
       const shell = shellRef.current;
       const inner = innerRef.current;
       if (!shell || !inner) return;
       if (!isActive) {
         shell.style.height = '';
-        prevLenRef.current = text.length;
         return;
       }
-      shell.style.height = `${inner.offsetHeight}px`;
+      if (typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const box = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
+        const h = box ? box.blockSize : entry.contentRect.height;
+        shell.style.height = `${h}px`;
+      });
+      ro.observe(inner);
+      return () => ro.disconnect();
+    }, [isActive]);
+
+    useLayoutEffect(() => {
+      if (!isActive) {
+        prevLenRef.current = text.length;
+        prevTailHtmlRef.current = '';
+        return;
+      }
+      const tailEl = tailRef.current;
+      const tailHtml = streamParts?.tailHtml ?? '';
+      if (tailEl && tailHtml !== prevTailHtmlRef.current) {
+        tailEl.innerHTML = tailHtml;
+        prevTailHtmlRef.current = tailHtml;
+      }
 
       const delta = displayedText.length - prevLenRef.current;
       prevLenRef.current = displayedText.length;
-      if (delta <= 0 || !bodyRef.current) return;
+      if (delta <= 0 || !tailEl) return;
       if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
         return;
       }
 
-      // Wrap the newly appended trailing characters in the last text node with Scheme C (pebble-rise).
-      const walker = document.createTreeWalker(bodyRef.current, NodeFilter.SHOW_TEXT);
-      let lastTextNode: Text | null = null;
-      let cur = walker.nextNode();
-      while (cur) {
-        if (cur.nodeValue && cur.nodeValue.length > 0) {
-          lastTextNode = cur as Text;
-        }
-        cur = walker.nextNode();
-      }
+      // O(depth) reverse lookup inside only the active trailing block for Scheme C (pebble-rise).
+      const lastTextNode = findLastNonEmptyTextNode(tailEl);
       if (!lastTextNode || !lastTextNode.parentNode) return;
       const raw = lastTextNode.nodeValue || '';
       const take = Math.min(raw.length, Math.max(1, Math.min(delta, 24)));
@@ -249,7 +296,7 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       span.textContent = tail;
       frag.appendChild(span);
       lastTextNode.parentNode.replaceChild(frag, lastTextNode);
-    }, [html, displayedText, isActive, text.length]);
+    }, [streamParts?.tailHtml, displayedText, isActive, text.length]);
 
     return (
       <div
@@ -259,7 +306,16 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       >
         <div ref={shellRef} className={`live-prose-shell${isActive ? ' is-active' : ''}`}>
           <div ref={innerRef} className="live-prose-inner">
-            <div ref={bodyRef} className="live-prose-body" dangerouslySetInnerHTML={{ __html: html }} />
+            {isActive ? (
+              <div className="live-prose-body">
+                <div className="md">
+                  <LiveProseStableHtml html={streamParts?.stableHtml ?? ''} />
+                  <div ref={tailRef} className="live-prose-tail" />
+                </div>
+              </div>
+            ) : (
+              <div className="live-prose-body" dangerouslySetInnerHTML={{ __html: staticHtml }} />
+            )}
             {isActive && (
               <div className="live-prose-foot" aria-label={shimmerLabel || undefined}>
                 <span className="live-prose-dot" aria-hidden="true" />
