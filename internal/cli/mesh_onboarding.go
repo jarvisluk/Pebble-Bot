@@ -234,6 +234,9 @@ func persistJoinedPeerConfig(dir, devName, tier string, bootstrap tunnel.MeshBoo
 	}
 	if st, err := state.NewStore(cfg.StateFile); err == nil {
 		_ = st.SetMeta("local_setup_completed", "0")
+		if len(cfg.Bots) == 1 && config.IsUnmodifiedStarterBot(cfg.Bots[0]) {
+			_ = st.SetMeta("pending_initial_mesh_sync", "1")
+		}
 		_ = st.Close()
 	}
 	return nil

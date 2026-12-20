@@ -979,7 +979,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 			return nil, attachErr
 		}
 	}
-	h.SyncPortableMetaSnapshot()
+	h.SyncPortableMetaSnapshotForProject(proj.ID)
 	h.notifyLocalSyncChange("portable", "")
 	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "created"}})
 	h.wakeProjectSyncLoop()

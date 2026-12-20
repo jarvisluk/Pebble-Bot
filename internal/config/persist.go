@@ -131,6 +131,38 @@ func ResolvePath(projectRoot, explicit string) (string, error) {
 	}
 	return "", fmt.Errorf("no config file found; create %s from config/bots.example.json", local)
 }
+const (
+	StarterBotID          = "assistant"
+	StarterBotName        = "Pebble"
+	StarterBotDescription = "General assistant for Q&A, organizing info, and everyday tasks"
+	StarterBotColor       = "#7aaa98"
+)
+
+func IsUnmodifiedStarterBot(b BotConfig) bool {
+	if strings.TrimSpace(b.ID) != StarterBotID {
+		return false
+	}
+	if strings.TrimSpace(b.Name) != StarterBotName || strings.TrimSpace(b.Description) != StarterBotDescription {
+		return false
+	}
+	if strings.TrimSpace(b.Tag) != "" {
+		return false
+	}
+	if c := strings.TrimSpace(b.Color); c != "" && !strings.EqualFold(c, StarterBotColor) {
+		return false
+	}
+	if a := strings.TrimSpace(b.Avatar); a != "" && a != "blob" {
+		return false
+	}
+	if len(b.Schedules) > 0 || len(b.AllowedProjects) > 0 || len(b.EnvRefs) > 0 || len(b.RequiresBins) > 0 {
+		return false
+	}
+	if strings.TrimSpace(b.SetupCommand) != "" || strings.TrimSpace(b.ProjectTarget) != "" || b.PrivateSessions || b.WorkspaceSandbox {
+		return false
+	}
+	return true
+}
+
 func EnsureStarterConfig(projectRoot, preferredHarness string) (string, bool, error) {
 	path := filepath.Join(projectRoot, "config", "bots.json")
 	if _, err := os.Stat(path); err == nil {
@@ -142,7 +174,7 @@ func EnsureStarterConfig(projectRoot, preferredHarness string) (string, bool, er
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", false, err
 	}
-	starter := HubConfig{PrimaryBotID: "assistant", HTTP: HTTPConfig{Host: "127.0.0.1", Port: 3789}, Bots: []BotConfig{{ID: "assistant", Name: "Pebble", Description: "General assistant for Q&A, organizing info, and everyday tasks", Color: "#7aaa98", Workspace: "./workspaces/assistant", Harness: hKind}}}
+	starter := HubConfig{PrimaryBotID: StarterBotID, HTTP: HTTPConfig{Host: "127.0.0.1", Port: 3789}, Bots: []BotConfig{{ID: StarterBotID, Name: StarterBotName, Description: StarterBotDescription, Color: StarterBotColor, Workspace: "./workspaces/" + StarterBotID, Harness: hKind}}}
 	raw, err := json.MarshalIndent(starter, "", "  ")
 	if err != nil {
 		return "", false, err
