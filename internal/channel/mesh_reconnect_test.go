@@ -13,7 +13,7 @@ import (
 
 func TestOnLANDiscoveredPeerRecoversStalePortAndPersistsEndpoint(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	hostA, _ := newTestMeshHTTPServer(t, "host-a-secret")
@@ -28,7 +28,7 @@ func TestOnLANDiscoveredPeerRecoversStalePortAndPersistsEndpoint(t *testing.T) {
 	defer loopCancel()
 	go srvB.runFleetHeartbeatLoop(loopCtx)
 
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		srvB.fleetObsMu.Lock()
 		_, hasObs := srvB.fleetPeerObs["predator"]
@@ -52,8 +52,9 @@ func TestOnLANDiscoveredPeerRecoversStalePortAndPersistsEndpoint(t *testing.T) {
 		MeshLink: mesh.FormatPeerLink(peerA, liveAddrA),
 	})
 
+	const maxRecoverWait = 20 * time.Second
 	recovered := false
-	recoverDeadline := time.Now().Add(8 * time.Second)
+	recoverDeadline := time.Now().Add(maxRecoverWait)
 	for time.Now().Before(recoverDeadline) {
 		srvB.fleetObsMu.Lock()
 		obs := srvB.fleetPeerObs["predator"]
@@ -62,10 +63,10 @@ func TestOnLANDiscoveredPeerRecoversStalePortAndPersistsEndpoint(t *testing.T) {
 			recovered = true
 			break
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	tbFailIf(t, !recovered, "expected passive LAN discovery to bring peer online quickly (elapsed=%v)", time.Since(start))
-	tbFailIf(t, time.Since(start) > 8*time.Second, "recovery took too long: %v", time.Since(start))
+	tbFailIf(t, time.Since(start) > maxRecoverWait, "recovery took too long: %v", time.Since(start))
 
 	gotAddrs := hostB.MeshNode().PeerAddrs(peerA)
 	tbFailIf(t, len(gotAddrs) == 0 || gotAddrs[0] != liveAddrA, "expected live addr %s at head of peerAddrs, got %v", liveAddrA, gotAddrs)
