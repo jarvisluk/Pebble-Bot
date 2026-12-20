@@ -11,6 +11,41 @@ import {
   type PebbleGaze,
 } from './desktopHealthCore';
 
+export interface DesktopHealthDockLabels {
+  smoothTitle?: string;
+  jitterTitle?: string;
+  lagTitle?: string;
+  reconnectingTitle?: string;
+  smoothCause?: string;
+  jitterCause?: string;
+  lagCause?: string;
+  reconnectingCause?: string;
+  reconnectingShort?: string;
+  idleShort?: string;
+  liveStreamFallback?: string;
+  waitingKeyframe?: string;
+  peakLabel?: string;
+  dropsLabel?: string;
+  noDropsLabel?: string;
+  controlsBtn?: string;
+  retryBtn?: string;
+  inspectBtn?: string;
+  dismissLabel?: string;
+  diagAriaLabel?: string;
+  closeLabel?: string;
+  fpsLabel?: string;
+  latencyLabel?: string;
+  bitrateLabel?: string;
+  drops30sLabel?: string;
+  trend30sLabel?: string;
+  smoothModeOnBtn?: string;
+  lowerQualityBtn?: string;
+  reconnectNowBtn?: string;
+  refreshBtn?: string;
+  openControlsLabel?: string;
+  openControlsSub?: string;
+}
+
 export interface DesktopHealthDockProps {
   /** 'pebble' uses soft-jade #7aaa98; 'prd' uses cobalt #5A8EC8 */
   brand: 'pebble' | 'prd';
@@ -34,14 +69,10 @@ export interface DesktopHealthDockProps {
   ariaLabel?: string;
   title?: string;
   lang?: string;
+  labels?: DesktopHealthDockLabels;
   onOpenDrawer: () => void;
   onLowerQuality?: () => void;
   onRefreshStream?: () => void;
-}
-
-function isZhLocale(lang?: string): boolean {
-  const raw = (lang || (typeof document !== 'undefined' ? document.documentElement.lang : '') || (typeof navigator !== 'undefined' ? navigator.language : '')).toLowerCase();
-  return raw.startsWith('zh');
 }
 
 function formatBitrate(kbps?: number): string {
@@ -143,12 +174,11 @@ export function DesktopHealthDock({
   anchorClassName = '',
   ariaLabel,
   title,
-  lang,
+  labels,
   onOpenDrawer,
   onLowerQuality,
   onRefreshStream,
 }: DesktopHealthDockProps) {
-  const zh = isZhLocale(lang);
   const [diagOpen, setDiagOpen] = useState(false);
   const [alertDismissed, setAlertDismissed] = useState(false);
   const [gaze, setGaze] = useState<PebbleGaze>({ k: 0, gx: 0, gy: 0, eye: 1 });
@@ -209,7 +239,6 @@ export function DesktopHealthDock({
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle reference line
     ctx.strokeStyle = 'rgba(243, 241, 238, 0.08)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -277,26 +306,31 @@ export function DesktopHealthDock({
   const showAlertCapsule = !drawerOpen && !diagOpen && health.autoPop && !alertDismissed;
 
   const tierTitle = (() => {
-    if (health.tier === 'reconnecting') return zh ? '正在重新连接' : 'Reconnecting';
-    if (health.tier === 'lag') return zh ? '画面卡顿掉帧' : 'Frame Drops / Lag';
-    if (health.tier === 'jitter') return zh ? '网络轻度波动' : 'Network Jitter';
-    return zh ? '连接流畅' : 'Smooth Connection';
+    if (health.tier === 'reconnecting') return labels?.reconnectingTitle || 'Reconnecting';
+    if (health.tier === 'lag') return labels?.lagTitle || 'Frame Drops / Lag';
+    if (health.tier === 'jitter') return labels?.jitterTitle || 'Network Jitter';
+    return labels?.smoothTitle || 'Smooth Connection';
   })();
 
   const tierCause = (() => {
     if (health.tier === 'reconnecting') {
-      return zh ? '连接暂时中断，正在尝试恢复远程桌面通道。' : 'Connection interrupted; attempting to restore the remote desktop stream.';
+      return labels?.reconnectingCause || 'Connection interrupted; attempting to restore the remote desktop stream.';
     }
     if (health.tier === 'lag') {
-      return zh ? '当前延迟偏高或出现连续掉帧，建议一键降画质保流畅或刷新画面。' : 'High latency or frame drops detected. Lowering quality or refreshing the stream can help.';
+      return labels?.lagCause || 'High latency or frame drops detected. Lowering quality or refreshing the stream can help.';
     }
     if (health.tier === 'jitter') {
-      return zh ? '链路出现轻度抖动，已保持贴边静默不打扰。' : 'Mild network jitter detected; staying docked quietly.';
+      return labels?.jitterCause || 'Mild network jitter detected; staying docked quietly.';
     }
-    return zh ? '通道稳定，编解码与渲染处于流畅区间。' : 'Stream is stable with smooth frame delivery.';
+    return labels?.smoothCause || 'Stream is stable with smooth frame delivery.';
   })();
 
-  const fpsReadout = health.tier === 'reconnecting' ? (zh ? '重连中' : 'Reconnecting') : fps > 0 ? `${Math.round(fps)} fps` : (zh ? '待机' : 'Idle');
+  const fpsReadout =
+    health.tier === 'reconnecting'
+      ? labels?.reconnectingShort || 'Reconnecting'
+      : fps > 0
+        ? `${Math.round(fps)} fps`
+        : labels?.idleShort || 'Idle';
   const rttReadout = rttMs > 0 ? `${Math.round(rttMs)} ms` : '—';
   const fpsToneClass = health.tier === 'lag' ? 'is-low' : health.tier === 'jitter' ? 'is-warn' : '';
   const alertStateClass =
@@ -306,15 +340,16 @@ export function DesktopHealthDock({
         ? ' is-connecting'
         : '';
 
-  const subLine = [transportLabel, resolution].filter(Boolean).join(' · ') || (zh ? '远程桌面实时通道' : 'Live Desktop Stream');
+  const subLine = [transportLabel, resolution].filter(Boolean).join(' · ') || labels?.liveStreamFallback || 'Live Desktop Stream';
+  const peakWord = labels?.peakLabel || 'Peak';
+  const dropsPart =
+    summary.totalDrops > 0
+      ? `${summary.totalDrops} ${labels?.dropsLabel || 'drops'}`
+      : labels?.noDropsLabel || '0 drops';
   const sparkSummary =
     health.tier === 'reconnecting'
-      ? zh
-        ? '等待关键帧'
-        : 'Waiting for keyframe'
-      : zh
-        ? `峰值 ${summary.peakRttMs > 0 ? `${summary.peakRttMs} ms` : '—'} · ${summary.totalDrops > 0 ? `掉帧 ${summary.totalDrops}` : '无掉帧'}`
-        : `Peak ${summary.peakRttMs > 0 ? `${summary.peakRttMs} ms` : '—'} · ${summary.totalDrops > 0 ? `${summary.totalDrops} drops` : '0 drops'}`;
+      ? labels?.waitingKeyframe || 'Waiting for keyframe'
+      : `${peakWord} ${summary.peakRttMs > 0 ? `${summary.peakRttMs} ms` : '—'} · ${dropsPart}`;
 
   return (
     <>
@@ -330,8 +365,8 @@ export function DesktopHealthDock({
             type="button"
             id={anchorId}
             className={`phd-edge-anchor ${anchorClassName}${alertStateClass}`.trim()}
-            aria-label={ariaLabel || (zh ? '查看连接状态与控制中心' : 'Connection status & controls')}
-            title={title || (zh ? '查看连接状态' : 'Connection status')}
+            aria-label={ariaLabel || 'Connection status & controls'}
+            title={title || 'Connection status'}
             onClick={() => setDiagOpen((cur) => !cur)}
           >
             <span className="phd-peek-wrap" aria-hidden="true">
@@ -386,7 +421,7 @@ export function DesktopHealthDock({
               className="phd-pill-act"
               onClick={onOpenDrawer}
             >
-              {zh ? '控制' : 'Controls'}
+              {labels?.controlsBtn || 'Controls'}
             </button>
           </div>
 
@@ -432,12 +467,12 @@ export function DesktopHealthDock({
                 }
               }}
             >
-              {health.tier === 'reconnecting' ? (zh ? '重试' : 'Retry') : (zh ? '排查' : 'Inspect')}
+              {health.tier === 'reconnecting' ? labels?.retryBtn || 'Retry' : labels?.inspectBtn || 'Inspect'}
             </button>
             <button
               type="button"
               className="phd-pill-dismiss"
-              aria-label={zh ? '收起到边缘' : 'Dismiss to edge'}
+              aria-label={labels?.dismissLabel || 'Dismiss to edge'}
               onClick={() => setAlertDismissed(true)}
             >
               <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
@@ -453,7 +488,7 @@ export function DesktopHealthDock({
         <div
           className={`phd-diag-pop phd-side-${edgeSide}`}
           role="dialog"
-          aria-label={zh ? '连接状况诊断' : 'Connection diagnostics'}
+          aria-label={labels?.diagAriaLabel || 'Connection diagnostics'}
         >
           <div className="phd-diag-head">
             <span className="phd-diag-av">
@@ -479,7 +514,7 @@ export function DesktopHealthDock({
             <button
               type="button"
               className="phd-diag-close"
-              aria-label={zh ? '关闭' : 'Close'}
+              aria-label={labels?.closeLabel || 'Close'}
               onClick={() => setDiagOpen(false)}
             >
               <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
@@ -490,23 +525,23 @@ export function DesktopHealthDock({
 
           <div className="phd-diag-metrics">
             <div className="phd-diag-m">
-              <span className="phd-diag-mk">{zh ? '帧率' : 'FPS'}</span>
+              <span className="phd-diag-mk">{labels?.fpsLabel || 'FPS'}</span>
               <span className={`phd-diag-mv ${health.tier === 'healthy' ? 'is-ok' : fpsToneClass}`}>
                 {health.tier === 'reconnecting' ? '—' : fps > 0 ? `${Math.round(fps)} fps` : '—'}
               </span>
             </div>
             <div className="phd-diag-m">
-              <span className="phd-diag-mk">{zh ? '延迟' : 'Latency'}</span>
+              <span className="phd-diag-mk">{labels?.latencyLabel || 'Latency'}</span>
               <span className={`phd-diag-mv ${rttMs >= 180 ? 'is-low' : rttMs >= 80 ? 'is-warn' : ''}`}>
                 {rttReadout}
               </span>
             </div>
             <div className="phd-diag-m">
-              <span className="phd-diag-mk">{zh ? '码率' : 'Bitrate'}</span>
+              <span className="phd-diag-mk">{labels?.bitrateLabel || 'Bitrate'}</span>
               <span className="phd-diag-mv">{formatBitrate(bitrateKbps)}</span>
             </div>
             <div className="phd-diag-m">
-              <span className="phd-diag-mk">{zh ? '30s 掉帧' : '30s Drops'}</span>
+              <span className="phd-diag-mk">{labels?.drops30sLabel || '30s Drops'}</span>
               <span className={`phd-diag-mv ${summary.totalDrops >= 3 ? 'is-low' : ''}`}>
                 {summary.totalDrops}
               </span>
@@ -515,7 +550,7 @@ export function DesktopHealthDock({
 
           <div className="phd-spark-box">
             <div className="phd-spark-head">
-              <span>{zh ? '最近 30 秒帧率趋势' : 'Last 30s frame trend'}</span>
+              <span>{labels?.trend30sLabel || 'Last 30s frame trend'}</span>
               <span>{sparkSummary}</span>
             </div>
             <canvas ref={sparkRef} className="phd-spark-canvas" width={244} height={42} />
@@ -528,23 +563,15 @@ export function DesktopHealthDock({
               {onLowerQuality && (
                 <button type="button" className="phd-diag-btn" onClick={onLowerQuality}>
                   {lowQualityActive
-                    ? zh
-                      ? '已切换流畅画质'
-                      : 'Smooth mode on'
-                    : zh
-                      ? '降画质保流畅'
-                      : 'Lower quality'}
+                    ? labels?.smoothModeOnBtn || 'Smooth mode on'
+                    : labels?.lowerQualityBtn || 'Lower quality'}
                 </button>
               )}
               {onRefreshStream && (
                 <button type="button" className="phd-diag-btn is-primary" onClick={onRefreshStream}>
                   {health.tier === 'reconnecting'
-                    ? zh
-                      ? '立即重连'
-                      : 'Reconnect'
-                    : zh
-                      ? '刷新画面'
-                      : 'Refresh'}
+                    ? labels?.reconnectNowBtn || 'Reconnect'
+                    : labels?.refreshBtn || 'Refresh'}
                 </button>
               )}
             </div>
@@ -558,8 +585,8 @@ export function DesktopHealthDock({
               onOpenDrawer();
             }}
           >
-            <span>{zh ? '打开控制中心' : 'Open Control Center'}</span>
-            <span>{zh ? '缩放 · 键盘 · 文件 →' : 'Zoom · Keys · Files →'}</span>
+            <span>{labels?.openControlsLabel || 'Open Control Center'}</span>
+            <span>{labels?.openControlsSub || 'Zoom · Keys · Files →'}</span>
           </button>
         </div>
       )}
