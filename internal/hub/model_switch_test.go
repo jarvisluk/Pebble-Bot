@@ -692,3 +692,127 @@ func TestStatusContextWindowAfterModelSwitchTo1MModel(t *testing.T) {
 		t.Fatalf("Status ContextWindowTokens after switch to %s = %d, want 200000", sonnetModel, got)
 	}
 }
+
+func TestModelSwitchCrossFamilyAndCrossProviderAlwaysForceFresh(t *testing.T) {
+	t.Parallel()
+	sc := &config.SessionContextConfig{
+		ContextWindowTokens: 200000,
+		MinRotateTokens:     40000,
+	}
+	cases := []struct {
+		name            string
+		harness         string
+		prevProv        string
+		prevModel       string
+		nextModel       string
+		ctxTokens       int
+		wantChanged     bool
+		wantProvChanged bool
+		wantFamChanged  bool
+		wantForceFresh  bool
+	}{
+		{
+			name:        "same_family_same_provider_small_ctx_reuses_runtime",
+			harness:     "opencode",
+			prevProv:    "anthropic",
+			prevModel:   "anthropic/claude-sonnet-4-5",
+			nextModel:   "anthropic/claude-opus-4-6",
+			ctxTokens:   5000,
+			wantChanged: true,
+		},
+		{
+			name:           "same_family_same_provider_large_ctx_forces_fresh",
+			harness:        "opencode",
+			prevProv:       "anthropic",
+			prevModel:      "anthropic/claude-sonnet-4-5",
+			nextModel:      "anthropic/claude-opus-4-6",
+			ctxTokens:      55000,
+			wantChanged:    true,
+			wantForceFresh: true,
+		},
+		{
+			name:           "cross_family_same_relay_claude_to_gpt_small_ctx",
+			harness:        "opencode",
+			prevProv:       "openrouter",
+			prevModel:      "openrouter/claude-sonnet-4-6",
+			nextModel:      "openrouter/gpt-5.4",
+			ctxTokens:      2000,
+			wantChanged:    true,
+			wantFamChanged: true,
+			wantForceFresh: true,
+		},
+		{
+			name:           "cross_family_same_relay_claude_to_gemini_small_ctx",
+			harness:        "agy",
+			prevProv:       "relay.internal",
+			prevModel:      "relay.internal/claude-sonnet-4-6",
+			nextModel:      "relay.internal/gemini-2.5-pro",
+			ctxTokens:      1500,
+			wantChanged:    true,
+			wantFamChanged: true,
+			wantForceFresh: true,
+		},
+		{
+			name:           "cross_family_same_relay_gemini_to_deepseek_small_ctx",
+			harness:        "opencode",
+			prevProv:       "magpie",
+			prevModel:      "magpie/gemini-2.5-pro",
+			nextModel:      "magpie/deepseek-r1",
+			ctxTokens:      1000,
+			wantChanged:    true,
+			wantFamChanged: true,
+			wantForceFresh: true,
+		},
+		{
+			name:           "cross_family_same_relay_codex_to_claude_small_ctx",
+			harness:        "opencode",
+			prevProv:       "openrouter",
+			prevModel:      "openrouter/o3-mini",
+			nextModel:      "openrouter/claude-haiku-4-5",
+			ctxTokens:      3000,
+			wantChanged:    true,
+			wantFamChanged: true,
+			wantForceFresh: true,
+		},
+		{
+			name:            "cross_provider_same_family_small_ctx_forces_fresh",
+			harness:         "pi",
+			prevProv:        "anthropic",
+			prevModel:       "claude-sonnet-4-5",
+			nextModel:       "openrouter/claude-sonnet-4-5",
+			ctxTokens:       2000,
+			wantChanged:     true,
+			wantProvChanged: true,
+			wantForceFresh:  true,
+		},
+		{
+			name:            "cross_provider_cross_family_large_ctx_forces_fresh",
+			harness:         "opencode",
+			prevProv:        "anthropic",
+			prevModel:       "anthropic/claude-sonnet-4-5",
+			nextModel:       "openai/gpt-5.4",
+			ctxTokens:       90000,
+			wantChanged:     true,
+			wantProvChanged: true,
+			wantFamChanged:  true,
+			wantForceFresh:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prev, ok := resolveLastExecutedTarget(tc.harness, tc.harness, tc.prevProv, tc.prevModel, state.HarnessBinding{}, false)
+			if !ok {
+				t.Fatalf("failed to resolve prev target for %s/%s", tc.prevProv, tc.prevModel)
+			}
+			dec := evaluateModelSwitch(tc.harness, prev, true, tc.nextModel, tc.ctxTokens, sc)
+			if dec.ModelChanged != tc.wantChanged ||
+				dec.ProviderChanged != tc.wantProvChanged ||
+				dec.FamilyChanged != tc.wantFamChanged ||
+				dec.ForceFreshRuntime != tc.wantForceFresh {
+				t.Fatalf("evaluateModelSwitch(%s -> %s, ctx=%d) = %+v, want changed=%v prov=%v fam=%v fresh=%v",
+					tc.prevModel, tc.nextModel, tc.ctxTokens, dec,
+					tc.wantChanged, tc.wantProvChanged, tc.wantFamChanged, tc.wantForceFresh)
+			}
+		})
+	}
+}

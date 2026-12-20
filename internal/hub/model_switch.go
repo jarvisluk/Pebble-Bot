@@ -389,9 +389,61 @@ func sameConfiguredModelIdentity(harnessKind, prevModel, nextModel string, botEn
 	return sameModelIdentity(harnessKind, prevTarget, nextTarget, nextModel, botEnv...)
 }
 
+// inferModelFamily returns the canonical model/thinking-signature family for a model ID
+// (e.g. "claude", "openai", "gemini"), or "" if the family is unknown.
+func inferModelFamily(model string) string {
+	m := normalizeModelIdentityName(model)
+	if m == "" || m == "default" || m == "auto" {
+		return ""
+	}
+	if _, rest, ok := strings.Cut(m, "/"); ok && strings.TrimSpace(rest) != "" {
+		m = strings.TrimSpace(rest)
+	}
+	switch {
+	case m == "sonnet" || m == "opus" || m == "haiku" || strings.HasPrefix(m, "claude"):
+		return "claude"
+	case strings.HasPrefix(m, "gpt-"),
+		strings.HasPrefix(m, "gpt4"),
+		strings.HasPrefix(m, "gpt5"),
+		strings.HasPrefix(m, "o1"),
+		strings.HasPrefix(m, "o3"),
+		strings.HasPrefix(m, "o4"),
+		strings.HasPrefix(m, "chatgpt"),
+		strings.HasPrefix(m, "codex"):
+		return "openai"
+	case strings.HasPrefix(m, "gemini"):
+		return "gemini"
+	case strings.HasPrefix(m, "deepseek"):
+		return "deepseek"
+	case strings.HasPrefix(m, "grok"):
+		return "grok"
+	case strings.HasPrefix(m, "qwen"):
+		return "qwen"
+	case strings.HasPrefix(m, "glm"):
+		return "glm"
+	case strings.HasPrefix(m, "kimi"), strings.HasPrefix(m, "moonshot"):
+		return "moonshot"
+	case strings.HasPrefix(m, "minimax"):
+		return "minimax"
+	case strings.HasPrefix(m, "llama"):
+		return "llama"
+	case strings.HasPrefix(m, "mistral"), strings.HasPrefix(m, "codestral"):
+		return "mistral"
+	default:
+		return ""
+	}
+}
+
+func modelFamilyChanged(prevModel, nextModel string) bool {
+	pf := inferModelFamily(prevModel)
+	nf := inferModelFamily(nextModel)
+	return pf != "" && nf != "" && pf != nf
+}
+
 type modelSwitchDecision struct {
 	ModelChanged,
 	ProviderChanged,
+	FamilyChanged,
 	ForceFreshRuntime bool
 	NextTarget cachewindow.Target
 }
@@ -415,14 +467,24 @@ func evaluateModelSwitch(
 	providerChanged := prevTarget.Provider != "" && prevTarget.Provider != "default" &&
 		nextTarget.Provider != "" && nextTarget.Provider != "default" &&
 		prevTarget.Provider != nextTarget.Provider
+	// Cross-model-family switches (even behind a shared relay/proxy provider or with small context)
+	// must start a fresh runtime so foreign-signed thinking blocks never trigger HTTP 400 errors.
+	familyChanged := modelFamilyChanged(prevTarget.Model, nextTarget.Model)
 	minRotate := config.DefaultSessionMinRotateTokens
 	if sc != nil {
 		minRotate = sc.EffectiveMinRotateTokens()
 	}
 	forceFresh := providerChanged ||
+		familyChanged ||
 		(prevContextTokens > 0 && minRotate > 0 && prevContextTokens >= minRotate) ||
 		exceedsResumeContextSafetyForModel(sc, nextTarget.Model, prevContextTokens, 0)
-	return modelSwitchDecision{ModelChanged: true, ProviderChanged: providerChanged, ForceFreshRuntime: forceFresh, NextTarget: nextTarget}
+	return modelSwitchDecision{
+		ModelChanged:      true,
+		ProviderChanged:   providerChanged,
+		FamilyChanged:     familyChanged,
+		ForceFreshRuntime: forceFresh,
+		NextTarget:        nextTarget,
+	}
 }
 func exceedsResumeContextSafety(sc *config.SessionContextConfig, contextTokens, reportedWindow int) bool {
 	return exceedsResumeContextSafetyForModel(sc, "", contextTokens, reportedWindow)
