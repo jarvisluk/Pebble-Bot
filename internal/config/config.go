@@ -1458,6 +1458,51 @@ func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bo
 	return out, nil
 }
 
+const (
+	DefaultVaultAutoLockSeconds  = 900
+	MaxVaultAutoLockSeconds      = 86400
+	DefaultClipboardClearSeconds = 60
+	MaxClipboardClearSeconds     = 300
+)
+
+// VaultSecurityConfig stores cross-app Vault lock, clipboard auto-clear, and
+// biometric reveal/autofill preferences synced across Pebble and pebble-remote-desktop.
+type VaultSecurityConfig struct {
+	VaultAutoLockSeconds     int    `json:"vaultAutoLockSeconds"`
+	VaultLockOnSleep         *bool  `json:"vaultLockOnSleep,omitempty"`
+	ClipboardClearSeconds    int    `json:"clipboardClearSeconds"`
+	RequireBiometricAutofill *bool  `json:"requireBiometricAutofill,omitempty"`
+	UpdatedAt                string `json:"updatedAt,omitempty"`
+	UpdatedBy                string `json:"updatedBy,omitempty"`
+}
+
+// EffectiveVaultLockOnSleep returns true unless explicitly disabled.
+func (v *VaultSecurityConfig) EffectiveVaultLockOnSleep() bool {
+	if v == nil || v.VaultLockOnSleep == nil {
+		return true
+	}
+	return *v.VaultLockOnSleep
+}
+
+// EffectiveRequireBiometricAutofill returns true unless explicitly disabled.
+func (v *VaultSecurityConfig) EffectiveRequireBiometricAutofill() bool {
+	if v == nil || v.RequireBiometricAutofill == nil {
+		return true
+	}
+	return *v.RequireBiometricAutofill
+}
+
+// CloneVaultSecurityConfig returns a deep copy of v, or nil when v is nil.
+func CloneVaultSecurityConfig(v *VaultSecurityConfig) *VaultSecurityConfig {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	cp.VaultLockOnSleep = cloneBoolPtr(v.VaultLockOnSleep)
+	cp.RequireBiometricAutofill = cloneBoolPtr(v.RequireBiometricAutofill)
+	return &cp
+}
+
 const CurrentConfigSchemaVersion = 1
 
 type HubConfig struct {
@@ -1489,6 +1534,7 @@ type HubConfig struct {
 	Desktop                         DesktopConfig           `json:"desktop,omitempty"`
 	Intranet                        *IntranetConfig         `json:"intranet,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
+	VaultSecurity                   *VaultSecurityConfig    `json:"vaultSecurity,omitempty"`
 	OpenCodeServerURL               string                  `json:"opencodeServerUrl,omitempty"`
 	SharedDir                       string                  `json:"sharedDir,omitempty"`
 	StateFile                       string                  `json:"stateFile,omitempty"`
