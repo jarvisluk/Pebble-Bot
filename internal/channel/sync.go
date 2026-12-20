@@ -113,7 +113,26 @@ var (
 	syncLiveBodyTimeout        = 10 * time.Second
 	syncVaultBodyTimeout       = 20 * time.Second
 	syncFilePutBodyTimeout     = 30 * time.Second
+	syncGetWriteTimeout        = 10 * time.Second
 )
+
+// setResponseWriteDeadline bounds response writes on non-streaming sync GET
+// endpoints so stalled peer/mesh/Tailscale tunnels fail fast instead of piling
+// up blocked goroutines for 20s-30s until the peer resets the connection.
+// The returned cleanup resets the deadline so HTTP/1.1 keep-alive connections
+// remain healthy.
+func setResponseWriteDeadline(w http.ResponseWriter, timeout time.Duration) func() {
+	if w == nil || timeout <= 0 {
+		return func() {}
+	}
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return func() {}
+	}
+	return func() {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+}
 
 // setBodyReadDeadline bounds request body reads on non-streaming endpoints so
 // stalled peer/mesh/Tailscale uploads fail fast instead of hanging for minutes
@@ -534,6 +553,7 @@ func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
+	defer setResponseWriteDeadline(w, syncGetWriteTimeout)()
 	entry, err := s.getOrBuildPortableExport()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -985,6 +1005,7 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
+	defer setResponseWriteDeadline(w, syncGetWriteTimeout)()
 	mediaParam := queryParamFast(r.URL.RawQuery, "media")
 	includeMedia := mediaParam == "1" || strings.EqualFold(mediaParam, "true")
 	svc := s.syncService()
