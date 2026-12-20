@@ -409,7 +409,10 @@ struct ChatView: View {
                     }
         }
         return ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 6) { stackContent }
+            // Use eager VStack instead of LazyVStack: ChatTimelineWindow already caps initial rows (20),
+            // and LazyVStack + .defaultScrollAnchor(.bottom) + .scrollPosition leaves the viewport blank
+            // with unrealized rows on iOS cold-start cache hydration -> live message refresh.
+            VStack(alignment: .leading, spacing: 6) { stackContent }
                 .environment(\.runCodeBlock, runCodeAction)
                 .hubSplitThreadMotion()
             .padding(.horizontal, hPad)
@@ -536,7 +539,6 @@ struct ChatView: View {
                 if flashEntryId == row.entry.id { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.sel).padding(.horizontal, -8).padding(.vertical, -3).opacity(flashVisible ? 1 : 0).allowsHitTesting(false) }
             }
         }
-        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
     }
     private var stageTaskIds: Set<String> {
         var ids: Set<String> = []

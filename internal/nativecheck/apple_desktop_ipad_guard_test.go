@@ -642,6 +642,29 @@ func TestAppleMacTopScrollFadeGuard(t *testing.T) {
 		t.Fatalf("macOS top scroll-edge fade guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+func TestAppleChatThreadUsesEagerVStackWithScrollAnchor(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	for _, rel := range []string{
+		"apps/apple/Pebble/ChatView.swift",
+		"apps/apple/Pebble/Stage/StageTaskView.swift",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		src := string(raw)
+		if !strings.Contains(src, ".hubChatScrollAnchor()") {
+			continue
+		}
+		if strings.Contains(src, "LazyVStack(") {
+			t.Fatalf("%s pairs LazyVStack with .hubChatScrollAnchor(); use eager VStack (bounded by ChatTimelineWindow) so iOS cold-start refresh cannot leave unrealized blank rows", rel)
+		}
+		if strings.Contains(src, ".transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))") {
+			t.Fatalf("%s applies opacity/offset entrance .transition to timeline rows, which can leave rows stuck at opacity 0 on non-animated cold-start refresh", rel)
+		}
+	}
+}
 func TestAppleRootSplitViewPanesClampMinHeight(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
