@@ -98,6 +98,48 @@ public enum DesktopTelemetryDetailFormat {
         return "\(Int(frameMs.rounded())) ms"
     }
 
+    /// Compact top-pill badge for real end-to-end frame latency.
+    /// Returns `nil` when unavailable so pills never fall back to bare control-channel RTT.
+    public static func frameLatencyBadgeText(_ frameMs: Double?, live: Bool) -> String? {
+        guard live, let frameMs, frameMs.isFinite, frameMs >= 0 else { return nil }
+        return "\(Int(frameMs.rounded()))ms"
+    }
+
+    /// NTP-style clock offset in milliseconds: `clientWallMs + offsetMs ≈ hostWallMs`.
+    public static func computeClockOffsetMs(
+        clientSentMs: Int64,
+        clientReceivedMs: Int64,
+        hostTsMs: Int64
+    ) -> Double? {
+        guard clientSentMs > 0, clientReceivedMs >= clientSentMs, hostTsMs > 0 else { return nil }
+        let rtt = clientReceivedMs - clientSentMs
+        guard rtt <= 5_000 else { return nil }
+        let midpoint = Double(clientSentMs) + Double(rtt) * 0.5
+        return Double(hostTsMs) - midpoint
+    }
+
+    /// Estimates one-way capture-to-client frame latency in milliseconds from host PTS (µs)
+    /// and calibrated clock offset (ms). Clamps out negative/bogus skew samples by returning `nil`.
+    public static func estimateOneWayFrameLatencyMs(
+        arrivalWallUs: UInt64,
+        hostPTSUs: UInt64,
+        clockOffsetMs: Double?,
+        maxPlausibleMs: Double = 5_000.0
+    ) -> Double? {
+        guard arrivalWallUs > 0, hostPTSUs > 0, let clockOffsetMs, clockOffsetMs.isFinite else {
+            return nil
+        }
+        // Only treat PTSUs as Unix-epoch microseconds if it looks like a real wall clock timestamp
+        // (>= 2020-01-01T00:00:00Z = 1_577_836_800_000_000 µs).
+        guard hostPTSUs >= 1_577_836_800_000_000 else { return nil }
+        let estimatedHostNowUs = Double(arrivalWallUs) + clockOffsetMs * 1000.0
+        let latencyMs = (estimatedHostNowUs - Double(hostPTSUs)) / 1000.0
+        guard latencyMs.isFinite, latencyMs >= 0, latencyMs <= maxPlausibleMs else {
+            return nil
+        }
+        return latencyMs
+    }
+
     public static func fpsText(_ fps: Int, live: Bool) -> String {
         guard live else { return "—" }
         return "\(max(0, fps))"

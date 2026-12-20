@@ -189,6 +189,18 @@ public enum DesktopControlFastParser: Sendable {
         }
     }
 
+    /// Zero-copy fast parser extracting the host wall-clock `"ts"` field (Unix ms) from a `pong` message
+    /// for NTP-style clock-offset calibration.
+    public static func parsePongServerTsFast(_ text: String) -> Int64? {
+        guard text.contains("\"pong\"") else { return nil }
+        var mutableText = text
+        return mutableText.withUTF8 { buf in
+            guard buf.count >= 15, let tsRaw = parseUInt64After(tsKeyUTF8, in: buf) else { return nil }
+            let ts = Int64(bitPattern: tsRaw)
+            return ts > 0 ? ts : nil
+        }
+    }
+
     /// Zero-JSONSerialization fast parser returning the raw cursor shape string (`"shape"` or `"cursor"`).
     public static func parseCursorShapeRawFast(_ text: String) -> String? {
         guard text.contains("\"cursor_shape\"") else { return nil }
