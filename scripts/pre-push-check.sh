@@ -377,7 +377,10 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
     if [[ -n "$go_dirs" ]]; then
       affected_pkgs="$(compute_affected_go_pkgs "$go_dirs")"
       if [[ -n "$affected_pkgs" ]]; then
-        mapfile -t go_pkgs_arr <<< "$affected_pkgs"
+        go_pkgs_arr=()
+        while IFS= read -r pkg_line; do
+          [[ -n "$pkg_line" ]] && go_pkgs_arr+=("$pkg_line")
+        done <<< "$affected_pkgs"
         start_job "go-test" go test -p "$GO_JOBS" -race -short "${go_cache_args[@]}" -timeout="$go_test_timeout" "${go_tag_args[@]}" "${go_pkgs_arr[@]}"
       fi
     fi
