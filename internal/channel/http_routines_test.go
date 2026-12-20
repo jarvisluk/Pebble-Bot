@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -185,14 +186,19 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	srv.SetScheduler(sched)
 	defer srv.Shutdown(t.Context())
-	mux, createBody := srv.srv.Handler, `{"id":"watch-hook","name":"Watch Hook","runAt":"2026-12-20 08:30","timezone":"Asia/Shanghai","watchCommand":"echo hi","watchTimeoutSec":45,"webhookTrigger":true,"webhookSecret":"sec-async","prompt":"check"}`
+	shLoc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		shLoc = time.FixedZone("CST", 8*3600)
+	}
+	futureRunAt := time.Now().In(shLoc).Add(48 * time.Hour).Format("2006-01-02 15:04")
+	mux, createBody := srv.srv.Handler, fmt.Sprintf(`{"id":"watch-hook","name":"Watch Hook","runAt":"%s","timezone":"Asia/Shanghai","watchCommand":"echo hi","watchTimeoutSec":45,"webhookTrigger":true,"webhookSecret":"sec-async","prompt":"check"}`, futureRunAt)
 	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(createBody))
 	createReq.Host = "127.0.0.1:3789"
 	createRec := httptest.NewRecorder()
 	mux.ServeHTTP(createRec, createReq)
 	tbLazyF(t, createRec.Code != http.StatusCreated, "POST routine failed: %d %s", func() []any { return []any{createRec.Code, createRec.Body.String()} })
 	gotBody := createRec.Body.String()
-	for _, want := range []string{`"runAt":"2026-12-20 08:30"`, `"timezone":"Asia/Shanghai"`, `"watchCommand":"echo hi"`, `"watchTimeoutSec":45`} {
+	for _, want := range []string{fmt.Sprintf(`"runAt":"%s"`, futureRunAt), `"timezone":"Asia/Shanghai"`, `"watchCommand":"echo hi"`, `"watchTimeoutSec":45`} {
 		tbFailIf(t, !strings.Contains(gotBody, want), "expected %s in create DTO, got: %s", want, gotBody)
 	}
 	tbMust(t, h.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "ops", RoutineID: "watch-hook", LastHash: "abc", LastExitCode: 0, LastCheckedAt: "2026-12-12T12:00:00.000000000Z"}))
