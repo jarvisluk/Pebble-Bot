@@ -1,5 +1,6 @@
 package ai.pebble.android
 
+import ai.pebble.android.ui.chat.MarkdownParser
 import ai.pebble.android.ui.chat.StreamDripPacer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -179,5 +180,34 @@ class StreamDripTest {
         assertTrue("120Hz should spread 15 chunks across >= 80 progress frames, got $p120", p120 >= 80)
         assertTrue("60Hz backlog should drain cleanly, remaining=$rem60", rem60 <= 64)
         assertTrue("120Hz backlog should drain cleanly, remaining=$rem120", rem120 <= 64)
+    }
+
+    @Test
+    fun streamingMarkdownParserStaysSubMillisecondPerFrameOnLongStream() {
+        val baseParagraph = "Streaming **markdown** paragraph with `inlineCode` and [link](https://example.com) plus numbers 12345.\n"
+        val stableBlock = (1..36).joinToString("\n\n") { idx ->
+            "### Section $idx\n" + baseParagraph.repeat(5)
+        }
+        val activeTail = "Active streaming tail paragraph " + "word ".repeat(24)
+
+        repeat(5) {
+            MarkdownParser.parse("$stableBlock\n\n$activeTail", useCache = false)
+        }
+
+        val frames = 60
+        val start = System.nanoTime()
+        var blockCount = 0
+        for (i in 1..frames) {
+            val doc = "$stableBlock\n\n" + activeTail.substring(0, (i * 2).coerceAtMost(activeTail.length))
+            blockCount += MarkdownParser.parse(doc, useCache = false).size
+        }
+        val totalMs = (System.nanoTime() - start) / 1_000_000.0
+        val perFrameMs = totalMs / frames
+        println(
+            "Android MarkdownParser.parse(useCache=false) 60-frame stream (${stableBlock.length}B): " +
+                "total=${"%.2f".format(totalMs)}ms, perFrame=${"%.3f".format(perFrameMs)}ms",
+        )
+        assertTrue("blocks should be parsed", blockCount > 0)
+        assertTrue("streaming incremental parse should stay well under 2ms/frame, got ${"%.3f".format(perFrameMs)}ms", perFrameMs < 2.0)
     }
 }

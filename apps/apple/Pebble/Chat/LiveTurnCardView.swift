@@ -38,9 +38,42 @@ private struct LiveProseTailDot: View {
     }
 }
 
+@MainActor
 private final class LiveProseTargetBox {
-    var text: String
+    private var waiter: CheckedContinuation<Void, Never>?
+    var text: String {
+        didSet {
+            if text.utf8.count != oldValue.utf8.count || text != oldValue {
+                resumeWaiter()
+            }
+        }
+    }
     init(_ text: String) { self.text = text }
+
+    private func resumeWaiter() {
+        if let w = waiter {
+            waiter = nil
+            w.resume()
+        }
+    }
+
+    func waitForChange(after seen: String) async {
+        if text.utf8.count != seen.utf8.count || text != seen || Task.isCancelled { return }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                if text.utf8.count != seen.utf8.count || text != seen || Task.isCancelled {
+                    cont.resume()
+                } else {
+                    waiter?.resume()
+                    waiter = cont
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.resumeWaiter()
+            }
+        }
+    }
 }
 
 private struct LiveProseBubbleView: View {
@@ -96,21 +129,25 @@ private struct LiveProseBubbleView: View {
             var cursor = StreamDripPacer.CursorState(target: displayedText)
             cursor.index = cursor.target.endIndex
             cursor.charOffset = cursor.targetCharCount
+            cursor.displayedUtf8Count = cursor.targetUtf8Count
             var lastTick = Date()
             while !Task.isCancelled {
+                let latest = targetBox.text
+                if latest.utf8.count == displayedText.utf8.count && latest == displayedText {
+                    await targetBox.waitForChange(after: latest)
+                    lastTick = Date()
+                    continue
+                }
                 try? await Task.sleep(for: .milliseconds(16))
                 if Task.isCancelled { break }
                 let now = Date()
                 let dtMs = now.timeIntervalSince(lastTick) * 1000.0
                 lastTick = now
-                let latest = targetBox.text
-                if latest.utf8.count == displayedText.utf8.count && latest == displayedText {
-                    continue
-                }
+                let currentTarget = targetBox.text
                 let prevUtf8 = displayedText.utf8.count
                 let res = StreamDripPacer.advanceCursor(
                     state: &cursor,
-                    target: latest,
+                    target: currentTarget,
                     dtMs: dtMs,
                     carry: carry,
                     isActive: isStreaming,

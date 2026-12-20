@@ -56,7 +56,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -355,6 +357,28 @@ private fun ProseTimelineBubble(
         }
         var lastFrameNanos = withFrameNanos { it }
         while (true) {
+            val currentTarget = latestText
+            if (currentTarget !== lastTarget) {
+                val isAppend = currentTarget.length >= lastTarget.length && currentTarget.startsWith(lastTarget)
+                lastTarget = currentTarget
+                if (!isAppend || currentTarget.length < displayedLen) {
+                    displayedText = currentTarget
+                    displayedLen = currentTarget.length
+                    continue
+                }
+            }
+            if (displayedLen >= lastTarget.length) {
+                // Sleep with zero Choreographer wakeups until the next SSE chunk updates latestText.
+                val nextTarget = snapshotFlow { latestText }.first { it !== lastTarget }
+                val isAppend = nextTarget.length >= lastTarget.length && nextTarget.startsWith(lastTarget)
+                lastTarget = nextTarget
+                if (!isAppend || nextTarget.length < displayedLen) {
+                    displayedText = nextTarget
+                    displayedLen = nextTarget.length
+                    continue
+                }
+                lastFrameNanos = withFrameNanos { it }
+            }
             val frameNanos = withFrameNanos { it }
             val dtMs = ((frameNanos - lastFrameNanos) / 1_000_000L).coerceIn(1L, 100L)
             lastFrameNanos = frameNanos
@@ -403,7 +427,7 @@ private fun ProseTimelineBubble(
             modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MarkdownText(text = displayedText, useCache = false)
+            MarkdownText(text = displayedText, useCache = !isStreaming)
             if (isStreaming && !reducedMotion) {
                 LiveProseTailDot(color = p.mute)
             }

@@ -2206,6 +2206,7 @@ enum StreamDripPacer {
         var target: String = ""
         var index: String.Index
         var charOffset: Int = 0
+        var displayedUtf8Count: Int = 0
         var targetUtf8Count: Int = 0
         var targetCharCount: Int = 0
 
@@ -2231,22 +2232,25 @@ enum StreamDripPacer {
             state = CursorState(target: target)
             state.index = target.endIndex
             state.charOffset = state.targetCharCount
+            state.displayedUtf8Count = state.targetUtf8Count
             return AdvanceResult(displayed: target, nextCarry: 0, done: true)
         }
         let targetUtf8 = target.utf8.count
         if targetUtf8 != state.targetUtf8Count || target != state.target {
             if targetUtf8 >= state.targetUtf8Count && target.hasPrefix(state.target) {
-                let prevOffset = state.charOffset
-                let addedChars = target[target.index(target.startIndex, offsetBy: state.targetCharCount)...].count
+                let tailStart = target.utf8.index(target.utf8.startIndex, offsetBy: state.targetUtf8Count)
+                let addedChars = target[tailStart...].count
                 let newTargetCharCount = state.targetCharCount + addedChars
+                let prevDisplayedUtf8 = min(state.displayedUtf8Count, targetUtf8)
                 state.target = target
                 state.targetUtf8Count = targetUtf8
                 state.targetCharCount = newTargetCharCount
-                state.index = target.index(target.startIndex, offsetBy: min(prevOffset, newTargetCharCount))
+                state.index = target.utf8.index(target.utf8.startIndex, offsetBy: prevDisplayedUtf8)
             } else {
                 state = CursorState(target: target)
                 state.index = target.endIndex
                 state.charOffset = state.targetCharCount
+                state.displayedUtf8Count = state.targetUtf8Count
                 return AdvanceResult(displayed: target, nextCarry: 0, done: true)
             }
         }
@@ -2261,6 +2265,7 @@ enum StreamDripPacer {
         let nextIndex = state.target.index(state.index, offsetBy: step.count, limitedBy: state.target.endIndex) ?? state.target.endIndex
         state.index = nextIndex
         state.charOffset = min(state.targetCharCount, state.charOffset + step.count)
+        state.displayedUtf8Count = state.target.utf8.distance(from: state.target.utf8.startIndex, to: nextIndex)
         let done = state.charOffset >= state.targetCharCount || nextIndex == state.target.endIndex
         return AdvanceResult(
             displayed: done ? state.target : String(state.target[..<nextIndex]),

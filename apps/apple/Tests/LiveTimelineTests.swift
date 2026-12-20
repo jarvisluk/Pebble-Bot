@@ -303,5 +303,30 @@ enum LiveTimelineTests {
         )
         expectEqual(reset.displayed, "New", "non-prefix target snaps immediately")
         expectEqual(reset.nextCarry, 0, "reset clears fractional carry")
+
+        var cursor = StreamDripPacer.CursorState(target: "")
+        var carry = 0.0
+        let first = StreamDripPacer.advanceCursor(
+            state: &cursor,
+            target: "Hello, pebble streaming world!",
+            dtMs: 100,
+            carry: carry,
+            isActive: true,
+            reduceMotion: false
+        )
+        carry = first.nextCarry
+        expectEqual(first.displayed, "Hell", "advanceCursor drips incrementally from empty")
+        expectEqual(first.done, false, "advanceCursor reports not done while backlog remains")
+
+        let second = StreamDripPacer.advanceCursor(
+            state: &cursor,
+            target: "Hello, pebble streaming world! More text.",
+            dtMs: 100,
+            carry: carry,
+            isActive: true,
+            reduceMotion: false
+        )
+        expect(second.displayed.hasPrefix("Hell"), "advanceCursor preserves prefix across appends")
+        expect(second.displayed.count > first.displayed.count, "advanceCursor advances past prior offset")
     }
 }

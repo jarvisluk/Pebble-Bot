@@ -89,6 +89,34 @@ Options:
 
 function findBrowser(preferred) {
   if (preferred && fs.existsSync(preferred)) return preferred;
+  const alias = String(preferred || '').trim().toLowerCase();
+  const aliasMap = {
+    edge: {
+      mac: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'],
+      bin: ['microsoft-edge', 'microsoft-edge-stable'],
+    },
+    chrome: {
+      mac: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'],
+      bin: ['google-chrome', 'google-chrome-stable'],
+    },
+    chromium: {
+      mac: ['/Applications/Chromium.app/Contents/MacOS/Chromium'],
+      bin: ['chromium', 'chromium-browser'],
+    },
+  };
+  if (alias && aliasMap[alias]) {
+    for (const c of aliasMap[alias].mac) {
+      if (fs.existsSync(c)) return c;
+    }
+    for (const name of aliasMap[alias].bin) {
+      try {
+        const resolved = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        if (resolved && fs.existsSync(resolved)) return resolved;
+      } catch {
+        // ignore
+      }
+    }
+  }
   const macCandidates = [
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
@@ -638,7 +666,7 @@ async function launchBrowser(browserBin) {
     '--remote-debugging-port=0',
     '--disable-features=OverlayScrollbar',
     '--no-sandbox',
-    '--disable-gpu',
+    ...(process.platform === 'darwin' ? ['--disable-frame-rate-limit'] : ['--disable-gpu']),
     '--disable-dev-shm-usage',
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
