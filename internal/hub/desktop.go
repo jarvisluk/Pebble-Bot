@@ -952,7 +952,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	}
 	sharedRules := []string{
 		"- For website credentials or 2FA/OTP codes, call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (`delivery='file'` only), read the 0600 temp file directly without printing its contents, and run `pebble secret revoke <secretId>` when done.",
-		"- When `request_secret` returns `status='takeover_requested'` or you hit a visual/hardware step (QR code, CAPTCHA, Passkey/biometrics, payment confirmation, or visible login), call `request_takeover(reason=...)` and end this turn so the task pauses in `waiting_takeover` and resumes once the user clicks 'Done & Resume AI'.",
+		"- When `request_secret` returns `status='takeover_requested'` or you hit a visual/hardware/interactive verification step (QR code, CAPTCHA, image/receipt challenge, slider, Passkey/biometrics, SMS/email 2FA, payment confirmation, or visible login), keep the visible browser window in the foreground, take a screenshot of the current page, and immediately call `request_takeover(reason=...)` and end this turn so the task pauses in `waiting_takeover` for direct user takeover and resumes once the user clicks 'Done & Resume AI'.",
 		"- For user confirmation or a choice, call `send_card(kind='confirm'|'choice', ...)` directly and end this turn so your worker resumes when the user responds.",
 		"- Return a concise factual summary of what was done and observed (your output goes to the parent Coordinator, or directly to the user if the Coordinator is busy); if blocked outside worker scope (network, TLS, service config, permissions), include exact evidence and next steps.",
 	}
@@ -972,7 +972,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		lines = append(lines,
 			"Tools & Rules:",
 			"- Complete this web/browser task using `pebble browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.",
-			"- Prefer headless `pebble browser` for background/read-only work, or `pebble browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus; open a visible browser (`pebble browser --headed` or `pebble browser --auto-connect --pin-tab`) on the target page whenever login or takeover is needed.",
+			"- Always use a visible headed browser with a persistent profile (`pebble browser --headed` or `pebble browser --auto-connect --pin-tab`) for account login, registration, payment, or anti-bot/risk-sensitive web flows — never use a headless or fresh ephemeral session for login pages. Reserve headless `pebble browser` strictly for non-login read-only background checks.",
 			"- Save tokens: prefer compact interactive snapshots (`pebble browser snapshot -i -c`) and targeted text extraction (`pebble browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.",
 		)
 	} else {

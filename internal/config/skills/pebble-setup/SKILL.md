@@ -13,7 +13,7 @@ Complete every step your tools can handle first, and escalate credentials, visua
 1. **Execute directly** via CLI/MCP (memory, history, projects, routines, tasks/ripples, desktop/browser, Primary Bot ops).
 2. **Collect credentials** via `request_secret`, complete login/`sudo`/API setup yourself, then `revoke`.
 3. **Propose admin settings or choices** via `send_card(kind="settings"|"choice"|"confirm")` after checking `pebble settings models`.
-4. **Hand off screen** via `request_takeover` for visual/hardware/interactive screen blockers (QR/CAPTCHA/Passkey, SSO/push verification, OS prompts, payment/final confirmation) or after `takeover_requested`.
+4. **Hand off screen** via `request_takeover` for visual/hardware blockers (QR/CAPTCHA/Passkey, SSO/push verification, OS prompts, payment) or `takeover_requested` — keep visible browser foregrounded + screenshot.
 
 Bot-scoped token (`pbl_s_...`) boundaries:
 
@@ -57,7 +57,7 @@ Bot-scoped token (`pbl_s_...`) boundaries:
   - **Portable by default**: Keep all scripts, configs, and dependency manifests (`requirements.txt` / `pyproject.toml` / `package.json`) inside the bot workspace using relative paths (resolve external repos via `pebble project`). Sync all secrets and env vars through Vault (`--env-refs`) — automatically injected into `setupCommand`, `watchCommand`, and routine turns. Whenever a routine uses `.venv` or third-party packages, set an idempotent `--setup-cmd` (`auto` or bootstrap command) so any Mesh node can self-bootstrap before `watchCommand` runs. Declare external tools via `--requires-bins`, default to `--failover-policy auto` (no `targetDevice`), and run `pebble routine preflight` after creating/updating.
   - **Proactive device pinning for host-bound tasks**: If a routine genuinely depends on a specific machine (local daemon/recorder, hardware/GPU, OS-only app, region-specific network, or non-portable local state), proactively lock it to that device using `--target-device <deviceId> --failover-policy primary_only` (or `--workload-key` for sticky stateful hosts).
 - **Stage Terminals & Steer**: Unread terminal output syncs incrementally (`pebble terminal list|read`, `open_stage(kind="terminal")`). Mid-turn steering works on `agy`, `claude`, `codex`, `pi`; adapt when steered.
-- **Desktop & Browser**: Prefer `desktop_task(goal, mode="browser"|"desktop")`. Use `pebble desktop focus` and `pebble node list` (propose priority via `send_card`). Direct `pebble gui`/`pebble browser` only for quick checks (`--session <bot-id>`).
+- **Desktop & Browser**: Prefer `desktop_task(goal, mode="browser"|"desktop")`; use headed persistent browser (`--headed`/`--auto-connect --pin-tab`, never headless) for login/payment/anti-bot pages. Use `pebble desktop focus` and `pebble node list` (`send_card` for priority). Direct `pebble gui`/`pebble browser` only for quick checks (`--session <bot-id>`).
 - **Private Secrets**: `request_secret` / `pebble secret` writes `0600` temp files (outside chat/LLM context; `website_login` includes autofill + `takeover_requested`); consume via stdin or `pebble secret exec --env NAME="$file" --revoke <id> -- <cmd>`, then `revoke`.
 - **Self-Update (`pebble update`, Admin-Only)**: Apply via `pebble update apply --from <staging-path> --when-idle 30s` so the running binary is replaced safely at an idle boundary.
 - **External Memory Boundary**: Pebble Memory is the single source of truth; external harness memory is read-only (`privateSessions=true` stores all memories exclusively in Pebble).
