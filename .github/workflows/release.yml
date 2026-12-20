@@ -280,6 +280,7 @@ jobs:
               exit 1
               ;;
           esac
+          # shellcheck disable=SC2016
           TOOLS_PREFIX="$TOOLS_PREFIX" \
           TOOLS_BIN="$TOOLS_BIN" \
           ARCH_KEY="$ARCH_KEY" \
@@ -371,9 +372,11 @@ jobs:
               echo "ERROR: Developer ID Application identity not found in imported certificate" >&2
               exit 1
             fi
-            echo "CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
-            echo "PEBBLE_TEMP_KEYCHAIN=$KC_PATH" >> "$GITHUB_ENV"
-            echo "REQUIRE_DEV_ID_SIGNING=1" >> "$GITHUB_ENV"
+            {
+              echo "CODESIGN_IDENTITY=$IDENTITY"
+              echo "PEBBLE_TEMP_KEYCHAIN=$KC_PATH"
+              echo "REQUIRE_DEV_ID_SIGNING=1"
+            } >> "$GITHUB_ENV"
           elif [ "$REQUIRE_SIGNED" = "1" ]; then
             echo "ERROR: APPLE_DEVELOPER_ID_CERT_P12 and APPLE_DEVELOPER_ID_CERT_PASSWORD are required for non-draft macOS releases (refusing silent ad-hoc downgrade)" >&2
             exit 1
@@ -541,7 +544,7 @@ jobs:
             echo "ERROR: sdkmanager not found under $SDK_ROOT" >&2
             exit 1
           fi
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          dirname "$SDKMANAGER" >> "$GITHUB_PATH"
           if [ -d "$SDK_ROOT/platform-tools" ]; then
             echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
           fi
