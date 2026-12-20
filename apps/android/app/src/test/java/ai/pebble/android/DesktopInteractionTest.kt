@@ -33,6 +33,8 @@ import ai.pebble.android.ui.nav.isCompactLandscapeViewport
 import ai.pebble.android.ui.nav.isCompactViewport
 import ai.pebble.android.ui.nav.isWideStageViewport
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import ai.pebble.android.ui.desktop.resolveHiddenImePreviewKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -455,5 +457,28 @@ class DesktopInteractionTest {
         assertEquals("—", DesktopTelemetryFormat.rttText(-1, live = true))
         assertEquals("0 ms", DesktopTelemetryFormat.rttText(0, live = true))
         assertEquals("38 ms", DesktopTelemetryFormat.rttText(38, live = true))
+    }
+
+    @Test fun hiddenImePreviewKeyRespectsCompositionGuard() {
+        // When IME composition is active, Enter, NumPadEnter, Tab, and Backspace must pass through.
+        assertNull(resolveHiddenImePreviewKey(Key.Enter, isComposing = true, isSentinelOnly = true))
+        assertNull(resolveHiddenImePreviewKey(Key.NumPadEnter, isComposing = true, isSentinelOnly = true))
+        assertNull(resolveHiddenImePreviewKey(Key.Tab, isComposing = true, isSentinelOnly = true))
+        assertNull(resolveHiddenImePreviewKey(Key.Backspace, isComposing = true, isSentinelOnly = true))
+
+        assertNull(resolveHiddenImePreviewKey(Key.Enter, isComposing = true, isSentinelOnly = false))
+        assertNull(resolveHiddenImePreviewKey(Key.NumPadEnter, isComposing = true, isSentinelOnly = false))
+        assertNull(resolveHiddenImePreviewKey(Key.Tab, isComposing = true, isSentinelOnly = false))
+        assertNull(resolveHiddenImePreviewKey(Key.Backspace, isComposing = true, isSentinelOnly = false))
+
+        // When not composing, Enter/NumPadEnter/Tab forward directly; Backspace only when sentinel-only.
+        assertEquals("Return" to "Enter", resolveHiddenImePreviewKey(Key.Enter, isComposing = false, isSentinelOnly = true))
+        assertEquals("Return" to "Enter", resolveHiddenImePreviewKey(Key.Enter, isComposing = false, isSentinelOnly = false))
+        assertEquals("Return" to "Enter", resolveHiddenImePreviewKey(Key.NumPadEnter, isComposing = false, isSentinelOnly = true))
+        assertEquals("Tab" to "Tab", resolveHiddenImePreviewKey(Key.Tab, isComposing = false, isSentinelOnly = true))
+        assertEquals("Tab" to "Tab", resolveHiddenImePreviewKey(Key.Tab, isComposing = false, isSentinelOnly = false))
+        assertEquals("Backspace" to "Backspace", resolveHiddenImePreviewKey(Key.Backspace, isComposing = false, isSentinelOnly = true))
+        assertNull(resolveHiddenImePreviewKey(Key.Backspace, isComposing = false, isSentinelOnly = false))
+        assertNull(resolveHiddenImePreviewKey(Key.A, isComposing = false, isSentinelOnly = true))
     }
 }

@@ -594,5 +594,55 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertTrue(view.currentHeldButtonsForTesting.isEmpty)
         XCTAssertTrue(blurOrder.isEmpty)
     }
+
+    func testSampleBufferCanvasDoCommandForwardsSpecialKeysAndRespectsGuards() {
+        let view = SampleBufferCanvasNSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        view.isInputActive = true
+        view.isHidden = false
+        var events: [[String: Any]] = []
+        view.onInput = { events.append($0) }
+
+        let cases: [(Selector, String, String, Bool)] = [
+            (#selector(NSResponder.insertNewline(_:)), "Return", "Enter", false),
+            (#selector(NSResponder.deleteBackward(_:)), "Backspace", "Backspace", false),
+            (#selector(NSResponder.deleteForward(_:)), "Delete", "Delete", false),
+            (#selector(NSResponder.insertTab(_:)), "Tab", "Tab", false),
+            (#selector(NSResponder.insertBacktab(_:)), "Tab", "Tab", true),
+            (#selector(NSResponder.cancelOperation(_:)), "Escape", "Escape", false),
+            (#selector(NSResponder.moveLeft(_:)), "Left", "ArrowLeft", false),
+            (#selector(NSResponder.moveRight(_:)), "Right", "ArrowRight", false),
+            (#selector(NSResponder.moveUp(_:)), "Up", "ArrowUp", false),
+            (#selector(NSResponder.moveDown(_:)), "Down", "ArrowDown", false),
+            (#selector(NSResponder.moveToBeginningOfLine(_:)), "Home", "Home", false),
+            (#selector(NSResponder.moveToEndOfLine(_:)), "End", "End", false),
+            (#selector(NSResponder.pageUp(_:)), "PageUp", "PageUp", false),
+            (#selector(NSResponder.pageDown(_:)), "PageDown", "PageDown", false),
+        ]
+
+        for (selector, expectedKey, expectedCode, expectedShift) in cases {
+            events.removeAll()
+            view.doCommand(by: selector)
+            XCTAssertEqual(events.count, 1, "Expected 1 event for \(selector)")
+            XCTAssertEqual(events.first?["kind"] as? String, "key")
+            XCTAssertEqual(events.first?["key"] as? String, expectedKey)
+            XCTAssertEqual(events.first?["code"] as? String, expectedCode)
+            XCTAssertEqual(events.first?["shift"] as? Bool ?? false, expectedShift)
+        }
+
+        // Unknown selector does not emit.
+        events.removeAll()
+        view.doCommand(by: Selector(("unhandledCommand:")))
+        XCTAssertTrue(events.isEmpty)
+
+        // Inactive or hidden view ignores commands.
+        view.isInputActive = false
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertTrue(events.isEmpty)
+
+        view.isInputActive = true
+        view.isHidden = true
+        view.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        XCTAssertTrue(events.isEmpty)
+    }
     #endif
 }

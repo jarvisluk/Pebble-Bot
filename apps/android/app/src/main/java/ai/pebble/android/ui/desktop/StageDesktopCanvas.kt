@@ -2958,25 +2958,13 @@ internal fun StageDesktopCanvas(
                             .focusRequester(focusRequester)
                             .onPreviewKeyEvent { ev ->
                                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                when (ev.key) {
-                                    Key.Enter, Key.NumPadEnter -> {
-                                        dispatchKeyWithSticky("Return", "Enter")
-                                        true
-                                    }
-                                    Key.Backspace -> {
-                                        if (hiddenField.composition == null && hiddenField.text == sentinel) {
-                                            dispatchKeyWithSticky("Backspace", "Backspace")
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    Key.Tab -> {
-                                        dispatchKeyWithSticky("Tab", "Tab")
-                                        true
-                                    }
-                                    else -> false
-                                }
+                                val action = resolveHiddenImePreviewKey(
+                                    key = ev.key,
+                                    isComposing = hiddenField.composition != null,
+                                    isSentinelOnly = hiddenField.text == sentinel,
+                                ) ?: return@onPreviewKeyEvent false
+                                dispatchKeyWithSticky(action.first, action.second)
+                                true
                             },
                     )
                 }
@@ -3053,6 +3041,20 @@ internal fun StageDesktopCanvas(
                 }
             }
         }
+    }
+}
+
+internal fun resolveHiddenImePreviewKey(
+    key: Key,
+    isComposing: Boolean,
+    isSentinelOnly: Boolean,
+): Pair<String, String>? {
+    if (isComposing) return null
+    return when (key) {
+        Key.Enter, Key.NumPadEnter -> "Return" to "Enter"
+        Key.Backspace -> if (isSentinelOnly) "Backspace" to "Backspace" else null
+        Key.Tab -> "Tab" to "Tab"
+        else -> null
     }
 }
 

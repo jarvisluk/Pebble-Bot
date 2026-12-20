@@ -934,6 +934,43 @@ final class SampleBufferCanvasNSView: NSView {
         if event.modifierFlags.contains(.command) && !captureShortcuts { return }; if hasMarkedText() { interpretKeyEvents([event]); return }; let flags = event.modifierFlags; if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option), Self.specialKeyMapping(keyCode: event.keyCode) == nil { interpretKeyEvents([event]); return }; _ = forwardKeyDown(event)
     }
     override func doCommand(by selector: Selector) {
+        guard isInputActive, !isHidden else { return }
+        guard let payload = Self.commandPayload(for: selector) else { return }
+        onInput?(payload)
+    }
+    static func commandPayload(for selector: Selector) -> [String: Any]? {
+        switch selector {
+        case #selector(insertNewline(_:)):
+            return ["kind": "key", "key": "Return", "code": "Enter"]
+        case #selector(deleteBackward(_:)):
+            return ["kind": "key", "key": "Backspace", "code": "Backspace"]
+        case #selector(deleteForward(_:)):
+            return ["kind": "key", "key": "Delete", "code": "Delete"]
+        case #selector(insertTab(_:)):
+            return ["kind": "key", "key": "Tab", "code": "Tab"]
+        case #selector(insertBacktab(_:)):
+            return ["kind": "key", "key": "Tab", "code": "Tab", "shift": true]
+        case #selector(cancelOperation(_:)):
+            return ["kind": "key", "key": "Escape", "code": "Escape"]
+        case #selector(moveLeft(_:)):
+            return ["kind": "key", "key": "Left", "code": "ArrowLeft"]
+        case #selector(moveRight(_:)):
+            return ["kind": "key", "key": "Right", "code": "ArrowRight"]
+        case #selector(moveUp(_:)):
+            return ["kind": "key", "key": "Up", "code": "ArrowUp"]
+        case #selector(moveDown(_:)):
+            return ["kind": "key", "key": "Down", "code": "ArrowDown"]
+        case #selector(moveToBeginningOfLine(_:)):
+            return ["kind": "key", "key": "Home", "code": "Home"]
+        case #selector(moveToEndOfLine(_:)):
+            return ["kind": "key", "key": "End", "code": "End"]
+        case #selector(pageUp(_:)):
+            return ["kind": "key", "key": "PageUp", "code": "PageUp"]
+        case #selector(pageDown(_:)):
+            return ["kind": "key", "key": "PageDown", "code": "PageDown"]
+        default:
+            return nil
+        }
     }
     override func keyUp(with event: NSEvent) {
         guard isInputActive, !isHidden else { return }; guard let held = heldKeyCodes.removeValue(forKey: event.keyCode) else { return }; var payload: [String: Any] = ["kind": "keyup", "key": held.key, "code": held.code]; appendModifiers(event.modifierFlags, to: &payload); onInput?(payload)
