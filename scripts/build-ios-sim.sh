@@ -74,11 +74,13 @@ if python3 "$ROOT/scripts/build-cache.py" fetch "${CACHE_ARGS[@]}" \
   compute_fast_fp > "$FAST_STAMP"
   exit 0
 fi
-NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
-DEFAULT_XCODE_JOBS=$(( NCPU > 2 ? NCPU - 2 : NCPU ))
-XCODE_JOBS="${PEBBLE_XCODE_JOBS:-$DEFAULT_XCODE_JOBS}"; CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"; CAS_LIMIT_BYTES=$(( CAS_LIMIT_MB * 1024 * 1024 ))
+xcode_jobs_args=()
+if [ -n "${PEBBLE_XCODE_JOBS:-}" ]; then
+  xcode_jobs_args=(-jobs "$PEBBLE_XCODE_JOBS")
+fi
+CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"; CAS_LIMIT_BYTES=$(( CAS_LIMIT_MB * 1024 * 1024 ))
 mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex" "$SPM_CACHE_PATH"
-nice -n 10 xcodebuild -jobs "$XCODE_JOBS" -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration Debug \
+nice -n 10 xcodebuild ${xcode_jobs_args[@]+"${xcode_jobs_args[@]}"} -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration Debug \
   -derivedDataPath build/apple-ios-sim \
   -clonedSourcePackagesDirPath "$SPM_CACHE_PATH" \
   -destination "generic/platform=iOS Simulator" \

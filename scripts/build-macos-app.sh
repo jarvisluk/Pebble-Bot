@@ -214,8 +214,11 @@ build_sidecar() {
   if [ -n "$GO_TAGS" ]; then
     tag_args=(-tags="$GO_TAGS")
   fi
-  local go_jobs="${PEBBLE_GO_JOBS:-6}"
-  nice -n 10 go build -p "$go_jobs" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="$GO_LDFLAGS" -o "$SIDECAR_OUT" ./cmd/pebble
+  local -a go_p_args=()
+  if [ -n "${PEBBLE_GO_JOBS:-}" ]; then
+    go_p_args=(-p "$PEBBLE_GO_JOBS")
+  fi
+  nice -n 10 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="$GO_LDFLAGS" -o "$SIDECAR_OUT" ./cmd/pebble
   if [ "$SIDECAR_OUT" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi
   python3 "$ROOT/scripts/build-cache.py" store "${SIDECAR_CACHE_ARGS[@]}" \
     --key "$SIDECAR_KEY" --output "$SIDECAR_OUT" --stamp "$stamp" --max-entries 3
@@ -234,13 +237,13 @@ build_xcode() {
   elif [ "$APP_CONFIG" = "Release" ] && [ "$WHOLE_MODULE" != "1" ]; then
     extra_args+=(SWIFT_COMPILATION_MODE=incremental SWIFT_OPTIMIZATION_LEVEL=-O)
   fi
-  local default_xcode_jobs=6
-  if [ "$NEED_SIDECAR" != "1" ]; then
-    default_xcode_jobs=$(( NCPU > 2 ? NCPU - 2 : NCPU ))
+  local -a xcode_jobs_args=()
+  if [ -n "${PEBBLE_XCODE_JOBS:-}" ]; then
+    xcode_jobs_args=(-jobs "$PEBBLE_XCODE_JOBS")
   fi
-  local xcode_jobs="${PEBBLE_XCODE_JOBS:-$default_xcode_jobs}"; local cas_limit_mb="${PEBBLE_CAS_LIMIT_MB:-2048}"; local cas_limit_bytes=$(( cas_limit_mb * 1024 * 1024 ))
+  local cas_limit_mb="${PEBBLE_CAS_LIMIT_MB:-2048}"; local cas_limit_bytes=$(( cas_limit_mb * 1024 * 1024 ))
   mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex" "$SPM_CACHE_PATH"
-  nice -n 10 xcodebuild -jobs "$xcode_jobs" -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" \
+  nice -n 10 xcodebuild ${xcode_jobs_args[@]+"${xcode_jobs_args[@]}"} -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" \
     -derivedDataPath build/apple-mac \
     -clonedSourcePackagesDirPath "$SPM_CACHE_PATH" \
     -destination "platform=macOS,arch=$ARCH" ONLY_ACTIVE_ARCH=YES \

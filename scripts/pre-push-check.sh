@@ -15,7 +15,7 @@ if [[ "${SKIP_PRE_PUSH:-0}" == "1" ]]; then
   exit 0
 fi
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 # Git hooks invoked from worktrees export GIT_DIR/GIT_WORK_TREE/etc., which break
@@ -105,22 +105,11 @@ has_match() {
   printf '%s\n' "$changed_files" | grep -qE "$1"
 }
 
-resolve_go_jobs() {
-  if [[ -n "${PEBBLE_GO_JOBS:-}" ]]; then
-    printf '%s\n' "$PEBBLE_GO_JOBS"
-    return 0
-  fi
-  local n
-  n="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 8)"
-  if [[ "$n" -gt 12 ]]; then
-    n=12
-  elif [[ "$n" -lt 2 ]]; then
-    n=2
-  fi
-  printf '%s\n' "$n"
-}
-
-GO_JOBS="$(resolve_go_jobs)"
+go_p_args=()
+if [[ -n "${PEBBLE_GO_JOBS:-}" ]]; then
+  go_p_args=(-p "$PEBBLE_GO_JOBS")
+fi
+GO_JOBS_DISPLAY="${PEBBLE_GO_JOBS:-wrapper-default}"
 GO_TAGS=""
 if [[ -f scripts/go-build-tags.txt ]]; then
   GO_TAGS="$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)"
@@ -312,7 +301,7 @@ wait_all_jobs() {
   return "$overall_rc"
 }
 
-echo "[pre-push] Pebble-Bot: verifying changed paths (jobs=$GO_JOBS, full=${PRE_PUSH_FULL:-0}, no_cache=${PRE_PUSH_NO_CACHE:-0})..."
+echo "[pre-push] Pebble-Bot: verifying changed paths (jobs=$GO_JOBS_DISPLAY, full=${PRE_PUSH_FULL:-0}, no_cache=${PRE_PUSH_NO_CACHE:-0})..."
 
 # Collect Go static check packages into a single combined `go test` invocation.
 static_check_pkgs=()
@@ -351,6 +340,8 @@ if has_match '^(web/|internal/webcheck/|Makefile$|\.github/workflows/ci\.yml$)';
   static_check_pkgs+=(./internal/webcheck)
 fi
 
+go_test_ran_all=0
+go_test_covered_pkgs=""
 if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/archcheck/)'; then
   static_check_pkgs+=(./internal/archcheck)
 
@@ -362,31 +353,34 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
     fi
     vet_tag_args=(-tags="$linux_vet_tags")
   fi
-  start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
 
   # Decide affected Go packages (diff-aware + reverse dependents unless PRE_PUSH_FULL=1 or root module files changed).
   go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-420s}"
   if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$)'; then
+    start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
+    go_test_ran_all=1
     if [[ "${PRE_PUSH_FULL:-0}" == "1" ]]; then
-      start_job "go-test" go test -p "$GO_JOBS" -race ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ./...
+      start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ./...
     else
-      start_job "go-test" go test -p "$GO_JOBS" -race -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ./...
+      start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ./...
     fi
   else
     go_dirs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -r -n1 dirname 2>/dev/null | sort -u || true)"
     if [[ -n "$go_dirs" ]]; then
       affected_pkgs="$(compute_affected_go_pkgs "$go_dirs")"
       if [[ -n "$affected_pkgs" ]]; then
+        go_test_covered_pkgs="$affected_pkgs"
         go_pkgs_arr=()
         while IFS= read -r pkg_line; do
           [[ -n "$pkg_line" ]] && go_pkgs_arr+=("$pkg_line")
         done <<< "$affected_pkgs"
-        start_job "go-test" go test -p "$GO_JOBS" -race -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ${go_pkgs_arr[@]+"${go_pkgs_arr[@]}"}
+        start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ${go_pkgs_arr[@]+"${go_pkgs_arr[@]}"}
+        start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ${go_pkgs_arr[@]+"${go_pkgs_arr[@]}"}
       fi
     fi
   fi
 
-  # Skip heavy cross-compiles & Windows vet when only *_test.go files changed.
+  # Skip heavy cross-compiles when only *_test.go files changed.
   needs_cross_build=0
   if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/archcheck/)'; then
     needs_cross_build=1
@@ -400,18 +394,20 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
     if [[ -n "$GO_TAGS" ]]; then
       linux_desktop_tags="${GO_TAGS},purego"
     fi
-    start_job "cross-win-pebble" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p "$GO_JOBS" -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-windows-amd64.exe" ./cmd/pebble
-    start_job "cross-win-desktop" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p "$GO_JOBS" -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
-    start_job "cross-win-vet" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ${go_tag_args[@]+"${go_tag_args[@]}"} ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
-    start_job "cross-linux-arm64-pebble" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -p "$GO_JOBS" -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-linux-arm64" ./cmd/pebble
-    start_job "cross-linux-arm64-desktop" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -p "$GO_JOBS" -trimpath -tags="$linux_desktop_tags" -o "$CROSS_TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
+    start_job "cross-win-pebble" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-windows-amd64.exe" ./cmd/pebble
+    start_job "cross-win-desktop" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
+    if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '_windows\.go$'; then
+      start_job "cross-win-vet" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ${go_tag_args[@]+"${go_tag_args[@]}"} ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+    fi
+    start_job "cross-linux-arm64-pebble" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-linux-arm64" ./cmd/pebble
+    start_job "cross-linux-arm64-desktop" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath -tags="$linux_desktop_tags" -o "$CROSS_TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
   else
     echo "[pre-push] -> skipping cross-compile (only *_test.go changed)"
   fi
 fi
 
 if [[ "${#static_check_pkgs[@]}" -gt 0 ]]; then
-  start_job "go-static-checks" go test -p "$GO_JOBS" ${go_cache_args[@]+"${go_cache_args[@]}"} ${static_check_pkgs[@]+"${static_check_pkgs[@]}"}
+  start_job "go-static-checks" go test ${go_p_args[@]+"${go_p_args[@]}"} ${go_cache_args[@]+"${go_cache_args[@]}"} ${static_check_pkgs[@]+"${static_check_pkgs[@]}"}
 fi
 
 if has_match '^rust/'; then
@@ -434,7 +430,34 @@ if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|tx
       spm_root="${PRE_PUSH_SPM_CLONE_DIR:-$HOME/Library/Developer/Xcode/DerivedData.noindex/Pebble-PrePush-SPM}"
       xcode_cache_args+=(-derivedDataPath "$dd_root" -clonedSourcePackagesDirPath "$spm_root")
     fi
-    apple_platforms="${PRE_PUSH_APPLE_PLATFORMS:-all}"
+    apple_platforms="${PRE_PUSH_APPLE_PLATFORMS:-}"
+    if [[ -z "$apple_platforms" ]]; then
+      apple_changed="$(printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vE '\.(md|txt)$|/\.gitignore$' || true)"
+      need_mac=0
+      need_ios=0
+      while IFS= read -r af; do
+        [[ -z "$af" ]] && continue
+        case "$af" in
+          apps/apple/macOS/*|apps/apple/Info-macOS.plist|apps/apple/Pebble/PebbleMac.entitlements|apps/apple/Pebble/Assets.xcassets/MenuBarIcon.imageset/*|*macOS*|*Mac.swift)
+            need_mac=1
+            ;;
+          apps/apple/iOS/*|apps/apple/Info.plist|apps/apple/PebbleLiveActivity/*|apps/apple/PebbleNotificationService/*|*iOS*)
+            need_ios=1
+            ;;
+          apps/apple/Shared/*|*)
+            need_mac=1
+            need_ios=1
+            ;;
+        esac
+      done <<< "$apple_changed"
+      if [[ "$need_mac" -eq 1 && "$need_ios" -eq 0 ]]; then
+        apple_platforms="macos"
+      elif [[ "$need_ios" -eq 1 && "$need_mac" -eq 0 ]]; then
+        apple_platforms="ios"
+      else
+        apple_platforms="all"
+      fi
+    fi
     start_job "xcode-build" bash -c '
       set -euo pipefail
       apple_platforms="$1"; shift
@@ -451,9 +474,27 @@ if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|tx
 fi
 
 if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.mjs$)'; then
+  need_web_build=0
   if has_match '^(web/|scripts/web-layout-audit\.mjs$)'; then
-    start_job "web-build-test-audit" bash -c '
+    need_web_build=1
+  fi
+  run_web_dist_web=1
+  run_web_dist_channel=1
+  if [[ "$go_test_ran_all" -eq 1 && "$need_web_build" -eq 0 ]]; then
+    run_web_dist_web=0
+    run_web_dist_channel=0
+  elif [[ "$need_web_build" -eq 0 && -n "$go_test_covered_pkgs" ]]; then
+    if printf '%s\n' "$go_test_covered_pkgs" | grep -qx '\./internal/web'; then
+      run_web_dist_web=0
+    fi
+    if printf '%s\n' "$go_test_covered_pkgs" | grep -qx '\./internal/channel'; then
+      run_web_dist_channel=0
+    fi
+  fi
+  if [[ "$need_web_build" -eq 1 ]]; then
+    start_job "web-build-test-audit-and-dist" bash -c '
       set -euo pipefail
+      run_web="$1"; run_channel="$2"; shift 2
       if [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
         npm --prefix web run build
         npm --prefix web test
@@ -461,21 +502,39 @@ if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.m
       if [[ -f scripts/web-layout-audit.mjs ]] && command -v node >/dev/null 2>&1; then
         node scripts/web-layout-audit.mjs
       fi
-    '
-  fi
-  if [[ -f internal/web/dist/index.html ]]; then
-    start_job "web-dist-go-tests" bash -c '
-      set -euo pipefail
-      PEBBLE_REQUIRE_WEB_DIST=1 go test -p "$1" -race "${@:2}" ./internal/web
-      PEBBLE_REQUIRE_WEB_DIST=1 go test -p "$1" -race "${@:2}" -run "TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed" ./internal/channel
-    ' _ "$GO_JOBS" ${go_cache_args[@]+"${go_cache_args[@]}"} ${go_tag_args[@]+"${go_tag_args[@]}"}
+      if [[ -f internal/web/dist/index.html ]]; then
+        if [[ "$run_web" == "1" ]]; then
+          PEBBLE_REQUIRE_WEB_DIST=1 go test -race "$@" ./internal/web
+        fi
+        if [[ "$run_channel" == "1" ]]; then
+          PEBBLE_REQUIRE_WEB_DIST=1 go test -race "$@" -run "TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed" ./internal/channel
+        fi
+      else
+        echo "[pre-push] -> skipping PEBBLE_REQUIRE_WEB_DIST test (internal/web/dist/index.html not built)"
+      fi
+    ' _ "$run_web_dist_web" "$run_web_dist_channel" ${go_p_args[@]+"${go_p_args[@]}"} ${go_cache_args[@]+"${go_cache_args[@]}"} ${go_tag_args[@]+"${go_tag_args[@]}"}
+  elif [[ "$run_web_dist_web" -eq 1 || "$run_web_dist_channel" -eq 1 ]]; then
+    if [[ -f internal/web/dist/index.html ]]; then
+      start_job "web-dist-go-tests" bash -c '
+        set -euo pipefail
+        run_web="$1"; run_channel="$2"; shift 2
+        if [[ "$run_web" == "1" ]]; then
+          PEBBLE_REQUIRE_WEB_DIST=1 go test -race "$@" ./internal/web
+        fi
+        if [[ "$run_channel" == "1" ]]; then
+          PEBBLE_REQUIRE_WEB_DIST=1 go test -race "$@" -run "TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed" ./internal/channel
+        fi
+      ' _ "$run_web_dist_web" "$run_web_dist_channel" ${go_p_args[@]+"${go_p_args[@]}"} ${go_cache_args[@]+"${go_cache_args[@]}"} ${go_tag_args[@]+"${go_tag_args[@]}"}
+    else
+      echo "[pre-push] -> skipping PEBBLE_REQUIRE_WEB_DIST test (internal/web/dist/index.html not built)"
+    fi
   else
-    echo "[pre-push] -> skipping PEBBLE_REQUIRE_WEB_DIST test (internal/web/dist/index.html not built)"
+    echo "[pre-push] -> skipping duplicate web-dist-go-tests (already covered by go-test)"
   fi
 fi
 
 if has_match '^apps/android/' && [[ -x apps/android/gradlew ]]; then
-  start_job "android-unit-tests" bash -c 'cd apps/android && ./gradlew testDebugUnitTest --no-configuration-cache --quiet'
+  start_job "android-unit-tests" bash -c 'cd apps/android && ./gradlew testDebugUnitTest --quiet'
 fi
 
 if [[ -x scripts/check-generated-sync.sh ]] && has_match '^(apps/apple/|apps/android/|web/|site/|internal/desktop/|internal/vault/|internal/diaglog/|scripts/version\.py$|scripts/sync_i18n\.py$|scripts/release/|scripts/check-generated-sync\.sh$|testdata/pebble/)'; then

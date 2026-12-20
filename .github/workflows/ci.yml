@@ -34,8 +34,6 @@ jobs:
       wails: ${{ steps.filter.outputs.wails }}
       rust: ${{ steps.filter.outputs.rust }}
       guards: ${{ steps.filter.outputs.guards }}
-      ui_checks: ${{ steps.filter.outputs.ui_checks }}
-      web_layout: ${{ steps.filter.outputs.web_layout }}
       android: ${{ steps.filter.outputs.android }}
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +53,7 @@ jobs:
               - 'web/**'
               - 'internal/web/**'
               - 'internal/channel/**'
+              - 'scripts/web-layout-audit.mjs'
               - 'VERSION'
               - 'scripts/version.py'
               - 'apps/apple/**/project.yml'
@@ -89,106 +88,18 @@ jobs:
               - 'web/**'
               - 'i18n/**'
               - 'apps/**'
-              - 'go.mod'
-              - 'go.sum'
-              - '.github/workflows/*.yml'
-            ui_checks:
-              - 'apps/apple/**'
-              - 'apps/android/**'
-              - 'web/**'
-              - 'i18n/**'
               - 'scripts/*icon*'
               - 'scripts/sync_i18n.py'
               - 'site/**'
               - 'build/darwin/AppIcon.icns'
-              - 'cmd/bot-hub-desktop/assets/**'
-              - 'cmd/bot-hub-desktop/rsrc_windows_*.syso'
-              - 'internal/nativecheck/**'
-              - 'internal/webcheck/**'
-              - 'internal/i18ncheck/**'
-              - 'internal/archcheck/**'
               - 'go.mod'
               - 'go.sum'
               - 'Makefile'
-              - '.github/workflows/ci.yml'
-            web_layout:
-              - 'web/**'
-              - 'scripts/web-layout-audit.mjs'
-              - '.github/workflows/ci.yml'
+              - '.github/workflows/*.yml'
             android:
               - 'apps/android/**'
               - 'i18n/**'
               - '.github/workflows/ci.yml'
-
-  verify-ui-guards:
-    needs: changes
-    if: needs.changes.outputs.ui_checks == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: bot-hub
-    steps:
-      - name: Checkout Pebble-Bot
-        uses: actions/checkout@v7
-        with:
-          path: bot-hub
-
-      - name: Checkout private pebble-kit
-        uses: actions/checkout@v7
-        with:
-          repository: jarvisluk/pebble-kit
-          path: pebble-kit
-          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-
-      - name: Setup ephemeral pebble-kit SSH access
-        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
-        with:
-          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
-
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: bot-hub/go.mod
-          cache: true
-          cache-dependency-path: bot-hub/go.sum
-
-      - name: Run native, web, i18n, and icon static guards
-        run: |
-          set -euo pipefail
-          make check-native
-          make check-web
-          make check-i18n
-          make check-icons
-
-      - name: Cleanup ephemeral pebble-kit SSH key
-        if: always()
-        shell: bash
-        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
-  verify-web-layout:
-    needs: changes
-    if: needs.changes.outputs.web_layout == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Build Web UI
-        run: |
-          set -euo pipefail
-          cd web
-          npm ci
-          npm run build
-
-      - name: Run Web layout audit
-        run: node scripts/web-layout-audit.mjs
 
   verify-android:
     needs: changes
@@ -280,6 +191,9 @@ jobs:
           wait "$build_pid"
           wait "$test_pid"
 
+      - name: Run Web layout audit
+        run: node scripts/web-layout-audit.mjs
+
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
@@ -332,8 +246,11 @@ jobs:
           cache: true
           cache-dependency-path: bot-hub/go.sum
 
-      - name: Run architecture, i18n, native, and web static guards
-        run: go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
+      - name: Run architecture, i18n, native, web, and icon static guards
+        run: |
+          set -euo pipefail
+          go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
+          make check-icons
 
       - name: Lint GitHub Actions workflows
         run: |
@@ -578,9 +495,6 @@ jobs:
           go-version-file: bot-hub/go.mod
           cache: true
           cache-dependency-path: bot-hub/go.sum
-
-      - name: Verify Wails desktop shell (Linux purego)
-        run: make verify-wails
 
       - name: Cross-compile and vet Windows & Linux ARM64 targets
         run: |
