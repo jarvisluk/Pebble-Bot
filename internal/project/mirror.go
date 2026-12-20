@@ -959,7 +959,7 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 	}
 	sort.Strings(branchNames)
 	out := make([]BranchComparison, 0, len(branchNames))
-	for _, bName := range branchNames {
+	compareBranch := func(bName string) (BranchComparison, bool) {
 		tips := byBranch[bName]
 		upRef, hasUp := upByBranch[bName]
 		var baseRef, baseName, baseSHA string
@@ -968,18 +968,21 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 		} else if len(tips) > 0 {
 			best := tips[0]
 			for _, cand := range tips[1:] {
-				if cand.ref.SHA != best.ref.SHA && isAncestor(ctx, mirrorPath, best.ref.SHA, cand.ref.SHA) {
-					best = cand
-					continue
-				}
-				if cand.ref.SHA != best.ref.SHA && isAncestor(ctx, mirrorPath, cand.ref.SHA, best.ref.SHA) {
-					continue
+				if cand.ref.SHA != best.ref.SHA {
+					leftOnly, rightOnly := revListLeftRightCount(ctx, mirrorPath, best.ref.SHA, cand.ref.SHA)
+					if leftOnly == 0 && rightOnly > 0 {
+						best = cand
+						continue
+					}
+					if rightOnly == 0 && leftOnly > 0 {
+						continue
+					}
 				}
 				zzIf(isAfterTimestamp(cand.ref.CommittedAt, best.ref.CommittedAt) || (equalTimestamp(cand.ref.CommittedAt, best.ref.CommittedAt) && cand.nodeID < best.nodeID), func() { best = cand })
 			}
 			baseRef, baseName, baseSHA = best.ref.FullRef, best.nodeID, best.ref.SHA
 		} else {
-			continue
+			return BranchComparison{}, false
 		}
 		comp := BranchComparison{Branch: bName, BaselineRef: baseRef, BaselineName: baseName, BaselineSHA: baseSHA, Nodes: make([]BranchNodeComparison, 0, len(tips))}
 		if wipSet := wipByBranch[bName]; len(wipSet) > 0 {
@@ -1037,7 +1040,42 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 			sort.Strings(peers)
 			comp.DivergedPeers = peers
 		}
-		out = append(out, comp)
+		return comp, true
+	}
+	if len(branchNames) < 4 {
+		for _, bName := range branchNames {
+			if comp, ok := compareBranch(bName); ok {
+				out = append(out, comp)
+			}
+		}
+		return out
+	}
+	results := make([]BranchComparison, len(branchNames))
+	valid := make([]bool, len(branchNames))
+	workers := min(8, len(branchNames))
+	jobs := make(chan int, len(branchNames))
+	for i := range branchNames {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if comp, ok := compareBranch(branchNames[idx]); ok {
+					results[idx] = comp
+					valid[idx] = true
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	for i := range branchNames {
+		if valid[i] {
+			out = append(out, results[i])
+		}
 	}
 	return out
 }
@@ -1053,7 +1091,7 @@ type revListCountCacheVal struct {
 	rightOnly int
 }
 
-const maxRevListCountCacheSize = 2048
+const maxRevListCountCacheSize = 8192
 
 var (
 	revListCountCacheMu sync.RWMutex
