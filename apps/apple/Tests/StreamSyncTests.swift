@@ -20,6 +20,8 @@ enum StreamSyncTests {
     private static func runConnectionUXPolicyTests() {
         expectEqual(ConnectionBannerPolicy.delayMilliseconds(hasCachedContent: false), 800, "cold empty banner delay stays 800ms")
         expectEqual(ConnectionBannerPolicy.delayMilliseconds(hasCachedContent: true), 2_500, "cached content delays connecting banner to 2.5s")
+        expectEqual(ConnectionBannerPolicy.silentReconnectGraceMilliseconds(isMeshOrTailcat: false), 2_500, "non-mesh silent reconnect grace stays 2.5s")
+        expectEqual(ConnectionBannerPolicy.silentReconnectGraceMilliseconds(isMeshOrTailcat: true), 5_500, "mesh/tailcat silent reconnect grace extends to 5.5s")
         expect(ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: true, hasMessages: false), "empty thread shows message loader while syncing")
         expect(!ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: true, hasMessages: true), "loaded thread never shows bottom loading spinner")
         expect(!ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: false, hasMessages: false), "idle empty thread does not show loader")

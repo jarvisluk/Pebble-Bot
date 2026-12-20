@@ -32,6 +32,41 @@ internal fun combineDeltaMessages(existing: List<ChatMessage>, delta: List<ChatM
     }
     return if (out.size > limit) out.subList(out.size - limit, out.size).toList() else out
 }
+internal object MessageLoadRetryPolicy {
+    const val MAX_RETRIES = 3
+    val DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L)
+    fun delayMs(attempt: Int): Long? = if (attempt in 0 until MAX_RETRIES && attempt < DELAYS_MS.size) DELAYS_MS[attempt] else null
+}
+internal fun PebbleStore.cancelMessageRetry(botId: String) {
+    messageRetryJobs.remove(botId)?.cancel()
+}
+internal fun PebbleStore.cancelAllMessageRetries() {
+    messageRetryJobs.values.forEach { it.cancel() }
+    messageRetryJobs.clear()
+}
+internal suspend fun PebbleStore.loadMessagesWithRetryImpl(botId: String, force: Boolean = false) {
+    if (botId.isBlank()) return
+    val connSeqAtStart = connSeq
+    val scopeAtStart = activeCacheScope
+    var attempt = 0
+    while (true) {
+        if (connSeq != connSeqAtStart || activeCacheScope != scopeAtStart || baseURL.isEmpty() || (!isConnected && !force)) return
+        if (attempt > 0 && !force && online && botId in syncedMessageBots && botId in hydratedMessageBots) return
+        try {
+            loadMessagesImpl(botId, force = force || attempt > 0)
+            return
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            if ((err as? HubException)?.unauthorized == true) return
+            if (connSeq != connSeqAtStart || activeCacheScope != scopeAtStart || baseURL.isEmpty() || (!isConnected && !force)) return
+            messageEtags.remove(botId)
+            val delayMs = MessageLoadRetryPolicy.delayMs(attempt) ?: return
+            attempt += 1
+            delay(delayMs)
+        }
+    }
+}
 internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean = false) {
     ensureBotHydratedFromCache(botId); if (baseURL.isEmpty() || (!isConnected && !force)) return; if (!force && online && botId in syncedMessageBots && botId in hydratedMessageBots) { return }; val seq = (messageLoadSeq[botId] ?: 0) + 1
     messageLoadSeq[botId] = seq

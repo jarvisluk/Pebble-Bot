@@ -35,6 +35,25 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
         onStatus = { ok -> if (seq != connSeq) return@start; if (!ok) { sseGen += 1; invalidateSyncedMessages() }; online = ok },
         onUnauthorized = { if (seq != connSeq) return@start; sseGen += 1; invalidateSyncedMessages(); connState = ConnState.UNAUTHORIZED; connError = L.t("needsToken"); clearActiveNotificationsAndService() },
         onResyncNeeded = { if (seq != connSeq) return@start; requestResyncSnapshot(url, tok, seq) },
+        onConsecutiveFailure = { failures ->
+            if (seq != connSeq) return@start
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (!ForegroundFailoverPolicy.shouldTriggerFailover(
+                    consecutiveFailures = failures,
+                    inForeground = inForeground,
+                    hasActiveServer = activeServer != null,
+                    lastFailoverAtMs = lastSilentFailoverAtMs,
+                    nowMs = nowMs,
+                )
+            ) {
+                return@start
+            }
+            lastSilentFailoverAtMs = nowMs
+            scope.launch {
+                if (seq != connSeq) return@launch
+                reconnect(silent = true)
+            }
+        },
         onEvent = { type, payload -> if (seq != connSeq) return@start; handleEvent(type, payload, url, tok, seq) },
     )
 }

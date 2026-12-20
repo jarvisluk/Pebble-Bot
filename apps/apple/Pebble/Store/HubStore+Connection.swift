@@ -248,8 +248,11 @@ extension HubStore {
         var silentGraceTask: Task<Void, Never>? = nil
         if keepConnectedDuringRace {
             connError = ""
+            let primaryNormForGrace = normalizeAddress(profile.address)
+            let isMeshOrTunnel = isTailcat || isTailscale || primaryNormForGrace.isMesh || primaryNormForGrace.isTailcat || primaryNormForGrace.isTailscale
+            let graceMs = ConnectionBannerPolicy.silentReconnectGraceMilliseconds(isMeshOrTailcat: isMeshOrTunnel)
             silentGraceTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(ConnectionBannerPolicy.silentReconnectGraceMs))
+                try? await Task.sleep(for: .milliseconds(graceMs))
                 guard let self, !Task.isCancelled, self.connSeq == seq else { return }
                 if self.connState == .connected && !self.online {
                     self.connState = .connecting
@@ -666,7 +669,7 @@ extension HubStore {
             saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
             if !isStandby, tok != profile.token || norm.cleanAddress != profile.address { if ephemeralServer?.id == profile.id { ephemeralServer?.address = norm.cleanAddress; ephemeralServer?.token = tok } else if !ephemeralPrefs, let i = servers.firstIndex(where: { $0.id == profile.id }) { servers[i].address = norm.cleanAddress; servers[i].token = tok; persistServers() } }
             await finishConnectedProfile(profile: profile, norm: norm, url: url, tok: tok, isStandby: isStandby, data: data, boot: boot, nextScope: nextScope, seq: seq, connectStartedAt: connectStartedAt)
-        } catch { guard seq == connSeq else { throw error }; baseURL = url; authToken = tok; isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; throw error }
+        } catch { guard seq == connSeq else { throw error }; throw error }
     }
     private func finishConnectedProfile(profile: ServerProfile, norm: NormalizedAddress, url: String, tok: String, isStandby: Bool, data: BotsResp, boot: BootstrapResp?, nextScope: String?, seq: Int, connectStartedAt: CFAbsoluteTime? = nil) async {
         isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
@@ -739,7 +742,7 @@ extension HubStore {
         do {
             let client = APIClient(base: baseURL, token: authToken)
             let isLoopbackTunnel = baseURL.hasPrefix("http://127.0.0.1:") || baseURL.hasPrefix("http://localhost:")
-            let timeout: TimeInterval = managedMode ? 10 : ((isLoopbackTunnel && !online) ? 2.0 : 4.0)
+            let timeout: TimeInterval = managedMode ? 10 : ((isLoopbackTunnel && !online) ? 5.5 : 6.0)
             let d: BotsResp
             let boot: BootstrapResp?
             if !bots.isEmpty, !bootstrapEtag.isEmpty {

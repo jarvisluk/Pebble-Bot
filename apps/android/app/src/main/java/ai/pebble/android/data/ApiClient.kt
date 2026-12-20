@@ -836,7 +836,7 @@ internal fun coalesceSseEventBatch(batch: List<Pair<String, JsonObject>>): List<
 class EventStream {
     private val lock = Any(); private var job: Job? = null; private var activeCall: Call? = null; private var storedBase: String = ""; private var storedCursor = SseCursorTracker(); @Volatile private var streamGen: Long = 0L
     private fun cursorForBase(base: String): SseCursorTracker = synchronized(lock) { if (storedBase != base) { storedBase = base; storedCursor = SseCursorTracker() }; storedCursor }
-    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, onStatus: (Boolean) -> Unit, onUnauthorized: () -> Unit, onResyncNeeded: () -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
+    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, onStatus: (Boolean) -> Unit, onUnauthorized: () -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
         stop(); if (base.isBlank()) return; val myGen = synchronized(lock) { ++streamGen }; val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {
             val eventQueue = Channel<Pair<String, JsonObject>>(capacity = 512)
@@ -853,8 +853,10 @@ class EventStream {
             try {
                 var delayMs = 1000L
                 var openedCount = 0
+                var consecutiveFailures = 0
                 while (isActive && streamGen == myGen) {
                     var call: Call? = null
+                    var sawReady = false
                     try {
                         val lastEventId = cursor.lastEventId; val eventPath = if (lastEventId.isNotEmpty()) "/api/events?since=${encodeURIComponent(lastEventId)}" else "/api/events"; val reqBuilder = ApiClient.attachClientHeaders(Request.Builder() .url("$base$eventPath") .header("Accept", "text/event-stream")); if (lastEventId.isNotEmpty()) { reqBuilder.header("Last-Event-ID", lastEventId) }; if (token.isNotEmpty()) { reqBuilder.header("Authorization", "Bearer $token") }; val created = SharedHttp.sseClient.newCall(reqBuilder.build())
                         val registered = synchronized(lock) { if (streamGen == myGen && isActive) { activeCall = created; true } else { false } }
@@ -867,14 +869,19 @@ class EventStream {
                                 source = source,
                                 cursor = cursor,
                                 isStillActive = { isActive && streamGen == myGen },
-                                onReady = { delayMs = 1000L; openedCount += 1; if (streamGen == myGen) { withContext(Dispatchers.Main) { onStatus(true); if (openedCount > 1 && lastEventId.isEmpty()) { onResyncNeeded() } } } },
+                                onReady = { sawReady = true; consecutiveFailures = 0; delayMs = 1000L; openedCount += 1; if (streamGen == myGen) { withContext(Dispatchers.Main) { onStatus(true); if (openedCount > 1 && lastEventId.isEmpty()) { onResyncNeeded() } } } },
                                 onResyncNeeded = { if (streamGen == myGen) { withContext(Dispatchers.Main) { onResyncNeeded() } } },
                                 onEvent = { ev, obj -> if (streamGen == myGen) { eventQueue.send(ev to obj) } },
                             )
                         }
                     } catch (ce: CancellationException) { throw ce } catch (_: Throwable) {} finally { if (call != null) { synchronized(lock) { if (activeCall === call) { activeCall = null } } } }
                     if (!isActive || streamGen != myGen) break
-                    withContext(Dispatchers.Main) { onStatus(false) }
+                    consecutiveFailures = if (sawReady) 1 else consecutiveFailures + 1
+                    val failureCount = consecutiveFailures
+                    withContext(Dispatchers.Main) {
+                        onStatus(false)
+                        onConsecutiveFailure(failureCount)
+                    }
                     delay(delayMs); delayMs = min((delayMs * 1.8).toLong(), 12_000L)
                 }
             } finally { eventQueue.close(); dispatchJob.cancel() }

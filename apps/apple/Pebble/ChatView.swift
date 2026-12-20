@@ -122,12 +122,12 @@ struct ChatView: View {
                 guard !Task.isCancelled, hub.connState == .connecting else { return }
                 showDelayedConnecting = true
             }
-            .task(id: "\(botId)-\(hub.isConnected)") {
+            .task(id: "\(botId)-\(hub.isConnected)-\(hub.online)") {
                 hub.setActiveChat(botId, owner: ObjectIdentifier(activeChatOwner))
                 let cachedCmds = hub.cachedCommands(for: botId)
                 if !cachedCmds.isEmpty && commands != cachedCmds { commands = cachedCmds }
                 await hub.loadMessagesWithRetry(botId)
-                guard hub.isConnected, !Task.isCancelled else { return }
+                guard hub.online, !Task.isCancelled else { return }
                 async let tasksFetch: [BotTask]? = try? await hub.fetchBotTasks(botId)
                 async let ripplesFetch: [Ripple]? = try? await hub.fetchBotRipples(botId)
                 async let wakeupsFetch: [DeferredWakeup]? = try? await hub.fetchWakeups(targetKind: "bot", targetId: botId)

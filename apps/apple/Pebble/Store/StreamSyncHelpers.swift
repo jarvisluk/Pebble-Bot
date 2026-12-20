@@ -142,8 +142,12 @@ enum ConnectionBannerPolicy {
     static let emptyContentDelayMs: Int64 = 800
     static let cachedContentDelayMs: Int64 = 2_500
     static let silentReconnectGraceMs: Int64 = 2_500
+    static let meshSilentReconnectGraceMs: Int64 = 5_500
     static func delayMilliseconds(hasCachedContent: Bool) -> Int64 {
         hasCachedContent ? cachedContentDelayMs : emptyContentDelayMs
+    }
+    static func silentReconnectGraceMilliseconds(isMeshOrTailcat: Bool) -> Int64 {
+        isMeshOrTailcat ? meshSilentReconnectGraceMs : silentReconnectGraceMs
     }
 }
 enum ChatSyncIndicatorPolicy {
