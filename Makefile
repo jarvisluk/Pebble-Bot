@@ -35,9 +35,8 @@ AGENT_DESKTOP_VERSION ?= 1.0.2
 AGENT_BROWSER_VERSION ?= 0.41.0
 VERIFY_HELPER_VERSIONS ?= 0
 FORCE_REBUILD ?= 0
-ifeq ($(origin PEBBLE_GO_JOBS), undefined)
-PEBBLE_GO_JOBS = $(eval PEBBLE_GO_JOBS := $(shell n=$$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 8); if [ "$$n" -gt 12 ]; then echo 12; elif [ "$$n" -lt 2 ]; then echo 2; else echo "$$n"; fi))$(PEBBLE_GO_JOBS)
-endif
+PEBBLE_GO_JOBS ?=
+GO_JOBS_FLAG = $(if $(strip $(PEBBLE_GO_JOBS)),-p "$(PEBBLE_GO_JOBS)")
 PEBBLE_GO_NICE ?=
 AUTO_RELEASE_THRESHOLD ?= 30
 
@@ -173,7 +172,7 @@ _build-slow:
 		--extra-path internal/web/dist \
 		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
 		--output "$(BIN)" --stamp "$$stamp" --executable --key-out "$$key_file" --l1-env-sig "$(_BUILD_L1_ENV_SIG)"; then \
-		$(PEBBLE_GO_NICE) go build -p "$(PEBBLE_GO_JOBS)" -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
+		$(PEBBLE_GO_NICE) go build $(GO_JOBS_FLAG) -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
 		key=$$(cat "$$key_file" 2>/dev/null || true); \
 		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-pebble \
 			$${key:+--key "$$key"} \
@@ -218,7 +217,7 @@ _desktop-slow:
 		--extra-path internal/web/dist \
 		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
 		--output "$(DESKTOP_BIN)" --stamp "$$stamp" --executable --key-out "$$key_file" --l1-env-sig "$(_DESKTOP_L1_ENV_SIG)"; then \
-		$(PEBBLE_GO_NICE) go build -p "$(PEBBLE_GO_JOBS)" -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(DESKTOP_BIN)" ./cmd/bot-hub-desktop; \
+		$(PEBBLE_GO_NICE) go build $(GO_JOBS_FLAG) -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(DESKTOP_BIN)" ./cmd/bot-hub-desktop; \
 		key=$$(cat "$$key_file" 2>/dev/null || true); \
 		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-desktop \
 			$${key:+--key "$$key"} \
@@ -365,13 +364,13 @@ test:
 	if [ "$$(uname -s)" = "Linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
 		tags="$${tags:+$${tags},}purego"; \
 	fi; \
-	go test -p "$(PEBBLE_GO_JOBS)" $${tags:+-tags="$$tags"} ./...
+	go test $(GO_JOBS_FLAG) $${tags:+-tags="$$tags"} ./...
 
 build-fast:
 	@$(MAKE) --no-print-directory build BIN="$(BIN)" PEBBLE_GO_JOBS="$(PEBBLE_GO_JOBS)"
 
 test-fast:
-	@pkgs="$(GO_TEST_PKGS)"; 	if [ -z "$$pkgs" ]; then 		pkgs="./internal/... ./cmd/pebble ./cmd/libbothub"; 	fi; 	go test -p "$(PEBBLE_GO_JOBS)" -short $(GO_TAG_FLAGS) $$pkgs
+	@pkgs="$(GO_TEST_PKGS)"; 	if [ -z "$$pkgs" ]; then 		pkgs="./internal/... ./cmd/pebble ./cmd/libbothub"; 	fi; 	go test $(GO_JOBS_FLAG) -short $(GO_TAG_FLAGS) $$pkgs
 
 sync-icons:
 	python3 scripts/sync_icons.py
@@ -396,7 +395,7 @@ check-ui:
 	log_dir="$$(mktemp -d)"; \
 	trap 'rm -rf "$$log_dir"' EXIT; \
 	python3 scripts/sync_icons.py --check >"$$log_dir/icons.log" 2>&1 & pid_icons=$$!; \
-	go test -p "$(PEBBLE_GO_JOBS)" -v ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck >"$$log_dir/go.log" 2>&1 & pid_go=$$!; \
+	go test $(GO_JOBS_FLAG) -v ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck >"$$log_dir/go.log" 2>&1 & pid_go=$$!; \
 	rc=0; \
 	wait "$$pid_icons" || rc=1; \
 	wait "$$pid_go" || rc=1; \
@@ -412,7 +411,7 @@ check:
 	log_dir="$$(mktemp -d)"; \
 	trap 'rm -rf "$$log_dir"' EXIT; \
 	python3 scripts/sync_icons.py --check >"$$log_dir/icons.log" 2>&1 & pid_icons=$$!; \
-	go test -p "$(PEBBLE_GO_JOBS)" -v ./internal/archcheck ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck >"$$log_dir/go.log" 2>&1 & pid_go=$$!; \
+	go test $(GO_JOBS_FLAG) -v ./internal/archcheck ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck >"$$log_dir/go.log" 2>&1 & pid_go=$$!; \
 	rc=0; \
 	wait "$$pid_icons" || rc=1; \
 	wait "$$pid_go" || rc=1; \
