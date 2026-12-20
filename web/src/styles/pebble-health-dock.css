@@ -109,10 +109,10 @@
 .phd-sig-bar.b2 { height: 9px; }
 .phd-sig-bar.b1 { height: 11px; }
 
-.phd-sig-bars.st-healthy .phd-sig-bar.on { background: color-mix(in srgb, var(--quota-ok, var(--stage-ok)) 74%, transparent); }
+.phd-sig-bars.st-healthy .phd-sig-bar.on { background: color-mix(in srgb, var(--stage-ok) 74%, transparent); }
 .phd-sig-bars.st-healthy.brand-prd .phd-sig-bar.on { background: color-mix(in srgb, var(--stage-connect) 78%, transparent); }
-.phd-sig-bars.st-jitter .phd-sig-bar.on { background: color-mix(in srgb, var(--quota-warn, var(--busy)) 88%, transparent); }
-.phd-sig-bars.st-lag .phd-sig-bar.on { background: color-mix(in srgb, var(--quota-low, var(--danger)) 92%, transparent); }
+.phd-sig-bars.st-jitter .phd-sig-bar.on { background: color-mix(in srgb, var(--busy) 88%, transparent); }
+.phd-sig-bars.st-lag .phd-sig-bar.on { background: color-mix(in srgb, var(--danger) 92%, transparent); }
 .phd-sig-bars.st-reconnecting .phd-sig-bar { background: color-mix(in srgb, var(--stage-text) 16%, transparent); }
 
 /* Quiet Hover Pill */
@@ -247,10 +247,10 @@
 .phd-sig-inline i:nth-child(2) { height: 7px; }
 .phd-sig-inline i:nth-child(3) { height: 10px; }
 
-.phd-sig-inline.st-healthy i.on { background: var(--quota-ok, var(--stage-ok)); }
+.phd-sig-inline.st-healthy i.on { background: var(--stage-ok); }
 .phd-sig-inline.st-healthy.brand-prd i.on { background: var(--stage-connect); }
-.phd-sig-inline.st-jitter i.on { background: var(--quota-warn, var(--busy)); }
-.phd-sig-inline.st-lag i.on { background: var(--quota-low, var(--danger)); }
+.phd-sig-inline.st-jitter i.on { background: var(--busy); }
+.phd-sig-inline.st-lag i.on { background: var(--danger); }
 
 .phd-pill-metrics {
   font-size: var(--fs-xs);
@@ -263,8 +263,8 @@
 
 .phd-pill-metrics .sep { color: var(--stage-mute); opacity: 0.6; }
 .phd-pill-metrics .mute { color: var(--stage-mute); }
-.phd-pill-metrics .is-warn { color: var(--quota-warn, var(--busy)); font-weight: 600; }
-.phd-pill-metrics .is-low { color: var(--quota-low, var(--danger)); font-weight: 600; }
+.phd-pill-metrics .is-warn { color: var(--busy); font-weight: 600; }
+.phd-pill-metrics .is-low { color: var(--danger); font-weight: 600; }
 
 .phd-pill-act {
   height: 24px;
@@ -412,9 +412,9 @@
   white-space: nowrap;
 }
 
-.phd-diag-mv.is-ok { color: var(--quota-ok, var(--stage-ok)); }
-.phd-diag-mv.is-warn { color: var(--quota-warn, var(--busy)); }
-.phd-diag-mv.is-low { color: var(--quota-low, var(--danger)); }
+.phd-diag-mv.is-ok { color: var(--stage-ok); }
+.phd-diag-mv.is-warn { color: var(--busy); }
+.phd-diag-mv.is-low { color: var(--danger); }
 
 .phd-spark-box {
   background: rgba(255, 255, 255, 0.04);
@@ -473,7 +473,7 @@
 
 .phd-diag-btn.is-primary {
   background: var(--stage-text);
-  color: var(--stage-dark-ink);
+  color: var(--stage);
 }
 
 .phd-diag-btn.is-primary:hover {
