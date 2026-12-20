@@ -109,7 +109,7 @@ fun VaultPaymentGrantsList(store: PebbleStore) {
                             Text("${g.usedCount}/${g.maxUses} · ${g.status}", fontSize = PebbleFont.caption, color = p.mute)
                         }
                         if (anyMerchant) {
-                            Text("⚠ ${store.t("vaultGrantAnyMerchantWarning")}", color = Color(0xFFD97706), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                            Text("⚠ ${store.t("vaultGrantAnyMerchantWarning")}", color = p.quotaWarnInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                         } else {
                             Text(g.merchantAllowlist.joinToString(", "), color = p.text2, fontSize = PebbleFont.caption)
                         }

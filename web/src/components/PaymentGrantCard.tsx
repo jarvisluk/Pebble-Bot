@@ -81,7 +81,7 @@ export const PaymentGrantCard: React.FC<PaymentGrantCardProps> = ({ card, action
           <dt className="ac-field-lbl">{t('vaultGrantMerchantsLabel')}</dt>
           <dd className="ac-field-val">
             {isAnyMerchant ? (
-              <span style={{ color: '#d97706', fontWeight: 600 }}>⚠ {t('vaultGrantAnyMerchantWarning')}</span>
+              <span className="vlt-pay-warn">⚠ {t('vaultGrantAnyMerchantWarning')}</span>
             ) : (
               allowlist.join(', ')
             )}

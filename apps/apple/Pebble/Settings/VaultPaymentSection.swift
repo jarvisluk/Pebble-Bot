@@ -83,18 +83,8 @@ struct VaultPaymentGrantsSectionView: View {
 }
 
 func copyVaultSecretWithAutoClear(_ value: String, clearAfterSeconds: Int = 30) {
-    #if os(macOS)
-    let pb = NSPasteboard.general
-    pb.clearContents()
-    pb.setString(value, forType: .string)
+    copyToClipboard(value)
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(clearAfterSeconds)) {
-        if pb.string(forType: .string) == value { pb.clearContents() }
+        if readClipboardString() == value { copyToClipboard("") }
     }
-    #else
-    let pb = UIPasteboard.general
-    pb.string = value
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(clearAfterSeconds)) {
-        if pb.string == value { pb.string = "" }
-    }
-    #endif
 }

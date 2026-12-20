@@ -49,7 +49,7 @@ export const VaultPaymentGrantsList: React.FC<VaultPaymentGrantsListProps> = ({ 
   }, [grants.length]);
 
   if (grants.length === 0) {
-    return <div className="muted" style={{ padding: '12px 0' }}>{t('vaultGrantsEmpty')}</div>;
+    return <div className="muted vlt-pay-empty">{t('vaultGrantsEmpty')}</div>;
   }
 
   return (
@@ -59,16 +59,16 @@ export const VaultPaymentGrantsList: React.FC<VaultPaymentGrantsListProps> = ({ 
         const allow = g.merchantAllowlist || [];
         const anyMerch = allow.length === 0 || allow.includes('*');
         return (
-          <div key={g.id} className="ac-card" style={{ padding: '10px 12px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <span className="mono" style={{ fontWeight: 600 }}>{formatAmountMinor(g.maxAmountMinor, g.currency)}</span>
-              <span className="muted" style={{ fontSize: 12 }}>
+          <div key={g.id} className="ac-card vlt-pay-card">
+            <div className="vlt-pay-row">
+              <span className="mono vlt-pay-strong">{formatAmountMinor(g.maxAmountMinor, g.currency)}</span>
+              <span className="muted vlt-pay-meta">
                 {g.usedCount}/{g.maxUses} · {g.status} {ttl && g.status === 'active' ? `· ${ttl}` : ''}
               </span>
             </div>
-            <div style={{ fontSize: 12, marginTop: 4 }}>
+            <div className="vlt-pay-sub">
               {anyMerch ? (
-                <span style={{ color: '#d97706', fontWeight: 600 }}>⚠ {t('vaultGrantAnyMerchantWarning')}</span>
+                <span className="vlt-pay-warn">⚠ {t('vaultGrantAnyMerchantWarning')}</span>
               ) : (
                 <span className="muted">{allow.join(', ')}</span>
               )}
@@ -208,17 +208,17 @@ export const VaultPaymentQuickPanel: React.FC<VaultPaymentQuickPanelProps> = ({
 
       {showForm ? (
         <div className="ac-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <input className="input" placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <input className="input" aria-label={t('vaultFieldTitle')} placeholder={t('vaultFieldTitle')} value={title} onChange={(e) => setTitle(e.target.value)} />
           {kind === 'payment_card' ? (
             <>
-              <input className="input mono" placeholder={t('vaultCardNumber')} value={pan} onChange={(e) => setPan(e.target.value)} />
-              <input className="input" placeholder={t('vaultCardholder')} value={cardholder} onChange={(e) => setCardholder(e.target.value)} />
+              <input className="input mono" aria-label={t('vaultCardNumber')} placeholder={t('vaultCardNumber')} value={pan} onChange={(e) => setPan(e.target.value)} />
+              <input className="input" aria-label={t('vaultCardholder')} placeholder={t('vaultCardholder')} value={cardholder} onChange={(e) => setCardholder(e.target.value)} />
               <div style={{ display: 'flex', gap: 8 }}>
-                <input className="input mono" placeholder="MM" value={expMonth} onChange={(e) => setExpMonth(e.target.value)} />
-                <input className="input mono" placeholder="YYYY" value={expYear} onChange={(e) => setExpYear(e.target.value)} />
-                <input className="input mono" placeholder={t('vaultCardCvv')} value={cvv} onChange={(e) => setCvv(e.target.value)} />
+                <input className="input mono" aria-label="MM" placeholder="MM" value={expMonth} onChange={(e) => setExpMonth(e.target.value)} />
+                <input className="input mono" aria-label="YYYY" placeholder="YYYY" value={expYear} onChange={(e) => setExpYear(e.target.value)} />
+                <input className="input mono" aria-label={t('vaultCardCvv')} placeholder={t('vaultCardCvv')} value={cvv} onChange={(e) => setCvv(e.target.value)} />
               </div>
-              <select className="input" value={billingAddressId} onChange={(e) => setBillingAddressId(e.target.value)}>
+              <select className="input" aria-label={t('vaultCardBillingAddress')} value={billingAddressId} onChange={(e) => setBillingAddressId(e.target.value)}>
                 <option value="">{t('vaultCardBillingAddress')}: {t('vaultCardNoBillingAddress')}</option>
                 {billingAddresses.map((a) => (
                   <option key={a.id} value={a.id}>{a.addrLabel || a.title}</option>
@@ -227,17 +227,17 @@ export const VaultPaymentQuickPanel: React.FC<VaultPaymentQuickPanelProps> = ({
             </>
           ) : kind === 'bank_account' ? (
             <>
-              <input className="input" placeholder={t('vaultBankName')} value={bankName} onChange={(e) => setBankName(e.target.value)} />
-              <input className="input mono" placeholder={t('vaultBankAccountNumber')} value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} />
-              <input className="input mono" placeholder={t('vaultBankRoutingNumber')} value={routingNumber} onChange={(e) => setRoutingNumber(e.target.value)} />
-              <input className="input mono" placeholder={t('vaultBankIban')} value={iban} onChange={(e) => setIban(e.target.value)} />
+              <input className="input" aria-label={t('vaultBankName')} placeholder={t('vaultBankName')} value={bankName} onChange={(e) => setBankName(e.target.value)} />
+              <input className="input mono" aria-label={t('vaultBankAccountNumber')} placeholder={t('vaultBankAccountNumber')} value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} />
+              <input className="input mono" aria-label={t('vaultBankRoutingNumber')} placeholder={t('vaultBankRoutingNumber')} value={routingNumber} onChange={(e) => setRoutingNumber(e.target.value)} />
+              <input className="input mono" aria-label={t('vaultBankIban')} placeholder={t('vaultBankIban')} value={iban} onChange={(e) => setIban(e.target.value)} />
             </>
           ) : (
             <>
-              <input className="input" placeholder={t('vaultAddrRecipient')} value={recipient} onChange={(e) => setRecipient(e.target.value)} />
-              <input className="input" placeholder={t('vaultAddrLine1')} value={line1} onChange={(e) => setLine1(e.target.value)} />
-              <input className="input" placeholder={t('vaultAddrCity')} value={city} onChange={(e) => setCity(e.target.value)} />
-              <input className="input" placeholder={t('vaultAddrCountry')} value={country} onChange={(e) => setCountry(e.target.value)} />
+              <input className="input" aria-label={t('vaultAddrRecipient')} placeholder={t('vaultAddrRecipient')} value={recipient} onChange={(e) => setRecipient(e.target.value)} />
+              <input className="input" aria-label={t('vaultAddrLine1')} placeholder={t('vaultAddrLine1')} value={line1} onChange={(e) => setLine1(e.target.value)} />
+              <input className="input" aria-label={t('vaultAddrCity')} placeholder={t('vaultAddrCity')} value={city} onChange={(e) => setCity(e.target.value)} />
+              <input className="input" aria-label={t('vaultAddrCountry')} placeholder={t('vaultAddrCountry')} value={country} onChange={(e) => setCountry(e.target.value)} />
             </>
           )}
           {formErr ? <div className="ac-err">{formErr}</div> : null}
@@ -255,7 +255,7 @@ export const VaultPaymentQuickPanel: React.FC<VaultPaymentQuickPanelProps> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div>
                 <div style={{ fontWeight: 600 }}>{item.title}</div>
-                <div className="muted" style={{ fontSize: 12 }}><VaultPaymentBadge item={item} /></div>
+                <div className="muted vlt-pay-meta"><VaultPaymentBadge item={item} /></div>
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
@@ -280,12 +280,12 @@ export const VaultPaymentQuickPanel: React.FC<VaultPaymentQuickPanelProps> = ({
                     onChanged();
                   }}
                 >
-                  {t('delete')}
+                  {t('vaultActionDelete')}
                 </button>
               </div>
             </div>
             {rev ? (
-              <div className="mono" style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div className="mono vlt-pay-secret">
                 {rev.secret.pan ? (
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>PAN: {rev.secret.pan}</span>

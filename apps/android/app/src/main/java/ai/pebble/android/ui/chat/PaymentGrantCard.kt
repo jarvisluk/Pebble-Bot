@@ -100,7 +100,7 @@ fun PaymentGrantCardView(
                 if (isAnyMerchant) {
                     Text(
                         text = "⚠ ${store.t("vaultGrantAnyMerchantWarning")}",
-                        color = Color(0xFFD97706),
+                        color = p.quotaWarnInk,
                         fontSize = PebbleFont.caption,
                         fontWeight = FontWeight.SemiBold,
                     )

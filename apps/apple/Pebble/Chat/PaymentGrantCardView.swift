@@ -97,7 +97,7 @@ struct PaymentGrantCardView: View {
                         Button(label) { bufferPct = pct }
                             .buttonStyle(.bordered)
                             .tint(bufferPct == pct ? p.text : p.mute)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .disabled(submitting)
                     }
                 }
@@ -120,6 +120,9 @@ struct PaymentGrantCardView: View {
                     respond(approve: true)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: submitting, activeForeground: p.text)
+                .controlSize(platformControlSize)
                 .disabled(submitting)
             }
         }

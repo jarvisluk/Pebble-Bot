@@ -5,3 +5,12 @@
 @import './layout.css';
 @import './features.css';
 @import './pebble-health-dock.css';
+
+.vlt-pay-empty { padding: 12px 0; }
+.vlt-pay-card { padding: 10px 12px; }
+.vlt-pay-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.vlt-pay-strong { font-weight: 600; }
+.vlt-pay-meta { font-size: var(--fs-xs); }
+.vlt-pay-sub { font-size: var(--fs-xs); margin-top: 4px; }
+.vlt-pay-warn { color: var(--busy-ink); font-weight: 600; }
+.vlt-pay-secret { font-size: var(--fs-xs); display: flex; flex-direction: column; gap: 4px; }
