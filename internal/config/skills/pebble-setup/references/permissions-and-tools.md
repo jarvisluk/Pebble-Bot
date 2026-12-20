@@ -1,0 +1,30 @@
+# Permissions, Token Boundaries & Tool Discovery
+
+> Reference module for `pebble-setup`. Run `pebble --help` or `pebble <group> <subcmd> --help` for live flags. Every `pebble` subcommand outputs JSON (except `node exec`/`node file`) and auto-discovers context from flags, `PEBBLE_*` env, or `.pebble/context.json`.
+
+## Bot-Scoped Token (`pbl_s_...`) Boundaries
+
+- **Chief / Primary Bot (`isPrimary: true`)**: has **admin-equivalent Hub permissions** directly — `pebble settings get|set`, bot create/update/delete/restore/purge, project admin, memory `dream|reindex|embed`, cache `probe|cancel|delete`, desktop `power`, and task approvals. Owner/OS gates stay owner-only (Vault reveal/export, pairing/cluster removal, offline `desktop setup`/`update`). Sub-tasks (`PEBBLE_TASK_ID`), `computer_use`, and `watch_probe` do not inherit Chief access.
+- **Non-Chief bots (`pbl_s_`, self-scoped)**: allowed `pebble bot list|get`, `pebble settings get|models|set` (`GET`/`dryRun` direct; writes need human approval; `primaryBotId` stays Chief/owner-only), desktop focus/targets, own settings/memory/routines, sessions, cache stats, tasks/ripples/worktrees, Stage/terminals, cards, health, and projects (`list|get|status|log|diff|context|focus|sync`; `hub_mirror` `create|add|init|attach` without `credEnvVar`). Cross-bot writes trigger `PendingApproval`; private bots and admin endpoints return `403` with `reason`. On `403`/admin-only boundaries, escalate via `send_card(kind="settings"|"confirm"|"choice")`.
+- **Sub-bot boundary (`PEBBLE_TASK_ID` set, `PEBBLE_TASK_KIND != routine`)**: blocked (`403`) from `send_message` / `pebble bot send`, spawning `kind=routine` or `delivery=receipt` tasks, and `info`/`settings` cards; return plain text to `@coordinator` (or use `send_card(kind="confirm"|"choice")`, `request_secret`, `request_takeover` on blockers). Routine turns return plain text or `NO_REPLY` instead of calling `send_message` for text summaries.
+- **Strict `computer_use` allowlist (`PEBBLE_MCP_ROLE=computer_use`)**: MCP `node_exec`, `node_file`, `request_takeover`, `request_secret` (`delivery="file"`), `send_card`; CLI `pebble node exec|file`, `pebble desktop takeover`, `pebble secret`, `pebble card`.
+
+## Core MCP Tools (`pebble`)
+
+Schemas are served via `tools/list`:
+
+- Messaging & Coordination: `send_message`, `message_bot` (+ `ripple_post`/`ripple_read` in Ripples)
+- Memory & Session Recall: `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `compact_context`, `expand_compact`, `list_sessions`
+- Attachments: `list_attachments`, `materialize_attachment`
+- Interactive UI & Control: `open_stage`, `send_card`, `desktop_task`, `request_takeover`
+- Secrets & Vault: `request_secret`, `list_vault_items`
+- Scheduling & Discovery: `wakeup_schedule`, `wakeup_list`, `wakeup_cancel`, `doc_search`, `discover_tools`, `call_tool`
+
+Full toolset is available via `PEBBLE_MCP_TOOLSET=full`.
+
+## CLI Command Groups (`pebble <group> --help`)
+
+- Core & UI: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble settings`, `pebble session`, `pebble cache`
+- Secrets & Memory: `pebble secret`, `pebble vault`, `pebble memory`
+- Automation & Work: `pebble routine`, `pebble workload`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble project`
+- Devices, Desktop & Mesh: `pebble node`, `pebble browser`, `pebble gui`, `pebble desktop`, `pebble health`, `pebble update`, `pebble mesh`, `pebble ssh`

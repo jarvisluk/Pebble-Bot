@@ -65,4 +65,16 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 	} {
 		tbFailIf(t, !strings.Contains(rippleSkill, want), "pebble-ripple SKILL.md missing %q", want)
 	}
+
+	refFiles := PebbleSetupReferenceFiles()
+	tbFailIf(t, len(refFiles) == 0, "expected embedded pebble-setup reference files")
+	for rel, wantContent := range refFiles {
+		gotBytes := tbVal(os.ReadFile(filepath.Join(ws, ".agents", "skills", PebbleSetupSkillName, filepath.FromSlash(rel))))(t, "read synced ref %s: %v", rel)
+		tbFailIf(t, string(gotBytes) != wantContent, "synced ref %s content mismatch", rel)
+	}
+	tbMustf(t, EnsureClaudeWorkspaceSkill(ws), "EnsureClaudeWorkspaceSkill failed: %v")
+	for rel, wantContent := range refFiles {
+		gotBytes := tbVal(os.ReadFile(filepath.Join(ws, ".claude", "skills", PebbleSetupSkillName, filepath.FromSlash(rel))))(t, "read synced claude ref %s: %v", rel)
+		tbFailIf(t, string(gotBytes) != wantContent, "synced claude ref %s content mismatch", rel)
+	}
 }
