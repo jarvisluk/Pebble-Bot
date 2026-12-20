@@ -428,7 +428,7 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	h.broadcast(Event{Type: "bot_created", BotID: id, Payload: st})
 	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": "restored"}})
 	h.notifySchedulesChanged()
-	h.SyncPortableMetaSnapshot()
+	h.SyncPortableMetaSnapshotForBot(id)
 	h.notifyLocalSyncChange("portable", "")
 	return &st, nil
 }

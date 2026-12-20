@@ -777,7 +777,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	st := h.buildBotStatus(snap)
 	h.broadcast(Event{Type: "bot_created", BotID: bot.ID, Payload: st})
 	h.notifySchedulesChanged()
-	h.SyncPortableMetaSnapshot()
+	h.SyncPortableMetaSnapshotForBot(bot.ID)
 	h.notifyLocalSyncChange("portable", "")
 	return &st, nil
 }

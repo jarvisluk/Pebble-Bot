@@ -263,6 +263,9 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 		} else {
 			_ = st.SetMeta("local_setup_completed", "0")
 		}
+		if len(cfg.Bots) == 1 && config.IsUnmodifiedStarterBot(cfg.Bots[0]) {
+			_ = st.SetMeta("pending_initial_mesh_sync", "1")
+		}
 		_ = st.Close()
 	}
 	p := h.Prefs()

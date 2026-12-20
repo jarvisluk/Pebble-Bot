@@ -1268,7 +1268,7 @@ func applyPortablePrimaryBot(localID, localUpdatedAt, remoteID, remoteUpdatedAt 
 		if !isRemoteNewerWithTie(remAt, locAt, remoteHost, localHost, rem, loc) {
 			return loc, false
 		}
-	} else if loc != "" && remAt == "" {
+	} else if loc != "" && remAt == "" && loc != StarterBotID {
 		return loc, false
 	}
 	if loc == rem {

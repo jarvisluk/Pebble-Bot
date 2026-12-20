@@ -480,7 +480,7 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 	redacted.WebhookSecret = ""
 	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "routine": redacted, "webhookSecretSet": webhookSecretSet}})
 	h.notifySchedulesChanged()
-	h.SyncPortableMetaSnapshot()
+	h.SyncPortableMetaSnapshotForSchedule(botID, saved.EffectiveID())
 	h.notifyLocalSyncChange("portable", "")
 	return saved, nil
 }
