@@ -1,6 +1,8 @@
 package state
 
 import (
+	"encoding/json"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -229,4 +231,292 @@ func TestContextStatsCanonicalProfileKeyPrematureRotation(t *testing.T) {
 	})))
 	stats := tbVal(store.GetContextStats("coder", 7, 10))(t)
 	tbFailIf(t, stats.PrematureRotationCount != 1, "expected PrematureRotationCount=1 via canonical key join, got %d", stats.PrematureRotationCount)
+}
+
+func assertNearUSD(t *testing.T, label string, got, want float64) {
+	t.Helper()
+	if math.Abs(got-want) > 1e-6 {
+		t.Fatalf("%s = %.6f, want %.6f", label, got, want)
+	}
+}
+
+func TestComputeTurnCostBreakdownModelsAndLongContext(t *testing.T) {
+	t.Parallel()
+
+	// Fable 5.2: input=$8, output=$40, cacheRead=$0.20 (0.025x), write5m=$10 (1.25x), write1h=$16 (2.0x)
+	fable := ComputeTurnCostBreakdown("claude-fable-5.2", TurnCostInput{
+		InputTokens:        100_000,
+		OutputTokens:       10_000,
+		CacheReadTokens:    1_000_000,
+		CacheWriteTokens:   300_000,
+		CacheWrite1hTokens: 100_000, // 200k 5m + 100k 1h
+	})
+	assertNearUSD(t, "fable uncached", fable.UncachedInputUSD, 0.80)
+	assertNearUSD(t, "fable output", fable.OutputUSD, 0.40)
+	assertNearUSD(t, "fable cacheRead", fable.CacheReadUSD, 0.20)
+	assertNearUSD(t, "fable write5m", fable.CacheWrite5mUSD, 2.00)
+	assertNearUSD(t, "fable write1h", fable.CacheWrite1hUSD, 1.60)
+	assertNearUSD(t, "fable surcharge", fable.LongContextSurchargeUSD, 0)
+	assertNearUSD(t, "fable total", fable.TotalUSD, 5.00)
+	assertNearUSD(t, "fable savings", fable.EstimatedCacheSavingsUSD, 7.80)
+
+	// Mythos 5.2 matches Fable 5.2 (0.025x cache read)
+	mythos := ComputeTurnCostBreakdown("claude-mythos-5.2", TurnCostInput{
+		CacheReadTokens: 1_000_000,
+	})
+	assertNearUSD(t, "mythos cacheRead", mythos.CacheReadUSD, 0.20)
+	assertNearUSD(t, "mythos savings", mythos.EstimatedCacheSavingsUSD, 7.80)
+
+	// Sonnet 5.5: input=$2, output=$10, cacheRead=$0.10 (0.05x), write5m=$2.50, write1h=$4.00
+	sonnet := ComputeTurnCostBreakdown("claude-sonnet-5.5", TurnCostInput{
+		InputTokens:        500_000,
+		OutputTokens:       100_000,
+		CacheReadTokens:    1_000_000,
+		CacheWriteTokens:   1_000_000,
+		CacheWrite1hTokens: 400_000, // 600k 5m + 400k 1h
+	})
+	assertNearUSD(t, "sonnet uncached", sonnet.UncachedInputUSD, 1.00)
+	assertNearUSD(t, "sonnet output", sonnet.OutputUSD, 1.00)
+	assertNearUSD(t, "sonnet cacheRead", sonnet.CacheReadUSD, 0.10)
+	assertNearUSD(t, "sonnet write5m", sonnet.CacheWrite5mUSD, 1.50)
+	assertNearUSD(t, "sonnet write1h", sonnet.CacheWrite1hUSD, 1.60)
+	assertNearUSD(t, "sonnet total", sonnet.TotalUSD, 5.20)
+	assertNearUSD(t, "sonnet savings", sonnet.EstimatedCacheSavingsUSD, 1.90)
+
+	// Haiku 5.5 standard tier (<= 100K): input=$0.10, output=$0.50, cacheRead=$0.01 (0.10x), write5m=$0.125
+	haikuStd := ComputeTurnCostBreakdown("claude-haiku-5.5", TurnCostInput{
+		InputTokens:      20_000,
+		OutputTokens:     10_000,
+		CacheReadTokens:  80_000,
+		ContextTokens:    100_000,
+		CacheWriteTokens: 0,
+	})
+	assertNearUSD(t, "haikuStd uncached", haikuStd.UncachedInputUSD, 0.002)
+	assertNearUSD(t, "haikuStd output", haikuStd.OutputUSD, 0.005)
+	assertNearUSD(t, "haikuStd cacheRead", haikuStd.CacheReadUSD, 0.0008)
+	assertNearUSD(t, "haikuStd surcharge", haikuStd.LongContextSurchargeUSD, 0)
+	assertNearUSD(t, "haikuStd total", haikuStd.TotalUSD, 0.0078)
+	assertNearUSD(t, "haikuStd savings", haikuStd.EstimatedCacheSavingsUSD, 0.0072)
+
+	// Haiku 5.5 long-context cliff (> 100K -> 5x): input=$0.50, output=$2.50, cacheRead=$0.05, write5m=$0.625, write1h=$1.00
+	haikuLong := ComputeTurnCostBreakdown("claude-haiku-5.5", TurnCostInput{
+		InputTokens:        20_000,
+		OutputTokens:       10_000,
+		CacheReadTokens:    100_000,
+		CacheWriteTokens:   20_000,
+		CacheWrite1hTokens: 10_000, // 10k 5m + 10k 1h
+		ContextTokens:      140_000,
+	})
+	// Base cost would be: 20k*0.10 + 10k*0.50 + 100k*0.01 + 10k*0.125 + 10k*0.20 = 0.002+0.005+0.001+0.00125+0.002 = 0.01125
+	// Long cost (5x) is: 0.05625; surcharge = 0.045
+	assertNearUSD(t, "haikuLong uncached", haikuLong.UncachedInputUSD, 0.010)
+	assertNearUSD(t, "haikuLong output", haikuLong.OutputUSD, 0.025)
+	assertNearUSD(t, "haikuLong cacheRead", haikuLong.CacheReadUSD, 0.005)
+	assertNearUSD(t, "haikuLong write5m", haikuLong.CacheWrite5mUSD, 0.00625)
+	assertNearUSD(t, "haikuLong write1h", haikuLong.CacheWrite1hUSD, 0.010)
+	assertNearUSD(t, "haikuLong total", haikuLong.TotalUSD, 0.05625)
+	assertNearUSD(t, "haikuLong surcharge", haikuLong.LongContextSurchargeUSD, 0.045)
+	assertNearUSD(t, "haikuLong savings", haikuLong.EstimatedCacheSavingsUSD, 0.045)
+
+	// InputIncludesCache deducts cached tokens from uncached input.
+	incl := ComputeTurnCostBreakdown("claude-sonnet-5.5", TurnCostInput{
+		InputTokens:        100_000,
+		CacheReadTokens:    80_000,
+		CacheWriteTokens:   20_000,
+		InputIncludesCache: true,
+	})
+	assertNearUSD(t, "incl uncached", incl.UncachedInputUSD, 0)
+	assertNearUSD(t, "incl cacheRead", incl.CacheReadUSD, 0.008)
+	assertNearUSD(t, "incl write5m", incl.CacheWrite5mUSD, 0.05)
+
+	// Unknown model returns zero without panic.
+	unknown := ComputeTurnCostBreakdown("nonexistent-model-xyz", TurnCostInput{InputTokens: 1000, OutputTokens: 500})
+	if unknown.TotalUSD != 0 || unknown.EstimatedCacheSavingsUSD != 0 {
+		t.Fatalf("expected zero breakdown for unknown model, got %+v", unknown)
+	}
+}
+
+func TestClassifyCacheMissBuckets(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   CacheMissTurnInput
+		want string
+	}{
+		{
+			name: "hit is not a miss",
+			in:   CacheMissTurnInput{CacheHitRate: 0.85, CacheReadTokens: 10000},
+			want: "",
+		},
+		{
+			name: "unknown hit rate with cache read is not a miss",
+			in:   CacheMissTurnInput{CacheHitRate: -1, CacheReadTokens: 5000, CacheWriteTokens: 1000},
+			want: "",
+		},
+		{
+			name: "initial turn is not a miss",
+			in:   CacheMissTurnInput{CacheHitRate: 0, CacheWriteTokens: 10000, IsFirstTurn: true},
+			want: "",
+		},
+		{
+			name: "compaction via flag",
+			in:   CacheMissTurnInput{CacheHitRate: 0, AfterCompaction: true, IsFirstTurn: true},
+			want: "compaction",
+		},
+		{
+			name: "compaction via cold reason",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonAutoCompacted)},
+			want: "compaction",
+		},
+		{
+			name: "model switch via cold reason",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonModelSwitched)},
+			want: "model_switch",
+		},
+		{
+			name: "model switch via model delta",
+			in:   CacheMissTurnInput{CacheHitRate: 0, Model: "claude-opus-5.5", PrevModel: "claude-sonnet-5.5"},
+			want: "model_switch",
+		},
+		{
+			name: "ttl expired via idle gap",
+			in:   CacheMissTurnInput{CacheHitRate: 0, IdleSec: 600, EffectiveTTLSec: 300, Model: "claude-sonnet-5.5", PrevModel: "claude-sonnet-5.5"},
+			want: "ttl_expired",
+		},
+		{
+			name: "ttl expired via cold reason",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonProviderTTLExpired)},
+			want: "ttl_expired",
+		},
+		{
+			name: "prefix drift within ttl same model",
+			in:   CacheMissTurnInput{CacheHitRate: 0, IdleSec: 45, EffectiveTTLSec: 300, Model: "claude-sonnet-5.5", PrevModel: "claude-sonnet-5.5"},
+			want: "prefix_drift",
+		},
+		{
+			name: "prefix drift via cold reason",
+			in:   CacheMissTurnInput{CacheHitRate: -1, CacheWriteTokens: 12000, ColdReason: string(ColdReasonImplicitCacheMiss)},
+			want: "prefix_drift",
+		},
+	}
+
+	for _, tc := range cases {
+		if got := ClassifyCacheMiss(tc.in); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestContextStatsCostBreakdownAndMissAttributionIntegration(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	base := time.Now().UTC().Add(-30 * time.Minute)
+	r0, r90 := 0.0, 0.9
+
+	// Session 1: claude-haiku-5.5 (tests standard + long-context cliff + ttl_expired + prefix_drift).
+	s1, err := store.EnsureActiveSession("cost-bot", "claude", "claude-haiku-5.5")
+	tbMust(t, err)
+	// Turn 1: initial cold turn (not a miss), standard tier.
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "cost-bot", SessionID: s1.ID, Turn: 1, Role: "assistant", From: "bot:cost-bot",
+		Text: "t1", InputTokens: 20_000, OutputTokens: 10_000, CacheWriteTokens: 50_000, ContextTokens: 70_000,
+		CacheHitRate: &r0, CreatedAt: base.Format(time.RFC3339Nano),
+	})))
+	// Turn 2: prefix_drift (45s later, same model, within 300s TTL, 0% hit rate), long context (>100K).
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "cost-bot", SessionID: s1.ID, Turn: 2, Role: "assistant", From: "bot:cost-bot",
+		Text: "t2", InputTokens: 20_000, OutputTokens: 10_000, CacheWriteTokens: 100_000, ContextTokens: 120_000,
+		CacheHitRate: &r0, CreatedAt: base.Add(45 * time.Second).Format(time.RFC3339Nano),
+	})))
+	// Turn 3: ttl_expired (10 min later, >300s TTL).
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "cost-bot", SessionID: s1.ID, Turn: 3, Role: "assistant", From: "bot:cost-bot",
+		Text: "t3", InputTokens: 10_000, OutputTokens: 5_000, CacheWriteTokens: 40_000, ContextTokens: 50_000,
+		CacheHitRate: &r0, CreatedAt: base.Add(11 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	// Session 2: model switch to claude-sonnet-5.5.
+	_, _, err = store.ArchiveActive("cost-bot", "archived", "", "")
+	tbMust(t, err)
+	s2, err := store.EnsureActiveSession("cost-bot", "claude", "claude-sonnet-5.5")
+	tbMust(t, err)
+	// Turn 1: model_switch (prev model was haiku, new is sonnet).
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "cost-bot", SessionID: s2.ID, Turn: 1, Role: "assistant", From: "bot:cost-bot",
+		Text: "t4", InputTokens: 10_000, OutputTokens: 5_000, CacheWriteTokens: 50_000, ContextTokens: 60_000,
+		CacheHitRate: &r0, CreatedAt: base.Add(12 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	// Turn 2: warm cache hit (produces savings).
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "cost-bot", SessionID: s2.ID, Turn: 2, Role: "assistant", From: "bot:cost-bot",
+		Text: "t5", InputTokens: 5_000, OutputTokens: 5_000, CacheReadTokens: 100_000, ContextTokens: 105_000,
+		CacheHitRate: &r90, CreatedAt: base.Add(13 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	// Session 3: compaction / rotation target.
+	_, _, err = store.ArchiveActive("cost-bot", "archived", "", "")
+	tbMust(t, err)
+	s3, err := store.EnsureActiveSession("cost-bot", "claude", "claude-sonnet-5.5")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "cost-bot", OldSessionID: s2.ID, NewSessionID: s3.ID,
+		Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-5.5",
+		Reason: "auto_compact", PrevContextTokens: 105_000,
+		CreatedAt: base.Add(14 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "cost-bot", SessionID: s3.ID, Turn: 1, Role: "assistant", From: "bot:cost-bot",
+		Text: "t6", InputTokens: 5_000, OutputTokens: 2_000, CacheWriteTokens: 20_000, ContextTokens: 25_000,
+		CacheHitRate: &r0, CreatedAt: base.Add(15 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	// Legacy turn with unknown model should safely contribute zero without panicking.
+	_, _, err = store.ArchiveActive("cost-bot", "archived", "", "")
+	tbMust(t, err)
+	sLegacy, err := store.EnsureActiveSession("cost-bot", "custom", "unknown-legacy-model")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "cost-bot", SessionID: sLegacy.ID, Turn: 1, Role: "assistant", From: "bot:cost-bot",
+		Text: "legacy", InputTokens: 5_000, OutputTokens: 1_000, ContextTokens: 6_000,
+		CreatedAt: base.Add(16 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	stats := tbVal(store.GetContextStats("cost-bot", 7, 10))(t)
+	tbFailIf(t, stats.TotalUSD <= 0, "expected positive TotalUSD, got %+v", stats)
+	tbFailIf(t, stats.CacheWrite5mUSD <= 0, "expected positive CacheWrite5mUSD, got %+v", stats)
+	tbFailIf(t, stats.CacheReadUSD <= 0, "expected positive CacheReadUSD, got %+v", stats)
+	tbFailIf(t, stats.UncachedInputUSD <= 0, "expected positive UncachedInputUSD, got %+v", stats)
+	tbFailIf(t, stats.OutputUSD <= 0, "expected positive OutputUSD, got %+v", stats)
+	tbFailIf(t, stats.LongContextSurchargeUSD <= 0, "expected positive LongContextSurchargeUSD for Haiku >100K, got %+v", stats)
+	tbFailIf(t, stats.EstimatedCacheSavingsUSD <= 0, "expected positive EstimatedCacheSavingsUSD, got %+v", stats)
+
+	tbFailIf(t, stats.CacheMissAttribution == nil, "expected non-nil CacheMissAttribution")
+	gotAttr := *stats.CacheMissAttribution
+	if gotAttr.PrefixDrift != 1 || gotAttr.TTLExpired != 1 || gotAttr.ModelSwitch != 1 || gotAttr.Compaction != 1 {
+		t.Fatalf("unexpected CacheMissAttribution: got %+v, want {TTLExpired:1 ModelSwitch:1 PrefixDrift:1 Compaction:1}", gotAttr)
+	}
+
+	// Verify JSON serialization contains exact requested keys.
+	raw, err := json.Marshal(stats)
+	tbMust(t, err)
+	var decoded map[string]any
+	tbMust(t, json.Unmarshal(raw, &decoded))
+	for _, k := range []string{
+		"cacheWrite5mUsd", "cacheReadUsd", "uncachedInputUsd", "outputUsd",
+		"longContextSurchargeUsd", "totalUsd", "estimatedCacheSavingsUsd", "cacheMissAttribution",
+	} {
+		if _, ok := decoded[k]; !ok {
+			t.Fatalf("missing JSON key %q in serialized ContextStatsSummary: %s", k, string(raw))
+		}
+	}
+	attrMap, ok := decoded["cacheMissAttribution"].(map[string]any)
+	tbFailIf(t, !ok, "expected cacheMissAttribution object in JSON")
+	for _, k := range []string{"ttl_expired", "model_switch", "prefix_drift", "compaction"} {
+		if _, ok := attrMap[k]; !ok {
+			t.Fatalf("missing JSON key %q in cacheMissAttribution: %v", k, attrMap)
+		}
+	}
 }
