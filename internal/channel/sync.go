@@ -134,6 +134,30 @@ func setResponseWriteDeadline(w http.ResponseWriter, timeout time.Duration) func
 	}
 }
 
+func isSyncGetWriteDeadlinePath(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodGet || r.URL == nil {
+		return false
+	}
+	switch r.URL.Path {
+	case "/api/sync/manifest", "/api/sync/portable", "/api/sync/vault":
+		return true
+	default:
+		return false
+	}
+}
+
+// withSyncGetWriteDeadline wraps gzip middleware so the write deadline stays
+// active until gzipResponseWriter.close() finishes flushing buffered bytes to
+// the underlying socket, then resets the deadline for keep-alive reuse.
+func withSyncGetWriteDeadline(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isSyncGetWriteDeadlinePath(r) {
+			defer setResponseWriteDeadline(w, syncGetWriteTimeout)()
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // setBodyReadDeadline bounds request body reads on non-streaming endpoints so
 // stalled peer/mesh/Tailscale uploads fail fast instead of hanging for minutes
 // until OS TCP timeouts expire. The returned cleanup resets the deadline so
@@ -318,6 +342,10 @@ func (s *HTTPServer) refreshPortableExportAsync(startGen uint64) {
 }
 
 func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, error) {
+	return s.getOrBuildPortableExportContext(context.Background())
+}
+
+func (s *HTTPServer) getOrBuildPortableExportContext(ctx context.Context) (*portableExportCacheEntry, error) {
 	now := time.Now()
 	if entry := s.portableCache.latest.Load(); entry != nil {
 		if now.Before(entry.freshUntil) {
@@ -331,6 +359,12 @@ func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, erro
 				s.refreshPortableExportAsync(gen)
 			}
 			return entry, nil
+		}
+	}
+
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -351,33 +385,55 @@ func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, erro
 	}
 	if fl := s.portableCache.flight; fl != nil {
 		s.portableCache.mu.Unlock()
-		<-fl.done
-		return fl.entry, fl.err
+		return waitPortableExportFlight(ctx, fl)
 	}
 	startGen := s.portableCache.gen
 	fl := &portableExportFlight{done: make(chan struct{})}
 	s.portableCache.flight = fl
 	s.portableCache.mu.Unlock()
 
-	svc := s.syncService()
-	snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle)
-	var built *portableExportCacheEntry
-	if err == nil {
-		built = newPortableExportCacheEntry(snap, time.Now())
-	}
-	fl.entry, fl.err = built, err
+	runFlight := func() {
+		svc := s.syncService()
+		snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle)
+		var built *portableExportCacheEntry
+		if err == nil {
+			built = newPortableExportCacheEntry(snap, time.Now())
+		}
+		fl.entry, fl.err = built, err
 
-	s.portableCache.mu.Lock()
-	if s.portableCache.flight == fl {
-		s.portableCache.flight = nil
+		s.portableCache.mu.Lock()
+		if s.portableCache.flight == fl {
+			s.portableCache.flight = nil
+		}
+		if err == nil && s.portableCache.gen == startGen {
+			s.portableCache.entry = built
+			s.portableCache.latest.Store(built)
+		}
+		s.portableCache.mu.Unlock()
+		close(fl.done)
 	}
-	if err == nil && s.portableCache.gen == startGen {
-		s.portableCache.entry = built
-		s.portableCache.latest.Store(built)
+
+	if ctx == nil || ctx.Done() == nil {
+		runFlight()
+		return fl.entry, fl.err
 	}
-	s.portableCache.mu.Unlock()
-	close(fl.done)
-	return built, err
+	// Run the shared singleflight independently so one canceled request returns
+	// promptly without aborting other waiters or leaving cache state stale.
+	go runFlight()
+	return waitPortableExportFlight(ctx, fl)
+}
+
+func waitPortableExportFlight(ctx context.Context, fl *portableExportFlight) (*portableExportCacheEntry, error) {
+	if ctx == nil || ctx.Done() == nil {
+		<-fl.done
+		return fl.entry, fl.err
+	}
+	select {
+	case <-fl.done:
+		return fl.entry, fl.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 const (
@@ -553,9 +609,11 @@ func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	defer setResponseWriteDeadline(w, syncGetWriteTimeout)()
-	entry, err := s.getOrBuildPortableExport()
+	entry, err := s.getOrBuildPortableExportContext(r.Context())
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1005,7 +1063,6 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	defer setResponseWriteDeadline(w, syncGetWriteTimeout)()
 	mediaParam := queryParamFast(r.URL.RawQuery, "media")
 	includeMedia := mediaParam == "1" || strings.EqualFold(mediaParam, "true")
 	svc := s.syncService()

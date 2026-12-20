@@ -460,7 +460,6 @@ func (s *HTTPServer) handleSyncVaultGet(w http.ResponseWriter, r *http.Request) 
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
 	}
-	defer setResponseWriteDeadline(w, syncGetWriteTimeout)()
 	svc, err := s.ensureVault()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})

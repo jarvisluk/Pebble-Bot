@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -817,6 +818,9 @@ type wsNetConn struct {
 	readMu    sync.Mutex
 	curR      io.Reader
 	closeOnce sync.Once
+	dlMu      sync.Mutex
+	readDL    time.Time
+	writeDL   time.Time
 }
 
 func newWSNetConn(parent context.Context, ws *websocket.Conn, cleanup func(), label string) *wsNetConn {
@@ -824,7 +828,22 @@ func newWSNetConn(parent context.Context, ws *websocket.Conn, cleanup func(), la
 	ctx, cancel := context.WithCancel(parent)
 	return &wsNetConn{ctx: ctx, cancel: cancel, ws: ws, cleanup: cleanup, label: label}
 }
+func (c *wsNetConn) getReadDeadline() time.Time {
+	c.dlMu.Lock()
+	t := c.readDL
+	c.dlMu.Unlock()
+	return t
+}
+func (c *wsNetConn) getWriteDeadline() time.Time {
+	c.dlMu.Lock()
+	t := c.writeDL
+	c.dlMu.Unlock()
+	return t
+}
 func (c *wsNetConn) Read(p []byte) (int, error) {
+	if dl := c.getReadDeadline(); !dl.IsZero() && !dl.After(time.Now()) {
+		return 0, os.ErrDeadlineExceeded
+	}
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	for {
@@ -846,10 +865,23 @@ func (c *wsNetConn) Read(p []byte) (int, error) {
 	}
 }
 func (c *wsNetConn) Write(p []byte) (int, error) {
+	dl := c.getWriteDeadline()
+	if !dl.IsZero() && !dl.After(time.Now()) {
+		return 0, os.ErrDeadlineExceeded
+	}
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if err := c.ws.Write(c.ctx, websocket.MessageBinary, p); err != nil {
+	writeCtx := c.ctx
+	var cancel context.CancelFunc
+	if !dl.IsZero() {
+		writeCtx, cancel = context.WithDeadline(c.ctx, dl)
+		defer cancel()
+	}
+	if err := c.ws.Write(writeCtx, websocket.MessageBinary, p); err != nil {
+		if !dl.IsZero() && errors.Is(writeCtx.Err(), context.DeadlineExceeded) && c.ctx.Err() == nil {
+			return 0, fmt.Errorf("%w: %v", os.ErrDeadlineExceeded, err)
+		}
 		return 0, err
 	}
 	return len(p), nil
@@ -864,11 +896,24 @@ func (c *wsNetConn) Close() error {
 	})
 	return err
 }
-func (c *wsNetConn) LocalAddr() net.Addr                { return wsAddr("ws-local") }
-func (c *wsNetConn) RemoteAddr() net.Addr               { return wsAddr(c.label) }
-func (c *wsNetConn) SetDeadline(_ time.Time) error      { return nil }
-func (c *wsNetConn) SetReadDeadline(_ time.Time) error  { return nil }
-func (c *wsNetConn) SetWriteDeadline(_ time.Time) error { return nil }
+func (c *wsNetConn) LocalAddr() net.Addr  { return wsAddr("ws-local") }
+func (c *wsNetConn) RemoteAddr() net.Addr { return wsAddr(c.label) }
+func (c *wsNetConn) SetDeadline(t time.Time) error {
+	_ = c.SetReadDeadline(t)
+	return c.SetWriteDeadline(t)
+}
+func (c *wsNetConn) SetReadDeadline(t time.Time) error {
+	c.dlMu.Lock()
+	c.readDL = t
+	c.dlMu.Unlock()
+	return nil
+}
+func (c *wsNetConn) SetWriteDeadline(t time.Time) error {
+	c.dlMu.Lock()
+	c.writeDL = t
+	c.dlMu.Unlock()
+	return nil
+}
 
 type wsAddr string
 
