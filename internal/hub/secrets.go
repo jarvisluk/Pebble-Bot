@@ -411,6 +411,18 @@ func (h *Hub) writeSecretToTarget(ctx context.Context, secretID, botID, nodeID, 
 	h.recordSecretNode(secretID, "local")
 	return SecretRequestResult{Status: SecretStatusSaved, SecretID: secretID, NodeID: "local", File: path, ExpiresAt: exp.Format(time.RFC3339)}, nil
 }
+func isVaultItemID(s string) bool {
+	if len(s) < 5 || !strings.HasPrefix(s, "vlt_") {
+		return false
+	}
+	for i := 4; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
 func (h *Hub) recordSecretNode(secretID, nodeID string) {
 	h.secretsMu.Lock()
 	if h.secretNodes == nil {
@@ -480,8 +492,14 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	}
 	var vaultMatches []secretstore.ProviderMatch
 	var updateVaultItemID string
+	explicitVaultID := strings.TrimSpace(params.VaultItemID)
+	labelIsVaultID := false
+	if explicitVaultID == "" && isVaultItemID(label) {
+		explicitVaultID = label
+		labelIsVaultID = true
+	}
 	if svc, vErr := h.EnsureVault(); vErr == nil {
-		vaultQuery, vaultKind := strings.TrimSpace(params.VaultItemID), ""
+		vaultQuery, vaultKind := explicitVaultID, ""
 		if vaultQuery == "" {
 			if normURL != "" {
 				vaultQuery, vaultKind = normURL, vault.KindWebsiteLogin
@@ -494,7 +512,8 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		callerBot := botID
 		zzSet(callerBot == ExternalAgentVirtualBotID, &callerBot, "")
 		if vaultQuery != "" {
-			if cands, lErr := svc.LoadItemForExecution(vaultQuery, vaultKind, nodeID, callerBot); lErr == nil && len(cands) > 0 {
+			cands, lErr := svc.LoadItemForExecution(vaultQuery, vaultKind, nodeID, callerBot)
+			if lErr == nil && len(cands) > 0 {
 				if len(cands) == 1 && !params.ForcePrompt && cands[0].AutoApprove && !h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID) {
 					if sec, dErr := svc.DecryptRecord(cands[0]); dErr == nil {
 						if single, multi, mErr := h.mapVaultRecordToFields(cands[0], sec, fields); mErr == nil {
@@ -518,13 +537,23 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 				}
 				if len(cands) == 1 && (params.ForcePrompt || h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID)) {
 					updateVaultItemID = cands[0].ID
+					if labelIsVaultID && strings.TrimSpace(cands[0].Title) != "" {
+						label = strings.TrimSpace(cands[0].Title)
+					}
 				} else {
 					for _, c := range cands {
 						vaultMatches = append(vaultMatches, secretstore.ProviderMatch{Provider: "vault", ItemID: c.ID, Title: c.Title, Username: c.Username, Vault: "Vault"})
 					}
+					if labelIsVaultID && len(cands) == 1 && strings.TrimSpace(cands[0].Title) != "" {
+						label = strings.TrimSpace(cands[0].Title)
+					}
 				}
+			} else if explicitVaultID != "" {
+				return SecretRequestResult{}, fmt.Errorf("vault item %q was not found on this host (Vault is host-local; it may exist on another Mesh host or have been deleted): %w", explicitVaultID, vault.ErrItemNotFound)
 			}
 		}
+	} else if explicitVaultID != "" {
+		return SecretRequestResult{}, fmt.Errorf("vault item %q could not be loaded on this host: %w", explicitVaultID, vErr)
 	}
 	timeoutSec := 0
 	if params.TimeoutSec > 0 {

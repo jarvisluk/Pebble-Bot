@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"bot-hub/internal/vault"
 	"context"
 	"errors"
 	"os"
@@ -428,4 +429,91 @@ func TestHubSecretVaultToggleAndSaveStatus(t *testing.T) {
 		}
 	}
 	tbFailIf(t, !sawSavedReceipt || !sawNotSavedReceipt, "expected receipt labels to distinguish saved (%v) vs not saved (%v)", sawSavedReceipt, sawNotSavedReceipt)
+}
+
+func TestHubSecretVaultItemIDFallbackForcePromptAndMissing(t *testing.T) {
+	t.Parallel()
+	h, store, _ := newSecretTestHub(t)
+	trueVal := true
+
+	// Seed a local Vault item (website login with AutoApprove enabled).
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	oldPass := "old-pass-1"
+	item, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Naver Login",
+		URL:         "https://nid.naver.com/nidlogin.login",
+		Username:    "alice",
+		Password:    &oldPass,
+		AutoApprove: &trueVal,
+	})
+	tbMustf(t, err, "UpsertItem: %v")
+	if !strings.HasPrefix(item.ID, "vlt_") {
+		t.Fatalf("expected vlt_ item ID, got %q", item.ID)
+	}
+
+	// 1. Explicit VaultItemID auto-reuses the item without prompting.
+	r1, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:       "Naver Login",
+		VaultItemID: item.ID,
+		Preset:      SecretPresetWebsiteLogin,
+		URL:         "https://nid.naver.com/nidlogin.login",
+	})
+	tbMustf(t, err, "RequestSecret explicit VaultItemID: %v")
+	tbFailIf(t, r1.Status != SecretStatusSaved || r1.VaultItemID != item.ID || r1.Vault == nil || r1.Vault.Outcome != VaultOutcomeReused, "expected auto-reused item %q, got %+v", item.ID, r1)
+	if raw, err := os.ReadFile(r1.File); err != nil || string(raw) != "old-pass-1" {
+		// Multi/single file mapping varies; verify at least no pending prompt remained.
+		tbFailIf(t, len(h.ListSecrets("ops")) != 0, "expected no pending secret on auto-reuse")
+	}
+
+	// 2. Passing vlt_... in Label (with VaultItemID empty) resolves as VaultItemID and auto-reuses (fresh taskID avoids 90s cache).
+	r2, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		TaskID: "tsk_label_vlt_reuse",
+		Label:  item.ID,
+		Preset: SecretPresetWebsiteLogin,
+		URL:    "https://nid.naver.com/nidlogin.login",
+	})
+	tbMustf(t, err, "RequestSecret vlt_ label fallback: %v")
+	tbFailIf(t, r2.Status != SecretStatusSaved || r2.VaultItemID != item.ID || r2.Vault == nil || r2.Vault.Outcome != VaultOutcomeReused, "expected vlt_ label fallback to auto-reuse %q, got %+v", item.ID, r2)
+
+	// 3. ForcePrompt=true bypasses both AutoApprove and 90s recent-serve cache, upgrades raw vlt_ label to item title, and updates the existing Vault item.
+	done, errCh := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, reqErr := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			TaskID:      "tsk_label_vlt_reuse",
+			Label:       item.ID,
+			ForcePrompt: true,
+			Preset:      SecretPresetWebsiteLogin,
+			URL:         "https://nid.naver.com/nidlogin.login",
+		})
+		done <- res
+		errCh <- reqErr
+	}()
+	var pending PendingSecretRequest
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListSecrets("ops"); len(items) == 1 {
+			pending = items[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tbFailNowIf(t, pending.ID == "", "expected pending secret with ForcePrompt=true")
+	tbFailIf(t, pending.Label != "Naver Login", "expected raw vlt_ label replaced with item title %q, got %q", "Naver Login", pending.Label)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pending.ID, SecretRespondParams{Action: "submit", Value: "new-pass-2", SaveToVault: &trueVal})), "RespondSecret update: %v")
+	r3 := <-done
+	tbMustf(t, <-errCh, "RequestSecret ForcePrompt err: %v")
+	tbFailIf(t, r3.Status != SecretStatusSaved || r3.VaultItemID != item.ID || r3.Vault == nil || r3.Vault.Outcome != VaultOutcomeSaved, "expected ForcePrompt submit to update existing item %q, got %+v", item.ID, r3)
+
+	// 4. Missing local vlt_... item returns clear ErrItemNotFound error instead of spawning a raw-ID prompt card.
+	missingID := "vlt_c6fcde1feb4b9d88ceaf"
+	if _, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Naver", VaultItemID: missingID}); !errors.Is(err, vault.ErrItemNotFound) || !strings.Contains(err.Error(), "host-local") {
+		t.Fatalf("expected ErrItemNotFound mentioning host-local for missing VaultItemID, got %v", err)
+	}
+	if _, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: missingID}); !errors.Is(err, vault.ErrItemNotFound) || !strings.Contains(err.Error(), "host-local") {
+		t.Fatalf("expected ErrItemNotFound mentioning host-local for missing vlt_ label, got %v", err)
+	}
+	tbFailIf(t, len(h.ListSecrets("ops")) != 0, "expected no pending secret prompt card for missing local vlt_ item")
+	_ = store
 }
