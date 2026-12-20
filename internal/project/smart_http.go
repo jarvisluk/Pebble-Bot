@@ -376,6 +376,16 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// If command header parsing exhausted the byte budget exactly, probe one more
+	// byte before spawning git-receive-pack so an early exit/EPIPE from git (e.g.
+	// on a "0000..." gzip bomb) cannot mask a 413 with 200 OK.
+	if rawLim.remaining == 0 || (decompLim != nil && decompLim.remaining == 0) {
+		var probe [1]byte
+		if _, perr := bodyReader.Read(probe[:]); errors.Is(perr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
+			http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
 	for _, upd := range commands {
 		if err := validateRefUpdateAuth(upd.Ref, auth); err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
