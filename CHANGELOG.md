@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.4] - 2026-12-20
+
+### Features
+- **desktop-ui**: adopt Pebble connection health dock with 30s diagnostics popover (`2bcf9d8c`)
+- **mcp**: slim static tool schemas and guard cross-bot Dream promotion (`6f5962ee`)
+- **hub**: anchored trust=data-only compaction, lowGain loop break, cross-family fresh runtime, and 4-probe eval (`6ec88129`)
+- **state**: add USD cost breakdown and cache miss attribution to context stats (`eb66a2d8`)
+- **apple**: open remote desktop fullscreen in standalone 1:1 window with per-host size memory (`34db9842`)
+
+### Bug Fixes
+- **harness**: enforce strict per-harness config isolation by default (`1a00cd59`)
+- **ci**: declare xcode-27 runner label and clean shellcheck lints in release.yml (`1def8bbf`)
+- **ci**: grant pull-requests:read for paths-filter (`70b7b250`)
+- **sync**: bound git info/refs writes and subprocess timeout to 15s and tag slow_http_api transport (`ff89bcae`)
+- **sync**: harden portable timestamp comparison, starter join preview, event tie-break, and mesh bot trash sync (`640410f8`)
+- **ci**: replace bash 4 mapfile with portable read loop in pre-push-check.sh (`1edaf4a1`)
+- **rust**: replace broken license.workspace with license-file path matching root workspace (`8397aef8`)
+- **sync**: prevent starter assistant bot mesh resurrection and tombstone bypass (`f1358f3a`)
+- **desktop-ui**: sync pebble-health-dock.css amber token parity (`9554ac3c`)
+- **desktop-ui**: sync aligned pebble-health-dock.css tokens (`0c6c5799`)
+- **desktop-ui**: sync token-pure pebble-health-dock.css from pebble-kit (`6ead9a0e`)
+- **desktop-ui**: sync i18n-clean DesktopHealthDock from pebble-kit (`6583888d`)
+- **hub**: map fable/mythos aliases to claude family and guard releaseTurn close (`ea46f7bb`)
+- **apple**: show measured frame latency instead of RTT in desktop top pill (`793f94e1`)
+- **channel**: enforce sync GET write deadlines across gzip flush, wsNetConn, and portable export wait (`89d96e8b`)
+- **apple**: use eager VStack in ChatView to prevent blank white viewport on cold-start refresh (`d28b9b27`)
+- **apple**: emit integer wheel deltas and sync DesktopControlCore scroll coercion (`e7f6005c`)
+- **cache**: ignore active-session and sub-task recalls in post-rotation tracking (`09d53d5f`)
+- **sync**: bound GET /api/sync/{manifest,portable,vault} response writes to 10s (`ab402b4b`)
+- **android**: replace unresolved PebblePalette.redInk with danger (`efe142bb`)
+
+### Performance
+- **test**: parallelize isolated multi-host/scenario tests and tighten poll waits (`5088104c`)
+- **ci**: cache pebble-build-cache, drop duplicate go-build cache, optimize rust dev deps (`46eae5da`)
+- **web**: shard node test runner with LPT packing and hoist pebbleCore loop math (`1bc09796`)
+- **build**: parallelize Makefile/pre-push checks, add cache-friendly reverse-dep selection, and trim build-cache syscalls (`9f4cf4b8`)
+- **tests**: parallelize Go test suites and cache nativecheck scans (`1e3b5f70`)
+
+### Refactoring
+- **context**: unify pricing SSOT, cap long-context cliff, retire pre_expiry_warm_compact timers (`ab3403bf`)
+
+### Maintenance
+- **hub**: remove retired pre_expiry_warm timer tests (TestFix4/TestFix5) (`5e0d9a19`)
+- **apple**: sync generated pebble-kit mirrors to d1cc677 (`3a072c41`)
+- **license**: update license from MIT to MIT-NC (non-commercial) (`c54828e4`)
+- **license**: update license from MIT to MIT-NC (non-commercial) (`14277e54`)
+- **channel**: relax 4K QUIC stream throughput floor under -race CI overhead (`dfb608e5`)
+- **channel**: widen flaky -race timing bounds in desktop LAN direct route test (`8115fce9`)
+- **context-cache**: add lean offline CI gates and configurable live cache probe (`ad4195cb`)
+- **channel**: compute future runAt dynamically in TestRoutineDTOFieldsAndAsyncConcurrent409 (`886190f1`)
+
 ## [v0.3.0] - 2026-12-19
 
 ### Features
