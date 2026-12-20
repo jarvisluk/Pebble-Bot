@@ -138,3 +138,30 @@ func TestWaitPortableExportFlightRespectsContextCancellation(t *testing.T) {
 		t.Fatalf("shared waiter failed: entry=%v err=%v", gotEntry, gotErr)
 	}
 }
+
+type failingResponseWriter struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (f *failingResponseWriter) Write(p []byte) (int, error) {
+	return 0, f.err
+}
+
+func TestStatusRecorderCapturesTTFBAndWriteErr(t *testing.T) {
+	wantErr := os.ErrDeadlineExceeded
+	rec := &statusRecorder{
+		ResponseWriter: &failingResponseWriter{ResponseRecorder: httptest.NewRecorder(), err: wantErr},
+		status:         http.StatusOK,
+	}
+	rec.WriteHeader(http.StatusOK)
+	if rec.ttfb.IsZero() {
+		t.Fatalf("expected ttfb to be recorded on WriteHeader")
+	}
+	if _, err := rec.Write([]byte("payload")); !errors.Is(err, wantErr) {
+		t.Fatalf("expected %v, got %v", wantErr, err)
+	}
+	if !errors.Is(rec.writeErr, wantErr) {
+		t.Fatalf("expected recorded writeErr=%v, got %v", wantErr, rec.writeErr)
+	}
+}

@@ -994,12 +994,31 @@ const slowHTTPAPIThreshold = 500 * time.Millisecond
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status     int
+	headerSent bool
+	ttfb       time.Time
+	writeErr   error
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
+	if !r.headerSent {
+		r.headerSent = true
+		r.ttfb = time.Now()
+	}
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if !r.headerSent {
+		r.headerSent = true
+		r.ttfb = time.Now()
+	}
+	n, err := r.ResponseWriter.Write(p)
+	if err != nil && r.writeErr == nil {
+		r.writeErr = err
+	}
+	return n, err
 }
 
 func (r *statusRecorder) Unwrap() http.ResponseWriter {
@@ -1132,9 +1151,15 @@ func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
 		rec := statusRecorderPool.Get().(*statusRecorder)
 		rec.ResponseWriter = w
 		rec.status = http.StatusOK
+		rec.headerSent = false
+		rec.ttfb = time.Time{}
+		rec.writeErr = nil
 		next.ServeHTTP(rec, r)
 		status := rec.status
+		ttfb := rec.ttfb
+		writeErr := rec.writeErr
 		rec.ResponseWriter = nil
+		rec.writeErr = nil
 		statusRecorderPool.Put(rec)
 		if dur := time.Since(start); dur >= slowHTTPAPIThreshold {
 			fields := map[string]string{
@@ -1142,6 +1167,12 @@ func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
 				"path":       r.URL.Path,
 				"status":     strconv.Itoa(status),
 				"durationMs": strconv.FormatInt(dur.Milliseconds(), 10),
+			}
+			if !ttfb.IsZero() {
+				fields["ttfbMs"] = strconv.FormatInt(ttfb.Sub(start).Milliseconds(), 10)
+			}
+			if writeErr != nil {
+				fields["writeErr"] = writeErr.Error()
 			}
 			if pm, ok := tunnel.PeerMetaFromContext(r.Context()); ok {
 				if pm.Scheme != "" {
