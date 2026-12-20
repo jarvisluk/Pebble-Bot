@@ -114,6 +114,7 @@ var (
 	syncVaultBodyTimeout       = 20 * time.Second
 	syncFilePutBodyTimeout     = 30 * time.Second
 	syncGetWriteTimeout        = 10 * time.Second
+	gitInfoRefsWriteTimeout    = 15 * time.Second
 )
 
 // setResponseWriteDeadline bounds response writes on non-streaming sync GET
@@ -134,15 +135,19 @@ func setResponseWriteDeadline(w http.ResponseWriter, timeout time.Duration) func
 	}
 }
 
-func isSyncGetWriteDeadlinePath(r *http.Request) bool {
+func syncGetWriteTimeoutFor(r *http.Request) time.Duration {
 	if r == nil || r.Method != http.MethodGet || r.URL == nil {
-		return false
+		return 0
 	}
-	switch r.URL.Path {
+	p := r.URL.Path
+	switch p {
 	case "/api/sync/manifest", "/api/sync/portable", "/api/sync/vault":
-		return true
+		return syncGetWriteTimeout
 	default:
-		return false
+		if strings.HasPrefix(p, "/api/git/") && strings.HasSuffix(p, "/info/refs") {
+			return gitInfoRefsWriteTimeout
+		}
+		return 0
 	}
 }
 
@@ -151,8 +156,8 @@ func isSyncGetWriteDeadlinePath(r *http.Request) bool {
 // the underlying socket, then resets the deadline for keep-alive reuse.
 func withSyncGetWriteDeadline(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isSyncGetWriteDeadlinePath(r) {
-			defer setResponseWriteDeadline(w, syncGetWriteTimeout)()
+		if timeout := syncGetWriteTimeoutFor(r); timeout > 0 {
+			defer setResponseWriteDeadline(w, timeout)()
 		}
 		next.ServeHTTP(w, r)
 	})

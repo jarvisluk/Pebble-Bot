@@ -61,7 +61,7 @@ func (s *gzipDeadlineSpy) Write(p []byte) (int, error) {
 }
 
 func TestWithSyncGetWriteDeadlineWrapsGzipFlush(t *testing.T) {
-	paths := []string{"/api/sync/manifest", "/api/sync/portable", "/api/sync/vault"}
+	paths := []string{"/api/sync/manifest", "/api/sync/portable", "/api/sync/vault", "/api/git/pebble.git/info/refs"}
 	for _, p := range paths {
 		t.Run(p, func(t *testing.T) {
 			spy := &gzipDeadlineSpy{ResponseRecorder: httptest.NewRecorder()}
@@ -90,6 +90,10 @@ func TestWithSyncGetWriteDeadlineWrapsGzipFlush(t *testing.T) {
 				}
 			}
 		})
+	}
+	// Streaming git pack POST endpoints must NOT be bounded by the GET deadline.
+	if got := syncGetWriteTimeoutFor(httptest.NewRequest(http.MethodPost, "/api/git/pebble.git/git-upload-pack", nil)); got != 0 {
+		t.Fatalf("expected no write deadline for git-upload-pack POST, got %v", got)
 	}
 }
 

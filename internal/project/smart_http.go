@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 const maxReceivePackHeaderBytes, maxReceivePackStatusBytes, maxUploadPackBodyBytes, maxPktLineLen = 4 << 20, 1 << 20, 16 << 20, 65520
@@ -210,16 +211,20 @@ func sanitizeGitProtocolHeader(v string) string {
 	return zzPick(validGitProtocolRe.MatchString(s), s, "")
 }
 func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+const gitInfoRefsTimeout = 15 * time.Second
+
 func (h *SmartHTTPHandler) handleInfoRefs(w http.ResponseWriter, r *http.Request, projectID, mirrorPath, service string) {
+	ctx, cancel := context.WithTimeout(r.Context(), gitInfoRefsTimeout)
+	defer cancel()
 	subcmd := strings.TrimPrefix(service, "git-")
 	proto := sanitizeGitProtocolHeader(r.Header.Get("Git-Protocol"))
 	var extraEnv []string
 	if proto != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+proto)
 	}
-	loadWirePayload := func(ctx context.Context) ([]byte, error) {
+	loadWirePayload := func(loadCtx context.Context) ([]byte, error) {
 		args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "uploadpack.allowFilter=true", "-c", "uploadpack.allowAnySHA1InWant=true", subcmd, "--stateless-rpc", "--advertise-refs", mirrorPath}
-		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd := exec.CommandContext(loadCtx, "git", args...)
 		cmd.Env = mergeGitEnv(extraEnv)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -237,7 +242,7 @@ func (h *SmartHTTPHandler) handleInfoRefs(w http.ResponseWriter, r *http.Request
 
 	if service == "git-upload-pack" && h.infoRefsCache != nil {
 		entry, err := h.infoRefsCache.GetOrLoad(
-			r.Context(),
+			ctx,
 			mirrorPath,
 			service,
 			proto,
@@ -252,7 +257,7 @@ func (h *SmartHTTPHandler) handleInfoRefs(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	payload, err := loadWirePayload(r.Context())
+	payload, err := loadWirePayload(ctx)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

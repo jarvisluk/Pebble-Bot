@@ -1137,12 +1137,21 @@ func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
 		rec.ResponseWriter = nil
 		statusRecorderPool.Put(rec)
 		if dur := time.Since(start); dur >= slowHTTPAPIThreshold {
-			s.logDiag("warn", "perf", fmt.Sprintf("slow_http_api %s %s (%dms)", r.Method, r.URL.Path, dur.Milliseconds()), map[string]string{
+			fields := map[string]string{
 				"method":     r.Method,
 				"path":       r.URL.Path,
 				"status":     strconv.Itoa(status),
 				"durationMs": strconv.FormatInt(dur.Milliseconds(), 10),
-			})
+			}
+			if pm, ok := tunnel.PeerMetaFromContext(r.Context()); ok {
+				if pm.Scheme != "" {
+					fields["scheme"] = pm.Scheme
+				}
+				if pm.TransportClass != "" {
+					fields["transport"] = string(pm.TransportClass)
+				}
+			}
+			s.logDiag("warn", "perf", fmt.Sprintf("slow_http_api %s %s (%dms)", r.Method, r.URL.Path, dur.Milliseconds()), fields)
 		}
 	})
 }
