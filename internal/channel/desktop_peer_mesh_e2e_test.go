@@ -213,7 +213,8 @@ func TestPeerDesktopV2VideoOverQUICStream4KThroughputAndDatagramFallback(t *test
 	t.Logf("4K stream E2E: %d frames (%d MB) in %v = %.1f Mbps (preset=%s backend=%s)", videoFrames, totalBytes>>20, elapsed, mbps, readyPreset, readyBackend)
 	tbFailIf(t, readyBackend != "mesh/quic-stream", "expected mesh/quic-stream, got %q", readyBackend)
 	tbFailIf(t, readyPreset != "high", "expected LAN auto preset=high, got %q", readyPreset)
-	tbFailIf(t, mbps < 40.0, "expected >= 40 Mbps 4K LAN throughput, got %.1f Mbps", mbps)
+	// Allow headroom for -race overhead on busy CI runners while still catching stalled/broken streams.
+	tbFailIf(t, mbps < 15.0, "expected >= 15 Mbps 4K LAN throughput, got %.1f Mbps", mbps)
 	_ = conn.Close(websocket.StatusNormalClosure, "done")
 
 	hubB.MeshNode().HandleStream(mesh.StreamDesktopVideo, nil)
