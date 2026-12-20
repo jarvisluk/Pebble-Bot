@@ -7,6 +7,8 @@
  *   node scripts/web-layout-audit.mjs [--dist <dir>] [--browser <path>] [--out-dir <dir>]
  *                                     [--routes <csv>] [--langs <csv>] [--modes <csv>]
  *                                     [--pseudo] [--keep-screenshots]
+ *                                     [--stream-fps-only] [--skip-stream-fps]
+ *                                     [--min-stream-fps <n>] [--min-text-frames <n>]
  */
 
 import http from 'node:http';
@@ -30,6 +32,10 @@ function parseArgs(argv) {
     modes: ['web', 'win-app'],
     pseudo: false,
     keepScreenshots: false,
+    streamFpsOnly: false,
+    skipStreamFps: false,
+    minStreamFps: 20,
+    minTextFrames: 4,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -47,6 +53,12 @@ function parseArgs(argv) {
     else if (a.startsWith('--modes=')) opts.modes = a.slice(8).split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--pseudo') opts.pseudo = true;
     else if (a === '--keep-screenshots') opts.keepScreenshots = true;
+    else if (a === '--stream-fps-only') opts.streamFpsOnly = true;
+    else if (a === '--skip-stream-fps') opts.skipStreamFps = true;
+    else if (a === '--min-stream-fps' && argv[i + 1]) opts.minStreamFps = Number(argv[++i]) || 20;
+    else if (a.startsWith('--min-stream-fps=')) opts.minStreamFps = Number(a.slice(17)) || 20;
+    else if (a === '--min-text-frames' && argv[i + 1]) opts.minTextFrames = Number(argv[++i]) || 4;
+    else if (a.startsWith('--min-text-frames=')) opts.minTextFrames = Number(a.slice(18)) || 4;
     else if (a === '-h' || a === '--help') {
       console.log(`Usage: node scripts/web-layout-audit.mjs [options]
 Options:
@@ -57,7 +69,11 @@ Options:
   --langs <csv>        Comma-separated locales (default: zh-CN,en)
   --modes <csv>        Comma-separated shell modes (default: web,win-app)
   --pseudo             Enable pseudo-localization (+35% string expansion stress)
-  --keep-screenshots   Save screenshots for all audited states, not just failures`);
+  --keep-screenshots   Save screenshots for all audited states, not just failures
+  --stream-fps-only    Run only the live streaming text FPS audit
+  --skip-stream-fps    Skip the live streaming text FPS audit
+  --min-stream-fps <n> Minimum effective FPS threshold (default: 20)
+  --min-text-frames <n> Minimum text-progress frames threshold (default: 4)`);
       process.exit(0);
     }
   }
@@ -386,6 +402,19 @@ function buildMockApiData() {
 
 function startMockServer(distDir) {
   const mock = buildMockApiData();
+  const sseClients = new Set();
+  let sseSeq = 1;
+  const broadcastSse = (eventName, payload) => {
+    const seq = sseSeq++;
+    const frame = `id: audit:${seq}\nevent: ${eventName}\ndata: ${JSON.stringify({ seq, payload })}\n\n`;
+    for (const clientRes of sseClients) {
+      try {
+        clientRes.write(frame);
+      } catch {
+        sseClients.delete(clientRes);
+      }
+    }
+  };
   const server = http.createServer((req, res) => {
     const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = urlObj.pathname;
@@ -401,9 +430,26 @@ function startMockServer(distDir) {
       };
 
       if (pathname === '/api/events') {
-        res.writeHead(204, { 'Cache-Control': 'no-store' });
-        res.end();
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        if (typeof res.flushHeaders === 'function') res.flushHeaders();
+        res.write(': epoch=audit-epoch\nevent: ready\ndata: {}\n\n');
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
         return;
+      }
+      if (pathname === '/api/bootstrap') {
+        return sendJson({
+          bots: mock.bots,
+          server: mock.serverInfo,
+          settings: mock.settings,
+          nodes: mock.nodes,
+          botPreviewsIncluded: true,
+        });
       }
       if (pathname === '/api/bots') {
         return sendJson({ bots: mock.bots, server: mock.serverInfo, botPreviewsIncluded: true });
@@ -509,7 +555,14 @@ function startMockServer(distDir) {
     server.on('error', reject);
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
-      resolve({ server, port: addr.port, baseUrl: `http://127.0.0.1:${addr.port}` });
+      resolve({
+        server,
+        port: addr.port,
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        mock,
+        sseClients,
+        broadcastSse,
+      });
     });
   });
 }
@@ -906,6 +959,236 @@ async function waitSettle(cdp) {
   await sleep(180);
 }
 
+
+const STREAM_FPS_CHUNKS = [
+  { text: 'I checked the streaming bubble renderer ', delayMs: 45 },
+  { text: 'and traced how incoming SSE chunks flow ', delayMs: 70 },
+  { text: 'through `useHubEvents` into `LiveTurnCard`.\n\n', delayMs: 55 },
+  { text: 'Key observations:\n', delayMs: 95 },
+  { text: '- Uneven bursts should be smoothed by the ', delayMs: 40 },
+  { text: 'adaptive **Drip pacer** across frames.\n', delayMs: 80 },
+  { text: '- Newly revealed words rise cleanly with ', delayMs: 65 },
+  { text: 'zero blur over `170ms` (`pebble-rise`).\n', delayMs: 110 },
+  { text: '- Container height eases over `220ms` ', delayMs: 50 },
+  { text: 'so adjacent chat messages never snap.\n\n', delayMs: 75 },
+  { text: 'Next steps:\n', delayMs: 60 },
+  { text: '1. Verify `textProgressFrames` advances smoothly ', delayMs: 90 },
+  { text: 'across multiple `requestAnimationFrame` ticks.\n', delayMs: 45 },
+  { text: '2. Confirm `p95FrameMs` stays responsive and ', delayMs: 85 },
+  { text: 'no severe frame freezes exceed `250ms`.', delayMs: 70 },
+];
+
+function percentile(values, p) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+async function runStreamFpsAudit(cdp, baseUrl, mockCtx, opts) {
+  const botId = 'assistant';
+  const baseBot = mockCtx.mock.bots.find((b) => b.id === botId) || mockCtx.mock.bots[0];
+  const turnId = `audit-stream-${Date.now()}`;
+  const targetUrl = `${baseUrl}/#/bot/${encodeURIComponent(botId)}?lang=en&theme=light`;
+
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 820,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await cdp.send('Page.navigate', { url: targetUrl });
+  await waitSettle(cdp);
+  await cdp.eval(`(() => {
+    try { localStorage.setItem('pebble.lang', 'en'); } catch {}
+    document.documentElement.lang = 'en';
+    if (window.__applyPebbleAuditMode) window.__applyPebbleAuditMode('web', false);
+  })()`);
+
+  // Wait briefly for the SPA EventSource to subscribe to /api/events.
+  const sseDeadline = Date.now() + 2500;
+  while (mockCtx.sseClients.size === 0 && Date.now() < sseDeadline) {
+    await sleep(40);
+  }
+  const sseConnected = mockCtx.sseClients.size > 0;
+
+  // Kick off active busy turn so LiveTurnCard mounts before rAF sampling.
+  const startedAt = Date.now();
+  mockCtx.broadcastSse('bot_status', {
+    ...baseBot,
+    id: botId,
+    busy: true,
+    running: true,
+    liveTurn: {
+      turnId,
+      startedAt,
+      tools: ['read_file'],
+      toolCount: 1,
+      lastTool: 'read_file',
+    },
+  });
+  await sleep(60);
+
+  // Start in-page rAF sampler measuring frames, text advancement, and bubble height jumps.
+  await cdp.eval(`(() => {
+    if (window.__pebbleStreamFpsRaf) cancelAnimationFrame(window.__pebbleStreamFpsRaf);
+    const state = {
+      running: true,
+      startTs: 0,
+      lastTs: 0,
+      totalFrames: 0,
+      frameDeltas: [],
+      textProgressFrames: 0,
+      lastTextLen: -1,
+      firstTextLen: -1,
+      finalTextLen: 0,
+      lastHeight: -1,
+      firstHeight: -1,
+      finalHeight: 0,
+      maxSingleFrameHeightJumpPx: 0,
+      bubbleSeen: false,
+    };
+    window.__pebbleStreamFpsState = state;
+    const step = (ts) => {
+      if (!state.running) return;
+      if (state.startTs === 0) state.startTs = ts;
+      if (state.lastTs > 0) {
+        state.frameDeltas.push(ts - state.lastTs);
+      }
+      state.lastTs = ts;
+      state.totalFrames += 1;
+
+      const bubble = document.querySelector('.live-tl-prose-bubble.is-active')
+        || document.querySelector('.live-tl-prose-bubble')
+        || document.querySelector('.live-turn-row .bubble');
+      if (bubble) {
+        state.bubbleSeen = true;
+        const body = bubble.querySelector('.live-prose-body') || bubble;
+        const textLen = (body.textContent || '').trim().length;
+        const rectH = bubble.getBoundingClientRect().height;
+        if (state.firstTextLen < 0 && textLen > 0) state.firstTextLen = textLen;
+        if (state.lastTextLen >= 0 && textLen > state.lastTextLen) {
+          state.textProgressFrames += 1;
+        }
+        state.lastTextLen = textLen;
+        state.finalTextLen = textLen;
+
+        if (state.firstHeight < 0 && rectH > 0) state.firstHeight = rectH;
+        if (state.lastHeight >= 0 && rectH > state.lastHeight) {
+          const jump = rectH - state.lastHeight;
+          if (jump > state.maxSingleFrameHeightJumpPx) {
+            state.maxSingleFrameHeightJumpPx = jump;
+          }
+        }
+        state.lastHeight = rectH;
+        state.finalHeight = rectH;
+      }
+
+      window.__pebbleStreamFpsRaf = requestAnimationFrame(step);
+    };
+    window.__pebbleStreamFpsRaf = requestAnimationFrame(step);
+  })()`);
+
+  // Stream realistic uneven prose chunks over ~1s via SSE turn_chunk.
+  const streamStart = Date.now();
+  let cumulative = '';
+  for (const item of STREAM_FPS_CHUNKS) {
+    cumulative += item.text;
+    mockCtx.broadcastSse('turn_chunk', {
+      botId,
+      turnId,
+      chunk: item.text,
+      interimKind: 'prose',
+      interimText: cumulative,
+      segmentSeq: 1,
+      interimOrder: 1,
+    });
+    await sleep(item.delayMs);
+  }
+  const streamDurationMs = Date.now() - streamStart;
+
+  // Brief tail window so adaptive Drip pacer and height easing finish rendering.
+  await sleep(320);
+
+  const raw = await cdp.eval(`(() => {
+    const s = window.__pebbleStreamFpsState;
+    if (s) s.running = false;
+    if (window.__pebbleStreamFpsRaf) {
+      cancelAnimationFrame(window.__pebbleStreamFpsRaf);
+      window.__pebbleStreamFpsRaf = 0;
+    }
+    return s ? {
+      durationMs: Math.max(0, s.lastTs - s.startTs),
+      totalFrames: s.totalFrames,
+      frameDeltas: s.frameDeltas,
+      textProgressFrames: s.textProgressFrames,
+      firstTextLen: s.firstTextLen,
+      finalTextLen: s.finalTextLen,
+      firstHeightPx: s.firstHeight,
+      finalHeightPx: s.finalHeight,
+      maxSingleFrameHeightJumpPx: s.maxSingleFrameHeightJumpPx,
+      bubbleSeen: s.bubbleSeen,
+    } : null;
+  })()`);
+
+  // Cleanly end the mock live turn.
+  mockCtx.broadcastSse('bot_status', { ...baseBot, id: botId, busy: false, running: false });
+
+  const durationMs = raw?.durationMs || 0;
+  const durationSec = durationMs > 0 ? durationMs / 1000 : 0;
+  const totalFrames = raw?.totalFrames || 0;
+  const frameDeltas = Array.isArray(raw?.frameDeltas) ? raw.frameDeltas : [];
+  const effectiveFps = durationSec > 0 ? totalFrames / durationSec : 0;
+  const p95FrameMs = percentile(frameDeltas, 95);
+  const maxFrameMs = frameDeltas.length ? Math.max(...frameDeltas) : 0;
+  const droppedFrames = frameDeltas.filter((d) => d > 50).length;
+  const droppedFrameRatio = frameDeltas.length ? droppedFrames / frameDeltas.length : 0;
+  const textProgressFrames = raw?.textProgressFrames || 0;
+  const maxSingleFrameHeightJumpPx = raw?.maxSingleFrameHeightJumpPx || 0;
+
+  const failures = [];
+  if (!sseConnected) failures.push('SSE client did not connect to /api/events');
+  if (!raw?.bubbleSeen) failures.push('LiveTurnCard prose bubble was not rendered');
+  if ((raw?.finalTextLen || 0) === 0) failures.push('Prose bubble remained empty during streaming');
+  if (textProgressFrames < opts.minTextFrames) {
+    failures.push(`textProgressFrames ${textProgressFrames} < ${opts.minTextFrames}`);
+  }
+  if (effectiveFps < opts.minStreamFps) {
+    failures.push(`effectiveFps ${effectiveFps.toFixed(1)} < ${opts.minStreamFps}`);
+  }
+  if (maxFrameMs > 250) {
+    failures.push(`maxFrameMs ${maxFrameMs.toFixed(1)}ms > 250ms freeze threshold`);
+  }
+
+  const round2 = (n) => Math.round(n * 100) / 100;
+  return {
+    passed: failures.length === 0,
+    sseConnected,
+    bubbleSeen: Boolean(raw?.bubbleSeen),
+    chunkCount: STREAM_FPS_CHUNKS.length,
+    streamDurationMs,
+    durationMs: round2(durationMs),
+    totalFrames,
+    effectiveFps: round2(effectiveFps),
+    textProgressFrames,
+    p95FrameMs: round2(p95FrameMs),
+    maxFrameMs: round2(maxFrameMs),
+    droppedFrames,
+    droppedFrameRatio: round2(droppedFrameRatio),
+    firstTextLen: raw?.firstTextLen ?? -1,
+    finalTextLen: raw?.finalTextLen ?? 0,
+    firstHeightPx: round2(raw?.firstHeightPx ?? -1),
+    finalHeightPx: round2(raw?.finalHeightPx ?? 0),
+    maxSingleFrameHeightJumpPx: round2(maxSingleFrameHeightJumpPx),
+    thresholds: {
+      minStreamFps: opts.minStreamFps,
+      minTextFrames: opts.minTextFrames,
+      maxFreezeMs: 250,
+    },
+    failures,
+  };
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (!fs.existsSync(path.join(opts.distDir, 'index.html'))) {
@@ -915,7 +1198,8 @@ async function main() {
   }
 
   const browserBin = findBrowser(opts.browser);
-  const { server, baseUrl } = await startMockServer(opts.distDir);
+  const mockCtx = await startMockServer(opts.distDir);
+  const { server, baseUrl } = mockCtx;
   const { wsUrl, cleanup } = await launchBrowser(browserBin);
   const cdp = new CDPClient(wsUrl);
 
@@ -929,6 +1213,7 @@ async function main() {
 
   const allFailures = [];
   let totalChecks = 0;
+  let streamFps = null;
 
   try {
     await cdp.connect();
@@ -936,8 +1221,8 @@ async function main() {
     await cdp.send('Runtime.enable');
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: WINDOWS_EMULATION_SCRIPT });
 
-    const spaRoutes = routes.filter((r) => r.path.startsWith('/#/'));
-    const pageRoutes = routes.filter((r) => !r.path.startsWith('/#/'));
+    const spaRoutes = opts.streamFpsOnly ? [] : routes.filter((r) => r.path.startsWith('/#/'));
+    const pageRoutes = opts.streamFpsOnly ? [] : routes.filter((r) => !r.path.startsWith('/#/'));
     const routeGroups = [
       ...(spaRoutes.length > 0 ? [{ kind: 'spa', routes: spaRoutes }] : []),
       ...pageRoutes.map((r) => ({ kind: `page:${r.path}`, routes: [r] })),
@@ -1022,18 +1307,54 @@ async function main() {
         }
       }
     }
+
+    if (!opts.skipStreamFps) {
+      streamFps = await runStreamFpsAudit(cdp, baseUrl, mockCtx, opts);
+      console.log(
+        `Stream FPS audit: effectiveFps=${streamFps.effectiveFps}, textProgressFrames=${streamFps.textProgressFrames}, `
+        + `p95FrameMs=${streamFps.p95FrameMs}, maxFrameMs=${streamFps.maxFrameMs}, `
+        + `droppedRatio=${streamFps.droppedFrameRatio}, maxHeightJumpPx=${streamFps.maxSingleFrameHeightJumpPx} `
+        + `(${streamFps.passed ? 'PASS' : 'FAIL'})`
+      );
+      if (!streamFps.passed) {
+        for (const msg of streamFps.failures) {
+          console.error(`  - [stream-fps] ${msg}`);
+        }
+      }
+    }
   } finally {
     cdp.close();
     cleanup();
+    for (const clientRes of mockCtx.sseClients) {
+      try { clientRes.end(); } catch {}
+    }
+    mockCtx.sseClients.clear();
     server.close();
   }
 
-  if (allFailures.length > 0) {
+  const streamFailed = Boolean(streamFps && !streamFps.passed);
+  if (allFailures.length > 0 || streamFailed) {
     fs.mkdirSync(opts.outDir, { recursive: true });
     const reportPath = path.join(opts.outDir, 'report.json');
-    fs.writeFileSync(reportPath, JSON.stringify({ totalChecks, failedChecks: allFailures.length, failures: allFailures }, null, 2) + '\n');
-    console.error(`\nweb-layout-audit: FAILED (${allFailures.length}/${totalChecks} matrix states failed). Report: ${reportPath}`);
+    fs.writeFileSync(
+      reportPath,
+      JSON.stringify({ totalChecks, failedChecks: allFailures.length, failures: allFailures, streamFps }, null, 2) + '\n'
+    );
+    const reason = allFailures.length > 0 && streamFailed
+      ? `${allFailures.length}/${totalChecks} matrix states failed + stream-fps failed`
+      : streamFailed
+        ? 'stream-fps failed'
+        : `${allFailures.length}/${totalChecks} matrix states failed`;
+    console.error(`\nweb-layout-audit: FAILED (${reason}). Report: ${reportPath}`);
     process.exit(1);
+  }
+
+  if (opts.streamFpsOnly) {
+    fs.mkdirSync(opts.outDir, { recursive: true });
+    const reportPath = path.join(opts.outDir, 'report.json');
+    fs.writeFileSync(reportPath, JSON.stringify({ totalChecks: 0, failedChecks: 0, failures: [], streamFps }, null, 2) + '\n');
+    console.log(`web-layout-audit: PASS (stream-fps only; report=${reportPath}; browser=${path.basename(browserBin)})`);
+    return;
   }
 
   console.log(`web-layout-audit: PASS (${totalChecks}/${totalChecks} matrix states clean, 0 violations; browser=${path.basename(browserBin)})`);

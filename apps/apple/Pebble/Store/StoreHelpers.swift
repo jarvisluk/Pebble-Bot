@@ -2133,6 +2133,75 @@ func visibleLiveTimelineItems(from items: [LiveTimelineItem], expanded: Bool) ->
     }
     return visible
 }
+
+/// Adaptive character drip pacer for Scheme C (pebble-rise) live prose bubbles.
+/// Keeps streaming cadence steady at ~54 chars/s, accelerates smoothly when backlog
+/// builds up (>28 / >96 chars), and snaps immediately when streaming ends or Reduce Motion is enabled.
+enum StreamDripPacer {
+    static let defaultCharsPerSec: Double = 54
+
+    struct Step: Equatable {
+        let count: Int
+        let nextCarry: Double
+    }
+
+    struct AdvanceResult: Equatable {
+        let displayed: String
+        let nextCarry: Double
+        let done: Bool
+    }
+
+    static func computeStep(
+        backlog: Int,
+        dtMs: Double,
+        carry: Double = 0,
+        baseCharsPerSec: Double = defaultCharsPerSec
+    ) -> Step {
+        guard backlog > 0 else { return Step(count: 0, nextCarry: 0) }
+        let clampedDt = min(50, max(1, dtMs.isFinite ? dtMs : 16.67))
+        let safeBase = max(10, baseCharsPerSec.isFinite ? baseCharsPerSec : defaultCharsPerSec)
+        let rate: Double
+        if backlog > 96 {
+            rate = max(safeBase * 2.4, Double(backlog) * 15)
+        } else if backlog > 28 {
+            rate = max(safeBase * 1.5, 90)
+        } else {
+            rate = safeBase
+        }
+        let total = max(0, carry) + (rate * clampedDt) / 1000.0
+        let count = min(backlog, Int(floor(total)))
+        let nextCarry = count >= backlog ? 0 : (total - Double(count))
+        return Step(count: count, nextCarry: nextCarry)
+    }
+
+    static func advance(
+        displayed: String,
+        target: String,
+        dtMs: Double,
+        carry: Double,
+        isActive: Bool,
+        reduceMotion: Bool,
+        baseCharsPerSec: Double = defaultCharsPerSec
+    ) -> AdvanceResult {
+        if !isActive || reduceMotion {
+            return AdvanceResult(displayed: target, nextCarry: 0, done: true)
+        }
+        let displayedCount = displayed.count
+        let targetCount = target.count
+        if targetCount <= displayedCount || !target.hasPrefix(displayed) {
+            return AdvanceResult(displayed: target, nextCarry: 0, done: true)
+        }
+        let backlog = targetCount - displayedCount
+        let step = computeStep(backlog: backlog, dtMs: dtMs, carry: carry, baseCharsPerSec: baseCharsPerSec)
+        if step.count <= 0 {
+            return AdvanceResult(displayed: displayed, nextCarry: step.nextCarry, done: false)
+        }
+        let nextCount = min(targetCount, displayedCount + step.count)
+        let nextDisplayed = String(target.prefix(nextCount))
+        let done = nextCount >= targetCount
+        return AdvanceResult(displayed: nextDisplayed, nextCarry: done ? 0 : step.nextCarry, done: done)
+    }
+}
 /// Maintains an ascending-by-seq array with O(1) in-order append and O(log N) binary-search upsert/insert (no O(N log N) re-sort).
 /// Returns true if the array was mutated.
 @discardableResult

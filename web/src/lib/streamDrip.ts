@@ -1,0 +1,146 @@
+import { useEffect, useRef, useState } from 'react';
+
+export const DEFAULT_DRIP_CHARS_PER_SEC = 54;
+
+export interface DripStepResult {
+  count: number;
+  nextCarry: number;
+}
+
+export function computeDripStep(
+  backlog: number,
+  dtMs: number,
+  carry = 0,
+  baseCharsPerSec = DEFAULT_DRIP_CHARS_PER_SEC
+): DripStepResult {
+  if (backlog <= 0) return { count: 0, nextCarry: 0 };
+  const clampedDt = Math.min(50, Math.max(1, Number.isFinite(dtMs) ? dtMs : 16.67));
+  const safeBase = Math.max(10, Number.isFinite(baseCharsPerSec) ? baseCharsPerSec : DEFAULT_DRIP_CHARS_PER_SEC);
+  let rate = safeBase;
+  if (backlog > 96) {
+    rate = Math.max(safeBase * 2.4, backlog * 15);
+  } else if (backlog > 28) {
+    rate = Math.max(safeBase * 1.5, 90);
+  }
+  const total = Math.max(0, carry) + (rate * clampedDt) / 1000;
+  const count = Math.min(backlog, Math.floor(total));
+  const nextCarry = count >= backlog ? 0 : total - count;
+  return { count, nextCarry };
+}
+
+function alignSurrogateBoundary(text: string, index: number): number {
+  if (index <= 0 || index >= text.length) return index;
+  const code = text.charCodeAt(index - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    return Math.min(text.length, index + 1);
+  }
+  return index;
+}
+
+export interface AdvanceDripOptions {
+  isActive: boolean;
+  reducedMotion: boolean;
+  baseCharsPerSec?: number;
+}
+
+export function advanceDripText(
+  displayed: string,
+  target: string,
+  dtMs: number,
+  carry: number,
+  opts: AdvanceDripOptions
+): { displayed: string; nextCarry: number; done: boolean } {
+  if (!opts.isActive || opts.reducedMotion) {
+    return { displayed: target, nextCarry: 0, done: true };
+  }
+  if (target.length <= displayed.length || !target.startsWith(displayed)) {
+    return { displayed: target, nextCarry: 0, done: true };
+  }
+  const backlog = target.length - displayed.length;
+  const { count, nextCarry } = computeDripStep(backlog, dtMs, carry, opts.baseCharsPerSec);
+  if (count <= 0) {
+    return { displayed, nextCarry, done: false };
+  }
+  const nextEnd = alignSurrogateBoundary(target, displayed.length + count);
+  return {
+    displayed: target.slice(0, nextEnd),
+    nextCarry: nextEnd >= target.length ? 0 : nextCarry,
+    done: nextEnd >= target.length,
+  };
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export function useStreamDrip(targetText: string, isActive: boolean): string {
+  const [displayed, setDisplayed] = useState(() => (!isActive || prefersReducedMotion() ? targetText : ''));
+  const displayedRef = useRef(displayed);
+  const targetRef = useRef(targetText);
+  const carryRef = useRef(0);
+  const rafRef = useRef<number | null>(null);
+  const lastTsRef = useRef<number>(0);
+
+  displayedRef.current = displayed;
+  targetRef.current = targetText;
+
+  useEffect(() => {
+    const reduced = prefersReducedMotion();
+    if (!isActive || reduced) {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      carryRef.current = 0;
+      if (displayedRef.current !== targetText) {
+        displayedRef.current = targetText;
+        setDisplayed(targetText);
+      }
+      return;
+    }
+
+    if (targetText.length < displayedRef.current.length || !targetText.startsWith(displayedRef.current)) {
+      carryRef.current = 0;
+      displayedRef.current = targetText;
+      setDisplayed(targetText);
+      return;
+    }
+
+    if (displayedRef.current.length >= targetText.length) {
+      return;
+    }
+
+    if (rafRef.current !== null) return;
+
+    lastTsRef.current = performance.now();
+    const tick = (now: number) => {
+      const dt = now - lastTsRef.current;
+      lastTsRef.current = now;
+      const res = advanceDripText(displayedRef.current, targetRef.current, dt, carryRef.current, {
+        isActive: true,
+        reducedMotion: prefersReducedMotion(),
+      });
+      carryRef.current = res.nextCarry;
+      if (res.displayed !== displayedRef.current) {
+        displayedRef.current = res.displayed;
+        setDisplayed(res.displayed);
+      }
+      if (!res.done && displayedRef.current.length < targetRef.current.length) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        rafRef.current = null;
+      }
+    };
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [targetText, isActive]);
+
+  return displayed;
+}

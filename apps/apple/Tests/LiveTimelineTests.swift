@@ -29,6 +29,7 @@ enum LiveTimelineTests {
         runLegacyFallbackTests()
         runDeduplicationAndStableIdTests()
         runCollapsedVisibilityTests()
+        runStreamDripPacerTests()
         if failed > 0 {
             fputs("LiveTimelineTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)
@@ -256,5 +257,51 @@ enum LiveTimelineTests {
             .thought(id: "t2", seq: 2, text: "Thought 2", isStreaming: true, createdAt: 1010)
         ]
         expectEqual(visibleLiveTimelineItems(from: processOnly, expanded: false).map(\.id), ["t2"], "collapsed mode with only process items keeps only latest tail item")
+    }
+
+    private static func runStreamDripPacerTests() {
+        let zero = StreamDripPacer.computeStep(backlog: 0, dtMs: 16.67)
+        expectEqual(zero.count, 0, "drip step is 0 when backlog is empty")
+
+        let normal = StreamDripPacer.computeStep(backlog: 20, dtMs: 50)
+        expect(normal.count >= 2 && normal.count <= 4, "normal drip advances at ~54 chars/s")
+
+        let med = StreamDripPacer.computeStep(backlog: 50, dtMs: 50)
+        expect(med.count > normal.count, "backlog > 28 accelerates drip cadence")
+
+        let burst = StreamDripPacer.computeStep(backlog: 140, dtMs: 50)
+        expect(burst.count > med.count, "backlog > 96 enters fast catch-up")
+
+        let inactive = StreamDripPacer.advance(
+            displayed: "Hel",
+            target: "Hello world",
+            dtMs: 16,
+            carry: 0,
+            isActive: false,
+            reduceMotion: false
+        )
+        expectEqual(inactive.displayed, "Hello world", "inactive stream flushes immediately")
+        expectEqual(inactive.done, true, "inactive stream marks done")
+
+        let reduced = StreamDripPacer.advance(
+            displayed: "",
+            target: "Reduce motion target",
+            dtMs: 16,
+            carry: 0,
+            isActive: true,
+            reduceMotion: true
+        )
+        expectEqual(reduced.displayed, "Reduce motion target", "reduceMotion flushes immediately")
+
+        let reset = StreamDripPacer.advance(
+            displayed: "Old segment text",
+            target: "New",
+            dtMs: 16,
+            carry: 0.4,
+            isActive: true,
+            reduceMotion: false
+        )
+        expectEqual(reset.displayed, "New", "non-prefix target snaps immediately")
+        expectEqual(reset.nextCarry, 0, "reset clears fractional carry")
     }
 }

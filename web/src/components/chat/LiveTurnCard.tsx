@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BotStatus, ResolvedLang } from '../../types';
 import {
   buildLinearTimeline,
@@ -9,6 +9,7 @@ import {
 import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml } from '../../lib/markdown';
 import { pebbleMoodFor } from '../../lib/pebbleAvatar';
+import { useStreamDrip } from '../../lib/streamDrip';
 import { formatClockTime, formatDurationMs } from '../../lib/theme';
 import { aggregateToolChips, formatToolSummary } from '../../lib/toolSummary';
 import { BotAvatar } from '../BotAvatar';
@@ -185,6 +186,12 @@ interface LiveProseItemProps {
 
 const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
   ({ seq, text, isActive, lang, shimmerLabel, htmlCache }) => {
+    const displayedText = useStreamDrip(text, isActive);
+    const bodyRef = useRef<HTMLDivElement | null>(null);
+    const shellRef = useRef<HTMLDivElement | null>(null);
+    const innerRef = useRef<HTMLDivElement | null>(null);
+    const prevLenRef = useRef(0);
+
     const html = useMemo(() => {
       const copyLabel = translate(lang, 'copy');
       const labels = {
@@ -199,17 +206,67 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
         htmlCache.set(key, rendered);
         return rendered;
       }
-      return renderMarkdownHtml(text, copyLabel, labels, { uncached: true });
-    }, [seq, text, isActive, lang, htmlCache]);
+      return renderMarkdownHtml(displayedText, copyLabel, labels, { uncached: true });
+    }, [seq, text, displayedText, isActive, lang, htmlCache]);
+
+    useLayoutEffect(() => {
+      const shell = shellRef.current;
+      const inner = innerRef.current;
+      if (!shell || !inner) return;
+      if (!isActive) {
+        shell.style.height = '';
+        prevLenRef.current = text.length;
+        return;
+      }
+      shell.style.height = `${inner.offsetHeight}px`;
+
+      const delta = displayedText.length - prevLenRef.current;
+      prevLenRef.current = displayedText.length;
+      if (delta <= 0 || !bodyRef.current) return;
+      if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        return;
+      }
+
+      // Wrap the newly appended trailing characters in the last text node with Scheme C (pebble-rise).
+      const walker = document.createTreeWalker(bodyRef.current, NodeFilter.SHOW_TEXT);
+      let lastTextNode: Text | null = null;
+      let cur = walker.nextNode();
+      while (cur) {
+        if (cur.nodeValue && cur.nodeValue.length > 0) {
+          lastTextNode = cur as Text;
+        }
+        cur = walker.nextNode();
+      }
+      if (!lastTextNode || !lastTextNode.parentNode) return;
+      const raw = lastTextNode.nodeValue || '';
+      const take = Math.min(raw.length, Math.max(1, Math.min(delta, 24)));
+      const head = raw.slice(0, raw.length - take);
+      const tail = raw.slice(raw.length - take);
+      const frag = document.createDocumentFragment();
+      if (head) frag.appendChild(document.createTextNode(head));
+      const span = document.createElement('span');
+      span.className = 'live-prose-tok';
+      span.textContent = tail;
+      frag.appendChild(span);
+      lastTextNode.parentNode.replaceChild(frag, lastTextNode);
+    }, [html, displayedText, isActive, text.length]);
 
     return (
-      <div className={`bubble live-tl-prose-bubble${isActive ? ' is-active' : ''}`}>
-        <div className="live-prose-body" dangerouslySetInnerHTML={{ __html: html }} />
-        {isActive && (
-          <div className="interim-foot">
-            <span className="shimmer-txt">{shimmerLabel}</span>
+      <div
+        className={`bubble live-tl-prose-bubble${isActive ? ' is-active' : ''}`}
+        data-live-prose-active={isActive ? 'true' : 'false'}
+        data-displayed-chars={isActive ? displayedText.length : text.length}
+      >
+        <div ref={shellRef} className={`live-prose-shell${isActive ? ' is-active' : ''}`}>
+          <div ref={innerRef} className="live-prose-inner">
+            <div ref={bodyRef} className="live-prose-body" dangerouslySetInnerHTML={{ __html: html }} />
+            {isActive && (
+              <div className="live-prose-foot" aria-label={shimmerLabel || undefined}>
+                <span className="live-prose-dot" aria-hidden="true" />
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
     );
   }

@@ -19,6 +19,114 @@ private struct InterimShimmerFooter: View {
     }
 }
 
+private struct LiveProseTailDot: View {
+    @Environment(\.palette) private var p
+    @Environment(\.hubWindowVisible) private var windowVisible
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        let active = windowVisible && !reduceMotion
+        Circle()
+            .fill(p.mute)
+            .frame(width: 6, height: 6)
+            .scaleEffect(active ? (pulse ? 1.08 : 0.84) : 1.0)
+            .opacity(active ? (pulse ? 0.92 : 0.32) : 0.72)
+            .animation(active ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true) : nil, value: pulse)
+            .task(id: active) { pulse = active }
+            .accessibilityHidden(true)
+    }
+}
+
+private struct LiveProseBubbleView: View {
+    @Environment(\.palette) private var p
+    @Environment(\.hubWindowVisible) private var windowVisible
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var text: String
+    var isStreaming: Bool
+    var inSidebar: Bool
+    var compact: Bool
+
+    @State private var displayedText: String
+    @State private var carry: Double = 0
+    @State private var riseOffset: CGFloat = 0
+    @State private var riseOpacity: Double = 1
+
+    init(text: String, isStreaming: Bool, inSidebar: Bool, compact: Bool) {
+        self.text = text
+        self.isStreaming = isStreaming
+        self.inSidebar = inSidebar
+        self.compact = compact
+        _displayedText = State(initialValue: isStreaming ? "" : text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            MarkdownText(text: displayedText, isStreaming: isStreaming)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(riseOpacity)
+                .offset(y: riseOffset)
+            if isStreaming {
+                LiveProseTailDot()
+                    .frame(height: 10, alignment: .leading)
+                    .accessibilityIdentifier("chat.liveTurn.prose.streamingDot")
+            }
+        }
+        .padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16))
+        .padding(.vertical, inSidebar ? 9 : 10)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: displayedText.count)
+        .task(id: "\(isStreaming)|\(reduceMotion)|\(windowVisible)|\(text.count)") {
+            if !isStreaming || reduceMotion || !windowVisible {
+                carry = 0
+                displayedText = text
+                riseOffset = 0
+                riseOpacity = 1
+                return
+            }
+            if text.count < displayedText.count || !text.hasPrefix(displayedText) {
+                carry = 0
+                displayedText = text
+                return
+            }
+            guard displayedText.count < text.count else { return }
+            var lastTick = Date()
+            while !Task.isCancelled && displayedText.count < text.count {
+                try? await Task.sleep(for: .milliseconds(16))
+                if Task.isCancelled { break }
+                let now = Date()
+                let dtMs = now.timeIntervalSince(lastTick) * 1000.0
+                lastTick = now
+                let prevCount = displayedText.count
+                let res = StreamDripPacer.advance(
+                    displayed: displayedText,
+                    target: text,
+                    dtMs: dtMs,
+                    carry: carry,
+                    isActive: isStreaming,
+                    reduceMotion: reduceMotion
+                )
+                carry = res.nextCarry
+                if res.displayed.count > prevCount {
+                    if prevCount == 0 {
+                        riseOffset = 2.5
+                        riseOpacity = 0.72
+                        displayedText = res.displayed
+                        withAnimation(.easeOut(duration: 0.17)) {
+                            riseOffset = 0
+                            riseOpacity = 1
+                        }
+                    } else {
+                        displayedText = res.displayed
+                    }
+                }
+                if res.done { break }
+            }
+        }
+    }
+}
+
 private struct ElapsedTimerLabel: View {
     @Environment(\.palette) private var p
     @Environment(\.hubWindowVisible) private var windowVisible
@@ -254,16 +362,7 @@ struct LiveTurnCardView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
         case let .prose(_, _, text, isStreaming, _):
-            VStack(alignment: .leading, spacing: 6) {
-                MarkdownText(text: text, isStreaming: isStreaming)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if isStreaming {
-                    InterimShimmerFooter(text: shimmerLabel)
-                }
-            }
-            .padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16))
-            .padding(.vertical, inSidebar ? 9 : 10)
-            .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            LiveProseBubbleView(text: text, isStreaming: isStreaming, inSidebar: inSidebar, compact: compact)
         }
     }
 

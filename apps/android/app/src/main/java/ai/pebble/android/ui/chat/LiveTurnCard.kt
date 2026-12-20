@@ -17,10 +17,14 @@ import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.pebbleMoodFor
 import ai.pebble.android.ui.theme.scaledIconDp
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -48,8 +52,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -60,7 +66,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlin.math.ceil
 import kotlinx.coroutines.delay
 
 @Composable
@@ -256,25 +264,126 @@ private fun ToolBurstRow(chips: List<String>, expanded: Boolean, compact: Boolea
     }
 }
 
+internal object StreamDripPacer {
+    fun stepCount(backlog: Int, dtMs: Long, baseCharsPerSec: Double = 54.0): Int {
+        if (backlog <= 0 || dtMs <= 0L) return 0
+        return when {
+            backlog > 96 -> maxOf(1, ceil(backlog * 0.25 * (dtMs / 16.67)).toInt())
+            backlog > 28 -> maxOf(1, ceil(maxOf(baseCharsPerSec * 1.5, 90.0) * (dtMs / 1000.0)).toInt())
+            else -> maxOf(1, (baseCharsPerSec * (dtMs / 1000.0)).toInt())
+        }
+    }
+
+    fun advance(
+        displayed: String,
+        target: String,
+        dtMs: Long,
+        reducedMotion: Boolean,
+        isStreaming: Boolean,
+    ): String {
+        if (!isStreaming || reducedMotion || target.length < displayed.length || !target.startsWith(displayed)) {
+            return target
+        }
+        if (displayed.length == target.length) return target
+        val step = stepCount(backlog = target.length - displayed.length, dtMs = dtMs)
+        if (step <= 0) return displayed
+        return target.take((displayed.length + step).coerceAtMost(target.length))
+    }
+}
+
 @Composable
 private fun ProseTimelineBubble(
     text: String,
+    isStreaming: Boolean,
     inSidebar: Boolean,
     compact: Boolean,
 ) {
     val p = LocalPalette.current
+    val reducedMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val riseOffsetPx = remember(density) { with(density) { 2.5.dp.toPx() } }
+    var displayedText by remember { mutableStateOf(if (isStreaming && !reducedMotion) "" else text) }
+    val riseProgress = remember { Animatable(if (reducedMotion || !isStreaming) 1f else 0f) }
+
+    LaunchedEffect(isStreaming, reducedMotion) {
+        if (reducedMotion || !isStreaming) {
+            riseProgress.snapTo(1f)
+        } else if (riseProgress.value < 1f) {
+            riseProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
+    LaunchedEffect(text, isStreaming, reducedMotion) {
+        if (!isStreaming || reducedMotion || text.length < displayedText.length || !text.startsWith(displayedText)) {
+            displayedText = text
+            return@LaunchedEffect
+        }
+        if (displayedText.length >= text.length) return@LaunchedEffect
+        var lastFrameNanos = withFrameNanos { it }
+        while (displayedText.length < text.length) {
+            val frameNanos = withFrameNanos { it }
+            val dtMs = ((frameNanos - lastFrameNanos) / 1_000_000L).coerceIn(1L, 100L)
+            lastFrameNanos = frameNanos
+            displayedText = StreamDripPacer.advance(
+                displayed = displayedText,
+                target = text,
+                dtMs = dtMs,
+                reducedMotion = reducedMotion,
+                isStreaming = isStreaming,
+            )
+        }
+    }
+
     val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp
     val vPad = if (inSidebar) 9.dp else 10.dp
     Surface(
         color = p.card,
         shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.testTag("chat.liveTurn.prose"),
+        modifier = Modifier
+            .animateContentSize(
+                animationSpec = if (reducedMotion) snap() else tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            )
+            .graphicsLayer {
+                if (reducedMotion) {
+                    translationY = 0f
+                    alpha = 1f
+                } else {
+                    translationY = (1f - riseProgress.value) * riseOffsetPx
+                    alpha = riseProgress.value
+                }
+            }
+            .testTag("chat.liveTurn.prose"),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MarkdownText(text = text, useCache = false)
+            MarkdownText(text = displayedText, useCache = false)
+            if (isStreaming && !reducedMotion) {
+                val dotTransition = rememberInfiniteTransition(label = "pebble_rise_dot")
+                val dotAlpha by dotTransition.animateFloat(
+                    initialValue = 0.32f,
+                    targetValue = 0.92f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1200),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "pebble_rise_dot_alpha",
+                )
+                Canvas(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .testTag("chat.liveTurn.prose.streamingDot"),
+                ) {
+                    drawCircle(
+                        color = p.mute.copy(alpha = dotAlpha),
+                        radius = size.minDimension / 2f,
+                    )
+                }
+            }
         }
     }
 }
@@ -400,6 +509,7 @@ internal fun LiveTurnCard(
                             } else {
                                 ProseTimelineBubble(
                                     text = item.text,
+                                    isStreaming = item.isActive,
                                     inSidebar = inSidebar,
                                     compact = compact,
                                 )
@@ -412,7 +522,9 @@ internal fun LiveTurnCard(
                 }
             }
 
-            if (visibleTimeline.isNotEmpty() || plan != null) {
+            val tailHasActiveProse = (visibleTimeline.lastOrNull() as? LiveTimelineItem.Segment)
+                ?.let { it.kind != "thought" && it.isActive } == true
+            if ((visibleTimeline.isNotEmpty() || plan != null) && !tailHasActiveProse) {
                 InterimShimmerFooter(
                     text = shimmerLabel,
                     color = p.mute,
