@@ -564,6 +564,14 @@ jobs:
         with:
           cache-read-only: false
 
+      - name: Cache Pebble Gradle build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.gradle/pebble-build-cache
+          key: gradle-build-cache-${{ runner.os }}-${{ hashFiles('bot-hub/apps/android/**/*.gradle*', 'bot-hub/apps/android/gradle.properties', 'bot-hub/apps/android/gradle/libs.versions.toml', 'bot-hub/apps/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-build-cache-${{ runner.os }}-
+
       - name: Configure Android release keystore
         env:
           EVENT_NAME: ${{ github.event_name }}

@@ -16,12 +16,18 @@ debug = "line-tables-only"
 incremental = true
 
 [profile.dev.package."*"]
-# Skip debuginfo on third-party crates during local dev/test builds.
+# Optimize third-party crates once while skipping debuginfo to speed up dev/test runtime
+# without slowing incremental edits to workspace crates.
 debug = 0
+opt-level = 2
 
 [profile.test]
 debug = "line-tables-only"
 incremental = true
+
+[profile.test.package."*"]
+debug = 0
+opt-level = 2
 
 [profile.release]
 # Parallel ThinLTO: codegen-units = 16 unlocks multi-core LLVM codegen & ThinLTO
