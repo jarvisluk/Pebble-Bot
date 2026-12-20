@@ -135,7 +135,13 @@ func installCommandForTargetOS(target, goos string) ([]string, error) {
 		if !ok {
 			return nil, errors.New("npm not found; please install Node.js first")
 		}
-		return []string{npmPath, "install", "-g", "@mariozechner/pi-coding-agent"}, nil
+		return []string{npmPath, "install", "-g", "@earendil-works/pi-coding-agent"}, nil
+	case "dsh":
+		npmPath, ok := findBinary("npm")
+		if !ok {
+			return nil, errors.New("npm not found; please install Node.js first")
+		}
+		return []string{npmPath, "install", "-g", "@deepseek-ai/dsh"}, nil
 	case "copilot":
 		npmPath, ok := findBinary("npm")
 		if !ok {

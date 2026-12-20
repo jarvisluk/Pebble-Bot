@@ -1520,7 +1520,7 @@ func TestACPPerHarnessConfigs(t *testing.T) {
 	if strings.Join(minimax.opts.Binaries, ",") != "mcode,minimax-code,minimax" {
 		t.Fatalf("minimax binaries = %v, want [mcode minimax-code minimax]", minimax.opts.Binaries)
 	}
-	if strings.Join(minimax.opts.DefaultModels, ",") != "MiniMax-M2.7,MiniMax-M2.5,MiniMax-M2.5-highspeed" {
+	if strings.Join(minimax.opts.DefaultModels, ",") != "MiniMax-M3,MiniMax-M2.7,MiniMax-M2.5,MiniMax-M2.5-highspeed" {
 		t.Fatalf("minimax models = %v", minimax.opts.DefaultModels)
 	}
 

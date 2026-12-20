@@ -23,23 +23,31 @@ func TestLookupModelPricingNormalizationAndPrefixes(t *testing.T) {
 		{raw: "claude-fable-5.2", wantOK: true, wantIn: 8, wantOut: 40, wantRead: 0.20},
 		{raw: "fable", wantOK: true, wantIn: 8, wantOut: 40, wantRead: 0.20},
 		{raw: "claude-mythos-5.1", wantOK: true, wantIn: 10, wantOut: 50, wantRead: 0.25},
+		{raw: "claude-fable-5", wantOK: true, wantIn: 10, wantOut: 50, wantRead: 1},
+		{raw: "claude-opus-4.1", wantOK: true, wantIn: 15, wantOut: 75, wantRead: 1.50},
 		{raw: "opus", wantOK: true, wantIn: 4, wantOut: 20, wantRead: 0.20},
 		{raw: "sonnet", wantOK: true, wantIn: 2, wantOut: 10, wantRead: 0.10},
 		{raw: "haiku", wantOK: true, wantIn: 0.10, wantOut: 0.50, wantRead: 0.01},
 		{raw: "gpt-6.3-astra", wantOK: true, wantIn: 8, wantOut: 40, wantRead: 0.40},
+		{raw: "gpt-6.1-terra", wantOK: true, wantIn: 1, wantOut: 5, wantRead: 0.05},
 		{raw: "gpt-5.4-pro", wantOK: true, wantIn: 30, wantOut: 180, wantRead: 0},
+		{raw: "gemini-titanium", wantOK: true, wantIn: 6, wantOut: 30, wantRead: 0.30},
 		{raw: "gemini-4-carbon", wantOK: true, wantIn: 4, wantOut: 20, wantRead: 0.20},
 		{raw: "gemini-pro-orchestrator-neon", wantOK: true, wantIn: 3, wantOut: 15, wantRead: 0.15},
 		{raw: "gemini-pro-orchestrator", wantOK: true, wantIn: 4, wantOut: 20, wantRead: 0.20},
+		{raw: "gemini-helium", wantOK: true, wantIn: 1.50, wantOut: 7.50, wantRead: 0.075},
 		{raw: "deepseek-v4-pro", wantOK: true, wantIn: 1.32, wantOut: 3.96, wantRead: 0.044},
 		{raw: "grok-4.7", wantOK: true, wantIn: 2, wantOut: 6, wantRead: 0.50},
 		{raw: "grok-4.20", wantOK: true, wantIn: 1.25, wantOut: 2.50, wantRead: 0.20},
+		{raw: "qwen4-max", wantOK: true, wantIn: 1.50, wantOut: 4.50, wantRead: 0.075},
 		{raw: "qwen3.8-max", wantOK: true, wantIn: 2, wantOut: 6, wantRead: 0.25},
 		{raw: "qwen3.5-plus", wantOK: true, wantIn: 0.40, wantOut: 1.60, wantRead: 0},
 		{raw: "qwen3-coder-flash", wantOK: true, wantIn: 0.15, wantOut: 0.47, wantRead: 0.016},
 		{raw: "qwen3.6-flash", wantOK: true, wantIn: 0.15, wantOut: 0.47, wantRead: 0.016},
 		{raw: "hunyuan-turbos", wantOK: true, wantIn: 0.11, wantOut: 0.28, wantRead: 0},
 		{raw: "hunyuan-t1", wantOK: true, wantIn: 0.14, wantOut: 0.56, wantRead: 0},
+		{raw: "minimax-m3", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
+		{raw: "minimax-m3.1-flash", wantOK: true, wantIn: 0.15, wantOut: 0.60, wantRead: 0},
 		{raw: "minimax-m2.5", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
 		{raw: "minimax-m2.5-highspeed", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
 		{raw: "minimax-m2.7", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
@@ -196,6 +204,18 @@ func TestEstimateUsageCostUSDLongContextTiers(t *testing.T) {
 	// 256001 * 1.20/M + 10k * 4.80/M = 0.3072012 + 0.048 = 0.3552012
 	if !almostEqualCost(qwenLong, 0.3552012) {
 		t.Fatalf("qwen3.7-plus at 256001 = %.9f, want 0.3552012", qwenLong)
+	}
+
+	// minimax-m3: > 512K switches from $0.30/$1.20/$0.06 to $0.60/$2.40/$0.12.
+	mmStd := EstimateUsageCostUSD("minimax-m3", Usage{InputTokens: 512_000, OutputTokens: 10_000})
+	// 512k * 0.30/M + 10k * 1.20/M = 0.1536 + 0.012 = 0.1656
+	if !almostEqualCost(mmStd, 0.1656) {
+		t.Fatalf("minimax-m3 at 512k = %.9f, want 0.1656", mmStd)
+	}
+	mmLong := EstimateUsageCostUSD("minimax-m3", Usage{InputTokens: 512_001, OutputTokens: 10_000})
+	// 512001 * 0.60/M + 10k * 2.40/M = 0.3072006 + 0.024 = 0.3312006
+	if !almostEqualCost(mmLong, 0.3312006) {
+		t.Fatalf("minimax-m3 at 512001 = %.9f, want 0.3312006", mmLong)
 	}
 }
 

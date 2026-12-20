@@ -32,11 +32,18 @@ func TestInstallAutoInstallGuardByOS(t *testing.T) {
 		}
 	}
 
-	npmTargets := []string{"codebuddy", "codex", "pi", "copilot", "qwen"}
+	npmTargets := []string{"codebuddy", "codex", "pi", "dsh", "copilot", "qwen"}
 	for _, target := range npmTargets {
 		winMeta := harnessInstallMetaForOS(target, "windows")
 		if !winMeta.CanAutoInstall {
 			t.Fatalf("expected npm target %q to keep CanAutoInstall=true on windows", target)
 		}
+	}
+
+	if piMeta := harnessInstallMetaForOS("pi", "darwin"); !strings.Contains(piMeta.Command, "@earendil-works/pi-coding-agent") {
+		t.Fatalf("expected pi install meta to use @earendil-works/pi-coding-agent, got %q", piMeta.Command)
+	}
+	if dshMeta := harnessInstallMetaForOS("dsh", "darwin"); !strings.Contains(dshMeta.Command, "@deepseek-ai/dsh") {
+		t.Fatalf("expected dsh install meta to use @deepseek-ai/dsh, got %q", dshMeta.Command)
 	}
 }

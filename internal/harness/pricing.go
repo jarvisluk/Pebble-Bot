@@ -38,6 +38,8 @@ var modelPricingTable = map[string]ModelPricing{
 	"claude-mythos-5.2": {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.20, CacheWritePerMTok: 10},
 	"claude-fable-5.1":  {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.50},
 	"claude-mythos-5.1": {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.50},
+	"claude-fable-5":    {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 1, CacheWritePerMTok: 12.50},
+	"claude-mythos-5":   {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 1, CacheWritePerMTok: 12.50},
 	"claude-opus-5.5":   {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20, CacheWritePerMTok: 5},
 	"opus":              {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20, CacheWritePerMTok: 5},
 	"claude-sonnet-5.5": {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50},
@@ -56,6 +58,8 @@ var modelPricingTable = map[string]ModelPricing{
 	"claude-opus-4.7":   {InputPerMTok: 5, OutputPerMTok: 25, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25},
 	"claude-opus-4.6":   {InputPerMTok: 5, OutputPerMTok: 25, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25},
 	"claude-opus-4.5":   {InputPerMTok: 5, OutputPerMTok: 25, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25},
+	"claude-opus-4.1":   {InputPerMTok: 15, OutputPerMTok: 75, CacheReadPerMTok: 1.50, CacheWritePerMTok: 18.75},
+	"claude-opus-4":     {InputPerMTok: 15, OutputPerMTok: 75, CacheReadPerMTok: 1.50, CacheWritePerMTok: 18.75},
 	"claude-sonnet-4.6": {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75},
 	"claude-sonnet-4.5": {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75},
 	"claude-sonnet-4":   {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75},
@@ -67,7 +71,7 @@ var modelPricingTable = map[string]ModelPricing{
 	"gpt-6.2-sol":   {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
 	"gpt-6.1-sol":   {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
 	"gpt-6-sol":     {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
-	"gpt-6.1-terra": {InputPerMTok: 1, OutputPerMTok: 5, CacheReadPerMTok: 0.10},
+	"gpt-6.1-terra": {InputPerMTok: 1, OutputPerMTok: 5, CacheReadPerMTok: 0.05},
 	"gpt-6-luna":    {InputPerMTok: 0.10, OutputPerMTok: 0.50, CacheReadPerMTok: 0.01},
 	"gpt-5.6-sol":   {InputPerMTok: 5, OutputPerMTok: 30, CacheReadPerMTok: 0.50},
 	"gpt-5.4":       {InputPerMTok: 2.50, OutputPerMTok: 15, CacheReadPerMTok: 0.25},
@@ -83,11 +87,13 @@ var modelPricingTable = map[string]ModelPricing{
 	"o3-mini":       {InputPerMTok: 1.10, OutputPerMTok: 4.40},
 
 	// Google Gemini
+	"gemini-titanium":              {InputPerMTok: 6, OutputPerMTok: 30, CacheReadPerMTok: 0.30},
 	"gemini-4-carbon":              {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
 	"gemini-4-argon":               {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
 	"gemini-4-neon":                {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.15},
 	"gemini-pro-orchestrator-neon": {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.15},
 	"gemini-pro-orchestrator":      {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
+	"gemini-helium":                {InputPerMTok: 1.50, OutputPerMTok: 7.50, CacheReadPerMTok: 0.075},
 	"gemini-4-hydrogen":            {InputPerMTok: 1.50, OutputPerMTok: 7.50, CacheReadPerMTok: 0.075},
 	"gemini-3.8-flash":      {InputPerMTok: 0.75, OutputPerMTok: 3.75, CacheReadPerMTok: 0.075},
 	"gemini-3.7-flash":      {InputPerMTok: 0.75, OutputPerMTok: 3.75, CacheReadPerMTok: 0.075},
@@ -140,6 +146,7 @@ var modelPricingTable = map[string]ModelPricing{
 	"grok-4":           {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.75},
 
 	// Alibaba Qwen
+	"qwen4-max":   {InputPerMTok: 1.50, OutputPerMTok: 4.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 1.875},
 	"qwen3.8-max": {InputPerMTok: 2, OutputPerMTok: 6, CacheReadPerMTok: 0.25},
 	"qwen3.7-max": {InputPerMTok: 2.50, OutputPerMTok: 7.50},
 	"qwen3.7-plus": {
@@ -165,6 +172,11 @@ var modelPricingTable = map[string]ModelPricing{
 	"hunyuan-t1":     {InputPerMTok: 0.14, OutputPerMTok: 0.56},
 
 	// MiniMax
+	"minimax-m3": {
+		InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06,
+		LongContextThreshold: 512_000, LongInputPerMTok: 0.60, LongOutputPerMTok: 2.40, LongCacheReadPerMTok: 0.12,
+	},
+	"minimax-m3.1-flash":     {InputPerMTok: 0.15, OutputPerMTok: 0.60},
 	"minimax-m2.7":           {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
 	"minimax-m2.5-highspeed": {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
 	"minimax-m2.5":           {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},

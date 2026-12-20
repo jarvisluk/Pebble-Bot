@@ -62,7 +62,7 @@ func TestBuiltinNewHarnesses(t *testing.T) {
 			id:         "minimax",
 			label:      "MiniMax Code",
 			rank:       14,
-			wantModels: []string{"MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.5-highspeed"},
+			wantModels: []string{"MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.5-highspeed"},
 			loginArgs:  []string{"login"},
 			authEnvKey: "MINIMAX_API_KEY",
 			authDir:    ".minimax",
