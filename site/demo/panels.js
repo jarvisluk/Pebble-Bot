@@ -27,7 +27,7 @@ export function renderSettingsMain(ctx) {
           </div>
         </div>
       </div>
-      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.7 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.7 · Preferences stay local on device.'}</div>
+      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.8 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.8 · Preferences stay local on device.'}</div>
     `;
   } else if (state.settingsTab === 'models') {
     body = `
