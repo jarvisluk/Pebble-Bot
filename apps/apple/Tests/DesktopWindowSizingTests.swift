@@ -134,6 +134,30 @@ enum DesktopWindowSizingTests {
         // 9. Empty host key normalizes to "local"
         expectEqual(DesktopWindowSizing.normalizeHostKey("   "), "local", "blank host key normalizes to local")
 
+        // 10. Titlebar-compensated frame/content sizing preserves 1:1 video area in windowed mode
+        let content1080 = CGSize(width: 1920, height: 1080)
+        let frameWithBar = DesktopWindowSizing.frameSize(forContentSize: content1080, titlebarHeight: 28)
+        expectEqual(frameWithBar, CGSize(width: 1920, height: 1108), "outer frame adds titlebar height")
+        expectEqual(
+            DesktopWindowSizing.contentSize(forFrameSize: frameWithBar, titlebarHeight: 28),
+            content1080,
+            "content size round-trips cleanly without shrinking video"
+        )
+        expectEqual(
+            DesktopWindowSizing.frameSize(forContentSize: content1080, titlebarHeight: -10),
+            content1080,
+            "negative titlebar height clamped to 0"
+        )
+        expectEqual(
+            DesktopWindowSizing.frameSize(forContentSize: content1080, titlebarHeight: .nan),
+            content1080,
+            "non-finite titlebar height clamped to 0"
+        )
+
+        // 11. Safe-area inset respected in windowed mode, ignored only in fullscreen
+        expectEqual(DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: false), false, "windowed mode respects titlebar safe area")
+        expectEqual(DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: true), true, "fullscreen mode fills edge-to-edge")
+
         if failed > 0 {
             fputs("DesktopWindowSizingTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

@@ -1518,6 +1518,20 @@ enum DesktopWindowSizing {
         originY = min(max(originY, visibleFrame.minY), max(visibleFrame.minY, visibleFrame.maxY - clampedH))
         return CGRect(x: originX, y: originY, width: clampedW, height: clampedH)
     }
+    /// Computes the outer frame size needed to display `contentSize` cleanly below a window's titlebar.
+    static func frameSize(forContentSize contentSize: CGSize, titlebarHeight: CGFloat) -> CGSize {
+        let inset = titlebarHeight.isFinite ? max(0, titlebarHeight) : 0
+        return CGSize(width: contentSize.width, height: contentSize.height + inset)
+    }
+    /// Computes the remote content size from an outer frame size by subtracting the titlebar height.
+    static func contentSize(forFrameSize frameSize: CGSize, titlebarHeight: CGFloat) -> CGSize {
+        let inset = titlebarHeight.isFinite ? max(0, titlebarHeight) : 0
+        return CGSize(width: frameSize.width, height: max(1, frameSize.height - inset))
+    }
+    /// Windowed mode must respect the titlebar safe area so the remote menu bar is never clipped or blurred.
+    static func shouldIgnoreSafeArea(isFullScreen: Bool) -> Bool {
+        isFullScreen
+    }
 }
 final class DesktopWindowSizeStore {
     private let defaults: UserDefaults
@@ -1613,6 +1627,7 @@ private final class MacDesktopWindowFitView: NSView {
             guard let self, let win = self.managedWindow else { return }
             self.isTransitioningFullScreen = false
             self.lastAppliedSignature = nil
+            self.applyWindowedChrome(to: win)
             self.applyResolvedSize(to: win, animate: true, force: true)
         })
         tokens.append(nc.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
@@ -1621,7 +1636,9 @@ private final class MacDesktopWindowFitView: NSView {
                   !self.isTransitioningFullScreen,
                   !win.styleMask.contains(.fullScreen) else { return }
             self.hasUserResizedInSession = true
-            Self.sizeStore.saveSize(win.frame.size, forHost: self.currentHostKey)
+            let titlebarHeight = max(0, win.frame.height - win.contentLayoutRect.height)
+            let contentSize = DesktopWindowSizing.contentSize(forFrameSize: win.frame.size, titlebarHeight: titlebarHeight)
+            Self.sizeStore.saveSize(contentSize, forHost: self.currentHostKey)
         })
     }
     private func removeObservers() {
@@ -1633,7 +1650,26 @@ private final class MacDesktopWindowFitView: NSView {
         guard let window = managedWindow, !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window, self.managedWindow === window, !self.didDetach else { return }
+            guard !self.isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
+            self.applyWindowedChrome(to: window)
             self.applyResolvedSize(to: window, animate: !force, force: force)
+        }
+    }
+    private func applyWindowedChrome(to window: NSWindow) {
+        guard !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
+        if window.toolbar?.isVisible == true {
+            window.toolbar?.isVisible = false
+        }
+        if window.titleVisibility != .hidden {
+            window.titleVisibility = .hidden
+        }
+        // Keep the macOS titlebar opaque and strictly above contentView in windowed mode
+        // so traffic lights never overlap or blur the remote desktop menu bar.
+        if window.titlebarAppearsTransparent {
+            window.titlebarAppearsTransparent = false
+        }
+        if window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.remove(.fullSizeContentView)
         }
     }
     private func applyResolvedSize(to window: NSWindow, animate: Bool, force: Bool) {
@@ -1647,10 +1683,17 @@ private final class MacDesktopWindowFitView: NSView {
         let screenVisible = window.screen?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let titlebarHeight = max(0, window.frame.height - window.contentLayoutRect.height)
+        let contentVisible = CGRect(
+            x: screenVisible.minX,
+            y: screenVisible.minY,
+            width: screenVisible.width,
+            height: max(240, screenVisible.height - titlebarHeight)
+        )
         let minSize = DesktopWindowSizing.aspectClampedMinSize(
             videoWidth: currentResolution.0,
             videoHeight: currentResolution.1,
-            visibleFrame: screenVisible
+            visibleFrame: contentVisible
         )
         window.contentMinSize = NSSize(width: minSize.width, height: minSize.height)
         if saved != nil || hasUserResizedInSession {
@@ -1663,15 +1706,16 @@ private final class MacDesktopWindowFitView: NSView {
         if hasUserResizedInSession && !force {
             return
         }
-        let targetSize = DesktopWindowSizing.resolveWindowSize(
+        let targetContentSize = DesktopWindowSizing.resolveWindowSize(
             savedSize: saved,
             videoWidth: currentResolution.0,
             videoHeight: currentResolution.1,
-            visibleFrame: screenVisible
+            visibleFrame: contentVisible
         )
+        let targetFrameSize = DesktopWindowSizing.frameSize(forContentSize: targetContentSize, titlebarHeight: titlebarHeight)
         let currentFrame = window.frame
         let newFrame = DesktopWindowSizing.centeredFrame(
-            size: targetSize,
+            size: targetFrameSize,
             around: CGPoint(x: currentFrame.midX, y: currentFrame.midY),
             visibleFrame: screenVisible
         )

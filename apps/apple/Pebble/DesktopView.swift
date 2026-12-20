@@ -125,9 +125,10 @@ struct DesktopView: View {
             }.ignoresSafeArea(.keyboard).allowsHitTesting(false)
             Group {
                 if standalone {
+                    let standaloneIgnoresSafeArea = DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: desktopFullscreen && windowFsCtrl.currentWindowFullscreen)
                     NavigationStack {
                         stageBody
-                            .frame(maxWidth: .infinity, maxHeight: .infinity).hubStageFullscreenEdges(desktopFullscreen).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).macSeamlessWindowToolbar().navigationTitle(standaloneGridMode ? hub.t("stageAllScreens") : "").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen).hubDesktopChromeHidden(desktopFullscreen)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity).hubStageFullscreenEdges(standaloneIgnoresSafeArea).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).navigationTitle(standaloneGridMode ? hub.t("stageAllScreens") : "").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen).hubDesktopChromeHidden(desktopFullscreen)
                             .toolbar { standaloneStageToolbar }.hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in applyFullscreen(.systemFullscreenChanged(isSystemFs)) }
                             .hubDesktopWindowFit(hostKey: target, videoWidth: remoteWindowVideoSize.width, videoHeight: remoteWindowVideoSize.height)
                             .onKeyPress(.escape) {
@@ -135,7 +136,7 @@ struct DesktopView: View {
                                 if fsState.mode == .display { applyFullscreen(.toggleDisplay) } else { closeView() }
                                 return .handled
                             }
-                    }.hubStageFullscreenEdges(desktopFullscreen)
+                    }.hubStageFullscreenEdges(standaloneIgnoresSafeArea)
                 } else if isWide {
                     if platformStageWideUsesElasticSplit {
                         NavigationStack {
