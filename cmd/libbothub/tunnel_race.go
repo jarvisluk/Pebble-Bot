@@ -337,7 +337,7 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 		underlayTimeout = time.Duration(ms) * time.Millisecond
 	}
 	probePath := normalizeRaceProbePath(spec.ProbePath)
-	probeTimeout := 800 * time.Millisecond
+	probeTimeout := 1500 * time.Millisecond
 	if spec.ProbeTimeoutMs > 0 {
 		ms := spec.ProbeTimeoutMs
 		if ms < 150 {
@@ -417,6 +417,27 @@ func normalizeRaceProbePath(raw string) string {
 	return p
 }
 
+func isTransientRaceProbeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "timeout awaiting response headers") ||
+		strings.Contains(msg, "connection reset by peer") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "use of closed network connection")
+}
+
 func sanitizeRaceProbeError(err error, probeTimeout time.Duration) error {
 	if err == nil {
 		return nil
@@ -430,35 +451,38 @@ func sanitizeRaceProbeError(err error, probeTimeout time.Duration) error {
 		strings.Contains(err.Error(), "timeout awaiting response headers") {
 		return fmt.Errorf("host health probe timed out after %s", probeTimeout.Round(time.Millisecond))
 	}
-	msg := strings.TrimSpace(strings.ReplaceAll(err.Error(), "http://pebble.race.local", ""))
+	msg := err.Error()
+	msg = strings.ReplaceAll(msg, `Get "http://pebble.race.local`, `Get "`)
+	msg = strings.ReplaceAll(msg, "http://pebble.race.local", "")
+	msg = strings.ReplaceAll(msg, "net/http: ", "")
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		msg = "connection failed"
+	}
 	return fmt.Errorf("host health probe failed: %s", msg)
 }
 
-func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string, probeTimeout time.Duration) error {
-	probePath = normalizeRaceProbePath(probePath)
-	if probePath == "" || out.dial == nil {
-		return nil
-	}
-	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+func probeRaceOutcomeOnce(ctx context.Context, out raceDialOutcome, probePath string, attemptTimeout time.Duration) error {
+	pctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
 	tr := &http.Transport{
 		DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
 			return out.dial(dctx)
 		},
 		DisableKeepAlives:     true,
-		ResponseHeaderTimeout: probeTimeout,
+		ResponseHeaderTimeout: attemptTimeout,
 	}
 	defer tr.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://pebble.race.local"+probePath, nil)
 	if err != nil {
-		return sanitizeRaceProbeError(err, probeTimeout)
+		return err
 	}
 	if tok := strings.TrimSpace(out.token); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
-		return sanitizeRaceProbeError(err, probeTimeout)
+		return err
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -469,6 +493,47 @@ func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string
 		return fmt.Errorf("race health probe status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string, probeTimeout time.Duration) error {
+	probePath = normalizeRaceProbePath(probePath)
+	if probePath == "" || out.dial == nil {
+		return nil
+	}
+	maxAttempts := 1
+	attemptTimeout := probeTimeout
+	if probeTimeout >= 300*time.Millisecond {
+		maxAttempts = 2
+		attemptTimeout = probeTimeout / 2
+	}
+	deadline := time.Now().Add(probeTimeout)
+	var lastErr error
+	for attempt := range maxAttempts {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		timeout := attemptTimeout
+		if attempt == maxAttempts-1 {
+			if rem := time.Until(deadline); rem > 0 {
+				timeout = rem
+			}
+		}
+		err := probeRaceOutcomeOnce(ctx, out, probePath, timeout)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if attempt+1 < maxAttempts && ctx.Err() == nil && isTransientRaceProbeError(err) {
+			if rem := time.Until(deadline); rem >= 50*time.Millisecond {
+				continue
+			}
+		}
+		break
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	return sanitizeRaceProbeError(lastErr, probeTimeout)
 }
 
 func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []raceOtherTarget, directTimeout, stagger, underlayTimeout time.Duration, probePath string, probeTimeout time.Duration, directOnly bool) raceDialOutcome {
