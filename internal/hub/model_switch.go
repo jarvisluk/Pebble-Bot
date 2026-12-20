@@ -400,7 +400,7 @@ func inferModelFamily(model string) string {
 		m = strings.TrimSpace(rest)
 	}
 	switch {
-	case m == "sonnet" || m == "opus" || m == "haiku" || strings.HasPrefix(m, "claude"):
+	case m == "sonnet" || m == "opus" || m == "haiku" || m == "fable" || m == "mythos" || strings.HasPrefix(m, "claude"):
 		return "claude"
 	case strings.HasPrefix(m, "gpt-"),
 		strings.HasPrefix(m, "gpt4"),

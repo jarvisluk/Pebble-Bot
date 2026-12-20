@@ -489,6 +489,8 @@ func TestUniversalCompactCheckpointSessionDeferAndPrivacy(t *testing.T) {
 	t.Parallel()
 	turnStarted := make(chan struct{})
 	releaseTurn := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(releaseTurn) }) }
 	th := &ucBlockingHarness{
 		cacheTestHarness: cacheTestHarness{kind: "claude"},
 		onRun: func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
@@ -502,6 +504,7 @@ func TestUniversalCompactCheckpointSessionDeferAndPrivacy(t *testing.T) {
 		{ID: "other", Name: "Other", Harness: "claude"},
 	}, nil)
 	defer h.Close()
+	defer closeRelease()
 
 	// Cross-bot private access must be denied.
 	_, err := h.CheckpointSession("other", "coder", CheckpointSessionInput{Topic: "x", Summary: "y"})
@@ -528,7 +531,7 @@ func TestUniversalCompactCheckpointSessionDeferAndPrivacy(t *testing.T) {
 	tbMust(t, err)
 	tbFailIf(t, !cpRes.Deferred || cpRes.Rotated || cpRes.Block.ID == "", "expected deferred=true rotated=false, got %+v", cpRes)
 
-	close(releaseTurn)
+	closeRelease()
 	select {
 	case runErr := <-doneCh:
 		tbMust(t, runErr)

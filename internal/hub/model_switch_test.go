@@ -797,6 +797,26 @@ func TestModelSwitchCrossFamilyAndCrossProviderAlwaysForceFresh(t *testing.T) {
 			wantFamChanged:  true,
 			wantForceFresh:  true,
 		},
+		{
+			name:        "bare_fable_alias_same_claude_family_small_ctx",
+			harness:     "claude",
+			prevProv:    "anthropic",
+			prevModel:   "fable",
+			nextModel:   "claude-sonnet-4-6",
+			ctxTokens:   5000,
+			wantChanged: true,
+		},
+		{
+			name:           "bare_mythos_alias_cross_family_to_gpt_forces_fresh",
+			harness:        "opencode",
+			prevProv:       "openrouter",
+			prevModel:      "openrouter/mythos",
+			nextModel:      "openrouter/gpt-5.4",
+			ctxTokens:      2000,
+			wantChanged:    true,
+			wantFamChanged: true,
+			wantForceFresh: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
