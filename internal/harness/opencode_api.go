@@ -183,11 +183,6 @@ func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig
 		localSkills = append(localSkills, scanSkillDirs(filepath.Join(bot.Workspace, ".opencode", "skills"))...)
 		localSkills = append(localSkills, scanSkillDirs(filepath.Join(bot.Workspace, ".claude", "skills"))...)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(home, ".config", "opencode", "commands"), "harness")...)
-		localSkills = append(localSkills, scanSkillDirs(filepath.Join(home, ".config", "opencode", "skills"))...)
-		localSkills = append(localSkills, scanSkillDirs(filepath.Join(home, ".claude", "skills"))...)
-	}
 	localSkills = append(localSkills, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(builtins, remoteCmds, remoteSkills, localCmds, localSkills), nil
 }
@@ -222,10 +217,6 @@ func (h *OpenCodeHarness) ListAgents(ctx context.Context, bot config.BotConfig) 
 	if bot.Workspace != "" {
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".opencode", "agents"))...)
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".claude", "agents"))...)
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		local = append(local, scanAgentsDir(filepath.Join(home, ".config", "opencode", "agents"))...)
-		local = append(local, scanAgentsDir(filepath.Join(home, ".claude", "agents"))...)
 	}
 	return mergeAgents(remote, local), nil
 }

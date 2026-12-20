@@ -184,11 +184,9 @@ func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".agents", "workflows"), "workflow")...)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		local = append(local, scanSkillDirs(filepath.Join(home, ".gemini", "config", "skills"))...)
 		local = append(local, scanSkillDirs(filepath.Join(home, ".gemini", "antigravity", "builtin", "skills"))...)
 	}
 	if stateDir := effectiveHarnessStateDir(h.stateDir, "agy"); stateDir != "" {
-		local = append(local, scanSkillDirs(filepath.Join(stateDir, "config", "skills"))...)
 		local = append(local, scanSkillDirs(filepath.Join(stateDir, agyAppDataDir, "builtin", "skills"))...)
 	}
 	local = append(local, scanSharedSkills(bot.Workspace)...)
@@ -197,12 +195,6 @@ func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 func (h *AgyHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	var local []AgentInfo
 	zzIf(bot.Workspace != "", func() { local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".agents", "agents"))...) })
-	if home, err := os.UserHomeDir(); err == nil {
-		local = append(local, scanAgentsDir(filepath.Join(home, ".gemini", "config", "agents"))...)
-	}
-	if stateDir := effectiveHarnessStateDir(h.stateDir, "agy"); stateDir != "" {
-		local = append(local, scanAgentsDir(filepath.Join(stateDir, "config", "agents"))...)
-	}
 	return mergeAgents(local), nil
 }
 func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {

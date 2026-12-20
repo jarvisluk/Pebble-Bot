@@ -946,9 +946,6 @@ func scanSharedSkills(workspace string) []SlashCommand {
 	if workspace != "" {
 		out = append(out, scanSkillDirs(filepath.Join(workspace, ".agents", "skills"))...)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		out = append(out, scanSkillDirs(filepath.Join(home, ".agents", "skills"))...)
-	}
 	return out
 }
 func parseTOMLTopFields(content string) (name, desc string) {

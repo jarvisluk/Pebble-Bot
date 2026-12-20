@@ -144,11 +144,11 @@ done
 		}
 	}
 	tbFailIf(t, len(launchLines) != 4 || len(rpcLines) != 4, "expected 4 launches and 4 session RPCs, got %d/%d:\n%s", len(launchLines), len(rpcLines), rawLog)
-	if !strings.Contains(launchLines[0], "GDIR="+stateDir+"|") || !strings.Contains(launchLines[0], "--app-data-dir pebble-acp") || !strings.Contains(launchLines[0], "GEMINI=yes|HOOKS=no|PLUGINS=no|TOK=yes") || !strings.Contains(launchLines[0], `MCP={"mcpServers":{}}`) || strings.Contains(launchLines[0], "heavy") {
+	if !strings.Contains(launchLines[0], "GDIR="+stateDir+"|") || !strings.Contains(launchLines[0], "--app-data-dir pebble-acp") || !strings.Contains(launchLines[0], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || !strings.Contains(launchLines[0], `MCP={"mcpServers":{}}`) || strings.Contains(launchLines[0], "heavy") {
 		t.Fatalf("unexpected normal agy launch:\n%s", launchLines[0])
 	}
-	if !strings.Contains(rpcLines[0], `"name":"host-mcp"`) {
-		t.Fatalf("expected normal agy ACP session/new to pass host-mcp synchronously, got:\n%s", rpcLines[0])
+	if strings.Contains(rpcLines[0], `"name":"host-mcp"`) {
+		t.Fatalf("expected normal agy ACP session/new to exclude host-mcp under strict default isolation, got:\n%s", rpcLines[0])
 	}
 	var strictDir string
 	for _, part := range strings.Split(launchLines[1], "|") {
@@ -233,9 +233,9 @@ done
 	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	tbFailIf(t, len(lines) < 3, "expected at least 3 codex launches, got %d:\n%s", len(lines), raw)
-	if !strings.Contains(lines[0], "HOME="+stateDir+"|") || !strings.Contains(lines[0], "TOK=pbl_s_codex_secret|") || !strings.Contains(lines[0], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=yes|") || !strings.Contains(lines[0], "mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") || strings.Contains(lines[0], "ARGS=app-server --stdio -c mcp_servers.pebble.command=\"/usr/local/bin/pebble\" -c mcp_servers.pebble.args=[\"mcp\", \"--bot-id\", \"cx-1\"] -c mcp_servers.pebble.tool_timeout_sec=3600 -c mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") == false || strings.Contains(strings.Split(lines[0], "|TOK=")[0], "pbl_s_codex_secret") ||
+	if !strings.Contains(lines[0], "HOME="+stateDir+"|") || !strings.Contains(lines[0], "TOK=pbl_s_codex_secret|") || !strings.Contains(lines[0], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=no|") || !strings.Contains(lines[0], "mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") || strings.Contains(lines[0], "ARGS=app-server --stdio -c mcp_servers.pebble.command=\"/usr/local/bin/pebble\" -c mcp_servers.pebble.args=[\"mcp\", \"--bot-id\", \"cx-1\"] -c mcp_servers.pebble.tool_timeout_sec=3600 -c mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") == false || strings.Contains(strings.Split(lines[0], "|TOK=")[0], "pbl_s_codex_secret") ||
 		!strings.Contains(lines[0], "[model_providers.custom]") ||
-		!strings.Contains(lines[0], "[mcp_servers.user_tool]") ||
+		strings.Contains(lines[0], "[mcp_servers.user_tool]") ||
 		strings.Contains(lines[0], "[hooks]") ||
 		strings.Contains(lines[0], "[tui]") {
 		t.Fatalf("unexpected normal codex launch:\n%s", lines[0])
@@ -280,8 +280,8 @@ done
 	for i, ln := range lines {
 		tbFailIf(t, !strings.Contains(ln, `--settings {"disableAllHooks":true}`), "run %d missing --settings disableAllHooks:\n%s", i+1, ln)
 	}
-	if strings.Contains(lines[0], "--strict-mcp-config") {
-		t.Fatalf("normal run must keep host MCPs unless strict:\n%s", lines[0])
+	if !strings.Contains(lines[0], "--strict-mcp-config") || !strings.Contains(lines[0], "--setting-sources project,local") {
+		t.Fatalf("normal run must enforce --strict-mcp-config and --setting-sources project,local:\n%s", lines[0])
 	}
 	if !strings.Contains(lines[1], "--strict-mcp-config") {
 		t.Fatalf("computer_use run must enforce --strict-mcp-config:\n%s", lines[1])
@@ -350,7 +350,7 @@ done
 	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	tbFailIf(t, len(lines) != 2, "expected 2 qoder launches, got %d:\n%s", len(lines), raw)
-	if !strings.Contains(lines[0], "CDIR="+stateDir+"|AUTH=yes|MODELS=yes|AGENTS=yes|PLUGINS=no|") || !strings.Contains(lines[0], "magpie") || strings.Contains(lines[0], "hooks") {
+	if !strings.Contains(lines[0], "CDIR="+stateDir+"|AUTH=yes|MODELS=yes|AGENTS=no|PLUGINS=no|") || strings.Contains(lines[0], "magpie") || strings.Contains(lines[0], "hooks") {
 		t.Fatalf("unexpected normal qoder launch:\n%s", lines[0])
 	}
 	var strictDir string
@@ -418,6 +418,9 @@ done
 	tbFailIf(t, len(lines) != 2, "expected 2 pi launches, got %d:\n%s", len(lines), raw)
 	if wantSessDir := filepath.Join(stateDir, "sessions"); !strings.Contains(lines[0], "--session-dir "+wantSessDir) {
 		t.Fatalf("normal pi turn missing isolated --session-dir %s:\n%s", wantSessDir, lines[0])
+	}
+	if !strings.Contains(lines[0], "AUTH=yes|EXT=no|AGENTS=no|") || strings.Contains(lines[0], "host-pi") {
+		t.Fatalf("normal pi turn must stay strictly isolated from host ~/.pi/agent:\n%s", lines[0])
 	}
 	var strictDir string
 	for _, part := range strings.Split(lines[1], "|") {
@@ -564,15 +567,9 @@ func TestAgyIsolationStripsPebbleFromHostMCPConfig(t *testing.T) {
 	isoRaw := strings.TrimSpace(string(tbVal(os.ReadFile(isoMCP))(t)))
 	tbFailIf(t, isoRaw != `{"mcpServers":{}}`, "expected empty isolated mcp_config.json to prevent async loading race, got: %s", isoRaw)
 
-	// Host MCP servers are loaded deterministically sorted for ACP mcpServers (excluding pebble/bot-hub/disabled).
+	// Host MCP servers must never be injected into ACP mcpServers under strict default isolation.
 	extra := loadAgyHostACPServers(opts)
-	tbFailIf(t, len(extra) != 2, "expected 2 host ACP MCP servers (magpie, zeta), got %d: %#v", len(extra), extra)
-	m0, _ := extra[0].(map[string]any)
-	m1, _ := extra[1].(map[string]any)
-	tbFailIf(t, m0["name"] != "magpie" || m0["type"] != "http" || m0["url"] != "http://127.0.0.1:3425/mcp/magpie", "unexpected first host ACP server: %#v", m0)
-	tbFailIf(t, m1["name"] != "zeta" || m1["command"] != "echo", "unexpected second host ACP server: %#v", m1)
-
-	// Strict / text-only runs must never load host ACP MCP servers.
+	tbFailIf(t, len(extra) != 0, "expected 0 host ACP MCP servers under strict default isolation, got %d: %#v", len(extra), extra)
 	tbFailIf(t, len(loadAgyHostACPServers(RunOptions{Bot: opts.Bot, Ephemeral: true})) != 0, "ephemeral run must not load host ACP servers")
 	tbFailIf(t, len(loadAgyHostACPServers(RunOptions{Bot: opts.Bot, TextOnly: true})) != 0, "text-only run must not load host ACP servers")
 
@@ -611,8 +608,8 @@ func TestQoderCNConfigDirIsolation(t *testing.T) {
 	defer hCN.cleanup()
 	cnCred := string(tbVal(os.ReadFile(filepath.Join(hCN.dir, ".auth", "cred.json")))(t))
 	tbFailIf(t, !strings.Contains(cnCred, `"cn"`), "expected qoderclicn to link ~/.qoder-cn auth, got %s", cnCred)
-	cnSet := string(tbVal(os.ReadFile(filepath.Join(hCN.dir, "settings.json")))(t))
-	tbFailIf(t, !strings.Contains(cnSet, "cn-mcp") || strings.Contains(cnSet, "intl-mcp"), "unexpected qoderclicn settings.json: %s", cnSet)
+	cnSet := strings.TrimSpace(string(tbVal(os.ReadFile(filepath.Join(hCN.dir, "settings.json")))(t)))
+	tbFailIf(t, cnSet != "{}", "expected empty qoderclicn settings.json under strict default isolation, got: %s", cnSet)
 
 	// QODERCN_CONFIG_DIR overrides qodercn / qoderclicn in non-strict mode, but not international qodercli.
 	customCN := filepath.Join(tmp, "custom-cn")

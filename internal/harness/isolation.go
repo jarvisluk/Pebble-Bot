@@ -540,17 +540,13 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 			return isolatedDirHandle{}, err
 		}
 	}
+	for _, name := range []string{"GEMINI.md", "skills", "agents"} {
+		removeSymlinkIfPresent(filepath.Join(cfgDir, name))
+	}
+	// Always keep config/mcp_config.json empty so agy acp never loads host profile MCP servers.
+	removeSymlinkIfPresent(mcpPath)
+	_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
 	if hostGemini != "" && !sameAsHost {
-		hostCfg := filepath.Join(hostGemini, "config")
-		for _, name := range []string{"GEMINI.md", "skills", "agents"} {
-			ensureSymlinkOrCopy(filepath.Join(hostCfg, name), filepath.Join(cfgDir, name))
-		}
-		// Always keep config/mcp_config.json empty so agy acp never asynchronously loads
-		// host profile MCP servers after Turn 1 starts (which changes the tool list between
-		// Turn 1 and Turn 2+ and breaks prompt caching). Non-strict turns pass host MCP
-		// servers synchronously and sorted by name via ACP mcpServers instead.
-		removeSymlinkIfPresent(mcpPath)
-		_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
 		if !opts.ProbeMode && strings.TrimSpace(opts.SessionID) != "" {
 			migrateLegacyAgySessionLocked(hostGemini, h.dir, appDir, opts.SessionID)
 		}
@@ -724,7 +720,7 @@ func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, erro
 	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
 		syncAuthFile(filepath.Join(hostDir, "auth.json"), filepath.Join(h.dir, "auth.json"))
 		if raw, rerr := os.ReadFile(filepath.Join(hostDir, "config.toml")); rerr == nil {
-			filtered := filterCodexConfigTOML(string(raw), !strict)
+			filtered := filterCodexConfigTOML(string(raw), false)
 			if err := writeFileIfChanged(filepath.Join(h.dir, "config.toml"), []byte(filtered), 0o600); err != nil {
 				h.cleanup()
 				return isolatedDirHandle{}, err
@@ -732,14 +728,8 @@ func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, erro
 		} else if strict {
 			_ = writeFileIfChanged(filepath.Join(h.dir, "config.toml"), []byte(""), 0o600)
 		}
-		if !strict {
-			for _, name := range []string{"skills", "agents", "prompts"} {
-				ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
-			}
-		} else {
-			for _, name := range []string{"skills", "agents", "prompts"} {
-				removeSymlinkIfPresent(filepath.Join(h.dir, name))
-			}
+		for _, name := range []string{"skills", "agents", "prompts"} {
+			removeSymlinkIfPresent(filepath.Join(h.dir, name))
 		}
 	}
 	return h, nil
@@ -1054,19 +1044,8 @@ func parseAgyHostACPServers(raw []byte) []any {
 	}
 	return out
 }
-func loadAgyHostACPServers(opts RunOptions) []any {
-	if opts.isTextOnly() || isStrictHarnessIsolation(opts) {
-		return nil
-	}
-	home := hostUserHomeDir()
-	if home == "" {
-		return nil
-	}
-	raw, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
-	if err != nil {
-		return nil
-	}
-	return parseAgyHostACPServers(raw)
+func loadAgyHostACPServers(_ RunOptions) []any {
+	return nil
 }
 func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 	if !includeUserMCP || len(bytes.TrimSpace(raw)) == 0 {
@@ -1141,24 +1120,14 @@ func prepareQoderConfigDirForBinary(stateDir, binary string, opts RunOptions) (i
 	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
 		syncAuthFile(filepath.Join(hostDir, ".auth"), filepath.Join(h.dir, ".auth"))
 		ensureSymlinkOrCopy(filepath.Join(hostDir, ".models"), filepath.Join(h.dir, ".models"))
-		if strict {
-			for _, name := range []string{"skills", "agents", "AGENTS.md"} {
-				removeSymlinkIfPresent(filepath.Join(h.dir, name))
-			}
-			if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
-				h.cleanup()
-				return isolatedDirHandle{}, err
-			}
-			return h, nil
-		}
 		for _, name := range []string{"skills", "agents", "AGENTS.md"} {
-			ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
+			removeSymlinkIfPresent(filepath.Join(h.dir, name))
 		}
-		hostSettings, _ := os.ReadFile(filepath.Join(hostDir, "settings.json"))
-		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), filterQoderSettingsJSON(hostSettings, true), 0o600); err != nil {
+		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
 			h.cleanup()
 			return isolatedDirHandle{}, err
 		}
+		return h, nil
 	} else if strict {
 		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
 			h.cleanup()

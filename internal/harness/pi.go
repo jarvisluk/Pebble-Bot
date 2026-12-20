@@ -281,10 +281,6 @@ func (h *PiHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sla
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".pi", "prompts"), "harness")...)
 		local = append(local, scanSkillDirs(filepath.Join(bot.Workspace, ".pi", "skills"))...)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		local = append(local, scanMarkdownCommands(filepath.Join(home, ".pi", "agent", "prompts"), "harness")...)
-		local = append(local, scanSkillDirs(filepath.Join(home, ".pi", "agent", "skills"))...)
-	}
 	local = append(local, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(cached, builtins, local), nil
 }
@@ -292,9 +288,6 @@ func (h *PiHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]Agent
 	var local []AgentInfo
 	if bot.Workspace != "" {
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".pi", "agents"))...)
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		local = append(local, scanAgentsDir(filepath.Join(home, ".pi", "agent", "agents"))...)
 	}
 	return mergeAgents(local), nil
 }
@@ -775,11 +768,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 	}
 	var isoAgentDir, isoSessionDir, tempDir string
-	if !avoidMutation {
-		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
-			return nil, err
-		}
-	} else if strict || (!textOnly && len(opts.MCPCommand) > 0) {
+	if strict || !textOnly {
 		var removeIsoDir bool
 		var err error
 		if isoAgentDir, isoSessionDir, removeIsoDir, err = buildIsolatedPiAgentDir(opts, ephemeral, strict, h.stateDir); err != nil {
@@ -787,6 +776,10 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 		if removeIsoDir {
 			tempDir = isoAgentDir
+		}
+	} else if !avoidMutation {
+		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
+			return nil, err
 		}
 	}
 	if !ephemeral && !opts.ProbeMode && isoSessionDir == "" && lookupConfigDirOverride([]string{"PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"}, opts) == "" {
@@ -1003,31 +996,8 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 	}
 	if baseAgentDir != "" {
 		isolationMu.Lock()
-		if strict {
-			syncAuthFile(filepath.Join(baseAgentDir, "auth.json"), filepath.Join(tmpDir, "auth.json"))
-			ensureSymlinkOrCopy(filepath.Join(baseAgentDir, "models.json"), filepath.Join(tmpDir, "models.json"))
-		} else if entries, rerr := os.ReadDir(baseAgentDir); rerr == nil {
-			for _, ent := range entries {
-				name := ent.Name()
-				if name == "mcp.json" || strings.HasSuffix(strings.ToLower(name), authHostFPSidecarSuffix) {
-					continue
-				}
-				src, dst := filepath.Join(baseAgentDir, name), filepath.Join(tmpDir, name)
-				if low := strings.ToLower(name); !ent.IsDir() && (strings.Contains(low, "auth") || strings.Contains(low, "cred") || strings.Contains(low, "token")) {
-					syncAuthFile(src, dst)
-					continue
-				}
-				if existingTarget, lerr := os.Readlink(dst); lerr == nil && existingTarget == src {
-					if name == "sessions" {
-						hasSessionsLink = true
-					}
-					continue
-				}
-				if serr := os.Symlink(src, dst); serr == nil && name == "sessions" {
-					hasSessionsLink = true
-				}
-			}
-		}
+		syncAuthFile(filepath.Join(baseAgentDir, "auth.json"), filepath.Join(tmpDir, "auth.json"))
+		ensureSymlinkOrCopy(filepath.Join(baseAgentDir, "models.json"), filepath.Join(tmpDir, "models.json"))
 		isolationMu.Unlock()
 	}
 	if !ephemeral && !opts.ProbeMode && !hasSessionsLink {
@@ -1076,9 +1046,6 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 			}
 		}
 	}; !strict && role != "computer_use" {
-		if baseAgentDir != "" {
-			mergeMCPFile(filepath.Join(baseAgentDir, "mcp.json"))
-		}
 		if isExternalWorkspace(opts) {
 			mergeMCPFile(filepath.Join(opts.ConfigWorkspace, ".pi", "mcp.json"))
 		}

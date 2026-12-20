@@ -23,9 +23,12 @@ func TestScanSkillDirsFollowsSymlinksAndSharedSkills(t *testing.T) {
 	ws, realSkill := t.TempDir(), filepath.Join(t.TempDir(), "my-skill")
 	tbMust(t, os.MkdirAll(realSkill, 0o755))
 	tbMust(t, os.WriteFile(filepath.Join(realSkill, "SKILL.md"), []byte("---\nname: linked-skill\ndescription: 软链技能\n---\n"), 0o644))
-	sharedDir := filepath.Join(home, ".agents", "skills")
+	sharedDir := filepath.Join(ws, ".agents", "skills")
 	tbMust(t, os.MkdirAll(sharedDir, 0o755))
 	tbMust(t, os.Symlink(realSkill, filepath.Join(sharedDir, "my-skill")))
+	hostSharedDir := filepath.Join(home, ".agents", "skills", "global-only")
+	tbMust(t, os.MkdirAll(hostSharedDir, 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(hostSharedDir, "SKILL.md"), []byte("---\nname: global-only\ndescription: host\n---\n"), 0o644))
 	got := scanSharedSkills(ws)
 	tbFailIf(t, len(got) != 1 || got[0].Name != "linked-skill" || got[0].Source != "skill" || got[0].Description != "软链技能", "unexpected shared symlinked skills: %+v", got)
 }

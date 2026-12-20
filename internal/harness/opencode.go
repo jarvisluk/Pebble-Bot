@@ -222,6 +222,15 @@ func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	if _, ok := merged["OPENCODE_DISABLE_CHANNEL_DB"]; !ok && strings.TrimSpace(os.Getenv("OPENCODE_DISABLE_CHANNEL_DB")) == "" {
 		merged["OPENCODE_DISABLE_CHANNEL_DB"] = "1"
 	}
+	if _, ok := merged["XDG_CONFIG_HOME"]; !ok {
+		xdgDir := filepath.Join(filepath.Dir(h.effectiveDBPath()), "harnesses", "opencode", "xdg-config")
+		if err := os.MkdirAll(filepath.Join(xdgDir, "opencode"), 0o700); err == nil {
+			if home := hostUserHomeDir(); home != "" {
+				syncAuthFile(filepath.Join(home, ".config", "opencode", "auth.json"), filepath.Join(xdgDir, "opencode", "auth.json"))
+			}
+			merged["XDG_CONFIG_HOME"] = xdgDir
+		}
+	}
 	base := augmentedEnv(nil)
 	filtered := make([]string, 0, len(base)+len(merged))
 	for _, kv := range base {

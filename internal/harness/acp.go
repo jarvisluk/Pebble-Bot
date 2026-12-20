@@ -138,10 +138,6 @@ func (h *ACPHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 			local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, dir, "commands"), "harness")...)
 			local = append(local, scanSkillDirs(filepath.Join(bot.Workspace, dir, "skills"))...)
 		}
-		if home, err := os.UserHomeDir(); err == nil {
-			local = append(local, scanMarkdownCommands(filepath.Join(home, dir, "commands"), "harness")...)
-			local = append(local, scanSkillDirs(filepath.Join(home, dir, "skills"))...)
-		}
 	}
 	local = append(local, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(cached, builtins, local), nil
@@ -151,9 +147,6 @@ func (h *ACPHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]Agen
 	if dir := strings.TrimSpace(h.opts.ConfigDir); dir != "" {
 		if bot.Workspace != "" {
 			local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, dir, "agents"))...)
-		}
-		if home, err := os.UserHomeDir(); err == nil {
-			local = append(local, scanAgentsDir(filepath.Join(home, dir, "agents"))...)
 		}
 	}
 	return mergeAgents(local), nil

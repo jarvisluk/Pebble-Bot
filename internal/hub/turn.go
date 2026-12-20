@@ -691,11 +691,55 @@ func formatSeedMessageLine(m state.ChatMessage) string {
 	if len(m.Tools) > 0 {
 		toolsSuffix = " [tools: " + strings.Join(m.Tools, ", ") + "]"
 	}
-	text := truncateRunes(strings.TrimSpace(m.Text), seedMessageMaxRunes)
+	text := collapseLargeFencedBlocksForSeed(strings.TrimSpace(m.Text), seedFencedBlockMaxRunes)
+	text = truncateRunes(text, seedMessageMaxRunes)
 	if ts != "" {
 		return fmt.Sprintf("- [%s] %s%s: %s", ts, speaker, toolsSuffix, text)
 	}
 	return fmt.Sprintf("- %s%s: %s", speaker, toolsSuffix, text)
+}
+
+const seedFencedBlockMaxRunes = 320
+
+func collapseLargeFencedBlocksForSeed(s string, maxBlockRunes int) string {
+	if maxBlockRunes <= 0 || !strings.Contains(s, "```") {
+		return s
+	}
+	var out strings.Builder
+	rest := s
+	for {
+		start := strings.Index(rest, "```")
+		if start < 0 {
+			out.WriteString(rest)
+			break
+		}
+		out.WriteString(rest[:start])
+		afterStart := rest[start+3:]
+		nl := strings.IndexByte(afterStart, '\n')
+		if nl < 0 {
+			out.WriteString(rest[start:])
+			break
+		}
+		lang := strings.TrimSpace(afterStart[:nl])
+		body := afterStart[nl+1:]
+		end := strings.Index(body, "```")
+		if end < 0 {
+			out.WriteString(rest[start:])
+			break
+		}
+		blockContent := body[:end]
+		if n := utf8.RuneCountInString(blockContent); n > maxBlockRunes {
+			if lang != "" {
+				fmt.Fprintf(&out, "```%s\n[omitted %d chars of output]\n```", lang, n)
+			} else {
+				fmt.Fprintf(&out, "```\n[omitted %d chars of output]\n```", n)
+			}
+		} else {
+			out.WriteString(rest[start : start+3+nl+1+end+3])
+		}
+		rest = body[end+3:]
+	}
+	return out.String()
 }
 func formatRecentSeedMessages(msgs []state.ChatMessage, maxChars int) string {
 	block, _ := formatRecentSeedMessagesWithCount(msgs, maxChars)
@@ -2261,45 +2305,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			}
 		}
-		var coldResetRotRec state.ContextRotationRecord
-		var coldResetDividerID string
-		if attempt == 0 && !isSlashCmd && !isSynthCompact && h.store != nil && sess.TurnCount >= 1 && rotatedPrevSessionID == "" && (crossHostSuperseded || modelSwitch.ForceFreshRuntime || isModelSwitchHandoff) {
-			if preClearContextTokens >= coldResetRotationRecordMinTokens {
-				coldResetReason := "model_switched"
-				if crossHostSuperseded {
-					coldResetReason = "cross_host_superseded"
-				}
-				coldResetTarget := modelSwitch.NextTarget
-				if coldResetTarget.Harness == "" {
-					coldResetTarget = cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
-				}
-				coldResetRotRec = state.ContextRotationRecord{
-					ID:                state.NewContextRotationID(),
-					BotID:             bot.ID,
-					OldSessionID:      sess.ID,
-					NewSessionID:      sess.ID,
-					Harness:           coldResetTarget.Harness,
-					Provider:          coldResetTarget.Provider,
-					Model:             coldResetTarget.Model,
-					Reason:            coldResetReason,
-					PrevContextTokens: preClearContextTokens,
-					CreatedAt:         turnStart.UTC().Format(time.RFC3339Nano),
-				}
-				rotCopy := coldResetRotRec
-				dividerMsg := h.appendMessage(state.ChatMessage{
-					BotID:     bot.ID,
-					SessionID: sess.ID,
-					Turn:      sess.TurnCount,
-					Role:      "context_rotation",
-					From:      "system",
-					Text:      "",
-					Rotation:  &rotCopy,
-				})
-				coldResetDividerID = dividerMsg.ID
-				coldResetRotRec.DividerMsgUID = dividerMsg.ID
-				_, _ = h.store.InsertContextRotation(coldResetRotRec)
-			}
-		}
 		if rec.attachRunID != "" && attempt == 0 && handoffKind == handoffNone {
 			if restoredHK := parseHandoffKind(rec.restoredMeta.HandoffKind); restoredHK != handoffNone {
 				handoffKind = restoredHK
@@ -2317,6 +2322,63 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if strings.TrimSpace(memSnapshot) != "" {
 				buildMetrics.memorySnapshot = true
+			}
+		}
+		var coldResetRotRec state.ContextRotationRecord
+		var coldResetDividerID string
+		if attempt == 0 && !isSlashCmd && !isSynthCompact && h.store != nil && sess.TurnCount >= 1 && rotatedPrevSessionID == "" && (crossHostSuperseded || modelSwitch.ForceFreshRuntime || isModelSwitchHandoff) {
+			if preClearContextTokens >= coldResetRotationRecordMinTokens {
+				coldResetReason := "model_switched"
+				if crossHostSuperseded {
+					coldResetReason = "cross_host_superseded"
+				}
+				coldResetTarget := modelSwitch.NextTarget
+				if coldResetTarget.Harness == "" {
+					coldResetTarget = cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+				}
+				h.lanesMu.RLock()
+				coldSC := bot.EffectiveSessionContext(h.cfg)
+				h.lanesMu.RUnlock()
+				seedBlock, seedCount := selectAndFormatHandoffWindow(handoffWindowOpts{
+					Header:      "[Recent conversation window]",
+					SessionID:   sess.ID,
+					AnchorFirst: anchorFirst,
+					Messages:    seedMsgs,
+					TotalBefore: totalBefore,
+					MaxChars:    coldSC.EffectiveSeedMaxChars(),
+				})
+				seedChars := utf8.RuneCountInString(seedBlock)
+				memChars := utf8.RuneCountInString(strings.TrimSpace(memSnapshot))
+				estSeed := (seedChars + memChars + utf8.RuneCountInString(prompt)) / 4
+				coldResetRotRec = state.ContextRotationRecord{
+					ID:                  state.NewContextRotationID(),
+					BotID:               bot.ID,
+					OldSessionID:        sess.ID,
+					NewSessionID:        sess.ID,
+					Harness:             coldResetTarget.Harness,
+					Provider:            coldResetTarget.Provider,
+					Model:               coldResetTarget.Model,
+					Reason:              coldResetReason,
+					PrevContextTokens:   preClearContextTokens,
+					SeedMessages:        seedCount,
+					SeedChars:           seedChars,
+					MemorySnapshotChars: memChars,
+					EstSeedTokens:       estSeed,
+					CreatedAt:           turnStart.UTC().Format(time.RFC3339Nano),
+				}
+				rotCopy := coldResetRotRec
+				dividerMsg := h.appendMessage(state.ChatMessage{
+					BotID:     bot.ID,
+					SessionID: sess.ID,
+					Turn:      sess.TurnCount,
+					Role:      "context_rotation",
+					From:      "system",
+					Text:      "",
+					Rotation:  &rotCopy,
+				})
+				coldResetDividerID = dividerMsg.ID
+				coldResetRotRec.DividerMsgUID = dividerMsg.ID
+				_, _ = h.store.InsertContextRotation(coldResetRotRec)
 			}
 		}
 		pcT0 := h.now()

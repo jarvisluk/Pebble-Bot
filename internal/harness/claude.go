@@ -401,10 +401,6 @@ func (h *ClaudeHarness) ListCommands(_ context.Context, bot config.BotConfig) ([
 		localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(bot.Workspace, ".claude", "commands"), "harness")...)
 		localSkills = append(localSkills, scanSkillDirs(filepath.Join(bot.Workspace, ".claude", "skills"))...)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(home, ".claude", "commands"), "harness")...)
-		localSkills = append(localSkills, scanSkillDirs(filepath.Join(home, ".claude", "skills"))...)
-	}
 	localSkills = append(localSkills, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(cached, builtins, localCmds, localSkills), nil
 }
@@ -413,9 +409,6 @@ func (h *ClaudeHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]A
 	var local []AgentInfo
 	if bot.Workspace != "" {
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".claude", "agents"))...)
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		local = append(local, scanAgentsDir(filepath.Join(home, ".claude", "agents"))...)
 	}
 	return mergeAgents(local, builtins), nil
 }
@@ -589,7 +582,7 @@ func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) erro
 	return nil
 }
 func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*claudeProc, error) {
-	bot, mode, textOnly, isComputerUse, skipWorkspaceWrites := opts.Bot, EffectivePermissionMode(opts), opts.isTextOnly(), opts.isComputerUseRole(), shouldAvoidWorkspaceMutation(opts)
+	bot, mode, textOnly, skipWorkspaceWrites := opts.Bot, EffectivePermissionMode(opts), opts.isTextOnly(), shouldAvoidWorkspaceMutation(opts)
 	needPromptTool := !textOnly
 	if !skipWorkspaceWrites {
 		claudeMD := filepath.Join(bot.Workspace, "CLAUDE.md")
@@ -643,14 +636,13 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 			readOnlySet[dir], args = struct{}{}, append(args, "--add-dir", dir)
 		}
 	}
+	args = append(args, "--setting-sources", "project,local")
 	if textOnly {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "", "--disable-slash-commands")
 	} else if len(opts.MCPCommand) > 0 {
 		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{config.MCPServerName: map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": opts.MCPEnv}}})
-		if args = append(args, "--mcp-config", string(mcp)); isComputerUse || opts.Ephemeral {
-			args = append(args, "--strict-mcp-config")
-		}
-	} else if isComputerUse {
+		args = append(args, "--mcp-config", string(mcp), "--strict-mcp-config")
+	} else {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config")
 	}
 	cmd := exec.Command(bin, args...)

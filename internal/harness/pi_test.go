@@ -700,7 +700,7 @@ done
 	tbMust(t, err)
 	capStr := string(capRaw)
 	tbFailIf(t, !strings.Contains(capStr, "--approve") || !strings.Contains(capStr, "--append-system-prompt "+instPath), "unexpected CLI args for external worktree:\n%s", capStr)
-	tbFailIf(t, !strings.Contains(capStr, "HAS_AUTH=yes") || !strings.Contains(capStr, "HAS_SESSIONS=yes"), "isolated PI_CODING_AGENT_DIR missing auth/sessions symlinks:\n%s", capStr)
+	tbFailIf(t, !strings.Contains(capStr, "HAS_AUTH=yes") || !strings.Contains(capStr, "HAS_SESSIONS=no"), "isolated PI_CODING_AGENT_DIR must link auth only and not symlink host sessions:\n%s", capStr)
 	var isoDir string
 	for _, line := range strings.Split(capStr, "\n") {
 		tbIf(strings.HasPrefix(line, "AGENT_DIR="), func() { isoDir = strings.TrimPrefix(line, "AGENT_DIR=") })
@@ -718,8 +718,8 @@ done
 	if err := json.Unmarshal(mcpDump, &parsed); err != nil {
 		t.Fatalf("parse isolated mcp.json: %v\n%s", err, mcpDump)
 	}
-	tbFailIf(t, !parsed.AutoEnableCodemode, "expected top-level global setting preserved: %s", mcpDump)
-	tbFailIf(t, parsed.MCPServers["global-srv"] == nil || parsed.MCPServers["bot-home-srv"] == nil || parsed.MCPServers["pebble"] == nil, "expected global-srv, bot-home-srv, and pebble in isolated mcp.json:\n%s", mcpDump)
+	tbFailIf(t, parsed.AutoEnableCodemode, "expected host global mcp.json settings excluded under strict default isolation: %s", mcpDump)
+	tbFailIf(t, parsed.MCPServers["global-srv"] != nil || parsed.MCPServers["bot-home-srv"] == nil || parsed.MCPServers["pebble"] == nil, "expected bot-home-srv and pebble (and no host global-srv) in isolated mcp.json:\n%s", mcpDump)
 	tbFailIf(t, strings.Contains(string(mcpDump), "main-bot-token") || strings.Contains(string(mcpDump), "old-global"), "isolated mcp.json leaked old/main token:\n%s", mcpDump)
 	tbFailIf(t, !strings.Contains(string(mcpDump), "pbl_s_pi_worker") || !strings.Contains(string(mcpDump), "rip-pi"), "isolated mcp.json missing scoped MCPEnv:\n%s", mcpDump)
 	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-same", Workspace: cfgWS, Env: map[string]string{"PI_CODING_AGENT_DIR": baseAgentDir}}, NoPool: true, Prompt: "worker in main ws", MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-same"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_scoped_override"}})), "main-ws NoPool RunTurn failed: %v")

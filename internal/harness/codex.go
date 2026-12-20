@@ -315,19 +315,12 @@ func (h *CodexHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".codex", "prompts"), "harness")...)
 		local = append(local, scanSkillDirs(filepath.Join(bot.Workspace, ".codex", "skills"))...)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		local = append(local, scanMarkdownCommands(filepath.Join(home, ".codex", "prompts"), "harness")...)
-		local = append(local, scanSkillDirs(filepath.Join(home, ".codex", "skills"))...)
-	}
 	local = append(local, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(builtins, local), nil
 }
 func (h *CodexHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	var local []AgentInfo
 	zzIf(bot.Workspace != "", func() { local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".codex", "agents"))...) })
-	if home, err := os.UserHomeDir(); err == nil {
-		local = append(local, scanAgentsDir(filepath.Join(home, ".codex", "agents"))...)
-	}
 	return mergeAgents(local), nil
 }
 func (h *CodexHarness) effectiveProbeTimeout() time.Duration {
