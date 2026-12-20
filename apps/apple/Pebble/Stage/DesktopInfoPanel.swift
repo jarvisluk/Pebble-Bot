@@ -189,12 +189,12 @@ struct DesktopInfoPanel: View {
                         .pebbleNumericTransition()
                         .foregroundStyle(p.stageText)
                         .lineLimit(1)
-                    if rttMs != nil {
+                    if let frameMs = frameLatencyMs, frameMs.isFinite, frameMs >= 0 {
                         Text("·")
                             .font(AppFont.font(.caption))
                             .foregroundStyle(p.stageMute)
                             .accessibilityHidden(true)
-                        Text(rttLabel)
+                        Text("\(Int(frameMs.rounded()))ms")
                             .font(AppFont.font(.caption, weight: .medium))
                             .monospacedDigit()
                             .pebbleNumericTransition()
