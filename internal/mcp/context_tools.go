@@ -11,40 +11,40 @@ func contextToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "compact_context",
-			"description": "Compact/checkpoint current session context at a milestone into a reversible block. All fields are optional; defaults to timing='on_cold' so warm prompt cache is preserved.",
+			"description": "Checkpoint session context into a reversible block. Defaults to timing='on_cold' to preserve warm cache.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"botId": map[string]any{
 						"type":        "string",
-						"description": "Optional target bot ID (defaults to this bot).",
+						"description": "Target bot ID (default self).",
 					},
 					"topic": map[string]any{
 						"type":        "string",
-						"description": "Optional short milestone or topic title for this checkpoint.",
+						"description": "Short milestone title.",
 					},
 					"summary": map[string]any{
 						"type":        "string",
-						"description": "Optional structured summary of key decisions, file paths, symbol names, errors, and next steps.",
+						"description": "Key decisions, paths, errors, next steps.",
 					},
 					"keyFiles": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "Optional list of important file paths touched or referenced in this milestone.",
+						"description": "Key file paths.",
 					},
 					"openTasks": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "Optional list of remaining open tasks or follow-up items.",
+						"description": "Remaining open tasks.",
 					},
 					"timing": map[string]any{
 						"type":        "string",
 						"enum":        []string{"on_cold", "after_turn", "now"},
-						"description": "Optional rollover timing ('on_cold' default preserves warm prompt cache until cache cools, 'after_turn' rolls over right after this turn, 'now' rolls over immediately).",
+						"description": "Rollover timing (default 'on_cold').",
 					},
 					"defer": map[string]any{
 						"type":        "boolean",
-						"description": "Optional legacy alias for timing.",
+						"description": "Legacy alias for timing.",
 					},
 				},
 			},
@@ -57,7 +57,7 @@ func contextToolDefinitions() []map[string]any {
 				"properties": map[string]any{
 					"botId": map[string]any{
 						"type":        "string",
-						"description": "Optional target bot ID (defaults to this bot).",
+						"description": "Target bot ID (default self).",
 					},
 				},
 			},
@@ -70,24 +70,24 @@ func contextToolDefinitions() []map[string]any {
 				"properties": map[string]any{
 					"blockId": map[string]any{
 						"type":        "string",
-						"description": "Compacted block ID (e.g. cmp_xxxx) returned by context_status or compaction summaries.",
+						"description": "Block ID (cmp_xxxx).",
 					},
 					"botId": map[string]any{
 						"type":        "string",
-						"description": "Optional target bot ID (defaults to this bot).",
+						"description": "Target bot ID (default self).",
 					},
 					"mode": map[string]any{
 						"type":        "string",
 						"enum":        []string{"file", "inline"},
-						"description": "Expansion mode ('file' default — materializes the untruncated transcript to .pebble/expanded/<blockId>.md and returns path + line index to avoid bloating context; 'inline' returns messages directly).",
+						"description": "'file' (default; .pebble/expanded/<id>.md) or 'inline'.",
 					},
 					"offset": map[string]any{
 						"type":        "integer",
-						"description": "Optional zero-based message offset for pagination.",
+						"description": "Message offset (0-based).",
 					},
 					"limit": map[string]any{
 						"type":        "integer",
-						"description": "Optional maximum number of messages to return.",
+						"description": "Max messages.",
 					},
 					"maxChars": map[string]any{
 						"type":        "integer",

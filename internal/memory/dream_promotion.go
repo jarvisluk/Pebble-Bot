@@ -89,6 +89,82 @@ func dreamNewItemStatus(scope, kind string, confidence float64, explicit bool) s
 	}
 	return zzPick(confidence > 0 && confidence < 0.6, StatusCandidate, StatusActive)
 }
+func isTrustedGlobalAuthor(author string) bool {
+	return strings.EqualFold(strings.TrimSpace(author), AuthorUser)
+}
+func isUntrustedGlobalOrigin(fm Frontmatter) bool {
+	switch strings.ToLower(strings.TrimSpace(fm.SourceAuthor)) {
+	case AuthorImport, AuthorMagpieImport, "external", "untrusted":
+		return true
+	}
+	for _, tag := range fm.Tags {
+		switch strings.ToLower(strings.TrimSpace(tag)) {
+		case "untrusted", "external", "external-input":
+			return true
+		}
+	}
+	return false
+}
+func canReinforceGlobalCandidate(fm Frontmatter, sourceBotID string) bool {
+	if fm.Scope != ScopeGlobal {
+		return true
+	}
+	if isUntrustedGlobalOrigin(fm) {
+		return false
+	}
+	if isTrustedGlobalAuthor(fm.SourceAuthor) {
+		return true
+	}
+	sourceBotID = strings.TrimSpace(sourceBotID)
+	bots := dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries)
+	if sourceBotID != "" && len(bots) > 0 {
+		for _, b := range bots {
+			if b == sourceBotID {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+func GlobalCandidateVisibleToBotDream(it Item, botID string) bool {
+	if it.Scope != ScopeGlobal {
+		return true
+	}
+	return canReinforceGlobalCandidate(Frontmatter{
+		Scope:        it.Scope,
+		SourceAuthor: it.SourceAuthor,
+		Tags:         it.Tags,
+		EvidenceBots: it.EvidenceBots,
+	}, botID)
+}
+
+// FilterGlobalCandidatesForBotDream loads each global candidate's frontmatter
+// so EvidenceBots/Tags/SourceAuthor are verified even when Search omits them.
+func (s *Store) FilterGlobalCandidatesForBotDream(ctx context.Context, items []Item, botID string) []Item {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]Item, 0, len(items))
+	for _, it := range items {
+		if it.Scope != ScopeGlobal {
+			out = append(out, it)
+			continue
+		}
+		if s != nil {
+			if _, _, fm, _, err := s.loadItemByID(ctx, it.ID); err == nil {
+				if canReinforceGlobalCandidate(fm, botID) {
+					out = append(out, it)
+				}
+				continue
+			}
+		}
+		if GlobalCandidateVisibleToBotDream(it, botID) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
 func shouldAutoPromoteCandidate(fm Frontmatter) (bool, string) {
 	if NormalizeStatus(fm.Status) != StatusCandidate {
 		return false, ""
@@ -97,13 +173,16 @@ func shouldAutoPromoteCandidate(fm Frontmatter) (bool, string) {
 		if !isGlobalAutoPromotableKind(fm.Kind) {
 			return false, ""
 		}
-		if fm.Explicit {
+		if isUntrustedGlobalOrigin(fm) {
+			return false, ""
+		}
+		trusted := isTrustedGlobalAuthor(fm.SourceAuthor)
+		singleOrigin := len(dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries)) <= 1
+		if fm.Explicit && (trusted || singleOrigin) {
 			return true, "explicit global memory"
 		}
-		if len(dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinBots {
-			return true, "reinforced across bots"
-		}
-		if len(dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinSessions && len(dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinDays {
+		// Require same-bot or user-verified origin; never auto-promote across different bots.
+		if (trusted || singleOrigin) && len(dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinSessions && len(dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinDays {
 			return true, "reinforced across sessions and days"
 		}
 		return false, ""
@@ -197,6 +276,9 @@ func (s *Store) reinforceOrPromoteCandidate(ctx context.Context, candidateID str
 	}
 	if NormalizeStatus(fm.Status) != StatusCandidate || s.IsDismissed(ctx, fm.Scope, fm.BotID, fm.Title, body) {
 		return false, false, "", fm, nil
+	}
+	if !canReinforceGlobalCandidate(fm, applyCtx.SourceBotID) {
+		return false, false, "blocked cross-bot or untrusted global candidate promotion", fm, nil
 	}
 	var botExtra []string
 	if b := strings.TrimSpace(applyCtx.SourceBotID); b != "" {
