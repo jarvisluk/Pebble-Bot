@@ -1,0 +1,545 @@
+/* GENERATED FROM pebble-kit/sdk/web/pebble-health-dock.css
+ * DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-web-desktop.sh to update. */
+
+/* Pebble Native Connection Health Dock (A + C + Soft-Jade Pebble)
+ * Warm obsidian surfaces (#1f1d1b / #232323), soft sage/amber/coral tokens, zero neon glow. */
+
+.phd-dock-zone {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  padding: 14px 0;
+  pointer-events: auto;
+}
+
+.phd-dock-zone.phd-side-right {
+  right: 0;
+  justify-content: flex-end;
+}
+
+.phd-dock-zone.phd-side-left {
+  left: 0;
+  justify-content: flex-start;
+}
+
+/* Resting Quiet Anchor: Peeking Pebble stacked ABOVE 3-bar vertical signal sliver */
+.phd-edge-anchor {
+  position: relative !important;
+  top: auto !important;
+  right: auto !important;
+  left: auto !important;
+  transform: none !important;
+  width: auto !important;
+  height: auto !important;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 0 6px 8px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: opacity var(--dur-fast, 140ms) var(--ease-out, ease-out),
+    transform var(--dur-fast, 140ms) var(--ease-out, ease-out);
+}
+
+.phd-side-left .phd-edge-anchor {
+  align-items: flex-start;
+  padding: 6px 8px 6px 0;
+}
+
+.phd-edge-anchor:focus-visible {
+  outline: 2px solid var(--stage-text, #f3f1ee);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.phd-peek-wrap {
+  width: 13px;
+  height: 22px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  opacity: 0.64;
+  transition: opacity var(--dur-fast, 140ms) var(--ease-out, ease-out);
+}
+
+.phd-side-left .phd-peek-wrap {
+  justify-content: flex-end;
+}
+
+.phd-peek-wrap .phd-pebble-svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  overflow: visible;
+}
+
+/* 3-bar vertical signal sliver directly below Pebble */
+.phd-sig-bars {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  width: 4px;
+  margin-right: 1px;
+}
+
+.phd-side-left .phd-sig-bars {
+  align-items: flex-start;
+  margin-right: 0;
+  margin-left: 1px;
+}
+
+.phd-sig-bar {
+  width: 3px;
+  border-radius: 999px;
+  background: rgba(243, 241, 238, 0.22);
+  transition: background var(--dur-panel, 220ms) var(--ease-out, ease-out);
+}
+
+.phd-sig-bar.b3 { height: 7px; }
+.phd-sig-bar.b2 { height: 9px; }
+.phd-sig-bar.b1 { height: 11px; }
+
+.phd-sig-bars.st-healthy .phd-sig-bar.on { background: rgba(122, 170, 152, 0.68); }
+.phd-sig-bars.st-healthy.brand-prd .phd-sig-bar.on { background: rgba(90, 142, 200, 0.72); }
+.phd-sig-bars.st-jitter .phd-sig-bar.on { background: rgba(224, 162, 58, 0.86); }
+.phd-sig-bars.st-lag .phd-sig-bar.on { background: rgba(196, 96, 94, 0.92); }
+.phd-sig-bars.st-reconnecting .phd-sig-bar { background: rgba(243, 241, 238, 0.16); }
+
+/* Quiet Hover Pill */
+.phd-hover-pill {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 10px 0 9px;
+  background: color-mix(in srgb, var(--stage-pill, #1f1d1b) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  color: var(--stage-text, #f3f1ee);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity var(--dur-fast, 140ms) var(--ease-out, ease-out),
+    transform var(--dur-panel, 220ms) var(--ease-out, ease-out);
+}
+
+.phd-side-right .phd-hover-pill {
+  right: 0;
+  border-right: 0;
+  border-radius: 14px 0 0 14px;
+  transform: translateX(10px);
+}
+
+.phd-side-left .phd-hover-pill {
+  left: 0;
+  border-left: 0;
+  border-radius: 0 14px 14px 0;
+  transform: translateX(-10px);
+  flex-direction: row-reverse;
+  padding: 0 9px 0 10px;
+}
+
+@media (hover: hover) {
+  .phd-dock-zone:not(.has-alert-pill):hover .phd-edge-anchor,
+  .phd-dock-zone:not(.has-alert-pill):focus-within .phd-edge-anchor {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .phd-dock-zone:not(.has-alert-pill):hover .phd-hover-pill,
+  .phd-dock-zone:not(.has-alert-pill):focus-within .phd-hover-pill {
+    opacity: 1;
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+}
+
+/* Auto-Pop Restrained Capsule (Lag / Reconnecting) */
+.phd-alert-capsule {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px 0 10px;
+  background: color-mix(in srgb, var(--stage-pill, #1f1d1b) 94%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  color: var(--stage-text, #f3f1ee);
+  white-space: nowrap;
+}
+
+.phd-side-right .phd-alert-capsule {
+  border-right: 0;
+  border-radius: 16px 0 0 16px;
+}
+
+.phd-side-left .phd-alert-capsule {
+  border-left: 0;
+  border-radius: 0 16px 16px 0;
+  padding: 0 10px 0 8px;
+}
+
+.phd-dock-zone.has-alert-pill .phd-edge-anchor,
+.phd-dock-zone.has-alert-pill .phd-hover-pill {
+  display: none;
+}
+
+.phd-dock-zone.has-alert-pill .phd-alert-capsule {
+  display: inline-flex;
+}
+
+.phd-pill-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.phd-pill-av {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: inline-flex;
+}
+
+.phd-pill-av .phd-pebble-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.phd-sig-inline {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+  flex: none;
+}
+
+.phd-sig-inline i {
+  width: 2.5px;
+  border-radius: 999px;
+  background: rgba(243, 241, 238, 0.22);
+  display: block;
+}
+
+.phd-sig-inline i:nth-child(1) { height: 4px; }
+.phd-sig-inline i:nth-child(2) { height: 7px; }
+.phd-sig-inline i:nth-child(3) { height: 10px; }
+
+.phd-sig-inline.st-healthy i.on { background: var(--quota-ok, #7aaa98); }
+.phd-sig-inline.st-healthy.brand-prd i.on { background: var(--stage-connect, #5A8EC8); }
+.phd-sig-inline.st-jitter i.on { background: var(--quota-warn, #e0a23a); }
+.phd-sig-inline.st-lag i.on { background: var(--quota-low, #c4605e); }
+
+.phd-pill-metrics {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--stage-text, #f3f1ee);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.phd-pill-metrics .sep { color: var(--stage-mute, #a6a09a); opacity: 0.6; }
+.phd-pill-metrics .mute { color: var(--stage-mute, #a6a09a); }
+.phd-pill-metrics .is-warn { color: var(--quota-warn, #e0a23a); font-weight: 600; }
+.phd-pill-metrics .is-low { color: var(--quota-low, #c4605e); font-weight: 600; }
+
+.phd-pill-act {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--stage-text, #f3f1ee);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.phd-pill-act:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.phd-pill-dismiss {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--stage-mute, #a6a09a);
+  cursor: pointer;
+}
+
+.phd-pill-dismiss:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--stage-text, #f3f1ee);
+}
+
+/* Quick Connection Diagnostics Popover */
+.phd-diag-pop {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 8;
+  width: 292px;
+  max-width: calc(100% - 24px);
+  padding: 14px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--stage-pill, #1f1d1b) 94%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.44);
+  color: var(--stage-text, #f3f1ee);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.phd-diag-pop.phd-side-right { right: 14px; }
+.phd-diag-pop.phd-side-left { left: 14px; }
+
+.phd-diag-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.phd-diag-av {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: inline-flex;
+}
+
+.phd-diag-av .phd-pebble-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.phd-diag-title-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.phd-diag-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--stage-text, #f3f1ee);
+}
+
+.phd-diag-sub {
+  font-size: 11px;
+  color: var(--stage-mute, #a6a09a);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.phd-diag-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--stage-mute, #a6a09a);
+  background: rgba(255, 255, 255, 0.06);
+  flex: none;
+  cursor: pointer;
+}
+
+.phd-diag-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--stage-text, #f3f1ee);
+}
+
+.phd-diag-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 2px;
+}
+
+.phd-diag-m {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.phd-diag-mk {
+  font-size: 10px;
+  color: var(--stage-mute, #a6a09a);
+}
+
+.phd-diag-mv {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--stage-text, #f3f1ee);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.phd-diag-mv.is-ok { color: var(--quota-ok, #7aaa98); }
+.phd-diag-mv.is-warn { color: var(--quota-warn, #e0a23a); }
+.phd-diag-mv.is-low { color: var(--quota-low, #c4605e); }
+
+.phd-spark-box {
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 12px;
+  padding: 8px 10px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.phd-spark-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--stage-mute, #a6a09a);
+  font-variant-numeric: tabular-nums;
+}
+
+.phd-spark-canvas {
+  width: 100%;
+  height: 42px;
+  display: block;
+}
+
+.phd-diag-cause {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--stage-mute, #a6a09a);
+}
+
+.phd-diag-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.phd-diag-btn {
+  flex: 1;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--stage-text, #f3f1ee);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.phd-diag-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.phd-diag-btn.is-primary {
+  background: var(--stage-text, #f3f1ee);
+  color: var(--stage-dark-ink, #111110);
+}
+
+.phd-diag-btn.is-primary:hover {
+  opacity: 0.9;
+}
+
+.phd-diag-foot-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--stage-text, #f3f1ee);
+  cursor: pointer;
+}
+
+.phd-diag-foot-link:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.phd-diag-foot-link span:last-child {
+  color: var(--stage-mute, #a6a09a);
+  font-size: 11px;
+}
+
+.phd-wait-dot {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: phdWaitDot 2.3s ease-in-out infinite;
+}
+
+@keyframes phdWaitDot {
+  0%, 100% { transform: scale(1); }
+  16%, 32% { transform: scale(1.22); }
+  24% { transform: scale(0.95); }
+  44% { transform: scale(1); }
+}
+
+@media (max-width: 640px) {
+  .phd-diag-pop,
+  .phd-diag-pop.phd-side-right,
+  .phd-diag-pop.phd-side-left {
+    top: auto;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+    transform: none;
+  }
+  .phd-diag-btn,
+  .phd-diag-foot-link {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phd-edge-anchor,
+  .phd-hover-pill,
+  .phd-sig-bar,
+  .phd-wait-dot {
+    animation: none;
+    transition: none;
+  }
+}

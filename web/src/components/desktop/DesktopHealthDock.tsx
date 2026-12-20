@@ -1,0 +1,568 @@
+// GENERATED FROM pebble-kit/sdk/web/DesktopHealthDock.tsx
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-web-desktop.sh to update.
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  computePebbleHealthFrame,
+  evaluateDesktopHealth,
+  summarizeHealthSamples,
+  type DesktopHealthMood,
+  type DesktopHealthSample,
+  type PebbleGaze,
+} from './desktopHealthCore';
+
+export interface DesktopHealthDockProps {
+  /** 'pebble' uses soft-jade #7aaa98; 'prd' uses cobalt #5A8EC8 */
+  brand: 'pebble' | 'prd';
+  edgeSide: 'left' | 'right';
+  connectionState: string;
+  fps: number;
+  rttMs: number;
+  bitrateKbps?: number;
+  droppedFramesDelta?: number;
+  stallGapMs?: number;
+  resolution?: string;
+  transportLabel?: string;
+  viewOnly?: boolean;
+  hasAlert?: boolean;
+  drawerOpen: boolean;
+  samples: readonly DesktopHealthSample[];
+  lowQualityActive?: boolean;
+  /** Preserve existing layout-audit selectors (e.g. 'stage-edge-zone' or 'd-edge-zone') */
+  anchorId?: string;
+  anchorClassName?: string;
+  ariaLabel?: string;
+  title?: string;
+  lang?: string;
+  onOpenDrawer: () => void;
+  onLowerQuality?: () => void;
+  onRefreshStream?: () => void;
+}
+
+function isZhLocale(lang?: string): boolean {
+  const raw = (lang || (typeof document !== 'undefined' ? document.documentElement.lang : '') || (typeof navigator !== 'undefined' ? navigator.language : '')).toLowerCase();
+  return raw.startsWith('zh');
+}
+
+function formatBitrate(kbps?: number): string {
+  const n = Math.max(0, Number(kbps) || 0);
+  if (n <= 0) return '—';
+  if (n >= 1000) return `${(n / 1000).toFixed(1)} M`;
+  return `${Math.round(n)} k`;
+}
+
+interface PebbleAvatarSvgProps {
+  mood: DesktopHealthMood;
+  fillColor: string;
+  outline: boolean;
+  waitDot: boolean;
+  gaze: PebbleGaze;
+}
+
+function PebbleAvatarSvg({ mood, fillColor, outline, waitDot, gaze }: PebbleAvatarSvgProps) {
+  const [tickSec, setTickSec] = useState(0);
+
+  useEffect(() => {
+    if (!mood) {
+      setTickSec(0);
+      return;
+    }
+    let raf = 0;
+    const t0 = performance.now();
+    const step = (now: number) => {
+      setTickSec((now - t0) / 1000);
+      raf = window.requestAnimationFrame(step);
+    };
+    raf = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(raf);
+  }, [mood]);
+
+  const frame = useMemo(
+    () => computePebbleHealthFrame(mood ? tickSec : 0, mood, gaze),
+    [mood, tickSec, gaze]
+  );
+
+  const eyeFill = outline ? fillColor : 'rgba(28, 20, 14, 0.88)';
+
+  return (
+    <svg viewBox="0 0 100 100" className="phd-pebble-svg" aria-hidden="true">
+      <g transform={`rotate(${frame.bodyRotDeg.toFixed(2)} 50 50)`}>
+        <path
+          d={frame.pathD}
+          fill={fillColor}
+          fillOpacity={outline ? 0.2 : 1}
+          stroke={outline ? fillColor : undefined}
+          strokeWidth={outline ? 7 : undefined}
+          strokeDasharray={outline ? '12 7' : undefined}
+        />
+        {frame.eyes.map((e, idx) => (
+          <rect
+            key={idx}
+            x={e.x.toFixed(2)}
+            y={e.y.toFixed(2)}
+            width={e.width.toFixed(2)}
+            height={e.height.toFixed(2)}
+            rx={e.rx.toFixed(2)}
+            fill={eyeFill}
+            transform={`rotate(${e.lean.toFixed(1)} ${e.cx.toFixed(1)} ${e.cy.toFixed(1)})`}
+          />
+        ))}
+      </g>
+      {waitDot && (
+        <circle
+          cx="83"
+          cy="18"
+          r="10.5"
+          fill="#e0a23a"
+          stroke="var(--stage-pill, #1f1d1b)"
+          strokeWidth="4.5"
+          className="phd-wait-dot"
+        />
+      )}
+    </svg>
+  );
+}
+
+export function DesktopHealthDock({
+  brand,
+  edgeSide,
+  connectionState,
+  fps,
+  rttMs,
+  bitrateKbps = 0,
+  droppedFramesDelta = 0,
+  stallGapMs = 0,
+  resolution = '',
+  transportLabel = '',
+  viewOnly = false,
+  hasAlert = false,
+  drawerOpen,
+  samples,
+  lowQualityActive = false,
+  anchorId,
+  anchorClassName = '',
+  ariaLabel,
+  title,
+  lang,
+  onOpenDrawer,
+  onLowerQuality,
+  onRefreshStream,
+}: DesktopHealthDockProps) {
+  const zh = isZhLocale(lang);
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [alertDismissed, setAlertDismissed] = useState(false);
+  const [gaze, setGaze] = useState<PebbleGaze>({ k: 0, gx: 0, gy: 0, eye: 1 });
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const sparkRef = useRef<HTMLCanvasElement | null>(null);
+
+  const health = useMemo(
+    () =>
+      evaluateDesktopHealth({
+        connectionState,
+        fps,
+        rttMs,
+        deltaDrops: droppedFramesDelta,
+        stallGapMs,
+      }),
+    [connectionState, fps, rttMs, droppedFramesDelta, stallGapMs]
+  );
+
+  // Reset dismiss state whenever health recovers or transitions into a fresh lag/reconnect event
+  const prevTierRef = useRef(health.tier);
+  useEffect(() => {
+    if (prevTierRef.current !== health.tier) {
+      if (health.tier === 'healthy' || health.tier === 'lag' || health.tier === 'reconnecting') {
+        setAlertDismissed(false);
+      }
+      prevTierRef.current = health.tier;
+    }
+  }, [health.tier]);
+
+  // Close diagnostics popover when B1 Control Center drawer opens
+  useEffect(() => {
+    if (drawerOpen && diagOpen) {
+      setDiagOpen(false);
+    }
+  }, [drawerOpen, diagOpen]);
+
+  // Escape closes diagnostics popover
+  useEffect(() => {
+    if (!diagOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDiagOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [diagOpen]);
+
+  const heroColor = brand === 'prd' ? '#5A8EC8' : '#7aaa98';
+  const summary = useMemo(() => summarizeHealthSamples(samples), [samples]);
+
+  // Draw 30s soft sparkline whenever diagnostics popover is open or samples update
+  useEffect(() => {
+    if (!diagOpen) return;
+    const canvas = sparkRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle reference line
+    ctx.strokeStyle = 'rgba(243, 241, 238, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, 6);
+    ctx.lineTo(w, 6);
+    ctx.stroke();
+
+    const arr = samples.length >= 2 ? samples.map((s) => s.fps) : [fps, fps];
+    const strokeCol =
+      health.tier === 'lag'
+        ? '#c4605e'
+        : health.tier === 'jitter'
+          ? '#e0a23a'
+          : health.tier === 'reconnecting'
+            ? '#5A8EC8'
+            : heroColor;
+
+    ctx.strokeStyle = strokeCol;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    arr.forEach((v, i) => {
+      const x = (i / Math.max(1, arr.length - 1)) * (w - 4) + 2;
+      const clamped = Math.max(0, Math.min(62, v));
+      const y = h - 5 - (clamped / 62) * (h - 11);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    ctx.lineTo(w - 2, h - 2);
+    ctx.lineTo(2, h - 2);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, `${strokeCol}2e`);
+    grad.addColorStop(1, `${strokeCol}00`);
+    ctx.fillStyle = grad;
+    ctx.fill();
+  }, [diagOpen, samples, fps, health.tier, heroColor]);
+
+  const handleDockPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = dockRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const dx = e.clientX - cx;
+    const dy = e.clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    const angle = Math.atan2(dy, dx);
+    const reach = Math.min(1, dist / 60);
+    setGaze({
+      k: 0.85,
+      gx: Math.cos(angle) * 7.2 * reach,
+      gy: Math.sin(angle) * 5.2 * reach,
+      eye: 1,
+    });
+  };
+
+  const handleDockPointerLeave = () => {
+    setGaze({ k: 0, gx: 0, gy: 0, eye: 1 });
+  };
+
+  const showAlertCapsule = !drawerOpen && !diagOpen && health.autoPop && !alertDismissed;
+
+  const tierTitle = (() => {
+    if (health.tier === 'reconnecting') return zh ? '正在重新连接' : 'Reconnecting';
+    if (health.tier === 'lag') return zh ? '画面卡顿掉帧' : 'Frame Drops / Lag';
+    if (health.tier === 'jitter') return zh ? '网络轻度波动' : 'Network Jitter';
+    return zh ? '连接流畅' : 'Smooth Connection';
+  })();
+
+  const tierCause = (() => {
+    if (health.tier === 'reconnecting') {
+      return zh ? '连接暂时中断，正在尝试恢复远程桌面通道。' : 'Connection interrupted; attempting to restore the remote desktop stream.';
+    }
+    if (health.tier === 'lag') {
+      return zh ? '当前延迟偏高或出现连续掉帧，建议一键降画质保流畅或刷新画面。' : 'High latency or frame drops detected. Lowering quality or refreshing the stream can help.';
+    }
+    if (health.tier === 'jitter') {
+      return zh ? '链路出现轻度抖动，已保持贴边静默不打扰。' : 'Mild network jitter detected; staying docked quietly.';
+    }
+    return zh ? '通道稳定，编解码与渲染处于流畅区间。' : 'Stream is stable with smooth frame delivery.';
+  })();
+
+  const fpsReadout = health.tier === 'reconnecting' ? (zh ? '重连中' : 'Reconnecting') : fps > 0 ? `${Math.round(fps)} fps` : (zh ? '待机' : 'Idle');
+  const rttReadout = rttMs > 0 ? `${Math.round(rttMs)} ms` : '—';
+  const fpsToneClass = health.tier === 'lag' ? 'is-low' : health.tier === 'jitter' ? 'is-warn' : '';
+  const alertStateClass =
+    viewOnly || hasAlert || health.tier === 'lag'
+      ? ' is-alert'
+      : health.tier === 'jitter' || health.tier === 'reconnecting'
+        ? ' is-connecting'
+        : '';
+
+  const subLine = [transportLabel, resolution].filter(Boolean).join(' · ') || (zh ? '远程桌面实时通道' : 'Live Desktop Stream');
+  const sparkSummary =
+    health.tier === 'reconnecting'
+      ? zh
+        ? '等待关键帧'
+        : 'Waiting for keyframe'
+      : zh
+        ? `峰值 ${summary.peakRttMs > 0 ? `${summary.peakRttMs} ms` : '—'} · ${summary.totalDrops > 0 ? `掉帧 ${summary.totalDrops}` : '无掉帧'}`
+        : `Peak ${summary.peakRttMs > 0 ? `${summary.peakRttMs} ms` : '—'} · ${summary.totalDrops > 0 ? `${summary.totalDrops} drops` : '0 drops'}`;
+
+  return (
+    <>
+      {!drawerOpen && (
+        <div
+          ref={dockRef}
+          className={`phd-dock-zone phd-side-${edgeSide}${showAlertCapsule ? ' has-alert-pill' : ''}`}
+          onPointerMove={handleDockPointerMove}
+          onPointerLeave={handleDockPointerLeave}
+        >
+          {/* Resting Edge Anchor: Peeking Pebble stacked ABOVE 3-bar vertical signal sliver */}
+          <button
+            type="button"
+            id={anchorId}
+            className={`phd-edge-anchor ${anchorClassName}${alertStateClass}`.trim()}
+            aria-label={ariaLabel || (zh ? '查看连接状态与控制中心' : 'Connection status & controls')}
+            title={title || (zh ? '查看连接状态' : 'Connection status')}
+            onClick={() => setDiagOpen((cur) => !cur)}
+          >
+            <span className="phd-peek-wrap" aria-hidden="true">
+              <PebbleAvatarSvg
+                mood={health.mood}
+                fillColor={heroColor}
+                outline={health.outline}
+                waitDot={health.waitDot}
+                gaze={gaze}
+              />
+            </span>
+            <span className={`phd-sig-bars st-${health.tier}${brand === 'prd' ? ' brand-prd' : ''}`} aria-hidden="true">
+              <span className={`phd-sig-bar b3${health.bars >= 3 ? ' on' : ''}`} />
+              <span className={`phd-sig-bar b2${health.bars >= 2 ? ' on' : ''}`} />
+              <span className={`phd-sig-bar b1${health.bars >= 1 ? ' on' : ''}`} />
+            </span>
+          </button>
+
+          {/* Quiet Hover Pill (Healthy / Jitter) */}
+          <div className="phd-hover-pill">
+            <button
+              type="button"
+              className="phd-pill-main"
+              onClick={() => setDiagOpen(true)}
+            >
+              <span className="phd-pill-av">
+                <PebbleAvatarSvg
+                  mood={health.mood}
+                  fillColor={heroColor}
+                  outline={health.outline}
+                  waitDot={health.waitDot}
+                  gaze={gaze}
+                />
+              </span>
+              <span className={`phd-sig-inline st-${health.tier}${brand === 'prd' ? ' brand-prd' : ''}`} aria-hidden="true">
+                <i className={health.bars >= 1 ? 'on' : ''} />
+                <i className={health.bars >= 2 ? 'on' : ''} />
+                <i className={health.bars >= 3 ? 'on' : ''} />
+              </span>
+              <span className="phd-pill-metrics">
+                <span className={fpsToneClass}>{fpsReadout}</span>
+                {rttMs > 0 && (
+                  <>
+                    <span className="sep">·</span>
+                    <span className="mute">{rttReadout}</span>
+                  </>
+                )}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="phd-pill-act"
+              onClick={onOpenDrawer}
+            >
+              {zh ? '控制' : 'Controls'}
+            </button>
+          </div>
+
+          {/* Auto-Pop Restrained Capsule (Lag / Reconnecting) */}
+          <div className="phd-alert-capsule" role="status" aria-live="polite">
+            <button
+              type="button"
+              className="phd-pill-main"
+              onClick={() => setDiagOpen(true)}
+            >
+              <span className="phd-pill-av">
+                <PebbleAvatarSvg
+                  mood={health.mood}
+                  fillColor={heroColor}
+                  outline={health.outline}
+                  waitDot={health.waitDot}
+                  gaze={gaze}
+                />
+              </span>
+              <span className={`phd-sig-inline st-${health.tier}${brand === 'prd' ? ' brand-prd' : ''}`} aria-hidden="true">
+                <i className={health.bars >= 1 ? 'on' : ''} />
+                <i className={health.bars >= 2 ? 'on' : ''} />
+                <i className={health.bars >= 3 ? 'on' : ''} />
+              </span>
+              <span className="phd-pill-metrics">
+                <span className={fpsToneClass}>{fpsReadout}</span>
+                {rttMs > 0 && (
+                  <>
+                    <span className="sep">·</span>
+                    <span className="mute">{rttReadout}</span>
+                  </>
+                )}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="phd-pill-act"
+              onClick={() => {
+                if (health.tier === 'reconnecting' && onRefreshStream) {
+                  onRefreshStream();
+                } else {
+                  setDiagOpen(true);
+                }
+              }}
+            >
+              {health.tier === 'reconnecting' ? (zh ? '重试' : 'Retry') : (zh ? '排查' : 'Inspect')}
+            </button>
+            <button
+              type="button"
+              className="phd-pill-dismiss"
+              aria-label={zh ? '收起到边缘' : 'Dismiss to edge'}
+              onClick={() => setAlertDismissed(true)}
+            >
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 3l6 6M9 3l-6 6" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Connection Diagnostics Popover (Single Warm-Charcoal Surface, Borderless Metrics) */}
+      {diagOpen && !drawerOpen && (
+        <div
+          className={`phd-diag-pop phd-side-${edgeSide}`}
+          role="dialog"
+          aria-label={zh ? '连接状况诊断' : 'Connection diagnostics'}
+        >
+          <div className="phd-diag-head">
+            <span className="phd-diag-av">
+              <PebbleAvatarSvg
+                mood={health.mood}
+                fillColor={heroColor}
+                outline={health.outline}
+                waitDot={health.waitDot}
+                gaze={{ k: 0, gx: 0, gy: 0, eye: 1 }}
+              />
+            </span>
+            <div className="phd-diag-title-wrap">
+              <div className="phd-diag-title-row">
+                <span>{tierTitle}</span>
+                <span className={`phd-sig-inline st-${health.tier}${brand === 'prd' ? ' brand-prd' : ''}`} aria-hidden="true">
+                  <i className={health.bars >= 1 ? 'on' : ''} />
+                  <i className={health.bars >= 2 ? 'on' : ''} />
+                  <i className={health.bars >= 3 ? 'on' : ''} />
+                </span>
+              </div>
+              <div className="phd-diag-sub">{subLine}</div>
+            </div>
+            <button
+              type="button"
+              className="phd-diag-close"
+              aria-label={zh ? '关闭' : 'Close'}
+              onClick={() => setDiagOpen(false)}
+            >
+              <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" />
+              </svg>
+            </button>
+          </div>
+
+          <div className="phd-diag-metrics">
+            <div className="phd-diag-m">
+              <span className="phd-diag-mk">{zh ? '帧率' : 'FPS'}</span>
+              <span className={`phd-diag-mv ${health.tier === 'healthy' ? 'is-ok' : fpsToneClass}`}>
+                {health.tier === 'reconnecting' ? '—' : fps > 0 ? `${Math.round(fps)} fps` : '—'}
+              </span>
+            </div>
+            <div className="phd-diag-m">
+              <span className="phd-diag-mk">{zh ? '延迟' : 'Latency'}</span>
+              <span className={`phd-diag-mv ${rttMs >= 180 ? 'is-low' : rttMs >= 80 ? 'is-warn' : ''}`}>
+                {rttReadout}
+              </span>
+            </div>
+            <div className="phd-diag-m">
+              <span className="phd-diag-mk">{zh ? '码率' : 'Bitrate'}</span>
+              <span className="phd-diag-mv">{formatBitrate(bitrateKbps)}</span>
+            </div>
+            <div className="phd-diag-m">
+              <span className="phd-diag-mk">{zh ? '30s 掉帧' : '30s Drops'}</span>
+              <span className={`phd-diag-mv ${summary.totalDrops >= 3 ? 'is-low' : ''}`}>
+                {summary.totalDrops}
+              </span>
+            </div>
+          </div>
+
+          <div className="phd-spark-box">
+            <div className="phd-spark-head">
+              <span>{zh ? '最近 30 秒帧率趋势' : 'Last 30s frame trend'}</span>
+              <span>{sparkSummary}</span>
+            </div>
+            <canvas ref={sparkRef} className="phd-spark-canvas" width={244} height={42} />
+          </div>
+
+          <div className="phd-diag-cause">{tierCause}</div>
+
+          {(onLowerQuality || onRefreshStream) && (
+            <div className="phd-diag-actions">
+              {onLowerQuality && (
+                <button type="button" className="phd-diag-btn" onClick={onLowerQuality}>
+                  {lowQualityActive
+                    ? zh
+                      ? '已切换流畅画质'
+                      : 'Smooth mode on'
+                    : zh
+                      ? '降画质保流畅'
+                      : 'Lower quality'}
+                </button>
+              )}
+              {onRefreshStream && (
+                <button type="button" className="phd-diag-btn is-primary" onClick={onRefreshStream}>
+                  {health.tier === 'reconnecting'
+                    ? zh
+                      ? '立即重连'
+                      : 'Reconnect'
+                    : zh
+                      ? '刷新画面'
+                      : 'Refresh'}
+                </button>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="phd-diag-foot-link"
+            onClick={() => {
+              setDiagOpen(false);
+              onOpenDrawer();
+            }}
+          >
+            <span>{zh ? '打开控制中心' : 'Open Control Center'}</span>
+            <span>{zh ? '缩放 · 键盘 · 文件 →' : 'Zoom · Keys · Files →'}</span>
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

@@ -33,6 +33,8 @@ import {
   type DesktopClipboardPayload,
   type DesktopQualityPreset,
 } from './desktop/desktopV2Protocol';
+import { DesktopHealthDock } from './desktop/DesktopHealthDock';
+import { appendHealthSample, type DesktopHealthSample } from './desktop/desktopHealthCore';
 import {
   DESKTOP_FUNCTION_KEYS,
   INITIAL_STICKY_MODS,
@@ -208,6 +210,8 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   const [activePreset, setActivePreset] = useState('');
   const [bitrateKbps, setBitrateKbps] = useState(0);
   const [liveBitrateKbps, setLiveBitrateKbps] = useState(0);
+  const [healthSamples, setHealthSamples] = useState<DesktopHealthSample[]>([]);
+  const healthMetricsRef = useRef({ fps: 0, rtt: 0, bitrate: 0 });
   const [screen, setScreen] = useState<ScreenState>({ target: 'local', owner: 'idle' });
   const [hostStatus, setHostStatus] = useState<DesktopHostStatus | null>(null);
   const [setupBusy, setSetupBusy] = useState(false);
@@ -858,6 +862,27 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   const activeTakeoverReason = (activeTakeover?.reason || '').trim();
   const activeTakeoverExpanded = Boolean(activeTakeover && expandedTakeoverId === activeTakeover.id);
   const effectiveRtt = rtt || control.controlRttMs;
+  healthMetricsRef.current = { fps, rtt: effectiveRtt, bitrate: liveBitrateKbps || bitrateKbps };
+
+  useEffect(() => {
+    if (!open) {
+      setHealthSamples([]);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const m = healthMetricsRef.current;
+      setHealthSamples((prev) =>
+        appendHealthSample(prev, {
+          ts: Date.now(),
+          fps: m.fps,
+          rttMs: m.rtt,
+          droppedFrames: 0,
+          bitrateKbps: m.bitrate,
+        })
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [open]);
   const effectiveRes =
     resLabel && resLabel !== '—'
       ? resLabel
@@ -1860,23 +1885,34 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
         </div>
         )}
 
-        {/* Scheme B1 Ultra-Stealth 3px Flush Edge Sliver */}
-        {!drawerOpen && (
-          <button
-            type="button"
-            id="deskEdgeHandle"
-            className={`d-edge-zone d-edge-${edgeSide}${viewOnly || Boolean(activeTakeover) || session.state === 'error' ? ' is-alert' : session.state === 'reconnecting' || session.state === 'connecting' ? ' is-connecting' : ''}`}
-            aria-label={t('deskOpenControls')}
-            title={t('deskControlCenter')}
-            onClick={() => setDrawerOpen(true)}
-          >
-            <span className="d-edge-sliver" aria-hidden="true" />
-            <span className="d-edge-tab" aria-hidden="true">
-              <span className={`d-edge-dot ${dotClass}`} />
-              <span className="d-edge-grip" />
-            </span>
-          </button>
-        )}
+        {/* Pebble Native Connection Health Dock (A + C + Soft-Jade Pebble above 3-bar sliver) */}
+        <DesktopHealthDock
+          brand="pebble"
+          edgeSide={edgeSide}
+          connectionState={session.state}
+          fps={fps}
+          rttMs={effectiveRtt}
+          bitrateKbps={liveBitrateKbps || bitrateKbps}
+          resolution={effectiveRes}
+          transportLabel={modeDetailsLabel}
+          viewOnly={viewOnly}
+          hasAlert={Boolean(activeTakeover) || session.state === 'error'}
+          drawerOpen={drawerOpen}
+          samples={healthSamples}
+          lowQualityActive={qualityPreset === 'low' || (targetFps > 0 && targetFps <= 30)}
+          anchorId="deskEdgeHandle"
+          anchorClassName={`d-edge-zone d-edge-${edgeSide}`}
+          ariaLabel={t('deskOpenControls')}
+          title={t('deskControlCenter')}
+          lang={lang}
+          onOpenDrawer={() => setDrawerOpen(true)}
+          onLowerQuality={() => {
+            handleQualityPresetChange('low');
+            handleTargetFpsChange(30);
+            showToast('30 fps · Low', 2000);
+          }}
+          onRefreshStream={session.state === 'reconnecting' || session.state === 'error' ? handleManualRetry : handleRefreshStream}
+        />
 
         {/* Scheme B1 Control Center Drawer Backdrop */}
         {drawerOpen && (
