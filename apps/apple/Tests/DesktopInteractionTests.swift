@@ -516,10 +516,10 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertTrue(client.sendInput(["kind": "move", "nx": 0.45, "ny": 0.45, "buttons": 0, "buttonsSet": true]))
         XCTAssertEqual(sent.count, 1)
 
-        // Scenario B2: input_overloaded backs off moves and resets local held state.
+        // Scenario B2: input_overloaded backs off moves without resetting active drag heldButtons.
         let seq1 = client.inputResetSeq
         client.applyControlMessage(["type": "input_ack", "id": 3, "ok": false, "code": "input_overloaded", "error": "busy"])
-        XCTAssertEqual(client.inputResetSeq, seq1 + 1)
+        XCTAssertEqual(client.inputResetSeq, seq1)
         XCTAssertFalse(client.sendInput(["kind": "move", "nx": 0.5, "ny": 0.5, "buttons": 1, "buttonsSet": true]))
         XCTAssertEqual(sent.count, 1)
 
