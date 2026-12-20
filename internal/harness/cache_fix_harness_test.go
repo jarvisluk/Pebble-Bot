@@ -2,14 +2,17 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -754,4 +757,83 @@ done
 	pids := nonEmptyLines(t, pidLog)
 	tbFailIf(t, len(pids) != 3, "expected 3 ACP spawns (initial, ro2 change, bin2 change), got %d: %v", len(pids), pids)
 	tbFailIf(t, !strings.HasPrefix(pids[2], "acp-bin-2.sh:"), "expected 3rd spawn to use bin2, got %q", pids[2])
+}
+
+func TestPromptAndPoolFingerprintDeterminism(t *testing.T) {
+	t.Parallel()
+
+	makeShuffledMap := func(rng *rand.Rand, pairs [][2]string) map[string]string {
+		perm := append([][2]string(nil), pairs...)
+		rng.Shuffle(len(perm), func(i, j int) { perm[i], perm[j] = perm[j], perm[i] })
+		out := make(map[string]string, len(perm))
+		for _, kv := range perm {
+			out[kv[0]] = kv[1]
+		}
+		return out
+	}
+
+	botPairs := [][2]string{
+		{"ALPHA", "1"}, {"BETA", "two"}, {"GAMMA", "3"}, {"DELTA", "four"}, {"ZETA", "6"},
+	}
+	mcpPairs := [][2]string{
+		{"PEBBLE_API_TOKEN", "tok-stable"}, {"PEBBLE_MCP_ROLE", "coordinator"}, {"PEBBLE_BOT_ID", "eval-bot"},
+	}
+	extraPairs := [][2]string{
+		{"CUSTOM_A", "x"}, {"CUSTOM_B", "y"}, {"CUSTOM_C", "z"},
+	}
+
+	baseOpts := RunOptions{
+		Bot: config.BotConfig{
+			ID:        "det-bot",
+			Workspace: "/tmp/det-ws",
+			Env:       makeShuffledMap(rand.New(rand.NewSource(1)), botPairs),
+		},
+		MCPEnv:                  makeShuffledMap(rand.New(rand.NewSource(2)), mcpPairs),
+		ExtraEnv:                makeShuffledMap(rand.New(rand.NewSource(3)), extraPairs),
+		ContextWindowTokens:     200000,
+		AutoCompactThresholdPct: 75,
+	}
+	scope := poolDigestBase | poolDigestIncludeWindow | poolDigestIncludeMCP
+	baseFP := computePoolEnvFingerprint(baseOpts, scope)
+
+	for seed := int64(10); seed < 25; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		opts := baseOpts
+		opts.Bot.Env = makeShuffledMap(rng, botPairs)
+		opts.MCPEnv = makeShuffledMap(rng, mcpPairs)
+		opts.ExtraEnv = makeShuffledMap(rng, extraPairs)
+		gotFP := computePoolEnvFingerprint(opts, scope)
+		tbGotEq(t, gotFP.Digest, baseFP.Digest, "pool env fingerprint digest under randomized map insertion order")
+	}
+
+	// Deterministic isolated OpenCode config JSON bytes must match across repeated builds
+	// and contain zero volatile RFC3339 timestamps or UUIDs.
+	ws := t.TempDir()
+	cfgWS := t.TempDir()
+	ocOpts := RunOptions{
+		Bot:                config.BotConfig{ID: "oc-prefix-det", Workspace: ws},
+		ConfigWorkspace:    cfgWS,
+		SystemPromptAppend: "stable system prefix rules",
+		MCPCommand:         []string{"/usr/local/bin/pebble", "mcp"},
+		MCPEnv:             makeShuffledMap(rand.New(rand.NewSource(7)), mcpPairs),
+	}
+	dir1, cfg1, _, err := buildIsolatedOpenCodeConfig(ocOpts)
+	tbMust(t, err)
+	defer os.RemoveAll(dir1)
+	raw1 := tbVal(os.ReadFile(cfg1))(t)
+
+	ocOpts2 := ocOpts
+	ocOpts2.MCPEnv = makeShuffledMap(rand.New(rand.NewSource(99)), mcpPairs)
+	dir2, cfg2, _, err := buildIsolatedOpenCodeConfig(ocOpts2)
+	tbMust(t, err)
+	raw2 := tbVal(os.ReadFile(cfg2))(t)
+
+	tbGotEq(t, dir1, dir2, "deterministic opencode dir")
+	tbGotEq(t, cfg1, cfg2, "deterministic opencode config path")
+	tbFailIf(t, !bytes.Equal(raw1, raw2), "opencode isolated config bytes diverged across shuffled MCPEnv:\nrun1:\n%s\nrun2:\n%s", raw1, raw2)
+
+	rfc3339 := regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
+	uuidRe := regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b`)
+	tbFailIf(t, rfc3339.Match(raw1), "unexpected RFC3339 timestamp in opencode isolated config: %s", raw1)
+	tbFailIf(t, uuidRe.Match(raw1), "unexpected UUID in opencode isolated config: %s", raw1)
 }

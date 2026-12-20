@@ -1,14 +1,18 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDocSearchRankingAndBudgeting(t *testing.T) {
@@ -244,4 +248,232 @@ func TestCallToolProxyDispatchAndErrors(t *testing.T) {
 	cuSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "assistant", Toolset: ToolsetCore})
 	cuOut, isErr := cuSrv.callTool(ctx, "call_tool", json.RawMessage(`{"name":"message_bot","arguments":{"botId":"other","message":"hi"}}`))
 	tbFailIf(t, !isErr || !strings.Contains(cuOut, "computer-use worker"), "expected computer-use block via call_tool, got (%v) %s", isErr, cuOut)
+}
+
+func TestMCPToolsListPrefixByteExactAndDeterminism(t *testing.T) {
+	ctx := context.Background()
+	const coreSchemaCeilingBytes = 32000
+	const coreSchemaCeilingTokens = 8000
+
+	// Regexes to catch accidental volatile timestamps or UUIDs in cached tool prefix.
+	volatilePatterns := []*regexp.Regexp{
+		regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`),
+		regexp.MustCompile(`\b1\d{12}\b`),
+		regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b`),
+	}
+
+	toolsets := []struct {
+		name    string
+		toolset string
+		role    string
+		taskID  string
+	}{
+		{name: "core", toolset: ToolsetCore},
+		{name: "full", toolset: ToolsetFull},
+		{name: "vault", toolset: ToolsetVault},
+		{name: "core_subbot", toolset: ToolsetCore, taskID: "tsk_eval_sub"},
+		{name: "computer_use", toolset: ToolsetCore, role: "computer_use"},
+	}
+
+	for _, tc := range toolsets {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PEBBLE_MCP_ROLE", tc.role)
+			t.Setenv("PEBBLE_TASK_ID", tc.taskID)
+			srv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "eval-bot", Toolset: tc.toolset})
+			base := []byte(srv.visibleToolsJSON(ctx))
+			if len(base) == 0 {
+				t.Fatalf("empty visibleToolsJSON for %s", tc.name)
+			}
+			for i := 0; i < 5; i++ {
+				again := []byte(srv.visibleToolsJSON(ctx))
+				if !bytes.Equal(base, again) {
+					t.Fatalf("visibleToolsJSON not byte-exact across repeated run %d for %s", i+1, tc.name)
+				}
+			}
+
+			// Simulate randomized tool registration order: shuffle a copy of toolDefinitions()
+			// and rebuild the per-tool JSON map, then emit using canonical visibleToolNamesForKey.
+			key := srv.frozenVisibleToolsKey()
+			names := visibleToolNamesForKey(key)
+			rng := rand.New(rand.NewSource(42))
+			for run := 0; run < 5; run++ {
+				all := append([]map[string]any(nil), toolDefinitions()...)
+				rng.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+				shuffledJSON := make(map[string][]byte, len(all))
+				for _, def := range all {
+					if n, ok := def["name"].(string); ok {
+						raw, err := json.Marshal(def)
+						tbMust(t, err)
+						shuffledJSON[n] = raw
+					}
+				}
+				var buf bytes.Buffer
+				buf.WriteString(`{"tools":[`)
+				wrote := false
+				for _, n := range names {
+					raw, ok := shuffledJSON[n]
+					if !ok {
+						continue
+					}
+					if wrote {
+						buf.WriteByte(',')
+					}
+					buf.Write(raw)
+					wrote = true
+				}
+				buf.WriteString(`]}`)
+				if !bytes.Equal(base, buf.Bytes()) {
+					t.Fatalf("shuffled registration order produced different tools prefix for %s (run %d)", tc.name, run)
+				}
+			}
+
+			// Zero volatile timestamps or UUIDs in the cached tools prefix.
+			rawStr := string(base)
+			for _, re := range volatilePatterns {
+				if match := re.FindString(rawStr); match != "" {
+					t.Fatalf("volatile token %q found in %s tools prefix (pattern %s)", match, tc.name, re.String())
+				}
+			}
+
+			tokens := estimateDocTokens(rawStr)
+			t.Logf("toolset=%s tools_bytes=%d est_tokens=%d", tc.name, len(base), tokens)
+			if tc.name == "core" {
+				tbFailIf(t, len(base) > coreSchemaCeilingBytes, "core schema bytes %d exceeded pinned ceiling %d", len(base), coreSchemaCeilingBytes)
+				tbFailIf(t, tokens > coreSchemaCeilingTokens, "core schema est tokens %d exceeded pinned ceiling %d", tokens, coreSchemaCeilingTokens)
+			}
+		})
+	}
+}
+
+func TestContextEvalDocSearchAndDiscoverToolsRegression(t *testing.T) {
+	root := resolveDocSearchRoot("")
+	if root == "" {
+		t.Fatal("expected repo root with docs/rules")
+	}
+	srv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "eval-bot", Cwd: root, Toolset: ToolsetCore})
+	ctx := context.Background()
+
+	// Targeted doc_search regression table (EN + CJK, real repo docs, no brittle line numbers).
+	docCases := []struct {
+		name     string
+		query    string
+		scope    string
+		wantDoc  string
+		wantTerm string
+	}{
+		{
+			name:     "cjk_harness_contract",
+			query:    "Harness 能力契约",
+			wantDoc:  "orchestration-and-context.md",
+			wantTerm: "Harness",
+		},
+		{
+			name:     "cjk_handoff_token_budget",
+			query:    "跨 Agent 交接 Token 预算",
+			wantDoc:  "orchestration-and-context.md",
+			wantTerm: "Token",
+		},
+		{
+			name:     "cjk_distributed_sync",
+			query:    "跨机同步与状态合并",
+			wantDoc:  "distributed-and-desktop.md",
+			wantTerm: "同步",
+		},
+		{
+			name:     "cjk_local_dev_isolated_instance",
+			query:    "隔离运行实例",
+			wantDoc:  "local-dev-and-release.md",
+			wantTerm: "隔离",
+		},
+		{
+			name:     "en_semver_release",
+			query:    "SemVer",
+			wantDoc:  "release-and-versioning.md",
+			wantTerm: "SemVer",
+		},
+		{
+			name:     "cjk_native_clients_touch",
+			query:    "触控尺寸",
+			wantDoc:  "native-clients.md",
+			wantTerm: "触控",
+		},
+		{
+			name:     "en_remote_regression_all_scope",
+			query:    "remote regression",
+			scope:    "rules",
+			wantDoc:  "remote-regression.md",
+			wantTerm: "regression",
+		},
+	}
+
+	for _, tc := range docCases {
+		t.Run("doc_"+tc.name, func(t *testing.T) {
+			args := map[string]any{"query": tc.query, "maxTokens": 1000, "limit": 5}
+			if tc.scope != "" {
+				args["scope"] = tc.scope
+			}
+			rawArgs, err := json.Marshal(args)
+			tbMust(t, err)
+			out, isErr := srv.callTool(ctx, "doc_search", rawArgs)
+			tbFailIf(t, isErr, "doc_search(%q) failed: %s", tc.query, out)
+			tbFailIf(t, !strings.Contains(out, tc.wantDoc), "doc_search(%q) missing expected doc %q, got:\n%s", tc.query, tc.wantDoc, out)
+			tbFailIf(t, !strings.Contains(strings.ToLower(out), strings.ToLower(tc.wantTerm)), "doc_search(%q) missing expected term %q, got:\n%s", tc.query, tc.wantTerm, out)
+			tbFailIf(t, estimateDocTokens(out) > 1200, "doc_search(%q) exceeded budget ceiling: %d tokens", tc.query, estimateDocTokens(out))
+		})
+	}
+
+	// Targeted discover_tools regression table (core + deferred, compact schema omitted by default).
+	const maxDiscoverCompactBytes = 4096
+	discoverCases := []struct {
+		query     string
+		wantTool  string
+		wantScope string
+	}{
+		{query: "task_spawn", wantTool: "task_spawn", wantScope: "deferred"},
+		{query: "node_exec", wantTool: "node_exec", wantScope: "deferred"},
+		{query: "ripple_start", wantTool: "ripple_start", wantScope: "deferred"},
+		{query: "compact_context", wantTool: "compact_context", wantScope: "core"},
+		{query: "doc_search", wantTool: "doc_search", wantScope: "core"},
+		{query: "expand_compact", wantTool: "expand_compact", wantScope: "core"},
+	}
+	for _, tc := range discoverCases {
+		t.Run("discover_"+tc.wantTool, func(t *testing.T) {
+			rawArgs, err := json.Marshal(map[string]any{"query": tc.query, "limit": 5})
+			tbMust(t, err)
+			out, isErr := srv.callTool(ctx, "discover_tools", rawArgs)
+			tbFailIf(t, isErr, "discover_tools(%q) failed: %s", tc.query, out)
+			tbFailIf(t, len(out) > maxDiscoverCompactBytes, "discover_tools(%q) compact output %d bytes exceeded ceiling %d", tc.query, len(out), maxDiscoverCompactBytes)
+			var resp struct {
+				Shown int                  `json:"shown"`
+				Tools []discoveredToolInfo `json:"tools"`
+			}
+			tbMust(t, json.Unmarshal([]byte(out), &resp))
+			tbFailIf(t, resp.Shown == 0, "discover_tools(%q) returned 0 tools", tc.query)
+			tbFailIf(t, resp.Tools[0].Name != tc.wantTool, "discover_tools(%q) top hit = %q, want %q", tc.query, resp.Tools[0].Name, tc.wantTool)
+			tbFailIf(t, resp.Tools[0].Scope != tc.wantScope, "discover_tools(%q) scope = %q, want %q", tc.query, resp.Tools[0].Scope, tc.wantScope)
+			tbFailIf(t, resp.Tools[0].InputSchema != nil, "discover_tools(%q) must omit inputSchema by default", tc.query)
+		})
+	}
+}
+
+func TestEstimateDocTokensCJKDriftAwareness(t *testing.T) {
+	// Documents and guards the current byte-based heuristic in estimateDocTokens: (len(s)+3)/4.
+	// Because UTF-8 CJK characters are 3 bytes each vs 1 byte for ASCII, the estimator reports
+	// ~3x higher token counts for CJK text than equal-rune ASCII text. If estimateDocTokens is
+	// ever upgraded to a rune-aware or tokenizer-based estimator, update this guard intentionally.
+	ascii := strings.Repeat("a", 120) // 120 runes, 120 UTF-8 bytes
+	cjk := strings.Repeat("汉", 120)   // 120 runes, 360 UTF-8 bytes
+
+	tbFailIf(t, utf8.RuneCountInString(ascii) != utf8.RuneCountInString(cjk), "expected equal rune count: ascii=%d cjk=%d", utf8.RuneCountInString(ascii), utf8.RuneCountInString(cjk))
+	asciiEst := estimateDocTokens(ascii)
+	cjkEst := estimateDocTokens(cjk)
+	tbFailIf(t, asciiEst != (len(ascii)+3)/4, "ascii estimate = %d, want %d", asciiEst, (len(ascii)+3)/4)
+	tbFailIf(t, cjkEst != (len(cjk)+3)/4, "cjk estimate = %d, want %d", cjkEst, (len(cjk)+3)/4)
+
+	ratio := float64(cjkEst) / float64(asciiEst)
+	if ratio < 2.9 || ratio > 3.1 {
+		t.Fatalf("expected ~3x UTF-8 byte-based CJK drift ratio from estimateDocTokens, got %.2f (ascii=%d, cjk=%d)", ratio, asciiEst, cjkEst)
+	}
+	t.Logf("estimateDocTokens drift check: 120 ASCII runes=%d bytes (%d est tok), 120 CJK runes=%d bytes (%d est tok), ratio=%.2fx",
+		len(ascii), asciiEst, len(cjk), cjkEst, ratio)
 }

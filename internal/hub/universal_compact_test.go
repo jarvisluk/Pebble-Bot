@@ -1047,3 +1047,69 @@ func BenchmarkGetContextStatus(b *testing.B) {
 		}
 	}
 }
+
+func TestCompactionFactRetentionFixture(t *testing.T) {
+	t.Parallel()
+
+	// Concrete multi-turn compaction fixture verifying critical file paths, constraints,
+	// and open errors survive FormatCompactedBlocks verbatim (and remain byte-deterministic).
+	blocks := []state.CompactionBlock{
+		{
+			ID:        "cmp_eval_t1",
+			SessionID: "ses_eval_001",
+			Tier:      1,
+			Topic:     "Context/cache CI gates",
+			Summary:   "Constraint: do NOT build cmd/context-eval binary and never hardcode live harness or model IDs. Open error: TestDocSearchCJK failed when docs/rules was absent in temp cwd.",
+			KeyFiles: []string{
+				"internal/mcp/phase1_tools_test.go",
+				"internal/harness/cache_fix_harness_test.go",
+				"internal/harness/live_cache_smoke_test.go",
+			},
+			OpenTasks: []string{
+				"Run go test -race on ./internal/mcp ./internal/harness ./internal/hub",
+				"Verify scripts/pre-push-check.sh passes without --no-verify",
+			},
+			MsgCount:  12,
+			CreatedAt: "2026-12-20 03:00:00",
+		},
+		{
+			ID:        "cmp_eval_t2",
+			SessionID: "ses_eval_001",
+			Tier:      1,
+			Topic:     "Live cache probe opt-in",
+			Summary:   "Constraint: keep //go:build live isolated from PR CI and enforce default max cost $0.25 and max turns 6. Open error: pending real provider check for CacheWrite1hTokens.",
+			KeyFiles: []string{
+				"internal/harness/live_cache_smoke_test.go",
+			},
+			OpenTasks: []string{
+				"Compile-check go test -tags=live -c -o /dev/null ./internal/harness",
+			},
+			MsgCount:  8,
+			CreatedAt: "2026-12-20 03:10:00",
+		},
+	}
+
+	out1 := FormatCompactedBlocks(blocks, 4000)
+	out2 := FormatCompactedBlocks(blocks, 4000)
+	tbGotEq(t, out1, out2, "FormatCompactedBlocks must be byte-deterministic across repeated calls")
+
+	requiredFacts := []string{
+		"internal/mcp/phase1_tools_test.go",
+		"internal/harness/cache_fix_harness_test.go",
+		"internal/harness/live_cache_smoke_test.go",
+		"do NOT build cmd/context-eval",
+		"never hardcode live harness or model IDs",
+		"TestDocSearchCJK failed",
+		"CacheWrite1hTokens",
+		"$0.25",
+		"max turns 6",
+		"scripts/pre-push-check.sh",
+	}
+	for _, fact := range requiredFacts {
+		tbFailIf(t, !strings.Contains(out1, fact), "compacted fixture lost critical fact %q:\n%s", fact, out1)
+	}
+	// Verify chronological ordering is preserved.
+	idx1 := strings.Index(out1, `id="cmp_eval_t1"`)
+	idx2 := strings.Index(out1, `id="cmp_eval_t2"`)
+	tbFailIf(t, idx1 < 0 || idx2 < 0 || idx1 >= idx2, "expected cmp_eval_t1 before cmp_eval_t2, got:\n%s", out1)
+}
