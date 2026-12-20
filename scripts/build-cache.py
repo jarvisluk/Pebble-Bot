@@ -11,6 +11,7 @@ from pathlib import Path
 import random
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -241,7 +242,7 @@ def _hash_files_batch(items: list[tuple[Path, os.stat_result | None]], now_ns: i
             to_hash.append((p, None))
 
     if len(to_hash) >= 4:
-        workers = min(8, len(to_hash))
+        workers = min(16, max(4, os.cpu_count() or 8), len(to_hash))
         with ThreadPoolExecutor(max_workers=workers) as ex:
             digests = list(ex.map(lambda item: _sha256_file_uncached(item[0]), to_hash))
         for (p, ckey), digest in zip(to_hash, digests):
@@ -276,15 +277,17 @@ def _collect_tree_entries(target: Path, skip_names: set[str]) -> list[tuple[Path
             if name in skip_names:
                 continue
             p = Path(entry.path)
-            if entry.is_symlink():
-                files.append((p, True, None))
-            elif entry.is_dir(follow_symlinks=False):
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                files.append((p, False, None))
+                continue
+            mode = st.st_mode
+            if stat.S_ISLNK(mode):
+                files.append((p, True, st))
+            elif stat.S_ISDIR(mode):
                 dirs.append(p)
             else:
-                try:
-                    st = entry.stat(follow_symlinks=False)
-                except OSError:
-                    st = None
                 files.append((p, False, st))
         files.sort(key=lambda x: x[0].name)
         out.extend(files)
@@ -384,27 +387,32 @@ def hash_git_inputs(root: Path, git_paths: list[str], hasher) -> bool:
     dirty.sort()
 
     now_ns = time.time_ns()
+    dirty_stats: list[tuple[str, str, str, Path, os.stat_result | None]] = []
     dirty_files: list[tuple[Path, os.stat_result | None]] = []
-    for _, rel, _ in dirty:
-        full = root / rel
-        if os.path.lexists(full) and not full.is_symlink() and full.is_file():
-            dirty_files.append((full, None))
-    digests = _hash_files_batch(dirty_files, now_ns) if dirty_files else {}
-
     for status, rel, orig in dirty:
         full = root / rel
-        if not os.path.lexists(full):
+        try:
+            st = os.lstat(full)
+        except OSError:
+            st = None
+        dirty_stats.append((status, rel, orig, full, st))
+        if st is not None and stat.S_ISREG(st.st_mode):
+            dirty_files.append((full, st))
+    digests = _hash_files_batch(dirty_files, now_ns) if dirty_files else {}
+
+    for status, rel, orig, full, st in dirty_stats:
+        if st is None:
             hasher.update(f"DIRTY:{status}:{rel}:{orig}:DELETED\n".encode("utf-8", errors="surrogateescape"))
-        elif full.is_symlink():
+        elif stat.S_ISLNK(st.st_mode):
             hasher.update(
                 f"DIRTY:{status}:{rel}:{orig}:LINK:{os.readlink(full)}\n".encode("utf-8", errors="surrogateescape")
             )
-        elif full.is_file():
+        elif stat.S_ISREG(st.st_mode):
             hasher.update(
                 f"DIRTY:{status}:{rel}:{orig}:FILE:{digests[full]}\n".encode("utf-8", errors="surrogateescape")
             )
-        elif full.is_dir():
-            hash_tree_direct(root, rel, hasher, {".git", ".DS_Store"})
+        elif stat.S_ISDIR(st.st_mode):
+            hash_tree_direct(root, rel, hasher, {".git", ".DS_Store", "__pycache__", ".pytest_cache"})
     return True
 
 
@@ -518,7 +526,7 @@ def _any_path_newer_than(root: Path, rel_paths: list[str], ref_mtime_ns: int, sk
                                 return True
                             if est.st_mtime_ns >= ref_mtime_ns:
                                 return True
-                            if not entry.is_symlink() and entry.is_dir(follow_symlinks=False):
+                            if stat.S_ISDIR(est.st_mode):
                                 stack.append(entry.path)
                 except OSError:
                     return True
@@ -696,13 +704,15 @@ def prune_namespace(ns_dir: Path, max_entries: int) -> None:
     if max_entries <= 0 or not ns_dir.is_dir():
         return
     entries = []
-    for p in ns_dir.iterdir():
-        if p.name.startswith(".") or p.name.endswith(".lock"):
-            continue
-        try:
-            entries.append((p.stat().st_mtime, p))
-        except OSError:
-            continue
+    with os.scandir(ns_dir) as it:
+        for entry in it:
+            name = entry.name
+            if name.startswith(".") or name.endswith(".lock"):
+                continue
+            try:
+                entries.append((entry.stat().st_mtime, Path(entry.path)))
+            except OSError:
+                continue
     if len(entries) <= max_entries:
         return
     entries.sort(reverse=True)

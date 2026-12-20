@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
 
 _USER_VERSION_OVR := $(if $(filter undefined,$(origin VERSION)),,v=$(VERSION))
 _USER_COMMIT_OVR := $(if $(filter undefined,$(origin GIT_COMMIT)),,c=$(GIT_COMMIT))
@@ -367,8 +367,11 @@ test:
 	fi; \
 	go test -p "$(PEBBLE_GO_JOBS)" $${tags:+-tags="$$tags"} ./...
 
+build-fast:
+	@$(MAKE) --no-print-directory build BIN="$(BIN)" PEBBLE_GO_JOBS="$(PEBBLE_GO_JOBS)"
+
 test-fast:
-	go test -p "$(PEBBLE_GO_JOBS)" $(GO_TAG_FLAGS) ./internal/... ./cmd/pebble ./cmd/libbothub
+	@pkgs="$(GO_TEST_PKGS)"; 	if [ -z "$$pkgs" ]; then 		pkgs="./internal/... ./cmd/pebble ./cmd/libbothub"; 	fi; 	go test -p "$(PEBBLE_GO_JOBS)" -short $(GO_TAG_FLAGS) $$pkgs
 
 sync-icons:
 	python3 scripts/sync_icons.py
@@ -388,13 +391,34 @@ check-native:
 check-web:
 	go test -v ./internal/webcheck
 
-check-ui: check-icons
-	go test -p "$(PEBBLE_GO_JOBS)" -v ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck
+check-ui:
+	@set -e; \
+	log_dir="$$(mktemp -d)"; \
+	trap 'rm -rf "$$log_dir"' EXIT; \
+	python3 scripts/sync_icons.py --check >"$$log_dir/icons.log" 2>&1 & pid_icons=$$!; \
+	go test -p "$(PEBBLE_GO_JOBS)" -v ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck >"$$log_dir/go.log" 2>&1 & pid_go=$$!; \
+	rc=0; \
+	wait "$$pid_icons" || rc=1; \
+	wait "$$pid_go" || rc=1; \
+	cat "$$log_dir/icons.log"; \
+	cat "$$log_dir/go.log"; \
+	exit "$$rc"
 
 check-arch:
 	go test -v ./internal/archcheck
 
-check: check-arch check-ui
+check:
+	@set -e; \
+	log_dir="$$(mktemp -d)"; \
+	trap 'rm -rf "$$log_dir"' EXIT; \
+	python3 scripts/sync_icons.py --check >"$$log_dir/icons.log" 2>&1 & pid_icons=$$!; \
+	go test -p "$(PEBBLE_GO_JOBS)" -v ./internal/archcheck ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck >"$$log_dir/go.log" 2>&1 & pid_go=$$!; \
+	rc=0; \
+	wait "$$pid_icons" || rc=1; \
+	wait "$$pid_go" || rc=1; \
+	cat "$$log_dir/icons.log"; \
+	cat "$$log_dir/go.log"; \
+	exit "$$rc"
 
 test-web: ensure-web-deps
 	cd web && npm test
