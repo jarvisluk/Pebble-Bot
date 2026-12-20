@@ -24,6 +24,9 @@ jobs:
     if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'release-pr/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       go: ${{ steps.filter.outputs.go }}
       web: ${{ steps.filter.outputs.web }}
