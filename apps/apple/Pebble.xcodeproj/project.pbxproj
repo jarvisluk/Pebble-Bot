@@ -22,6 +22,8 @@
 		B0A000000000000000000504 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
 		B0A000000000000000000408 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000406 /* UserNotifications.framework */; };
 		B0A000000000000000000409 /* Intents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000407 /* Intents.framework */; };
+		B0A000000000000000000604 /* DesktopInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000602 /* DesktopInteractionTests.swift */; };
+		B0A000000000000000000605 /* DesktopShortcutMapperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -38,6 +40,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = B0A000000000000000000411;
 			remoteInfo = PebbleNotificationService;
+		};
+		B0A000000000000000000620 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B0A00000000000000000000C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B0A000000000000000000310;
+			remoteInfo = PebbleMac;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -74,6 +83,9 @@
 		B0A000000000000000000405 /* PebbleNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PebbleNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0A000000000000000000406 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		B0A000000000000000000407 /* Intents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Intents.framework; path = System/Library/Frameworks/Intents.framework; sourceTree = SDKROOT; };
+		B0A000000000000000000601 /* PebbleMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B0A000000000000000000602 /* DesktopInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DesktopInteractionTests.swift; path = Tests/DesktopInteractionTests.swift; sourceTree = "<group>"; };
+		B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DesktopShortcutMapperTests.swift; path = Tests/DesktopShortcutMapperTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -164,6 +176,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B0A000000000000000000611 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -178,6 +197,7 @@
 				B0A000000000000000000003 /* Pebble */,
 				B0A000000000000000000200 /* PebbleLiveActivity */,
 				B0A000000000000000000410 /* PebbleNotificationService */,
+				B0A000000000000000000606 /* Tests */,
 				B0A000000000000000000015 /* Info.plist */,
 				B0A000000000000000000302 /* Info-macOS.plist */,
 				B0A00000000000000000000A /* Frameworks */,
@@ -192,6 +212,7 @@
 				B0A000000000000000000301 /* Pebble.app */,
 				B0A000000000000000000201 /* PebbleLiveActivity.appex */,
 				B0A000000000000000000405 /* PebbleNotificationService.appex */,
+				B0A000000000000000000601 /* PebbleMacTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -207,6 +228,15 @@
 				B0A000000000000000000407 /* Intents.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		B0A000000000000000000606 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				B0A000000000000000000602 /* DesktopInteractionTests.swift */,
+				B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */,
+			);
+			name = Tests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -295,6 +325,24 @@
 			productReference = B0A000000000000000000405 /* PebbleNotificationService.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		B0A000000000000000000610 /* PebbleMacTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B0A000000000000000000615 /* Build configuration list for PBXNativeTarget "PebbleMacTests" */;
+			buildPhases = (
+				B0A000000000000000000612 /* Sources */,
+				B0A000000000000000000611 /* Frameworks */,
+				B0A000000000000000000613 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B0A000000000000000000622 /* PBXTargetDependency */,
+			);
+			name = PebbleMacTests;
+			productName = PebbleMacTests;
+			productReference = B0A000000000000000000601 /* PebbleMacTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -324,6 +372,7 @@
 				B0A000000000000000000310 /* PebbleMac */,
 				B0A000000000000000000210 /* PebbleLiveActivity */,
 				B0A000000000000000000411 /* PebbleNotificationService */,
+				B0A000000000000000000610 /* PebbleMacTests */,
 			);
 		};
 /* End PBXProject section */
@@ -351,6 +400,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B0A000000000000000000414 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B0A000000000000000000613 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -395,6 +451,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B0A000000000000000000612 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B0A000000000000000000604 /* DesktopInteractionTests.swift in Sources */,
+				B0A000000000000000000605 /* DesktopShortcutMapperTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -407,6 +472,11 @@
 			isa = PBXTargetDependency;
 			target = B0A000000000000000000411 /* PebbleNotificationService */;
 			targetProxy = B0A000000000000000000420 /* PBXContainerItemProxy */;
+		};
+		B0A000000000000000000622 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B0A000000000000000000310 /* PebbleMac */;
+			targetProxy = B0A000000000000000000620 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -696,6 +766,38 @@
 			};
 			name = Release;
 		};
+		B0A000000000000000000616 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.pebble.desktop.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Pebble.app/Contents/MacOS/Pebble";
+			};
+			name = Debug;
+		};
+		B0A000000000000000000617 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.pebble.desktop.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Pebble.app/Contents/MacOS/Pebble";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -740,6 +842,15 @@
 			buildConfigurations = (
 				B0A000000000000000000416 /* Debug */,
 				B0A000000000000000000417 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B0A000000000000000000615 /* Build configuration list for PBXNativeTarget "PebbleMacTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B0A000000000000000000616 /* Debug */,
+				B0A000000000000000000617 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
