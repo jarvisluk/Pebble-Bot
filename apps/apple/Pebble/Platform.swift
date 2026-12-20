@@ -1232,6 +1232,13 @@ extension View {
         self
         #endif
     }
+    @ViewBuilder func hubDesktopWindowFit(hostKey: String = "local", videoWidth: Int, videoHeight: Int) -> some View {
+        #if os(macOS)
+        self.background(MacDesktopWindowFitBridge(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight).frame(width: 0, height: 0))
+        #else
+        self
+        #endif
+    }
 }
 var platformSupportsDisplayFullscreen: Bool {
     #if os(macOS)
@@ -1368,6 +1375,339 @@ private final class MacWindowFullscreenObserverView: NSView {
 }
 private struct MacWindowFullscreenBridge: NSViewRepresentable {
     var controller: PlatformWindowFullscreenController; var onSystemChange: (Bool) -> Void; func makeNSView(context: Context) -> MacWindowFullscreenObserverView { let view = MacWindowFullscreenObserverView(); view.controller = controller; view.onSystemChange = onSystemChange; return view }; func updateNSView(_ nsView: MacWindowFullscreenObserverView, context: Context) { nsView.controller = controller; nsView.onSystemChange = onSystemChange }
+}
+#endif
+// MARK: - Remote Desktop Standalone Window Sizing & Persistence (1:1 Default + Manual Resize Memory)
+enum DesktopWindowSizing {
+    static let defaultMaxFraction: CGFloat = 0.92
+    static let defaultMinShortSide: CGFloat = 320
+    static let minAspectRatio: CGFloat = 0.25
+    static let maxAspectRatio: CGFloat = 6.0
+    static let fallbackSize = CGSize(width: 1280, height: 720)
+    static func normalizeHostKey(_ rawKey: String) -> String {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.isEmpty ? "local" : trimmed
+    }
+    static func defaultsKey(prefix: String, hostKey: String) -> String {
+        "\(prefix).\(normalizeHostKey(hostKey))"
+    }
+    static func validAspectRatio(videoWidth: Int, videoHeight: Int) -> CGFloat? {
+        guard videoWidth > 0, videoHeight > 0 else { return nil }
+        let ratio = CGFloat(videoWidth) / CGFloat(videoHeight)
+        guard ratio.isFinite, ratio >= minAspectRatio, ratio <= maxAspectRatio else { return nil }
+        return ratio
+    }
+    static func maxBounds(for visibleFrame: CGRect, maxFraction: CGFloat = defaultMaxFraction) -> CGSize {
+        let fraction = min(max(maxFraction, 0.25), 1.0)
+        let maxW = max(320, floor(max(visibleFrame.width, 320) * fraction))
+        let maxH = max(240, floor(max(visibleFrame.height, 240) * fraction))
+        return CGSize(width: maxW, height: maxH)
+    }
+    static func aspectClampedMinSize(
+        videoWidth: Int,
+        videoHeight: Int,
+        visibleFrame: CGRect,
+        maxFraction: CGFloat = defaultMaxFraction,
+        minShortSide: CGFloat = defaultMinShortSide
+    ) -> CGSize {
+        let bounds = maxBounds(for: visibleFrame, maxFraction: maxFraction)
+        guard let aspect = validAspectRatio(videoWidth: videoWidth, videoHeight: videoHeight) else {
+            return CGSize(width: min(420, bounds.width), height: min(280, bounds.height))
+        }
+        if aspect >= 1.0 {
+            let minH = min(minShortSide, bounds.height)
+            let minW = min(round(minH * aspect), bounds.width)
+            return CGSize(width: minW, height: minH)
+        } else {
+            let minW = min(minShortSide, bounds.width)
+            let minH = min(round(minW / aspect), bounds.height)
+            return CGSize(width: minW, height: minH)
+        }
+    }
+    /// Computes the initial 1:1 logical proportion of the remote desktop frame,
+    /// proportionally clamped to fit inside `visibleFrame * maxFraction` without clipping.
+    static func initialOneToOneSize(
+        videoWidth: Int,
+        videoHeight: Int,
+        visibleFrame: CGRect,
+        maxFraction: CGFloat = defaultMaxFraction,
+        minShortSide: CGFloat = defaultMinShortSide
+    ) -> CGSize {
+        let bounds = maxBounds(for: visibleFrame, maxFraction: maxFraction)
+        guard let aspect = validAspectRatio(videoWidth: videoWidth, videoHeight: videoHeight) else {
+            return clampedSavedSize(fallbackSize, visibleFrame: visibleFrame, maxFraction: maxFraction, minShortSide: minShortSide)
+        }
+        let minSize = aspectClampedMinSize(
+            videoWidth: videoWidth,
+            videoHeight: videoHeight,
+            visibleFrame: visibleFrame,
+            maxFraction: maxFraction,
+            minShortSide: minShortSide
+        )
+        var targetW = CGFloat(videoWidth)
+        var targetH = CGFloat(videoHeight)
+        if targetW > bounds.width {
+            let scale = bounds.width / targetW
+            targetW = bounds.width
+            targetH = targetH * scale
+        }
+        if targetH > bounds.height {
+            let scale = bounds.height / targetH
+            targetH = bounds.height
+            targetW = targetW * scale
+        }
+        let clampedW = min(bounds.width, max(minSize.width, round(targetW)))
+        let clampedH = min(bounds.height, max(minSize.height, round(clampedW / aspect)))
+        return CGSize(width: clampedW, height: clampedH)
+    }
+    /// Clamps a manually resized saved window size so it always fits inside the current screen's visibleFrame.
+    static func clampedSavedSize(
+        _ saved: CGSize,
+        visibleFrame: CGRect,
+        maxFraction: CGFloat = defaultMaxFraction,
+        minShortSide: CGFloat = defaultMinShortSide
+    ) -> CGSize {
+        let bounds = maxBounds(for: visibleFrame, maxFraction: maxFraction)
+        var targetW = saved.width
+        var targetH = saved.height
+        guard targetW.isFinite, targetH.isFinite, targetW > 0, targetH > 0 else {
+            return clampedSavedSize(fallbackSize, visibleFrame: visibleFrame, maxFraction: maxFraction, minShortSide: minShortSide)
+        }
+        let aspect = targetW / targetH
+        if targetW > bounds.width {
+            targetW = bounds.width
+            targetH = targetW / aspect
+        }
+        if targetH > bounds.height {
+            targetH = bounds.height
+            targetW = targetH * aspect
+        }
+        let minW = min(minShortSide, bounds.width)
+        let minH = min(min(240, minShortSide), bounds.height)
+        return CGSize(
+            width: min(bounds.width, max(minW, round(targetW))),
+            height: min(bounds.height, max(minH, round(targetH)))
+        )
+    }
+    /// Saved manual resize always takes precedence over the default 1:1 size.
+    static func resolveWindowSize(
+        savedSize: CGSize?,
+        videoWidth: Int,
+        videoHeight: Int,
+        visibleFrame: CGRect,
+        maxFraction: CGFloat = defaultMaxFraction,
+        minShortSide: CGFloat = defaultMinShortSide
+    ) -> CGSize {
+        if let savedSize, savedSize.width.isFinite, savedSize.height.isFinite, savedSize.width > 0, savedSize.height > 0 {
+            return clampedSavedSize(savedSize, visibleFrame: visibleFrame, maxFraction: maxFraction, minShortSide: minShortSide)
+        }
+        return initialOneToOneSize(
+            videoWidth: videoWidth,
+            videoHeight: videoHeight,
+            visibleFrame: visibleFrame,
+            maxFraction: maxFraction,
+            minShortSide: minShortSide
+        )
+    }
+    static func centeredFrame(size: CGSize, around referenceCenter: CGPoint, visibleFrame: CGRect) -> CGRect {
+        let clampedW = min(size.width, max(1, visibleFrame.width))
+        let clampedH = min(size.height, max(1, visibleFrame.height))
+        var originX = round(referenceCenter.x - clampedW / 2.0)
+        var originY = round(referenceCenter.y - clampedH / 2.0)
+        originX = min(max(originX, visibleFrame.minX), max(visibleFrame.minX, visibleFrame.maxX - clampedW))
+        originY = min(max(originY, visibleFrame.minY), max(visibleFrame.minY, visibleFrame.maxY - clampedH))
+        return CGRect(x: originX, y: originY, width: clampedW, height: clampedH)
+    }
+}
+final class DesktopWindowSizeStore {
+    private let defaults: UserDefaults
+    private let keyPrefix: String
+    init(defaults: UserDefaults = .standard, keyPrefix: String) {
+        self.defaults = defaults
+        self.keyPrefix = keyPrefix
+    }
+    func savedSize(forHost hostKey: String) -> CGSize? {
+        let key = DesktopWindowSizing.defaultsKey(prefix: keyPrefix, hostKey: hostKey)
+        guard let dict = defaults.dictionary(forKey: key),
+              let w = dict["width"] as? Double,
+              let h = dict["height"] as? Double,
+              w.isFinite, h.isFinite, w > 0, h > 0 else {
+            return nil
+        }
+        return CGSize(width: w, height: h)
+    }
+    func saveSize(_ size: CGSize, forHost hostKey: String) {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+        let key = DesktopWindowSizing.defaultsKey(prefix: keyPrefix, hostKey: hostKey)
+        defaults.set(["width": Double(round(size.width)), "height": Double(round(size.height))], forKey: key)
+    }
+    func clearSize(forHost hostKey: String) {
+        let key = DesktopWindowSizing.defaultsKey(prefix: keyPrefix, hostKey: hostKey)
+        defaults.removeObject(forKey: key)
+    }
+}
+#if os(macOS)
+private final class MacDesktopWindowFitView: NSView {
+    private static let sizeStore = DesktopWindowSizeStore(keyPrefix: "pebble.desktop.windowSize")
+    private weak var managedWindow: NSWindow?
+    private var currentHostKey: String = "local"
+    private var currentResolution: (Int, Int) = (0, 0)
+    private var lastAppliedSignature: String?
+    private var tokens: [NSObjectProtocol] = []
+    private var isTransitioningFullScreen = false
+    private var isApplyingProgrammaticResize = false
+    private var hasUserResizedInSession = false
+    private var didDetach = false
+    deinit {
+        removeObservers()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window {
+            attach(to: window)
+            applySizeAsync(force: true)
+        } else {
+            detachWindowIfNeeded()
+        }
+    }
+    func update(hostKey: String, videoWidth: Int, videoHeight: Int) {
+        let normalizedHost = DesktopWindowSizing.normalizeHostKey(hostKey)
+        let hostChanged = currentHostKey != normalizedHost
+        let resolutionChanged = currentResolution.0 != videoWidth || currentResolution.1 != videoHeight
+        if hostChanged {
+            currentHostKey = normalizedHost
+            hasUserResizedInSession = false
+            lastAppliedSignature = nil
+        }
+        currentResolution = (videoWidth, videoHeight)
+        guard let window else { return }
+        let needsAttach = managedWindow !== window
+        if needsAttach {
+            attach(to: window)
+        }
+        guard needsAttach || hostChanged || resolutionChanged else { return }
+        applySizeAsync(force: needsAttach || hostChanged)
+    }
+    private func attach(to window: NSWindow) {
+        guard managedWindow !== window else { return }
+        detachWindowIfNeeded()
+        removeObservers()
+        didDetach = false
+        isTransitioningFullScreen = false
+        isApplyingProgrammaticResize = false
+        managedWindow = window
+        let nc = NotificationCenter.default
+        tokens.append(nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+            guard let self, let win = self.managedWindow else { return }
+            self.isTransitioningFullScreen = true
+            win.contentAspectRatio = .zero
+            win.contentMinSize = NSSize(width: 420, height: 280)
+        })
+        tokens.append(nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+            self?.isTransitioningFullScreen = false
+        })
+        tokens.append(nc.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+            self?.isTransitioningFullScreen = true
+        })
+        tokens.append(nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+            guard let self, let win = self.managedWindow else { return }
+            self.isTransitioningFullScreen = false
+            self.lastAppliedSignature = nil
+            self.applyResolvedSize(to: win, animate: true, force: true)
+        })
+        tokens.append(nc.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
+            guard let self, let win = self.managedWindow else { return }
+            guard !self.isApplyingProgrammaticResize,
+                  !self.isTransitioningFullScreen,
+                  !win.styleMask.contains(.fullScreen) else { return }
+            self.hasUserResizedInSession = true
+            Self.sizeStore.saveSize(win.frame.size, forHost: self.currentHostKey)
+        })
+    }
+    private func removeObservers() {
+        let nc = NotificationCenter.default
+        for token in tokens { nc.removeObserver(token) }
+        tokens.removeAll()
+    }
+    private func applySizeAsync(force: Bool) {
+        guard let window = managedWindow, !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.managedWindow === window, !self.didDetach else { return }
+            self.applyResolvedSize(to: window, animate: !force, force: force)
+        }
+    }
+    private func applyResolvedSize(to window: NSWindow, animate: Bool, force: Bool) {
+        guard !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
+        let saved = Self.sizeStore.savedSize(forHost: currentHostKey)
+        let signature = "\(currentHostKey):\(currentResolution.0)x\(currentResolution.1):\(saved != nil ? "saved" : "auto")"
+        if !force && lastAppliedSignature == signature {
+            return
+        }
+        lastAppliedSignature = signature
+        let screenVisible = window.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let minSize = DesktopWindowSizing.aspectClampedMinSize(
+            videoWidth: currentResolution.0,
+            videoHeight: currentResolution.1,
+            visibleFrame: screenVisible
+        )
+        window.contentMinSize = NSSize(width: minSize.width, height: minSize.height)
+        if saved != nil || hasUserResizedInSession {
+            window.contentAspectRatio = .zero
+        } else if currentResolution.0 > 0, currentResolution.1 > 0 {
+            window.contentAspectRatio = NSSize(width: CGFloat(currentResolution.0), height: CGFloat(currentResolution.1))
+        } else {
+            window.contentAspectRatio = .zero
+        }
+        if hasUserResizedInSession && !force {
+            return
+        }
+        let targetSize = DesktopWindowSizing.resolveWindowSize(
+            savedSize: saved,
+            videoWidth: currentResolution.0,
+            videoHeight: currentResolution.1,
+            visibleFrame: screenVisible
+        )
+        let currentFrame = window.frame
+        let newFrame = DesktopWindowSizing.centeredFrame(
+            size: targetSize,
+            around: CGPoint(x: currentFrame.midX, y: currentFrame.midY),
+            visibleFrame: screenVisible
+        )
+        if abs(newFrame.width - currentFrame.width) > 1.0 || abs(newFrame.height - currentFrame.height) > 1.0 {
+            isApplyingProgrammaticResize = true
+            window.setFrame(newFrame, display: true, animate: animate)
+            DispatchQueue.main.async { [weak self] in
+                self?.isApplyingProgrammaticResize = false
+            }
+        }
+    }
+    func detachWindowIfNeeded() {
+        guard !didDetach else { return }
+        didDetach = true
+        isTransitioningFullScreen = false
+        isApplyingProgrammaticResize = false
+        removeObservers()
+        managedWindow = nil
+        lastAppliedSignature = nil
+    }
+}
+private struct MacDesktopWindowFitBridge: NSViewRepresentable {
+    let hostKey: String
+    let videoWidth: Int
+    let videoHeight: Int
+    func makeNSView(context: Context) -> MacDesktopWindowFitView {
+        let view = MacDesktopWindowFitView()
+        view.update(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight)
+        return view
+    }
+    func updateNSView(_ nsView: MacDesktopWindowFitView, context: Context) {
+        nsView.update(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight)
+    }
+    static func dismantleNSView(_ nsView: MacDesktopWindowFitView, coordinator: ()) {
+        nsView.detachWindowIfNeeded()
+    }
 }
 #endif
 var platformInspectorUsesWindowToolbarTitle: Bool {

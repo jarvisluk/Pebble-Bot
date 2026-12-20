@@ -39,10 +39,48 @@ struct PebbleApp: App {
     var body: some Scene {
         Window("Pebble", id: "main") { MacWindowRootView(appDelegate: appDelegate, regressionConfig: regressionConfig).frame(minWidth: 760, minHeight: 540).environment(hub).environment(host).environment(router).handlesExternalEvents(preferring: ["*"], allowing: ["*"]) }.defaultSize(width: 1220, height: 780)
         .commands { HubAppCommands(hub: hub) }
+        WindowGroup("Remote Desktop", id: "remote-desktop", for: String.self) { $targetKey in
+            MacStandaloneDesktopWindowView(targetKey: targetKey ?? "local")
+                .environment(hub)
+                .environment(host)
+                .environment(router)
+        }
+        .defaultSize(width: 1280, height: 720)
+        .windowToolbarStyle(.unifiedCompact)
     }
     #endif
 }
 #if os(macOS)
+private struct MacStandaloneDesktopWindowView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.dismissWindow) private var dismissWindow
+    let targetKey: String
+
+    var body: some View {
+        let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref)
+        let palette = Palette.resolved(dark: dark)
+        let resolvedScheme: ColorScheme = dark ? .dark : .light
+        DesktopView(
+            initialTarget: targetKey,
+            standalone: true,
+            onClose: {
+                dismissWindow(id: "remote-desktop", value: targetKey)
+            }
+        )
+        .frame(minWidth: 320, minHeight: 240)
+        .tint(palette.accent)
+        .buttonBorderShape(.capsule)
+        .font(AppFont.font(.body))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+        .environment(\.palette, palette)
+        .environment(\.hubCompact, false)
+        .environment(\.hubWindowVisible, true)
+        .environment(\.colorScheme, resolvedScheme)
+        .hubApplyTheme(hub.themePref)
+    }
+}
+
 private struct MacWindowRootView: View {
     @Environment(HubStore.self) private var hub; @Environment(DesktopHostManager.self) private var host; @Environment(Router.self) private var router; @Environment(\.openWindow) private var openWindow; var appDelegate: MacAppDelegate; var regressionConfig: RegressionLaunchConfig? = nil; @State private var showMacUnbox = false; @State private var showMacPermsUnbox = false; @State private var pendingJoinInvite: (link: String, token: String)? = nil; private var skipMacPermsUnbox: Bool { ProcessInfo.processInfo.environment["PEBBLE_E2E_SKIP_UNBOX"] == "1" }; private var isRegressionMode: Bool { regressionConfig != nil }; private var showSetup: Bool { shouldShowMacSetup(isRegressionMode: isRegressionMode, ephemeralPrefs: hub.ephemeralPrefs, hasReceivedStatus: host.hasReceivedStatus, snapshotMode: host.snapshot.mode, lastConfiguredMode: host.lastConfiguredMode) }
     private func syncManagedHostState() {

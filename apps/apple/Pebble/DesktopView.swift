@@ -1,6 +1,9 @@
 import SwiftUI
 struct DesktopView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.dismiss) private var dismiss; @Environment(\.hubCompact) private var compact; @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var vsc
     #endif
@@ -36,6 +39,30 @@ struct DesktopView: View {
     }
     private func closeView() { guard !isClosing else { return }; isClosing = true; hubDismissKeyboard(); if let onClose { onClose() } else { dismiss() }; if windowFsCtrl.currentWindowFullscreen { windowFsCtrl.setSystemFullscreen(false) }; hub.desktopStream.stopNowDeferred() }
     private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, verticalIsCompact: isPhoneLandscape, size: stageSafeSize) }
+    private var remoteWindowVideoSize: (width: Int, height: Int) {
+        if let meta = streamCtrl.meta {
+            if meta.imageWidth > 0, meta.imageHeight > 0 {
+                return (Int(meta.imageWidth.rounded()), Int(meta.imageHeight.rounded()))
+            }
+            if meta.logicalWidth > 0, meta.logicalHeight > 0 {
+                return (Int(meta.logicalWidth.rounded()), Int(meta.logicalHeight.rounded()))
+            }
+        }
+        let cc = hub.desktopStream.controlClient
+        if let active = cc.displays.first(where: { $0.id == cc.activeDisplayId }) ?? cc.displays.first,
+           active.width > 0, active.height > 0 {
+            return (active.width, active.height)
+        }
+        return (0, 0)
+    }
+    private func openStandaloneDesktopWindow() {
+        #if os(macOS)
+        let hostKey = DesktopWindowSizing.normalizeHostKey(target)
+        openWindow(id: "remote-desktop", value: hostKey)
+        #else
+        applyFullscreen(.togglePage)
+        #endif
+    }
     private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
         let wasFullscreen = fsState.mode != .none; let transition = DesktopFullscreenReducer.reduce(state: fsState, action: action, supportsDisplay: platformSupportsDisplayFullscreen, windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen, inCompactLandscape: isCompactLandscape); let nowFullscreen = transition.next.mode != .none
         fsState = transition.next
@@ -102,6 +129,7 @@ struct DesktopView: View {
                         stageBody
                             .frame(maxWidth: .infinity, maxHeight: .infinity).hubStageFullscreenEdges(desktopFullscreen).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).macSeamlessWindowToolbar().navigationTitle(standaloneGridMode ? hub.t("stageAllScreens") : "").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen).hubDesktopChromeHidden(desktopFullscreen)
                             .toolbar { standaloneStageToolbar }.hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in applyFullscreen(.systemFullscreenChanged(isSystemFs)) }
+                            .hubDesktopWindowFit(hostKey: target, videoWidth: remoteWindowVideoSize.width, videoHeight: remoteWindowVideoSize.height)
                             .onKeyPress(.escape) {
                                 guard !draftFocused else { return .ignored }
                                 if fsState.mode == .display { applyFullscreen(.toggleDisplay) } else { closeView() }
@@ -311,7 +339,7 @@ struct DesktopView: View {
             }
         } else {
         ZStack {
-            if hasDesktopTab { StageDesktopCanvas(isActive: activeTab.kind == .desktop, resolvedBotId: resolvedBotId, inWideStage: isWide, captureShortcuts: $captureShortcuts, isSelfControl: isSelfControlTarget, otherTargets: otherNonSelfTargets, onSelectTarget: { nextTarget in target = nextTarget }, target: $target, streaming: $streaming, showText: $showText, draft: $draft, pointerMode: $pointerMode, streamMode: $streamMode, sessionState: $sessionState, fallbackImage: $fallbackImage, frameFps: $frameFps, error: $error, streamCtrl: streamCtrl, draftFocused: $draftFocused, fullscreenMode: fsState.mode, fullscreenSafeInsets: isDesktopFullscreen ? stageSafeInsets : EdgeInsets(), onTogglePageFullscreen: { applyFullscreen(.togglePage) }, onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) }, allTargets: targets).opacity(activeTab.kind == .desktop ? 1 : 0).allowsHitTesting(activeTab.kind == .desktop) }
+            if hasDesktopTab { StageDesktopCanvas(isActive: activeTab.kind == .desktop, resolvedBotId: resolvedBotId, inWideStage: isWide, captureShortcuts: $captureShortcuts, isSelfControl: isSelfControlTarget, otherTargets: otherNonSelfTargets, onSelectTarget: { nextTarget in target = nextTarget }, target: $target, streaming: $streaming, showText: $showText, draft: $draft, pointerMode: $pointerMode, streamMode: $streamMode, sessionState: $sessionState, fallbackImage: $fallbackImage, frameFps: $frameFps, error: $error, streamCtrl: streamCtrl, draftFocused: $draftFocused, fullscreenMode: fsState.mode, fullscreenSafeInsets: isDesktopFullscreen ? stageSafeInsets : EdgeInsets(), onTogglePageFullscreen: { openStandaloneDesktopWindow() }, onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) }, allTargets: targets).opacity(activeTab.kind == .desktop ? 1 : 0).allowsHitTesting(activeTab.kind == .desktop) }
             ForEach(stageState.tabs.filter { $0.kind == .terminal }) { termTab in
                 if let termId = termTab.terminalId ?? (termTab.id.hasPrefix("terminal:") ? String(termTab.id.dropFirst(9)) : nil), !termId.isEmpty {
                     StageTerminalView(
