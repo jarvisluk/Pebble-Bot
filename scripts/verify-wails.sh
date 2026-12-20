@@ -90,9 +90,9 @@ echo "==> [1/3] Running go vet and build in parallel on cmd/bot-hub-desktop (job
 TMP_BIN="$TMP_DIR/bot-hub-desktop"
 VET_LOG="$TMP_DIR/vet.log"
 BUILD_LOG="$TMP_DIR/build.log"
-go vet "${GO_TAG_ARGS[@]}" ./cmd/bot-hub-desktop/... >"$VET_LOG" 2>&1 &
+go vet ${GO_TAG_ARGS[@]+"${GO_TAG_ARGS[@]}"} ./cmd/bot-hub-desktop/... >"$VET_LOG" 2>&1 &
 VET_PID=$!
-go build "${GO_P_ARGS[@]}" -trimpath "${GO_TAG_ARGS[@]}" -o "$TMP_BIN" ./cmd/bot-hub-desktop >"$BUILD_LOG" 2>&1 &
+go build ${GO_P_ARGS[@]+"${GO_P_ARGS[@]}"} -trimpath ${GO_TAG_ARGS[@]+"${GO_TAG_ARGS[@]}"} -o "$TMP_BIN" ./cmd/bot-hub-desktop >"$BUILD_LOG" 2>&1 &
 BUILD_PID=$!
 VET_RC=0; BUILD_RC=0
 wait "$VET_PID" || VET_RC=$?
@@ -106,7 +106,7 @@ if [ ! -x "$TMP_BIN" ]; then
   exit 1
 fi
 echo "==> [2/3] Running headless Wails & desktophost tests (-race, jobs=$GO_JOBS_DISPLAY)"
-go test -race "${GO_P_ARGS[@]}" -count=1 -v "${GO_TAG_ARGS[@]}" ./cmd/bot-hub-desktop/... ./internal/desktophost/...
+go test -race ${GO_P_ARGS[@]+"${GO_P_ARGS[@]}"} -count=1 -v ${GO_TAG_ARGS[@]+"${GO_TAG_ARGS[@]}"} ./cmd/bot-hub-desktop/... ./internal/desktophost/...
 echo "==> [3/3] Verifying CLI passthrough on temporary binary"
 "$TMP_BIN" version
 if [ "$BUNDLE" = "1" ]; then
