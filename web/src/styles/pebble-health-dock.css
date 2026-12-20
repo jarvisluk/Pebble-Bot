@@ -111,7 +111,7 @@
 
 .phd-sig-bars.st-healthy .phd-sig-bar.on { background: color-mix(in srgb, var(--stage-ok) 74%, transparent); }
 .phd-sig-bars.st-healthy.brand-prd .phd-sig-bar.on { background: color-mix(in srgb, var(--stage-connect) 78%, transparent); }
-.phd-sig-bars.st-jitter .phd-sig-bar.on { background: color-mix(in srgb, var(--busy) 88%, transparent); }
+.phd-sig-bars.st-jitter .phd-sig-bar.on { background: rgba(224, 162, 58, 0.88); }
 .phd-sig-bars.st-lag .phd-sig-bar.on { background: color-mix(in srgb, var(--danger) 92%, transparent); }
 .phd-sig-bars.st-reconnecting .phd-sig-bar { background: color-mix(in srgb, var(--stage-text) 16%, transparent); }
 
@@ -249,7 +249,7 @@
 
 .phd-sig-inline.st-healthy i.on { background: var(--stage-ok); }
 .phd-sig-inline.st-healthy.brand-prd i.on { background: var(--stage-connect); }
-.phd-sig-inline.st-jitter i.on { background: var(--busy); }
+.phd-sig-inline.st-jitter i.on { background: rgb(224, 162, 58); }
 .phd-sig-inline.st-lag i.on { background: var(--danger); }
 
 .phd-pill-metrics {
@@ -263,7 +263,7 @@
 
 .phd-pill-metrics .sep { color: var(--stage-mute); opacity: 0.6; }
 .phd-pill-metrics .mute { color: var(--stage-mute); }
-.phd-pill-metrics .is-warn { color: var(--busy); font-weight: 600; }
+.phd-pill-metrics .is-warn { color: rgb(224, 162, 58); font-weight: 600; }
 .phd-pill-metrics .is-low { color: var(--danger); font-weight: 600; }
 
 .phd-pill-act {
@@ -413,7 +413,7 @@
 }
 
 .phd-diag-mv.is-ok { color: var(--stage-ok); }
-.phd-diag-mv.is-warn { color: var(--busy); }
+.phd-diag-mv.is-warn { color: rgb(224, 162, 58); }
 .phd-diag-mv.is-low { color: var(--danger); }
 
 .phd-spark-box {
