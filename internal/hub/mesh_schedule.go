@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -124,6 +125,15 @@ func persistMeshConfigLocked(cfg *config.HubConfig, mutateRaw func(mc *config.Me
 	}
 	return err
 }
+func isEventTieBreakWinner(cand, base eventlog.Event) bool {
+	if c := cand.HLC.Compare(base.HLC); c != 0 {
+		return c > 0
+	}
+	if c := bytes.Compare(cand.AuthorPeer[:], base.AuthorPeer[:]); c != 0 {
+		return c > 0
+	}
+	return bytes.Compare(cand.ID[:], base.ID[:]) > 0
+}
 func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule, bool) {
 	if h == nil {
 		return MeshDeviceSchedule{}, false
@@ -139,6 +149,7 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 		return MeshDeviceSchedule{}, false
 	}
 	var best MeshDeviceSchedule
+	var bestEv eventlog.Event
 	found := false
 	for _, ev := range events {
 		var s MeshDeviceSchedule
@@ -147,11 +158,11 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 		}
 		norm := normalizeMeshDeviceSchedule(s.DeviceOrder, s.OnDemandDevices, s.UpdatedAt, selfHostID)
 		if !found {
-			best, found = norm, true
+			best, bestEv, found = norm, ev, true
 			continue
 		}
-		if newer, equal := isScheduleNewer(norm.UpdatedAt, best.UpdatedAt); newer || equal {
-			best = norm
+		if newer, equal := isScheduleNewer(norm.UpdatedAt, best.UpdatedAt); newer || (equal && isEventTieBreakWinner(ev, bestEv)) {
+			best, bestEv = norm, ev
 		}
 	}
 	return best, found

@@ -16,32 +16,42 @@ import (
 
 func TestR18ClassifyMeshEventSyncStreams(t *testing.T) {
 	// Ordinary chat/task sync should not trigger control-plane scans.
-	s, e, p := classifyMeshEventSyncStreams(eventlog.ReconcileStats{
+	s, e, p, tr := classifyMeshEventSyncStreams(eventlog.ReconcileStats{
 		Received: 2,
 		ReceivedEvents: []eventlog.Event{
 			{StreamID: "chat:bot-a", Kind: state.EventKindMsgAppended},
 			{StreamID: "tasks:global", Kind: state.EventKindTaskEvent},
 		},
 	})
-	if s || e || p {
-		t.Fatalf("expected (false,false,false) for chat/task events, got (%v,%v,%v)", s, e, p)
+	if s || e || p || tr {
+		t.Fatalf("expected (false,false,false,false) for chat/task events, got (%v,%v,%v,%v)", s, e, p, tr)
 	}
 
 	// Targeted control-plane streams should trigger only their matching handler.
-	s, e, p = classifyMeshEventSyncStreams(eventlog.ReconcileStats{
+	s, e, p, tr = classifyMeshEventSyncStreams(eventlog.ReconcileStats{
 		Received: 1,
 		ReceivedEvents: []eventlog.Event{
 			{StreamID: meshPushDevicesStreamID, Kind: meshPushDeviceUpsertedKind},
 		},
 	})
-	if s || e || !p {
-		t.Fatalf("expected (false,false,true) for push device event, got (%v,%v,%v)", s, e, p)
+	if s || e || !p || tr {
+		t.Fatalf("expected (false,false,true,false) for push device event, got (%v,%v,%v,%v)", s, e, p, tr)
+	}
+
+	s, e, p, tr = classifyMeshEventSyncStreams(eventlog.ReconcileStats{
+		Received: 1,
+		ReceivedEvents: []eventlog.Event{
+			{StreamID: meshBotTrashStreamID, Kind: meshBotTrashTrashedKind},
+		},
+	})
+	if s || e || p || !tr {
+		t.Fatalf("expected (false,false,false,true) for bot trash event, got (%v,%v,%v,%v)", s, e, p, tr)
 	}
 
 	// Fallback when Received > 0 but ReceivedEvents is empty.
-	s, e, p = classifyMeshEventSyncStreams(eventlog.ReconcileStats{Received: 3})
-	if !s || !e || !p {
-		t.Fatalf("expected (true,true,true) fallback when ReceivedEvents empty, got (%v,%v,%v)", s, e, p)
+	s, e, p, tr = classifyMeshEventSyncStreams(eventlog.ReconcileStats{Received: 3})
+	if !s || !e || !p || !tr {
+		t.Fatalf("expected (true,true,true,true) fallback when ReceivedEvents empty, got (%v,%v,%v,%v)", s, e, p, tr)
 	}
 }
 

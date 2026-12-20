@@ -448,6 +448,7 @@ type Hub struct {
 	meshSync                                                     *eventlog.MeshSync
 	meshPushSyncMu                                               sync.Mutex
 	meshPushSyncCursor                                           eventlog.HLC
+	meshBotTrashSyncMu                                           sync.Mutex
 	meshSSH                                                      *mesh.SSHServer
 	meshTurnSrv                                                  *execplane.MeshTurnServer
 	meshEmbedSrv                                                 *execplane.MeshEmbedServer

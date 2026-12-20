@@ -287,7 +287,9 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		_ = h.store.DeleteBotLatestStage(botID)
 		if botJSON, err := json.Marshal(rawBotSnapshot); err == nil {
 			now := time.Now().UTC()
-			_ = h.store.PutTrashedBot(state.TrashedBotRecord{ID: botID, BotJSON: string(botJSON), Instructions: instrBackup, DeletedAt: now.Format(state.FixedWidthUTCFormat), ExpiresAt: now.Add(BotTrashRetention).Format(state.FixedWidthUTCFormat), DeletedBy: strings.TrimSpace(deletedBy)})
+			rec := state.TrashedBotRecord{ID: botID, BotJSON: string(botJSON), Instructions: instrBackup, DeletedAt: now.Format(state.FixedWidthUTCFormat), ExpiresAt: now.Add(BotTrashRetention).Format(state.FixedWidthUTCFormat), DeletedBy: strings.TrimSpace(deletedBy)}
+			_ = h.store.PutTrashedBot(rec)
+			h.recordMeshBotTrashedToEventLog(rec, rawBotSnapshot)
 		}
 	}
 	h.InvalidateBotStatusCache(botID)
@@ -422,6 +424,7 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	snap := h.snapshotLaneLocked(h.lanes[runtimeBot.ID])
 	h.lanesMu.Unlock()
 	_, _ = h.store.DeleteTrashedBot(id)
+	h.recordMeshBotTrashClearedToEventLog(id, "restored")
 	h.InvalidateBotStatusCache(id)
 	h.InvalidateBotCommandsCache(id)
 	st := h.buildBotStatus(snap)
@@ -509,6 +512,7 @@ func (h *Hub) PurgeTrashedBot(botID string) error {
 	if err := h.purgeTrashedRecord(rec); err != nil {
 		return err
 	}
+	h.recordMeshBotTrashClearedToEventLog(id, "purged")
 	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": "purged"}})
 	return nil
 }
@@ -527,6 +531,7 @@ func (h *Hub) PurgeExpiredTrashedBots(now time.Time) int {
 	for _, rec := range expired {
 		if err := h.purgeTrashedRecord(rec); err == nil {
 			purged++
+			h.recordMeshBotTrashClearedToEventLog(rec.ID, "expired")
 			h.broadcast(Event{Type: "bot_trash_updated", BotID: rec.ID, Payload: map[string]any{"id": rec.ID, "action": "expired"}})
 		}
 	}

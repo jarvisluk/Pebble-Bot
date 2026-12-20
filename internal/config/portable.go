@@ -770,12 +770,20 @@ func parsePortableTime(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 func isLocalNewerThanRemote(localUpdatedAt, remoteUpdatedAt string) bool {
-	c, ok := comparePortableTimes(localUpdatedAt, remoteUpdatedAt)
-	return ok && c > 0
+	if c, ok := comparePortableTimes(localUpdatedAt, remoteUpdatedAt); ok {
+		return c > 0
+	}
+	_, localOK := parsePortableTime(localUpdatedAt)
+	_, remoteOK := parsePortableTime(remoteUpdatedAt)
+	return localOK && !remoteOK
 }
 func isRemoteStrictlyNewer(localUpdatedAt, remoteUpdatedAt string) bool {
-	c, ok := comparePortableTimes(remoteUpdatedAt, localUpdatedAt)
-	return ok && c > 0
+	if c, ok := comparePortableTimes(remoteUpdatedAt, localUpdatedAt); ok {
+		return c > 0
+	}
+	_, localOK := parsePortableTime(localUpdatedAt)
+	_, remoteOK := parsePortableTime(remoteUpdatedAt)
+	return remoteOK && !localOK
 }
 
 // isRemoteNewer compares remoteTS vs localTS with a deterministic same-nanosecond

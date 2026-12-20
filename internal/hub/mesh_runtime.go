@@ -757,7 +757,7 @@ func (h *Hub) StartMesh() error {
 		eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
 		eventlog.WithEventSyncHook(func(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 			if stats.Received > 0 {
-				needSched, needEmbed, needPush := classifyMeshEventSyncStreams(stats)
+				needSched, needEmbed, needPush, needTrash := classifyMeshEventSyncStreams(stats)
 				if needSched {
 					_ = h.MeshDeviceScheduleSnapshot()
 				}
@@ -766,6 +766,9 @@ func (h *Hub) StartMesh() error {
 				}
 				if needPush {
 					h.SyncMeshPushDevices(context.Background())
+				}
+				if needTrash {
+					h.SyncMeshBotTrash(context.Background())
 				}
 				h.notifyMeshEventSync(peer, stats)
 			}
@@ -835,6 +838,7 @@ func (h *Hub) StartMesh() error {
 	}
 	_ = h.MeshDeviceScheduleSnapshot()
 	h.ReconcileMeshEmbeddingPolicy()
+	h.SyncMeshBotTrash(context.Background())
 	addrStr := ""
 	if la := mn.LocalAddr(); la != nil {
 		addrStr = la.String()

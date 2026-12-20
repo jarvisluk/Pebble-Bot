@@ -125,12 +125,12 @@ func (h *Hub) publishMeshPushDeviceDelete(deviceID string) {
 // classifyMeshEventSyncStreams inspects ReceivedEvents in O(k) to determine
 // which control-plane mesh streams actually received updates, avoiding full-stream
 // SQLite scans and redundant upserts on ordinary chat/task event syncs.
-func classifyMeshEventSyncStreams(stats eventlog.ReconcileStats) (needSchedule, needEmbed, needPush bool) {
+func classifyMeshEventSyncStreams(stats eventlog.ReconcileStats) (needSchedule, needEmbed, needPush, needTrash bool) {
 	if stats.Received <= 0 {
-		return false, false, false
+		return false, false, false, false
 	}
 	if len(stats.ReceivedEvents) == 0 {
-		return true, true, true
+		return true, true, true, true
 	}
 	for i := range stats.ReceivedEvents {
 		switch stats.ReceivedEvents[i].StreamID {
@@ -140,12 +140,14 @@ func classifyMeshEventSyncStreams(stats eventlog.ReconcileStats) (needSchedule, 
 			needEmbed = true
 		case meshPushDevicesStreamID:
 			needPush = true
+		case meshBotTrashStreamID:
+			needTrash = true
 		}
-		if needSchedule && needEmbed && needPush {
-			return true, true, true
+		if needSchedule && needEmbed && needPush && needTrash {
+			return true, true, true, true
 		}
 	}
-	return needSchedule, needEmbed, needPush
+	return needSchedule, needEmbed, needPush, needTrash
 }
 
 func (h *Hub) SyncMeshPushDevices(ctx context.Context) {

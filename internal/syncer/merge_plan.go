@@ -234,15 +234,6 @@ func projectsPortableEqual(a, b project.ProjectConfig) bool {
 }
 func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.PortableBundle, localHostID string) JoinMergePlan {
 	plan, localBots, usedBotIDs := JoinMergePlan{LocalHostID: strings.TrimSpace(localHostID), RemoteHostID: strings.TrimSpace(remoteBundle.SourceHost), GeneratedAt: time.Now().UTC().Format(time.RFC3339), Bots: []BotMergeItem{}, Projects: []ProjectMergeItem{}}, make(map[string]config.BotConfig), make(map[string]bool)
-	if localCfg != nil {
-		for _, b := range localCfg.Bots {
-			id := strings.TrimSpace(b.ID)
-			if id == "" {
-				continue
-			}
-			localBots[id], usedBotIDs[id] = b, true
-		}
-	}
 	remoteBots := make(map[string]config.PortableBotConfig)
 	for _, pb := range remoteBundle.Bots {
 		id := strings.TrimSpace(pb.ID)
@@ -250,6 +241,16 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 			continue
 		}
 		remoteBots[id], usedBotIDs[id] = pb, true
+	}
+	skipUnmodifiedStarter := localCfg != nil && len(localCfg.Bots) == 1 && config.IsUnmodifiedStarterBot(localCfg.Bots[0]) && len(remoteBots) > 0
+	if localCfg != nil && !skipUnmodifiedStarter {
+		for _, b := range localCfg.Bots {
+			id := strings.TrimSpace(b.ID)
+			if id == "" {
+				continue
+			}
+			localBots[id], usedBotIDs[id] = b, true
+		}
 	}
 	allBotIDs := make([]string, 0, len(usedBotIDs))
 	for id := range usedBotIDs {

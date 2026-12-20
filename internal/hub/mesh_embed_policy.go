@@ -90,6 +90,7 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 		return MeshEmbeddingPolicy{}, false
 	}
 	var best MeshEmbeddingPolicy
+	var bestEv eventlog.Event
 	found := false
 	for _, ev := range events {
 		var p MeshEmbeddingPolicy
@@ -101,11 +102,13 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 			continue
 		}
 		if !found {
-			best, found = norm, true
+			best, bestEv, found = norm, ev, true
 			continue
 		}
 		newer, equal := isScheduleNewer(norm.UpdatedAt, best.UpdatedAt)
-		zzIf(newer || equal, func() { best = norm })
+		if newer || (equal && isEventTieBreakWinner(ev, bestEv)) {
+			best, bestEv = norm, ev
+		}
 	}
 	return best, found
 }

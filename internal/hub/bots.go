@@ -770,6 +770,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	if h.store != nil {
 		if removed, _ := h.store.DeleteTrashedBot(bot.ID); removed {
 			h.broadcast(Event{Type: "bot_trash_updated", BotID: bot.ID, Payload: map[string]any{"id": bot.ID, "action": "replaced"}})
+			h.recordMeshBotTrashClearedToEventLog(bot.ID, "replaced")
 		}
 	}
 	h.InvalidateBotStatusCache(bot.ID)
