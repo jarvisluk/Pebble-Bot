@@ -31,6 +31,8 @@ struct ActionCardView: View {
                     }
                     if let detail = terminalDetail { Text(detail).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).padding(.leading, 14) }
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else if let payAction = actions.first(where: { $0.kind == "approve_payment_request" || $0.kind == "approve_payment_grant" }) {
+                PaymentGrantCardView(card: card, action: payAction, dismissAction: actions.first(where: { $0.kind == "dismiss" }), inSidebar: inSidebar)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     if let eyebrow = eyebrowText { Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute) }

@@ -9,6 +9,9 @@ internal enum class VaultFilter(val raw: String, val labelKey: String) {
     SSH("ssh_key", "vaultFilterSsh"),
     LOGIN("website_login", "vaultFilterLogin"),
     PASSKEY("passkey", "vaultFilterPasskey"),
+    PAYMENT_CARD("payment_card", "vaultKindPaymentCard"),
+    BANK_ACCOUNT("bank_account", "vaultKindBankAccount"),
+    BILLING_ADDRESS("billing_address", "vaultKindBillingAddress"),
 }
 internal fun filterVaultItems(items: List<VaultItemSummary>, filter: VaultFilter, query: String): List<VaultItemSummary> {
     val q = query.trim().lowercase()
@@ -28,6 +31,12 @@ internal fun filterVaultItems(items: List<VaultItemSummary>, filter: VaultFilter
                 containsIgnoreCaseAsciiFast(item.passkeyRpId, q) ||
                 containsIgnoreCaseAsciiFast(item.passkeyRpName, q) ||
                 containsIgnoreCaseAsciiFast(item.externalSource, q) ||
+                containsIgnoreCaseAsciiFast(item.cardBrand, q) ||
+                containsIgnoreCaseAsciiFast(item.cardLast4, q) ||
+                containsIgnoreCaseAsciiFast(item.bankName, q) ||
+                containsIgnoreCaseAsciiFast(item.accountLast4, q) ||
+                containsIgnoreCaseAsciiFast(item.addrLabel, q) ||
+                containsIgnoreCaseAsciiFast(item.addrCitySummary, q) ||
                 item.hosts.any { containsIgnoreCaseAsciiFast(it, q) } ||
                 item.envKeys.any { containsIgnoreCaseAsciiFast(it, q) }
             if (!matched) continue
@@ -130,9 +139,14 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
     val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); val biometricToggleGuard = remember { VaultBiometricToggleGuard() }; var biometricAuthError by remember { mutableStateOf("") }; var filter by remember { mutableStateOf(VaultFilter.ALL) }; var query by remember { mutableStateOf("") }; val revealedMap = remember { mutableStateMapOf<String, VaultRevealedItem>() }; var revealingId by remember { mutableStateOf<String?>(null) }; var installingAgent by remember { mutableStateOf(false) }; var agentInstallInfo by remember { mutableStateOf<VaultInstallAgentResult?>(null) }; var showEditor by remember { mutableStateOf(false) }; var editingItem by remember { mutableStateOf<VaultItemSummary?>(null) }; var initialEditorCategory by remember { mutableStateOf(VaultEditorCategory.WEBSITE_LOGIN) }; var showImportSheet by remember { mutableStateOf(false) }; var showExportSheet by remember { mutableStateOf(false) }; var pendingExportContent by remember { mutableStateOf<String?>(null) }; val saveExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? -> val content = pendingExportContent; pendingExportContent = null; if (uri == null || content == null) return@rememberLauncherForActivityResult; scope.launch { runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) } } }.onSuccess { onError(""); onSaved(store.t("vaultExportedToast")) }.onFailure { err -> onError(err.message ?: store.t("vaultExportTitle")) } } }
     LaunchedEffect(store.isConnected, store.activeServer?.id, store.vaultRefreshSeq) { if (!store.isConnected || !store.supports("vault")) return@LaunchedEffect; runCatching { store.refreshVault(quiet = store.vaultItems.isNotEmpty()) }.onFailure { err -> onError(err.message ?: "") }; runCatching { store.refreshNodes() } }
     val hasRevealedTotp by remember { derivedStateOf { revealedMap.values.any { it.item.hasTotp } } }
+    val hasRevealedPayment by remember { derivedStateOf { revealedMap.values.any { it.item.kind == "payment_card" || it.item.kind == "bank_account" } } }
+    SecureFlagEffect(enabled = hasRevealedPayment)
     LaunchedEffect(hasRevealedTotp) { if (!hasRevealedTotp) return@LaunchedEffect; while (true) { delay(5000); val ids = revealedMap.values.filter { it.item.hasTotp }.map { it.item.id }; if (ids.isEmpty()) break; for (id in ids) { runCatching { store.revealVaultItem(id) }.getOrNull()?.let { fresh -> if (revealedMap.containsKey(id)) { revealedMap[id] = fresh } } } } }
     if (!store.isConnected) { SectionCard { Text(text = store.t("notConnectedHost"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; if (!store.supports("vault")) { SectionCard { Text(text = store.t("vaultNotSupported"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; val filteredItems = remember(store.vaultItems, filter, query) { filterVaultItems(store.vaultItems, filter, query) }
     fun categoryLabel(item: VaultItemSummary): String = when (item.kind) {
+        "payment_card" -> store.t("vaultKindPaymentCard")
+        "bank_account" -> store.t("vaultKindBankAccount")
+        "billing_address" -> store.t("vaultKindBillingAddress")
         "ssh_key" -> store.t("vaultKindSshKey")
         "website_login" -> store.t("vaultKindWebsiteLogin")
         "passkey" -> store.t("vaultKindPasskey")
@@ -392,6 +406,11 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                         }
                     }
                 }
+            }
+        }
+        SectionCard {
+            Column(modifier = Modifier.padding(16.dp)) {
+                VaultPaymentGrantsList(store = store)
             }
         }
     }

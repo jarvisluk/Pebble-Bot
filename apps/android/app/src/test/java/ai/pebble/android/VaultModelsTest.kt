@@ -191,4 +191,68 @@ class VaultModelsTest {
         assertEquals("github.com", passkeyInputMap["passkeyRpId"])
         assertEquals(-8, passkeyInputMap["passkeyAlgorithm"])
     }
+
+    @Test fun decodesPaymentCardBankAddressAndGrant() {
+        val status = HubJson.decodeFromString<VaultStatus>(
+            """
+            {
+              "unlocked": true,
+              "suite": "pqc-v1",
+              "totalItems": 6,
+              "paymentCardCount": 1,
+              "bankAccountCount": 1,
+              "billingAddressCount": 1
+            }
+            """.trimIndent(),
+        )
+        assertEquals(1, status.paymentCardCount)
+        assertEquals(1, status.bankAccountCount)
+        assertEquals(1, status.billingAddressCount)
+
+        val card = HubJson.decodeFromString<VaultItemSummary>(
+            """
+            {
+              "id": "vlt_card_1",
+              "kind": "payment_card",
+              "subkind": "credit",
+              "title": "Main Visa",
+              "cardBrand": "visa",
+              "cardLast4": "4242",
+              "cardExpMonth": 12,
+              "cardExpYear": 2030,
+              "hasCvv": true
+            }
+            """.trimIndent(),
+        )
+        assertEquals("payment_card", card.kind)
+        assertEquals("visa", card.cardBrand)
+        assertEquals("4242", card.cardLast4)
+        assertEquals(12, card.cardExpMonth)
+        assertEquals(2030, card.cardExpYear)
+        assertEquals(true, card.hasCvv)
+        assertEquals("VISA ••••4242 12/30", ai.pebble.android.ui.settings.vaultPaymentMaskedSubtitle(card))
+
+        val grant = HubJson.decodeFromString<ai.pebble.android.data.PaymentGrant>(
+            """
+            {
+              "id": "pg_1",
+              "cardItemId": "vlt_card_1",
+              "originHostId": "host_1",
+              "maxAmountMinor": 5000,
+              "currency": "USD",
+              "merchantAllowlist": ["stripe.com"],
+              "maxUses": 2,
+              "usedCount": 1,
+              "status": "active",
+              "expiresAt": "2026-12-21T00:00:00Z",
+              "createdAt": "2026-12-20T00:00:00Z"
+            }
+            """.trimIndent(),
+        )
+        assertEquals("pg_1", grant.id)
+        assertEquals(5000L, grant.maxAmountMinor)
+        assertEquals("USD", grant.currency)
+        assertEquals(listOf("stripe.com"), grant.merchantAllowlist)
+        assertEquals("active", grant.status)
+    }
 }

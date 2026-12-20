@@ -33,6 +33,7 @@ import {
 } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { buildVaultSearchIndex, filterVaultSearchEntries, type VaultFilterKind } from '../../lib/vaultSearch';
+import { VaultPaymentBadge, VaultPaymentGrantsList, VaultPaymentQuickPanel } from './VaultPaymentPanel';
 
 export interface VaultTabProps {
   active: boolean;
@@ -649,6 +650,9 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   };
 
   const renderCategoryLabel = (item: VaultItemSummary) => {
+    if (item.kind === 'payment_card') return t('vaultKindPaymentCard');
+    if (item.kind === 'bank_account') return t('vaultKindBankAccount');
+    if (item.kind === 'billing_address') return t('vaultKindBillingAddress');
     if (item.kind === 'passkey') return t('vaultKindPasskey');
     if (item.kind === 'ssh_key') return t('vaultKindSshKey');
     if (item.kind === 'website_login') return t('vaultKindWebsiteLogin');
@@ -756,6 +760,9 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                   ['ssh_key', t('vaultFilterSsh')],
                   ['website_login', t('vaultFilterLogin')],
                   ['passkey', t('vaultFilterPasskey')],
+                  ['payment_card', t('vaultKindPaymentCard')],
+                  ['bank_account', t('vaultKindBankAccount')],
+                  ['billing_address', t('vaultKindBillingAddress')],
                 ] as Array<[FilterKind, string]>
               ).map(([k, label]) => (
                 <button
@@ -782,7 +789,15 @@ export const VaultTab: React.FC<VaultTabProps> = ({
               />
             </div>
 
-            {loading && items.length === 0 ? (
+            {filter === 'payment_card' || filter === 'bank_account' || filter === 'billing_address' ? (
+              <VaultPaymentQuickPanel
+                items={items}
+                kind={filter}
+                lang={lang}
+                onChanged={() => void reloadVault(false)}
+                onToast={onToast}
+              />
+            ) : loading && items.length === 0 ? (
               <div className="set-card-desc">{t('loading')}</div>
             ) : items.length === 0 ? (
               <div className="vlt-empty">
@@ -828,6 +843,9 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                         <div className="vlt-row-main">
                           <div className="vlt-title-line">
                             <span className="prj-list-name">{item.title}</span>
+                            {item.kind === 'payment_card' || item.kind === 'bank_account' || item.kind === 'billing_address' ? (
+                              <span className="vlt-badge"><VaultPaymentBadge item={item} /></span>
+                            ) : null}
                             <div className="vlt-badges">
                               {item.externalSource ? <span className="vlt-badge">{item.externalSource}</span> : null}
                               {otpBadge ? <span className="vlt-badge">{otpBadge}</span> : null}
@@ -1056,6 +1074,14 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 })}
               </div>
             )}
+          </section>
+          <section className="set-card">
+            <div className="set-card-hd">
+              <div>
+                <h2>{t('vaultSubGrants')}</h2>
+              </div>
+            </div>
+            <VaultPaymentGrantsList lang={lang} refreshSeq={vaultRefreshSeq || 0} onToast={onToast} />
           </section>
           <div className="set-group-ft">{t('vaultDesc')}</div>
         </div>

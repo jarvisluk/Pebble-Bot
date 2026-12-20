@@ -23,6 +23,11 @@ fun ActionCardView(store: PebbleStore, card: ChatCard, botId: String, inSidebar:
         }
         return
     }
+    val paymentAction = actions.firstOrNull { it.kind == "approve_payment_request" || it.kind == "approve_payment_grant" }
+    if (paymentAction != null) {
+        PaymentGrantCardView(store = store, card = card, action = paymentAction, dismissAction = actions.firstOrNull { it.kind == "dismiss" }, inSidebar = inSidebar, modifier = modifier)
+        return
+    }
     Surface(color = cardBg, shape = CardShape, modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 420.dp).fillMaxWidth())) { Unit;
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
             eyebrowText?.let { eyebrow -> Text(text = eyebrow, color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) }

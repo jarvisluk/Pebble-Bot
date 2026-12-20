@@ -1,6 +1,6 @@
 import type { VaultItemSummary } from '../types';
 
-export type VaultFilterKind = 'all' | 'system_key' | 'ssh_key' | 'website_login' | 'passkey';
+export type VaultFilterKind = 'all' | 'system_key' | 'ssh_key' | 'website_login' | 'passkey' | 'payment_card' | 'bank_account' | 'billing_address';
 
 export interface VaultSearchEntry {
   item: VaultItemSummary;
@@ -25,6 +25,14 @@ export function buildVaultSearchIndex(items: readonly VaultItemSummary[]): Vault
     if (it.sshHost) hay += ' ' + it.sshHost;
     if (it.targetNodeId) hay += ' ' + it.targetNodeId;
     if (it.sshFingerprint) hay += ' ' + it.sshFingerprint;
+    if (it.cardBrand) hay += ' ' + it.cardBrand;
+    if (it.cardLast4) hay += ' ' + it.cardLast4;
+    if (it.cardNickname) hay += ' ' + it.cardNickname;
+    if (it.bankName) hay += ' ' + it.bankName;
+    if (it.accountType) hay += ' ' + it.accountType;
+    if (it.accountLast4) hay += ' ' + it.accountLast4;
+    if (it.addrLabel) hay += ' ' + it.addrLabel;
+    if (it.addrCitySummary) hay += ' ' + it.addrCitySummary;
     if (it.hosts && it.hosts.length > 0) {
       for (let j = 0; j < it.hosts.length; j += 1) {
         hay += ' ' + it.hosts[j];

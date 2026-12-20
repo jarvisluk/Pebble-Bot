@@ -1,4 +1,4 @@
-import SwiftUI; import UniformTypeIdentifiers; private enum VaultFilterKind: String, CaseIterable, Hashable { case all; case system_key; case ssh_key; case website_login; case passkey }; private enum VaultFormCategory: String, CaseIterable, Hashable { case website_login; case passkey; case ssh_key; case api_env; case os_password }
+import SwiftUI; import UniformTypeIdentifiers; private enum VaultFilterKind: String, CaseIterable, Hashable { case all; case system_key; case ssh_key; case website_login; case passkey; case payment_card; case bank_account; case billing_address }; private enum VaultFormCategory: String, CaseIterable, Hashable { case website_login; case passkey; case ssh_key; case api_env; case os_password }
 private enum VaultSheetRoute: Identifiable {
     case create(VaultFormCategory); case edit(VaultItemSummary); case importItems; case exportItems; var id: String { switch self { case let .create(cat): return "create-\(cat.rawValue)"; case let .edit(item): return "edit-\(item.id)"; case .importItems: return "import"; case .exportItems: return "export" } }
 }
@@ -24,6 +24,12 @@ struct SettingsVaultTab: View {
         if let v = it.passkeyRpName, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
         if let v = it.passkeyUserDisplayName, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
         if let v = it.externalSource, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.cardBrand, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.cardLast4, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.bankName, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.accountLast4, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.addrLabel, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.addrCitySummary, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
         if let hosts = it.hosts { for h in hosts where fastCaseInsensitiveContains(h, lowerNeedle: q) { return true } }
         if let envKeys = it.envKeys { for k in envKeys where fastCaseInsensitiveContains(k, lowerNeedle: q) { return true } }
         return false
@@ -39,7 +45,7 @@ struct SettingsVaultTab: View {
     private var hasRevealedTotp: Bool { revealedMap.values.contains { $0.item.hasTotp } }
     var body: some View {
         Group {
-            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else if !hub.vaultSupported { Section { Label(hub.t("vaultNotSupported"), systemImage: "info.circle").foregroundStyle(p.mute) } } else if router.vaultSubTab == .bridge { externalBridgeSection } else { securitySection; overviewSection; itemsSection }
+            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else if !hub.vaultSupported { Section { Label(hub.t("vaultNotSupported"), systemImage: "info.circle").foregroundStyle(p.mute) } } else if router.vaultSubTab == .bridge { externalBridgeSection } else { securitySection; overviewSection; itemsSection; VaultPaymentGrantsSectionView() }
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.vaultRefreshSeq)") {
             guard hub.isConnected, hub.vaultSupported else { return }; await hub.refreshVault(quiet: !hub.vaultItems.isEmpty)
@@ -122,7 +128,7 @@ struct SettingsVaultTab: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) { Text(hub.t("vaultTitle")).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text); Spacer(); Text(hub.t("vaultCount", ["n": hub.vaultItems.count])).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute) }
                 FlowLayout(spacing: 8) {
-                    Button { let defaultCat: VaultFormCategory = switch filter { case .ssh_key: .ssh_key; case .system_key: .api_env; case .passkey: .passkey; case .all, .website_login: .website_login }; activeSheet = .create(defaultCat) } label: { Label(hub.t("vaultAdd"), systemImage: "plus").hubProminentForeground() }.buttonStyle(.borderedProminent).tint(p.accent)
+                    Button { let defaultCat: VaultFormCategory = switch filter { case .ssh_key: .ssh_key; case .system_key: .api_env; case .passkey: .passkey; case .all, .website_login, .payment_card, .bank_account, .billing_address: .website_login }; activeSheet = .create(defaultCat) } label: { Label(hub.t("vaultAdd"), systemImage: "plus").hubProminentForeground() }.buttonStyle(.borderedProminent).tint(p.accent)
                     .controlSize(platformControlSize)
                     Button { activeSheet = .importItems } label: { Label(hub.t("vaultImport"), systemImage: "square.and.arrow.down") }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
@@ -133,7 +139,7 @@ struct SettingsVaultTab: View {
                     .controlSize(platformControlSize)
                     .disabled(hub.vaultLoading)
                 }
-                HubSegmentedPicker(selection: $filter, options: [(.all, hub.t("vaultFilterAll")), (.system_key, hub.t("vaultFilterSystem")), (.ssh_key, hub.t("vaultFilterSsh")), (.website_login, hub.t("vaultFilterLogin")), (.passkey, hub.t("vaultFilterPasskey"))])
+                HubSegmentedPicker(selection: $filter, options: [(.all, hub.t("vaultFilterAll")), (.system_key, hub.t("vaultFilterSystem")), (.ssh_key, hub.t("vaultFilterSsh")), (.website_login, hub.t("vaultFilterLogin")), (.passkey, hub.t("vaultFilterPasskey")), (.payment_card, hub.t("vaultKindPaymentCard")), (.bank_account, hub.t("vaultKindBankAccount")), (.billing_address, hub.t("vaultKindBillingAddress"))])
                 HubSearchBar(text: $query, placeholder: hub.t("vaultSearchPh"))
             }.padding(.vertical, 2)
         } footer: { Text(hub.t("vaultDesc")) }
@@ -181,7 +187,7 @@ struct SettingsVaultTab: View {
             }
         } header: { Text(hub.t("vaultExternalTitle")).font(AppFont.sectionHeader) } footer: { Text(hub.t("vaultExternalDesc")) }
     }
-    private func categoryLabel(for item: VaultItemSummary) -> String { switch item.kind { case "ssh_key": return hub.t("vaultKindSshKey"); case "website_login": return hub.t("vaultKindWebsiteLogin"); case "passkey": return hub.t("vaultKindPasskey"); default: return item.subkind == "os_password" ? hub.t("vaultKindOsPassword") : hub.t("vaultKindApiEnv") } }; private func categoryIcon(for item: VaultItemSummary) -> String { switch item.kind { case "ssh_key": return "terminal"; case "website_login": return "globe"; case "passkey": return "person.badge.key"; default: return item.subkind == "os_password" ? "desktopcomputer" : "slider.horizontal.3" } }
+    private func categoryLabel(for item: VaultItemSummary) -> String { switch item.kind { case "payment_card": return hub.t("vaultKindPaymentCard"); case "bank_account": return hub.t("vaultKindBankAccount"); case "billing_address": return hub.t("vaultKindBillingAddress"); case "ssh_key": return hub.t("vaultKindSshKey"); case "website_login": return hub.t("vaultKindWebsiteLogin"); case "passkey": return hub.t("vaultKindPasskey"); default: return item.subkind == "os_password" ? hub.t("vaultKindOsPassword") : hub.t("vaultKindApiEnv") } }; private func categoryIcon(for item: VaultItemSummary) -> String { switch item.kind { case "payment_card": return "creditcard"; case "bank_account": return "building.columns"; case "billing_address": return "mappin.and.ellipse"; case "ssh_key": return "terminal"; case "website_login": return "globe"; case "passkey": return "person.badge.key"; default: return item.subkind == "os_password" ? "desktopcomputer" : "slider.horizontal.3" } }
     private func externalSourceLabel(_ raw: String?) -> String? {
         guard let src = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !src.isEmpty else { return nil }
         switch src {
@@ -204,7 +210,10 @@ struct SettingsVaultTab: View {
     private func vaultItemRow(_ item: VaultItemSummary) -> some View {
         let revealed = revealedMap[item.id]
         var metaParts: [String] = [categoryLabel(for: item)]
-        if item.kind == "passkey" {
+        if item.kind == "payment_card" || item.kind == "bank_account" || item.kind == "billing_address" {
+            let masked = vaultPaymentMaskedSubtitle(item)
+            if !masked.isEmpty { metaParts.append(masked) }
+        } else if item.kind == "passkey" {
             if let rp = item.passkeyRpId, !rp.isEmpty { metaParts.append(rp) }
             if let user = item.username, !user.isEmpty { metaParts.append(user) }
             if let sc = item.passkeySignCount { metaParts.append(hub.t("vaultPasskeySignCount", ["count": Int(sc)])) }

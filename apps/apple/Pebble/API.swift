@@ -252,6 +252,9 @@ struct APIClient {
     func updateVaultItem(id: String, _ input: VaultUpsertInput) async throws -> VaultItemSummary { let resp: VaultItemUpsertResponse = try await callEncodable("/api/vault/items/\(enc(id))", method: "PATCH", body: input); return resp.item }
     func deleteVaultItem(id: String) async throws { _ = try await raw("/api/vault/items/\(enc(id))", method: "DELETE") }
     func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await call("/api/vault/items/\(enc(id))/reveal", method: "POST", body: [:]) }
+    func listPaymentGrants(includeInactive: Bool = true) async throws -> [PaymentGrant] { let resp: PaymentGrantsListResponse = try await call("/api/vault/payment-grants\(includeInactive ? "?includeInactive=true" : "")"); return resp.grants ?? [] }
+    func revokePaymentGrant(id: String) async throws -> PaymentGrant { let resp: PaymentGrantRevokeResponse = try await call("/api/vault/payment-grants/\(enc(id))/revoke", method: "POST", body: [:]); return resp.grant }
+    func respondPaymentRequest(cardId: String, actionId: String, values: [String: JSONValue]? = nil) async throws { var body: [String: JSONValue] = ["actionId": .string(actionId)]; if let values { body["values"] = .object(values) }; _ = try await rawEncodable("/api/vault/payment-requests/\(enc(cardId))/respond", method: "POST", body: body) }
     func importVaultItems(_ req: VaultImportRequest) async throws -> VaultImportResult { try await callEncodable("/api/vault/import", method: "POST", body: req, timeout: 60) }
     func exportVaultItems(_ req: VaultExportRequest) async throws -> VaultExportResult { try await callEncodable("/api/vault/export", method: "POST", body: req, timeout: 60) }
     func fetchIntranetServices(force: Bool = false) async throws -> IntranetServicesResponse { let qs = force ? "?force=1" : ""; return try await call("/api/intranet/services\(qs)") }
