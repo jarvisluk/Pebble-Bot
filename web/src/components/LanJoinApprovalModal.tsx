@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { LANJoinRequestView, ResolvedLang } from '../types';
 import { APIError, api } from '../lib/api';
 import { translate } from '../lib/i18n';
+import { PebbleButton, PebblePill } from './PebblePrimitives';
 
 const FALLBACK_JOIN_REQUEST_TTL_MS = 90_000;
 
@@ -155,9 +156,9 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ requ
         </div>
         <div className="dlg-b">
           <div className="lan-approve-meta">
-            <span className="lan-approve-pill">{sourceLabel}</span>
-            {platformLabel && <span className="lan-approve-pill">{platformLabel}</span>}
-            <span className="lan-approve-pill">{roleLabel}</span>
+            <PebblePill>{sourceLabel}</PebblePill>
+            {platformLabel && <PebblePill>{platformLabel}</PebblePill>}
+            <PebblePill>{roleLabel}</PebblePill>
           </div>
           <div className="lan-sas-box">
             <span className="lan-sas-label">{t('lanJoinCodeLabel')}</span>
@@ -172,12 +173,12 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ requ
           {err && <div className="msg-err" role="alert">{err}</div>}
         </div>
         <div className="dlg-f">
-          <button type="button" className="btn" disabled={busy} onClick={() => void act('reject')}>
+          <PebbleButton disabled={busy} onClick={() => void act('reject')}>
             {t('lanApproveReject')}
-          </button>
-          <button type="button" className="btn go" disabled={busy} onClick={() => void act('approve')}>
+          </PebbleButton>
+          <PebbleButton variant="primary" disabled={busy} onClick={() => void act('approve')}>
             {t(isPull ? 'lanApprovePullAllow' : 'lanApproveAllow')}
-          </button>
+          </PebbleButton>
         </div>
       </div>
     </div>,

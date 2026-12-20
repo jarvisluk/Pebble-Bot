@@ -116,4 +116,4 @@ fun BotAppearancePicker(botId: String, avatar: String, color: String, onAvatarCh
         )
     }
 }
-@Composable fun PebbleSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) { val p = LocalPalette.current; Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled, colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.sageInk, uncheckedThumbColor = Color.White, uncheckedTrackColor = p.s3, uncheckedBorderColor = Color.Transparent)) }
+@Composable fun PebbleSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) { val p = LocalPalette.current; val thumb = PebbleDesignTokens.LightColors.swThumb; Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled, colors = SwitchDefaults.colors(checkedThumbColor = thumb, checkedTrackColor = p.sageInk, uncheckedThumbColor = thumb, uncheckedTrackColor = p.s3, uncheckedBorderColor = Color.Transparent)) }

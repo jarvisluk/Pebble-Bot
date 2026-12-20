@@ -1,8 +1,6 @@
 import SwiftUI
-struct PressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func makeBody(configuration: Configuration) -> some View { configuration.label.scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1).animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed) }
-}
+// Delegate PressStyle directly to canonical PebblePressButtonStyle (pebble-kit SSOT).
+typealias PressStyle = PebblePressButtonStyle
 struct Tag: View {
     var text: String; var bg: Color; var fg: Color; var body: some View { Text(text).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(fg).lineLimit(1).fixedSize(horizontal: true, vertical: false).padding(.horizontal, 8).padding(.vertical, 3).background(bg, in: Capsule()) }
 }
