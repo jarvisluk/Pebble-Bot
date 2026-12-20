@@ -227,17 +227,22 @@ func ClassifyCacheMiss(in CacheMissTurnInput) string {
 		return ""
 	}
 	cr := NormalizeColdReason(in.ColdReason)
-	if in.AfterCompaction ||
-		cr == ColdReasonAutoCompacted ||
+	if cr == ColdReasonAutoCompacted ||
 		cr == ColdReasonAutoRotated ||
 		cr == ColdReasonContextOverflowReset {
+		return "compaction"
+	}
+	if cr == ColdReasonModelSwitched || cr == ColdReasonHarnessSwitched {
+		return "model_switch"
+	}
+	if in.AfterCompaction {
 		return "compaction"
 	}
 	modelChanged := in.PrevModel != "" && in.Model != "" &&
 		!strings.EqualFold(strings.TrimSpace(in.PrevModel), strings.TrimSpace(in.Model))
 	providerChanged := in.PrevProvider != "" && in.Provider != "" &&
 		!strings.EqualFold(strings.TrimSpace(in.PrevProvider), strings.TrimSpace(in.Provider))
-	if cr == ColdReasonModelSwitched || cr == ColdReasonHarnessSwitched || modelChanged || providerChanged {
+	if modelChanged || providerChanged {
 		return "model_switch"
 	}
 	if in.IsFirstTurn && (cr == ColdReasonNone || cr == ColdReasonNewSession) {
@@ -667,7 +672,7 @@ func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *Co
 
 	// Track sessions created by a rotation or compaction so their first turn is attributed to compaction.
 	rotatedSessions := map[string]bool{}
-	rotWhere, rotArgs := `created_at >= ? AND new_session_id != ''`, []any{cutoff}
+	rotWhere, rotArgs := `created_at >= ? AND new_session_id != '' AND (old_session_id = '' OR old_session_id != new_session_id) AND reason NOT IN ('model_switched', 'harness_switched')`, []any{cutoff}
 	if botID != "" {
 		rotWhere += ` AND bot_id = ?`
 		rotArgs = append(rotArgs, botID)
@@ -771,6 +776,7 @@ func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *Co
 		if r.rawHitRate >= 0 {
 			rankBits |= 1
 		}
+		r.rankBits = rankBits
 		key := sessionTurnKey{sessionID: r.sessionID, turn: r.turn}
 		if prev, exists := bestByTurn[key]; exists {
 			if rankBits < prev.rankBits || (rankBits == prev.rankBits && r.id <= prev.id) {
@@ -842,7 +848,7 @@ func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *Co
 		}
 		isFirstInSess := !seenSession[r.sessionID]
 		seenSession[r.sessionID] = true
-		afterCompaction := isFirstInSess && rotatedSessions[r.sessionID]
+		afterCompaction := isFirstInSess && r.turn == 1 && rotatedSessions[r.sessionID]
 
 		bucket := ClassifyCacheMiss(CacheMissTurnInput{
 			ColdReason:       r.coldReason,

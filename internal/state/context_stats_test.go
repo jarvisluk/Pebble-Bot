@@ -375,6 +375,31 @@ func TestClassifyCacheMissBuckets(t *testing.T) {
 			want: "model_switch",
 		},
 		{
+			name: "explicit model switched beats after compaction",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonModelSwitched), AfterCompaction: true, IsFirstTurn: true},
+			want: "model_switch",
+		},
+		{
+			name: "explicit harness switched beats after compaction",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonHarnessSwitched), AfterCompaction: true, IsFirstTurn: true},
+			want: "model_switch",
+		},
+		{
+			name: "explicit auto compacted stays compaction",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonAutoCompacted), Model: "claude-opus-5.5", PrevModel: "claude-sonnet-5.5"},
+			want: "compaction",
+		},
+		{
+			name: "explicit auto rotated stays compaction",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonAutoRotated), AfterCompaction: false},
+			want: "compaction",
+		},
+		{
+			name: "explicit overflow reset stays compaction",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonContextOverflowReset), AfterCompaction: false},
+			want: "compaction",
+		},
+		{
 			name: "model switch via model delta",
 			in:   CacheMissTurnInput{CacheHitRate: 0, Model: "claude-opus-5.5", PrevModel: "claude-sonnet-5.5"},
 			want: "model_switch",
@@ -518,5 +543,81 @@ func TestContextStatsCostBreakdownAndMissAttributionIntegration(t *testing.T) {
 		if _, ok := attrMap[k]; !ok {
 			t.Fatalf("missing JSON key %q in cacheMissAttribution: %v", k, attrMap)
 		}
+	}
+}
+
+func TestContextStatsTurnDedupPreservesRankBits(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	base := time.Now().UTC().Add(-10 * time.Minute)
+	r0 := 0.0
+	sess, err := store.EnsureActiveSession("rank-bot", "claude", "claude-sonnet-5.5")
+	tbMust(t, err)
+
+	// Real telemetry turn with explicit cold_reason and cache hit rate = 0.0.
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "rank-bot", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:rank-bot",
+		Text: "real chat turn", InputTokens: 10_000, OutputTokens: 5_000,
+		CacheReadTokens: 100_000, CacheWriteTokens: 50_000, ContextTokens: 150_000,
+		CacheHitRate: &r0, ColdReason: ColdReasonModelSwitched,
+		CreatedAt: base.Format(time.RFC3339Nano),
+	})))
+
+	// Later routine/non-telemetry message sharing (session_id, turn) with higher id,
+	// cache_hit_rate=-1 (nil), empty cold_reason, and zero token counts.
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "rank-bot", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "routine:daily",
+		Text: "routine delivery", CreatedAt: base.Add(1 * time.Second).Format(time.RFC3339Nano),
+	})))
+
+	stats := tbVal(store.GetContextStats("rank-bot", 7, 10))(t)
+	tbFailIf(t, stats.CacheMissAttribution == nil, "expected non-nil CacheMissAttribution")
+	if got := *stats.CacheMissAttribution; got.ModelSwitch != 1 || got.Compaction != 0 || got.TTLExpired != 0 || got.PrefixDrift != 0 {
+		t.Fatalf("unexpected CacheMissAttribution: got %+v, want {ModelSwitch:1}", got)
+	}
+
+	wantCB := ComputeTurnCostBreakdown("claude-sonnet-5.5", TurnCostInput{
+		InputTokens: 10_000, OutputTokens: 5_000,
+		CacheReadTokens: 100_000, CacheWriteTokens: 50_000, ContextTokens: 150_000,
+	})
+	assertNearUSD(t, "totalUsd", stats.TotalUSD, roundUSD(wantCB.TotalUSD))
+	assertNearUSD(t, "cacheReadUsd", stats.CacheReadUSD, roundUSD(wantCB.CacheReadUSD))
+	assertNearUSD(t, "cacheWrite5mUsd", stats.CacheWrite5mUSD, roundUSD(wantCB.CacheWrite5mUSD))
+	assertNearUSD(t, "estimatedCacheSavingsUsd", stats.EstimatedCacheSavingsUSD, roundUSD(wantCB.EstimatedCacheSavingsUSD))
+}
+
+func TestContextStatsInPlaceModelSwitchNotCompaction(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	base := time.Now().UTC().Add(-10 * time.Minute)
+	r0 := 0.0
+	sess, err := store.EnsureActiveSession("switch-bot", "claude", "claude-opus-5.5")
+	tbMust(t, err)
+
+	// In-place model_switched rotation (old_session_id == new_session_id).
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "switch-bot", OldSessionID: sess.ID, NewSessionID: sess.ID,
+		Harness: "claude", Provider: "anthropic", Model: "claude-opus-5.5",
+		Reason: "model_switched", PrevContextTokens: 80_000,
+		CreatedAt: base.Format(time.RFC3339Nano),
+	})))
+
+	// First turn visible in the query window is turn 5 (> 1) with model_switched cold_reason.
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "switch-bot", SessionID: sess.ID, Turn: 5, Role: "assistant", From: "bot:switch-bot",
+		Text: "post-switch turn", InputTokens: 5_000, OutputTokens: 2_000,
+		CacheWriteTokens: 40_000, ContextTokens: 45_000,
+		CacheHitRate: &r0, ColdReason: ColdReasonModelSwitched,
+		CreatedAt: base.Add(1 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	stats := tbVal(store.GetContextStats("switch-bot", 7, 10))(t)
+	tbFailIf(t, stats.CacheMissAttribution == nil, "expected non-nil CacheMissAttribution")
+	if got := *stats.CacheMissAttribution; got.ModelSwitch != 1 || got.Compaction != 0 || got.TTLExpired != 0 || got.PrefixDrift != 0 {
+		t.Fatalf("unexpected CacheMissAttribution: got %+v, want {ModelSwitch:1}", got)
 	}
 }
