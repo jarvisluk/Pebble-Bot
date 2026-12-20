@@ -115,6 +115,16 @@ import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.Pe
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(store.t("appVersionLbl"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); Text(appVerDisplay, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont) }
             CardDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
+                    .clickable {
+                        ai.pebble.android.data.openExternalHttpUrl(context, "https://github.com/jarvisluk/Pebble-Bot/releases/latest")
+                    }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) { Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); Icon(painterResource(PebbleIcons.ArrowOutward), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp)) }
+            CardDivider()
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(store.t("serverVersionLbl"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); Text(serverVerDisplay, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont) }
             CardDivider()
             Row(

@@ -26,6 +26,13 @@ extension Image {
     return img
     #endif
 }
+#if os(iOS)
+let platformClientUpdateURL = URL(string: "https://testflight.apple.com/join/kdArxvms")!
+let platformClientUpdateBtnKey = "clientUpdateTestFlightBtn"
+#else
+let platformClientUpdateURL = URL(string: "https://github.com/jarvisluk/Pebble-Bot/releases/latest")!
+let platformClientUpdateBtnKey = "clientUpdateDownloadBtn"
+#endif
 enum AppFont {
     enum Role {
         case caption
