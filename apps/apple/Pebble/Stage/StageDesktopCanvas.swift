@@ -813,6 +813,49 @@ struct StageDesktopCanvas: View {
             openControlsLabel: hub.t("deskOpenControls"),
             closeControlsLabel: hub.t("close"),
             resetZoomLabel: hub.t("deskResetZoom"),
+            healthProvider: {
+                let st = coordinator.fsm.state
+                let connState: String = {
+                    switch st {
+                    case .streaming, .paused: return "streaming"
+                    case .degradedPolling: return "degraded_polling"
+                    case .reconnecting: return "reconnecting"
+                    case .connecting, .waitingFirstFrame: return "connecting"
+                    case .error, .blockedPermission: return "error"
+                    case .disconnected: return "disconnected"
+                    }
+                }()
+                let effectiveFps = isPolling ? Double(coordinator.frameFps) : Double(streamCtrl.fps)
+                let effectiveRtt = Double(controlClient.rttMs ?? streamCtrl.rttMs ?? 0)
+                let effectiveBitrate = Double(isPolling ? coordinator.frameBitrateKbps : streamCtrl.liveBitrateKbps)
+                let effectiveDrops = isPolling ? 0 : Int(streamCtrl.totalDroppedFramesCount)
+                let codecText: String = {
+                    switch activeStreamMode {
+                    case .wsHEVC: return "HEVC"
+                    case .wsH264: return "H.264"
+                    case .wsJPEG: return "JPEG"
+                    case .framePolling: return "HTTP"
+                    }
+                }()
+                return PebbleDesktopHealthMetrics(
+                    connectionState: connState,
+                    fps: effectiveFps,
+                    rttMs: effectiveRtt,
+                    bitrateKbps: effectiveBitrate,
+                    totalDroppedFrames: effectiveDrops,
+                    stallGapMs: 0,
+                    codecLabel: isPolling ? "HTTP" : codecText,
+                    isIdleFrame: false,
+                    isLowQuality: qualityPresetRaw == DesktopQualityPreset.low.rawValue
+                )
+            },
+            onLowerQuality: {
+                qualityPresetRaw = DesktopQualityPreset.low.rawValue
+                targetFps = 30
+            },
+            onRefreshStream: {
+                refreshVideoStream()
+            },
             topBanner: {
                 if showStatsHUD || viewOnly || effectiveSelfControl {
                     HStack {

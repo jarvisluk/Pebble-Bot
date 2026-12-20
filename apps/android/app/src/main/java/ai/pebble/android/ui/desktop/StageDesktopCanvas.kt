@@ -2485,6 +2485,38 @@ internal fun StageDesktopCanvas(
                             modifier = Modifier.then(fullscreenCutoutModifier),
                             edgeSide = edgeSide,
                             statusTone = statusTone,
+                            healthProvider = {
+                                val connState = when (sessionState) {
+                                    DesktopSessionState.Streaming,
+                                    DesktopSessionState.Paused -> "streaming"
+                                    DesktopSessionState.DegradedPolling -> "degraded_polling"
+                                    DesktopSessionState.Reconnecting -> "reconnecting"
+                                    DesktopSessionState.Connecting,
+                                    DesktopSessionState.WaitingFirstFrame -> "connecting"
+                                    DesktopSessionState.Error,
+                                    DesktopSessionState.BlockedPermission -> "error"
+                                    DesktopSessionState.Disconnected -> "disconnected"
+                                }
+                                PebbleDesktopHealthMetrics(
+                                    connectionState = connState,
+                                    fps = streamFpsProvider().toDouble(),
+                                    rttMs = (controlRttMsProvider() ?: 0).toDouble(),
+                                    bitrateKbps = streamBitrateKbpsProvider().toDouble(),
+                                    codecLabel = activeCodecLabel,
+                                    isLowQuality = preset == "low",
+                                )
+                            },
+                            onLowerQuality = {
+                                onSelectPreset("low")
+                                onSelectFps(30)
+                            },
+                            onRefreshStream = {
+                                if (sessionState == DesktopSessionState.Streaming) {
+                                    onRefreshStream()
+                                } else {
+                                    onRetryConnect()
+                                }
+                            },
                             drawerContent = { _ ->
                                 // Header: status + target switcher + close drawer
                                 Row(

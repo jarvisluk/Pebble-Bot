@@ -10,6 +10,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,24 +34,54 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class PebbleStageEdgeSide {
     START,
@@ -96,6 +127,9 @@ fun PebbleStageChromeLayout(
     modifier: Modifier = Modifier,
     edgeSide: PebbleStageEdgeSide = PebbleStageEdgeSide.END,
     statusTone: PebbleStageStatusTone = PebbleStageStatusTone.CONNECTED,
+    healthProvider: (() -> PebbleDesktopHealthMetrics)? = null,
+    onLowerQuality: (() -> Unit)? = null,
+    onRefreshStream: (() -> Unit)? = null,
     topBanner: @Composable BoxScope.() -> Unit = {},
     keyboardOverlay: @Composable BoxScope.() -> Unit = {},
     drawerContent: @Composable ColumnScope.(isCompact: Boolean) -> Unit,
@@ -163,50 +197,61 @@ fun PebbleStageChromeLayout(
             keyboardOverlay()
         }
 
-        // 4. Ultra-stealth 3dp flush edge sliver (hidden while drawer is open)
+        // 4. Resting edge anchor (Pebble Health Dock when telemetry is wired, otherwise 3dp sliver)
         AnimatedVisibility(
             visible = !isDrawerOpen,
             enter = fadeIn(PebbleMotion.fastTween(reducedMotion)),
             exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
             modifier = Modifier.align(if (isEnd) Alignment.CenterEnd else Alignment.CenterStart),
         ) {
-            val sliverShape = if (isEnd) {
-                RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp)
+            if (healthProvider != null) {
+                PebbleDesktopHealthDock(
+                    edgeSide = edgeSide,
+                    colors = colors,
+                    metricsProvider = healthProvider,
+                    onOpenControlCenter = { onDrawerOpenChange(true) },
+                    onLowerQuality = onLowerQuality,
+                    onRefreshStream = onRefreshStream,
+                )
             } else {
-                RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp)
-            }
-            Box(
-                modifier = Modifier
-                    .width(48.dp)
-                    .height(104.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onDrawerOpenChange(true) },
-                    )
-                    .pointerInput(isEnd) {
-                        var dragAccum = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragAccum = 0f },
-                            onHorizontalDrag = { _, dragAmount ->
-                                dragAccum += dragAmount
-                                val inward = if (isEnd) -dragAccum else dragAccum
-                                if (inward > 24f) {
-                                    dragAccum = 0f
-                                    onDrawerOpenChange(true)
-                                }
-                            },
-                        )
-                    },
-                contentAlignment = if (isEnd) Alignment.CenterEnd else Alignment.CenterStart,
-            ) {
+                val sliverShape = if (isEnd) {
+                    RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp)
+                } else {
+                    RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp)
+                }
                 Box(
                     modifier = Modifier
-                        .width(3.dp)
-                        .height(46.dp)
-                        .clip(sliverShape)
-                        .background(sliverColor),
-                )
+                        .width(48.dp)
+                        .height(104.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onDrawerOpenChange(true) },
+                        )
+                        .pointerInput(isEnd) {
+                            var dragAccum = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragAccum = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    dragAccum += dragAmount
+                                    val inward = if (isEnd) -dragAccum else dragAccum
+                                    if (inward > 24f) {
+                                        dragAccum = 0f
+                                        onDrawerOpenChange(true)
+                                    }
+                                },
+                            )
+                        },
+                    contentAlignment = if (isEnd) Alignment.CenterEnd else Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(46.dp)
+                            .clip(sliverShape)
+                            .background(sliverColor),
+                    )
+                }
             }
         }
 
@@ -471,6 +516,1118 @@ fun PebbleStageBarIconButton(
                 .background(if (active) accentColor.copy(alpha = 0.22f) else Color.Transparent),
             contentAlignment = Alignment.Center,
             content = content,
+        )
+    }
+}
+
+// ── Native Connection Health Core & Pebble Dock (Parity with sdk/web/desktopHealthCore.ts) ──
+
+enum class DesktopHealthTier {
+    HEALTHY,
+    JITTER,
+    LAG,
+    RECONNECTING,
+}
+
+enum class DesktopHealthMood {
+    IDLE,
+    THINK,
+    WAIT,
+    READ,
+}
+
+data class DesktopHealthInput(
+    val connectionState: String,
+    val fps: Double,
+    val rttMs: Double,
+    val deltaDrops: Int = 0,
+    val stallGapMs: Double = 0.0,
+    val isIdleFrame: Boolean = false,
+)
+
+data class DesktopHealthEval(
+    val tier: DesktopHealthTier,
+    val bars: Int,
+    val mood: DesktopHealthMood,
+    val outline: Boolean,
+    val waitDot: Boolean,
+    val autoPop: Boolean,
+)
+
+data class DesktopHealthSample(
+    val tsMs: Long,
+    val fps: Double,
+    val rttMs: Double,
+    val droppedFrames: Int,
+    val bitrateKbps: Double,
+)
+
+data class DesktopHealthSummary(
+    val avgFps: Int,
+    val peakRttMs: Int,
+    val totalDrops: Int,
+)
+
+data class PebbleDesktopHealthMetrics(
+    val connectionState: String,
+    val fps: Double = 0.0,
+    val rttMs: Double = 0.0,
+    val bitrateKbps: Double = 0.0,
+    val totalDroppedFrames: Int = 0,
+    val stallGapMs: Double = 0.0,
+    val codecLabel: String = "",
+    val isIdleFrame: Boolean = false,
+    val isLowQuality: Boolean = false,
+)
+
+fun evaluateDesktopHealth(input: DesktopHealthInput): DesktopHealthEval {
+    val st = input.connectionState.trim().lowercase(Locale.US)
+    val isLive = st == "live" || st == "connected" || st == "streaming" || st == "http" || st == "degraded_polling" || st == "degradedpolling"
+
+    if (!isLive) {
+        val isErrOrRecon = st == "reconnecting" || st == "error" || st == "disconnected"
+        return DesktopHealthEval(
+            tier = DesktopHealthTier.RECONNECTING,
+            bars = 0,
+            mood = DesktopHealthMood.READ,
+            outline = true,
+            waitDot = false,
+            autoPop = isErrOrRecon,
+        )
+    }
+
+    val fps = if (input.fps.isFinite()) max(0.0, input.fps) else 0.0
+    val rttMs = if (input.rttMs.isFinite()) max(0.0, input.rttMs) else 0.0
+    val deltaDrops = max(0, input.deltaDrops)
+    val stallGapMs = if (input.stallGapMs.isFinite()) max(0.0, input.stallGapMs) else 0.0
+
+    if ((!input.isIdleFrame && fps > 0.0 && fps < 22.0) || rttMs >= 180.0 || deltaDrops >= 3 || stallGapMs >= 300.0) {
+        return DesktopHealthEval(
+            tier = DesktopHealthTier.LAG,
+            bars = 1,
+            mood = DesktopHealthMood.WAIT,
+            outline = false,
+            waitDot = true,
+            autoPop = true,
+        )
+    }
+
+    if ((!input.isIdleFrame && fps > 0.0 && fps < 45.0) || rttMs >= 80.0 || deltaDrops >= 1) {
+        return DesktopHealthEval(
+            tier = DesktopHealthTier.JITTER,
+            bars = 2,
+            mood = DesktopHealthMood.THINK,
+            outline = false,
+            waitDot = false,
+            autoPop = false,
+        )
+    }
+
+    return DesktopHealthEval(
+        tier = DesktopHealthTier.HEALTHY,
+        bars = 3,
+        mood = DesktopHealthMood.IDLE,
+        outline = false,
+        waitDot = false,
+        autoPop = false,
+    )
+}
+
+fun appendHealthSample(
+    samples: List<DesktopHealthSample>,
+    next: DesktopHealthSample,
+    maxLen: Int = 30,
+): List<DesktopHealthSample> {
+    val limit = max(1, maxLen)
+    val trimmed = if (samples.size >= limit) samples.takeLast(limit - 1) else samples
+    return trimmed + next
+}
+
+fun summarizeHealthSamples(samples: List<DesktopHealthSample>): DesktopHealthSummary {
+    if (samples.isEmpty()) return DesktopHealthSummary(0, 0, 0)
+    var fpsSum = 0.0
+    var fpsCount = 0
+    var peakRtt = 0.0
+    var totalDrops = 0
+    for (s in samples) {
+        if (s.fps > 0.0) {
+            fpsSum += s.fps
+            fpsCount += 1
+        }
+        if (s.rttMs > peakRtt) peakRtt = s.rttMs
+        if (s.droppedFrames > 0) totalDrops += s.droppedFrames
+    }
+    val avgFps = if (fpsCount > 0) (fpsSum / fpsCount).roundToInt() else 0
+    return DesktopHealthSummary(avgFps, peakRtt.roundToInt(), totalDrops)
+}
+
+private data class PebbleHealthCorner(
+    val ax: Double,
+    val ay: Double,
+    val vx: Double,
+    val vy: Double,
+    val bx: Double,
+    val by: Double,
+)
+
+private data class PebbleHealthEyeRect(
+    val x: Double,
+    val y: Double,
+    val width: Double,
+    val height: Double,
+    val rx: Double,
+    val cx: Double,
+    val cy: Double,
+    val lean: Double,
+)
+
+private data class PebbleHealthFrame(
+    val corners: List<PebbleHealthCorner>,
+    val bodyRotDeg: Double,
+    val eyes: List<PebbleHealthEyeRect>,
+)
+
+private fun healthClamp(v: Double, lo: Double, hi: Double) = max(lo, min(hi, v))
+private fun healthLerp(a: Double, b: Double, t: Double) = a + (b - a) * t
+private fun healthSmoothstep(t: Double): Double {
+    val x = healthClamp(t, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
+}
+
+private fun computePebbleHealthFrame(t: Double, mood: DesktopHealthMood): PebbleHealthFrame {
+    val baseOutline = listOf(
+        -33.5 to 34.2,
+        -34.8 to -32.6,
+        33.8 to -34.0,
+        34.6 to 32.8,
+    )
+    val baseCorner = 0.41
+    val baseTiltDeg = -8.2
+    val baseSide = 1.0
+
+    var tx = 0.0
+    var ty = 0.0
+    var rot = 0.0
+    var sx = 1.0
+    var sy = 1.0
+    var lx = 0.0
+    var ly = 0.0
+    var eyeL = 1.0
+    var eyeR = 1.0
+    var eyeLDy = 0.0
+    var eyeRDy = 0.0
+    var eyeLeanExtra = 0.0
+    var deformKind = 0
+    var deformA = 0.0
+    var deformB = 0.0
+
+    when (mood) {
+        DesktopHealthMood.IDLE -> Unit
+        DesktopHealthMood.THINK -> {
+            val ph = t * 1.15
+            val sway = sin(ph)
+            val lift = sin(ph * 0.7 + 0.8)
+            tx = sway * 1.1
+            ty = -0.9 + lift * 1.4
+            rot = baseSide * (5.2 + sway * 3.2)
+            sx = 1.0 - 0.035 * lift
+            sy = 1.0 + 0.035 * lift
+            lx = baseSide * (6.2 + sway * 1.6)
+            ly = -6.0 + sin(ph * 1.3) * 0.8
+            eyeL = 0.82
+            eyeR = 0.94
+            eyeLDy = -1.1
+            eyeRDy = 0.7
+            eyeLeanExtra = baseSide * -4.0
+            deformKind = 1
+            deformA = ph
+            deformB = lift
+        }
+        DesktopHealthMood.READ -> {
+            val lineDur = 1.35
+            val u = (t % lineDur) / lineDur
+            val lineIdx = floor(t / lineDur).toInt() % 3
+            val scanX: Double
+            val returnPulse: Double
+            if (u < 0.76) {
+                val p = u / 0.76
+                scanX = healthLerp(-8.2, 8.2, p + 0.06 * sin(p * PI * 2.0))
+                returnPulse = 0.0
+            } else {
+                val p = healthSmoothstep((u - 0.76) / 0.24)
+                scanX = healthLerp(8.2, -8.2, p)
+                returnPulse = sin(p * PI)
+            }
+            val eyeS = (1.0 - 0.55 * returnPulse) * 0.92
+            tx = scanX * 0.14
+            ty = 1.0 - returnPulse * 0.8
+            rot = scanX * 0.36
+            sx = 1.025
+            sy = 0.975
+            lx = scanX
+            ly = -0.2 + lineIdx * 2.0
+            eyeL = eyeS
+            eyeR = eyeS
+            eyeLeanExtra = scanX * 0.45
+            deformKind = 2
+        }
+        DesktopHealthMood.WAIT -> {
+            val cyc = 2.3
+            val u = (t % cyc) / cyc
+            var hop = 0.0
+            var crouch = 0.0
+            var tilt = 0.0
+            var eyeOpen = 1.12
+            if (u < 0.08) {
+                crouch = sin((u / 0.08) * PI * 0.5)
+            } else if (u < 0.24) {
+                hop = sin(((u - 0.08) / 0.16) * PI)
+            } else if (u < 0.38) {
+                hop = sin(((u - 0.24) / 0.14) * PI) * 0.72
+            } else if (u < 0.86) {
+                val p = (u - 0.38) / 0.48
+                val env = healthSmoothstep(p / 0.18) * (1.0 - healthSmoothstep((p - 0.82) / 0.18))
+                tilt = baseSide * 9.0 * env
+                eyeOpen = 1.16 + 0.04 * env
+            }
+            tx = tilt * 0.1
+            ty = crouch * 1.8 - hop * 3.8
+            rot = tilt + hop * baseSide * 3.2
+            sx = 1.0 + crouch * 0.065 - hop * 0.045
+            sy = 1.0 - crouch * 0.065 + hop * 0.045
+            ly = -1.6 - hop * 1.5
+            eyeL = eyeOpen
+            eyeR = eyeOpen
+            eyeLDy = -tilt * 0.08
+            eyeRDy = tilt * 0.08
+            eyeLeanExtra = -tilt * 0.3
+            deformKind = 6
+            deformA = tilt
+        }
+    }
+
+    val verts = baseOutline.map { (x, y) ->
+        var px = x * sx
+        var py = y * sy
+        when (deformKind) {
+            1 -> {
+                val top = healthClamp(-py / 45.0, 0.0, 1.0)
+                px += sin(deformA + py * 0.05) * 1.3
+                py -= top * (1.4 + 0.9 * deformB)
+            }
+            2 -> {
+                val bot = healthClamp(py / 45.0, 0.0, 1.0)
+                px *= 1.0 + 0.025 * bot
+                py += bot * 1.0
+            }
+            6 -> {
+                val top = healthClamp(-py / 45.0, 0.0, 1.0)
+                px += deformA * 0.14 * top
+            }
+        }
+        (50.0 + tx + px) to (50.0 + ty + py)
+    }
+
+    val n = verts.size
+    val corners = List(n) { i ->
+        val v = verts[i]
+        val prev = verts[(i - 1 + n) % n]
+        val next = verts[(i + 1) % n]
+        PebbleHealthCorner(
+            ax = v.first + (prev.first - v.first) * baseCorner,
+            ay = v.second + (prev.second - v.second) * baseCorner,
+            vx = v.first,
+            vy = v.second,
+            bx = v.first + (next.first - v.first) * baseCorner,
+            by = v.second + (next.second - v.second) * baseCorner,
+        )
+    }
+
+    val blinkPeriod = 4.2
+    val bp = (t % blinkPeriod) / blinkPeriod
+    val blink = if (mood != DesktopHealthMood.IDLE && t > 0.0 && bp > 0.965) {
+        max(0.12, abs(cos(((bp - 0.965) / 0.035) * PI)))
+    } else {
+        1.0
+    }
+
+    val w = 5.0
+    val baseH = 9.5
+    val hL = baseH * healthClamp(blink * eyeL, 0.12, 1.25)
+    val hR = baseH * healthClamp(blink * eyeR, 0.12, 1.25)
+    val gap = 19.0
+    val lean = -baseSide * 14.0 + eyeLeanExtra
+    val ex = 50.0 + tx + lx
+    val ey = 47.0 + ty + ly
+
+    fun mkEye(cx: Double, cy: Double, h: Double) = PebbleHealthEyeRect(
+        x = cx - w,
+        y = cy - h,
+        width = w * 2.0,
+        height = h * 2.0,
+        rx = min(w, h),
+        cx = cx,
+        cy = cy,
+        lean = lean,
+    )
+
+    return PebbleHealthFrame(
+        corners = corners,
+        bodyRotDeg = baseTiltDeg + rot,
+        eyes = listOf(
+            mkEye(ex - gap / 2.0, ey + eyeLDy, hL),
+            mkEye(ex + gap / 2.0, ey + eyeRDy, hR),
+        ),
+    )
+}
+
+@Composable
+private fun PebbleHealthMascotCanvas(
+    mood: DesktopHealthMood,
+    fillColor: Color,
+    eyeInk: Color,
+    surfaceColor: Color,
+    warnColor: Color,
+    outline: Boolean,
+    waitDot: Boolean,
+    size: Dp,
+    reducedMotion: Boolean,
+) {
+    var animSeconds by remember { mutableDoubleStateOf(0.0) }
+
+    LaunchedEffect(mood, reducedMotion) {
+        if (mood == DesktopHealthMood.IDLE || reducedMotion) {
+            animSeconds = 0.0
+            return@LaunchedEffect
+        }
+        var startNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (startNanos == 0L) startNanos = frameNanos
+                animSeconds = ((frameNanos - startNanos) / 1_000_000_000.0) % 600.0
+            }
+        }
+    }
+
+    Box(modifier = Modifier.size(size)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val frame = computePebbleHealthFrame(animSeconds, mood)
+            val sx = this.size.width / 100f
+            val sy = this.size.height / 100f
+            val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
+
+            val path = Path()
+            frame.corners.forEachIndexed { idx, c ->
+                val ax = (c.ax * sx).toFloat()
+                val ay = (c.ay * sy).toFloat()
+                val vx = (c.vx * sx).toFloat()
+                val vy = (c.vy * sy).toFloat()
+                val bx = (c.bx * sx).toFloat()
+                val by = (c.by * sy).toFloat()
+                if (idx == 0) path.moveTo(ax, ay) else path.lineTo(ax, ay)
+                path.quadraticTo(vx, vy, bx, by)
+            }
+            path.close()
+
+            rotate(degrees = frame.bodyRotDeg.toFloat(), pivot = center) {
+                if (outline) {
+                    drawPath(path = path, color = fillColor.copy(alpha = 0.14f))
+                    drawPath(
+                        path = path,
+                        color = fillColor.copy(alpha = 0.86f),
+                        style = Stroke(
+                            width = max(2.2f, this.size.minDimension * 0.08f),
+                            cap = StrokeCap.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f),
+                        ),
+                    )
+                } else {
+                    drawPath(path = path, color = fillColor)
+                }
+
+                val eyeColor = if (outline) eyeInk.copy(alpha = 0.84f) else Color.Black.copy(alpha = 0.84f)
+                frame.eyes.forEach { eye ->
+                    val eCenter = Offset((eye.cx * sx).toFloat(), (eye.cy * sy).toFloat())
+                    rotate(degrees = eye.lean.toFloat(), pivot = eCenter) {
+                        drawRoundRect(
+                            color = eyeColor,
+                            topLeft = Offset((eye.x * sx).toFloat(), (eye.y * sy).toFloat()),
+                            size = Size((eye.width * sx).toFloat(), (eye.height * sy).toFloat()),
+                            cornerRadius = CornerRadius(
+                                (eye.rx * min(sx, sy)).toFloat(),
+                                (eye.rx * min(sx, sy)).toFloat(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (waitDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(warnColor)
+                    .border(1.dp, surfaceColor, CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+fun PebbleDesktopHealthDock(
+    edgeSide: PebbleStageEdgeSide,
+    colors: PebbleStageChromeColors,
+    metricsProvider: () -> PebbleDesktopHealthMetrics,
+    onOpenControlCenter: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLowerQuality: (() -> Unit)? = null,
+    onRefreshStream: (() -> Unit)? = null,
+) {
+    val reducedMotion = rememberPebbleReducedMotion()
+    val isEnd = edgeSide == PebbleStageEdgeSide.END
+
+    var metrics by remember { mutableStateOf(PebbleDesktopHealthMetrics(connectionState = "connecting")) }
+    var healthEval by remember {
+        mutableStateOf(
+            DesktopHealthEval(
+                tier = DesktopHealthTier.RECONNECTING,
+                bars = 0,
+                mood = DesktopHealthMood.READ,
+                outline = true,
+                waitDot = false,
+                autoPop = false,
+            ),
+        )
+    }
+    var samples by remember { mutableStateOf<List<DesktopHealthSample>>(emptyList()) }
+    var lastTotalDrops by remember { mutableStateOf<Int?>(null) }
+    var isPopoverOpen by remember { mutableStateOf(false) }
+    var dismissedTier by remember { mutableStateOf<DesktopHealthTier?>(null) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val next = metricsProvider()
+            val deltaDrops = lastTotalDrops?.let { max(0, next.totalDroppedFrames - it) } ?: 0
+            lastTotalDrops = next.totalDroppedFrames
+
+            val evaluated = evaluateDesktopHealth(
+                DesktopHealthInput(
+                    connectionState = next.connectionState,
+                    fps = next.fps,
+                    rttMs = next.rttMs,
+                    deltaDrops = deltaDrops,
+                    stallGapMs = next.stallGapMs,
+                    isIdleFrame = next.isIdleFrame,
+                ),
+            )
+            metrics = next
+            healthEval = evaluated
+            if (!evaluated.autoPop) dismissedTier = null
+            samples = appendHealthSample(
+                samples = samples,
+                next = DesktopHealthSample(
+                    tsMs = System.currentTimeMillis(),
+                    fps = next.fps,
+                    rttMs = next.rttMs,
+                    droppedFrames = deltaDrops,
+                    bitrateKbps = next.bitrateKbps,
+                ),
+                maxLen = 30,
+            )
+            delay(1000L)
+        }
+    }
+
+    val tierColor = when (healthEval.tier) {
+        DesktopHealthTier.HEALTHY -> colors.accent
+        DesktopHealthTier.JITTER -> colors.warn
+        DesktopHealthTier.LAG -> colors.danger
+        DesktopHealthTier.RECONNECTING -> colors.warn
+    }
+
+    val statusTitle = when (healthEval.tier) {
+        DesktopHealthTier.HEALTHY -> "Smooth"
+        DesktopHealthTier.JITTER -> "Slight jitter"
+        DesktopHealthTier.LAG -> "Connection lag"
+        DesktopHealthTier.RECONNECTING -> "Reconnecting"
+    }
+
+    val compactMetrics = buildString {
+        append(if (metrics.fps > 0.0) "${metrics.fps.roundToInt()} fps" else "-- fps")
+        append(" · ")
+        append(if (metrics.rttMs > 0.0) "${metrics.rttMs.roundToInt()} ms" else "-- ms")
+    }
+
+    val shouldShowAutoCapsule = healthEval.autoPop && dismissedTier != healthEval.tier && !isPopoverOpen
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (isEnd) {
+            if (isPopoverOpen) {
+                PebbleHealthDiagnosticsCard(
+                    metrics = metrics,
+                    healthEval = healthEval,
+                    samples = samples,
+                    colors = colors,
+                    tierColor = tierColor,
+                    statusTitle = statusTitle,
+                    reducedMotion = reducedMotion,
+                    onClose = { isPopoverOpen = false },
+                    onLowerQuality = onLowerQuality,
+                    onRefreshStream = onRefreshStream,
+                    onOpenControlCenter = {
+                        isPopoverOpen = false
+                        onOpenControlCenter()
+                    },
+                )
+            } else if (shouldShowAutoCapsule) {
+                PebbleHealthAlertCapsule(
+                    healthEval = healthEval,
+                    colors = colors,
+                    tierColor = tierColor,
+                    statusTitle = statusTitle,
+                    compactMetrics = compactMetrics,
+                    reducedMotion = reducedMotion,
+                    onPrimaryAction = {
+                        if (healthEval.tier == DesktopHealthTier.RECONNECTING && onRefreshStream != null) {
+                            onRefreshStream()
+                        } else {
+                            isPopoverOpen = true
+                        }
+                    },
+                    onDismiss = { dismissedTier = healthEval.tier },
+                )
+            }
+            PebbleHealthEdgeAnchor(
+                isEnd = true,
+                healthEval = healthEval,
+                colors = colors,
+                tierColor = tierColor,
+                description = "$statusTitle, $compactMetrics",
+                reducedMotion = reducedMotion,
+                onTap = { isPopoverOpen = !isPopoverOpen },
+                onSwipeInward = {
+                    isPopoverOpen = false
+                    onOpenControlCenter()
+                },
+            )
+        } else {
+            PebbleHealthEdgeAnchor(
+                isEnd = false,
+                healthEval = healthEval,
+                colors = colors,
+                tierColor = tierColor,
+                description = "$statusTitle, $compactMetrics",
+                reducedMotion = reducedMotion,
+                onTap = { isPopoverOpen = !isPopoverOpen },
+                onSwipeInward = {
+                    isPopoverOpen = false
+                    onOpenControlCenter()
+                },
+            )
+            if (isPopoverOpen) {
+                PebbleHealthDiagnosticsCard(
+                    metrics = metrics,
+                    healthEval = healthEval,
+                    samples = samples,
+                    colors = colors,
+                    tierColor = tierColor,
+                    statusTitle = statusTitle,
+                    reducedMotion = reducedMotion,
+                    onClose = { isPopoverOpen = false },
+                    onLowerQuality = onLowerQuality,
+                    onRefreshStream = onRefreshStream,
+                    onOpenControlCenter = {
+                        isPopoverOpen = false
+                        onOpenControlCenter()
+                    },
+                )
+            } else if (shouldShowAutoCapsule) {
+                PebbleHealthAlertCapsule(
+                    healthEval = healthEval,
+                    colors = colors,
+                    tierColor = tierColor,
+                    statusTitle = statusTitle,
+                    compactMetrics = compactMetrics,
+                    reducedMotion = reducedMotion,
+                    onPrimaryAction = {
+                        if (healthEval.tier == DesktopHealthTier.RECONNECTING && onRefreshStream != null) {
+                            onRefreshStream()
+                        } else {
+                            isPopoverOpen = true
+                        }
+                    },
+                    onDismiss = { dismissedTier = healthEval.tier },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PebbleHealthEdgeAnchor(
+    isEnd: Boolean,
+    healthEval: DesktopHealthEval,
+    colors: PebbleStageChromeColors,
+    tierColor: Color,
+    description: String,
+    reducedMotion: Boolean,
+    onTap: () -> Unit,
+    onSwipeInward: () -> Unit,
+) {
+    val barHeights = listOf(12.dp, 10.dp, 8.dp)
+    val barShape = if (isEnd) {
+        RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp)
+    } else {
+        RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp)
+    }
+
+    Box(
+        modifier = Modifier
+            .width(48.dp)
+            .height(96.dp)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTap,
+            )
+            .pointerInput(isEnd) {
+                var dragAccum = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        dragAccum += dragAmount
+                        val inward = if (isEnd) -dragAccum else dragAccum
+                        if (inward > 24f) {
+                            dragAccum = 0f
+                            onSwipeInward()
+                        }
+                    },
+                )
+            },
+        contentAlignment = if (isEnd) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Column(
+            horizontalAlignment = if (isEnd) Alignment.End else Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(modifier = Modifier.padding(end = if (isEnd) 2.dp else 0.dp, start = if (isEnd) 0.dp else 2.dp)) {
+                PebbleHealthMascotCanvas(
+                    mood = healthEval.mood,
+                    fillColor = if (healthEval.tier == DesktopHealthTier.HEALTHY) colors.accent else tierColor,
+                    eyeInk = colors.ink,
+                    surfaceColor = colors.surface,
+                    warnColor = colors.warn,
+                    outline = healthEval.outline,
+                    waitDot = healthEval.waitDot,
+                    size = 22.dp,
+                    reducedMotion = reducedMotion,
+                )
+            }
+            Column(
+                horizontalAlignment = if (isEnd) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                barHeights.forEachIndexed { idx, h ->
+                    val active = idx < healthEval.bars
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(h)
+                            .clip(barShape)
+                            .background(if (active) tierColor else colors.ink.copy(alpha = 0.18f)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PebbleHealthAlertCapsule(
+    healthEval: DesktopHealthEval,
+    colors: PebbleStageChromeColors,
+    tierColor: Color,
+    statusTitle: String,
+    compactMetrics: String,
+    reducedMotion: Boolean,
+    onPrimaryAction: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .background(colors.surface)
+            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PebbleHealthMascotCanvas(
+            mood = healthEval.mood,
+            fillColor = tierColor,
+            eyeInk = colors.ink,
+            surfaceColor = colors.surface,
+            warnColor = colors.warn,
+            outline = healthEval.outline,
+            waitDot = healthEval.waitDot,
+            size = 20.dp,
+            reducedMotion = reducedMotion,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = statusTitle,
+                color = colors.ink,
+                fontSize = 12.sp, // nativecheck:allow
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+            Text(
+                text = compactMetrics,
+                color = colors.ink.copy(alpha = 0.68f),
+                fontSize = 11.sp, // nativecheck:allow
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onPrimaryAction)
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (healthEval.tier == DesktopHealthTier.RECONNECTING) tierColor else colors.ink.copy(alpha = 0.12f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = if (healthEval.tier == DesktopHealthTier.RECONNECTING) "Retry" else "Inspect",
+                    color = if (healthEval.tier == DesktopHealthTier.RECONNECTING) colors.surface else colors.ink,
+                    fontSize = 11.sp, // nativecheck:allow
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .semantics {
+                    contentDescription = "Dismiss alert"
+                    role = Role.Button
+                }
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "×",
+                color = colors.ink.copy(alpha = 0.68f),
+                fontSize = 16.sp, // nativecheck:allow
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PebbleHealthDiagnosticsCard(
+    metrics: PebbleDesktopHealthMetrics,
+    healthEval: DesktopHealthEval,
+    samples: List<DesktopHealthSample>,
+    colors: PebbleStageChromeColors,
+    tierColor: Color,
+    statusTitle: String,
+    reducedMotion: Boolean,
+    onClose: () -> Unit,
+    onLowerQuality: (() -> Unit)?,
+    onRefreshStream: (() -> Unit)?,
+    onOpenControlCenter: () -> Unit,
+) {
+    val summary = summarizeHealthSamples(samples)
+    val bitrateText = when {
+        metrics.bitrateKbps >= 1000.0 -> String.format(Locale.US, "%.1fM", metrics.bitrateKbps / 1000.0)
+        metrics.bitrateKbps > 0.0 -> "${metrics.bitrateKbps.roundToInt()}k"
+        else -> "--"
+    }
+    val causeText = when (healthEval.tier) {
+        DesktopHealthTier.RECONNECTING -> "Stream interrupted — trying to restore the session."
+        DesktopHealthTier.LAG -> when {
+            metrics.rttMs >= 180.0 -> "High network latency (${metrics.rttMs.roundToInt()} ms)."
+            metrics.fps > 0.0 && metrics.fps < 22.0 -> "Frame rate dropped to ${metrics.fps.roundToInt()} fps."
+            else -> "Recent packet loss or frame stalls detected."
+        }
+        DesktopHealthTier.JITTER -> if (metrics.rttMs >= 80.0) {
+            "Network latency fluctuating around ${metrics.rttMs.roundToInt()} ms."
+        } else {
+            "Minor frame pacing variance detected."
+        }
+        DesktopHealthTier.HEALTHY -> {
+            val prefix = if (metrics.codecLabel.isNotBlank()) "${metrics.codecLabel} · " else ""
+            "${prefix}Connection is steady with low latency."
+        }
+    }
+
+    val cardShape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = Modifier
+            .widthIn(min = 248.dp, max = 276.dp)
+            .clip(cardShape)
+            .background(colors.surface)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PebbleHealthMascotCanvas(
+                mood = healthEval.mood,
+                fillColor = if (healthEval.tier == DesktopHealthTier.HEALTHY) colors.accent else tierColor,
+                eyeInk = colors.ink,
+                surfaceColor = colors.surface,
+                warnColor = colors.warn,
+                outline = healthEval.outline,
+                waitDot = healthEval.waitDot,
+                size = 22.dp,
+                reducedMotion = reducedMotion,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = statusTitle,
+                    color = colors.ink,
+                    fontSize = 14.sp, // nativecheck:allow
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = metrics.codecLabel.ifBlank { "Live telemetry" },
+                    color = colors.ink.copy(alpha = 0.58f),
+                    fontSize = 11.sp, // nativecheck:allow
+                    maxLines = 1,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .semantics {
+                        contentDescription = "Close diagnostics"
+                        role = Role.Button
+                    }
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "×",
+                    color = colors.ink.copy(alpha = 0.68f),
+                    fontSize = 18.sp, // nativecheck:allow
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            PebbleHealthMetricCol(
+                label = "FPS",
+                value = if (metrics.fps > 0.0) "${metrics.fps.roundToInt()}" else "--",
+                valueColor = tierColor,
+                inkColor = colors.ink,
+            )
+            PebbleHealthMetricCol(
+                label = "Latency",
+                value = if (metrics.rttMs > 0.0) "${metrics.rttMs.roundToInt()}ms" else "--",
+                valueColor = colors.ink,
+                inkColor = colors.ink,
+            )
+            PebbleHealthMetricCol(
+                label = "Bitrate",
+                value = bitrateText,
+                valueColor = colors.ink,
+                inkColor = colors.ink,
+            )
+            PebbleHealthMetricCol(
+                label = "30s Drops",
+                value = "${summary.totalDrops}",
+                valueColor = if (summary.totalDrops > 0) colors.warn else colors.ink,
+                inkColor = colors.ink,
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "30s FPS trend",
+                    color = colors.ink.copy(alpha = 0.55f),
+                    fontSize = 10.sp, // nativecheck:allow
+                )
+                Text(
+                    text = "Avg ${summary.avgFps} fps · Peak ${summary.peakRttMs} ms",
+                    color = colors.ink.copy(alpha = 0.55f),
+                    fontSize = 10.sp, // nativecheck:allow
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp),
+            ) {
+                if (samples.size < 2) {
+                    drawLine(
+                        color = colors.ink.copy(alpha = 0.18f),
+                        start = Offset(0f, size.height * 0.5f),
+                        end = Offset(size.width, size.height * 0.5f),
+                        strokeWidth = 2f,
+                    )
+                    return@Canvas
+                }
+                val maxFps = max(60.0, samples.maxOf { it.fps })
+                val stepX = size.width / (samples.size - 1).coerceAtLeast(1)
+                val linePath = Path()
+                val fillPath = Path()
+                samples.forEachIndexed { idx, s ->
+                    val x = idx * stepX
+                    val ratio = healthClamp(s.fps / maxFps, 0.0, 1.0)
+                    val y = size.height - (ratio * (size.height - 4f)).toFloat() - 2f
+                    if (idx == 0) {
+                        linePath.moveTo(x, y)
+                        fillPath.moveTo(x, size.height)
+                        fillPath.lineTo(x, y)
+                    } else {
+                        linePath.lineTo(x, y)
+                        fillPath.lineTo(x, y)
+                    }
+                }
+                fillPath.lineTo(size.width, size.height)
+                fillPath.close()
+                drawPath(fillPath, color = tierColor.copy(alpha = 0.16f))
+                drawPath(
+                    linePath,
+                    color = tierColor,
+                    style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+        }
+
+        Text(
+            text = causeText,
+            color = colors.ink.copy(alpha = 0.76f),
+            fontSize = 12.sp, // nativecheck:allow
+        )
+
+        if ((!metrics.isLowQuality && onLowerQuality != null) || onRefreshStream != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!metrics.isLowQuality && onLowerQuality != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.ink.copy(alpha = 0.10f))
+                            .clickable(onClick = onLowerQuality),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Lower quality",
+                            color = colors.ink,
+                            fontSize = 12.sp, // nativecheck:allow
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                if (onRefreshStream != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(tierColor)
+                            .clickable(onClick = onRefreshStream),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (healthEval.tier == DesktopHealthTier.RECONNECTING) "Reconnect" else "Refresh",
+                            color = colors.surface,
+                            fontSize = 12.sp, // nativecheck:allow
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onOpenControlCenter)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Open Control Center",
+                color = colors.accent,
+                fontSize = 12.sp, // nativecheck:allow
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "→",
+                color = colors.accent,
+                fontSize = 13.sp, // nativecheck:allow
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PebbleHealthMetricCol(
+    label: String,
+    value: String,
+    valueColor: Color,
+    inkColor: Color,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            color = inkColor.copy(alpha = 0.55f),
+            fontSize = 10.sp, // nativecheck:allow
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            color = valueColor,
+            fontSize = 13.sp, // nativecheck:allow
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
         )
     }
 }
