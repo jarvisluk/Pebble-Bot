@@ -2047,10 +2047,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			effectiveRuntimeSessionID = ""
 		}
-		if h.store != nil && sess.ID != "" && !crossHostSuperseded && !missingRuntimeCleared && retryColdReason == state.ColdReasonNone {
+		if h.store != nil && sess.ID != "" && retryColdReason == state.ColdReasonNone {
 			dbT0 := h.now()
 			if pr, pErr := h.store.ConsumePendingColdReason(bot.ID, sess.ID); pErr == nil && pr != state.ColdReasonNone {
-				pendingColdReason = pr
+				// Always drain stale pending cold reasons when this turn is already forcing
+				// a fresh cross-host/missing-runtime cold start so they cannot leak onto the next turn.
+				if !crossHostSuperseded && !missingRuntimeCleared {
+					pendingColdReason = pr
+				}
 			}
 			sessionDbDur += h.now().Sub(dbT0)
 		}

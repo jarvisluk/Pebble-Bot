@@ -69,7 +69,11 @@ func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if botID, ok := s.hub.MessageBotID(cardID); ok {
-		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, "/api/cards/"+url.PathEscape(cardID)+"/respond", req) {
+		endpointPath := "/api/cards/" + url.PathEscape(cardID) + "/respond"
+		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, endpointPath, req) {
+			return
+		}
+		if s.tryForwardWarmBotRequest(w, r, botID, http.MethodPost, endpointPath, req, "", true) {
 			return
 		}
 	}
@@ -104,7 +108,11 @@ func (s *HTTPServer) handleMessageNextStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if botID, ok := s.hub.MessageBotID(msgID); ok {
-		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, "/api/messages/"+url.PathEscape(msgID)+"/next-step", req) {
+		endpointPath := "/api/messages/" + url.PathEscape(msgID) + "/next-step"
+		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, endpointPath, req) {
+			return
+		}
+		if s.tryForwardWarmBotRequest(w, r, botID, http.MethodPost, endpointPath, req, "", true) {
 			return
 		}
 	}

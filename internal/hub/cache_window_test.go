@@ -844,6 +844,59 @@ func TestCacheHitRateSkipsColdFreshRuntimeAndKeepsWarmMiss(t *testing.T) {
 		m2 := findAssistantTurn(t, h, "agy-remote-nb", 2)
 		tbFailIf(t, m2.ColdReason != state.ColdReasonCrossHostSuperseded, "expected ColdReason=%q (not harness_switched), got %q", state.ColdReasonCrossHostSuperseded, m2.ColdReason)
 	})
+	t.Run("cross_host_superseded_drains_stale_pending_model_switch", func(t *testing.T) {
+		t.Parallel()
+		autoOff := false
+		mock := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "google", model: "gemini-helium-medium", text: "turn 3 after host switch", usage: harness.Usage{InputTokens: 38000, OutputTokens: 150, CacheReadTokens: 35000}},
+				{provider: "google", model: "gemini-helium-medium", text: "turn 4 warm continuation", usage: harness.Usage{InputTokens: 40000, OutputTokens: 150, CacheReadTokens: 38000}},
+			},
+		}
+		h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{{ID: "agy-stale-pending", Name: "Agy Stale Pending", Harness: "agy", Model: "gemini-helium-medium"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+		sess, err := h.store.EnsureActiveSession("agy-stale-pending", "agy", "gemini-helium-medium")
+		tbMustf(t, err, "EnsureActiveSession: %v")
+		// Seed a local binding from an older turn + a newer remote turn + a stale pending model_switched reason.
+		tbMustf(t, tbDrop1(h.store.DB().Exec(`UPDATE sessions SET turn_count = 2, runtime_session_id = 'rt_old_local', owner_host = 'host-remote-peer', last_context_tokens = 41449 WHERE id = ?`, sess.ID)), "seed session: %v")
+		tbMustf(t, h.store.UpsertHarnessBinding(state.HarnessBinding{
+			OwnerKind:           state.HarnessBindingOwnerSession,
+			OwnerID:             sess.ID,
+			Harness:             "agy",
+			RuntimeSessionID:    "rt_old_local",
+			LastProvider:        "google",
+			LastModel:           "gemini-helium-medium",
+			LastContextTokens:   41449,
+			LastCacheTouchAt:    time.Now().UTC().Add(-2 * time.Hour).Format(state.FixedWidthUTCFormat),
+			UpdatedAt:           time.Now().UTC().Add(-2 * time.Hour).Format(state.FixedWidthUTCFormat),
+			HostID:              h.HostID(),
+		}), "upsert stale local binding: %v")
+		tbMustf(t, tbDrop1(h.store.AppendMessage(state.ChatMessage{
+			BotID:       "agy-stale-pending",
+			SessionID:   sess.ID,
+			Turn:        2,
+			Role:        "assistant",
+			From:        "bot:agy-stale-pending",
+			Text:        "turn 2 ran on remote host",
+			InputTokens: 41449,
+			OriginHost:  "host-remote-peer",
+			CreatedAt:   time.Now().UTC().Add(-15 * time.Minute).Format(state.FixedWidthUTCFormat),
+		})), "append remote turn 2: %v")
+		tbMustf(t, h.store.SetPendingColdReason("agy-stale-pending", sess.ID, state.ColdReasonModelSwitched), "set stale pending cold reason: %v")
+
+		// Turn 3 executes locally after host switch -> cross_host_superseded, draining stale pending_cold_reason.
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-stale-pending", "turn 3 locally", SendOptions{Source: "web"})), "turn 3: %v")
+		m3 := findAssistantTurn(t, h, "agy-stale-pending", 3)
+		tbFailIf(t, m3.ColdReason != state.ColdReasonCrossHostSuperseded, "expected Turn 3 ColdReason=%q, got %q", state.ColdReasonCrossHostSuperseded, m3.ColdReason)
+
+		// Turn 4 continues on the exact same host & model -> must NOT trigger a phantom model_switched rotation.
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-stale-pending", "turn 4 locally", SendOptions{Source: "web"})), "turn 4: %v")
+		m4 := findAssistantTurn(t, h, "agy-stale-pending", 4)
+		tbFailIf(t, m4.ColdReason == state.ColdReasonModelSwitched, "expected Turn 4 NOT to emit phantom model_switched, got %q", m4.ColdReason)
+		var rotCount int
+		tbMustf(t, h.store.DB().QueryRow(`SELECT COUNT(*) FROM context_rotations WHERE bot_id = ? AND reason = ?`, "agy-stale-pending", string(state.ColdReasonModelSwitched)).Scan(&rotCount), "query context_rotations: %v")
+		tbFailIf(t, rotCount != 0, "expected 0 phantom model_switched context_rotations, got %d", rotCount)
+	})
 	t.Run("actual_harness_switch_marks_harness_switched", func(t *testing.T) {
 		t.Parallel()
 		autoOff := false
