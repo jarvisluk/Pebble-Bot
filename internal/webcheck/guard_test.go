@@ -114,12 +114,18 @@ func TestWebTokensWCAGContrast(t *testing.T) {
 		t.Fatal(err)
 	}
 	coreSrc, src := string(coreRaw), string(raw)
-	light := parseTokenBlock(coreSrc, ":root {")
+	light := map[string]string{}
+	for k, v := range parseTokenBlock(coreSrc, ":root {") {
+		light[k] = v
+	}
 	for k, v := range parseTokenBlock(src, ":root {") {
 		light[k] = v
 	}
-	dark := parseTokenBlock(coreSrc, `html[data-theme="dark"] {`)
-	for k, v := range parseTokenBlock(src, `html[data-theme="dark"] {`) {
+	dark := map[string]string{}
+	for k, v := range parseTokenBlock(coreSrc, `html[data-theme="dark"]`) {
+		dark[k] = v
+	}
+	for k, v := range parseTokenBlock(src, `html[data-theme="dark"]`) {
 		dark[k] = v
 	}
 	if len(light) == 0 || len(dark) == 0 {

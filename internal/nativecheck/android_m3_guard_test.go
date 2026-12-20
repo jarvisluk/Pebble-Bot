@@ -108,7 +108,8 @@ func extractModifierChain(lines []string, start int) string {
 }
 func checkAndroidNoHardcodedColorLiterals(rel, src string) []string {
 	isThemeOrAvatar := rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt" ||
-		rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/BotAvatar.kt"
+		rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/BotAvatar.kt" ||
+		rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleDesignTokens.kt"
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {

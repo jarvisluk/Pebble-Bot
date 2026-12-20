@@ -1,59 +1,90 @@
-/* GENERATED FROM pebble-kit/sdk/web/tokens.css
- * DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-theme.sh to update. */
+/* GENERATED FROM pebble-kit/design/generated/web/tokens.css (SSOT: design/tokens.json)
+ * DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-design.sh && pebble-kit/scripts/sync-theme.sh to update. */
 
-/* Canonical Pebble Web Design Tokens (shared core across bot-hub & pebble-remote-desktop).
- * 31 shared light CSS custom properties + 14 shared dark CSS custom properties.
- * Consumer apps import this core and define app-specific extensions on top.
- */
+/* GENERATED FROM pebble-kit/design/tokens.json
+ * DO NOT EDIT DIRECTLY — run python3 design/generate.py (or ./scripts/sync-design.sh) to update. */
 
 :root {
   color-scheme: light;
 
-  /* Surfaces */
+  /* Semantic Colors (Light) */
   --page: #ffffff;
   --card: #f6f6f7;
+  --form-card: #ffffff;
   --float: #ffffff;
   --s1: #ededef;
   --s2: #e2e2e7;
   --s3: #d1d1d8;
-
-  /* Ink */
   --text: #171717;
   --text-2: #4a4a52;
   --mute: #63636e;
-
-  /* Accent & selection */
   --accent: #171717;
   --accent-text: #ffffff;
   --accent-soft: #e6e6eb;
   --sel: #e6e6eb;
-
-  /* Status */
   --danger: #b91c1c;
-
-  /* Controls */
+  --pink: #fde8e8;
+  --pink-ink: #b91c1c;
+  --lilac: #ede9fe;
+  --lilac-ink: #6d28d9;
+  --sage: #dcfce7;
+  --sage-ink: #15803d;
+  --busy: #d97706;
+  --busy-ink: #b45309;
   --sw-thumb: #ffffff;
   --qr-bg: #ffffff;
-
-  /* Stage */
+  --eye: #1c1917;
   --stage: #111110;
   --stage-pill: #1f1d1b;
   --stage-text: #f3f1ee;
+  --stage-mute: #a39d97;
   --stage-ok: #22c55e;
+  --stage-connect: #5a8ec8;
   --stage-danger-bg: #3b1212;
   --stage-danger-ink: #fecaca;
 
   /* Typography */
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --fs-xl: 1.25rem;
-  --fs-lg: 1.0625rem;
-  --fs-md: 0.9375rem;
-  --fs-base: 0.875rem;
-  --fs-sm: 0.8125rem;
   --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs-base: 0.875rem;
+  --fs-md: 0.9375rem;
+  --fs-body: 1rem;
+  --fs-lg: 1.0625rem;
+  --fs-xl: 1.25rem;
+  --fs-hero: 1.375rem;
+
+  /* Spacing */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-xxl: 32px;
+  --space-bar-height: 48px;
+
+  /* Corner Radii */
+  --radius-sm: 8px;
+  --radius-row: 12px;
+  --radius-md: 16px;
+  --radius-bubble: 20px;
+  --radius-card: 24px;
+  --radius-pill: 9999px;
+
+  /* Elevation & Liquid Glass */
+  --border-hairline: 1px;
+  --border-alpha: 0.08;
+  --glass-blur: 20px;
+  --glass-fill-alpha: 0.72;
+  --glass-highlight-alpha: 0.18;
+  --shadow-subtle: 0 2px 8px rgba(0, 0, 0, 0.06);
+  --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.12);
 
   /* Z-index */
+  --z-base: 0;
+  --z-sticky: 20;
+  --z-overlay: 40;
   --z-toast: 60;
 }
 
@@ -61,56 +92,93 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    /* Surfaces */
+    /* Semantic Colors (Dark) */
     --page: #000000;
     --card: #171717;
+    --form-card: #1c1c1e;
+    --float: #1c1c1e;
     --s1: #232323;
     --s2: #303030;
-
-    /* Ink */
+    --s3: #404040;
     --text: #f3f1ee;
     --text-2: #ccc7c1;
     --mute: #a39d97;
-
-    /* Accent & selection */
     --accent: #f3f1ee;
     --accent-text: #171717;
     --accent-soft: #2a2a2a;
     --sel: #262626;
-
-    /* Status */
     --danger: #ff6961;
-
-    /* Stage */
+    --pink: #2c1616;
+    --pink-ink: #ff6961;
+    --lilac: #24203a;
+    --lilac-ink: #b7aaf5;
+    --sage: #14261c;
+    --sage-ink: #30d158;
+    --busy: #ff9f0a;
+    --busy-ink: #ff9f0a;
+    --sw-thumb: #f3f1ee;
+    --qr-bg: #ffffff;
+    --eye: #1c1917;
     --stage: #050505;
+    --stage-pill: #232323;
     --stage-text: #f3f1ee;
+    --stage-mute: #9b958f;
+    --stage-ok: #30d158;
+    --stage-connect: #7cb0e4;
+    --stage-danger-bg: #2c1616;
+    --stage-danger-ink: #ff6961;
+
+    /* Elevation & Liquid Glass (Dark) */
+    --border-alpha: 0.12;
+    --glass-fill-alpha: 0.64;
+    --shadow-subtle: 0 2px 8px rgba(0, 0, 0, 0.28);
+    --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.45);
   }
 }
 
-html[data-theme="dark"] {
+html[data-theme="dark"],
+:root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Surfaces */
+  /* Semantic Colors (Dark) */
   --page: #000000;
   --card: #171717;
+  --form-card: #1c1c1e;
+  --float: #1c1c1e;
   --s1: #232323;
   --s2: #303030;
-
-  /* Ink */
+  --s3: #404040;
   --text: #f3f1ee;
   --text-2: #ccc7c1;
   --mute: #a39d97;
-
-  /* Accent & selection */
   --accent: #f3f1ee;
   --accent-text: #171717;
   --accent-soft: #2a2a2a;
   --sel: #262626;
-
-  /* Status */
   --danger: #ff6961;
-
-  /* Stage */
+  --pink: #2c1616;
+  --pink-ink: #ff6961;
+  --lilac: #24203a;
+  --lilac-ink: #b7aaf5;
+  --sage: #14261c;
+  --sage-ink: #30d158;
+  --busy: #ff9f0a;
+  --busy-ink: #ff9f0a;
+  --sw-thumb: #f3f1ee;
+  --qr-bg: #ffffff;
+  --eye: #1c1917;
   --stage: #050505;
+  --stage-pill: #232323;
   --stage-text: #f3f1ee;
+  --stage-mute: #9b958f;
+  --stage-ok: #30d158;
+  --stage-connect: #7cb0e4;
+  --stage-danger-bg: #2c1616;
+  --stage-danger-ink: #ff6961;
+
+  /* Elevation & Liquid Glass (Dark) */
+  --border-alpha: 0.12;
+  --glass-fill-alpha: 0.64;
+  --shadow-subtle: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
