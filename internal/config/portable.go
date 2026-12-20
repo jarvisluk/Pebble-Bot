@@ -106,6 +106,14 @@ type PortableMeshSchedule struct {
 	OnDemandDevices []string `json:"onDemandDevices,omitempty"`
 	UpdatedAt       string   `json:"updatedAt,omitempty"`
 }
+type PortableVaultSecurity struct {
+	VaultAutoLockSeconds     int    `json:"vaultAutoLockSeconds"`
+	VaultLockOnSleep         *bool  `json:"vaultLockOnSleep,omitempty"`
+	ClipboardClearSeconds    int    `json:"clipboardClearSeconds"`
+	RequireBiometricAutofill *bool  `json:"requireBiometricAutofill,omitempty"`
+	UpdatedAt                string `json:"updatedAt,omitempty"`
+	UpdatedBy                string `json:"updatedBy,omitempty"`
+}
 type PortableBundle struct {
 	Version                         int                      `json:"version"`
 	SettingsOnly                    bool                     `json:"settingsOnly,omitempty"`
@@ -136,6 +144,7 @@ type PortableBundle struct {
 	Memory                          *PortableMemoryConfig    `json:"memory,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
 	MeshSchedule                    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
+	VaultSecurity                   *PortableVaultSecurity   `json:"vaultSecurity,omitempty"`
 	Projects                        []project.ProjectConfig  `json:"projects,omitempty"`
 	DeletedProjects                 []PortableDeletedProject `json:"deletedProjects,omitempty"`
 	Bots                            []PortableBotConfig      `json:"bots,omitempty"`
@@ -913,6 +922,7 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		Memory:                          exportPortableMemory(cfg.Memory),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
+		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 	}
 	b.ContentHash = ComputePortableContentHash(&b)
 	return b
@@ -1019,6 +1029,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		Memory:                          exportPortableMemory(cfg.Memory),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
+		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		Projects:                        exportPortableProjects(cfg.Projects),
 		Bots:                            make([]PortableBotConfig, 0, len(cfg.Bots)),
 	}
@@ -1293,6 +1304,81 @@ func exportPortableMeshSchedule(m *MeshConfig) *PortableMeshSchedule {
 		return nil
 	}
 	return &PortableMeshSchedule{DeviceOrder: order, OnDemandDevices: onDemand, UpdatedAt: updatedAt}
+}
+func exportPortableVaultSecurity(v *VaultSecurityConfig) *PortableVaultSecurity {
+	if v == nil {
+		return nil
+	}
+	lockOnSleep := v.EffectiveVaultLockOnSleep()
+	requireBio := v.EffectiveRequireBiometricAutofill()
+	return &PortableVaultSecurity{
+		VaultAutoLockSeconds:     v.VaultAutoLockSeconds,
+		VaultLockOnSleep:         &lockOnSleep,
+		ClipboardClearSeconds:    v.ClipboardClearSeconds,
+		RequireBiometricAutofill: &requireBio,
+		UpdatedAt:                strings.TrimSpace(v.UpdatedAt),
+		UpdatedBy:                strings.TrimSpace(v.UpdatedBy),
+	}
+}
+func sanitizePortableVaultSecurity(src *PortableVaultSecurity) (*VaultSecurityConfig, bool) {
+	if src == nil {
+		return nil, false
+	}
+	if src.VaultAutoLockSeconds < 0 || src.VaultAutoLockSeconds > MaxVaultAutoLockSeconds {
+		return nil, false
+	}
+	if src.ClipboardClearSeconds < 0 || src.ClipboardClearSeconds > MaxClipboardClearSeconds {
+		return nil, false
+	}
+	lockOnSleep := true
+	if src.VaultLockOnSleep != nil {
+		lockOnSleep = *src.VaultLockOnSleep
+	}
+	requireBio := true
+	if src.RequireBiometricAutofill != nil {
+		requireBio = *src.RequireBiometricAutofill
+	}
+	return &VaultSecurityConfig{
+		VaultAutoLockSeconds:     src.VaultAutoLockSeconds,
+		VaultLockOnSleep:         &lockOnSleep,
+		ClipboardClearSeconds:    src.ClipboardClearSeconds,
+		RequireBiometricAutofill: &requireBio,
+		UpdatedAt:                strings.TrimSpace(src.UpdatedAt),
+		UpdatedBy:                strings.TrimSpace(src.UpdatedBy),
+	}, true
+}
+func applyPortableVaultSecurity(dst *VaultSecurityConfig, src *PortableVaultSecurity, remoteHost, localHost string) (*VaultSecurityConfig, bool) {
+	in, ok := sanitizePortableVaultSecurity(src)
+	if !ok {
+		return dst, false
+	}
+	if in.UpdatedBy == "" {
+		in.UpdatedBy = strings.TrimSpace(remoteHost)
+	}
+	if dst != nil {
+		curAt := strings.TrimSpace(dst.UpdatedAt)
+		inAt := strings.TrimSpace(in.UpdatedAt)
+		inVal := portableDigestHex(in, 8)
+		curVal := portableDigestHex(dst, 8)
+		remTie := cmp.Or(in.UpdatedBy, strings.TrimSpace(remoteHost))
+		locTie := cmp.Or(strings.TrimSpace(dst.UpdatedBy), strings.TrimSpace(localHost))
+		if curAt != "" {
+			if !isRemoteNewerWithTie(inAt, curAt, remTie, locTie, inVal, curVal) {
+				return dst, false
+			}
+		} else if inAt == "" {
+			return dst, false
+		}
+		if dst.VaultAutoLockSeconds == in.VaultAutoLockSeconds &&
+			dst.EffectiveVaultLockOnSleep() == in.EffectiveVaultLockOnSleep() &&
+			dst.ClipboardClearSeconds == in.ClipboardClearSeconds &&
+			dst.EffectiveRequireBiometricAutofill() == in.EffectiveRequireBiometricAutofill() &&
+			curAt == inAt &&
+			strings.TrimSpace(dst.UpdatedBy) == in.UpdatedBy {
+			return dst, false
+		}
+	}
+	return in, true
 }
 func applyPortableMeshSchedule(dst *MeshConfig, src *PortableMeshSchedule, remoteHost, localHost string) (*MeshConfig, bool) {
 	if src == nil {
@@ -2024,6 +2110,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			cfg.Mesh, res.Changed = nextMesh, true
 		}
 	}
+	if bundle.VaultSecurity != nil {
+		if nextVS, vsChanged := applyPortableVaultSecurity(cfg.VaultSecurity, bundle.VaultSecurity, remoteHost, localHost); vsChanged {
+			cfg.VaultSecurity, res.Changed = nextVS, true
+		}
+	}
 	if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {
 		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, bundle.DeletedProjects, opts.LocalProjectMeta, opts.SkipProjects)
 		if res.ProjectCollisions = collisions; projChanged {
@@ -2124,6 +2215,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if bundle.MeshSchedule != nil {
 			if nextMesh, meshChanged := applyPortableMeshSchedule(raw.Mesh, bundle.MeshSchedule, remoteHost, localHost); meshChanged {
 				raw.Mesh = nextMesh
+			}
+		}
+		if bundle.VaultSecurity != nil {
+			if nextVS, vsChanged := applyPortableVaultSecurity(raw.VaultSecurity, bundle.VaultSecurity, remoteHost, localHost); vsChanged {
+				raw.VaultSecurity = nextVS
 			}
 		}
 		if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {
