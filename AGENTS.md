@@ -6,6 +6,7 @@
 
 ## 行事规则
 
+- **官网同步（`site/` SSOT 联动）**：任何影响 UI、导航结构、设计 Token 或用户可见工作流的改动，必须同步更新 `site/`（EN `site/index.html` 与 ZH `site/zh/index.html` 及关联 demo 脚本/样式）；`site/` 中的版本号（如 JSON-LD `softwareVersion` 与 `site/demo/panels.js`）必须与根目录 `version.json` 保持一致。
 - **默认完成后直合 `main`**：除非用户明确说明「等我验收」「先别合」或仅要求样例/方案预览，否则所有功能实现与缺陷修复在完成对应范围的自测、静态门禁与视觉自审后，**直接合并入主仓库 `main` 分支**，按 `docs/rules/local-dev-and-release.md` 完成版本递增、按受影响端换包重装与远端节点同步，并推送 `origin/main`（累计可发布提交达阈值时由 GitHub Actions 自动发布 GitHub Release，详见 `docs/rules/release-and-versioning.md`；推送前运行 `make version-plan` 检查本次是否达到自动发版阈值，**若命中阈值触发自动发版（默认第 30 次）或手动触发发版，须顺带追踪本次 GitHub `CI` 与 `Auto Release` 直到通过**）。
 - **最简实现**：只解决当前明确提出的问题，不为假想需求增加抽象、配置或额外依赖；外部工具已具备的通用能力直接复用其原生 CLI，不在项目内重复自建。
 - **跨仓共享能力上游优先（`../pebble-kit` SSOT）**：桌面采集与零 fork 截图回退（Go `internal/desktop/kit_alias.go` 直接引用 `github.com/jarvisluk/pebble-kit/desktop`；无遗留 `sck_darwin.*` 镜像，由 `../pebble-kit/scripts/sync-desktop.sh --check` 守护）、诊断日志与石体动效核心的单一真相源位于 `../pebble-kit`；修改上述能力时**必须先改 `../pebble-kit` 并运行对应的 `../pebble-kit/scripts/sync-*.sh` 同步**，禁止在 `bot-hub` 直接手改受管副本或另起重复实现（由 `make check-arch`、`scripts/check-generated-sync.sh` 与 `../pebble-kit/scripts/sync-consumers.sh --test` 门禁守护）。

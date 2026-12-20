@@ -136,3 +136,68 @@
   .pb-hd-acts { gap: 1px; }
   .pb-stage-btn { padding: 0 6px; }
 }
+
+/* === Synced Scheme B1 Edge Dock + Control Drawer & SecretRequestCard === */
+.pb-edge-dock {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 6px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+}
+.pb-health-pebble {
+  width: 20px;
+  height: 16px;
+  border-radius: 999px;
+  background: linear-gradient(145deg, #8ec0ad, #5f9482);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+.pb-health-pebble::before, .pb-health-pebble::after {
+  content: "";
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: #1c1917;
+}
+.pb-edge-bars { display: flex; flex-direction: column; gap: 2.5px; align-items: center; }
+.pb-edge-bars i { display: block; width: 4px; height: 10px; border-radius: 999px; background: rgba(243, 241, 238, 0.62); }
+.pb-edge-bars i:nth-child(2) { height: 14px; background: #30d158; }
+.pb-desk-drawer {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  bottom: 12px;
+  width: min(240px, calc(100% - 24px));
+  z-index: 16;
+  border-radius: 16px;
+  background: rgba(24, 24, 27, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f3f1ee;
+  backdrop-filter: blur(16px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pb-desk-drawer-hd { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; }
+.pb-desk-drawer-acts { display: flex; flex-direction: column; gap: 6px; }
+.pb-sc-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.pb-sc-url { font-size: 11px; font-family: var(--font-mono); padding: 2px 8px; border-radius: 999px; background: var(--s1); color: var(--text-2); }
+.pb-sc-provider { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--s1); color: var(--text); display: inline-flex; align-items: center; gap: 5px; }
+.pb-sc-provider:hover { background: var(--s2); }
+.pb-sc-inwrap { display: flex; align-items: center; gap: 6px; }
+.pb-sc-inwrap .pb-secret-input { flex: 1; margin: 0; }
+.pb-sc-save { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-2); margin: 6px 0 4px; cursor: pointer; }

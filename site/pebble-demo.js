@@ -127,7 +127,7 @@ export function initPebbleDemo(container, hooks) {
   function renderSidebar() {
     const isZh = zh();
     if (state.view === 'settings') {
-      const navGroups = [ { label: isZh ? '应用' : 'App', items: [{ id: 'general', icon: ICONS.sliders, label: isZh ? '通用' : 'General' }] }, { label: 'Agent', items: [ { id: 'models', icon: ICONS.layers, label: isZh ? '模型与引擎' : 'Models & Harnesses' }, { id: 'memory', icon: ICONS.book, label: isZh ? '长期记忆' : 'Memory' }] }, { label: isZh ? '工作区' : 'Workspace', items: [ { id: 'projects', icon: ICONS.git, label: isZh ? '已注册项目' : 'Projects' }, { id: 'desktop', icon: ICONS.desktop, label: isZh ? '远程桌面' : 'Remote Desktop' }, { id: 'remote', icon: ICONS.globe, label: isZh ? '连接与设备' : 'Mesh & Devices' }] }];
+      const navGroups = [ { label: isZh ? '应用' : 'App', items: [{ id: 'general', icon: ICONS.sliders, label: isZh ? '通用' : 'General' }] }, { label: 'Agent', items: [ { id: 'models', icon: ICONS.layers, label: isZh ? '模型与引擎' : 'Models & Harnesses' }, { id: 'quota', icon: ICONS.gauge, label: isZh ? '配额' : 'Quota' }, { id: 'context', icon: ICONS.refresh, label: isZh ? '上下文' : 'Context' }, { id: 'memory', icon: ICONS.book, label: isZh ? '长期记忆' : 'Memory' }] }, { label: isZh ? '工作区' : 'Workspace', items: [ { id: 'projects', icon: ICONS.git, label: isZh ? '已注册项目' : 'Projects' }, { id: 'vault', icon: ICONS.key, label: isZh ? '密码库' : 'Vault' }, { id: 'routines', icon: ICONS.clock, label: isZh ? '定时例程' : 'Routines' }, { id: 'desktop', icon: ICONS.desktop, label: isZh ? '远程桌面' : 'Remote Desktop' }, { id: 'remote', icon: ICONS.globe, label: isZh ? '连接与设备' : 'Mesh & Devices' }] }];
       return `
         <aside class="pb-side${state.mobileSideOpen ? ' mobile-open' : ''}">
           <div class="pb-side-hd"><h2>${isZh ? '设置' : 'Settings'}</h2></div>
@@ -290,6 +290,16 @@ export function initPebbleDemo(container, hooks) {
       `;
     }
     if (m.role === 'secret-card') {
+      if (state.secretDeclined) {
+        return `
+          <div class="pb-msg bot">
+            <div class="pb-receipt">
+              <span class="pb-dot-ok"></span>
+              <span>${isZh ? 'Apple Developer Token · 已拒绝' : 'Apple Developer Token · Declined'}</span>
+            </div>
+          </div>
+        `;
+      }
       if (state.secretSubmitted) {
         return `
           <div class="pb-msg bot">
@@ -308,9 +318,21 @@ export function initPebbleDemo(container, hooks) {
               <span class="pb-lilac-pill">Mac mini</span>
             </div>
             <div class="pb-card-sub">${isZh ? '用于续签证书的 App Store Connect API Key（绝不进入聊天记录与 LLM 上下文）' : 'App Store Connect API Key for cert renewal (never enters chat history or LLM context)'}</div>
-            <input type="password" class="pb-secret-input" value="••••••••••••••" aria-label="Secret token" readonly />
+            <div class="pb-sc-meta">
+              <span class="pb-sc-url">developer.apple.com</span>
+              <button type="button" class="pb-sc-provider" data-action="submit-secret"><span class="pb-lilac-pill">Vault</span> ${isZh ? 'Apple Developer Key' : 'Apple Developer Key'}</button>
+            </div>
+            <div class="pb-sc-inwrap">
+              <input type="${state.secretRevealed ? 'text' : 'password'}" class="pb-secret-input" value="${state.secretRevealed ? 'asc-key-demo-8f2a9c' : '••••••••••••••'}" aria-label="Secret token" readonly />
+              <button type="button" class="pb-mini-btn" data-action="toggle-secret-reveal">${state.secretRevealed ? (isZh ? '隐藏' : 'Hide') : (isZh ? '显示' : 'Show')}</button>
+            </div>
+            <label class="pb-sc-save">
+              <input type="checkbox" ${state.secretSaveToVault ? 'checked' : ''} data-action="toggle-secret-save" />
+              <span>${isZh ? '同时保存到密码库' : 'Save to Vault'}</span>
+            </label>
             <div class="pb-card-acts">
-              <button type="button" class="pb-txt-btn" data-action="open-stage-desktop">${isZh ? '远程桌面' : 'Desktop'}</button>
+              <button type="button" class="pb-txt-btn" data-action="decline-secret">${isZh ? '拒绝' : 'Decline'}</button>
+              <button type="button" class="pb-txt-btn" data-action="open-stage-desktop">${isZh ? '使用远程桌面' : 'Use Remote Desktop'}</button>
               <button type="button" class="pb-pill-btn" data-action="submit-secret">${isZh ? '提交' : 'Submit'}</button>
             </div>
           </div>
@@ -655,7 +677,11 @@ export function initPebbleDemo(container, hooks) {
       case 'resolve-takeover': state.takeoverActive = false; state.desktopYieldMode = true; motion.mark('takeover-resolve'); showToast(zh() ? '已恢复 AI 自动执行' : 'Resumed AI execution'); break;
       case 'toggle-land-ripple': state.rippleLanded = !state.rippleLanded; motion.mark('ripple-land'); showToast(state.rippleLanded ? (zh() ? '已将 2 个 Worktree 合入 main' : 'Landed 2 worktrees onto main') : (zh() ? '已回滚 Ripple 变更' : 'Rolled back ripple changes')); break;
       case 'toggle-ripple-log': state.rippleTimelineOpen = !state.rippleTimelineOpen; if (state.rippleTimelineOpen) motion.mark('worklog-toggle'); render(); break;
-      case 'submit-secret': state.secretSubmitted = true; motion.mark('msg-reply'); showToast(zh() ? '密钥已安全提交（零落库）' : 'Secret submitted (redacted receipt)'); break;
+      case 'submit-secret': state.secretSubmitted = true; state.secretDeclined = false; motion.mark('msg-reply'); showToast(zh() ? '密钥已安全提交（零落库）' : 'Secret submitted (redacted receipt)'); break;
+      case 'decline-secret': state.secretDeclined = true; state.secretSubmitted = false; motion.mark('msg-reply'); showToast(zh() ? '已拒绝凭据请求' : 'Secret request declined'); break;
+      case 'toggle-secret-reveal': state.secretRevealed = !state.secretRevealed; render(); break;
+      case 'toggle-secret-save': state.secretSaveToVault = !state.secretSaveToVault; render(); break;
+      case 'toggle-desk-drawer': state.desktopDrawerOpen = !state.desktopDrawerOpen; render(); break;
       case 'attach-file': { const next = SAMPLE_ATTACHMENTS[state.attachments.length % SAMPLE_ATTACHMENTS.length]; if (!state.attachments.includes(next)) state.attachments.push(next); render(); break; }
       case 'toggle-ctx': state.ctxPopoverOpen = !state.ctxPopoverOpen; state.modelPopoverOpen = false; if (state.ctxPopoverOpen) motion.mark('popover-open'); render(); break;
       case 'toggle-model-pop': state.modelPopoverOpen = !state.modelPopoverOpen; state.ctxPopoverOpen = false; if (state.modelPopoverOpen) motion.mark('popover-open'); render(); break;

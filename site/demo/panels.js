@@ -27,7 +27,7 @@ export function renderSettingsMain(ctx) {
           </div>
         </div>
       </div>
-      <div class="pb-set-foot">${isZh ? 'Pebble v0.2.234 · 所有偏好仅存于本地设备。' : 'Pebble v0.2.234 · Preferences stay local on device.'}</div>
+      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.7 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.7 · Preferences stay local on device.'}</div>
     `;
   } else if (state.settingsTab === 'models') {
     body = `
@@ -42,6 +42,59 @@ export function renderSettingsMain(ctx) {
         ).join('')}
       </div>
       <div class="pb-set-foot">${isZh ? 'Pebble 直接调用本机 CLI 会话，绝不跨机代理或复制 OAuth Token。' : 'Pebble invokes your local CLI sessions directly—never proxying OAuth tokens across peers.'}</div>
+    `;
+  } else if (state.settingsTab === 'quota') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '订阅与配额状态' : 'Quota & Usage Windows'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">Claude Code</div><div class="pb-set-d">${isZh ? '5 小时窗口 · 剩余 78%' : '5-hour window · 78% remaining'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '正常' : 'Healthy'}</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">Codex</div><div class="pb-set-d">${isZh ? '本地订阅已连接 · Mac Studio' : 'Local auth linked · Mac Studio'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '正常' : 'Healthy'}</span>
+        </div>
+      </div>
+    `;
+  } else if (state.settingsTab === 'context') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '上下文策略与缓存窗口' : 'Context Policy & Cache Windows'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '缓存保活与压缩' : 'Cache Keep-Alive & Compaction'}</div><div class="pb-set-d">${isZh ? '自动统计 Token 命中率并复用热缓存' : 'Tracks cache hit rate and reuses warm prompt caches'}</div></div>
+          <span class="pb-sem-ok">~94% hit</span>
+        </div>
+      </div>
+    `;
+  } else if (state.settingsTab === 'vault') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '后量子密码库 (Pebble Vault)' : 'Post-Quantum Pebble Vault'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">Apple Developer API Key</div><div class="pb-set-d">ML-KEM-1024 + XChaCha20-Poly1305</div></div>
+          <span class="pb-sem-ok">${isZh ? '已解锁' : 'Unlocked'}</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">GitHub · jarvisluk</div><div class="pb-set-d">${isZh ? '支持 pebble mcp 最小权限注入' : 'Least-privilege pebble mcp injection'}</div></div>
+          <span class="pb-lilac-pill">TOTP</span>
+        </div>
+      </div>
+      <div class="pb-set-foot">${isZh ? '明文密钥绝不进入对话记录或 LLM 上下文。' : 'Plaintext secrets never enter chat history or LLM context.'}</div>
+    `;
+  } else if (state.settingsTab === 'routines') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '定时例程 (Routines)' : 'Scheduled Routines'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '晨间 Dream 记忆整合' : 'Morning Dream Consolidation'}</div><div class="pb-set-d">08:00 · Research</div></div>
+          <span class="pb-sem-ok">${isZh ? '已启用' : 'Enabled'}</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? 'Mesh 节点健康巡检' : 'Mesh Peer Health Check'}</div><div class="pb-set-d">${isZh ? '每 6 小时 · Ops' : 'Every 6h · Ops'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '已启用' : 'Enabled'}</span>
+        </div>
+      </div>
     `;
   } else if (state.settingsTab === 'memory') {
     body = `
@@ -104,7 +157,7 @@ export function renderSettingsMain(ctx) {
       <div class="pb-set-foot">${isZh ? '纯 Go 用户态 QUIC + Ed25519 后量子 mTLS，无需安装外部 Tailscale / VPN。' : 'Pure-Go userland QUIC + Ed25519 post-quantum mTLS. No external VPN required.'}</div>
     `;
   }
-  const titles = { general: isZh ? '通用' : 'General', models: isZh ? '模型与引擎' : 'Models & Harnesses', memory: isZh ? '长期记忆' : 'Memory', projects: isZh ? '已注册项目' : 'Projects', desktop: isZh ? '远程桌面' : 'Remote Desktop', remote: isZh ? '连接与设备' : 'Mesh & Devices' };
+  const titles = { general: isZh ? '通用' : 'General', models: isZh ? '模型与引擎' : 'Models & Harnesses', quota: isZh ? '配额' : 'Quota', context: isZh ? '上下文' : 'Context', memory: isZh ? '长期记忆' : 'Memory', projects: isZh ? '已注册项目' : 'Projects', vault: isZh ? '密码库' : 'Vault', routines: isZh ? '定时例程' : 'Routines', desktop: isZh ? '远程桌面' : 'Remote Desktop', remote: isZh ? '连接与设备' : 'Mesh & Devices' };
   return `
     <div class="pb-set-main">
       <div class="pb-set-hd">
@@ -176,18 +229,25 @@ export function renderStageOverlay(ctx) {
     stageContent = `
       <div class="pb-stage-desk">
         ${renderDesktopCanvas(ctx, state.desktopTarget, false)}
-        <div class="pb-desk-float-bar">
-          <div class="pb-desk-bar-group">
+        <button type="button" class="pb-edge-dock" data-action="toggle-desk-drawer" aria-expanded="${Boolean(state.desktopDrawerOpen)}" aria-label="${isZh ? '打开控制中心' : 'Open Control Center'}">
+          <span class="pb-health-pebble" aria-hidden="true"></span>
+          <span class="pb-edge-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+        </button>
+        ${state.desktopDrawerOpen ? `
+        <div class="pb-desk-drawer" role="dialog" aria-label="${isZh ? '控制中心' : 'Control Center'}">
+          <div class="pb-desk-drawer-hd">
+            <strong>${targetName}</strong>
+            <button type="button" class="pb-mini-btn" data-action="toggle-desk-drawer">✕</button>
+          </div>
+          <div class="pb-desk-drawer-acts">
             <button type="button" class="pb-stage-pill" data-action="switch-desk-target">${targetName} ⇄</button>
             <button type="button" class="pb-stage-pill" data-standalone-grid="1">${isZh ? '全部屏幕' : 'All Screens'}</button>
-          </div>
-          <div class="pb-desk-bar-group">
             <button type="button" class="pb-stage-pill" data-action="toggle-desk-pause">${state.desktopPaused ? (isZh ? '继续画面' : 'Resume') : (isZh ? '暂停画面' : 'Pause')}</button>
             <button type="button" class="pb-stage-pill${state.takeoverActive ? ' warn' : ''}" data-action="toggle-desk-yield">
               ${state.takeoverActive ? (isZh ? '接管中 · 点此恢复 AI' : 'Takeover · Resume AI') : (isZh ? '键鼠自动让位' : 'HID idle-yield')}
             </button>
           </div>
-        </div>
+        </div>` : ''}
       </div>
     `;
   } else if (activeTab.kind === 'files') {

@@ -225,15 +225,21 @@ export function renderStandaloneDesktop(ctx) {
           : `
         <div class="pb-stage-desk">
           ${renderDesktopCanvas(ctx, state.standaloneDesktop.target, false)}
-          <div class="pb-desk-float-bar">
-            <div class="pb-desk-bar-group">
-              <span class="pb-stage-pill">${state.standaloneDesktop.target} · 60fps</span>
+          <button type="button" class="pb-edge-dock" data-action="toggle-desk-drawer" aria-expanded="${Boolean(state.desktopDrawerOpen)}" aria-label="${isZh ? '打开控制中心' : 'Open Control Center'}">
+            <span class="pb-health-pebble" aria-hidden="true"></span>
+            <span class="pb-edge-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+          </button>
+          ${state.desktopDrawerOpen ? `
+          <div class="pb-desk-drawer" role="dialog" aria-label="${isZh ? '控制中心' : 'Control Center'}">
+            <div class="pb-desk-drawer-hd">
+              <strong>${state.standaloneDesktop.target} · 60fps</strong>
+              <button type="button" class="pb-mini-btn" data-action="toggle-desk-drawer">✕</button>
             </div>
-            <div class="pb-desk-bar-group">
+            <div class="pb-desk-drawer-acts">
               <button type="button" class="pb-stage-pill" data-action="toggle-desk-pause">${state.desktopPaused ? (isZh ? '继续画面' : 'Resume') : (isZh ? '暂停画面' : 'Pause')}</button>
               <button type="button" class="pb-stage-pill" data-action="close-standalone">${isZh ? '退出桌面' : 'Close'}</button>
             </div>
-          </div>
+          </div>` : ''}
         </div>
       `
       }
