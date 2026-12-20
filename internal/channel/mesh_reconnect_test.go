@@ -36,7 +36,7 @@ func TestOnLANDiscoveredPeerRecoversStalePortAndPersistsEndpoint(t *testing.T) {
 		if hasObs {
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	srvB.fleetObsMu.Lock()
 	initialObs := srvB.fleetPeerObs["predator"]
@@ -62,7 +62,7 @@ func TestOnLANDiscoveredPeerRecoversStalePortAndPersistsEndpoint(t *testing.T) {
 			recovered = true
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	tbFailIf(t, !recovered, "expected passive LAN discovery to bring peer online quickly (elapsed=%v)", time.Since(start))
 	tbFailIf(t, time.Since(start) > 8*time.Second, "recovery took too long: %v", time.Since(start))

@@ -104,6 +104,7 @@ func newR19SyncWorkspaceServer(t *testing.T, workspaceFiles, memoryFiles int) (*
 }
 
 func TestR19E2EPutSyncFileBurstLatencyAndPrewarmCoalescing(t *testing.T) {
+	t.Parallel()
 	srv, _, ts := newR19SyncWorkspaceServer(t, 400, 30)
 	cli := ts.Client()
 
@@ -203,7 +204,7 @@ func TestR19E2EPutSyncFileBurstLatencyAndPrewarmCoalescing(t *testing.T) {
 		if st.memSyncRuns.Load()-memSyncBefore >= 1 {
 			break
 		}
-		time.Sleep(25 * time.Millisecond) // archcheck:allow
+		time.Sleep(5 * time.Millisecond) // archcheck:allow
 	}
 	// Give a small extra grace period to confirm no duplicate prewarms fire.
 	time.Sleep(150 * time.Millisecond) // archcheck:allow

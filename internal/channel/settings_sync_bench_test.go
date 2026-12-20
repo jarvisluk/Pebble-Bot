@@ -204,6 +204,7 @@ func waitSettingsCondition(t *testing.T, evCh <-chan hub.Event, timeout time.Dur
 
 // Scenario 1: Single-shot E2E latency baseline + fine-grained stage breakdown
 func TestBenchMeshSync_Scenario1_SingleShotBaseline(t *testing.T) {
+	t.Parallel()
 	const botCount = 5
 	const iters = 20
 
@@ -470,6 +471,7 @@ func TestBenchMeshSync_Scenario2_SinglePeerBurstStorm(t *testing.T) {
 
 // Scenario 3: Dual-peer concurrent conflict storm (run with -race!)
 func TestBenchMeshSync_Scenario3_DualPeerConflictStorm(t *testing.T) {
+	t.Parallel()
 	const botCount = 5
 	const opsPerPeer = 30
 
@@ -720,6 +722,7 @@ func TestBenchMeshSync_Scenario4_ThreeNodeFanout(t *testing.T) {
 
 // Scenario 5: Hot-path benchmark for Bot Model/Thinking/DesktopTarget + Global Defaults + Desktop Worker
 func TestBenchMeshSync_Scenario5_ModelAndSettingsHotPath(t *testing.T) {
+	t.Parallel()
 	const botCount = 20
 	const iters = 20
 

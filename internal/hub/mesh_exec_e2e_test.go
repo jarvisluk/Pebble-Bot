@@ -73,7 +73,7 @@ func TestHubMeshAgentTurnE2E(t *testing.T) {
 			approved = true
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	tbFailNowIf(t, !approved, "timed out waiting for interactive approval forwarded over QUIC StreamAgentTurn")
 	doneTask, err := hubA.WaitTask(ctx, task.ID)

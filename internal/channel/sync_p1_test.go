@@ -91,7 +91,7 @@ func TestBackgroundAutoSyncLoopRunsRespectsDisabledAndShutdown(t *testing.T) {
 			synced = true
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	tbFailNowIf(t, !synced, "background auto-sync loop did not pull auto_msg_1 within deadline")
 	shCtx, shCancel := context.WithTimeout(context.Background(), 2*time.Second)

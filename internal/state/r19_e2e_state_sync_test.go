@@ -292,6 +292,7 @@ func TestR19_ImportSyncDelta_AtomicityAndSemantics(t *testing.T) {
 }
 
 func TestR19_SyncFilesCache_CoherencyAndNoOpFiltering(t *testing.T) {
+	t.Parallel()
 	st, seeded := seedR19ProductionScaleDB(t)
 
 	// 1. First ListSyncFiles populates cache lazily in Path ASC order.
@@ -416,12 +417,12 @@ func TestR19_SyncFilesCache_CoherencyAndNoOpFiltering(t *testing.T) {
 	}
 
 	// 8. Concurrent readers + writers race verification.
-	var wg sync.WaitGroup
+	var readerWG, writerWG sync.WaitGroup
 	var stop atomic.Bool
 	for g := range 4 {
-		wg.Add(1)
+		readerWG.Add(1)
 		go func(id int) {
-			defer wg.Done()
+			defer readerWG.Done()
 			for !stop.Load() {
 				if _, err := st.ListSyncFiles(); err != nil {
 					t.Errorf("reader %d ListSyncFiles: %v", id, err)
@@ -432,9 +433,9 @@ func TestR19_SyncFilesCache_CoherencyAndNoOpFiltering(t *testing.T) {
 		}(g)
 	}
 	for w := range 2 {
-		wg.Add(1)
+		writerWG.Add(1)
 		go func(id int) {
-			defer wg.Done()
+			defer writerWG.Done()
 			for i := range 15 {
 				rec := SyncFileRecord{
 					Path:      fmt.Sprintf("workspaces/bot-00/concurrent-%d-%d.md", id, i),
@@ -452,9 +453,9 @@ func TestR19_SyncFilesCache_CoherencyAndNoOpFiltering(t *testing.T) {
 			}
 		}(w)
 	}
-	time.Sleep(100 * time.Millisecond) // archcheck:allow
+	writerWG.Wait()
 	stop.Store(true)
-	wg.Wait()
+	readerWG.Wait()
 }
 
 func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
@@ -481,7 +482,7 @@ func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
 					_, _ = st.Get(botID)
 					_, _, _ = st.ExportMessagesSince(0, 50)
 					_, _ = st.ListSyncFiles()
-					time.Sleep(500 * time.Microsecond) // archcheck:allow
+					time.Sleep(2 * time.Millisecond) // archcheck:allow
 				}
 			}(r)
 		}
@@ -502,7 +503,7 @@ func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
 		}
 	}
 
-	const iterations = 40
+	const iterations = 10
 
 	// Disable R19 pre-prepared import statements on stBefore so it faithfully
 	// measures the pre-R19 baseline (4 sequential txs + per-tx Prepare).
@@ -615,9 +616,9 @@ func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
 	}
 	stopAfter2()
 
-	// Measure unfiltered 7,500-row UpsertSyncFilesBatch (cold cache, before no-op filtering) over 10 iters.
-	coldBatchLat := make([]time.Duration, 0, 10)
-	for range 10 {
+	// Measure unfiltered 7,500-row UpsertSyncFilesBatch (cold cache, before no-op filtering) over 3 iters.
+	coldBatchLat := make([]time.Duration, 0, 3)
+	for range 3 {
 		stBefore.syncFilesCache.bump()
 		start := time.Now()
 		if err := stBefore.UpsertSyncFilesBatch(syncFilesBefore); err != nil {

@@ -74,6 +74,7 @@ func setupPerfMirrorHub(tb testing.TB, numProjects int) (*Hub, []string) {
 }
 
 func TestProjectMirrorDigestsCacheAndInvalidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	h, repos := setupPerfMirrorHub(t, 4)
 
@@ -153,7 +154,7 @@ func TestProjectMirrorDigestsCacheAndInvalidation(t *testing.T) {
 		if cur := h.ProjectMirrorDigests(); cur["proj-00"] != d5["proj-00"] {
 			return
 		}
-		time.Sleep(10 * time.Millisecond) // archcheck:allow — bounded polling interval
+		time.Sleep(5 * time.Millisecond) // archcheck:allow — bounded polling interval
 	}
 	t.Fatalf("expected TTL expiry to pick up out-of-band ref update for proj-00")
 }
