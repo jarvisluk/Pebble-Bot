@@ -73,8 +73,11 @@ func effectiveHarnessStateDir(configured, kind string) string {
 	}
 	return defaultHarnessStateDir(kind)
 }
-func isStrictHarnessIsolation(opts RunOptions) bool {
+func isEphemeralStrictIsolation(opts RunOptions) bool {
 	return opts.isTextOnly() || opts.isComputerUseRole() || opts.Ephemeral
+}
+func isStrictHarnessIsolation(opts RunOptions) bool {
+	return !opts.InheritHostConfig || isEphemeralStrictIsolation(opts)
 }
 func hostUserHomeDir() string {
 	home, err := os.UserHomeDir()
@@ -273,7 +276,7 @@ func syncAgyHostAuth(hostGemini, appDir string) {
 }
 func agyHostAuthFingerprint(opts RunOptions) string {
 	hostGemini := ""
-	if !isStrictHarnessIsolation(opts) {
+	if !isEphemeralStrictIsolation(opts) {
 		hostGemini = lookupConfigDirOverride([]string{"PEBBLE_AGY_GEMINI_DIR", "AGY_GEMINI_DIR"}, opts)
 	}
 	if hostGemini == "" {
@@ -489,13 +492,13 @@ func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict b
 	return isolatedDirHandle{dir: dir}, nil
 }
 func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
-	strict := isStrictHarnessIsolation(opts)
-	if !strict {
+	ephemeralStrict, strict := isEphemeralStrictIsolation(opts), isStrictHarnessIsolation(opts)
+	if !ephemeralStrict {
 		if override := lookupConfigDirOverride([]string{"PEBBLE_AGY_GEMINI_DIR", "AGY_GEMINI_DIR"}, opts); override != "" {
 			return isolatedDirHandle{dir: override}, nil
 		}
 	}
-	h, err := allocIsolatedDir("agy", stateDir, opts, strict)
+	h, err := allocIsolatedDir("agy", stateDir, opts, ephemeralStrict)
 	if err != nil {
 		return isolatedDirHandle{}, err
 	}
@@ -519,7 +522,7 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 		syncAgyHostAuth(hostGemini, appDir)
 	}
 	cfgJSONPath, mcpPath := filepath.Join(cfgDir, "config.json"), filepath.Join(cfgDir, "mcp_config.json")
-	if strict {
+	if ephemeralStrict {
 		if err := writeFileIfChanged(cfgJSONPath, []byte("{}\n"), 0o600); err != nil {
 			h.cleanup()
 			return isolatedDirHandle{}, err
@@ -540,10 +543,19 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 			return isolatedDirHandle{}, err
 		}
 	}
-	for _, name := range []string{"GEMINI.md", "skills", "agents"} {
-		removeSymlinkIfPresent(filepath.Join(cfgDir, name))
+	if strict {
+		for _, name := range []string{"GEMINI.md", "skills", "agents"} {
+			removeSymlinkIfPresent(filepath.Join(cfgDir, name))
+		}
+	} else if hostGemini != "" && !sameAsHost {
+		hostCfg := filepath.Join(hostGemini, "config")
+		for _, name := range []string{"GEMINI.md", "skills", "agents"} {
+			ensureSymlinkOrCopy(filepath.Join(hostCfg, name), filepath.Join(cfgDir, name))
+		}
 	}
-	// Always keep config/mcp_config.json empty so agy acp never loads host profile MCP servers.
+	// Always keep config/mcp_config.json empty so agy acp never asynchronously loads
+	// host profile MCP servers after Turn 1 starts. When strict isolation is OFF,
+	// host MCP servers are passed synchronously and sorted by name via ACP mcpServers.
 	removeSymlinkIfPresent(mcpPath)
 	_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
 	if hostGemini != "" && !sameAsHost {
@@ -701,8 +713,8 @@ func migrateLegacyAgySessionLocked(hostGemini, targetGeminiDir, appDir, sid stri
 	return true
 }
 func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
-	strict, explicit := isStrictHarnessIsolation(opts), lookupConfigDirOverride([]string{"CODEX_HOME"}, opts)
-	if !strict && explicit != "" {
+	ephemeralStrict, strict, explicit := isEphemeralStrictIsolation(opts), isStrictHarnessIsolation(opts), lookupConfigDirOverride([]string{"CODEX_HOME"}, opts)
+	if !ephemeralStrict && explicit != "" {
 		return isolatedDirHandle{dir: explicit}, nil
 	}
 	hostDir := explicit
@@ -711,7 +723,7 @@ func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, erro
 			hostDir = filepath.Join(home, ".codex")
 		}
 	}
-	h, err := allocIsolatedDir("codex", stateDir, opts, strict)
+	h, err := allocIsolatedDir("codex", stateDir, opts, ephemeralStrict)
 	if err != nil {
 		return isolatedDirHandle{}, err
 	}
@@ -720,16 +732,22 @@ func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, erro
 	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
 		syncAuthFile(filepath.Join(hostDir, "auth.json"), filepath.Join(h.dir, "auth.json"))
 		if raw, rerr := os.ReadFile(filepath.Join(hostDir, "config.toml")); rerr == nil {
-			filtered := filterCodexConfigTOML(string(raw), false)
+			filtered := filterCodexConfigTOML(string(raw), !strict)
 			if err := writeFileIfChanged(filepath.Join(h.dir, "config.toml"), []byte(filtered), 0o600); err != nil {
 				h.cleanup()
 				return isolatedDirHandle{}, err
 			}
-		} else if strict {
+		} else if ephemeralStrict {
 			_ = writeFileIfChanged(filepath.Join(h.dir, "config.toml"), []byte(""), 0o600)
 		}
-		for _, name := range []string{"skills", "agents", "prompts"} {
-			removeSymlinkIfPresent(filepath.Join(h.dir, name))
+		if !strict {
+			for _, name := range []string{"skills", "agents", "prompts"} {
+				ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
+			}
+		} else {
+			for _, name := range []string{"skills", "agents", "prompts"} {
+				removeSymlinkIfPresent(filepath.Join(h.dir, name))
+			}
 		}
 	}
 	return h, nil
@@ -1044,8 +1062,19 @@ func parseAgyHostACPServers(raw []byte) []any {
 	}
 	return out
 }
-func loadAgyHostACPServers(_ RunOptions) []any {
-	return nil
+func loadAgyHostACPServers(opts RunOptions) []any {
+	if opts.isTextOnly() || isStrictHarnessIsolation(opts) {
+		return nil
+	}
+	home := hostUserHomeDir()
+	if home == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
+	if err != nil {
+		return nil
+	}
+	return parseAgyHostACPServers(raw)
 }
 func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 	if !includeUserMCP || len(bytes.TrimSpace(raw)) == 0 {
@@ -1083,17 +1112,17 @@ func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle,
 	return prepareQoderConfigDirForBinary(stateDir, "", opts)
 }
 func prepareQoderConfigDirForBinary(stateDir, binary string, opts RunOptions) (isolatedDirHandle, error) {
-	strict := isStrictHarnessIsolation(opts)
+	ephemeralStrict, strict := isEphemeralStrictIsolation(opts), isStrictHarnessIsolation(opts)
 	isCN := isQoderCNBinary(binary)
 	overrideKeys := []string{"QODER_CONFIG_DIR"}
 	if isCN {
 		overrideKeys = []string{"QODERCN_CONFIG_DIR", "QODER_CONFIG_DIR"}
 	}
 	explicit := lookupConfigDirOverride(overrideKeys, opts)
-	if !strict && explicit != "" {
+	if !ephemeralStrict && explicit != "" {
 		return isolatedDirHandle{dir: explicit}, nil
 	}
-	h, err := allocIsolatedDir("qoder", stateDir, opts, strict)
+	h, err := allocIsolatedDir("qoder", stateDir, opts, ephemeralStrict)
 	if err != nil {
 		return isolatedDirHandle{}, err
 	}
@@ -1120,15 +1149,26 @@ func prepareQoderConfigDirForBinary(stateDir, binary string, opts RunOptions) (i
 	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
 		syncAuthFile(filepath.Join(hostDir, ".auth"), filepath.Join(h.dir, ".auth"))
 		ensureSymlinkOrCopy(filepath.Join(hostDir, ".models"), filepath.Join(h.dir, ".models"))
-		for _, name := range []string{"skills", "agents", "AGENTS.md"} {
-			removeSymlinkIfPresent(filepath.Join(h.dir, name))
+		if strict {
+			for _, name := range []string{"skills", "agents", "AGENTS.md"} {
+				removeSymlinkIfPresent(filepath.Join(h.dir, name))
+			}
+			if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
+				h.cleanup()
+				return isolatedDirHandle{}, err
+			}
+			return h, nil
 		}
-		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
+		for _, name := range []string{"skills", "agents", "AGENTS.md"} {
+			ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
+		}
+		hostSettings, _ := os.ReadFile(filepath.Join(hostDir, "settings.json"))
+		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), filterQoderSettingsJSON(hostSettings, true), 0o600); err != nil {
 			h.cleanup()
 			return isolatedDirHandle{}, err
 		}
 		return h, nil
-	} else if strict {
+	} else if ephemeralStrict {
 		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
 			h.cleanup()
 			return isolatedDirHandle{}, err
@@ -1137,13 +1177,13 @@ func prepareQoderConfigDirForBinary(stateDir, binary string, opts RunOptions) (i
 	return h, nil
 }
 func prepareCustomACPConfigDir(kind, stateDir, configDir string, opts RunOptions) (isolatedDirHandle, error) {
-	strict := isStrictHarnessIsolation(opts)
-	h, err := allocIsolatedDir(kind, stateDir, opts, strict)
+	ephemeralStrict := isEphemeralStrictIsolation(opts)
+	h, err := allocIsolatedDir(kind, stateDir, opts, ephemeralStrict)
 	if err != nil {
 		return isolatedDirHandle{}, err
 	}
 	cfgName := strings.TrimSpace(configDir)
-	if cfgName == "" || strict {
+	if cfgName == "" || ephemeralStrict {
 		return h, nil
 	}
 	isolationMu.Lock()

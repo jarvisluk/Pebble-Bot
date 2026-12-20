@@ -271,8 +271,9 @@ func (h *PiHarness) SupportsSteer() bool   { return true }
 func (h *PiHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }
-func (h *PiHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
+func (h *PiHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "new", Description: "Start a new session", Source: "harness"}, {Name: "clear", Description: "Clear current session", Source: "harness"}, {Name: "model", Description: "View or switch model", Source: "harness"}, {Name: "thinking", Description: "Adjust thinking level", Source: "harness"}, {Name: "tree", Description: "View session branch tree", Source: "harness"}, {Name: "fork", Description: "Fork a new session from current node", Source: "harness"}, {Name: "resume", Description: "Resume a previous session", Source: "harness"}, {Name: "export", Description: "Export current session", Source: "harness"}, {Name: "session", Description: "Show current session info", Source: "harness"}, {Name: "reload", Description: "Reload extensions and config", Source: "harness"}, {Name: "settings", Description: "View or update settings", Source: "harness"}, {Name: "hotkeys", Description: "Show keyboard shortcuts", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
+	inheritHost := contextInheritsHostConfig(ctx)
 	h.mu.Lock()
 	cached := append([]SlashCommand(nil), h.commands[bot.ID]...)
 	h.mu.Unlock()
@@ -281,13 +282,25 @@ func (h *PiHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sla
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".pi", "prompts"), "harness")...)
 		local = append(local, scanSkillDirs(filepath.Join(bot.Workspace, ".pi", "skills"))...)
 	}
-	local = append(local, scanSharedSkills(bot.Workspace)...)
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			local = append(local, scanMarkdownCommands(filepath.Join(home, ".pi", "agent", "prompts"), "harness")...)
+			local = append(local, scanSkillDirs(filepath.Join(home, ".pi", "agent", "skills"))...)
+		}
+	}
+	local = append(local, scanSharedSkills(bot.Workspace, inheritHost)...)
 	return mergeSlashCommands(cached, builtins, local), nil
 }
-func (h *PiHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+func (h *PiHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+	inheritHost := contextInheritsHostConfig(ctx)
 	var local []AgentInfo
 	if bot.Workspace != "" {
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".pi", "agents"))...)
+	}
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			local = append(local, scanAgentsDir(filepath.Join(home, ".pi", "agent", "agents"))...)
+		}
 	}
 	return mergeAgents(local), nil
 }
@@ -758,7 +771,7 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), po
 	)
 }
 func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, ephemeral bool) (*piProc, error) {
-	bot, avoidMutation, strict, textOnly := opts.Bot, shouldAvoidWorkspaceMutation(opts), isStrictHarnessIsolation(opts), opts.isTextOnly()
+	bot, avoidMutation, ephemeralStrict, strict, textOnly := opts.Bot, shouldAvoidWorkspaceMutation(opts), isEphemeralStrictIsolation(opts), isStrictHarnessIsolation(opts), opts.isTextOnly()
 	permMode := EffectivePermissionMode(opts)
 	if !ephemeral && !opts.ProbeMode && strings.TrimSpace(opts.SessionID) != "" {
 		if sessDir := h.resolveSessionDir(opts); sessDir != "" {
@@ -768,7 +781,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 	}
 	var isoAgentDir, isoSessionDir, tempDir string
-	if strict || !textOnly {
+	if ephemeralStrict || !textOnly {
 		var removeIsoDir bool
 		var err error
 		if isoAgentDir, isoSessionDir, removeIsoDir, err = buildIsolatedPiAgentDir(opts, ephemeral, strict, h.stateDir); err != nil {
@@ -793,7 +806,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if role == "" {
 		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
-	suppressProjectApprove, args := isoAgentDir != "" && (strict || role == "computer_use" || piWorkspaceDefinesPebbleMCP(bot.Workspace)), []string{"--mode", "rpc"}
+	suppressProjectApprove, args := isoAgentDir != "" && (ephemeralStrict || role == "computer_use" || piWorkspaceDefinesPebbleMCP(bot.Workspace)), []string{"--mode", "rpc"}
 	if opts.ProbeMode {
 		args = append(args, "--no-tools", "--no-mcp", "--session-dir", filepath.Join(bot.Workspace, ".pi-sessions"))
 	} else if opts.TextOnly {
@@ -996,8 +1009,31 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 	}
 	if baseAgentDir != "" {
 		isolationMu.Lock()
-		syncAuthFile(filepath.Join(baseAgentDir, "auth.json"), filepath.Join(tmpDir, "auth.json"))
-		ensureSymlinkOrCopy(filepath.Join(baseAgentDir, "models.json"), filepath.Join(tmpDir, "models.json"))
+		if strict {
+			syncAuthFile(filepath.Join(baseAgentDir, "auth.json"), filepath.Join(tmpDir, "auth.json"))
+			ensureSymlinkOrCopy(filepath.Join(baseAgentDir, "models.json"), filepath.Join(tmpDir, "models.json"))
+		} else if entries, rerr := os.ReadDir(baseAgentDir); rerr == nil {
+			for _, ent := range entries {
+				name := ent.Name()
+				if name == "mcp.json" || strings.HasSuffix(strings.ToLower(name), authHostFPSidecarSuffix) {
+					continue
+				}
+				src, dst := filepath.Join(baseAgentDir, name), filepath.Join(tmpDir, name)
+				if low := strings.ToLower(name); !ent.IsDir() && (strings.Contains(low, "auth") || strings.Contains(low, "cred") || strings.Contains(low, "token")) {
+					syncAuthFile(src, dst)
+					continue
+				}
+				if existingTarget, lerr := os.Readlink(dst); lerr == nil && existingTarget == src {
+					if name == "sessions" {
+						hasSessionsLink = true
+					}
+					continue
+				}
+				if serr := os.Symlink(src, dst); serr == nil && name == "sessions" {
+					hasSessionsLink = true
+				}
+			}
+		}
 		isolationMu.Unlock()
 	}
 	if !ephemeral && !opts.ProbeMode && !hasSessionsLink {
@@ -1045,7 +1081,10 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 				servers[k] = v
 			}
 		}
-	}; !strict && role != "computer_use" {
+	}; !isEphemeralStrictIsolation(opts) && role != "computer_use" {
+		if !strict && baseAgentDir != "" {
+			mergeMCPFile(filepath.Join(baseAgentDir, "mcp.json"))
+		}
 		if isExternalWorkspace(opts) {
 			mergeMCPFile(filepath.Join(opts.ConfigWorkspace, ".pi", "mcp.json"))
 		}

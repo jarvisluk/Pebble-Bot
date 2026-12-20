@@ -43,6 +43,7 @@ type OpenCodeHarness struct {
 	reloadGen                                       uint64
 	reloadCh                                        chan struct{}
 	closed                                          bool
+	inheritHostConfig                               atomic.Bool
 	closeCh                                         chan struct{}
 	subsMu                                          sync.Mutex
 	pendingInterrupt                                map[string]time.Time
@@ -209,7 +210,19 @@ func (h *OpenCodeHarness) HasRuntimeSession(bot config.BotConfig, sessionID stri
 	}
 	return true
 }
+// SetStrictIsolation updates whether the shared OpenCode server isolates XDG_CONFIG_HOME
+// from the host user profile. Flipping the flag reloads the shared server so the change
+// takes effect immediately.
+func (h *OpenCodeHarness) SetStrictIsolation(strict bool) {
+	inherit := !strict
+	if h.inheritHostConfig.Swap(inherit) != inherit {
+		h.Reload()
+	}
+}
 func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
+	return h.opencodeEnvFor(extra, !h.inheritHostConfig.Load())
+}
+func (h *OpenCodeHarness) opencodeEnvFor(extra map[string]string, strict bool) []string {
 	merged := make(map[string]string, len(extra)+2)
 	for k, v := range extra {
 		merged[k] = v
@@ -222,13 +235,15 @@ func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	if _, ok := merged["OPENCODE_DISABLE_CHANNEL_DB"]; !ok && strings.TrimSpace(os.Getenv("OPENCODE_DISABLE_CHANNEL_DB")) == "" {
 		merged["OPENCODE_DISABLE_CHANNEL_DB"] = "1"
 	}
-	if _, ok := merged["XDG_CONFIG_HOME"]; !ok {
-		xdgDir := filepath.Join(filepath.Dir(h.effectiveDBPath()), "harnesses", "opencode", "xdg-config")
-		if err := os.MkdirAll(filepath.Join(xdgDir, "opencode"), 0o700); err == nil {
-			if home := hostUserHomeDir(); home != "" {
-				syncAuthFile(filepath.Join(home, ".config", "opencode", "auth.json"), filepath.Join(xdgDir, "opencode", "auth.json"))
+	if strict {
+		if _, ok := merged["XDG_CONFIG_HOME"]; !ok {
+			xdgDir := filepath.Join(filepath.Dir(h.effectiveDBPath()), "harnesses", "opencode", "xdg-config")
+			if err := os.MkdirAll(filepath.Join(xdgDir, "opencode"), 0o700); err == nil {
+				if home := hostUserHomeDir(); home != "" {
+					syncAuthFile(filepath.Join(home, ".config", "opencode", "auth.json"), filepath.Join(xdgDir, "opencode", "auth.json"))
+				}
+				merged["XDG_CONFIG_HOME"] = xdgDir
 			}
-			merged["XDG_CONFIG_HOME"] = xdgDir
 		}
 	}
 	base := augmentedEnv(nil)
@@ -1017,7 +1032,7 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	if opts.Bot.Workspace != "" {
 		cmd.Dir = opts.Bot.Workspace
 	}
-	cmd.Env = h.opencodeEnv(extra)
+	cmd.Env = h.opencodeEnvFor(extra, isStrictHarnessIsolation(opts))
 	if dirs := runtimeenv.WorkspaceBinDirs(opts.Bot.Workspace); len(dirs) > 0 {
 		cmd.Env = runtimeenv.PrependPathEnv(cmd.Env, dirs)
 	}

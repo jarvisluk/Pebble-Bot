@@ -177,13 +177,21 @@ func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig
 			wg.Wait()
 		}
 	}
+	inheritHost := contextInheritsHostConfig(ctx)
 	var localCmds, localSkills []SlashCommand
 	if bot.Workspace != "" {
 		localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(bot.Workspace, ".opencode", "commands"), "harness")...)
 		localSkills = append(localSkills, scanSkillDirs(filepath.Join(bot.Workspace, ".opencode", "skills"))...)
 		localSkills = append(localSkills, scanSkillDirs(filepath.Join(bot.Workspace, ".claude", "skills"))...)
 	}
-	localSkills = append(localSkills, scanSharedSkills(bot.Workspace)...)
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(home, ".config", "opencode", "commands"), "harness")...)
+			localSkills = append(localSkills, scanSkillDirs(filepath.Join(home, ".config", "opencode", "skills"))...)
+			localSkills = append(localSkills, scanSkillDirs(filepath.Join(home, ".claude", "skills"))...)
+		}
+	}
+	localSkills = append(localSkills, scanSharedSkills(bot.Workspace, inheritHost)...)
 	return mergeSlashCommands(builtins, remoteCmds, remoteSkills, localCmds, localSkills), nil
 }
 func (h *OpenCodeHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error) {
@@ -213,10 +221,17 @@ func (h *OpenCodeHarness) ListAgents(ctx context.Context, bot config.BotConfig) 
 			}
 		}
 	}
+	inheritHost := contextInheritsHostConfig(ctx)
 	var local []AgentInfo
 	if bot.Workspace != "" {
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".opencode", "agents"))...)
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".claude", "agents"))...)
+	}
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			local = append(local, scanAgentsDir(filepath.Join(home, ".config", "opencode", "agents"))...)
+			local = append(local, scanAgentsDir(filepath.Join(home, ".claude", "agents"))...)
+		}
 	}
 	return mergeAgents(remote, local), nil
 }

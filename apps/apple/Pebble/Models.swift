@@ -388,7 +388,7 @@ struct SettingsData: Codable {
     var pinnedBots: [String]? = nil; var pinnedBotsUpdatedAt: String? = nil
     var onboarding: OnboardingInfo?; var desktopHarness: String?; var desktopModel: String?
     var backgroundModel: BackgroundModelConfig? = nil
-    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
+    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var strictHarnessIsolation: Bool?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil
 }
 struct TailcatStatus: Codable { var state: String?; var link: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String? }

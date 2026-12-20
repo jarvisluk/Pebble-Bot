@@ -190,6 +190,13 @@ func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFi
 		fpKeys["workspace_sandbox"] = sha256LiteralZero
 		_, _ = h.Write([]byte("workspace_sandbox\x000\x00"))
 	}
+	if opts.InheritHostConfig {
+		fpKeys["inherit_host_config"] = sha256LiteralOne
+		_, _ = h.Write([]byte("inherit_host_config\x001\x00"))
+	} else {
+		fpKeys["inherit_host_config"] = sha256LiteralZero
+		_, _ = h.Write([]byte("inherit_host_config\x000\x00"))
+	}
 	if scope&poolDigestIncludeWindow != 0 {
 		var cwBuf [24]byte
 		cwBytes := strconv.AppendInt(cwBuf[:0], int64(opts.ContextWindowTokens), 10)

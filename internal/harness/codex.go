@@ -308,19 +308,32 @@ func (h *CodexHarness) CleanupSession(ctx context.Context, sessionID string) err
 	}
 	return nil
 }
-func (h *CodexHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
+func (h *CodexHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "new", Description: "Start a new session", Source: "harness"}, {Name: "clear", Description: "Clear session history", Source: "harness"}, {Name: "review", Description: "Review current code changes", Source: "harness"}, {Name: "plan", Description: "Enter plan mode", Source: "harness"}, {Name: "model", Description: "View or switch model", Source: "harness"}, {Name: "diff", Description: "View workspace diff", Source: "harness"}, {Name: "mention", Description: "Mention files or directories", Source: "harness"}, {Name: "mcp", Description: "Show MCP server status", Source: "harness"}, {Name: "init", Description: "Initialize project AGENTS.md", Source: "harness"}, {Name: "status", Description: "View current session status", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
+	inheritHost := contextInheritsHostConfig(ctx)
 	var local []SlashCommand
 	if bot.Workspace != "" {
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".codex", "prompts"), "harness")...)
 		local = append(local, scanSkillDirs(filepath.Join(bot.Workspace, ".codex", "skills"))...)
 	}
-	local = append(local, scanSharedSkills(bot.Workspace)...)
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			local = append(local, scanMarkdownCommands(filepath.Join(home, ".codex", "prompts"), "harness")...)
+			local = append(local, scanSkillDirs(filepath.Join(home, ".codex", "skills"))...)
+		}
+	}
+	local = append(local, scanSharedSkills(bot.Workspace, inheritHost)...)
 	return mergeSlashCommands(builtins, local), nil
 }
-func (h *CodexHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+func (h *CodexHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+	inheritHost := contextInheritsHostConfig(ctx)
 	var local []AgentInfo
 	zzIf(bot.Workspace != "", func() { local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".codex", "agents"))...) })
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			local = append(local, scanAgentsDir(filepath.Join(home, ".codex", "agents"))...)
+		}
+	}
 	return mergeAgents(local), nil
 }
 func (h *CodexHarness) effectiveProbeTimeout() time.Duration {

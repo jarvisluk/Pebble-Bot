@@ -823,3 +823,182 @@ func TestPiAndHostAuthFingerprintsAcrossHarnesses(t *testing.T) {
 	syncAuthFile(filepath.Join(tmp, "nonexistent-host-tok"), standaloneDst)
 	tbFailIf(t, string(tbVal(os.ReadFile(standaloneDst))(t)) != "manual-login", "expected unmanaged standalone auth file to be preserved")
 }
+
+func TestStrictIsolationToggleInheritAndAlwaysStrictModes(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	ws := filepath.Join(tmp, "ws")
+	hostGeminiCfg := filepath.Join(fakeHome, ".gemini", "config")
+	hostCodex := filepath.Join(fakeHome, ".codex")
+	hostQoder := filepath.Join(fakeHome, ".qoder")
+	hostPi := filepath.Join(fakeHome, ".pi", "agent")
+	hostClaude := filepath.Join(fakeHome, ".claude")
+	hostOC := filepath.Join(fakeHome, ".config", "opencode")
+	for _, d := range []string{
+		filepath.Join(hostGeminiCfg, "skills", "g-skill"),
+		filepath.Join(hostGeminiCfg, "agents"),
+		filepath.Join(hostCodex, "skills", "cx-skill"),
+		filepath.Join(hostCodex, "agents"),
+		filepath.Join(hostQoder, ".auth"),
+		filepath.Join(hostQoder, ".models"),
+		filepath.Join(hostQoder, "skills", "qd-skill"),
+		filepath.Join(hostQoder, "agents"),
+		filepath.Join(hostPi, "skills", "pi-skill"),
+		filepath.Join(hostPi, "agents"),
+		filepath.Join(hostClaude, "skills", "cl-skill"),
+		filepath.Join(hostClaude, "agents"),
+		filepath.Join(hostOC, "skills", "oc-skill"),
+		filepath.Join(hostOC, "agents"),
+		ws,
+	} {
+		tbMust(t, os.MkdirAll(d, 0o755))
+	}
+	_ = os.WriteFile(filepath.Join(hostGeminiCfg, "GEMINI.md"), []byte("# Host Rules\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostGeminiCfg, "mcp_config.json"), []byte(`{"mcpServers":{"host-mcp":{"command":"echo"}}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(hostGeminiCfg, "skills", "g-skill", "SKILL.md"), []byte("---\nname: g-skill\n---\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostGeminiCfg, "agents", "g-agent.md"), []byte("# agent\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostCodex, "auth.json"), []byte(`{"tok":"cx"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(hostCodex, "config.toml"), []byte("[mcp_servers.user_tool]\ncommand = \"user-mcp\"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostCodex, "skills", "cx-skill", "SKILL.md"), []byte("---\nname: cx-skill\n---\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostCodex, "agents", "cx-agent.md"), []byte("# agent\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostQoder, ".auth", "cred.json"), []byte(`{}`), 0o600)
+	_ = os.WriteFile(filepath.Join(hostQoder, "AGENTS.md"), []byte("# Qoder\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostQoder, "settings.json"), []byte(`{"mcpServers":{"magpie":{"url":"http://127.0.0.1/mcp"}}}`), 0o600)
+	_ = os.WriteFile(filepath.Join(hostPi, "auth.json"), []byte(`{}`), 0o600)
+	_ = os.WriteFile(filepath.Join(hostPi, "mcp.json"), []byte(`{"mcpServers":{"host-pi":{"command":"echo"}}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(hostPi, "skills", "pi-skill", "SKILL.md"), []byte("---\nname: pi-skill\n---\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostPi, "agents", "pi-agent.md"), []byte("# agent\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostClaude, "skills", "cl-skill", "SKILL.md"), []byte("---\nname: cl-skill\n---\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostClaude, "agents", "cl-agent.md"), []byte("# agent\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostOC, "skills", "oc-skill", "SKILL.md"), []byte("---\nname: oc-skill\n---\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(hostOC, "agents", "oc-agent.md"), []byte("# agent\n"), 0o644)
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+	t.Setenv("AGY_GEMINI_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	bot := config.BotConfig{ID: "iso-toggle", Workspace: ws}
+	strictOpts := RunOptions{Bot: bot}
+	inheritOpts := RunOptions{Bot: bot, InheritHostConfig: true}
+	textOnlyInherit := RunOptions{Bot: bot, InheritHostConfig: true, TextOnly: true}
+	ephemeralInherit := RunOptions{Bot: bot, InheritHostConfig: true, Ephemeral: true}
+	cuInherit := RunOptions{Bot: bot, InheritHostConfig: true, MCPEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}}
+
+	// Pool digest must change when InheritHostConfig flips.
+	if computePoolEnvFingerprint(strictOpts, poolDigestBase|poolDigestIncludeMCP).Digest == computePoolEnvFingerprint(inheritOpts, poolDigestBase|poolDigestIncludeMCP).Digest {
+		t.Fatal("expected poolEnvFingerprint digest to differ between strict and inherit modes")
+	}
+
+	// Agy: default strict excludes host MCP/symlinks; InheritHostConfig restores both; TextOnly/Ephemeral/computer_use stay strict.
+	if got := loadAgyHostACPServers(strictOpts); len(got) != 0 {
+		t.Fatalf("strict agy must not load host MCPs, got %+v", got)
+	}
+	if got := loadAgyHostACPServers(inheritOpts); len(got) != 1 {
+		t.Fatalf("inherit agy expected 1 host MCP, got %+v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		opts RunOptions
+	}{{"textOnly", textOnlyInherit}, {"ephemeral", ephemeralInherit}, {"computer_use", cuInherit}} {
+		if got := loadAgyHostACPServers(tc.opts); len(got) != 0 {
+			t.Fatalf("%s with InheritHostConfig must stay strict for agy MCPs, got %+v", tc.name, got)
+		}
+	}
+	agyState := filepath.Join(tmp, "state", "agy")
+	agyInheritH, err := prepareAgyGeminiDir(agyState, inheritOpts)
+	tbMust(t, err)
+	if _, err := os.Lstat(filepath.Join(agyInheritH.dir, "config", "GEMINI.md")); err != nil {
+		t.Fatalf("inherit agy missing GEMINI.md symlink: %v", err)
+	}
+	agyStrictH, err := prepareAgyGeminiDir(agyState, strictOpts)
+	tbMust(t, err)
+	if _, err := os.Lstat(filepath.Join(agyStrictH.dir, "config", "GEMINI.md")); !os.IsNotExist(err) {
+		t.Fatalf("strict agy must remove stale GEMINI.md symlink, stat err=%v", err)
+	}
+
+	// Codex: inherit keeps [mcp_servers.user_tool] and skills symlink; strict strips both.
+	cxState := filepath.Join(tmp, "state", "codex")
+	cxInheritH, err := prepareCodexHome(cxState, inheritOpts)
+	tbMust(t, err)
+	if raw, _ := os.ReadFile(filepath.Join(cxInheritH.dir, "config.toml")); !strings.Contains(string(raw), "user_tool") {
+		t.Fatalf("inherit codex config.toml missing user_tool:\n%s", raw)
+	}
+	if _, err := os.Lstat(filepath.Join(cxInheritH.dir, "skills")); err != nil {
+		t.Fatalf("inherit codex missing skills symlink: %v", err)
+	}
+	cxStrictH, err := prepareCodexHome(cxState, strictOpts)
+	tbMust(t, err)
+	if raw, _ := os.ReadFile(filepath.Join(cxStrictH.dir, "config.toml")); strings.Contains(string(raw), "user_tool") {
+		t.Fatalf("strict codex config.toml must strip user_tool:\n%s", raw)
+	}
+	if _, err := os.Lstat(filepath.Join(cxStrictH.dir, "skills")); !os.IsNotExist(err) {
+		t.Fatalf("strict codex must remove stale skills symlink, stat err=%v", err)
+	}
+
+	// Qoder: inherit keeps magpie + AGENTS.md symlink; strict strips both.
+	qdState := filepath.Join(tmp, "state", "qoder")
+	qdInheritH, err := prepareQoderConfigDir(qdState, inheritOpts)
+	tbMust(t, err)
+	if raw, _ := os.ReadFile(filepath.Join(qdInheritH.dir, "settings.json")); !strings.Contains(string(raw), "magpie") {
+		t.Fatalf("inherit qoder settings.json missing magpie:\n%s", raw)
+	}
+	qdStrictH, err := prepareQoderConfigDir(qdState, strictOpts)
+	tbMust(t, err)
+	if raw, _ := os.ReadFile(filepath.Join(qdStrictH.dir, "settings.json")); strings.Contains(string(raw), "magpie") {
+		t.Fatalf("strict qoder settings.json must strip magpie:\n%s", raw)
+	}
+
+	// OpenCode env: strict isolates XDG_CONFIG_HOME; inherit leaves host default.
+	oc := NewOpenCodeHarnessWithDB("", filepath.Join(tmp, "state", "opencode.db"))
+	hasXDG := func(env []string) bool {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "XDG_CONFIG_HOME=") && strings.TrimPrefix(kv, "XDG_CONFIG_HOME=") != "" {
+				return true
+			}
+		}
+		return false
+	}
+	tbFailIf(t, !hasXDG(oc.opencodeEnvFor(nil, true)), "strict opencode must set isolated XDG_CONFIG_HOME")
+	tbFailIf(t, hasXDG(oc.opencodeEnvFor(nil, false)), "inherit opencode must not override XDG_CONFIG_HOME")
+
+	// ListCommands/ListAgents respect contextInheritsHostConfig.
+	hasCmd := func(list []SlashCommand, name string) bool {
+		for _, c := range list {
+			if c.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	hasAgent := func(list []AgentInfo, name string) bool {
+		for _, a := range list {
+			if a.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	inheritCtx := WithInheritHostConfig(context.Background(), true)
+	strictCtx := context.Background()
+	agyH := NewAgyHarnessWithStateDir(agyState)
+	tbFailIf(t, hasCmd(tbVal(agyH.ListCommands(strictCtx, bot))(t), "g-skill"), "strict agy ListCommands leaked g-skill")
+	tbFailIf(t, !hasCmd(tbVal(agyH.ListCommands(inheritCtx, bot))(t), "g-skill"), "inherit agy ListCommands missing g-skill")
+	tbFailIf(t, hasAgent(tbVal(agyH.ListAgents(strictCtx, bot))(t), "g-agent"), "strict agy ListAgents leaked g-agent")
+	tbFailIf(t, !hasAgent(tbVal(agyH.ListAgents(inheritCtx, bot))(t), "g-agent"), "inherit agy ListAgents missing g-agent")
+	cxH := NewCodexHarnessWithStateDir(cxState)
+	tbFailIf(t, hasCmd(tbVal(cxH.ListCommands(strictCtx, bot))(t), "cx-skill"), "strict codex ListCommands leaked cx-skill")
+	tbFailIf(t, !hasCmd(tbVal(cxH.ListCommands(inheritCtx, bot))(t), "cx-skill"), "inherit codex ListCommands missing cx-skill")
+	piH := NewPiHarnessWithStateDir(filepath.Join(tmp, "state", "pi"))
+	tbFailIf(t, hasCmd(tbVal(piH.ListCommands(strictCtx, bot))(t), "pi-skill"), "strict pi ListCommands leaked pi-skill")
+	tbFailIf(t, !hasCmd(tbVal(piH.ListCommands(inheritCtx, bot))(t), "pi-skill"), "inherit pi ListCommands missing pi-skill")
+	clH := NewClaudeHarness()
+	tbFailIf(t, hasCmd(tbVal(clH.ListCommands(strictCtx, bot))(t), "cl-skill"), "strict claude ListCommands leaked cl-skill")
+	tbFailIf(t, !hasCmd(tbVal(clH.ListCommands(inheritCtx, bot))(t), "cl-skill"), "inherit claude ListCommands missing cl-skill")
+	tbFailIf(t, hasCmd(tbVal(oc.ListCommands(strictCtx, bot))(t), "oc-skill"), "strict opencode ListCommands leaked oc-skill")
+	tbFailIf(t, !hasCmd(tbVal(oc.ListCommands(inheritCtx, bot))(t), "oc-skill"), "inherit opencode ListCommands missing oc-skill")
+}

@@ -2020,6 +2020,8 @@ export const zhCN: Record<string, string> = {
   statTurns: '轮对话',
   steerModifierHint: '按住 ⌘/Ctrl 或按 ⌘/Ctrl+Enter 切换为{mode}',
   stop: '停止',
+  strictHarnessIsolationLabel: '严格隔离引擎全局配置',
+  strictHarnessIsolationSub: '默认开启，仅保留登录凭证与 Pebble 自身 MCP，避免混入宿主机全局 skills、规则与 MCP。关闭后普通对话将继承宿主机配置；临时、纯文本及远程控制任务始终保持严格隔离。',
   subBotBlockedCount: '待处理 {n}',
   subBotChangesBtn: '变更',
   subBotChangesCount: '变更 ({n})',

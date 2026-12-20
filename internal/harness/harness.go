@@ -262,7 +262,7 @@ type RunOptions struct {
 	Prompt                                                                        string
 	Attachments                                                                   []Attachment
 	SessionID                                                                     string
-	Ephemeral, NoPool, ProbeMode, TextOnly, SkipWorkspaceWrites, WorkspaceSandbox bool
+	Ephemeral, NoPool, ProbeMode, TextOnly, SkipWorkspaceWrites, WorkspaceSandbox, InheritHostConfig bool
 	ReadOnlyPaths                                                                 []string
 	PermissionMode, PlatformInstructionsPath, ConfigWorkspace, SystemPromptAppend string
 	MCPCommand                                                                    []string
@@ -289,6 +289,28 @@ func (o RunOptions) mcpRole() string {
 	return strings.TrimSpace(o.ExtraEnv["PEBBLE_MCP_ROLE"])
 }
 func (o RunOptions) isComputerUseRole() bool { return strings.EqualFold(o.mcpRole(), "computer_use") }
+
+type inheritHostConfigCtxKey struct{}
+
+// WithInheritHostConfig attaches the host-config inheritance preference to ctx
+// for methods like ListCommands/ListAgents that do not receive RunOptions.
+func WithInheritHostConfig(ctx context.Context, inherit bool) context.Context {
+	return context.WithValue(ctx, inheritHostConfigCtxKey{}, inherit)
+}
+
+func contextInheritsHostConfig(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(inheritHostConfigCtxKey{}).(bool)
+	return v
+}
+
+// StrictIsolationConfigurable is optionally implemented by harnesses that manage
+// a shared server process whose environment depends on strict config isolation.
+type StrictIsolationConfigurable interface {
+	SetStrictIsolation(strict bool)
+}
 
 type PermissionCapabilities struct {
 	Modes                 []string `json:"modes"`
@@ -941,10 +963,15 @@ func scanSkillDirs(dir string) []SlashCommand {
 	}
 	return out
 }
-func scanSharedSkills(workspace string) []SlashCommand {
+func scanSharedSkills(workspace string, includeGlobal ...bool) []SlashCommand {
 	var out []SlashCommand
 	if workspace != "" {
 		out = append(out, scanSkillDirs(filepath.Join(workspace, ".agents", "skills"))...)
+	}
+	if len(includeGlobal) > 0 && includeGlobal[0] {
+		if home, err := os.UserHomeDir(); err == nil {
+			out = append(out, scanSkillDirs(filepath.Join(home, ".agents", "skills"))...)
+		}
 	}
 	return out
 }
@@ -1077,7 +1104,11 @@ func NewDefaultRegistry(cfg *config.HubConfig) *Registry {
 		ocURL = cfg.OpenCodeServerURL
 	}
 	stateRoot := resolveHarnessStateRoot(cfg)
-	r.Register(NewOpenCodeHarnessWithDB(ocURL, resolveOpenCodeDBPath(cfg)))
+	oc := NewOpenCodeHarnessWithDB(ocURL, resolveOpenCodeDBPath(cfg))
+	if cfg != nil {
+		oc.SetStrictIsolation(cfg.EffectiveStrictHarnessIsolation())
+	}
+	r.Register(oc)
 	r.Register(NewCodeBuddyHarness())
 	r.Register(NewQoderHarnessWithStateDir(filepath.Join(stateRoot, "qoder")))
 	r.Register(NewCodexHarnessWithStateDir(filepath.Join(stateRoot, "codex")))
@@ -1109,6 +1140,22 @@ func (r *Registry) Register(h Harness) {
 	}
 	r.items[h.Kind()] = h
 	r.mu.Unlock()
+}
+func (r *Registry) SetStrictIsolation(strict bool) {
+	if r == nil {
+		return
+	}
+	r.mu.RLock()
+	items := make([]Harness, 0, len(r.items))
+	for _, h := range r.items {
+		items = append(items, h)
+	}
+	r.mu.RUnlock()
+	for _, h := range items {
+		if cfg, ok := h.(StrictIsolationConfigurable); ok {
+			cfg.SetStrictIsolation(strict)
+		}
+	}
 }
 func (r *Registry) Get(kind string) (Harness, error) {
 	kind = cmp.Or(kind, "opencode")

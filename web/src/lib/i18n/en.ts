@@ -2020,6 +2020,8 @@ export const en: Record<string, string> = {
   statTurns: 'Turns',
   steerModifierHint: 'Hold ⌘/Ctrl or press ⌘/Ctrl+Enter to {mode}',
   stop: 'Stop',
+  strictHarnessIsolationLabel: 'Strict Harness Config Isolation',
+  strictHarnessIsolationSub: 'Isolate global skills, instructions, and host MCPs for each harness (recommended). Turn off to inherit host configs in normal chats; ephemeral/text-only/computer-use runs stay isolated.',
   subBotBlockedCount: 'Pending {n}',
   subBotChangesBtn: 'Changes',
   subBotChangesCount: 'Changes ({n})',

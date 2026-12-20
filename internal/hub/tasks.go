@@ -3690,7 +3690,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				bot.Harness,
 				runner,
 				harness.RunOptions{
-					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, SteerCh: taskSteerCh,
+					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, SteerCh: taskSteerCh,
 					OnText: func(chunk string) {
 						if chunk != "" {
 							markFirstToken()

@@ -2673,7 +2673,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		sysPromptAppend := h.buildMainTurnSystemPromptAppend(bot, platPath, isSlashCmd, isAutoCompact, isPebbleCompact)
 		runOpts := harness.RunOptions{
-			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: runAutoCompactThresholdPct, SteerCh: steerCh,
+			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: runAutoCompactThresholdPct, SteerCh: steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
 					markFirstToken()

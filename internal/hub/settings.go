@@ -255,6 +255,38 @@ func (h *Hub) SetDefaultRunningSendMode(mode string) error {
 	h.notifyLocalSettingsSync()
 	return nil
 }
+func (h *Hub) StrictHarnessIsolation() bool {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.cfg.EffectiveStrictHarnessIsolation()
+}
+func (h *Hub) SetStrictHarnessIsolation(enabled bool) error {
+	h.lanesMu.Lock()
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.StrictHarnessIsolationUpdatedAt)
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	val := enabled
+	h.cfg.StrictHarnessIsolation = &val
+	h.cfg.StrictHarnessIsolationUpdatedAt = updatedAt
+	h.lanesMu.Unlock()
+	if h.registry != nil {
+		h.registry.SetStrictIsolation(enabled)
+	}
+	h.cmdCacheMu.Lock()
+	h.cmdCache = nil
+	h.cmdCacheMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "strictHarnessIsolation", func(raw *config.HubConfig) error {
+			v := enabled
+			raw.StrictHarnessIsolation = &v
+			raw.StrictHarnessIsolationUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
+	return nil
+}
 func (h *Hub) DefaultPermissionMode() string {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()

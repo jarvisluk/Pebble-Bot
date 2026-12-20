@@ -72,7 +72,12 @@ func (h *Hub) ListBotCommandsWithETag(ctx context.Context, botID string) ([]harn
 	if !ok {
 		return nil, "", ErrBotNotFound
 	}
-	cacheKey, now := botID+"\x00"+bot.Harness+"\x00"+bot.Workspace, time.Now()
+	inheritHost := !h.StrictHarnessIsolation()
+	isoFlag := "1"
+	if inheritHost {
+		isoFlag = "0"
+	}
+	cacheKey, now := botID+"\x00"+bot.Harness+"\x00"+bot.Workspace+"\x00"+isoFlag, time.Now()
 	h.cmdCacheMu.RLock()
 	if entry, ok := h.cmdCache[botID]; ok && entry.cacheKey == cacheKey && now.Before(entry.expiresAt) {
 		cmds, etag := cloneSlashCommands(entry.commands), entry.etag
@@ -87,7 +92,7 @@ func (h *Hub) ListBotCommandsWithETag(ctx context.Context, botID string) ([]harn
 	var harnessCmds []harness.SlashCommand
 	if runner, err := h.registry.Get(bot.Harness); err == nil {
 		if lister, ok := runner.(harness.CommandLister); ok {
-			lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			lctx, cancel := context.WithTimeout(harness.WithInheritHostConfig(ctx, inheritHost), 3*time.Second)
 			defer cancel()
 			if list, err := lister.ListCommands(lctx, bot); err == nil {
 				harnessCmds = list
@@ -244,7 +249,7 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 	h.lanesMu.RUnlock()
 	if runner, err := h.registry.Get(bot.Harness); err == nil {
 		if al, ok := runner.(harness.AgentLister); ok {
-			actx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			actx, cancel := context.WithTimeout(harness.WithInheritHostConfig(ctx, !h.StrictHarnessIsolation()), 2*time.Second)
 			agents, err := al.ListAgents(actx, bot)
 			cancel()
 			if err == nil {

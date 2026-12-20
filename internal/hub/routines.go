@@ -187,7 +187,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	var toolOrder []string
 	toolCounts := make(map[string]int)
 	res, err := harness.RunTurnWithRedaction(runCtx, runner, harness.RunOptions{
-		Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets,
+		Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), PermissionMode: permMode, PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets,
 		OnToolUse: func(toolName string) {
 			if toolName != "" {
 				toolMu.Lock()

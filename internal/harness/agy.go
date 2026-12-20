@@ -176,25 +176,41 @@ func (h *AgyHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) b
 	}
 	return false
 }
-func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
+func (h *AgyHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "plan", Description: "Switch to plan mode", Source: "harness"}, {Name: "clear", Description: "Clear session context", Source: "harness"}, {Name: "goal", Description: "Start long-running goal execution", Source: "harness"}, {Name: "schedule", Description: "Create scheduled task or timer", Source: "harness"}, {Name: "browser", Description: "Run browser interaction task", Source: "harness"}, {Name: "grill-me", Description: "Align on plan via Q&A interview", Source: "harness"}, {Name: "teamwork", Description: "Start multi-agent collaboration", Source: "harness"}, {Name: "learn", Description: "Save lessons to configuration", Source: "harness"}, {Name: "boost", Description: "Enable deep thinking and verification", Source: "harness"}, {Name: "plugin", Description: "Manage or create plugins", Source: "harness"}, {Name: "automation", Description: "Configure background automation", Source: "harness"}, {Name: "usage", Description: "Show session context usage and account quota", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
+	inheritHost := contextInheritsHostConfig(ctx)
 	cached := h.commands.get(bot.ID)
 	var local []SlashCommand
 	if bot.Workspace != "" {
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".agents", "workflows"), "workflow")...)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
+		if inheritHost {
+			local = append(local, scanSkillDirs(filepath.Join(home, ".gemini", "config", "skills"))...)
+		}
 		local = append(local, scanSkillDirs(filepath.Join(home, ".gemini", "antigravity", "builtin", "skills"))...)
 	}
 	if stateDir := effectiveHarnessStateDir(h.stateDir, "agy"); stateDir != "" {
+		if inheritHost {
+			local = append(local, scanSkillDirs(filepath.Join(stateDir, "config", "skills"))...)
+		}
 		local = append(local, scanSkillDirs(filepath.Join(stateDir, agyAppDataDir, "builtin", "skills"))...)
 	}
-	local = append(local, scanSharedSkills(bot.Workspace)...)
+	local = append(local, scanSharedSkills(bot.Workspace, inheritHost)...)
 	return mergeSlashCommands(cached, builtins, local), nil
 }
-func (h *AgyHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+func (h *AgyHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+	inheritHost := contextInheritsHostConfig(ctx)
 	var local []AgentInfo
 	zzIf(bot.Workspace != "", func() { local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".agents", "agents"))...) })
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			local = append(local, scanAgentsDir(filepath.Join(home, ".gemini", "config", "agents"))...)
+		}
+		if stateDir := effectiveHarnessStateDir(h.stateDir, "agy"); stateDir != "" {
+			local = append(local, scanAgentsDir(filepath.Join(stateDir, "config", "agents"))...)
+		}
+	}
 	return mergeAgents(local), nil
 }
 func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {

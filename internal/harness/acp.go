@@ -128,9 +128,10 @@ func (h *ACPHarness) setOptionDescriptors(descs []ModelOptionDescriptor) {
 func (h *ACPHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }
-func (h *ACPHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
+func (h *ACPHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := h.opts.BuiltinCommands
 	zzSet(len(builtins) == 0, &builtins, []SlashCommand{{Name: "clear", Description: "Clear session history", Source: "harness"}, {Name: "plan", Description: "Switch to plan mode", Source: "harness"}, {Name: "review", Description: "Review code changes", Source: "harness"}, {Name: "init", Description: "Initialize project config", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}})
+	inheritHost := contextInheritsHostConfig(ctx)
 	cached := h.commands.get(bot.ID)
 	var local []SlashCommand
 	if dir := strings.TrimSpace(h.opts.ConfigDir); dir != "" {
@@ -138,15 +139,27 @@ func (h *ACPHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 			local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, dir, "commands"), "harness")...)
 			local = append(local, scanSkillDirs(filepath.Join(bot.Workspace, dir, "skills"))...)
 		}
+		if inheritHost {
+			if home, err := os.UserHomeDir(); err == nil {
+				local = append(local, scanMarkdownCommands(filepath.Join(home, dir, "commands"), "harness")...)
+				local = append(local, scanSkillDirs(filepath.Join(home, dir, "skills"))...)
+			}
+		}
 	}
-	local = append(local, scanSharedSkills(bot.Workspace)...)
+	local = append(local, scanSharedSkills(bot.Workspace, inheritHost)...)
 	return mergeSlashCommands(cached, builtins, local), nil
 }
-func (h *ACPHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+func (h *ACPHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+	inheritHost := contextInheritsHostConfig(ctx)
 	var local []AgentInfo
 	if dir := strings.TrimSpace(h.opts.ConfigDir); dir != "" {
 		if bot.Workspace != "" {
 			local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, dir, "agents"))...)
+		}
+		if inheritHost {
+			if home, err := os.UserHomeDir(); err == nil {
+				local = append(local, scanAgentsDir(filepath.Join(home, dir, "agents"))...)
+			}
 		}
 	}
 	return mergeAgents(local), nil

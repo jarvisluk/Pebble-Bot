@@ -1477,6 +1477,8 @@ type HubConfig struct {
 	DefaultRunningSendModeUpdatedAt string                  `json:"defaultRunningSendModeUpdatedAt,omitempty"`
 	CoordinatorCanApprove           *bool                   `json:"coordinatorCanApprove,omitempty"`
 	CoordinatorCanApproveUpdatedAt  string                  `json:"coordinatorCanApproveUpdatedAt,omitempty"`
+	StrictHarnessIsolation          *bool                   `json:"strictHarnessIsolation,omitempty"`
+	StrictHarnessIsolationUpdatedAt string                  `json:"strictHarnessIsolationUpdatedAt,omitempty"`
 	DefaultModel                    string                  `json:"defaultModel,omitempty"`
 	DefaultModels                   map[string]string       `json:"defaultModels,omitempty"`
 	DefaultModelsUpdatedAt          string                  `json:"defaultModelsUpdatedAt,omitempty"`
@@ -1532,6 +1534,12 @@ func (c *HubConfig) EffectiveDefaultRunningSendMode() string {
 		}
 	}
 	return RunningSendModeSteer
+}
+func (c *HubConfig) EffectiveStrictHarnessIsolation() bool {
+	if c != nil && c.StrictHarnessIsolation != nil {
+		return *c.StrictHarnessIsolation
+	}
+	return true
 }
 func (c *HubConfig) EffectiveDefaultPermissionMode() string {
 	if c != nil {

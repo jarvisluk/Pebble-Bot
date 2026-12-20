@@ -391,8 +391,9 @@ func (h *ClaudeHarness) Models(context.Context) ([]string, error) {
 func (h *ClaudeHarness) ModelDisplayNames(context.Context) map[string]string {
 	return map[string]string{"sonnet": "Claude Sonnet", "opus": "Claude Opus", "haiku": "Claude Haiku", "fable": "Claude Fable"}
 }
-func (h *ClaudeHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
+func (h *ClaudeHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "clear", Description: "Clear session history", Source: "harness"}, {Name: "cost", Description: "Show session cost breakdown", Source: "harness"}, {Name: "context", Description: "Inspect current context usage", Source: "harness"}, {Name: "memory", Description: "View or edit memory files", Source: "harness"}, {Name: "review", Description: "Review code changes", Source: "harness"}, {Name: "init", Description: "Initialize project CLAUDE.md", Source: "harness"}, {Name: "plan", Description: "Enter plan mode", Source: "harness"}, {Name: "mcp", Description: "Show MCP server status", Source: "harness"}, {Name: "doctor", Description: "Check runtime environment health", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}, {Name: "model", Description: "View or switch model", Source: "harness"}, {Name: "fast", Description: "Toggle fast output mode", Source: "harness"}, {Name: "export", Description: "Export current session", Source: "harness"}, {Name: "permissions", Description: "View permission settings", Source: "harness"}, {Name: "agents", Description: "View or manage subagents", Source: "harness"}, {Name: "skills", Description: "List installed skills", Source: "harness"}, {Name: "hooks", Description: "View hook configuration", Source: "harness"}, {Name: "usage", Description: "View subscription quota and usage", Source: "harness"}, {Name: "rewind", Description: "Rewind session to an earlier point", Source: "harness"}, {Name: "rename", Description: "Rename current session", Source: "harness"}}
+	inheritHost := contextInheritsHostConfig(ctx)
 	h.mu.Lock()
 	cached := append([]SlashCommand(nil), h.cmdCache[bot.ID]...)
 	h.mu.Unlock()
@@ -401,14 +402,26 @@ func (h *ClaudeHarness) ListCommands(_ context.Context, bot config.BotConfig) ([
 		localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(bot.Workspace, ".claude", "commands"), "harness")...)
 		localSkills = append(localSkills, scanSkillDirs(filepath.Join(bot.Workspace, ".claude", "skills"))...)
 	}
-	localSkills = append(localSkills, scanSharedSkills(bot.Workspace)...)
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(home, ".claude", "commands"), "harness")...)
+			localSkills = append(localSkills, scanSkillDirs(filepath.Join(home, ".claude", "skills"))...)
+		}
+	}
+	localSkills = append(localSkills, scanSharedSkills(bot.Workspace, inheritHost)...)
 	return mergeSlashCommands(cached, builtins, localCmds, localSkills), nil
 }
-func (h *ClaudeHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
+func (h *ClaudeHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	builtins := []AgentInfo{{Name: "Explore", Description: "Fast read-only codebase exploration"}, {Name: "Plan", Description: "Read-only research and architecture planning"}, {Name: "general-purpose", Description: "General multi-step research and execution agent"}}
+	inheritHost := contextInheritsHostConfig(ctx)
 	var local []AgentInfo
 	if bot.Workspace != "" {
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".claude", "agents"))...)
+	}
+	if inheritHost {
+		if home, err := os.UserHomeDir(); err == nil {
+			local = append(local, scanAgentsDir(filepath.Join(home, ".claude", "agents"))...)
+		}
 	}
 	return mergeAgents(local, builtins), nil
 }
@@ -636,13 +649,19 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 			readOnlySet[dir], args = struct{}{}, append(args, "--add-dir", dir)
 		}
 	}
-	args = append(args, "--setting-sources", "project,local")
+	strict := isStrictHarnessIsolation(opts)
+	if strict {
+		args = append(args, "--setting-sources", "project,local")
+	}
 	if textOnly {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "", "--disable-slash-commands")
 	} else if len(opts.MCPCommand) > 0 {
 		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{config.MCPServerName: map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": opts.MCPEnv}}})
-		args = append(args, "--mcp-config", string(mcp), "--strict-mcp-config")
-	} else {
+		args = append(args, "--mcp-config", string(mcp))
+		if strict {
+			args = append(args, "--strict-mcp-config")
+		}
+	} else if strict {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config")
 	}
 	cmd := exec.Command(bin, args...)
