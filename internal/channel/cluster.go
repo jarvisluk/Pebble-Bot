@@ -725,21 +725,32 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 				workspaces = append(workspaces, execplane.WorkspaceCap{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: ws.ProjectID, IsGit: isGit, SyncEnabled: syncEnabled})
 			}
 			hasDesktop := !isClientOnly && (obs.AllowPeerControl == nil || *obs.AllowPeerControl)
+			var allowPeerViewPtr, allowPeerControlPtr *bool
+			if obs.AllowPeerView != nil {
+				v := *obs.AllowPeerView
+				allowPeerViewPtr = &v
+			}
+			if obs.AllowPeerControl != nil {
+				c := *obs.AllowPeerControl
+				allowPeerControlPtr = &c
+			}
 			s.hub.SetDeviceMeshCapability(p.ID, execplane.PeerCapability{
-				PeerID:         p.ID,
-				Name:           peerName,
-				IsLocal:        false,
-				Online:         obs.Online,
-				PriorityTier:   tier,
-				PriorityWeight: weight,
-				OnBattery:      obs.OnBattery,
-				ActiveTasks:    obs.ActiveTaskCount,
-				Harnesses:      harnesses,
-				InstalledBins:  append([]string(nil), obs.InstalledBins...),
-				Workspaces:     workspaces,
-				HasDesktop:     hasDesktop,
-				HasShell:       !isClientOnly,
-				HasAgent:       !isClientOnly,
+				PeerID:           p.ID,
+				Name:             peerName,
+				IsLocal:          false,
+				Online:           obs.Online,
+				PriorityTier:     tier,
+				PriorityWeight:   weight,
+				OnBattery:        obs.OnBattery,
+				ActiveTasks:      obs.ActiveTaskCount,
+				Harnesses:        harnesses,
+				InstalledBins:    append([]string(nil), obs.InstalledBins...),
+				Workspaces:       workspaces,
+				HasDesktop:       hasDesktop,
+				AllowPeerView:    allowPeerViewPtr,
+				AllowPeerControl: allowPeerControlPtr,
+				HasShell:         !isClientOnly,
+				HasAgent:         !isClientOnly,
 			})
 		}
 	}

@@ -75,8 +75,10 @@ type PeerCapability struct {
 	RTTMs           int            `json:"rttMs,omitempty"`
 	Harnesses       []HarnessCap   `json:"harnesses,omitempty"`
 	Workspaces      []WorkspaceCap `json:"workspaces,omitempty"`
-	HasDesktop      bool           `json:"hasDesktop,omitempty"`
-	HasShell        bool           `json:"hasShell,omitempty"`
+	HasDesktop       bool           `json:"hasDesktop,omitempty"`
+	AllowPeerView    *bool          `json:"allowPeerView,omitempty"`
+	AllowPeerControl *bool          `json:"allowPeerControl,omitempty"`
+	HasShell         bool           `json:"hasShell,omitempty"`
 	HasAgent        bool           `json:"hasAgent,omitempty"`
 	HasEmbedding    bool           `json:"hasEmbedding,omitempty"`
 	EmbeddingModels []string       `json:"embeddingModels,omitempty"`

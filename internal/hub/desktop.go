@@ -82,6 +82,101 @@ type ActiveDesktopTarget struct {
 	ExpiresAt string `json:"expiresAt,omitempty"`
 }
 
+type meshDesktopPeerResolution struct {
+	cap            execplane.PeerCapability
+	found          bool
+	online         bool
+	viewAllowed    bool
+	controlAllowed bool
+}
+
+func remoteDesktopTargetID(spec desktop.TargetSpec) string {
+	return firstNonEmptyTrimmed(spec.HostID, spec.NodeID)
+}
+
+func (h *Hub) resolveMeshDesktopPeer(rawTarget string) meshDesktopPeerResolution {
+	if h == nil {
+		return meshDesktopPeerResolution{}
+	}
+	spec := desktop.ParseTarget(rawTarget)
+	query := strings.TrimSpace(remoteDesktopTargetID(spec))
+	if query == "" {
+		return meshDesktopPeerResolution{}
+	}
+	queryLower := strings.ToLower(query)
+	selfHostID := strings.TrimSpace(h.HostID())
+	if selfHostID != "" && strings.EqualFold(query, selfHostID) {
+		return meshDesktopPeerResolution{}
+	}
+	mn := h.MeshNode()
+	connected := make(map[string]bool)
+	if mn != nil {
+		connectedPIDs := make(map[string]bool)
+		for _, p := range mn.ConnectedPeers() {
+			connectedPIDs[p.String()] = true
+		}
+		h.meshMu.Lock()
+		for id, pid := range h.meshDevicePeers {
+			if pid.IsZero() || pid == mn.PeerID() || h.isMeshPeerRevoked(pid) {
+				continue
+			}
+			if connectedPIDs[pid.String()] {
+				connected[strings.ToLower(strings.TrimSpace(id))] = true
+			}
+		}
+		h.meshMu.Unlock()
+	}
+	st := h.execPlaneState()
+	st.mu.Lock()
+	var matched execplane.PeerCapability
+	found := false
+	if c, ok := st.meshDeviceCaps[queryLower]; ok {
+		matched, found = c, true
+	} else {
+		for _, c := range st.meshDeviceCaps {
+			if strings.EqualFold(strings.TrimSpace(c.PeerID), query) || (strings.TrimSpace(c.Name) != "" && strings.EqualFold(strings.TrimSpace(c.Name), query)) {
+				matched, found = c, true
+				break
+			}
+		}
+	}
+	st.mu.Unlock()
+	if !found {
+		return meshDesktopPeerResolution{}
+	}
+	peerIDLower := strings.ToLower(strings.TrimSpace(matched.PeerID))
+	if strings.TrimSpace(matched.PeerID) == "" {
+		matched.PeerID = query
+		peerIDLower = queryLower
+	}
+	if strings.TrimSpace(matched.Name) == "" {
+		matched.Name = matched.PeerID
+	}
+	if selfHostID != "" && strings.EqualFold(matched.PeerID, selfHostID) {
+		return meshDesktopPeerResolution{}
+	}
+	online := matched.Online || connected[peerIDLower]
+	if pid, ok := h.ResolveDeviceMeshPeer(matched.PeerID); ok && h.isMeshPeerRevoked(pid) {
+		online = false
+	}
+	viewAllowed := matched.AllowPeerView == nil || *matched.AllowPeerView
+	controlAllowed := false
+	if !matched.IsClientOnly() && viewAllowed {
+		if matched.AllowPeerControl != nil {
+			controlAllowed = *matched.AllowPeerControl
+		} else {
+			controlAllowed = matched.HasDesktop
+		}
+	}
+	return meshDesktopPeerResolution{
+		cap:            matched,
+		found:          true,
+		online:         online,
+		viewAllowed:    viewAllowed,
+		controlAllowed: controlAllowed,
+	}
+}
+
 func (h *Hub) findRemoteDesktopNode(target string) (node.NodeInfo, bool) {
 	if h.nodes == nil {
 		return node.NodeInfo{}, false
@@ -154,7 +249,15 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 	expired := !exp.IsZero() && !time.Now().Before(exp)
 	h.desktopTargetMu.Unlock()
 	if !expired {
-		if n, ok := h.findRemoteDesktopNode(spec.NodeID); ok && (!spec.IsVirtualSlot() || n.HasCapability(protocol.CapNodeVirtualSlots)) {
+		targetID := remoteDesktopTargetID(spec)
+		if mr := h.resolveMeshDesktopPeer(targetID); mr.found && mr.online && mr.controlAllowed {
+			canonical := "host:" + mr.cap.PeerID
+			if spec.IsVirtualSlot() {
+				canonical += ":virtual:" + spec.VirtualSlot
+			}
+			return ActiveDesktopTarget{Target: canonical, Name: formatVirtualTargetName(mr.cap.Name, spec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}
+		}
+		if n, ok := h.findRemoteDesktopNode(targetID); ok && (!spec.IsVirtualSlot() || n.HasCapability(protocol.CapNodeVirtualSlots)) {
 			return ActiveDesktopTarget{Target: spec.Raw, Name: formatVirtualTargetName(n.Name, spec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}
 		}
 	}
@@ -172,7 +275,15 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 		} else if !specNow.IsLocalFor(selfHostID) {
 			expNow := h.activeDesktopExpires
 			h.desktopTargetMu.Unlock()
-			if n, ok := h.findRemoteDesktopNode(specNow.NodeID); ok && (!specNow.IsVirtualSlot() || n.HasCapability(protocol.CapNodeVirtualSlots)) {
+			targetID := remoteDesktopTargetID(specNow)
+			if mr := h.resolveMeshDesktopPeer(targetID); mr.found && mr.online && mr.controlAllowed {
+				canonical := "host:" + mr.cap.PeerID
+				if specNow.IsVirtualSlot() {
+					canonical += ":virtual:" + specNow.VirtualSlot
+				}
+				return ActiveDesktopTarget{Target: canonical, Name: formatVirtualTargetName(mr.cap.Name, specNow.VirtualSlot), Temporary: true, ExpiresAt: expNow.UTC().Format(time.RFC3339)}
+			}
+			if n, ok := h.findRemoteDesktopNode(targetID); ok && (!specNow.IsVirtualSlot() || n.HasCapability(protocol.CapNodeVirtualSlots)) {
 				return ActiveDesktopTarget{Target: specNow.Raw, Name: formatVirtualTargetName(n.Name, specNow.VirtualSlot), Temporary: true, ExpiresAt: expNow.UTC().Format(time.RFC3339)}
 			}
 			return ActiveDesktopTarget{Target: h.canonicalLocalDesktopTarget(), Name: h.localDesktopHostName(), Temporary: false}
@@ -209,15 +320,38 @@ func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDe
 		h.broadcast(Event{Type: "desktop_target", Payload: snap})
 		return snap, nil
 	}
-	n, ok := h.findRemoteDesktopNode(spec.NodeID)
-	if !ok {
-		return ActiveDesktopTarget{}, fmt.Errorf("remote desktop target %q unavailable", spec.NodeID)
-	}
-	if spec.IsVirtualSlot() && !n.HasCapability(protocol.CapNodeVirtualSlots) {
-		if n.OS != "linux" {
-			return ActiveDesktopTarget{}, fmt.Errorf("remote node %q (%s) does not support virtual screens", spec.NodeID, n.OS)
+	targetID := remoteDesktopTargetID(spec)
+	var targetName, activeCanonical string
+	if mr := h.resolveMeshDesktopPeer(targetID); mr.found {
+		if !mr.online {
+			return ActiveDesktopTarget{}, fmt.Errorf("mesh peer %q is offline: %w", mr.cap.Name, ErrBoundDesktopOffline)
 		}
-		return ActiveDesktopTarget{}, fmt.Errorf("remote node %q is outdated and does not support dedicated virtual screens; upgrade the node or bind its main desktop in Bot Details: %w", spec.NodeID, ErrNodeUpgradeRequired)
+		if mr.cap.IsClientOnly() {
+			return ActiveDesktopTarget{}, fmt.Errorf("mesh peer %q has priorityTier %q and does not allow remote desktop control: %w", mr.cap.Name, protocol.PeerPriorityClientOnly, ErrBoundDesktopOffline)
+		}
+		if !mr.viewAllowed {
+			return ActiveDesktopTarget{}, fmt.Errorf("mesh peer %q has allowPeerView disabled: %w", mr.cap.Name, ErrBoundDesktopOffline)
+		}
+		if !mr.controlAllowed {
+			return ActiveDesktopTarget{}, fmt.Errorf("mesh peer %q has allowPeerControl disabled: %w", mr.cap.Name, ErrBoundDesktopOffline)
+		}
+		activeCanonical = "host:" + mr.cap.PeerID
+		if spec.IsVirtualSlot() {
+			activeCanonical += ":virtual:" + spec.VirtualSlot
+		}
+		targetName = mr.cap.Name
+	} else {
+		n, ok := h.findRemoteDesktopNode(targetID)
+		if !ok {
+			return ActiveDesktopTarget{}, fmt.Errorf("remote desktop target %q unavailable: %w", targetID, ErrBoundDesktopOffline)
+		}
+		if spec.IsVirtualSlot() && !n.HasCapability(protocol.CapNodeVirtualSlots) {
+			if n.OS != "linux" {
+				return ActiveDesktopTarget{}, fmt.Errorf("remote node %q (%s) does not support virtual screens", targetID, n.OS)
+			}
+			return ActiveDesktopTarget{}, fmt.Errorf("remote node %q is outdated and does not support dedicated virtual screens; upgrade the node or bind its main desktop in Bot Details: %w", targetID, ErrNodeUpgradeRequired)
+		}
+		activeCanonical, targetName = spec.Raw, n.Name
 	}
 	zzSet(ttl <= 0, &ttl, defaultDesktopTargetTTL)
 	exp := time.Now().Add(ttl)
@@ -225,11 +359,11 @@ func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDe
 	if h.activeDesktopTimer != nil {
 		h.activeDesktopTimer.Stop()
 	}
-	h.activeDesktopTarget = spec.Raw
+	h.activeDesktopTarget = activeCanonical
 	h.activeDesktopExpires = exp
 	h.activeDesktopTimer = time.AfterFunc(ttl, h.reconcileActiveDesktopTarget)
 	h.desktopTargetMu.Unlock()
-	snap := ActiveDesktopTarget{Target: spec.Raw, Name: formatVirtualTargetName(n.Name, spec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}
+	snap := ActiveDesktopTarget{Target: activeCanonical, Name: formatVirtualTargetName(targetName, spec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}
 	h.broadcast(Event{Type: "desktop_target", Payload: snap})
 	return snap, nil
 }
@@ -260,7 +394,12 @@ func (h *Hub) touchActiveDesktopTarget(target string) {
 	h.activeDesktopExpires = exp
 	h.activeDesktopTimer = time.AfterFunc(defaultDesktopTargetTTL, h.reconcileActiveDesktopTarget)
 	h.desktopTargetMu.Unlock()
-	if n, ok := h.findRemoteDesktopNode(curSpec.NodeID); ok {
+	targetID := remoteDesktopTargetID(curSpec)
+	if mr := h.resolveMeshDesktopPeer(targetID); mr.found && mr.online && mr.controlAllowed {
+		h.broadcast(Event{Type: "desktop_target", Payload: ActiveDesktopTarget{Target: curSpec.Raw, Name: formatVirtualTargetName(mr.cap.Name, curSpec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}})
+		return
+	}
+	if n, ok := h.findRemoteDesktopNode(targetID); ok {
 		h.broadcast(Event{Type: "desktop_target", Payload: ActiveDesktopTarget{Target: curSpec.Raw, Name: formatVirtualTargetName(n.Name, curSpec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}})
 	}
 }
@@ -281,12 +420,34 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 		}
 		return spec.Raw, nil
 	}
-	n, ok := h.findRemoteDesktopNode(spec.NodeID)
+	targetID := remoteDesktopTargetID(spec)
+	if mr := h.resolveMeshDesktopPeer(targetID); mr.found {
+		if !mr.online {
+			if boundFromBot {
+				return "", fmt.Errorf("bot %q bound mesh peer %q is offline: %w", botID, mr.cap.Name, ErrBoundDesktopOffline)
+			}
+			return "", fmt.Errorf("mesh peer %q is offline: %w", mr.cap.Name, ErrBoundDesktopOffline)
+		}
+		if mr.cap.IsClientOnly() {
+			return "", fmt.Errorf("mesh peer %q has priorityTier %q and does not allow remote desktop control: %w", mr.cap.Name, protocol.PeerPriorityClientOnly, ErrBoundDesktopOffline)
+		}
+		if !mr.viewAllowed {
+			return "", fmt.Errorf("mesh peer %q has allowPeerView disabled: %w", mr.cap.Name, ErrBoundDesktopOffline)
+		}
+		if !mr.controlAllowed {
+			return "", fmt.Errorf("mesh peer %q has allowPeerControl disabled: %w", mr.cap.Name, ErrBoundDesktopOffline)
+		}
+		if spec.IsVirtualSlot() {
+			return "host:" + mr.cap.PeerID + ":virtual:" + spec.VirtualSlot, nil
+		}
+		return "host:" + mr.cap.PeerID, nil
+	}
+	n, ok := h.findRemoteDesktopNode(targetID)
 	if !ok {
 		if boundFromBot {
-			return "", fmt.Errorf("bot %q bound desktop node %q is offline or desktop permission is disabled: %w", botID, spec.NodeID, ErrBoundDesktopOffline)
+			return "", fmt.Errorf("bot %q bound desktop target %q is offline or peer control permission is disabled: %w", botID, targetID, ErrBoundDesktopOffline)
 		}
-		return "", fmt.Errorf("remote desktop target %q unavailable: %w", spec.NodeID, ErrBoundDesktopOffline)
+		return "", fmt.Errorf("remote desktop target %q unavailable: %w", targetID, ErrBoundDesktopOffline)
 	}
 	if spec.IsVirtualSlot() && !n.HasCapability(protocol.CapNodeVirtualSlots) {
 		if n.OS != "linux" {
@@ -294,7 +455,7 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 		}
 		return "", fmt.Errorf("remote node %q is outdated and does not support dedicated virtual screens; upgrade the node or bind its main desktop in Bot Details: %w", n.ID, ErrNodeUpgradeRequired)
 	}
-	if n.ID != spec.NodeID {
+	if n.ID != targetID {
 		if spec.IsVirtualSlot() {
 			return n.ID + ":virtual:" + spec.VirtualSlot, nil
 		}
@@ -630,7 +791,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 				if isLocalTarget {
 					go h.closeBrowserSession(browserSession)
 				} else {
-					h.closeRemoteBrowserSessionAsync(spec.NodeID, browserSession)
+					h.closeRemoteBrowserSessionAsync(remoteDesktopTargetID(spec), browserSession)
 				}
 			}
 			if virtualSlotEng != nil {
@@ -998,7 +1159,7 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 				if isLocalTarget {
 					go h.closeBrowserSession(browserSession)
 				} else {
-					h.closeRemoteBrowserSessionAsync(spec.NodeID, browserSession)
+					h.closeRemoteBrowserSessionAsync(remoteDesktopTargetID(spec), browserSession)
 				}
 			}
 			if virtualSlotEng != nil {

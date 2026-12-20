@@ -2,12 +2,15 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -213,5 +216,133 @@ func TestLegacyLinuxNodeRejectsVirtualSlotWithoutFallback(t *testing.T) {
 	}
 	if _, err := h.ResolveBotDesktopTarget("assistant", "legacy-linux:virtual:assistant"); !errors.Is(err, ErrNodeUpgradeRequired) {
 		t.Fatalf("expected ErrNodeUpgradeRequired on ResolveBotDesktopTarget, got %v", err)
+	}
+}
+
+func TestMeshPeerDesktopTargetRoutingAndPermissions(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	tbMust(t, err)
+	dh, reg := &desktopTestHarness{}, harness.NewRegistry()
+	reg.Register(dh)
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		MessagesDir:    filepath.Join(tmp, "messages"),
+		DesktopHarness: "desktest",
+		DesktopModel:   "desk-fast",
+		Bots: []config.BotConfig{
+			{ID: "mesh-bot", Name: "Mesh Bot", Workspace: filepath.Join(tmp, "workspaces", "mesh-bot"), Harness: "desktest", DesktopTarget: "host:peer-mbp"},
+		},
+	}
+	h := New(cfg, store, msgStore, reg)
+	defer h.Close()
+
+	// Ensure legacy pebble node registry is completely empty.
+	if got := h.Nodes().List(); len(got) != 0 {
+		t.Fatalf("expected empty legacy node list, got %d nodes", len(got))
+	}
+
+	boolPtr := func(b bool) *bool { return &b }
+
+	// 1. Online Mesh peer with allowPeerView=true and allowPeerControl=true succeeds.
+	h.SetDeviceMeshCapability("peer-mbp", execplane.PeerCapability{
+		PeerID:           "peer-mbp",
+		Name:             "Workstation Pro",
+		Online:           true,
+		PriorityTier:     protocol.PeerPriorityStandard,
+		HasDesktop:       true,
+		AllowPeerView:    boolPtr(true),
+		AllowPeerControl: boolPtr(true),
+	})
+	for _, query := range []string{"", "host:peer-mbp", "peer-mbp", "workstation pro"} {
+		resolved, err := h.ResolveBotDesktopTarget("mesh-bot", query)
+		if err != nil {
+			t.Fatalf("ResolveBotDesktopTarget(%q) unexpected error: %v", query, err)
+		}
+		if resolved != "host:peer-mbp" {
+			t.Fatalf("ResolveBotDesktopTarget(%q) = %q, want host:peer-mbp", query, resolved)
+		}
+	}
+	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "mesh-bot", Goal: "open app on mesh peer"}); err != nil {
+		t.Fatalf("RunDesktopTask against online permitted mesh peer failed: %v", err)
+	}
+	snap, err := h.SetActiveDesktopTarget("host:peer-mbp", time.Minute)
+	if err != nil {
+		t.Fatalf("SetActiveDesktopTarget(host:peer-mbp) failed: %v", err)
+	}
+	if snap.Target != "host:peer-mbp" || !snap.Temporary || snap.Name != "Workstation Pro" {
+		t.Fatalf("unexpected active target snapshot: %+v", snap)
+	}
+	if got := h.ActiveDesktopTarget(); got.Target != "host:peer-mbp" {
+		t.Fatalf("ActiveDesktopTarget() = %+v, want host:peer-mbp", got)
+	}
+
+	// 2. Clean rejection when allowPeerControl=false.
+	h.SetDeviceMeshCapability("peer-ro", execplane.PeerCapability{
+		PeerID:           "peer-ro",
+		Name:             "ReadOnly Peer",
+		Online:           true,
+		PriorityTier:     protocol.PeerPriorityStandard,
+		HasDesktop:       false,
+		AllowPeerView:    boolPtr(true),
+		AllowPeerControl: boolPtr(false),
+	})
+	if _, err := h.ResolveBotDesktopTarget("mesh-bot", "host:peer-ro"); !errors.Is(err, ErrBoundDesktopOffline) {
+		t.Fatalf("expected ErrBoundDesktopOffline for allowPeerControl=false, got %v", err)
+	} else if !strings.Contains(err.Error(), "allowPeerControl") || strings.Contains(err.Error(), "pebble node list") {
+		t.Fatalf("expected Mesh-aware allowPeerControl error, got %v", err)
+	}
+
+	// 3. Clean rejection when allowPeerView=false.
+	h.SetDeviceMeshCapability("peer-noview", execplane.PeerCapability{
+		PeerID:           "peer-noview",
+		Name:             "NoView Peer",
+		Online:           true,
+		PriorityTier:     protocol.PeerPriorityStandard,
+		HasDesktop:       false,
+		AllowPeerView:    boolPtr(false),
+		AllowPeerControl: boolPtr(false),
+	})
+	if _, err := h.ResolveBotDesktopTarget("mesh-bot", "host:peer-noview"); !errors.Is(err, ErrBoundDesktopOffline) {
+		t.Fatalf("expected ErrBoundDesktopOffline for allowPeerView=false, got %v", err)
+	} else if !strings.Contains(err.Error(), "allowPeerView") {
+		t.Fatalf("expected Mesh-aware allowPeerView error, got %v", err)
+	}
+
+	// 4. Clean rejection when Mesh peer is offline.
+	h.SetDeviceMeshCapability("peer-offline", execplane.PeerCapability{
+		PeerID:           "peer-offline",
+		Name:             "Offline Peer",
+		Online:           false,
+		PriorityTier:     protocol.PeerPriorityStandard,
+		HasDesktop:       true,
+		AllowPeerView:    boolPtr(true),
+		AllowPeerControl: boolPtr(true),
+	})
+	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "mesh-bot", Target: "host:peer-offline", Goal: "should fail"}); !errors.Is(err, ErrBoundDesktopOffline) {
+		t.Fatalf("expected ErrBoundDesktopOffline for offline mesh peer, got %v", err)
+	} else if !strings.Contains(err.Error(), "offline") || strings.Contains(err.Error(), "pebble node list") {
+		t.Fatalf("expected Mesh-aware offline error, got %v", err)
+	}
+
+	// 5. Clean rejection when priorityTier is client_only.
+	h.SetDeviceMeshCapability("peer-client", execplane.PeerCapability{
+		PeerID:           "peer-client",
+		Name:             "Phone Client",
+		Online:           true,
+		PriorityTier:     protocol.PeerPriorityClientOnly,
+		HasDesktop:       false,
+		AllowPeerView:    boolPtr(true),
+		AllowPeerControl: boolPtr(true),
+	})
+	if _, err := h.ResolveBotDesktopTarget("mesh-bot", "host:peer-client"); !errors.Is(err, ErrBoundDesktopOffline) {
+		t.Fatalf("expected ErrBoundDesktopOffline for client_only mesh peer, got %v", err)
+	} else if !strings.Contains(err.Error(), protocol.PeerPriorityClientOnly) {
+		t.Fatalf("expected Mesh-aware client_only error, got %v", err)
 	}
 }
