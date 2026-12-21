@@ -29,11 +29,19 @@ const (
 	meshVideoStreamHeaderLen       = 5
 	meshVideoStreamMaxJSON         = 64 << 10
 	meshVideoStreamMaxBinary       = 16 << 20
-	meshVideoStreamHandshakeWindow = 4000 * time.Millisecond
-	meshVideoStreamMaxDeltas       = mediaqueue.DefaultMaxQueuedDeltas
-	meshVideoStreamMaxFrameAge     = mediaqueue.DefaultMaxFrameAge
-	meshVideoStreamPLICooldown     = mediaqueue.DefaultPLICooldown
+	meshVideoStreamHandshakeWindow             = 4000 * time.Millisecond
+	meshVideoStreamFirstAttemptHandshakeWindow = 1500 * time.Millisecond
+	meshVideoStreamMaxDeltas                   = mediaqueue.DefaultMaxQueuedDeltas
+	meshVideoStreamMaxFrameAge                 = mediaqueue.DefaultMaxFrameAge
+	meshVideoStreamPLICooldown                 = mediaqueue.DefaultPLICooldown
 )
+
+func meshVideoHandshakeWindowForAttempt(attempt int) time.Duration {
+	if attempt == 0 {
+		return meshVideoStreamFirstAttemptHandshakeWindow
+	}
+	return meshVideoStreamHandshakeWindow
+}
 
 type meshStreamVideoQueue struct {
 	mu         sync.Mutex
@@ -931,7 +939,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		}
 		r := bufio.NewReaderSize(st, 256<<10)
 		dl, _ := st.(meshStreamDeadliner)
-		fk, fd, err := readMeshVideoFrameRaw(r, dl, meshVideoStreamHandshakeWindow)
+		fk, fd, err := readMeshVideoFrameRaw(r, dl, meshVideoHandshakeWindowForAttempt(attempt))
 		if err != nil {
 			_ = st.Close()
 			s.logDesktopConnectEvent("warn", "desktop_quic_stream_handshake", trace.traceID, map[string]string{

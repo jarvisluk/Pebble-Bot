@@ -124,3 +124,37 @@ func TestDesktopMeshRouteSelectUpgradesRelayToLANDirectSub20ms(t *testing.T) {
 		t.Fatalf("warm LAN route select took %v, want <= 50ms", warmElapsed)
 	}
 }
+
+func TestShouldUpgradePeerToDirectLANAsync(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		addr net.Addr
+		want bool
+	}{
+		{name: "nil stays sync", addr: nil, want: false},
+		{name: "relay stays sync", addr: mesh.RelayAddr{RelayURL: "udp://relay.example:443"}, want: false},
+		{name: "underlay stays sync", addr: mesh.UnderlayAddr{Underlay: "tailscale"}, want: false},
+		{name: "lan skips upgrade", addr: &net.UDPAddr{IP: net.ParseIP("192.168.31.86"), Port: 62959}, want: false},
+		{name: "loopback skips upgrade", addr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 62959}, want: false},
+		{name: "wan-direct ipv4 runs async", addr: &net.UDPAddr{IP: net.ParseIP("198.51.100.42"), Port: 62959}, want: true},
+		{name: "wan-direct ipv6 runs async", addr: &net.UDPAddr{IP: net.ParseIP("240e:3bd:21b:2cb0::1"), Port: 47837}, want: true},
+	}
+	for _, tc := range cases {
+		if got := shouldUpgradePeerToDirectLANAsync(tc.addr); got != tc.want {
+			t.Fatalf("%s: shouldUpgradePeerToDirectLANAsync(%v) = %v, want %v", tc.name, tc.addr, got, tc.want)
+		}
+	}
+}
+
+func TestMeshVideoHandshakeWindowForAttempt(t *testing.T) {
+	t.Parallel()
+
+	if got := meshVideoHandshakeWindowForAttempt(0); got != 1500*time.Millisecond {
+		t.Fatalf("attempt 0 window = %v, want 1500ms", got)
+	}
+	if got := meshVideoHandshakeWindowForAttempt(1); got != 4000*time.Millisecond {
+		t.Fatalf("attempt 1 window = %v, want 4000ms", got)
+	}
+}

@@ -706,6 +706,14 @@ func hasMeshPeerLANCandidate(mn *mesh.Node, remotePeer mesh.PeerID) bool {
 	return false
 }
 
+func shouldUpgradePeerToDirectLANAsync(curAddr net.Addr) bool {
+	if curAddr == nil || tunnel.IsMeshUnderlayAddr(curAddr) {
+		return false
+	}
+	cls := tunnel.ClassifyMeshRemoteAddr(curAddr)
+	return cls != tunnel.ClassLAN && cls != tunnel.ClassLoopback && cls != tunnel.ClassRelay
+}
+
 func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *mesh.Node, remotePeer mesh.PeerID) {
 	if s == nil || mn == nil || remotePeer.IsZero() {
 		return
@@ -719,11 +727,15 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *me
 	if !hasMeshPeerLANCandidate(mn, remotePeer) {
 		return
 	}
+	runAsync := shouldUpgradePeerToDirectLANAsync(curAddr)
 	now := time.Now()
 	s.peerMeshMu.Lock()
 	if s.peerMeshUpgrading != nil {
 		if inFlight, ok := s.peerMeshUpgrading[remotePeer]; ok {
 			s.peerMeshMu.Unlock()
+			if runAsync {
+				return
+			}
 			select {
 			case <-inFlight:
 			case <-ctx.Done():
@@ -746,16 +758,23 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *me
 	s.peerMeshUpgrading[remotePeer] = doneCh
 	s.peerMeshMu.Unlock()
 
-	defer func() {
-		s.peerMeshMu.Lock()
-		delete(s.peerMeshUpgrading, remotePeer)
-		s.peerMeshMu.Unlock()
-		close(doneCh)
-	}()
+	runUpgrade := func(parent context.Context) {
+		defer func() {
+			s.peerMeshMu.Lock()
+			delete(s.peerMeshUpgrading, remotePeer)
+			s.peerMeshMu.Unlock()
+			close(doneCh)
+		}()
+		uctx, ucancel := context.WithTimeout(parent, peerMeshDirectUpgradeTimeout)
+		_ = mn.UpgradePeerToDirectLAN(uctx, remotePeer)
+		ucancel()
+	}
 
-	uctx, ucancel := context.WithTimeout(ctx, peerMeshDirectUpgradeTimeout)
-	_ = mn.UpgradePeerToDirectLAN(uctx, remotePeer)
-	ucancel()
+	if runAsync {
+		go runUpgrade(context.Background())
+		return
+	}
+	runUpgrade(ctx)
 }
 
 func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID string) (*DesktopMeshBridge, *mesh.Node, config.SyncPeerConfig, mesh.PeerID, bool) {
