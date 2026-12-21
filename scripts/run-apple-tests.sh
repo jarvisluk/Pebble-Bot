@@ -47,22 +47,83 @@ enum L {
 }
 EOF
 
+cat > "$TMP_DIR/stub_chat_cache.swift" << 'EOF'
+import Foundation
+enum ConnState { case idle, connecting, connected, unauthorized, error }
+func shouldShowConnectionGate(managedMode: Bool, hasActiveServer: Bool, connState: ConnState) -> Bool {
+    if managedMode { return connState == .unauthorized }
+    return !hasActiveServer || connState == .unauthorized
+}
+func shouldShowMacSetup(isRegressionMode: Bool, ephemeralPrefs: Bool, hasReceivedStatus: Bool, snapshotMode: String, lastConfiguredMode: String) -> Bool {
+    if isRegressionMode || ephemeralPrefs { return false }
+    if hasReceivedStatus { return snapshotMode.isEmpty }
+    return lastConfiguredMode.isEmpty
+}
+func fastEpochMs(_ iso: String?) -> Int64? {
+    guard let iso, !iso.isEmpty, let d = parseISO(iso) else { return nil }
+    return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+}
+enum SharedJSONCodec {
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        try JSONDecoder().decode(type, from: data)
+    }
+    static func encode<T: Encodable>(_ value: T) throws -> Data {
+        try JSONEncoder().encode(value)
+    }
+}
+EOF
+
+python3 - apps/apple/Pebble/API.swift "$TMP_DIR/extracted_hub_error.swift" << 'PYEOF'
+import sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+with open(src_path, "r", encoding="utf-8") as f:
+    text = f.read()
+start_marker = "struct HubError: LocalizedError, Equatable {"
+end_marker = "\nfunc isCancellationError("
+s = text.find(start_marker)
+e = text.find(end_marker, s if s != -1 else 0)
+if s == -1 or e == -1:
+    sys.exit(f"[apple-tests] ERROR: failed to extract HubError from {src_path}")
+with open(dst_path, "w", encoding="utf-8") as f:
+    f.write("import Foundation\n\n" + text[s:e] + "\n")
+PYEOF
+
+python3 - apps/apple/Pebble/Platform.swift "$TMP_DIR/extracted_desktop_window_sizing.swift" << 'PYEOF'
+import sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+with open(src_path, "r", encoding="utf-8") as f:
+    text = f.read()
+start_marker = "enum DesktopWindowSizing {"
+end_marker = "#if os(macOS)\nprivate final class MacDesktopWindowFitView"
+s = text.find(start_marker)
+e = text.find(end_marker, s if s != -1 else 0)
+if s == -1 or e == -1:
+    sys.exit(f"[apple-tests] ERROR: failed to extract DesktopWindowSizing from {src_path}")
+with open(dst_path, "w", encoding="utf-8") as f:
+    f.write("import CoreGraphics\nimport Foundation\n\n" + text[s:e])
+PYEOF
+
 # Each entry: NAME|src1 src2 ...
-# Tokens @LAN, @ISO, @L expand to the temp standalone stubs above.
+# Tokens @LAN, @ISO, @L, @CHAT_CACHE, @HUB_ERROR, @WINDOW_SIZING expand to temp standalone stubs/extracts above.
 CONTRACT_TESTS=(
   "AttachmentPickerTests|apps/apple/Tests/AttachmentPickerTests.swift apps/apple/Pebble/AttachmentPickerLogic.swift"
   "BotListLayoutTests|apps/apple/Tests/BotListLayoutTests.swift apps/apple/Pebble/BotListLayout.swift apps/apple/Pebble/Models.swift @LAN"
+  "ChatHistoryCacheTests|apps/apple/Tests/ChatHistoryCacheTests.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Models.swift @LAN @ISO @CHAT_CACHE"
   "ChatSearchTests|apps/apple/Tests/ChatSearchTests.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift"
   "DeepLinkRouteTests|apps/apple/Tests/DeepLinkRouteTests.swift apps/apple/Pebble/DeepLinkRoute.swift"
   "DesktopFullscreenTests|apps/apple/Tests/DesktopFullscreenTests.swift apps/apple/Pebble/Stage/StageState.swift apps/apple/Pebble/Models.swift @LAN @ISO @L"
   "DesktopV2ConformanceTests|apps/apple/Tests/DesktopV2ConformanceTests.swift apps/apple/Pebble/DesktopV2Protocol.swift apps/apple/Pebble/DesktopV2WireCore.swift"
+  "DesktopWindowSizingTests|apps/apple/Tests/DesktopWindowSizingTests.swift @WINDOW_SIZING"
+  "IOSComplianceContractTests|apps/apple/Tests/IOSComplianceContractTests.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift"
   "KeyboardAvoidanceTests|apps/apple/Tests/KeyboardAvoidanceTests.swift apps/apple/Pebble/KeyboardAvoidance.swift"
   "MacMenuBarTests|apps/apple/Tests/MacMenuBarTests.swift apps/apple/Pebble/MacMenuBarPlanner.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Pebble/Models.swift @LAN"
   "MeshContractTests|apps/apple/Tests/MeshContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
+  "NotificationAvatarTests|apps/apple/Tests/NotificationAvatarTests.swift apps/apple/Shared/PebbleBotNotificationAvatar.swift apps/apple/Pebble/PebbleCore.swift"
   "PebbleCoreGoldenTests|apps/apple/Tests/PebbleCoreGoldenTests.swift apps/apple/Pebble/PebbleCore.swift"
   "QuotaAnalyticsTests|apps/apple/Tests/QuotaAnalyticsTests.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift"
   "RoutineContractTests|apps/apple/Tests/RoutineContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "StreamSyncTests|apps/apple/Tests/StreamSyncTests.swift apps/apple/Pebble/Store/StreamSyncHelpers.swift"
+  "WorktreeContractTests|apps/apple/Tests/WorktreeContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO @HUB_ERROR"
 )
 
 if [[ "$SUITE" != "contracts" && "$SUITE" != "all" ]]; then
@@ -83,6 +144,9 @@ stub_map = {
     "@LAN": os.path.join(tmp_dir, "stub_lan.swift"),
     "@ISO": os.path.join(tmp_dir, "stub_iso.swift"),
     "@L": os.path.join(tmp_dir, "stub_L.swift"),
+    "@CHAT_CACHE": os.path.join(tmp_dir, "stub_chat_cache.swift"),
+    "@HUB_ERROR": os.path.join(tmp_dir, "extracted_hub_error.swift"),
+    "@WINDOW_SIZING": os.path.join(tmp_dir, "extracted_desktop_window_sizing.swift"),
 }
 
 specs = []

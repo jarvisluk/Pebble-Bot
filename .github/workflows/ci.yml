@@ -194,11 +194,14 @@ jobs:
       - name: Run standalone Swift contract tests
         run: bash scripts/run-apple-tests.sh --suite=contracts
 
-      - name: Build macOS and iOS schemes (unsigned)
+      - name: Build and test macOS and build iOS schemes (unsigned)
         run: |
           set -euo pipefail
           xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac \
             -destination "platform=macOS" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES build -quiet
+          xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac \
+            -destination "platform=macOS" -only-testing:PebbleMacTests \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES test
           xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble \
             -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES build -quiet
 
