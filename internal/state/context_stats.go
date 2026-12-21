@@ -494,6 +494,75 @@ func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID stri
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
+	botID, newSessionID = strings.TrimSpace(botID), strings.TrimSpace(newSessionID)
+	if botID == "" || newSessionID == "" || actualFirstTurnContextTokens <= 0 {
+		return ChatMessage{}, false, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	row := tx.QueryRow(
+		`
+		SELECT `+contextRotationSelectCols+`
+		FROM context_rotations
+		WHERE bot_id = ? AND reason = 'manual' AND new_session_id = '' AND actual_first_turn_context_tokens = 0 AND divider_msg_uid != ''
+		  AND (old_session_id = '' OR old_session_id != ?)
+		ORDER BY created_at DESC
+		LIMIT 1
+	`,
+		botID, newSessionID,
+	)
+	rec, err := scanContextRotationRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	rec.NewSessionID = newSessionID
+	rec.ActualFirstTurnContextTokens = actualFirstTurnContextTokens
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	if _, err := tx.Exec(
+		`
+		UPDATE context_rotations
+		SET new_session_id = ?, actual_first_turn_context_tokens = ?
+		WHERE id = ?
+	`,
+		newSessionID, actualFirstTurnContextTokens, rec.ID,
+	); err != nil {
+		return ChatMessage{}, false, err
+	}
+	res, err := tx.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), rec.DividerMsgUID)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	if affected == 0 {
+		return ChatMessage{}, false, nil
+	}
+	msgRow := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, rec.DividerMsgUID)
+	msg, err := scanMessageRow(msgRow)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ChatMessage{}, false, err
+	}
+	s.bumpBotMessageVersion(msg.BotID)
+	return msg, true, nil
+}
 func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 	query := func(where, arg string) []int {
 		rows, err := s.reader().Query(

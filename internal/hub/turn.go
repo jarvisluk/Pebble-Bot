@@ -3692,6 +3692,17 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					}
 				}
 			}
+			if !isSlashCmd && prevTurnCount == 0 && sess.ID != "" && h.store != nil {
+				postTok := firstStepContextTokens
+				if postTok <= 0 {
+					postTok = actualContextTokens
+				}
+				if postTok > 0 {
+					if updatedMsg, ok, uErr := h.store.BackfillPendingManualRotationAndDivider(bot.ID, sess.ID, postTok); uErr == nil && ok {
+						h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+					}
+				}
+			}
 		}
 		passiveRecorded := false
 		passiveSkipReason := ""

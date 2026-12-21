@@ -423,7 +423,7 @@ export const zhCN: Record<string, string> = {
   ctxRotFieldSeed: '带入种子',
   ctxRotIdleTtl: '空闲 {idle} / 窗口 {ttl}',
   ctxRotManualDividerEmpty: '手动轮换',
-  ctxRotManualDividerSummary: '手动轮换 · {from} → 0',
+  ctxRotManualDividerSummary: '手动轮换 · {from} → {to}',
   ctxRotMemChars: '{chars} 字符',
   ctxRotRecalled: '回溯',
   ctxRotSeedMeta: '{msgs} 条消息 · {chars} 字符',

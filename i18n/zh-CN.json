@@ -3155,7 +3155,7 @@
     "ctxCompactDividerPending": "自动压缩 · {from}",
     "ctxCompactDividerSummary": "自动压缩 · {from} → {to}",
     "ctxRotManualDividerEmpty": "手动轮换",
-    "ctxRotManualDividerSummary": "手动轮换 · {from} → 0",
+    "ctxRotManualDividerSummary": "手动轮换 · {from} → {to}",
     "ctxDetailLabel": "上下文与缓存",
     "ctxPreExpiryWarmCompact": "到期前趁热预压缩",
     "ctxPreExpiryWarmCompactHint": "在提示词缓存即将过期前趁热压缩长会话，仅对具有确定性 TTL 的执行引擎生效。",

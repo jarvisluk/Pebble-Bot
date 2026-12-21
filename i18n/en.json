@@ -3101,7 +3101,7 @@
     "ctxCompactDividerPending": "Auto-compacted · {from}",
     "ctxCompactDividerSummary": "Auto-compacted · {from} → {to}",
     "ctxRotManualDividerEmpty": "Manual rotate",
-    "ctxRotManualDividerSummary": "Manual rotate · {from} → 0",
+    "ctxRotManualDividerSummary": "Manual rotate · {from} → {to}",
     "ctxDetailLabel": "Context & cache",
     "ctxPreExpiryWarmCompact": "Pre-expiry warm compaction",
     "ctxPreExpiryWarmCompactHint": "Compact long sessions before their prompt cache expires while the cache is still warm. Only runs on deterministic-TTL harnesses.",

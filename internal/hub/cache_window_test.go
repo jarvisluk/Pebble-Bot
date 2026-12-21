@@ -486,6 +486,94 @@ func TestEstimateSeedTokensColdStartOverheadAndRotationDividerBackfill(t *testin
 	stats := tbVal(h.ContextStats("coder", 30, 10))(t)
 	tbFailIf(t, stats.RotationCount != 1 || stats.CompletedRotationCount != 1 || stats.TotalSavedTokens != 36500 || stats.AvgFirstTurnContextTokens != 13500, "unexpected Hub.ContextStats: %+v", stats)
 }
+func TestManualRotationFirstTurnBackfillAndStatsIsolation(t *testing.T) {
+	calls := 0
+	mock := &cacheTestHarness{
+		kind: "claude",
+		defaultSpec: func(callIdx int, opts harness.RunOptions) cacheTestTurnSpec {
+			calls++
+			if calls == 1 {
+				return cacheTestTurnSpec{
+					provider: "anthropic",
+					model:    "claude-sonnet-4-5",
+					text:     "first session reply",
+					usage:    harness.Usage{InputTokens: 50000, OutputTokens: 100, CacheReadTokens: 0, CacheWriteTokens: 0},
+				}
+			}
+			return cacheTestTurnSpec{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "new session reply",
+				usage:    harness.Usage{InputTokens: 18500, OutputTokens: 100, CacheReadTokens: 0, CacheWriteTokens: 0},
+			}
+		},
+	}
+	h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, &config.SessionContextConfig{FallbackTTLSec: 300})
+	tbMust(t, tbDrop1(h.Send(context.Background(), "coder", "initial turn", SendOptions{Source: "web"})))
+	stsBefore, err := h.Status("coder")
+	tbFailIf(t, err != nil || len(stsBefore) != 1 || stsBefore[0].Session == nil, "expected active session before /new: %+v err=%v", stsBefore, err)
+	oldSessionID := stsBefore[0].Session.ID
+
+	res, err := h.HandleInput(context.Background(), "coder", "/new", SendOptions{Source: "web"})
+	tbMustf(t, err, "/new failed: %v")
+	tbFailIf(t, res == nil || !strings.Contains(res.Text, oldSessionID), "unexpected /new result: %+v", res)
+
+	msgsBefore := tbVal(h.Messages("coder", 20))(t)
+	var rotBefore *state.ChatMessage
+	for i := range msgsBefore {
+		if msgsBefore[i].Role == "context_rotation" {
+			cp := msgsBefore[i]
+			rotBefore = &cp
+		}
+	}
+	tbFailIf(t, rotBefore == nil || rotBefore.Rotation == nil, "expected manual context_rotation divider right after /new")
+	tbFailIf(t, rotBefore.Rotation.Reason != "manual" || rotBefore.Rotation.PrevContextTokens != 50000 || rotBefore.Rotation.ActualFirstTurnContextTokens != 0 || rotBefore.Rotation.SavedTokens != 0 || rotBefore.Rotation.CompletedAt != "", "unexpected pending manual rotation: %+v", rotBefore.Rotation)
+
+	statsBefore := tbVal(h.ContextStats("coder", 30, 10))(t)
+	tbFailIf(t, statsBefore.CompletedRotationCount != 0 || statsBefore.TotalSavedTokens != 0 || statsBefore.NegativeSavingsCount != 0, "manual rotation must not skew stats before first turn: %+v", statsBefore)
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	tbMust(t, tbDrop1(h.Send(context.Background(), "coder", "hello new session", SendOptions{Source: "web"})))
+
+	var gotDividerUpdated *state.ChatMessage
+	drain := true
+	for drain {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "message_updated" {
+				if msg, ok := ev.Payload.(state.ChatMessage); ok && msg.Role == "context_rotation" && msg.ID == rotBefore.ID {
+					cp := msg
+					gotDividerUpdated = &cp
+				}
+			}
+		default:
+			drain = false
+		}
+	}
+	tbFailIf(t, gotDividerUpdated == nil || gotDividerUpdated.Rotation == nil, "expected message_updated SSE event for manual context_rotation backfill")
+	tbFailIf(t, gotDividerUpdated.Rotation.ActualFirstTurnContextTokens != 18500 || gotDividerUpdated.Rotation.SavedTokens != 0 || gotDividerUpdated.Rotation.CompletedAt != "", "unexpected SSE backfilled manual rotation: %+v", gotDividerUpdated.Rotation)
+
+	stsAfter, err := h.Status("coder")
+	tbFailIf(t, err != nil || len(stsAfter) != 1 || stsAfter[0].Session == nil, "expected active session after first turn: %+v err=%v", stsAfter, err)
+	newSessionID := stsAfter[0].Session.ID
+	tbFailIf(t, newSessionID == "" || newSessionID == oldSessionID, "expected new session id after /new, got old=%s new=%s", oldSessionID, newSessionID)
+
+	msgsAfter := tbVal(h.Messages("coder", 20))(t)
+	var rotAfter *state.ChatMessage
+	for i := range msgsAfter {
+		if msgsAfter[i].ID == rotBefore.ID {
+			cp := msgsAfter[i]
+			rotAfter = &cp
+		}
+	}
+	tbFailIf(t, rotAfter == nil || rotAfter.Rotation == nil || rotAfter.Rotation.ActualFirstTurnContextTokens != 18500 || rotAfter.Rotation.NewSessionID != newSessionID || rotAfter.Rotation.SavedTokens != 0 || rotAfter.Rotation.CompletedAt != "", "unexpected persisted backfilled manual divider: %+v", rotAfter)
+
+	statsAfter := tbVal(h.ContextStats("coder", 30, 10))(t)
+	tbFailIf(t, statsAfter.CompletedRotationCount != 0 || statsAfter.TotalSavedTokens != 0 || statsAfter.NegativeSavingsCount != 0, "manual rotation backfill must not skew auto_compact/aggregate savings stats: %+v", statsAfter)
+	tbFailIf(t, len(statsAfter.RecentRotations) != 1 || statsAfter.RecentRotations[0].ActualFirstTurnContextTokens != 18500 || statsAfter.RecentRotations[0].NewSessionID != newSessionID, "expected recent context_rotations row backfilled: %+v", statsAfter.RecentRotations)
+}
 func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testing.T) {
 	t.Run("cache_rotate_does_not_fire_hidden_memory_flush_without_dream_model", func(t *testing.T) {
 		mock := &cacheTestHarness{
