@@ -460,7 +460,16 @@ internal fun reduceTurnChunkEvent(
     val inSegments = p.segmentsField("segments")
     val hasInterim = inText != null || inSegSeq > 0L
     if (turnId.isEmpty() || (chunk.isEmpty() && !hasInterim)) return existing
+    val inSessionId = p.strField("sessionId").ifEmpty { null }
+    val inTurn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt()
     val startedAt = p.positiveNumField("startedAt", nowMs)
+    if (existing != null && existing.turnId.isNotEmpty() && existing.turnId != turnId) {
+        val sameSession = !inSessionId.isNullOrEmpty() && !existing.sessionId.isNullOrEmpty() && inSessionId == existing.sessionId
+        val existingTurn = existing.turn ?: 0
+        if (sameSession && inTurn != null && inTurn > 0 && existingTurn > 0 && inTurn < existingTurn) {
+            return existing
+        }
+    }
     return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
         val merged = if (chunk.isNotEmpty()) {
             appendCappedTail(existing.text.orEmpty(), chunk, MAX_LIVE_TEXT_CHARS)
