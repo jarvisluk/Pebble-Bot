@@ -109,6 +109,7 @@ jobs:
             apple:
               - 'apps/apple/**'
               - 'i18n/**'
+              - 'scripts/run-apple-tests.sh'
               - '.github/workflows/ci.yml'
 
   verify-android:
@@ -189,6 +190,9 @@ jobs:
 
       - name: Build iOS Go tunnel XCFramework
         run: IOS_UNIVERSAL_SIM=0 make ios-tunnel
+
+      - name: Run standalone Swift contract tests
+        run: bash scripts/run-apple-tests.sh --suite=contracts
 
       - name: Build macOS and iOS schemes (unsigned)
         run: |
