@@ -285,13 +285,22 @@ func (s *Store) IsDismissed(ctx context.Context, scope, botID, title, text strin
 		return rdb.QueryRowContext(ctx, `SELECT 1 FROM memory_dismissed WHERE fingerprint = ? LIMIT 1`, fp).Scan(&exists) == nil
 	}
 	set := make(map[string]struct{})
+	var scanFailed bool
 	for rows.Next() {
 		var fp string
-		if scanErr := rows.Scan(&fp); scanErr == nil {
-			set[fp] = struct{}{}
+		if scanErr := rows.Scan(&fp); scanErr != nil {
+			scanFailed = true
+			break
 		}
+		set[fp] = struct{}{}
 	}
+	rowsErr := rows.Err()
 	_ = rows.Close()
+	if scanFailed || rowsErr != nil {
+		fp := Fingerprint(scope, botID, title, text)
+		var exists int
+		return rdb.QueryRowContext(ctx, `SELECT 1 FROM memory_dismissed WHERE fingerprint = ? LIMIT 1`, fp).Scan(&exists) == nil
+	}
 	dismissed := false
 	if len(set) > 0 {
 		fp := Fingerprint(scope, botID, title, text)
