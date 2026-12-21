@@ -1,8 +1,9 @@
 import type { ChatMessage } from '../types';
 import { parseIsoMs } from './theme.ts';
 export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] {
+  const len = messages.length;
   let hasReorderedCandidate = false;
-  for (let i = 0; i < messages.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     const m = messages[i];
     if (m.role === 'agent_reply' && (m.turn ?? 0) > 0) {
       hasReorderedCandidate = true;
@@ -10,52 +11,119 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
     }
   }
   if (!hasReorderedCandidate) return messages;
-  const out: ChatMessage[] = [];
-  for (const m of messages) {
+  const prevNode = new Int32Array(len);
+  const nextNode = new Int32Array(len);
+  let head = -1;
+  let tail = -1;
+  let anchorNode = -1;
+  let anchorTurn = -1;
+  let anchorSession = '';
+  for (let i = 0; i < len; i += 1) {
+    const m = messages[i];
     if (m.role === 'agent_reply') {
       const mTurn = m.turn ?? 0;
       const mSession = m.sessionId ?? '';
-      if (mTurn <= 0) { out.push(m); continue; }
-      let idx = out.length;
-      let cachedBefore = -1;
-      let cachedStop = -1;
-      let cachedFound = false;
-      const hasEarlierSameTurn = (beforeIdx: number): boolean => {
-        if (beforeIdx <= cachedBefore && beforeIdx > cachedStop) return cachedFound;
-        let stop = -1;
-        let found = false;
-        for (let i = beforeIdx - 1; i >= 0; i -= 1) {
-          const item = out[i];
-          if (item.role !== 'user' && item.role !== 'assistant' && item.role !== 'stage' && item.role !== 'card' && item.role !== 'bot_out' && item.role !== 'bot_in') { stop = i; break; }
-          if (mSession && item.sessionId && item.sessionId !== mSession) { stop = i; break; }
-          const itemTurn = item.turn ?? 0;
-          if (itemTurn === mTurn && (!mSession || (item.sessionId ?? '') === mSession || item.role === 'user')) { stop = i; found = true; break; }
-          if (item.role === 'user' && (itemTurn > mTurn || itemTurn === 0)) continue;
-          stop = i;
+      if (mTurn <= 0 || tail === -1) {
+        prevNode[i] = tail;
+        nextNode[i] = -1;
+        if (tail === -1) head = i;
+        else nextNode[tail] = i;
+        tail = i;
+        anchorNode = -1;
+        continue;
+      }
+      let insertBefore = -1;
+      if (anchorNode !== -1 && anchorTurn === mTurn && anchorSession === mSession) {
+        insertBefore = anchorNode;
+      } else {
+        let cur = tail;
+        let cachedBefore = -1;
+        let cachedStop = -1;
+        let cachedFound = false;
+        const hasEarlierSameTurn = (beforeNode: number): boolean => {
+          if (beforeNode === cachedBefore) return cachedFound;
+          let stop = -1;
+          let found = false;
+          for (let scan = beforeNode === -1 ? -1 : prevNode[beforeNode]; scan !== -1; scan = prevNode[scan]) {
+            const item = messages[scan];
+            const iRole = item.role;
+            if (iRole !== 'user' && iRole !== 'assistant' && iRole !== 'stage' && iRole !== 'card' && iRole !== 'bot_out' && iRole !== 'bot_in') { stop = scan; break; }
+            if (mSession && item.sessionId && item.sessionId !== mSession) { stop = scan; break; }
+            const itemTurn = item.turn ?? 0;
+            if (itemTurn === mTurn && (!mSession || (item.sessionId ?? '') === mSession || iRole === 'user')) { stop = scan; found = true; break; }
+            if (iRole === 'user' && (itemTurn > mTurn || itemTurn === 0)) continue;
+            stop = scan;
+            break;
+          }
+          cachedBefore = beforeNode;
+          cachedStop = stop;
+          cachedFound = found;
+          return found;
+        };
+        while (cur !== -1) {
+          const prev = messages[cur];
+          const pRole = prev.role;
+          const prevTurn = prev.turn ?? 0;
+          const prevSession = prev.sessionId ?? '';
+          if ((pRole === 'assistant' || pRole === 'stage' || pRole === 'card' || pRole === 'bot_out' || pRole === 'bot_in') && prevTurn === mTurn && prevSession === mSession) {
+            insertBefore = cur;
+            cur = prevNode[cur];
+            continue;
+          }
+          if (pRole === 'user' && (!mSession || !prevSession || prevSession === mSession)) {
+            if (prev.steered) break;
+            if (prevTurn > mTurn && (!mSession || prevSession === mSession)) {
+              insertBefore = cur;
+              cur = prevNode[cur];
+              continue;
+            }
+            if ((prevTurn === mTurn || prevTurn === 0) && hasEarlierSameTurn(cur)) {
+              insertBefore = cur;
+              cur = prevNode[cur];
+              continue;
+            }
+          }
           break;
         }
-        cachedBefore = beforeIdx;
-        cachedStop = stop;
-        cachedFound = found;
-        return found;
-      };
-      while (idx > 0) {
-        const prev = out[idx - 1];
-        const prevTurn = prev.turn ?? 0;
-        const prevSession = prev.sessionId ?? '';
-        if ((prev.role === 'assistant' || prev.role === 'stage' || prev.role === 'card' || prev.role === 'bot_out' || prev.role === 'bot_in') && prevTurn === mTurn && prevSession === mSession) { idx -= 1; continue; }
-        if (prev.role === 'user' && (!mSession || !prevSession || prevSession === mSession)) {
-          if (prev.steered) break;
-          if (prevTurn > mTurn && (!mSession || prevSession === mSession)) { idx -= 1; continue; }
-          if ((prevTurn === mTurn || prevTurn === 0) && hasEarlierSameTurn(idx - 1)) { idx -= 1; continue; }
-        }
-        break;
+        anchorNode = insertBefore;
+        anchorTurn = mTurn;
+        anchorSession = mSession;
       }
-      if (idx === out.length) out.push(m);
-      else out.splice(idx, 0, m);
+      if (insertBefore === -1) {
+        prevNode[i] = tail;
+        nextNode[i] = -1;
+        nextNode[tail] = i;
+        tail = i;
+      } else {
+        const p = prevNode[insertBefore];
+        prevNode[i] = p;
+        nextNode[i] = insertBefore;
+        if (p === -1) head = i;
+        else nextNode[p] = i;
+        prevNode[insertBefore] = i;
+      }
     } else {
-      out.push(m);
+      prevNode[i] = tail;
+      nextNode[i] = -1;
+      if (tail === -1) head = i;
+      else nextNode[tail] = i;
+      tail = i;
+      if (anchorNode !== -1) {
+        const role = m.role;
+        const turn = m.turn ?? 0;
+        const session = m.sessionId ?? '';
+        const keepsAnchor =
+          (role === 'assistant' || role === 'stage' || role === 'card' || role === 'bot_out' || role === 'bot_in') &&
+          turn === anchorTurn &&
+          session === anchorSession;
+        if (!keepsAnchor) anchorNode = -1;
+      }
     }
+  }
+  const out = new Array<ChatMessage>(len);
+  let pos = 0;
+  for (let cur = head; cur !== -1; cur = nextNode[cur]) {
+    out[pos++] = messages[cur];
   }
   return out;
 }
