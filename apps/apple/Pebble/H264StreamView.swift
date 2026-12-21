@@ -931,7 +931,19 @@ final class SampleBufferCanvasNSView: NSView {
             exitRelativeMouseModeIfActive()
             return
         }
-        if event.modifierFlags.contains(.command) && !captureShortcuts { return }; if hasMarkedText() { interpretKeyEvents([event]); return }; let flags = event.modifierFlags; if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option), Self.specialKeyMapping(keyCode: event.keyCode) == nil { interpretKeyEvents([event]); return }; _ = forwardKeyDown(event)
+        if event.modifierFlags.contains(.command) && !captureShortcuts { return }
+        if hasMarkedText() { interpretKeyEvents([event]); return }
+        let flags = event.modifierFlags
+        if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option), Self.specialKeyMapping(keyCode: event.keyCode) == nil {
+            // Bypass macOS Press-and-Hold accent popup swallowing repeated keyDowns when holding printable keys.
+            if event.isARepeat, let chars = event.characters, !chars.isEmpty {
+                onInput?(["kind": "text", "text": chars])
+                return
+            }
+            interpretKeyEvents([event])
+            return
+        }
+        _ = forwardKeyDown(event)
     }
     override func doCommand(by selector: Selector) {
         guard isInputActive, !isHidden else { return }
@@ -2182,7 +2194,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     }
 }
 @MainActor private final class DesktopTouchControlUIView: UIView {
-    private enum ModeState { case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?, showLoupe: Bool); case indirectDrag(button: String, lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case remotePinch(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case threeFingerSwipe(startMid: CGPoint, triggered: Bool); case waitingAllUp }
+    private enum ModeState { case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool, longPressArmed: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?, showLoupe: Bool); case indirectDrag(button: String, lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case remotePinch(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case threeFingerSwipe(startMid: CGPoint, triggered: Bool); case waitingAllUp }
     var isActive: Bool = true; var readOnly: Bool = false; var inputResetSeq: Int = 0 { didSet { guard oldValue != inputResetSeq else { return }; cancelActiveInteraction(notifyBlur: false, emitRemoteRelease: false) } }; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var gestureMode: DesktopGestureMode = .localZoom; var viewportState: DesktopViewportState = DesktopViewportState()
     var cursorState: DesktopVirtualCursorState = DesktopVirtualCursorState(); var onViewportChange: ((DesktopViewportState) -> Void)?
     var onCursorChange: ((DesktopVirtualCursorState) -> Void)?; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?; var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?; var onInput: (([String: Any]) -> Void)?; var onBlur: (() -> Void)?
@@ -2215,6 +2227,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
             if next != viewportState { updateViewport(next) }
         }
         guard !readOnly else { return }
+        guard case .idle = state else { return }
         if let pt = mappedPoint(screenPoint: loc, clamp: false) {
             emitMoveThrottled(pt, now: CACurrentMediaTime(), buttons: 0)
             if pointerMode == .trackpad {
@@ -2362,19 +2375,15 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     private func scheduleLongPress(screenPoint: CGPoint) {
         cancelLongPressTimer(); guard !readOnly else { return }; let delay: TimeInterval = DesktopSingleFingerGesture.longPressDragDelay
         let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }; guard case .singleDown = self.state, self.activeTouches.count == 1 else { return }
-            if self.pointerMode == .directTouch {
-                if let pt = self.mappedPoint(screenPoint: screenPoint, clamp: false) {
-                    platformTriggerDesktopHaptic(.dragStart)
-                    self.emitPointer("down", pt, button: "left", clickCount: 1)
-                    self.onTapFeedback?(screenPoint, false)
-                    self.onLoupeChange?(DesktopPrecisionLoupeState(screenPoint: screenPoint, normalizedX: pt.nx, normalizedY: pt.ny, logicalX: pt.x, logicalY: pt.y))
-                    var c = self.cursorState; c.sync(nx: pt.nx, ny: pt.ny); self.updateCursor(c)
-                    self.state = .directDrag(lastMapped: pt, showLoupe: true)
-                }
-            } else {
-                if let pt = self.mappedCursorPoint() { platformTriggerDesktopHaptic(.dragStart); var c = self.cursorState; c.dragging = true; self.updateCursor(c); self.emitPointer("down", pt, button: "left", clickCount: 1); let curLoc = self.activeTouches.first?.location(in: self) ?? screenPoint; self.state = .trackpadDrag(lastPt: curLoc) }
+            guard let self else { return }
+            guard case .singleDown(let startPt, let lastPt, let startTime, let armDrag, _) = self.state,
+                  self.activeTouches.count == 1 else { return }
+            platformTriggerDesktopHaptic(.dragStart)
+            if self.pointerMode == .directTouch, let pt = self.mappedPoint(screenPoint: startPt, clamp: false) {
+                self.onLoupeChange?(DesktopPrecisionLoupeState(screenPoint: startPt, normalizedX: pt.nx, normalizedY: pt.ny, logicalX: pt.x, logicalY: pt.y))
+                var c = self.cursorState; c.sync(nx: pt.nx, ny: pt.ny); self.updateCursor(c)
             }
+            self.state = .singleDown(startPt: startPt, lastPt: lastPt, startTime: startTime, armDrag: armDrag, longPressArmed: true)
         }
         longPressWorkItem = item; DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
@@ -2413,7 +2422,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                 let dist = hypot(pt.x - lastDirectTapPoint.x, pt.y - lastDirectTapPoint.y)
                 armDrag = (now - lastDirectTapAt <= DesktopDoubleTapTracker.maxInterval) && dist <= DesktopDoubleTapTracker.maxDistance
             }
-            state = .singleDown(startPt: pt, lastPt: pt, startTime: now, armDrag: armDrag); scheduleLongPress(screenPoint: pt)
+            state = .singleDown(startPt: pt, lastPt: pt, startTime: now, armDrag: armDrag, longPressArmed: false); scheduleLongPress(screenPoint: pt)
         } else if activeTouches.count >= 3 && gestureMode == .remoteGestures && !readOnly {
             cancelLongPressTimer(); flushPendingMove(now: now); releaseActiveDragIfNeeded()
             if let mid = multiFingerCentroid() {
@@ -2478,30 +2487,41 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
             } else {
                 state = .indirectDrag(button: button, lastMapped: prevMapped)
             }
-        case .singleDown(let startPt, let lastPt, let startTime, let armDrag):
-            let dist = hypot(loc.x - startPt.x, loc.y - startPt.y); let threshold: CGFloat = pointerMode == .trackpad ? 6 : 10
+        case .singleDown(let startPt, let lastPt, let startTime, let armDrag, let longPressArmed):
+            let dist = hypot(loc.x - startPt.x, loc.y - startPt.y)
+            let threshold: CGFloat = longPressArmed
+                ? DesktopSingleFingerGesture.longPressMoveThreshold(pointerMode: pointerMode)
+                : (pointerMode == .trackpad ? 6 : 10)
             if dist >= threshold {
                 cancelLongPressTimer()
                 if pointerMode == .directTouch {
-                    switch DesktopSingleFingerGesture.classifyDirectMove(isZoomed: viewportState.isZoomed, readOnly: readOnly, longPressDragActive: false, armDrag: armDrag) {
-                    case .viewportPan: let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc)
+                    switch DesktopSingleFingerGesture.classifyDirectMove(isZoomed: viewportState.isZoomed, readOnly: readOnly, longPressDragActive: longPressArmed, armDrag: armDrag) {
+                    case .viewportPan:
+                        onLoupeChange?(nil)
+                        let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y)
+                        updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
+                        state = .viewportPan(lastPt: loc)
                     case .mouseDrag:
                         if let startMapped = mappedPoint(screenPoint: startPt, clamp: false) {
-                            if armDrag { platformTriggerDesktopHaptic(.dragStart) }
+                            let showLoupe = armDrag || longPressArmed
+                            if armDrag && !longPressArmed { platformTriggerDesktopHaptic(.dragStart) }
                             moveCoalescer.reset()
-                            emitPointer("down", startMapped, button: "left", clickCount: 1); state = .directDrag(lastMapped: startMapped, showLoupe: armDrag); if let curMapped = mappedPoint(screenPoint: loc, clamp: true) { emitMoveThrottled(curMapped, now: now, buttons: DesktopPointerButtonMask.left); if armDrag { onLoupeChange?(DesktopPrecisionLoupeState(screenPoint: loc, normalizedX: curMapped.nx, normalizedY: curMapped.ny, logicalX: curMapped.x, logicalY: curMapped.y)) }; state = .directDrag(lastMapped: curMapped, showLoupe: armDrag) }
-                        } else { state = .waitingAllUp }
-                    case .ignore: state = .waitingAllUp
+                            emitPointer("down", startMapped, button: "left", clickCount: 1); state = .directDrag(lastMapped: startMapped, showLoupe: showLoupe); if let curMapped = mappedPoint(screenPoint: loc, clamp: true) { emitMoveThrottled(curMapped, now: now, buttons: DesktopPointerButtonMask.left); if showLoupe { onLoupeChange?(DesktopPrecisionLoupeState(screenPoint: loc, normalizedX: curMapped.nx, normalizedY: curMapped.ny, logicalX: curMapped.x, logicalY: curMapped.y)) }; state = .directDrag(lastMapped: curMapped, showLoupe: showLoupe) }
+                        } else { onLoupeChange?(nil); state = .waitingAllUp }
+                    case .ignore:
+                        onLoupeChange?(nil)
+                        state = .waitingAllUp
                     }
                 } else {
                     if readOnly {
                         if viewportState.isZoomed { let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc) } else { state = .waitingAllUp }; return
                     }
-                    if armDrag, let curPt = mappedCursorPoint() {
-                        platformTriggerDesktopHaptic(.dragStart); var c = cursorState; c.dragging = true; updateCursor(c); moveCoalescer.reset(); emitPointer("down", curPt, button: "left", clickCount: 1); lastTrackpadMoveAt = startTime; state = .trackpadDrag(lastPt: loc); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: true)
+                    if (armDrag || longPressArmed), let curPt = mappedCursorPoint() {
+                        if !longPressArmed { platformTriggerDesktopHaptic(.dragStart) }
+                        var c = cursorState; c.dragging = true; updateCursor(c); moveCoalescer.reset(); emitPointer("down", curPt, button: "left", clickCount: 1); lastTrackpadMoveAt = longPressArmed ? now : startTime; state = .trackpadDrag(lastPt: loc); applyTrackpadMove(from: longPressArmed ? lastPt : startPt, to: loc, size: size, now: now, isDrag: true)
                     } else { lastTrackpadMoveAt = startTime; state = .trackpadMove(lastPt: loc); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: false) }
                 }
-            } else { state = .singleDown(startPt: startPt, lastPt: loc, startTime: startTime, armDrag: armDrag) }
+            } else { state = .singleDown(startPt: startPt, lastPt: loc, startTime: startTime, armDrag: armDrag, longPressArmed: longPressArmed) }
         case .viewportPan(let lastPt): let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc)
         case .directDrag(let prevMapped, let showLoupe):
             if let curMapped = mappedPoint(screenPoint: loc, clamp: true) {
@@ -2560,8 +2580,26 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
         if remCount == 0 {
             cancelLongPressTimer()
             switch state {
-            case .singleDown(let startPt, _, _, _):
-                if readOnly { onReadOnlyTap?() } else if pointerMode == .directTouch {
+            case .singleDown(let startPt, _, _, _, let longPressArmed):
+                onLoupeChange?(nil)
+                if readOnly {
+                    if !longPressArmed { onReadOnlyTap?() }
+                } else if longPressArmed {
+                    if DesktopSingleFingerGesture.classifyLongPressRelease(readOnly: readOnly, didMove: false) == .rightClick {
+                        if pointerMode == .directTouch {
+                            if let pt = mappedPoint(screenPoint: startPt, clamp: false) {
+                                platformTriggerDesktopHaptic(.rightClick)
+                                emitPointer("right_click", pt, button: "right", clickCount: 1)
+                                onTapFeedback?(startPt, true)
+                                var c = cursorState; c.sync(nx: pt.nx, ny: pt.ny); updateCursor(c)
+                            }
+                        } else if let pt = mappedCursorPoint() {
+                            platformTriggerDesktopHaptic(.rightClick)
+                            emitPointer("right_click", pt, button: "right", clickCount: 1)
+                            onTapFeedback?(startPt, true)
+                        }
+                    }
+                } else if pointerMode == .directTouch {
                     let contentPt = viewportState.viewportToContent(startPt, boxSize: size); let clicks = doubleTapTracker.recordTap(at: contentPt, now: now); lastDirectTapAt = now; lastDirectTapPoint = startPt; if let pt = mappedPoint(screenPoint: startPt, clamp: false) { platformTriggerDesktopHaptic(.tap); emitPointer(DesktopDoubleTapTracker.clickKind(for: clicks), pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false); var c = cursorState; c.sync(nx: pt.nx, ny: pt.ny); updateCursor(c) }
                 } else {
                     if let pt = mappedCursorPoint() { let cursorKeyPt = CGPoint(x: cursorState.nx * 1000, y: cursorState.ny * 1000); let clicks = doubleTapTracker.recordTap(at: cursorKeyPt, now: now); lastTrackpadTapAt = now; platformTriggerDesktopHaptic(.tap); emitPointer(DesktopDoubleTapTracker.clickKind(for: clicks), pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false) }

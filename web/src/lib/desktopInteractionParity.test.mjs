@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import {
+  classifySingleFingerDirectMove,
+  classifyTouchLongPressRelease,
   classifyWheelAction,
   mapPointerButton,
   normalizeWheelDelta,
@@ -89,6 +91,14 @@ test('useDesktopInput blur clears wheel accumulator & preserves pointer-offset g
   assert.ok(src.includes('wheelAccRef.current = { dx: 0, dy: 0 }'), 'releaseAllInputs must clear wheelAccRef');
   assert.ok(src.includes('cachedCanvasRectRef.current = null'), 'must invalidate DOMRect cache');
   assert.ok(src.includes('composingRef.current = false'), 'must reset IME composingRef on blur');
+  assert.ok(src.includes('startPos.longPressArmed'), 'touch long-press must arm both stationary right-click and zoomed drag');
+});
+
+test('touch long-press unifies stationary right-click and zoomed drag across platforms', () => {
+  assert.equal(classifyTouchLongPressRelease(false, false), 'right_click');
+  assert.equal(classifyTouchLongPressRelease(false, true), 'end_drag');
+  assert.equal(classifyTouchLongPressRelease(true, false), 'ignore');
+  assert.equal(classifySingleFingerDirectMove(true, false, true), 'mouse_drag');
 });
 
 test('speed benchmark: shortcut translation stays under 15ms for 100k events', () => {

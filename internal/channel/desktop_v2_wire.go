@@ -140,6 +140,7 @@ func v2InputEventToUnified(ev V2InputEvent, m V2DisplayMetrics) desktop.UnifiedI
 		PointerType: ev.PointerType,
 		Key:         ev.Key,
 		Code:        ev.Code,
+		Repeat:      ev.Repeat,
 		Shift:       ev.Shift,
 		Ctrl:        ev.Ctrl,
 		Alt:         ev.Alt,

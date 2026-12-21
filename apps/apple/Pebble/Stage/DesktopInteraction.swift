@@ -192,8 +192,16 @@ enum DesktopTwoFingerGesture {
     static let pinchThreshold: CGFloat = 14; static let scrollThreshold: CGFloat = 10; static let rightClickMaxDuration: TimeInterval = 0.40; static let wheelScaleFactor: Double = 1.8; static let maxWheelDelta: Double = 120; static func classify(distChange: CGFloat, panTotal: CGFloat, pinchThreshold: CGFloat = Self.pinchThreshold, scrollThreshold: CGFloat = Self.scrollThreshold) -> DesktopTwoFingerGestureKind { if distChange >= pinchThreshold && distChange > panTotal * 0.75 { return .pinch }; if panTotal >= scrollThreshold { return .scroll }; return .pending }; static func isRightClickTap(duration: TimeInterval) -> Bool { duration >= 0 && duration <= rightClickMaxDuration }; static func wheelDelta(panDx: CGFloat, panDy: CGFloat, scaleFactor: Double = Self.wheelScaleFactor, maxAbs: Double = Self.maxWheelDelta) -> (dx: Double, dy: Double) { let dx = min(max(-Double(panDx) * scaleFactor, -maxAbs), maxAbs); let dy = min(max(-Double(panDy) * scaleFactor, -maxAbs), maxAbs); return (dx, dy) }
 }
 enum DesktopSingleFingerMoveAction: Equatable, Sendable { case viewportPan; case mouseDrag; case ignore }
+enum DesktopTouchLongPressReleaseAction: Equatable, Sendable { case rightClick; case endDrag; case ignore }
 enum DesktopSingleFingerGesture {
     static let longPressDragDelay: TimeInterval = 0.40
+    static func longPressMoveThreshold(pointerMode: DesktopPointerMode) -> CGFloat {
+        pointerMode == .trackpad ? 4.0 : 6.0
+    }
+    static func classifyLongPressRelease(readOnly: Bool, didMove: Bool) -> DesktopTouchLongPressReleaseAction {
+        if readOnly { return .ignore }
+        return didMove ? .endDrag : .rightClick
+    }
     static func classifyDirectMove(isZoomed: Bool, readOnly: Bool, longPressDragActive: Bool, armDrag: Bool = false) -> DesktopSingleFingerMoveAction {
         if longPressDragActive || armDrag { return readOnly ? .ignore : .mouseDrag }
         if isZoomed { return .viewportPan }

@@ -246,18 +246,20 @@ public enum DesktopFastControlEncoder: Sendable {
         x: Double,
         y: Double,
         buttons: Int? = nil,
+        buttonsSet: Bool = false,
         seq: UInt64? = nil
     ) -> String {
-        encodeMouseMove(xKey: "\"x\":", yKey: ",\"y\":", x: x, y: y, buttons: buttons, seq: seq)
+        encodeMouseMove(xKey: "\"x\":", yKey: ",\"y\":", x: x, y: y, buttons: buttons, buttonsSet: buttonsSet, seq: seq)
     }
 
     public static func mouseMove(
         nx: Double,
         ny: Double,
         buttons: Int? = nil,
+        buttonsSet: Bool = false,
         seq: UInt64? = nil
     ) -> String {
-        encodeMouseMove(xKey: "\"nx\":", yKey: ",\"ny\":", x: nx, y: ny, buttons: buttons, seq: seq)
+        encodeMouseMove(xKey: "\"nx\":", yKey: ",\"ny\":", x: nx, y: ny, buttons: buttons, buttonsSet: buttonsSet, seq: seq)
     }
 
     private static func encodeMouseMove(
@@ -266,9 +268,10 @@ public enum DesktopFastControlEncoder: Sendable {
         x: Double,
         y: Double,
         buttons: Int?,
+        buttonsSet: Bool,
         seq: UInt64?
     ) -> String {
-        String(unsafeUninitializedCapacity: 168) { buf in
+        String(unsafeUninitializedCapacity: 192) { buf in
             guard let base = buf.baseAddress else { return 0 }
             var pos = 0
             writeLiteral("{\"type\":\"mouse_move\",", to: base, pos: &pos)
@@ -279,6 +282,9 @@ public enum DesktopFastControlEncoder: Sendable {
             if let buttons {
                 writeLiteral(",\"buttons\":", to: base, pos: &pos)
                 writeInt(buttons, to: base, pos: &pos)
+            }
+            if buttonsSet {
+                writeLiteral(",\"buttonsSet\":true", to: base, pos: &pos)
             }
             if let seq {
                 writeLiteral(",\"seq\":", to: base, pos: &pos)

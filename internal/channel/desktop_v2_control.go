@@ -2,8 +2,6 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
-	"github.com/jarvisluk/pebble-kit/mesh"
-	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
@@ -11,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"github.com/coder/websocket"
+	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/mesh"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -31,28 +31,28 @@ const v2ControlReadLimit, v2MaxClipboardBytes, v2MaxClipboardImageBytes, v2MaxTy
 var v2ClipboardWatchIntervalNative, v2ClipboardWatchIntervalPoll, v2CursorPollInterval = 250 * time.Millisecond, 650 * time.Millisecond, 120 * time.Millisecond
 
 type desktopV2LocalHooks struct {
-	streamHub       *desktop.StreamHub
-	audioHub        *desktop.AudioHub
-	transferDir     string
-	sendInput       func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
-	focusedEditable func(ctx context.Context, slot string) (bool, bool)
-	displayMetrics  func(ctx context.Context, slot string) desktop.DisplayMetrics
-	permissions     func(ctx context.Context, slot string) V2PermissionsState
-	frame           func(ctx context.Context, slot string, maxDim, quality int) (*desktop.FrameResult, error)
-	clipboardGet    func(ctx context.Context, slot string) (string, error)
-	clipboardSet    func(ctx context.Context, slot, text string) error
-	clipboardGetPNG func(ctx context.Context, slot string) ([]byte, error)
-	clipboardSetPNG func(ctx context.Context, slot string, pngData []byte) error
-	cursorShape     func() (string, bool)
-	switchDisplay   func(ctx context.Context, slot, displayID string) (desktop.DisplayMetrics, error)
-	resizeDisplay   func(ctx context.Context, slot string, width, height int, scale float64) (desktop.DisplayMetrics, bool, error)
-	setCurtain      func(ctx context.Context, slot string, enabled bool) error
-	curtainActive   func(slot string) bool
-	lockScreen      func(ctx context.Context) error
-	wakeDisplay     func(ctx context.Context) error
-	releaseAll      func(ctx context.Context, slot string) error
-	refreshStream   func(slot string)
-	osPassword      func() string
+	streamHub              *desktop.StreamHub
+	audioHub               *desktop.AudioHub
+	transferDir            string
+	sendInput              func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
+	focusedEditable        func(ctx context.Context, slot string) (bool, bool)
+	displayMetrics         func(ctx context.Context, slot string) desktop.DisplayMetrics
+	permissions            func(ctx context.Context, slot string) V2PermissionsState
+	frame                  func(ctx context.Context, slot string, maxDim, quality int) (*desktop.FrameResult, error)
+	clipboardGet           func(ctx context.Context, slot string) (string, error)
+	clipboardSet           func(ctx context.Context, slot, text string) error
+	clipboardGetPNG        func(ctx context.Context, slot string) ([]byte, error)
+	clipboardSetPNG        func(ctx context.Context, slot string, pngData []byte) error
+	cursorShape            func() (string, bool)
+	switchDisplay          func(ctx context.Context, slot, displayID string) (desktop.DisplayMetrics, error)
+	resizeDisplay          func(ctx context.Context, slot string, width, height int, scale float64) (desktop.DisplayMetrics, bool, error)
+	setCurtain             func(ctx context.Context, slot string, enabled bool) error
+	curtainActive          func(slot string) bool
+	lockScreen             func(ctx context.Context) error
+	wakeDisplay            func(ctx context.Context) error
+	releaseAll             func(ctx context.Context, slot string) error
+	refreshStream          func(slot string)
+	osPassword             func() string
 	qosFactory             func(opts desktop.QoSOptions) *desktop.QoSController
 	writeTimeout           time.Duration
 	dgramStallWarnTimeout  time.Duration
@@ -537,6 +537,10 @@ func (s *HTTPServer) serveSelfControlReadOnlyV2ControlWS(ctx context.Context, co
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
 		case "clipboard_set":
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
+		default:
+			if desktopv2.IsFlatHIDMessageType(msg.Type) {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
+			}
 		}
 	}
 }
@@ -903,6 +907,22 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: protocol.ErrCodeCapabilityUnsupported, Error: strings.TrimSpace(msg.Type) + " requires desktop v2 on peer host"})
 		case "clipboard_get", "clipboard_set":
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Error: "clipboard sync requires desktop v2 on peer host"})
+		default:
+			if desktopv2.IsFlatHIDMessageType(msg.Type) {
+				if !peerState.AllowPeerControl {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+					continue
+				}
+				if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+					code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+					continue
+				}
+				ev := v2EventToUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), metrics)
+				if !dispatcher.Enqueue(msg.ID, ev) {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+				}
+			}
 		}
 	}
 }
@@ -1096,6 +1116,18 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: protocol.ErrCodeCapabilityUnsupported, Error: strings.TrimSpace(msg.Type) + " is not supported on execution nodes"})
 		case "clipboard_get", "clipboard_set":
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Error: "clipboard sync is not supported on execution nodes yet"})
+		default:
+			if desktopv2.IsFlatHIDMessageType(msg.Type) {
+				if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+					code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+					continue
+				}
+				ev := v2EventToUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), getMetrics())
+				if !dispatcher.Enqueue(msg.ID, ev) {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+				}
+			}
 		}
 	}
 }

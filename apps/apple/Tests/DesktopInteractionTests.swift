@@ -27,6 +27,18 @@ final class DesktopInteractionTests: XCTestCase {
             DesktopSingleFingerGesture.classifyDirectMove(isZoomed: true, readOnly: true, longPressDragActive: false, armDrag: false),
             .viewportPan
         )
+        XCTAssertEqual(
+            DesktopSingleFingerGesture.classifyLongPressRelease(readOnly: false, didMove: false),
+            .rightClick
+        )
+        XCTAssertEqual(
+            DesktopSingleFingerGesture.classifyLongPressRelease(readOnly: false, didMove: true),
+            .endDrag
+        )
+        XCTAssertEqual(
+            DesktopSingleFingerGesture.classifyLongPressRelease(readOnly: true, didMove: false),
+            .ignore
+        )
     }
 
     func testMultiClickSupportsTripleClickAndResets() {
@@ -643,6 +655,32 @@ final class DesktopInteractionTests: XCTestCase {
         view.isHidden = true
         view.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
         XCTAssertTrue(events.isEmpty)
+    }
+
+    @MainActor
+    func testSampleBufferCanvasRepeatedPrintableKeyDownBypassesPressAndHoldSwallow() {
+        let view = SampleBufferCanvasNSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        view.isInputActive = true
+        view.isHidden = false
+        var events: [[String: Any]] = []
+        view.onInput = { events.append($0) }
+
+        let repeatA = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 1.5,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: true,
+            keyCode: 0
+        )!
+        view.keyDown(with: repeatA)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?["kind"] as? String, "text")
+        XCTAssertEqual(events.first?["text"] as? String, "a")
     }
     #endif
 }

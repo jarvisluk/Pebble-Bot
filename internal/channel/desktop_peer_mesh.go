@@ -3,8 +3,6 @@ package channel
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
-	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"cmp"
@@ -12,6 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/coder/websocket"
+	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"math"
 	"net"
 	"net/http"
@@ -279,11 +280,12 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported clipboard action"})
 	}
 }
+
 const (
-	peerMeshDirectUpgradeCooldown = 10 * time.Second
-	peerMeshDirectUpgradeTimeout  = 400 * time.Millisecond
-	meshDgramStallWarningTimeout  = 2500 * time.Millisecond
-	meshDgramFirstFrameTimeout    = 6 * time.Second
+	peerMeshDirectUpgradeCooldown  = 10 * time.Second
+	peerMeshDirectUpgradeTimeout   = 400 * time.Millisecond
+	meshDgramStallWarningTimeout   = 2500 * time.Millisecond
+	meshDgramFirstFrameTimeout     = 6 * time.Second
 	defaultMeshHIDDatagramCooldown = 10 * time.Second
 )
 
@@ -354,6 +356,7 @@ func unifiedToV2InputEvent(ev desktop.UnifiedInput) *V2InputEvent {
 		PointerType: ev.PointerType,
 		Key:         ev.Key,
 		Code:        ev.Code,
+		Repeat:      ev.Repeat,
 		Shift:       ev.Shift,
 		Ctrl:        ev.Ctrl,
 		Alt:         ev.Alt,
@@ -563,11 +566,16 @@ func (r *meshHIDRouter) SendDatagramEvent(ctx context.Context, clientID string, 
 	r.mu.Unlock()
 
 	// On Tier 2 (datagram-only), piggyback tracked Buttons bitmask on every move so receiver
-	// can self-heal lost down/up packets. Never set ButtonsSet on Tier 1 hover moves so an
-	// out-of-order pre-down hover datagram cannot clobber a reliable down sent on peerCtrlConn.
-	if tier == meshHIDTier2DatagramOnly && isMeshHIDMoveKind(kind) && !ev.ButtonsSet && ev.Buttons == 0 {
-		ev.Buttons = heldMask
-		ev.ButtonsSet = true
+	// can self-heal lost down/up packets. Never allow ButtonsSet on Tier 1/3 non-dragging hover
+	// datagrams (even if the client sent buttons=0, buttonsSet=true) so an out-of-order pre-down
+	// hover datagram cannot clobber a reliable mouse_down sent on peerCtrlConn during long-press.
+	if tier == meshHIDTier2DatagramOnly && isMeshHIDMoveKind(kind) {
+		if !ev.ButtonsSet && ev.Buttons == 0 {
+			ev.Buttons = heldMask
+			ev.ButtonsSet = true
+		}
+	} else if isMeshHIDMoveKind(kind) && heldMask == 0 && ev.Buttons == 0 {
+		ev.ButtonsSet = false
 	}
 
 	var stackBuf [MeshHIDBinaryMaxFrameLen]byte
@@ -1474,6 +1482,25 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: resp.OK, Code: resp.Code, Error: resp.Error})
 		default:
+			if desktopv2.IsFlatHIDMessageType(msg.Type) {
+				if !peerState.AllowPeerControl {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+					continue
+				}
+				if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+					code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+					continue
+				}
+				ev := v2EventToUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), metrics)
+				handledByPeer, enqueued := hidRouter.RouteInput(data, ev, dispatcher.ClearPendingMove, func(u desktop.UnifiedInput) bool {
+					return dispatcher.Enqueue(msg.ID, u)
+				})
+				if !handledByPeer && !enqueued {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+				}
+				continue
+			}
 			if hidRouter.PeerCtrlAvailable() {
 				_ = forwardToPeerCtrl(data)
 			}

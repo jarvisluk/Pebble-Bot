@@ -525,13 +525,21 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         switch type {
         case "mouse_move":
             let buttons = obj["buttons"] as? Int
-            let expectedCount = 3 + seqBonus + (buttons == nil ? 0 : 1)
+            let hasButtonsSetKey = obj["buttonsSet"] != nil
+            let buttonsSetFlag: Bool
+            if hasButtonsSetKey {
+                guard let b = obj["buttonsSet"] as? Bool, b else { return nil }
+                buttonsSetFlag = true
+            } else {
+                buttonsSetFlag = false
+            }
+            let expectedCount = 3 + seqBonus + (buttons == nil ? 0 : 1) + (hasButtonsSetKey ? 1 : 0)
             guard obj.count == expectedCount else { return nil }
             if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
-                return DesktopFastControlEncoder.mouseMove(nx: nx, ny: ny, buttons: buttons, seq: seq)
+                return DesktopFastControlEncoder.mouseMove(nx: nx, ny: ny, buttons: buttons, buttonsSet: buttonsSetFlag, seq: seq)
             }
             guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
-            return DesktopFastControlEncoder.mouseMove(x: x, y: y, buttons: buttons, seq: seq)
+            return DesktopFastControlEncoder.mouseMove(x: x, y: y, buttons: buttons, buttonsSet: buttonsSetFlag, seq: seq)
         case "mouse_down":
             guard obj.count == 4 + seqBonus,
                   let button = obj["button"] as? String else { return nil }

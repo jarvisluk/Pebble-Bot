@@ -4,12 +4,14 @@ import type { DesktopFrame, DesktopHostStatus, DesktopWindow } from '../../types
 import { api, APIError } from '../../lib/api';
 import type { DesktopDisplayMetrics, DesktopMouseButton, DesktopV2InputEvent } from './desktopV2Protocol';
 import {
+  LONG_PRESS_DRAG_DELAY_MS,
   LONG_PRESS_RIGHT_CLICK_DELAY_MS,
   WHEEL_FLUSH_INTERVAL_MS,
   applyViewportPan,
   applyViewportZoom,
   buildRemoteQuickShortcut,
   classifySingleFingerDirectMove,
+  classifyTouchLongPressRelease,
   classifyTwoFingerGesture,
   classifyWheelAction,
   computeEdgePanDelta,
@@ -146,7 +148,14 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     lastSentAt: 0,
   });
   const longPressTimerRef = useRef<number | null>(null);
-  const touchStartPosRef = useRef<{ x: number; y: number; lastX: number; lastY: number; isTapDragCandidate: boolean } | null>(null);
+  const touchStartPosRef = useRef<{
+    x: number;
+    y: number;
+    lastX: number;
+    lastY: number;
+    isTapDragCandidate: boolean;
+    longPressArmed: boolean;
+  } | null>(null);
   const lastTouchTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
 
   const lastCoordsRef = useRef<MappedDesktopPoint | null>(null);
@@ -1091,24 +1100,19 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           lastX: e.clientX,
           lastY: e.clientY,
           isTapDragCandidate,
+          longPressArmed: false,
         };
-        const startX = e.clientX;
-        const startY = e.clientY;
         clearLongPressTimer();
         if (!readOnlyRef.current && !isTapDragCandidate) {
           longPressTimerRef.current = window.setTimeout(() => {
             longPressTimerRef.current = null;
             if (touchPointsRef.current.size !== 1 || touchModeRef.current !== 'single_pending') return;
-            const p = mapClientPoint(startX, startY, false);
-            if (!p) return;
-            touchModeRef.current = 'waiting_all_up';
-            lastTouchTapRef.current = null;
-            lastCoordsRef.current = p;
+            if (!touchStartPosRef.current) return;
+            touchStartPosRef.current.longPressArmed = true;
             try {
               navigator.vibrate?.(15);
             } catch {}
-            sendInput({ kind: 'right_click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: 'right', clickCount: 1 });
-          }, LONG_PRESS_RIGHT_CLICK_DELAY_MS);
+          }, LONG_PRESS_DRAG_DELAY_MS || LONG_PRESS_RIGHT_CLICK_DELAY_MS);
         }
         return;
       }
@@ -1248,12 +1252,13 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         startPos.lastX = e.clientX;
         startPos.lastY = e.clientY;
         if (touchModeRef.current === 'single_pending') {
-          if (Math.hypot(e.clientX - startPos.x, e.clientY - startPos.y) < 10) return;
+          const moveThreshold = startPos.longPressArmed ? 6 : 10;
+          if (Math.hypot(e.clientX - startPos.x, e.clientY - startPos.y) < moveThreshold) return;
           clearLongPressTimer();
           const action = classifySingleFingerDirectMove(
             Boolean(curVp && isViewportZoomed(curVp)),
             readOnlyRef.current,
-            startPos.isTapDragCandidate
+            startPos.isTapDragCandidate || startPos.longPressArmed
           );
           if (action === 'viewport_pan' && curVp && boxW > 0 && boxH > 0) {
             touchModeRef.current = 'viewport_pan';
@@ -1470,17 +1475,32 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
               const p = mapClientPoint(startPos.x, startPos.y, false);
               if (p) {
                 lastCoordsRef.current = p;
-                lastTouchTapRef.current = { at: now, x: startPos.x, y: startPos.y };
-                const clicks = computeClickCount(startPos.x, startPos.y, 'left');
-                sendInput({
-                  kind: clicks === 2 ? 'double_click' : 'click',
-                  nx: p.nx,
-                  ny: p.ny,
-                  x: p.x,
-                  y: p.y,
-                  button: 'left',
-                  clickCount: clicks,
-                });
+                if (startPos.longPressArmed) {
+                  if (classifyTouchLongPressRelease(readOnlyRef.current, false) === 'right_click') {
+                    lastTouchTapRef.current = null;
+                    sendInput({
+                      kind: 'right_click',
+                      nx: p.nx,
+                      ny: p.ny,
+                      x: p.x,
+                      y: p.y,
+                      button: 'right',
+                      clickCount: 1,
+                    });
+                  }
+                } else {
+                  lastTouchTapRef.current = { at: now, x: startPos.x, y: startPos.y };
+                  const clicks = computeClickCount(startPos.x, startPos.y, 'left');
+                  sendInput({
+                    kind: clicks === 2 ? 'double_click' : 'click',
+                    nx: p.nx,
+                    ny: p.ny,
+                    x: p.x,
+                    y: p.y,
+                    button: 'left',
+                    clickCount: clicks,
+                  });
+                }
               }
             }
           } else if (modeNow === 'single_drag') {

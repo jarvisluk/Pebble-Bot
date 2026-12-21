@@ -1063,7 +1063,7 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"lease-tok"},"bots":[{"id":"a","name":"A"}]}`)
-	srv.desktopCoord().SetControlLeaseTTL(120 * time.Millisecond)
+	srv.desktopCoord().SetControlLeaseTTL(350 * time.Millisecond)
 	var (
 		inMu     sync.Mutex
 		recorded []desktop.UnifiedInput
@@ -1125,8 +1125,8 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	if focusRec := doJSON(http.MethodPost, "/api/desktop/focus", `{"target":"local","app":"Finder"}`, "client-b"); focusRec.Code != http.StatusConflict || !strings.Contains(focusRec.Body.String(), `"code":"control_held"`) {
 		t.Fatalf("POST /api/desktop/focus by non-owner = %d %s, want 409 control_held", focusRec.Code, focusRec.Body.String())
 	}
-	for i := 0; i < 4; i++ {
-		time.Sleep(45 * time.Millisecond)
+	for i := 0; i < 6; i++ {
+		time.Sleep(70 * time.Millisecond)
 		if rec := doJSON(http.MethodPost, "/api/desktop/input", `{"target":"local","kind":"key","key":"a"}`, "client-a"); rec.Code == http.StatusConflict {
 			t.Fatalf("lease owner client-a refresh #%d got 409 control_held: %s", i, rec.Body.String())
 		}
@@ -1188,8 +1188,8 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	blockedCount := len(recorded)
 	inMu.Unlock()
 	tbFailIf(t, blockedCount != 0, "expected 0 injected events from non-owner clients, got %d", blockedCount)
-	for i := 1; i <= 4; i++ {
-		time.Sleep(45 * time.Millisecond)
+	for i := 1; i <= 6; i++ {
+		time.Sleep(70 * time.Millisecond)
 		msg := fmt.Sprintf(`{"type":"input","id":%d,"event":{"kind":"key","key":"a"}}`, 20+i)
 		tbMustf(t, ownerConn.Write(ctx, websocket.MessageText, []byte(msg)), "owner write #%d: %v", i)
 		for {

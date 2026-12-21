@@ -2,10 +2,10 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"math"
 	"sync"
 	"testing"
@@ -206,8 +206,10 @@ func TestMeshHIDRouterTier1Hybrid(t *testing.T) {
 		return handledByPeer
 	}
 
-	// 1. Hover move -> Binary HID datagram (NOT peerCtrlConn), and ButtonsSet must stay false.
-	if sendThrough(`{"type":"input","id":1}`, desktop.UnifiedInput{Kind: "move", X: f64Ptr(10), Y: f64Ptr(20)}) {
+	// 1. Hover move -> Binary HID datagram (NOT peerCtrlConn), and ButtonsSet must stay false
+	// EVEN WHEN the client sent Buttons=0, ButtonsSet=true (real Apple/Web client behavior),
+	// so an out-of-order pre-down hover datagram can NEVER clobber a reliable mouse_down during long-press!
+	if sendThrough(`{"type":"input","id":1}`, desktop.UnifiedInput{Kind: "move", X: f64Ptr(10), Y: f64Ptr(20), Buttons: 0, ButtonsSet: true}) {
 		t.Fatalf("hover move should route to datagram, not peerCtrlConn")
 	}
 	if len(dgramPayloads) != 1 || !IsMeshHIDBinaryFrame(dgramPayloads[0]) {
@@ -215,7 +217,7 @@ func TestMeshHIDRouterTier1Hybrid(t *testing.T) {
 	}
 	_, decHover, ok := DecodeMeshHIDBinary(dgramPayloads[0])
 	if !ok || decHover.ButtonsSet || decHover.Buttons != 0 {
-		t.Fatalf("Tier 1 hover move must not set ButtonsSet: %+v", decHover)
+		t.Fatalf("Tier 1 hover move must strip ButtonsSet even when client set ButtonsSet=true: %+v", decHover)
 	}
 
 	// 2. Discrete down -> reliable peerCtrlConn, clears pending hover move.
