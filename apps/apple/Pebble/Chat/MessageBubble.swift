@@ -119,6 +119,14 @@ struct MessageBubble: View {
                 }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing)
             }
         case "assistant":
+            let (assistantImages, assistantFiles) = partitionMessageMedia(msg.media)
+            let hasImages = !assistantImages.isEmpty
+            let isRoutine = msg.from?.hasPrefix("routine:") ?? false
+            let hasBody = !fastTrimWhitespace(msg.body).isEmpty
+            let hasTaskFooter: Bool = {
+                guard let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) else { return false }
+                return true
+            }()
             let clock = formatClockTime(msg.createdAt)
             let showUsageMetrics = hub.resolvedUIMode.chatFlag("usageMetrics")
             let showContextCache = hub.resolvedUIMode.chatFlag("contextCache")
@@ -129,34 +137,49 @@ struct MessageBubble: View {
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
             let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
+            let showBubble = isRoutine || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && !meta.isEmpty) || hasTaskFooter
             VStack(alignment: .leading, spacing: 6) {
-                ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let from = msg.from, from.hasPrefix("routine:") { Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent) }
-                        if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: false, onJump: onJumpToMessage) }
-                        if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
-                        mediaGrid
-                        if !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
-                        if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
-                            let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let liveTask = hub.task(for: tid, botId: targetBotId); let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed"); let vis = taskStatusVisual(statusRaw, palette: p); let label = (ref.title ?? "").isEmpty ? (liveTask?.displayTitle ?? tid) : ref.title!
-                            Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
-                            Button {
-                                if let liveTask { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(targetBotId):\(tid)", size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
-                                    Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                                    Text(taskStatusText(statusRaw, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                    Spacer(minLength: 4)
-                                    HStack(spacing: 2) {
-                                        Text(hub.t("stageOpenAction"))
-                                        Image(systemName: "chevron.right")
-                                    }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
-                                }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).hubCompactPillHitTarget()
-                            }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
-                        }
-                    }.environment(\.messageActionCallbacks, actions)
-                }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.assistant")
+                if showBubble {
+                    ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let from = msg.from, from.hasPrefix("routine:") { Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent) }
+                            if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: false, onJump: onJumpToMessage) }
+                            if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
+                            if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
+                            if !hasImages && !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
+                            if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
+                                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let liveTask = hub.task(for: tid, botId: targetBotId); let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed"); let vis = taskStatusVisual(statusRaw, palette: p); let label = (ref.title ?? "").isEmpty ? (liveTask?.displayTitle ?? tid) : ref.title!
+                                Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
+                                Button {
+                                    if let liveTask { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(targetBotId):\(tid)", size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
+                                        Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
+                                        Text(taskStatusText(statusRaw, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        Spacer(minLength: 4)
+                                        HStack(spacing: 2) {
+                                            Text(hub.t("stageOpenAction"))
+                                            Image(systemName: "chevron.right")
+                                        }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
+                                    }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).hubCompactPillHitTarget()
+                                }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
+                            }
+                        }.environment(\.messageActionCallbacks, actions)
+                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.assistant")
+                }
+                if hasImages {
+                    ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+                        MessageMediaGrid(media: assistantImages, standalone: true, onPreviewMedia: onPreviewMedia)
+                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)
+                    if !meta.isEmpty {
+                        Text(meta.joined(separator: " · "))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .padding(.leading, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
                 if let nextSteps = msg.nextSteps {
                     let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
                     ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
@@ -173,11 +196,22 @@ struct MessageBubble: View {
             }
         case "bot_out", "bot_in":
             let isOut = msg.role == "bot_out"; let rawPeer = (isOut ? msg.to : msg.from) ?? ""; let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer; let senderId = (isOut && !botId.isEmpty) ? botId : peerId; let senderIdx = hub.botIndex(for: senderId) ?? 0; let senderObj = hub.bot(for: senderId); let senderCollab = p.botCollab(senderId, senderIdx, custom: senderObj?.color)
-            ChatBubbleSurface(alignment: isOut ? .trailing : .leading, inSidebar: inSidebar, fill: bubbleColor ?? senderCollab.bg, cornerRadius: radius, hPad: hPad, vPad: vPad) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if showCollabHeader { let peerDisplay = hub.bot(for: peerId)?.displayName ?? peerId; Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(senderCollab.ink) }
-                    if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
-                    mediaGrid
+            let (peerImages, peerFiles) = partitionMessageMedia(msg.media)
+            let showPeerBubble = showCollabHeader || !fastTrimWhitespace(msg.body).isEmpty || !peerFiles.isEmpty
+            VStack(alignment: isOut ? .trailing : .leading, spacing: 6) {
+                if showPeerBubble {
+                    ChatBubbleSurface(alignment: isOut ? .trailing : .leading, inSidebar: inSidebar, fill: bubbleColor ?? senderCollab.bg, cornerRadius: radius, hPad: hPad, vPad: vPad) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if showCollabHeader { let peerDisplay = hub.bot(for: peerId)?.displayName ?? peerId; Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(senderCollab.ink) }
+                            if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
+                            if !peerFiles.isEmpty { MessageMediaGrid(media: peerFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
+                        }
+                    }
+                }
+                if !peerImages.isEmpty {
+                    ChatBubbleRowLayout(alignment: isOut ? .trailing : .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: isOut), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+                        MessageMediaGrid(media: peerImages, standalone: true, onPreviewMedia: onPreviewMedia)
+                    }
                 }
             }
         case "stage":
@@ -215,7 +249,6 @@ struct MessageBubble: View {
             } else { Text(msg.body).font(AppFont.font(.caption)).foregroundStyle(p.mute).multilineTextAlignment(.center).textSelection(.enabled).frame(maxWidth: .infinity) }
         }
     }
-    @ViewBuilder private var mediaGrid: some View { MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia) }
 }
 struct AgentReplyBubble: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var botId: String = ""; var inSidebar: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; private var expanded: Bool { hub.expandedAgentReplyIds.contains(msg.id) }
@@ -500,19 +533,44 @@ struct UserMessageInlineText: View {
         })
     }
 }
+func partitionMessageMedia(_ media: [MessageMedia]?) -> (images: [MessageMedia], files: [MessageMedia]) {
+    guard let all = media, !all.isEmpty else { return ([], []) }
+    var imgs: [MessageMedia] = []; var files: [MessageMedia] = []
+    imgs.reserveCapacity(all.count)
+    for m in all { if m.isImage { imgs.append(m) } else { files.append(m) } }
+    return (imgs, files)
+}
 struct MessageMediaGrid: View {
     @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
     var media: [MessageMedia]?
-    var hideImages: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
+    var hideImages: Bool = false; var standalone: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
     var body: some View {
         let all = media ?? []; let imageItems = hideImages ? [] : all.filter(\.isImage); let fileItems = all.filter { !$0.isImage }
         if !imageItems.isEmpty {
-            let cols = imageItems.count == 1
-                ? [GridItem(.flexible())]
-                : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-            LazyVGrid(columns: cols, spacing: 8) {
-                ForEach(imageItems) { img in
-                    Button { onPreviewMedia?(img) } label: { AuthMediaImage(path: img.thumbURL(480)).frame(maxWidth: imageItems.count == 1 ? 280 : .infinity, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) }.buttonStyle(PressStyle()).accessibilityLabel(img.name ?? hub.t("imageAltFallback"))
+            if standalone && imageItems.count == 1, let img = imageItems.first {
+                let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                Button { onPreviewMedia?(img) } label: {
+                    AuthMediaImage(path: img.thumbURL(640), placeholderHeight: 160, contentMode: .fit)
+                        .frame(maxWidth: 480, maxHeight: 360)
+                        .clipShape(shape)
+                        .overlay(shape.strokeBorder(p.s2, lineWidth: 1))
+                }.buttonStyle(PressStyle()).accessibilityLabel(img.name ?? hub.t("imageAltFallback"))
+            } else {
+                let cols = imageItems.count == 1
+                    ? [GridItem(.flexible())]
+                    : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                LazyVGrid(columns: cols, spacing: 8) {
+                    ForEach(imageItems) { img in
+                        Button { onPreviewMedia?(img) } label: {
+                            AuthMediaImage(path: img.thumbURL(480), placeholderHeight: standalone ? 140 : 120)
+                                .frame(maxWidth: imageItems.count == 1 ? 280 : .infinity, minHeight: standalone ? 110 : nil, maxHeight: standalone ? 200 : 240)
+                                .clipped()
+                                .clipShape(shape)
+                                .overlay { if standalone { shape.strokeBorder(p.s2, lineWidth: 1) } }
+                        }.buttonStyle(PressStyle()).accessibilityLabel(img.name ?? hub.t("imageAltFallback"))
+                    }
                 }
             }
         }
@@ -571,13 +629,19 @@ struct FileAttachmentRow: View {
     }
 }
 struct AuthMediaImage: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var path: String; var placeholderHeight: CGFloat = 120
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var path: String; var placeholderHeight: CGFloat = 120; var contentMode: ContentMode = .fill
     @State private var image: PlatformImage?
     private var cacheKey: String { "\(hub.baseURL)|\(path)" }
     var body: some View {
         let resolvedImage = image ?? AuthMediaImageCache.image(forKey: cacheKey)
         Group {
-            if let resolvedImage { Image(platform: resolvedImage).resizable().scaledToFill() } else {
+            if let resolvedImage {
+                if contentMode == .fit {
+                    Image(platform: resolvedImage).resizable().scaledToFit()
+                } else {
+                    Image(platform: resolvedImage).resizable().scaledToFill()
+                }
+            } else {
                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.s1).frame(height: placeholderHeight)
                     .overlay { ProgressView() }
             }

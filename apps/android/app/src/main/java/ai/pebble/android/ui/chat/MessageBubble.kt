@@ -58,10 +58,22 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
         }
         "assistant" -> {
+            val allMedia = msg.media.orEmpty()
+            val (assistantImages, assistantFiles) = remember(allMedia) { partitionMessageMedia(allMedia) }
+            val hasImages = assistantImages.isNotEmpty()
+            val isRoutine = msg.from.orEmpty().startsWith("routine:")
+            val taskStage = msg.stage?.takeIf {
+                it.resolvedKind == ai.pebble.android.data.StageKind.TASK &&
+                    !it.taskId.isNullOrBlank() &&
+                    it.taskId !in suppressedTaskFooterIds
+            }
             val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
             val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
             val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
-            Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val metaText = remember(meta) { if (meta.isEmpty()) "" else meta.joinToString(" · ") }
+            val showBubble = isRoutine || msg.replyTo != null || msg.body.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && metaText.isNotEmpty()) || taskStage != null
+            Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (showBubble) {
             ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth) {
                 Box {
                     Surface(
@@ -80,12 +92,8 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             val from = msg.from.orEmpty(); if (from.startsWith("routine:")) { Text(text = store.t("routineReceiptFrom", mapOf("name" to from.removePrefix("routine:"))), color = p.accent, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }
                             msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = false, onJump = onJumpToMessage) }
                             if (msg.body.isNotEmpty()) { androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownMessageContext provides MarkdownMessageContext(role = msg.role, originHost = msg.originHost)) { MarkdownText(text = msg.body, selectable = !hasActionMenu) } }
-                            MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia); val metaText = remember(meta) { if (meta.isEmpty()) "" else meta.joinToString(" · ") }; if (metaText.isNotEmpty()) { Text(text = metaText, color = p.mute, fontSize = PebbleFont.secondary) }
-                            val taskStage = msg.stage?.takeIf {
-                                it.resolvedKind == ai.pebble.android.data.StageKind.TASK &&
-                                    !it.taskId.isNullOrBlank() &&
-                                    it.taskId !in suppressedTaskFooterIds
-                            }
+                            if (assistantFiles.isNotEmpty()) { MediaGrid(store = store, media = assistantFiles, hideImages = true, onPreviewMedia = onPreviewMedia) }
+                            if (!hasImages && metaText.isNotEmpty()) { Text(text = metaText, color = p.mute, fontSize = PebbleFont.secondary) }
                             if (taskStage != null) {
                                 val tid = taskStage.taskId.orEmpty(); val targetBotId = msg.botId.orEmpty().ifEmpty { botId }; val targetTasks = store.tasks[targetBotId]; val liveTask = remember(targetTasks, tid) { targetTasks?.firstOrNull { it.id == tid } }; val statusRaw = liveTask?.status ?: taskStage.subtitle.orEmpty().ifEmpty { "completed" }; val (fg, bg) = taskStatusColors(statusRaw, p); val label = taskStage.title.orEmpty().ifEmpty { liveTask?.displayTitle ?: tid }; androidx.compose.material3.HorizontalDivider(color = p.s2, thickness = 0.5.dp)
                                 Row(
@@ -109,6 +117,15 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             onSelectText = onSelectText?.let { cb -> { cb(msg) } },
                         )
                     }
+                }
+            }
+            }
+            if (hasImages) {
+                ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false) {
+                    MediaGrid(store = store, media = assistantImages, onPreviewMedia = onPreviewMedia, standalone = true)
+                }
+                if (metaText.isNotEmpty()) {
+                    Text(text = metaText, color = p.mute, fontSize = PebbleFont.secondary, modifier = Modifier.padding(start = 4.dp))
                 }
             }
             val nextSteps = msg.nextSteps
@@ -136,7 +153,19 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
         "agent_reply" -> { if (store.resolvedUIMode.chatFlag("tools")) { AgentReplyBubble(store = store, msg = msg, botId = botId, inSidebar = inSidebar, compact = compact, onPreviewMedia = onPreviewMedia, modifier = modifier.testTag("chat.message.agent_reply")) } }
         "bot_out", "bot_in" -> {
             val isOut = msg.role == "bot_out"; val rawPeer = (if (isOut) msg.to else msg.from).orEmpty().removePrefix("bot:"); val senderId = if (isOut) botId.ifEmpty { rawPeer } else rawPeer; val senderIdx = store.botIndexOf(senderId).coerceAtLeast(0); val senderBot = store.bots.getOrNull(senderIdx); val senderPal = p.bot(senderId, senderIdx, senderBot?.color)
-            ChatBubbleRow(alignEnd = isOut, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = bubbleColor ?: senderPal.collabBg, shape = bubbleShape) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), verticalArrangement = Arrangement.spacedBy(6.dp)) { if (showCollabHeader) { val peerDisplay = store.botById(rawPeer)?.displayName ?: rawPeer; val label = if (isOut) { store.t("delegateTo", mapOf("peer" to peerDisplay)) } else { store.t("fromPeer", mapOf("peer" to peerDisplay)) }; Text(text = label, color = senderPal.collabInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }; if (msg.body.isNotEmpty()) { androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownMessageContext provides MarkdownMessageContext(role = msg.role, originHost = msg.originHost)) { MarkdownText(text = msg.body) } }; MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia) } } }
+            val allPeerMedia = msg.media.orEmpty()
+            val (peerImages, peerFiles) = remember(allPeerMedia) { partitionMessageMedia(allPeerMedia) }
+            val showPeerBubble = showCollabHeader || msg.body.isNotBlank() || peerFiles.isNotEmpty()
+            Column(modifier = modifier.fillMaxWidth(), horizontalAlignment = if (isOut) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (showPeerBubble) {
+                    ChatBubbleRow(alignEnd = isOut, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth) { Surface(color = bubbleColor ?: senderPal.collabBg, shape = bubbleShape) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), verticalArrangement = Arrangement.spacedBy(6.dp)) { if (showCollabHeader) { val peerDisplay = store.botById(rawPeer)?.displayName ?: rawPeer; val label = if (isOut) { store.t("delegateTo", mapOf("peer" to peerDisplay)) } else { store.t("fromPeer", mapOf("peer" to peerDisplay)) }; Text(text = label, color = senderPal.collabInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }; if (msg.body.isNotEmpty()) { androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownMessageContext provides MarkdownMessageContext(role = msg.role, originHost = msg.originHost)) { MarkdownText(text = msg.body) } }; if (peerFiles.isNotEmpty()) { MediaGrid(store = store, media = peerFiles, hideImages = true, onPreviewMedia = onPreviewMedia) } } } }
+                }
+                if (peerImages.isNotEmpty()) {
+                    ChatBubbleRow(alignEnd = isOut, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false) {
+                        MediaGrid(store = store, media = peerImages, onPreviewMedia = onPreviewMedia, standalone = true)
+                    }
+                }
+            }
         }
         "stage" -> {
             val st = msg.stage
@@ -363,20 +392,43 @@ internal fun removeImageTokenFromDraft(draft: String, removedIndex: Int): String
     }
     Text(text = annotated, color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f)
 }
-@Composable internal fun MediaGrid(store: PebbleStore, media: List<MessageMedia>, onPreviewMedia: (MessageMedia) -> Unit, hideImages: Boolean = false) {
-    if (media.isEmpty()) return; val images = remember(media, hideImages) { if (hideImages) emptyList() else media.filter { it.isImage } }; val files = remember(media) { media.filterNot { it.isImage } }
+internal fun partitionMessageMedia(media: List<MessageMedia>?): Pair<List<MessageMedia>, List<MessageMedia>> {
+    if (media.isNullOrEmpty()) return emptyList<MessageMedia>() to emptyList()
+    val imgs = mutableListOf<MessageMedia>()
+    val files = mutableListOf<MessageMedia>()
+    for (m in media) { if (m.isImage) imgs.add(m) else files.add(m) }
+    return imgs to files
+}
+@Composable internal fun MediaGrid(store: PebbleStore, media: List<MessageMedia>, onPreviewMedia: (MessageMedia) -> Unit, hideImages: Boolean = false, standalone: Boolean = false) {
+    if (media.isEmpty()) return; val p = LocalPalette.current; val images = remember(media, hideImages) { if (hideImages) emptyList() else media.filter { it.isImage } }; val files = remember(media) { media.filterNot { it.isImage } }
     if (images.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            images.chunked(2).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { img -> val imgDesc = img.name?.takeIf { it.isNotBlank() } ?: store.t("imageAltFallback")
-                        AuthMediaImage(
-                            store = store,
-                            path = img.thumbUrl(480),
-                            modifier = Modifier.then(if (images.size == 1) Modifier.widthIn(max = 280.dp) else Modifier.weight(1f)).height(180.dp).clip(RoundedCornerShape(12.dp))
-                                .semantics { contentDescription = imgDesc; role = Role.Button }
-                                .clickable { onPreviewMedia(img) },
-                        )
+        if (standalone && images.size == 1) {
+            val img = images.first()
+            val imgDesc = img.name?.takeIf { it.isNotBlank() } ?: store.t("imageAltFallback")
+            val cardShape = RoundedCornerShape(14.dp)
+            AuthMediaImage(
+                store = store,
+                path = img.thumbUrl(640),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.widthIn(max = 480.dp).heightIn(max = 360.dp).clip(cardShape).border(1.dp, p.s2, cardShape)
+                    .semantics { contentDescription = imgDesc; role = Role.Button }
+                    .clickable { onPreviewMedia(img) },
+            )
+        } else {
+            val cardShape = RoundedCornerShape(12.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                images.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { img -> val imgDesc = img.name?.takeIf { it.isNotBlank() } ?: store.t("imageAltFallback")
+                            AuthMediaImage(
+                                store = store,
+                                path = img.thumbUrl(480),
+                                modifier = Modifier.then(if (images.size == 1) Modifier.widthIn(max = 280.dp) else Modifier.weight(1f)).height(if (standalone) 160.dp else 180.dp).clip(cardShape)
+                                    .then(if (standalone) Modifier.border(1.dp, p.s2, cardShape) else Modifier)
+                                    .semantics { contentDescription = imgDesc; role = Role.Button }
+                                    .clickable { onPreviewMedia(img) },
+                            )
+                        }
                     }
                 }
             }

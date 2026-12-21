@@ -90,15 +90,19 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   }
   if (m.role === 'assistant') {
     const rt = m.from && m.from.startsWith('routine:') ? (<div className="label">{t('routineReceiptFrom', { name: m.from.slice(8) })}</div>) : null; const taskStage = m.stage && m.stage.kind === 'task' && m.stage.taskId && !hasStageTask ? m.stage : null; const taskStageStatus = taskStage?.subtitle || 'completed'; const taskStageStatusKey = `taskStatus_${taskStageStatus}`; const taskStageStatusLabel = translate(lang, taskStageStatusKey) === taskStageStatusKey ? taskStageStatus : t(taskStageStatusKey);
+    const assistantImages = (m.media || []).filter(isImageMedia); const assistantFiles = (m.media || []).filter((x) => !isImageMedia(x)); const hasText = Boolean(m.text && m.text.trim()); const hasBubbleContent = Boolean(m.replyTo) || hasText || assistantFiles.length > 0 || Boolean(taskStage);
     return (
       <>
         {stampEl}
         <div className={`msg bot${freshClass}`} data-mid={m.id} data-msg-role={m.role} data-origin-host={m.originHost || undefined}>
           {rt}
-          <div className="msg-bubble-row is-bot">
-            <div className="bubble">{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onJump={onJumpToMessage} />)} {m.text ? <div dangerouslySetInnerHTML={{ __html: renderedHtml }} /> : null}<MessageAttachments media={m.media} lang={lang} onPreviewImage={onPreviewImage} />{taskStage && (<button type="button" className="msg-task-footer" onClick={() => onOpenStageRef?.(taskStage)}><span className="msg-task-footer-main"><BotAvatar id={`${activeBotId}:${taskStage.taskId}`} bots={EMPTY_BOTS} color={activeBotColor} subBot parentBotId={activeBotId} className="msg-task-footer-av" /><span className="msg-task-footer-title">{taskStage.title || taskStage.taskId}</span><span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>{taskStageStatusLabel}</span></span><span className="msg-task-footer-open">{t('stageOpenAction')} ›</span></button>)}</div>
-            {onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}
-          </div>
+          {hasBubbleContent && (
+            <div className="msg-bubble-row is-bot">
+              <div className="bubble">{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onJump={onJumpToMessage} />)} {m.text ? <div dangerouslySetInnerHTML={{ __html: renderedHtml }} /> : null}{assistantFiles.length > 0 && (<MessageAttachments media={assistantFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} />)}{taskStage && (<button type="button" className="msg-task-footer" onClick={() => onOpenStageRef?.(taskStage)}><span className="msg-task-footer-main"><BotAvatar id={`${activeBotId}:${taskStage.taskId}`} bots={EMPTY_BOTS} color={activeBotColor} subBot parentBotId={activeBotId} className="msg-task-footer-av" /><span className="msg-task-footer-title">{taskStage.title || taskStage.taskId}</span><span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>{taskStageStatusLabel}</span></span><span className="msg-task-footer-open">{t('stageOpenAction')} ›</span></button>)}</div>
+              {onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}
+            </div>
+          )}
+          {assistantImages.length > 0 && (<MessageAttachments media={assistantImages} standalone lang={lang} onPreviewImage={onPreviewImage} />)}
           {(baseFoot || ctxFoot || costFoot) && (<div className="foot">{baseFoot} {ctxFoot && (<span className="foot-ctx">{baseFoot ? ' · ' : ''} {ctxFoot}</span>)} {costFoot && (<span>{baseFoot || ctxFoot ? ' · ' : ''} {costFoot}</span>)}</div>)}
           {m.nextSteps && (<NextStepCard messageId={m.id} card={m.nextSteps} isLatestActive={Boolean(isLatestActiveAssistant)} lang={lang} onSelect={onSelectNextStep} />)}
         </div>
