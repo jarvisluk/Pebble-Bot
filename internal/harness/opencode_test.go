@@ -858,6 +858,56 @@ func TestOpenCodeSanitizesEnvAndIsolatesScopedServerConfig(t *testing.T) {
 	tbFailIf(t, strings.Contains(string(cfgJSON), "custom-mcp"), "computer_use isolated opencode.json should not expose unrelated user MCP servers:\n%s", cfgJSON)
 	tbFailIf(t, !strings.Contains(string(cfgJSON), `"PEBBLE_API_TOKEN":"pbl_s_cu_only"`) || !strings.Contains(string(cfgJSON), `"PEBBLE_MCP_ROLE":"computer_use"`), "isolated opencode.json missing scoped computer_use MCPEnv:\n%s", cfgJSON)
 }
+func TestOpenCodeCustomEnvRoutesToIsolatedServer(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+
+	for _, tc := range []struct {
+		name     string
+		external string
+	}{
+		{name: "local", external: ""},
+		{name: "external", external: "http://127.0.0.1:4096"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewOpenCodeHarnessWithDB(tc.external, filepath.Join(tmp, tc.name+".db"))
+			defer h.Close()
+
+			defaultOpts := RunOptions{Bot: config.BotConfig{ID: "b-default", Workspace: ws}}
+			tbFailNowIf(t, h.needsIsolatedServer(defaultOpts), "default main-lane turn should reuse shared opencode serve")
+
+			baselineOpts := RunOptions{
+				Bot: config.BotConfig{ID: "b-base", Workspace: ws},
+				ExtraEnv: map[string]string{
+					"PEBBLE_URL":                     "http://127.0.0.1:3789",
+					"PEBBLE_BOT_ID":                  "b-base",
+					"PEBBLE_HOP":                     "0",
+					"PEBBLE_CONFIG":                  "/tmp/bots.json",
+					"PEBBLE_API_TOKEN":               "tok-base",
+					"PEBBLE_PROJECT_TARGET":          "proj-a",
+					"PEBBLE_COORDINATOR_CAN_APPROVE": "1",
+					"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+					"AGENT_BROWSER_SESSION":          "bot-b-base",
+					"AGENT_BROWSER_PROFILE":          "/tmp/profile",
+					"DISABLE_AUTO_COMPACT":           "1",
+				},
+			}
+			tbFailNowIf(t, h.needsIsolatedServer(baselineOpts), "main-lane turn with only baseline ExtraEnv should reuse shared opencode serve")
+
+			botEnvA := RunOptions{Bot: config.BotConfig{ID: "b-custom", Workspace: ws, Env: map[string]string{"OPENAI_API_KEY": "key-a"}}}
+			botEnvB := RunOptions{Bot: config.BotConfig{ID: "b-custom", Workspace: ws, Env: map[string]string{"OPENAI_API_KEY": "key-b"}}}
+			tbFailNowIf(t, !h.needsIsolatedServer(botEnvA), "main-lane turn with Bot.Env must use isolated opencode serve")
+			tbFailNowIf(t, opencodeIsolatedPoolKey(botEnvA) == opencodeIsolatedPoolKey(botEnvB), "differing Bot.Env values must not collide in isoPool")
+
+			extraEnvA := RunOptions{Bot: config.BotConfig{ID: "b-vault", Workspace: ws}, ExtraEnv: map[string]string{"PEBBLE_URL": "http://127.0.0.1:3789", "CUSTOM_API_KEY": "val-a"}}
+			extraEnvB := RunOptions{Bot: config.BotConfig{ID: "b-vault", Workspace: ws}, ExtraEnv: map[string]string{"PEBBLE_URL": "http://127.0.0.1:3789", "CUSTOM_API_KEY": "val-b"}}
+			tbFailNowIf(t, !h.needsIsolatedServer(extraEnvA), "main-lane turn with custom ExtraEnv must use isolated opencode serve")
+			tbFailNowIf(t, opencodeIsolatedPoolKey(extraEnvA) == opencodeIsolatedPoolKey(extraEnvB), "differing custom ExtraEnv values must not collide in isoPool")
+		})
+	}
+}
 func TestOpenCodeIsolatedConfigInheritsConfigWorkspaceAndInstructions(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()

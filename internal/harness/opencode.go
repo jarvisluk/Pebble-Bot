@@ -261,8 +261,33 @@ func (h *OpenCodeHarness) opencodeEnvFor(extra map[string]string, strict bool) [
 	}
 	return filtered
 }
+func isBaselineOpenCodeExtraEnvKey(key string) bool {
+	switch key {
+	case "PEBBLE_URL", "PEBBLE_BOT_ID", "PEBBLE_HOP", "PEBBLE_CONFIG",
+		"PEBBLE_API_TOKEN", "PEBBLE_PROJECT_TARGET",
+		"PEBBLE_COORDINATOR_CAN_APPROVE",
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+		"AGENT_BROWSER_SESSION", "AGENT_BROWSER_PROFILE",
+		"DISABLE_AUTO_COMPACT":
+		return true
+	}
+	return false
+}
+func hasCustomOpenCodeEnv(opts RunOptions) bool {
+	for k := range opts.Bot.Env {
+		if strings.TrimSpace(k) != "" {
+			return true
+		}
+	}
+	for k := range opts.ExtraEnv {
+		if k = strings.TrimSpace(k); k != "" && !isBaselineOpenCodeExtraEnvKey(k) {
+			return true
+		}
+	}
+	return false
+}
 func (h *OpenCodeHarness) requiresStrictIsolation(opts RunOptions) bool {
-	if opts.isTextOnly() {
+	if opts.isTextOnly() || hasCustomOpenCodeEnv(opts) {
 		return true
 	}
 	return opts.mcpRole() != "" || strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.SystemPromptAppend) != ""
