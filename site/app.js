@@ -33,6 +33,7 @@ function applyTheme(theme) {
     btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
   }
   if (demoController) demoController.render();
+  window.dispatchEvent(new CustomEvent('pebble-theme-change', { detail: { theme } }));
 }
 
 function applyLang(lang, { persist = false } = {}) {
@@ -180,6 +181,127 @@ function initCopyButtons() {
   });
 }
 
+function initShowcaseGallery() {
+  const gallery = document.getElementById('showcase-gallery');
+  if (!gallery) return;
+
+  const tabs = Array.from(gallery.querySelectorAll('[data-showcase-tab]'));
+  const panels = Array.from(gallery.querySelectorAll('[data-showcase-panel]'));
+  const lightbox = document.getElementById('showcase-lightbox');
+  const lbImg = document.getElementById('showcase-lb-img');
+  const lbCaption = document.getElementById('showcase-lb-caption');
+  const lbPrev = document.getElementById('showcase-lb-prev');
+  const lbNext = document.getElementById('showcase-lb-next');
+  const lbClose = document.getElementById('showcase-lb-close');
+
+  let activeTab = 'combo';
+  let activeItems = [];
+  let activeIdx = 0;
+
+  function currentThemeKey() {
+    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  }
+
+  function resolveCardSrc(card) {
+    const theme = currentThemeKey();
+    return card.getAttribute(theme === 'dark' ? 'data-dark-src' : 'data-light-src') || '';
+  }
+
+  function setTab(key) {
+    activeTab = key;
+    tabs.forEach((tabEl) => {
+      const on = tabEl.getAttribute('data-showcase-tab') === key;
+      tabEl.classList.toggle('is-active', on);
+      tabEl.setAttribute('aria-selected', String(on));
+    });
+    panels.forEach((panelEl) => {
+      const on = panelEl.getAttribute('data-showcase-panel') === key;
+      panelEl.hidden = !on;
+      panelEl.classList.toggle('is-active', on);
+    });
+  }
+
+  tabs.forEach((tabEl) => {
+    tabEl.addEventListener('click', () => {
+      const key = tabEl.getAttribute('data-showcase-tab');
+      if (key) setTab(key);
+    });
+  });
+
+  function renderLightbox() {
+    if (!lightbox || !lbImg || !activeItems.length) return;
+    const card = activeItems[activeIdx];
+    const src = resolveCardSrc(card);
+    const title = card.getAttribute('data-caption') || '';
+    lbImg.src = src;
+    lbImg.alt = title;
+    if (lbCaption) {
+      lbCaption.textContent = `[${activeIdx + 1} / ${activeItems.length}] ${title}`;
+    }
+  }
+
+  function openLightbox(panelEl, idx) {
+    if (!lightbox) return;
+    activeItems = Array.from(panelEl.querySelectorAll('.showcase-card'));
+    if (!activeItems.length) return;
+    activeIdx = Math.max(0, Math.min(idx, activeItems.length - 1));
+    renderLightbox();
+    lightbox.hidden = false;
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeLightbox() {
+    if (!lightbox || lightbox.hidden) return;
+    lightbox.hidden = true;
+    document.body.style.overflow = '';
+  }
+
+  function stepLightbox(delta) {
+    if (!activeItems.length) return;
+    activeIdx = (activeIdx + delta + activeItems.length) % activeItems.length;
+    renderLightbox();
+  }
+
+  panels.forEach((panel) => {
+    const cards = Array.from(panel.querySelectorAll('.showcase-card'));
+    cards.forEach((card, idx) => {
+      card.addEventListener('click', () => openLightbox(panel, idx));
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openLightbox(panel, idx);
+        }
+      });
+    });
+  });
+
+  lbPrev?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    stepLightbox(-1);
+  });
+  lbNext?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    stepLightbox(1);
+  });
+  lbClose?.addEventListener('click', closeLightbox);
+  lightbox?.addEventListener('click', (e) => {
+    if (e.target === lightbox) closeLightbox();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (!lightbox || lightbox.hidden) return;
+    if (e.key === 'Escape') closeLightbox();
+    if (e.key === 'ArrowLeft') stepLightbox(-1);
+    if (e.key === 'ArrowRight') stepLightbox(1);
+  });
+
+  window.addEventListener('pebble-theme-change', () => {
+    if (lightbox && !lightbox.hidden) renderLightbox();
+  });
+
+  setTab(activeTab);
+}
+
 function init() {
   mountAllPebbles(document);
   initHeroPebbleParade();
@@ -207,6 +329,7 @@ function init() {
   initCopyButtons();
   initStagedScroll();
   initFeaturesCarousel();
+  initShowcaseGallery();
   initScrollReveal();
   initNavScroll();
   applyLang(currentLang);

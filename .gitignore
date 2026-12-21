@@ -51,6 +51,9 @@ __pycache__/
 
 # Generated App Store & showcase screenshot outputs
 docs/appstore/screenshots/raw/
+docs/appstore/screenshots/raw-dark/
 docs/appstore/screenshots/en-US/
 docs/appstore/screenshots/zh-Hans/
 docs/appstore/screenshots/dark/
+docs/appstore/screenshots/preview.html
+docs/appstore/screenshots/preview-standalone.html

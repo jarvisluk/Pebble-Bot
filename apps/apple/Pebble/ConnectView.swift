@@ -3,7 +3,7 @@ struct ConnectView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var startScan: Bool; var isGate = false; @State private var scanning = false; @State private var label = ""; @State private var address = ""; @State private var token = ""; @State private var err = ""; @State private var infoHint = ""; @State private var submitting = false; @State private var showFormWhileConnecting = false
     @State private var confirm: ConfirmItem?
     @State private var pairingFromScan = false; @State private var pairingTask: Task<Void, Never>? = nil; @State private var invitePending: LANJoinPending? = nil; @State private var pendingChoice: (raw: String, parsed: MeshInviteParsed, localSize: Int)? = nil
-    @State private var manualOpen = false; @State private var manualAdvOpen = false; @State private var lanBrowser = LANDiscoveryBrowser(cacheDefaultsKey: LANDiscoveryBrowser.defaultCacheDefaultsKey); @State private var lanShowAll = false; @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String, matchedLink: String, groupLinks: [String])? = nil; @State private var lanPollTask: Task<Void, Never>? = nil; private let perms = PermissionsManager.shared; private var isFreshOnboarding: Bool { isGate && hub.servers.isEmpty && hub.activeServer == nil }; private var showFreshHero: Bool { isFreshOnboarding && !manualOpen }; private var isConnectingGate: Bool { isGate && hub.activeServer != nil && hub.connState == .connecting && hub.bots.isEmpty && !showFormWhileConnecting && !submitting }
+    @State private var manualOpen = false; @State private var manualAdvOpen = false; @State private var lanBrowser = LANDiscoveryBrowser(cacheDefaultsKey: RegressionLaunchConfig.fromProcessEnvironment() == nil ? LANDiscoveryBrowser.defaultCacheDefaultsKey : nil); @State private var lanShowAll = false; @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String, matchedLink: String, groupLinks: [String])? = nil; @State private var lanPollTask: Task<Void, Never>? = nil; private let perms = PermissionsManager.shared; private var suppressLANDiscovery: Bool { hub.ephemeralPrefs || RegressionLaunchConfig.fromProcessEnvironment() != nil }; private var isFreshOnboarding: Bool { isGate && hub.servers.isEmpty && hub.activeServer == nil }; private var showFreshHero: Bool { isFreshOnboarding && !manualOpen }; private var isConnectingGate: Bool { isGate && hub.activeServer != nil && hub.connState == .connecting && hub.bots.isEmpty && !showFormWhileConnecting && !submitting }
     var body: some View {
         ZStack {
             if isConnectingGate { connectingGateContent.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).transition(.opacity) } else if showFreshHero { freshHeroContent.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity))) } else {
@@ -54,7 +54,12 @@ struct ConnectView: View {
                 prewarmQRScannerCamera()
                 if startScan { scanning = true }
             }
-            lanBrowser.start()
+            if suppressLANDiscovery {
+                lanBrowser.stop()
+                lanBrowser.peers = []
+            } else {
+                lanBrowser.start()
+            }
         }
         .onDisappear {
             cooldownQRScannerCamera()
@@ -127,7 +132,7 @@ struct ConnectView: View {
                                     Spacer(minLength: 24)
                                     freshHeroHeader
                                     Spacer(minLength: 20)
-                                    if !lanBrowser.groups.isEmpty {
+                                    if !suppressLANDiscovery && !lanBrowser.groups.isEmpty {
                                         lanNearbyHeroCard.padding(.bottom, 14)
                                     }
                                 }
@@ -197,7 +202,7 @@ struct ConnectView: View {
         return Form {
             if isGate && hub.activeServer != nil && (hub.connState == .unauthorized || hub.connState == .error) { Section(hub.connState == .unauthorized ? hub.t("tokenRequired") : hub.t("cantConnectHost")) { Text(hub.connState == .error && !hub.connError.isEmpty ? hub.connError : hub.t("onboardDesc")).foregroundStyle(p.text2); Button(hub.t("retry")) { err = ""; showFormWhileConnecting = false; Task { await hub.reconnect() } } } }
             if let pending = invitePending { Section(hub.t("lanJoinWaitTitle")) { lanPendingCard(pending, onCancel: cancelPairing).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } } else if submitting { Section { pairingStatusCard.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } }
-            if let pending = lanPending { Section(hub.t("lanJoinWaitTitle")) { lanPendingCard(pending.pending, onCancel: cancelLANJoin).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } } else if !lanBrowser.groups.isEmpty {
+            if let pending = lanPending { Section(hub.t("lanJoinWaitTitle")) { lanPendingCard(pending.pending, onCancel: cancelLANJoin).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } } else if !suppressLANDiscovery && !lanBrowser.groups.isEmpty {
                 Section(hub.t("lanDiscoverTitle")) {
                     ForEach(lanBrowser.groups) { group in
                         let peer = group.primaryPeer

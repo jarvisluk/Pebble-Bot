@@ -19,10 +19,19 @@ private struct HubAppCommands: Commands {
 @main
 struct PebbleApp: App {
     #if os(iOS)
+    private let regressionConfig: RegressionLaunchConfig?
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var hub = HubStore(); @State private var router = Router()
+    @State private var hub: HubStore; @State private var router: Router
+    init() {
+        let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg
+        let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang
+        _hub = State(initialValue: HubStore(autoConnect: reg == nil, managedMode: false, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang))
+        let r = Router()
+        if let initialRoute = reg?.initialRoute { r.pendingDeepLink = initialRoute }
+        _router = State(initialValue: r)
+    }
     var body: some Scene {
-        WindowGroup { RootView().dynamicTypeSize(...DynamicTypeSize.accessibility3).hubTrackWindowVisibility().hubApplyTheme(hub.themePref).environment(hub).environment(router) }
+        WindowGroup { RootView(regressionConfig: regressionConfig).dynamicTypeSize(...DynamicTypeSize.accessibility3).hubTrackWindowVisibility().hubApplyTheme(hub.themePref).environment(hub).environment(router) }
         .commands { HubAppCommands(hub: hub) }
     }
     #elseif os(macOS)
@@ -116,13 +125,76 @@ private struct MacWindowRootView: View {
         case .connect, .appearance: break
         default:
             var waitedMs = 0
-            while !hub.isConnected && hub.connState != .error && hub.connState != .unauthorized && waitedMs < 2500 {
+            while (!hub.isConnected || hub.bots.isEmpty) && hub.connState != .error && hub.connState != .unauthorized && waitedMs < 4000 {
                 if Task.isCancelled { return false }
                 try? await Task.sleep(for: .milliseconds(50))
                 waitedMs += 50
             }
         }
         return handleAppDeepLink(route, hub: hub, router: router, compact: false, canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox, regressionConfig: regressionConfig)
+    }
+    @MainActor
+    private func captureMacRegressionScreenshot(to rawPath: String) -> Bool {
+        guard let validPath = RegressionLaunchConfig.validateControlFilePath(rawPath) else { return false }
+        let candidates = NSApp.windows.filter { $0.contentView != nil && $0.styleMask.contains(.titled) }
+        guard let win = candidates.max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) })
+                ?? NSApp.windows.filter({ $0.contentView != nil }).max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) }),
+              let contentView = win.contentView else { return false }
+        let targetSize = NSSize(width: 1280, height: 800)
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        if abs(contentView.bounds.width - targetSize.width) > 4 || abs(contentView.bounds.height - targetSize.height) > 4 {
+            win.setContentSize(targetSize)
+        }
+        win.alphaValue = 1
+        win.center()
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+        let targetView = contentView.superview ?? contentView
+        targetView.layoutSubtreeIfNeeded()
+        win.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        let bounds = targetView.bounds
+        guard bounds.width >= 600, bounds.height >= 400 else { return false }
+        let scale = max(2.0, win.backingScaleFactor)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int((bounds.width * scale).rounded()),
+            pixelsHigh: Int((bounds.height * scale).rounded()),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return false }
+        rep.size = bounds.size
+        targetView.cacheDisplay(in: bounds, to: rep)
+        var finalRep = rep
+        if targetView.isFlipped, let rawCG = rep.cgImage {
+            let pw = rawCG.width, ph = rawCG.height
+            let cs = rawCG.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                ctx.translateBy(x: 0, y: CGFloat(ph))
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.draw(rawCG, in: CGRect(x: 0, y: 0, width: pw, height: ph))
+                if let fixedCG = ctx.makeImage() {
+                    finalRep = NSBitmapImageRep(cgImage: fixedCG)
+                    finalRep.size = bounds.size
+                }
+            }
+        }
+        guard let pngData = finalRep.representation(using: .png, properties: [:]) else { return false }
+        let destURL = URL(fileURLWithPath: validPath)
+        do {
+            try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try pngData.write(to: destURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
     var body: some View {
         let effectiveDark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let effectivePalette = Palette.resolved(dark: effectiveDark)
@@ -132,7 +204,7 @@ private struct MacWindowRootView: View {
             } else if showMacPermsUnbox {
                 UnboxPermissionsView(onDone: { showMacPermsUnbox = false })
             } else { RootView() }
-        }.environment(\.palette, effectivePalette).tint(effectivePalette.accent).font(AppFont.font(.body)).environment(\.colorScheme, effectiveDark ? .dark : .light).hubApplyTheme(hub.themePref).hubTrackWindowVisibility().macSeamlessWindowToolbar().background(MacBackgroundLaunchWindowSuppressor())
+        }.environment(\.palette, effectivePalette).tint(effectivePalette.accent).font(AppFont.font(.body)).environment(\.colorScheme, effectiveDark ? .dark : .light).hubApplyTheme(hub.themePref).hubTrackWindowVisibility().macSeamlessWindowToolbar().background { if !isRegressionMode { MacBackgroundLaunchWindowSuppressor() } }
         .deepLinkConfirmationAlerts(active: router.sheet == nil)
         .onAppear {
             appDelegate.onReopenWindow = { MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: { openWindow(id: "main") }) }; hub.onManagedSwitchMode = { await host.resetMode() }; hub.onManagedRetry = { await host.retryCurrentMode() }
@@ -151,6 +223,19 @@ private struct MacWindowRootView: View {
                 MacStatusBarController.shared.configure(hub: hub, host: host, router: router, openMainWindow: { openWindow(id: "main") })
                 host.startDaemonIfNeeded()
                 syncManagedHostState()
+            } else {
+                DispatchQueue.main.async {
+                    if NSApp.activationPolicy() != .regular {
+                        NSApp.setActivationPolicy(.regular)
+                    }
+                    if let win = NSApp.windows.first(where: { $0.contentView != nil && $0.styleMask.contains(.titled) }) ?? NSApp.windows.first(where: { $0.contentView != nil }) {
+                        win.setContentSize(NSSize(width: 1280, height: 800))
+                        win.alphaValue = 1
+                        win.center()
+                        NSApp.activate(ignoringOtherApps: true)
+                        win.makeKeyAndOrderFront(nil)
+                    }
+                }
             }
         }
         .onOpenURL { url in handleMacDeepLink(url) }.onChange(of: host.ready) { _, ready in
@@ -187,7 +272,12 @@ private struct MacWindowRootView: View {
             while !Task.isCancelled {
                 let cmd = await Task.detached(priority: .utility) { RegressionCommandChannel.readCommand(from: cmdFile) }.value
                 if let cmd, cmd.seq > router.lastRegressionCmdSeq {
-                    router.lastRegressionCmdSeq = cmd.seq; let ok = await handleMacRegressionCommand(cmd)
+                    router.lastRegressionCmdSeq = cmd.seq; var ok = await handleMacRegressionCommand(cmd)
+                    if ok, let shotPath = cmd.screenshotPath, !shotPath.isEmpty {
+                        let delayMs = max(200, min(cmd.settleMs ?? 1800, 8000))
+                        try? await Task.sleep(for: .milliseconds(delayMs))
+                        ok = captureMacRegressionScreenshot(to: shotPath)
+                    }
                     if let ackFile = reg.ackFile {
                         let ack = RegressionAckPayload(seq: cmd.seq, ok: ok, url: cmd.url); await Task.detached(priority: .utility) { _ = RegressionCommandChannel.writeAck(ack, to: ackFile) }.value
                     }
@@ -820,6 +910,7 @@ private final class PendingInterruptDarwinObserver {
 }
 #endif
 struct RootView: View {
+    var regressionConfig: RegressionLaunchConfig? = nil
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
     @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; @State private var mainSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
@@ -1157,7 +1248,7 @@ struct RootView: View {
             hub.setAppActive(phase == .active)
             #if os(iOS)
             PendingInterruptDarwinObserver.shared.start()
-            PushManager.shared.onDeepLink = { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact) }
+            PushManager.shared.onDeepLink = { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
             drainPendingIntentInterruptIfConnected()
             #endif
             applyPendingDeepLinkIfReady(compact: compact)
@@ -1165,7 +1256,27 @@ struct RootView: View {
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: PebbleSharedStore.pendingInterruptNotification)) { _ in drainPendingIntentInterruptIfConnected() }
-        .onOpenURL { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact) }
+        .onOpenURL { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
+        .task(id: regressionConfig.map { "ios-reg|\($0.url)|\($0.token)" } ?? "") {
+            guard let reg = regressionConfig else { return }
+            hub.connState = .connecting
+            try? await hub.connectEphemeralServer(address: reg.url, token: reg.token)
+        }
+        .task(id: regressionConfig?.cmdFile ?? "") {
+            guard let reg = regressionConfig, let cmdFile = reg.cmdFile else { return }
+            while !Task.isCancelled {
+                let cmd = await Task.detached(priority: .utility) { RegressionCommandChannel.readCommand(from: cmdFile) }.value
+                if let cmd, cmd.seq > router.lastRegressionCmdSeq {
+                    router.lastRegressionCmdSeq = cmd.seq
+                    let ok = await handleIOSRegressionCommand(cmd, compact: compact)
+                    if let ackFile = reg.ackFile {
+                        let ack = RegressionAckPayload(seq: cmd.seq, ok: ok, url: cmd.url)
+                        await Task.detached(priority: .utility) { _ = RegressionCommandChannel.writeAck(ack, to: ackFile) }.value
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
         #else
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             hub.setAppActive(true)
@@ -1184,6 +1295,7 @@ struct RootView: View {
         }.onReceive(NotificationCenter.default.publisher(for: .hubOpenDesktop)) { _ in
             if !showGate && hub.isConnected { router.openQuickDesktop(hub: hub) }
         }.onChange(of: hub.bots.map(\.id)) { _, _ in
+            applyPendingDeepLinkIfReady(compact: compact)
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
         }.onChange(of: hub.connState) { _, st in
             applyPendingDeepLinkIfReady(compact: compact)
@@ -1198,6 +1310,33 @@ struct RootView: View {
         }.overlay(alignment: .bottom) { HubToastOverlay(message: hub.toastMessage, palette: palette) }
     }
     #if os(iOS)
+    private func handleIOSRegressionCommand(_ cmd: RegressionCommandPayload, compact: Bool) async -> Bool {
+        guard let route = DeepLinkRoute.parse(cmd.url) else { return false }
+        switch route.action {
+        case .connect, .appearance: break
+        default:
+            var waitedMs = 0
+            while (!hub.isConnected || hub.bots.isEmpty) && hub.connState != .error && hub.connState != .unauthorized && waitedMs < 4000 {
+                if Task.isCancelled { return false }
+                try? await Task.sleep(for: .milliseconds(50))
+                waitedMs += 50
+            }
+        }
+        switch route.action {
+        case let .bot(_, panel, stageKind, _, _, _, _):
+            if panel != .stage && stageKind == nil && router.desktop != nil {
+                router.closeStage()
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+        case .settings, .closeSettings, .createBot:
+            if router.desktop != nil {
+                router.closeStage()
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+        default: break
+        }
+        return handleAppDeepLink(route, hub: hub, router: router, compact: compact, canNavigate: !showGate, regressionConfig: regressionConfig)
+    }
     private func drainPendingIntentInterruptIfConnected() {
         guard hub.isConnected, !resumingFromBackground else { return }
         if let pendingBotId = PebbleSharedStore.consumePendingInterrupt() {
@@ -1206,7 +1345,9 @@ struct RootView: View {
     }
     #endif
     private func applyPendingDeepLinkIfReady(compact: Bool) {
-        guard hub.isConnected, !showGate, let pending = router.pendingDeepLink else { return }; router.pendingDeepLink = nil
+        guard hub.isConnected, !showGate, let pending = router.pendingDeepLink else { return }
+        if case .bot = pending.action, hub.bots.isEmpty { return }
+        router.pendingDeepLink = nil
         if let pendingInterrupt = DeepLinkRoute.pendingInterrupt(from: pending) { router.pendingInterruptConfirm = pendingInterrupt; return }
         if let theme = pending.theme { hub.themePref = theme }
         if let lang = pending.lang { hub.langPref = lang }

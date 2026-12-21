@@ -303,51 +303,51 @@ let iphoneSpecs: [SlideSpec] = [
     SlideSpec(
         fileName: "01_orchestrator.png",
         preset: "pebble-1",
-        eyebrow: "PEBBLE BOT HUB",
-        titleZH: "统领你的本地编程智能体",
-        subZH: "同一工作台驱动 Claude、Codex 与 OpenCode",
-        titleEN: "Command every coding agent.",
-        subEN: "Claude, Codex & OpenCode in one hub.",
+        eyebrow: "PEBBLE HUB",
+        titleZH: "随身指挥 AI 编程",
+        subZH: "直连你的 Mac，调度 Claude 与 Codex",
+        titleEN: "Command your Mac agents.",
+        subEN: "Drive Claude Code & Codex, zero proxy.",
         flippedTopDevice: false
     ),
     SlideSpec(
         fileName: "02_ripples.png",
         preset: "pebble-2",
         eyebrow: "PARALLEL RIPPLES",
-        titleZH: "多子智能体并行拆解难题",
-        subZH: "隔离 Git Worktree 协作，改动互不冲突",
-        titleEN: "Run sub-agents in parallel.",
+        titleZH: "多分支并发改代码",
+        subZH: "隔离 Git Worktree 并发，审完即合入",
+        titleEN: "Run agents in parallel.",
         subEN: "Isolated Git worktrees, zero conflicts.",
         flippedTopDevice: false
     ),
     SlideSpec(
         fileName: "03_stage.png",
         preset: "pebble-4",
-        eyebrow: "LIVE WORKBENCH",
-        titleZH: "代码与架构随手审阅",
-        subZH: "内置 Stage 工作台，随时检视源码与变更",
-        titleEN: "Inspect code on the go.",
-        subEN: "Built-in Stage for files, diffs & tasks.",
+        eyebrow: "LIVE STAGE",
+        titleZH: "代码改动随手审阅",
+        subZH: "直看源码、Diff 与终端，逐行把关",
+        titleEN: "Review every diff live.",
+        subEN: "Inspect files, diffs, and host shell.",
         flippedTopDevice: true
     ),
     SlideSpec(
         fileName: "04_vault.png",
         preset: "pebble-3",
         eyebrow: "PEBBLE VAULT",
-        titleZH: "密钥绝不泄露给大模型",
-        subZH: "后量子加密凭据库，按需安全注入运行环境",
-        titleEN: "Secrets stay out of prompts.",
-        subEN: "Post-quantum Vault with scoped access.",
+        titleZH: "密钥永不进提示词",
+        subZH: "后量子 Vault 隔离托管，按需安全注入",
+        titleEN: "Secrets never enter prompts.",
+        subEN: "Post-quantum vault injects scoped keys.",
         flippedTopDevice: false
     ),
     SlideSpec(
         fileName: "05_memory_mesh.png",
         preset: "pebble-5",
-        eyebrow: "MEMORY & MESH",
-        titleZH: "持久记忆与私有网格直连",
-        subZH: "本地 Markdown 记忆引擎，跨主机零配置组网",
-        titleEN: "Enduring memory. Private mesh.",
-        subEN: "Local Markdown memory & P2P QUIC sync.",
+        eyebrow: "ENCRYPTED MESH",
+        titleZH: "免公网直连开发机",
+        subZH: "免端口 QUIC 直连，同步主机 Markdown",
+        titleEN: "Direct mesh. Host memory.",
+        subEN: "Port-free QUIC syncs Markdown context.",
         flippedTopDevice: false
     ),
 ]
@@ -356,51 +356,51 @@ let ipadSpecs: [SlideSpec] = [
     SlideSpec(
         fileName: "01_orchestrator.png",
         preset: "pebble-1",
-        eyebrow: "PEBBLE BOT HUB",
-        titleZH: "把多智能体中枢搬上 iPad",
-        subZH: "同屏调度 Claude、Codex 与 OpenCode 工作区",
-        titleEN: "Your multi-agent command deck.",
-        subEN: "Orchestrate Claude, Codex & OpenCode.",
+        eyebrow: "PEBBLE HUB",
+        titleZH: "一屏总控十款工具",
+        subZH: "连接 Mac 与 Linux 主机，登录态留本机",
+        titleEN: "One console. Ten agents.",
+        subEN: "Logins stay on your Mac or Linux host.",
         flippedTopDevice: false
     ),
     SlideSpec(
         fileName: "02_ripples.png",
         preset: "pebble-2",
         eyebrow: "PARALLEL RIPPLES",
-        titleZH: "并行子智能体实时协同",
-        subZH: "独立 Worktree 并发推进，进度与评审一目了然",
-        titleEN: "Parallel agents, zero conflicts.",
-        subEN: "Live Git worktree Ripples & peer review.",
+        titleZH: "并行看板一目了然",
+        subZH: "多条 Git Worktree 并发，同屏审阅合入",
+        titleEN: "Parallel tasks. One board.",
+        subEN: "Plan, build, and verify in worktrees.",
         flippedTopDevice: false
     ),
     SlideSpec(
         fileName: "03_stage.png",
         preset: "pebble-4",
-        eyebrow: "LIVE WORKBENCH",
-        titleZH: "对话与代码同屏联动",
-        subZH: "左侧指挥智能体，右侧实时审阅文件与任务",
-        titleEN: "Chat and code, side by side.",
-        subEN: "Steer agents while reviewing live files.",
+        eyebrow: "LIVE STAGE",
+        titleZH: "对话与代码同屏",
+        subZH: "左栏发指令，右栏实时审源码与 Diff",
+        titleEN: "Chat beside your code.",
+        subEN: "Split view for files, diffs, and shell.",
         flippedTopDevice: true
     ),
     SlideSpec(
         fileName: "04_vault.png",
         preset: "pebble-3",
         eyebrow: "PEBBLE VAULT",
-        titleZH: "后量子加密守护开发凭据",
-        subZH: "SSH 密钥、API Token 与动态码跨端安全同步",
-        titleEN: "Post-quantum secret protection.",
-        subEN: "Sync SSH keys, API tokens & TOTP safely.",
+        titleZH: "凭据隔离零剪贴板",
+        subZH: "加密托管密钥、SSH 与 TOTP 动态码",
+        titleEN: "Sealed keys. Zero leaks.",
+        subEN: "Protect API keys, SSH, and TOTP codes.",
         flippedTopDevice: false
     ),
     SlideSpec(
         fileName: "05_memory_mesh.png",
         preset: "pebble-5",
-        eyebrow: "MEMORY & MESH",
-        titleZH: "越用越懂项目的本地记忆",
-        subZH: "结构化 Markdown 记忆库与多机私有网格同步",
-        titleEN: "Memory that compounds locally.",
-        subEN: "Markdown knowledge base over P2P QUIC.",
+        eyebrow: "ENCRYPTED MESH",
+        titleZH: "项目记忆留存主机",
+        subZH: "Markdown 沉淀决策，QUIC 私网同步",
+        titleEN: "Context stays on host.",
+        subEN: "Local Markdown over private QUIC mesh.",
         flippedTopDevice: false
     ),
 ]
@@ -425,10 +425,10 @@ let comboSpecs: [ComboSpec] = [
         iphoneScene: "02_ripples.png",
         preset: "pebble-6",
         eyebrow: "APPLE NATIVE",
-        titleZH: "为苹果生态原生打造",
-        subZH: "iPhone 与 iPad 统一交互，随时随地接管任务",
+        titleZH: "原生双端默契分工",
+        subZH: "iPad 全局调度主机，iPhone 随身盯进度",
         titleEN: "Native across Apple.",
-        subEN: "Unified SwiftUI craft on iPhone and iPad.",
+        subEN: "Steer on iPad, track tasks on iPhone.",
         mirrored: false
     ),
     ComboSpec(
@@ -437,10 +437,10 @@ let comboSpecs: [ComboSpec] = [
         iphoneScene: "04_vault.png",
         preset: "pebble-3",
         eyebrow: "PEBBLE VAULT",
-        titleZH: "双端共享后量子凭据库",
-        subZH: "开发密钥与动态码端到端加密随身同步",
-        titleEN: "One vault, every device.",
-        subEN: "SSH keys, tokens & TOTP synced securely.",
+        titleZH: "双端共守加密凭据",
+        subZH: "iPad 审阅 Diff，iPhone 随身护密钥",
+        titleEN: "Shared vault. Sealed tight.",
+        subEN: "Review on iPad, guard keys on iPhone.",
         mirrored: true
     ),
     ComboSpec(
@@ -449,53 +449,53 @@ let comboSpecs: [ComboSpec] = [
         iphoneScene: "05_memory_mesh.png",
         preset: "pebble-7",
         eyebrow: "ENCRYPTED MESH",
-        titleZH: "多端接力不中断思考",
-        subZH: "同一套私有网格，手机与平板无缝切换",
-        titleEN: "Pick up on any screen.",
-        subEN: "Switch from iPhone to iPad seamlessly.",
+        titleZH: "离开工位不断连",
+        subZH: "QUIC 免端口直连，手机平板随时接力",
+        titleEN: "Leave your desk connected.",
+        subEN: "Hand off sessions over port-free QUIC.",
         mirrored: false
     ),
 ]
 
 let macosSpecs: [SlideSpec] = [
     SlideSpec(
-        fileName: "01_computers.png",
+        fileName: "01_orchestrator.png",
         preset: "pebble-1",
-        eyebrow: "PEBBLE FOR MAC",
-        titleZH: "一台 Mac 掌控全网主机",
-        subZH: "统一管理 Mac、Windows 与 Linux",
-        titleEN: "One Mac. Every host.",
-        subEN: "Manage Mac, Windows & Linux from one app.",
+        eyebrow: "MAC HOST",
+        titleZH: "一机统领十款工具",
+        subZH: "直驱 Claude Code、Codex 与 OpenCode",
+        titleEN: "One Mac. Ten CLIs.",
+        subEN: "Run Claude Code & Codex, zero proxy.",
         flippedTopDevice: false
     ),
     SlideSpec(
-        fileName: "02_desktop.png",
-        preset: "pebble-2",
-        eyebrow: "60 FPS STREAM",
-        titleZH: "原生窗口的本地级流畅",
-        subZH: "Metal 加速 60 FPS 局域网直连",
-        titleEN: "Native speed in every window.",
-        subEN: "60 FPS Metal streaming over direct LAN.",
+        fileName: "02_stage.png",
+        preset: "pebble-4",
+        eyebrow: "LIVE STAGE",
+        titleZH: "分屏专注深度开发",
+        subZH: "左栏指挥智能体，右栏审 Diff 开终端",
+        titleEN: "Deep focus. Split screen.",
+        subEN: "Chat, inspect diffs, and run terminals.",
         flippedTopDevice: false
     ),
     SlideSpec(
-        fileName: "03_terminal.png",
+        fileName: "03_ripples.png",
         preset: "pebble-6",
-        eyebrow: "MENU BAR HOST",
-        titleZH: "常驻菜单栏随时就绪",
-        subZH: "主控与被控合一，后台低占静默运行",
-        titleEN: "Quiet host. Ready anytime.",
-        subEN: "Host & client, quietly in your menu bar.",
+        eyebrow: "MAC HOST",
+        titleZH: "常驻菜单栏并发跑",
+        subZH: "多条 Git Worktree 并行，后台静默待命",
+        titleEN: "Parallel work. Always ready.",
+        subEN: "Menu bar host for isolated worktrees.",
         flippedTopDevice: false
     ),
     SlideSpec(
         fileName: "04_vault.png",
         preset: "pebble-7",
-        eyebrow: "POST-QUANTUM",
-        titleZH: "默认开启后量子加密",
-        subZH: "ML-KEM-1024 加密，密钥仅存于本地",
-        titleEN: "Post-quantum by default.",
-        subEN: "ML-KEM-1024 E2E keys stay on your devices.",
+        eyebrow: "ENCRYPTED MESH",
+        titleZH: "密钥隔离免开端口",
+        subZH: "后量子 Vault 护凭据，QUIC 跨机直连",
+        titleEN: "Post-quantum. Zero ports.",
+        subEN: "Scoped vault keys over private QUIC.",
         flippedTopDevice: false
     ),
 ]
@@ -828,11 +828,15 @@ func drawAppleMacBookPro(in cg: CGContext, rawCG: CGImage, outerRect: CGRect) {
 
     if let wallGrad = CGGradient(
         colorsSpace: cs,
-        colors: [
+        colors: (isDarkCanvasMode ? [
+            colorFromHex(0x1E2026).cgColor,
+            colorFromHex(0x17181D).cgColor,
+            colorFromHex(0x131418).cgColor,
+        ] : [
             colorFromHex(0xF4F4F6).cgColor,
             colorFromHex(0xE8E9ED).cgColor,
             colorFromHex(0xF1F1F4).cgColor,
-        ] as CFArray,
+        ]) as CFArray,
         locations: [0.0, 0.55, 1.0]
     ) {
         cg.drawLinearGradient(wallGrad, start: CGPoint(x: screenRect.minX, y: screenRect.minY), end: CGPoint(x: screenRect.maxX, y: screenRect.maxY), options: [])
@@ -840,7 +844,7 @@ func drawAppleMacBookPro(in cg: CGContext, rawCG: CGImage, outerRect: CGRect) {
 
     // Subtle macOS menu bar strip tucked behind the real Apple hardware notch
     let menuH = screenRect.height * 0.034
-    NSColor.white.withAlphaComponent(0.78).setFill()
+    (isDarkCanvasMode ? colorFromHex(0x22232A, alpha: 0.84) : NSColor.white.withAlphaComponent(0.78)).setFill()
     cg.fill(CGRect(x: screenRect.minX, y: screenRect.minY, width: screenRect.width, height: menuH))
 
     let padX = screenRect.width * 0.032
@@ -925,6 +929,16 @@ if let darkIdx = args.firstIndex(of: "--dark-out"), darkIdx + 1 < args.count {
     outBaseDir = URL(fileURLWithPath: args[darkIdx + 1])
 }
 
+func resolveRawURL(baseDir: URL, relPath: String) -> URL {
+    if isDarkCanvasMode {
+        let darkCandidate = baseDir.appendingPathComponent("raw-dark/\(relPath)")
+        if FileManager.default.fileExists(atPath: darkCandidate.path) {
+            return darkCandidate
+        }
+    }
+    return baseDir.appendingPathComponent("raw/\(relPath)")
+}
+
 var rendered = 0
 
 for locale in locales {
@@ -934,7 +948,7 @@ for locale in locales {
     // 1. iPhone 18 Pro (1320 × 2868) — 5 Slides (P3 Flipped Top-Bleed)
     // =========================================================================
     for spec in iphoneSpecs {
-        let rawURL = baseDir.appendingPathComponent("raw/\(locale)/iphone-pro/\(spec.fileName)")
+        let rawURL = resolveRawURL(baseDir: baseDir, relPath: "\(locale)/iphone-pro/\(spec.fileName)")
         guard let rawCG = loadCGImage(at: rawURL) else { continue }
         let outURL = outBaseDir.appendingPathComponent("\(locale)/iphone-pro/\(spec.fileName)")
         let title = isZH ? spec.titleZH : spec.titleEN
@@ -981,7 +995,7 @@ for locale in locales {
     // 2. iPad Pro 11-inch Landscape (2752 × 2064) — 5 Slides (T3 Flipped Top-Bleed)
     // =========================================================================
     for spec in ipadSpecs {
-        let rawURL = baseDir.appendingPathComponent("raw/\(locale)/ipad-11-landscape/\(spec.fileName)")
+        let rawURL = resolveRawURL(baseDir: baseDir, relPath: "\(locale)/ipad-11-landscape/\(spec.fileName)")
         guard let rawCG = loadCGImage(at: rawURL) else { continue }
         let outURL = outBaseDir.appendingPathComponent("\(locale)/ipad-11-landscape/\(spec.fileName)")
         let title = isZH ? spec.titleZH : spec.titleEN
@@ -1028,8 +1042,8 @@ for locale in locales {
     // 3. Multi-Device Combo (2752 × 2064) — 3 Slides (iPad Pro 11" + iPhone 18 Pro)
     // =========================================================================
     for spec in comboSpecs {
-        let ipadURL = baseDir.appendingPathComponent("raw/\(locale)/ipad-11-landscape/\(spec.ipadScene)")
-        let iphoneURL = baseDir.appendingPathComponent("raw/\(locale)/iphone-pro/\(spec.iphoneScene)")
+        let ipadURL = resolveRawURL(baseDir: baseDir, relPath: "\(locale)/ipad-11-landscape/\(spec.ipadScene)")
+        let iphoneURL = resolveRawURL(baseDir: baseDir, relPath: "\(locale)/iphone-pro/\(spec.iphoneScene)")
         guard let ipadCG = loadCGImage(at: ipadURL), let iphoneCG = loadCGImage(at: iphoneURL) else { continue }
         let outURL = outBaseDir.appendingPathComponent("\(locale)/combo/\(spec.fileName)")
         let title = isZH ? spec.titleZH : spec.titleEN
@@ -1072,7 +1086,7 @@ for locale in locales {
     // 4. macOS Native App (2880 × 1800) — 4 Slides (MacBook Pro)
     // =========================================================================
     for spec in macosSpecs {
-        let rawURL = baseDir.appendingPathComponent("raw/\(locale)/macos/\(spec.fileName)")
+        let rawURL = resolveRawURL(baseDir: baseDir, relPath: "\(locale)/macos/\(spec.fileName)")
         guard let rawCG = loadCGImage(at: rawURL) else { continue }
         let outURL = outBaseDir.appendingPathComponent("\(locale)/macos/\(spec.fileName)")
         let title = isZH ? spec.titleZH : spec.titleEN

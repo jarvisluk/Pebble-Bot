@@ -41,25 +41,24 @@ def pick_free_port() -> int:
 
 
 def find_sim_app() -> Path:
-    candidates = [
-        ROOT / "build/apple-ios-sim/Build/Products/Debug-iphonesimulator/Pebble.app",
-        Path("/Users/junrong/codespace/bot-hub/build/apple-ios-sim/Build/Products/Debug-iphonesimulator/Pebble.app"),
-    ]
-    for c in candidates:
-        if (c / "Pebble").is_file():
-            return c
-    raise RuntimeError("Pebble.app simulator bundle not found; run make ios-sim first")
+    c = ROOT / "build/apple-ios-sim/Build/Products/Debug-iphonesimulator/Pebble.app"
+    if (c / "Pebble").is_file():
+        return c
+    raise RuntimeError(f"Pebble.app simulator bundle not found at {c}; run make ios-sim in this worktree first")
+
+
+def find_mac_app() -> Path:
+    c = ROOT / "bin/Pebble.app"
+    if (c / "Contents/MacOS/Pebble").is_file():
+        return c
+    raise RuntimeError(f"macOS Pebble.app bundle not found at {c}; run make app-ui in this worktree first")
 
 
 def find_pebble_bin() -> Path:
-    candidates = [
-        ROOT / "bin/pebble",
-        Path("/Users/junrong/codespace/bot-hub/bin/pebble"),
-    ]
-    for c in candidates:
-        if c.is_file() and os.access(c, os.X_OK):
-            return c
-    raise RuntimeError("bin/pebble not found; run make build first")
+    c = ROOT / "bin/pebble"
+    if c.is_file() and os.access(c, os.X_OK):
+        return c
+    raise RuntimeError(f"bin/pebble not found at {c}; run make build in this worktree first")
 
 
 def png_dimensions(path: Path) -> tuple[int, int]:
@@ -160,7 +159,7 @@ def build_showcase_data(is_zh: bool) -> dict:
         ripple_members = [
             ("tsk_sc_planner", "planner", "worker", "opencode", "anthropic/claude-sonnet-4", "completed", "拆解传输层与密钥边界测试矩阵", "已输出 4 组并发测试矩阵与零明文断言清单。"),
             ("tsk_sc_builder", "builder", "worker", "codex", "gpt-5.3-codex", "completed", "补齐 Happy Eyeballs 零拷贝竞速单测", "在独立 Worktree 完成 12 组 QUIC/TLS 回落单测，0 冲突。"),
-            ("tsk_sc_verifier", "verifier", "verifier", "claude", "claude-sonnet-4", "running", "执行 go test -race -count=5 独立复核", "正在复核 @builder 提交的 Worktree 变更，前 4 轮零竞态通过。"),
+            ("tsk_sc_verifier", "verifier", "verifier", "claude", "claude-sonnet-4", "completed", "执行 go test -race -count=5 独立复核", "已完成 5 轮 -race 独立复核，零竞态通过，Vault 密钥零上下文泄露。"),
         ]
         ripple_posts = [
             ("coordinator", "coordinator", ["planner", "builder"], "brief", "@planner @builder 请在各自隔离的 Git Worktree 中完成 QUIC 5 阶段回落压测与 Vault 注入边界验证，完成后交由 @verifier 独立跑 `-race` 复核。"),
@@ -170,7 +169,7 @@ def build_showcase_data(is_zh: bool) -> dict:
         ]
         vault_items = [
             {"kind": "ssh_key", "title": "GitHub 发版部署密钥", "generateSsh": True, "sshHost": "github.com", "sshPort": 22, "tags": ["release", "git"]},
-            {"kind": "env_bundle", "title": "Anthropic 生产环境密钥", "env": {"ANTHROPIC_API_KEY": "sk-ant-demo-showcase-key"}, "allowedBots": ["architect", "swarm"], "tags": ["llm", "scoped"]},
+            {"kind": "system_key", "subkind": "api_env", "title": "Anthropic 生产环境密钥", "env": {"ANTHROPIC_API_KEY": "sk-ant-demo-showcase-key"}, "allowedBots": ["architect", "swarm"], "tags": ["llm", "scoped"]},
             {"kind": "website_login", "title": "Cloudflare 核心域名控制台", "url": "https://dash.cloudflare.com", "username": "infra@pebble.local", "password": "demo-showcase-password", "totpSecret": "JBSWY3DPEHPK3PXP", "tags": ["dns", "totp"]},
             {"kind": "ssh_key", "title": "构建集群编译主机", "generateSsh": True, "sshHost": "build-node.mesh.local", "sshPort": 22, "tags": ["mesh", "ci"]},
         ]
@@ -254,7 +253,7 @@ def build_showcase_data(is_zh: bool) -> dict:
         ripple_members = [
             ("tsk_sc_planner", "planner", "worker", "opencode", "anthropic/claude-sonnet-4", "completed", "Map transport & Vault boundary matrix", "Published 4-stage transport test plan and zero-leak assertions."),
             ("tsk_sc_builder", "builder", "worker", "codex", "gpt-5.3-codex", "completed", "Implement zero-copy Happy Eyeballs tests", "Committed 12 QUIC/TLS fallback tests in isolated worktree with 0 conflicts."),
-            ("tsk_sc_verifier", "verifier", "verifier", "claude", "claude-sonnet-4", "running", "Run go test -race -count=5 peer audit", "Auditing @builder worktree diff; 4/5 race passes clean with zero leaks."),
+            ("tsk_sc_verifier", "verifier", "verifier", "claude", "claude-sonnet-4", "completed", "Run go test -race -count=5 peer audit", "Verified @builder worktree diff; 5/5 race passes clean with zero leaks."),
         ]
         ripple_posts = [
             ("coordinator", "coordinator", ["planner", "builder"], "brief", "@planner @builder Validate 5-stage QUIC fallback cancellation and scoped Vault secret injection in isolated Git worktrees, then hand off to @verifier."),
@@ -264,7 +263,7 @@ def build_showcase_data(is_zh: bool) -> dict:
         ]
         vault_items = [
             {"kind": "ssh_key", "title": "GitHub Release Deploy Key", "generateSsh": True, "sshHost": "github.com", "sshPort": 22, "tags": ["release", "git"]},
-            {"kind": "env_bundle", "title": "Anthropic Production API", "env": {"ANTHROPIC_API_KEY": "sk-ant-demo-showcase-key"}, "allowedBots": ["architect", "swarm"], "tags": ["llm", "scoped"]},
+            {"kind": "system_key", "subkind": "api_env", "title": "Anthropic Production API", "env": {"ANTHROPIC_API_KEY": "sk-ant-demo-showcase-key"}, "allowedBots": ["architect", "swarm"], "tags": ["llm", "scoped"]},
             {"kind": "website_login", "title": "Cloudflare Core DNS", "url": "https://dash.cloudflare.com", "username": "infra@pebble.local", "password": "demo-showcase-password", "totpSecret": "JBSWY3DPEHPK3PXP", "tags": ["dns", "totp"]},
             {"kind": "ssh_key", "title": "Build Cluster Bastion", "generateSsh": True, "sshHost": "build-node.mesh.local", "sshPort": 22, "tags": ["mesh", "ci"]},
         ]
@@ -598,10 +597,54 @@ def customize_sandbox(sdir: Path, port: int, token: str, pebble_bin: Path, pid: 
     return proc.pid
 
 
-def capture_device(udid: str, bundle_id: str, app_path: Path, base_url: str, token: str, lang_param: str, out_dir: Path, expect_landscape: bool):
+def send_regression_cmd(
+    cmd_file: Path,
+    ack_file: Path,
+    seq: int,
+    route_url: str,
+    timeout_sec: float = 12.0,
+    screenshot_path: str | None = None,
+    settle_ms: int | None = None,
+):
+    payload: dict = {"seq": seq, "url": route_url}
+    if screenshot_path:
+        payload["screenshotPath"] = screenshot_path
+    if settle_ms is not None:
+        payload["settleMs"] = settle_ms
+    tmp = cmd_file.with_suffix(f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    os.replace(tmp, cmd_file)
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        if ack_file.is_file():
+            try:
+                ack = json.loads(ack_file.read_text(encoding="utf-8"))
+                if int(ack.get("seq", -1)) == seq:
+                    if not ack.get("ok", False):
+                        raise RuntimeError(f"Regression route rejected (seq={seq}): {route_url}")
+                    return
+            except (ValueError, OSError):
+                pass
+        time.sleep(0.08)
+    raise RuntimeError(f"Timed out waiting for regression ack seq={seq} url={route_url}")
+
+
+def capture_device(
+    udid: str,
+    bundle_id: str,
+    app_path: Path,
+    base_url: str,
+    token: str,
+    lang_param: str,
+    apple_lang: str,
+    theme: str,
+    out_dir: Path,
+    expect_landscape: bool,
+):
     out_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
-    subprocess.run(["xcrun", "simctl", "ui", udid, "appearance", "light"], check=False)
+    subprocess.run(["xcrun", "simctl", "ui", udid, "appearance", theme], check=False)
     subprocess.run([
         "xcrun", "simctl", "status_bar", udid, "override",
         "--time", "9:41", "--batteryState", "charged", "--batteryLevel", "100",
@@ -609,55 +652,254 @@ def capture_device(udid: str, bundle_id: str, app_path: Path, base_url: str, tok
     ], check=False)
 
     routes = [
-        ("01_orchestrator.png", f"pebble://bot/architect?panel=chat&scroll=bottom&theme=light&lang={lang_param}"),
-        ("02_ripples.png", f"pebble://bot/architect?panel=stage&kind=ripple&rippleId=rpl_showcase_1&theme=light&lang={lang_param}"),
-        ("03_stage.png", f"pebble://bot/architect?panel=stage&kind=file&path=mesh_router.go&scroll=top&theme=light&lang={lang_param}"),
-        ("04_vault.png", f"pebble://settings/vault?theme=light&lang={lang_param}"),
-        ("05_memory_mesh.png", f"pebble://settings/memory?theme=light&lang={lang_param}"),
+        ("01_orchestrator.png", f"pebble://bot/architect?panel=chat&scroll=bottom&theme={theme}&lang={lang_param}"),
+        ("02_ripples.png", f"pebble://bot/architect?panel=stage&kind=ripple&rippleId=rpl_showcase_1&theme={theme}&lang={lang_param}"),
+        ("03_stage.png", f"pebble://bot/architect?panel=stage&kind=file&path=mesh_router.go&scroll=top&theme={theme}&lang={lang_param}"),
+        ("04_vault.png", f"pebble://settings/vault?theme={theme}&lang={lang_param}"),
+        ("05_memory_mesh.png", f"pebble://settings/memory?theme={theme}&lang={lang_param}"),
     ]
 
     only_filter = set(filter(None, os.environ.get("PEBBLE_ONLY_SLIDES", "").split(",")))
     if only_filter:
         routes = [r for r in routes if r[0] in only_filter]
+
+    tag = f"{udid[:8]}_{theme}_{lang_param}_{os.getpid()}"
+    cmd_file = Path(f"/tmp/pebble_sc_cmd_{tag}.json")
+    ack_file = Path(f"/tmp/pebble_sc_ack_{tag}.json")
+    for f in (cmd_file, ack_file):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    ack_file.write_text('{"seq":0,"ok":true,"url":""}\n', encoding="utf-8")
+
     launch_env = os.environ.copy()
     launch_env.update({
         "SIMCTL_CHILD_PEBBLE_REGRESSION_URL": base_url,
         "SIMCTL_CHILD_PEBBLE_REGRESSION_TOKEN": token,
-        "SIMCTL_CHILD_PEBBLE_REGRESSION_THEME": "light",
+        "SIMCTL_CHILD_PEBBLE_REGRESSION_THEME": theme,
         "SIMCTL_CHILD_PEBBLE_REGRESSION_LANG": lang_param,
         "SIMCTL_CHILD_PEBBLE_REGRESSION_ROUTE": routes[0][1],
+        "SIMCTL_CHILD_PEBBLE_REGRESSION_CMD_FILE": str(cmd_file),
+        "SIMCTL_CHILD_PEBBLE_REGRESSION_ACK_FILE": str(ack_file),
     })
-    subprocess.run(
-        ["xcrun", "simctl", "launch", "--terminate-running-process", udid, bundle_id],
-        env=launch_env,
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-    time.sleep(2.8)
+    try:
+        subprocess.run(
+            ["xcrun", "simctl", "launch", "--terminate-running-process", udid, bundle_id, "-AppleLanguages", apple_lang],
+            env=launch_env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        time.sleep(2.4)
 
-    for idx, (fname, route_url) in enumerate(routes):
-        if idx > 0:
-            subprocess.run(["xcrun", "simctl", "openurl", udid, route_url], check=True)
-            time.sleep(2.2)
-        dest = out_dir / fname
-        subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(dest)], check=True, stdout=subprocess.DEVNULL)
-        w, h = png_dimensions(dest)
-        if expect_landscape and w <= h:
-            raise RuntimeError(f"Expected landscape screenshot for {dest}, got {w}x{h}")
-        if not expect_landscape and h <= w:
-            raise RuntimeError(f"Expected portrait screenshot for {dest}, got {w}x{h}")
-        print(f"  captured {dest.relative_to(ROOT)} ({w}x{h})")
+        for seq, (fname, route_url) in enumerate(routes, start=1):
+            send_regression_cmd(cmd_file, ack_file, seq, route_url, timeout_sec=8.0)
+            time.sleep(2.0 if "stage" in route_url or "vault" in route_url else 1.6)
+            dest = out_dir / fname
+            subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(dest)], check=True, stdout=subprocess.DEVNULL)
+            w, h = png_dimensions(dest)
+            if expect_landscape and w <= h:
+                raise RuntimeError(f"Expected landscape screenshot for {dest}, got {w}x{h}")
+            if not expect_landscape and h <= w:
+                raise RuntimeError(f"Expected portrait screenshot for {dest}, got {w}x{h}")
+            print(f"  captured [{theme}] {dest.relative_to(ROOT)} ({w}x{h})")
+    finally:
+        subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["xcrun", "simctl", "status_bar", udid, "clear"], check=False)
+        for f in (cmd_file, ack_file):
+            try:
+                f.unlink()
+            except OSError:
+                pass
 
-    subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False)
-    subprocess.run(["xcrun", "simctl", "status_bar", udid, "clear"], check=False)
+
+def list_pids_for_exec(exec_path: str) -> set[int]:
+    out = subprocess.run(["pgrep", "-f", exec_path], capture_output=True, text=True)
+    pids = set()
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if line.isdigit():
+            pids.add(int(line))
+    return pids
+
+
+def resolve_agent_desktop_bin() -> str:
+    found = shutil.which("agent-desktop")
+    if found:
+        return found
+    cand = Path("/Users/junrong/.nvm/versions/node/v24.14.1/bin/agent-desktop")
+    return str(cand) if cand.is_file() else ""
+
+
+def list_agent_desktop_window_ids(desktop_bin: str) -> set[int]:
+    if not desktop_bin:
+        return set()
+    res = subprocess.run([desktop_bin, "list-windows", "--app", "Pebble"], capture_output=True, text=True)
+    if res.returncode != 0:
+        return set()
+    out = set()
+    for raw_id in regression_seed.parse_agent_desktop_window_ids(res.stdout):
+        s = str(raw_id).strip()
+        if s.isdigit() and int(s) > 0:
+            out.add(int(s))
+    return out
+
+
+def find_macos_window_id(pid: int) -> int:
+    swift_code = f"""
+import CoreGraphics
+import Foundation
+let targetPID = {pid}
+let opts = CGWindowListOption(arrayLiteral: .optionOnScreenOnly, .excludeDesktopElements)
+let lists: [[[String: Any]]] = [
+    (CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]]) ?? [],
+    (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? [],
+]
+var bestID = 0
+var bestArea = 0.0
+for list in lists {{
+    for w in list {{
+        guard let ownerNum = w[kCGWindowOwnerPID as String] as? NSNumber, ownerNum.intValue == targetPID,
+              let widNum = w[kCGWindowNumber as String] as? NSNumber,
+              let rawBounds = w[kCGWindowBounds as String],
+              let rect = CGRect(dictionaryRepresentation: rawBounds as! CFDictionary) else {{
+            continue
+        }}
+        let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+        let area = Double(rect.width * rect.height)
+        if layer == 0 && rect.width >= 600 && rect.height >= 400 && area > bestArea {{
+            bestArea = area
+            bestID = widNum.intValue
+        }}
+    }}
+    if bestID > 0 {{ break }}
+}}
+if bestID > 0 {{ print(bestID) }}
+"""
+    out = subprocess.check_output(["swift", "-e", swift_code], text=True).strip()
+    return int(out) if out.isdigit() else 0
+
+
+def capture_macos(
+    mac_app: Path,
+    base_url: str,
+    token: str,
+    lang_param: str,
+    apple_lang: str,
+    theme: str,
+    out_dir: Path,
+):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    routes = [
+        ("01_orchestrator.png", f"pebble://bot/architect?panel=chat&scroll=bottom&theme={theme}&lang={lang_param}"),
+        ("02_stage.png", f"pebble://bot/architect?panel=stage&kind=file&path=mesh_router.go&scroll=top&theme={theme}&lang={lang_param}"),
+        ("03_ripples.png", f"pebble://bot/architect?panel=stage&kind=ripple&rippleId=rpl_showcase_1&theme={theme}&lang={lang_param}"),
+        ("04_vault.png", f"pebble://settings/vault?theme={theme}&lang={lang_param}"),
+    ]
+    only_filter = set(filter(None, os.environ.get("PEBBLE_ONLY_SLIDES", "").split(",")))
+    if only_filter:
+        routes = [r for r in routes if r[0] in only_filter]
+    if not routes:
+        return
+
+    tag = f"mac_{theme}_{lang_param}_{os.getpid()}"
+    cmd_file = Path(f"/tmp/pebble_sc_cmd_{tag}.json")
+    ack_file = Path(f"/tmp/pebble_sc_ack_{tag}.json")
+    for f in (cmd_file, ack_file):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    cmd_file.write_text('{"seq":0,"url":""}\n', encoding="utf-8")
+    ack_file.write_text('{"seq":0,"ok":true,"url":""}\n', encoding="utf-8")
+
+    exec_bin = str((mac_app / "Contents/MacOS/Pebble").resolve())
+    before_pids = list_pids_for_exec(exec_bin)
+    spawned_pid = 0
+    try:
+        subprocess.run(
+            [
+                "open", "-n", "-F", str(mac_app.resolve()),
+                "--env", f"PEBBLE_REGRESSION_URL={base_url}",
+                "--env", f"PEBBLE_REGRESSION_TOKEN={token}",
+                "--env", f"PEBBLE_REGRESSION_THEME={theme}",
+                "--env", f"PEBBLE_REGRESSION_LANG={lang_param}",
+                "--env", f"PEBBLE_REGRESSION_ROUTE={routes[0][1]}",
+                "--env", f"PEBBLE_REGRESSION_CMD_FILE={cmd_file}",
+                "--env", f"PEBBLE_REGRESSION_ACK_FILE={ack_file}",
+            ],
+            check=True,
+        )
+        for _ in range(30):
+            new_pids = list_pids_for_exec(exec_bin) - before_pids
+            if new_pids:
+                spawned_pid = sorted(new_pids)[-1]
+                break
+            time.sleep(0.2)
+        if not spawned_pid:
+            raise RuntimeError("Failed to spawn background macOS Pebble regression process")
+
+        time.sleep(1.8)
+        for seq, (fname, route_url) in enumerate(routes, start=1):
+            dest = (out_dir / fname).resolve()
+            settle = 2100 if ("stage" in route_url or "vault" in route_url) else 1700
+            send_regression_cmd(
+                cmd_file,
+                ack_file,
+                seq,
+                route_url,
+                timeout_sec=16.0,
+                screenshot_path=str(dest),
+                settle_ms=settle,
+            )
+            wid = 0
+            for _ in range(12):
+                wid = find_macos_window_id(spawned_pid)
+                if wid > 0:
+                    break
+                time.sleep(0.25)
+            used_ws = False
+            if wid > 0:
+                time.sleep(0.35)
+                sc_tmp = dest.with_suffix(".metal.png")
+                sc_res = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(wid), str(sc_tmp)], capture_output=True)
+                if sc_res.returncode == 0 and sc_tmp.is_file() and sc_tmp.stat().st_size > 16384:
+                    mw, mh = png_dimensions(sc_tmp)
+                    if mw >= 1000 and mh >= 600:
+                        sc_tmp.replace(dest)
+                        used_ws = True
+                sc_tmp.unlink(missing_ok=True)
+            if not used_ws:
+                raise RuntimeError(f"WindowServer Metal screencapture failed for {dest} (pid={spawned_pid}, wid={wid})")
+            w, h = png_dimensions(dest)
+            if w < 1000 or h < 600:
+                raise RuntimeError(f"Unexpected macOS window size for {dest}: {w}x{h}")
+            print(f"  captured macOS [{theme}] Metal {dest.relative_to(ROOT)} ({w}x{h}, wid={wid})")
+    finally:
+        if spawned_pid:
+            try:
+                os.kill(spawned_pid, signal.SIGTERM)
+                for _ in range(25):
+                    os.kill(spawned_pid, 0)
+                    time.sleep(0.1)
+                os.kill(spawned_pid, signal.SIGKILL)
+            except OSError:
+                pass
+        for f in (cmd_file, ack_file):
+            try:
+                f.unlink()
+            except OSError:
+                pass
 
 
 def main():
     sim_app = find_sim_app()
+    mac_app = find_mac_app()
     pebble_bin = find_pebble_bin()
     with open(sim_app / "Info.plist", "rb") as f:
         bundle_id = plistlib.load(f)["CFBundleIdentifier"]
-    print(f"Using Pebble.app ({bundle_id}) at {sim_app}")
+    print(f"Using iOS Pebble.app ({bundle_id}) at {sim_app}")
+    print(f"Using macOS Pebble.app at {mac_app}")
     print(f"Using pebble daemon at {pebble_bin}")
 
     ios_lock = open(Path(tempfile.gettempdir()) / "pebble-sim-ios.lock", "w")
@@ -665,7 +907,10 @@ def main():
     fcntl.flock(ios_lock, fcntl.LOCK_EX)
     fcntl.flock(ipad_lock, fcntl.LOCK_EX)
     try:
-        for asc_locale, lang_param, is_zh in [("en-US", "en", False), ("zh-Hans", "zh-CN", True)]:
+        for asc_locale, lang_param, apple_lang, is_zh in [
+            ("en-US", "en", "(en)", False),
+            ("zh-Hans", "zh-CN", "(zh-Hans)", True),
+        ]:
             print(f"\n=== Capturing locale {asc_locale} (lang={lang_param}) ===")
             sb_raw = subprocess.check_output(
                 [str(ROOT / "scripts/regression-sandbox.sh"), "start", "--preset=full", f"--bin={pebble_bin}", "--json"],
@@ -680,9 +925,11 @@ def main():
             try:
                 new_pid = customize_sandbox(sdir, port, token, pebble_bin, pid, is_zh)
                 base_url = f"http://127.0.0.1:{port}"
-                raw_root = ROOT / "docs/appstore/screenshots/raw" / asc_locale
-                capture_device(IPHONE_UDID, bundle_id, sim_app, base_url, token, lang_param, raw_root / "iphone-pro", expect_landscape=False)
-                capture_device(IPAD_UDID, bundle_id, sim_app, base_url, token, lang_param, raw_root / "ipad-11-landscape", expect_landscape=True)
+                for theme, raw_folder in [("light", "raw"), ("dark", "raw-dark")]:
+                    raw_root = ROOT / "docs/appstore/screenshots" / raw_folder / asc_locale
+                    capture_device(IPHONE_UDID, bundle_id, sim_app, base_url, token, lang_param, apple_lang, theme, raw_root / "iphone-pro", expect_landscape=False)
+                    capture_device(IPAD_UDID, bundle_id, sim_app, base_url, token, lang_param, apple_lang, theme, raw_root / "ipad-11-landscape", expect_landscape=True)
+                    capture_macos(mac_app, base_url, token, lang_param, apple_lang, theme, raw_root / "macos")
             finally:
                 for p in (new_pid, pid):
                     try:
@@ -694,6 +941,12 @@ def main():
     finally:
         fcntl.flock(ipad_lock, fcntl.LOCK_UN)
         fcntl.flock(ios_lock, fcntl.LOCK_UN)
+
+    screenshots_dir = ROOT / "docs/appstore/screenshots"
+    print("\n=== Composing 34 Light-Canvas Scheme 1 PNGs ===")
+    subprocess.run(["swift", str(ROOT / "scripts/compose_appstore_screenshots.swift"), str(screenshots_dir)], cwd=str(ROOT), check=True)
+    print("\n=== Composing 34 Dark-Canvas Scheme 1 PNGs ===")
+    subprocess.run(["swift", str(ROOT / "scripts/compose_appstore_screenshots.swift"), str(screenshots_dir), "--dark-out", str(screenshots_dir / "dark")], cwd=str(ROOT), check=True)
 
 
 if __name__ == "__main__":

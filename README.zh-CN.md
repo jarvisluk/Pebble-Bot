@@ -17,9 +17,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-showcase-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-showcase-light.png">
-    <img alt="Pebble 原生 macOS 应用分屏工作台、Ripple 与移动端界面展示" src="docs/assets/hero-showcase-light.png" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/showcase/zh/dark/combo/01_ecosystem_mesh.webp">
+    <source media="(prefers-color-scheme: light)" srcset="site/assets/showcase/zh/light/combo/01_ecosystem_mesh.webp">
+    <img alt="Pebble 原生 macOS、iPad 与 iPhone 全端私有内网协同界面展示" src="site/assets/showcase/zh/light/combo/01_ecosystem_mesh.webp" width="100%">
   </picture>
 </p>
 

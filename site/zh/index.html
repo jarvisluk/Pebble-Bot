@@ -505,15 +505,100 @@ Bot 执行过程中可随时软插话微调方向，或把后续指令叠入虚�
 <span style="--w:14px;--bg:#7fa14a"></span>
 </div>
 </div>
-<div class="clients-visual-strip">
-  <picture class="shot-light">
-    <source type="image/webp" srcset="../assets/screenshots/clients-gallery-light.webp">
-    <img src="../assets/screenshots/clients-gallery-light.png" width="1440" height="520" decoding="async" loading="lazy" alt="Pebble 原生 macOS、Web 桌面端与移动端客户端界面（浅色）">
-  </picture>
-  <picture class="shot-dark">
-    <source type="image/webp" srcset="../assets/screenshots/clients-gallery-dark.webp">
-    <img src="../assets/screenshots/clients-gallery-dark.png" width="1440" height="520" decoding="async" loading="lazy" alt="Pebble 原生 macOS、Web 桌面端与移动端客户端界面（深色）">
-  </picture>
+<div class="showcase-gallery" id="showcase-gallery">
+<div class="showcase-bar">
+<div class="showcase-tabs" role="tablist" aria-label="多端实机展示">
+<button type="button" class="showcase-tab is-active" role="tab" aria-selected="true" data-showcase-tab="combo">多设备协同</button>
+<button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="macos">macOS</button>
+<button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="ipad">iPad Pro</button>
+<button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="iphone">iPhone Pro</button>
+</div>
+<span class="showcase-hint">随浅色 / 深色主题自动切换 · 点击任意画面查看大图</span>
+</div>
+<div class="showcase-panel is-active" data-showcase-panel="combo">
+<div class="showcase-grid-3">
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/combo/01_ecosystem_mesh.webp" data-dark-src="../assets/showcase/zh/dark/combo/01_ecosystem_mesh.webp" data-caption="全端原生矩阵 · Mac、iPad 与 iPhone 私有 QUIC 内网协同">
+<img class="shot-light" src="../assets/showcase/zh/light/combo/01_ecosystem_mesh.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="全端原生矩阵 — Mac、iPad 与 iPhone（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/combo/01_ecosystem_mesh.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="全端原生矩阵 — Mac、iPad 与 iPhone（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/combo/02_stream_and_vault.webp" data-dark-src="../assets/showcase/zh/dark/combo/02_stream_and_vault.webp" data-caption="双列工作台与后量子密钥库 · 多端无感协同">
+<img class="shot-light" src="../assets/showcase/zh/light/combo/02_stream_and_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="双列工作台与后量子密钥库（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/combo/02_stream_and_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="双列工作台与后量子密钥库（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/combo/03_terminal_and_pairing.webp" data-dark-src="../assets/showcase/zh/dark/combo/03_terminal_and_pairing.webp" data-caption="并行 Ripple 与零代理私有内网 · 免端口跨机执行">
+<img class="shot-light" src="../assets/showcase/zh/light/combo/03_terminal_and_pairing.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="并行 Ripple 与零代理私有内网（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/combo/03_terminal_and_pairing.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="并行 Ripple 与零代理私有内网（深色）">
+</div>
+</div>
+</div>
+<div class="showcase-panel" data-showcase-panel="macos" hidden>
+<div class="showcase-grid-2">
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/macos/01_orchestrator.webp" data-dark-src="../assets/showcase/zh/dark/macos/01_orchestrator.webp" data-caption="macOS · 多 Agent 编排与菜单栏常驻工作台">
+<img class="shot-light" src="../assets/showcase/zh/light/macos/01_orchestrator.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 多 Agent 编排工作台（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/macos/01_orchestrator.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 多 Agent 编排工作台（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/macos/02_stage.webp" data-dark-src="../assets/showcase/zh/dark/macos/02_stage.webp" data-caption="macOS · 全屏分屏 Stage，对话与代码终端同屏">
+<img class="shot-light" src="../assets/showcase/zh/light/macos/02_stage.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 全屏分屏 Stage（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/macos/02_stage.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 全屏分屏 Stage（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/macos/03_ripples.webp" data-dark-src="../assets/showcase/zh/dark/macos/03_ripples.webp" data-caption="macOS · 独立 Git Worktree 并行 Ripple 与一键合入">
+<img class="shot-light" src="../assets/showcase/zh/light/macos/03_ripples.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 并行 Ripple 协作（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/macos/03_ripples.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 并行 Ripple 协作（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/macos/04_vault.webp" data-dark-src="../assets/showcase/zh/dark/macos/04_vault.webp" data-caption="macOS · 后量子 Pebble Vault，明文不入上下文">
+<img class="shot-light" src="../assets/showcase/zh/light/macos/04_vault.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 后量子 Pebble Vault（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/macos/04_vault.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 后量子 Pebble Vault（深色）">
+</div>
+</div>
+</div>
+<div class="showcase-panel" data-showcase-panel="ipad" hidden>
+<div class="showcase-grid-3">
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/01_orchestrator.webp" data-dark-src="../assets/showcase/zh/dark/ipad/01_orchestrator.webp" data-caption="iPad Pro · 横屏原生多 Agent 编排工作台">
+<img class="shot-light" src="../assets/showcase/zh/light/ipad/01_orchestrator.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 多 Agent 编排工作台（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/ipad/01_orchestrator.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 多 Agent 编排工作台（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/02_ripples.webp" data-dark-src="../assets/showcase/zh/dark/ipad/02_ripples.webp" data-caption="iPad Pro · 独立 Worktree 并行 Ripple 与实时审阅">
+<img class="shot-light" src="../assets/showcase/zh/light/ipad/02_ripples.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 并行 Ripple（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/ipad/02_ripples.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 并行 Ripple（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/03_stage.webp" data-dark-src="../assets/showcase/zh/dark/ipad/03_stage.webp" data-caption="iPad Pro · 双列分屏 Stage 与原生远程桌面">
+<img class="shot-light" src="../assets/showcase/zh/light/ipad/03_stage.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 双列分屏 Stage（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/ipad/03_stage.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 双列分屏 Stage（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/04_vault.webp" data-dark-src="../assets/showcase/zh/dark/ipad/04_vault.webp" data-caption="iPad Pro · 后量子密钥库与 TOTP 安全凭据">
+<img class="shot-light" src="../assets/showcase/zh/light/ipad/04_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 后量子密钥库（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/ipad/04_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 后量子密钥库（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/05_memory_mesh.webp" data-dark-src="../assets/showcase/zh/dark/ipad/05_memory_mesh.webp" data-caption="iPad Pro · 文件优先 Markdown 记忆与私有内网">
+<img class="shot-light" src="../assets/showcase/zh/light/ipad/05_memory_mesh.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro Markdown 记忆与私有内网（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/ipad/05_memory_mesh.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro Markdown 记忆与私有内网（深色）">
+</div>
+</div>
+</div>
+<div class="showcase-panel" data-showcase-panel="iphone" hidden>
+<div class="showcase-grid-5">
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/01_orchestrator.webp" data-dark-src="../assets/showcase/zh/dark/iphone/01_orchestrator.webp" data-caption="iPhone Pro · 随身多 Agent 编排与灵动岛实时进度">
+<img class="shot-light" src="../assets/showcase/zh/light/iphone/01_orchestrator.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 随身多 Agent 编排（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/iphone/01_orchestrator.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 随身多 Agent 编排（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/02_ripples.webp" data-dark-src="../assets/showcase/zh/dark/iphone/02_ripples.webp" data-caption="iPhone Pro · 并行 Ripple 进度与移动端 Diff 检视">
+<img class="shot-light" src="../assets/showcase/zh/light/iphone/02_ripples.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 并行 Ripple（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/iphone/02_ripples.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 并行 Ripple（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/03_stage.webp" data-dark-src="../assets/showcase/zh/dark/iphone/03_stage.webp" data-caption="iPhone Pro · 移动端 Stage 与低干扰远程桌面">
+<img class="shot-light" src="../assets/showcase/zh/light/iphone/03_stage.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 移动端 Stage（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/iphone/03_stage.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 移动端 Stage（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/04_vault.webp" data-dark-src="../assets/showcase/zh/dark/iphone/04_vault.webp" data-caption="iPhone Pro · 无主密码后量子凭据库">
+<img class="shot-light" src="../assets/showcase/zh/light/iphone/04_vault.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 后量子凭据库（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/iphone/04_vault.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 后量子凭据库（深色）">
+</div>
+<div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/05_memory_mesh.webp" data-dark-src="../assets/showcase/zh/dark/iphone/05_memory_mesh.webp" data-caption="iPhone Pro · Markdown 记忆与私有 QUIC 内网">
+<img class="shot-light" src="../assets/showcase/zh/light/iphone/05_memory_mesh.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro Markdown 记忆与私有内网（浅色）">
+<img class="shot-dark" src="../assets/showcase/zh/dark/iphone/05_memory_mesh.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro Markdown 记忆与私有内网（深色）">
+</div>
+</div>
+</div>
 </div>
 <div class="platform-grid">
 <article class="platform-card" data-platform-card="macos">
@@ -667,6 +752,15 @@ Bot 执行过程中可随时软插话微调方向，或把后续指令叠入虚�
 <a href="https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/memory-system.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.doc.memory">记忆系统</a>
 </div>
 </footer>
+<div class="showcase-lightbox" id="showcase-lightbox" role="dialog" aria-modal="true" aria-label="截图预览" hidden>
+<img id="showcase-lb-img" src="" alt="">
+<div class="showcase-lb-bar">
+<button type="button" class="showcase-lb-btn" id="showcase-lb-prev" aria-label="上一张截图">← 上一张</button>
+<span id="showcase-lb-caption"></span>
+<button type="button" class="showcase-lb-btn" id="showcase-lb-next" aria-label="下一张截图">下一张 →</button>
+<button type="button" class="showcase-lb-btn" id="showcase-lb-close" aria-label="关闭预览">关闭 (Esc)</button>
+</div>
+</div>
 <script type="module" src="../app.js"></script>
 </body>
 </html>

@@ -17,9 +17,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-showcase-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-showcase-light.png">
-    <img alt="Pebble native macOS app with Split Stage, Ripples, and responsive mobile client" src="docs/assets/hero-showcase-light.png" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/showcase/en/dark/combo/01_ecosystem_mesh.webp">
+    <source media="(prefers-color-scheme: light)" srcset="site/assets/showcase/en/light/combo/01_ecosystem_mesh.webp">
+    <img alt="Pebble native macOS, iPad, and iPhone clients over private QUIC mesh" src="site/assets/showcase/en/light/combo/01_ecosystem_mesh.webp" width="100%">
   </picture>
 </p>
 
