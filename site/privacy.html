@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — Pebble Bot Hub</title>
+<meta name="description" content="Privacy Policy for Pebble Bot Hub (Pebble) across iOS, iPadOS, macOS, Android, Windows, Linux, and Web.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html">
+<link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/privacy.html">
+<script>
+(function () {
+  var r = document.documentElement;
+  try {
+    var saved = localStorage.getItem('pebble-site-theme');
+    if (saved === 'dark' || saved === 'light') {
+      r.setAttribute('data-theme', saved);
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      r.setAttribute('data-theme', 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="styles.css">
+<style>
+  .policy-wrap { max-width: 760px; margin: 0 auto; padding: 64px 24px 96px; line-height: 1.7; }
+  .policy-wrap h1 { font-size: 2rem; margin-bottom: 8px; }
+  .policy-meta { color: var(--mute); margin-bottom: 32px; font-size: 0.95rem; }
+  .policy-wrap h2 { font-size: 1.25rem; margin-top: 32px; margin-bottom: 10px; }
+  .policy-wrap ul { padding-left: 20px; }
+  .policy-wrap li { margin-bottom: 8px; }
+  .policy-nav { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 36px; font-size: 0.95rem; }
+  .policy-nav-actions { display: inline-flex; align-items: center; gap: 8px; }
+  .policy-wrap a.inline-link { text-decoration: underline; text-underline-offset: 3px; }
+</style>
+</head>
+<body>
+<main class="policy-wrap">
+  <div class="policy-nav">
+    <a class="icon-btn" href="./">&larr; Back to Pebble</a>
+    <div class="policy-nav-actions">
+      <button id="policy-theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme">Dark</button>
+      <a class="icon-btn" href="zh/privacy.html" hreflang="zh-Hans">简体中文</a>
+    </div>
+  </div>
+
+  <h1>Privacy Policy</h1>
+  <p class="policy-meta">Effective Date: December 21, 2026 &middot; Pebble Bot Hub (com.jarvislu.pebble)</p>
+
+  <p>Pebble Bot Hub (&ldquo;Pebble&rdquo;) is a local-first, self-hosted multi-agent and multi-device workspace application developed by Jarvis Lu. We do not collect, store, sell, or share your personal data on any developer-operated server.</p>
+
+  <h2>1. No Data Collection or Cloud Accounts</h2>
+  <ul>
+    <li>Pebble does not require a developer cloud account, central login, or third-party registration.</li>
+    <li>We do not collect analytics, usage telemetry, crash logs, advertising identifiers (IDFA), or personal information on any developer-operated server.</li>
+    <li>All workspace conversations, Git worktrees, Markdown memory files, remote desktop streams, and Vault secrets stay strictly on your own paired hosts and devices.</li>
+    <li>When you run coding agent CLIs or configure model providers on your own host machine, traffic flows directly between your host and your chosen provider—never proxied through us.</li>
+  </ul>
+
+  <h2>2. End-to-End Encryption &amp; Local Storage</h2>
+  <ul>
+    <li>Device-to-device Mesh connections and Vault sync are encrypted using hybrid post-quantum cryptography (X25519 + ML-KEM-1024, Ed25519 + ML-DSA-65, HKDF-SHA512, and XChaCha20-Poly1305) over QUIC/TLS.</li>
+    <li>Pairing keys, host addresses, and Vault credentials are stored locally in your device's Keychain / encrypted keyring and never transmitted to the developer.</li>
+  </ul>
+
+  <h2>3. Device Permissions</h2>
+  <ul>
+    <li><strong>Local Network</strong>: Used solely to discover and connect directly to your own Pebble hosts on your LAN.</li>
+    <li><strong>Camera &amp; Photos</strong>: Used solely when you scan a pairing QR code or explicitly attach an image to your self-hosted workspace.</li>
+    <li><strong>Face ID / Touch ID</strong>: Handled entirely by Apple's LocalAuthentication framework on-device to protect Vault secret reveals, AutoFill, and pairing confirmations. Biometric data never leaves your device.</li>
+    <li><strong>Notifications &amp; Live Activities</strong>: Optional push notifications and Live Activities are triggered solely by your own paired Pebble host for task progress and approval alerts.</li>
+  </ul>
+
+  <h2>4. Third-Party Services</h2>
+  <p>Pebble contains no third-party advertising SDKs, analytics trackers, or data brokers. If you optionally configure your own relay or Tailcat endpoint, traffic passes only through infrastructure you explicitly choose.</p>
+
+  <h2>5. Contact</h2>
+  <p>If you have questions about this Privacy Policy, please contact <a class="inline-link" href="mailto:lu_junrong@icloud.com">lu_junrong@icloud.com</a> or open an issue on <a class="inline-link" href="https://github.com/jarvisluk/Pebble-Bot/issues" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
+</main>
+<script>
+(function () {
+  var btn = document.getElementById('policy-theme-toggle');
+  var r = document.documentElement;
+  function sync() {
+    var dark = r.getAttribute('data-theme') === 'dark';
+    if (btn) btn.textContent = dark ? 'Light' : 'Dark';
+  }
+  sync();
+  if (btn) {
+    btn.addEventListener('click', function () {
+      var next = r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem('pebble-site-theme', next); } catch (e) {}
+      sync();
+    });
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) {
+      mq.addEventListener('change', function (ev) {
+        try { if (localStorage.getItem('pebble-site-theme')) return; } catch (e) {}
+        r.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+        sync();
+      });
+    }
+  }
+})();
+</script>
+</body>
+</html>

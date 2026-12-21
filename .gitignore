@@ -48,3 +48,9 @@ go.work.sum
 # Python bytecode caches
 __pycache__/
 *.py[cod]
+
+# Generated App Store & showcase screenshot outputs
+docs/appstore/screenshots/raw/
+docs/appstore/screenshots/en-US/
+docs/appstore/screenshots/zh-Hans/
+docs/appstore/screenshots/dark/
