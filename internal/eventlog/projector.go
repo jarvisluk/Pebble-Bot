@@ -969,11 +969,57 @@ func (bp *batchProjector) flush(ctx context.Context) error {
 	return nil
 }
 
+func cloneEntityState(st EntityState) EntityState {
+	if len(st.Data) > 0 {
+		cp := make([]byte, len(st.Data))
+		copy(cp, st.Data)
+		st.Data = cp
+	}
+	return st
+}
+
+func cloneEntityStateSlice(in []EntityState) []EntityState {
+	out := make([]EntityState, len(in))
+	if len(in) == 0 {
+		return out
+	}
+	copy(out, in)
+	totalBytes := 0
+	for i := range in {
+		totalBytes += len(in[i].Data)
+	}
+	if totalBytes > 0 {
+		slab := make([]byte, totalBytes)
+		off := 0
+		for i := range out {
+			if n := len(in[i].Data); n > 0 {
+				copy(slab[off:off+n], in[i].Data)
+				out[i].Data = slab[off : off+n]
+				off += n
+			}
+		}
+	}
+	return out
+}
+
 func (l *Log) GetEntity(ctx context.Context, entityType, entityID string) (EntityState, bool, error) {
 	if err := l.ensureOpen(); err != nil {
 		return EntityState{}, false, err
 	}
 	eType, eID := strings.TrimSpace(entityType), strings.TrimSpace(entityID)
+	key := entityKey{entityType: eType, entityID: eID}
+	l.entityCacheMu.RLock()
+	gen := l.entityCacheGen
+	if l.entityByKey != nil {
+		if entry, hit := l.entityByKey[key]; hit {
+			l.entityCacheMu.RUnlock()
+			if !entry.ok {
+				return EntityState{}, false, nil
+			}
+			return cloneEntityState(entry.state), true, nil
+		}
+	}
+	l.entityCacheMu.RUnlock()
 	var row *sql.Row
 	if l.readStmts.getEntity != nil {
 		row = l.readStmts.getEntity.QueryRowContext(ctx, eType, eID)
@@ -982,11 +1028,28 @@ func (l *Log) GetEntity(ctx context.Context, entityType, entityID string) (Entit
 	}
 	st, err := scanEntityRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
+		l.entityCacheMu.Lock()
+		if l.entityCacheGen == gen {
+			if l.entityByKey == nil {
+				l.entityByKey = make(map[entityKey]cachedEntityLookup)
+			}
+			l.entityByKey[key] = cachedEntityLookup{}
+		}
+		l.entityCacheMu.Unlock()
 		return EntityState{}, false, nil
 	}
 	if err != nil {
 		return EntityState{}, false, err
 	}
+	cached := cloneEntityState(st)
+	l.entityCacheMu.Lock()
+	if l.entityCacheGen == gen {
+		if l.entityByKey == nil {
+			l.entityByKey = make(map[entityKey]cachedEntityLookup)
+		}
+		l.entityByKey[key] = cachedEntityLookup{state: cached, ok: true}
+	}
+	l.entityCacheMu.Unlock()
 	return st, true, nil
 }
 func (l *Log) ListEntities(ctx context.Context, entityType string, includeDeleted bool) ([]EntityState, error) {
@@ -994,6 +1057,21 @@ func (l *Log) ListEntities(ctx context.Context, entityType string, includeDelete
 		return nil, err
 	}
 	eType := strings.TrimSpace(entityType)
+	l.entityCacheMu.RLock()
+	gen := l.entityCacheGen
+	var cacheMap map[string][]EntityState
+	if includeDeleted {
+		cacheMap = l.entityListAll
+	} else {
+		cacheMap = l.entityListLive
+	}
+	if cacheMap != nil {
+		if cached, hit := cacheMap[eType]; hit {
+			l.entityCacheMu.RUnlock()
+			return cloneEntityStateSlice(cached), nil
+		}
+	}
+	l.entityCacheMu.RUnlock()
 	var (
 		rows *sql.Rows
 		err  error
@@ -1022,7 +1100,26 @@ func (l *Log) ListEntities(ctx context.Context, entityType string, includeDelete
 		}
 		out = append(out, st)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	snapshot := cloneEntityStateSlice(out)
+	l.entityCacheMu.Lock()
+	if l.entityCacheGen == gen {
+		if includeDeleted {
+			if l.entityListAll == nil {
+				l.entityListAll = make(map[string][]EntityState)
+			}
+			l.entityListAll[eType] = snapshot
+		} else {
+			if l.entityListLive == nil {
+				l.entityListLive = make(map[string][]EntityState)
+			}
+			l.entityListLive[eType] = snapshot
+		}
+	}
+	l.entityCacheMu.Unlock()
+	return out, nil
 }
 func (l *Log) ListProjectConflicts(ctx context.Context, includeResolved bool) ([]ProjectConflict, error) {
 	if err := l.ensureOpen(); err != nil {
@@ -1134,5 +1231,9 @@ func (l *Log) RebuildProjections(ctx context.Context) error {
 	if err := bp.flush(ctx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	l.invalidateEntityCache()
+	return nil
 }

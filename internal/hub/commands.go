@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -136,7 +137,75 @@ func isWithinRoot(root, target string) bool {
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
+const (
+	mentionFilesCacheTTL        = 2 * time.Second
+	mentionFilesCacheMaxEntries = 64
+)
+
+type mentionFilesCacheEntry struct {
+	files           []string
+	rootMtimeNano   int64
+	sharedMtimeNano int64
+	hasShared       bool
+	cachedAt        time.Time
+}
+
+var (
+	mentionFilesCacheMu sync.RWMutex
+	mentionFilesCache   = make(map[string]mentionFilesCacheEntry)
+)
+
+func invalidateMentionFilesCache(workspace string) {
+	key := filepath.Clean(workspace)
+	mentionFilesCacheMu.Lock()
+	delete(mentionFilesCache, key)
+	mentionFilesCacheMu.Unlock()
+}
+
 func scanWorkspaceMentionFiles(workspace string) []string {
+	if workspace == "" {
+		return nil
+	}
+	cacheKey := filepath.Clean(workspace)
+	now := time.Now()
+	rootInfo, rootErr := os.Stat(workspace)
+	if rootErr == nil && rootInfo.IsDir() {
+		rootMtime := rootInfo.ModTime().UnixNano()
+		hasShared := false
+		var sharedMtime int64
+		if sInfo, sErr := os.Stat(filepath.Join(workspace, "_shared")); sErr == nil && sInfo.IsDir() {
+			hasShared = true
+			sharedMtime = sInfo.ModTime().UnixNano()
+		}
+		mentionFilesCacheMu.RLock()
+		ent, ok := mentionFilesCache[cacheKey]
+		mentionFilesCacheMu.RUnlock()
+		if ok && ent.rootMtimeNano == rootMtime && ent.hasShared == hasShared && ent.sharedMtimeNano == sharedMtime && now.Sub(ent.cachedAt) < mentionFilesCacheTTL {
+			out := make([]string, len(ent.files))
+			copy(out, ent.files)
+			return out
+		}
+		files := scanWorkspaceMentionFilesUncached(workspace)
+		mentionFilesCacheMu.Lock()
+		if len(mentionFilesCache) >= mentionFilesCacheMaxEntries {
+			clear(mentionFilesCache)
+		}
+		stored := make([]string, len(files))
+		copy(stored, files)
+		mentionFilesCache[cacheKey] = mentionFilesCacheEntry{
+			files:           stored,
+			rootMtimeNano:   rootMtime,
+			sharedMtimeNano: sharedMtime,
+			hasShared:       hasShared,
+			cachedAt:        now,
+		}
+		mentionFilesCacheMu.Unlock()
+		return files
+	}
+	return scanWorkspaceMentionFilesUncached(workspace)
+}
+
+func scanWorkspaceMentionFilesUncached(workspace string) []string {
 	if workspace == "" {
 		return nil
 	}

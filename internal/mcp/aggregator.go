@@ -61,8 +61,112 @@ func (c HostMCPServerConfig) isHTTP() bool {
 // external MCP servers and tools. An empty Allow list denies all external tools
 // by default. Deny rules always win over Allow rules.
 type AggregatorPolicy struct {
-	Allow []string
-	Deny  []string
+	Allow    []string
+	Deny     []string
+	compiled *compiledAggregatorPolicy
+}
+
+type compiledAggregatorPolicy struct {
+	denyAll        bool
+	allowAll       bool
+	denyServers    map[string]struct{}
+	allowServers   map[string]struct{}
+	denyTools      map[string]struct{}
+	allowTools     map[string]struct{}
+	denyExtTools   map[string]struct{}
+	allowExtTools  map[string]struct{}
+	hasDynamicDeny bool
+	hasDynamicAllow bool
+}
+
+func isLowerIdentASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return s[0] != '_' && s[len(s)-1] != '_'
+}
+
+func compilePolicyPatterns(patterns []string) (all bool, servers, tools, extTools map[string]struct{}, hasDynamic bool) {
+	if len(patterns) == 0 {
+		return false, nil, nil, nil, false
+	}
+	for _, pat := range patterns {
+		switch {
+		case pat == "*":
+			return true, nil, nil, nil, false
+		case strings.HasSuffix(pat, ":*"):
+			pfx := strings.TrimSuffix(pat, ":*")
+			if isLowerIdentASCII(pfx) {
+				if servers == nil {
+					servers = make(map[string]struct{}, 4)
+				}
+				servers[pfx] = struct{}{}
+			} else {
+				hasDynamic = true
+			}
+		case strings.HasSuffix(pat, "__*"):
+			pfx := strings.TrimSuffix(pat, "__*")
+			pfx = strings.TrimPrefix(pfx, externalToolPrefix)
+			if isLowerIdentASCII(pfx) {
+				if servers == nil {
+					servers = make(map[string]struct{}, 4)
+				}
+				servers[pfx] = struct{}{}
+			} else {
+				hasDynamic = true
+			}
+		case strings.HasPrefix(pat, externalToolPrefix):
+			if extTools == nil {
+				extTools = make(map[string]struct{}, 8)
+			}
+			extTools[pat] = struct{}{}
+		case strings.ContainsRune(pat, ':'):
+			idx := strings.IndexByte(pat, ':')
+			srv, tool := pat[:idx], pat[idx+1:]
+			if isLowerIdentASCII(srv) && isLowerIdentASCII(tool) {
+				if tools == nil {
+					tools = make(map[string]struct{}, 8)
+				}
+				tools[pat] = struct{}{}
+			} else {
+				hasDynamic = true
+			}
+		case strings.Contains(pat, "__"):
+			idx := strings.Index(pat, "__")
+			srv, tool := pat[:idx], pat[idx+2:]
+			if isLowerIdentASCII(srv) && isLowerIdentASCII(tool) {
+				if tools == nil {
+					tools = make(map[string]struct{}, 8)
+				}
+				tools[srv+":"+tool] = struct{}{}
+			} else {
+				hasDynamic = true
+			}
+		default:
+			if isLowerIdentASCII(pat) {
+				if servers == nil {
+					servers = make(map[string]struct{}, 4)
+				}
+				servers[pat] = struct{}{}
+			} else {
+				hasDynamic = true
+			}
+		}
+	}
+	return false, servers, tools, extTools, hasDynamic
+}
+
+func compileAggregatorPolicy(allow, deny []string) *compiledAggregatorPolicy {
+	cp := &compiledAggregatorPolicy{}
+	cp.denyAll, cp.denyServers, cp.denyTools, cp.denyExtTools, cp.hasDynamicDeny = compilePolicyPatterns(deny)
+	cp.allowAll, cp.allowServers, cp.allowTools, cp.allowExtTools, cp.hasDynamicAllow = compilePolicyPatterns(allow)
+	return cp
 }
 
 func parsePolicyList(raw string) []string {
@@ -105,9 +209,12 @@ func normalizePolicyPatterns(in []string) []string {
 }
 
 func NewAggregatorPolicy(allow, deny []string) AggregatorPolicy {
+	normAllow := normalizePolicyPatterns(allow)
+	normDeny := normalizePolicyPatterns(deny)
 	return AggregatorPolicy{
-		Allow: normalizePolicyPatterns(allow),
-		Deny:  normalizePolicyPatterns(deny),
+		Allow:    normAllow,
+		Deny:     normDeny,
+		compiled: compileAggregatorPolicy(normAllow, normDeny),
 	}
 }
 
@@ -185,11 +292,81 @@ func (p AggregatorPolicy) AllowsServer(serverName string) bool {
 }
 
 func (p AggregatorPolicy) AllowsTool(serverName, toolName string) bool {
-	srv := strings.ToLower(strings.TrimSpace(serverName))
-	if srv == "" || srv == config.MCPServerName || srv == config.LegacyMCPServerName {
+	if len(p.Allow) == 0 {
 		return false
 	}
-	if len(p.Allow) == 0 {
+	if cp := p.compiled; cp != nil && isLowerIdentASCII(serverName) && isLowerIdentASCII(toolName) {
+		if serverName == config.MCPServerName || serverName == config.LegacyMCPServerName {
+			return false
+		}
+		if cp.denyAll {
+			return false
+		}
+		if cp.denyServers != nil {
+			if _, ok := cp.denyServers[serverName]; ok {
+				return false
+			}
+		}
+		var pairBuf [128]byte
+		var pair string
+		if len(serverName)+1+len(toolName) <= len(pairBuf) {
+			n := copy(pairBuf[:], serverName)
+			pairBuf[n] = ':'
+			n += 1 + copy(pairBuf[n+1:], toolName)
+			pair = string(pairBuf[:n])
+		} else {
+			pair = serverName + ":" + toolName
+		}
+		if cp.denyTools != nil {
+			if _, ok := cp.denyTools[pair]; ok {
+				return false
+			}
+		}
+		var ext string
+		if cp.denyExtTools != nil || cp.allowExtTools != nil {
+			ext = externalToolPrefix + serverName + "__" + toolName
+			if cp.denyExtTools != nil {
+				if _, ok := cp.denyExtTools[ext]; ok {
+					return false
+				}
+			}
+		}
+		if cp.hasDynamicDeny {
+			for _, pat := range p.Deny {
+				if matchPolicyPattern(pat, serverName, toolName) {
+					return false
+				}
+			}
+		}
+		if cp.allowAll {
+			return true
+		}
+		if cp.allowServers != nil {
+			if _, ok := cp.allowServers[serverName]; ok {
+				return true
+			}
+		}
+		if cp.allowTools != nil {
+			if _, ok := cp.allowTools[pair]; ok {
+				return true
+			}
+		}
+		if cp.allowExtTools != nil {
+			if _, ok := cp.allowExtTools[ext]; ok {
+				return true
+			}
+		}
+		if cp.hasDynamicAllow {
+			for _, pat := range p.Allow {
+				if matchPolicyPattern(pat, serverName, toolName) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	srv := strings.ToLower(strings.TrimSpace(serverName))
+	if srv == "" || srv == config.MCPServerName || srv == config.LegacyMCPServerName {
 		return false
 	}
 	for _, pat := range p.Deny {

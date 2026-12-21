@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"github.com/jarvisluk/pebble-kit/paths"
 	"strings"
+	"sync"
 )
 
 type Options struct {
@@ -145,34 +146,91 @@ func lookupTokenFileEnvMap(m map[string]string) string {
 	}
 	return strings.TrimSpace(m["BOT_HUB_API_TOKEN_FILE"])
 }
+type legacyFileSig struct {
+	exists    bool
+	mtimeNano int64
+	size      int64
+}
+
+type cachedLegacyMCPConfig struct {
+	sigs [3]legacyFileSig
+	opt  Options
+	ok   bool
+}
+
+var (
+	legacyMCPCacheMu sync.RWMutex
+	legacyMCPCache   = make(map[string]cachedLegacyMCPConfig, 16)
+	legacyMCPRels    = [3]string{"opencode.json", filepath.Join(".agents", "mcp_config.json"), filepath.Join(".pi", "mcp.json")}
+)
+
+func statLegacyFileSig(path string) legacyFileSig {
+	info, err := os.Stat(path)
+	if err != nil {
+		return legacyFileSig{}
+	}
+	return legacyFileSig{exists: true, mtimeNano: info.ModTime().UnixNano(), size: info.Size()}
+}
+
 func readLegacyMCPConfigs(cwd string) (Options, bool) {
+	paths3 := [3]string{
+		filepath.Join(cwd, legacyMCPRels[0]),
+		filepath.Join(cwd, legacyMCPRels[1]),
+		filepath.Join(cwd, legacyMCPRels[2]),
+	}
+	var sigs [3]legacyFileSig
+	for i, p := range paths3 {
+		sigs[i] = statLegacyFileSig(p)
+	}
+	legacyMCPCacheMu.RLock()
+	ent, hit := legacyMCPCache[cwd]
+	legacyMCPCacheMu.RUnlock()
+	if hit && ent.sigs == sigs {
+		return ent.opt, ent.ok
+	}
+	opt, ok := readLegacyMCPConfigsUncached(paths3, sigs)
+	legacyMCPCacheMu.Lock()
+	if len(legacyMCPCache) >= 64 {
+		clear(legacyMCPCache)
+	}
+	legacyMCPCache[cwd] = cachedLegacyMCPConfig{sigs: sigs, opt: opt, ok: ok}
+	legacyMCPCacheMu.Unlock()
+	return opt, ok
+}
+
+func readLegacyMCPConfigsUncached(paths3 [3]string, sigs [3]legacyFileSig) (Options, bool) {
 	var out Options
-	if raw, err := os.ReadFile(filepath.Join(cwd, "opencode.json")); err == nil {
-		var doc struct {
-			MCP struct {
-				Servers map[string]struct {
-					Command     []string          `json:"command"`
-					Environment map[string]string `json:"environment"`
-				} `json:"servers"`
-			} `json:"mcp"`
-		}
-		if json.Unmarshal(raw, &doc) == nil {
-			for _, key := range []string{config.MCPServerName, config.LegacyMCPServerName} {
-				if srv, ok := doc.MCP.Servers[key]; ok {
-					parseMCPArgs(srv.Command, &out)
-					if out.Token == "" {
-						out.Token = lookupTokenEnvMap(srv.Environment)
+	if sigs[0].exists {
+		if raw, err := os.ReadFile(paths3[0]); err == nil {
+			var doc struct {
+				MCP struct {
+					Servers map[string]struct {
+						Command     []string          `json:"command"`
+						Environment map[string]string `json:"environment"`
+					} `json:"servers"`
+				} `json:"mcp"`
+			}
+			if json.Unmarshal(raw, &doc) == nil {
+				for _, key := range []string{config.MCPServerName, config.LegacyMCPServerName} {
+					if srv, ok := doc.MCP.Servers[key]; ok {
+						parseMCPArgs(srv.Command, &out)
+						if out.Token == "" {
+							out.Token = lookupTokenEnvMap(srv.Environment)
+						}
+						if out.Token == "" && out.TokenFile == "" {
+							out.TokenFile = lookupTokenFileEnvMap(srv.Environment)
+						}
+						return out, true
 					}
-					if out.Token == "" && out.TokenFile == "" {
-						out.TokenFile = lookupTokenFileEnvMap(srv.Environment)
-					}
-					return out, true
 				}
 			}
 		}
 	}
-	for _, rel := range []string{filepath.Join(".agents", "mcp_config.json"), filepath.Join(".pi", "mcp.json")} {
-		raw, err := os.ReadFile(filepath.Join(cwd, rel))
+	for i := 1; i < 3; i++ {
+		if !sigs[i].exists {
+			continue
+		}
+		raw, err := os.ReadFile(paths3[i])
 		if err != nil {
 			continue
 		}

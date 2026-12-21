@@ -285,6 +285,7 @@ type Store struct {
 	archivedCountMu                               sync.RWMutex
 	archivedCountCache                            map[string]versionedCacheEntry[int]
 	bindingCache                                  versionedCache[harnessBindingCacheKey, optVal[HarnessBinding]]
+	bindingListCache                              versionedCache[harnessBindingListKey, []HarnessBinding]
 	pushListCache                                 versionedCache[struct{}, pushDevicesSnapshot]
 	taskByIDCache                                 versionedCache[string, optVal[BotTask]]
 	rippleMembersCache                            versionedCache[string, []BotTask]
@@ -301,6 +302,7 @@ type Store struct {
 	ripplePostCountCache                          versionedCache[string, int]
 	rippleLatestPostCache                         versionedCache[string, *RipplePost]
 	latestRoutineRunCache                         versionedCache[routinePairKey, optVal[RoutineRun]]
+	routineSlotDoneCache                          versionedCache[string, bool]
 	routineWatchCache                             versionedCache[routinePairKey, optVal[RoutineWatchState]]
 	routineAckMapCache                            versionedCache[string, map[string]RoutineErrorAck]
 	attachmentByIDCache                           versionedCache[string, optVal[AttachmentRecord]]

@@ -40,18 +40,98 @@ export function buildVaultSearchIndex(items: readonly VaultItemSummary[]): Vault
   return out;
 }
 
+interface VaultFilterCacheEntry {
+  len: number;
+  firstRef: VaultSearchEntry;
+  lastRef: VaultSearchEntry;
+  firstKind: string;
+  lastKind: string;
+  firstHaystack: string;
+  lastHaystack: string;
+  result: VaultItemSummary[];
+}
+
+interface VaultFilterSlot {
+  byKey: Map<string, VaultFilterCacheEntry>;
+  lastFilter: VaultFilterKind;
+  lastQuery: string;
+  lastEntry: VaultFilterCacheEntry;
+}
+
+const vaultFilterCache = new WeakMap<readonly VaultSearchEntry[], VaultFilterSlot>();
+const VAULT_FILTER_CACHE_LIMIT = 16;
+
+function matchesVaultCache(
+  cached: VaultFilterCacheEntry | undefined,
+  len: number,
+  first: VaultSearchEntry,
+  last: VaultSearchEntry,
+): cached is VaultFilterCacheEntry {
+  return Boolean(
+    cached &&
+      cached.len === len &&
+      cached.firstRef === first &&
+      cached.lastRef === last &&
+      cached.firstKind === first.item.kind &&
+      cached.lastKind === last.item.kind &&
+      cached.firstHaystack === first.haystack &&
+      cached.lastHaystack === last.haystack,
+  );
+}
+
 export function filterVaultSearchEntries(
   entries: readonly VaultSearchEntry[],
   filter: VaultFilterKind,
   query: string
 ): VaultItemSummary[] {
+  const len = entries.length;
+  if (len === 0) return [];
+  const first = entries[0];
+  const last = entries[len - 1];
+  let slot = vaultFilterCache.get(entries);
+  if (slot && slot.lastFilter === filter && slot.lastQuery === query && matchesVaultCache(slot.lastEntry, len, first, last)) {
+    return slot.lastEntry.result;
+  }
   const q = query.trim().toLowerCase();
+  const key = `${filter}\u0000${q}`;
+  if (slot) {
+    const cached = slot.byKey.get(key);
+    if (matchesVaultCache(cached, len, first, last)) {
+      slot.lastFilter = filter;
+      slot.lastQuery = query;
+      slot.lastEntry = cached;
+      return cached.result;
+    }
+  }
   const out: VaultItemSummary[] = [];
-  for (let i = 0; i < entries.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     const entry = entries[i];
     if (filter !== 'all' && entry.item.kind !== filter) continue;
     if (q && !entry.haystack.includes(q)) continue;
     out.push(entry.item);
+  }
+  const cacheEntry: VaultFilterCacheEntry = {
+    len,
+    firstRef: first,
+    lastRef: last,
+    firstKind: first.item.kind,
+    lastKind: last.item.kind,
+    firstHaystack: first.haystack,
+    lastHaystack: last.haystack,
+    result: out,
+  };
+  if (!slot) {
+    const byKey = new Map<string, VaultFilterCacheEntry>();
+    byKey.set(key, cacheEntry);
+    vaultFilterCache.set(entries, { byKey, lastFilter: filter, lastQuery: query, lastEntry: cacheEntry });
+  } else {
+    if (slot.byKey.size >= VAULT_FILTER_CACHE_LIMIT && !slot.byKey.has(key)) {
+      slot.byKey.clear();
+    }
+    slot.byKey.set(key, cacheEntry);
+    slot.lastFilter = filter;
+    slot.lastQuery = query;
+    slot.lastEntry = cacheEntry;
   }
   return out;
 }

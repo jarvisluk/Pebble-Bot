@@ -1,4 +1,5 @@
 import type { QuotaBucket, QuotaHistoryPoint } from '../types';
+import { parseIsoMs } from './theme.ts';
 
 export interface QuotaAnalytics {
   rem: number;
@@ -93,15 +94,44 @@ interface ParsedHistPt {
   pct: number;
 }
 
-function sanitizeHistoryForCurrentCycle(
-  history: QuotaHistoryPoint[] | undefined,
-  rem: number,
-): ParsedHistPt[] {
-  if (!Array.isArray(history) || history.length === 0) return [];
+interface ParsedHistCacheEntry {
+  len: number;
+  firstTs: string;
+  firstPct: number;
+  lastTs: string;
+  lastPct: number;
+  parsed: ParsedHistPt[];
+  outOfOrder: boolean;
+}
+
+const parsedHistoryCache = new WeakMap<QuotaHistoryPoint[], ParsedHistCacheEntry>();
+
+function getParsedHistory(history: QuotaHistoryPoint[]): ParsedHistPt[] {
+  const len = history.length;
+  const first = history[0];
+  const last = history[len - 1];
+  const firstTs = first ? first.ts : '';
+  const firstPct = first ? first.remainingPercent : Number.NaN;
+  const lastTs = last ? last.ts : '';
+  const lastPct = last ? last.remainingPercent : Number.NaN;
+
+  const cached = parsedHistoryCache.get(history);
+  if (
+    cached &&
+    cached.len === len &&
+    cached.firstTs === firstTs &&
+    cached.firstPct === firstPct &&
+    cached.lastTs === lastTs &&
+    cached.lastPct === lastPct
+  ) {
+    return cached.parsed;
+  }
+
   const parsed: ParsedHistPt[] = [];
   let outOfOrder = false;
-  for (const h of history) {
-    const tsMs = Date.parse(h.ts);
+  for (let i = 0; i < len; i += 1) {
+    const h = history[i];
+    const tsMs = parseIsoMs(h.ts);
     if (Number.isNaN(tsMs) || typeof h.remainingPercent !== 'number' || Number.isNaN(h.remainingPercent)) {
       continue;
     }
@@ -111,10 +141,28 @@ function sanitizeHistoryForCurrentCycle(
     }
     parsed.push({ tsMs, pct });
   }
-  if (parsed.length === 0) return [];
   if (outOfOrder) {
     parsed.sort((a, b) => a.tsMs - b.tsMs);
   }
+  parsedHistoryCache.set(history, {
+    len,
+    firstTs,
+    firstPct,
+    lastTs,
+    lastPct,
+    parsed,
+    outOfOrder,
+  });
+  return parsed;
+}
+
+function sanitizeHistoryForCurrentCycle(
+  history: QuotaHistoryPoint[] | undefined,
+  rem: number,
+): ParsedHistPt[] {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  const parsed = getParsedHistory(history);
+  if (parsed.length === 0) return [];
 
   let cutIdx = 0;
   let minSinceCut = parsed[0].pct;
@@ -128,7 +176,7 @@ function sanitizeHistoryForCurrentCycle(
       minSinceCut = cur;
     }
   }
-  const sliced = parsed.slice(cutIdx);
+  const sliced = cutIdx === 0 ? parsed : parsed.slice(cutIdx);
   let minHist = sliced[0].pct;
   for (let i = 1; i < sliced.length; i += 1) {
     if (sliced[i].pct < minHist) minHist = sliced[i].pct;
@@ -140,6 +188,29 @@ function sanitizeHistoryForCurrentCycle(
   return sliced;
 }
 
+interface BucketAnalyticsCacheEntry {
+  harnessId: string;
+  plan: string | undefined;
+  groupName: string;
+  t: (k: string, vars?: Record<string, string | number>) => string;
+  nowMs: number;
+  disabled: boolean | undefined;
+  remainingPercent: number | undefined;
+  window: string | undefined;
+  windowMinutes: number | undefined;
+  label: string | undefined;
+  resetAt: string | undefined;
+  history: QuotaHistoryPoint[] | undefined;
+  historyLen: number;
+  firstTs: string;
+  firstPct: number;
+  lastTs: string;
+  lastPct: number;
+  result: QuotaAnalytics | null;
+}
+
+const bucketAnalyticsCache = new WeakMap<QuotaBucket, BucketAnalyticsCacheEntry>();
+
 export function computeBucketAnalytics(
   b: QuotaBucket,
   harnessId: string,
@@ -148,17 +219,72 @@ export function computeBucketAnalytics(
   t: (k: string, vars?: Record<string, string | number>) => string,
   nowMs: number = Date.now(),
 ): QuotaAnalytics | null {
-  if (b.disabled || typeof b.remainingPercent !== 'number') return null;
+  const hist = b.history;
+  const histLen = Array.isArray(hist) ? hist.length : -1;
+  const firstPt = histLen > 0 ? hist![0] : undefined;
+  const lastPt = histLen > 0 ? hist![histLen - 1] : undefined;
+  const firstTs = firstPt ? firstPt.ts : '';
+  const firstPct = firstPt ? firstPt.remainingPercent : Number.NaN;
+  const lastTs = lastPt ? lastPt.ts : '';
+  const lastPct = lastPt ? lastPt.remainingPercent : Number.NaN;
+
+  const cached = bucketAnalyticsCache.get(b);
+  if (
+    cached &&
+    cached.nowMs === nowMs &&
+    cached.harnessId === harnessId &&
+    cached.plan === plan &&
+    cached.groupName === groupName &&
+    cached.t === t &&
+    cached.disabled === b.disabled &&
+    cached.remainingPercent === b.remainingPercent &&
+    cached.window === b.window &&
+    cached.windowMinutes === b.windowMinutes &&
+    cached.label === b.label &&
+    cached.resetAt === b.resetAt &&
+    cached.history === hist &&
+    cached.historyLen === histLen &&
+    cached.firstTs === firstTs &&
+    cached.firstPct === firstPct &&
+    cached.lastTs === lastTs &&
+    cached.lastPct === lastPct
+  ) {
+    return cached.result;
+  }
+
+  if (b.disabled || typeof b.remainingPercent !== 'number') {
+    bucketAnalyticsCache.set(b, {
+      harnessId,
+      plan,
+      groupName,
+      t,
+      nowMs,
+      disabled: b.disabled,
+      remainingPercent: b.remainingPercent,
+      window: b.window,
+      windowMinutes: b.windowMinutes,
+      label: b.label,
+      resetAt: b.resetAt,
+      history: hist,
+      historyLen: histLen,
+      firstTs,
+      firstPct,
+      lastTs,
+      lastPct,
+      result: null,
+    });
+    return null;
+  }
   const rem = Math.max(0, Math.min(100, b.remainingPercent));
   const used = Math.max(0, Math.min(100, 100 - rem));
   const windowMinutes = inferWindowMinutes(b);
   const windowMs = windowMinutes * 60000;
 
-  let cleanHist = sanitizeHistoryForCurrentCycle(b.history, rem);
+  let cleanHist = sanitizeHistoryForCurrentCycle(hist, rem);
   let hasExplicitReset = false;
   let cycleEndMs = nowMs + windowMs * 0.5;
   if (b.resetAt) {
-    const parsed = Date.parse(b.resetAt);
+    const parsed = parseIsoMs(b.resetAt);
     if (!Number.isNaN(parsed)) {
       cycleEndMs = parsed;
       hasExplicitReset = true;
@@ -231,7 +357,7 @@ export function computeBucketAnalytics(
     pts[pts.length - 1] = { x: elapsedFrac, y: rem };
   }
 
-  return {
+  const result: QuotaAnalytics = {
     rem,
     used,
     windowMinutes,
@@ -246,6 +372,27 @@ export function computeBucketAnalytics(
     apiUsedUsd,
     points: pts,
   };
+  bucketAnalyticsCache.set(b, {
+    harnessId,
+    plan,
+    groupName,
+    t,
+    nowMs,
+    disabled: b.disabled,
+    remainingPercent: b.remainingPercent,
+    window: b.window,
+    windowMinutes: b.windowMinutes,
+    label: b.label,
+    resetAt: b.resetAt,
+    history: hist,
+    historyLen: histLen,
+    firstTs,
+    firstPct,
+    lastTs,
+    lastPct,
+    result,
+  });
+  return result;
 }
 
 export function sampleQuotaAnalytics(a: QuotaAnalytics, rawFrac: number): QuotaChartSample {
@@ -263,16 +410,18 @@ export function sampleQuotaAnalytics(a: QuotaAnalytics, rawFrac: number): QuotaC
       } else if (f >= last.x) {
         value = last.y;
       } else {
-        for (let i = 1; i < pts.length; i += 1) {
-          const prev = pts[i - 1];
-          const cur = pts[i];
-          if (f <= cur.x) {
-            const span = cur.x - prev.x;
-            const t = span > 0.00001 ? (f - prev.x) / span : 0;
-            value = prev.y + (cur.y - prev.y) * t;
-            break;
-          }
+        let lo = 1;
+        let hi = pts.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (pts[mid].x < f) lo = mid + 1;
+          else hi = mid;
         }
+        const prev = pts[lo - 1];
+        const cur = pts[lo];
+        const span = cur.x - prev.x;
+        const t = span > 0.00001 ? (f - prev.x) / span : 0;
+        value = prev.y + (cur.y - prev.y) * t;
       }
     }
     return { frac: f, valuePct: Math.max(0, Math.min(100, value)), uniformPct, isProjected: false, timeMs };

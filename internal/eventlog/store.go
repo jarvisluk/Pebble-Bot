@@ -430,6 +430,25 @@ type Log struct {
 	eventCount     atomic.Int64
 	localAppendGen atomic.Uint64
 	idIdx          idIndex
+	entityCacheMu  sync.RWMutex
+	entityCacheGen uint64
+	entityByKey    map[entityKey]cachedEntityLookup
+	entityListLive map[string][]EntityState
+	entityListAll  map[string][]EntityState
+}
+
+type cachedEntityLookup struct {
+	state EntityState
+	ok    bool
+}
+
+func (l *Log) invalidateEntityCache() {
+	l.entityCacheMu.Lock()
+	l.entityCacheGen++
+	l.entityByKey = nil
+	l.entityListLive = nil
+	l.entityListAll = nil
+	l.entityCacheMu.Unlock()
 }
 
 // LocalAppendGen returns a monotonically increasing generation counter that
@@ -601,6 +620,7 @@ func (l *Log) Close() error {
 		delete(l.subs, id)
 	}
 	l.subMu.Unlock()
+	l.invalidateEntityCache()
 	l.readStmts.close()
 	var closeErr error
 	if l.readDB != nil {
@@ -754,6 +774,7 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 		return nil, fmt.Errorf("commit local event batch tx: %w", err)
 	}
 	if len(newlyInserted) > 0 {
+		l.invalidateEntityCache()
 		l.eventCount.Add(int64(len(newlyInserted)))
 		l.localAppendGen.Add(1)
 		ids := make([][32]byte, len(newlyInserted))
@@ -932,6 +953,7 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		return nil, fmt.Errorf("commit event batch tx: %w", err)
 	}
 	if len(newlyInserted) > 0 {
+		l.invalidateEntityCache()
 		l.eventCount.Add(int64(len(newlyInserted)))
 		l.localAppendGen.Add(1)
 		ids := make([][32]byte, len(newlyInserted))
@@ -998,6 +1020,7 @@ func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (boo
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit event tx: %w", err)
 	}
+	l.invalidateEntityCache()
 	l.eventCount.Add(1)
 	l.idIdx.add(ev.ID)
 	return true, nil

@@ -58,6 +58,7 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	}
 	s.routineErrCache.bump()
 	s.latestRoutineRunCache.bump()
+	s.routineSlotDoneCache.bump()
 	return run, nil
 }
 func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRun, error) {
@@ -393,9 +394,17 @@ func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, 
 	return false
 }
 func (s *Store) HasCompletedRoutineSlotKey(slotKey string) bool {
-	if s == nil || s.reader() == nil || strings.TrimSpace(slotKey) == "" {
+	if s == nil || s.reader() == nil {
 		return false
 	}
+	key := strings.TrimSpace(slotKey)
+	if key == "" {
+		return false
+	}
+	if cached, _, hit := s.routineSlotDoneCache.get(key); hit {
+		return cached
+	}
+	_, ver, _ := s.routineSlotDoneCache.get(key)
 	var dummy int
 	err := s.reader().QueryRow(
 		`
@@ -404,9 +413,11 @@ func (s *Store) HasCompletedRoutineSlotKey(slotKey string) bool {
 		WHERE slot_key = ? AND status IN ('ok', 'silent')
 		LIMIT 1
 	`,
-		strings.TrimSpace(slotKey),
+		key,
 	).Scan(&dummy)
-	return err == nil
+	done := err == nil
+	s.routineSlotDoneCache.put(key, ver, done, 1024)
+	return done
 }
 
 type RoutineWatchState struct {
@@ -541,6 +552,7 @@ func (s *Store) MarkReceiptsInjected(ids []string) error {
 	}
 	s.bumpTaskVersion()
 	s.latestRoutineRunCache.bump()
+	s.routineSlotDoneCache.bump()
 	return nil
 }
 func dismissPendingReceiptsTx(tx *sql.Tx, botID string) error {
@@ -580,5 +592,6 @@ func (s *Store) DismissPendingReceipts(botID string) error {
 	}
 	s.bumpTaskVersion()
 	s.latestRoutineRunCache.bump()
+	s.routineSlotDoneCache.bump()
 	return nil
 }

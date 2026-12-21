@@ -466,6 +466,7 @@ func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
 	s.bumpTaskVersion()
 	s.routineErrCache.bump()
 	s.latestRoutineRunCache.bump()
+	s.routineSlotDoneCache.bump()
 	s.syncFilesCache.bump()
 	return nil
 }

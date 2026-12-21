@@ -260,6 +260,7 @@ func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, next
 	}
 	s.activeSessionCache.bump()
 	s.bindingCache.bump()
+	s.bindingListCache.bump()
 	return updated, true, nil
 }
 func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
@@ -318,6 +319,7 @@ func (s *Store) ClearSessionHarnessRuntimeWithReason(sessionID, harness string, 
 	}
 	s.activeSessionCache.bump()
 	s.bindingCache.bump()
+	s.bindingListCache.bump()
 	return nil
 }
 func (s *Store) needsActiveSessionModelContextInvalidation(botID string) bool {
@@ -431,6 +433,7 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 			}
 			s.activeSessionCache.bump()
 			s.bindingCache.bump()
+	s.bindingListCache.bump()
 			return updated, nil
 		}
 		if (existing.Harness == "" && harness != "") || (existing.TurnCount == 0 && existing.RuntimeSessionID == "" && model != "" && existing.Model != model) {
