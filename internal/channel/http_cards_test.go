@@ -147,3 +147,63 @@ func TestDesktopModelGateAndCardRoutesAuth(t *testing.T) {
 		t.Fatalf("expected overridden desktopModel=gemini-pro, got %q", dm)
 	}
 }
+
+func TestHTTPCardBoundsAndDangerousURLSchemesRejected(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	wsOps, sharedDir := filepath.Join(tmp, "workspaces", "ops"), filepath.Join(tmp, "workspaces", "_shared")
+	for _, d := range []string{wsOps, sharedDir} {
+		tbMust(t, os.MkdirAll(d, 0o755))
+	}
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer store.Close()
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	tbMust(t, err)
+	fh, reg := &httpCardFakeHarness{kind: "agy", models: []string{"gemini-pro"}}, harness.NewRegistry()
+	reg.Register(fh)
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: sharedDir, StateFile: filepath.Join(tmp, "sessions.json"), MessagesDir: filepath.Join(tmp, "messages"), ConfigPath: filepath.Join(tmp, "bots.json"), DefaultHarness: "agy", DefaultModel: "gemini-pro", Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: wsOps, Harness: "agy", Model: "gemini-pro"}}}
+	tbMust(t, tbDrop1(config.SaveLocal(cfg)))
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "admin-secret"})
+	defer srv.Shutdown(t.Context())
+	scopedCU := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "computer_use"})
+	postCard := func(body, auth string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/bots/ops/cards", strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Origin", "http://127.0.0.1:3789")
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	overTitle := `{"kind":"confirm","title":"` + strings.Repeat("a", 201) + `"}`
+	if rec := postCard(overTitle, "Bearer "+scopedCU); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oversized title, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	fields := make([]map[string]any, 0, 17)
+	for i := 0; i < 17; i++ {
+		fields = append(fields, map[string]any{"label": "k", "value": "v"})
+	}
+	overFieldsBytes, _ := json.Marshal(map[string]any{"kind": "confirm", "title": "Too many fields", "fields": fields})
+	if rec := postCard(string(overFieldsBytes), "Bearer "+scopedCU); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for excessive fields, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"javascript field url", `{"kind":"confirm","title":"Check","fields":[{"label":"URL","value":"javascript:alert(1)"}]}`},
+		{"data markdown link", `{"kind":"confirm","title":"Check","description":"Open [here](data:text/html,<script>alert(1)</script>)"}`},
+		{"vbscript payload url", `{"kind":"confirm","title":"Check","actions":[{"id":"ok","label":"OK","kind":"confirm","payload":{"url":"vbscript:msgbox(1)"}}]}`},
+	} {
+		if rec := postCard(tc.body, "Bearer "+scopedCU); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+}

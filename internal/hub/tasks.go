@@ -3079,6 +3079,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		return
 	}
 	durableRun.finishCompleted(task.Output)
+	h.CancelSecretsByTask(task.ID)
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		if task.Kind != state.TaskKindWorker {
 			h.removeRemoteBridge(task.ID)
@@ -3114,6 +3115,7 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	}
 	h.removeRemoteBridge(task.ID)
 	h.cancelDurableTask(task.ID, "task cancelled")
+	h.CancelSecretsByTask(task.ID)
 	harness.CleanupOpenCodeTaskConfig(task.ID)
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCancelled})
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
@@ -3202,6 +3204,7 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 		"err":     errMsg,
 	})
 	h.removeRemoteBridge(task.ID)
+	h.CancelSecretsByTask(task.ID)
 	harness.CleanupOpenCodeTaskConfig(task.ID)
 	if preservedFollowUps > 0 {
 		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "preservedFollowUps": preservedFollowUps})

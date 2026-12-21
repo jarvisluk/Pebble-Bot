@@ -525,3 +525,193 @@ func TestHubSecretVaultItemIDFallbackForcePromptAndMissing(t *testing.T) {
 	tbFailIf(t, len(h.ListSecrets("ops")) != 0, "expected no pending secret prompt card for missing local vlt_ item")
 	_ = store
 }
+
+func waitPendingSecretForTest(t *testing.T, h *Hub, botID, label string) PendingSecretRequest {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for {
+		for _, it := range h.ListSecrets(botID) {
+			if it.Label == label {
+				return it
+			}
+		}
+		select {
+		case <-timer.C:
+			t.Fatalf("timed out waiting for pending secret %q", label)
+		case <-ticker.C:
+		}
+	}
+}
+
+func TestCancelSecretsByTaskRevokesIssuedFiles(t *testing.T) {
+	t.Parallel()
+	h, store, _ := newSecretTestHub(t)
+	tk1 := state.BotTask{ID: "tsk_sec_term_1", BotID: "ops", Kind: state.TaskKindDesktop, Title: "Login A", Prompt: "login", Status: state.TaskStatusRunning, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	tk2 := state.BotTask{ID: "tsk_sec_term_2", BotID: "ops", Kind: state.TaskKindDesktop, Title: "Login B", Prompt: "login", Status: state.TaskStatusRunning, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	tbMustf(t, tbDrop1(store.CreateBotTask(tk1)), "create tk1: %v")
+	tbMustf(t, tbDrop1(store.CreateBotTask(tk2)), "create tk2: %v")
+
+	res1, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{TaskID: tk1.ID, Label: "Issued A", Value: "secret-a"})
+	tbMustf(t, err, "issue secret A: %v")
+	res2, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{TaskID: tk2.ID, Label: "Issued B", Value: "secret-b"})
+	tbMustf(t, err, "issue secret B: %v")
+
+	if info, err := os.Stat(res1.File); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 temp file for task 1, err=%v mode=%v", err, info)
+	}
+	if _, err := os.Stat(res2.File); err != nil {
+		t.Fatalf("expected temp file for task 2 to exist, err=%v", err)
+	}
+
+	h.CancelSecretsByTask(tk1.ID)
+
+	if _, err := os.Stat(res1.File); !os.IsNotExist(err) {
+		t.Fatalf("expected issued secret file for cancelled task 1 removed, err=%v", err)
+	}
+	if _, err := os.Stat(res2.File); err != nil {
+		t.Fatalf("expected task 2 secret file untouched, err=%v", err)
+	}
+
+	// Verify finalizeTaskCancelled and finalizeTaskFailed also revoke issued files.
+	resFail, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{TaskID: tk2.ID, Label: "Issued Fail", Value: "secret-fail"})
+	tbMustf(t, err, "issue fail secret: %v")
+	if ok := h.finalizeTaskFailed(&tk2, "boom", nil, TaskSpawnRequest{}, 0, tk2.DispatchSeq, 0); !ok {
+		t.Fatalf("expected finalizeTaskFailed to succeed")
+	}
+	if _, err := os.Stat(resFail.File); !os.IsNotExist(err) {
+		t.Fatalf("expected issued secret file removed on task failure, err=%v", err)
+	}
+	if _, err := os.Stat(res2.File); !os.IsNotExist(err) {
+		t.Fatalf("expected earlier task 2 secret file removed on task failure, err=%v", err)
+	}
+
+	tk3 := state.BotTask{ID: "tsk_sec_term_3", BotID: "ops", Kind: state.TaskKindDesktop, Title: "Login C", Prompt: "login", Status: state.TaskStatusRunning, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	tbMustf(t, tbDrop1(store.CreateBotTask(tk3)), "create tk3: %v")
+	resCancel, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{TaskID: tk3.ID, Label: "Issued Cancel", Value: "secret-cancel"})
+	tbMustf(t, err, "issue cancel secret: %v")
+	h.finalizeTaskCancelled(&tk3, nil, TaskSpawnRequest{}, tk3.DispatchSeq)
+	if _, err := os.Stat(resCancel.File); !os.IsNotExist(err) {
+		t.Fatalf("expected issued secret file removed on finalizeTaskCancelled, err=%v", err)
+	}
+}
+
+func TestRequestSecretDedupeAndParentChain(t *testing.T) {
+	t.Parallel()
+	h, store, _ := newSecretTestHub(t)
+	tk := state.BotTask{ID: "tsk_sec_chain_1", BotID: "ops", Kind: state.TaskKindDesktop, Title: "2FA Flow", Prompt: "login", Status: state.TaskStatusRunning, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	tbMustf(t, tbDrop1(store.CreateBotTask(tk)), "create task: %v")
+
+	// 1. Concurrent identical request without clientRequestId dedupes onto existing pending entry with a note.
+	done1, err1 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			TaskID: tk.ID,
+			Label:  "Portal Password 1",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://portal.example.com/login",
+		})
+		done1 <- res
+		err1 <- err
+	}()
+	p1 := waitPendingSecretForTest(t, h, "ops", "Portal Password 1")
+
+	done2, err2 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			TaskID: tk.ID,
+			Label:  "Portal Password 2",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://portal.example.com/login",
+		})
+		done2 <- res
+		err2 <- err
+	}()
+
+	// Wait deterministically until the second goroutine attaches as a waiter on p1.
+	waiterDeadline := time.NewTimer(2 * time.Second)
+	waiterTicker := time.NewTicker(10 * time.Millisecond)
+	defer waiterDeadline.Stop()
+	defer waiterTicker.Stop()
+	for {
+		h.secretsMu.Lock()
+		nWaiters := 0
+		if entry := h.secrets[p1.ID]; entry != nil {
+			nWaiters = len(entry.waiters)
+		}
+		h.secretsMu.Unlock()
+		if nWaiters == 2 {
+			break
+		}
+		select {
+		case <-waiterDeadline.C:
+			t.Fatalf("timed out waiting for duplicate request to coalesce onto pending %s", p1.ID)
+		case <-waiterTicker.C:
+		}
+	}
+	if len(h.ListSecrets("ops")) != 1 {
+		t.Fatalf("expected identical pending request to coalesce into 1 pending item, got %d", len(h.ListSecrets("ops")))
+	}
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p1.ID, SecretRespondParams{Action: "submit", Value: "pw-step-1"})), "respond p1: %v")
+	r1 := <-done1
+	tbMustf(t, <-err1, "r1 err: %v")
+	r2 := <-done2
+	tbMustf(t, <-err2, "r2 err: %v")
+	if r2.SecretID != r1.SecretID || !strings.Contains(r2.Note, "deduped") {
+		t.Fatalf("expected coalesced duplicate result with dedupe note, got r1=%+v r2=%+v", r1, r2)
+	}
+
+	// 2. Sequential identical request without clientRequestId within window is allowed with warning note.
+	done3, err3 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			TaskID: tk.ID,
+			Label:  "Portal Password Retry",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://portal.example.com/login",
+		})
+		done3 <- res
+		err3 <- err
+	}()
+	p3 := waitPendingSecretForTest(t, h, "ops", "Portal Password Retry")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p3.ID, SecretRespondParams{Action: "submit", Value: "pw-step-1-retry"})), "respond p3: %v")
+	r3 := <-done3
+	tbMustf(t, <-err3, "r3 err: %v")
+	if !strings.Contains(r3.Note, "recent identical secret request") {
+		t.Fatalf("expected warning note on sequential duplicate within window, got %+v", r3)
+	}
+
+	// 3. Chained 2FA/OTP step using parentSecretId propagates ParentSecretID and does not dedupe or warn.
+	doneOTP, errOTP := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			TaskID:         tk.ID,
+			Label:          "Portal OTP",
+			Preset:         SecretPresetOTP,
+			URL:            "https://portal.example.com/login",
+			ParentSecretID: r1.SecretID,
+		})
+		doneOTP <- res
+		errOTP <- err
+	}()
+	pOTP := waitPendingSecretForTest(t, h, "ops", "Portal OTP")
+	if pOTP.ParentSecretID != r1.SecretID {
+		t.Fatalf("expected ParentSecretID=%q, got %q", r1.SecretID, pOTP.ParentSecretID)
+	}
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pOTP.ID, SecretRespondParams{Action: "submit", Value: "123456"})), "respond pOTP: %v")
+	rOTP := <-doneOTP
+	tbMustf(t, <-errOTP, "rOTP err: %v")
+	if rOTP.Status != SecretStatusSaved || strings.Contains(rOTP.Note, "deduped") || strings.Contains(rOTP.Note, "recent identical") {
+		t.Fatalf("expected clean chained OTP result without dedupe warning, got %+v", rOTP)
+	}
+
+	// Cleanup issued task secrets on task cancellation.
+	h.CancelSecretsByTask(tk.ID)
+	for _, f := range []string{r1.File, r3.File, rOTP.File} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("expected chained secret file %q removed, err=%v", f, err)
+		}
+	}
+}

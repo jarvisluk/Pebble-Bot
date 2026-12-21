@@ -27,6 +27,9 @@ const VaultSavePolicyAuto, VaultSavePolicyDefaultOn, VaultSavePolicyDefaultOff, 
 const VaultOutcomeSaved, VaultOutcomeReused, VaultOutcomeNotSaved, VaultOutcomeFailed = "saved", "reused", "not_saved", "failed"
 const maxSecretTimeoutSec, minSecretTimeoutSec, maxSecretFields = 3600, 10, 8
 
+var secretDedupeWindow = 5 * time.Second
+var secretNowFunc = time.Now
+
 var ErrSecretNotFound, ErrSecretAlreadyResolved, ErrInteractiveSecretUnavailable = errors.New("secret request not found"), errors.New("secret request is already resolved"), errors.New("interactive_secret_unavailable")
 
 type SecretFieldSpec struct {
@@ -53,6 +56,7 @@ type PendingSecretRequest struct {
 	TaskAlias          string                      `json:"taskAlias,omitempty"`
 	TaskTitle          string                      `json:"taskTitle,omitempty"`
 	RippleID           string                      `json:"rippleId,omitempty"`
+	ParentSecretID     string                      `json:"parentSecretId,omitempty"`
 	NodeID             string                      `json:"nodeId,omitempty"`
 	NodeName           string                      `json:"nodeName,omitempty"`
 	Label              string                      `json:"label"`
@@ -90,6 +94,7 @@ type SecretRequestParams struct {
 	Value           string             `json:"value,omitempty"`
 	Values          map[string]string  `json:"values,omitempty"`
 	ClientRequestID string             `json:"clientRequestId,omitempty"`
+	ParentSecretID  string             `json:"parentSecretId,omitempty"`
 	AllowTakeover   *bool              `json:"allowTakeover,omitempty"`
 	VaultSave       string             `json:"vaultSave,omitempty"`
 	VaultItemID     string             `json:"vaultItemId,omitempty"`
@@ -130,6 +135,7 @@ type SecretRespondParams struct {
 type pendingSecretEntry struct {
 	item                               PendingSecretRequest
 	clientRequestID, updateVaultItemID string
+	createdAt                          time.Time
 	ttl                                time.Duration
 	waiters                            []chan SecretRequestResult
 }
@@ -431,6 +437,51 @@ func (h *Hub) recordSecretNode(secretID, nodeID string) {
 	h.secretNodes[secretID] = nodeID
 	h.secretsMu.Unlock()
 }
+func (h *Hub) recordSecretTask(secretID, taskID string) {
+	secretID, taskID = strings.TrimSpace(secretID), strings.TrimSpace(taskID)
+	if secretID == "" || taskID == "" {
+		return
+	}
+	h.secretsMu.Lock()
+	if h.taskSecrets == nil {
+		h.taskSecrets = make(map[string]map[string]struct{})
+	}
+	if h.secretTasks == nil {
+		h.secretTasks = make(map[string]string)
+	}
+	set := h.taskSecrets[taskID]
+	if set == nil {
+		set = make(map[string]struct{})
+		h.taskSecrets[taskID] = set
+	}
+	set[secretID] = struct{}{}
+	h.secretTasks[secretID] = taskID
+	h.secretsMu.Unlock()
+}
+func secretDedupeKey(botID, taskID, preset, normURL string) string {
+	return botID + "\x00" + taskID + "\x00" + preset + "\x00" + normURL
+}
+func (h *Hub) pruneRecentSecretReqsLocked(now time.Time) {
+	if len(h.recentSecretReqs) == 0 {
+		return
+	}
+	cutoff := now.Add(-secretDedupeWindow)
+	for k, ts := range h.recentSecretReqs {
+		if ts.Before(cutoff) {
+			delete(h.recentSecretReqs, k)
+		}
+	}
+}
+func appendSecretNote(existing, extra string) string {
+	existing, extra = strings.TrimSpace(existing), strings.TrimSpace(extra)
+	if existing == "" {
+		return extra
+	}
+	if extra == "" || strings.Contains(existing, extra) {
+		return existing
+	}
+	return existing + "; " + extra
+}
 func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequestParams) (SecretRequestResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -477,6 +528,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		if wErr != nil {
 			return SecretRequestResult{}, wErr
 		}
+		h.recordSecretTask(secID, taskID)
 		toggle := false
 		res.Vault = &SecretVaultOutcome{Policy: VaultSavePolicyOff, Toggle: &toggle, Outcome: VaultOutcomeNotSaved}
 		return res, nil
@@ -519,6 +571,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 						if single, multi, mErr := h.mapVaultRecordToFields(cands[0], sec, fields); mErr == nil {
 							secID := newSecretID()
 							if autoRes, wErr := h.writeSecretToTarget(ctx, secID, botID, nodeID, delivery, ttl, single, multi); wErr == nil {
+								h.recordSecretTask(secID, taskID)
 								autoRes.VaultItemID = cands[0].ID
 								autoRes.Vault = &SecretVaultOutcome{Policy: vaultSave, Outcome: VaultOutcomeReused, ItemID: cands[0].ID, Title: cands[0].Title}
 								h.markVaultItemServed(botID, taskID, cands[0].ID)
@@ -560,6 +613,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		timeoutSec = min(max(params.TimeoutSec, minSecretTimeoutSec), maxSecretTimeoutSec)
 	}
 	clientReqID := strings.TrimSpace(params.ClientRequestID)
+	parentSecretID := strings.TrimSpace(params.ParentSecretID)
+	dedupeWarning := ""
+	nowTime := secretNowFunc().UTC()
 	if clientReqID != "" {
 		h.secretsMu.Lock()
 		for _, existing := range h.secrets {
@@ -576,16 +632,47 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 			}
 		}
 		h.secretsMu.Unlock()
+	} else if parentSecretID == "" {
+		key := secretDedupeKey(botID, taskID, preset, normURL)
+		h.secretsMu.Lock()
+		h.pruneRecentSecretReqsLocked(nowTime)
+		for _, existing := range h.secrets {
+			if existing.item.ParentSecretID == "" &&
+				existing.item.BotID == botID &&
+				existing.item.TaskID == taskID &&
+				existing.item.Preset == preset &&
+				existing.item.URL == normURL &&
+				nowTime.Sub(existing.createdAt) <= secretDedupeWindow {
+				waitCh := make(chan SecretRequestResult, 1)
+				existing.waiters = append(existing.waiters, waitCh)
+				h.secretsMu.Unlock()
+				select {
+				case res := <-waitCh:
+					res.Note = appendSecretNote(res.Note, "deduped identical pending request; pass clientRequestId or parentSecretId for distinct steps")
+					return res, nil
+				case <-ctx.Done():
+					return SecretRequestResult{Status: SecretStatusCancelled}, ctx.Err()
+				}
+			}
+		}
+		if lastAt, seen := h.recentSecretReqs[key]; seen && nowTime.Sub(lastAt) <= secretDedupeWindow {
+			dedupeWarning = "recent identical secret request without clientRequestId; pass clientRequestId or parentSecretId for distinct multi-step flows"
+		}
+		if h.recentSecretReqs == nil {
+			h.recentSecretReqs = make(map[string]time.Time)
+		}
+		h.recentSecretReqs[key] = nowTime
+		h.secretsMu.Unlock()
 	}
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
-	id, now, canTakeover := newSecretID(), time.Now().UTC(), h.canOfferSecretTakeover(botCfg, taskID, nodeID, preset, params.AllowTakeover)
+	id, now, canTakeover := newSecretID(), nowTime, h.canOfferSecretTakeover(botCfg, taskID, nodeID, preset, params.AllowTakeover)
 	expiresAt := ""
 	if timeoutSec > 0 {
 		expiresAt = now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339)
 	}
-	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, VaultSave: vaultSave, DefaultSaveToVault: vaultSave == VaultSavePolicyDefaultOn, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano), OriginHost: strings.TrimSpace(h.HostID())}
+	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, ParentSecretID: parentSecretID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, VaultSave: vaultSave, DefaultSaveToVault: vaultSave == VaultSavePolicyDefaultOn, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano), OriginHost: strings.TrimSpace(h.HostID())}
 	waitCh := make(chan SecretRequestResult, 1)
-	entry := &pendingSecretEntry{item: item, clientRequestID: clientReqID, updateVaultItemID: updateVaultItemID, ttl: ttl, waiters: []chan SecretRequestResult{waitCh}}
+	entry := &pendingSecretEntry{item: item, clientRequestID: clientReqID, updateVaultItemID: updateVaultItemID, createdAt: now, ttl: ttl, waiters: []chan SecretRequestResult{waitCh}}
 	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
 	defer resumeTurnTimeout()
 	resumeWaitTimeout := h.PauseTurnTimeoutForTakeover(taskID, botCfg.ID)
@@ -596,6 +683,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	h.secretsMu.Unlock()
 	if taskID != "" {
 		evPayload := map[string]any{"secretId": id, "label": label, "preset": preset, "nodeId": nodeID, "status": "pending"}
+		if parentSecretID != "" {
+			evPayload["parentSecretId"] = parentSecretID
+		}
 		if taskAlias != "" {
 			evPayload["taskAlias"] = taskAlias
 		}
@@ -633,6 +723,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	}
 	select {
 	case res := <-waitCh:
+		if dedupeWarning != "" {
+			res.Note = appendSecretNote(res.Note, dedupeWarning)
+		}
 		return res, nil
 	case <-timerCh:
 		if h.expirePendingSecret(id) {
@@ -752,6 +845,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			if res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, single, multi); err != nil {
 				return nil, err
 			}
+			h.recordSecretTask(id, item.TaskID)
 			res.VaultItemID = rec.ID
 			res.Vault = &SecretVaultOutcome{Policy: item.VaultSave, Outcome: VaultOutcomeReused, ItemID: rec.ID, Title: rec.Title}
 			h.markVaultItemServed(item.BotID, item.TaskID, rec.ID)
@@ -782,6 +876,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			if err != nil {
 				return nil, err
 			}
+			h.recordSecretTask(id, item.TaskID)
 			toggle := false
 			res.Vault = &SecretVaultOutcome{Policy: item.VaultSave, Toggle: &toggle, Outcome: VaultOutcomeNotSaved}
 			status = SecretStatusSaved
@@ -808,6 +903,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 		if err != nil {
 			return nil, err
 		}
+		h.recordSecretTask(id, item.TaskID)
 		policy := item.VaultSave
 		if policy == "" {
 			if item.DefaultSaveToVault {
@@ -874,6 +970,15 @@ func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {
 	h.secretsMu.Lock()
 	nodeID := h.secretNodes[secretID]
 	delete(h.secretNodes, secretID)
+	if tid, ok := h.secretTasks[secretID]; ok {
+		delete(h.secretTasks, secretID)
+		if set := h.taskSecrets[tid]; set != nil {
+			delete(set, secretID)
+			if len(set) == 0 {
+				delete(h.taskSecrets, tid)
+			}
+		}
+	}
 	h.secretsMu.Unlock()
 	removed := 0
 	if nodeID != "" && nodeID != "local" && h.nodes != nil {
@@ -939,11 +1044,23 @@ func (h *Hub) CancelSecretsByTask(taskID string) int {
 			cancelled = append(cancelled, entry)
 		}
 	}
+	var issuedIDs []string
+	if set := h.taskSecrets[taskID]; len(set) > 0 {
+		issuedIDs = make([]string, 0, len(set))
+		for sid := range set {
+			issuedIDs = append(issuedIDs, sid)
+			delete(h.secretTasks, sid)
+		}
+		delete(h.taskSecrets, taskID)
+	}
 	items := h.listSecretsLocked("")
 	h.secretsMu.Unlock()
 	for _, entry := range cancelled {
 		deliverSecretResult(entry, SecretRequestResult{Status: SecretStatusCancelled, SecretID: entry.item.ID})
 		h.appendSecretReceipt(entry.item, SecretStatusCancelled)
+	}
+	for _, sid := range issuedIDs {
+		_, _ = h.RevokeSecret(context.Background(), sid)
 	}
 	if len(cancelled) > 0 {
 		h.broadcastSecrets(items)
