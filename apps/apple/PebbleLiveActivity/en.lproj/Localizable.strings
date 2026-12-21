@@ -43,3 +43,12 @@
 "la.subbot.mixedMeta" = "%d approval · %d working";
 "la.subbot.more" = "+%d more sub-bots";
 "la.subbot.waitingConfirm" = "Waiting for sub-bot confirmation";
+"la.tool.thinking" = "Thinking";
+"la.tool.searching" = "Searching";
+"la.tool.reading" = "Reading";
+"la.tool.editing" = "Editing";
+"la.tool.terminal" = "Executing";
+"la.tool.browsing" = "Browsing";
+"la.tool.subbots" = "Sub-bots";
+"la.tool.extension" = "Calling Tool";
+"la.tool.desktop" = "Active";

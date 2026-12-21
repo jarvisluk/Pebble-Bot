@@ -1,5 +1,3 @@
-import CoreGraphics
-import CoreText
 import Foundation
 #if canImport(AppKit)
 import AppKit
@@ -28,7 +26,7 @@ enum LiveActivityV2Tests {
     }
 
     static func main() {
-        testPebbleDotsThreeStateTrailFonts()
+        testToolSemanticStateE1ClassificationAndL10n()
         testSubBotSnapshotsSortingColorAndOverflow()
         testPlannerSingleAndMultiBotSubBotElevation()
         testContentStateSubBotCodableRoundTrip()
@@ -36,50 +34,91 @@ enum LiveActivityV2Tests {
         if failed > 0 { exit(1) }
     }
 
-    private static func testPebbleDotsThreeStateTrailFonts() {
-        let fontDir = URL(fileURLWithPath: "apps/apple/PebbleLiveActivity")
-        let layers: [(String, [CGFloat])] = [
-            // Expected xMin at 10pt compact size (dot0=0.75, dot1=9.75, dot2=18.75) for steps 0, 1, 2
-            ("PebbleDotsBright", [0.75, 9.75, 18.75]),
-            ("PebbleDotsMid", [18.75, 0.75, 9.75]),
-            ("PebbleDotsDim", [9.75, 18.75, 0.75])
+    private static func testToolSemanticStateE1ClassificationAndL10n() {
+        // 1. Verify obsolete 1fps dot TTF files are removed
+        for oldFont in ["PebbleDotsBright.ttf", "PebbleDotsMid.ttf", "PebbleDotsDim.ttf"] {
+            let path = "apps/apple/PebbleLiveActivity/\(oldFont)"
+            expectTrue(!FileManager.default.fileExists(atPath: path), "\(oldFont) removed in Tool-State E1")
+        }
+
+        // 2. Verify all 9 semantic tool states map to expected SF Symbols and l10n keys
+        expectEqual(PebbleLiveActivityToolKind.thinking.sfSymbolName, "sparkles", "thinking SF Symbol")
+        expectEqual(PebbleLiveActivityToolKind.searching.sfSymbolName, "magnifyingglass", "searching SF Symbol")
+        expectEqual(PebbleLiveActivityToolKind.reading.sfSymbolName, "doc.text", "reading SF Symbol")
+        expectEqual(PebbleLiveActivityToolKind.editing.sfSymbolName, "pencil.line", "editing SF Symbol")
+        expectEqual(PebbleLiveActivityToolKind.terminal.sfSymbolName, "terminal", "terminal SF Symbol")
+        expectEqual(PebbleLiveActivityToolKind.browsing.sfSymbolName, "globe", "browsing SF Symbol")
+        expectEqual(PebbleLiveActivityToolKind.subBots.sfSymbolName, "square.stack.3d.up", "subBots SF Symbol")
+        expectEqual(PebbleLiveActivityToolKind.extensionTool.sfSymbolName, "puzzlepiece.extension", "extension SF Symbol")
+        expectEqual(PebbleLiveActivityToolKind.desktop.sfSymbolName, "display", "desktop SF Symbol")
+
+        // 3. Verify comprehensive statusText -> PebbleLiveActivityToolKind classification
+        let cases: [(String, Bool, Bool, Int, PebbleLiveActivityToolKind)] = [
+            ("", false, false, 0, .thinking),
+            ("Thinking…", false, false, 0, .thinking),
+            ("Thinking...", false, false, 0, .thinking),
+            ("正在思考…", false, false, 0, .thinking),
+            ("Queued", false, false, 0, .thinking),
+            ("Automation resumed", false, false, 0, .thinking),
+            ("Running", false, false, 0, .thinking),
+            ("Running", false, false, 2, .subBots),
+            ("Running rg LiveActivity apps/apple", false, false, 0, .searching),
+            ("Running grep -rn Pebble internal/", false, false, 0, .searching),
+            ("Running batch_search", false, false, 0, .searching),
+            ("Running glob **/*.swift", false, false, 0, .searching),
+            ("Running memory_search", false, false, 0, .searching),
+            ("Running read_file PebbleLiveActivityView.swift", false, false, 0, .reading),
+            ("Running view_file DESIGN.md", false, false, 0, .reading),
+            ("Running read_slices", false, false, 0, .reading),
+            ("Running ls -la apps/apple", false, false, 0, .reading),
+            ("Running edit_file PebbleLiveActivityView.swift", false, false, 0, .editing),
+            ("Running write_file LiveActivityV2Tests.swift", false, false, 0, .editing),
+            ("Running apply_patch", false, false, 0, .editing),
+            ("Running MultiEdit", false, false, 0, .editing),
+            ("Running bash", false, false, 0, .terminal),
+            ("Running /bin/zsh -lc 'go test ./internal/push'", false, false, 0, .terminal),
+            ("Running run_command", false, false, 0, .terminal),
+            ("Running go test -race ./internal/push/...", false, false, 0, .terminal),
+            ("Running xcodebuild -scheme Pebble", false, false, 0, .terminal),
+            ("正在运行 git status", false, false, 0, .terminal),
+            ("Running web_search ActivityKit HIG", false, false, 0, .browsing),
+            ("Running WebFetch https://developer.apple.com", false, false, 0, .browsing),
+            ("Running google:search", false, false, 0, .browsing),
+            ("Running agent-browser", false, false, 0, .browsing),
+            ("Running task", false, false, 1, .subBots),
+            ("Running invoke_subagent", false, false, 1, .subBots),
+            ("1 sub-bot working", false, false, 1, .subBots),
+            ("2 sub-bots working", false, false, 2, .subBots),
+            ("2 sub-bots · @audit: rg", false, false, 2, .subBots),
+            ("2 个分身工作中", false, false, 2, .subBots),
+            ("Running mcp__pebble__notify", false, false, 0, .extensionTool),
+            ("Running custom_mcp__0af1:execute", false, false, 0, .extensionTool),
+            ("Running lookup_skills", false, false, 0, .extensionTool),
+            ("Running linear_create_issue", false, false, 0, .extensionTool),
+            ("Running rg", false, true, 0, .subBots),
+            ("Running", true, false, 0, .desktop)
         ]
 
-        for (name, expectedMinX) in layers {
-            let url = fontDir.appendingPathComponent("\(name).ttf")
-            expectTrue(FileManager.default.fileExists(atPath: url.path), "\(name).ttf exists")
-            var err: Unmanaged<CFError>?
-            _ = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &err)
-            let ct = CTFontCreateWithName(name as CFString, 10.0, nil)
-            expectEqual(CTFontCopyPostScriptName(ct) as String, name, "\(name) PostScript name")
-            expectTrue(abs(CTFontGetAscent(ct) - 5.0) < 0.05, "\(name) compact ascent == 5.0pt")
-            expectTrue(abs(CTFontGetDescent(ct) - 5.0) < 0.05, "\(name) compact descent == 5.0pt")
+        for (status, isDesk, isMulti, subCount, expected) in cases {
+            let actual = PebbleLiveActivityToolKind.resolve(
+                isDesktop: isDesk,
+                isMultiBot: isMulti,
+                statusText: status,
+                activeSubBotCount: subCount
+            )
+            expectEqual(actual, expected, "classify(\"\(status)\", desk:\(isDesk), multi:\(isMulti), subs:\(subCount))")
+        }
 
-            var chars: [UniChar] = Array("0123456789:∶. ".utf16)
-            var glyphs = [CGGlyph](repeating: 0, count: chars.count)
-            let mapped = CTFontGetGlyphsForCharacters(ct, &chars, &glyphs, chars.count)
-            expectTrue(mapped, "\(name) maps all ASCII/localized timer chars without fallback")
-
-            for d in 0..<10 {
-                let g = glyphs[d]
-                var adv = CGSize.zero
-                _ = CTFontGetAdvancesForGlyphs(ct, .horizontal, [g], &adv, 1)
-                expectTrue(abs(adv.width - 25.0) < 0.05, "\(name) digit \(d) compact advance == 25.0pt")
-                if let path = CTFontCreatePathForGlyph(ct, g, nil) {
-                    let bb = path.boundingBoxOfPath
-                    expectTrue(abs(bb.width - 5.5) < 0.05 && abs(bb.height - 5.5) < 0.05, "\(name) digit \(d) compact dot == 5.5pt")
-                    expectTrue(abs(bb.minX - expectedMinX[d % 3]) < 0.05, "\(name) digit \(d) step \(d % 3) xMin")
-                } else {
-                    expectTrue(false, "\(name) digit \(d) glyph path non-nil")
-                }
-            }
-
-            // Expanded / Lock Screen 11.8pt scale -> ~6.5pt dot
-            let ctExpanded = CTFontCreateWithName(name as CFString, 11.8, nil)
-            if let pathExp = CTFontCreatePathForGlyph(ctExpanded, glyphs[0], nil) {
-                let bbExp = pathExp.boundingBoxOfPath
-                expectTrue(abs(bbExp.width - 6.49) < 0.06, "\(name) expanded dot ~= 6.5pt")
-            }
+        // 4. Verify bilingual Localizable.strings coverage for every PebbleLiveActivityToolKind
+        let enText = (try? String(contentsOfFile: "apps/apple/PebbleLiveActivity/en.lproj/Localizable.strings", encoding: .utf8)) ?? ""
+        let zhText = (try? String(contentsOfFile: "apps/apple/PebbleLiveActivity/zh-Hans.lproj/Localizable.strings", encoding: .utf8)) ?? ""
+        for kind in PebbleLiveActivityToolKind.allCases {
+            let needle = "\"\(kind.l10nKey)\" ="
+            expectTrue(enText.contains(needle), "en Localizable contains \(kind.l10nKey)")
+            expectTrue(zhText.contains(needle), "zh-Hans Localizable contains \(kind.l10nKey)")
+        }
+        for zhExpected in ["思考中", "搜索中", "读取中", "编辑中", "执行命令", "浏览网页", "分身并行", "调用扩展"] {
+            expectTrue(zhText.contains("\"\(zhExpected)\""), "zh-Hans contains short label \(zhExpected)")
         }
     }
 

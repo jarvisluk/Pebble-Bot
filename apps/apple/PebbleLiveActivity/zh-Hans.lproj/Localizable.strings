@@ -43,3 +43,12 @@
 "la.subbot.mixedMeta" = "%d 待批 · %d 工作中";
 "la.subbot.more" = "另有 %d 个分身工作中";
 "la.subbot.waitingConfirm" = "等待子分身确认操作";
+"la.tool.thinking" = "思考中";
+"la.tool.searching" = "搜索中";
+"la.tool.reading" = "读取中";
+"la.tool.editing" = "编辑中";
+"la.tool.terminal" = "执行命令";
+"la.tool.browsing" = "浏览网页";
+"la.tool.subbots" = "分身并行";
+"la.tool.extension" = "调用扩展";
+"la.tool.desktop" = "控制中";
