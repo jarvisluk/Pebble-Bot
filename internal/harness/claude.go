@@ -264,8 +264,19 @@ func (h *ClaudeHarness) supportsAutoCompactFlag(bin string) bool {
 	h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "--help").CombinedOutput()
-	supported := err == nil && strings.Contains(string(out), "--autocompact")
+	var out []byte
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		out, err = exec.CommandContext(ctx, bin, "--help").CombinedOutput()
+		if !isTextFileBusy(err) || attempt == 4 {
+			break
+		}
+		time.Sleep(time.Duration(10*(1<<attempt)) * time.Millisecond)
+	}
+	if err != nil {
+		return false
+	}
+	supported := strings.Contains(string(out), "--autocompact")
 	h.mu.Lock()
 	if h.autoCompactFlagCache == nil {
 		h.autoCompactFlagCache = make(map[string]bool)
