@@ -33,6 +33,8 @@ type EmbeddingClient struct {
 	cfg            EmbeddingConfig
 	endpoint       string
 	endpointLease  func(ctx context.Context) (string, func(), error)
+	warmCheck      func() bool
+	warmAsync      func()
 	customEmbed    func(ctx context.Context, model string, inputs []string) ([][]float32, error)
 	readyFn        func() bool
 	httpClient     *http.Client
@@ -65,6 +67,14 @@ func NewLocalEmbeddingClient(mgr *LocalLlamaManager, cfg EmbeddingConfig) *Embed
 		cfg: cfg, httpClient: &http.Client{Timeout: timeout}, maxInputRunes: maxRunes, cache: make(map[string]cachedQueryVec),
 		readyFn: func() bool {
 			return cfg.Enabled && ok && mgr != nil && mgr.IsModelInstalled(modelID)
+		},
+		warmCheck: func() bool {
+			return ok && mgr != nil && mgr.IsModelRunning(modelID)
+		},
+		warmAsync: func() {
+			if ok && mgr != nil {
+				mgr.WarmAsync(modelID)
+			}
 		},
 		endpointLease: func(ctx context.Context) (string, func(), error) {
 			if !ok || mgr == nil {
@@ -239,6 +249,12 @@ func (c *EmbeddingClient) EmbedQuery(ctx context.Context, query string) ([]float
 		return hit.vec, nil
 	}
 	c.cacheMu.Unlock()
+	if c.warmCheck != nil && !c.warmCheck() {
+		if c.warmAsync != nil {
+			c.warmAsync()
+		}
+		return nil, ErrLocalEmbedWarming
+	}
 	c.cacheMisses.Add(1)
 	vecs, err := c.Embed(ctx, []string{query})
 	if err != nil {

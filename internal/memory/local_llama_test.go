@@ -382,3 +382,31 @@ func TestLocalLlamaAcquireEndpointSkipsColdStartOnShortDeadline(t *testing.T) {
 		t.Fatalf("expected reused warm endpoint %q, got %q", ep, ep2)
 	}
 }
+
+func TestLocalEmbeddingClientEmbedQueryReturnsWarmingAndWarmsAsync(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh shebang fake llama-server test is unix-only")
+	}
+	t.Setenv("GO_WANT_FAKE_LLAMA_HELPER", "1")
+
+	const modelID = "qwen3-embedding-0.6b"
+	mgr := seedFakeInstalledLocalLlama(t, modelID)
+	client := NewLocalEmbeddingClient(mgr, EmbeddingConfig{Enabled: true, Provider: EmbedProviderLocal, LocalModel: modelID})
+
+	if mgr.IsModelRunning(modelID) {
+		t.Fatal("expected manager to start cold")
+	}
+	if _, err := client.EmbedQuery(context.Background(), "hello world"); !errors.Is(err, ErrLocalEmbedWarming) {
+		t.Fatalf("expected ErrLocalEmbedWarming on cold EmbedQuery, got %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for !mgr.IsModelRunning(modelID) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for background WarmAsync to bring local llama-server online")
+		}
+		<-ticker.C
+	}
+}
