@@ -8,8 +8,70 @@ function isoMsOrZero(iso?: string): number {
 
 export function isTaskTerminal(status?: string): boolean { return status === 'completed' || status === 'failed' || status === 'cancelled'; } export function isTaskWaiting(status?: string): boolean { return (status === 'waiting_approval' || status === 'waiting_question' || status === 'waiting_secret' || status === 'waiting_takeover'); } export function isTaskActive(status?: string): boolean { return !isTaskTerminal(status); } export function canSendToTask(task?: Pick<BotTask, 'kind' | 'status'> | null): boolean { if (!task) return false; const kind = (task.kind || '').trim(); if (kind === 'desktop') return isTaskActive(task.status); if (!kind || kind === 'worker') return task.status !== 'cancelled'; return false; } export type TaskStatusTone = 'ok' | 'busy' | 'bad'; export function taskStatusTone(status?: string): TaskStatusTone { switch (status) { case 'running': case 'completed': return 'ok'; case 'failed': case 'cancelled': case 'paused_quota': return 'bad'; default: return 'busy'; } }
 export function taskElapsedMs(task: BotTask, nowMs = Date.now()): number { if (isTaskTerminal(task.status) && task.durationMs && task.durationMs > 0) { return task.durationMs; } const startRaw = task.startedAt || task.createdAt; const start = parseIsoMs(startRaw); if (Number.isNaN(start)) { return task.durationMs || 0; } if (isTaskTerminal(task.status) && task.finishedAt) { const end = parseIsoMs(task.finishedAt); if (!Number.isNaN(end) && end >= start) { return end - start; } } return Math.max(0, nowMs - start); } export function isSubBotBlocked(status?: string): boolean { return (status === 'waiting_approval' || status === 'waiting_question' || status === 'waiting_secret' || status === 'waiting_takeover' || status === 'paused_quota'); } export function isSubBotRunning(status?: string): boolean { return status === 'running' || status === 'queued'; } export function isSubBotLive(status?: string): boolean { return isSubBotRunning(status) || isSubBotBlocked(status); }
+interface TaskListCacheEntry<T> {
+  len: number;
+  firstRef: BotTask;
+  lastRef: BotTask;
+  firstId: string;
+  lastId: string;
+  firstStatus: string | undefined;
+  lastStatus: string | undefined;
+  firstStartedAt: string | undefined;
+  lastStartedAt: string | undefined;
+  firstCreatedAt: string | undefined;
+  lastCreatedAt: string | undefined;
+  value: T;
+}
+
+const blockedDockCache = new WeakMap<readonly BotTask[], TaskListCacheEntry<BotTask[]>>();
+const subBotSummaryCache = new WeakMap<readonly BotTask[], TaskListCacheEntry<SubBotHeaderSummary>>();
+
+function matchesTaskListCache<T>(entry: TaskListCacheEntry<T> | undefined, tasks: readonly BotTask[]): entry is TaskListCacheEntry<T> {
+  if (!entry) return false;
+  const len = tasks.length;
+  if (entry.len !== len) return false;
+  const first = tasks[0];
+  const last = tasks[len - 1];
+  return (
+    entry.firstRef === first &&
+    entry.lastRef === last &&
+    entry.firstId === first.id &&
+    entry.lastId === last.id &&
+    entry.firstStatus === first.status &&
+    entry.lastStatus === last.status &&
+    entry.firstStartedAt === first.startedAt &&
+    entry.lastStartedAt === last.startedAt &&
+    entry.firstCreatedAt === first.createdAt &&
+    entry.lastCreatedAt === last.createdAt
+  );
+}
+
+function storeTaskListCache<T>(cache: WeakMap<readonly BotTask[], TaskListCacheEntry<T>>, tasks: readonly BotTask[], value: T): T {
+  const len = tasks.length;
+  const first = tasks[0];
+  const last = tasks[len - 1];
+  cache.set(tasks, {
+    len,
+    firstRef: first,
+    lastRef: last,
+    firstId: first.id,
+    lastId: last.id,
+    firstStatus: first.status,
+    lastStatus: last.status,
+    firstStartedAt: first.startedAt,
+    lastStartedAt: last.startedAt,
+    firstCreatedAt: first.createdAt,
+    lastCreatedAt: last.createdAt,
+    value,
+  });
+  return value;
+}
+
 function blockedPriority(status?: string): number { switch (status) { case 'waiting_takeover': return 0; case 'waiting_secret': return 1; case 'waiting_approval': return 2; case 'waiting_question': return 3; case 'paused_quota': return 4; default: return 5; } }
 export function blockedTasksForDock(tasks: BotTask[]): BotTask[] {
+  if (tasks.length === 0) return [];
+  const cached = blockedDockCache.get(tasks);
+  if (matchesTaskListCache(cached, tasks)) return cached.value;
   const blocked: Array<{ task: BotTask; prio: number; ts: number }> = [];
   for (let i = 0; i < tasks.length; i += 1) {
     const task = tasks[i];
@@ -21,17 +83,33 @@ export function blockedTasksForDock(tasks: BotTask[]): BotTask[] {
     });
   }
   if (blocked.length <= 1) {
-    return blocked.length === 1 ? [blocked[0].task] : [];
+    return storeTaskListCache(blockedDockCache, tasks, blocked.length === 1 ? [blocked[0].task] : []);
   }
   blocked.sort((a, b) => (a.prio !== b.prio ? a.prio - b.prio : b.ts - a.ts));
   const out = new Array<BotTask>(blocked.length);
   for (let i = 0; i < blocked.length; i += 1) {
     out[i] = blocked[i].task;
   }
-  return out;
+  return storeTaskListCache(blockedDockCache, tasks, out);
 }
 export interface SubBotHeaderSummary { runningCount: number; blockedCount: number; totalLiveCount: number; }
-export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary { let runningCount = 0; let blockedCount = 0; for (const tk of tasks) { if (isSubBotBlocked(tk.status)) { blockedCount += 1; } else if (isSubBotRunning(tk.status)) { runningCount += 1; } } return { runningCount, blockedCount, totalLiveCount: runningCount + blockedCount }; } export function isRippleIdle(ripple: Ripple, tasks: BotTask[]): boolean {
+const EMPTY_SUBBOT_SUMMARY: SubBotHeaderSummary = { runningCount: 0, blockedCount: 0, totalLiveCount: 0 };
+export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary {
+  if (tasks.length === 0) return EMPTY_SUBBOT_SUMMARY;
+  const cached = subBotSummaryCache.get(tasks);
+  if (matchesTaskListCache(cached, tasks)) return cached.value;
+  let runningCount = 0;
+  let blockedCount = 0;
+  for (let i = 0; i < tasks.length; i += 1) {
+    const status = tasks[i].status;
+    if (isSubBotBlocked(status)) {
+      blockedCount += 1;
+    } else if (isSubBotRunning(status)) {
+      runningCount += 1;
+    }
+  }
+  return storeTaskListCache(subBotSummaryCache, tasks, { runningCount, blockedCount, totalLiveCount: runningCount + blockedCount });
+} export function isRippleIdle(ripple: Ripple, tasks: BotTask[]): boolean {
   if (!isRippleActive(ripple.status)) return false;
   let hasLinked = false;
   for (let i = 0; i < tasks.length; i += 1) {
