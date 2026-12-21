@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.16] - 2026-12-21
+
+### Features
+- **chat**: add /new slash command and unify manual rotate context_rotation divider (`6e06f56c`)
+- **ui-mode**: split Chat timeline detail slider and Settings exposure toggle across Go, Web, Apple & Android (`35d3b950`)
+- **context**: add Rotate context action alongside Compact context across Web, Apple, and Android (`1745b80d`)
+- **swarm**: integrate LAN routing, skill index, vault default lock, subagent defaults, and desktop IP helper delegation (`af85d75b`)
+- **mesh**: persist and propagate immutable genesis meshId (`a17fb6ce`)
+- **mcp**: add Option C local MCP tool aggregator gateway and harness isolation fixes (`02b37af1`)
+- **ui-mode**: add Focus/Developer mode across Web, Apple, Android & Unbox (`cd7ece43`)
+- **ui-mode**: wire Go settings API, Web Focus/Developer presets, 7 categories, and canonical i18n (`4b5901cf`)
+- **config**: add UIModeConfig with 7 categories, per-node overrides, and legacy auto-reveal (`5c404214`)
+
+### Bug Fixes
+- **health**: skip local watch probe checks on non-leader, remote-pinned, or vetoed nodes (`cd1f9562`)
+- **native**: sync stage-chrome 79c3fdf/305d744, guard BackHandler overlays, and align prominent foreground (`38d9d49d`)
+- **desktop**: fix stationary press-and-hold hover clobber, flat V2 HID routing, macOS repeat, and touch long-press (`7c66d9e1`)
+- **cli**: close wssSrv before httpSrv.Shutdown so mesh relay exits promptly on cancel (`643c643b`)
+- **browser**: capture CDP stderr/early-exit (30s) and unify cluster_manifest_v1 key (`c36760d4`)
+- **desktop**: bump pebble-kit for 120Hz mediaqueue PLI retry and stream hub delta scaling (`8a9410dc`)
+- **quota**: sanitize pre-reset history and omitted-resetAt cycle boundaries across Go, Web, Apple & Android (`e84cead6`)
+- **hub**: copy-on-write remaining h.cfg.Node mutation sites to prevent data races (`b6a1a4c8`)
+- **ui**: make Advanced chat detail toggle full-row clickable and add per-bot subagent model settings (`ec698048`)
+- **hub**: copy-on-write h.cfg.Node in SetMeshDeviceSchedule to eliminate data race (`380f7b6e`)
+- **hub**: enforce card bounds/URL safety, frame wake prompts, revoke task secrets, and handle secret dedupe/chaining (`678df0df`)
+- **browser**: avoid rAF hang in background tabs and add headed Chrome E2E suite (`fb7f3caf`)
+- **ui-mode**: keep all Settings categories visible and hide chat usage metrics in Focus mode (`79a37392`)
+- **browser**: harden CDP dialog, flock state, refs, controls, iframes, and URL checks (`1fda6062`)
+- **browser**: reject detached DOM refs as stale and add browser/card E2E tests (`9a551c59`)
+- **ci**: build iOS tunnel xcframework in verify-apple and match stopped virtual engine targetState (`0772eb61`)
+- **ci**: use xcode-27 for verify-apple, fix API.swift shadow, web-dist path, and flaky channel timing tests (`cfc18bb3`)
+- **opencode**: isolate main-lane turns with custom Bot.Env or ExtraEnv (`daac3feb`)
+- **apple**: handle .notRequired permission status in PermissionsManager (`496b9be9`)
+
+### Performance
+- **mcp**: parallelize upstream aggregator discovery/close and coalesce cold-start listing (`f55554d5`)
+- **memory**: warm idle local llama-server asynchronously instead of blocking search queries (`d1c03343`)
+
+### Maintenance
+- **release**: add App Store submission kit, bilingual privacy policy, and showcase composer (`02d37691`)
+- **hub**: fix load-sensitive timeout flakes and parallelize browser/node tests (`1556e077`)
+- bump version to (`44a47a7a`)
+- bump version to 0.3.13 (build 344) (`019a90ea`)
+- bump version to 0.3.12 (build 343) (`5acb2b46`)
+- bump version to 0.3.10 (build 341) (`84f86908`)
+- **deps**: bump pebble-kit to 111d9e3 (`6b762e56`)
+
 ## [v0.3.9] - 2026-12-21
 
 ### Features
