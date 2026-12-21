@@ -10,6 +10,18 @@ const (
 	UIModeFocus     = "focus"
 	UIModeDeveloper = "developer"
 
+	ChatDetailMinimal  = "minimal"
+	ChatDetailCompact  = "compact"
+	ChatDetailStandard = "standard"
+	ChatDetailDetailed = "detailed"
+
+	ChatFlagTools        = "tools"
+	ChatFlagThinking     = "thinking"
+	ChatFlagSubagents    = "subagents"
+	ChatFlagUsageMetrics = "usageMetrics"
+	ChatFlagContextCache = "contextCache"
+	ChatFlagDevChips     = "devChips"
+
 	UIModeCatChat          = "chat"
 	UIModeCatAISafety      = "aiSafety"
 	UIModeCatUsageCost     = "usageCost"
@@ -18,6 +30,24 @@ const (
 	UIModeCatToolsRoutines = "toolsRoutines"
 	UIModeCatDevDiag       = "devDiag"
 )
+
+// AllChatDetailLevels lists the 4 ordered conversation timeline detail stops.
+var AllChatDetailLevels = []string{
+	ChatDetailMinimal,
+	ChatDetailCompact,
+	ChatDetailStandard,
+	ChatDetailDetailed,
+}
+
+// AllChatDetailFlags lists the 6 orthogonal conversation timeline visibility flags.
+var AllChatDetailFlags = []string{
+	ChatFlagTools,
+	ChatFlagThinking,
+	ChatFlagSubagents,
+	ChatFlagUsageMetrics,
+	ChatFlagContextCache,
+	ChatFlagDevChips,
+}
 
 // AllUIModeCategories lists the 7 risk-aligned fine-grained UI visibility categories.
 var AllUIModeCategories = []string{
@@ -34,6 +64,66 @@ func isValidUIMode(mode string) bool {
 	return mode == UIModeFocus || mode == UIModeDeveloper
 }
 
+func isValidChatDetail(level string) bool {
+	for _, l := range AllChatDetailLevels {
+		if l == level {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidChatDetailFlag(flag string) bool {
+	for _, f := range AllChatDetailFlags {
+		if f == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// ChatDetailPresetFlags returns the default flag map for a given ChatDetail preset.
+func ChatDetailPresetFlags(level string) map[string]bool {
+	switch level {
+	case ChatDetailMinimal:
+		return map[string]bool{
+			ChatFlagTools:        false,
+			ChatFlagThinking:     false,
+			ChatFlagSubagents:    false,
+			ChatFlagUsageMetrics: false,
+			ChatFlagContextCache: false,
+			ChatFlagDevChips:     false,
+		}
+	case ChatDetailStandard:
+		return map[string]bool{
+			ChatFlagTools:        true,
+			ChatFlagThinking:     true,
+			ChatFlagSubagents:    true,
+			ChatFlagUsageMetrics: true,
+			ChatFlagContextCache: true,
+			ChatFlagDevChips:     false,
+		}
+	case ChatDetailDetailed:
+		return map[string]bool{
+			ChatFlagTools:        true,
+			ChatFlagThinking:     true,
+			ChatFlagSubagents:    true,
+			ChatFlagUsageMetrics: true,
+			ChatFlagContextCache: true,
+			ChatFlagDevChips:     true,
+		}
+	default: // ChatDetailCompact
+		return map[string]bool{
+			ChatFlagTools:        true,
+			ChatFlagThinking:     false,
+			ChatFlagSubagents:    true,
+			ChatFlagUsageMetrics: false,
+			ChatFlagContextCache: false,
+			ChatFlagDevChips:     false,
+		}
+	}
+}
+
 func isValidUIModeCategory(cat string) bool {
 	for _, k := range AllUIModeCategories {
 		if k == cat {
@@ -46,14 +136,19 @@ func isValidUIModeCategory(cat string) bool {
 // UIModeNodeOverride holds optional per-node display density overrides.
 type UIModeNodeOverride struct {
 	Mode       string          `json:"mode,omitempty"`
+	ChatDetail string          `json:"chatDetail,omitempty"`
+	ChatFlags  map[string]bool `json:"chatFlags,omitempty"`
 	Categories map[string]bool `json:"categories,omitempty"`
 	UpdatedAt  string          `json:"updatedAt,omitempty"`
 }
 
-// UIModeConfig stores global UI mode preset ("focus" | "developer"),
-// fine-grained category toggles, and per-node overrides synced across the Mesh.
+// UIModeConfig stores orthogonal UI density controls synced across the Mesh:
+// 1. Chat / Timeline detail preset ("minimal" | "compact" | "standard" | "detailed") + fine-grained chatFlags.
+// 2. Settings exposure mode ("focus" | "developer") + legacy categories and per-node overrides.
 type UIModeConfig struct {
 	Mode               string                        `json:"mode,omitempty"`
+	ChatDetail         string                        `json:"chatDetail,omitempty"`
+	ChatFlags          map[string]bool               `json:"chatFlags,omitempty"`
 	Categories         map[string]bool               `json:"categories,omitempty"`
 	NodeOverrides      map[string]UIModeNodeOverride `json:"nodeOverrides,omitempty"`
 	ExplicitlyChosen   bool                          `json:"explicitlyChosen,omitempty"`
@@ -68,6 +163,9 @@ func CloneUIModeConfig(u *UIModeConfig) *UIModeConfig {
 		return nil
 	}
 	cp := *u
+	if len(u.ChatFlags) > 0 {
+		cp.ChatFlags = maps.Clone(u.ChatFlags)
+	}
 	if len(u.Categories) > 0 {
 		cp.Categories = maps.Clone(u.Categories)
 	}
@@ -75,6 +173,9 @@ func CloneUIModeConfig(u *UIModeConfig) *UIModeConfig {
 		cp.NodeOverrides = make(map[string]UIModeNodeOverride, len(u.NodeOverrides))
 		for k, ov := range u.NodeOverrides {
 			ocp := ov
+			if len(ov.ChatFlags) > 0 {
+				ocp.ChatFlags = maps.Clone(ov.ChatFlags)
+			}
 			if len(ov.Categories) > 0 {
 				ocp.Categories = maps.Clone(ov.Categories)
 			}
@@ -84,7 +185,7 @@ func CloneUIModeConfig(u *UIModeConfig) *UIModeConfig {
 	return &cp
 }
 
-// NormalizeUIModeConfig strips invalid mode/category keys and returns a clean copy.
+// NormalizeUIModeConfig strips invalid mode/chatDetail/flag/category keys and returns a clean copy.
 func NormalizeUIModeConfig(u *UIModeConfig) *UIModeConfig {
 	if u == nil {
 		return nil
@@ -98,6 +199,21 @@ func NormalizeUIModeConfig(u *UIModeConfig) *UIModeConfig {
 	m := strings.ToLower(strings.TrimSpace(u.Mode))
 	if isValidUIMode(m) {
 		out.Mode = m
+	}
+	cd := strings.ToLower(strings.TrimSpace(u.ChatDetail))
+	if isValidChatDetail(cd) {
+		out.ChatDetail = cd
+	}
+	if len(u.ChatFlags) > 0 {
+		flags := make(map[string]bool)
+		for k, v := range u.ChatFlags {
+			if isValidChatDetailFlag(k) {
+				flags[k] = v
+			}
+		}
+		if len(flags) > 0 {
+			out.ChatFlags = flags
+		}
 	}
 	if len(u.Categories) > 0 {
 		cats := make(map[string]bool)
@@ -122,6 +238,21 @@ func NormalizeUIModeConfig(u *UIModeConfig) *UIModeConfig {
 			if isValidUIMode(om) {
 				cleanOv.Mode = om
 			}
+			ocd := strings.ToLower(strings.TrimSpace(ov.ChatDetail))
+			if isValidChatDetail(ocd) {
+				cleanOv.ChatDetail = ocd
+			}
+			if len(ov.ChatFlags) > 0 {
+				flags := make(map[string]bool)
+				for k, v := range ov.ChatFlags {
+					if isValidChatDetailFlag(k) {
+						flags[k] = v
+					}
+				}
+				if len(flags) > 0 {
+					cleanOv.ChatFlags = flags
+				}
+			}
 			if len(ov.Categories) > 0 {
 				cats := make(map[string]bool)
 				for k, v := range ov.Categories {
@@ -134,7 +265,7 @@ func NormalizeUIModeConfig(u *UIModeConfig) *UIModeConfig {
 				}
 			}
 			cleanOv.UpdatedAt = strings.TrimSpace(ov.UpdatedAt)
-			if cleanOv.Mode != "" || len(cleanOv.Categories) > 0 {
+			if cleanOv.Mode != "" || cleanOv.ChatDetail != "" || len(cleanOv.ChatFlags) > 0 || len(cleanOv.Categories) > 0 {
 				ovs[id] = cleanOv
 			}
 		}
@@ -241,16 +372,32 @@ func DetectLegacyAdvancedCategories(cfg *HubConfig) []string {
 	return out
 }
 
-// ResolvedUIMode is the effective UI mode and per-category visibility map for a single node.
+// ResolvedUIMode is the effective two-axis UI density state for a single node:
+// - Axis 1 (Chat / Timeline Detail): ChatDetail preset + resolved ChatFlags + ChatCustom indicator.
+// - Axis 2 (Settings Exposure): ShowDeveloperSettings + backward-compatible Mode and Categories.
 type ResolvedUIMode struct {
-	Mode               string          `json:"mode"`
-	Categories         map[string]bool `json:"categories"`
-	IsOverridden       bool            `json:"isOverridden"`
-	LegacyAutoDetected bool            `json:"legacyAutoDetected"`
+	Mode                  string          `json:"mode"`
+	ShowDeveloperSettings bool            `json:"showDeveloperSettings"`
+	ChatDetail            string          `json:"chatDetail"`
+	ChatFlags             map[string]bool `json:"chatFlags"`
+	ChatCustom            bool            `json:"chatCustom"`
+	Categories            map[string]bool `json:"categories"`
+	IsOverridden          bool            `json:"isOverridden"`
+	LegacyAutoDetected    bool            `json:"legacyAutoDetected"`
 }
 
-// ResolveEffectiveUIMode resolves the active UI mode for hostID.
-// Explicit node override > global config > per-category legacy auto-reveal > default "focus".
+func chatFlagsDifferFromPreset(level string, flags map[string]bool) bool {
+	preset := ChatDetailPresetFlags(level)
+	for _, k := range AllChatDetailFlags {
+		if flags[k] != preset[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveEffectiveUIMode resolves the active two-axis UI density state for hostID.
+// Explicit node override > global config > per-category legacy auto-reveal > default ("focus" / "compact").
 func ResolveEffectiveUIMode(cfg *HubConfig, hostID string) ResolvedUIMode {
 	cats := make(map[string]bool, len(AllUIModeCategories))
 	for _, k := range AllUIModeCategories {
@@ -258,6 +405,8 @@ func ResolveEffectiveUIMode(cfg *HubConfig, hostID string) ResolvedUIMode {
 	}
 
 	mode := UIModeFocus
+	chatDetail := ChatDetailCompact
+	chatFlags := ChatDetailPresetFlags(chatDetail)
 	legacyDetected := false
 	isOverridden := false
 
@@ -273,6 +422,8 @@ func ResolveEffectiveUIMode(cfg *HubConfig, hostID string) ResolvedUIMode {
 			for _, k := range AllUIModeCategories {
 				cats[k] = true
 			}
+			chatDetail = ChatDetailDetailed
+			chatFlags = ChatDetailPresetFlags(chatDetail)
 		}
 		for k, v := range u.Categories {
 			if isValidUIModeCategory(k) {
@@ -290,6 +441,27 @@ func ResolveEffectiveUIMode(cfg *HubConfig, hostID string) ResolvedUIMode {
 		}
 	}
 
+	// Apply explicit global chatDetail & chatFlags (or bridge legacy usageCost/chat overrides).
+	if u != nil {
+		if isValidChatDetail(u.ChatDetail) {
+			chatDetail = u.ChatDetail
+			chatFlags = ChatDetailPresetFlags(chatDetail)
+		} else if len(u.ChatFlags) == 0 {
+			if v, ok := u.Categories[UIModeCatUsageCost]; ok {
+				chatFlags[ChatFlagUsageMetrics] = v
+				chatFlags[ChatFlagContextCache] = v
+			}
+			if v, ok := u.Categories[UIModeCatChat]; ok {
+				chatFlags[ChatFlagDevChips] = v
+			}
+		}
+		for k, v := range u.ChatFlags {
+			if isValidChatDetailFlag(k) {
+				chatFlags[k] = v
+			}
+		}
+	}
+
 	if u != nil && hostID != "" {
 		if ov, ok := u.NodeOverrides[strings.TrimSpace(hostID)]; ok {
 			isOverridden = true
@@ -299,19 +471,53 @@ func ResolveEffectiveUIMode(cfg *HubConfig, hostID string) ResolvedUIMode {
 				for _, k := range AllUIModeCategories {
 					cats[k] = baseVal
 				}
+				if !isValidChatDetail(ov.ChatDetail) {
+					if mode == UIModeDeveloper {
+						chatDetail = ChatDetailDetailed
+					} else {
+						chatDetail = ChatDetailCompact
+					}
+					chatFlags = ChatDetailPresetFlags(chatDetail)
+				}
 			}
 			for k, v := range ov.Categories {
 				if isValidUIModeCategory(k) {
 					cats[k] = v
 				}
 			}
+			if isValidChatDetail(ov.ChatDetail) {
+				chatDetail = ov.ChatDetail
+				chatFlags = ChatDetailPresetFlags(chatDetail)
+			} else if len(ov.ChatFlags) == 0 {
+				if v, ok := ov.Categories[UIModeCatUsageCost]; ok {
+					chatFlags[ChatFlagUsageMetrics] = v
+					chatFlags[ChatFlagContextCache] = v
+				}
+				if v, ok := ov.Categories[UIModeCatChat]; ok {
+					chatFlags[ChatFlagDevChips] = v
+				}
+			}
+			for k, v := range ov.ChatFlags {
+				if isValidChatDetailFlag(k) {
+					chatFlags[k] = v
+				}
+			}
 		}
 	}
 
+	// Keep legacy usageCost / chat category mirrors in sync with resolved ChatFlags.
+	cats[UIModeCatUsageCost] = chatFlags[ChatFlagUsageMetrics] || chatFlags[ChatFlagContextCache]
+	cats[UIModeCatChat] = chatFlags[ChatFlagDevChips]
+	showDevSettings := mode == UIModeDeveloper || cats[UIModeCatDevDiag]
+
 	return ResolvedUIMode{
-		Mode:               mode,
-		Categories:         cats,
-		IsOverridden:       isOverridden,
-		LegacyAutoDetected: legacyDetected,
+		Mode:                  mode,
+		ShowDeveloperSettings: showDevSettings,
+		ChatDetail:            chatDetail,
+		ChatFlags:             chatFlags,
+		ChatCustom:            chatFlagsDifferFromPreset(chatDetail, chatFlags),
+		Categories:            cats,
+		IsOverridden:          isOverridden,
+		LegacyAutoDetected:    legacyDetected,
 	}
 }

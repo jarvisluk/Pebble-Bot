@@ -120,11 +120,12 @@ struct MessageBubble: View {
             }
         case "assistant":
             let clock = formatClockTime(msg.createdAt)
-            let showUsageMetrics = hub.resolvedUIMode.enabled("usageCost")
+            let showUsageMetrics = hub.resolvedUIMode.chatFlag("usageMetrics")
+            let showContextCache = hub.resolvedUIMode.chatFlag("contextCache")
             let toolCalls = showUsageMetrics ? countToolCalls(msg.tools) : 0
             let dur = showUsageMetrics ? formatDurationMs(msg.durationMs) : ""
             let tps = showUsageMetrics ? formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs) : ""
-            let contextMeta = (showUsageMetrics && hub.showContextStatsInChat(for: botId))
+            let contextMeta = (showContextCache && hub.showContextStatsInChat(for: botId))
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
             let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
@@ -164,8 +165,12 @@ struct MessageBubble: View {
                 }
             }
         case "agent_reply":
-            let actions = makeActionCallbacks()
-            AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
+            if hub.resolvedUIMode.chatFlag("tools") {
+                let actions = makeActionCallbacks()
+                AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
+            } else {
+                EmptyView()
+            }
         case "bot_out", "bot_in":
             let isOut = msg.role == "bot_out"; let rawPeer = (isOut ? msg.to : msg.from) ?? ""; let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer; let senderId = (isOut && !botId.isEmpty) ? botId : peerId; let senderIdx = hub.botIndex(for: senderId) ?? 0; let senderObj = hub.bot(for: senderId); let senderCollab = p.botCollab(senderId, senderIdx, custom: senderObj?.color)
             ChatBubbleSurface(alignment: isOut ? .trailing : .leading, inSidebar: inSidebar, fill: bubbleColor ?? senderCollab.bg, cornerRadius: radius, hPad: hPad, vPad: vPad) {
@@ -178,9 +183,13 @@ struct MessageBubble: View {
         case "stage":
             if let ref = msg.stage {
                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let isSubBotRef = (ref.resolvedKind == .task && !(ref.taskId ?? "").isEmpty) || (ref.resolvedKind == .ripple && !(ref.rippleId ?? "").isEmpty)
-                HStack {
-                    if isSubBotRef { SubBotTimelineCard(botId: targetBotId, stageRef: ref, inSidebar: inSidebar) } else { StageJumpCard(ref: ref, inSidebar: inSidebar) { router.openStage(botId: targetBotId, ref: ref) } }
-                    Spacer(minLength: 0)
+                if isSubBotRef && !hub.resolvedUIMode.chatFlag("subagents") {
+                    EmptyView()
+                } else {
+                    HStack {
+                        if isSubBotRef { SubBotTimelineCard(botId: targetBotId, stageRef: ref, inSidebar: inSidebar) } else { StageJumpCard(ref: ref, inSidebar: inSidebar) { router.openStage(botId: targetBotId, ref: ref) } }
+                        Spacer(minLength: 0)
+                    }
                 }
             }
         case "card":
@@ -191,7 +200,7 @@ struct MessageBubble: View {
                     Spacer(minLength: 0)
                 }.accessibilityIdentifier("chat.message.card")
             }
-        case "context_rotation": if hub.showContextStatsInChat(for: botId) || msg.rotation?.reason == "auto_compact" { ContextRotationDivider(msg: msg, inSidebar: inSidebar) } else { EmptyView() }
+        case "context_rotation": if hub.resolvedUIMode.chatFlag("thinking") && (hub.showContextStatsInChat(for: botId) || msg.rotation?.reason == "auto_compact") { ContextRotationDivider(msg: msg, inSidebar: inSidebar) } else { EmptyView() }
         default:
             if msg.from == "command" { ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) { Text(msg.body).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled) } } else if msg.from == "error" {
                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let errTaskId = msg.stage?.taskId
@@ -221,9 +230,10 @@ struct AgentReplyBubble: View {
     }
     private var footerMeta: [String] {
         let clock = formatClockTime(msg.createdAt)
-        let showUsageMetrics = hub.resolvedUIMode.enabled("usageCost")
+        let showUsageMetrics = hub.resolvedUIMode.chatFlag("usageMetrics")
+        let showContextCache = hub.resolvedUIMode.chatFlag("contextCache")
         let tps = showUsageMetrics ? formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs) : ""
-        let contextMeta = (showUsageMetrics && hub.showContextStatsInChat(for: botId))
+        let contextMeta = (showContextCache && hub.showContextStatsInChat(for: botId))
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil
         return [clock.isEmpty ? nil : clock, tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta].compactMap { $0 }

@@ -58,8 +58,8 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
         }
         "assistant" -> {
-            val showUsageMetrics = store.resolvedUIMode.categories["usageCost"] == true
-            val showCtxStats = showUsageMetrics && store.showContextStatsInChatFor(botId)
+            val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
+            val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
             val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
             Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth) {
@@ -133,7 +133,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
             }
         }
-        "agent_reply" -> { AgentReplyBubble(store = store, msg = msg, botId = botId, inSidebar = inSidebar, compact = compact, onPreviewMedia = onPreviewMedia, modifier = modifier.testTag("chat.message.agent_reply")) }
+        "agent_reply" -> { if (store.resolvedUIMode.chatFlag("tools")) { AgentReplyBubble(store = store, msg = msg, botId = botId, inSidebar = inSidebar, compact = compact, onPreviewMedia = onPreviewMedia, modifier = modifier.testTag("chat.message.agent_reply")) } }
         "bot_out", "bot_in" -> {
             val isOut = msg.role == "bot_out"; val rawPeer = (if (isOut) msg.to else msg.from).orEmpty().removePrefix("bot:"); val senderId = if (isOut) botId.ifEmpty { rawPeer } else rawPeer; val senderIdx = store.botIndexOf(senderId).coerceAtLeast(0); val senderBot = store.bots.getOrNull(senderIdx); val senderPal = p.bot(senderId, senderIdx, senderBot?.color)
             ChatBubbleRow(alignEnd = isOut, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = bubbleColor ?: senderPal.collabBg, shape = bubbleShape) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), verticalArrangement = Arrangement.spacedBy(6.dp)) { if (showCollabHeader) { val peerDisplay = store.botById(rawPeer)?.displayName ?: rawPeer; val label = if (isOut) { store.t("delegateTo", mapOf("peer" to peerDisplay)) } else { store.t("fromPeer", mapOf("peer" to peerDisplay)) }; Text(text = label, color = senderPal.collabInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }; if (msg.body.isNotEmpty()) { androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownMessageContext provides MarkdownMessageContext(role = msg.role, originHost = msg.originHost)) { MarkdownText(text = msg.body) } }; MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia) } } }
@@ -144,11 +144,12 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                 val targetBotId = msg.botId.orEmpty().ifEmpty { botId }
                 val isSubBotRef = (st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) ||
                     (st.resolvedKind == ai.pebble.android.data.StageKind.RIPPLE && !st.rippleId.isNullOrBlank())
+                if (isSubBotRef && !store.resolvedUIMode.chatFlag("subagents")) return
                 Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { if (isSubBotRef) { SubBotTimelineCard(store = store, botId = targetBotId, stageRef = st, inSidebar = inSidebar, onOpenStageRef = onOpenStageRef) } else { StageJumpCard(store = store, ref = st, inSidebar = inSidebar, onOpen = { onOpenStageRef?.invoke(st) }) } }
             }
         }
         "card" -> { val card = msg.card; if (card != null) { val targetBotId = msg.botId?.takeIf { it.isNotBlank() } ?: botId; Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { ActionCardView(store = store, card = card, botId = targetBotId, inSidebar = inSidebar, modifier = Modifier.testTag("chat.message.card")) } } }
-        "context_rotation" -> { if (!store.showContextStatsInChatFor(botId) && msg.rotation?.reason != "auto_compact") return; ContextRotationDivider(store = store, msg = msg, modifier = modifier) } else -> {
+        "context_rotation" -> { if (!store.resolvedUIMode.chatFlag("thinking") || (!store.showContextStatsInChatFor(botId) && msg.rotation?.reason != "auto_compact")) return; ContextRotationDivider(store = store, msg = msg, modifier = modifier) } else -> {
             if (msg.from == "command") { ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = p.card, shape = bubbleShape) { SelectionContainer { Text(text = msg.body, fontFamily = MonoFont, fontSize = PebbleFont.body, color = p.text, modifier = Modifier.padding(horizontal = hPad, vertical = vPad)) } } } } else if (msg.from == "error") {
                 val errStage = msg.stage; val errTaskId = errStage?.taskId?.takeIf { it.isNotBlank() }
                 ChatErrorCard(
@@ -177,8 +178,8 @@ internal fun formatAgentReplyPillMeta(t: (String, Map<String, Any>) -> String, m
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) { Icon(painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight), contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"), tint = p.mute, modifier = Modifier.size(scaledIconDp(14.dp))); Text(text = semanticSummary.ifEmpty { store.t("agentReplyLabel") }, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (pillMeta.isNotEmpty()) { Text(text = "\u00b7 $pillMeta", color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, softWrap = false) } }
             AnimatedVisibility(visible = expanded) {
-                val showUsageMetrics = store.resolvedUIMode.categories["usageCost"] == true
-                val showCtxStats = showUsageMetrics && store.showContextStatsInChatFor(botId)
+                val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
+                val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
                 val footerMeta = remember(msg.createdAt, msg.outputTokens, msg.durationMs, msg.generationDurationMs, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) {
                     val clock = formatClockTime(msg.createdAt); val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""
                     buildList { if (clock.isNotEmpty()) add(clock); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) }

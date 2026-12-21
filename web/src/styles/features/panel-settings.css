@@ -205,3 +205,16 @@
 .quota-issue-list:first-child { padding-top: 0; border-top: 0; }
 @media (max-width: 820px), (pointer: coarse) { .quota-machine-hd, .quota-bucket-hit { min-height: 44px; } .quota-icon-btn { width: 44px; height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .quota-chart-collapse, .quota-bar-fill, .quota-bucket-chev, .quota-machine-chev, .quota-machine-hd { transition-duration: 0.01ms; } }
+.chat-detail-slider-block { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; }
+.chat-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.chat-detail-custom-pill { flex: none; padding: 2px 8px; border-radius: 999px; font-size: var(--fs-xs); font-weight: 600; background: var(--sage); color: var(--sage-ink); }
+.chat-detail-slider-wrap { display: flex; flex-direction: column; gap: 6px; }
+.chat-detail-range { width: 100%; accent-color: var(--accent); cursor: pointer; margin: 2px 0; }
+.chat-detail-stops { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.chat-detail-stop { background: transparent; border: 0; padding: 4px 2px; font-size: var(--fs-xs); color: var(--mute); cursor: pointer; text-align: center; border-radius: 6px; transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); }
+.chat-detail-stop:first-child { text-align: left; }
+.chat-detail-stop:last-child { text-align: right; }
+.chat-detail-stop.active { color: var(--text); font-weight: 600; }
+@media (hover: hover) { .chat-detail-stop:hover { color: var(--text); } }
+.chat-detail-summary { margin: 0; font-size: var(--fs-xs); line-height: 1.45; color: var(--text-2); }
+.chat-detail-summary strong { color: var(--text); font-weight: 600; }

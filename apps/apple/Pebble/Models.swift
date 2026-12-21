@@ -386,11 +386,15 @@ struct BackgroundModelConfig: Codable, Equatable { var provider: String?; var ha
 struct BackgroundModelTestResp: Codable { var ok: Bool; var provider: String?; var harness: String?; var model: String?; var reply: String?; var latencyMs: Int?; var error: String? }
 struct UIModeNodeOverride: Codable, Equatable {
     var mode: String? = nil
+    var chatDetail: String? = nil
+    var chatFlags: [String: Bool]? = nil
     var categories: [String: Bool]? = nil
     var updatedAt: String? = nil
 }
 struct UIModeConfig: Codable, Equatable {
     var mode: String? = nil
+    var chatDetail: String? = nil
+    var chatFlags: [String: Bool]? = nil
     var categories: [String: Bool]? = nil
     var nodeOverrides: [String: UIModeNodeOverride]? = nil
     var explicitlyChosen: Bool? = nil
@@ -400,9 +404,15 @@ struct UIModeConfig: Codable, Equatable {
 }
 struct ResolvedUIMode: Codable, Equatable {
     var mode: String
+    var showDeveloperSettings: Bool
+    var chatDetail: String
+    var chatFlags: [String: Bool]
+    var chatCustom: Bool
     var categories: [String: Bool]
     var isOverridden: Bool
     var legacyAutoDetected: Bool
+
+    static let allChatDetailLevels: [String] = ["minimal", "compact", "standard", "detailed"]
 
     static let allCategories: [String] = [
         "chat",
@@ -414,8 +424,25 @@ struct ResolvedUIMode: Codable, Equatable {
         "devDiag",
     ]
 
+    static func presetChatFlags(for level: String) -> [String: Bool] {
+        switch level {
+        case "minimal":
+            return ["tools": false, "thinking": false, "subagents": false, "usageMetrics": false, "contextCache": false, "devChips": false]
+        case "standard":
+            return ["tools": true, "thinking": true, "subagents": true, "usageMetrics": true, "contextCache": true, "devChips": false]
+        case "detailed":
+            return ["tools": true, "thinking": true, "subagents": true, "usageMetrics": true, "contextCache": true, "devChips": true]
+        default: // compact
+            return ["tools": true, "thinking": false, "subagents": true, "usageMetrics": false, "contextCache": false, "devChips": false]
+        }
+    }
+
     static let focusDefault = ResolvedUIMode(
         mode: "focus",
+        showDeveloperSettings: false,
+        chatDetail: "compact",
+        chatFlags: presetChatFlags(for: "compact"),
+        chatCustom: false,
         categories: Dictionary(uniqueKeysWithValues: allCategories.map { ($0, false) }),
         isOverridden: false,
         legacyAutoDetected: false
@@ -425,26 +452,59 @@ struct ResolvedUIMode: Codable, Equatable {
         categories[key] == true
     }
 
+    func chatFlag(_ key: String) -> Bool {
+        if let v = chatFlags[key] { return v }
+        return Self.presetChatFlags(for: chatDetail)[key] ?? false
+    }
+
     init(
         mode: String = "focus",
+        showDeveloperSettings: Bool? = nil,
+        chatDetail: String? = nil,
+        chatFlags: [String: Bool]? = nil,
+        chatCustom: Bool = false,
         categories: [String: Bool] = [:],
         isOverridden: Bool = false,
         legacyAutoDetected: Bool = false
     ) {
         self.mode = mode
+        let resolvedDetail = chatDetail ?? (mode == "developer" ? "detailed" : "compact")
+        self.chatDetail = resolvedDetail
+        self.chatFlags = chatFlags ?? Self.presetChatFlags(for: resolvedDetail)
+        self.chatCustom = chatCustom
         self.categories = categories
+        self.showDeveloperSettings = showDeveloperSettings ?? (mode == "developer" || categories["devDiag"] == true)
         self.isOverridden = isOverridden
         self.legacyAutoDetected = legacyAutoDetected
     }
 
     enum CodingKeys: String, CodingKey {
-        case mode, categories, isOverridden, legacyAutoDetected
+        case mode, showDeveloperSettings, chatDetail, chatFlags, chatCustom, categories, isOverridden, legacyAutoDetected
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mode = (try? c.decodeIfPresent(String.self, forKey: .mode)) ?? "focus"
-        categories = (try? c.decodeIfPresent([String: Bool].self, forKey: .categories)) ?? [:]
+        let decodedMode = (try? c.decodeIfPresent(String.self, forKey: .mode)) ?? "focus"
+        let decodedCats = (try? c.decodeIfPresent([String: Bool].self, forKey: .categories)) ?? [:]
+        let decodedDetail = (try? c.decodeIfPresent(String.self, forKey: .chatDetail)) ?? (decodedMode == "developer" ? "detailed" : "compact")
+        mode = decodedMode
+        categories = decodedCats
+        chatDetail = decodedDetail
+        if let f = try? c.decodeIfPresent([String: Bool].self, forKey: .chatFlags), !f.isEmpty {
+            chatFlags = f
+        } else {
+            var fallback = Self.presetChatFlags(for: decodedDetail)
+            if let u = decodedCats["usageCost"] {
+                fallback["usageMetrics"] = u
+                fallback["contextCache"] = u
+            }
+            if let ch = decodedCats["chat"] {
+                fallback["devChips"] = ch
+            }
+            chatFlags = fallback
+        }
+        chatCustom = (try? c.decodeIfPresent(Bool.self, forKey: .chatCustom)) ?? false
+        showDeveloperSettings = (try? c.decodeIfPresent(Bool.self, forKey: .showDeveloperSettings)) ?? (decodedMode == "developer" || decodedCats["devDiag"] == true)
         isOverridden = (try? c.decodeIfPresent(Bool.self, forKey: .isOverridden)) ?? false
         legacyAutoDetected = (try? c.decodeIfPresent(Bool.self, forKey: .legacyAutoDetected)) ?? false
     }

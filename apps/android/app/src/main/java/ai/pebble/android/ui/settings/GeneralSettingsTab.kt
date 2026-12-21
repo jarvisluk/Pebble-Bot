@@ -6,6 +6,9 @@ import androidx.compose.runtime.Composable; import androidx.compose.runtime.Laun
 import android.widget.Toast
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import kotlin.math.roundToInt
 import ai.pebble.android.data.UIModeConfig
 import ai.pebble.android.data.UIModeNodeOverride
 import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import java.time.Instant; import java.time.ZoneId; import java.time.format.DateTimeFormatter; import java.time.format.FormatStyle; import java.util.Locale
@@ -150,14 +153,20 @@ import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.Pe
     SectionFooter(store.t("openSourceDesc"))
 }
 
-private val UI_MODE_CATEGORY_SPECS = listOf(
-    Triple("chat", "uiModeCatChat", "uiModeCatChatDesc"),
-    Triple("aiSafety", "uiModeCatAiSafety", "uiModeCatAiSafetyDesc"),
-    Triple("usageCost", "uiModeCatUsageCost", "uiModeCatUsageCostDesc"),
-    Triple("memoryEngine", "uiModeCatMemoryEngine", "uiModeCatMemoryEngineDesc"),
-    Triple("devicesNet", "uiModeCatDevicesNet", "uiModeCatDevicesNetDesc"),
-    Triple("toolsRoutines", "uiModeCatToolsRoutines", "uiModeCatToolsRoutinesDesc"),
-    Triple("devDiag", "uiModeCatDevDiag", "uiModeCatDevDiagDesc"),
+private val CHAT_DETAIL_LEVEL_SPECS = listOf(
+    Triple("minimal", "chatDetailMinimal", "chatDetailMinimalDesc"),
+    Triple("compact", "chatDetailCompact", "chatDetailCompactDesc"),
+    Triple("standard", "chatDetailStandard", "chatDetailStandardDesc"),
+    Triple("detailed", "chatDetailDetailed", "chatDetailDetailedDesc"),
+)
+
+private val CHAT_DETAIL_FLAG_SPECS = listOf(
+    Triple("tools", "chatDetailFlagTools", "chatDetailFlagToolsDesc"),
+    Triple("thinking", "chatDetailFlagThinking", "chatDetailFlagThinkingDesc"),
+    Triple("subagents", "chatDetailFlagSubagents", "chatDetailFlagSubagentsDesc"),
+    Triple("usageMetrics", "chatDetailFlagUsageMetrics", "chatDetailFlagUsageMetricsDesc"),
+    Triple("contextCache", "chatDetailFlagContextCache", "chatDetailFlagContextCacheDesc"),
+    Triple("devChips", "chatDetailFlagDevChips", "chatDetailFlagDevChipsDesc"),
 )
 
 @Composable
@@ -180,9 +189,11 @@ private fun UIModeSettingsSection(store: PebbleStore) {
                 ?: hid
         }
     }
-    var customExpanded by remember { mutableStateOf(false) }
+    var advancedExpanded by remember { mutableStateOf(false) }
     var showSyncConfirm by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    val activeIdx = CHAT_DETAIL_LEVEL_SPECS.indexOfFirst { it.first == resolved.chatDetail }.coerceAtLeast(0)
+    val activeLevel = CHAT_DETAIL_LEVEL_SPECS[activeIdx]
 
     fun persist(next: UIModeConfig, toastKey: String? = null) {
         if (saving) return
@@ -198,60 +209,78 @@ private fun UIModeSettingsSection(store: PebbleStore) {
         }
     }
 
-    fun applyPreset(targetMode: String) {
-        val baseCats = UI_MODE_CATEGORY_SPECS.associate { (key, _, _) ->
-            key to (targetMode == "developer")
-        }
-        val toastKey = if (targetMode == "developer") "uiModeSwitchedDevToast" else "uiModeSwitchedFocusToast"
+    fun applyChatDetail(level: String) {
         if (resolved.isOverridden && selfHostId.isNotEmpty()) {
             val nextOverrides = overridesMap.toMutableMap()
-            nextOverrides[selfHostId] = UIModeNodeOverride(
-                mode = targetMode,
-                categories = baseCats,
+            val curOv = nextOverrides[selfHostId] ?: UIModeNodeOverride(mode = resolved.mode, categories = resolved.categories)
+            nextOverrides[selfHostId] = curOv.copy(
+                chatDetail = level,
+                chatFlags = emptyMap(),
                 updatedAt = Instant.now().toString(),
             )
-            val nextCfg = (cfg ?: UIModeConfig()).copy(
-                nodeOverrides = nextOverrides,
-                explicitlyChosen = true,
-                legacyAutoDetected = false,
-            )
-            persist(nextCfg, toastKey)
+            persist((cfg ?: UIModeConfig()).copy(nodeOverrides = nextOverrides, explicitlyChosen = true, legacyAutoDetected = false))
         } else {
-            val nextCfg = (cfg ?: UIModeConfig()).copy(
-                mode = targetMode,
-                categories = baseCats,
-                explicitlyChosen = true,
-                legacyAutoDetected = false,
+            persist(
+                (cfg ?: UIModeConfig()).copy(
+                    mode = cfg?.mode ?: resolved.mode,
+                    chatDetail = level,
+                    chatFlags = emptyMap(),
+                    explicitlyChosen = true,
+                    legacyAutoDetected = false,
+                ),
             )
-            persist(nextCfg, toastKey)
         }
     }
 
-    fun toggleCategory(catKey: String, enabled: Boolean) {
-        val nextCats = UI_MODE_CATEGORY_SPECS.associate { (key, _, _) ->
-            key to (if (key == catKey) enabled else (resolved.categories[key] == true))
+    fun toggleChatFlag(flagKey: String, enabled: Boolean) {
+        val nextFlags = CHAT_DETAIL_FLAG_SPECS.associate { (key, _, _) ->
+            key to (if (key == flagKey) enabled else resolved.chatFlag(key))
         }
         if (resolved.isOverridden && selfHostId.isNotEmpty()) {
             val nextOverrides = overridesMap.toMutableMap()
-            nextOverrides[selfHostId] = UIModeNodeOverride(
-                mode = resolved.mode,
-                categories = nextCats,
+            val curOv = nextOverrides[selfHostId] ?: UIModeNodeOverride(mode = resolved.mode, categories = resolved.categories)
+            nextOverrides[selfHostId] = curOv.copy(
+                chatDetail = resolved.chatDetail,
+                chatFlags = nextFlags,
                 updatedAt = Instant.now().toString(),
             )
-            val nextCfg = (cfg ?: UIModeConfig()).copy(
-                nodeOverrides = nextOverrides,
-                explicitlyChosen = true,
-                legacyAutoDetected = false,
-            )
-            persist(nextCfg)
+            persist((cfg ?: UIModeConfig()).copy(nodeOverrides = nextOverrides, explicitlyChosen = true, legacyAutoDetected = false))
         } else {
-            val nextCfg = (cfg ?: UIModeConfig()).copy(
-                mode = resolved.mode,
-                categories = nextCats,
-                explicitlyChosen = true,
-                legacyAutoDetected = false,
+            persist(
+                (cfg ?: UIModeConfig()).copy(
+                    mode = cfg?.mode ?: resolved.mode,
+                    chatDetail = resolved.chatDetail,
+                    chatFlags = nextFlags,
+                    explicitlyChosen = true,
+                    legacyAutoDetected = false,
+                ),
             )
-            persist(nextCfg)
+        }
+    }
+
+    fun toggleDeveloperSettings(enabled: Boolean) {
+        val targetMode = if (enabled) "developer" else "focus"
+        val toastKey = if (enabled) "uiModeSwitchedDevToast" else "uiModeSwitchedFocusToast"
+        if (resolved.isOverridden && selfHostId.isNotEmpty()) {
+            val nextOverrides = overridesMap.toMutableMap()
+            val curOv = nextOverrides[selfHostId] ?: UIModeNodeOverride(chatDetail = resolved.chatDetail)
+            nextOverrides[selfHostId] = curOv.copy(
+                mode = targetMode,
+                categories = emptyMap(),
+                updatedAt = Instant.now().toString(),
+            )
+            persist((cfg ?: UIModeConfig()).copy(nodeOverrides = nextOverrides, explicitlyChosen = true, legacyAutoDetected = false), toastKey)
+        } else {
+            persist(
+                (cfg ?: UIModeConfig()).copy(
+                    mode = targetMode,
+                    chatDetail = cfg?.chatDetail ?: resolved.chatDetail,
+                    categories = emptyMap(),
+                    explicitlyChosen = true,
+                    legacyAutoDetected = false,
+                ),
+                toastKey,
+            )
         }
     }
 
@@ -261,6 +290,8 @@ private fun UIModeSettingsSection(store: PebbleStore) {
         if (enabled) {
             nextOverrides[selfHostId] = UIModeNodeOverride(
                 mode = resolved.mode,
+                chatDetail = resolved.chatDetail,
+                chatFlags = if (resolved.chatCustom) resolved.chatFlags else emptyMap(),
                 categories = resolved.categories,
                 updatedAt = Instant.now().toString(),
             )
@@ -277,6 +308,8 @@ private fun UIModeSettingsSection(store: PebbleStore) {
     fun syncAllDevices() {
         val nextCfg = (cfg ?: UIModeConfig()).copy(
             mode = resolved.mode,
+            chatDetail = resolved.chatDetail,
+            chatFlags = if (resolved.chatCustom) resolved.chatFlags else emptyMap(),
             categories = resolved.categories,
             nodeOverrides = null,
             explicitlyChosen = true,
@@ -334,37 +367,136 @@ private fun UIModeSettingsSection(store: PebbleStore) {
         )
     }
 
-    SectionHeader(store.t("uiModeSection"))
+    SectionHeader(store.t("chatDetailSection"))
     SectionCard {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(store.t("uiModePresetLabel"), color = p.text2, fontSize = PebbleFont.secondary)
-            val presets = listOf(
-                "focus" to store.t("uiModeFocus"),
-                "developer" to store.t("uiModeDeveloper"),
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(store.t("chatDetailSection"), color = p.text, fontSize = PebbleFont.body)
+                    Text(store.t("chatDetailSubtitle"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                if (resolved.chatCustom) {
+                    TagPill(text = store.t("chatDetailCustomTag"), bg = p.sage, fg = p.sageInk)
+                }
+            }
+            Slider(
+                value = activeIdx.toFloat(),
+                onValueChange = { raw ->
+                    val idx = raw.roundToInt().coerceIn(0, CHAT_DETAIL_LEVEL_SPECS.lastIndex)
+                    val target = CHAT_DETAIL_LEVEL_SPECS[idx].first
+                    if (target != resolved.chatDetail || resolved.chatCustom) {
+                        applyChatDetail(target)
+                    }
+                },
+                valueRange = 0f..CHAT_DETAIL_LEVEL_SPECS.lastIndex.toFloat(),
+                steps = CHAT_DETAIL_LEVEL_SPECS.size - 2,
+                enabled = !saving,
+                colors = SliderDefaults.colors(
+                    thumbColor = p.accent,
+                    activeTrackColor = p.accent,
+                ),
+                modifier = Modifier.fillMaxWidth(),
             )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                presets.forEachIndexed { idx, (key, label) ->
-                    SegmentedButton(
-                        selected = resolved.mode == key,
-                        onClick = { if (resolved.mode != key) applyPreset(key) },
-                        enabled = !saving,
-                        shape = SegmentedButtonDefaults.itemShape(idx, presets.size),
-                        label = {
-                            Text(
-                                text = label,
-                                fontSize = PebbleFont.secondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                CHAT_DETAIL_LEVEL_SPECS.forEachIndexed { idx, (key, titleKey, _) ->
+                    Text(
+                        text = store.t(titleKey),
+                        color = if (idx == activeIdx) p.text else p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = if (idx == activeIdx) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clip(PebbleDimens.rowShape)
+                            .clickable(enabled = !saving) { applyChatDetail(key) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }
             }
             Text(
-                text = store.t(if (resolved.mode == "developer") "uiModeDevDesc" else "uiModeFocusDesc"),
-                color = p.mute,
+                text = "${store.t(activeLevel.second)}: ${store.t(activeLevel.third)}",
+                color = p.text2,
                 fontSize = PebbleFont.caption,
             )
+            CardDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(PebbleDimens.rowShape)
+                    .clickable { advancedExpanded = !advancedExpanded }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = store.t("chatDetailAdvancedToggle"),
+                    color = p.text,
+                    fontSize = PebbleFont.body,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = store.t(if (advancedExpanded) "uiModeHideCustom" else "uiModeShowCustom"),
+                    color = p.accent,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.Medium,
+                )
+                Icon(
+                    painter = painterResource(if (advancedExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                    contentDescription = store.t(if (advancedExpanded) "uiModeHideCustom" else "uiModeShowCustom"),
+                    tint = p.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (advancedExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CHAT_DETAIL_FLAG_SPECS.forEachIndexed { idx, (flagKey, titleKey, descKey) ->
+                        if (idx > 0) CardDivider()
+                        val checked = resolved.chatFlag(flagKey)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(store.t(titleKey), color = p.text, fontSize = PebbleFont.body)
+                                Text(store.t(descKey), color = p.mute, fontSize = PebbleFont.caption)
+                            }
+                            PebbleSwitch(
+                                checked = checked,
+                                enabled = !saving,
+                                onCheckedChange = { toggleChatFlag(flagKey, it) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SectionHeader(store.t("settingsExposureSection"))
+    SectionCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(store.t("settingsShowDevLabel"), color = p.text, fontSize = PebbleFont.body)
+                    Text(store.t("settingsShowDevDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                PebbleSwitch(
+                    checked = resolved.showDeveloperSettings,
+                    enabled = !saving,
+                    onCheckedChange = { toggleDeveloperSettings(it) },
+                )
+            }
             if (resolved.legacyAutoDetected) {
                 Text(
                     text = store.t("uiModeLegacyHint"),
@@ -422,57 +554,6 @@ private fun UIModeSettingsSection(store: PebbleStore) {
                         },
                     ) {
                         Text(store.t("uiModeSyncAllBtn"), fontSize = PebbleFont.secondary)
-                    }
-                }
-            }
-            CardDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(PebbleDimens.rowShape)
-                    .clickable { customExpanded = !customExpanded }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(store.t("uiModeCustomLabel"), color = p.text, fontSize = PebbleFont.body)
-                    Text(store.t("uiModeCustomDesc"), color = p.mute, fontSize = PebbleFont.caption)
-                }
-                Text(
-                    text = store.t(if (customExpanded) "uiModeHideCustom" else "uiModeShowCustom"),
-                    color = p.accent,
-                    fontSize = PebbleFont.secondary,
-                    fontWeight = FontWeight.Medium,
-                )
-                Icon(
-                    painter = painterResource(if (customExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
-                    contentDescription = store.t(if (customExpanded) "uiModeHideCustom" else "uiModeShowCustom"),
-                    tint = p.accent,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            if (customExpanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    UI_MODE_CATEGORY_SPECS.forEachIndexed { idx, (catKey, titleKey, descKey) ->
-                        if (idx > 0) CardDivider()
-                        val checked = resolved.categories[catKey] == true
-                        Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(store.t(titleKey), color = p.text, fontSize = PebbleFont.body)
-                                Text(store.t(descKey), color = p.mute, fontSize = PebbleFont.caption)
-                            }
-                            PebbleSwitch(
-                                checked = checked,
-                                enabled = !saving,
-                                onCheckedChange = { toggleCategory(catKey, it) },
-                            )
-                        }
                     }
                 }
             }

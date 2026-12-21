@@ -14,9 +14,55 @@ func TestUIModeFreshDefaultsToFocus(t *testing.T) {
 	if res.LegacyAutoDetected {
 		t.Fatalf("expected LegacyAutoDetected=false for fresh config")
 	}
+	if res.ChatDetail != ChatDetailCompact || res.ChatCustom || res.ShowDeveloperSettings {
+		t.Fatalf("expected compact non-custom chatDetail and ShowDeveloperSettings=false, got %+v", res)
+	}
+	if !res.ChatFlags[ChatFlagTools] || !res.ChatFlags[ChatFlagSubagents] || res.ChatFlags[ChatFlagUsageMetrics] || res.ChatFlags[ChatFlagContextCache] {
+		t.Fatalf("unexpected default compact chatFlags: %+v", res.ChatFlags)
+	}
 	for _, k := range AllUIModeCategories {
 		if res.Categories[k] {
 			t.Fatalf("expected category %q to be false in focus mode", k)
+		}
+	}
+}
+
+func TestUIModeTwoAxisChatDetailPresetsAndCustom(t *testing.T) {
+	cfg := &HubConfig{
+		UIMode: &UIModeConfig{
+			Mode:             UIModeFocus,
+			ChatDetail:       ChatDetailStandard,
+			ExplicitlyChosen: true,
+		},
+	}
+	res := ResolveEffectiveUIMode(cfg, "mbp")
+	if res.ShowDeveloperSettings {
+		t.Fatalf("expected ShowDeveloperSettings=false while ChatDetail=standard")
+	}
+	if res.ChatDetail != ChatDetailStandard || res.ChatCustom {
+		t.Fatalf("expected standard non-custom chat detail, got %+v", res)
+	}
+	if !res.ChatFlags[ChatFlagUsageMetrics] || !res.ChatFlags[ChatFlagContextCache] || res.ChatFlags[ChatFlagDevChips] {
+		t.Fatalf("unexpected standard chatFlags: %+v", res.ChatFlags)
+	}
+	if !res.Categories[UIModeCatUsageCost] || res.Categories[UIModeCatChat] {
+		t.Fatalf("expected usageCost mirrored true and chat false, got %+v", res.Categories)
+	}
+
+	// Custom flag override marks ChatCustom=true
+	cfg.UIMode.ChatFlags = map[string]bool{ChatFlagUsageMetrics: false}
+	custom := ResolveEffectiveUIMode(cfg, "mbp")
+	if !custom.ChatCustom || custom.ChatFlags[ChatFlagUsageMetrics] || !custom.ChatFlags[ChatFlagContextCache] {
+		t.Fatalf("expected ChatCustom=true with usageMetrics=false, got %+v", custom)
+	}
+
+	// Minimal preset hides everything in chat
+	cfg.UIMode.ChatDetail = ChatDetailMinimal
+	cfg.UIMode.ChatFlags = nil
+	minRes := ResolveEffectiveUIMode(cfg, "mbp")
+	for _, k := range AllChatDetailFlags {
+		if minRes.ChatFlags[k] {
+			t.Fatalf("expected flag %q false in minimal preset", k)
 		}
 	}
 }

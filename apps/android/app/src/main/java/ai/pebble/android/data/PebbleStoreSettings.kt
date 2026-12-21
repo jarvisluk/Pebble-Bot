@@ -235,22 +235,44 @@ internal val UI_MODE_ALL_CATEGORIES = listOf(
 internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
     get() {
         val srv = settings?.resolvedUiMode
-        if (srv != null) return srv
+        if (srv != null && srv.chatFlags.isNotEmpty()) return srv
         val cats = LinkedHashMap<String, Boolean>(UI_MODE_ALL_CATEGORIES.size)
         UI_MODE_ALL_CATEGORIES.forEach { cats[it] = false }
         var mode = "focus"
+        var chatDetail = "compact"
+        val chatFlags = LinkedHashMap<String, Boolean>(ResolvedUIMode.presetChatFlags(chatDetail))
         var legacy = false
         var overridden = false
         val u = settings?.uiMode
+        val validDetail: (String?) -> Boolean = { it == "minimal" || it == "compact" || it == "standard" || it == "detailed" }
         if (u != null && (u.mode == "focus" || u.mode == "developer")) {
             mode = u.mode
             legacy = u.legacyAutoDetected
             if (mode == "developer") {
                 UI_MODE_ALL_CATEGORIES.forEach { cats[it] = true }
+                chatDetail = "detailed"
+                chatFlags.clear()
+                chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
             }
             u.categories?.forEach { (k, v) ->
                 if (k in cats) cats[k] = v
             }
+        }
+        if (u != null) {
+            if (validDetail(u.chatDetail)) {
+                chatDetail = u.chatDetail!!
+                chatFlags.clear()
+                chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
+            } else if (u.chatFlags.isNullOrEmpty()) {
+                u.categories?.get("usageCost")?.let { v ->
+                    chatFlags["usageMetrics"] = v
+                    chatFlags["contextCache"] = v
+                }
+                u.categories?.get("chat")?.let { v ->
+                    chatFlags["devChips"] = v
+                }
+            }
+            u.chatFlags?.forEach { (k, v) -> if (k in chatFlags) chatFlags[k] = v }
         }
         val hostId = effectiveSelfHostId.trim()
         if (u != null && hostId.isNotEmpty()) {
@@ -261,14 +283,42 @@ internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
                     mode = ov.mode
                     val baseVal = mode == "developer"
                     UI_MODE_ALL_CATEGORIES.forEach { cats[it] = baseVal }
+                    if (!validDetail(ov.chatDetail)) {
+                        chatDetail = if (mode == "developer") "detailed" else "compact"
+                        chatFlags.clear()
+                        chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
+                    }
                 }
                 ov.categories?.forEach { (k, v) ->
                     if (k in cats) cats[k] = v
                 }
+                if (validDetail(ov.chatDetail)) {
+                    chatDetail = ov.chatDetail!!
+                    chatFlags.clear()
+                    chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
+                } else if (ov.chatFlags.isNullOrEmpty()) {
+                    ov.categories?.get("usageCost")?.let { v ->
+                        chatFlags["usageMetrics"] = v
+                        chatFlags["contextCache"] = v
+                    }
+                    ov.categories?.get("chat")?.let { v ->
+                        chatFlags["devChips"] = v
+                    }
+                }
+                ov.chatFlags?.forEach { (k, v) -> if (k in chatFlags) chatFlags[k] = v }
             }
         }
+        cats["usageCost"] = (chatFlags["usageMetrics"] == true) || (chatFlags["contextCache"] == true)
+        cats["chat"] = chatFlags["devChips"] == true
+        val preset = ResolvedUIMode.presetChatFlags(chatDetail)
+        val chatCustom = preset.any { (k, v) -> chatFlags[k] != v }
+        val showDev = mode == "developer" || cats["devDiag"] == true
         return ResolvedUIMode(
             mode = mode,
+            showDeveloperSettings = showDev,
+            chatDetail = chatDetail,
+            chatFlags = chatFlags,
+            chatCustom = chatCustom,
             categories = cats,
             isOverridden = overridden,
             legacyAutoDetected = legacy,

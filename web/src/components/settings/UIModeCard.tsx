@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import type { ConfirmOptions, NodeInfo, ResolvedLang, ResolvedUIMode, UIModeCategory, UIModeConfig, UIModePreset } from '../../types';
+import type { ChatDetailFlag, ChatDetailLevel, ConfirmOptions, NodeInfo, ResolvedLang, ResolvedUIMode, UIModeConfig, UIModePreset } from '../../types';
 import { translate } from '../../lib/i18n';
-import { ALL_UI_MODE_CATEGORIES, UI_MODE_CATEGORY_META } from '../../lib/uiMode';
+import { ALL_CHAT_DETAIL_LEVELS, CHAT_DETAIL_FLAG_META, CHAT_DETAIL_LEVEL_META } from '../../lib/uiMode';
 
 interface UIModeCardProps {
   lang: ResolvedLang;
@@ -26,61 +26,70 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [busy, setBusy] = useState(false);
-  const [showCustom, setShowCustom] = useState(false);
+  const [showAdvancedChat, setShowAdvancedChat] = useState(false);
 
   const overrideMap = uiMode?.nodeOverrides || {};
   const overrideCount = Object.keys(overrideMap).length;
+  const activeLevelIdx = Math.max(0, ALL_CHAT_DETAIL_LEVELS.indexOf(resolved.chatDetail));
+  const activeLevelMeta = CHAT_DETAIL_LEVEL_META[activeLevelIdx] || CHAT_DETAIL_LEVEL_META[1];
 
-  const updateGlobalPreset = async (mode: UIModePreset) => {
-    setBusy(true);
-    try {
-      const next: UIModeConfig = {
-        ...(uiMode || {}),
-        mode,
-        categories: {},
-        explicitlyChosen: true,
-        legacyAutoDetected: false,
-      };
-      if (resolved.isOverridden && selfHostId) {
-        const nextOv = { ...overrideMap };
-        delete nextOv[selfHostId];
-        next.nodeOverrides = nextOv;
-      }
-      await onSaveUIMode(next);
-      onToast(mode === 'focus' ? t('uiModeSwitchedFocusToast') : t('uiModeSwitchedDevToast'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const toggleCategory = async (cat: UIModeCategory) => {
-    const nextVal = !resolved.categories[cat];
+  const saveScopedPatch = async (patch: {
+    mode?: UIModePreset;
+    chatDetail?: ChatDetailLevel;
+    chatFlags?: Partial<Record<ChatDetailFlag, boolean>>;
+    resetCategories?: boolean;
+  }) => {
     setBusy(true);
     try {
       if (resolved.isOverridden && selfHostId) {
         const curOv = overrideMap[selfHostId] || {};
+        const nextOv = {
+          ...curOv,
+          ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+          ...(patch.chatDetail !== undefined ? { chatDetail: patch.chatDetail } : {}),
+          ...(patch.chatFlags !== undefined ? { chatFlags: patch.chatFlags } : {}),
+          ...(patch.resetCategories ? { categories: {} } : {}),
+        };
         await onSaveUIMode({
           ...(uiMode || {}),
           explicitlyChosen: true,
           nodeOverrides: {
             ...overrideMap,
-            [selfHostId]: {
-              ...curOv,
-              categories: { ...(curOv.categories || {}), [cat]: nextVal },
-            },
+            [selfHostId]: nextOv,
           },
         });
       } else {
         await onSaveUIMode({
           ...(uiMode || {}),
-          mode: resolved.mode,
+          mode: patch.mode !== undefined ? patch.mode : resolved.mode,
+          chatDetail: patch.chatDetail !== undefined ? patch.chatDetail : resolved.chatDetail,
+          chatFlags: patch.chatFlags !== undefined ? patch.chatFlags : uiMode?.chatFlags,
+          ...(patch.resetCategories ? { categories: {} } : {}),
           explicitlyChosen: true,
-          categories: { ...(uiMode?.categories || {}), [cat]: nextVal },
+          legacyAutoDetected: false,
         });
       }
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSelectChatDetail = async (level: ChatDetailLevel) => {
+    await saveScopedPatch({ chatDetail: level, chatFlags: {} });
+  };
+
+  const handleToggleChatFlag = async (flag: ChatDetailFlag) => {
+    const nextFlags: Record<ChatDetailFlag, boolean> = {
+      ...resolved.chatFlags,
+      [flag]: !resolved.chatFlags[flag],
+    };
+    await saveScopedPatch({ chatDetail: resolved.chatDetail, chatFlags: nextFlags });
+  };
+
+  const handleToggleDeveloperSettings = async () => {
+    const nextMode: UIModePreset = resolved.showDeveloperSettings ? 'focus' : 'developer';
+    await saveScopedPatch({ mode: nextMode, resetCategories: true });
+    onToast(nextMode === 'developer' ? t('uiModeSwitchedDevToast') : t('uiModeSwitchedFocusToast'));
   };
 
   const toggleLocalOverride = async () => {
@@ -93,12 +102,15 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
       } else {
         nextOv[selfHostId] = {
           mode: resolved.mode,
+          chatDetail: resolved.chatDetail,
+          chatFlags: { ...resolved.chatFlags },
           categories: { ...resolved.categories },
         };
       }
       await onSaveUIMode({
         ...(uiMode || {}),
         mode: uiMode?.mode || resolved.mode,
+        chatDetail: uiMode?.chatDetail || resolved.chatDetail,
         explicitlyChosen: true,
         nodeOverrides: nextOv,
       });
@@ -113,11 +125,11 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
     const run = async () => {
       setBusy(true);
       try {
-        const cats: Partial<Record<UIModeCategory, boolean>> = {};
-        for (const k of ALL_UI_MODE_CATEGORIES) cats[k] = resolved.categories[k];
         await onSaveUIMode({
           mode: resolved.mode,
-          categories: cats,
+          chatDetail: resolved.chatDetail,
+          chatFlags: resolved.chatCustom ? { ...resolved.chatFlags } : {},
+          categories: { ...resolved.categories },
           nodeOverrides: {},
           explicitlyChosen: true,
           legacyAutoDetected: false,
@@ -140,119 +152,172 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
   };
 
   return (
-    <div className="set-group" data-testid="ui-mode-card">
-      <div className="set-group-hd">
-        <h2>{t('uiModeSection')}</h2>
-      </div>
-      <section className="set-card set-card-rows">
-        <div className="set-row">
-          <div className="set-row-main">
-            <span className="set-row-lbl">{t('uiModePresetLabel')}</span>
-            <span className="set-row-sub">
-              {resolved.mode === 'focus' ? t('uiModeFocusDesc') : t('uiModeDevDesc')}
-            </span>
-          </div>
-          <div className="set-row-ctrl">
-            <select
-              id="sUiModePreset"
-              value={resolved.mode}
-              disabled={busy}
-              onChange={(e) => void updateGlobalPreset(e.target.value as UIModePreset)}
-            >
-              <option value="focus">{t('uiModeFocus')}</option>
-              <option value="developer">{t('uiModeDeveloper')}</option>
-            </select>
-          </div>
+    <>
+      <div className="set-group" data-testid="ui-mode-card">
+        <div className="set-group-hd">
+          <h2>{t('chatDetailSection')}</h2>
         </div>
-
-        {nodes.length > 1 && selfHostId && (
-          <div className="set-row">
-            <div className="set-row-main">
-              <label htmlFor="sUiModeLocalOverride" className="set-row-lbl">{t('uiModeLocalOverrideLabel')}</label>
-              <span className="set-row-sub">{t('uiModeLocalOverrideDesc')}</span>
+        <section className="set-card set-card-rows">
+          <div className="chat-detail-slider-block">
+            <div className="chat-detail-head">
+              <div className="set-row-main">
+                <span className="set-row-lbl">{t('chatDetailSection')}</span>
+                <span className="set-row-sub">{t('chatDetailSubtitle')}</span>
+              </div>
+              {resolved.chatCustom && (
+                <span className="chat-detail-custom-pill">{t('chatDetailCustomTag')}</span>
+              )}
             </div>
-            <div className="set-row-ctrl">
-              <button
-                type="button"
-                id="sUiModeLocalOverride"
-                role="switch"
-                aria-checked={resolved.isOverridden}
-                className={`sw${resolved.isOverridden ? ' on' : ''}`}
+            <div className="chat-detail-slider-wrap">
+              <input
+                id="sChatDetailSlider"
+                type="range"
+                min={0}
+                max={ALL_CHAT_DETAIL_LEVELS.length - 1}
+                step={1}
+                value={activeLevelIdx}
                 disabled={busy}
-                onClick={() => void toggleLocalOverride()}
+                aria-label={t('chatDetailSection')}
+                className="chat-detail-range"
+                onChange={(e) => {
+                  const idx = Number(e.target.value);
+                  const next = ALL_CHAT_DETAIL_LEVELS[idx];
+                  if (next) void handleSelectChatDetail(next);
+                }}
               />
+              <div className="chat-detail-stops">
+                {CHAT_DETAIL_LEVEL_META.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={busy}
+                    className={`chat-detail-stop${idx === activeLevelIdx ? ' active' : ''}`}
+                    onClick={() => void handleSelectChatDetail(item.id)}
+                  >
+                    {t(item.labelKey)}
+                  </button>
+                ))}
+              </div>
             </div>
+            <p className="chat-detail-summary">
+              <strong>{t(activeLevelMeta.labelKey)}:</strong> {t(activeLevelMeta.descKey)}
+            </p>
           </div>
-        )}
 
-        {nodes.length > 1 && (
           <div className="set-row">
             <div className="set-row-main">
-              <span className="set-row-lbl">{t('uiModeSyncAllLabel')}</span>
-              <span className="set-row-sub">
-                {overrideCount > 0
-                  ? t('uiModeSyncAllOverridesCount', { count: overrideCount })
-                  : t('uiModeSyncAllDesc')}
-              </span>
+              <span className="set-row-lbl">{t('chatDetailAdvancedToggle')}</span>
             </div>
             <div className="set-row-ctrl">
               <button
                 type="button"
-                id="sUiModeSyncAll"
+                id="sUiModeCustomToggle"
                 className="mp"
-                disabled={busy}
-                onClick={handleSyncAllNodes}
+                aria-expanded={showAdvancedChat}
+                onClick={() => setShowAdvancedChat((v) => !v)}
               >
-                {t('uiModeSyncAllBtn')}
+                {showAdvancedChat ? t('uiModeHideCustom') : t('uiModeShowCustom')}
               </button>
             </div>
           </div>
-        )}
 
-        <div className="set-row">
-          <div className="set-row-main">
-            <span className="set-row-lbl">{t('uiModeCustomLabel')}</span>
-            <span className="set-row-sub">{t('uiModeCustomDesc')}</span>
-          </div>
-          <div className="set-row-ctrl">
-            <button
-              type="button"
-              id="sUiModeCustomToggle"
-              className="mp"
-              onClick={() => setShowCustom((v) => !v)}
-            >
-              {showCustom ? t('uiModeHideCustom') : t('uiModeShowCustom')}
-            </button>
-          </div>
+          {showAdvancedChat && CHAT_DETAIL_FLAG_META.map((item) => {
+            const on = Boolean(resolved.chatFlags[item.id]);
+            const switchId = `sChatFlag_${item.id}`;
+            return (
+              <div className="set-row" key={item.id}>
+                <div className="set-row-main">
+                  <label htmlFor={switchId} className="set-row-lbl">{t(item.labelKey)}</label>
+                  <span className="set-row-sub">{t(item.descKey)}</span>
+                </div>
+                <div className="set-row-ctrl">
+                  <button
+                    type="button"
+                    id={switchId}
+                    role="switch"
+                    aria-checked={on}
+                    className={`sw${on ? ' on' : ''}`}
+                    disabled={busy}
+                    onClick={() => void handleToggleChatFlag(item.id)}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      </div>
+
+      <div className="set-group" data-testid="settings-exposure-card">
+        <div className="set-group-hd">
+          <h2>{t('settingsExposureSection')}</h2>
         </div>
+        <section className="set-card set-card-rows">
+          <div className="set-row">
+            <div className="set-row-main">
+              <label htmlFor="sShowDevSettings" className="set-row-lbl">{t('settingsShowDevLabel')}</label>
+              <span className="set-row-sub">{t('settingsShowDevDesc')}</span>
+            </div>
+            <div className="set-row-ctrl">
+              <button
+                type="button"
+                id="sShowDevSettings"
+                role="switch"
+                aria-checked={resolved.showDeveloperSettings}
+                className={`sw${resolved.showDeveloperSettings ? ' on' : ''}`}
+                disabled={busy}
+                onClick={() => void handleToggleDeveloperSettings()}
+              />
+            </div>
+          </div>
 
-        {showCustom && UI_MODE_CATEGORY_META.map((item) => {
-          const on = Boolean(resolved.categories[item.id]);
-          const switchId = `sUiCat_${item.id}`;
-          return (
-            <div className="set-row" key={item.id}>
+          {nodes.length > 1 && selfHostId && (
+            <div className="set-row">
               <div className="set-row-main">
-                <label htmlFor={switchId} className="set-row-lbl">{t(item.labelKey)}</label>
-                <span className="set-row-sub">{t(item.descKey)}</span>
+                <label htmlFor="sUiModeLocalOverride" className="set-row-lbl">{t('uiModeLocalOverrideLabel')}</label>
+                <span className="set-row-sub">{t('uiModeLocalOverrideDesc')}</span>
               </div>
               <div className="set-row-ctrl">
                 <button
                   type="button"
-                  id={switchId}
+                  id="sUiModeLocalOverride"
                   role="switch"
-                  aria-checked={on}
-                  className={`sw${on ? ' on' : ''}`}
+                  aria-checked={resolved.isOverridden}
+                  className={`sw${resolved.isOverridden ? ' on' : ''}`}
                   disabled={busy}
-                  onClick={() => void toggleCategory(item.id)}
+                  onClick={() => void toggleLocalOverride()}
                 />
               </div>
             </div>
-          );
-        })}
-      </section>
-      {resolved.legacyAutoDetected && (
-        <p className="set-group-ft">{t('uiModeLegacyHint')}</p>
-      )}
-    </div>
+          )}
+
+          {nodes.length > 1 && (
+            <div className="set-row">
+              <div className="set-row-main">
+                <span className="set-row-lbl">{t('uiModeSyncAllLabel')}</span>
+                <span className="set-row-sub">
+                  {overrideCount > 0
+                    ? t('uiModeSyncAllOverridesCount', { count: overrideCount })
+                    : t('uiModeSyncAllDesc')}
+                </span>
+              </div>
+              <div className="set-row-ctrl">
+                <button
+                  type="button"
+                  id="sUiModeSyncAll"
+                  className="mp"
+                  disabled={busy}
+                  onClick={handleSyncAllNodes}
+                >
+                  {t('uiModeSyncAllBtn')}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+        {resolved.legacyAutoDetected && (
+          <p className="set-group-ft">{t('uiModeLegacyHint')}</p>
+        )}
+      </div>
+    </>
   );
 };

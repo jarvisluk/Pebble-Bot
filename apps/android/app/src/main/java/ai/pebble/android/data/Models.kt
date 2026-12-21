@@ -194,15 +194,25 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class BackgroundModelConfig(val provider: String = "harness", val harness: String? = null, val model: String? = null, val baseUrl: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val configured: Boolean = false, val effectiveLabel: String? = null, val legacyDreamModel: String? = null)
 @Serializable data class BackgroundModelTestResp(val ok: Boolean = false, val provider: String? = null, val harness: String? = null, val model: String? = null, val reply: String? = null, val latencyMs: Long? = null, val error: String? = null)
 @Immutable @Serializable data class OnboardingInfo(val completed: Boolean? = null, val needsSetup: Boolean? = null, val meshInitialized: Boolean? = null, val localSetupCompleted: Boolean? = null, val needsLocalSetup: Boolean? = null, val deviceName: String? = null, val priorityTier: String? = null, val meshId: String? = null)
-@Immutable @Serializable data class UIModeNodeOverride(val mode: String? = null, val categories: Map<String, Boolean>? = null, val updatedAt: String? = null) {
+@Immutable @Serializable data class UIModeNodeOverride(
+    val mode: String? = null,
+    val chatDetail: String? = null,
+    val chatFlags: Map<String, Boolean>? = null,
+    val categories: Map<String, Boolean>? = null,
+    val updatedAt: String? = null,
+) {
     fun toBodyMap(): Map<String, Any?> = buildMap {
         mode?.takeIf { it.isNotBlank() }?.let { put("mode", it) }
+        chatDetail?.takeIf { it.isNotBlank() }?.let { put("chatDetail", it) }
+        chatFlags?.let { put("chatFlags", it) }
         categories?.let { put("categories", it) }
         updatedAt?.takeIf { it.isNotBlank() }?.let { put("updatedAt", it) }
     }
 }
 @Immutable @Serializable data class UIModeConfig(
     val mode: String? = null,
+    val chatDetail: String? = null,
+    val chatFlags: Map<String, Boolean>? = null,
     val categories: Map<String, Boolean>? = null,
     val nodeOverrides: Map<String, UIModeNodeOverride>? = null,
     val explicitlyChosen: Boolean = false,
@@ -212,6 +222,8 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 ) {
     fun toBodyMap(): Map<String, Any?> = buildMap {
         mode?.takeIf { it.isNotBlank() }?.let { put("mode", it) }
+        chatDetail?.takeIf { it.isNotBlank() }?.let { put("chatDetail", it) }
+        chatFlags?.let { put("chatFlags", it) }
         categories?.let { put("categories", it) }
         nodeOverrides?.let { map -> put("nodeOverrides", map.mapValues { it.value.toBodyMap() }) }
         if (explicitlyChosen) put("explicitlyChosen", true)
@@ -222,10 +234,28 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 }
 @Immutable @Serializable data class ResolvedUIMode(
     val mode: String = "focus",
+    val showDeveloperSettings: Boolean = false,
+    val chatDetail: String = "compact",
+    val chatFlags: Map<String, Boolean> = emptyMap(),
+    val chatCustom: Boolean = false,
     val categories: Map<String, Boolean> = emptyMap(),
     val isOverridden: Boolean = false,
     val legacyAutoDetected: Boolean = false,
-)
+) {
+    fun chatFlag(key: String): Boolean {
+        chatFlags[key]?.let { return it }
+        return presetChatFlags(chatDetail)[key] == true
+    }
+
+    companion object {
+        fun presetChatFlags(level: String): Map<String, Boolean> = when (level) {
+            "minimal" -> mapOf("tools" to false, "thinking" to false, "subagents" to false, "usageMetrics" to false, "contextCache" to false, "devChips" to false)
+            "standard" -> mapOf("tools" to true, "thinking" to true, "subagents" to true, "usageMetrics" to true, "contextCache" to true, "devChips" to false)
+            "detailed" -> mapOf("tools" to true, "thinking" to true, "subagents" to true, "usageMetrics" to true, "contextCache" to true, "devChips" to true)
+            else -> mapOf("tools" to true, "thinking" to false, "subagents" to true, "usageMetrics" to false, "contextCache" to false, "devChips" to false)
+        }
+    }
+}
 @Immutable @Serializable data class SettingsData(val primaryBotId: String? = null, val pinnedBots: List<String>? = null, val pinnedBotsUpdatedAt: String? = null, val onboarding: OnboardingInfo? = null, val desktopHarness: String? = null, val desktopModel: String? = null, val subagentHarness: String? = null, val subagentModel: String? = null, val backgroundModel: BackgroundModelConfig? = null, val desktop: DesktopSharingSettings? = null, val intranet: IntranetSharingSettings? = null, val defaultHarness: String? = null, val defaultPermissionMode: String? = null, val defaultRunningSendMode: String? = null, val strictHarnessIsolation: Boolean? = null, val defaultModel: String? = null, val defaultModels: Map<String, String>? = null, val sharedUserMd: String? = null, val harnesses: List<HarnessInfo>? = null, val customHarnesses: List<CustomHarnessConfig> = emptyList(), val memory: MemoryConfig? = null, val sessionContext: SessionContextConfig? = null, val node: NodeSettings? = null, val mesh: MeshStatus? = null, val uiMode: UIModeConfig? = null, val resolvedUiMode: ResolvedUIMode? = null)
 @Immutable @Serializable data class CacheWindowProfile(val profileKey: String, val harness: String = "", val provider: String = "", val model: String = "", val status: String = "unknown", val lowerBoundSec: Int = 0, val upperBoundSec: Int = 0, val estimatedTtlSec: Int = 0, val confidence: Double = 0.0, val sampleCount: Int = 0, val lastProbedAt: String? = null, val lastObservedAt: String? = null, val updatedAt: String? = null)
 @Immutable @Serializable data class CacheProbeJob(val profileKey: String, val harness: String = "", val provider: String = "", val model: String = "", val phase: String = "smoke", val step: Int = 0, val lowerBoundSec: Int = 0, val upperBoundSec: Int = 0, val startedAt: String = "", val message: String? = null, val error: String? = null) {

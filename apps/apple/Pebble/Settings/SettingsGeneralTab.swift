@@ -47,38 +47,112 @@ struct SettingsGeneralTab: View {
                 Text(hub.t("uiModeSyncAllConfirmMsg", ["count": ovIds.count, "nodes": names]))
             }
     }
-    private static let uiModeCategoryItems: [(key: String, titleKey: String, descKey: String)] = [
-        ("chat", "uiModeCatChat", "uiModeCatChatDesc"),
-        ("aiSafety", "uiModeCatAiSafety", "uiModeCatAiSafetyDesc"),
-        ("usageCost", "uiModeCatUsageCost", "uiModeCatUsageCostDesc"),
-        ("memoryEngine", "uiModeCatMemoryEngine", "uiModeCatMemoryEngineDesc"),
-        ("devicesNet", "uiModeCatDevicesNet", "uiModeCatDevicesNetDesc"),
-        ("toolsRoutines", "uiModeCatToolsRoutines", "uiModeCatToolsRoutinesDesc"),
-        ("devDiag", "uiModeCatDevDiag", "uiModeCatDevDiagDesc"),
+    private static let chatDetailLevels: [(key: String, titleKey: String, descKey: String)] = [
+        ("minimal", "chatDetailMinimal", "chatDetailMinimalDesc"),
+        ("compact", "chatDetailCompact", "chatDetailCompactDesc"),
+        ("standard", "chatDetailStandard", "chatDetailStandardDesc"),
+        ("detailed", "chatDetailDetailed", "chatDetailDetailedDesc"),
+    ]
+    private static let chatDetailFlagItems: [(key: String, titleKey: String, descKey: String)] = [
+        ("tools", "chatDetailFlagTools", "chatDetailFlagToolsDesc"),
+        ("thinking", "chatDetailFlagThinking", "chatDetailFlagThinkingDesc"),
+        ("subagents", "chatDetailFlagSubagents", "chatDetailFlagSubagentsDesc"),
+        ("usageMetrics", "chatDetailFlagUsageMetrics", "chatDetailFlagUsageMetricsDesc"),
+        ("contextCache", "chatDetailFlagContextCache", "chatDetailFlagContextCacheDesc"),
+        ("devChips", "chatDetailFlagDevChips", "chatDetailFlagDevChipsDesc"),
     ]
     private var localNodeIdForUIMode: String {
         (hub.settings?.node?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    @ViewBuilder
     private var uiModeSection: some View {
         let resolved = hub.resolvedUIMode
         let isMultiNode = hub.nodes.count > 1
         let overrideCount = hub.settings?.uiMode?.nodeOverrides?.count ?? 0
         let localId = localNodeIdForUIMode
         let hasLocalOverride = !localId.isEmpty && (hub.settings?.uiMode?.nodeOverrides?[localId] != nil)
-        return Section {
-            HubSegmentedPicker(
-                selection: Binding(
-                    get: { resolved.mode == "developer" ? "developer" : "focus" },
-                    set: { next in Task { await setUIModePreset(next) } }
-                ),
-                options: [
-                    ("focus", hub.t("uiModeFocus")),
-                    ("developer", hub.t("uiModeDeveloper")),
-                ]
-            )
-            Text(resolved.mode == "developer" ? hub.t("uiModeDevDesc") : hub.t("uiModeFocusDesc"))
-                .font(AppFont.font(.caption))
-                .foregroundStyle(p.mute)
+        let activeIdx = Self.chatDetailLevels.firstIndex(where: { $0.key == resolved.chatDetail }) ?? 1
+        let activeLevel = Self.chatDetailLevels[activeIdx]
+
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hub.t("chatDetailSection")).font(AppFont.font(.body)).foregroundStyle(p.text)
+                        Text(hub.t("chatDetailSubtitle")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                    }
+                    Spacer(minLength: 8)
+                    if resolved.chatCustom {
+                        Tag(text: hub.t("chatDetailCustomTag"), bg: p.sage, fg: p.sageInk)
+                    }
+                }
+                Slider(
+                    value: Binding<Double>(
+                        get: { Double(activeIdx) },
+                        set: { val in
+                            let idx = min(max(Int(val.rounded()), 0), Self.chatDetailLevels.count - 1)
+                            let target = Self.chatDetailLevels[idx].key
+                            if target != resolved.chatDetail || resolved.chatCustom {
+                                Task { await setChatDetailLevel(target) }
+                            }
+                        }
+                    ),
+                    in: 0...Double(Self.chatDetailLevels.count - 1),
+                    step: 1
+                )
+                .tint(p.accent)
+                HStack {
+                    ForEach(Array(Self.chatDetailLevels.enumerated()), id: \.element.key) { idx, item in
+                        Button {
+                            Task { await setChatDetailLevel(item.key) }
+                        } label: {
+                            Text(hub.t(item.titleKey))
+                                .font(AppFont.font(.caption, weight: idx == activeIdx ? .semibold : .regular))
+                                .foregroundStyle(idx == activeIdx ? p.text : p.mute)
+                        }
+                        .buttonStyle(.plain)
+                        if idx < Self.chatDetailLevels.count - 1 {
+                            Spacer(minLength: 4)
+                        }
+                    }
+                }
+                Text("\(hub.t(activeLevel.titleKey)): \(hub.t(activeLevel.descKey))")
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.text2)
+            }
+            .padding(.vertical, 2)
+
+            DisclosureGroup(
+                hub.t("chatDetailAdvancedToggle"),
+                isExpanded: $uiModeCustomExpanded
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Self.chatDetailFlagItems, id: \.key) { item in
+                        Toggle(isOn: Binding(
+                            get: { resolved.chatFlag(item.key) },
+                            set: { next in Task { await setChatDetailFlag(item.key, enabled: next) } }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hub.t(item.titleKey)).font(AppFont.font(.body)).foregroundStyle(p.text)
+                                Text(hub.t(item.descKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            }
+                        }.tint(p.sageInk)
+                    }
+                }.padding(.top, 6)
+            }
+        } header: { Text(hub.t("chatDetailSection")) }
+
+        Section {
+            Toggle(isOn: Binding(
+                get: { resolved.showDeveloperSettings },
+                set: { next in Task { await setUIModePreset(next ? "developer" : "focus") } }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hub.t("settingsShowDevLabel")).font(AppFont.font(.body)).foregroundStyle(p.text)
+                    Text(hub.t("settingsShowDevDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                }
+            }.tint(p.sageInk)
+
             if isMultiNode && !localId.isEmpty {
                 Toggle(isOn: Binding(
                     get: { hasLocalOverride },
@@ -109,71 +183,78 @@ struct SettingsGeneralTab: View {
                     }
                 }
             }
-            DisclosureGroup(
-                uiModeCustomExpanded ? hub.t("uiModeHideCustom") : hub.t("uiModeShowCustom"),
-                isExpanded: $uiModeCustomExpanded
-            ) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(hub.t("uiModeCustomDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                    ForEach(Self.uiModeCategoryItems, id: \.key) { item in
-                        Toggle(isOn: Binding(
-                            get: { resolved.enabled(item.key) },
-                            set: { next in Task { await setUIModeCategory(item.key, enabled: next) } }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(hub.t(item.titleKey)).font(AppFont.font(.body)).foregroundStyle(p.text)
-                                Text(hub.t(item.descKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                            }
-                        }.tint(p.sageInk)
-                    }
-                }.padding(.top, 6)
-            }
-        } header: { Text(hub.t("uiModeSection")) } footer: {
+        } header: { Text(hub.t("settingsExposureSection")) } footer: {
             if resolved.legacyAutoDetected {
                 Text(hub.t("uiModeLegacyHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
             }
         }
     }
-    private func setUIModePreset(_ nextMode: String) async {
-        let mode = nextMode == "developer" ? "developer" : "focus"
-        var cfg = hub.settings?.uiMode ?? UIModeConfig()
-        let localId = localNodeIdForUIMode
-        let isLocalOverride = hub.nodes.count > 1 && !localId.isEmpty && (cfg.nodeOverrides?[localId] != nil)
-        if isLocalOverride {
-            var ovs = cfg.nodeOverrides ?? [:]
-            ovs[localId] = UIModeNodeOverride(mode: mode, categories: [:])
-            cfg.nodeOverrides = ovs
-        } else {
-            cfg.mode = mode
-            cfg.categories = [:]
-            cfg.explicitlyChosen = true
-            cfg.legacyAutoDetected = false
-        }
-        await hub.saveUIMode(cfg)
-        hub.showToast(mode == "developer" ? hub.t("uiModeSwitchedDevToast") : hub.t("uiModeSwitchedFocusToast"))
-    }
-    private func setUIModeCategory(_ key: String, enabled: Bool) async {
+    private func setChatDetailLevel(_ level: String) async {
         let resolved = hub.resolvedUIMode
         var cfg = hub.settings?.uiMode ?? UIModeConfig()
         let localId = localNodeIdForUIMode
         let isLocalOverride = hub.nodes.count > 1 && !localId.isEmpty && (cfg.nodeOverrides?[localId] != nil)
         if isLocalOverride {
             var ovs = cfg.nodeOverrides ?? [:]
-            var ov = ovs[localId] ?? UIModeNodeOverride(mode: resolved.mode, categories: resolved.categories)
-            var cats = ov.categories ?? resolved.categories
-            cats[key] = enabled
-            ov.categories = cats
+            var ov = ovs[localId] ?? UIModeNodeOverride(mode: resolved.mode, chatDetail: level, chatFlags: [:], categories: resolved.categories)
+            ov.chatDetail = level
+            ov.chatFlags = [:]
             ovs[localId] = ov
             cfg.nodeOverrides = ovs
         } else {
-            var cats = cfg.categories ?? resolved.categories
-            cats[key] = enabled
-            cfg.mode = resolved.mode
-            cfg.categories = cats
+            cfg.mode = cfg.mode ?? resolved.mode
+            cfg.chatDetail = level
+            cfg.chatFlags = [:]
             cfg.explicitlyChosen = true
             cfg.legacyAutoDetected = false
         }
         await hub.saveUIMode(cfg)
+    }
+    private func setChatDetailFlag(_ key: String, enabled: Bool) async {
+        let resolved = hub.resolvedUIMode
+        var nextFlags = resolved.chatFlags
+        nextFlags[key] = enabled
+        var cfg = hub.settings?.uiMode ?? UIModeConfig()
+        let localId = localNodeIdForUIMode
+        let isLocalOverride = hub.nodes.count > 1 && !localId.isEmpty && (cfg.nodeOverrides?[localId] != nil)
+        if isLocalOverride {
+            var ovs = cfg.nodeOverrides ?? [:]
+            var ov = ovs[localId] ?? UIModeNodeOverride(mode: resolved.mode, chatDetail: resolved.chatDetail, chatFlags: nextFlags, categories: resolved.categories)
+            ov.chatDetail = resolved.chatDetail
+            ov.chatFlags = nextFlags
+            ovs[localId] = ov
+            cfg.nodeOverrides = ovs
+        } else {
+            cfg.mode = cfg.mode ?? resolved.mode
+            cfg.chatDetail = resolved.chatDetail
+            cfg.chatFlags = nextFlags
+            cfg.explicitlyChosen = true
+            cfg.legacyAutoDetected = false
+        }
+        await hub.saveUIMode(cfg)
+    }
+    private func setUIModePreset(_ nextMode: String) async {
+        let mode = nextMode == "developer" ? "developer" : "focus"
+        let resolved = hub.resolvedUIMode
+        var cfg = hub.settings?.uiMode ?? UIModeConfig()
+        let localId = localNodeIdForUIMode
+        let isLocalOverride = hub.nodes.count > 1 && !localId.isEmpty && (cfg.nodeOverrides?[localId] != nil)
+        if isLocalOverride {
+            var ovs = cfg.nodeOverrides ?? [:]
+            var ov = ovs[localId] ?? UIModeNodeOverride(mode: mode, chatDetail: resolved.chatDetail, chatFlags: resolved.chatCustom ? resolved.chatFlags : [:], categories: [:])
+            ov.mode = mode
+            ov.categories = [:]
+            ovs[localId] = ov
+            cfg.nodeOverrides = ovs
+        } else {
+            cfg.mode = mode
+            cfg.chatDetail = cfg.chatDetail ?? resolved.chatDetail
+            cfg.categories = [:]
+            cfg.explicitlyChosen = true
+            cfg.legacyAutoDetected = false
+        }
+        await hub.saveUIMode(cfg)
+        hub.showToast(mode == "developer" ? hub.t("uiModeSwitchedDevToast") : hub.t("uiModeSwitchedFocusToast"))
     }
     private func toggleLocalUIModeOverride(_ enabled: Bool) async {
         let localId = localNodeIdForUIMode
@@ -182,7 +263,12 @@ struct SettingsGeneralTab: View {
         var cfg = hub.settings?.uiMode ?? UIModeConfig()
         var ovs = cfg.nodeOverrides ?? [:]
         if enabled {
-            ovs[localId] = UIModeNodeOverride(mode: resolved.mode, categories: resolved.categories)
+            ovs[localId] = UIModeNodeOverride(
+                mode: resolved.mode,
+                chatDetail: resolved.chatDetail,
+                chatFlags: resolved.chatCustom ? resolved.chatFlags : [:],
+                categories: resolved.categories
+            )
         } else {
             ovs.removeValue(forKey: localId)
         }
@@ -193,6 +279,8 @@ struct SettingsGeneralTab: View {
         let resolved = hub.resolvedUIMode
         var cfg = hub.settings?.uiMode ?? UIModeConfig()
         cfg.mode = resolved.mode
+        cfg.chatDetail = resolved.chatDetail
+        cfg.chatFlags = resolved.chatCustom ? resolved.chatFlags : [:]
         cfg.categories = resolved.categories
         cfg.nodeOverrides = nil
         cfg.explicitlyChosen = true
