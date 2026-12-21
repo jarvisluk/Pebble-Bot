@@ -10,7 +10,7 @@ var platformSupportsQRScanner: Bool {
     #endif
 }
 func isValidPairingQR(_ raw: String) -> Bool {
-    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); return lower.hasPrefix("pebble://join") || lower.hasPrefix("bothub://join") || lower.hasPrefix("pebble://mesh/") || lower.hasPrefix("mesh://") || lower.hasPrefix("tailcat://") || lower.hasPrefix("tailscale://") || lower.hasPrefix("http://") || lower.hasPrefix("https://")
+    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); return lower.hasPrefix("pebble://join") || lower.hasPrefix("bothub://join") || lower.hasPrefix("pebble-mesh://join") || lower.hasPrefix("pebble://pair") || lower.hasPrefix("pebble-remote://pair") || lower.hasPrefix("pebble-mesh://pair") || lower.hasPrefix("pebble://mesh/") || lower.hasPrefix("mesh://") || lower.hasPrefix("tailcat://") || lower.hasPrefix("tailscale://") || lower.hasPrefix("http://") || lower.hasPrefix("https://")
 }
 @MainActor func triggerScanSuccessHaptic() {
     #if os(iOS)

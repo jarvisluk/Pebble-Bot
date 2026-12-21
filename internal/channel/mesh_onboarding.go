@@ -1503,8 +1503,10 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		EnrollToken      string   `json:"enrollToken"`
+		Token            string   `json:"token"`
 		PeerID           string   `json:"peerId"`
 		Name             string   `json:"name"`
+		DeviceName       string   `json:"deviceName"`
 		OS               string   `json:"os"`
 		Arch             string   `json:"arch"`
 		Role             string   `json:"role"`
@@ -1521,7 +1523,7 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	tok, bearerAuthorized := strings.TrimSpace(body.EnrollToken), false
+	tok, bearerAuthorized := strings.TrimSpace(cmp.Or(body.EnrollToken, body.Token)), false
 	if tok == "" {
 		apiTok, gotBearer := strings.TrimSpace(s.apiToken()), strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		zzSet(apiTok != "" && gotBearer != "" && subtle.ConstantTimeCompare([]byte(gotBearer), []byte(apiTok)) == 1, &bearerAuthorized, true)
@@ -1540,12 +1542,12 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if peerIDStr != "" {
-		parsed, err := mesh.ParsePeerID(peerIDStr)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid peerId"})
-			return
-		}
-		if s.hub.IsMeshPeerRevoked(parsed) {
+		if parsed, err := mesh.ParsePeerID(peerIDStr); err != nil {
+			// Cross-app clients (e.g. Pebble Remote Desktop Apple/Android) send app-level IDs
+			// such as "peer-<hex>" or "android-<hex>" instead of raw Ed25519 PeerIDs.
+			// Clear mesh peerID so pairing proceeds cleanly as a client device.
+			peerIDStr = ""
+		} else if s.hub.IsMeshPeerRevoked(parsed) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "device is revoked", "code": "device_revoked"})
 			return
 		}
@@ -1564,7 +1566,7 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	qInclude := strings.TrimSpace(r.URL.Query().Get("includeBootstrap"))
 	includeBootstrap := body.IncludeBootstrap || qInclude == "1" || strings.EqualFold(qInclude, "true")
-	devName := cmp.Or(strings.TrimSpace(body.Name), "New Device")
+	devName := cmp.Or(strings.TrimSpace(body.Name), strings.TrimSpace(body.DeviceName), "New Device")
 	if len(devName) > 64 {
 		devName = devName[:64]
 	}

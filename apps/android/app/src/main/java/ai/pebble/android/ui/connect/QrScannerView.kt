@@ -28,6 +28,10 @@ internal fun isValidPairingQr(code: String): Boolean {
     val lower = code.trim().lowercase()
     return lower.startsWith("pebble://join") ||
         lower.startsWith("bothub://join") ||
+        lower.startsWith("pebble-mesh://join") ||
+        lower.startsWith("pebble://pair") ||
+        lower.startsWith("pebble-remote://pair") ||
+        lower.startsWith("pebble-mesh://pair") ||
         lower.startsWith("pebble://mesh/") ||
         lower.startsWith("mesh://") ||
         lower.startsWith("tailcat://") ||

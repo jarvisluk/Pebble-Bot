@@ -52,11 +52,22 @@ data class MeshPairingContext(val meshId: String, val meshSize: Int, val meshNam
 data class ParsedMeshInvite(val peerId: String, val enrollToken: String, val addrs: List<String>, val relay: String, val tailcat: String, val name: String, val meshId: String = "", val meshSize: Int = 1)
 data class MobileLANJoinSession(val pending: LANJoinPending, val nonce: String, val tunnelUrl: String, val matchedLink: String = "", val groupLinks: List<String> = emptyList())
 fun parseMeshInviteUri(raw: String): ParsedMeshInvite? {
-    val clean = stripLineBreaksFast(raw); val lower = clean.lowercase(); if (!lower.startsWith("pebble://join") && !lower.startsWith("bothub://join")) return null; val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return null; fun qp(vararg keys: String): String { for (k in keys) { val v = uri.getQueryParameter(k)?.trim().orEmpty(); if (v.isNotEmpty()) return v }; return "" }; val peerId = qp("p", "peer"); val enrollToken = qp("t", "token"); if (peerId.isEmpty()) return null
+    val clean = stripLineBreaksFast(raw); val lower = clean.lowercase()
+    val isJoin = lower.startsWith("pebble://join") || lower.startsWith("bothub://join") || lower.startsWith("pebble-mesh://join")
+    val isPair = lower.startsWith("pebble://pair") || lower.startsWith("pebble-remote://pair") || lower.startsWith("pebble-mesh://pair")
+    if (!isJoin && !isPair) return null
+    val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return null
+    fun qp(vararg keys: String): String { for (k in keys) { val v = uri.getQueryParameter(k)?.trim().orEmpty(); if (v.isNotEmpty()) return v }; return "" }
+    val rawPeer = qp("p", "peer")
+    val enrollToken = qp("t", "token")
+    val hostUrl = qp("host")
+    val peerId = if (rawPeer.isNotEmpty()) rawPeer else if (isPair && hostUrl.isNotEmpty()) hostUrl else return null
+    if (isPair && enrollToken.isEmpty() && qp("invite").isEmpty()) return null
     val addrs = (uri.getQueryParameters("a") + uri.getQueryParameters("addr")).flatMap { it.split(',') }
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .distinct()
+        .ifEmpty { if (hostUrl.isNotEmpty()) listOf(hostUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')) else emptyList() }
     val meshSize = qp("s", "size").toIntOrNull()?.takeIf { it > 0 } ?: 1
     return ParsedMeshInvite(peerId = peerId, enrollToken = enrollToken, addrs = addrs, relay = qp("r", "relay"), tailcat = qp("tc", "tailcat"), name = qp("n", "name"), meshId = qp("m", "mesh"), meshSize = meshSize)
 }
