@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -30,6 +30,7 @@ jobs:
     outputs:
       go: ${{ steps.filter.outputs.go }}
       web: ${{ steps.filter.outputs.web }}
+      web_ui: ${{ steps.filter.outputs.web_ui }}
       scripts: ${{ steps.filter.outputs.scripts }}
       wails: ${{ steps.filter.outputs.wails }}
       rust: ${{ steps.filter.outputs.rust }}
@@ -61,6 +62,10 @@ jobs:
               - 'apps/android/app/build.gradle.kts'
               - 'go.mod'
               - 'go.sum'
+              - '.github/workflows/ci.yml'
+            web_ui:
+              - 'web/**'
+              - 'scripts/web-layout-audit.mjs'
               - '.github/workflows/ci.yml'
             scripts:
               - 'scripts/**'
@@ -236,6 +241,7 @@ jobs:
           wait "$test_pid"
 
       - name: Run Web layout audit
+        if: needs.changes.outputs.web_ui == 'true'
         run: node scripts/web-layout-audit.mjs
 
       - name: Setup Go
@@ -244,6 +250,14 @@ jobs:
           go-version-file: bot-hub/go.mod
           cache: true
           cache-dependency-path: bot-hub/go.sum
+
+      - name: Upload built Web UI assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: bot-hub/web/dist
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Verify embedded Web UI assets in Go
         env:
@@ -356,7 +370,7 @@ jobs:
   verify-go-channel:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/Pebble-Bot') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -383,7 +397,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: bot-hub/go.mod
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: true
           cache-dependency-path: bot-hub/go.sum
 
       - name: Run channel package tests with race detector
@@ -398,7 +412,7 @@ jobs:
   verify-go-hub:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/Pebble-Bot') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -425,7 +439,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: bot-hub/go.mod
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: true
           cache-dependency-path: bot-hub/go.sum
 
       - name: Run hub package tests with race detector
@@ -440,7 +454,7 @@ jobs:
   verify-go-core:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/Pebble-Bot') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -467,7 +481,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: bot-hub/go.mod
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: true
           cache-dependency-path: bot-hub/go.sum
 
       - name: Build, vet, and test core Go packages
@@ -574,8 +588,8 @@ jobs:
         shell: bash
         run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-wails:
-    needs: changes
-    if: needs.changes.outputs.wails == 'true'
+    needs: [changes, verify-web]
+    if: ${{ !cancelled() && needs.changes.outputs.wails == 'true' && (needs.verify-web.result == 'success' || needs.verify-web.result == 'skipped') }}
     runs-on: macos-15
     timeout-minutes: 15
     defaults:
@@ -600,6 +614,7 @@ jobs:
           deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Node.js
+        if: needs.verify-web.result != 'success'
         uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -613,7 +628,15 @@ jobs:
           cache: true
           cache-dependency-path: bot-hub/go.sum
 
+      - name: Download prebuilt Web UI assets
+        if: needs.verify-web.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: bot-hub/web/dist
+
       - name: Build Web UI
+        if: needs.verify-web.result != 'success'
         run: cd web && npm ci && npm run build
 
       - name: Verify Wails desktop shell
