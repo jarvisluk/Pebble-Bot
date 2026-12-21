@@ -7,6 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.9] - 2026-12-21
+
+### Features
+- **sync**: add shared VaultSecurityConfig to HubConfig and PortableBundle (`2ca999c8`)
+- **chat**: implement Scheme C (pebble-rise) in-bubble streaming animation and streaming text FPS audit (`f738be51`)
+- **harness**: sync 2026-12-20 model pricing, MiniMax-M3 default, and Pi/DSH installers (`8f93b63b`)
+- **update**: split Host Update from local Client App Update actions (`ca86e8fc`)
+- **ui**: adopt unified pebble-kit design tokens and cross-platform primitives (`a116bf71`)
+- **diag**: record ttfbMs and writeErr on slow_http_api logs (`dea538c3`)
+- **stage**: wire native Apple and Android PebbleDesktopHealthDock (`7a77eacc`)
+- **harness**: add default-on toggle for strict config isolation (`20d50e70`)
+
+### Bug Fixes
+- **desktop**: return peer_timeout on deadline exceeded and display not_required (`9c0086d2`)
+- **scheduler**: un-wedge election veto, preserve legacy lease TTL, sync host affinity, and expose veto health (`5d4a6aa9`)
+- **secrets**: expose vaultItemId/forcePrompt in request_secret and handle vlt_ IDs safely (`8af198e8`)
+- **routing**: forward idle next-step/card replies to sticky warm host and drain stale pending cold reasons (`71fd9386`)
+- **pairing**: accept cross-app pair URIs, token/deviceName aliases, and app peerIds (`f2fdf2f6`)
+- **chat**: dedupe live-turn tool footer and truncate tool chips across Apple, Web, and Android (`9312656f`)
+- **cache**: treat instructions_updated and retried cross-host handoffs as expected cold starts (`397fd7ba`)
+- **scripts**: guard empty GO_P_ARGS/GO_TAG_ARGS expansion for macOS bash 3.2 set -u (`3eaff74f`)
+- **test**: align Android StreamDripTest burst math, add 60/120Hz cadence test, and disable Chromium headless rAF throttling (`a9d42c43`)
+- **tunnel-race**: retry once on stale header timeout, raise probe headroom, and strip net/http leakage (`1a68c922`)
+- **site**: sync 10 settings tabs, harnesses, secret card, health dock, tokens, version, and site-sync rule (`c8ab9d46`)
+- **ci**: raise verify-cross timeout-minutes from 15 to 25 on ubuntu-latest (`09af0de3`)
+- **project**: probe exhausted body budget before spawning git-receive-pack to prevent gzip-bomb 200 race (`77f7dcd7`)
+- **desktop**: default to headed persistent browser for login/anti-bot and direct takeover on verification (`e4fb8eaf`)
+- **desktop**: route desktop_task directly to online Mesh peers (`03e5274a`)
+- **state**: preserve turn rankBits and fix model_switch miss attribution (`cd9f0ef4`)
+- **sync**: stabilize mobile reconnect, retry, and mesh grace headroom (`9bd0cd77`)
+- **desktop**: forward macOS doCommand keys and guard Android IME Enter/Tab (`d155e288`)
+- **desktop**: prevent titlebar from overlapping remote frame in fullscreen (`681b7237`)
+
+### Performance
+- **channel**: parallelize temp git repo initialization in peer mirror stress test (`347df8ad`)
+- **project**: cache and parallelize mirror branch comparisons (`4b908a5d`)
+- **chat**: eliminate idle ticker wakeups on android/apple and fix headless macOS audit (`d032872b`)
+- **chat**: incremental streaming bubble rendering and stable ticker loops across web/apple/android (`d17bbdc5`)
+- **tunnel**: bypass h2c over native mesh QUIC streams to eliminate HoL blocking (`e3f4a4e7`)
+- **ci**: scope pre-push checks, respect wrapper concurrency, dedupe ci.yml jobs (`c62a70f2`)
+
+### Refactoring
+- **docs**: modularize PEBBLE.md and pebble-setup SKILL.md into progressive-disclosure references (`7c9be1f7`)
+- **ui**: migrate legacy buttons, pills, and press styles to PebblePrimitives (`20dd4bef`)
+
+### Maintenance
+- **hub**: replace polling time.Sleep with ticker to satisfy archcheck (`9597e64d`)
+- **channel**: isolate PEBBLE_REMOTE_DESKTOP_TOKEN_FILE in fallback tests (`b2a03c14`)
+- **apple**: sync PebbleDesktopPermission mirrors from pebble-kit 111d9e3 (`967dfbdb`)
+- **pairing**: sync PebbleMeshPairing.swift and add L1 pairing pre-push trigger (`a876c77f`)
+- **ci**: route verify-go-* to ubuntu-latest, keep push main runs, scope web audit, reuse web-dist (`55896f73`)
+- **ci**: slim local pre-push to diff-aware fast gate and isolate stress tests (`3cd2b7e3`)
+- **site**: bump site version strings to 0.3.8 (`99d0f39c`)
+- **deps**: bump pebble-kit to ae82a22865cc (`107a54a8`)
+- **channel**: relax LAN discovery recovery timeout under parallel -race load (`79fbc43e`)
+- **desktop**: align input_overloaded expectation with non-resetting backoff (`e7ea328c`)
+- **ci**: wire PebbleMacTests target and guard empty arrays in pre-push (`752ba28f`)
+- **web**: restore tracked node_modules symlink (`af46015f`)
+
 ## [v0.3.4] - 2026-12-20
 
 ### Features
