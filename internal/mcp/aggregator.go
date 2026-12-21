@@ -23,14 +23,14 @@ import (
 )
 
 const (
-	externalToolPrefix          = "ext__"
-	defaultUpstreamTimeout      = 30 * time.Second
-	defaultUpstreamInitTimeout  = 15 * time.Second
-	maxUpstreamResponseBytes    = 8 * 1024 * 1024
-	pebbleMCPExternalAllowEnv   = "PEBBLE_MCP_EXTERNAL_ALLOW"
-	pebbleMCPExternalDenyEnv    = "PEBBLE_MCP_EXTERNAL_DENY"
-	pebbleMCPHostConfigEnv      = "PEBBLE_MCP_HOST_CONFIG"
-	pebbleMCPExternalEagerEnv   = "PEBBLE_MCP_EXTERNAL_EAGER"
+	externalToolPrefix         = "ext__"
+	defaultUpstreamTimeout     = 30 * time.Second
+	defaultUpstreamInitTimeout = 15 * time.Second
+	maxUpstreamResponseBytes   = 8 * 1024 * 1024
+	pebbleMCPExternalAllowEnv  = "PEBBLE_MCP_EXTERNAL_ALLOW"
+	pebbleMCPExternalDenyEnv   = "PEBBLE_MCP_EXTERNAL_DENY"
+	pebbleMCPHostConfigEnv     = "PEBBLE_MCP_HOST_CONFIG"
+	pebbleMCPExternalEagerEnv  = "PEBBLE_MCP_EXTERNAL_EAGER"
 )
 
 // HostMCPServerConfig defines a single user-configured MCP tool server loaded
@@ -305,6 +305,7 @@ type Aggregator struct {
 	policy  AggregatorPolicy
 	timeout time.Duration
 
+	listMu  sync.Mutex
 	mu      sync.Mutex
 	clients map[string]upstreamMCPClient
 	routes  map[string]externalToolRoute
@@ -383,13 +384,30 @@ func (a *Aggregator) Close() error {
 	a.clients = make(map[string]upstreamMCPClient)
 	a.mu.Unlock()
 
-	var firstErr error
-	for _, c := range clients {
-		if err := c.Close(); err != nil && firstErr == nil {
-			firstErr = err
+	if len(clients) <= 1 {
+		for _, c := range clients {
+			if err := c.Close(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	errs := make([]error, len(clients))
+	var wg sync.WaitGroup
+	for i, c := range clients {
+		wg.Add(1)
+		go func(idx int, client upstreamMCPClient) {
+			defer wg.Done()
+			errs[idx] = client.Close()
+		}(i, c)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
-	return firstErr
+	return nil
 }
 
 func (a *Aggregator) getOrConnect(ctx context.Context, serverName string) (upstreamMCPClient, error) {
@@ -461,49 +479,71 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 	}
 	a.mu.Unlock()
 
+	a.listMu.Lock()
+	defer a.listMu.Unlock()
+
+	a.mu.Lock()
+	if a.listed || a.closed {
+		out := slices.Clone(a.cached)
+		a.mu.Unlock()
+		return out
+	}
+	a.mu.Unlock()
+
 	names := a.ServerNames()
+	perServer := make([][]externalToolEntry, len(names))
+	var wg sync.WaitGroup
+	for i, srv := range names {
+		wg.Add(1)
+		go func(idx int, serverName string) {
+			defer wg.Done()
+			listCtx, cancel := context.WithTimeout(ctx, a.timeout)
+			defer cancel()
+			client, err := a.getOrConnect(listCtx, serverName)
+			if err != nil {
+				return
+			}
+			tools, err := client.ListTools(listCtx)
+			if err != nil {
+				a.evictClient(serverName, client)
+				return
+			}
+			var found []externalToolEntry
+			for _, t := range tools {
+				remoteName, _ := t["name"].(string)
+				remoteName = strings.TrimSpace(remoteName)
+				if remoteName == "" || !a.policy.AllowsTool(serverName, remoteName) {
+					continue
+				}
+				nsName := formatExternalToolName(serverName, remoteName)
+				def := make(map[string]any, len(t)+1)
+				for k, v := range t {
+					def[k] = v
+				}
+				def["name"] = nsName
+				if desc, ok := def["description"].(string); ok && strings.TrimSpace(desc) != "" {
+					def["description"] = "[" + serverName + "] " + desc
+				} else {
+					def["description"] = "[" + serverName + "] external MCP tool " + remoteName
+				}
+				found = append(found, externalToolEntry{
+					namespacedName: nsName,
+					serverName:     serverName,
+					remoteName:     remoteName,
+					def:            def,
+				})
+			}
+			perServer[idx] = found
+		}(i, srv)
+	}
+	wg.Wait()
+
 	var entries []externalToolEntry
 	routes := make(map[string]externalToolRoute)
-	for _, srv := range names {
-		listCtx, cancel := context.WithTimeout(ctx, a.timeout)
-		client, err := a.getOrConnect(listCtx, srv)
-		if err != nil {
-			cancel()
-			continue
-		}
-		tools, err := client.ListTools(listCtx)
-		cancel()
-		if err != nil {
-			a.evictClient(srv, client)
-			continue
-		}
-		for _, t := range tools {
-			remoteName, _ := t["name"].(string)
-			remoteName = strings.TrimSpace(remoteName)
-			if remoteName == "" {
-				continue
-			}
-			if !a.policy.AllowsTool(srv, remoteName) {
-				continue
-			}
-			nsName := formatExternalToolName(srv, remoteName)
-			def := make(map[string]any, len(t)+1)
-			for k, v := range t {
-				def[k] = v
-			}
-			def["name"] = nsName
-			if desc, ok := def["description"].(string); ok && strings.TrimSpace(desc) != "" {
-				def["description"] = "[" + srv + "] " + desc
-			} else {
-				def["description"] = "[" + srv + "] external MCP tool " + remoteName
-			}
-			routes[nsName] = externalToolRoute{serverName: srv, remoteName: remoteName}
-			entries = append(entries, externalToolEntry{
-				namespacedName: nsName,
-				serverName:     srv,
-				remoteName:     remoteName,
-				def:            def,
-			})
+	for _, list := range perServer {
+		for _, e := range list {
+			routes[e.namespacedName] = externalToolRoute{serverName: e.serverName, remoteName: e.remoteName}
+			entries = append(entries, e)
 		}
 	}
 	slices.SortFunc(entries, func(x, y externalToolEntry) int {
@@ -599,8 +639,8 @@ type stdioUpstreamClient struct {
 }
 
 var strippedUpstreamEnvKeys = map[string]struct{}{
-	"PEBBLE_API_TOKEN":    {},
-	"BOT_HUB_API_TOKEN":   {},
+	"PEBBLE_API_TOKEN":      {},
+	"BOT_HUB_API_TOKEN":     {},
 	"PEBBLE_API_TOKEN_FILE": {},
 }
 
