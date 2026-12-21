@@ -533,9 +533,80 @@ func extractInputPaths(input map[string]any) []string {
 	}
 	return out
 }
+func isCallToolWrapper(toolName string) bool {
+	n := strings.ToLower(strings.TrimSpace(toolName))
+	if n == "call_tool" {
+		return true
+	}
+	return strings.HasSuffix(n, "__call_tool")
+}
+
+// UnpackCallToolApproval safely unwraps a `call_tool` invocation into a specific
+// 4-tuple approval scope key (nodeId, server, identity, remoteTool) and redacted summary.
+// Malformed inputs safely fall back without panicking.
+func UnpackCallToolApproval(toolName string, input map[string]any) (scopeKey, summary string) {
+	base := cmp.Or(strings.TrimSpace(toolName), "call_tool")
+	if len(input) == 0 {
+		return base, ""
+	}
+	strField := func(keys ...string) string {
+		for _, k := range keys {
+			if raw, ok := input[k]; ok && raw != nil {
+				if s, ok := raw.(string); ok {
+					if t := strings.TrimSpace(s); t != "" {
+						return t
+					}
+				}
+			}
+		}
+		return ""
+	}
+	target := strField("name", "toolName", "tool")
+	if target == "" {
+		return base, ""
+	}
+	nodeID := cmp.Or(strField("nodeId", "node_id"), "local")
+	server := strField("serverId", "server_id", "serverName", "server_name")
+	identity := cmp.Or(strField("identityId", "identity_id", "identityLabel", "identity_label"), "default")
+	remoteTool := target
+	if strings.HasPrefix(target, "ext__") {
+		parts := strings.Split(strings.TrimPrefix(target, "ext__"), "__")
+		if len(parts) >= 2 {
+			if server == "" {
+				server = parts[0]
+			}
+			remoteTool = parts[len(parts)-1]
+			if len(parts) >= 3 && identity == "default" {
+				identity = parts[len(parts)-2]
+			}
+		}
+	}
+	if server == "" {
+		server = "pebble"
+	}
+	scopeKey = fmt.Sprintf("call_tool:%s:%s:%s:%s", strings.ToLower(nodeID), strings.ToLower(server), strings.ToLower(identity), strings.ToLower(remoteTool))
+	var argsPart string
+	if rawArgs, ok := input["arguments"]; ok && rawArgs != nil {
+		if m, ok := rawArgs.(map[string]any); ok && len(m) > 0 {
+			if b, err := json.Marshal(SanitizePermissionInput(m)); err == nil {
+				argsPart = " " + truncatePermString(string(b), 400)
+			}
+		} else if s, ok := rawArgs.(string); ok && strings.TrimSpace(s) != "" {
+			argsPart = " " + truncatePermString(strings.TrimSpace(s), 400)
+		}
+	}
+	summary = truncatePermString(fmt.Sprintf("%s/%s (%s) -> %s%s", nodeID, server, identity, remoteTool, argsPart), 1000)
+	return scopeKey, summary
+}
+
 func SummarizeToolCall(toolName string, input map[string]any) (title, summary string) {
 	if title = cmp.Or(strings.TrimSpace(toolName), "tool"); len(input) == 0 {
 		return title, ""
+	}
+	if isCallToolWrapper(title) {
+		if scopeKey, unpacked := UnpackCallToolApproval(title, input); unpacked != "" {
+			return scopeKey, unpacked
+		}
 	}
 	for _, key := range []string{"command", "CommandLine", "cmd", "script", "file_path", "filePath", "TargetFile", "target_file", "path", "Path", "url", "Url", "uri", "directory", "DirectoryPath", "goal", "reason", "query", "Query", "pattern"} {
 		if v, ok := input[key]; ok {

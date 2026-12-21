@@ -44,7 +44,7 @@ func proxyToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "call_tool",
-			"description": "Invoke a permitted MCP tool by name (incl. deferred tools from discover_tools).",
+			"description": "Invoke a permitted MCP tool by name (incl. deferred and federated external tools from discover_tools).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -55,6 +55,22 @@ func proxyToolDefinitions() []map[string]any {
 					"arguments": map[string]any{
 						"type":        "object",
 						"description": "Optional JSON object of arguments for the target tool.",
+					},
+					"nodeId": map[string]any{
+						"type":        "string",
+						"description": "Optional target node ID for cross-node external MCP invocation.",
+					},
+					"serverId": map[string]any{
+						"type":        "string",
+						"description": "Optional target external MCP server ID.",
+					},
+					"identityId": map[string]any{
+						"type":        "string",
+						"description": "Optional target identity ID when the same external MCP has multiple identities.",
+					},
+					"idempotent": map[string]any{
+						"type":        "boolean",
+						"description": "If true, mark the call safe to retry on transient failures (default false).",
 					},
 				},
 				"required": []string{"name"},
@@ -100,11 +116,20 @@ func (s *Server) isToolAllowedForDiscovery(name string) bool {
 }
 
 type discoveredToolInfo struct {
-	Name        string         `json:"name"`
-	Scope       string         `json:"scope"`
-	Description string         `json:"description"`
-	Required    []string       `json:"required,omitempty"`
-	InputSchema map[string]any `json:"inputSchema,omitempty"`
+	Name           string         `json:"name"`
+	Scope          string         `json:"scope"`
+	Description    string         `json:"description"`
+	Required       []string       `json:"required,omitempty"`
+	InputSchema    map[string]any `json:"inputSchema,omitempty"`
+	NodeID         string         `json:"nodeId,omitempty"`
+	SourceNode     string         `json:"sourceNode,omitempty"`
+	AvailableNodes []string       `json:"availableNodes,omitempty"`
+	ServerName     string         `json:"serverName,omitempty"`
+	ServerID       string         `json:"serverId,omitempty"`
+	SourceHarness  string         `json:"sourceHarness,omitempty"`
+	IdentityLabel  string         `json:"identityLabel,omitempty"`
+	Fingerprint    string         `json:"fingerprint,omitempty"`
+	SchemaHash     string         `json:"schemaHash,omitempty"`
 }
 
 func (s *Server) handleDiscoverTools(rawArgs json.RawMessage) (string, bool) {
@@ -185,13 +210,13 @@ func (s *Server) handleDiscoverTools(rawArgs json.RawMessage) (string, bool) {
 		})
 	}
 	if s.externalToolsAllowed() {
-		for _, def := range s.aggregator.ListTools(context.Background()) {
-			name, _ := def["name"].(string)
+		for _, route := range s.listFederatedTools(context.Background()) {
+			name := route.toolKey
 			if name == "" {
 				continue
 			}
-			desc, _ := def["description"].(string)
-			score := scoreToolMatch(name, desc, def["inputSchema"], query, terms)
+			desc := route.description
+			score := scoreToolMatch(name, desc, route.inputSchema, query, terms)
 			if len(terms) > 0 && score == 0 {
 				continue
 			}
@@ -200,21 +225,36 @@ func (s *Server) handleDiscoverTools(rawArgs json.RawMessage) (string, bool) {
 			}
 			var req []string
 			var schema map[string]any
-			if m, ok := def["inputSchema"].(map[string]any); ok {
-				if r, ok := m["required"].([]string); ok && len(r) > 0 {
+			if route.inputSchema != nil {
+				if r, ok := route.inputSchema["required"].([]string); ok && len(r) > 0 {
 					req = r
+				} else if ra, ok := route.inputSchema["required"].([]any); ok && len(ra) > 0 {
+					for _, x := range ra {
+						if xs, ok := x.(string); ok {
+							req = append(req, xs)
+						}
+					}
 				}
 				if args.IncludeSchema {
-					schema = m
+					schema = route.inputSchema
 				}
 			}
 			matches = append(matches, scoredTool{
 				info: discoveredToolInfo{
-					Name:        name,
-					Scope:       "external",
-					Description: desc,
-					Required:    req,
-					InputSchema: schema,
+					Name:           name,
+					Scope:          "external",
+					Description:    desc,
+					Required:       req,
+					InputSchema:    schema,
+					NodeID:         route.nodeID,
+					SourceNode:     route.sourceNode,
+					AvailableNodes: route.availableNodes,
+					ServerName:     route.serverName,
+					ServerID:       route.serverID,
+					SourceHarness:  route.sourceHarness,
+					IdentityLabel:  route.identityLabel,
+					Fingerprint:    route.fingerprint,
+					SchemaHash:     route.schemaHash,
 				},
 				score: score,
 			})
@@ -304,8 +344,12 @@ func (s *Server) handleCallToolProxy(ctx context.Context, rawArgs json.RawMessag
 		return "name is required", true
 	}
 	var args struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		Name       string          `json:"name"`
+		Arguments  json.RawMessage `json:"arguments"`
+		NodeID     string          `json:"nodeId"`
+		ServerID   string          `json:"serverId"`
+		IdentityID string          `json:"identityId"`
+		Idempotent bool            `json:"idempotent"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return "invalid arguments", true
@@ -317,7 +361,7 @@ func (s *Server) handleCallToolProxy(ctx context.Context, rawArgs json.RawMessag
 	if target == "call_tool" || target == "discover_tools" {
 		return fmt.Sprintf("cannot recursively invoke %q via call_tool", target), true
 	}
-	if isExternalToolName(target) {
+	if isExternalToolName(target) || strings.TrimSpace(args.NodeID) != "" || strings.TrimSpace(args.ServerID) != "" {
 		if !s.externalToolsAllowed() {
 			return fmt.Sprintf("external tool %q is not permitted in this scope", target), true
 		}
@@ -327,7 +371,7 @@ func (s *Server) handleCallToolProxy(ctx context.Context, rawArgs json.RawMessag
 		} else if trimmed[0] != '{' {
 			return "arguments must be a JSON object", true
 		}
-		text, isErr := s.aggregator.CallTool(ctx, target, trimmed)
+		text, isErr := s.callFederatedTool(ctx, target, args.NodeID, args.ServerID, args.IdentityID, args.Idempotent, trimmed)
 		if !isErr {
 			text = maybeOffloadToolOutput(target, text, s.workspaceDir, defaultOffloadThresholdBytes)
 		}

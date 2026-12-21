@@ -28,17 +28,30 @@ type ServerOptions struct {
 	HostMCPConfigPath                                  string
 	ExternalMCPAllow, ExternalMCPDeny                  []string
 	ExternalMCPEager                                   bool
+	StrictExternalAllowOnly                            bool
+	TextOnly                                           bool
+	LocalNodeID                                        string
+	RemoteMCP                                          RemoteMCPProvider
+	CallNonce                                          string
+	HopCount                                           int
 }
 type Server struct {
 	client                       *pebbleapi.Client
 	toolset                      string
 	workspaceDir                 string
+	localNodeID                  string
+	textOnly                     bool
 	visibleToolsKey              uint8
 	visibleToolsFrozen           bool
 	maxFrameBytes, maxConcurrent int
 	toolHandler                  func(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool)
 	aggregator                   *Aggregator
+	remoteMCP                    RemoteMCPProvider
+	catalogCache                 *CatalogCache
 	externalEager                bool
+	callNonce                    string
+	hopCount                     int
+	seenNonces                   *sync.Map
 }
 
 func NewServer(hubURL, selfBotID string) *Server {
@@ -47,17 +60,48 @@ func NewServer(hubURL, selfBotID string) *Server {
 func NewServerWithConfig(hubURL, selfBotID, configPath string) *Server {
 	return NewServerWithOptions(ServerOptions{HubURL: hubURL, SelfBotID: selfBotID, ConfigPath: configPath})
 }
+func isTextOnlyMCPRole(opts ServerOptions) bool {
+	if opts.TextOnly {
+		return true
+	}
+	r := strings.ToLower(strings.TrimSpace(config.LookupEnv("PEBBLE_MCP_ROLE", "BOT_HUB_MCP_ROLE")))
+	return r == "text_only" || r == "textonly"
+}
+
 func NewServerWithOptions(opts ServerOptions) *Server {
 	client := pebbleapi.NewClientFromWorkspace(pebbleapi.Options{HubURL: opts.HubURL, BotID: opts.SelfBotID, ConfigPath: opts.ConfigPath, Token: opts.Token}, opts.Cwd)
 	toolset := resolveToolset(opts.Toolset)
+	textOnly := isTextOnlyMCPRole(opts)
+	localNodeID := strings.TrimSpace(opts.LocalNodeID)
+	if localNodeID == "" {
+		localNodeID = localDefaultNodeName()
+	}
+	hop := opts.HopCount
+	if hop == 0 {
+		if raw := strings.TrimSpace(config.LookupEnv(pebbleMCPHopCountEnv, "")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				hop = n
+			}
+		}
+	}
+	nonce := strings.TrimSpace(opts.CallNonce)
+	if nonce == "" {
+		nonce = strings.TrimSpace(config.LookupEnv(pebbleMCPCallNonceEnv, ""))
+	}
 	srv := &Server{
 		client:             client,
 		toolset:            toolset,
 		workspaceDir:       strings.TrimSpace(opts.Cwd),
+		localNodeID:        localNodeID,
+		textOnly:           textOnly,
 		visibleToolsKey:    computeVisibleToolsKey(client, toolset),
 		visibleToolsFrozen: true,
+		catalogCache:       NewCatalogCache(defaultCatalogCacheTTL),
+		callNonce:          nonce,
+		hopCount:           hop,
+		seenNonces:         &sync.Map{},
 	}
-	if !client.Policy().IsComputerUse() && toolset != ToolsetVault {
+	if !client.Policy().IsComputerUse() && toolset != ToolsetVault && !textOnly {
 		allow := opts.ExternalMCPAllow
 		if len(allow) == 0 {
 			allow = parsePolicyList(config.LookupEnv(pebbleMCPExternalAllowEnv, ""))
@@ -66,7 +110,14 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		if len(deny) == 0 {
 			deny = parsePolicyList(config.LookupEnv(pebbleMCPExternalDenyEnv, ""))
 		}
-		policy := NewAggregatorPolicy(allow, deny)
+		strictOnly := opts.StrictExternalAllowOnly || config.LookupEnv(pebbleMCPExternalStrictEnv, "") == "1"
+		var policy AggregatorPolicy
+		if strictOnly {
+			policy = NewAggregatorPolicy(allow, deny)
+		} else {
+			policy = NewDefaultAllowAggregatorPolicy(allow, deny)
+		}
+		srv.remoteMCP = opts.RemoteMCP
 		if policy.HasRules() {
 			hostCfg := strings.TrimSpace(opts.HostMCPConfigPath)
 			if hostCfg == "" {
@@ -87,7 +138,10 @@ func (s *Server) Close() error {
 	return s.aggregator.Close()
 }
 func (s *Server) externalToolsAllowed() bool {
-	if s == nil || s.aggregator == nil {
+	if s == nil || s.textOnly {
+		return false
+	}
+	if s.aggregator == nil && s.remoteMCP == nil {
 		return false
 	}
 	if s.client != nil && s.client.Policy().IsComputerUse() {
@@ -996,7 +1050,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		if !s.externalToolsAllowed() {
 			return name + " is not permitted in this scope", true
 		}
-		return s.aggregator.CallTool(ctx, name, rawArgs)
+		return s.callFederatedTool(ctx, name, "", "", "", false, rawArgs)
 	}
 	if text, isErr, handled := s.callMemoryTool(ctx, name, rawArgs); handled {
 		return text, isErr

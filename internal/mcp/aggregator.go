@@ -6,16 +6,21 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,30 +28,40 @@ import (
 )
 
 const (
-	externalToolPrefix         = "ext__"
-	defaultUpstreamTimeout     = 30 * time.Second
-	defaultUpstreamInitTimeout = 15 * time.Second
-	maxUpstreamResponseBytes   = 8 * 1024 * 1024
-	pebbleMCPExternalAllowEnv  = "PEBBLE_MCP_EXTERNAL_ALLOW"
-	pebbleMCPExternalDenyEnv   = "PEBBLE_MCP_EXTERNAL_DENY"
-	pebbleMCPHostConfigEnv     = "PEBBLE_MCP_HOST_CONFIG"
-	pebbleMCPExternalEagerEnv  = "PEBBLE_MCP_EXTERNAL_EAGER"
+	externalToolPrefix          = "ext__"
+	defaultUpstreamTimeout      = 30 * time.Second
+	defaultUpstreamInitTimeout  = 15 * time.Second
+	maxUpstreamResponseBytes    = 8 * 1024 * 1024
+	maxExternalDescRunes        = 280
+	pebbleMCPExternalAllowEnv   = "PEBBLE_MCP_EXTERNAL_ALLOW"
+	pebbleMCPExternalDenyEnv    = "PEBBLE_MCP_EXTERNAL_DENY"
+	pebbleMCPExternalStrictEnv  = "PEBBLE_MCP_EXTERNAL_STRICT"
+	pebbleMCPHostConfigEnv      = "PEBBLE_MCP_HOST_CONFIG"
+	pebbleMCPExternalEagerEnv   = "PEBBLE_MCP_EXTERNAL_EAGER"
 )
 
 // HostMCPServerConfig defines a single user-configured MCP tool server loaded
-// strictly from the canonical host boundary inside `pebble mcp`.
+// strictly from canonical host config sources inside `pebble mcp`.
 //
 // Architectural boundary: this gateway ONLY speaks MCP tool JSON-RPC
-// (`initialize`, `tools/list`, `tools/call`). It never proxies, pools, extracts,
-// or relays provider LLM traffic or provider OAuth tokens.
+// (`initialize`, `tools/list`, `tools/call`). It never reads provider OAuth
+// credential files and never relays provider LLM traffic or OAuth tokens.
 type HostMCPServerConfig struct {
-	Command  string            `json:"command,omitempty"`
-	Args     []string          `json:"args,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
-	URL      string            `json:"url,omitempty"`
-	Headers  map[string]string `json:"headers,omitempty"`
-	Type     string            `json:"type,omitempty"`
-	Disabled bool              `json:"disabled,omitempty"`
+	Command             string            `json:"command,omitempty"`
+	Args                []string          `json:"args,omitempty"`
+	Env                 map[string]string `json:"env,omitempty"`
+	URL                 string            `json:"url,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	Type                string            `json:"type,omitempty"`
+	Disabled            bool              `json:"disabled,omitempty"`
+	ServerID            string            `json:"serverId,omitempty"`
+	ServerName          string            `json:"serverName,omitempty"`
+	SourceHarness       string            `json:"sourceHarness,omitempty"`
+	SourceNode          string            `json:"sourceNode,omitempty"`
+	IdentityID          string            `json:"identityId,omitempty"`
+	IdentityLabel       string            `json:"identityLabel,omitempty"`
+	HasExplicitIdentity bool              `json:"hasExplicitIdentity,omitempty"`
+	Fingerprint         string            `json:"fingerprint,omitempty"`
 }
 
 func (c HostMCPServerConfig) isStdio() bool {
@@ -57,13 +72,17 @@ func (c HostMCPServerConfig) isHTTP() bool {
 	return strings.TrimSpace(c.URL) != ""
 }
 
-// AggregatorPolicy enforces least-privilege allow/deny filtering for aggregated
-// external MCP servers and tools. An empty Allow list denies all external tools
-// by default. Deny rules always win over Allow rules.
+// AggregatorPolicy enforces allow/deny filtering for aggregated external MCP
+// servers and tools. Deny rules always win over Allow rules.
+// When DefaultAllow is false (NewAggregatorPolicy), an empty Allow list denies
+// all external tools (strict least-privilege mode). When DefaultAllow is true
+// (NewDefaultAllowAggregatorPolicy), an empty Allow list allows discovered
+// non-self external MCP servers unless blocked by Deny.
 type AggregatorPolicy struct {
-	Allow    []string
-	Deny     []string
-	compiled *compiledAggregatorPolicy
+	Allow        []string
+	Deny         []string
+	DefaultAllow bool
+	compiled     *compiledAggregatorPolicy
 }
 
 type compiledAggregatorPolicy struct {
@@ -212,14 +231,28 @@ func NewAggregatorPolicy(allow, deny []string) AggregatorPolicy {
 	normAllow := normalizePolicyPatterns(allow)
 	normDeny := normalizePolicyPatterns(deny)
 	return AggregatorPolicy{
-		Allow:    normAllow,
-		Deny:     normDeny,
-		compiled: compileAggregatorPolicy(normAllow, normDeny),
+		Allow:        normAllow,
+		Deny:         normDeny,
+		DefaultAllow: false,
+		compiled:     compileAggregatorPolicy(normAllow, normDeny),
+	}
+}
+
+// NewDefaultAllowAggregatorPolicy creates a policy where discovered external MCP
+// servers are allowed by default when allow is empty, while deny rules always win.
+func NewDefaultAllowAggregatorPolicy(allow, deny []string) AggregatorPolicy {
+	normAllow := normalizePolicyPatterns(allow)
+	normDeny := normalizePolicyPatterns(deny)
+	return AggregatorPolicy{
+		Allow:        normAllow,
+		Deny:         normDeny,
+		DefaultAllow: len(normAllow) == 0,
+		compiled:     compileAggregatorPolicy(normAllow, normDeny),
 	}
 }
 
 func (p AggregatorPolicy) HasRules() bool {
-	return len(p.Allow) > 0
+	return p.DefaultAllow || len(p.Allow) > 0
 }
 
 func sanitizeMCPIdent(s string) string {
@@ -270,18 +303,62 @@ func matchPolicyPattern(pattern, serverName, toolName string) bool {
 	return false
 }
 
-func (p AggregatorPolicy) AllowsServer(serverName string) bool {
-	srv := strings.ToLower(strings.TrimSpace(serverName))
-	if srv == "" || srv == config.MCPServerName || srv == config.LegacyMCPServerName {
+func isSelfServerName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch low {
+	case "", config.MCPServerName, config.LegacyMCPServerName, "pebble-bot", "pebble_mcp", "bot_hub":
+		return true
+	}
+	return false
+}
+
+func isSelfMCPServer(name string, cfg HostMCPServerConfig) bool {
+	if isSelfServerName(name) || (cfg.ServerName != "" && isSelfServerName(cfg.ServerName)) {
+		return true
+	}
+	cmd := strings.TrimSpace(cfg.Command)
+	if cmd == "" {
 		return false
 	}
-	if len(p.Allow) == 0 {
+	checkBase := func(p string) bool {
+		base := strings.ToLower(filepath.Base(p))
+		return base == config.MCPServerName || base == config.MCPServerName+".exe" ||
+			base == config.LegacyMCPServerName || base == config.LegacyMCPServerName+".exe" ||
+			base == "pebble-bot" || base == "pebble-bot.exe"
+	}
+	isSelfBin := checkBase(cmd)
+	if !isSelfBin {
+		if resolved, err := filepath.EvalSymlinks(cmd); err == nil {
+			isSelfBin = checkBase(resolved)
+		}
+	}
+	if !isSelfBin {
+		return false
+	}
+	for _, a := range cfg.Args {
+		al := strings.ToLower(strings.TrimSpace(a))
+		if al == "mcp" || al == "mcp-server" {
+			return true
+		}
+	}
+	return false
+}
+
+func (p AggregatorPolicy) AllowsServer(serverName string) bool {
+	srv := strings.ToLower(strings.TrimSpace(serverName))
+	if isSelfServerName(srv) {
+		return false
+	}
+	if !p.DefaultAllow && len(p.Allow) == 0 {
 		return false
 	}
 	for _, pat := range p.Deny {
 		if pat == "*" || pat == srv || pat == srv+":*" || pat == srv+"__*" || pat == externalToolPrefix+strings.ToLower(sanitizeMCPIdent(serverName))+"__*" {
 			return false
 		}
+	}
+	if p.DefaultAllow && len(p.Allow) == 0 {
+		return true
 	}
 	for _, pat := range p.Allow {
 		if pat == "*" || pat == srv || strings.HasPrefix(pat, srv+":") || strings.HasPrefix(pat, srv+"__") || strings.HasPrefix(pat, externalToolPrefix+strings.ToLower(sanitizeMCPIdent(serverName))+"__") {
@@ -292,11 +369,11 @@ func (p AggregatorPolicy) AllowsServer(serverName string) bool {
 }
 
 func (p AggregatorPolicy) AllowsTool(serverName, toolName string) bool {
-	if len(p.Allow) == 0 {
+	if !p.DefaultAllow && len(p.Allow) == 0 {
 		return false
 	}
 	if cp := p.compiled; cp != nil && isLowerIdentASCII(serverName) && isLowerIdentASCII(toolName) {
-		if serverName == config.MCPServerName || serverName == config.LegacyMCPServerName {
+		if isSelfServerName(serverName) {
 			return false
 		}
 		if cp.denyAll {
@@ -338,6 +415,9 @@ func (p AggregatorPolicy) AllowsTool(serverName, toolName string) bool {
 				}
 			}
 		}
+		if p.DefaultAllow && len(p.Allow) == 0 {
+			return true
+		}
 		if cp.allowAll {
 			return true
 		}
@@ -366,13 +446,16 @@ func (p AggregatorPolicy) AllowsTool(serverName, toolName string) bool {
 		return false
 	}
 	srv := strings.ToLower(strings.TrimSpace(serverName))
-	if srv == "" || srv == config.MCPServerName || srv == config.LegacyMCPServerName {
+	if isSelfServerName(srv) {
 		return false
 	}
 	for _, pat := range p.Deny {
 		if matchPolicyPattern(pat, serverName, toolName) {
 			return false
 		}
+	}
+	if p.DefaultAllow && len(p.Allow) == 0 {
+		return true
 	}
 	for _, pat := range p.Allow {
 		if matchPolicyPattern(pat, serverName, toolName) {
@@ -382,56 +465,320 @@ func (p AggregatorPolicy) AllowsTool(serverName, toolName string) bool {
 	return false
 }
 
-// canonicalHostMCPConfigPaths returns the ordered canonical host paths to check
-// when no explicit path is specified. It intentionally does NOT scan unrelated
-// vendor credential stores or copy configs into per-harness temp dirs.
-func canonicalHostMCPConfigPaths() []string {
+type hostMCPSource struct {
+	path    string
+	harness string
+}
+
+// canonicalHostMCPConfigSources returns the ordered canonical host MCP config
+// sources. It strictly NEVER reads Claude/Pi OAuth credential files.
+func canonicalHostMCPConfigSources() []hostMCPSource {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return nil
 	}
-	return []string{
-		filepath.Join(home, ".config", "pebble", "mcp_servers.json"),
-		filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+	return []hostMCPSource{
+		{path: filepath.Join(home, ".config", "pebble", "mcp_servers.json"), harness: "pebble"},
+		{path: filepath.Join(home, ".gemini", "config", "mcp_config.json"), harness: "gemini"},
+		{path: filepath.Join(home, ".claude.json"), harness: "claude"},
+		{path: filepath.Join(home, ".codex", "config.toml"), harness: "codex"},
+		{path: filepath.Join(home, ".config", "opencode", "opencode.json"), harness: "opencode"},
+		{path: filepath.Join(home, ".config", "opencode", "opencode.jsonc"), harness: "opencode"},
 	}
+}
+
+func isVolatileEnvKey(k string) bool {
+	u := strings.ToUpper(strings.TrimSpace(k))
+	switch u {
+	case "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "PWD", "OLDPWD", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TERM", "COLORTERM", "NODE_PATH", "PYTHONPATH":
+		return true
+	}
+	return strings.HasPrefix(u, "XDG_") || strings.HasPrefix(u, "LC_") || strings.HasPrefix(u, "PEBBLE_") || strings.HasPrefix(u, "BOT_HUB_")
+}
+
+func isSafeIdentityEnvKey(k string) bool {
+	u := strings.ToUpper(strings.TrimSpace(k))
+	switch u {
+	case "PROFILE", "ACCOUNT", "ACCOUNT_ID", "ORG", "ORG_ID", "WORKSPACE", "WORKSPACE_ID", "TENANT", "TENANT_ID", "REGION", "MCP_PROFILE", "MCP_IDENTITY":
+		return true
+	}
+	return false
+}
+
+func looksLikeSecretValue(v string) bool {
+	lv := strings.ToLower(strings.TrimSpace(v))
+	if len(lv) > 48 || strings.ContainsAny(lv, " \t\r\n") {
+		return true
+	}
+	for _, pfx := range []string{"sk-", "ghp_", "gho_", "glpat-", "xox", "bearer ", "pbl_s_", "aiza", "eyj"} {
+		if strings.HasPrefix(lv, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeTransportTarget(cfg HostMCPServerConfig) string {
+	if cfg.isHTTP() {
+		if u, err := url.Parse(strings.TrimSpace(cfg.URL)); err == nil && u.Host != "" {
+			return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
+		}
+		return strings.ToLower(strings.TrimSpace(cfg.URL))
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(cfg.Command)))
+	if len(cfg.Args) == 0 {
+		return base
+	}
+	return base + " " + strings.Join(cfg.Args, " ")
+}
+
+func computeMCPIdentity(serverName string, cfg HostMCPServerConfig) (identityID, identityLabel, fingerprint string, hasExplicit bool) {
+	explicitLabel := strings.TrimSpace(cfg.IdentityLabel)
+	var idPairs []string
+	safeLabel := ""
+	collect := func(m map[string]string, prefix string) {
+		if len(m) == 0 {
+			return
+		}
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			if strings.TrimSpace(k) == "" || isVolatileEnvKey(k) {
+				continue
+			}
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := strings.TrimSpace(m[k])
+			idPairs = append(idPairs, prefix+strings.ToUpper(k)+"="+v)
+			if safeLabel == "" && isSafeIdentityEnvKey(k) && v != "" && !looksLikeSecretValue(v) {
+				safeLabel = strings.ToLower(sanitizeMCPIdent(v))
+			}
+		}
+	}
+	collect(cfg.Env, "env:")
+	collect(cfg.Headers, "hdr:")
+
+	hasExplicit = explicitLabel != "" || len(idPairs) > 0
+	var idHash string
+	if len(idPairs) > 0 {
+		h := sha256.Sum256([]byte(strings.Join(idPairs, "\x00")))
+		idHash = hex.EncodeToString(h[:4])
+	}
+	switch {
+	case explicitLabel != "":
+		identityLabel = sanitizeMCPIdent(explicitLabel)
+		identityID = strings.ToLower(identityLabel)
+	case safeLabel != "" && idHash != "":
+		identityLabel = safeLabel
+		identityID = safeLabel + "-" + idHash[:4]
+	case idHash != "":
+		identityLabel = "acct-" + idHash[:4]
+		identityID = idHash
+	default:
+		identityLabel = "default"
+		identityID = "default"
+	}
+
+	if hasExplicit {
+		fpSeed := strings.ToLower(strings.TrimSpace(serverName)) + "|" + normalizeTransportTarget(cfg) + "|" + identityID + "|" + idHash
+		sum := sha256.Sum256([]byte(fpSeed))
+		fingerprint = hex.EncodeToString(sum[:8])
+	}
+	return identityID, identityLabel, fingerprint, hasExplicit
+}
+
+func formatExternalDescription(nodeName, serverName, desc string) string {
+	node := cmp.Or(strings.TrimSpace(nodeName), localNodeIDDefault)
+	srv := strings.TrimSpace(serverName)
+	prefix := "[" + node + "/" + srv + "] "
+	clean := strings.TrimSpace(desc)
+	if clean == "" {
+		clean = "external MCP tool"
+	}
+	if strings.HasPrefix(clean, prefix) {
+		clean = strings.TrimSpace(strings.TrimPrefix(clean, prefix))
+	} else if strings.HasPrefix(clean, "["+srv+"] ") {
+		clean = strings.TrimSpace(strings.TrimPrefix(clean, "["+srv+"] "))
+	}
+	full := prefix + clean
+	runes := []rune(full)
+	if len(runes) > maxExternalDescRunes {
+		return string(runes[:maxExternalDescRunes-3]) + "..."
+	}
+	return full
+}
+
+func decorateHostMCPConfig(name string, cfg HostMCPServerConfig, harness, nodeName string) HostMCPServerConfig {
+	cfg.ServerName = cmp.Or(strings.TrimSpace(cfg.ServerName), strings.TrimSpace(name))
+	cfg.SourceHarness = cmp.Or(strings.TrimSpace(cfg.SourceHarness), harness)
+	cfg.SourceNode = cmp.Or(strings.TrimSpace(cfg.SourceNode), cmp.Or(strings.TrimSpace(nodeName), localNodeIDDefault))
+	idID, idLabel, fp, hasExp := computeMCPIdentity(cfg.ServerName, cfg)
+	cfg.IdentityID = idID
+	cfg.IdentityLabel = idLabel
+	cfg.Fingerprint = fp
+	cfg.HasExplicitIdentity = hasExp
+	return cfg
+}
+
+func localDefaultNodeName() string {
+	if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+		return strings.TrimSpace(h)
+	}
+	return localNodeIDDefault
 }
 
 func LoadHostMCPServers(explicitPath string) (map[string]HostMCPServerConfig, string, error) {
-	candidates := canonicalHostMCPConfigPaths()
+	localNode := localDefaultNodeName()
 	if p := strings.TrimSpace(explicitPath); p != "" {
-		candidates = []string{p}
-	}
-	for _, path := range candidates {
-		raw, err := os.ReadFile(path)
+		raw, err := os.ReadFile(p)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) && strings.TrimSpace(explicitPath) == "" {
-				continue
+			return nil, p, err
+		}
+		servers, err := parseHostMCPConfigByPath(p, raw, "explicit", localNode)
+		if err != nil {
+			return nil, p, fmt.Errorf("parse host MCP config %s: %w", p, err)
+		}
+		return servers, p, nil
+	}
+
+	merged := make(map[string]HostMCPServerConfig)
+	seenExplicitFP := make(map[string]string)
+	var firstLoaded string
+	for _, src := range canonicalHostMCPConfigSources() {
+		raw, err := os.ReadFile(src.path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				log.Printf("mcp aggregator: skipping unreadable host config %s (%s): %v", src.path, src.harness, err)
 			}
-			return nil, path, err
+			continue
 		}
-		servers, err := parseHostMCPConfigJSON(raw)
+		parsed, err := parseHostMCPConfigByPath(src.path, raw, src.harness, localNode)
 		if err != nil {
-			return nil, path, fmt.Errorf("parse host MCP config %s: %w", path, err)
+			log.Printf("mcp aggregator: skipping invalid host config %s (%s): %v", src.path, src.harness, err)
+			continue
 		}
-		return servers, path, nil
+		if firstLoaded == "" && len(parsed) > 0 {
+			firstLoaded = src.path
+		}
+		for name, cfg := range parsed {
+			if cfg.HasExplicitIdentity && cfg.Fingerprint != "" {
+				if _, exists := seenExplicitFP[cfg.Fingerprint]; exists {
+					continue
+				}
+				seenExplicitFP[cfg.Fingerprint] = name
+			}
+			serverID := name
+			if existing, exists := merged[serverID]; exists {
+				// Same server name with same explicit identity is deduplicated (higher priority source wins).
+				if existing.HasExplicitIdentity && cfg.HasExplicitIdentity && existing.Fingerprint == cfg.Fingerprint {
+					continue
+				}
+				// Same server name with no explicit identity from lower priority source: skip duplicate definition from same host.
+				if !existing.HasExplicitIdentity && !cfg.HasExplicitIdentity && normalizeTransportTarget(existing) == normalizeTransportTarget(cfg) {
+					continue
+				}
+				// Distinct identity or distinct transport: keep BOTH as independently addressable entries.
+				suffix := cfg.IdentityID
+				if suffix == "" || suffix == "default" {
+					suffix = cfg.SourceHarness
+				}
+				serverID = sanitizeMCPIdent(name) + "__" + sanitizeMCPIdent(suffix)
+				if _, dup := merged[serverID]; dup {
+					serverID = sanitizeMCPIdent(name) + "__" + sanitizeMCPIdent(cfg.SourceHarness) + "__" + sanitizeMCPIdent(suffix)
+				}
+			}
+			cfg.ServerID = serverID
+			merged[serverID] = cfg
+		}
 	}
-	return nil, "", nil
+	if len(merged) == 0 {
+		return nil, "", nil
+	}
+	return merged, firstLoaded, nil
+}
+
+func parseHostMCPConfigByPath(path string, raw []byte, harness, nodeName string) (map[string]HostMCPServerConfig, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch {
+	case ext == ".toml":
+		return parseCodexMCPConfigTOML(raw, harness, nodeName)
+	case harness == "opencode" || strings.HasSuffix(strings.ToLower(filepath.Base(path)), "opencode.json") || strings.HasSuffix(strings.ToLower(filepath.Base(path)), "opencode.jsonc"):
+		clean := raw
+		if ext == ".jsonc" {
+			clean = stripJSONCComments(raw)
+		}
+		return parseOpenCodeMCPConfigJSON(clean, harness, nodeName)
+	default:
+		return parseHostMCPConfigJSONWithMeta(raw, harness, nodeName)
+	}
+}
+
+func stripJSONCComments(raw []byte) []byte {
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	inStr := false
+	escaped := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if inStr {
+			out.WriteByte(c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			out.WriteByte(c)
+			continue
+		}
+		if c == '/' && i+1 < len(raw) && raw[i+1] == '/' {
+			for i < len(raw) && raw[i] != '\n' {
+				i++
+			}
+			if i < len(raw) {
+				out.WriteByte('\n')
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(raw) && raw[i+1] == '*' {
+			i += 2
+			for i+1 < len(raw) && !(raw[i] == '*' && raw[i+1] == '/') {
+				i++
+			}
+			i++
+			continue
+		}
+		out.WriteByte(c)
+	}
+	return out.Bytes()
 }
 
 func parseHostMCPConfigJSON(raw []byte) (map[string]HostMCPServerConfig, error) {
+	return parseHostMCPConfigJSONWithMeta(raw, "explicit", localDefaultNodeName())
+}
+
+func parseHostMCPConfigJSONWithMeta(raw []byte, harness, nodeName string) (map[string]HostMCPServerConfig, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil
 	}
 	var doc struct {
 		MCPServers map[string]struct {
-			Command   string            `json:"command"`
-			Args      []string          `json:"args"`
-			Env       map[string]string `json:"env"`
-			URL       string            `json:"url"`
-			ServerURL string            `json:"serverUrl"`
-			Headers   map[string]string `json:"headers"`
-			Type      string            `json:"type"`
-			Disabled  bool              `json:"disabled"`
+			Command       string            `json:"command"`
+			Args          []string          `json:"args"`
+			Env           map[string]string `json:"env"`
+			URL           string            `json:"url"`
+			ServerURL     string            `json:"serverUrl"`
+			Headers       map[string]string `json:"headers"`
+			Type          string            `json:"type"`
+			Disabled      bool              `json:"disabled"`
+			Enabled       *bool             `json:"enabled"`
+			IdentityLabel string            `json:"identityLabel"`
 		} `json:"mcpServers"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -443,11 +790,7 @@ func parseHostMCPConfigJSON(raw []byte) (map[string]HostMCPServerConfig, error) 
 	out := make(map[string]HostMCPServerConfig, len(doc.MCPServers))
 	for name, entry := range doc.MCPServers {
 		cleanName := strings.TrimSpace(name)
-		if cleanName == "" || entry.Disabled {
-			continue
-		}
-		low := strings.ToLower(cleanName)
-		if low == config.MCPServerName || low == config.LegacyMCPServerName {
+		if cleanName == "" || entry.Disabled || (entry.Enabled != nil && !*entry.Enabled) {
 			continue
 		}
 		u := strings.TrimSpace(entry.URL)
@@ -455,18 +798,332 @@ func parseHostMCPConfigJSON(raw []byte) (map[string]HostMCPServerConfig, error) 
 			u = strings.TrimSpace(entry.ServerURL)
 		}
 		cfg := HostMCPServerConfig{
-			Command:  strings.TrimSpace(entry.Command),
-			Args:     entry.Args,
-			Env:      entry.Env,
-			URL:      u,
-			Headers:  entry.Headers,
-			Type:     strings.TrimSpace(entry.Type),
-			Disabled: entry.Disabled,
+			Command:       strings.TrimSpace(entry.Command),
+			Args:          entry.Args,
+			Env:           entry.Env,
+			URL:           u,
+			Headers:       entry.Headers,
+			Type:          strings.TrimSpace(entry.Type),
+			Disabled:      entry.Disabled,
+			ServerID:      cleanName,
+			ServerName:    cleanName,
+			IdentityLabel: strings.TrimSpace(entry.IdentityLabel),
 		}
-		if !cfg.isStdio() && !cfg.isHTTP() {
+		if (!cfg.isStdio() && !cfg.isHTTP()) || isSelfMCPServer(cleanName, cfg) {
 			continue
 		}
-		out[cleanName] = cfg
+		out[cleanName] = decorateHostMCPConfig(cleanName, cfg, harness, nodeName)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func parseOpenCodeMCPConfigJSON(raw []byte, harness, nodeName string) (map[string]HostMCPServerConfig, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	mcpMap, _ := doc["mcp"].(map[string]any)
+	if len(mcpMap) == 0 {
+		return parseHostMCPConfigJSONWithMeta(raw, harness, nodeName)
+	}
+	out := make(map[string]HostMCPServerConfig)
+	addEntry := func(name string, m map[string]any) {
+		cleanName := strings.TrimSpace(name)
+		if cleanName == "" {
+			return
+		}
+		if disabled, _ := m["disabled"].(bool); disabled {
+			return
+		}
+		if en, ok := m["enabled"].(bool); ok && !en {
+			return
+		}
+		var cfg HostMCPServerConfig
+		cfg.ServerID = cleanName
+		cfg.ServerName = cleanName
+		if t, _ := m["type"].(string); t != "" {
+			cfg.Type = strings.TrimSpace(t)
+		}
+		if il, _ := m["identityLabel"].(string); il != "" {
+			cfg.IdentityLabel = strings.TrimSpace(il)
+		}
+		if u, _ := m["url"].(string); strings.TrimSpace(u) != "" {
+			cfg.URL = strings.TrimSpace(u)
+		} else if u, _ := m["serverUrl"].(string); strings.TrimSpace(u) != "" {
+			cfg.URL = strings.TrimSpace(u)
+		}
+		switch cmdVal := m["command"].(type) {
+		case string:
+			cfg.Command = strings.TrimSpace(cmdVal)
+			if rawArgs, ok := m["args"].([]any); ok {
+				for _, a := range rawArgs {
+					if s, ok := a.(string); ok {
+						cfg.Args = append(cfg.Args, s)
+					}
+				}
+			}
+		case []any:
+			var parts []string
+			for _, a := range cmdVal {
+				if s, ok := a.(string); ok {
+					parts = append(parts, s)
+				}
+			}
+			if len(parts) > 0 {
+				cfg.Command = strings.TrimSpace(parts[0])
+				if len(parts) > 1 {
+					cfg.Args = parts[1:]
+				}
+			}
+		}
+		readStringMap := func(keys ...string) map[string]string {
+			for _, k := range keys {
+				if rawMap, ok := m[k].(map[string]any); ok && len(rawMap) > 0 {
+					res := make(map[string]string, len(rawMap))
+					for ek, ev := range rawMap {
+						if s, ok := ev.(string); ok {
+							res[ek] = s
+						}
+					}
+					if len(res) > 0 {
+						return res
+					}
+				}
+			}
+			return nil
+		}
+		cfg.Env = readStringMap("environment", "env")
+		cfg.Headers = readStringMap("headers")
+		if (!cfg.isStdio() && !cfg.isHTTP()) || isSelfMCPServer(cleanName, cfg) {
+			return
+		}
+		out[cleanName] = decorateHostMCPConfig(cleanName, cfg, harness, nodeName)
+	}
+	for k, v := range mcpMap {
+		m, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		if k == "servers" {
+			// Support nested {"mcp":{"servers":{...}}} layout.
+			for sk, sv := range m {
+				if sm, ok := sv.(map[string]any); ok {
+					addEntry(sk, sm)
+				}
+			}
+			continue
+		}
+		addEntry(k, m)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func parseTOMLSectionHeader(trimmed string) ([]string, bool) {
+	if !strings.HasPrefix(trimmed, "[") {
+		return nil, false
+	}
+	end := strings.LastIndex(trimmed, "]")
+	if end <= 0 {
+		return nil, false
+	}
+	if after := strings.TrimSpace(trimmed[end+1:]); after != "" && !strings.HasPrefix(after, "#") {
+		return nil, false
+	}
+	inner := strings.TrimSpace(trimmed[1:end])
+	if inner == "" {
+		return nil, false
+	}
+	var parts []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+				continue
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '.' {
+			parts = append(parts, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	parts = append(parts, strings.TrimSpace(cur.String()))
+	return parts, len(parts) > 0 && parts[0] != ""
+}
+
+func unquoteTOMLString(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if u, err := strconv.Unquote(s); err == nil {
+			return u
+		}
+		return s[1 : len(s)-1]
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func parseTOMLStringArray(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+		return nil
+	}
+	inner := strings.TrimSpace(s[1 : len(s)-1])
+	if inner == "" {
+		return nil
+	}
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	escaped := false
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if quote != 0 {
+			cur.WriteByte(c)
+			if quote == '"' {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					continue
+				}
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		if c == ',' {
+			if tok := strings.TrimSpace(cur.String()); tok != "" {
+				out = append(out, unquoteTOMLString(tok))
+			}
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if tok := strings.TrimSpace(cur.String()); tok != "" {
+		out = append(out, unquoteTOMLString(tok))
+	}
+	return out
+}
+
+func parseCodexMCPConfigTOML(raw []byte, harness, nodeName string) (map[string]HostMCPServerConfig, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	builders := make(map[string]*HostMCPServerConfig)
+	ensure := func(name string) *HostMCPServerConfig {
+		if b, ok := builders[name]; ok {
+			return b
+		}
+		b := &HostMCPServerConfig{ServerID: name, ServerName: name}
+		builders[name] = b
+		return b
+	}
+	var curServer, curSub string
+	for _, rawLine := range strings.Split(string(raw), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if parts, ok := parseTOMLSectionHeader(line); ok {
+			curServer, curSub = "", ""
+			if len(parts) >= 2 && strings.EqualFold(parts[0], "mcp_servers") {
+				curServer = strings.TrimSpace(parts[1])
+				if len(parts) >= 3 {
+					curSub = strings.ToLower(strings.TrimSpace(parts[2]))
+				}
+				if curServer != "" {
+					_ = ensure(curServer)
+				}
+			}
+			continue
+		}
+		if curServer == "" {
+			continue
+		}
+		kRaw, vRaw, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		// Strip trailing inline comment outside quotes.
+		v := strings.TrimSpace(vRaw)
+		if !strings.HasPrefix(v, "\"") && !strings.HasPrefix(v, "'") && !strings.HasPrefix(v, "[") {
+			if idx := strings.IndexByte(v, '#'); idx >= 0 {
+				v = strings.TrimSpace(v[:idx])
+			}
+		}
+		key := strings.Trim(strings.TrimSpace(kRaw), `"'`)
+		b := ensure(curServer)
+		switch curSub {
+		case "env":
+			if b.Env == nil {
+				b.Env = make(map[string]string)
+			}
+			b.Env[key] = unquoteTOMLString(v)
+		case "headers", "http_headers":
+			if b.Headers == nil {
+				b.Headers = make(map[string]string)
+			}
+			b.Headers[key] = unquoteTOMLString(v)
+		case "":
+			switch strings.ToLower(key) {
+			case "command":
+				b.Command = unquoteTOMLString(v)
+			case "args":
+				b.Args = parseTOMLStringArray(v)
+			case "url":
+				b.URL = unquoteTOMLString(v)
+			case "type":
+				b.Type = unquoteTOMLString(v)
+			case "enabled":
+				if strings.EqualFold(v, "false") {
+					b.Disabled = true
+				}
+			case "disabled":
+				if strings.EqualFold(v, "true") {
+					b.Disabled = true
+				}
+			case "identity_label", "identitylabel":
+				b.IdentityLabel = unquoteTOMLString(v)
+			}
+		}
+	}
+	out := make(map[string]HostMCPServerConfig, len(builders))
+	for name, b := range builders {
+		if b.Disabled || (!b.isStdio() && !b.isHTTP()) || isSelfMCPServer(name, *b) {
+			continue
+		}
+		out[name] = decorateHostMCPConfig(name, *b, harness, nodeName)
 	}
 	if len(out) == 0 {
 		return nil, nil
@@ -497,10 +1154,18 @@ type externalToolRoute struct {
 }
 
 type externalToolEntry struct {
-	namespacedName string
-	serverName     string
-	remoteName     string
-	def            map[string]any
+	namespacedName      string
+	serverID            string
+	serverName          string
+	sourceHarness       string
+	sourceNode          string
+	identityID          string
+	identityLabel       string
+	hasExplicitIdentity bool
+	fingerprint         string
+	schemaHash          string
+	remoteName          string
+	def                 map[string]any
 }
 
 type upstreamMCPClient interface {
@@ -511,12 +1176,32 @@ type upstreamMCPClient interface {
 
 func NewAggregator(servers map[string]HostMCPServerConfig, policy AggregatorPolicy) *Aggregator {
 	filtered := make(map[string]HostMCPServerConfig)
+	localNode := localDefaultNodeName()
 	for name, cfg := range servers {
-		if !policy.AllowsServer(name) {
+		if isSelfMCPServer(name, cfg) {
+			continue
+		}
+		if !policy.AllowsServer(name) && (cfg.ServerName == "" || !policy.AllowsServer(cfg.ServerName)) {
 			continue
 		}
 		if !cfg.isStdio() && !cfg.isHTTP() {
 			continue
+		}
+		if cfg.ServerID == "" {
+			cfg.ServerID = name
+		}
+		if cfg.ServerName == "" {
+			cfg.ServerName = name
+		}
+		if cfg.SourceNode == "" {
+			cfg.SourceNode = localNode
+		}
+		if cfg.IdentityID == "" && cfg.IdentityLabel == "" {
+			idID, idLabel, fp, hasExp := computeMCPIdentity(cfg.ServerName, cfg)
+			cfg.IdentityID = idID
+			cfg.IdentityLabel = idLabel
+			cfg.Fingerprint = fp
+			cfg.HasExplicitIdentity = hasExp
 		}
 		filtered[name] = cfg
 	}
@@ -686,10 +1371,16 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 				return
 			}
 			var found []externalToolEntry
+			srvCfg := a.servers[serverName]
+			srvName := cmp.Or(strings.TrimSpace(srvCfg.ServerName), serverName)
+			srvNode := cmp.Or(strings.TrimSpace(srvCfg.SourceNode), localNodeIDDefault)
 			for _, t := range tools {
 				remoteName, _ := t["name"].(string)
 				remoteName = strings.TrimSpace(remoteName)
-				if remoteName == "" || !a.policy.AllowsTool(serverName, remoteName) {
+				if remoteName == "" {
+					continue
+				}
+				if !a.policy.AllowsTool(serverName, remoteName) && (srvName == serverName || !a.policy.AllowsTool(srvName, remoteName)) {
 					continue
 				}
 				nsName := formatExternalToolName(serverName, remoteName)
@@ -698,16 +1389,22 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 					def[k] = v
 				}
 				def["name"] = nsName
-				if desc, ok := def["description"].(string); ok && strings.TrimSpace(desc) != "" {
-					def["description"] = "[" + serverName + "] " + desc
-				} else {
-					def["description"] = "[" + serverName + "] external MCP tool " + remoteName
-				}
+				rawDesc, _ := def["description"].(string)
+				def["description"] = formatExternalDescription(srvNode, srvName, rawDesc)
+				schema, _ := def["inputSchema"].(map[string]any)
 				found = append(found, externalToolEntry{
-					namespacedName: nsName,
-					serverName:     serverName,
-					remoteName:     remoteName,
-					def:            def,
+					namespacedName:      nsName,
+					serverID:            serverName,
+					serverName:          srvName,
+					sourceHarness:       srvCfg.SourceHarness,
+					sourceNode:          srvNode,
+					identityID:          srvCfg.IdentityID,
+					identityLabel:       srvCfg.IdentityLabel,
+					hasExplicitIdentity: srvCfg.HasExplicitIdentity,
+					fingerprint:         srvCfg.Fingerprint,
+					schemaHash:          computeSchemaHash(schema),
+					remoteName:          remoteName,
+					def:                 def,
 				})
 			}
 			perServer[idx] = found
@@ -719,7 +1416,7 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 	routes := make(map[string]externalToolRoute)
 	for _, list := range perServer {
 		for _, e := range list {
-			routes[e.namespacedName] = externalToolRoute{serverName: e.serverName, remoteName: e.remoteName}
+			routes[e.namespacedName] = externalToolRoute{serverName: e.serverID, remoteName: e.remoteName}
 			entries = append(entries, e)
 		}
 	}
@@ -769,6 +1466,10 @@ func (a *Aggregator) HasTool(ctx context.Context, name string) bool {
 }
 
 func (a *Aggregator) CallTool(ctx context.Context, namespacedName string, rawArgs json.RawMessage) (string, bool) {
+	return a.CallToolWithChain(ctx, namespacedName, rawArgs, "", 0)
+}
+
+func (a *Aggregator) CallToolWithChain(ctx context.Context, namespacedName string, rawArgs json.RawMessage, nonce string, hop int) (string, bool) {
 	if a == nil {
 		return "no external MCP servers are configured or permitted", true
 	}
@@ -794,6 +1495,9 @@ func (a *Aggregator) CallTool(ctx context.Context, namespacedName string, rawArg
 	client, err := a.getOrConnect(callCtx, route.serverName)
 	if err != nil {
 		return fmt.Sprintf("external MCP server %q unavailable: %v", route.serverName, err), true
+	}
+	if hc, ok := client.(*httpUpstreamClient); ok && (nonce != "" || hop > 0) {
+		hc.setCallChain(nonce, hop)
 	}
 	text, isErr, err := client.CallTool(callCtx, route.remoteName, rawArgs)
 	if err != nil {
@@ -851,6 +1555,7 @@ func buildUpstreamEnv(extra map[string]string) []string {
 
 func newStdioUpstreamClient(ctx context.Context, name string, cfg HostMCPServerConfig) (*stdioUpstreamClient, error) {
 	cmd := exec.Command(cfg.Command, cfg.Args...)
+	configureUpstreamProcessGroup(cmd)
 	cmd.Env = buildUpstreamEnv(cfg.Env)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -1009,7 +1714,7 @@ func (c *stdioUpstreamClient) Close() error {
 	_ = c.stdin.Close()
 	c.mu.Unlock()
 	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+		killUpstreamProcessGroup(c.cmd)
 		_, _ = c.cmd.Process.Wait()
 	}
 	return nil
@@ -1022,9 +1727,18 @@ type httpUpstreamClient struct {
 	url       string
 	headers   map[string]string
 	sessionID string
+	callNonce string
+	hopCount  int
 	client    *http.Client
 	nextID    atomic.Int64
 	mu        sync.Mutex
+}
+
+func (c *httpUpstreamClient) setCallChain(nonce string, hop int) {
+	c.mu.Lock()
+	c.callNonce = nonce
+	c.hopCount = hop
+	c.mu.Unlock()
 }
 
 func newHTTPUpstreamClient(ctx context.Context, name string, cfg HostMCPServerConfig) (*httpUpstreamClient, error) {
@@ -1069,6 +1783,12 @@ func (c *httpUpstreamClient) rpc(ctx context.Context, method string, params any)
 	c.mu.Lock()
 	if c.sessionID != "" {
 		req.Header.Set("Mcp-Session-Id", c.sessionID)
+	}
+	if c.callNonce != "" {
+		req.Header.Set(pebbleMCPCallNonceHdr, c.callNonce)
+	}
+	if c.hopCount > 0 {
+		req.Header.Set(pebbleMCPHopCountHdr, strconv.Itoa(c.hopCount))
 	}
 	c.mu.Unlock()
 
