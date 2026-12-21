@@ -580,3 +580,227 @@ func TestQuotaHistoryPersistenceRolloverAndAccount(t *testing.T) {
 		t.Fatalf("expected rolled-over history with 1 point at 95%%, got %+v", b3.History)
 	}
 }
+
+func TestQuotaHistoryResetToEmptyResetAtAndUpwardJumpSanitization(t *testing.T) {
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origExec := quotaExecFunc
+	origNow := quotaNowFunc
+	origHistPath := quotaHistoryDiskPathFunc
+	origCachePath := quotaCacheDiskPathFunc
+	defer func() {
+		lookPathFunc = origLook
+		quotaExecFunc = origExec
+		quotaNowFunc = origNow
+		quotaHistoryDiskPathFunc = origHistPath
+		quotaCacheDiskPathFunc = origCachePath
+		InvalidateQuotaCache()
+	}()
+
+	tmpDir := t.TempDir()
+	histFile := filepath.Join(tmpDir, "quota-history.json")
+	cacheFile := filepath.Join(tmpDir, "quota-cache.json")
+	quotaHistoryDiskPathFunc = func() string { return histFile }
+	quotaCacheDiskPathFunc = func() string { return cacheFile }
+
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", os.ErrNotExist
+	}
+
+	// Reproduce exact real-world bug:
+	// 1) Cycle 1 depleted to 0% with reset_time = 2026-12-19T01:00:20Z.
+	// 2) After reset_time passed, agy reports remaining_fraction = 1 (100%) and omits reset_time.
+	// Pre-populate dirty on-disk history & cache containing the 0% -> 100% V-dip to verify auto-healing too.
+	dirtyHist := `{
+		"version": 1,
+		"series": {
+			"agy|Claude and GPT models|3p-weekly": {
+				"resetAt": "2026-12-19T01:00:20Z",
+				"windowMinutes": 10080,
+				"points": [
+					{"ts": "2026-12-18T13:05:12Z", "remainingPercent": 0},
+					{"ts": "2026-12-18T16:19:31Z", "remainingPercent": 0},
+					{"ts": "2026-12-19T04:20:53Z", "remainingPercent": 100}
+				]
+			}
+		}
+	}`
+	if err := os.WriteFile(histFile, []byte(dirtyHist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 21, 7, 39, 24, 0, time.UTC)
+	quotaNowFunc = func() time.Time { return now }
+
+	resetTime := ""
+	frac := 1.0
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		bucket := map[string]any{
+			"id":                 "3p-weekly",
+			"name":               "Weekly Limit Remaining",
+			"window":             "weekly",
+			"remaining_fraction": frac,
+		}
+		if resetTime != "" {
+			bucket["reset_time"] = resetTime
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"status": "SUCCESS",
+			"command": map[string]any{
+				"name": "usage",
+				"data": map[string]any{
+					"groups": []map[string]any{{
+						"name":    "Claude and GPT models",
+						"buckets": []map[string]any{bucket},
+					}},
+				},
+			},
+		})
+		return 0, payload, nil, nil
+	}
+
+	q := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if q.Status != "ok" || len(q.Groups) != 1 || len(q.Groups[0].Buckets) != 1 {
+		t.Fatalf("unexpected agy quota: %+v", q)
+	}
+	b := q.Groups[0].Buckets[0]
+	for _, pt := range b.History {
+		if pt.RemainingPercent < 99.9 {
+			t.Fatalf("expected all pre-reset 0%% points to be pruned after reset to 100%%, got history=%+v", b.History)
+		}
+	}
+	if len(b.History) != 2 || b.History[0].Timestamp != "2026-12-19T04:20:53Z" || b.History[1].Timestamp != "2026-12-21T07:39:24Z" {
+		t.Fatalf("expected post-reset 100%% points only, got %+v", b.History)
+	}
+
+	// Verify expired series.ResetAt was cleared on disk.
+	rawDisk, err := os.ReadFile(histFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsedDisk quotaHistoryDiskFile
+	if err := json.Unmarshal(rawDisk, &parsedDisk); err != nil {
+		t.Fatal(err)
+	}
+	if gotReset := parsedDisk.Series["agy|Claude and GPT models|3p-weekly"].ResetAt; gotReset != "" {
+		t.Fatalf("expected expired series.ResetAt to clear to empty string, got %q", gotReset)
+	}
+
+	// Now start a new 7-day rolling cycle 1 hour later (usage drops to 92%, new reset_time = now + 7d).
+	// Points recorded BEFORE the new cycleStart (including earlier idle 100% points and any point 2m before cycleStart)
+	// MUST be strictly excluded (no -5m pre-cycle leak).
+	now = now.Add(1 * time.Hour)
+	frac = 0.92
+	resetTime = now.Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	qActive := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	bActive := qActive.Groups[0].Buckets[0]
+	if len(bActive.History) != 1 || bActive.History[0].RemainingPercent != 92 || bActive.History[0].Timestamp != now.UTC().Format(time.RFC3339) {
+		t.Fatalf("expected strict cycleStart filter to keep only current-cycle 92%% point, got %+v", bActive.History)
+	}
+}
+
+func TestExpiredResetAtBypassesStaleSWRAndCachedSnapshotSanitizesDirtyHistory(t *testing.T) {
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origExec := quotaExecFunc
+	origNow := quotaNowFunc
+	origCachePath := quotaCacheDiskPathFunc
+	defer func() {
+		lookPathFunc = origLook
+		quotaExecFunc = origExec
+		quotaNowFunc = origNow
+		quotaCacheDiskPathFunc = origCachePath
+		InvalidateQuotaCache()
+	}()
+
+	cacheFile := filepath.Join(t.TempDir(), "quota-cache.json")
+	quotaCacheDiskPathFunc = func() string { return cacheFile }
+
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", os.ErrNotExist
+	}
+
+	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	quotaNowFunc = func() time.Time { return now }
+
+	// Seed a 2-day-old disk cache entry with an already-expired resetAt (2026-12-19T06:00:00Z).
+	remOld := 12.0
+	remDirty := 100.0
+	staleDisk := quotaDiskFile{
+		Version: 1,
+		Entries: map[string]quotaDiskEntry{
+			"agy": {
+				FetchedUnix: now.Add(-48 * time.Hour).Unix(),
+				TTLSeconds:  180,
+				Quota: HarnessQuota{
+					HarnessID: "agy",
+					Label:     "Antigravity CLI",
+					Installed: true,
+					Status:    "ok",
+					Source:    "agy_cli",
+					FetchedAt: now.Add(-48 * time.Hour).UTC().Format(time.RFC3339),
+					Groups: []QuotaGroup{{
+						Name: "Gemini Models",
+						Buckets: []QuotaBucket{
+							{
+								ID:               "gemini-5h",
+								Label:            "Five Hour Limit Remaining",
+								Window:           "5h",
+								RemainingPercent: &remOld,
+								ResetAt:          "2026-12-19T06:00:00Z",
+							},
+							{
+								ID:               "3p-weekly",
+								Label:            "Weekly Limit Remaining",
+								Window:           "weekly",
+								RemainingPercent: &remDirty,
+								History: []QuotaHistoryPoint{
+									{Timestamp: "2026-12-18T13:00:00Z", RemainingPercent: 0},
+									{Timestamp: "2026-12-19T04:00:00Z", RemainingPercent: 100},
+								},
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+	raw, _ := json.Marshal(staleDisk)
+	if err := os.WriteFile(cacheFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		calls.Add(1)
+		payload := `{
+			"status":"SUCCESS",
+			"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[
+				{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"2026-12-21T13:00:00Z"}
+			]}]}}
+		}`
+		return 0, []byte(payload), nil, nil
+	}
+
+	// Non-forced load MUST refresh synchronously because cached resetAt expired 2 days ago.
+	q := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
+	if calls.Load() != 1 || q.Cached {
+		t.Fatalf("expected expired resetAt snapshot to refresh synchronously on load, cached=%v calls=%d", q.Cached, calls.Load())
+	}
+	if q.Groups[0].Buckets[0].ResetAt != "2026-12-21T13:00:00Z" || *q.Groups[0].Buckets[0].RemainingPercent != 100 {
+		t.Fatalf("expected refreshed bucket, got %+v", q.Groups[0].Buckets[0])
+	}
+
+	// Also verify sanitizeQuotaSnapshotForRead strips 0% -> 100% dips from any in-TTL cached snapshot.
+	sanitized := sanitizeQuotaSnapshotForRead(staleDisk.Entries["agy"].Quota, now)
+	hist := sanitized.Groups[0].Buckets[1].History
+	if len(hist) != 1 || hist[0].RemainingPercent != 100 {
+		t.Fatalf("expected sanitizeQuotaSnapshotForRead to drop pre-reset 0%% point, got %+v", hist)
+	}
+}

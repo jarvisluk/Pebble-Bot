@@ -64,6 +64,7 @@ import ai.pebble.android.data.HarnessQuotasResp
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.QuotaBucket
 import ai.pebble.android.data.QuotaCreditBalance
+import ai.pebble.android.data.QuotaHistoryPoint
 import ai.pebble.android.data.cachedHarnessQuotas
 import ai.pebble.android.data.loadHarnessQuotas
 import ai.pebble.android.data.quotaHideAccounts
@@ -133,7 +134,119 @@ private data class QuotaMachineViewData(
         get() = liveQuotas.isNotEmpty() || issueQuotas.isNotEmpty() || !error.isNullOrBlank()
 }
 
-private data class QuotaChartPt(val x: Float, val y: Float)
+internal data class QuotaChartPt(val x: Float, val y: Float)
+
+internal data class QuotaCycleCurve(
+    val cycleStart: Instant,
+    val cycleEnd: Instant,
+    val elapsedSec: Double,
+    val elapsedFrac: Double,
+    val remainingCycleSec: Double,
+    val points: List<QuotaChartPt>,
+)
+
+private const val QUOTA_RESET_JUMP_PCT = 1.5
+private const val QUOTA_FUTURE_CLOCK_SKEW_SEC = 300L
+
+internal fun computeQuotaCycleCurve(
+    history: List<QuotaHistoryPoint>?,
+    rem: Double,
+    resetAt: Instant?,
+    windowSec: Double,
+    now: Instant,
+): QuotaCycleCurve {
+    data class ParsedPt(val dt: Instant, val pct: Double)
+
+    val parsed = mutableListOf<ParsedPt>()
+    var outOfOrder = false
+    history.orEmpty().forEach { h ->
+        val dt = ai.pebble.android.data.parseIsoInstant(h.ts) ?: return@forEach
+        if (h.remainingPercent.isNaN()) return@forEach
+        val pct = h.remainingPercent.coerceIn(0.0, 100.0)
+        if (parsed.isNotEmpty() && dt.isBefore(parsed.last().dt)) {
+            outOfOrder = true
+        }
+        parsed.add(ParsedPt(dt, pct))
+    }
+    if (outOfOrder) {
+        parsed.sortBy { it.dt }
+    }
+
+    var clean = emptyList<ParsedPt>()
+    if (parsed.isNotEmpty()) {
+        var cutIdx = 0
+        var minSinceCut = parsed[0].pct
+        for (i in 1 until parsed.size) {
+            val cur = parsed[i].pct
+            val prev = parsed[i - 1].pct
+            if (cur - prev >= QUOTA_RESET_JUMP_PCT || cur - minSinceCut >= QUOTA_RESET_JUMP_PCT) {
+                cutIdx = i
+                minSinceCut = cur
+            } else if (cur < minSinceCut) {
+                minSinceCut = cur
+            }
+        }
+        val sliced = parsed.subList(cutIdx, parsed.size)
+        val minHist = sliced.minOf { it.pct }
+        val lastHist = sliced.last().pct
+        if (rem - lastHist < QUOTA_RESET_JUMP_PCT && rem - minHist < QUOTA_RESET_JUMP_PCT) {
+            clean = sliced.toList()
+        }
+    }
+
+    val winSecLong = windowSec.toLong()
+    val cycleEnd: Instant = if (resetAt != null) {
+        resetAt
+    } else {
+        val minAllowed = now.minusSeconds(winSecLong)
+        val maxAllowed = now.plusSeconds(QUOTA_FUTURE_CLOCK_SKEW_SEC)
+        clean = clean.filter { !it.dt.isBefore(minAllowed) && !it.dt.isAfter(maxAllowed) }
+        if (rem >= 99.9) {
+            now.plusSeconds(winSecLong)
+        } else if (clean.isNotEmpty() && clean.first().dt.isBefore(now)) {
+            val midStart = now.minusSeconds((windowSec * 0.5).toLong())
+            val earliest = if (clean.first().dt.isBefore(midStart)) clean.first().dt else midStart
+            val inferredStart = if (earliest.isBefore(minAllowed)) minAllowed else earliest
+            inferredStart.plusSeconds(winSecLong)
+        } else {
+            now.plusSeconds((windowSec * 0.5).toLong())
+        }
+    }
+    val cycleStart = cycleEnd.minusSeconds(winSecLong)
+    val elapsedSec = (Duration.between(cycleStart, now).toMillis().toDouble() / 1000.0)
+        .coerceIn(windowSec * 0.02, windowSec)
+    val elapsedFrac = (elapsedSec / windowSec).coerceIn(0.02, 1.0)
+    val remainingCycleSec = max(0.0, Duration.between(now, cycleEnd).toMillis().toDouble() / 1000.0)
+
+    val maxSampleInst = now.plusSeconds(QUOTA_FUTURE_CLOCK_SKEW_SEC)
+    val pts = mutableListOf(QuotaChartPt(0f, 100f))
+    clean.forEach { h ->
+        if (h.dt.isBefore(cycleStart) || h.dt.isAfter(maxSampleInst)) return@forEach
+        val rawFx = (Duration.between(cycleStart, h.dt).toMillis().toDouble() / 1000.0) / windowSec
+        if (rawFx < 0.0) return@forEach
+        val fx = rawFx.coerceIn(0.005, elapsedFrac).toFloat()
+        val prev = pts.last()
+        val fy = min(prev.y.toDouble(), max(rem, h.pct)).toFloat()
+        if (fx - prev.x >= 0.005f || abs(fy - prev.y) >= 0.5f) {
+            pts.add(QuotaChartPt(fx, fy))
+        }
+    }
+    val last = pts.last()
+    if (pts.size == 1 || abs(elapsedFrac.toFloat() - last.x) > 0.005f || abs(rem.toFloat() - last.y) > 0.2f) {
+        pts.add(QuotaChartPt(elapsedFrac.toFloat(), rem.toFloat()))
+    } else {
+        pts[pts.lastIndex] = QuotaChartPt(elapsedFrac.toFloat(), rem.toFloat())
+    }
+
+    return QuotaCycleCurve(
+        cycleStart = cycleStart,
+        cycleEnd = cycleEnd,
+        elapsedSec = elapsedSec,
+        elapsedFrac = elapsedFrac,
+        remainingCycleSec = remainingCycleSec,
+        points = pts,
+    )
+}
 
 private data class QuotaBucketAnalytics(
     val rem: Double,
@@ -1136,12 +1249,18 @@ private fun computeBucketAnalytics(
     val winMins = inferWindowMinutes(b)
     val windowSec = winMins * 60.0
     val now = Instant.now()
-    val cycleEnd = b.resetAt?.let { ai.pebble.android.data.parseIsoInstant(it) }
-        ?: now.plusSeconds((windowSec * 0.5).toLong())
-    val cycleStart = cycleEnd.minusSeconds(windowSec.toLong())
-    val elapsedSec = Duration.between(cycleStart, now).seconds.toDouble().coerceIn(windowSec * 0.02, windowSec)
-    val elapsedFrac = (elapsedSec / windowSec).coerceIn(0.02, 1.0)
-    val remainingCycleSec = max(0.0, Duration.between(now, cycleEnd).seconds.toDouble())
+    val curve = computeQuotaCycleCurve(
+        history = b.history,
+        rem = rem,
+        resetAt = b.resetAt?.let { ai.pebble.android.data.parseIsoInstant(it) },
+        windowSec = windowSec,
+        now = now,
+    )
+    val cycleStart = curve.cycleStart
+    val elapsedSec = curve.elapsedSec
+    val elapsedFrac = curve.elapsedFrac
+    val remainingCycleSec = curve.remainingCycleSec
+    val pts = curve.points
 
     var willExhaustEarly = false
     var depleteFrac = 1.0
@@ -1170,23 +1289,6 @@ private fun computeBucketAnalytics(
         min(refUsd * 4.0, apiUsedUsd / elapsedFrac)
     } else {
         apiUsedUsd
-    }
-
-    val pts = mutableListOf(QuotaChartPt(0f, 100f))
-    b.history.orEmpty().forEach { h ->
-        val dt = ai.pebble.android.data.parseIsoInstant(h.ts) ?: return@forEach
-        val fx = (Duration.between(cycleStart, dt).seconds.toDouble() / windowSec).coerceIn(0.005, elapsedFrac).toFloat()
-        val fy = h.remainingPercent.coerceIn(0.0, 100.0).toFloat()
-        val prev = pts.last()
-        if (fx - prev.x >= 0.005f || abs(fy - prev.y) >= 0.5f) {
-            pts.add(QuotaChartPt(fx, fy))
-        }
-    }
-    val last = pts.last()
-    if (abs(elapsedFrac.toFloat() - last.x) > 0.005f || abs(rem.toFloat() - last.y) > 0.2f) {
-        pts.add(QuotaChartPt(elapsedFrac.toFloat(), rem.toFloat()))
-    } else {
-        pts[pts.lastIndex] = QuotaChartPt(elapsedFrac.toFloat(), rem.toFloat())
     }
 
     return QuotaBucketAnalytics(

@@ -83,10 +83,12 @@ type HarnessQuota struct {
 const (
 	quotaCacheTTL           = 180 * time.Second
 	quotaMinRefreshInterval = 30 * time.Second
+	quotaMaxStaleAge        = 30 * time.Minute
 	quotaErrCacheTTL        = 60 * time.Second
 	quotaRateLimitBackoff   = 5 * time.Minute
 	quotaCircuitBreakTTL    = 15 * time.Minute
 	quotaProbeTimeout       = 15 * time.Second
+	quotaResetJumpThreshold = 1.5
 )
 
 type quotaCacheEntry struct {
@@ -265,12 +267,231 @@ func resetAtRolledOver(prev, next string) bool {
 	return diff > 5*time.Minute
 }
 
+type parsedQuotaHistoryPoint struct {
+	ts  time.Time
+	raw string
+	rem float64
+}
+
+// sanitizeCycleHistoryPoints removes observations from prior quota cycles:
+//   - unparseable timestamps or timestamps outside [minTime, maxTime] (strictly no pre-cycle grace window)
+//   - any points preceding an upward replenishment jump (>= quotaResetJumpThreshold, e.g. 0% -> 100%)
+//   - all historical points if currentRem itself jumped upward relative to prior observations
+//   - minor sub-threshold upward rounding jitter, clamped so a single cycle stays non-increasing
+func sanitizeCycleHistoryPoints(pts []QuotaHistoryPoint, minTime, maxTime time.Time, currentRem *float64) []QuotaHistoryPoint {
+	if len(pts) == 0 {
+		return nil
+	}
+	parsed := make([]parsedQuotaHistoryPoint, 0, len(pts))
+	outOfOrder := false
+	for _, pt := range pts {
+		raw := strings.TrimSpace(pt.Timestamp)
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			continue
+		}
+		rem := math.Max(0, math.Min(100, math.Round(pt.RemainingPercent*10)/10))
+		if len(parsed) > 0 && t.Before(parsed[len(parsed)-1].ts) {
+			outOfOrder = true
+		}
+		parsed = append(parsed, parsedQuotaHistoryPoint{ts: t.UTC(), raw: raw, rem: rem})
+	}
+	if len(parsed) == 0 {
+		return nil
+	}
+	if outOfOrder {
+		sort.SliceStable(parsed, func(i, j int) bool {
+			return parsed[i].ts.Before(parsed[j].ts)
+		})
+	}
+
+	// Truncate before any upward reset jump across the entire stored series first so pre-reset
+	// troughs (e.g. 0% -> 100% when resetAt was omitted after reset) are discarded cleanly.
+	cutIdx := 0
+	minSinceCut := parsed[0].rem
+	for i := 1; i < len(parsed); i++ {
+		if parsed[i].rem-parsed[i-1].rem >= quotaResetJumpThreshold || parsed[i].rem-minSinceCut >= quotaResetJumpThreshold {
+			cutIdx = i
+			minSinceCut = parsed[i].rem
+		} else if parsed[i].rem < minSinceCut {
+			minSinceCut = parsed[i].rem
+		}
+	}
+	parsed = parsed[cutIdx:]
+
+	filtered := parsed[:0]
+	for _, p := range parsed {
+		if !minTime.IsZero() && p.ts.Before(minTime) {
+			continue
+		}
+		if !maxTime.IsZero() && p.ts.After(maxTime) {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+
+	if currentRem != nil {
+		cur := math.Max(0, math.Min(100, math.Round(*currentRem*10)/10))
+		minRem := filtered[0].rem
+		for _, p := range filtered[1:] {
+			if p.rem < minRem {
+				minRem = p.rem
+			}
+		}
+		lastRem := filtered[len(filtered)-1].rem
+		if cur-lastRem >= quotaResetJumpThreshold || cur-minRem >= quotaResetJumpThreshold {
+			return nil
+		}
+	}
+
+	out := make([]QuotaHistoryPoint, len(filtered))
+	prevRem := 100.0
+	floorRem := 0.0
+	if currentRem != nil {
+		floorRem = math.Max(0, math.Min(100, math.Round(*currentRem*10)/10))
+	}
+	for i, p := range filtered {
+		clamped := math.Min(prevRem, math.Max(floorRem, p.rem))
+		prevRem = clamped
+		out[i] = QuotaHistoryPoint{
+			Timestamp:        p.raw,
+			RemainingPercent: clamped,
+		}
+	}
+	return out
+}
+
+func quotaHistoryPointsEqual(a, b []QuotaHistoryPoint) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Timestamp != b[i].Timestamp || math.Abs(a[i].RemainingPercent-b[i].RemainingPercent) > 1e-6 {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneHarnessQuota(q HarnessQuota) HarnessQuota {
+	cp := q
+	if q.Credits != nil {
+		cr := *q.Credits
+		if q.Credits.Balance != nil {
+			v := *q.Credits.Balance
+			cr.Balance = &v
+		}
+		if q.Credits.Used != nil {
+			v := *q.Credits.Used
+			cr.Used = &v
+		}
+		if q.Credits.Limit != nil {
+			v := *q.Credits.Limit
+			cr.Limit = &v
+		}
+		cp.Credits = &cr
+	}
+	if len(q.Groups) > 0 {
+		cp.Groups = make([]QuotaGroup, len(q.Groups))
+		for gi, g := range q.Groups {
+			cg := g
+			if len(g.Buckets) > 0 {
+				cg.Buckets = make([]QuotaBucket, len(g.Buckets))
+				for bi, b := range g.Buckets {
+					cb := b
+					if b.UsedPercent != nil {
+						v := *b.UsedPercent
+						cb.UsedPercent = &v
+					}
+					if b.RemainingPercent != nil {
+						v := *b.RemainingPercent
+						cb.RemainingPercent = &v
+					}
+					if len(b.History) > 0 {
+						cb.History = make([]QuotaHistoryPoint, len(b.History))
+						copy(cb.History, b.History)
+					}
+					cg.Buckets[bi] = cb
+				}
+			}
+			cp.Groups[gi] = cg
+		}
+	}
+	return cp
+}
+
+func quotaHasExpiredResetAt(q HarnessQuota, now time.Time) bool {
+	if q.Status != "ok" {
+		return false
+	}
+	nowUTC := now.UTC()
+	for _, g := range q.Groups {
+		for _, b := range g.Buckets {
+			if b.Disabled {
+				continue
+			}
+			raw := strings.TrimSpace(b.ResetAt)
+			if raw == "" {
+				continue
+			}
+			if rt, err := time.Parse(time.RFC3339, raw); err == nil && !nowUTC.Before(rt.UTC()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeQuotaSnapshotForRead(q HarnessQuota, now time.Time) HarnessQuota {
+	cp := cloneHarnessQuota(q)
+	if cp.Status != "ok" || len(cp.Groups) == 0 {
+		return cp
+	}
+	refTime := now.UTC()
+	if rawFetched := strings.TrimSpace(cp.FetchedAt); rawFetched != "" {
+		if ft, err := time.Parse(time.RFC3339, rawFetched); err == nil && ft.Before(refTime) {
+			refTime = ft.UTC()
+		}
+	}
+	for gi := range cp.Groups {
+		for bi := range cp.Groups[gi].Buckets {
+			b := &cp.Groups[gi].Buckets[bi]
+			if b.WindowMinutes <= 0 {
+				b.WindowMinutes = inferQuotaWindowMinutes(b.Window, b.Label)
+			}
+			if b.Disabled || b.RemainingPercent == nil || len(b.History) == 0 {
+				continue
+			}
+			var minTime, maxTime time.Time
+			if rawReset := strings.TrimSpace(b.ResetAt); rawReset != "" && b.WindowMinutes > 0 {
+				if rt, err := time.Parse(time.RFC3339, rawReset); err == nil {
+					minTime = rt.UTC().Add(-time.Duration(b.WindowMinutes) * time.Minute)
+					maxTime = rt.UTC()
+				}
+			} else if b.WindowMinutes > 0 {
+				minTime = refTime.Add(-time.Duration(b.WindowMinutes) * time.Minute)
+			}
+			b.History = sanitizeCycleHistoryPoints(b.History, minTime, maxTime, b.RemainingPercent)
+		}
+	}
+	return cp
+}
+
 func recordAndAttachQuotaHistory(q *HarnessQuota, now time.Time) {
 	if q == nil || q.Status != "ok" || len(q.Groups) == 0 {
 		return
 	}
 	nowUTC := now.UTC()
-	nowISO := nowUTC.Format(time.RFC3339)
+	obsUTC := nowUTC
+	if q.Source == "claude_stream_passive" {
+		if ft, err := time.Parse(time.RFC3339, strings.TrimSpace(q.FetchedAt)); err == nil {
+			obsUTC = ft.UTC()
+		}
+	}
+	obsISO := obsUTC.Format(time.RFC3339)
 
 	quotaHistoryMu.Lock()
 	ensureQuotaHistoryLoadedLocked()
@@ -293,9 +514,24 @@ func recordAndAttachQuotaHistory(q *HarnessQuota, now time.Time) {
 			rem := math.Round(*b.RemainingPercent*10) / 10
 			bKey := q.HarnessID + "|" + gKey + "|" + cmpOr(strings.TrimSpace(b.ID), strings.TrimSpace(b.Label))
 			series := quotaHistory[bKey]
+			var minTime, maxTime time.Time
+
 			if resetAtRolledOver(series.ResetAt, b.ResetAt) {
 				series = quotaHistorySeries{}
 				changed = true
+			} else if prevResetRaw := strings.TrimSpace(series.ResetAt); prevResetRaw != "" && strings.TrimSpace(b.ResetAt) == "" {
+				// Providers like Antigravity omit reset_time after a depleted/active cycle resets back to 100%.
+				// Drop any observations recorded before the prior reset boundary and clear the expired resetAt.
+				if prevReset, err := time.Parse(time.RFC3339, prevResetRaw); err == nil {
+					minTime = prevReset.UTC()
+					if !nowUTC.Before(prevReset.UTC()) || rem >= 99.9 {
+						series.ResetAt = ""
+						changed = true
+					}
+				} else {
+					series.ResetAt = ""
+					changed = true
+				}
 			}
 			if b.ResetAt != "" && series.ResetAt != b.ResetAt {
 				series.ResetAt = b.ResetAt
@@ -306,23 +542,25 @@ func recordAndAttachQuotaHistory(q *HarnessQuota, now time.Time) {
 				changed = true
 			}
 
-			// Prune points older than the current cycle window when resetAt and windowMinutes are known.
 			if b.ResetAt != "" && b.WindowMinutes > 0 {
 				if resetTime, err := time.Parse(time.RFC3339, b.ResetAt); err == nil {
-					cycleStart := resetTime.Add(-time.Duration(b.WindowMinutes) * time.Minute)
-					if len(series.Points) > 0 {
-						filtered := series.Points[:0]
-						for _, pt := range series.Points {
-							if ptTime, perr := time.Parse(time.RFC3339, pt.Timestamp); perr == nil && !ptTime.Before(cycleStart.Add(-5*time.Minute)) {
-								filtered = append(filtered, pt)
-							}
-						}
-						if len(filtered) != len(series.Points) {
-							series.Points = filtered
-							changed = true
-						}
+					cycleStart := resetTime.UTC().Add(-time.Duration(b.WindowMinutes) * time.Minute)
+					if minTime.IsZero() || cycleStart.After(minTime) {
+						minTime = cycleStart
 					}
+					maxTime = resetTime.UTC()
 				}
+			} else if b.WindowMinutes > 0 {
+				windowFloor := obsUTC.Add(-time.Duration(b.WindowMinutes) * time.Minute)
+				if minTime.IsZero() || windowFloor.After(minTime) {
+					minTime = windowFloor
+				}
+			}
+
+			cleaned := sanitizeCycleHistoryPoints(series.Points, minTime, maxTime, &rem)
+			if !quotaHistoryPointsEqual(series.Points, cleaned) {
+				series.Points = cleaned
+				changed = true
 			}
 
 			shouldAppend := len(series.Points) == 0
@@ -330,13 +568,13 @@ func recordAndAttachQuotaHistory(q *HarnessQuota, now time.Time) {
 				last := series.Points[len(series.Points)-1]
 				if math.Abs(last.RemainingPercent-rem) >= 0.2 {
 					shouldAppend = true
-				} else if lastTime, err := time.Parse(time.RFC3339, last.Timestamp); err == nil && nowUTC.Sub(lastTime) >= 10*time.Minute {
+				} else if lastTime, err := time.Parse(time.RFC3339, last.Timestamp); err == nil && obsUTC.Sub(lastTime) >= 10*time.Minute {
 					shouldAppend = true
 				}
 			}
 			if shouldAppend {
 				series.Points = append(series.Points, QuotaHistoryPoint{
-					Timestamp:        nowISO,
+					Timestamp:        obsISO,
 					RemainingPercent: rem,
 				})
 				// Cap series length while preserving first and most recent points.
@@ -354,6 +592,8 @@ func recordAndAttachQuotaHistory(q *HarnessQuota, now time.Time) {
 				cp := make([]QuotaHistoryPoint, len(series.Points))
 				copy(cp, series.Points)
 				b.History = cp
+			} else {
+				b.History = nil
 			}
 		}
 	}
@@ -407,7 +647,7 @@ func ensureQuotaDiskLoadedLocked() {
 			circuitBroken: ent.CircuitBroken,
 		}
 		if k == "claude" && ent.Quota.Status == "ok" && ent.Quota.Source == "claude_stream_passive" {
-			cp := ent.Quota
+			cp := cloneHarnessQuota(ent.Quota)
 			claudePassiveMu.Lock()
 			if claudePassiveQuota == nil {
 				claudePassiveQuota = &cp
@@ -544,14 +784,17 @@ func QueryHarnessQuota(ctx context.Context, kind, label string, forceRefresh boo
 	if ent, ok := quotaCache[kind]; ok {
 		age := now.Sub(ent.fetched)
 		withinTTL := age < ent.ttl
-		if !forceRefresh {
-			q := ent.quota
+		canRefresh := !ent.circuitBroken || age >= quotaCircuitBreakTTL
+		expiredReset := canRefresh && age >= quotaMinRefreshInterval && quotaHasExpiredResetAt(ent.quota, now)
+		tooStaleForSWR := !withinTTL && canRefresh && age >= quotaMaxStaleAge
+		if !forceRefresh && !expiredReset && !tooStaleForSWR {
+			q := sanitizeQuotaSnapshotForRead(ent.quota, now)
 			q.Cached = true
 			if q.Label == "" {
 				q.Label = label
 			}
-			// Stale-while-revalidate: serve last snapshot immediately and refresh in background.
-			shouldRevalidate := !withinTTL && (!ent.circuitBroken || age >= quotaCircuitBreakTTL)
+			// Stale-while-revalidate: serve recent snapshot immediately and refresh in background.
+			shouldRevalidate := !withinTTL && canRefresh
 			if shouldRevalidate && quotaInflight[kind] == nil {
 				bgCall := &quotaInflightCall{done: make(chan struct{})}
 				quotaInflight[kind] = bgCall
@@ -563,7 +806,7 @@ func QueryHarnessQuota(ctx context.Context, kind, label string, forceRefresh boo
 		// Enforce a hard cooldown floor even on forceRefresh (?fresh=1), and respect circuit-breakers
 		// (e.g. HTTP 403 / account restriction) so rapid refresh clicks cannot trigger abuse protections.
 		if withinTTL && (age < quotaMinRefreshInterval || ent.circuitBroken) {
-			q := ent.quota
+			q := sanitizeQuotaSnapshotForRead(ent.quota, now)
 			q.Cached = true
 			if q.Label == "" {
 				q.Label = label
@@ -1381,6 +1624,7 @@ func recordClaudeRateLimitEvent(raw json.RawMessage) {
 		return
 	}
 
+	now := quotaNowFunc()
 	snap := HarnessQuota{
 		HarnessID:  "claude",
 		Label:      "Claude Code",
@@ -1393,10 +1637,12 @@ func recordClaudeRateLimitEvent(raw json.RawMessage) {
 			Name:    "Claude",
 			Buckets: buckets,
 		}},
-		FetchedAt: quotaNowFunc().UTC().Format(time.RFC3339),
+		FetchedAt: now.UTC().Format(time.RFC3339),
 	}
+	recordAndAttachQuotaHistory(&snap, now)
+	stored := cloneHarnessQuota(snap)
 	claudePassiveMu.Lock()
-	claudePassiveQuota = &snap
+	claudePassiveQuota = &stored
 	claudePassiveMu.Unlock()
 	quotaCacheMu.Lock()
 	delete(quotaCache, "claude")
@@ -1414,11 +1660,32 @@ func queryClaudeQuota(_ context.Context, base HarnessQuota) HarnessQuota {
 	claudePassiveMu.RLock()
 	var snap *HarnessQuota
 	if claudePassiveQuota != nil {
-		cp := *claudePassiveQuota
+		cp := cloneHarnessQuota(*claudePassiveQuota)
 		snap = &cp
 	}
 	claudePassiveMu.RUnlock()
 	if snap != nil {
+		nowUTC := quotaNowFunc().UTC()
+		if fetchedAt, ferr := time.Parse(time.RFC3339, strings.TrimSpace(snap.FetchedAt)); ferr == nil {
+			rolledAny := false
+			for gi := range snap.Groups {
+				for bi := range snap.Groups[gi].Buckets {
+					b := &snap.Groups[gi].Buckets[bi]
+					if rt, rerr := time.Parse(time.RFC3339, strings.TrimSpace(b.ResetAt)); rerr == nil {
+						if fetchedAt.UTC().Before(rt.UTC()) && !nowUTC.Before(rt.UTC()) {
+							b.UsedPercent = ptrFloat(0)
+							b.RemainingPercent = ptrFloat(100)
+							b.ResetAt = ""
+							b.History = nil
+							rolledAny = true
+						}
+					}
+				}
+			}
+			if rolledAny {
+				snap.FetchedAt = nowUTC.Format(time.RFC3339)
+			}
+		}
 		snap.Label = base.Label
 		snap.Installed = base.Installed
 		return *snap

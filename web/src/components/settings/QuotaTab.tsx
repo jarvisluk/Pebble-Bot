@@ -3,6 +3,13 @@ import type { ClusterStatus, HarnessQuota, HarnessQuotasResponse, NodeInfo, Quot
 import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { formatClockTimeWithSeconds24, formatShortMonthDayTime24 } from '../../lib/theme';
+import {
+  computeBucketAnalytics,
+  formatDurationShort,
+  formatUsd,
+  sampleQuotaAnalytics,
+  type QuotaAnalytics,
+} from '../../lib/quotaAnalytics';
 
 interface QuotaTabProps {
   active: boolean;
@@ -18,74 +25,6 @@ interface QuotaTabProps {
 interface QuotaMachineTarget {
   peerId: string;
   name: string;
-}
-
-interface QuotaAnalytics {
-  rem: number;
-  used: number;
-  windowMinutes: number;
-  cycleStartMs: number;
-  windowMs: number;
-  elapsedFrac: number;
-  uniformRem: number;
-  willExhaustEarly: boolean;
-  depleteFrac: number;
-  depleteEtaText: string;
-  apiProjectedUsd: number;
-  apiUsedUsd: number;
-  points: Array<{ x: number; y: number }>;
-}
-
-interface QuotaChartSample {
-  frac: number;
-  valuePct: number;
-  uniformPct: number;
-  isProjected: boolean;
-  timeMs: number;
-}
-
-function sampleQuotaAnalytics(a: QuotaAnalytics, rawFrac: number): QuotaChartSample {
-  const f = Math.max(0, Math.min(1, rawFrac));
-  const uniformPct = Math.max(0, Math.min(100, (1 - f) * 100));
-  const timeMs = a.cycleStartMs + f * a.windowMs;
-  if (f <= a.elapsedFrac + 0.0001) {
-    const pts = a.points;
-    let value = a.rem;
-    if (pts.length > 0) {
-      const first = pts[0];
-      const last = pts[pts.length - 1];
-      if (f <= first.x) {
-        value = first.y;
-      } else if (f >= last.x) {
-        value = last.y;
-      } else {
-        for (let i = 1; i < pts.length; i += 1) {
-          const prev = pts[i - 1];
-          const cur = pts[i];
-          if (f <= cur.x) {
-            const span = cur.x - prev.x;
-            const t = span > 0.00001 ? (f - prev.x) / span : 0;
-            value = prev.y + (cur.y - prev.y) * t;
-            break;
-          }
-        }
-      }
-    }
-    return { frac: f, valuePct: Math.max(0, Math.min(100, value)), uniformPct, isProjected: false, timeMs };
-  }
-  const last = a.points[a.points.length - 1] || { x: a.elapsedFrac, y: a.rem };
-  const projEndX = a.depleteFrac;
-  const projEndY = a.willExhaustEarly
-    ? 0
-    : Math.max(0, 100 - (a.used / Math.max(0.02, a.elapsedFrac)));
-  let value = last.y;
-  if (a.willExhaustEarly && f >= projEndX) {
-    value = 0;
-  } else if (projEndX > last.x + 0.0001) {
-    const t = Math.max(0, Math.min(1, (f - last.x) / (projEndX - last.x)));
-    value = last.y + (projEndY - last.y) * t;
-  }
-  return { frac: f, valuePct: Math.max(0, Math.min(100, value)), uniformPct, isProjected: true, timeMs };
 }
 
 const QUOTA_CACHE_STORAGE_KEY = 'pebble.quotaCache.v1';
@@ -169,19 +108,6 @@ function writeQuotaCache(next: Record<string, HarnessQuotasResponse>): void {
   }
 }
 
-function formatDurationShort(minsInput: number, t: (k: string, vars?: Record<string, string | number>) => string): string {
-  const mins = Math.max(1, Math.round(minsInput));
-  if (mins < 60) return t('quotaRelMin', { m: mins });
-  if (mins < 1440) {
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    return m > 0 ? t('quotaRelHourMin', { h, m }) : t('quotaRelHour', { h });
-  }
-  const d = Math.floor(mins / 1440);
-  const h = Math.floor((mins % 1440) / 60);
-  return h > 0 ? t('quotaRelDayHour', { d, h }) : t('quotaRelDay', { d });
-}
-
 function formatResetTime(iso: string | undefined, lang: ResolvedLang, t: (k: string, vars?: Record<string, string | number>) => string): string {
   if (!iso) return '';
   const dt = new Date(iso);
@@ -203,135 +129,6 @@ function formatCredits(c: QuotaCreditBalance, t: (k: string) => string): string 
   }
   if (c.displayValue) return c.displayValue;
   return '—';
-}
-
-function formatUsd(v: number): string {
-  if (v >= 100) return `$${Math.round(v)}`;
-  if (v >= 10) return `$${v.toFixed(0)}`;
-  return `$${v.toFixed(1)}`;
-}
-
-function inferWindowMinutes(b: QuotaBucket): number {
-  if (typeof b.windowMinutes === 'number' && b.windowMinutes > 0) return b.windowMinutes;
-  const w = (b.window || '').toLowerCase().trim();
-  const l = (b.label || '').toLowerCase().trim();
-  if (w === '5h' || w === '5_hour' || l.includes('5-hour') || l.includes('five hour')) return 300;
-  if (w === 'weekly' || w === '7d' || l.includes('weekly') || l.includes('7-day')) return 10080;
-  if (w === 'monthly' || w === '30d' || l.includes('monthly')) return 43200;
-  if (w === 'daily' || w === '24h' || l.includes('daily')) return 1440;
-  return 10080;
-}
-
-function estimateWindowApiRefUsd(harnessId: string, plan: string | undefined, groupName: string, windowMinutes: number): number {
-  const hid = harnessId.toLowerCase();
-  const p = (plan || '').toLowerCase();
-  const gn = groupName.toLowerCase();
-  if (hid === 'codex') {
-    const monthly = p.includes('pro') ? 300 : p.includes('free') ? 15 : 60;
-    if (windowMinutes >= 40000) return monthly;
-    if (windowMinutes >= 9000) return monthly * 0.25;
-    return Math.max(3, monthly * 0.06);
-  }
-  if (hid === 'agy') {
-    const isClaudeOrGpt = gn.includes('claude') || gn.includes('gpt');
-    if (windowMinutes >= 9000) return isClaudeOrGpt ? 80 : 60;
-    return isClaudeOrGpt ? 20 : 15;
-  }
-  if (hid === 'claude') {
-    return windowMinutes >= 9000 ? 75 : 18;
-  }
-  if (windowMinutes >= 40000) return 100;
-  if (windowMinutes >= 9000) return 50;
-  return 12;
-}
-
-function computeBucketAnalytics(
-  b: QuotaBucket,
-  harnessId: string,
-  plan: string | undefined,
-  groupName: string,
-  t: (k: string, vars?: Record<string, string | number>) => string,
-): QuotaAnalytics | null {
-  if (b.disabled || typeof b.remainingPercent !== 'number') return null;
-  const rem = Math.max(0, Math.min(100, b.remainingPercent));
-  const used = Math.max(0, Math.min(100, 100 - rem));
-  const windowMinutes = inferWindowMinutes(b);
-  const windowMs = windowMinutes * 60000;
-  const nowMs = Date.now();
-
-  let cycleEndMs = nowMs + windowMs * 0.5;
-  if (b.resetAt) {
-    const parsed = Date.parse(b.resetAt);
-    if (!Number.isNaN(parsed)) cycleEndMs = parsed;
-  }
-  const cycleStartMs = cycleEndMs - windowMs;
-  const elapsedMs = Math.max(windowMs * 0.02, Math.min(windowMs, nowMs - cycleStartMs));
-  const elapsedFrac = Math.max(0.02, Math.min(1, elapsedMs / windowMs));
-  const remainingCycleMs = Math.max(0, cycleEndMs - nowMs);
-  const uniformRem = Math.max(0, Math.min(100, (1 - elapsedFrac) * 100));
-
-  let willExhaustEarly = false;
-  let depleteFrac = 1;
-  let depleteEtaText = t('quotaChartAmple');
-
-  if (rem <= 0.5) {
-    willExhaustEarly = true;
-    depleteFrac = elapsedFrac;
-    depleteEtaText = t('quotaChartDepleted');
-  } else if (used >= 1) {
-    const projectedDepleteMs = (rem / used) * elapsedMs;
-    const totalBurnFrac = elapsedFrac + projectedDepleteMs / windowMs;
-    if (projectedDepleteMs < remainingCycleMs) {
-      willExhaustEarly = true;
-      depleteFrac = Math.max(elapsedFrac, Math.min(1, totalBurnFrac));
-      depleteEtaText = t('quotaChartDepleteIn', { time: formatDurationShort(projectedDepleteMs / 60000, t) });
-    } else {
-      depleteFrac = 1;
-      depleteEtaText = t('quotaChartLastsCycle');
-    }
-  }
-
-  const refUsd = estimateWindowApiRefUsd(harnessId, plan, groupName, windowMinutes);
-  const apiUsedUsd = refUsd * (used / 100);
-  const apiProjectedUsd = used >= 1 && elapsedFrac >= 0.02
-    ? Math.min(refUsd * 4, apiUsedUsd / elapsedFrac)
-    : apiUsedUsd;
-
-  const pts: Array<{ x: number; y: number }> = [{ x: 0, y: 100 }];
-  if (Array.isArray(b.history) && b.history.length > 0) {
-    for (const h of b.history) {
-      const ts = Date.parse(h.ts);
-      if (Number.isNaN(ts)) continue;
-      const fx = Math.max(0.005, Math.min(elapsedFrac, (ts - cycleStartMs) / windowMs));
-      const fy = Math.max(0, Math.min(100, h.remainingPercent));
-      const prev = pts[pts.length - 1];
-      if (fx - prev.x >= 0.005 || Math.abs(fy - prev.y) >= 0.5) {
-        pts.push({ x: fx, y: fy });
-      }
-    }
-  }
-  const last = pts[pts.length - 1];
-  if (Math.abs(elapsedFrac - last.x) > 0.005 || Math.abs(rem - last.y) > 0.2) {
-    pts.push({ x: elapsedFrac, y: rem });
-  } else {
-    pts[pts.length - 1] = { x: elapsedFrac, y: rem };
-  }
-
-  return {
-    rem,
-    used,
-    windowMinutes,
-    cycleStartMs,
-    windowMs,
-    elapsedFrac,
-    uniformRem,
-    willExhaustEarly,
-    depleteFrac,
-    depleteEtaText,
-    apiProjectedUsd,
-    apiUsedUsd,
-    points: pts,
-  };
 }
 
 function bucketTone(b: QuotaBucket): 'disabled' | 'low' | 'warn' | 'ok' {

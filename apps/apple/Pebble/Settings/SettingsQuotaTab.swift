@@ -17,11 +17,6 @@ private struct QuotaMachineViewData: Identifiable {
     var hasContent: Bool { !liveQuotas.isEmpty || !issueQuotas.isEmpty || (error?.isEmpty == false) }
 }
 
-private struct QuotaChartPoint {
-    let x: Double
-    let y: Double
-}
-
 private struct QuotaBucketAnalytics {
     let rem: Double
     let used: Double
@@ -853,11 +848,18 @@ struct SettingsQuotaTab: View {
         let winMins = inferWindowMinutes(b)
         let windowSec = Double(winMins) * 60.0
         let now = Date()
-        let cycleEnd = b.resetAt.flatMap(parseISO) ?? now.addingTimeInterval(windowSec * 0.5)
-        let cycleStart = cycleEnd.addingTimeInterval(-windowSec)
-        let elapsedSec = max(windowSec * 0.02, min(windowSec, now.timeIntervalSince(cycleStart)))
-        let elapsedFrac = max(0.02, min(1.0, elapsedSec / windowSec))
-        let remainingCycleSec = max(0, cycleEnd.timeIntervalSince(now))
+        let curve = computeQuotaCycleCurve(
+            history: b.history,
+            rem: rem,
+            resetAt: b.resetAt.flatMap(parseISO),
+            windowSec: windowSec,
+            now: now
+        )
+        let cycleStart = curve.cycleStart
+        let elapsedSec = curve.elapsedSec
+        let elapsedFrac = curve.elapsedFrac
+        let remainingCycleSec = curve.remainingCycleSec
+        let pts = curve.points
 
         var willExhaustEarly = false
         var depleteFrac = 1.0
@@ -885,23 +887,6 @@ struct SettingsQuotaTab: View {
         let apiProjectedUsd = (used >= 1.0 && elapsedFrac >= 0.02)
             ? min(refUsd * 4.0, apiUsedUsd / elapsedFrac)
             : apiUsedUsd
-
-        var pts: [QuotaChartPoint] = [QuotaChartPoint(x: 0, y: 100)]
-        if let hist = b.history {
-            for h in hist {
-                guard let dt = parseISO(h.ts) else { continue }
-                let fx = max(0.005, min(elapsedFrac, dt.timeIntervalSince(cycleStart) / windowSec))
-                let fy = max(0, min(100, h.remainingPercent))
-                if let prev = pts.last, fx - prev.x >= 0.005 || abs(fy - prev.y) >= 0.5 {
-                    pts.append(QuotaChartPoint(x: fx, y: fy))
-                }
-            }
-        }
-        if let last = pts.last, abs(elapsedFrac - last.x) > 0.005 || abs(rem - last.y) > 0.2 {
-            pts.append(QuotaChartPoint(x: elapsedFrac, y: rem))
-        } else if !pts.isEmpty {
-            pts[pts.count - 1] = QuotaChartPoint(x: elapsedFrac, y: rem)
-        }
 
         return QuotaBucketAnalytics(
             rem: rem,
