@@ -25,7 +25,7 @@ var ErrBackgroundModelNotConfigured = errors.New("background model is not config
 
 type BackgroundTaskKind string
 
-const BgTaskMemoryDream, BgTaskSessionFlush, BgTaskTest BackgroundTaskKind = "memory_dream", "session_flush", "test"
+const BgTaskMemoryDream, BgTaskSessionFlush, BgTaskMemoryImport, BgTaskTest BackgroundTaskKind = "memory_dream", "session_flush", "memory_import", "test"
 
 type RedactedBackgroundModelConfig struct {
 	Provider         string `json:"provider"`

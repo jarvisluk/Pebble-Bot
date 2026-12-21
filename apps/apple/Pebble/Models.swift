@@ -325,6 +325,53 @@ struct MemoryStatusResp: Codable { var backend: String?; var config: MemoryConfi
 struct MemoryDreamResp: Codable { var ok: Bool?; var botId: String?; var path: String?; var summary: String?; var error: String? }
 struct MemoryReindexResp: Codable { var ok: Bool?; var docsIndexed: Int?; var chunksIndexed: Int?; var docCount: Int?; var chunkCount: Int?; var error: String? }
 struct MemoryImportResp: Codable { var ok: Bool?; var imported: Int?; var skipped: Int?; var total: Int?; var error: String? }
+struct MemoryImportDiffCounts: Codable { var parsed: Int; var add: Int; var duplicate: Int; var blocked: Int; var mergeSkip: Int? }
+struct MemoryImportCandidate: Codable, Identifiable {
+    var index: Int
+    var kind: String
+    var title: String
+    var text: String
+    var why: String?
+    var tags: [String]?
+    var action: String
+    var reason: String?
+    var secretKind: String?
+    var secretField: String?
+    var matchesId: String?
+    var matchesPin: Bool?
+    var id: String { "\(index)-\(title)" }
+}
+struct MemoryImportPreviewResp: Codable {
+    var ok: Bool?
+    var source: String?
+    var strategy: String?
+    var scope: String?
+    var botId: String?
+    var parseMode: String?
+    var warnings: [String]?
+    var counts: MemoryImportDiffCounts?
+    var items: [MemoryImportCandidate]?
+    var protectedRef: Bool?
+}
+struct MemoryImportCommitResp: Codable {
+    var ok: Bool?
+    var snapshotId: String?
+    var source: String?
+    var strategy: String?
+    var strategyUsed: String?
+    var fallbackUsed: Bool?
+    var fallbackReason: String?
+    var imported: Int?
+    var skipped: Int?
+    var blocked: Int?
+    var warnings: [String]?
+    var counts: MemoryImportDiffCounts?
+}
+struct MemoryImportRollbackResp: Codable {
+    var ok: Bool?
+    var snapshotId: String?
+    var removed: Int?
+}
 enum PermissionModes {
     static let canonical: [String] = ["auto", "ask", "plan"]
     static func normalize(_ raw: String?) -> String { let cur = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); switch cur { case "auto", "ask", "plan": return cur; case "edit": return "ask"; default: return "" } }

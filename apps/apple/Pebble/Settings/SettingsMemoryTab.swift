@@ -8,7 +8,7 @@ struct SettingsMemoryTab: View {
     @State var memStatus: MemoryStatusResp?
     @State var cfgCoexistence = "auto"; @State var cfgDisableClaudeAuto = true; @State var cfgDreamEnabled = true; @State var cfgDreamDailyAt = "03:00"; @State var cfgDreamMinMsgs = ""; @State var cfgEmbedMode = "off"; @State var cfgEmbedLocalModel = "embeddinggemma-300m"; @State var cfgEmbedIdleSec = "300"; @State var cfgEmbedMirrorUrl = ""; @State var cfgEmbedBaseUrl = ""; @State var cfgEmbedApiKey = ""; @State var cfgEmbedApiKeyTouched = false; @State var cfgEmbedModel = ""; @State var cfgTouched = false; @State var cfgSaving = false; @State var embedExpanded = false; @State var advExpanded = false
     @State var mem: MemoryList?
-    @State private var memLoading = false; @State private var memStatusFilter = "active"; @State private var memScope = "global"; @State private var memFilterKind = ""; @State private var memQuery = ""; @State private var initialLoaded = false; @State private var memAdd = false; @State private var addTitle = ""; @State private var addKind = "fact"; @State private var addText = ""; @State private var addWhy = ""; @State private var addTags = ""; @State private var addPin = false; @State private var editingId: String? = nil; @State private var editTitle = ""; @State private var editKind = "fact"; @State private var editText = ""; @State private var editWhy = ""; @State private var editTags = ""; @State private var editPin = false; @State var busy = ""; @State var saveFeedbackSeq = 0; private static let statusFilters = ["active", "candidate", "superseded", "archived", "all"]; private var userMdDirty: Bool { guard let s = hub.settings else { return false }; return userMdTouched && MemoryKindConstants.rtrim(userMd) != MemoryKindConstants.rtrim(s.sharedUserMd ?? "") }
+    @State private var memLoading = false; @State private var memStatusFilter = "active"; @State private var memScope = "global"; @State private var memFilterKind = ""; @State private var memQuery = ""; @State private var initialLoaded = false; @State private var memAdd = false; @State private var showImportSheet = false; @State private var addTitle = ""; @State private var addKind = "fact"; @State private var addText = ""; @State private var addWhy = ""; @State private var addTags = ""; @State private var addPin = false; @State private var editingId: String? = nil; @State private var editTitle = ""; @State private var editKind = "fact"; @State private var editText = ""; @State private var editWhy = ""; @State private var editTags = ""; @State private var editPin = false; @State var busy = ""; @State var saveFeedbackSeq = 0; private static let statusFilters = ["active", "candidate", "superseded", "archived", "all"]; private var userMdDirty: Bool { guard let s = hub.settings else { return false }; return userMdTouched && MemoryKindConstants.rtrim(userMd) != MemoryKindConstants.rtrim(s.sharedUserMd ?? "") }
     private var indexDirty: Bool { indexTouched && MemoryKindConstants.rtrim(indexDraft) != MemoryKindConstants.rtrim(indexDoc?.content ?? "") }; private var anyDirty: Bool { userMdDirty || indexDirty || cfgTouched }; var effectiveMagpie: MemoryMagpieStatus? { memStatus?.magpie }; var effectiveSemantic: MemorySemanticStatus? { memStatus?.semantic ?? mem?.semantic }; var effectiveLocalEmbed: LocalEmbedStatus? { hub.localEmbedStatus ?? memStatus?.localEmbed ?? effectiveSemantic?.local }; private var candidateCount: Int { mem?.counts?.candidate ?? memStatus?.counts?.candidate ?? 0 }
     var body: some View {
         Group {
@@ -40,7 +40,14 @@ struct SettingsMemoryTab: View {
                 syncMemoryConfig()
                 registerHandlers()
             }.onChange(of: candidateCount) { _, next in candidateCountOut = next }
-            .onDisappear { router.clearSettingsHandlers(for: .memory) }.onChange(of: hub.settings?.sharedUserMd) { _, _ in syncUserMd() }.onChange(of: hub.settings?.memory) { _, _ in syncMemoryConfig(); if initialLoaded && hub.isConnected { Task { await loadStatus() } } }.onChange(of: cfgEmbedMode) { _, mode in if mode == "local" && effectiveLocalEmbed == nil && hub.isConnected { Task { _ = try? await hub.fetchLocalEmbedStatus() } } }.onChange(of: effectiveLocalEmbed?.install?.active == true) { wasInstalling, nowInstalling in if nowInstalling { embedExpanded = true }; if wasInstalling && !nowInstalling { let installErr = (effectiveLocalEmbed?.install?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if installErr.isEmpty { Task { _ = try? await hub.loadSettings(); await reloadAll(); syncLocalEmbedPostInstall() } } } }.onChange(of: anyDirty) { _, dirty in if dirty { registerHandlers() } else { router.updateSettingsDirty(for: .memory, dirty: false) } }.sensoryFeedback(.success, trigger: saveFeedbackSeq)
+            .onDisappear { router.clearSettingsHandlers(for: .memory) }
+            .sheet(isPresented: $showImportSheet) {
+                MemoryImportSheet(
+                    onMutated: { await reloadAll() },
+                    onToast: { msg in saved = msg }
+                )
+                .hubSheetFrame(width: 540, height: 500)
+            }.onChange(of: hub.settings?.sharedUserMd) { _, _ in syncUserMd() }.onChange(of: hub.settings?.memory) { _, _ in syncMemoryConfig(); if initialLoaded && hub.isConnected { Task { await loadStatus() } } }.onChange(of: cfgEmbedMode) { _, mode in if mode == "local" && effectiveLocalEmbed == nil && hub.isConnected { Task { _ = try? await hub.fetchLocalEmbedStatus() } } }.onChange(of: effectiveLocalEmbed?.install?.active == true) { wasInstalling, nowInstalling in if nowInstalling { embedExpanded = true }; if wasInstalling && !nowInstalling { let installErr = (effectiveLocalEmbed?.install?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if installErr.isEmpty { Task { _ = try? await hub.loadSettings(); await reloadAll(); syncLocalEmbedPostInstall() } } } }.onChange(of: anyDirty) { _, dirty in if dirty { registerHandlers() } else { router.updateSettingsDirty(for: .memory, dirty: false) } }.sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
     private var sharedUserSection: some View {
         Section {
@@ -59,6 +66,16 @@ struct SettingsMemoryTab: View {
         return Section {
             MemoryStatusFilterBar(selection: memStatusFilter, statuses: Self.statusFilters, candidateCount: candidateCount) { next in memStatusFilter = next; editingId = nil; Task { await loadMem(memQuery, status: next) } }; HubSegmentedPicker(selection: Binding(get: { memScope }, set: { next in memScope = next; editingId = nil; Task { await loadMem(memQuery, scope: next) } }), options: [("global", hub.t("memScopeGlobal")), ("all", hub.t("memScopeAll"))]); HubMenuPicker(title: hub.t("memType"), selection: Binding(get: { memFilterKind }, set: { next in memFilterKind = next; Task { await loadMem(memQuery, kind: next) } }), options: kindFilterOptions)
             HubSearchBar(text: $memQuery, placeholder: hub.t(effectiveSemantic?.active == true ? "searchSemanticMemPh" : "searchGlobalMemPh")).onSubmit { Task { await loadMem(memQuery) } }
+            HStack {
+                Button {
+                    showImportSheet = true
+                } label: {
+                    Label(hub.t("memImportOpenBtn"), systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                Spacer()
+            }
             if memLoading && mem == nil {
                 ProgressView().controlSize(platformInlineProgressControlSize)
             } else if mem?.available == false { let detail = (mem?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); Text(detail.isEmpty ? hub.t("memUnavailable") : "\(hub.t("memUnavailable")): \(detail)").foregroundStyle(p.danger) } else if items.isEmpty { Text(hub.t(memStatusFilter == "active" && memQuery.isEmpty && memFilterKind.isEmpty ? "noGlobalMem" : "memNoItems")).foregroundStyle(.secondary) } else {

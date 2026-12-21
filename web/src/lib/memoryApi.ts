@@ -1,7 +1,12 @@
 import type {
   LocalEmbedStatus,
   MemoryDreamResponse,
+  MemoryImportCommitResponse,
+  MemoryImportPreviewResponse,
   MemoryImportResponse,
+  MemoryImportRollbackResponse,
+  MemoryImportSource,
+  MemoryImportStrategy,
   MemoryIndexDoc,
   MemoryKind,
   MemoryPatchResponse,
@@ -95,6 +100,22 @@ export async function triggerMemoryDream(botId?: string): Promise<MemoryDreamRes
 export async function triggerMemoryReindex(): Promise<MemoryReindexResponse> { return api<MemoryReindexResponse>('/api/memory/reindex', { method: 'POST', body: {} }); }
 export async function importFromMagpie(body: { mode: 'bots_only' | 'all'; botId?: string; }): Promise<MemoryImportResponse> {
   return api<MemoryImportResponse>('/api/memory/import/magpie', { method: 'POST', body });
+}
+export interface PortableMemoryImportPayload {
+  raw: string;
+  source: MemoryImportSource | string;
+  strategy: MemoryImportStrategy;
+  scope?: 'global' | 'bot';
+  botId?: string;
+}
+export async function previewMemoryImport(body: PortableMemoryImportPayload): Promise<MemoryImportPreviewResponse> {
+  return api<MemoryImportPreviewResponse>('/api/memory/import/preview', { method: 'POST', body });
+}
+export async function commitMemoryImport(body: PortableMemoryImportPayload): Promise<MemoryImportCommitResponse> {
+  return api<MemoryImportCommitResponse>('/api/memory/import/commit', { method: 'POST', body });
+}
+export async function rollbackMemoryImport(snapshotId: string): Promise<MemoryImportRollbackResponse> {
+  return api<MemoryImportRollbackResponse>('/api/memory/import/rollback', { method: 'POST', body: { snapshotId } });
 }
 export async function fetchLocalEmbedStatus(): Promise<LocalEmbedStatus> { return api<LocalEmbedStatus>('/api/memory/local-embed'); }
 export async function installLocalEmbed(body: { modelId: string; mirrorUrl?: string; activate?: boolean; }): Promise<LocalEmbedStatus> {

@@ -40,7 +40,64 @@ export type MemoryItemStatus = 'active' | 'candidate' | 'superseded' | 'archived
 export interface LocalEmbedModelInfo { id: string; name: string; filename: string; sizeBytes: number; dims: number; contextLen: number; recommended?: boolean; installed: boolean; active?: boolean; } export interface LocalEmbedInstallState { active: boolean; modelId?: string; stage?: 'runtime' | 'extracting' | 'model' | 'verifying' | 'indexing' | 'error' | string; bytesDone?: number; bytesTotal?: number; error?: string; } export interface LocalEmbedStatus { supported: boolean; platform?: string; runtimeTag?: string; runtimeInstalled: boolean; runtimeBytes?: number; running: boolean; runningModel?: string; idleTimeoutSec: number; install?: LocalEmbedInstallState; models: LocalEmbedModelInfo[]; } export interface LocalEmbedStatusEvent { seq: number; status: LocalEmbedStatus; } export interface MeshEmbedPeerInfo { peerId: string; name: string; isLocal?: boolean; warm?: boolean; models?: string[]; }
 export interface MemorySemanticStatus { enabled?: boolean; provider?: MemoryEmbedProvider | string; modelReady?: boolean; indexReady?: boolean; active?: boolean; model?: string; embeddedChunks?: number; totalChunks?: number; error?: string; local?: LocalEmbedStatus; routePeerId?: string; routePeerName?: string; routeIsLocal?: boolean; meshPeers?: MeshEmbedPeerInfo[]; } export interface MemoryResponse { backend?: string; installed?: boolean; available?: boolean; error?: string; magpie?: MemoryMagpieInfo; semantic?: MemorySemanticStatus; counts?: MemoryCounts; items?: MemoryItem[]; } export interface MemoryDreamConfig { enabled?: boolean; dailyAt?: string; model?: string; minNewMessages?: number; } export interface MemoryEmbeddingConfig { enabled?: boolean; provider?: MemoryEmbedProvider | string; localModel?: string; idleTimeoutSec?: number; mirrorUrl?: string; baseUrl?: string; apiKey?: string; hasApiKey?: boolean; clearApiKey?: boolean; model?: string; }
 export interface MemoryConfig { enabled?: boolean; coexistence?: 'auto' | 'isolated' | string; snapshotMaxChars?: number; disableClaudeAutoMemory?: boolean; dream?: MemoryDreamConfig; embedding?: MemoryEmbeddingConfig; } export interface MemoryIndexDoc { ok?: boolean; path?: string; content: string; lines: number; maxLines: number; } export interface MemoryDreamEntry { botId?: string; date: string; path?: string; summary?: string; updatedAt?: string; } export interface MemoryStatus { backend?: string; config?: MemoryConfig; docCount?: number; chunkCount?: number; counts?: MemoryCounts; semantic?: MemorySemanticStatus; localEmbed?: LocalEmbedStatus; magpie?: MemoryMagpieInfo; recentDreams?: MemoryDreamEntry[]; } export interface MemorySaveResponse { ok?: boolean; id?: string; item?: MemoryItem; similarExisting?: MemoryItem[]; } export interface MemoryPatchResponse { ok?: boolean; item?: MemoryItem; } export interface MemoryDreamResponse { ok?: boolean; results?: unknown; } export interface MemoryReindexResponse { ok?: boolean; docsIndexed?: number; chunksIndexed?: number; }
-export interface MemoryImportResponse { ok?: boolean; imported?: number; skipped?: number; } export interface RoutineRun { id?: string; botId?: string; routineId?: string; routineName?: string; status: 'ok' | 'silent' | 'error' | string; trigger?: string; harness?: string; model?: string; durationMs: number; costUsd?: number; output?: string; error?: string; startedAt?: string; finishedAt: string; } export interface RoutineWatchState { botId?: string; routineId?: string; lastHash?: string; lastExitCode?: number; lastCheckedAt?: string; lastTriggeredAt?: string; }
+export interface MemoryImportResponse { ok?: boolean; imported?: number; skipped?: number; }
+export type MemoryImportSource = 'chatgpt' | 'claude' | 'gemini' | 'other';
+export type MemoryImportStrategy = 'append' | 'merge';
+export interface MemoryImportCandidate {
+  index: number;
+  kind: MemoryKind | string;
+  title: string;
+  text: string;
+  why?: string;
+  tags?: string[];
+  action: 'add' | 'duplicate' | 'blocked' | 'merge_skip' | string;
+  reason?: string;
+  secretKind?: string;
+  secretField?: string;
+  matchesId?: string;
+  matchesPin?: boolean;
+}
+export interface MemoryImportDiffCounts {
+  parsed: number;
+  add: number;
+  duplicate: number;
+  blocked: number;
+  mergeSkip?: number;
+}
+export interface MemoryImportPreviewResponse {
+  ok: boolean;
+  source: string;
+  strategy: MemoryImportStrategy | string;
+  scope: string;
+  botId?: string;
+  parseMode: string;
+  warnings?: string[];
+  counts: MemoryImportDiffCounts;
+  items: MemoryImportCandidate[];
+  protectedRef: boolean;
+}
+export interface MemoryImportCommitResponse {
+  ok: boolean;
+  snapshotId?: string;
+  source: string;
+  strategy: string;
+  strategyUsed: string;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
+  scope: string;
+  botId?: string;
+  imported: number;
+  skipped: number;
+  blocked: number;
+  warnings?: string[];
+  counts: MemoryImportDiffCounts;
+  previewItems?: MemoryImportCandidate[];
+}
+export interface MemoryImportRollbackResponse {
+  ok: boolean;
+  snapshotId: string;
+  removed: number;
+} export interface RoutineRun { id?: string; botId?: string; routineId?: string; routineName?: string; status: 'ok' | 'silent' | 'error' | string; trigger?: string; harness?: string; model?: string; durationMs: number; costUsd?: number; output?: string; error?: string; startedAt?: string; finishedAt: string; } export interface RoutineWatchState { botId?: string; routineId?: string; lastHash?: string; lastExitCode?: number; lastCheckedAt?: string; lastTriggeredAt?: string; }
 export interface WorkloadLease { key: string; botId?: string; ownerHostId: string; ownerHostName?: string; pid?: number; summary?: string; state: 'active' | 'released' | string; updatedAt: string; expiresAt: string; } export interface RuntimePreflightResult { ready: boolean; missingBins?: string[]; missingEnvRefs?: string[]; bootstrapPending?: boolean; effectiveSetupCommand?: string; workspaceBinDirs?: string[]; checkedAt?: string; } export interface RuntimeBootstrapResult { botId?: string; ran: boolean; cached: boolean; skipped?: boolean; command?: string; fingerprint?: string; output?: string; durationMs?: number; completedAt?: string; }
 export interface RoutineItem { id: string; botId?: string; botName?: string; name: string; everyMinutes?: number; dailyAt?: string; cron?: string; runAt?: string; timezone?: string; webhookTrigger?: boolean; webhookPath?: string; webhookSecretSet?: boolean; webhookUrl?: string; watchCommand?: string; watchTimeoutSec?: number; prompt: string; harness?: string; model?: string; permissionMode?: string; targetDevice?: string; failoverPolicy?: 'auto' | 'primary_only' | 'manual' | string; onError?: 'notify' | 'triage' | 'auto_heal' | string; envRefs?: string[]; requiresBins?: string[]; setupCommand?: string; workloadKey?: string; activeWorkload?: WorkloadLease; mainDelivery: 'receipt' | 'notify' | 'none' | string; enabled: boolean; running?: boolean; nextRunAt?: string; lastRun?: RoutineRun; watchState?: RoutineWatchState; hasActiveError?: boolean; errorAcked?: boolean; errorAckedAt?: string; } export interface ScreenState { target: string; owner: 'idle' | 'human' | string; ownerClientId?: string; ownerClientName?: string; botId?: string; botName?: string; taskId?: string; originHostId?: string; since?: string; }
 export interface TakeoverRequest { id: string; target: string; botId: string; botName?: string; taskId?: string; deviceId?: string; reason: string; app?: string; createdAt?: string; } export interface DesktopTarget { id: string; canonicalId?: string; name: string; local?: boolean; isSelf?: boolean; selfControl?: boolean; hostId?: string; slot?: string; supported?: boolean; virtual?: boolean; virtualSupported?: boolean; allowPeerView?: boolean; allowPeerControl?: boolean; protocolVersion?: number; outdated?: boolean; powerState?: 'running' | 'frozen' | 'stopped' | string; installable?: boolean; screen?: ScreenState; } export interface ActiveDesktopTarget { target: string; name?: string; temporary: boolean; expiresAt?: string; } export interface DesktopWindow { id: string; app?: string; title?: string; }

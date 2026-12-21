@@ -25,6 +25,9 @@ var secretRules = []secretRule{
 	{kind: "telegram_token", re: regexp.MustCompile(`\b[0-9]{8,12}:[A-Za-z0-9_-]{30,}\b`)},
 	{kind: "bearer_token", re: regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b`)},
 	{kind: "credential_assignment", re: regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd)\s*[:=]\s*["']?([A-Za-z0-9._~+/=-]{16,})["']?`)},
+	{kind: "credit_card", re: regexp.MustCompile(`\b(?:\d[ -]*?){13,19}\b`)},
+	{kind: "cn_id_card", re: regexp.MustCompile(`\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b`)},
+	{kind: "us_ssn", re: regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)},
 }
 var secretPlaceholders = []string{"redacted", "example", "placeholder", "changeme", "your_api_key", "your-api-key", "your_token", "your-token", "replace_me", "xxxxxxxx", "00000000"}
 
@@ -130,7 +133,105 @@ func secretCandidateMask(s string) uint16 {
 	if hasBearerHint(s) {
 		mask |= 1 << 11
 	}
+	// Digit-anchored PII rules: credit_card (13), cn_id_card (14), us_ssn (15).
+	if hasDigitRunHint(s) {
+		mask |= (1 << 13) | (1 << 14) | (1 << 15)
+	}
 	return mask
+}
+
+func hasDigitRunHint(s string) bool {
+	digits := 0
+	for i := range len(s) {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			if digits >= 9 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isValidLuhn(raw string) bool {
+	var digits [19]int
+	n := 0
+	for i := range len(raw) {
+		c := raw[i]
+		if c == ' ' || c == '-' {
+			continue
+		}
+		if c < '0' || c > '9' || n >= len(digits) {
+			return false
+		}
+		digits[n] = int(c - '0')
+		n++
+	}
+	if n < 13 || n > 19 {
+		return false
+	}
+	allSame := true
+	for i := 1; i < n; i++ {
+		if digits[i] != digits[0] {
+			allSame = false
+			break
+		}
+	}
+	if allSame {
+		return false
+	}
+	sum := 0
+	alt := false
+	for i := n - 1; i >= 0; i-- {
+		d := digits[i]
+		if alt {
+			d *= 2
+			if d > 9 {
+				d -= 9
+			}
+		}
+		sum += d
+		alt = !alt
+	}
+	return sum%10 == 0
+}
+
+func isValidCNIDCard(id string) bool {
+	if len(id) != 18 {
+		return false
+	}
+	weights := [17]int{7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2}
+	checkChars := "10X98765432"
+	sum := 0
+	for i := range 17 {
+		c := id[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		sum += int(c-'0') * weights[i]
+	}
+	last := id[17]
+	if last == 'x' {
+		last = 'X'
+	}
+	return last == checkChars[sum%11]
+}
+
+func isValidUSSSN(ssn string) bool {
+	if len(ssn) != 11 || ssn[3] != '-' || ssn[6] != '-' {
+		return false
+	}
+	area := ssn[0:3]
+	group := ssn[4:6]
+	serial := ssn[7:11]
+	if area == "000" || area == "666" || area[0] == '9' {
+		return false
+	}
+	if group == "00" || serial == "0000" {
+		return false
+	}
+	return isAllDigits(area) && isAllDigits(group) && isAllDigits(serial)
 }
 
 func isAllDigits(s string) bool {
@@ -229,8 +330,8 @@ func scanCredSep(s string, sep byte) bool {
 }
 
 func ContainsSecret(text string) (string, bool) {
-	// Shortest possible match across all secretRules is slack_token (17 bytes).
-	if len(text) < 17 {
+	// Shortest possible match across all secretRules is us_ssn (11 bytes).
+	if len(text) < 11 {
 		return "", false
 	}
 	mask := secretCandidateMask(text)
@@ -251,6 +352,15 @@ func ContainsSecret(text string) (string, bool) {
 				continue
 			}
 			if rule.kind == "credential_assignment" && !looksLikeSecretToken(candidate) {
+				continue
+			}
+			if rule.kind == "credit_card" && !isValidLuhn(candidate) {
+				continue
+			}
+			if rule.kind == "cn_id_card" && !isValidCNIDCard(candidate) {
+				continue
+			}
+			if rule.kind == "us_ssn" && !isValidUSSSN(candidate) {
 				continue
 			}
 			return rule.kind, true

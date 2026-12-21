@@ -143,6 +143,52 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Serializable data class MemoryPatchResp(val ok: Boolean? = null, val item: MemoryItem? = null)
 @Serializable data class MemoryReindexResp(val ok: Boolean? = null, val docsIndexed: Int = 0, val chunksIndexed: Int = 0)
 @Serializable data class MemoryImportResp(val ok: Boolean? = null, val imported: Int = 0, val skipped: Int = 0)
+@Serializable data class MemoryImportDiffCounts(val parsed: Int = 0, val add: Int = 0, val duplicate: Int = 0, val blocked: Int = 0, val mergeSkip: Int = 0)
+@Serializable data class MemoryImportCandidate(
+    val index: Int = 0,
+    val kind: String = "fact",
+    val title: String = "",
+    val text: String = "",
+    val why: String? = null,
+    val tags: List<String>? = null,
+    val action: String = "add",
+    val reason: String? = null,
+    val secretKind: String? = null,
+    val secretField: String? = null,
+    val matchesId: String? = null,
+    val matchesPin: Boolean? = null,
+)
+@Serializable data class MemoryImportPreviewResp(
+    val ok: Boolean = false,
+    val source: String = "other",
+    val strategy: String = "append",
+    val scope: String = "global",
+    val botId: String? = null,
+    val parseMode: String? = null,
+    val warnings: List<String>? = null,
+    val counts: MemoryImportDiffCounts = MemoryImportDiffCounts(),
+    val items: List<MemoryImportCandidate> = emptyList(),
+    val protectedRef: Boolean = true,
+)
+@Serializable data class MemoryImportCommitResp(
+    val ok: Boolean = false,
+    val snapshotId: String? = null,
+    val source: String = "other",
+    val strategy: String = "append",
+    val strategyUsed: String = "append",
+    val fallbackUsed: Boolean = false,
+    val fallbackReason: String? = null,
+    val imported: Int = 0,
+    val skipped: Int = 0,
+    val blocked: Int = 0,
+    val warnings: List<String>? = null,
+    val counts: MemoryImportDiffCounts = MemoryImportDiffCounts(),
+)
+@Serializable data class MemoryImportRollbackResp(
+    val ok: Boolean = false,
+    val snapshotId: String = "",
+    val removed: Int = 0,
+)
 @Serializable data class MemoryDreamRunResp(val ok: Boolean? = null, val results: JsonElement? = null)
 @Immutable @Serializable data class PermissionCapabilities(val modes: List<String>? = null, val interactiveApproval: Boolean? = null, val supportsAllowAlways: Boolean? = null, val supportsNativeSandbox: Boolean = false)
 @Immutable @Serializable data class HarnessInstallInfo(val command: String? = null, val url: String? = null)

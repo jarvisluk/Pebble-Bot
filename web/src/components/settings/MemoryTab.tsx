@@ -13,6 +13,7 @@ import { translate } from '../../lib/i18n';
 import { fetchMemoryStatus, listMemories, MEMORY_KINDS } from '../../lib/memoryApi';
 import { formatSemanticBadgeLabel, isSemanticReady } from '../../lib/localEmbed';
 import { MemoryAddForm } from '../memory/MemoryAddForm';
+import { MemoryImportWizard } from '../memory/MemoryImportWizard';
 import { MemoryIndexEditor } from '../memory/MemoryIndexEditor';
 import { MemoryItemRow } from '../memory/MemoryItemRow';
 import { MemorySettingsCard } from '../memory/MemorySettingsCard';
@@ -86,6 +87,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   const [memQuery, setMemQuery] = useState('');
   const [indexRefreshSeq, setIndexRefreshSeq] = useState(0);
   const [memAddOpen, setMemAddOpen] = useState(false);
+  const [memImportOpen, setMemImportOpen] = useState(false);
   const [memErr, setMemErr] = useState('');
   const [localSubTab, setLocalSubTab] = useState<MemorySubTab>('items');
   const memSubTab = controlledSubTab ?? localSubTab;
@@ -278,11 +280,38 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
               <button type="button" id="sMemRefresh" className="mp" disabled={memLoading} onClick={() => void refreshAll()}>
                 {t('refresh')}
               </button>
-              <button type="button" id="sMemAddToggle" className="mp go" onClick={() => setMemAddOpen((v) => !v)}>
+              <button
+                type="button"
+                id="sMemImportToggle"
+                className="mp"
+                onClick={() => {
+                  setMemImportOpen((v) => !v);
+                  setMemAddOpen(false);
+                }}
+              >
+                {t('memImportOpenBtn')}
+              </button>
+              <button
+                type="button"
+                id="sMemAddToggle"
+                className="mp go"
+                onClick={() => {
+                  setMemAddOpen((v) => !v);
+                  setMemImportOpen(false);
+                }}
+              >
                 {t('addMemoryBtn')}
               </button>
             </div>
           </div>
+          {memImportOpen && (
+            <MemoryImportWizard
+              lang={lang}
+              onClose={() => setMemImportOpen(false)}
+              onToast={onToast}
+              onMutated={refreshAll}
+            />
+          )}
           {memAddOpen && (
             <MemoryAddForm
               lang={lang}
