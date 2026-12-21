@@ -305,19 +305,14 @@ app-wails: desktop
 	cp bin/bot-hub-desktop "$(APP)/Contents/MacOS/"
 	ln -sf ../../MacOS/bot-hub-desktop "$(RES_BIN)/pebble"
 	ln -sf pebble "$(RES_BIN)/bot-hub"
-	@arch=$$(uname -m); if [ "$$arch" = "x86_64" ]; then arch="x64"; fi; \
-	bh=""; \
-	for cand in "$$BOT_HOST_BIN" "$$(command -v bot-host 2>/dev/null || true)" \
-		"$$HOME/.cache/opencode-bot/bin/bot-host-darwin-$$arch"; do \
-		if [ -n "$$cand" ] && [ -f "$$cand" ]; then \
-			bh=$$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$$cand"); \
-			break; \
-		fi; \
-	done; \
+	@bh=""; \
+	if [ -n "$$BOT_HOST_BIN" ] && [ -f "$$BOT_HOST_BIN" ]; then \
+		bh=$$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$$BOT_HOST_BIN"); \
+	fi; \
 	if [ -n "$$bh" ]; then \
 		cp "$$bh" "$(RES_BIN)/bot-host" && chmod +x "$(RES_BIN)/bot-host"; \
 	else \
-		echo "note: bot-host not found; $(APP) will use OS fallback for remote desktop"; \
+		rm -f "$(RES_BIN)/bot-host"; \
 	fi
 	@set -e; \
 	IDENTITY="$(CODESIGN_IDENTITY)"; \

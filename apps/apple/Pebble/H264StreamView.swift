@@ -678,8 +678,11 @@ final class SampleBufferCanvasNSView: NSView {
         if let button { ev["button"] = button }
         if let clickCount, clickCount > 0 { ev["clickCount"] = clickCount }
         if kind == "move" {
-            ev["buttons"] = buttonsMaskOverride ?? DesktopPointerButtonMask.bitmask(for: heldButtons)
-            ev["buttonsSet"] = true
+            let mask = buttonsMaskOverride ?? DesktopPointerButtonMask.bitmask(for: heldButtons)
+            if mask != 0 {
+                ev["buttons"] = mask
+                ev["buttonsSet"] = true
+            }
         }
         if let modifiers {
             appendModifiers(modifiers, to: &ev)
@@ -2321,7 +2324,11 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     }
     private func emitMoveThrottled(_ pt: DesktopMappedPoint, now: TimeInterval, buttons: Int, stylus: DesktopStylusMetadata? = nil) {
         guard !readOnly else { return }
-        var payload: [String: Any] = ["kind": "move", "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y, "buttons": buttons, "buttonsSet": true, DesktopControlClient.coalescedMarkerKey: true]
+        var payload: [String: Any] = ["kind": "move", "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y, DesktopControlClient.coalescedMarkerKey: true]
+        if buttons != 0 {
+            payload["buttons"] = buttons
+            payload["buttonsSet"] = true
+        }
         if let stylus {
             pendingMoveWorkItem?.cancel(); pendingMoveWorkItem = nil
             moveCoalescer.recordSent(buttons: buttons, now: now)

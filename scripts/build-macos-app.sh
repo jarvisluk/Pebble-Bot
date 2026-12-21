@@ -17,13 +17,9 @@ ARCH="$(uname -m)"
 BH_ARCH="$ARCH"
 if [ "$BH_ARCH" = "x86_64" ]; then BH_ARCH="x64"; fi
 AD_SRC=""; AB_SRC=""; BH_SRC=""
-for cand in "${BOT_HOST_BIN:-}" "$(command -v bot-host 2>/dev/null || true)" \
-  "$HOME/.cache/opencode-bot/bin/bot-host-darwin-$BH_ARCH"; do
-  if [ -n "$cand" ] && [ -f "$cand" ]; then
-    BH_SRC="$cand"
-    break
-  fi
-done
+if [ -n "${BOT_HOST_BIN:-}" ] && [ -f "${BOT_HOST_BIN}" ]; then
+  BH_SRC="${BOT_HOST_BIN}"
+fi
 SIDECAR_OUT="bin/pebble"
 if [ "$APP" != "bin/Pebble.app" ]; then
   SIDECAR_OUT="build/apple-mac/pebble"
@@ -362,8 +358,8 @@ install_helper() {
 }
 if [ -n "$BH_REAL" ]; then
   install_helper "bot-host" "$BH_REAL" ""
-elif [ ! -x "$RES_BIN/bot-host" ]; then
-  echo "note: bot-host not found; $APP will use OS fallback for remote desktop"
+else
+  rm -f "$RES_BIN/bot-host"
 fi
 if [ -z "$AB_SRC" ]; then
   rm -f "$RES_BIN/agent-browser"

@@ -517,3 +517,29 @@ func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 		t.Fatalf("expected scoped .animation(...repeatForever..., value:) allowed, got %v", got)
 	}
 }
+
+func TestMacOSBuildNeverAutoBundlesCachedLegacyBotHostAndHoverOmitsButtonsSet(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	for _, rel := range []string{"scripts/build-macos-app.sh", "Makefile"} {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		text := string(raw)
+		if strings.Contains(text, ".cache/opencode-bot/bin/bot-host") {
+			t.Fatalf("%s must not auto-bundle cached legacy bot-host (hijacks in-process CGEvent drag on macOS)", rel)
+		}
+		if !strings.Contains(text, `rm -f`) || !strings.Contains(text, `bot-host`) {
+			t.Fatalf("%s must purge stale bundled bot-host when BOT_HOST_BIN is unset", rel)
+		}
+	}
+	h264Raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/H264StreamView.swift"))
+	if err != nil {
+		t.Fatalf("read H264StreamView.swift: %v", err)
+	}
+	h264Text := string(h264Raw)
+	if strings.Contains(h264Text, `"kind": "move", "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y, "buttons": buttons, "buttonsSet": true`) {
+		t.Fatalf("H264StreamView.swift must omit buttonsSet on zero-button hover moves")
+	}
+}
