@@ -740,12 +740,14 @@ func elementCenter(ctx context.Context, cli *CDPClient, objectID string, backend
 			"functionDeclaration": `function() {
 				if (this.scrollIntoViewIfNeeded) this.scrollIntoViewIfNeeded(true);
 				else if (this.scrollIntoView) this.scrollIntoView({block:"center",inline:"center"});
+				if (document.visibilityState !== 'visible' || typeof requestAnimationFrame !== 'function') {
+					return;
+				}
 				return new Promise(r => {
-					if (typeof requestAnimationFrame === 'function') {
-						requestAnimationFrame(() => requestAnimationFrame(() => r()));
-					} else {
-						r();
-					}
+					let done = false;
+					const finish = () => { if (!done) { done = true; r(); } };
+					setTimeout(finish, 100);
+					requestAnimationFrame(() => requestAnimationFrame(finish));
 				});
 			}`,
 		}, nil)

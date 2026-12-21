@@ -7,21 +7,55 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
-func newE2EBrowserOptions(t *testing.T) (Options, string) {
+func e2eHeadedFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PEBBLE_BROWSER_TEST_HEADED"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func skipIfHeadedBrowserUnavailable(t *testing.T) {
 	t.Helper()
-	if _, err := FindBrowserExecutableForMode(false); err != nil {
+	if testing.Short() {
+		t.Skip("skipping real headed browser E2E in -short mode")
+	}
+	if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+		t.Skip("skipping headed browser E2E: no DISPLAY or WAYLAND_DISPLAY on Linux")
+	}
+	exe, err := FindBrowserExecutableForMode(true)
+	if err != nil {
+		t.Skipf("skipping real headed browser E2E: %v", err)
+	}
+	if isHeadlessShellExecutable(exe) {
+		t.Skipf("skipping real headed browser E2E: %q is headless-only", exe)
+	}
+}
+
+func newE2EBrowserOptionsForMode(t *testing.T, headed bool) (Options, string) {
+	t.Helper()
+	if headed {
+		skipIfHeadedBrowserUnavailable(t)
+	} else if _, err := FindBrowserExecutableForMode(false); err != nil {
 		t.Skipf("skipping real headless browser E2E: %v", err)
 	}
 	dir := t.TempDir()
+	mode := "headless"
+	if headed {
+		mode = "headed"
+	}
 	opts := Options{
-		Session:  "e2e-" + strings.ReplaceAll(strings.ToLower(t.Name()), "/", "-"),
+		Session:  "e2e-" + mode + "-" + strings.ReplaceAll(strings.ToLower(t.Name()), "/", "-"),
 		StateDir: dir,
-		Headed:   false,
+		Headed:   headed,
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -29,6 +63,11 @@ func newE2EBrowserOptions(t *testing.T) (Options, string) {
 		_ = CloseSessionInDir(ctx, opts.StateDir, opts.Session)
 	})
 	return opts, dir
+}
+
+func newE2EBrowserOptions(t *testing.T) (Options, string) {
+	t.Helper()
+	return newE2EBrowserOptionsForMode(t, e2eHeadedFromEnv())
 }
 
 func startSyntheticAppServer(t *testing.T) *httptest.Server {
