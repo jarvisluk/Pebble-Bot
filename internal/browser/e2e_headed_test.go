@@ -111,6 +111,7 @@ func decodeScreenshotSize(t *testing.T, shot *ScreenshotResult) (int, int) {
 }
 
 func TestE2EBrowserHeadedBehaviors(t *testing.T) {
+	t.Parallel()
 	skipIfHeadedBrowserUnavailable(t)
 	opts, stateDir := newE2EBrowserOptionsForMode(t, true)
 	srv := startHeadedBehaviorServer(t)

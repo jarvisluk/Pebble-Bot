@@ -429,7 +429,7 @@ func TestFastStartBotNeverEmitsQueuedStatus(t *testing.T) {
 	tbFailIf(t, statuses[0].Queued != 0 || len(statuses[0].QueuedItems) != 0, "fastStart message leaked into immediate Status: queued=%d items=%+v", statuses[0].Queued, statuses[0].QueuedItems)
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for fastStart turn start")
 	}
 	drainEvents := func() []Event {

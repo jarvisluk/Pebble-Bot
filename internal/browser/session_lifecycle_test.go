@@ -382,6 +382,7 @@ func TestRunIdleWatchdog(t *testing.T) {
 }
 
 func TestStartIdleWatchdogDetached(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX detached watchdog test requires non-Windows OS")
 	}

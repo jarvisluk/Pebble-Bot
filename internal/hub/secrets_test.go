@@ -173,8 +173,10 @@ func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
 	h.lanesMu.RUnlock()
 	tbFailNowIf(t, lane == nil, "expected ops lane")
 	baseCtx, group := harness.WithTurnTimeoutPauseGroup(context.Background())
-	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 800*time.Millisecond)
+	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 5*time.Second)
 	defer cancelTurn()
+	_, hasDL := turnCtx.Deadline()
+	tbFailNowIf(t, !hasDL, "expected active deadline before secret wait")
 	lane.cancelMu.Lock()
 	lane.activePauseGroup = group
 	lane.cancelMu.Unlock()
@@ -189,7 +191,7 @@ func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
 		done <- res
 	}()
 	var secretID string
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if items := h.ListSecrets("ops"); len(items) == 1 {
 			secretID = items[0].ID
@@ -198,11 +200,15 @@ func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	tbFailNowIf(t, secretID == "", "expected pending secret")
-	time.Sleep(1000 * time.Millisecond)
+	_, hasDL = turnCtx.Deadline()
+	tbFailNowIf(t, hasDL, "expected main-session turn timeout to be paused while waiting on secret card")
 	tbMustf(t, turnCtx.Err(), "expected main-session turn timeout to stay paused while waiting on secret card, got %v")
 	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), secretID, SecretRespondParams{Action: "submit", Value: "pw-ok"})), "RespondSecret: %v")
 	res := <-done
 	tbFailIf(t, res.Status != SecretStatusSaved, "expected saved status, got %+v", res)
+	_, hasDL = turnCtx.Deadline()
+	tbFailNowIf(t, !hasDL, "expected main-session turn timeout to resume after secret response")
+	tbMustf(t, turnCtx.Err(), "expected main-session turn timeout not to expire after secret response, got %v")
 }
 
 func TestHubSecretRoutineTaskAllowedAndNoDefaultTimeout(t *testing.T) {

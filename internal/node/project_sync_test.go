@@ -46,6 +46,7 @@ func waitNodeCond(t *testing.T, timeout time.Duration, fn func() bool, desc stri
 	t.Fatalf("timed out waiting for %s", desc)
 }
 func TestProjectRPCRequiredPermAndHelloWorkspaceAdvertisement(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"project_probe", "project_attach", "project_sync", "project_checkout"} {
 		perm, err := RequiredPerm(action)
 		tbFailIf(t, err != nil, "RequiredPerm(%q) failed: %v", action, err)
@@ -98,6 +99,7 @@ func TestProjectRPCRequiredPermAndHelloWorkspaceAdvertisement(t *testing.T) {
 	tbFailNowIf(t, execRes.OK, "expected Agent.execute to reject project_probe without PermFiles")
 }
 func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	mirrors := project.NewMirrorManagerFromStateDir(filepath.Join(tmp, "state"))
 	tbMust(t, tbDrop1(mirrors.EnsureMirror(context.Background(), "demo")))
@@ -188,6 +190,7 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 	}, "node-b auto-fetch after WS project_sync_notify")
 }
 func TestNodeProjectSyncExternalRelayEmitsPushedFrame(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	extRelay := filepath.Join(tmp, "external-relay.git")
 	tbMust(t, os.MkdirAll(extRelay, 0o755))
@@ -223,6 +226,7 @@ func TestNodeProjectSyncExternalRelayEmitsPushedFrame(t *testing.T) {
 	}
 }
 func TestProjectSyncFetchPreservesCachedShadowWIP(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	extRelay := filepath.Join(tmp, "relay.git")
 	tbMust(t, os.MkdirAll(extRelay, 0o755))
@@ -244,6 +248,7 @@ func TestProjectSyncFetchPreservesCachedShadowWIP(t *testing.T) {
 	tbFailIf(t, meta.ShadowWIP == nil || !*meta.ShadowWIP, "expected cached ShadowWIP=true preserved after fetch with nil ShadowWIP, got %+v", meta.ShadowWIP)
 }
 func TestNodeRelayMetaEffectiveAutoFastForwardDefaultsToCleanCurrent(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string
@@ -274,6 +279,7 @@ func findWorkspaceDiag(diags []WorkspaceSyncDiagnostic, projectID, dir string) (
 }
 
 func TestProjectSyncFastWIPChangeDetectionWithoutReconcile(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	extRelay := filepath.Join(tmp, "wip-relay.git")
 	tbMust(t, os.MkdirAll(extRelay, 0o755))
@@ -347,6 +353,7 @@ func TestProjectSyncFastWIPChangeDetectionWithoutReconcile(t *testing.T) {
 }
 
 func TestProjectSyncBusyRepoSkipsWIPDigestAndPush(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	extRelay := filepath.Join(tmp, "busy-relay.git")
 	tbMust(t, os.MkdirAll(extRelay, 0o755))
@@ -428,6 +435,7 @@ func TestProjectSyncBusyRepoSkipsWIPDigestAndPush(t *testing.T) {
 }
 
 func TestProjectSyncDirtyWorkingTreeRecordsSkippedFF(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	extRelay := filepath.Join(tmp, "ff-relay.git")
 	tbMust(t, os.MkdirAll(extRelay, 0o755))
@@ -553,6 +561,7 @@ func TestProjectSyncDirtyWorkingTreeRecordsSkippedFF(t *testing.T) {
 }
 
 func TestNodeRPCProjectAttachMultiRootAndMismatch(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	extRelay := filepath.Join(tmp, "relay.git")
 	tbMust(t, os.MkdirAll(extRelay, 0o755))

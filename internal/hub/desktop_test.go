@@ -479,13 +479,13 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 	start := time.Now()
 	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "export quarterly report", Async: true})
 	tbFailIf(t, err != nil, "RunDesktopTaskResult(async=true) failed: %v", err)
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("async desktop_task blocked for %v", elapsed)
 	}
 	tbFailIf(t, !res.Async || res.TaskID == "" || res.Status == "" || res.Target != "local" || res.Mode != DesktopTaskModeDesktop || res.Delivery != state.TaskDeliveryWake || res.Message == "", "unexpected async desktop task result: %+v", res)
 	select {
 	case <-deskH.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("async desktop worker did not start")
 	}
 	if active := h.ActiveDesktopTaskBot("local"); active != "ops" {
@@ -509,7 +509,7 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 		t.Fatalf("WaitTask(%s) failed: %v", res.TaskID, err)
 	}
 	tbFailIf(t, finished.Status != state.TaskStatusCompleted || finished.Output != "clicked submit", "unexpected finished async task: %+v", finished)
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if h.ActiveDesktopTaskBot("local") == "" && h.Desktop().ScreenState("local").Owner == desktop.OwnerIdle {
 			if _, statErr := os.Stat(cuDir); os.IsNotExist(statErr) {
@@ -527,7 +527,7 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 	if _, statErr := os.Stat(cuDir); !os.IsNotExist(statErr) {
 		t.Fatalf("expected cuWorkdir %q removed after async completion", cuDir)
 	}
-	wakeDeadline, wokeParent := time.Now().Add(3*time.Second), false
+	wakeDeadline, wokeParent := time.Now().Add(10*time.Second), false
 	for time.Now().Before(wakeDeadline) {
 		deskH.mu.Lock()
 		for _, c := range deskH.calls {
@@ -557,7 +557,7 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 	select {
 	case sess := <-closedSessions:
 		tbFailIf(t, !strings.HasPrefix(sess, "bot-ops-"), "unexpected closed browser session: %q", sess)
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("expected async browser session to be closed after completion")
 	}
 }

@@ -166,6 +166,7 @@ func findRefByName(refs map[string]RefEntry, role, name string) (string, bool) {
 }
 
 func TestE2EBrowserDiscoveryClickFormAndNavigation(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping real headless browser E2E in -short mode")
 	}
@@ -262,6 +263,7 @@ func TestE2EBrowserDiscoveryClickFormAndNavigation(t *testing.T) {
 }
 
 func TestE2EBrowserEdgeCasesStaleHiddenDisabledShadowAndIframe(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping real headless browser E2E in -short mode")
 	}

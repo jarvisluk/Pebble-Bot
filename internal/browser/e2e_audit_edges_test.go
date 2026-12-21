@@ -106,6 +106,7 @@ func startAuditE2EServer(t *testing.T) *httptest.Server {
 }
 
 func TestE2EAuditEdgesAllControlsAndGuards(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping real headless browser E2E in -short mode")
 	}
