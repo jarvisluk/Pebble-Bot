@@ -25,6 +25,7 @@ type Options struct {
 	Headed, AutoConnect bool
 	CDPEndpoint         string
 	PinTab              bool
+	DialogPolicy        string // "error" (default), "accept", or "dismiss"
 	StateDir            string
 }
 type RefEntry struct {
@@ -33,6 +34,9 @@ type RefEntry struct {
 	Role             string `json:"role,omitempty"`
 	Name             string `json:"name,omitempty"`
 	Value            string `json:"value,omitempty"`
+	URL              string `json:"url,omitempty"`
+	Disabled         bool   `json:"disabled,omitempty"`
+	ReadOnly         bool   `json:"readonly,omitempty"`
 }
 type SessionState struct {
 	Session     string              `json:"session"`
@@ -46,6 +50,7 @@ type SessionState struct {
 	UserDataDir string              `json:"userDataDir,omitempty"`
 	TempProfile bool                `json:"tempProfile,omitempty"`
 	Headed      bool                `json:"headed,omitempty"`
+	SnapshotURL string              `json:"snapshotUrl,omitempty"`
 	Refs        map[string]RefEntry `json:"refs,omitempty"`
 	UpdatedAt   int64               `json:"updatedAt"`
 }
@@ -116,6 +121,11 @@ func ResolveOptions(opts Options) Options {
 			opts.CDPEndpoint = v
 		}
 	}
+	if strings.TrimSpace(opts.DialogPolicy) == "" {
+		if v := strings.TrimSpace(os.Getenv("PEBBLE_BROWSER_DIALOG")); v != "" {
+			opts.DialogPolicy = v
+		}
+	}
 	return opts
 }
 func sessionStoreDir(stateDir string) string {
@@ -184,7 +194,11 @@ func LoadSessionState(stateDir, session string) (*SessionState, error) {
 	}
 	return &st, nil
 }
-func SaveSessionState(stateDir string, st *SessionState) error {
+func sessionLockPath(stateDir, session string) string {
+	return sessionFilePath(stateDir, session) + ".lock"
+}
+
+func saveSessionStateLocked(stateDir string, st *SessionState) error {
 	if st == nil {
 		return nil
 	}
@@ -198,11 +212,74 @@ func SaveSessionState(stateDir string, st *SessionState) error {
 		return err
 	}
 	target := sessionFilePath(stateDir, st.Session)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(target)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, target)
+	tmp := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
+}
+
+func SaveSessionState(stateDir string, st *SessionState) error {
+	if st == nil {
+		return nil
+	}
+	dir := sessionStoreDir(stateDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return withAdvisoryFileLock(sessionLockPath(stateDir, st.Session), func() error {
+		return saveSessionStateLocked(stateDir, st)
+	})
+}
+
+// UpdateSessionState serializes a read-modify-write mutation on the session JSON
+// under a cross-process advisory file lock.
+func UpdateSessionState(stateDir, session string, fn func(*SessionState) error) (*SessionState, error) {
+	dir := sessionStoreDir(stateDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	var updated *SessionState
+	err := withAdvisoryFileLock(sessionLockPath(stateDir, session), func() error {
+		st, lerr := LoadSessionState(stateDir, session)
+		if lerr != nil {
+			return lerr
+		}
+		if st == nil {
+			st = &SessionState{Session: cmp.Or(strings.TrimSpace(session), "default")}
+		}
+		if ferr := fn(st); ferr != nil {
+			return ferr
+		}
+		if serr := saveSessionStateLocked(stateDir, st); serr != nil {
+			return serr
+		}
+		updated = st
+		return nil
+	})
+	return updated, err
 }
 func removeSessionState(stateDir, session string) { _ = os.Remove(sessionFilePath(stateDir, session)) }
 
@@ -593,16 +670,26 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 	}
 	if st != nil && st.HTTPBase != "" {
 		if _, err := FetchCDPVersion(ctx, st.HTTPBase); err != nil {
-			if st.Owned {
-				if st.PID > 0 {
-					terminateProcess(st.PID)
-				}
-				if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
-					_ = os.RemoveAll(st.UserDataDir)
-				}
-				removeSessionState(opts.StateDir, opts.Session)
+			// Brief single retry to avoid killing a busy or freshly starting browser on transient hiccups.
+			retryTimer := time.NewTimer(150 * time.Millisecond)
+			select {
+			case <-retryTimer.C:
+			case <-ctx.Done():
+				retryTimer.Stop()
+				return nil, nil, ctx.Err()
 			}
-			st = nil
+			if _, retryErr := FetchCDPVersion(ctx, st.HTTPBase); retryErr != nil {
+				if st.Owned {
+					if st.PID > 0 {
+						terminateProcess(st.PID)
+					}
+					if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
+						_ = os.RemoveAll(st.UserDataDir)
+					}
+					removeSessionState(opts.StateDir, opts.Session)
+				}
+				st = nil
+			}
 		}
 	}
 	launchedNow := false
@@ -709,6 +796,9 @@ func resolvePageTarget(ctx context.Context, st *SessionState) (*TargetInfo, erro
 			if targets[i].ID == st.TargetID && targets[i].Type == "page" && targets[i].WebSocketDebuggerURL != "" {
 				return &targets[i], nil
 			}
+		}
+		if st.Pinned {
+			return nil, fmt.Errorf("pinned tab %s is no longer available", st.TargetID)
 		}
 	}
 	for i := range targets {

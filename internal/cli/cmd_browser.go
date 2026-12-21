@@ -30,18 +30,22 @@ Global flags (accepted before or after subcommand):
   --auto-connect         Attach to an already-running Chromium/Chrome/Edge with remote debugging
   --cdp <port-or-url>    Connect to an explicit CDP port or endpoint
   --pin-tab              Pin session to a single tab
+  --dialog <policy>      JS dialog policy: error (default), accept, or dismiss
   --json                 Emit structured JSON output
 
 Subcommands:
   open <url>                                    Navigate to URL (launches/connects session if needed)
   snapshot [-i] [-c] [--max-nodes N]            Compact accessibility tree with @eN refs
-  click <ref-or-selector>                       Click element
+  click <ref-or-selector> [--button left|right|middle] [--right] Click element
   dblclick <ref-or-selector>                    Double-click element
   hover <ref-or-selector>                       Hover over element
   fill <ref-or-selector> <value>                Set input/textarea value (React/Vue compatible)
   type [ref-or-selector] <text>                 Insert text into focused or target element
+  select <ref-or-selector> <value>              Select option in <select> element
+  upload <ref-or-selector> <file...>            Attach files to <input type="file">
+  drag <from> <to>                              Drag from source element to target element
   press <key-combo>                             Press key or combo (e.g. Enter, Control+a, Meta+l)
-  scroll [up|down|left|right] [amount] [--x N --y N --dx N --dy N] Scroll page
+  scroll [up|down|left|right] [amount] [--target ref] [--x N --y N --dx N --dy N] Scroll page
   get <url|title|text|html> [ref-or-selector]   Read page or element metadata/content
   eval <js-expression>                          Evaluate JavaScript expression
   screenshot [out.png] [--out path] [--full]    Capture PNG screenshot
@@ -98,6 +102,14 @@ func parseBrowserCLI(args []string) (*browserCLIConfig, bool, error) {
 			cfg.opts.AutoConnect = true
 		case a == "--pin-tab":
 			cfg.opts.PinTab = true
+		case a == "--dialog":
+			if i+1 >= len(args) {
+				return nil, false, fmt.Errorf("%s requires a value", a)
+			}
+			i++
+			cfg.opts.DialogPolicy = args[i]
+		case strings.HasPrefix(a, "--dialog="):
+			cfg.opts.DialogPolicy = strings.TrimPrefix(a, "--dialog=")
 		case a == "--json":
 			cfg.jsonOut = true
 		default:
@@ -187,13 +199,36 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 		fmt.Fprintln(stdout, res.Tree)
 		return 0
 	case "click":
-		if len(cfg.subArgs) < 1 {
-			return fail(fmt.Errorf("usage: pebble browser click <ref-or-selector>"))
+		var target, button string
+		for i := 0; i < len(cfg.subArgs); i++ {
+			a := cfg.subArgs[i]
+			switch {
+			case a == "--right":
+				button = "right"
+			case a == "--button" && i+1 < len(cfg.subArgs):
+				i++
+				button = cfg.subArgs[i]
+			case strings.HasPrefix(a, "--button="):
+				button = strings.TrimPrefix(a, "--button=")
+			case !strings.HasPrefix(a, "-") && target == "":
+				target = a
+			}
 		}
-		if err := browser.Click(ctx, opts, cfg.subArgs[0], 1); err != nil {
+		if target == "" {
+			return fail(fmt.Errorf("usage: pebble browser click <ref-or-selector> [--button left|right|middle] [--right]"))
+		}
+		res, err := browser.ClickWithResult(ctx, opts, target, browser.ClickOptions{Count: 1, Button: button})
+		if err != nil {
 			return fail(err)
 		}
-		return writeJSON(map[string]any{"ok": true, "action": "click", "target": cfg.subArgs[0]})
+		out := map[string]any{"ok": true, "action": "click", "target": target}
+		if button != "" && button != "left" {
+			out["button"] = button
+		}
+		if res != nil && len(res.NewTargets) > 0 {
+			out["newTargets"] = res.NewTargets
+		}
+		return writeJSON(out)
 	case "dblclick", "double-click":
 		if len(cfg.subArgs) < 1 {
 			return fail(fmt.Errorf("usage: pebble browser dblclick <ref-or-selector>"))
@@ -231,6 +266,31 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 			return fail(err)
 		}
 		return writeJSON(map[string]any{"ok": true, "action": "type", "target": target})
+	case "select":
+		if len(cfg.subArgs) < 2 {
+			return fail(fmt.Errorf("usage: pebble browser select <ref-or-selector> <value>"))
+		}
+		val := strings.Join(cfg.subArgs[1:], " ")
+		if err := browser.Select(ctx, opts, cfg.subArgs[0], val); err != nil {
+			return fail(err)
+		}
+		return writeJSON(map[string]any{"ok": true, "action": "select", "target": cfg.subArgs[0], "value": val})
+	case "upload", "set-files":
+		if len(cfg.subArgs) < 2 {
+			return fail(fmt.Errorf("usage: pebble browser upload <ref-or-selector> <file...>"))
+		}
+		if err := browser.SetFiles(ctx, opts, cfg.subArgs[0], cfg.subArgs[1:]); err != nil {
+			return fail(err)
+		}
+		return writeJSON(map[string]any{"ok": true, "action": "upload", "target": cfg.subArgs[0], "files": cfg.subArgs[1:]})
+	case "drag":
+		if len(cfg.subArgs) < 2 {
+			return fail(fmt.Errorf("usage: pebble browser drag <from> <to>"))
+		}
+		if err := browser.Drag(ctx, opts, cfg.subArgs[0], cfg.subArgs[1]); err != nil {
+			return fail(err)
+		}
+		return writeJSON(map[string]any{"ok": true, "action": "drag", "from": cfg.subArgs[0], "to": cfg.subArgs[1]})
 	case "press", "key":
 		if len(cfg.subArgs) < 1 {
 			return fail(fmt.Errorf("usage: pebble browser press <key-combo>"))
@@ -241,10 +301,16 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 		return writeJSON(map[string]any{"ok": true, "action": "press", "key": cfg.subArgs[0]})
 	case "scroll":
 		var x, y, dx, dy float64
+		var target string
 		var pos []string
 		for i := 0; i < len(cfg.subArgs); i++ {
 			a := cfg.subArgs[i]
 			switch {
+			case a == "--target" && i+1 < len(cfg.subArgs):
+				i++
+				target = cfg.subArgs[i]
+			case strings.HasPrefix(a, "--target="):
+				target = strings.TrimPrefix(a, "--target=")
 			case a == "--x" && i+1 < len(cfg.subArgs):
 				i++
 				x, _ = strconv.ParseFloat(cfg.subArgs[i], 64)
@@ -284,7 +350,7 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 			}
 		}
 		zzSet(dx == 0 && dy == 0, &dy, 500)
-		if err := browser.Scroll(ctx, opts, x, y, dx, dy); err != nil {
+		if err := browser.ScrollTarget(ctx, opts, target, x, y, dx, dy); err != nil {
 			return fail(err)
 		}
 		return writeJSON(map[string]any{"ok": true, "action": "scroll", "dx": dx, "dy": dy})

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,10 +16,18 @@ import (
 )
 
 type OpenResult struct {
-	Session  string `json:"session"`
-	TargetID string `json:"targetId"`
-	URL      string `json:"url"`
-	Title    string `json:"title"`
+	Session    string `json:"session"`
+	TargetID   string `json:"targetId"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
+}
+type ClickOptions struct {
+	Count  int
+	Button string // "left" (default), "right", "middle"
+}
+type ClickResult struct {
+	NewTargets []TargetInfo `json:"newTargets,omitempty"`
 }
 type SnapshotOptions struct {
 	InteractiveOnly, Compact bool
@@ -39,20 +48,65 @@ type ScreenshotResult struct {
 	DataBase64 string `json:"dataBase64,omitempty"`
 }
 
-func Open(ctx context.Context, opts Options, targetURL string) (*OpenResult, error) {
-	u := strings.TrimSpace(targetURL)
+func validateBrowserOpenURL(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
 	if u == "" {
-		return nil, errors.New("url is required")
+		return "", errors.New("url is required")
 	}
-	zzSet(!strings.Contains(u, "://") && !strings.HasPrefix(u, "about:") && !strings.HasPrefix(u, "data:"), &u, "https://"+u)
+	lower := strings.ToLower(u)
+	if lower == "about:blank" {
+		return "about:blank", nil
+	}
+	if !strings.Contains(u, "://") {
+		if colon := strings.IndexByte(lower, ':'); colon > 0 {
+			prefix := lower[:colon]
+			// Reject dangerous schemeless prefixes like javascript:alert(1) or data:text/html,...
+			isScheme := true
+			for i := 0; i < len(prefix); i++ {
+				c := prefix[i]
+				if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
+					isScheme = false
+					break
+				}
+			}
+			if isScheme && (prefix != "localhost" && prefix != "127.0.0.1") {
+				return "", fmt.Errorf("disallowed URL scheme %q (only http, https, and about:blank are allowed)", prefix)
+			}
+		}
+		u = "https://" + u
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return "", fmt.Errorf("invalid URL %q: %w", raw, err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "http", "https":
+		if parsed.Host == "" {
+			return "", fmt.Errorf("invalid URL %q: missing host", raw)
+		}
+		return u, nil
+	default:
+		return "", fmt.Errorf("disallowed URL scheme %q (only http, https, and about:blank are allowed)", scheme)
+	}
+}
+
+func Open(ctx context.Context, opts Options, targetURL string) (*OpenResult, error) {
+	u, err := validateBrowserOpenURL(targetURL)
+	if err != nil {
+		return nil, err
+	}
 	st, cli, err := EnsureSession(ctx, opts, true)
 	if err != nil {
 		return nil, err
 	}
 	defer cli.Close()
-	_ = cli.Call(ctx, "Page.enable", nil, nil)
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
+	_ = cli.Call(ctx, "Network.enable", nil, nil)
 	loadCh, unsub := cli.Subscribe("Page.loadEventFired")
 	defer unsub()
+	respCh, unsubResp := cli.Subscribe("Network.responseReceived")
+	defer unsubResp()
 	var navResp struct {
 		FrameID   string `json:"frameId"`
 		ErrorText string `json:"errorText"`
@@ -63,32 +117,155 @@ func Open(ctx context.Context, opts Options, targetURL string) (*OpenResult, err
 	if navResp.ErrorText != "" {
 		return nil, fmt.Errorf("navigation failed: %s", navResp.ErrorText)
 	}
+	mainStatus := 0
+	drainResponses := func() {
+		for {
+			select {
+			case raw := <-respCh:
+				var ev struct {
+					FrameID  string `json:"frameId"`
+					Type     string `json:"type"`
+					Response struct {
+						Status int    `json:"status"`
+						URL    string `json:"url"`
+					} `json:"response"`
+				}
+				if json.Unmarshal(raw, &ev) == nil && strings.EqualFold(ev.Type, "Document") {
+					if navResp.FrameID == "" || ev.FrameID == navResp.FrameID {
+						mainStatus = ev.Response.Status
+					}
+				}
+			default:
+				return
+			}
+		}
+	}
 	waitTimer := time.NewTimer(8 * time.Second)
 	defer waitTimer.Stop()
-	select {
-	case <-loadCh:
-	case <-waitTimer.C:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	loaded := false
+	for !loaded {
+		select {
+		case raw := <-respCh:
+			var ev struct {
+				FrameID  string `json:"frameId"`
+				Type     string `json:"type"`
+				Response struct {
+					Status int    `json:"status"`
+					URL    string `json:"url"`
+				} `json:"response"`
+			}
+			if json.Unmarshal(raw, &ev) == nil && strings.EqualFold(ev.Type, "Document") {
+				if navResp.FrameID == "" || ev.FrameID == navResp.FrameID {
+					mainStatus = ev.Response.Status
+				}
+			}
+		case <-loadCh:
+			loaded = true
+		case <-waitTimer.C:
+			loaded = true
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	drainResponses()
+	if derr := cli.takeDialogError(); derr != nil {
+		return nil, derr
 	}
 	curURL, title := pageURLAndTitle(ctx, cli)
-	st.Refs = nil
-	_ = SaveSessionState(opts.StateDir, st)
-	return &OpenResult{Session: st.Session, TargetID: st.TargetID, URL: curURL, Title: title}, nil
+	_, _ = UpdateSessionState(opts.StateDir, st.Session, func(s *SessionState) error {
+		s.TargetID = st.TargetID
+		s.Refs = nil
+		s.SnapshotURL = curURL
+		return nil
+	})
+	res := &OpenResult{Session: st.Session, TargetID: st.TargetID, URL: curURL, Title: title, HTTPStatus: mainStatus}
+	if mainStatus >= 400 {
+		return res, fmt.Errorf("navigation returned HTTP %d for %s", mainStatus, cmp.Or(curURL, u))
+	}
+	return res, nil
 }
 
 type axValue struct {
 	Type  string `json:"type"`
 	Value any    `json:"value"`
 }
+type axProperty struct {
+	Name  string   `json:"name"`
+	Value *axValue `json:"value"`
+}
 type axNode struct {
-	NodeID           string   `json:"nodeId"`
-	Ignored          bool     `json:"ignored"`
-	Role             *axValue `json:"role"`
-	Name             *axValue `json:"name"`
-	Value            *axValue `json:"value"`
-	BackendDOMNodeID int64    `json:"backendDOMNodeId"`
-	ChildIDs         []string `json:"childIds"`
+	NodeID           string       `json:"nodeId"`
+	Ignored          bool         `json:"ignored"`
+	Role             *axValue     `json:"role"`
+	Name             *axValue     `json:"name"`
+	Description      *axValue     `json:"description"`
+	Value            *axValue     `json:"value"`
+	Properties       []axProperty `json:"properties"`
+	BackendDOMNodeID int64        `json:"backendDOMNodeId"`
+	ChildIDs         []string     `json:"childIds"`
+}
+
+type axProps struct {
+	disabled bool
+	readonly bool
+	expanded string
+	checked  string
+	selected bool
+	editable string
+}
+
+func decodeAXProps(n *axNode) axProps {
+	var p axProps
+	if n == nil {
+		return p
+	}
+	for _, prop := range n.Properties {
+		switch prop.Name {
+		case "disabled":
+			if b, ok := axValBool(prop.Value); ok {
+				p.disabled = b
+			}
+		case "readonly":
+			if b, ok := axValBool(prop.Value); ok {
+				p.readonly = b
+			}
+		case "selected":
+			if b, ok := axValBool(prop.Value); ok {
+				p.selected = b
+			}
+		case "expanded":
+			if b, ok := axValBool(prop.Value); ok {
+				if b {
+					p.expanded = "true"
+				} else {
+					p.expanded = "false"
+				}
+			}
+		case "checked":
+			p.checked = axValString(prop.Value)
+		case "editable":
+			p.editable = axValString(prop.Value)
+		}
+	}
+	return p
+}
+
+func axValBool(v *axValue) (bool, bool) {
+	if v == nil || v.Value == nil {
+		return false, false
+	}
+	switch x := v.Value.(type) {
+	case bool:
+		return x, true
+	case string:
+		if strings.EqualFold(x, "true") {
+			return true, true
+		}
+		if strings.EqualFold(x, "false") {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 func isInteractiveAXRole(role string) bool {
@@ -130,23 +307,140 @@ func axValString(v *axValue) string {
 		return strings.TrimSpace(fmt.Sprint(x))
 	}
 }
-func Snapshot(ctx context.Context, opts Options, sopts SnapshotOptions) (*SnapshotResult, error) {
-	st, cli, err := EnsureSession(ctx, opts, false)
-	if err != nil {
-		return nil, err
+
+type frameTreeNode struct {
+	Frame struct {
+		ID  string `json:"id"`
+		URL string `json:"url"`
+	} `json:"frame"`
+	ChildFrames []frameTreeNode `json:"childFrames"`
+}
+
+func collectFrameIDs(root frameTreeNode, out *[]string) {
+	if root.Frame.ID != "" {
+		*out = append(*out, root.Frame.ID)
 	}
-	defer cli.Close()
-	_ = cli.Call(ctx, "Accessibility.enable", nil, nil)
+	for _, cf := range root.ChildFrames {
+		collectFrameIDs(cf, out)
+	}
+}
+
+func mergeFrameAXNodes(ctx context.Context, cli *CDPClient) ([]axNode, error) {
 	var treeResp struct {
 		Nodes []axNode `json:"nodes"`
 	}
 	if err := cli.Call(ctx, "Accessibility.getFullAXTree", nil, &treeResp); err != nil {
 		return nil, err
 	}
+	merged := treeResp.Nodes
+	var ftResp struct {
+		FrameTree frameTreeNode `json:"frameTree"`
+	}
+	if err := cli.Call(ctx, "Page.getFrameTree", nil, &ftResp); err != nil {
+		return merged, nil
+	}
+	var frameIDs []string
+	collectFrameIDs(ftResp.FrameTree, &frameIDs)
+	if len(frameIDs) <= 1 {
+		return merged, nil
+	}
+	// Prefix child-frame nodeIds so they never collide with the main frame's nodeIds.
+	for _, fid := range frameIDs[1:] {
+		var childResp struct {
+			Nodes []axNode `json:"nodes"`
+		}
+		if err := cli.Call(ctx, "Accessibility.getFullAXTree", map[string]any{"frameId": fid}, &childResp); err != nil || len(childResp.Nodes) == 0 {
+			continue
+		}
+		prefix := "f:" + fid + ":"
+		for i := range childResp.Nodes {
+			n := childResp.Nodes[i]
+			n.NodeID = prefix + n.NodeID
+			if len(n.ChildIDs) > 0 {
+				cids := make([]string, len(n.ChildIDs))
+				for j, cid := range n.ChildIDs {
+					cids[j] = prefix + cid
+				}
+				n.ChildIDs = cids
+			}
+			merged = append(merged, n)
+		}
+	}
+	return merged, nil
+}
+
+func fillFallbackButtonNames(ctx context.Context, cli *CDPClient, nodes []axNode) {
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Ignored || n.BackendDOMNodeID <= 0 {
+			continue
+		}
+		role := asciiLowerFast(axValString(n.Role))
+		if role != "button" && role != "link" {
+			continue
+		}
+		if axValString(n.Name) != "" {
+			continue
+		}
+		if desc := axValString(n.Description); desc != "" {
+			n.Name = &axValue{Type: "string", Value: desc}
+			continue
+		}
+		var nodeResp struct {
+			Node struct {
+				NodeID int64 `json:"nodeId"`
+			} `json:"node"`
+		}
+		var resolved struct {
+			Object struct {
+				ObjectID string `json:"objectId"`
+			} `json:"object"`
+		}
+		if err := cli.Call(ctx, "DOM.resolveNode", map[string]any{"backendNodeId": n.BackendDOMNodeID}, &resolved); err == nil && resolved.Object.ObjectID != "" {
+			var attrResp struct {
+				Result struct {
+					Value string `json:"value"`
+				} `json:"result"`
+			}
+			if err := cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+				"objectId":      resolved.Object.ObjectID,
+				"returnByValue": true,
+				"functionDeclaration": `function() {
+					return this.getAttribute('title') || this.getAttribute('aria-label') || this.getAttribute('data-testid') || '';
+				}`,
+			}, &attrResp); err == nil && strings.TrimSpace(attrResp.Result.Value) != "" {
+				n.Name = &axValue{Type: "string", Value: strings.TrimSpace(attrResp.Result.Value)}
+			}
+			_ = nodeResp
+		}
+	}
+}
+
+func Snapshot(ctx context.Context, opts Options, sopts SnapshotOptions) (*SnapshotResult, error) {
+	st, cli, err := EnsureSession(ctx, opts, false)
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
+	_ = cli.Call(ctx, "Accessibility.enable", nil, nil)
+	nodes, err := mergeFrameAXNodes(ctx, cli)
+	if err != nil {
+		return nil, err
+	}
+	fillFallbackButtonNames(ctx, cli, nodes)
 	curURL, title := pageURLAndTitle(ctx, cli)
-	tree, refs := formatAXTree(treeResp.Nodes, title, curURL, sopts)
-	st.Refs = refs
-	_ = SaveSessionState(opts.StateDir, st)
+	tree, refs := formatAXTree(nodes, title, curURL, sopts)
+	for k, e := range refs {
+		e.URL = curURL
+		refs[k] = e
+	}
+	_, _ = UpdateSessionState(opts.StateDir, st.Session, func(s *SessionState) error {
+		s.TargetID = st.TargetID
+		s.Refs = refs
+		s.SnapshotURL = curURL
+		return nil
+	})
 	return &SnapshotResult{Session: st.Session, TargetID: st.TargetID, URL: curURL, Title: title, Tree: tree, RefCount: len(refs), Refs: refs}, nil
 }
 const axIndentSpaces = "            " // 6 levels * 2 spaces
@@ -158,6 +452,25 @@ func asciiLowerFast(s string) string {
 		}
 	}
 	return s
+}
+
+func findAXRoots(nodes []axNode) []string {
+	hasParent := make(map[string]bool, len(nodes))
+	for i := range nodes {
+		for _, cid := range nodes[i].ChildIDs {
+			hasParent[cid] = true
+		}
+	}
+	var roots []string
+	for i := range nodes {
+		if !hasParent[nodes[i].NodeID] {
+			roots = append(roots, nodes[i].NodeID)
+		}
+	}
+	if len(roots) == 0 && len(nodes) > 0 {
+		roots = []string{nodes[0].NodeID}
+	}
+	return roots
 }
 
 func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (string, map[string]RefEntry) {
@@ -181,12 +494,9 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 	b.WriteString(curURL)
 	b.WriteByte(')')
 	var scratch [256]byte
-	refSeq, emitted := 0, 0
+	refSeq, emitted, truncated := 0, 0, 0
 	var walk func(nodeID string, depth int)
-	if walk = func(nodeID string, depth int) {
-		if emitted >= maxNodes {
-			return
-		}
+	walk = func(nodeID string, depth int) {
 		n := byID[nodeID]
 		if n == nil {
 			return
@@ -194,63 +504,145 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 		nextDepth := depth
 		if !n.Ignored {
 			role := asciiLowerFast(axValString(n.Role))
-			isInteractive := n.BackendDOMNodeID > 0 && isInteractiveAXRole(role)
+			props := decodeAXProps(n)
+			isContentEditable := props.editable == "richtext" || props.editable == "plaintext"
+			isInteractive := n.BackendDOMNodeID > 0 && (isInteractiveAXRole(role) || isContentEditable)
 			if isInteractive {
-				name, val := axValString(n.Name), axValString(n.Value)
-				refSeq++
-				var ref string
-				if refSeq < len(axRefTable) {
-					ref = axRefTable[refSeq]
+				if emitted >= maxNodes {
+					truncated++
 				} else {
-					refBuf := append(scratch[:0], '@', 'e')
-					refBuf = strconv.AppendInt(refBuf, int64(refSeq), 10)
-					ref = string(refBuf)
-				}
-				refs[ref] = RefEntry{Ref: ref, BackendDOMNodeID: n.BackendDOMNodeID, Role: role, Name: name, Value: val}
-				b.WriteByte('\n')
-				if !sopts.Compact && depth > 0 {
-					b.WriteString(axIndentSpaces[:minInt(depth, 6)*2])
-				}
-				b.WriteString(ref)
-				b.WriteString(" [")
-				b.WriteString(role)
-				b.WriteByte(']')
-				if name != "" {
-					b.WriteByte(' ')
-					b.Write(strconv.AppendQuote(scratch[:0], truncateStr(name, 120)))
-				}
-				if val != "" && val != name {
-					b.WriteString(" value=")
-					b.Write(strconv.AppendQuote(scratch[:0], truncateStr(val, 80)))
-				}
-				emitted++
-				nextDepth = depth + 1
-			} else if !sopts.InteractiveOnly && (isStructuralAXRole(role) || (role == "statictext" && !sopts.Compact)) {
-				if name := axValString(n.Name); name != "" {
+					name, val := axValString(n.Name), axValString(n.Value)
+					if name == "" {
+						name = axValString(n.Description)
+					}
+					if isContentEditable && !isInteractiveAXRole(role) {
+						role = "contenteditable"
+					}
+					refSeq++
+					var ref string
+					if refSeq < len(axRefTable) {
+						ref = axRefTable[refSeq]
+					} else {
+						refBuf := append(scratch[:0], '@', 'e')
+						refBuf = strconv.AppendInt(refBuf, int64(refSeq), 10)
+						ref = string(refBuf)
+					}
+					refs[ref] = RefEntry{
+						Ref:              ref,
+						BackendDOMNodeID: n.BackendDOMNodeID,
+						Role:             role,
+						Name:             name,
+						Value:            val,
+						URL:              curURL,
+						Disabled:         props.disabled,
+						ReadOnly:         props.readonly,
+					}
 					b.WriteByte('\n')
 					if !sopts.Compact && depth > 0 {
 						b.WriteString(axIndentSpaces[:minInt(depth, 6)*2])
 					}
-					b.WriteByte('[')
+					b.WriteString(ref)
+					b.WriteString(" [")
 					b.WriteString(role)
-					b.WriteString("] ")
-					b.Write(strconv.AppendQuote(scratch[:0], truncateStr(name, 120)))
+					b.WriteByte(']')
+					if props.disabled {
+						b.WriteString(" [disabled]")
+					}
+					if props.readonly {
+						b.WriteString(" [readonly]")
+					}
+					if props.expanded != "" {
+						b.WriteString(" [expanded=")
+						b.WriteString(props.expanded)
+						b.WriteByte(']')
+					}
+					if props.checked != "" && props.checked != "false" {
+						b.WriteString(" [checked=")
+						b.WriteString(props.checked)
+						b.WriteByte(']')
+					}
+					if props.selected {
+						b.WriteString(" [selected]")
+					}
+					if name != "" {
+						b.WriteByte(' ')
+						b.Write(strconv.AppendQuote(scratch[:0], truncateStr(name, 120)))
+					}
+					if val != "" && val != name {
+						b.WriteString(" value=")
+						b.Write(strconv.AppendQuote(scratch[:0], truncateStr(val, 80)))
+					}
 					emitted++
 					nextDepth = depth + 1
+				}
+			} else if !sopts.InteractiveOnly && (isStructuralAXRole(role) || (role == "statictext" && !sopts.Compact)) {
+				if name := axValString(n.Name); name != "" {
+					if emitted >= maxNodes {
+						truncated++
+					} else {
+						b.WriteByte('\n')
+						if !sopts.Compact && depth > 0 {
+							b.WriteString(axIndentSpaces[:minInt(depth, 6)*2])
+						}
+						b.WriteByte('[')
+						b.WriteString(role)
+						b.WriteString("] ")
+						b.Write(strconv.AppendQuote(scratch[:0], truncateStr(name, 120)))
+						emitted++
+						nextDepth = depth + 1
+					}
 				}
 			}
 		}
 		for _, cid := range n.ChildIDs {
-			if emitted >= maxNodes {
-				break
-			}
 			walk(cid, nextDepth)
 		}
-	}; len(nodes) > 0 {
-		walk(nodes[0].NodeID, 0)
+	}
+	for _, rootID := range findAXRoots(nodes) {
+		walk(rootID, 0)
+	}
+	if truncated > 0 {
+		b.WriteString("\n... [truncated: ")
+		b.WriteString(strconv.Itoa(truncated))
+		b.WriteString(" more nodes]")
 	}
 	return b.String(), refs
 }
+
+type domSearchNode struct {
+	NodeID          int64            `json:"nodeId"`
+	ShadowRoots     []domSearchNode  `json:"shadowRoots"`
+	ContentDocument *domSearchNode   `json:"contentDocument"`
+	Children        []domSearchNode  `json:"children"`
+}
+
+func querySelectorPierced(ctx context.Context, cli *CDPClient, root domSearchNode, selector string) int64 {
+	var q struct {
+		NodeID int64 `json:"nodeId"`
+	}
+	if root.NodeID > 0 {
+		if err := cli.Call(ctx, "DOM.querySelector", map[string]any{"nodeId": root.NodeID, "selector": selector}, &q); err == nil && q.NodeID > 0 {
+			return q.NodeID
+		}
+	}
+	for _, sr := range root.ShadowRoots {
+		if id := querySelectorPierced(ctx, cli, sr, selector); id > 0 {
+			return id
+		}
+	}
+	if root.ContentDocument != nil {
+		if id := querySelectorPierced(ctx, cli, *root.ContentDocument, selector); id > 0 {
+			return id
+		}
+	}
+	for _, ch := range root.Children {
+		if id := querySelectorPierced(ctx, cli, ch, selector); id > 0 {
+			return id
+		}
+	}
+	return 0
+}
+
 func resolveNodeObjectID(ctx context.Context, cli *CDPClient, st *SessionState, target string) (objectID string, backendNodeID int64, err error) {
 	t := strings.TrimSpace(target)
 	if t == "" {
@@ -263,6 +655,12 @@ func resolveNodeObjectID(ctx context.Context, cli *CDPClient, st *SessionState, 
 		}
 	}
 	if entry, ok := st.Refs[refKey]; ok && entry.BackendDOMNodeID > 0 {
+		expectedURL := cmp.Or(entry.URL, st.SnapshotURL)
+		if expectedURL != "" {
+			if curURL, uerr := evalString(ctx, cli, `location.href`); uerr == nil && curURL != "" && curURL != expectedURL {
+				return "", 0, fmt.Errorf("ref %s is stale (page URL changed from %s to %s); run 'pebble browser snapshot' again", refKey, expectedURL, curURL)
+			}
+		}
 		var resolved struct {
 			Object struct {
 				ObjectID string `json:"objectId"`
@@ -305,7 +703,17 @@ func resolveNodeObjectID(ctx context.Context, cli *CDPClient, st *SessionState, 
 	if err := cli.Call(ctx, "DOM.querySelector", map[string]any{"nodeId": doc.Root.NodeID, "selector": t}, &q); err != nil {
 		return "", 0, err
 	}
-	if q.NodeID == 0 {
+	nodeID := q.NodeID
+	if nodeID == 0 {
+		// Fall back to pierced full document walk for open shadow DOM and same-origin iframes.
+		var pierced struct {
+			Root domSearchNode `json:"root"`
+		}
+		if err := cli.Call(ctx, "DOM.getDocument", map[string]any{"depth": -1, "pierce": true}, &pierced); err == nil {
+			nodeID = querySelectorPierced(ctx, cli, pierced.Root, t)
+		}
+	}
+	if nodeID == 0 {
 		return "", 0, fmt.Errorf("selector %q matched no element", t)
 	}
 	var desc struct {
@@ -313,20 +721,34 @@ func resolveNodeObjectID(ctx context.Context, cli *CDPClient, st *SessionState, 
 			BackendNodeID int64 `json:"backendNodeId"`
 		} `json:"node"`
 	}
-	_ = cli.Call(ctx, "DOM.describeNode", map[string]any{"nodeId": q.NodeID}, &desc)
+	_ = cli.Call(ctx, "DOM.describeNode", map[string]any{"nodeId": nodeID}, &desc)
 	var resolved struct {
 		Object struct {
 			ObjectID string `json:"objectId"`
 		} `json:"object"`
 	}
-	if err := cli.Call(ctx, "DOM.resolveNode", map[string]any{"nodeId": q.NodeID}, &resolved); err != nil {
+	if err := cli.Call(ctx, "DOM.resolveNode", map[string]any{"nodeId": nodeID}, &resolved); err != nil {
 		return "", 0, err
 	}
 	return resolved.Object.ObjectID, desc.Node.BackendNodeID, nil
 }
 func elementCenter(ctx context.Context, cli *CDPClient, objectID string, backendNodeID int64) (float64, float64, error) {
 	if objectID != "" {
-		_ = cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{"objectId": objectID, "functionDeclaration": `function() { if (this.scrollIntoView) this.scrollIntoView({block:"center",inline:"center"}); }`}, nil)
+		_ = cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+			"objectId":     objectID,
+			"awaitPromise": true,
+			"functionDeclaration": `function() {
+				if (this.scrollIntoViewIfNeeded) this.scrollIntoViewIfNeeded(true);
+				else if (this.scrollIntoView) this.scrollIntoView({block:"center",inline:"center"});
+				return new Promise(r => {
+					if (typeof requestAnimationFrame === 'function') {
+						requestAnimationFrame(() => requestAnimationFrame(() => r()));
+					} else {
+						r();
+					}
+				});
+			}`,
+		}, nil)
 	}
 	if backendNodeID > 0 {
 		var box struct {
@@ -354,35 +776,130 @@ func elementCenter(ctx context.Context, cli *CDPClient, objectID string, backend
 			return rectResp.Result.Value.X, rectResp.Result.Value.Y, nil
 		}
 	}
-	return 0, 0, errors.New("could not compute element bounding box")
+	return 0, 0, errors.New("element is hidden or has no bounding box")
 }
+
+func checkElementClickability(ctx context.Context, cli *CDPClient, objectID string, x, y float64) error {
+	var resp struct {
+		Result struct {
+			Value struct {
+				Disabled bool   `json:"disabled"`
+				Obscured bool   `json:"obscured"`
+				Desc     string `json:"desc"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	fn := `function(x, y) {
+		if (this.disabled === true || (this.getAttribute && this.getAttribute('aria-disabled') === 'true') || (this.matches && this.matches(':disabled'))) {
+			return {disabled: true};
+		}
+		let root = this.getRootNode ? this.getRootNode() : document;
+		let hit = (root && root.elementFromPoint) ? root.elementFromPoint(x, y) : document.elementFromPoint(x, y);
+		if (!hit) return {disabled: false, obscured: false};
+		if (hit === this || this.contains(hit)) return {disabled: false, obscured: false};
+		if (hit.tagName === 'LABEL' && hit.contains(this)) return {disabled: false, obscured: false};
+		const tag = hit.tagName ? hit.tagName.toLowerCase() : 'node';
+		const id = hit.id ? '#' + hit.id : '';
+		const cls = (typeof hit.className === 'string' && hit.className.trim()) ? '.' + hit.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+		return {disabled: false, obscured: true, desc: tag + id + cls};
+	}`
+	if err := cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+		"objectId":            objectID,
+		"functionDeclaration": fn,
+		"arguments":           []map[string]any{{"value": x}, {"value": y}},
+		"returnByValue":       true,
+	}, &resp); err != nil {
+		return nil
+	}
+	if resp.Result.Value.Disabled {
+		return errors.New("cannot click disabled element")
+	}
+	if resp.Result.Value.Obscured {
+		return fmt.Errorf("element is obscured by <%s> at (%.0f, %.0f)", resp.Result.Value.Desc, x, y)
+	}
+	return nil
+}
+
+func isElementDisabled(ctx context.Context, cli *CDPClient, objectID string) bool {
+	var resp struct {
+		Result struct {
+			Value bool `json:"value"`
+		} `json:"result"`
+	}
+	if err := cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+		"objectId":      objectID,
+		"returnByValue": true,
+		"functionDeclaration": `function() {
+			return Boolean(this.disabled === true || (this.getAttribute && this.getAttribute('aria-disabled') === 'true') || (this.matches && this.matches(':disabled')));
+		}`,
+	}, &resp); err == nil {
+		return resp.Result.Value
+	}
+	return false
+}
+
 func Click(ctx context.Context, opts Options, target string, clickCount int) error {
+	_, err := ClickWithResult(ctx, opts, target, ClickOptions{Count: clickCount})
+	return err
+}
+
+func ClickWithResult(ctx context.Context, opts Options, target string, copts ClickOptions) (*ClickResult, error) {
+	clickCount := copts.Count
 	zzSet(clickCount <= 0, &clickCount, 1)
+	button := strings.ToLower(strings.TrimSpace(copts.Button))
+	zzSet(button == "", &button, "left")
 	st, cli, err := EnsureSession(ctx, opts, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
 	objID, backendID, err := resolveNodeObjectID(ctx, cli, st, target)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if isElementDisabled(ctx, cli, objID) {
+		return nil, errors.New("cannot click disabled element")
 	}
 	x, y, err := elementCenter(ctx, cli, objID, backendID)
 	if err != nil {
-		return cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{"objectId": objID, "functionDeclaration": `function() { this.click(); }`}, nil)
+		return nil, err
+	}
+	if err := checkElementClickability(ctx, cli, objID, x, y); err != nil {
+		return nil, err
+	}
+	beforeIDs := make(map[string]struct{})
+	if targets, terr := ListCDPTargets(ctx, st.HTTPBase); terr == nil {
+		for _, t := range targets {
+			if t.Type == "page" {
+				beforeIDs[t.ID] = struct{}{}
+			}
+		}
 	}
 	if err := cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil); err != nil {
-		return err
+		return nil, err
 	}
 	for i := 1; i <= clickCount; i++ {
-		if err := cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": i}, nil); err != nil {
-			return err
+		if err := cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": i}, nil); err != nil {
+			return nil, err
 		}
-		if err := cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": i}, nil); err != nil {
-			return err
+		if err := cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": i}, nil); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	res := &ClickResult{}
+	if len(beforeIDs) > 0 {
+		if targets, terr := ListCDPTargets(ctx, st.HTTPBase); terr == nil {
+			for _, t := range targets {
+				if t.Type == "page" {
+					if _, existed := beforeIDs[t.ID]; !existed {
+						res.NewTargets = append(res.NewTargets, t)
+					}
+				}
+			}
+		}
+	}
+	return res, nil
 }
 func Hover(ctx context.Context, opts Options, target string) error {
 	st, cli, err := EnsureSession(ctx, opts, false)
@@ -390,6 +907,7 @@ func Hover(ctx context.Context, opts Options, target string) error {
 		return err
 	}
 	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
 	objID, backendID, err := resolveNodeObjectID(ctx, cli, st, target)
 	if err != nil {
 		return err
@@ -406,39 +924,59 @@ func Fill(ctx context.Context, opts Options, target, value string) error {
 		return err
 	}
 	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
 	objID, _, err := resolveNodeObjectID(ctx, cli, st, target)
 	if err != nil {
 		return err
 	}
 	fn := `function(val) {
-		this.focus();
+		if (this.disabled === true || (this.getAttribute && this.getAttribute('aria-disabled') === 'true')) {
+			return 'disabled';
+		}
+		if (this.readOnly === true || (this.getAttribute && this.getAttribute('aria-readonly') === 'true')) {
+			return 'readonly';
+		}
 		if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) {
+			if (this instanceof HTMLInputElement) {
+				const t = (this.type || 'text').toLowerCase();
+				if (t === 'checkbox' || t === 'radio' || t === 'button' || t === 'submit' || t === 'reset' || t === 'image' || t === 'file') {
+					return 'not_editable';
+				}
+			}
+			this.focus();
 			const proto = this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
 			const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
 			if (setter) setter.call(this, val); else this.value = val;
 			this.dispatchEvent(new Event('input', { bubbles: true }));
 			this.dispatchEvent(new Event('change', { bubbles: true }));
-			return true;
+			return 'ok';
 		}
 		if (this.isContentEditable) {
+			this.focus();
 			this.textContent = val;
 			this.dispatchEvent(new Event('input', { bubbles: true }));
-			return true;
+			return 'ok';
 		}
-		return false;
+		return 'not_editable';
 	}`
 	var resp struct {
 		Result struct {
-			Value bool `json:"value"`
+			Value string `json:"value"`
 		} `json:"result"`
 	}
 	if err := cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{"objectId": objID, "functionDeclaration": fn, "arguments": []map[string]any{{"value": value}}, "returnByValue": true}, &resp); err != nil {
 		return err
 	}
-	if !resp.Result.Value {
-		return cli.Call(ctx, "Input.insertText", map[string]any{"text": value}, nil)
+	switch resp.Result.Value {
+	case "ok":
+		return nil
+	case "disabled":
+		return errors.New("cannot fill disabled element")
+	case "readonly":
+		return errors.New("cannot fill readonly element")
+	default:
+		return fmt.Errorf("element %q is not editable (cannot fill)", target)
 	}
-	return nil
 }
 func TypeText(ctx context.Context, opts Options, target, text string) error {
 	st, cli, err := EnsureSession(ctx, opts, false)
@@ -446,14 +984,177 @@ func TypeText(ctx context.Context, opts Options, target, text string) error {
 		return err
 	}
 	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
 	if strings.TrimSpace(target) != "" {
 		objID, _, err := resolveNodeObjectID(ctx, cli, st, target)
 		if err != nil {
 			return err
 		}
-		_ = cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{"objectId": objID, "functionDeclaration": `function() { this.focus(); }`}, nil)
+		var focusResp struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		if err := cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+			"objectId":      objID,
+			"returnByValue": true,
+			"functionDeclaration": `function() {
+				if (this.disabled === true || (this.getAttribute && this.getAttribute('aria-disabled') === 'true')) return 'disabled';
+				if (this.focus) this.focus();
+				const root = this.getRootNode ? this.getRootNode() : document;
+				const active = (root && root.activeElement) ? root.activeElement : document.activeElement;
+				return active === this ? 'ok' : 'not_focused';
+			}`,
+		}, &focusResp); err != nil {
+			return fmt.Errorf("focus %q: %w", target, err)
+		}
+		switch focusResp.Result.Value {
+		case "ok":
+		case "disabled":
+			return errors.New("cannot type into disabled element")
+		default:
+			return fmt.Errorf("failed to focus element %q for typing", target)
+		}
 	}
 	return cli.Call(ctx, "Input.insertText", map[string]any{"text": text}, nil)
+}
+func Select(ctx context.Context, opts Options, target, value string) error {
+	st, cli, err := EnsureSession(ctx, opts, false)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
+	objID, _, err := resolveNodeObjectID(ctx, cli, st, target)
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	fn := `function(val) {
+		if (!(this instanceof HTMLSelectElement)) return 'not_select';
+		if (this.disabled) return 'disabled';
+		const opts = Array.from(this.options || []);
+		let idx = opts.findIndex(o => o.value === val);
+		if (idx < 0) idx = opts.findIndex(o => (o.textContent || '').trim() === val);
+		if (idx < 0) return 'not_found';
+		this.selectedIndex = idx;
+		this.dispatchEvent(new Event('input', { bubbles: true }));
+		this.dispatchEvent(new Event('change', { bubbles: true }));
+		return 'ok';
+	}`
+	if err := cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+		"objectId":            objID,
+		"functionDeclaration": fn,
+		"arguments":           []map[string]any{{"value": value}},
+		"returnByValue":       true,
+	}, &resp); err != nil {
+		return err
+	}
+	switch resp.Result.Value {
+	case "ok":
+		return nil
+	case "disabled":
+		return errors.New("cannot select option on disabled element")
+	case "not_select":
+		return fmt.Errorf("element %q is not a <select> element", target)
+	case "not_found":
+		return fmt.Errorf("option %q not found in <select> %q", value, target)
+	default:
+		return fmt.Errorf("select failed for %q", target)
+	}
+}
+func SetFiles(ctx context.Context, opts Options, target string, files []string) error {
+	if len(files) == 0 {
+		return errors.New("at least one file path is required")
+	}
+	absFiles := make([]string, len(files))
+	for i, f := range files {
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			return err
+		}
+		absFiles[i] = abs
+	}
+	st, cli, err := EnsureSession(ctx, opts, false)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
+	objID, backendID, err := resolveNodeObjectID(ctx, cli, st, target)
+	if err != nil {
+		return err
+	}
+	var check struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if err := cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+		"objectId":      objID,
+		"returnByValue": true,
+		"functionDeclaration": `function() {
+			if (!(this instanceof HTMLInputElement) || (this.type || '').toLowerCase() !== 'file') return 'not_file';
+			if (this.disabled) return 'disabled';
+			return 'ok';
+		}`,
+	}, &check); err != nil {
+		return err
+	}
+	switch check.Result.Value {
+	case "ok":
+	case "disabled":
+		return errors.New("cannot set files on disabled input")
+	default:
+		return fmt.Errorf("element %q is not an <input type=\"file\">", target)
+	}
+	return cli.Call(ctx, "DOM.setFileInputFiles", map[string]any{
+		"backendNodeId": backendID,
+		"files":         absFiles,
+	}, nil)
+}
+func Drag(ctx context.Context, opts Options, fromTarget, toTarget string) error {
+	st, cli, err := EnsureSession(ctx, opts, false)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
+	fromObj, fromBackend, err := resolveNodeObjectID(ctx, cli, st, fromTarget)
+	if err != nil {
+		return err
+	}
+	toObj, toBackend, err := resolveNodeObjectID(ctx, cli, st, toTarget)
+	if err != nil {
+		return err
+	}
+	x1, y1, err := elementCenter(ctx, cli, fromObj, fromBackend)
+	if err != nil {
+		return fmt.Errorf("drag source: %w", err)
+	}
+	x2, y2, err := elementCenter(ctx, cli, toObj, toBackend)
+	if err != nil {
+		return fmt.Errorf("drag target: %w", err)
+	}
+	if err := cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x1, "y": y1}, nil); err != nil {
+		return err
+	}
+	if err := cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x1, "y": y1, "button": "left", "clickCount": 1}, nil); err != nil {
+		return err
+	}
+	const steps = 6
+	for i := 1; i <= steps; i++ {
+		t := float64(i) / steps
+		cx, cy := x1+(x2-x1)*t, y1+(y2-y1)*t
+		if err := cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": cx, "y": cy, "button": "left"}, nil); err != nil {
+			return err
+		}
+	}
+	return cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x2, "y": y2, "button": "left", "clickCount": 1}, nil)
 }
 func PressKey(ctx context.Context, opts Options, combo string) error {
 	_, cli, err := EnsureSession(ctx, opts, false)
@@ -461,6 +1162,7 @@ func PressKey(ctx context.Context, opts Options, combo string) error {
 		return err
 	}
 	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
 	key, code, vk, modifiers, text := parseCDPKeyCombo(combo)
 	if key == "" {
 		return errors.New("key is required")
@@ -475,13 +1177,39 @@ func PressKey(ctx context.Context, opts Options, combo string) error {
 	return cli.Call(ctx, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "modifiers": modifiers}, nil)
 }
 func Scroll(ctx context.Context, opts Options, x, y, dx, dy float64) error {
-	_, cli, err := EnsureSession(ctx, opts, false)
+	return ScrollTarget(ctx, opts, "", x, y, dx, dy)
+}
+func ScrollTarget(ctx context.Context, opts Options, target string, x, y, dx, dy float64) error {
+	st, cli, err := EnsureSession(ctx, opts, false)
 	if err != nil {
 		return err
 	}
 	defer cli.Close()
-	if x == 0 && y == 0 {
-		x, y = 400, 400
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
+	if strings.TrimSpace(target) != "" {
+		objID, backendID, err := resolveNodeObjectID(ctx, cli, st, target)
+		if err != nil {
+			return err
+		}
+		tx, ty, err := elementCenter(ctx, cli, objID, backendID)
+		if err != nil {
+			return err
+		}
+		x, y = tx, ty
+	} else if x == 0 && y == 0 {
+		var vp struct {
+			Result struct {
+				Value struct {
+					X float64 `json:"x"`
+					Y float64 `json:"y"`
+				} `json:"value"`
+			} `json:"result"`
+		}
+		if err := cli.Call(ctx, "Runtime.evaluate", map[string]any{"expression": `({x: window.innerWidth/2, y: window.innerHeight/2})`, "returnByValue": true}, &vp); err == nil && vp.Result.Value.X > 0 && vp.Result.Value.Y > 0 {
+			x, y = vp.Result.Value.X, vp.Result.Value.Y
+		} else {
+			x, y = 400, 400
+		}
 	}
 	return cli.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}, nil)
 }
@@ -543,6 +1271,7 @@ func Eval(ctx context.Context, opts Options, expr string) (any, error) {
 		return nil, err
 	}
 	defer cli.Close()
+	cli.EnableDialogGuard(ctx, opts.DialogPolicy)
 	var resp struct {
 		Result struct {
 			Type        string `json:"type"`
@@ -661,8 +1390,12 @@ func NewTab(ctx context.Context, opts Options, targetURL string) (*TargetInfo, e
 	if err != nil {
 		return nil, err
 	}
-	st.TargetID, st.Refs = t.ID, nil
-	_ = SaveSessionState(opts.StateDir, st)
+	_, _ = UpdateSessionState(opts.StateDir, st.Session, func(s *SessionState) error {
+		s.TargetID = t.ID
+		s.Refs = nil
+		s.SnapshotURL = ""
+		return nil
+	})
 	return t, nil
 }
 func SwitchTab(ctx context.Context, opts Options, idOrIndex string) (*TargetInfo, error) {
@@ -692,8 +1425,12 @@ func SwitchTab(ctx context.Context, opts Options, idOrIndex string) (*TargetInfo
 		return nil, fmt.Errorf("tab %q not found", idOrIndex)
 	}
 	_ = ActivateCDPTab(ctx, st.HTTPBase, chosen.ID)
-	st.TargetID, st.Refs = chosen.ID, nil
-	_ = SaveSessionState(opts.StateDir, st)
+	_, _ = UpdateSessionState(opts.StateDir, st.Session, func(s *SessionState) error {
+		s.TargetID = chosen.ID
+		s.Refs = nil
+		s.SnapshotURL = ""
+		return nil
+	})
 	return chosen, nil
 }
 func CloseTab(ctx context.Context, opts Options, targetID string) error {
@@ -710,8 +1447,14 @@ func CloseTab(ctx context.Context, opts Options, targetID string) error {
 		return err
 	}
 	if st.TargetID == id {
-		st.TargetID, st.Refs = "", nil
-		_ = SaveSessionState(opts.StateDir, st)
+		_, _ = UpdateSessionState(opts.StateDir, st.Session, func(s *SessionState) error {
+			if s.TargetID == id {
+				s.TargetID = ""
+				s.Refs = nil
+				s.SnapshotURL = ""
+			}
+			return nil
+		})
 	}
 	return nil
 }

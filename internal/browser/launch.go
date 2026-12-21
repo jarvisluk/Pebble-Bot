@@ -717,14 +717,17 @@ func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, err
 			return nil, fmt.Errorf("create browser profile dir: %w", err)
 		}
 	}
+	cleanupProfile := tempProfile
+	defer func() {
+		if cleanupProfile {
+			_ = os.RemoveAll(profileDir)
+		}
+	}()
 	args := buildBrowserLaunchArgs(exe, port, profileDir, opts.Headed, runtime.GOOS, os.Geteuid() == 0)
 	cmd := exec.Command(exe, args...)
 	setDetachedProcAttr(cmd)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	if err := cmd.Start(); err != nil {
-		if tempProfile {
-			_ = os.RemoveAll(profileDir)
-		}
 		return nil, fmt.Errorf("launch browser %s: %w", filepath.Base(exe), err)
 	}
 	pid := cmd.Process.Pid
@@ -743,10 +746,8 @@ func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, err
 	}
 	if ver == nil {
 		terminateProcess(pid)
-		if tempProfile {
-			_ = os.RemoveAll(profileDir)
-		}
 		return nil, errors.New("browser launched but CDP endpoint did not become ready in time")
 	}
+	cleanupProfile = false
 	return &SessionState{Session: opts.Session, PID: pid, Owned: true, HTTPBase: httpBase, WSURL: ver.WebSocketDebuggerURL, DebugPort: port, UserDataDir: profileDir, TempProfile: tempProfile, Headed: opts.Headed, UpdatedAt: time.Now().UnixMilli()}, nil
 }

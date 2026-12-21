@@ -1,4 +1,4 @@
-# Pebble Computer-Use Architecture: macOS Virtual Display, `agent-desktop` & `agent-browser`
+# Pebble Computer-Use Architecture: macOS Virtual Display, `agent-desktop` & `pebble browser`
 
 ## 1. How macOS Virtual Display + Window Borrowing Works
 
@@ -24,13 +24,13 @@ On macOS, Pebble creates an isolated virtual monitor and borrows target applicat
 
 ## 2. Unified 3-Layer Computer-Use Architecture
 
-Pebble combines `agent-browser`, `agent-desktop`, and Virtual Display Slots into a strict non-intrusive hierarchy:
+Pebble combines `pebble browser`, `agent-desktop`, and Virtual Display Slots into a strict non-intrusive hierarchy:
 
 | Layer | Tool / Mechanism | When to Use | Physical Screen Impact |
 |---|---|---|---|
-| **Layer 1: Web / DOM / Electron CDP** | `agent-browser` (`mode="browser"`, `--session`, `--auto-connect --pin-tab`, or Electron `--cdp`) | All web navigation, form filling, scraping, and Electron web contents | Zero (headless or pinned tab, no screen lock) |
+| **Layer 1: Web / DOM / Electron CDP** | `pebble browser` (`mode="browser"`, `--session`, `--auto-connect --pin-tab`, or Electron `--cdp`) | All web navigation, form filling, scraping, and Electron web contents | Zero (headless or pinned tab, no screen lock) |
 | **Layer 2: Native GUI Headless AX** | `agent-desktop` (`snapshot --app <App> -i`, `click`/`type`/`set-value @ref`) | Native macOS/Linux/Windows apps with an accessible UI tree | Zero (AX API operates without stealing focus or moving pointer) |
-| **Layer 3: Virtual Display + Window Borrow** | `virtual:<slot>` (`CGVirtualDisplay` on macOS, `Xvfb` on Linux) + `pebble desktop window borrow/return` + `agent-desktop --headed` / `agent-browser --headed` | Visual layout verification, canvas/WebView/non-AX UI, `--headed` pointer clicks, or Stage Remote Desktop takeover | Zero on physical monitor (windows are borrowed onto the virtual display and auto-returned) |
+| **Layer 3: Virtual Display + Window Borrow** | `virtual:<slot>` (`CGVirtualDisplay` on macOS, `Xvfb` on Linux) + `pebble desktop window borrow/return` + `agent-desktop --headed` / `pebble browser --headed` | Visual layout verification, canvas/WebView/non-AX UI, `--headed` pointer clicks, or Stage Remote Desktop takeover | Zero on physical monitor (windows are borrowed onto the virtual display and auto-returned) |
 | **Layer 4: Physical Desktop Fallback** | `local` + `Coordinator` lease (`WaitPhysicalUserIdle`, `WaitHumanYield`, `request_takeover`) | When the user explicitly requests physical-screen interaction, or for visual/hardware/interactive screen blockers a bot cannot automate (QR, CAPTCHA, Passkey/biometrics, SSO/push verification, OS prompts, payment/final confirmation; standard username/password logins and 2FA/OTP use `request_secret` first — never proactively refuse or stop passively) | Respects physical user HID priority |
 
 ## 3. Control Surfaces

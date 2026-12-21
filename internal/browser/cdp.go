@@ -2,6 +2,7 @@ package browser
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,6 +68,107 @@ type CDPClient struct {
 	eventSub      map[string][]chan json.RawMessage
 	closed        bool
 	closeErr      error
+	dialogPolicy  string
+	dialogGuardOn bool
+	dialogErr     error
+}
+
+// JavaScriptDialogError is returned when a JS alert/confirm/prompt/beforeunload
+// dialog interrupts a browser action under the default "error" dialog policy.
+type JavaScriptDialogError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+	URL     string `json:"url,omitempty"`
+}
+
+func (e *JavaScriptDialogError) Error() string {
+	if e == nil {
+		return "javascript dialog blocked action"
+	}
+	if e.Message != "" {
+		return fmt.Sprintf("javascript %s dialog blocked action: %q", e.Type, e.Message)
+	}
+	return fmt.Sprintf("javascript %s dialog blocked action", e.Type)
+}
+
+func normalizeDialogPolicy(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "accept":
+		return "accept"
+	case "dismiss":
+		return "dismiss"
+	default:
+		return "error"
+	}
+}
+
+// SetDialogPolicy configures how Page.javascriptDialogOpening events are handled:
+// "error" (default: dismiss dialog to avoid hanging CDP and return JavaScriptDialogError),
+// "accept", or "dismiss".
+func (c *CDPClient) SetDialogPolicy(policy string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.dialogPolicy = normalizeDialogPolicy(policy)
+	c.dialogGuardOn = true
+	c.dialogErr = nil
+	c.mu.Unlock()
+}
+
+// EnableDialogGuard turns on Page domain events and registers automatic handling
+// for JavaScript dialogs so CDP calls never hang.
+func (c *CDPClient) EnableDialogGuard(ctx context.Context, policy string) {
+	if c == nil {
+		return
+	}
+	c.SetDialogPolicy(policy)
+	_ = c.Call(ctx, "Page.enable", nil, nil)
+}
+
+func (c *CDPClient) takeDialogError() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	err := c.dialogErr
+	c.dialogErr = nil
+	c.mu.Unlock()
+	return err
+}
+
+func (c *CDPClient) handleJavaScriptDialogOpening(raw json.RawMessage) {
+	var d struct {
+		Type          string `json:"type"`
+		Message       string `json:"message"`
+		URL           string `json:"url"`
+		DefaultPrompt string `json:"defaultPrompt"`
+	}
+	_ = json.Unmarshal(raw, &d)
+	c.mu.Lock()
+	guardOn := c.dialogGuardOn
+	policy := c.dialogPolicy
+	if guardOn && policy == "error" && c.dialogErr == nil {
+		c.dialogErr = &JavaScriptDialogError{
+			Type:    cmp.Or(d.Type, "alert"),
+			Message: d.Message,
+			URL:     d.URL,
+		}
+	}
+	c.mu.Unlock()
+	if !guardOn {
+		return
+	}
+	accept := policy == "accept"
+	go func() {
+		dctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		params := map[string]any{"accept": accept}
+		if accept && d.Type == "prompt" && d.DefaultPrompt != "" {
+			params["promptText"] = d.DefaultPrompt
+		}
+		_ = c.Call(dctx, "Page.handleJavaScriptDialog", params, nil)
+	}()
 }
 
 func DialCDP(ctx context.Context, wsURL string) (*CDPClient, error) {
@@ -303,6 +405,8 @@ func internCDPEventMethod(b []byte) string {
 		return "Page.frameStartedLoading"
 	case "Page.frameStoppedLoading":
 		return "Page.frameStoppedLoading"
+	case "Page.javascriptDialogOpening":
+		return "Page.javascriptDialogOpening"
 	case "Network.requestWillBeSent":
 		return "Network.requestWillBeSent"
 	case "Network.responseReceived":
@@ -536,6 +640,9 @@ func (c *CDPClient) readLoop() {
 			}
 			continue
 		}
+		if msg.Method == "Page.javascriptDialogOpening" {
+			c.handleJavaScriptDialogOpening(msg.Params)
+		}
 		if msg.Method != "" && c.eventSubCount.Load() > 0 {
 			c.mu.Lock()
 			list := c.eventSub[msg.Method]
@@ -646,11 +753,21 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 		c.mu.Unlock()
 		return fmt.Errorf("cdp write %s: %w", method, werr)
 	}
+	if method != "Page.handleJavaScriptDialog" {
+		if err := c.takeDialogError(); err != nil {
+			return err
+		}
+	}
 	select {
 	case <-ctx.Done():
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
+		if method != "Page.handleJavaScriptDialog" {
+			if derr := c.takeDialogError(); derr != nil {
+				return derr
+			}
+		}
 		return fmt.Errorf("cdp %s: %w", method, ctx.Err())
 	case msg, ok := <-ch:
 		if !ok {
@@ -663,6 +780,11 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 			return fmt.Errorf("cdp %s: connection closed", method)
 		}
 		cdpRespChanPool.Put(ch)
+		if method != "Page.handleJavaScriptDialog" {
+			if derr := c.takeDialogError(); derr != nil {
+				return derr
+			}
+		}
 		if msg.Error != nil {
 			return fmt.Errorf("cdp %s: %w", method, msg.Error)
 		}
