@@ -3,6 +3,7 @@ package memory
 import (
 	"cmp"
 	"context"
+	"errors"
 	"math"
 	"sort"
 	"strings"
@@ -207,7 +208,9 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 	vecActive, vecErr := false, ""
 	if _, embedClient := s.runtimeConfig(); embedClient != nil && embedClient.Ready() {
 		if qVec, err := embedClient.EmbedQuery(ctx, query); err != nil {
-			vecErr = err.Error()
+			if !errors.Is(err, ErrLocalEmbedWarming) {
+				vecErr = err.Error()
+			}
 		} else if len(qVec) > 0 {
 			vecActive = s.runVectorScan(ctx, embedClient.Model(), qVec, opts, cands)
 		}

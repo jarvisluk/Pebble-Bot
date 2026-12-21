@@ -23,7 +23,7 @@ import (
 
 const EmbedProviderCustom, EmbedProviderLocal, DefaultLocalEmbedModelID, DefaultLocalEmbedIdleSec, LlamaCppReleaseTag, llamaServerStartupTimeout, llamaServerStopGraceTimeout, minLocalEmbedColdStartBudget, localEmbedProgressThrottle, maxLocalEmbedArchiveFileBytes, maxLocalEmbedDownloadBytes, defaultLocalEmbedDownloadCap, localEmbedDownloadTimeout = "custom", "local", "embeddinggemma-300m", 300, "b12859", 45 * time.Second, 3 * time.Second, 2 * time.Second, 250 * time.Millisecond, 256 << 20, 2 << 30, 1 << 30, 30 * time.Minute
 
-var ErrLocalEmbedBusy, ErrLocalEmbedUnsupported, ErrLocalEmbedUnknown, ErrLocalEmbedNotReady, ErrLocalEmbedColdStartBudget = errors.New("local embedding install already in progress"), errors.New("managed local llama-server is not supported on this platform"), errors.New("unknown local embedding model preset"), errors.New("local embedding model or runtime is not installed"), errors.New("local embedding cold start exceeds remaining deadline")
+var ErrLocalEmbedBusy, ErrLocalEmbedUnsupported, ErrLocalEmbedUnknown, ErrLocalEmbedNotReady, ErrLocalEmbedColdStartBudget, ErrLocalEmbedWarming = errors.New("local embedding install already in progress"), errors.New("managed local llama-server is not supported on this platform"), errors.New("unknown local embedding model preset"), errors.New("local embedding model or runtime is not installed"), errors.New("local embedding cold start exceeds remaining deadline"), errors.New("local embedding server warming up")
 
 type LocalEmbedPreset struct {
 	ID, Name, Repo, Filename    string
@@ -73,6 +73,7 @@ type LocalLlamaManager struct {
 	procGen                      uint64
 	activeReqs                   int
 	runningModel, endpoint       string
+	warming                      bool
 	idleTimer                    *time.Timer
 	idleTimerGen                 uint64
 	lastUsedAt                   time.Time
@@ -558,6 +559,67 @@ func (m *LocalLlamaManager) EnsureEndpoint(ctx context.Context, modelID string) 
 	release()
 	return ep, nil
 }
+// IsModelRunning reports whether the managed llama-server process for modelID
+// is currently warm and ready to serve requests without a cold start.
+func (m *LocalLlamaManager) IsModelRunning(modelID string) bool {
+	if m == nil {
+		return false
+	}
+	preset, ok := FindLocalEmbedPreset(modelID)
+	if !ok {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.cmd == nil || m.procDone == nil || m.runningModel != preset.ID || m.endpoint == "" {
+		return false
+	}
+	select {
+	case <-m.procDone:
+		return false
+	default:
+		return true
+	}
+}
+
+// WarmAsync starts the managed llama-server for modelID in the background if it
+// is not already running or warming, collapsing concurrent callers into one boot.
+func (m *LocalLlamaManager) WarmAsync(modelID string) {
+	if m == nil {
+		return
+	}
+	preset, ok := FindLocalEmbedPreset(modelID)
+	if !ok || !m.IsModelInstalled(preset.ID) {
+		return
+	}
+	m.mu.Lock()
+	if m.closed || m.warming {
+		m.mu.Unlock()
+		return
+	}
+	if m.cmd != nil && m.procDone != nil && m.runningModel == preset.ID && m.endpoint != "" {
+		select {
+		case <-m.procDone:
+		default:
+			m.mu.Unlock()
+			return
+		}
+	}
+	m.warming = true
+	ctx := m.closeCtx
+	m.mu.Unlock()
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			m.warming = false
+			m.mu.Unlock()
+		}()
+		if _, release, err := m.AcquireEndpoint(ctx, preset.ID); err == nil && release != nil {
+			release()
+		}
+	}()
+}
+
 func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string) (string, func(), error) {
 	if m == nil {
 		return "", nil, ErrLocalEmbedNotReady
