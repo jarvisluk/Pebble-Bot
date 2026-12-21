@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   applyToolUseEvent,
   applyTurnChunkBatch,
@@ -303,4 +306,14 @@ test('roundtrip: stale Turn N-1 events never overwrite active Turn N across all 
   assert.equal(afterStaleStatus, liveMap);
   assert.equal(liveMap[botId].turnId, 'ses-rt-stale:5:5000');
   assert.equal(liveMap[botId].interimText, 'Turn 5 active reply');
+});
+
+test('roundtrip: .msg and .subchat-turn never use content-visibility:auto placeholder heights that cause commit-frame bounce', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const chatCss = fs.readFileSync(path.resolve(dir, '../styles/features/chat.css'), 'utf8');
+  const tasksCss = fs.readFileSync(path.resolve(dir, '../styles/features/tasks.css'), 'utf8');
+  assert.ok(!chatCss.includes('content-visibility: auto'), 'chat.css .msg must not set content-visibility: auto');
+  assert.ok(!chatCss.includes('contain-intrinsic-size'), 'chat.css .msg must not set contain-intrinsic-size');
+  assert.ok(!tasksCss.includes('content-visibility: auto'), 'tasks.css .subchat-turn must not set content-visibility: auto');
+  assert.ok(!tasksCss.includes('contain-intrinsic-size'), 'tasks.css .subchat-turn must not set contain-intrinsic-size');
 });

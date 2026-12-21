@@ -662,6 +662,33 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
   }, [activeBot?.id, messages, liveTurn]);
 
+  const syncSeamlessFinalId = useMemo(() => {
+    const prev = prevLiveRef.current;
+    const botId = activeBot?.id || '';
+    if (!prev || prev.botId !== botId || !prev.hasVisibleOutput || activeBot?.compacting) return undefined;
+    if (liveTurn && prev.turnId === liveKey) return undefined;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.role === 'system' || m.role === 'context_rotation') break;
+      if (m.role === 'assistant') {
+        if (m.id === prev.prevLastAssistantId) break;
+        const sameTurn =
+          typeof prev.turn === 'number' &&
+          prev.turn > 0 &&
+          m.turn === prev.turn &&
+          (!prev.sessionId || m.sessionId === prev.sessionId);
+        if (
+          sameTurn ||
+          (i >= prev.prevCount && (!prev.sessionId || !m.sessionId || m.sessionId === prev.sessionId))
+        ) {
+          return m.id;
+        }
+        break;
+      }
+    }
+    return undefined;
+  }, [activeBot?.id, activeBot?.compacting, liveTurn, liveKey, messages]);
+
   const taskById = useMemo(() => {
     const map = new Map<string, BotTask>();
     for (const tk of tasks) map.set(tk.id, tk);
@@ -898,7 +925,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               }
 
               const m = entry.msg;
-              const freshClass = seamlessFinalIdsRef.current.has(m.id) || seenIds.has(m.id) ? '' : ' fresh';
+              const freshClass =
+                m.id === syncSeamlessFinalId || seamlessFinalIdsRef.current.has(m.id) || seenIds.has(m.id)
+                  ? ''
+                  : ' fresh';
               const isStageRow = m.role === 'stage' && Boolean(m.stage);
               const isCardRow = m.role === 'card' && Boolean(m.card);
               const isSubStageRow =

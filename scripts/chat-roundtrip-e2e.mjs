@@ -248,7 +248,9 @@ async function startPebbleSandbox(opts) {
 
   const cleanup = () => {
     try { proc.kill('SIGTERM'); } catch {}
-    setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} }, 1500).unref();
+    try { execFileSync('pkill', ['-TERM', '-f', sandboxDir], { stdio: 'ignore' }); } catch {}
+    try { execFileSync('pkill', ['-KILL', '-f', sandboxDir], { stdio: 'ignore' }); } catch {}
+    try { proc.kill('SIGKILL'); } catch {}
     try { fs.closeSync(logStream); } catch {}
     try { fs.rmSync(sandboxDir, { recursive: true, force: true }); } catch {}
   };
@@ -664,6 +666,24 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
           if (s.prevTrackedTop !== null) {
             const delta = top - s.prevTrackedTop;
             if (delta > 0) {
+              if (delta > 8 && s.trackedTopHistory.length < 16) {
+                const scEl = document.querySelector('#scroll, .scroll');
+                s.trackedTopHistory.push({
+                  frame: s.totalFrames,
+                  delta: Math.round(delta * 10) / 10,
+                  prevTop: Math.round(s.prevTrackedTop * 10) / 10,
+                  top: Math.round(top * 10) / 10,
+                  scrollTop: scEl ? Math.round(scEl.scrollTop) : -1,
+                  scrollHeight: scEl ? Math.round(scEl.scrollHeight) : -1,
+                  hasLive: Boolean(liveRow),
+                  liveH: liveRow ? Math.round(liveRow.getBoundingClientRect().height) : 0,
+                  prevRows: s.prevRowSummary || [],
+                  curRows: Array.from(document.querySelectorAll('.msg.me, .msg.bot, .live-turn-row')).map((e) => e.className.replace(/\s+/g, '.') + '=' + Math.round(e.getBoundingClientRect().height)),
+                  liveLen,
+                  persistedCount: persistedEls.length,
+                  sawEchoInLive: s.sawEchoInLive,
+                });
+              }
               if (s.sawEchoInLive) {
                 if (delta > s.maxHandoffReverseSnapPx) s.maxHandoffReverseSnapPx = delta;
               } else {
@@ -672,6 +692,7 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
             }
           }
           s.prevTrackedTop = top;
+          s.prevRowSummary = Array.from(document.querySelectorAll('.msg.me, .msg.bot, .live-turn-row')).map((e) => e.className.replace(/\s+/g, '.') + '=' + Math.round(e.getBoundingClientRect().height));
         }
       }
 
@@ -752,6 +773,7 @@ async function stopProbe(cdp) {
     maxHeightJumpPx: round2(raw.maxHeightJumpPx),
     maxHandoffReverseSnapPx: round2(raw.maxHandoffReverseSnapPx),
     maxMidTurnCollapseSnapPx: round2(raw.maxMidTurnCollapseSnapPx || 0),
+    snapEvents: raw.trackedTopHistory || [],
     headerClipViolations: raw.headerClipViolations,
     overflowViolations: raw.overflowViolations,
     siblingOverlapViolations: raw.siblingOverlapViolations,
