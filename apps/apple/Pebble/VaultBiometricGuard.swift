@@ -61,6 +61,15 @@ enum VaultBiometricGuard {
     @MainActor
     private static var lastAuthenticatedAt: Date?
 
+    @MainActor
+    private static var activeAuthCount: Int = 0
+
+    @MainActor
+    static var isAuthenticating: Bool { activeAuthCount > 0 }
+
+    @MainActor
+    static private(set) var lastAuthErrorMessage: String?
+
     #if canImport(UIKit)
     static let willResignActiveNotification: Notification.Name = UIApplication.willResignActiveNotification
     #elseif canImport(AppKit)
@@ -87,12 +96,15 @@ enum VaultBiometricGuard {
         #endif
         #if canImport(UIKit) || canImport(AppKit)
         center.addObserver(forName: resignName, object: nil, queue: .main) { _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
+                // Touch ID / Face ID / passcode sheets temporarily resign app focus;
+                // do not wipe the unlock session while an interactive auth prompt is active.
+                guard !VaultBiometricGuard.isAuthenticating else { return }
                 VaultBiometricGuard.invalidateSession()
             }
         }
         center.addObserver(forName: backgroundName, object: nil, queue: .main) { _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 VaultBiometricGuard.invalidateSession()
             }
         }
@@ -126,20 +138,35 @@ enum VaultBiometricGuard {
             return true
         }
 
+        lastAuthErrorMessage = nil
         let context = LAContext()
         var authError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            lastAuthErrorMessage = authError?.localizedDescription
             return false
         }
 
-        let success: Bool = await withCheckedContinuation { continuation in
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
-                continuation.resume(returning: ok)
+        activeAuthCount += 1
+        defer { activeAuthCount = max(0, activeAuthCount - 1) }
+
+        let (success, evalError): (Bool, Error?) = await withCheckedContinuation { continuation in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, err in
+                continuation.resume(returning: (ok, err))
             }
         }
 
         if success {
             lastAuthenticatedAt = Date()
+            lastAuthErrorMessage = nil
+        } else if let evalError {
+            let nsErr = evalError as NSError
+            if nsErr.domain == LAErrorDomain,
+               let code = LAError.Code(rawValue: nsErr.code),
+               code == .userCancel || code == .systemCancel || code == .appCancel {
+                lastAuthErrorMessage = nil
+            } else {
+                lastAuthErrorMessage = nsErr.localizedDescription
+            }
         }
         return success
     }

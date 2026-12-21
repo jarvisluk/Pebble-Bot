@@ -2,6 +2,7 @@
 // DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-apple-mesh.sh to update.
 
 import Foundation
+import Observation
 
 /// Serializes biometric / device-owner confirmation before persisting sensitive security toggles
 /// (such as Vault Face ID / Touch ID / passcode lock).
@@ -10,6 +11,7 @@ import Foundation
 /// - Never mutates or commits the target state until authentication succeeds.
 /// - Ignores no-op writes (`targetValue == currentValue`) to prevent re-entrant binding/onChange loops.
 /// - Drops overlapping requests while an OS authentication prompt is already in flight.
+@Observable
 @MainActor
 public final class PebbleBiometricToggleGate {
     public enum Result: Equatable, Sendable {
@@ -70,6 +72,7 @@ public enum PebbleVaultLockDefaults {
 /// - Immediately unlocks when `lockEnabled` is `false` or an active unlock session exists.
 /// - Prevents overlapping authentication prompts and infinite retry loops on cancel/failure.
 /// - Re-locks cleanly when `lock()` is called (e.g. on app resign-active / background).
+@Observable
 @MainActor
 public final class PebbleVaultAccessGate {
     public enum Result: Equatable, Sendable {
@@ -88,16 +91,24 @@ public final class PebbleVaultAccessGate {
     }
 
     /// Synchronizes lock state without showing an authentication prompt.
+    /// Does not relock while an interactive authentication prompt is in flight.
     public func syncLockState(lockEnabled: Bool, isSessionUnlocked: Bool) {
         if !lockEnabled || isSessionUnlocked {
             isUnlocked = true
             authError = nil
-        } else {
+        } else if !isAuthenticating {
             isUnlocked = false
         }
     }
 
-    /// Re-locks the gate immediately (for example, when resigning active or entering background).
+    /// Re-locks the gate on app resign-active, unless an interactive OS authentication prompt
+    /// is currently in flight (Touch ID / Face ID / passcode sheets temporarily resign focus).
+    public func handleWillResignActive() {
+        guard !isAuthenticating else { return }
+        lock()
+    }
+
+    /// Re-locks the gate immediately (for example, when entering background or user locks).
     public func lock() {
         isUnlocked = false
     }

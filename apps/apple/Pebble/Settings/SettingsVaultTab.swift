@@ -63,11 +63,13 @@ struct SettingsVaultTab: View {
             syncVaultLockState()
         }
         .onReceive(NotificationCenter.default.publisher(for: VaultBiometricGuard.willResignActiveNotification)) { _ in
-            if hub.vaultBiometricLockEnabled {
-                VaultBiometricGuard.invalidateSession()
-                vaultGate.lock()
-                revealedMap.removeAll()
-            }
+            guard hub.vaultBiometricLockEnabled,
+                  !vaultGate.isAuthenticating,
+                  !biometricToggleGate.isAuthenticating,
+                  !VaultBiometricGuard.isAuthenticating else { return }
+            VaultBiometricGuard.invalidateSession()
+            vaultGate.handleWillResignActive()
+            revealedMap.removeAll()
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.vaultRefreshSeq)") {
             guard hub.isConnected, hub.vaultSupported else { return }
@@ -103,7 +105,13 @@ struct SettingsVaultTab: View {
         )
         if result == .unlocked {
             biometricAuthError = ""
-            await hub.refreshVault(quiet: !hub.vaultItems.isEmpty)
+            if let loadErr = await hub.refreshVault(quiet: !hub.vaultItems.isEmpty) {
+                error = loadErr
+            }
+        } else if result == .cancelled,
+                  let authMsg = VaultBiometricGuard.lastAuthErrorMessage,
+                  !authMsg.isEmpty {
+            vaultGate.authError = authMsg
         }
     }
 
