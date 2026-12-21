@@ -19,6 +19,15 @@ function benchMs(fn, iterations, warmup = 10) {
   return performance.now() - t0;
 }
 
+function benchMedianMs(fn, iterations, warmup = 10, trials = 3) {
+  const samples = new Array(trials);
+  for (let t = 0; t < trials; t += 1) {
+    samples[t] = benchMs(fn, iterations, t === 0 ? warmup : Math.min(5, warmup));
+  }
+  samples.sort((a, b) => a - b);
+  return samples[samples.length >> 1];
+}
+
 // ---------------------------------------------------------------------------
 // 1. Baseline reference: quotaAnalytics.ts
 // ---------------------------------------------------------------------------
@@ -515,8 +524,8 @@ test('R21 tasks: blockedTasksForDock & subBotHeaderSummary parity, invalidation,
   assert.equal(sumMut.blockedCount, gotSum.blockedCount - 1);
   tasks[tasks.length - 1].status = origStatus;
 
-  const dockBeforeMs = benchMs(() => baselineBlockedTasksForDock(tasks), 50, 5);
-  const dockAfterMs = benchMs(() => blockedTasksForDock(tasks), 50000, 200);
+  const dockBeforeMs = benchMedianMs(() => baselineBlockedTasksForDock(tasks), 50, 5);
+  const dockAfterMs = benchMedianMs(() => blockedTasksForDock(tasks), 50000, 200);
   const dockBeforePerOp = dockBeforeMs / 50;
   const dockAfterPerOp = dockAfterMs / 50000;
   const dockSpeedup = dockBeforePerOp / dockAfterPerOp;
@@ -525,8 +534,8 @@ test('R21 tasks: blockedTasksForDock & subBotHeaderSummary parity, invalidation,
     `[R21] blockedTasksForDock (2000 tasks, cached): before=${dockBeforePerOp.toFixed(4)}ms/op after=${dockAfterPerOp.toFixed(6)}ms/op speedup=${dockSpeedup.toFixed(1)}x`,
   );
 
-  const sumBeforeMs = benchMs(() => baselineSubBotHeaderSummary(tasks), 200, 10);
-  const sumAfterMs = benchMs(() => subBotHeaderSummary(tasks), 50000, 200);
+  const sumBeforeMs = benchMedianMs(() => baselineSubBotHeaderSummary(tasks), 200, 10);
+  const sumAfterMs = benchMedianMs(() => subBotHeaderSummary(tasks), 50000, 200);
   const sumBeforePerOp = sumBeforeMs / 200;
   const sumAfterPerOp = sumAfterMs / 50000;
   const sumSpeedup = sumBeforePerOp / sumAfterPerOp;
@@ -601,8 +610,8 @@ test('R21 vaultSearch: filterVaultSearchEntries parity, invalidation, and >=100x
   assert.equal(gotAfterPush.length, got.length + 1);
   entries.pop();
 
-  const beforeMs = benchMs(() => baselineFilterVaultSearchEntries(entries, 'all', 'production api'), 200, 10);
-  const afterMs = benchMs(() => filterVaultSearchEntries(entries, 'all', 'production api'), 50000, 200);
+  const beforeMs = benchMedianMs(() => baselineFilterVaultSearchEntries(entries, 'all', 'production api'), 200, 10);
+  const afterMs = benchMedianMs(() => filterVaultSearchEntries(entries, 'all', 'production api'), 50000, 200);
   const beforePerOp = beforeMs / 200;
   const afterPerOp = afterMs / 50000;
   const speedup = beforePerOp / afterPerOp;
@@ -639,8 +648,8 @@ test('R21 routineSearch: filterRoutineSearchEntries parity, invalidation, and >=
   assert.notEqual(gotAfterToggle, got);
   entries[entries.length - 1].item.enabled = origEnabled;
 
-  const beforeMs = benchMs(() => baselineFilterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup'), 200, 10);
-  const afterMs = benchMs(() => filterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup'), 50000, 200);
+  const beforeMs = benchMedianMs(() => baselineFilterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup'), 200, 10);
+  const afterMs = benchMedianMs(() => filterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup'), 50000, 200);
   const beforePerOp = beforeMs / 200;
   const afterPerOp = afterMs / 50000;
   const speedup = beforePerOp / afterPerOp;

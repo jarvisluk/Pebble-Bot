@@ -87,17 +87,17 @@ function matchesRoutineCache(
   first: RoutineSearchEntry,
   last: RoutineSearchEntry,
 ): cached is RoutineFilterCacheEntry {
-  return Boolean(
-    cached &&
-      cached.len === len &&
-      cached.firstRef === first &&
-      cached.lastRef === last &&
-      cached.firstBotId === first.botId &&
-      cached.lastBotId === last.botId &&
-      cached.firstEnabled === Boolean(first.item.enabled) &&
-      cached.lastEnabled === Boolean(last.item.enabled) &&
-      cached.firstFailing === first.failing &&
-      cached.lastFailing === last.failing,
+  return (
+    cached !== undefined &&
+    cached.len === len &&
+    cached.firstRef === first &&
+    cached.lastRef === last &&
+    cached.firstBotId === first.botId &&
+    cached.lastBotId === last.botId &&
+    cached.firstEnabled === (first.item.enabled === true) &&
+    cached.lastEnabled === (last.item.enabled === true) &&
+    cached.firstFailing === first.failing &&
+    cached.lastFailing === last.failing
   );
 }
 

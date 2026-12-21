@@ -1147,6 +1147,113 @@ function makeUniqueTimelineId(
   return { id: unique, usedIds: set };
 }
 
+interface TimelinePrefixCacheEntry {
+  stepsRef: LiveTurnToolStep[];
+  startedAt: number;
+  baseItems: LinearTimelineItem[];
+  lastArchivedSeq: number;
+  lastArchivedKind: '' | 'prose' | 'thought';
+  lastArchivedTextLen: number;
+  lastArchivedIdx: number;
+  maxOrder: number;
+  allNonActiveOrdered: boolean;
+  usedIds: Set<string> | null;
+}
+
+const timelinePrefixCache = new WeakMap<LiveTurnSegment[], TimelinePrefixCacheEntry>();
+
+function buildLinearTimelineFromTail(
+  liveTurn: LiveTurnState,
+  prefix: TimelinePrefixCacheEntry
+): LinearTimelineItem[] | null {
+  if (prefix.stepsRef !== liveTurn.steps || prefix.startedAt !== (liveTurn.startedAt || 0)) {
+    return null;
+  }
+  const activeText = trimIfNeeded(liveTurn.interimText);
+  const segRawCount = prefix.baseItems.length;
+  const fallbackText = !activeText && segRawCount === 0 ? trimIfNeeded(liveTurn.text) : '';
+  const tailText = activeText || fallbackText;
+  const tailKind: '' | 'prose' | 'thought' = activeText
+    ? liveTurn.interimKind || 'prose'
+    : fallbackText
+      ? 'prose'
+      : '';
+
+  if (!tailText || !tailKind) {
+    return prefix.baseItems;
+  }
+
+  const tailOrder = posNum(liveTurn.interimOrder) ?? 0;
+  // Fast path: active tail is a fresh trailing segment (not overwriting an earlier archived seq)
+  if (
+    prefix.lastArchivedIdx >= 0 &&
+    liveTurn.segmentSeq > 0 &&
+    liveTurn.segmentSeq === prefix.lastArchivedSeq
+  ) {
+    // Let full path handle rare overwrite of the exact last archived seq
+    return null;
+  }
+
+  const lastBase = segRawCount > 0 ? prefix.baseItems[segRawCount - 1] : undefined;
+  if (
+    lastBase &&
+    lastBase.kind !== 'tool_burst' &&
+    lastBase.kind === tailKind &&
+    lastBase.text === tailText
+  ) {
+    return prefix.baseItems;
+  }
+
+  // Only safe to append at the end in O(1) when order sorting either isn't active or puts tail last
+  if (prefix.allNonActiveOrdered && prefix.maxOrder > 0 && tailOrder > 0 && tailOrder < prefix.maxOrder) {
+    return null;
+  }
+
+  const tailSeq = liveTurn.segmentSeq > 0 ? liveTurn.segmentSeq : segRawCount + 1;
+  const baseId = `${tailKind}-${tailSeq}`;
+  let id = baseId;
+  if (prefix.usedIds) {
+    if (prefix.usedIds.has(baseId)) {
+      let n = 2;
+      while (prefix.usedIds.has(`${baseId}-${n}`)) n += 1;
+      id = `${baseId}-${n}`;
+    }
+  } else {
+    for (let i = 0; i < segRawCount; i += 1) {
+      if (prefix.baseItems[i].id === baseId) {
+        let n = 2;
+        while (n < segRawCount + 4) {
+          const cand = `${baseId}-${n}`;
+          let taken = false;
+          for (let k = 0; k < segRawCount; k += 1) {
+            if (prefix.baseItems[k].id === cand) {
+              taken = true;
+              break;
+            }
+          }
+          if (!taken) {
+            id = cand;
+            break;
+          }
+          n += 1;
+        }
+        break;
+      }
+    }
+  }
+
+  const tailItem: LinearTimelineItem = {
+    id,
+    kind: tailKind,
+    seq: tailSeq,
+    order: tailOrder,
+    createdAt: liveTurn.startedAt || 0,
+    text: tailText,
+    isActive: true,
+  };
+  return segRawCount === 0 ? [tailItem] : [...prefix.baseItems, tailItem];
+}
+
 export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem[] {
   const segLen = liveTurn.segments.length;
   const stepLen = liveTurn.steps.length;
@@ -1168,6 +1275,14 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
       },
     ];
   }
+
+  // O(1) prefix reuse fast path when only the active trailing prose/thought text changed
+  const cachedPrefix = timelinePrefixCache.get(liveTurn.segments);
+  if (cachedPrefix) {
+    const fast = buildLinearTimelineFromTail(liveTurn, cachedPrefix);
+    if (fast !== null) return fast;
+  }
+
   const raw: RawTimelineEntry[] = [];
   let archivedIdxBySeq: Map<number, number> | null = null;
 
@@ -1372,6 +1487,35 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
       text: entry.text,
       isActive: entry.isActive,
     });
+  }
+
+  // Cache the immutable prefix (segments + steps) so active prose ticks run in O(1)
+  if (segLen > 0 || stepLen > 0) {
+    const lastEntry = out.length > 0 ? out[out.length - 1] : undefined;
+    const isTailActive = Boolean(lastEntry && lastEntry.kind !== 'tool_burst' && lastEntry.isActive);
+    const baseItems = isTailActive ? out.slice(0, out.length - 1) : out;
+    const tailWasOverwrite = Boolean(
+      isTailActive &&
+        lastEntry &&
+        lastEntry.kind !== 'tool_burst' &&
+        archivedIdxBySeq &&
+        archivedIdxBySeq.has(lastEntry.seq)
+    );
+    if (!tailWasOverwrite) {
+      const lastSeg = segLen > 0 ? liveTurn.segments[segLen - 1] : undefined;
+      timelinePrefixCache.set(liveTurn.segments, {
+        stepsRef: liveTurn.steps,
+        startedAt: liveTurn.startedAt || 0,
+        baseItems,
+        lastArchivedSeq: lastSeg ? lastSeg.seq : -1,
+        lastArchivedKind: lastSeg ? (lastSeg.kind === 'thought' ? 'thought' : 'prose') : '',
+        lastArchivedTextLen: lastSeg ? lastSeg.text.length : 0,
+        lastArchivedIdx: lastSeg ? segLen - 1 : -1,
+        maxOrder,
+        allNonActiveOrdered,
+        usedIds,
+      });
+    }
   }
 
   return out;

@@ -14,6 +14,8 @@ Recognizes scenario tags inside user prompt text:
   - [SCENARIO:BURST_STALL]
   - [SCENARIO:TALL_OVERFLOW]
   - [SCENARIO:SLOW_STREAM]
+  - [SCENARIO:STRESS_STREAM]
+  - [SCENARIO:STRESS_BURST40]
 """
 
 from __future__ import annotations
@@ -320,6 +322,64 @@ class MockStreamAgent:
             if self._sleep_cancelable(session_state, 0.045):
                 return
 
+    def _run_stress_stream(self, session_id: str, session_state: dict[str, Any], turn: int, echo: str) -> None:
+        self._emit_thought(session_id, f"执行高频压力回合 {turn}：富文本、代码、表格与工具交错。\n")
+        if self._sleep_cancelable(session_state, 0.015):
+            return
+
+        tc_id = f"tc-{turn}-stress-1"
+        self._emit_tool(session_id, tc_id, "read_file", "in_progress", "read")
+        if self._sleep_cancelable(session_state, 0.015):
+            return
+        self._emit_tool(session_id, tc_id, "read_file", "completed", "read")
+
+        chunks = [
+            f"[TURN_{turn}_ECHO:{echo}] **Turn {turn} Stress Report**\n\n",
+            "| 指标 | 数值 | 状态 |\n|---|---:|---|\n",
+            f"| Turn | #{turn} | OK |\n| Tools | 2 | OK |\n\n",
+            f"中文混排与行内公式 $\\alpha_{turn} + \\beta = {turn * 2}$ 测试 ✨\n\n",
+            f"```ts\nexport const turn{turn} = {{ ok: true, seq: {turn} }};\n```\n",
+        ]
+        for text in chunks:
+            self._emit_message(session_id, text)
+            if self._sleep_cancelable(session_state, 0.015):
+                return
+
+    def _run_stress_burst40(self, session_id: str, session_state: dict[str, Any], turn: int, echo: str) -> None:
+        self._emit_thought(session_id, "开始 40 工具爆发 + 多块富 Markdown 流式压测。\n")
+        if self._sleep_cancelable(session_state, 0.02):
+            return
+
+        self._emit_message(session_id, f"[TURN_{turn}_ECHO:{echo}] ### 40-Tool Burst Stress Start\n\n")
+        for i in range(1, 41):
+            tc_id = f"tc-{turn}-burst-{i}"
+            tool_name = "read_file" if i % 3 == 0 else ("search_files" if i % 3 == 1 else "bash")
+            kind = "read" if i % 3 == 0 else ("search" if i % 3 == 1 else "execute")
+            self._emit_tool(session_id, tc_id, f"{tool_name} step-{i}", "in_progress", kind)
+            self._emit_tool(session_id, tc_id, f"{tool_name} step-{i}", "completed", kind)
+            if i % 10 == 0:
+                self._emit_message(
+                    session_id,
+                    f"- Batch {i // 10}/4 completed: **10 tools** verified (`status: ok`) 中文进度同步。\n",
+                )
+            if self._sleep_cancelable(session_state, 0.008):
+                return
+
+        md_tail = [
+            "\n| Stage | Tools | Result | Notes |\n|---|---:|:---:|---|\n",
+            "| Burst-1 | 10 | Pass | Coalesced cleanly |\n",
+            "| Burst-2 | 10 | Pass | Timeline monotonic |\n",
+            "| Burst-3 | 10 | Pass | Chips aggregated |\n",
+            "| Burst-4 | 10 | Pass | Handoff ready |\n\n",
+            "```go\nfunc verifyBurst(n int) bool {\n    return n == 40\n}\n```\n\n",
+            "```json\n{\"burstTools\": 40, \"richMarkdown\": true, \"status\": \"pass\"}\n```\n\n",
+            "结论：40 个工具调用与多段 Markdown/表格/代码块已完成流式输出 🚀。\n",
+        ]
+        for text in md_tail:
+            self._emit_message(session_id, text)
+            if self._sleep_cancelable(session_state, 0.02):
+                return
+
     def _handle_prompt(self, req_id: Any, params: dict[str, Any]) -> None:
         session_id = str(params.get("sessionId") or "")
         with self._lock:
@@ -341,6 +401,10 @@ class MockStreamAgent:
             self._run_tall_overflow(session_id, state, turn_num, echo)
         elif scenario == "SLOW_STREAM":
             self._run_slow_stream(session_id, state, turn_num, echo)
+        elif scenario == "STRESS_STREAM":
+            self._run_stress_stream(session_id, state, turn_num, echo)
+        elif scenario == "STRESS_BURST40":
+            self._run_stress_burst40(session_id, state, turn_num, echo)
         else:
             self._run_normal(session_id, state, turn_num, echo)
 

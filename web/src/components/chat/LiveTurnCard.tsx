@@ -235,30 +235,35 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
     const prevLenRef = useRef(0);
     const prevTailHtmlRef = useRef<string>('');
 
+    const mdLabels = useMemo(
+      () => ({
+        copy: translate(lang, 'copy'),
+        labels: {
+          details: translate(lang, 'mdDetails'),
+          image: translate(lang, 'mdImage'),
+        },
+      }),
+      [lang]
+    );
+
     const staticHtml = useMemo(() => {
       if (isActive) return '';
-      const copyLabel = translate(lang, 'copy');
-      const labels = {
-        details: translate(lang, 'mdDetails'),
-        image: translate(lang, 'mdImage'),
-      };
       const key = `${lang}\u0000${seq}\u0000${text}`;
       const hit = htmlCache.get(key);
       if (hit !== undefined) return hit;
-      const rendered = renderMarkdownHtml(text, copyLabel, labels);
+      const rendered = renderMarkdownHtml(text, mdLabels.copy, mdLabels.labels);
+      if (htmlCache.size >= 64) {
+        const oldestKey = htmlCache.keys().next().value;
+        if (oldestKey !== undefined) htmlCache.delete(oldestKey);
+      }
       htmlCache.set(key, rendered);
       return rendered;
-    }, [seq, text, isActive, lang, htmlCache]);
+    }, [seq, text, isActive, lang, mdLabels, htmlCache]);
 
     const streamParts = useMemo(() => {
       if (!isActive) return null;
-      const copyLabel = translate(lang, 'copy');
-      const labels = {
-        details: translate(lang, 'mdDetails'),
-        image: translate(lang, 'mdImage'),
-      };
-      return renderStreamingMarkdownParts(displayedText, copyLabel, labels);
-    }, [displayedText, isActive, lang]);
+      return renderStreamingMarkdownParts(displayedText, mdLabels.copy, mdLabels.labels);
+    }, [displayedText, isActive, mdLabels]);
 
     // Decoupled height transition via ResizeObserver (avoids synchronous offsetHeight forced reflow).
     useEffect(() => {

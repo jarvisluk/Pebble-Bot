@@ -29,10 +29,11 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const MOCK_ACP_SCRIPT = path.join(REPO_ROOT, 'scripts', 'fixtures', 'mock_stream_acp.py');
 const BOT_ID = 'roundtrip-bot';
+const HISTORY_BOT_ID = 'stress-history-bot';
 const HARNESS_ID = 'mock-stream-acp';
 const MODEL_ID = 'mock-stream-1';
 
-const ALL_CASES = ['TC-01', 'TC-02', 'TC-03', 'TC-04', 'TC-05', 'TC-06'];
+const ALL_CASES = ['TC-01', 'TC-02', 'TC-03', 'TC-04', 'TC-05', 'TC-06', 'TC-07', 'TC-08'];
 
 function parseArgs(argv) {
   const opts = {
@@ -163,6 +164,38 @@ async function startPebbleSandbox(opts) {
   fs.mkdirSync(path.join(sandboxDir, 'config'), { recursive: true });
   fs.mkdirSync(path.join(sandboxDir, 'state', 'messages'), { recursive: true });
   fs.mkdirSync(path.join(sandboxDir, 'workspaces', BOT_ID), { recursive: true });
+  fs.mkdirSync(path.join(sandboxDir, 'workspaces', HISTORY_BOT_ID), { recursive: true });
+
+  // Seed 300 persisted messages for TC-08 long-history virtual scroll stress test
+  const seedLines = [];
+  const seedBaseMs = Date.parse('2026-12-20T00:00:00Z');
+  for (let i = 1; i <= 150; i++) {
+    const uTs = new Date(seedBaseMs + i * 20000).toISOString();
+    const aTs = new Date(seedBaseMs + i * 20000 + 8000).toISOString();
+    seedLines.push(JSON.stringify({
+      id: `seed-u-${i}`,
+      botId: HISTORY_BOT_ID,
+      role: 'user',
+      text: `History turn ${i}: check metrics and summarize status (历史记录第 ${i} 轮).`,
+      sessionId: 'seed-ses-1',
+      turn: i,
+      createdAt: uTs,
+    }));
+    seedLines.push(JSON.stringify({
+      id: `seed-a-${i}`,
+      botId: HISTORY_BOT_ID,
+      role: 'assistant',
+      text: `Turn ${i} summary: verified pipeline latency, virtual window height cache, and **Markdown** rendering (\`ok: true\`). 第 ${i} 轮结果正常。`,
+      sessionId: 'seed-ses-1',
+      turn: i,
+      createdAt: aTs,
+    }));
+  }
+  fs.writeFileSync(
+    path.join(sandboxDir, 'state', 'messages', `${HISTORY_BOT_ID}.jsonl`),
+    seedLines.join('\n') + '\n',
+    'utf8'
+  );
 
   const cfg = {
     schemaVersion: 1,
@@ -199,6 +232,17 @@ async function startPebbleSandbox(opts) {
         avatar: 'pebble-2',
         color: '#5b8bb5',
         workspace: `./workspaces/${BOT_ID}`,
+        harness: HARNESS_ID,
+        model: MODEL_ID,
+        permissionMode: 'auto',
+      },
+      {
+        id: HISTORY_BOT_ID,
+        name: 'History Stress Bot',
+        description: 'Dedicated bot seeded with 300 persisted messages for TC-08',
+        avatar: 'pebble-3',
+        color: '#6b9a72',
+        workspace: `./workspaces/${HISTORY_BOT_ID}`,
         harness: HARNESS_ID,
         model: MODEL_ID,
         permissionMode: 'auto',
@@ -567,7 +611,20 @@ async function waitForLiveProseChars(cdp, minChars, timeoutMs = 10000) {
     if (len >= minChars) return len;
     await sleep(40);
   }
-  throw new Error(`Timed out waiting for live prose >= ${minChars} chars`);
+  throw new Error(`Timed out waiting for live prose >= ${minChars} chars: ${JSON.stringify(await cdp.eval(`(() => ({
+    url: location.href,
+    header: (document.querySelector('.chat-hd')?.textContent || '').trim().slice(0, 80),
+    hasLive: Boolean(document.querySelector('.live-turn-row, .live')),
+    liveText: (document.querySelector('.live-turn-row')?.innerText || '').slice(0, 200),
+    errText: (document.querySelector('.err-row, .toast, [role="alert"]')?.innerText || '').slice(0, 200),
+    taVal: (document.querySelector('textarea[data-testid="chat.composer.input"], #input')?.value || '').slice(0, 100),
+    sendDisabled: Boolean(document.querySelector('[data-testid="chat.composer.send"], #sendBtn')?.disabled),
+    hasSeed: Boolean(document.querySelector('.msg[data-mid^="seed-"]')),
+    virtCount: document.querySelectorAll('.chat-virt-item').length,
+    msgCount: document.querySelectorAll('.msg[data-mid]').length,
+    lastMsg: (Array.from(document.querySelectorAll('.msg[data-mid]')).pop()?.innerText || '').slice(0, 160),
+    scrollInfo: (() => { const sc = document.querySelector('#scroll, .scroll'); return sc ? { top: sc.scrollTop, h: sc.scrollHeight, ch: sc.clientHeight } : null; })(),
+  }))()`))}`);
 }
 
 async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoMarker = null } = {}) {
@@ -1253,6 +1310,210 @@ async function runCaseTC06(cdp, opts) {
   };
 }
 
+async function runCaseTC07(cdp, opts) {
+  const failures = [];
+  await setViewport(cdp, 1440, 900, false);
+  const baseline = await cdp.eval(`document.querySelectorAll('.msg.bot[data-msg-role="assistant"]').length`);
+
+  const beforePerf = await cdp.eval(`(() => ({
+    domNodes: document.getElementsByTagName('*').length,
+    heapUsedMB: performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 100) / 100 : null,
+  }))()`);
+
+  await startProbe(cdp, {});
+  const tStart = Date.now();
+  const totalTurns = 10;
+  for (let i = 1; i <= totalTurns; i++) {
+    const scenario = i === 1 ? 'STRESS_BURST40' : 'STRESS_STREAM';
+    await typeAndSend(cdp, `[SCENARIO:${scenario}] stress-turn-${i}`);
+    await waitForPersistedAssistantCount(cdp, baseline + i, 20000);
+  }
+  const elapsedMs = Date.now() - tStart;
+  await sleep(150);
+  const metrics = await stopProbe(cdp);
+
+  const afterPerf = await cdp.eval(`(() => ({
+    domNodes: document.getElementsByTagName('*').length,
+    heapUsedMB: performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 100) / 100 : null,
+  }))()`);
+
+  const heapDeltaMB =
+    beforePerf.heapUsedMB !== null && afterPerf.heapUsedMB !== null
+      ? round2(afterPerf.heapUsedMB - beforePerf.heapUsedMB)
+      : null;
+
+  if (metrics.effectiveFps < opts.minFps) {
+    failures.push(`effectiveFps ${metrics.effectiveFps} < minFps ${opts.minFps}`);
+  }
+  if ((metrics.maxHandoffReverseSnapPx || 0) > 48) {
+    failures.push(`maxHandoffReverseSnapPx ${metrics.maxHandoffReverseSnapPx} > 48px`);
+  }
+  if ((metrics.duplicateFrames || 0) > 0) {
+    failures.push(`duplicateFrames ${metrics.duplicateFrames} !== 0`);
+  }
+  if ((metrics.blankAfterLiveFrames || 0) > 0) {
+    failures.push(`blankAfterLiveFrames ${metrics.blankAfterLiveFrames} !== 0`);
+  }
+
+  await saveScreenshot(cdp, opts, 'tc07-10turn-stress');
+
+  return {
+    id: 'TC-07',
+    name: '10轮连续对话 + 40工具爆发 + 富Markdown流式压测',
+    passed: failures.length === 0,
+    elapsedMs,
+    metrics,
+    beforePerf,
+    afterPerf,
+    heapDeltaMB,
+    failures,
+  };
+}
+
+async function runCaseTC08(cdp, baseUrl, opts) {
+  const failures = [];
+  await setViewport(cdp, 1440, 900, false);
+
+  // Switch to the seeded 300-message bot via hash route (#/bot/<id>)
+  await cdp.eval(`(() => { window.location.hash = '#/bot/${encodeURIComponent(HISTORY_BOT_ID)}?lang=zh-CN&theme=light'; })()`);
+  await waitForComposer(cdp);
+  const botDeadline = Date.now() + 10000;
+  while (Date.now() < botDeadline) {
+    const isHistoryBot = await cdp.eval(`Boolean(document.querySelector('.chat-hd')?.textContent?.includes('History Stress Bot'))`);
+    if (isHistoryBot) break;
+    await sleep(100);
+  }
+  await sleep(300);
+
+  // Wait for seeded messages to load and virtualizer to render
+  const loadDeadline = Date.now() + 10000;
+  let initialCount = 0;
+  while (Date.now() < loadDeadline) {
+    const ready = await cdp.eval(`({
+      count: document.querySelectorAll('.chat-virt-item').length,
+      hasSeed: Boolean(document.querySelector('.msg[data-mid^="seed-"]')),
+    })`);
+    if (ready.count > 0 && ready.hasSeed) {
+      initialCount = ready.count;
+      break;
+    }
+    await sleep(100);
+  }
+  if (initialCount === 0) {
+    failures.push('Seeded 300-message history did not render virtual items');
+    return { id: 'TC-08', name: '300条长历史虚拟滚动 + 突发流并发打字压测', passed: false, failures };
+  }
+
+  const scInfo = await cdp.eval(`(() => {
+    const sc = document.querySelector('#scroll, .scroll');
+    if (!sc) return null;
+    return { scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight, scrollTop: sc.scrollTop };
+  })()`);
+  if (!scInfo || scInfo.scrollHeight <= scInfo.clientHeight + 200) {
+    failures.push(`Expected tall scrollable history container, got ${JSON.stringify(scInfo)}`);
+  }
+
+  // Trigger a sustained stream, scroll up mid-history, type a 60-char CJK+ASCII draft concurrently
+  await typeAndSend(cdp, '[SCENARIO:SLOW_STREAM] long-history-concurrent-stream');
+  await waitForLiveProseChars(cdp, 20, 12000);
+
+  // Scroll to mid-history using wheel/scrollTop
+  const scCenter = await cdp.eval(`(() => {
+    const sc = document.querySelector('#scroll, .scroll');
+    if (!sc) return null;
+    const r = sc.getBoundingClientRect();
+    const target = Math.max(0, Math.floor((sc.scrollHeight - sc.clientHeight) * 0.45));
+    sc.scrollTop = target;
+    sc.dispatchEvent(new Event('scroll', { bubbles: true }));
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, target };
+  })()`);
+  await sleep(180);
+
+  // Dispatch a tiny wheel up so ChatView locks userScrolledAwayRef = true
+  if (scCenter) {
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x: scCenter.x,
+      y: scCenter.y,
+      deltaX: 0,
+      deltaY: -120,
+    });
+    await sleep(400);
+  }
+
+  const anchorInfo = await cdp.eval(`(() => {
+    const sc = document.querySelector('#scroll, .scroll');
+    if (!sc) return null;
+    const scRect = sc.getBoundingClientRect();
+    const candidates = Array.from(document.querySelectorAll('.msg[data-mid]')).filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= scRect.top + 60 && r.bottom <= scRect.bottom - 80;
+    });
+    const chosen = candidates.length ? candidates[Math.floor(candidates.length / 2)] : null;
+    return {
+      anchorId: chosen ? chosen.getAttribute('data-mid') : null,
+      initialTop: chosen ? chosen.getBoundingClientRect().top : null,
+    };
+  })()`);
+
+  await startProbe(cdp, { trackAnchorId: anchorInfo?.anchorId || null });
+  await focusComposer(cdp);
+
+  const draft = '并发压测草稿1234567890中文混合TypingCheckABCDE-XYZ-9876543210-完成!';
+  const inputLatencies = [];
+  for (let i = 0; i < draft.length; i += 3) {
+    const chunk = draft.slice(i, i + 3);
+    const t0 = Date.now();
+    await insertText(cdp, chunk);
+    await sleep(10);
+    inputLatencies.push(Date.now() - t0 - 10);
+  }
+  await sleep(300);
+  const metrics = await stopProbe(cdp);
+
+  const finalDraft = await cdp.eval(`(() => {
+    const ta = document.querySelector('textarea[data-testid="chat.composer.input"], #input');
+    return ta ? ta.value : '';
+  })()`);
+  const maxInputLatencyMs = inputLatencies.length ? Math.max(...inputLatencies) : 0;
+
+  if (finalDraft !== draft) {
+    failures.push(`Dropped or corrupted composer characters (expectedLen=${draft.length}, gotLen=${finalDraft.length})`);
+  }
+  if (maxInputLatencyMs > 120) {
+    failures.push(`maxInputLatencyMs ${maxInputLatencyMs}ms > 120ms`);
+  }
+  if (anchorInfo?.anchorId && (metrics?.anchorDriftMaxPx || 0) > 3) {
+    failures.push(`Historical anchor drifted by ${metrics.anchorDriftMaxPx}px (> 3px) while scrolled up`);
+  }
+
+  // Clear draft and return to bottom
+  await cdp.eval(`(() => {
+    const ta = document.querySelector('textarea[data-testid="chat.composer.input"], #input');
+    if (ta) {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+      if (setter) setter.call(ta, ''); else ta.value = '';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const sc = document.querySelector('#scroll, .scroll');
+    if (sc) { sc.scrollTop = sc.scrollHeight; sc.dispatchEvent(new Event('scroll', { bubbles: true })); }
+  })()`);
+  await saveScreenshot(cdp, opts, 'tc08-history-stress');
+
+  return {
+    id: 'TC-08',
+    name: '300条长历史虚拟滚动 + 突发流并发打字压测',
+    passed: failures.length === 0,
+    initialVirtualItems: initialCount,
+    draftLen: draft.length,
+    finalDraftLen: finalDraft.length,
+    maxInputLatencyMs,
+    anchorInfo,
+    metrics,
+    failures,
+  };
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const selected = new Set(opts.cases || ALL_CASES);
@@ -1284,6 +1545,8 @@ async function main() {
     if (selected.has('TC-04')) results.push(await runCaseTC04(cdp, opts));
     if (selected.has('TC-05')) results.push(await runCaseTC05(cdp, opts));
     if (selected.has('TC-06')) results.push(await runCaseTC06(cdp, opts));
+    if (selected.has('TC-07')) results.push(await runCaseTC07(cdp, opts));
+    if (selected.has('TC-08')) results.push(await runCaseTC08(cdp, sandbox.baseUrl, opts));
   } finally {
     cleanAll();
   }
