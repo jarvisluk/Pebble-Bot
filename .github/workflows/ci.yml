@@ -180,6 +180,16 @@ jobs:
         with:
           deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: bot-hub/go.mod
+          cache: true
+          cache-dependency-path: bot-hub/go.sum
+
+      - name: Build iOS Go tunnel XCFramework
+        run: IOS_UNIVERSAL_SIM=0 make ios-tunnel
+
       - name: Build macOS and iOS schemes (unsigned)
         run: |
           set -euo pipefail

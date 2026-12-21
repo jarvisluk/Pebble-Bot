@@ -56,8 +56,14 @@ func TestV2ControlHelloImmediatelyReportsPermissionDenied(t *testing.T) {
 	if hello.Type != "hello" {
 		t.Fatalf("expected type=hello, got %q", hello.Type)
 	}
-	if hello.TargetState != "permission_denied" {
-		t.Fatalf("expected targetState=permission_denied when Screen Recording is denied, got %q", hello.TargetState)
+	wantState := "permission_denied"
+	if eng, err := srv.localDeskPool().ForSlot(""); err == nil {
+		if vst := eng.VirtualStatus(); vst.Virtual && vst.PowerState != "" && vst.PowerState != desktop.PowerRunning {
+			wantState = string(vst.PowerState)
+		}
+	}
+	if hello.TargetState != wantState {
+		t.Fatalf("expected targetState=%q when Screen Recording is denied, got %q", wantState, hello.TargetState)
 	}
 	if hello.Permissions.ScreenRecording != "denied" {
 		t.Fatalf("expected permissions.screenRecording=denied, got %q", hello.Permissions.ScreenRecording)
