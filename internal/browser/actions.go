@@ -274,6 +274,18 @@ func resolveNodeObjectID(ctx context.Context, cli *CDPClient, st *SessionState, 
 		if resolved.Object.ObjectID == "" {
 			return "", 0, fmt.Errorf("ref %s is stale; run 'pebble browser snapshot' again", refKey)
 		}
+		var conn struct {
+			Result struct {
+				Value bool `json:"value"`
+			} `json:"result"`
+		}
+		if err := cli.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+			"objectId":            resolved.Object.ObjectID,
+			"returnByValue":       true,
+			"functionDeclaration": `function() { return this.isConnected !== false; }`,
+		}, &conn); err == nil && !conn.Result.Value {
+			return "", 0, fmt.Errorf("ref %s is stale; run 'pebble browser snapshot' again", refKey)
+		}
 		return resolved.Object.ObjectID, entry.BackendDOMNodeID, nil
 	}
 	if strings.HasPrefix(t, "@") {
