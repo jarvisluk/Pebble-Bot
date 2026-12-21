@@ -166,7 +166,6 @@ func TestCodexWarmProcKeptAliveOnCleanInterrupt(t *testing.T) {
 	acquireShellSlot(t)
 	dir := t.TempDir()
 	pidLog := filepath.Join(dir, "pids.log")
-	startedFlag := filepath.Join(dir, "started")
 	script := filepath.Join(dir, "fake-codex-int.sh")
 	sh := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
@@ -188,7 +187,7 @@ while IFS= read -r line; do
       turn=$((turn + 1))
       printf '{"id":%%s,"result":{"turn":{"id":"turn-%%d","status":"inProgress"}}}\n' "$id" "$turn"
       if [ "$turn" = "1" ]; then
-        : > %q
+        printf '{"method":"item/agentMessage/delta","params":{"threadId":"th-int-1","itemId":"it-1","delta":"working"}}\n'
       else
         printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"recovered"}}}\n'
         printf '{"method":"turn/completed","params":{"threadId":"th-int-1","turn":{"id":"turn-%%d","status":"completed"}}}\n' "$turn"
@@ -200,30 +199,24 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, pidLog, startedFlag)
+`, pidLog)
 	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 
 	h := &CodexHarness{binary: script, appServerSupported: map[string]bool{script: true}}
 	defer h.Close()
 
-	ctx1, cancel1 := context.WithCancel(context.Background())
-	go func() {
-		deadline := time.Now().Add(10 * time.Second)
-		tick := time.NewTicker(10 * time.Millisecond)
-		defer tick.Stop()
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(startedFlag); err == nil {
-				cancel1()
-				return
-			}
-			<-tick.C
-		}
-		cancel1()
-	}()
-	_, err1 := h.RunTurn(ctx1, RunOptions{Bot: config.BotConfig{ID: "cx-int", Workspace: dir}, Prompt: "slow"})
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel1()
+	_, err1 := h.RunTurn(ctx1, RunOptions{
+		Bot:    config.BotConfig{ID: "cx-int", Workspace: dir},
+		Prompt: "slow",
+		OnText: func(string) { cancel1() },
+	})
 	tbFailIf(t, err1 == nil, "expected cancelled turn 1 to return error")
 
-	res2 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-int", Workspace: dir}, SessionID: "th-int-1", Prompt: "next"}))(t)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel2()
+	res2 := tbVal(h.RunTurn(ctx2, RunOptions{Bot: config.BotConfig{ID: "cx-int", Workspace: dir}, SessionID: "th-int-1", Prompt: "next"}))(t)
 	tbFailIf(t, !res2.PoolReused || res2.Text != "recovered", "expected warm proc reuse after clean interrupt, got reused=%v text=%q", res2.PoolReused, res2.Text)
 	pids := nonEmptyLines(t, pidLog)
 	tbFailIf(t, len(pids) != 1, "expected 1 codex PID (warm proc kept alive), got %d: %v", len(pids), pids)
