@@ -53,43 +53,43 @@ func TestMeshVideoStreamQueueMediaQueueSheddingAndPLICooldown(t *testing.T) {
 	}, getNow)
 	defer q.Close()
 
-	// Enqueue 2 deltas (MaxQueuedDeltas=2): both accepted.
-	d1 := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, 1, []byte("d1"))
-	d2 := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, 2, []byte("d2"))
-	d3 := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, 3, []byte("d3"))
-	d4 := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, 4, []byte("d4"))
-	idr := makeTestV2WireFrame(t, V2MsgVideoFrame, V2FlagKey, 5, []byte("idr"))
-	d6 := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, 6, []byte("d6"))
-
-	q.Enqueue(meshVideoStreamMsgBinary, d1)
-	q.Enqueue(meshVideoStreamMsgBinary, d2)
-	if st := q.Stats(); st.Queued != 2 || st.AwaitingIDR {
-		t.Fatalf("expected 2 queued deltas, got %+v", st)
+	// Enqueue meshVideoStreamMaxDeltas deltas: all accepted without shedding.
+	for i := 1; i <= meshVideoStreamMaxDeltas; i++ {
+		d := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, uint32(i), []byte("d"))
+		q.Enqueue(meshVideoStreamMsgBinary, d)
+	}
+	if st := q.Stats(); st.Queued != meshVideoStreamMaxDeltas || st.AwaitingIDR {
+		t.Fatalf("expected %d queued deltas, got %+v", meshVideoStreamMaxDeltas, st)
 	}
 
-	// 3rd delta overflows MaxQueuedDeltas=2 -> sheds queued deltas, enters AwaitingIDR, triggers PLI.
-	q.Enqueue(meshVideoStreamMsgBinary, d3)
+	// Next delta overflows MaxQueuedDeltas -> sheds queued deltas, enters AwaitingIDR, triggers PLI.
+	overflowSeq := uint32(meshVideoStreamMaxDeltas + 1)
+	q.Enqueue(meshVideoStreamMsgBinary, makeTestV2WireFrame(t, V2MsgVideoFrame, 0, overflowSeq, []byte("overflow")))
 	st := q.Stats()
-	if !st.AwaitingIDR || st.Queued != 0 || st.ShedFrames != 3 || st.PLITriggered != 1 {
-		t.Fatalf("unexpected shed state after 3rd delta: %+v", st)
+	wantShed := uint64(meshVideoStreamMaxDeltas + 1)
+	if !st.AwaitingIDR || st.Queued != 0 || st.ShedFrames != wantShed || st.PLITriggered != 1 {
+		t.Fatalf("unexpected shed state after overflow delta: %+v (wantShed=%d)", st, wantShed)
 	}
 
 	// Subsequent delta while awaiting IDR is dropped silently.
-	q.Enqueue(meshVideoStreamMsgBinary, d4)
+	q.Enqueue(meshVideoStreamMsgBinary, makeTestV2WireFrame(t, V2MsgVideoFrame, 0, overflowSeq+1, []byte("d-drop")))
 	if st := q.Stats(); st.DroppedWhileAwaitingIDR != 1 {
 		t.Fatalf("expected DroppedWhileAwaitingIDR=1, got %+v", st)
 	}
 
 	// Fresh IDR clears AwaitingIDR and is dequeued cleanly.
+	idrSeq := overflowSeq + 2
+	idr := makeTestV2WireFrame(t, V2MsgVideoFrame, V2FlagKey, idrSeq, []byte("idr"))
+	dAfterIDR := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, idrSeq+1, []byte("d-after-idr"))
 	q.Enqueue(meshVideoStreamMsgBinary, idr)
-	q.Enqueue(meshVideoStreamMsgBinary, d6)
+	q.Enqueue(meshVideoStreamMsgBinary, dAfterIDR)
 	f, ok, _, _ := q.Pop()
 	if !ok || f.typ != websocket.MessageBinary {
 		t.Fatalf("expected IDR frame pop, got ok=%v typ=%v", ok, f.typ)
 	}
 	hdr, err := DecodeV2FrameHeader(f.data)
-	if err != nil || hdr.Flags&V2FlagKey == 0 || hdr.Seq != 5 {
-		t.Fatalf("expected IDR seq=5, got hdr=%+v err=%v", hdr, err)
+	if err != nil || hdr.Flags&V2FlagKey == 0 || hdr.Seq != idrSeq {
+		t.Fatalf("expected IDR seq=%d, got hdr=%+v err=%v", idrSeq, hdr, err)
 	}
 
 	// Advance past MaxFrameAge (80ms) while still within PLICooldown (250ms).
@@ -103,8 +103,8 @@ func TestMeshVideoStreamQueueMediaQueueSheddingAndPLICooldown(t *testing.T) {
 	}
 
 	// Recover with IDR, enqueue delta, advance past both MaxFrameAge (80ms) and PLICooldown (250ms).
-	idr2 := makeTestV2WireFrame(t, V2MsgVideoFrame, V2FlagKey, 7, []byte("idr2"))
-	d8 := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, 8, []byte("d8"))
+	idr2 := makeTestV2WireFrame(t, V2MsgVideoFrame, V2FlagKey, idrSeq+2, []byte("idr2"))
+	d8 := makeTestV2WireFrame(t, V2MsgVideoFrame, 0, idrSeq+3, []byte("d8"))
 	q.Enqueue(meshVideoStreamMsgBinary, idr2)
 	_, _, _, _ = q.Pop()
 	q.Enqueue(meshVideoStreamMsgBinary, d8)
@@ -120,6 +120,60 @@ func TestMeshVideoStreamQueueMediaQueueSheddingAndPLICooldown(t *testing.T) {
 	defer pliMu.Unlock()
 	if len(plis) != 2 || plis[0] != "queue_depth_exceeded" || plis[1] != "head_frame_age_exceeded" {
 		t.Fatalf("unexpected PLI reasons: %v", plis)
+	}
+}
+
+func TestMeshVideoStreamQueue120HzBurstAndDeferredPLIRetry(t *testing.T) {
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+		pliMu   sync.Mutex
+		plis    []string
+	)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	q := newMeshStreamVideoQueue(func(reason string) {
+		pliMu.Lock()
+		plis = append(plis, reason)
+		pliMu.Unlock()
+	}, getNow)
+	defer q.Close()
+
+	// 1. Unsent IDR + full 120Hz delta burst must NOT shed the new GOP.
+	q.Enqueue(meshVideoStreamMsgBinary, makeTestV2WireFrame(t, V2MsgVideoFrame, V2FlagKey, 1, []byte("idr1")))
+	for i := 0; i < meshVideoStreamMaxDeltas; i++ {
+		advance(8 * time.Millisecond)
+		q.Enqueue(meshVideoStreamMsgBinary, makeTestV2WireFrame(t, V2MsgVideoFrame, 0, uint32(2+i), []byte("d")))
+	}
+	if st := q.Stats(); st.AwaitingIDR || st.ShedFrames != 0 {
+		t.Fatalf("expected 120Hz burst behind unsent IDR to stay intact, got %+v", st)
+	}
+
+	// 2. Overflow triggers PLI #1; fast IDR recovery followed by a second overflow within 250ms
+	//    must automatically retry PLI once cooldown expires rather than blackholing deltas.
+	q.Enqueue(meshVideoStreamMsgBinary, makeTestV2WireFrame(t, V2MsgVideoFrame, 0, 20, []byte("overflow1")))
+	advance(20 * time.Millisecond)
+	q.Enqueue(meshVideoStreamMsgBinary, makeTestV2WireFrame(t, V2MsgVideoFrame, V2FlagKey, 21, []byte("idr2")))
+	_, _, _, _ = q.Pop()
+	for i := 0; i <= meshVideoStreamMaxDeltas; i++ {
+		q.Enqueue(meshVideoStreamMsgBinary, makeTestV2WireFrame(t, V2MsgVideoFrame, 0, uint32(22+i), []byte("d2")))
+	}
+	if st := q.Stats(); !st.AwaitingIDR || st.PLITriggered != 1 || st.PLISuppressed != 1 {
+		t.Fatalf("expected suppressed second PLI inside cooldown, got %+v", st)
+	}
+	advance(250 * time.Millisecond)
+	q.Enqueue(meshVideoStreamMsgBinary, makeTestV2WireFrame(t, V2MsgVideoFrame, 0, 40, []byte("d-after-cooldown")))
+	if st := q.Stats(); st.PLITriggered != 2 {
+		t.Fatalf("expected deferred PLI to fire after cooldown, got %+v", st)
 	}
 }
 
