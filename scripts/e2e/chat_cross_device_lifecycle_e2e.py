@@ -565,6 +565,14 @@ class HubProvisioner:
             self._ssh(f"mkdir -p {shlex.quote(self.sandbox_dir)}/config {shlex.quote(self.sandbox_dir)}/state {shlex.quote(self.sandbox_dir)}/workspaces/{self.bot_id} {shlex.quote(self.sandbox_dir)}/workspaces/_shared")
             self._ssh(f"cat > {shlex.quote(mock_path)} && chmod +x {shlex.quote(mock_path)}", input_text=MOCK_ACP_SCRIPT)
             self._ssh(f"cat > {shlex.quote(self.sandbox_dir)}/config/bots.json", input_text=cfg_json)
+            local_web_dist = Path(__file__).resolve().parents[2] / "internal" / "web" / "dist"
+            if (local_web_dist / "index.html").is_file():
+                sdir_q = shlex.quote(self.sandbox_dir)
+                subprocess.run(
+                    f"tar czf - -C {shlex.quote(str(local_web_dist))} . | ssh -o BatchMode=yes -o ConnectTimeout=8 {shlex.quote(self.remote_ssh)} 'mkdir -p {sdir_q}/web_dist && tar xzf - -C {sdir_q}/web_dist'",
+                    shell=True,
+                    check=True,
+                )
             self._launch_remote()
         else:
             self.host = "127.0.0.1"
@@ -590,7 +598,8 @@ class HubProvisioner:
         sdir = shlex.quote(self.sandbox_dir)
         cmd = (
             f"cd {sdir} && "
-            f"unset PEBBLE_API_TOKEN BOT_HUB_API_TOKEN PEBBLE_HUB_URL BOT_HUB_URL PEBBLE_CONFIG BOT_HUB_CONFIG && "
+            f"unset PEBBLE_API_TOKEN BOT_HUB_API_TOKEN PEBBLE_HUB_URL BOT_HUB_URL PEBBLE_CONFIG BOT_HUB_CONFIG PEBBLE_WEB_DIST_DIR && "
+            f"if [ -f {sdir}/web_dist/index.html ]; then export PEBBLE_WEB_DIST_DIR={sdir}/web_dist; fi && "
             f"nohup {shlex.quote(self.bin_path)} serve -config {sdir}/config/bots.json "
             f">{sdir}/hub.log 2>&1 </dev/null & echo $! > {sdir}/hub.pid && cat {sdir}/hub.pid"
         )
@@ -601,9 +610,15 @@ class HubProvisioner:
         env = dict(os.environ)
         for k in ("PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN", "PEBBLE_HUB_URL", "BOT_HUB_URL", "PEBBLE_CONFIG", "BOT_HUB_CONFIG"):
             env.pop(k, None)
+        repo_root = Path(__file__).resolve().parents[2]
+        local_bin = repo_root / "bin" / "pebble"
+        bin_to_use = str(local_bin) if local_bin.is_file() and os.access(local_bin, os.X_OK) else self.bin_path
+        local_web_dist = repo_root / "internal" / "web" / "dist"
+        if (local_web_dist / "index.html").is_file():
+            env["PEBBLE_WEB_DIST_DIR"] = str(local_web_dist)
         log_fp = open(Path(self.sandbox_dir) / "hub.log", "ab")
         self._local_proc = subprocess.Popen(
-            [self.bin_path, "serve", "-config", str(Path(self.sandbox_dir) / "config" / "bots.json")],
+            [bin_to_use, "serve", "-config", str(Path(self.sandbox_dir) / "config" / "bots.json")],
             cwd=self.sandbox_dir,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -850,7 +865,7 @@ class WebCDPClient:
             "mobile": False,
         })
         if login:
-            self.ws.call("Page.navigate", {"url": f"{self.proxy_url}/"})
+            self.ws.call("Page.navigate", {"url": f"{self.proxy_url}/healthz"})
             self._wait_ready()
             self.eval_js(
                 f"""(async () => {{
@@ -1355,8 +1370,11 @@ def run_suite(args: argparse.Namespace) -> int:
             p_web = out_dir / "xtc04_web_warm_recover.png"
             if web_client.screenshot(p_web):
                 shots.append(str(p_web))
-            ok = (draft_after == draft) and (conns_after >= conns_before)
-            return ok, f"draft_preserved={draft_after == draft}; conns={conns_before}->{conns_after}; scroll={scroll_before.get('scrollTop')}->{scroll_after.get('scrollTop')}", {"proxyWeb": web_proxy.stats()}, shots
+            sb_top = float(scroll_before.get("scrollTop") or 0)
+            sa_top = float(scroll_after.get("scrollTop") or 0)
+            scroll_locked = (not scroll_before.get("found")) or (abs(sa_top - sb_top) <= 24.0)
+            ok = (draft_after == draft) and (conns_after >= conns_before) and scroll_locked
+            return ok, f"draft_preserved={draft_after == draft}; scroll_locked={scroll_locked}; conns={conns_before}->{conns_after}; scroll={scroll_before.get('scrollTop')}->{scroll_after.get('scrollTop')}", {"proxyWeb": web_proxy.stats()}, shots
 
         # XTC-05: Concurrent busy follow-up / queue broadcast ordering
         def xtc_05():

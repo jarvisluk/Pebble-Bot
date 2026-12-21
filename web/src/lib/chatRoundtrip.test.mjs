@@ -4,8 +4,11 @@ import {
   applyToolUseEvent,
   applyTurnChunkBatch,
   applyTurnChunkEvent,
+  applyTurnPlanEvent,
   buildLinearTimeline,
   clearLiveTurn,
+  isStaleLiveTurnEvent,
+  mergeLiveTurnFromStatus,
   visibleLiveTimelineItems,
 } from './liveTurn.ts';
 import { advanceDripText, computeDripStep } from './streamDrip.ts';
@@ -237,4 +240,67 @@ test('roundtrip: virtual window prefix offsets and scroll anchor delta stay stab
   assert.ok(win.endIndex <= count);
   assert.ok(win.topSpacerPx >= 0);
   assert.ok(win.bottomSpacerPx >= 0);
+});
+
+test('roundtrip: stale Turn N-1 events never overwrite active Turn N across all reducers', () => {
+  const botId = 'roundtrip-bot';
+  const sessionId = 'ses-rt-stale';
+  const liveMap = applyTurnChunkEvent({}, botId, {
+    turnId: 'ses-rt-stale:5:5000',
+    sessionId,
+    turn: 5,
+    chunk: 'Turn 5 active reply',
+    interimKind: 'prose',
+    interimText: 'Turn 5 active reply',
+    segmentSeq: 1,
+  });
+
+  assert.equal(
+    isStaleLiveTurnEvent(liveMap[botId], 'ses-rt-stale:4:4000', sessionId, 4),
+    true
+  );
+
+  const afterStaleChunk = applyTurnChunkEvent(liveMap, botId, {
+    turnId: 'ses-rt-stale:4:4000',
+    sessionId,
+    turn: 4,
+    chunk: 'STALE TURN 4',
+    interimKind: 'prose',
+    interimText: 'STALE TURN 4',
+    segmentSeq: 1,
+  });
+  assert.equal(afterStaleChunk, liveMap);
+
+  const afterStaleBatch = applyTurnChunkBatch(liveMap, botId, [
+    { turnId: 'ses-rt-stale:4:4000', sessionId, turn: 4, chunk: 'A', segmentSeq: 1 },
+    { turnId: 'ses-rt-stale:4:4000', sessionId, turn: 4, chunk: 'B', segmentSeq: 1 },
+  ]);
+  assert.equal(afterStaleBatch, liveMap);
+
+  const afterStaleTool = applyToolUseEvent(liveMap, botId, {
+    turnId: 'ses-rt-stale:4:4000',
+    sessionId,
+    turn: 4,
+    tool: 'stale_tool',
+    seq: 1,
+  });
+  assert.equal(afterStaleTool, liveMap);
+
+  const afterStalePlan = applyTurnPlanEvent(liveMap, botId, {
+    turnId: 'ses-rt-stale:4:4000',
+    sessionId,
+    turn: 4,
+    plan: { done: 1, total: 2, current: 'stale' },
+  });
+  assert.equal(afterStalePlan, liveMap);
+
+  const afterStaleStatus = mergeLiveTurnFromStatus(liveMap, botId, {
+    turnId: 'ses-rt-stale:4:4000',
+    sessionId,
+    turn: 4,
+    text: 'STALE STATUS',
+  });
+  assert.equal(afterStaleStatus, liveMap);
+  assert.equal(liveMap[botId].turnId, 'ses-rt-stale:5:5000');
+  assert.equal(liveMap[botId].interimText, 'Turn 5 active reply');
 });

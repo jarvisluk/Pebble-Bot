@@ -593,6 +593,29 @@ function stateFromStatus(live: LiveTurnFromStatus, nowMs = Date.now()): LiveTurn
   return state;
 }
 
+export function isStaleLiveTurnEvent(
+  existing: LiveTurnState | undefined,
+  incomingTurnId: string,
+  incomingSessionId?: string,
+  incomingTurn?: number
+): boolean {
+  if (!existing || !existing.turnId || !incomingTurnId || existing.turnId === incomingTurnId) {
+    return false;
+  }
+  const curTurn = num(existing.turn, 0);
+  const incTurn = num(incomingTurn, 0);
+  if (
+    curTurn > 0 &&
+    incTurn > 0 &&
+    existing.sessionId &&
+    incomingSessionId &&
+    existing.sessionId === incomingSessionId
+  ) {
+    return incTurn < curTurn;
+  }
+  return false;
+}
+
 export function mergeLiveTurnFromStatus(
   map: LiveTurnMap,
   botId: string,
@@ -606,6 +629,9 @@ export function mergeLiveTurnFromStatus(
     return next;
   }
   const existing = map[botId];
+  if (isStaleLiveTurnEvent(existing, live.turnId, live.sessionId, live.turn)) {
+    return map;
+  }
   if (existing && (existing.turnId === live.turnId || existing.turnId === '')) {
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(live.startedAt, nowMs);
     const incomingSteps = Array.isArray(live.steps) || Array.isArray(live.tools) ? stepsFromStatus(live, startedAt) : [];
@@ -702,6 +728,9 @@ export function applyToolUseEvent(
   const tool = str(p.tool);
   const turnId = str(p.turnId);
   const existing = map[botId];
+  if (isStaleLiveTurnEvent(existing, turnId, p.sessionId, p.turn)) {
+    return map;
+  }
   const sameTurn = Boolean(existing && (turnId === '' || existing.turnId === '' || turnId === existing.turnId));
   const hasExplicitSeq = typeof p.seq === 'number' && Number.isFinite(p.seq) && p.seq > 0;
   const seq = hasExplicitSeq
@@ -804,6 +833,9 @@ function applyTurnChunkState(
   const chunk = str(p.chunk);
   const hasInterim = Boolean(str(p.interimText) || num(p.segmentSeq, 0) > 0);
   if (!turnId || (!chunk && !hasInterim)) return existing;
+  if (isStaleLiveTurnEvent(existing, turnId, p.sessionId, p.turn)) {
+    return existing;
+  }
   if (existing && (existing.turnId === turnId || existing.turnId === '')) {
     const text = chunk ? trimText(existing.text + chunk) : existing.text;
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs);
@@ -976,6 +1008,9 @@ export function applyTurnPlanEvent(
   const plan = parsePlan(p.plan);
   if (!turnId || !plan) return map;
   const existing = map[botId];
+  if (isStaleLiveTurnEvent(existing, turnId, p.sessionId, p.turn)) {
+    return map;
+  }
   if (existing && (existing.turnId === turnId || existing.turnId === '')) {
     if (existing.turnId === turnId && plansEqual(existing.plan, plan)) {
       return map;

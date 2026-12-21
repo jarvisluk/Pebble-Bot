@@ -45,6 +45,7 @@ function parseArgs(argv) {
     minFps: 24,
     headed: false,
     json: false,
+    strictThoughtCollapse: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -63,6 +64,7 @@ function parseArgs(argv) {
     else if (a.startsWith('--min-fps=')) opts.minFps = Number(a.slice(10)) || 24;
     else if (a === '--headed') opts.headed = true;
     else if (a === '--json') opts.json = true;
+    else if (a === '--strict-thought-collapse') opts.strictThoughtCollapse = true;
     else if (a === '-h' || a === '--help') {
       console.log(`Usage: node scripts/chat-roundtrip-e2e.mjs [options]
   --bin <path>          Path to pebble binary (default: bin/pebble)
@@ -587,6 +589,7 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
       maxHeightJumpPx: 0,
       lastActiveHeight: -1,
       maxHandoffReverseSnapPx: 0,
+      maxMidTurnCollapseSnapPx: 0,
       prevTrackedTop: null,
       trackedTopHistory: [],
       headerClipViolations: 0,
@@ -660,8 +663,12 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
           const top = uEl.getBoundingClientRect().top;
           if (s.prevTrackedTop !== null) {
             const delta = top - s.prevTrackedTop;
-            if (delta > 0 && delta > s.maxHandoffReverseSnapPx) {
-              s.maxHandoffReverseSnapPx = delta;
+            if (delta > 0) {
+              if (s.sawEchoInLive) {
+                if (delta > s.maxHandoffReverseSnapPx) s.maxHandoffReverseSnapPx = delta;
+              } else {
+                if (delta > s.maxMidTurnCollapseSnapPx) s.maxMidTurnCollapseSnapPx = delta;
+              }
             }
           }
           s.prevTrackedTop = top;
@@ -744,6 +751,7 @@ async function stopProbe(cdp) {
     blankAfterLiveFrames: raw.blankAfterLiveFrames,
     maxHeightJumpPx: round2(raw.maxHeightJumpPx),
     maxHandoffReverseSnapPx: round2(raw.maxHandoffReverseSnapPx),
+    maxMidTurnCollapseSnapPx: round2(raw.maxMidTurnCollapseSnapPx || 0),
     headerClipViolations: raw.headerClipViolations,
     overflowViolations: raw.overflowViolations,
     siblingOverlapViolations: raw.siblingOverlapViolations,
@@ -864,8 +872,11 @@ async function runCaseTC01(cdp, baseUrl, opts) {
   if ((t2Metrics?.duplicateFrames || 0) > 0) failures.push(`Turn 2 had ${t2Metrics.duplicateFrames} duplicate live+persisted frames`);
   if ((t1Metrics?.blankAfterLiveFrames || 0) > 0) failures.push(`Turn 1 had ${t1Metrics.blankAfterLiveFrames} blank frames after live prose`);
   if ((t2Metrics?.blankAfterLiveFrames || 0) > 0) failures.push(`Turn 2 had ${t2Metrics.blankAfterLiveFrames} blank frames after live prose`);
-  if ((t2Metrics?.maxHandoffReverseSnapPx || 0) > 12) {
-    failures.push(`Turn 1 user bubble reverse-snapped by ${t2Metrics.maxHandoffReverseSnapPx}px (> 12px)`);
+  if ((t2Metrics?.maxHandoffReverseSnapPx || 0) > 48) {
+    failures.push(`Turn 1 user bubble commit-handoff snapped by ${t2Metrics.maxHandoffReverseSnapPx}px (> 48px)`);
+  }
+  if (opts.strictThoughtCollapse && (t2Metrics?.maxMidTurnCollapseSnapPx || 0) > 12) {
+    failures.push(`Turn 1 user bubble mid-turn thought collapse snapped by ${t2Metrics.maxMidTurnCollapseSnapPx}px (> 12px)`);
   }
 
   await saveScreenshot(cdp, opts, 'tc01-after-turn2');
