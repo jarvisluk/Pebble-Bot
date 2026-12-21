@@ -721,3 +721,74 @@ func TestRequestSecretDedupeAndParentChain(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeSecretFieldsDefaultsByKind(t *testing.T) {
+	t.Parallel()
+	trueVal, falseVal := true, false
+	fields, err := normalizeSecretFields([]SecretFieldInput{
+		{Name: "email", Label: "Google Email", Kind: "email"},
+		{Name: "username", Label: "Account", Kind: "username"},
+		{Name: "note", Label: "Note", Kind: "text"},
+		{Name: "password", Label: "Password", Kind: "password"},
+		{Name: "otp", Label: "OTP", Kind: "otp"},
+		{Name: "token", Label: "Token", Kind: "token"},
+		{Name: "unknown", Label: "Custom"},
+	})
+	tbMustf(t, err, "normalizeSecretFields defaults: %v")
+	overrideFields, err := normalizeSecretFields([]SecretFieldInput{
+		{Name: "email_forced", Label: "Hidden Email", Kind: "email", Secret: &trueVal},
+		{Name: "pw_plain", Label: "Visible PW", Kind: "password", Secret: &falseVal},
+	})
+	tbMustf(t, err, "normalizeSecretFields overrides: %v")
+	fields = append(fields, overrideFields...)
+	want := []struct {
+		name   string
+		kind   string
+		secret bool
+	}{
+		{"email", "email", false},
+		{"username", "username", false},
+		{"note", "text", false},
+		{"password", "password", true},
+		{"otp", "otp", true},
+		{"token", "token", true},
+		{"unknown", "password", true},
+		{"email_forced", "email", true},
+		{"pw_plain", "password", false},
+	}
+	if len(fields) != len(want) {
+		t.Fatalf("got %d fields, want %d", len(fields), len(want))
+	}
+	for i, w := range want {
+		if fields[i].Name != w.name || fields[i].Kind != w.kind || fields[i].Secret != w.secret {
+			t.Fatalf("field[%d] = {name:%q kind:%q secret:%v}, want {name:%q kind:%q secret:%v}", i, fields[i].Name, fields[i].Kind, fields[i].Secret, w.name, w.kind, w.secret)
+		}
+	}
+
+	// End-to-end website_login pending card check: email defaults plaintext, password defaults masked.
+	h, _, _ := newSecretTestHub(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_, _ = h.RequestSecret(ctx, "ops", SecretRequestParams{
+			Label:  "Google Account Login",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://accounts.google.com",
+			Fields: []SecretFieldInput{
+				{Name: "email", Label: "Google Email", Kind: "email"},
+				{Name: "password", Label: "Password", Kind: "password"},
+			},
+		})
+	}()
+	pending := waitPendingSecretForTest(t, h, "ops", "Google Account Login")
+	if len(pending.Fields) != 2 {
+		t.Fatalf("expected 2 fields, got %+v", pending.Fields)
+	}
+	if pending.Fields[0].Kind != "email" || pending.Fields[0].Secret {
+		t.Fatalf("expected email field unmasked by default, got %+v", pending.Fields[0])
+	}
+	if pending.Fields[1].Kind != "password" || !pending.Fields[1].Secret {
+		t.Fatalf("expected password field masked by default, got %+v", pending.Fields[1])
+	}
+	cancel()
+}

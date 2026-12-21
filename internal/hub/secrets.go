@@ -192,6 +192,14 @@ func normalizeVaultSavePolicy(raw, preset string) (string, error) {
 		return "", fmt.Errorf("invalid vaultSave %q (expected auto, default_on, default_off, or off)", raw)
 	}
 }
+func defaultSecretForFieldKind(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "username", "email", "text":
+		return false
+	default:
+		return true
+	}
+}
 func normalizeSecretFieldKind(raw string, isSecret bool) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "username", "email", "password", "otp", "token", "text":
@@ -230,7 +238,7 @@ func normalizeSecretFields(inputs []SecretFieldInput) ([]SecretFieldSpec, error)
 			return nil, fmt.Errorf("duplicate field name %q", name)
 		}
 		seen[name] = true
-		label, isSecret := cmp.Or(strings.TrimSpace(in.Label), name), true
+		label, isSecret := cmp.Or(strings.TrimSpace(in.Label), name), defaultSecretForFieldKind(in.Kind)
 		if in.Secret != nil {
 			isSecret = *in.Secret
 		}

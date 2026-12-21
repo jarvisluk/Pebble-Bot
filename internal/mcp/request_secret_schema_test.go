@@ -32,4 +32,12 @@ func TestRequestSecretSchemaExposesVaultItemIDAndForcePrompt(t *testing.T) {
 	if p, ok := props["forcePrompt"].(map[string]any); !ok || p["type"] != "boolean" {
 		t.Fatalf("expected forcePrompt boolean property, got %#v", props["forcePrompt"])
 	}
+	fieldsProp, _ := props["fields"].(map[string]any)
+	items, _ := fieldsProp["items"].(map[string]any)
+	itemProps, _ := items["properties"].(map[string]any)
+	secretProp, _ := itemProps["secret"].(map[string]any)
+	secretDesc, _ := secretProp["description"].(string)
+	if !strings.Contains(secretDesc, "username/email/text") || !strings.Contains(secretDesc, "password/otp/token") {
+		t.Fatalf("expected fields.items.properties.secret description to document kind defaults, got %q", secretDesc)
+	}
 }

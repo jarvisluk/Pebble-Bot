@@ -87,7 +87,7 @@ fun SecretRequestCardView(store: PebbleStore, request: PendingSecretRequest, sho
     }
 }
 @Composable private fun SecretMultiFieldInput(store: PebbleStore, field: SecretFieldSpec, value: String, shown: Boolean, allowAutofill: Boolean, enabled: Boolean, onValueChange: (String) -> Unit, onToggleShown: () -> Unit) {
-    val p = LocalPalette.current; val isMono = field.kind == "token" || field.kind == "otp"; val cType = secretFieldContentType(field.kind, allowAutofill)
+    val p = LocalPalette.current; val isMono = field.kind == "token" || field.kind == "otp"; val cType = secretFieldContentType(field.kind, allowAutofill); val fieldMasked = field.isMasked
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(text = field.label, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
         OutlinedTextField(
@@ -95,11 +95,11 @@ fun SecretRequestCardView(store: PebbleStore, request: PendingSecretRequest, sho
             onValueChange = onValueChange,
             enabled = enabled,
             singleLine = true,
-            visualTransformation = if (field.secret && !shown) PasswordVisualTransformation() else VisualTransformation.None,
+            visualTransformation = if (fieldMasked && !shown) PasswordVisualTransformation() else VisualTransformation.None,
             placeholder = field.placeholder?.takeIf { it.isNotBlank() }?.let { ph -> { Text(text = ph, color = p.mute, fontSize = PebbleFont.secondary) } },
             textStyle = TextStyle(color = p.text, fontSize = if (isMono) PebbleFont.secondary else PebbleFont.body, fontFamily = if (isMono) MonoFont else null),
-            keyboardOptions = secretFieldKeyboardOptions(field.kind, field.secret, allowAutofill),
-            trailingIcon = if (field.secret) {
+            keyboardOptions = secretFieldKeyboardOptions(field.kind, fieldMasked, allowAutofill),
+            trailingIcon = if (fieldMasked) {
                 {
                     IconButton(onClick = onToggleShown) { Icon(painter = painterResource(if (shown) PebbleIcons.VisibilityOff else PebbleIcons.Visibility), contentDescription = store.t(if (shown) "secretHide" else "secretShow"), tint = p.mute) }
                 }

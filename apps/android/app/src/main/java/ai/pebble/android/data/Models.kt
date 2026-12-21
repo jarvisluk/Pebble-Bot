@@ -306,7 +306,13 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class QuestionOption(val value: String, val label: String? = null, val description: String? = null)
 @Immutable @Serializable data class QuestionField(val key: String, val title: String? = null, val description: String? = null, val type: String, val required: Boolean? = null, val placeholder: String? = null, @SerialName("default") val defaultValue: JsonElement? = null, val options: List<QuestionOption>? = null, val custom: Boolean? = null)
 @Immutable @Serializable data class PendingQuestion(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val deviceId: String? = null, val title: String? = null, val fields: List<QuestionField> = emptyList(), val createdAt: String? = null)
-@Immutable @Serializable data class SecretFieldSpec(val name: String, val label: String, val kind: String? = null, val secret: Boolean = true, val placeholder: String? = null, val required: Boolean = true)
+@Immutable @Serializable data class SecretFieldSpec(val name: String, val label: String, val kind: String? = null, val secret: Boolean? = null, val placeholder: String? = null, val required: Boolean = true) {
+    val isMasked: Boolean
+        get() = when (kind?.trim()?.lowercase()) {
+            "username", "email", "text" -> false
+            else -> secret ?: true
+        }
+}
 @Immutable @Serializable data class SecretProviderMatch(val provider: String, val itemId: String, val title: String, val username: String? = null, val vault: String? = null)
 @Immutable @Serializable data class PendingSecretRequest(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val nodeId: String? = null, val nodeName: String? = null, val label: String, val reason: String? = null, val preset: String? = null, val delivery: String = "file", val url: String? = null, val host: String? = null, val placeholder: String? = null, val multiline: Boolean? = null, val fields: List<SecretFieldSpec>? = null, val canTakeover: Boolean? = null, val providerMatches: List<SecretProviderMatch>? = null, val vaultSave: String? = null, val defaultSaveToVault: Boolean? = null, val ttlSec: Int? = null, val timeoutSec: Int? = null, val expiresAt: String? = null, val createdAt: String? = null)
 @Immutable @Serializable data class ActiveDesktopTarget(val target: String, val name: String? = null, val temporary: Boolean = false, val expiresAt: String? = null)

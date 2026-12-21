@@ -728,7 +728,13 @@ struct QuestionField: Codable, Hashable {
 struct PendingQuestion: Codable, Identifiable, Hashable { var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var title: String?; var fields: [QuestionField]; var createdAt: String? }
 struct QuestionsResp: Decodable { var ok: Bool?; var items: [PendingQuestion]? }
 struct SecretFieldSpec: Codable, Identifiable, Hashable {
-    var name: String; var label: String; var kind: String?; var secret: Bool; var placeholder: String?; var required: Bool; var id: String { name }
+    var name: String; var label: String; var kind: String?; var secret: Bool?; var placeholder: String?; var required: Bool; var id: String { name }
+    var isMasked: Bool {
+        switch (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "username", "email", "text": return false
+        default: return secret ?? true
+        }
+    }
 }
 struct SecretProviderMatch: Codable, Identifiable, Hashable {
     var provider: String; var itemId: String; var title: String; var username: String?; var vault: String?
