@@ -305,6 +305,59 @@ struct LiveToolChipView: View {
     }
 }
 
+@MainActor
+private final class LiveTurnDerivedMemo {
+    private var stepsKey: String = ""
+    private var sortedSteps: [LiveTurnStep] = []
+    private var statusLabel: String = ""
+    private var timelineKey: String = ""
+    private var timelineItems: [LiveTimelineItem] = []
+
+    func resolveStepsAndLabel(
+        for live: LiveTurn,
+        activeTool: String,
+        t: (String, [String: String]) -> String
+    ) -> (sortedSteps: [LiveTurnStep], label: String) {
+        let steps = live.steps ?? []
+        let tools = live.tools ?? []
+        let lastStep = steps.last
+        let key = "\(L.lang)|\(live.turnId)|\(steps.count)|\(lastStep?.seq ?? 0)|\(lastStep?.tool ?? "")|\(tools.count)|\(tools.last ?? "")|\(activeTool)"
+        if key == stepsKey {
+            return (sortedSteps, statusLabel)
+        }
+        let sorted = live.sortedSteps
+        let chips = aggregateToolChips(steps: sorted, fallbackTools: live.tools)
+        let semantic = formatToolSummary(chips, t: t)
+        let label: String
+        if !semantic.isEmpty {
+            label = semantic
+        } else if !activeTool.isEmpty {
+            label = t("callingTool", ["tool": activeTool])
+        } else {
+            label = t("processing", [:])
+        }
+        stepsKey = key
+        sortedSteps = sorted
+        statusLabel = label
+        return (sorted, label)
+    }
+
+    func resolveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]) -> [LiveTimelineItem] {
+        let segs = live.segments ?? []
+        let lastSeg = segs.last
+        let interim = live.interimText ?? ""
+        let text = live.text ?? ""
+        let key = "\(stepsKey)|\(segs.count)|\(lastSeg?.seq ?? 0)|\(lastSeg?.text.utf8.count ?? 0)|\(live.segmentSeq ?? 0)|\(live.interimKind ?? "")|\(interim.utf8.count)|\(text.utf8.count)|\(interim.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) })"
+        if key == timelineKey {
+            return timelineItems
+        }
+        let items = buildLiveTimeline(for: live, preSortedSteps: preSortedSteps)
+        timelineKey = key
+        timelineItems = items
+        return items
+    }
+}
+
 struct LiveTurnCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -314,6 +367,7 @@ struct LiveTurnCardView: View {
     var avatar: String? = nil
     var avatarColor: String? = nil
     var inSidebar: Bool = false
+    @State private var derivedMemo = LiveTurnDerivedMemo()
 
     private var channel: BotLiveChannel { hub.botLiveChannel(botId) }
     private var live: LiveTurn? { channel.liveTurn }
@@ -324,14 +378,6 @@ struct LiveTurnCardView: View {
         return snap.approvalBotIds.contains(botId)
             || snap.questionBotIds.contains(botId)
             || snap.secretBotIds.contains(botId)
-    }
-
-    private func statusLabel(for live: LiveTurn, preSortedSteps: [LiveTurnStep]) -> String {
-        let chips = aggregateToolChips(steps: preSortedSteps, fallbackTools: live.tools)
-        let semantic = formatToolSummary(chips) { k, vars in hub.t(k, vars) }
-        if !semantic.isEmpty { return semantic }
-        if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }
-        return hub.t("processing")
     }
 
     private func isExpanded(for live: LiveTurn) -> Bool {
@@ -349,9 +395,8 @@ struct LiveTurnCardView: View {
 
     var body: some View {
         if let live {
-            let sortedSteps = live.sortedSteps
-            let label = statusLabel(for: live, preSortedSteps: sortedSteps)
-            let timelineItems = buildLiveTimeline(for: live, preSortedSteps: sortedSteps)
+            let (sortedSteps, label) = derivedMemo.resolveStepsAndLabel(for: live, activeTool: activeTool) { k, vars in hub.t(k, vars) }
+            let timelineItems = derivedMemo.resolveTimeline(for: live, preSortedSteps: sortedSteps)
             let expanded = isExpanded(for: live)
             let visibleItems = visibleLiveTimelineItems(from: timelineItems, expanded: expanded)
             let canToggle = !timelineItems.isEmpty

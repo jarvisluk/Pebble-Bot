@@ -2127,18 +2127,25 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     let steps = preSortedSteps ?? live.sortedSteps
     var raw: [RawLiveTimelineEntry] = []
     raw.reserveCapacity(archivedSegments.count + steps.count + 1)
-    var archivedSeqs = Set<Int>(minimumCapacity: archivedSegments.count)
+    var archivedSeqs: Set<Int>? = archivedSegments.isEmpty ? nil : Set<Int>(minimumCapacity: archivedSegments.count)
     for seg in archivedSegments {
         let trimmed = fastTrimWhitespace(seg.text)
         guard !trimmed.isEmpty else { continue }
-        archivedSeqs.insert(seg.seq)
+        archivedSeqs?.insert(seg.seq)
         let normKind = isThoughtKind(seg.kind) ? "thought" : "prose"
-        raw.append(.segment(seg: LiveTurnSegment(seq: seg.seq, kind: normKind, text: trimmed, createdAt: seg.createdAt, order: seg.order), isStreaming: false, isTailFallback: false))
+        let cleanSeg = (seg.kind == normKind && trimmed.utf8.count == seg.text.utf8.count)
+            ? seg
+            : LiveTurnSegment(seq: seg.seq, kind: normKind, text: trimmed, createdAt: seg.createdAt, order: seg.order)
+        raw.append(.segment(seg: cleanSeg, isStreaming: false, isTailFallback: false))
     }
     for step in steps {
-        let toolName = normalizeToolLabel(step.tool ?? "")
+        let rawTool = step.tool ?? ""
+        let toolName = normalizeToolLabel(rawTool)
         guard !toolName.isEmpty else { continue }
-        raw.append(.step(LiveTurnStep(seq: step.seq, kind: step.kind, tool: toolName, createdAt: step.createdAt, order: step.order)))
+        let cleanStep = (toolName == rawTool)
+            ? step
+            : LiveTurnStep(seq: step.seq, kind: step.kind, tool: toolName, createdAt: step.createdAt, order: step.order)
+        raw.append(.step(cleanStep))
     }
     let trimmedInterim = fastTrimWhitespace(live.interimText ?? "")
     let fallbackText = trimmedInterim.isEmpty && archivedSegments.isEmpty ? fastTrimWhitespace(live.text ?? "") : ""
@@ -2147,7 +2154,7 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     if !activeText.isEmpty {
         let activeKind = isThoughtKind(live.interimKind ?? "") ? "thought" : "prose"
         let activeSeq = live.segmentSeq ?? ((archivedSegments.last?.seq ?? 0) + 1)
-        let dupBySeq = (live.segmentSeq ?? 0) > 0 && archivedSeqs.contains(activeSeq)
+        let dupBySeq = (live.segmentSeq ?? 0) > 0 && (archivedSeqs?.contains(activeSeq) == true)
         let dupByLast: Bool = {
             guard let last = archivedSegments.last else { return false }
             let lastKind = isThoughtKind(last.kind) ? "thought" : "prose"

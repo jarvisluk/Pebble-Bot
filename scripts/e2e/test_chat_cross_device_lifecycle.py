@@ -97,6 +97,44 @@ class TestFaultProxyAndHelpers(unittest.TestCase):
         self.assertEqual(report["counts"]["CMB"], 24)
         self.assertEqual(report["counts"]["XTC"], 8)
 
+    def test_percentile_ms_and_sse_listener(self):
+        self.assertEqual(e2e.percentile_ms([], 95), 0.0)
+        self.assertEqual(e2e.percentile_ms([10.0, 20.0, 30.0, 40.0, 50.0], 50), 30.0)
+        self.assertEqual(e2e.percentile_ms([10.0, 20.0, 30.0, 40.0, 50.0], 95), 50.0)
+
+        class _SSEHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                payload = (
+                    b"event: ready\ndata: {}\n\n"
+                    b"id: ep1:1\nevent: turn_chunk\ndata: {\"chunk\":\"a\"}\n\n"
+                    b"id: ep1:2\nevent: turn_chunk\ndata: {\"chunk\":\"b\"}\n\n"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SSEHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        ln = e2e.SSEListener(f"http://127.0.0.1:{srv.server_address[1]}", "tok", name="unit-sse")
+        try:
+            ln.start(auto_reconnect=False)
+            self.assertTrue(ln.ready.wait(timeout=3.0))
+            time.sleep(0.1)
+            st = ln.stats()
+            self.assertEqual(st["chunkEvents"], 2)
+            self.assertEqual(st["lastSeq"], 2)
+            self.assertEqual(st["seqViolations"], 0)
+        finally:
+            ln.stop()
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

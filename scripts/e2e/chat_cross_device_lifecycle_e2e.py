@@ -486,6 +486,128 @@ class HubAPIClient:
         return self.request("POST", f"/api/bots/{urllib.parse.quote(bot_id)}/interrupt", {}, timeout=10.0)
 
 
+def percentile_ms(samples: list[float], pct: float) -> float:
+    if not samples:
+        return 0.0
+    ordered = sorted(samples)
+    idx = int(round((pct / 100.0) * (len(ordered) - 1)))
+    idx = max(0, min(len(ordered) - 1, idx))
+    return round(ordered[idx], 2)
+
+
+class SSEListener:
+    """Lightweight stdlib SSE subscriber that tracks frames, chunk events, and monotonic seq."""
+
+    def __init__(self, base_url: str, token: str, name: str = "sse"):
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.name = name
+        self.ready = threading.Event()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._resp: Any = None
+        self._thread: threading.Thread | None = None
+        self.frames = 0
+        self.chunk_events = 0
+        self.seq_violations = 0
+        self.last_seq = 0
+        self.last_event_id = ""
+        self.reconnects = 0
+        self.errors: list[str] = []
+
+    def start(self, auto_reconnect: bool = True) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, args=(auto_reconnect,), name=f"sse-{self.name}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            resp = self._resp
+            self._resp = None
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def _run(self, auto_reconnect: bool) -> None:
+        attempt = 0
+        while not self._stop.is_set():
+            url = f"{self.base_url}/api/events"
+            headers = {"Authorization": f"Bearer {self.token}", "Accept": "text/event-stream"}
+            with self._lock:
+                lid = self.last_event_id
+            if lid:
+                headers["Last-Event-ID"] = lid
+            if attempt > 0:
+                with self._lock:
+                    self.reconnects += 1
+            attempt += 1
+            try:
+                req = urllib.request.Request(url, headers=headers, method="GET")
+                resp = urllib.request.urlopen(req, timeout=15.0)
+                with self._lock:
+                    self._resp = resp
+                cur_event = ""
+                for raw in resp:
+                    if self._stop.is_set():
+                        break
+                    line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if line.startswith("event:"):
+                        cur_event = line[6:].strip()
+                        if cur_event == "ready":
+                            self.ready.set()
+                    elif line.startswith("id:"):
+                        val = line[3:].strip()
+                        seq_str = val.split(":", 1)[1] if ":" in val else val
+                        try:
+                            seq = int(seq_str)
+                        except ValueError:
+                            seq = 0
+                        with self._lock:
+                            if seq > 0 and self.last_seq > 0 and seq < self.last_seq:
+                                if cur_event != "resync_required":
+                                    self.seq_violations += 1
+                            if seq > self.last_seq:
+                                self.last_seq = seq
+                            if val:
+                                self.last_event_id = val
+                    elif line.startswith("data:"):
+                        with self._lock:
+                            self.frames += 1
+                            if cur_event == "turn_chunk":
+                                self.chunk_events += 1
+                    elif line == "":
+                        cur_event = ""
+                resp.close()
+            except Exception as exc:
+                if not self._stop.is_set():
+                    with self._lock:
+                        if len(self.errors) < 10:
+                            self.errors.append(str(exc))
+            finally:
+                with self._lock:
+                    self._resp = None
+            if not auto_reconnect or self._stop.is_set():
+                break
+            time.sleep(0.1)
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "name": self.name,
+                "frames": self.frames,
+                "chunkEvents": self.chunk_events,
+                "seqViolations": self.seq_violations,
+                "lastSeq": self.last_seq,
+                "reconnects": self.reconnects,
+                "errorCount": len(self.errors),
+            }
+
+
 class HubProvisioner:
     """Starts an isolated Pebble Hub either remotely over SSH (mac-mini) or locally."""
 
@@ -1459,6 +1581,150 @@ def run_suite(args: argparse.Namespace) -> int:
             ok = ok_sync and not geom.get("horizOverflow", False) and geom.get("composerVisible", True)
             return ok, f"{sync_msg}; fps={raf.get('fps')}; geom={geom}", {"raf": raf, "geometry": geom}, shots
 
+        # XTC-09: Cross-Host 10-Turn Rapid Relay + 6 Concurrent Multi-Device SSE Subscribers
+        def xtc_09():
+            listeners = [
+                SSEListener(web_proxy.url if i < 3 else ios_proxy.url, token, name=f"xtc09-{i+1}")
+                for i in range(6)
+            ]
+            for ln in listeners:
+                ln.start(auto_reconnect=True)
+            try:
+                all_ready = all(ln.ready.wait(timeout=8.0) for ln in listeners)
+                if not all_ready:
+                    return False, "not all 6 SSE listeners became ready", {"listeners": [l.stats() for l in listeners]}, []
+                rtt_samples_ms: list[float] = []
+                t_start = time.monotonic()
+                for turn in range(1, 11):
+                    marker = f"[XTC09-T{turn:02d}]"
+                    sender = web_api if turn % 2 == 1 else ios_api
+                    observer = ios_api if turn % 2 == 1 else web_api
+                    t0 = time.monotonic()
+                    sender.send_chat(bot_id, f"{marker} rapid relay turn {turn}")
+                    wait_message_contains(observer, bot_id, f"{marker} ack-from-mac-mini", timeout=18.0)
+                    rtt_samples_ms.append((time.monotonic() - t0) * 1000.0)
+                wait_bot_idle(web_api, bot_id, timeout=10.0)
+                total_sec = max(0.001, time.monotonic() - t_start)
+                lstats = [ln.stats() for ln in listeners]
+                total_frames = sum(s["frames"] for s in lstats)
+                total_chunks = sum(s["chunkEvents"] for s in lstats)
+                seq_violations = sum(s["seqViolations"] for s in lstats)
+                p50 = percentile_ms(rtt_samples_ms, 50)
+                p95 = percentile_ms(rtt_samples_ms, 95)
+                mx = percentile_ms(rtt_samples_ms, 100)
+                chunk_tput = round(total_chunks / total_sec, 2)
+                frame_tput = round(total_frames / total_sec, 2)
+                web_msgs = web_api.get_messages(bot_id, limit=400)
+                ios_msgs = ios_api.get_messages(bot_id, limit=400)
+                ok_sync, sync_msg = assert_timeline_consistent(web_msgs, ios_msgs)
+                all_got_chunks = all(s["frames"] > 0 for s in lstats)
+                ok = ok_sync and seq_violations == 0 and all_got_chunks
+                metrics = {
+                    "turns": 10,
+                    "subscribers": 6,
+                    "p50Ms": p50,
+                    "p95Ms": p95,
+                    "maxMs": mx,
+                    "totalFrames": total_frames,
+                    "totalChunkEvents": total_chunks,
+                    "chunkThroughputPerSec": chunk_tput,
+                    "frameThroughputPerSec": frame_tput,
+                    "seqViolations": seq_violations,
+                    "listeners": lstats,
+                }
+                details = f"p50={p50}ms p95={p95}ms max={mx}ms chunks={total_chunks} ({chunk_tput}/s) seqViol={seq_violations}; {sync_msg}"
+                return ok, details, metrics, []
+            finally:
+                for ln in listeners:
+                    ln.stop()
+
+        # XTC-10: Multi-Wave TCP Blackhole/Sever Chaos Storm + Interleaved Cold & Warm Reconnect
+        def xtc_10():
+            shots = []
+            draft = "DRAFT-KEEP-XTC10-storm"
+            web_client.set_draft(draft)
+            scroll_before = web_client.scroll_up_by(180)
+            storm_sse = SSEListener(web_proxy.url, token, name="xtc10-storm")
+            storm_sse.start(auto_reconnect=True)
+            wave_recover_ms: list[float] = []
+            markers = ["[XTC10-W1]", "[XTC10-W2]", "[XTC10-W3]"]
+            try:
+                storm_sse.ready.wait(timeout=8.0)
+
+                # Wave 1: Web freeze + iOS cold kill mid MULTI_SEGMENT
+                web_api.send_chat(bot_id, f"{markers[0]} MULTI_SEGMENT")
+                time.sleep(0.25)
+                t_w1 = time.monotonic()
+                web_proxy.freeze(0.45)
+                if ios_driver:
+                    ios_driver.terminate()
+                time.sleep(0.5)
+                web_proxy.unfreeze()
+                web_proxy.sever()
+                if ios_driver:
+                    ios_driver.launch(terminate_existing=False)
+                wait_message_contains(web_api, bot_id, f"{markers[0]} multi-segment-complete.", timeout=22.0)
+                wave_recover_ms.append((time.monotonic() - t_w1) * 1000.0)
+                wait_bot_idle(web_api, bot_id, timeout=10.0)
+
+                # Wave 2: iOS freeze + Web sever mid MULTI_SEGMENT
+                ios_api.send_chat(bot_id, f"{markers[1]} MULTI_SEGMENT")
+                time.sleep(0.25)
+                t_w2 = time.monotonic()
+                ios_proxy.freeze(0.4)
+                web_proxy.sever()
+                time.sleep(0.45)
+                ios_proxy.unfreeze()
+                ios_proxy.sever()
+                wait_message_contains(ios_api, bot_id, f"{markers[1]} multi-segment-complete.", timeout=22.0)
+                wave_recover_ms.append((time.monotonic() - t_w2) * 1000.0)
+                wait_bot_idle(ios_api, bot_id, timeout=10.0)
+
+                # Wave 3: Simultaneous dual-proxy freeze + sever mid BURST_STALL
+                web_api.send_chat(bot_id, f"{markers[2]} BURST_STALL")
+                time.sleep(0.25)
+                t_w3 = time.monotonic()
+                web_proxy.freeze(0.35)
+                ios_proxy.freeze(0.35)
+                time.sleep(0.4)
+                web_proxy.unfreeze()
+                ios_proxy.unfreeze()
+                web_proxy.sever()
+                ios_proxy.sever()
+                wait_message_contains(web_api, bot_id, f"{markers[2]} burst-complete.", timeout=22.0)
+                wave_recover_ms.append((time.monotonic() - t_w3) * 1000.0)
+                wait_bot_idle(web_api, bot_id, timeout=10.0)
+
+                web_msgs = web_api.get_messages(bot_id, limit=400)
+                ios_msgs = ios_api.get_messages(bot_id, limit=400)
+                ok_sync, sync_msg = assert_timeline_consistent(web_msgs, ios_msgs)
+                dups = find_duplicate_ids(extract_durable_messages(web_msgs))
+                missing = [m for m in markers if not any(m in (x.get("text") or "") for x in web_msgs)]
+                draft_after = web_client.get_draft()
+                scroll_after = web_client.get_scroll_state()
+                sb_top = float(scroll_before.get("scrollTop") or 0)
+                sa_top = float(scroll_after.get("scrollTop") or 0)
+                scroll_locked = (not scroll_before.get("found")) or (abs(sa_top - sb_top) <= 32.0)
+                sse_stats = storm_sse.stats()
+                p_web = out_dir / "xtc10_web_chaos_storm.png"
+                if web_client.screenshot(p_web):
+                    shots.append(str(p_web))
+                ok = ok_sync and not dups and not missing and (draft_after == draft) and scroll_locked
+                metrics = {
+                    "waves": 3,
+                    "waveRecoverMs": [round(x, 1) for x in wave_recover_ms],
+                    "p95RecoverMs": percentile_ms(wave_recover_ms, 95),
+                    "duplicates": len(dups),
+                    "missingMarkers": missing,
+                    "draftPreserved": draft_after == draft,
+                    "scrollLocked": scroll_locked,
+                    "sse": sse_stats,
+                }
+                details = f"waves=3 recoverMs={metrics['waveRecoverMs']} dups={len(dups)} missing={len(missing)} draft={draft_after == draft} scroll={scroll_locked}; {sync_msg}"
+                return ok, details, metrics, shots
+            finally:
+                storm_sse.stop()
+
         record("XTC-01", "跨机跨端双端实时接力", xtc_01)
         record("XTC-02", "流式回吐中途杀进程+冷启动重连追流", xtc_02)
         record("XTC-03", "离线结束且他端追发+冷启动缓存对账", xtc_03)
@@ -1467,6 +1733,8 @@ def run_suite(args: argparse.Namespace) -> int:
         record("XTC-06", "跨端中途紧急停止与下一轮恢复", xtc_06)
         record("XTC-07", "远端Hub重启后的长连接自愈", xtc_07)
         record("XTC-08", "四元高危组合压测(MULTI_SEGMENT+黑洞+冷杀+突发帧)", xtc_08)
+        record("XTC-09", "跨机10轮急速接力+6并发SSE吞吐与P95延迟", xtc_09)
+        record("XTC-10", "三波TCP黑洞断流风暴+冷热交替零丢失追流", xtc_10)
 
         report = {
             "runId": run_id,

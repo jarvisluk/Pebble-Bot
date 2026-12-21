@@ -269,10 +269,16 @@ extension HubStore {
             if !chunk.isEmpty {
                 cur.text = fastBoundedAppend(cur.text ?? "", chunk: chunk, maxChars: maxLiveChars)
             }
-            let fallbackInterim = !hasInterim && !chunk.isEmpty
-                ? fastTrimWhitespace(cur.text ?? "")
-                : interimText
-            let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind; mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: fallbackKind, interimText: fallbackInterim, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
+            if !hasInterim && !chunk.isEmpty {
+                if (cur.segmentSeq ?? 0) > 0 && (cur.interimKind ?? "") == "prose" {
+                    cur.interimText = fastBoundedAppend(cur.interimText ?? "", chunk: chunk, maxChars: maxLiveChars)
+                } else {
+                    let fallbackInterim = fastTrimWhitespace(cur.text ?? "")
+                    mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: "prose", interimText: fallbackInterim, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
+                }
+            } else {
+                mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: interimKind, interimText: interimText, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
+            }
             setLiveTurn(bid, cur)
         } else {
             if let old = liveTurns[bid], isStaleLiveTurnEvent(current: old, incomingTurnId: turnId, incomingSessionId: sessionId, incomingTurn: turnNum) { return }

@@ -74,7 +74,12 @@ private func mdHasDetailsClose(_ s: Substring) -> Bool {
 }
 private struct StreamParseEntry { let prefix: String; let prefixUTF8Count: Int; let blocks: [MarkdownText.Block] }
 private final class StreamParseCacheBox: @unchecked Sendable {
-    private let lock = NSLock(); private var entries: [StreamParseEntry] = []; private let limit = 16
+    private let lock = NSLock()
+    private var entries: [StreamParseEntry] = []
+    private let limit = 16
+    private var lastFullNormalized: String = ""
+    private var lastFullUTF8Count: Int = -1
+    private var lastFullBlocks: [MarkdownText.Block] = []
     @inline(__always)
     private static func hasUTF8Prefix(_ s: String, prefix: String, prefixBytes: Int) -> Bool {
         if prefixBytes == 0 { return true }
@@ -86,6 +91,22 @@ private final class StreamParseCacheBox: @unchecked Sendable {
         } ?? nil
         if let fast { return fast }
         return s.hasPrefix(prefix)
+    }
+    func matchExactFull(for normalized: String) -> [MarkdownText.Block]? {
+        let n = normalized.utf8.count
+        lock.lock()
+        defer { lock.unlock() }
+        if lastFullUTF8Count == n && lastFullNormalized == normalized {
+            return lastFullBlocks
+        }
+        return nil
+    }
+    func storeExactFull(normalized: String, blocks: [MarkdownText.Block]) {
+        lock.lock()
+        defer { lock.unlock() }
+        lastFullNormalized = normalized
+        lastFullUTF8Count = normalized.utf8.count
+        lastFullBlocks = blocks
     }
     func matchLongestPrefix(for normalized: String) -> (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block])? { lock.lock(); defer { lock.unlock() }; var bestIdx = -1; var bestLen = -1; let normBytes = normalized.utf8.count; for i in 0..<entries.count { let pBytes = entries[i].prefixUTF8Count; if pBytes > bestLen && normBytes >= pBytes && Self.hasUTF8Prefix(normalized, prefix: entries[i].prefix, prefixBytes: pBytes) { bestIdx = i; bestLen = pBytes } }; guard bestIdx >= 0 else { return nil }; let hit = entries[bestIdx]; return (bestIdx, hit.prefix, hit.prefixUTF8Count, hit.blocks) }; func promote(index: Int) { lock.lock(); defer { lock.unlock() }; guard index > 0 && index < entries.count else { return }; let item = entries.remove(at: index); entries.insert(item, at: 0) }; func store(prefix: String, blocks: [MarkdownText.Block], replacing matchedPrefix: String?) { lock.lock(); defer { lock.unlock() }; if let matchedPrefix, let idx = entries.firstIndex(where: { $0.prefix == matchedPrefix }) { entries.remove(at: idx) } else if entries.count >= limit { entries.removeLast() }; entries.insert(StreamParseEntry(prefix: prefix, prefixUTF8Count: prefix.utf8.count, blocks: blocks), at: 0) }
 }
@@ -266,6 +287,7 @@ extension MarkdownText {
         return safeSplit
     }
     private static func parseStreaming(_ normalized: String) -> [Block] {
+        if let exact = streamParseCache.matchExactFull(for: normalized) { return exact }
         let hit = streamParseCache.matchLongestPrefix(for: normalized)
         let baseIdx = hit.map { normalized.utf8.index(normalized.utf8.startIndex, offsetBy: $0.prefixUTF8Count) } ?? normalized.startIndex
         let baseBlocks = hit?.blocks ?? []
@@ -278,13 +300,23 @@ extension MarkdownText {
         } else if let hit {
             streamParseCache.promote(index: hit.index)
         }
-        if nextSplit == normalized.endIndex { return stableBlocks }
+        if nextSplit == normalized.endIndex {
+            streamParseCache.storeExactFull(normalized: normalized, blocks: stableBlocks)
+            return stableBlocks
+        }
         let tail = String(normalized[nextSplit...])
-        if tail.isEmpty { return stableBlocks }
+        if tail.isEmpty {
+            streamParseCache.storeExactFull(normalized: normalized, blocks: stableBlocks)
+            return stableBlocks
+        }
         let tailBlocks = parseNormalized(tail, useCache: false)
-        if stableBlocks.isEmpty { return tailBlocks }
+        if stableBlocks.isEmpty {
+            streamParseCache.storeExactFull(normalized: normalized, blocks: tailBlocks)
+            return tailBlocks
+        }
         var combined = stableBlocks
         combined.append(contentsOf: tailBlocks)
+        streamParseCache.storeExactFull(normalized: normalized, blocks: combined)
         return combined
     }
     private static func parseNormalized(_ normalized: String, useCache: Bool) -> [Block] {
