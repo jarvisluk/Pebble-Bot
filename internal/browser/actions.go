@@ -1476,6 +1476,10 @@ func Eval(ctx context.Context, opts Options, expr string) (any, error) {
 	}
 	return resp.Result.Description, nil
 }
+const defaultScreenshotTimeout = 30 * time.Second
+
+var screenshotTimeout = defaultScreenshotTimeout
+
 func Screenshot(ctx context.Context, opts Options, outPath string, fullPage bool) (*ScreenshotResult, error) {
 	_, cli, err := EnsureSession(ctx, opts, false)
 	if err != nil {
@@ -1489,7 +1493,18 @@ func Screenshot(ctx context.Context, opts Options, outPath string, fullPage bool
 	var resp struct {
 		Data string `json:"data"`
 	}
-	if err := cli.Call(ctx, "Page.captureScreenshot", params, &resp); err != nil {
+	callCtx := ctx
+	var timeoutUsed time.Duration
+	if t := screenshotTimeout; t > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, t)
+		timeoutUsed = t
+		defer cancel()
+	}
+	if err := cli.Call(callCtx, "Page.captureScreenshot", params, &resp); err != nil {
+		if timeoutUsed > 0 && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, fmt.Errorf("page screenshot timed out after %s (page may still be loading or compositor is stalled): %w", timeoutUsed, err)
+		}
 		return nil, err
 	}
 	raw, err := base64.StdEncoding.DecodeString(resp.Data)
