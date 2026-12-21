@@ -38,13 +38,21 @@ func TestHubSecretFileLifecycleAndReceipt(t *testing.T) {
 		errCh <- err
 	}()
 	var pending PendingSecretRequest
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+waitLoop:
+	for {
 		if items := h.ListSecrets("ops"); len(items) == 1 {
 			pending = items[0]
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		select {
+		case <-timer.C:
+			break waitLoop
+		case <-ticker.C:
+		}
 	}
 	tbFailNowIf(t, pending.ID == "", "expected pending secret request")
 	tbFailIf(t, pending.Host != "console.acme.com", "expected host console.acme.com, got %q", pending.Host)
