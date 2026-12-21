@@ -21,6 +21,9 @@ const (
 
 	defaultDirectUpgradeTimeout  = 2500 * time.Millisecond
 	defaultDirectUpgradeCooldown = 30 * time.Second
+	defaultDirectMaxCooldown     = 5 * time.Minute
+	defaultDirectFailThreshold   = 2
+	maxDirectBackoffShift        = 10
 	defaultDirectStreamDialCap   = 3 * time.Second
 )
 
@@ -31,6 +34,8 @@ var (
 
 type DirectMeshConnectFunc func(ctx context.Context, directLink string) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error)
 
+type DirectMeshProbeFunc func(ctx context.Context, dial func(context.Context) (net.Conn, error)) error
+
 type AdaptiveTransportOptions struct {
 	MaxIdleConnsPerHost    int
 	IdleConnTimeout        time.Duration
@@ -38,6 +43,10 @@ type AdaptiveTransportOptions struct {
 	AllowDirectMeshUpgrade bool
 	DirectUpgradeTimeout   time.Duration
 	DirectUpgradeCooldown  time.Duration
+	DirectMaxCooldown      time.Duration
+	DirectFailureThreshold int
+	DirectProbe            DirectMeshProbeFunc
+	Now                    func() time.Time
 	MeshNode               func() *mesh.Node
 	DirectMeshConnect      DirectMeshConnectFunc
 	OnDirectUpgrade        func()
@@ -56,12 +65,17 @@ type AdaptiveTransport struct {
 	h1Tr     *http.Transport
 	h2Tr     *http.Transport
 
-	disableH2C      bool
-	allowDirect     bool
-	upgradeTimeout  time.Duration
-	upgradeCooldown time.Duration
-	directConnect   DirectMeshConnectFunc
-	onDirectUpgrade func()
+	disableH2C          bool
+	allowDirect         bool
+	upgradeTimeout      time.Duration
+	upgradeCooldown     time.Duration
+	maxCooldown         time.Duration
+	directFailThreshold int
+	directProbe         DirectMeshProbeFunc
+	nowFn               func() time.Time
+	meshNodeFn          func() *mesh.Node
+	directConnect       DirectMeshConnectFunc
+	onDirectUpgrade     func()
 
 	h2cState        atomic.Int32
 	directUpgraded  atomic.Bool
@@ -69,14 +83,17 @@ type AdaptiveTransport struct {
 	closedFlag      atomic.Bool
 	directState     atomic.Pointer[adaptiveDirectState]
 
-	mu            sync.Mutex
-	closed        bool
-	directDial    func(context.Context) (net.Conn, error)
-	directClose   func() error
-	directLink    string
-	probingLink   string
-	lastFailLink  string
-	lastFailUntil time.Time
+	mu                 sync.Mutex
+	closed             bool
+	directDial         func(context.Context) (net.Conn, error)
+	directClose        func() error
+	directLink         string
+	probingLink        string
+	lastFailLink       string
+	lastFailUntil      time.Time
+	directFailCount    int
+	directBackoffLevel int
+	directDemotedLinks map[string]bool
 }
 
 const (
@@ -102,17 +119,38 @@ func NewAdaptiveTransport(baseDial func(context.Context) (net.Conn, error), opts
 	if upgradeCooldown <= 0 {
 		upgradeCooldown = defaultDirectUpgradeCooldown
 	}
+	maxCooldown := opts.DirectMaxCooldown
+	if maxCooldown <= 0 {
+		maxCooldown = defaultDirectMaxCooldown
+	}
+	if maxCooldown < upgradeCooldown {
+		maxCooldown = upgradeCooldown
+	}
+	failThreshold := opts.DirectFailureThreshold
+	if failThreshold <= 0 {
+		failThreshold = defaultDirectFailThreshold
+	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &AdaptiveTransport{
-		ctx:             ctx,
-		cancel:          cancel,
-		baseDial:        baseDial,
-		disableH2C:      opts.DisableH2C,
-		allowDirect:     opts.AllowDirectMeshUpgrade,
-		upgradeTimeout:  upgradeTimeout,
-		upgradeCooldown: upgradeCooldown,
-		directConnect:   opts.DirectMeshConnect,
-		onDirectUpgrade: opts.OnDirectUpgrade,
+		ctx:                 ctx,
+		cancel:              cancel,
+		baseDial:            baseDial,
+		disableH2C:          opts.DisableH2C,
+		allowDirect:         opts.AllowDirectMeshUpgrade,
+		upgradeTimeout:      upgradeTimeout,
+		upgradeCooldown:     upgradeCooldown,
+		maxCooldown:         maxCooldown,
+		directFailThreshold: failThreshold,
+		directProbe:         opts.DirectProbe,
+		nowFn:               nowFn,
+		meshNodeFn:          opts.MeshNode,
+		directConnect:       opts.DirectMeshConnect,
+		onDirectUpgrade:     opts.OnDirectUpgrade,
+		directDemotedLinks:  make(map[string]bool),
 	}
 	if t.directConnect == nil {
 		meshNodeFn := opts.MeshNode
@@ -167,6 +205,151 @@ func (t *AdaptiveTransport) IsDirectUpgraded() bool {
 
 func (t *AdaptiveTransport) IsH2CEnabled() bool {
 	return t.h2cState.Load() == h2cStateEnabled
+}
+
+func (t *AdaptiveTransport) now() time.Time {
+	if t != nil && t.nowFn != nil {
+		return t.nowFn()
+	}
+	return time.Now()
+}
+
+func (t *AdaptiveTransport) nextCooldown(level int) time.Duration {
+	if level < 0 {
+		level = 0
+	}
+	if level > maxDirectBackoffShift {
+		return t.maxCooldown
+	}
+	d := t.upgradeCooldown
+	for i := 0; i < level; i++ {
+		if d >= t.maxCooldown/2 {
+			return t.maxCooldown
+		}
+		d *= 2
+	}
+	if d > t.maxCooldown {
+		return t.maxCooldown
+	}
+	return d
+}
+
+func isDirectTimeoutOrCancelErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func (t *AdaptiveTransport) meshPeerFromLink(directLink string) (mesh.PeerID, bool) {
+	if directLink == "" {
+		return mesh.PeerID{}, false
+	}
+	parsed, err := ParseMeshLinkFull(directLink)
+	if err != nil || parsed.Peer == nil || parsed.Peer.IsZero() {
+		return mesh.PeerID{}, false
+	}
+	return *parsed.Peer, true
+}
+
+// IsDirectDegraded reports whether the last demoted direct link is currently
+// inside its backoff cooldown window.
+func (t *AdaptiveTransport) IsDirectDegraded() bool {
+	now := t.now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lastFailLink != "" && now.Before(t.lastFailUntil)
+}
+
+// RecordDirectSuccess resets consecutive failure counters for the active direct link.
+func (t *AdaptiveTransport) RecordDirectSuccess() {
+	if st := t.directState.Load(); st != nil {
+		t.recordDirectSuccess(st.link)
+	}
+}
+
+func (t *AdaptiveTransport) recordDirectSuccess(link string) {
+	if link == "" {
+		return
+	}
+	t.mu.Lock()
+	if t.directLink == link && (t.directFailCount != 0 || t.directBackoffLevel != 0) {
+		t.directFailCount = 0
+		t.directBackoffLevel = 0
+	}
+	t.mu.Unlock()
+}
+
+// RecordDirectFailure records a timeout, cancellation, or severe low-throughput
+// error against the active direct mesh path. When consecutive failures reach
+// DirectFailureThreshold, the direct path is demoted with exponential backoff
+// cooldown and traffic immediately falls back to baseDial (tailscale/relay).
+func (t *AdaptiveTransport) RecordDirectFailure(err error) bool {
+	st := t.directState.Load()
+	if st == nil || st.link == "" {
+		return false
+	}
+	return t.recordDirectFailure(st.link, err)
+}
+
+func (t *AdaptiveTransport) recordDirectFailure(link string, err error) bool {
+	if link == "" {
+		return false
+	}
+	if t.meshNodeFn != nil {
+		if mn := t.meshNodeFn(); mn != nil {
+			if peer, ok := t.meshPeerFromLink(link); ok {
+				mn.ReportDirectPathFailure(peer, err)
+			}
+		}
+	}
+	reason := "degraded"
+	if err != nil {
+		reason = err.Error()
+	}
+	var closeFn func() error
+	var demoted bool
+	var cooldown time.Duration
+	var fails int
+
+	now := t.now()
+	t.mu.Lock()
+	if t.directDial != nil && t.directLink == link {
+		t.directFailCount++
+		fails = t.directFailCount
+		if t.directFailCount >= t.directFailThreshold {
+			cooldown = t.nextCooldown(t.directBackoffLevel)
+			if t.directBackoffLevel < maxDirectBackoffShift {
+				t.directBackoffLevel++
+			}
+			t.directFailCount = 0
+			closeFn = t.directClose
+			t.directDial = nil
+			t.directClose = nil
+			t.directLink = ""
+			t.directState.Store(nil)
+			t.directUpgraded.Store(false)
+			t.directRawHeader.Store(nil)
+			t.lastFailLink = link
+			t.lastFailUntil = now.Add(cooldown)
+			t.directDemotedLinks[link] = true
+			demoted = true
+		}
+	}
+	t.mu.Unlock()
+	if demoted {
+		t.h1Tr.CloseIdleConnections()
+		t.h2Tr.CloseIdleConnections()
+		log.Printf("[adaptive-transport] demoted direct mesh QUIC (reason=%s, fails=%d, cooldown=%s)", reason, fails, cooldown)
+		if closeFn != nil {
+			go func() { _ = closeFn() }()
+		}
+	}
+	return demoted
 }
 
 func isUpgradeHTTPRequest(req *http.Request) bool {
@@ -245,9 +428,25 @@ func (t *AdaptiveTransport) dial(ctx context.Context) (net.Conn, error) {
 }
 
 func (t *AdaptiveTransport) demoteDirect(failedLink string) {
-	t.mu.Lock()
+	t.demoteDirectWithCooldown(failedLink, "dial_or_transport_error")
+}
+
+func (t *AdaptiveTransport) demoteDirectWithCooldown(failedLink, reason string) {
 	var closeFn func() error
-	if t.directDial != nil && (failedLink == "" || t.directLink == failedLink) {
+	var cooldown time.Duration
+	var demoted bool
+	now := t.now()
+	t.mu.Lock()
+	target := failedLink
+	if target == "" {
+		target = t.directLink
+	}
+	if t.directDial != nil && (target == "" || t.directLink == target) {
+		cooldown = t.nextCooldown(t.directBackoffLevel)
+		if t.directBackoffLevel < maxDirectBackoffShift {
+			t.directBackoffLevel++
+		}
+		t.directFailCount = 0
 		closeFn = t.directClose
 		t.directDial = nil
 		t.directClose = nil
@@ -255,12 +454,17 @@ func (t *AdaptiveTransport) demoteDirect(failedLink string) {
 		t.directState.Store(nil)
 		t.directUpgraded.Store(false)
 		t.directRawHeader.Store(nil)
-		if failedLink != "" {
-			t.lastFailLink = failedLink
-			t.lastFailUntil = time.Now().Add(t.upgradeCooldown)
+		if target != "" {
+			t.lastFailLink = target
+			t.lastFailUntil = now.Add(cooldown)
+			t.directDemotedLinks[target] = true
 		}
+		demoted = true
 	}
 	t.mu.Unlock()
+	if demoted {
+		log.Printf("[adaptive-transport] demoted direct mesh QUIC (reason=%s, cooldown=%s)", reason, cooldown)
+	}
 	if closeFn != nil {
 		go func() { _ = closeFn() }()
 	}
@@ -279,7 +483,7 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 	if directLink == "" {
 		return
 	}
-	now := time.Now()
+	now := t.now()
 	t.mu.Lock()
 	if t.closed || t.probingLink == directLink {
 		t.mu.Unlock()
@@ -295,6 +499,7 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		t.mu.Unlock()
 		return
 	}
+	needsRecoveryProbe := t.directDemotedLinks[directLink]
 	t.probingLink = directLink
 	t.mu.Unlock()
 
@@ -302,14 +507,35 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		probeCtx, probeCancel := context.WithTimeout(t.ctx, t.upgradeTimeout)
 		defer probeCancel()
 		dialFn, closeFn, err := t.directConnect(probeCtx, directLink)
+		if err == nil && needsRecoveryProbe {
+			if t.directProbe != nil {
+				err = t.directProbe(probeCtx, dialFn)
+			} else if dialFn != nil {
+				conn, perr := dialFn(probeCtx)
+				if perr != nil {
+					err = perr
+				} else if conn != nil {
+					_ = conn.Close()
+				}
+			}
+			if err != nil && closeFn != nil {
+				_ = closeFn()
+				closeFn = nil
+			}
+		}
 		if err != nil {
 			t.mu.Lock()
 			if t.probingLink == directLink {
 				t.probingLink = ""
 			}
+			cd := t.nextCooldown(t.directBackoffLevel)
+			if t.directBackoffLevel < maxDirectBackoffShift {
+				t.directBackoffLevel++
+			}
 			t.lastFailLink = directLink
-			t.lastFailUntil = time.Now().Add(t.upgradeCooldown)
+			t.lastFailUntil = t.now().Add(cd)
 			t.mu.Unlock()
+			log.Printf("[adaptive-transport] direct mesh probe failed (cooldown=%s): %v", cd, err)
 			return
 		}
 		var oldClose func() error
@@ -334,7 +560,16 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		t.directRawHeader.Store(&hdr)
 		t.lastFailLink = ""
 		t.lastFailUntil = time.Time{}
+		t.directFailCount = 0
+		delete(t.directDemotedLinks, directLink)
 		t.mu.Unlock()
+		if needsRecoveryProbe && t.meshNodeFn != nil {
+			if mn := t.meshNodeFn(); mn != nil {
+				if peer, ok := t.meshPeerFromLink(directLink); ok {
+					mn.ClearDirectPathDegradation(peer)
+				}
+			}
+		}
 		if oldClose != nil {
 			_ = oldClose()
 		}
@@ -369,7 +604,12 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if isUpgradeHTTPRequest(req) {
 		return t.h1Tr.RoundTrip(req)
 	}
-	usedDirect := t.IsDirectUpgraded()
+	directSnap := t.directState.Load()
+	usedDirect := directSnap != nil && directSnap.dial != nil
+	usedLink := ""
+	if directSnap != nil {
+		usedLink = directSnap.link
+	}
 	// Mesh QUIC already provides native, zero-HoL-blocking stream multiplexing;
 	// layering HTTP/2 (MaxConnsPerHost: 1) over a single QUIC stream reintroduces
 	// head-of-line blocking and prevents per-request write deadlines from isolating
@@ -381,14 +621,20 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	resp, err := tr.RoundTrip(req)
 	if err == nil {
+		if usedDirect {
+			t.recordDirectSuccess(usedLink)
+		}
 		t.observeResponse(resp)
 		return resp, nil
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || req.Context().Err() != nil {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || req.Context().Err() != nil || isDirectTimeoutOrCancelErr(err) {
+		if usedDirect {
+			t.recordDirectFailure(usedLink, err)
+		}
 		return nil, err
 	}
 	if usedDirect {
-		t.demoteDirect("")
+		t.demoteDirectWithCooldown(usedLink, err.Error())
 		t.h1Tr.CloseIdleConnections()
 		t.h2Tr.CloseIdleConnections()
 		if isIdempotentRetryable(req) {
