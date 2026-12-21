@@ -1377,16 +1377,24 @@ export function createDesktopVideoWorkerHandler(
           vf.close();
           return;
         }
+        const now = nowFn();
+        const slot = findSubmittedFrameSlot(vf.timestamp);
+        let decodeMs = 0;
+        if (slot !== -1) {
+          subUsed[slot] = 0;
+          const elapsed = now - subT0[slot];
+          decodeMs = Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : 0;
+        }
         drawFrameToCanvas(vf, width, height);
         vf.close();
-        const decodedFps = recordRenderedFrame(nowFn(), 0);
+        const decodedFps = recordRenderedFrame(now, decodeMs);
         post({
           type: 'frame_rendered',
           sessionId,
           codec: v1StreamCodec,
           streamEpoch: 0,
           isIdle: false,
-          decodeMs: 0,
+          decodeMs,
           queueDepth: activeDecoder?.decodeQueueSize ?? 0,
           decodedFps,
           droppedFrames,
@@ -1515,6 +1523,13 @@ export function createDesktopVideoWorkerHandler(
     needKeyframe = false;
     if (isKey) resetPLIBackoff();
     v1TsCounter += Math.round(1_000_000 / Math.max(1, v1StreamFps));
+    const subSlot = recordSubmittedFrame(
+      v1TsCounter,
+      nowFn(),
+      false,
+      0,
+      v1StreamCodec
+    );
     try {
       dec.decode(
         new EncodedVideoChunk({
@@ -1524,6 +1539,7 @@ export function createDesktopVideoWorkerHandler(
         })
       );
     } catch (err) {
+      subUsed[subSlot] = 0;
       closeDecoder();
       v1CurCodec = '';
       post({

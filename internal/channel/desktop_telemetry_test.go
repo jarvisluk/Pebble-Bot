@@ -332,7 +332,7 @@ func TestDesktopTelemetryTraceAndSummary(t *testing.T) {
 			"desktop_session_close ",
 			"desktop_capture_first_frame ",
 			"desktop_qos_adapt ",
-			"desktop_encode_slow ",
+			"desktop_ws_write_slow ",
 			"desktop_input_rtt ",
 		} {
 			if strings.HasPrefix(e.Message, prefix) {
@@ -345,7 +345,7 @@ func TestDesktopTelemetryTraceAndSummary(t *testing.T) {
 		"desktop_session_close ",
 		"desktop_capture_first_frame ",
 		"desktop_qos_adapt ",
-		"desktop_encode_slow ",
+		"desktop_ws_write_slow ",
 		"desktop_input_rtt ",
 	} {
 		f, ok := seen[prefix]
@@ -359,8 +359,11 @@ func TestDesktopTelemetryTraceAndSummary(t *testing.T) {
 	if seen["desktop_session_open "]["capture"] != "SCK" || seen["desktop_session_open "]["hw"] != "true" {
 		t.Fatalf("unexpected open pipeline fields: %+v", seen["desktop_session_open "])
 	}
-	if seen["desktop_encode_slow "]["wsWriteMs"] != "130" {
-		t.Fatalf("expected wsWriteMs=130, got %+v", seen["desktop_encode_slow "])
+	if seen["desktop_ws_write_slow "]["wsWriteMs"] != "130" {
+		t.Fatalf("expected wsWriteMs=130, got %+v", seen["desktop_ws_write_slow "])
+	}
+	if _, hasEncodeMs := seen["desktop_ws_write_slow "]["encodeMs"]; hasEncodeMs {
+		t.Fatalf("unexpected encodeMs field on desktop_ws_write_slow: %+v", seen["desktop_ws_write_slow "])
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/v2/video/ws?net=cellular", nil)

@@ -6,7 +6,6 @@ import (
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
@@ -108,64 +107,6 @@ func TestSettingsPerfSWRAndInvalidation(t *testing.T) {
 	freshRec := doPerfReq(srv, http.MethodGet, "/api/settings?fresh=1", "tok", "")
 	if freshRec.Code != http.StatusOK {
 		t.Fatalf("fresh GET /api/settings = %d", freshRec.Code)
-	}
-}
-
-func TestLanPeersPerfSWRAndSingleflight(t *testing.T) {
-	srv, _, _ := newPerfR2TestServer(t, "tok")
-	var browseCalls atomic.Int32
-	started := make(chan struct{}, 1)
-	release := make(chan struct{})
-	srv.meshOnboard.browseFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
-		if browseCalls.Add(1) == 1 {
-			started <- struct{}{}
-			<-release
-		}
-		return []mesh.LANDiscoveredPeer{
-			{PeerID: "peer-1", MeshID: "mesh-1", Name: "PeerOne", PriorityTier: "primary", MeshPort: 4433, Addrs: []string{"192.168.1.10:4433"}},
-		}, nil
-	}
-
-	// 8 concurrent cold requests must coalesce via singleflight into 1 browse call.
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			rec := doPerfReq(srv, http.MethodGet, "/api/mesh/lan-peers", "tok", "")
-			if rec.Code != http.StatusOK {
-				t.Errorf("cold GET /api/mesh/lan-peers = %d", rec.Code)
-			}
-		}()
-	}
-	<-started
-	close(release)
-	wg.Wait()
-	if got := browseCalls.Load(); got != 1 {
-		t.Fatalf("concurrent cold browseCalls = %d, want 1", got)
-	}
-
-	// Warm request must hit cache without calling browseFn again.
-	start := time.Now()
-	warmRec := doPerfReq(srv, http.MethodGet, "/api/mesh/lan-peers", "tok", "")
-	warmDur := time.Since(start)
-	if warmRec.Code != http.StatusOK {
-		t.Fatalf("warm GET /api/mesh/lan-peers = %d", warmRec.Code)
-	}
-	if got := browseCalls.Load(); got != 1 {
-		t.Fatalf("warm browseCalls = %d, want 1", got)
-	}
-	if warmDur > 20*time.Millisecond {
-		t.Fatalf("warm GET /api/mesh/lan-peers took %v, expected < 20ms", warmDur)
-	}
-
-	// ?fresh=1 bypasses cache and invokes browseFn.
-	freshRec := doPerfReq(srv, http.MethodGet, "/api/mesh/lan-peers?fresh=1", "tok", "")
-	if freshRec.Code != http.StatusOK {
-		t.Fatalf("fresh GET /api/mesh/lan-peers = %d", freshRec.Code)
-	}
-	if got := browseCalls.Load(); got != 2 {
-		t.Fatalf("fresh browseCalls = %d, want 2", got)
 	}
 }
 
@@ -373,43 +314,6 @@ func BenchmarkSettingsGETSteadyState(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		rec := doPerfReq(srv, http.MethodGet, "/api/settings", "tok", "")
-		if rec.Code != http.StatusOK {
-			b.Fatalf("status=%d", rec.Code)
-		}
-	}
-}
-
-func BenchmarkLanPeersGETSteadyState(b *testing.B) {
-	srv, _, _ := newPerfR2TestServer(b, "tok")
-	srv.meshOnboard.browseFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
-		time.Sleep(50 * time.Millisecond) // archcheck:allow simulated mDNS/display probe latency in benchmark
-		return []mesh.LANDiscoveredPeer{
-			{PeerID: "peer-1", MeshID: "mesh-1", Name: "MacMini", PriorityTier: "primary", MeshPort: 4433, Addrs: []string{"192.168.1.10:4433"}},
-		}, nil
-	}
-	_ = doPerfReq(srv, http.MethodGet, "/api/mesh/lan-peers", "tok", "")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		rec := doPerfReq(srv, http.MethodGet, "/api/mesh/lan-peers", "tok", "")
-		if rec.Code != http.StatusOK {
-			b.Fatalf("status=%d", rec.Code)
-		}
-	}
-}
-
-func BenchmarkLanPeersGETFreshUncached(b *testing.B) {
-	srv, _, _ := newPerfR2TestServer(b, "tok")
-	srv.meshOnboard.browseFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
-		time.Sleep(50 * time.Millisecond) // archcheck:allow simulated mDNS/display probe latency in benchmark
-		return []mesh.LANDiscoveredPeer{
-			{PeerID: "peer-1", MeshID: "mesh-1", Name: "MacMini", PriorityTier: "primary", MeshPort: 4433, Addrs: []string{"192.168.1.10:4433"}},
-		}, nil
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		rec := doPerfReq(srv, http.MethodGet, "/api/mesh/lan-peers?fresh=1", "tok", "")
 		if rec.Code != http.StatusOK {
 			b.Fatalf("status=%d", rec.Code)
 		}

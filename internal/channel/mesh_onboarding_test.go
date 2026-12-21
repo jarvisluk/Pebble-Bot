@@ -230,26 +230,6 @@ func TestOnboardingTwoLayerStateAndNodeNameUpdate(t *testing.T) {
 		t.Fatalf("expected updated local setup & node name, got local=%v node=%+v", h.LocalSetupCompleted(), h.NodeSettings())
 	}
 }
-func TestLANPeersEndpointUsesBrowseAndGroups(t *testing.T) {
-	srv, _ := newMeshOnboardingTestServer(t, "tok")
-	srv.meshOnboard.browseFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
-		return []mesh.LANDiscoveredPeer{{PeerID: "peer-std", MeshID: "mesh-1", Name: "MacBook", PriorityTier: "standard", MeshPort: 4433, Addrs: []string{"192.168.1.11:4433"}}, {PeerID: "peer-pri", MeshID: "mesh-1", Name: "Mac mini", PriorityTier: "primary", MeshPort: 4433, Addrs: []string{"192.168.1.10:4433"}}}, nil
-	}
-	req := httptest.NewRequest(http.MethodGet, "/api/mesh/lan-peers", nil)
-	req.Host = "127.0.0.1:3789"
-	req.Header.Set("Authorization", "Bearer tok")
-	rec := httptest.NewRecorder()
-	srv.srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("lan-peers failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		Peers  []mesh.LANDiscoveredPeer `json:"peers"`
-		Groups []mesh.LANMeshGroup      `json:"groups"`
-	}
-	tbMustf(t, json.Unmarshal(rec.Body.Bytes(), &resp), "decode lan-peers: %v")
-	tbFailIf(t, len(resp.Peers) != 2 || len(resp.Groups) != 1 || resp.Groups[0].PrimaryPeer.PeerID != "peer-pri", "unexpected lan-peers result: %+v", resp)
-}
 func TestMeshJoinAcceptsAdminBearerTokenForLegacyMigration(t *testing.T) {
 	srv, _ := newMeshOnboardingTestServer(t, "secret-admin-tok")
 	joiner := tbVal(mesh.GenerateIdentity())(t, "gen joiner: %v")

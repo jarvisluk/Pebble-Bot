@@ -1099,8 +1099,8 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 		return rr
 	}
 	tbMustf(t, srv.localDesk().SetStreamInput(context.Background(), false), "SetStreamInput(false): %v")
-	if claimRec := doJSON(http.MethodPost, "/api/desktop/control/claim", `{"target":"local","clientId":"client-a","clientName":"MacBook"}`, ""); claimRec.Code != http.StatusOK {
-		t.Fatalf("claim client-a = %d: %s", claimRec.Code, claimRec.Body.String())
+	if _, err := srv.desktopCoord().ClaimControl("local", "client-a", "MacBook", false); err != nil {
+		t.Fatalf("ClaimControl client-a: %v", err)
 	}
 	aliasTarget := "host:" + srv.selfHostID()
 	stateRec := doJSON(http.MethodGet, "/api/desktop/state?target="+aliasTarget, "", "")

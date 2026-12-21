@@ -51,6 +51,7 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
   const [deskPerms, setDeskPerms] = useState<DesktopPermissionItem[]>([]);
   const [deskPermsLoading, setDeskPermsLoading] = useState(false);
   const [permBusyId, setPermBusyId] = useState('');
+  const [resettingMode, setResettingMode] = useState(false);
   const [attemptedPerms, setAttemptedPerms] = useState<Record<string, boolean>>({});
   const [permPollUntil, setPermPollUntil] = useState(0);
   const [deskPermErr, setDeskPermErr] = useState('');
@@ -227,6 +228,22 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
       if (e instanceof Error && e.message !== 'unauthorized') setDeskPermErr(e.message);
     } finally {
       setPermBusyId('');
+    }
+  };
+
+  const handleResetDesktopMode = async () => {
+    if (resettingMode) return;
+    if (!window.confirm(t('desktopModeResetConfirm'))) return;
+    setResettingMode(true);
+    try {
+      await api('/api/desktop/reset', { method: 'POST' });
+      onToast(t('desktopModeResetDone'));
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'unauthorized') {
+        onToast(e.message);
+      }
+    } finally {
+      setResettingMode(false);
     }
   };
 
@@ -509,6 +526,29 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
         <p className="set-card-desc">{t('deskWorkerDesc')}</p>
         {deskErr && <div className="msg-err">{deskErr}</div>}
       </section>
+
+      {settings?.canResetDesktopMode && (
+        <section className="set-card" id="sDeskResetBox">
+          <div className="set-card-rows">
+            <div className="set-row">
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('desktopModeResetTitle')}</div>
+                <div className="set-row-sub">{t('desktopModeResetDesc')}</div>
+              </div>
+              <div className="set-row-ctrl">
+                <button
+                  type="button"
+                  className="btn ghost sm danger"
+                  disabled={resettingMode}
+                  onClick={() => void handleResetDesktopMode()}
+                >
+                  {resettingMode ? t('desktopModeResetBusy') : t('desktopModeResetBtn')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 };

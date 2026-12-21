@@ -475,48 +475,6 @@ func (s *HTTPServer) handleDesktopViewerSet(w http.ResponseWriter, r *http.Reque
 	f := coord.SetViewerFocus(desktop.ViewerFocus{ClientID: body.ClientID, BotID: body.BotID, Mode: body.Mode, Target: body.Target, Targets: body.Targets, Name: body.Name})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "viewerFocus": f})
 }
-func (s *HTTPServer) handleDesktopControlClaim(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Target     string `json:"target"`
-		ClientID   string `json:"clientId"`
-		ClientName string `json:"clientName"`
-		Force      bool   `json:"force"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
-		return
-	}
-	rawTarget := s.resolveDesktopTarget(r, body.Target)
-	if s.isSelfControlTarget(r, rawTarget) {
-		writeSelfControlBlockedErr(w)
-		return
-	}
-	target, clientID := s.normalizeCoordTarget(rawTarget), desktopClientIDFromRequest(r, body.ClientID)
-	st, err := s.desktopCoord().ClaimControl(target, clientID, body.ClientName, body.Force)
-	if err != nil {
-		var held *desktop.ErrControlHeld
-		if errors.As(err, &held) {
-			writeControlHeldErr(w, err)
-			return
-		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "screen": st})
-}
-func (s *HTTPServer) handleDesktopControlRelease(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Target   string `json:"target"`
-		ClientID string `json:"clientId"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
-		return
-	}
-	target, clientID := s.normalizeCoordTarget(s.resolveDesktopTarget(r, body.Target)), desktopClientIDFromRequest(r, body.ClientID)
-	st := s.desktopCoord().ReleaseControl(target, clientID)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "screen": st})
-}
 func (s *HTTPServer) handleDesktopTargetSet(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})

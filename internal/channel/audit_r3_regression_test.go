@@ -279,13 +279,7 @@ func TestFleetOwnershipHeartbeatAndYieldRecovery(t *testing.T) {
 	for _, host := range statusResp.Hosts {
 		tbFailNowIf(t, host.HostID == "primary-mac" && host.Online, "expected unreachable peer primary-mac to report Online=false")
 	}
-	yReq := httptest.NewRequest(http.MethodPost, "/api/cluster/yield", nil)
-	yReq.Host = "127.0.0.1:3789"
-	yReq.Header.Set("Origin", "http://127.0.0.1:3789")
-	yReq.Header.Set("Authorization", "Bearer tok")
-	yRec := httptest.NewRecorder()
-	srv.srv.Handler.ServeHTTP(yRec, yReq)
-	tbFailIf(t, yRec.Code != http.StatusOK, "POST /api/cluster/yield = %d", yRec.Code)
+	srv.fleetRuntime().Yield(fleetYieldDuration, time.Now())
 	roleY, _, _, _ := srv.fleetRuntime().Snapshot()
 	tbFailIf(t, roleY != cluster.RoleHandingBack, "expected RoleHandingBack after yield, got %q", roleY)
 	srv.fleetRuntime().Yield(time.Second, time.Now().Add(-2*time.Second))

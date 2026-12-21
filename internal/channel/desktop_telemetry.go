@@ -249,7 +249,6 @@ func (s *HTTPServer) logDesktopWSWriteSlowTrace(traceID string, wsWriteMs int64,
 	msStr := strconv.FormatInt(wsWriteMs, 10)
 	fields := map[string]string{
 		"wsWriteMs":        msStr,
-		"encodeMs":         msStr,
 		"queueDepth":       strconv.Itoa(queueDepth),
 		"droppedFrames":    strconv.FormatUint(droppedFrames, 10),
 		"keyframeRequests": strconv.FormatUint(keyframeRequests, 10),
@@ -258,7 +257,7 @@ func (s *HTTPServer) logDesktopWSWriteSlowTrace(traceID string, wsWriteMs int64,
 		"codec":            codec,
 	}
 	putDesktopTraceID(fields, traceID)
-	s.logDiag("warn", "perf", fmt.Sprintf("desktop_encode_slow (%dms)", wsWriteMs), fields)
+	s.logDiag("warn", "perf", fmt.Sprintf("desktop_ws_write_slow (%dms)", wsWriteMs), fields)
 }
 
 func (s *HTTPServer) logDesktopInputRTT(target, kind string, rttMs int64, queueDepth int, err error) {

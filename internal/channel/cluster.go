@@ -1672,14 +1672,6 @@ func (s *HTTPServer) handleClusterHostsRemove(w http.ResponseWriter, r *http.Req
 	s.hub.BroadcastEvent("cluster_status", "", map[string]any{"removedHostId": targetID})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removedHostId": targetID})
 }
-func (s *HTTPServer) handleClusterYield(w http.ResponseWriter, _ *http.Request) {
-	rt := s.fleetRuntime()
-	rt.Yield(fleetYieldDuration, time.Now())
-	if s.hub != nil {
-		s.hub.BroadcastEvent("cluster_handback", "", map[string]any{"fromHostId": s.selfHostID(), "reason": "yield", "at": time.Now().UTC().Format(time.RFC3339)})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
 func (s *HTTPServer) handleSyncConflictsList(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil || s.hub.Store() == nil || s.hub.Config() == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})

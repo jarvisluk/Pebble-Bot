@@ -153,10 +153,7 @@ func TestClusterStatusMutationFreshnessAndClientIsolation(t *testing.T) {
 	}
 
 	// 5. Yield -> immediate roleState == handing_back.
-	recYield := doReq(http.MethodPost, "/api/cluster/yield", `{}`, nil, "")
-	if recYield.Code != http.StatusOK {
-		t.Fatalf("yield = %d: %s", recYield.Code, recYield.Body.String())
-	}
+	srv.fleetRuntime().Yield(fleetYieldDuration, time.Now())
 	stYield := getStatus(nil, "")
 	if stYield.RoleState != cluster.RoleHandingBack {
 		t.Fatalf("expected roleState=%q after yield, got %q", cluster.RoleHandingBack, stYield.RoleState)

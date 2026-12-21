@@ -38,27 +38,6 @@ func TestDesktopTargetsMachinesControlAndGridWS(t *testing.T) {
 	}
 	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &dirResp))
 	tbFailIf(t, dirResp.ClusterActiveHostID == "" || len(dirResp.Machines) < 2, "expected active host + peer host in machines[], got %+v", dirResp)
-	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
-		r.Host = "127.0.0.1:3789"
-		r.Header.Set("Origin", "http://127.0.0.1:3789")
-		r.Header.Set("Authorization", "Bearer tok")
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, r)
-		return rr
-	}
-	if r1 := doJSON(http.MethodPost, "/api/desktop/control/claim", `{"target":"local","clientId":"c1","clientName":"MacBook"}`); r1.Code != http.StatusOK {
-		t.Fatalf("claim c1 = %d: %s", r1.Code, r1.Body.String())
-	}
-	if r2 := doJSON(http.MethodPost, "/api/desktop/control/claim", `{"target":"local","clientId":"c2","clientName":"iPad"}`); r2.Code != http.StatusConflict || !strings.Contains(r2.Body.String(), `"control_held"`) {
-		t.Fatalf("expected 409 control_held for c2, got %d: %s", r2.Code, r2.Body.String())
-	}
-	if r3 := doJSON(http.MethodPost, "/api/desktop/control/claim", `{"target":"local","clientId":"c2","clientName":"iPad","force":true}`); r3.Code != http.StatusOK {
-		t.Fatalf("force claim c2 = %d: %s", r3.Code, r3.Body.String())
-	}
-	if r4 := doJSON(http.MethodPost, "/api/desktop/control/release", `{"target":"local","clientId":"c2"}`); r4.Code != http.StatusOK {
-		t.Fatalf("release c2 = %d: %s", r4.Code, r4.Body.String())
-	}
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/grid/ws"
