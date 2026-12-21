@@ -16,8 +16,11 @@
 "la.queued.many" = "+%d queued";
 "la.status.thinking" = "Thinking…";
 "la.status.running" = "Running";
+"la.status.queued" = "Queued";
 "la.status.runningTool" = "Running %@";
 "la.status.approval" = "Approval required";
+"la.status.question" = "Waiting for reply";
+"la.status.secret" = "Waiting for input";
 "la.status.takeover" = "Waiting for takeover";
 "la.status.takeoverDone" = "Takeover resolved";
 "la.status.resumed" = "Automation resumed";
@@ -32,3 +35,11 @@
 "la.status.subBotNamedTool" = "%@: Running %@";
 "la.status.subBotManyNamedTool" = "%d sub-bots · %@: %@";
 "la.status.subBotManyTool" = "%d sub-bots · Running %@";
+"la.subbot.workingOne" = "1 sub-bot working";
+"la.subbot.workingMany" = "%d sub-bots working";
+"la.subbot.shortOne" = "1 sub-bot";
+"la.subbot.shortMany" = "%d sub-bots";
+"la.subbot.approvalCount" = "%d approval";
+"la.subbot.mixedMeta" = "%d approval · %d working";
+"la.subbot.more" = "+%d more sub-bots";
+"la.subbot.waitingConfirm" = "Waiting for sub-bot confirmation";

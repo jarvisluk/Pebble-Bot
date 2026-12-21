@@ -31,33 +31,46 @@ type Status struct {
 	Mode        string `json:"mode"`
 	DeviceCount int    `json:"deviceCount"`
 }
+type LiveActivitySubBotItem struct {
+	TaskID     string `json:"taskId"`
+	Label      string `json:"label"`
+	Avatar     string `json:"avatar,omitempty"`
+	Color      string `json:"color,omitempty"`
+	Phase      string `json:"phase"`
+	StatusText string `json:"statusText"`
+}
 type LiveActivityBotItem struct {
-	BotID       string   `json:"botId"`
-	BotName     string   `json:"botName"`
-	BotAvatar   string   `json:"botAvatar,omitempty"`
-	BotColor    string   `json:"botColor,omitempty"`
-	Phase       string   `json:"phase"`
-	StatusText  string   `json:"statusText"`
-	StartedAt   float64  `json:"startedAt"`
-	Summary     string   `json:"summary,omitempty"`
-	RecentTools []string `json:"recentTools,omitempty"`
+	BotID              string   `json:"botId"`
+	BotName            string   `json:"botName"`
+	BotAvatar          string   `json:"botAvatar,omitempty"`
+	BotColor           string   `json:"botColor,omitempty"`
+	Phase              string   `json:"phase"`
+	StatusText         string   `json:"statusText"`
+	StartedAt          float64  `json:"startedAt"`
+	Summary            string   `json:"summary,omitempty"`
+	RecentTools        []string `json:"recentTools,omitempty"`
+	ActiveSubBotCount  int      `json:"activeSubBotCount,omitempty"`
+	BlockedSubBotCount int      `json:"blockedSubBotCount,omitempty"`
 }
 type LiveActivityContentState struct {
-	Phase           string                `json:"phase"`
-	StatusText      string                `json:"statusText"`
-	StepCount       int                   `json:"stepCount"`
-	StartedAt       float64               `json:"startedAt"`
-	Summary         string                `json:"summary,omitempty"`
-	TakeoverReason  string                `json:"takeoverReason,omitempty"`
-	ActiveTaskCount int                   `json:"activeTaskCount,omitempty"`
-	QueuedCount     int                   `json:"queuedCount,omitempty"`
-	RecentTools     []string              `json:"recentTools,omitempty"`
-	BotID           string                `json:"botId,omitempty"`
-	BotName         string                `json:"botName,omitempty"`
-	BotAvatar       string                `json:"botAvatar,omitempty"`
-	BotColor        string                `json:"botColor,omitempty"`
-	Bots            []LiveActivityBotItem `json:"bots,omitempty"`
-	TotalActiveBots int                   `json:"totalActiveBots,omitempty"`
+	Phase               string                   `json:"phase"`
+	StatusText          string                   `json:"statusText"`
+	StepCount           int                      `json:"stepCount"`
+	StartedAt           float64                  `json:"startedAt"`
+	Summary             string                   `json:"summary,omitempty"`
+	TakeoverReason      string                   `json:"takeoverReason,omitempty"`
+	ActiveTaskCount     int                      `json:"activeTaskCount,omitempty"`
+	QueuedCount         int                      `json:"queuedCount,omitempty"`
+	RecentTools         []string                 `json:"recentTools,omitempty"`
+	BotID               string                   `json:"botId,omitempty"`
+	BotName             string                   `json:"botName,omitempty"`
+	BotAvatar           string                   `json:"botAvatar,omitempty"`
+	BotColor            string                   `json:"botColor,omitempty"`
+	Bots                []LiveActivityBotItem    `json:"bots,omitempty"`
+	TotalActiveBots     int                      `json:"totalActiveBots,omitempty"`
+	SubBots             []LiveActivitySubBotItem `json:"subBots,omitempty"`
+	OverflowSubBotCount int                      `json:"overflowSubBotCount,omitempty"`
+	BlockedSubBotCount  int                      `json:"blockedSubBotCount,omitempty"`
 }
 type LiveActivityAttributes struct {
 	Kind      string `json:"kind"`

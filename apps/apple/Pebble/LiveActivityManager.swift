@@ -1,8 +1,14 @@
-import Foundation; import Observation
+import Foundation
+import Observation
+
 #if os(iOS)
-import ActivityKit; @MainActor @Observable
+import ActivityKit
+
+@MainActor @Observable
 final class LiveActivityManager {
-    static let shared = LiveActivityManager(); var activitiesEnabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+    static let shared = LiveActivityManager()
+    var activitiesEnabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+
     @ObservationIgnored private var botActivity: Activity<PebbleActivityAttributes>?
     @ObservationIgnored private var botActivityStateTask: Task<Void, Never>?
     @ObservationIgnored private var lastAppliedBotState: LiveActivitySessionSnapshot?
@@ -10,59 +16,772 @@ final class LiveActivityManager {
     @ObservationIgnored private var pendingBotSyncTask: Task<Void, Never>?
     @ObservationIgnored private var idleEndTask: Task<Void, Never>?
     @ObservationIgnored private var activityOpTask: Task<Void, Never>?
-    @ObservationIgnored private var isStartingBotActivity = false; @ObservationIgnored private var botStartedAt: [String: Double] = [:]; @ObservationIgnored private var botSteps: [String: Int] = [:]; @ObservationIgnored private var botBusy: [String: Bool] = [:]; @ObservationIgnored private var botCompacting: [String: Bool] = [:]; @ObservationIgnored private var botNames: [String: String] = [:]; @ObservationIgnored private var botAvatars: [String: String] = [:]; @ObservationIgnored private var botColors: [String: String] = [:]; @ObservationIgnored private var botTaskCounts: [String: Int] = [:]; @ObservationIgnored private var botActiveMainTools: [String: String] = [:]; @ObservationIgnored private var botActiveCloneTools: [String: String] = [:]; @ObservationIgnored private var botQueuedCounts: [String: Int] = [:]; @ObservationIgnored private var botLastStatus: [String: String] = [:]; @ObservationIgnored private var botRecentTools: [String: [String]] = [:]; @ObservationIgnored private var activeApprovalBots: Set<String> = []; @ObservationIgnored private var approvalSummaries: [String: String] = [:]; @ObservationIgnored private var desktopActivities: [String: Activity<PebbleActivityAttributes>] = [:]; @ObservationIgnored private var tokenTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var isStartingBotActivity = false
+
+    @ObservationIgnored private var botStartedAt: [String: Double] = [:]
+    @ObservationIgnored private var botSteps: [String: Int] = [:]
+    @ObservationIgnored private var botBusy: [String: Bool] = [:]
+    @ObservationIgnored private var botCompacting: [String: Bool] = [:]
+    @ObservationIgnored private var botNames: [String: String] = [:]
+    @ObservationIgnored private var botAvatars: [String: String] = [:]
+    @ObservationIgnored private var botColors: [String: String] = [:]
+    @ObservationIgnored private var botTaskCounts: [String: Int] = [:]
+    @ObservationIgnored private var botActiveTasks: [String: [BotTask]] = [:]
+    @ObservationIgnored private var botActiveMainTools: [String: String] = [:]
+    @ObservationIgnored private var botActiveCloneTools: [String: String] = [:]
+    @ObservationIgnored private var botTaskTools: [String: [String: String]] = [:]
+    @ObservationIgnored private var botQueuedCounts: [String: Int] = [:]
+    @ObservationIgnored private var botLastStatus: [String: String] = [:]
+    @ObservationIgnored private var botRecentTools: [String: [String]] = [:]
+    @ObservationIgnored private var activeApprovalBots: Set<String> = []
+    @ObservationIgnored private var mainApprovalBots: Set<String> = []
+    @ObservationIgnored private var approvalSummaries: [String: String] = [:]
+    @ObservationIgnored private var taskApprovalSummaries: [String: [String: String]] = [:]
+    @ObservationIgnored private var hasSyncedApprovals = false
+    @ObservationIgnored private var desktopActivities: [String: Activity<PebbleActivityAttributes>] = [:]
+    @ObservationIgnored private var tokenTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var startTokenTask: Task<Void, Never>?
     @ObservationIgnored private var activityUpdatesTask: Task<Void, Never>?
-    private static let maxRecentTools = 5; private init() { reconcileExistingActivities() }; private func enqueueActivityOp(_ work: @escaping @Sendable () async -> Void) { let prev = activityOpTask; activityOpTask = Task { await prev?.value; await work() } }; private func recordBotMetadata(_ bot: BotStatus, index: Int) { botBusy[bot.id] = bot.isBusy; botCompacting[bot.id] = bot.isCompacting; botNames[bot.id] = bot.displayName; if let avatar = bot.avatar, !avatar.isEmpty { botAvatars[bot.id] = avatar } else { botAvatars.removeValue(forKey: bot.id) }; botColors[bot.id] = botColorHex(bot.id, index, custom: bot.color); botQueuedCounts[bot.id] = max(0, bot.queued ?? 0) }; private func appendRecentTool(_ tool: String, to list: [String]) -> [String] { let trimmed = tool.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return list }; let compact = trimmed.count > 32 ? String(trimmed.prefix(31)) + "…" : trimmed; if list.last == compact { return list }; var next = list; next.append(compact); if next.count > Self.maxRecentTools { next = Array(next.suffix(Self.maxRecentTools)) }; return next }; private func seedRecentTools(from liveTurn: LiveTurn?) -> [String] { var list: [String] = []; if let steps = liveTurn?.sortedSteps { for step in steps { if let tool = step.tool, !tool.isEmpty { list = appendRecentTool(tool, to: list) } } }; if let last = liveTurn?.lastTool, !last.isEmpty { list = appendRecentTool(last, to: list) }; return list }
-    func startObservingTokens() { reconcileExistingActivities(); if startTokenTask == nil, #available(iOS 17.2, *) { startTokenTask = Task { for await tokenData in Activity<PebbleActivityAttributes>.pushToStartTokenUpdates { let hex = tokenData.map { String(format: "%02x", $0) }.joined(); PushManager.shared.setLiveActivityStartToken(hex) } } }; if activityUpdatesTask == nil { activityUpdatesTask = Task { [weak self] in for await act in Activity<PebbleActivityAttributes>.activityUpdates { self?.adoptActivity(act) } } } }; func reconcileExistingActivities() { for act in Activity<PebbleActivityAttributes>.activities { adoptActivity(act) } }; private func isReusable(_ act: Activity<PebbleActivityAttributes>) -> Bool { act.activityState == .active || act.activityState == .stale }
-    private func clearBotActivityReference(notifyServer: Bool) { botActivity = nil; lastAppliedBotState = nil; botActivityStateTask?.cancel(); botActivityStateTask = nil; idleEndTask?.cancel(); idleEndTask = nil; tokenTasks.removeValue(forKey: LiveActivityStatePlanner.unifiedActivityKey)?.cancel(); if notifyServer { Task { await PushManager.shared.reportActivityToken(activityKey: LiveActivityStatePlanner.unifiedActivityKey, token: "") } } }; private func currentLiveBotActivity() -> Activity<PebbleActivityAttributes>? { if let existing = botActivity { if isReusable(existing) { return existing }; clearBotActivityReference(notifyServer: true) }; reconcileExistingActivities(); if let existing = botActivity, isReusable(existing) { return existing }; return nil }
-    private func dismissLingeringEndedBotActivities(keeping keepId: String?) { for act in Activity<PebbleActivityAttributes>.activities where act.attributes.kind == "bot" { if let keepId, act.id == keepId { continue }; if act.activityState == .ended || !isReusable(act) { enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) } } } }; private func observeBotActivityState(_ act: Activity<PebbleActivityAttributes>) { botActivityStateTask?.cancel(); let trackedId = act.id; botActivityStateTask = Task { [weak self] in for await state in act.activityStateUpdates { guard let self else { return }; if state == .dismissed || state == .ended { if self.botActivity?.id == trackedId { self.clearBotActivityReference(notifyServer: true) }; return } } } }
-    private func adoptActivity(_ act: Activity<PebbleActivityAttributes>) {
-        if act.attributes.kind == "bot" { if !isReusable(act) { if act.activityState == .ended { enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) } }; return }; if let existing = botActivity, isReusable(existing) { if existing.id == act.id { return }; enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }; return }; botActivity = act; if let botId = act.content.state.botId ?? act.attributes.botId, !botId.isEmpty { if let name = act.content.state.botName ?? act.attributes.botName, !name.isEmpty, botNames[botId] == nil { botNames[botId] = name }; if let avatar = act.content.state.botAvatar ?? act.attributes.botAvatar, !avatar.isEmpty, botAvatars[botId] == nil { botAvatars[botId] = avatar }; if let color = act.content.state.botColor ?? act.attributes.botColor, !color.isEmpty, botColors[botId] == nil { botColors[botId] = color }; if botStartedAt[botId] == nil { botStartedAt[botId] = act.content.state.startedAt }; if botSteps[botId] == nil { botSteps[botId] = act.content.state.stepCount }; if botLastStatus[botId] == nil { botLastStatus[botId] = act.content.state.statusText } }; observeActivityToken(act, key: LiveActivityStatePlanner.unifiedActivityKey); observeBotActivityState(act); return }
-        guard isReusable(act) else { return }; if act.attributes.kind == "desktop" { let target = (act.attributes.target ?? "").isEmpty ? "local" : act.attributes.target!; if let existing = desktopActivities[target], existing.id != act.id { if isReusable(existing) { enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }; return } }; desktopActivities[target] = act; observeActivityToken(act, key: "desktop:\(target)") }
-    }
-    func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {
-        reconcileExistingActivities(); let validIds = Set(bots.map(\.id)); let busyBotIds = Set(bots.filter(\.isBusy).map(\.id)); let now = Date().timeIntervalSince1970; for (idx, b) in bots.enumerated() { recordBotMetadata(b, index: idx); if let serverTaskCount = b.activeTaskCount { botTaskCounts[b.id] = max(0, serverTaskCount); if serverTaskCount > 0 && botStartedAt[b.id] == nil { botStartedAt[b.id] = now } }; if b.isBusy { if botStartedAt[b.id] == nil { if let ms = b.liveTurn?.startedAt, ms > 0 { botStartedAt[b.id] = Double(ms) / 1000.0 } else { botStartedAt[b.id] = now } }; if botSteps[b.id] == nil { botSteps[b.id] = b.liveTurn?.toolCount ?? b.liveTurn?.steps?.count ?? 0 }; if let liveTool = b.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty, botActiveMainTools[b.id] == nil { botActiveMainTools[b.id] = liveTool }; if botRecentTools[b.id] == nil { let seeded = seedRecentTools(from: b.liveTurn); if !seeded.isEmpty { botRecentTools[b.id] = seeded } } } }; botBusy = botBusy.filter { validIds.contains($0.key) }; botCompacting = botCompacting.filter { validIds.contains($0.key) }; botNames = botNames.filter { validIds.contains($0.key) }; botAvatars = botAvatars.filter { validIds.contains($0.key) }; botColors = botColors.filter { validIds.contains($0.key) }; botTaskCounts = botTaskCounts.filter { validIds.contains($0.key) }; botActiveMainTools = botActiveMainTools.filter { validIds.contains($0.key) && busyBotIds.contains($0.key) }
-        botActiveCloneTools = botActiveCloneTools.filter { validIds.contains($0.key) }; botQueuedCounts = botQueuedCounts.filter { validIds.contains($0.key) }; activeApprovalBots = activeApprovalBots.filter { validIds.contains($0) }; approvalSummaries = approvalSummaries.filter { validIds.contains($0.key) }; let inactiveIds = Set(botStartedAt.keys).filter { botId in !validIds.contains(botId) || !isBotActive(botId) }; for botId in inactiveIds { clearPerBotRunState(botId) }; guard activitiesEnabled else { return }; if !collectActiveBotSnapshots().isEmpty { scheduleBotSync(immediate: true); return }; if deferIdleEnd { return }; if idleEndTask != nil && lastAppliedBotState?.phase == "completed" { return }; if let act = currentLiveBotActivity() { clearBotActivityReference(notifyServer: true); enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) } }
-    }
-    func endAll() { pendingBotSyncTask?.cancel(); pendingBotSyncTask = nil; idleEndTask?.cancel(); idleEndTask = nil; botActivityStateTask?.cancel(); botActivityStateTask = nil; for (_, task) in tokenTasks { task.cancel() }; tokenTasks.removeAll(); var toEnd: [String: Activity<PebbleActivityAttributes>] = [:]; if let act = botActivity { toEnd[act.id] = act }; for act in desktopActivities.values { toEnd[act.id] = act }; for act in Activity<PebbleActivityAttributes>.activities { toEnd[act.id] = act }; botActivity = nil; lastAppliedBotState = nil; lastFinishedBotSnapshot = nil; botStartedAt.removeAll(); botSteps.removeAll(); botBusy.removeAll(); botCompacting.removeAll(); botNames.removeAll(); botAvatars.removeAll(); botColors.removeAll(); botTaskCounts.removeAll(); botActiveMainTools.removeAll(); botActiveCloneTools.removeAll(); botQueuedCounts.removeAll(); botLastStatus.removeAll(); botRecentTools.removeAll(); activeApprovalBots.removeAll(); approvalSummaries.removeAll(); desktopActivities.removeAll(); for act in toEnd.values { enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) } }; Task { await PushManager.shared.reportActivityToken(activityKey: LiveActivityStatePlanner.unifiedActivityKey, token: "") } }
-    private func clearPerBotRunState(_ botId: String) { botStartedAt.removeValue(forKey: botId); botSteps.removeValue(forKey: botId); botActiveMainTools.removeValue(forKey: botId); botActiveCloneTools.removeValue(forKey: botId); botLastStatus.removeValue(forKey: botId); botRecentTools.removeValue(forKey: botId); botCompacting.removeValue(forKey: botId); activeApprovalBots.remove(botId); approvalSummaries.removeValue(forKey: botId) }; private func isBotActive(_ botId: String) -> Bool { LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: botBusy[botId] == true, activeCloneCount: botTaskCounts[botId] ?? 0) }
-    private func cloneStatusText(for botId: String, count: Int) -> String { if let tool = botActiveCloneTools[botId]?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty { return L.t("callingTool", ["tool": tool]) }; if count == 1 { return L.t("subBotsWorkingOne") }; return L.t("subBotsWorkingCount", ["n": max(count, 1)]) }; private func activeStatusText(for botId: String) -> String { if activeApprovalBots.contains(botId) { return L.t("approvalTitle") }; if botBusy[botId] == true { if botCompacting[botId] == true { return L.t("ctxCompactingStatus") }; if let tool = botActiveMainTools[botId]?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty { return L.t("callingTool", ["tool": tool]) }; if let last = botLastStatus[botId], !last.isEmpty { return last }; return L.t("thinking") }; let count = botTaskCounts[botId] ?? 0; if count > 0 { return cloneStatusText(for: botId, count: count) }; return L.t("thinking") }
-    private func buildBotSnapshot(for botId: String) -> LiveActivityBotSnapshot { let now = Date().timeIntervalSince1970; let inApproval = activeApprovalBots.contains(botId); let status = activeStatusText(for: botId); if !inApproval { botLastStatus[botId] = status }; return LiveActivityBotSnapshot(botId: botId, botName: botNames[botId] ?? botId, botAvatar: botAvatars[botId], botColor: botColors[botId] ?? botColorHex(botId), phase: inApproval ? "approval" : "running", statusText: status, startedAt: botStartedAt[botId] ?? now, stepCount: botSteps[botId] ?? 0, activeTaskCount: botTaskCounts[botId] ?? 0, queuedCount: botQueuedCounts[botId] ?? 0, summary: inApproval ? approvalSummaries[botId] : nil, recentTools: botRecentTools[botId] ?? []) }; private func collectActiveBotSnapshots() -> [LiveActivityBotSnapshot] { var ids = Set<String>(); for (id, busy) in botBusy where busy { ids.insert(id) }; for (id, count) in botTaskCounts where count > 0 { ids.insert(id) }; return ids.map { buildBotSnapshot(for: $0) } }
-    private func makeContentState(from snapshot: LiveActivitySessionSnapshot) -> PebbleActivityAttributes.ContentState { let botItems: [PebbleActivityAttributes.BotItem]? = snapshot.bots.isEmpty ? nil : snapshot.bots.map { b in PebbleActivityAttributes.BotItem(botId: b.botId, botName: b.botName, botAvatar: b.botAvatar, botColor: b.botColor, phase: b.phase, statusText: b.statusText, startedAt: b.startedAt, summary: b.summary, recentTools: b.recentTools.isEmpty ? nil : b.recentTools) }; return PebbleActivityAttributes.ContentState(phase: snapshot.phase, statusText: snapshot.statusText, stepCount: snapshot.stepCount, startedAt: snapshot.startedAt, summary: snapshot.summary, takeoverReason: nil, activeTaskCount: snapshot.activeTaskCount, queuedCount: snapshot.queuedCount, recentTools: snapshot.recentTools, botId: snapshot.botId, botName: snapshot.botName, botAvatar: snapshot.botAvatar, botColor: snapshot.botColor, bots: botItems, totalActiveBots: snapshot.totalActiveBots > 0 ? snapshot.totalActiveBots : nil) }
-    private func scheduleBotSync(immediate: Bool, finishedSummary: String? = nil) { guard activitiesEnabled else { return }; pendingBotSyncTask?.cancel(); pendingBotSyncTask = nil; if immediate { applyBotActivitySync(finishedSummary: finishedSummary); return }; pendingBotSyncTask = Task { [weak self] in try? await Task.sleep(nanoseconds: LiveActivityStatePlanner.updateCoalesceNanoseconds); guard !Task.isCancelled, let self else { return }; self.pendingBotSyncTask = nil; self.applyBotActivitySync(finishedSummary: finishedSummary) } }; private func requestActivity(attributes: PebbleActivityAttributes, state: PebbleActivityAttributes.ContentState) -> Activity<PebbleActivityAttributes>? { let content = ActivityContent(state: state, staleDate: nil); if let act = try? Activity.request(attributes: attributes, content: content, pushType: .token) { return act }; return try? Activity.request(attributes: attributes, content: content, pushType: nil) }
-    private func applyBotActivitySync(finishedSummary: String? = nil) {
-        guard activitiesEnabled else { return }; let now = Date().timeIntervalSince1970; let activeSnapshots = collectActiveBotSnapshots(); if let aggregated = LiveActivityStatePlanner.aggregateActive(activeSnapshots, now: now) { idleEndTask?.cancel(); idleEndTask = nil; let existing = currentLiveBotActivity(); let decision = LiveActivityStatePlanner.planActiveUpdate(hasReusableActivity: existing != nil, next: aggregated, lastApplied: lastAppliedBotState); switch decision { case .noop: return; case .reuseExisting: guard let act = existing else { return }; dismissLingeringEndedBotActivities(keeping: act.id); lastAppliedBotState = aggregated; let state = makeContentState(from: aggregated); enqueueActivityOp { await act.update(.init(state: state, staleDate: nil)) }; case .startNew: guard !isStartingBotActivity else { return }; isStartingBotActivity = true; defer { isStartingBotActivity = false }; dismissLingeringEndedBotActivities(keeping: nil); let attrs = PebbleActivityAttributes(kind: "bot", botId: aggregated.botId, botName: aggregated.botName, botAvatar: aggregated.botAvatar, botColor: aggregated.botColor, target: nil); let state = makeContentState(from: aggregated); if let act = requestActivity(attributes: attrs, state: state) { botActivity = act; lastAppliedBotState = aggregated; observeActivityToken(act, key: LiveActivityStatePlanner.unifiedActivityKey); observeBotActivityState(act) } }; return }
-        guard let act = currentLiveBotActivity() else { return }; if lastAppliedBotState?.phase == "completed" && idleEndTask != nil { return }; let finishedBot = lastFinishedBotSnapshot ?? LiveActivityBotSnapshot(botId: act.content.state.botId ?? act.attributes.botId ?? "bot", botName: act.content.state.botName ?? act.attributes.botName ?? "Pebble", botAvatar: act.content.state.botAvatar ?? act.attributes.botAvatar, botColor: act.content.state.botColor ?? act.attributes.botColor, phase: "completed", statusText: L.t("taskStatus_completed"), startedAt: act.content.state.startedAt, stepCount: act.content.state.stepCount, activeTaskCount: 0, queuedCount: 0, summary: nil, recentTools: []); let completed = LiveActivityStatePlanner.completedSnapshot(lastBot: finishedBot, completedStatusText: L.t("taskStatus_completed"), latestSummary: finishedSummary); lastAppliedBotState = completed; let finalState = makeContentState(from: completed); enqueueActivityOp { await act.update(.init(state: finalState, staleDate: nil)) }; scheduleIdleEnd(for: act, finalState: finalState)
-    }
-    private func scheduleIdleEnd(for act: Activity<PebbleActivityAttributes>, finalState: PebbleActivityAttributes.ContentState) { idleEndTask?.cancel(); let trackedId = act.id; let delayNs = UInt64(LiveActivityStatePlanner.idleDismissDelaySeconds * 1_000_000_000); idleEndTask = Task { [weak self] in try? await Task.sleep(nanoseconds: delayNs); guard !Task.isCancelled, let self else { return }; self.idleEndTask = nil; guard self.collectActiveBotSnapshots().isEmpty else { return }; guard self.botActivity?.id == trackedId else { return }; self.clearBotActivityReference(notifyServer: true); self.enqueueActivityOp { await act.end(.init(state: finalState, staleDate: nil), dismissalPolicy: .immediate) } } }
-    func handleBotStatus(_ bot: BotStatus, bots: [BotStatus] = [], latestSummary: String? = nil) {
-        let wasBusy = botBusy[bot.id] == true; let idx = bots.firstIndex(where: { $0.id == bot.id }) ?? -1; recordBotMetadata(bot, index: idx); if !bot.isBusy { botActiveMainTools.removeValue(forKey: bot.id) }; guard activitiesEnabled else { return }; let activeClones = botTaskCounts[bot.id] ?? 0; if bot.isBusy { if !wasBusy { let now = Date().timeIntervalSince1970; let startedAt: Double = { if let ms = bot.liveTurn?.startedAt, ms > 0 { return Double(ms) / 1000.0 }; return now }(); if botStartedAt[bot.id] == nil { botStartedAt[bot.id] = startedAt }; if botSteps[bot.id] == nil { botSteps[bot.id] = bot.liveTurn?.toolCount ?? bot.liveTurn?.steps?.count ?? 0 }; let seededTools = seedRecentTools(from: bot.liveTurn); if !seededTools.isEmpty { botRecentTools[bot.id] = seededTools } else { botRecentTools.removeValue(forKey: bot.id) }; botLastStatus.removeValue(forKey: bot.id) }; if let liveTool = bot.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty, botActiveMainTools[bot.id] == nil { botActiveMainTools[bot.id] = liveTool }; scheduleBotSync(immediate: !wasBusy) } else if LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: activeClones) { scheduleBotSync(immediate: wasBusy) } else { if wasBusy || botStartedAt[bot.id] != nil { lastFinishedBotSnapshot = buildBotSnapshot(for: bot.id) }; clearPerBotRunState(bot.id); scheduleBotSync(immediate: true, finishedSummary: latestSummary) }
-    }
-    func handleToolUse(botId: String, tool: String) {
-        let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanTool.isEmpty { botActiveMainTools[botId] = cleanTool; botRecentTools[botId] = appendRecentTool(cleanTool, to: botRecentTools[botId] ?? []) }; guard activitiesEnabled, isBotActive(botId) else { return }; botSteps[botId] = (botSteps[botId] ?? 0) + 1; let status = cleanTool.isEmpty
-            ? L.t("thinking")
-            : L.t("callingTool", ["tool": cleanTool])
-        botLastStatus[botId] = status; scheduleBotSync(immediate: false)
-    }
-    func handleTaskToolUse(botId: String, taskId: String, tool: String) { guard !botId.isEmpty else { return }; let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanTool.isEmpty { botActiveCloneTools[botId] = cleanTool; botRecentTools[botId] = appendRecentTool(cleanTool, to: botRecentTools[botId] ?? []) }; let activeClones = botTaskCounts[botId] ?? 0; guard activitiesEnabled, activeClones > 0 else { return }; guard botBusy[botId] != true, !activeApprovalBots.contains(botId) else { return }; botSteps[botId] = (botSteps[botId] ?? 0) + 1; scheduleBotSync(immediate: false) }
-    func handleTasks(botId: String, tasks: [BotTask], botName: String? = nil, finishedSummary: String? = nil) { if let botName, !botName.isEmpty { botNames[botId] = botName }; let prevCount = botTaskCounts[botId] ?? 0; let count = LiveActivityCloneTracker.activeCloneCount(in: tasks); botTaskCounts[botId] = count; if count == 0 { botActiveCloneTools.removeValue(forKey: botId) }; guard activitiesEnabled else { return }; let mainBusy = botBusy[botId] == true; if count > 0 { if botStartedAt[botId] == nil { botStartedAt[botId] = Date().timeIntervalSince1970 }; scheduleBotSync(immediate: prevCount == 0) } else if !LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: mainBusy, activeCloneCount: 0) { if prevCount > 0 || botStartedAt[botId] != nil { lastFinishedBotSnapshot = buildBotSnapshot(for: botId) }; clearPerBotRunState(botId); if prevCount > 0 { scheduleBotSync(immediate: true, finishedSummary: finishedSummary) } } else if prevCount > 0 { scheduleBotSync(immediate: false) } }
-    func handleTakeovers(_ items: [TakeoverRequest]) {
-        guard activitiesEnabled else { return }; var activeTargets = Set<String>()
-        for item in items {
-            let target = (item.target ?? "").isEmpty ? "local" : item.target!; activeTargets.insert(target); let reason = (item.reason ?? "").isEmpty
-                ? "Waiting for takeover"
-                : item.reason!
-            let takeoverBotId = item.botId?.trimmingCharacters(in: .whitespacesAndNewlines); let resolvedBotId = (takeoverBotId?.isEmpty == false) ? takeoverBotId : nil; let state = PebbleActivityAttributes.ContentState(phase: "takeover", statusText: "Waiting for takeover", stepCount: 0, startedAt: Date().timeIntervalSince1970, summary: nil, takeoverReason: reason, botId: resolvedBotId); if let existing = desktopActivities[target], isReusable(existing) { enqueueActivityOp { await existing.update(.init(state: state, staleDate: nil)) } } else { desktopActivities.removeValue(forKey: target); let attrs = PebbleActivityAttributes(kind: "desktop", botId: resolvedBotId, botName: item.botName, botAvatar: nil, botColor: pebbleColor, target: target); if let act = requestActivity(attributes: attrs, state: state) { desktopActivities[target] = act; observeActivityToken(act, key: "desktop:\(target)") } }
+
+    private static let maxRecentTools = 5
+
+    private init() { reconcileExistingActivities() }
+
+    private func enqueueActivityOp(_ work: @escaping @Sendable () async -> Void) {
+        let prev = activityOpTask
+        activityOpTask = Task {
+            await prev?.value
+            await work()
         }
-        for (target, act) in desktopActivities where !activeTargets.contains(target) { desktopActivities.removeValue(forKey: target); tokenTasks.removeValue(forKey: "desktop:\(target)")?.cancel(); let doneState = PebbleActivityAttributes.ContentState(phase: "completed", statusText: "Takeover resolved", stepCount: 0, startedAt: Date().timeIntervalSince1970, summary: "Automation resumed", takeoverReason: nil); enqueueActivityOp { await act.end(.init(state: doneState, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(60))) }; Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(target)", token: "") } }
     }
-    func handleApprovals(_ items: [PendingApproval], bots: [BotStatus] = []) { guard activitiesEnabled else { return }; for (idx, b) in bots.enumerated() { recordBotMetadata(b, index: idx) }; var latestByBot: [String: PendingApproval] = [:]; for item in items where !item.botId.isEmpty { latestByBot[item.botId] = item }; var changed = false; for (botId, item) in latestByBot { if let name = item.botName, !name.isEmpty { botNames[botId] = name }; let label = item.toolName.isEmpty ? (item.title ?? "") : item.toolName; let sum = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let body: String? = { if !label.isEmpty && !sum.isEmpty { return "\(label): \(sum)" }; if !label.isEmpty { return label }; return sum.isEmpty ? nil : sum }(); if !activeApprovalBots.contains(botId) || approvalSummaries[botId] != body { changed = true }; activeApprovalBots.insert(botId); if let body { approvalSummaries[botId] = body } else { approvalSummaries.removeValue(forKey: botId) } }; for botId in activeApprovalBots where latestByBot[botId] == nil { activeApprovalBots.remove(botId); approvalSummaries.removeValue(forKey: botId); changed = true }; if changed && !collectActiveBotSnapshots().isEmpty { scheduleBotSync(immediate: true) } }
-    private func observeActivityToken(_ activity: Activity<PebbleActivityAttributes>, key: String) { tokenTasks[key]?.cancel(); tokenTasks[key] = Task { for await data in activity.pushTokenUpdates { let hex = data.map { String(format: "%02x", $0) }.joined(); await PushManager.shared.reportActivityToken(activityKey: key, token: hex) } } }
+
+    private func recordBotMetadata(_ bot: BotStatus, index: Int) {
+        botBusy[bot.id] = bot.isBusy
+        botCompacting[bot.id] = bot.isCompacting
+        botNames[bot.id] = bot.displayName
+        if let avatar = bot.avatar, !avatar.isEmpty {
+            botAvatars[bot.id] = avatar
+        } else {
+            botAvatars.removeValue(forKey: bot.id)
+        }
+        botColors[bot.id] = botColorHex(bot.id, index, custom: bot.color)
+        botQueuedCounts[bot.id] = max(0, bot.queued ?? 0)
+    }
+
+    private func appendRecentTool(_ tool: String, to list: [String]) -> [String] {
+        let trimmed = tool.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return list }
+        let compact = trimmed.count > 32 ? String(trimmed.prefix(31)) + "…" : trimmed
+        if list.last == compact { return list }
+        var next = list
+        next.append(compact)
+        if next.count > Self.maxRecentTools {
+            next = Array(next.suffix(Self.maxRecentTools))
+        }
+        return next
+    }
+
+    private func seedRecentTools(from liveTurn: LiveTurn?) -> [String] {
+        var list: [String] = []
+        if let steps = liveTurn?.sortedSteps {
+            for step in steps {
+                if let tool = step.tool, !tool.isEmpty {
+                    list = appendRecentTool(tool, to: list)
+                }
+            }
+        }
+        if let last = liveTurn?.lastTool, !last.isEmpty {
+            list = appendRecentTool(last, to: list)
+        }
+        return list
+    }
+
+    func startObservingTokens() {
+        reconcileExistingActivities()
+        if startTokenTask == nil, #available(iOS 17.2, *) {
+            startTokenTask = Task {
+                for await tokenData in Activity<PebbleActivityAttributes>.pushToStartTokenUpdates {
+                    let hex = tokenData.map { String(format: "%02x", $0) }.joined()
+                    PushManager.shared.setLiveActivityStartToken(hex)
+                }
+            }
+        }
+        if activityUpdatesTask == nil {
+            activityUpdatesTask = Task { [weak self] in
+                for await act in Activity<PebbleActivityAttributes>.activityUpdates {
+                    self?.adoptActivity(act)
+                }
+            }
+        }
+    }
+
+    func reconcileExistingActivities() {
+        for act in Activity<PebbleActivityAttributes>.activities {
+            adoptActivity(act)
+        }
+    }
+
+    private func isReusable(_ act: Activity<PebbleActivityAttributes>) -> Bool {
+        act.activityState == .active || act.activityState == .stale
+    }
+
+    private func clearBotActivityReference(notifyServer: Bool) {
+        botActivity = nil
+        lastAppliedBotState = nil
+        botActivityStateTask?.cancel()
+        botActivityStateTask = nil
+        idleEndTask?.cancel()
+        idleEndTask = nil
+        tokenTasks.removeValue(forKey: LiveActivityStatePlanner.unifiedActivityKey)?.cancel()
+        if notifyServer {
+            Task { await PushManager.shared.reportActivityToken(activityKey: LiveActivityStatePlanner.unifiedActivityKey, token: "") }
+        }
+    }
+
+    private func currentLiveBotActivity() -> Activity<PebbleActivityAttributes>? {
+        if let existing = botActivity {
+            if isReusable(existing) { return existing }
+            clearBotActivityReference(notifyServer: true)
+        }
+        reconcileExistingActivities()
+        if let existing = botActivity, isReusable(existing) { return existing }
+        return nil
+    }
+
+    private func dismissLingeringEndedBotActivities(keeping keepId: String?) {
+        for act in Activity<PebbleActivityAttributes>.activities where act.attributes.kind == "bot" {
+            if let keepId, act.id == keepId { continue }
+            if act.activityState == .ended || !isReusable(act) {
+                enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+            }
+        }
+    }
+
+    private func observeBotActivityState(_ act: Activity<PebbleActivityAttributes>) {
+        botActivityStateTask?.cancel()
+        let trackedId = act.id
+        botActivityStateTask = Task { [weak self] in
+            for await state in act.activityStateUpdates {
+                guard let self else { return }
+                if state == .dismissed || state == .ended {
+                    if self.botActivity?.id == trackedId {
+                        self.clearBotActivityReference(notifyServer: true)
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private func adoptActivity(_ act: Activity<PebbleActivityAttributes>) {
+        if act.attributes.kind == "bot" {
+            if !isReusable(act) {
+                if act.activityState == .ended {
+                    enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+                }
+                return
+            }
+            if let existing = botActivity, isReusable(existing) {
+                if existing.id == act.id { return }
+                enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+                return
+            }
+            botActivity = act
+            if let botId = act.content.state.botId ?? act.attributes.botId, !botId.isEmpty {
+                if let name = act.content.state.botName ?? act.attributes.botName, !name.isEmpty, botNames[botId] == nil {
+                    botNames[botId] = name
+                }
+                if let avatar = act.content.state.botAvatar ?? act.attributes.botAvatar, !avatar.isEmpty, botAvatars[botId] == nil {
+                    botAvatars[botId] = avatar
+                }
+                if let color = act.content.state.botColor ?? act.attributes.botColor, !color.isEmpty, botColors[botId] == nil {
+                    botColors[botId] = color
+                }
+                if botStartedAt[botId] == nil { botStartedAt[botId] = act.content.state.startedAt }
+                if botSteps[botId] == nil { botSteps[botId] = act.content.state.stepCount }
+                if botLastStatus[botId] == nil { botLastStatus[botId] = act.content.state.statusText }
+            }
+            observeActivityToken(act, key: LiveActivityStatePlanner.unifiedActivityKey)
+            observeBotActivityState(act)
+            return
+        }
+        guard isReusable(act) else { return }
+        if act.attributes.kind == "desktop" {
+            let target = (act.attributes.target ?? "").isEmpty ? "local" : act.attributes.target!
+            if let existing = desktopActivities[target], existing.id != act.id {
+                if isReusable(existing) {
+                    enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+                    return
+                }
+            }
+            desktopActivities[target] = act
+            observeActivityToken(act, key: "desktop:\(target)")
+        }
+    }
+
+    func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {
+        reconcileExistingActivities()
+        let validIds = Set(bots.map(\.id))
+        let busyBotIds = Set(bots.filter(\.isBusy).map(\.id))
+        let now = Date().timeIntervalSince1970
+        for (idx, b) in bots.enumerated() {
+            recordBotMetadata(b, index: idx)
+            if let serverTaskCount = b.activeTaskCount {
+                let knownActiveCount = LiveActivityCloneTracker.activeCloneCount(in: botActiveTasks[b.id] ?? [])
+                botTaskCounts[b.id] = max(knownActiveCount, max(0, serverTaskCount))
+                if serverTaskCount > 0 && botStartedAt[b.id] == nil {
+                    botStartedAt[b.id] = now
+                }
+            }
+            if b.isBusy {
+                if botStartedAt[b.id] == nil {
+                    if let ms = b.liveTurn?.startedAt, ms > 0 {
+                        botStartedAt[b.id] = Double(ms) / 1000.0
+                    } else {
+                        botStartedAt[b.id] = now
+                    }
+                }
+                if botSteps[b.id] == nil {
+                    botSteps[b.id] = b.liveTurn?.toolCount ?? b.liveTurn?.steps?.count ?? 0
+                }
+                if let liveTool = b.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty, botActiveMainTools[b.id] == nil {
+                    botActiveMainTools[b.id] = liveTool
+                }
+                if botRecentTools[b.id] == nil {
+                    let seeded = seedRecentTools(from: b.liveTurn)
+                    if !seeded.isEmpty { botRecentTools[b.id] = seeded }
+                }
+            }
+        }
+        botBusy = botBusy.filter { validIds.contains($0.key) }
+        botCompacting = botCompacting.filter { validIds.contains($0.key) }
+        botNames = botNames.filter { validIds.contains($0.key) }
+        botAvatars = botAvatars.filter { validIds.contains($0.key) }
+        botColors = botColors.filter { validIds.contains($0.key) }
+        botTaskCounts = botTaskCounts.filter { validIds.contains($0.key) }
+        botActiveTasks = botActiveTasks.filter { validIds.contains($0.key) }
+        botActiveMainTools = botActiveMainTools.filter { validIds.contains($0.key) && busyBotIds.contains($0.key) }
+        botActiveCloneTools = botActiveCloneTools.filter { validIds.contains($0.key) }
+        botTaskTools = botTaskTools.filter { validIds.contains($0.key) }
+        botQueuedCounts = botQueuedCounts.filter { validIds.contains($0.key) }
+        activeApprovalBots = activeApprovalBots.filter { validIds.contains($0) }
+        mainApprovalBots = mainApprovalBots.filter { validIds.contains($0) }
+        approvalSummaries = approvalSummaries.filter { validIds.contains($0.key) }
+        taskApprovalSummaries = taskApprovalSummaries.filter { validIds.contains($0.key) }
+
+        let inactiveIds = Set(botStartedAt.keys).filter { botId in !validIds.contains(botId) || !isBotActive(botId) }
+        for botId in inactiveIds { clearPerBotRunState(botId) }
+
+        guard activitiesEnabled else { return }
+        if !collectActiveBotSnapshots().isEmpty {
+            scheduleBotSync(immediate: true)
+            return
+        }
+        if deferIdleEnd { return }
+        if idleEndTask != nil && lastAppliedBotState?.phase == "completed" { return }
+        if let act = currentLiveBotActivity() {
+            clearBotActivityReference(notifyServer: true)
+            enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    func endAll() {
+        pendingBotSyncTask?.cancel()
+        pendingBotSyncTask = nil
+        idleEndTask?.cancel()
+        idleEndTask = nil
+        botActivityStateTask?.cancel()
+        botActivityStateTask = nil
+        for (_, task) in tokenTasks { task.cancel() }
+        tokenTasks.removeAll()
+        var toEnd: [String: Activity<PebbleActivityAttributes>] = [:]
+        if let act = botActivity { toEnd[act.id] = act }
+        for act in desktopActivities.values { toEnd[act.id] = act }
+        for act in Activity<PebbleActivityAttributes>.activities { toEnd[act.id] = act }
+        botActivity = nil
+        lastAppliedBotState = nil
+        lastFinishedBotSnapshot = nil
+        botStartedAt.removeAll()
+        botSteps.removeAll()
+        botBusy.removeAll()
+        botCompacting.removeAll()
+        botNames.removeAll()
+        botAvatars.removeAll()
+        botColors.removeAll()
+        botTaskCounts.removeAll()
+        botActiveTasks.removeAll()
+        botActiveMainTools.removeAll()
+        botActiveCloneTools.removeAll()
+        botTaskTools.removeAll()
+        botQueuedCounts.removeAll()
+        botLastStatus.removeAll()
+        botRecentTools.removeAll()
+        activeApprovalBots.removeAll()
+        mainApprovalBots.removeAll()
+        approvalSummaries.removeAll()
+        taskApprovalSummaries.removeAll()
+        hasSyncedApprovals = false
+        desktopActivities.removeAll()
+        for act in toEnd.values {
+            enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+        }
+        Task { await PushManager.shared.reportActivityToken(activityKey: LiveActivityStatePlanner.unifiedActivityKey, token: "") }
+    }
+
+    private func clearPerBotRunState(_ botId: String) {
+        botStartedAt.removeValue(forKey: botId)
+        botSteps.removeValue(forKey: botId)
+        botActiveTasks.removeValue(forKey: botId)
+        botActiveMainTools.removeValue(forKey: botId)
+        botActiveCloneTools.removeValue(forKey: botId)
+        botTaskTools.removeValue(forKey: botId)
+        botLastStatus.removeValue(forKey: botId)
+        botRecentTools.removeValue(forKey: botId)
+        botCompacting.removeValue(forKey: botId)
+        activeApprovalBots.remove(botId)
+        mainApprovalBots.remove(botId)
+        approvalSummaries.removeValue(forKey: botId)
+        taskApprovalSummaries.removeValue(forKey: botId)
+    }
+
+    private func isBotActive(_ botId: String) -> Bool {
+        LiveActivityCloneTracker.shouldKeepBotActivityAlive(
+            mainBusy: botBusy[botId] == true,
+            activeCloneCount: botTaskCounts[botId] ?? 0
+        ) || activeApprovalBots.contains(botId)
+    }
+
+    private func cloneStatusText(for botId: String, count: Int) -> String {
+        if let tool = botActiveCloneTools[botId]?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty {
+            return L.t("callingTool", ["tool": tool])
+        }
+        if count == 1 { return L.t("subBotsWorkingOne") }
+        return L.t("subBotsWorkingCount", ["n": max(count, 1)])
+    }
+
+    private func activeStatusText(for botId: String, hasBlockedSubBot: Bool) -> String {
+        if mainApprovalBots.contains(botId) { return L.t("approvalTitle") }
+        if botBusy[botId] == true {
+            if botCompacting[botId] == true { return L.t("ctxCompactingStatus") }
+            if let tool = botActiveMainTools[botId]?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty {
+                return L.t("callingTool", ["tool": tool])
+            }
+            if let last = botLastStatus[botId], !last.isEmpty { return last }
+            return L.t("thinking")
+        }
+        if hasBlockedSubBot { return "Waiting for sub-bot confirmation" }
+        let count = botTaskCounts[botId] ?? 0
+        if count > 0 { return cloneStatusText(for: botId, count: count) }
+        if activeApprovalBots.contains(botId) { return L.t("approvalTitle") }
+        return L.t("thinking")
+    }
+
+    private func buildBotSnapshot(for botId: String) -> LiveActivityBotSnapshot {
+        let now = Date().timeIntervalSince1970
+        let parentHex = botColors[botId] ?? botColorHex(botId)
+        let subSnap = LiveActivityCloneTracker.buildSubBotSnapshots(
+            tasks: botActiveTasks[botId] ?? [],
+            liveToolsByTaskId: botTaskTools[botId] ?? [:],
+            taskApprovalSummaries: taskApprovalSummaries[botId] ?? [:],
+            authoritativeApprovals: hasSyncedApprovals,
+            parentBotColor: parentHex
+        )
+        let hasMainApproval = mainApprovalBots.contains(botId)
+        let hasAnyApproval = activeApprovalBots.contains(botId) || subSnap.blockedCount > 0
+        let status = activeStatusText(for: botId, hasBlockedSubBot: subSnap.blockedCount > 0)
+        if !hasAnyApproval { botLastStatus[botId] = status }
+        let resolvedActiveTasks = max(botTaskCounts[botId] ?? 0, subSnap.totalActive)
+        return LiveActivityBotSnapshot(
+            botId: botId,
+            botName: botNames[botId] ?? botId,
+            botAvatar: botAvatars[botId],
+            botColor: parentHex,
+            phase: hasAnyApproval ? "approval" : "running",
+            statusText: status,
+            startedAt: botStartedAt[botId] ?? now,
+            stepCount: botSteps[botId] ?? 0,
+            activeTaskCount: resolvedActiveTasks,
+            queuedCount: botQueuedCounts[botId] ?? 0,
+            summary: hasMainApproval ? approvalSummaries[botId] : (subSnap.displayed.isEmpty && hasAnyApproval ? approvalSummaries[botId] : nil),
+            recentTools: botRecentTools[botId] ?? [],
+            subBots: subSnap.displayed,
+            blockedSubBotCount: subSnap.blockedCount
+        )
+    }
+
+    private func collectActiveBotSnapshots() -> [LiveActivityBotSnapshot] {
+        var ids = Set<String>()
+        for (id, busy) in botBusy where busy { ids.insert(id) }
+        for (id, count) in botTaskCounts where count > 0 { ids.insert(id) }
+        for id in activeApprovalBots { ids.insert(id) }
+        return ids.map { buildBotSnapshot(for: $0) }
+    }
+
+    private func makeContentState(from snapshot: LiveActivitySessionSnapshot) -> PebbleActivityAttributes.ContentState {
+        let botItems: [PebbleActivityAttributes.BotItem]? = snapshot.bots.isEmpty ? nil : snapshot.bots.map { b in
+            PebbleActivityAttributes.BotItem(
+                botId: b.botId,
+                botName: b.botName,
+                botAvatar: b.botAvatar,
+                botColor: b.botColor,
+                phase: b.phase,
+                statusText: b.statusText,
+                startedAt: b.startedAt,
+                summary: b.summary,
+                recentTools: b.recentTools.isEmpty ? nil : b.recentTools,
+                activeSubBotCount: b.activeTaskCount > 0 ? b.activeTaskCount : nil,
+                blockedSubBotCount: b.blockedSubBotCount > 0 ? b.blockedSubBotCount : nil
+            )
+        }
+        let subItems: [PebbleActivityAttributes.SubBotItem]? = snapshot.subBots?.map { s in
+            PebbleActivityAttributes.SubBotItem(
+                taskId: s.taskId,
+                label: s.label,
+                avatar: s.avatar,
+                color: s.color,
+                phase: s.phase,
+                statusText: s.statusText
+            )
+        }
+        return PebbleActivityAttributes.ContentState(
+            phase: snapshot.phase,
+            statusText: snapshot.statusText,
+            stepCount: snapshot.stepCount,
+            startedAt: snapshot.startedAt,
+            summary: snapshot.summary,
+            takeoverReason: nil,
+            activeTaskCount: snapshot.activeTaskCount,
+            queuedCount: snapshot.queuedCount,
+            recentTools: snapshot.recentTools,
+            botId: snapshot.botId,
+            botName: snapshot.botName,
+            botAvatar: snapshot.botAvatar,
+            botColor: snapshot.botColor,
+            bots: botItems,
+            totalActiveBots: snapshot.totalActiveBots > 0 ? snapshot.totalActiveBots : nil,
+            subBots: subItems,
+            overflowSubBotCount: snapshot.overflowSubBotCount,
+            blockedSubBotCount: snapshot.blockedSubBotCount
+        )
+    }
+
+    private func scheduleBotSync(immediate: Bool, finishedSummary: String? = nil) {
+        guard activitiesEnabled else { return }
+        pendingBotSyncTask?.cancel()
+        pendingBotSyncTask = nil
+        if immediate {
+            applyBotActivitySync(finishedSummary: finishedSummary)
+            return
+        }
+        pendingBotSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: LiveActivityStatePlanner.updateCoalesceNanoseconds)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingBotSyncTask = nil
+            self.applyBotActivitySync(finishedSummary: finishedSummary)
+        }
+    }
+
+    private func requestActivity(attributes: PebbleActivityAttributes, state: PebbleActivityAttributes.ContentState) -> Activity<PebbleActivityAttributes>? {
+        let content = ActivityContent(state: state, staleDate: nil)
+        if let act = try? Activity.request(attributes: attributes, content: content, pushType: .token) { return act }
+        return try? Activity.request(attributes: attributes, content: content, pushType: nil)
+    }
+
+    private func applyBotActivitySync(finishedSummary: String? = nil) {
+        guard activitiesEnabled else { return }
+        let now = Date().timeIntervalSince1970
+        let activeSnapshots = collectActiveBotSnapshots()
+        if let aggregated = LiveActivityStatePlanner.aggregateActive(activeSnapshots, now: now) {
+            idleEndTask?.cancel()
+            idleEndTask = nil
+            let existing = currentLiveBotActivity()
+            let decision = LiveActivityStatePlanner.planActiveUpdate(hasReusableActivity: existing != nil, next: aggregated, lastApplied: lastAppliedBotState)
+            switch decision {
+            case .noop:
+                return
+            case .reuseExisting:
+                guard let act = existing else { return }
+                dismissLingeringEndedBotActivities(keeping: act.id)
+                lastAppliedBotState = aggregated
+                let state = makeContentState(from: aggregated)
+                enqueueActivityOp { await act.update(.init(state: state, staleDate: nil)) }
+            case .startNew:
+                guard !isStartingBotActivity else { return }
+                isStartingBotActivity = true
+                defer { isStartingBotActivity = false }
+                dismissLingeringEndedBotActivities(keeping: nil)
+                let attrs = PebbleActivityAttributes(kind: "bot", botId: aggregated.botId, botName: aggregated.botName, botAvatar: aggregated.botAvatar, botColor: aggregated.botColor, target: nil)
+                let state = makeContentState(from: aggregated)
+                if let act = requestActivity(attributes: attrs, state: state) {
+                    botActivity = act
+                    lastAppliedBotState = aggregated
+                    observeActivityToken(act, key: LiveActivityStatePlanner.unifiedActivityKey)
+                    observeBotActivityState(act)
+                }
+            }
+            return
+        }
+        guard let act = currentLiveBotActivity() else { return }
+        if lastAppliedBotState?.phase == "completed" && idleEndTask != nil { return }
+        let finishedBot = lastFinishedBotSnapshot ?? LiveActivityBotSnapshot(
+            botId: act.content.state.botId ?? act.attributes.botId ?? "bot",
+            botName: act.content.state.botName ?? act.attributes.botName ?? "Pebble",
+            botAvatar: act.content.state.botAvatar ?? act.attributes.botAvatar,
+            botColor: act.content.state.botColor ?? act.attributes.botColor,
+            phase: "completed",
+            statusText: L.t("taskStatus_completed"),
+            startedAt: act.content.state.startedAt,
+            stepCount: act.content.state.stepCount,
+            activeTaskCount: 0,
+            queuedCount: 0,
+            summary: nil,
+            recentTools: []
+        )
+        let completed = LiveActivityStatePlanner.completedSnapshot(lastBot: finishedBot, completedStatusText: L.t("taskStatus_completed"), latestSummary: finishedSummary)
+        lastAppliedBotState = completed
+        let finalState = makeContentState(from: completed)
+        enqueueActivityOp { await act.update(.init(state: finalState, staleDate: nil)) }
+        scheduleIdleEnd(for: act, finalState: finalState)
+    }
+
+    private func scheduleIdleEnd(for act: Activity<PebbleActivityAttributes>, finalState: PebbleActivityAttributes.ContentState) {
+        idleEndTask?.cancel()
+        let trackedId = act.id
+        let delayNs = UInt64(LiveActivityStatePlanner.idleDismissDelaySeconds * 1_000_000_000)
+        idleEndTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, let self else { return }
+            self.idleEndTask = nil
+            guard self.collectActiveBotSnapshots().isEmpty else { return }
+            guard self.botActivity?.id == trackedId else { return }
+            self.clearBotActivityReference(notifyServer: true)
+            self.enqueueActivityOp { await act.end(.init(state: finalState, staleDate: nil), dismissalPolicy: .immediate) }
+        }
+    }
+
+    func handleBotStatus(_ bot: BotStatus, bots: [BotStatus] = [], latestSummary: String? = nil) {
+        let wasBusy = botBusy[bot.id] == true
+        let idx = bots.firstIndex(where: { $0.id == bot.id }) ?? -1
+        recordBotMetadata(bot, index: idx)
+        if !bot.isBusy { botActiveMainTools.removeValue(forKey: bot.id) }
+        guard activitiesEnabled else { return }
+        let activeClones = botTaskCounts[bot.id] ?? 0
+        if bot.isBusy {
+            if !wasBusy {
+                let now = Date().timeIntervalSince1970
+                let startedAt: Double = {
+                    if let ms = bot.liveTurn?.startedAt, ms > 0 { return Double(ms) / 1000.0 }
+                    return now
+                }()
+                if botStartedAt[bot.id] == nil { botStartedAt[bot.id] = startedAt }
+                if botSteps[bot.id] == nil { botSteps[bot.id] = bot.liveTurn?.toolCount ?? bot.liveTurn?.steps?.count ?? 0 }
+                let seededTools = seedRecentTools(from: bot.liveTurn)
+                if !seededTools.isEmpty {
+                    botRecentTools[bot.id] = seededTools
+                } else {
+                    botRecentTools.removeValue(forKey: bot.id)
+                }
+                botLastStatus.removeValue(forKey: bot.id)
+            }
+            if let liveTool = bot.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty, botActiveMainTools[bot.id] == nil {
+                botActiveMainTools[bot.id] = liveTool
+            }
+            scheduleBotSync(immediate: !wasBusy)
+        } else if LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: activeClones) {
+            scheduleBotSync(immediate: wasBusy)
+        } else {
+            if wasBusy || botStartedAt[bot.id] != nil {
+                lastFinishedBotSnapshot = buildBotSnapshot(for: bot.id)
+            }
+            clearPerBotRunState(bot.id)
+            scheduleBotSync(immediate: true, finishedSummary: latestSummary)
+        }
+    }
+
+    func handleToolUse(botId: String, tool: String) {
+        let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTool.isEmpty {
+            botActiveMainTools[botId] = cleanTool
+            botRecentTools[botId] = appendRecentTool(cleanTool, to: botRecentTools[botId] ?? [])
+        }
+        guard activitiesEnabled, isBotActive(botId) else { return }
+        botSteps[botId] = (botSteps[botId] ?? 0) + 1
+        let status = cleanTool.isEmpty ? L.t("thinking") : L.t("callingTool", ["tool": cleanTool])
+        botLastStatus[botId] = status
+        scheduleBotSync(immediate: false)
+    }
+
+    func handleTaskToolUse(botId: String, taskId: String, tool: String) {
+        guard !botId.isEmpty else { return }
+        let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTool.isEmpty {
+            botActiveCloneTools[botId] = cleanTool
+            if !taskId.isEmpty {
+                var byTask = botTaskTools[botId] ?? [:]
+                byTask[taskId] = cleanTool
+                botTaskTools[botId] = byTask
+            }
+            botRecentTools[botId] = appendRecentTool(cleanTool, to: botRecentTools[botId] ?? [])
+        }
+        let activeClones = botTaskCounts[botId] ?? 0
+        guard activitiesEnabled, activeClones > 0 else { return }
+        botSteps[botId] = (botSteps[botId] ?? 0) + 1
+        scheduleBotSync(immediate: false)
+    }
+
+    func handleTasks(botId: String, tasks: [BotTask], botName: String? = nil, finishedSummary: String? = nil) {
+        if let botName, !botName.isEmpty { botNames[botId] = botName }
+        let prevCount = botTaskCounts[botId] ?? 0
+        let activeList = tasks.filter(LiveActivityCloneTracker.isActiveClone)
+        let count = activeList.count
+        botTaskCounts[botId] = count
+        if activeList.isEmpty {
+            botActiveTasks.removeValue(forKey: botId)
+            botActiveCloneTools.removeValue(forKey: botId)
+            botTaskTools.removeValue(forKey: botId)
+        } else {
+            botActiveTasks[botId] = activeList
+            let activeTaskIds = Set(activeList.map(\.id))
+            if var byTask = botTaskTools[botId] {
+                byTask = byTask.filter { activeTaskIds.contains($0.key) }
+                botTaskTools[botId] = byTask.isEmpty ? nil : byTask
+            }
+        }
+        guard activitiesEnabled else { return }
+        let mainBusy = botBusy[botId] == true
+        if count > 0 {
+            if botStartedAt[botId] == nil { botStartedAt[botId] = Date().timeIntervalSince1970 }
+            scheduleBotSync(immediate: prevCount == 0)
+        } else if !LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: mainBusy, activeCloneCount: 0) {
+            if prevCount > 0 || botStartedAt[botId] != nil {
+                lastFinishedBotSnapshot = buildBotSnapshot(for: botId)
+            }
+            clearPerBotRunState(botId)
+            if prevCount > 0 { scheduleBotSync(immediate: true, finishedSummary: finishedSummary) }
+        } else if prevCount > 0 {
+            scheduleBotSync(immediate: false)
+        }
+    }
+
+    func handleTakeovers(_ items: [TakeoverRequest]) {
+        guard activitiesEnabled else { return }
+        var activeTargets = Set<String>()
+        for item in items {
+            let target = (item.target ?? "").isEmpty ? "local" : item.target!
+            activeTargets.insert(target)
+            let reason = (item.reason ?? "").isEmpty ? "Waiting for takeover" : item.reason!
+            let takeoverBotId = item.botId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedBotId = (takeoverBotId?.isEmpty == false) ? takeoverBotId : nil
+            let state = PebbleActivityAttributes.ContentState(
+                phase: "takeover",
+                statusText: "Waiting for takeover",
+                stepCount: 0,
+                startedAt: Date().timeIntervalSince1970,
+                summary: nil,
+                takeoverReason: reason,
+                botId: resolvedBotId
+            )
+            if let existing = desktopActivities[target], isReusable(existing) {
+                enqueueActivityOp { await existing.update(.init(state: state, staleDate: nil)) }
+            } else {
+                desktopActivities.removeValue(forKey: target)
+                let attrs = PebbleActivityAttributes(kind: "desktop", botId: resolvedBotId, botName: item.botName, botAvatar: nil, botColor: pebbleColor, target: target)
+                if let act = requestActivity(attributes: attrs, state: state) {
+                    desktopActivities[target] = act
+                    observeActivityToken(act, key: "desktop:\(target)")
+                }
+            }
+        }
+        for (target, act) in desktopActivities where !activeTargets.contains(target) {
+            desktopActivities.removeValue(forKey: target)
+            tokenTasks.removeValue(forKey: "desktop:\(target)")?.cancel()
+            let doneState = PebbleActivityAttributes.ContentState(
+                phase: "completed",
+                statusText: "Takeover resolved",
+                stepCount: 0,
+                startedAt: Date().timeIntervalSince1970,
+                summary: "Automation resumed",
+                takeoverReason: nil
+            )
+            enqueueActivityOp { await act.end(.init(state: doneState, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(60))) }
+            Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(target)", token: "") }
+        }
+    }
+
+    func handleApprovals(_ items: [PendingApproval], bots: [BotStatus] = []) {
+        guard activitiesEnabled else { return }
+        for (idx, b) in bots.enumerated() { recordBotMetadata(b, index: idx) }
+
+        var nextBots = Set<String>()
+        var nextMainBots = Set<String>()
+        var nextMainSummaries: [String: String] = [:]
+        var nextTaskSummaries: [String: [String: String]] = [:]
+
+        for item in items where !item.botId.isEmpty {
+            if let name = item.botName, !name.isEmpty { botNames[item.botId] = name }
+            let label = item.toolName.isEmpty ? (item.title ?? "") : item.toolName
+            let sum = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let body: String? = {
+                if !label.isEmpty && !sum.isEmpty { return "\(label): \(sum)" }
+                if !label.isEmpty { return label }
+                return sum.isEmpty ? nil : sum
+            }()
+            nextBots.insert(item.botId)
+            let taskId = (item.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !taskId.isEmpty {
+                var byTask = nextTaskSummaries[item.botId] ?? [:]
+                byTask[taskId] = body ?? "Approval required"
+                nextTaskSummaries[item.botId] = byTask
+                if nextMainSummaries[item.botId] == nil, let body {
+                    nextMainSummaries[item.botId] = body
+                }
+            } else {
+                nextMainBots.insert(item.botId)
+                if let body { nextMainSummaries[item.botId] = body }
+            }
+        }
+
+        let changed = nextBots != activeApprovalBots
+            || nextMainBots != mainApprovalBots
+            || nextMainSummaries != approvalSummaries
+            || nextTaskSummaries != taskApprovalSummaries
+
+        activeApprovalBots = nextBots
+        mainApprovalBots = nextMainBots
+        approvalSummaries = nextMainSummaries
+        taskApprovalSummaries = nextTaskSummaries
+        hasSyncedApprovals = true
+
+        if changed && !collectActiveBotSnapshots().isEmpty {
+            scheduleBotSync(immediate: true)
+        }
+    }
+
+    private func observeActivityToken(_ activity: Activity<PebbleActivityAttributes>, key: String) {
+        tokenTasks[key]?.cancel()
+        tokenTasks[key] = Task {
+            for await data in activity.pushTokenUpdates {
+                let hex = data.map { String(format: "%02x", $0) }.joined()
+                await PushManager.shared.reportActivityToken(activityKey: key, token: hex)
+            }
+        }
+    }
 }
 #else
 @MainActor @Observable
 final class LiveActivityManager {
-    static let shared = LiveActivityManager(); var activitiesEnabled: Bool { false }; private init() {}; func startObservingTokens() {}; func reconcileExistingActivities() {}; func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {}; func endAll() {}; func handleBotStatus(_ bot: BotStatus, bots: [BotStatus] = [], latestSummary: String? = nil) {}; func handleToolUse(botId: String, tool: String) {}; func handleTaskToolUse(botId: String, taskId: String, tool: String) {}; func handleTasks(botId: String, tasks: [BotTask], botName: String? = nil, finishedSummary: String? = nil) {}; func handleTakeovers(_ items: [TakeoverRequest]) {}; func handleApprovals(_ items: [PendingApproval], bots: [BotStatus] = []) {}
+    static let shared = LiveActivityManager()
+    var activitiesEnabled: Bool { false }
+    private init() {}
+    func startObservingTokens() {}
+    func reconcileExistingActivities() {}
+    func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {}
+    func endAll() {}
+    func handleBotStatus(_ bot: BotStatus, bots: [BotStatus] = [], latestSummary: String? = nil) {}
+    func handleToolUse(botId: String, tool: String) {}
+    func handleTaskToolUse(botId: String, taskId: String, tool: String) {}
+    func handleTasks(botId: String, tasks: [BotTask], botName: String? = nil, finishedSummary: String? = nil) {}
+    func handleTakeovers(_ items: [TakeoverRequest]) {}
+    func handleApprovals(_ items: [PendingApproval], bots: [BotStatus] = []) {}
 }
 #endif

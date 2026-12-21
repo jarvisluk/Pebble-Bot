@@ -52,6 +52,14 @@ func resolveBotColorHex(botID string, index int, custom string) string {
 	seed := cmp.Or(strings.TrimSpace(botID), "?")
 	return botPaletteColors[int(fnv1aUTF16(seed)%uint32(len(botPaletteColors)))]
 }
+func resolveSubBotColorHex(seed, parentColor string) string {
+	cleanSeed := cmp.Or(strings.TrimSpace(seed), "?")
+	idx := int(fnv1aUTF16(cleanSeed) % uint32(len(botPaletteColors)))
+	if botPaletteColors[idx] == normalizeBotColorHex(parentColor) {
+		idx = (idx + 1) % len(botPaletteColors)
+	}
+	return botPaletteColors[idx]
+}
 func normalizeBotAvatarForPush(raw string) string {
 	av, err := config.NormalizeBotAvatar(raw)
 	return zzPick(err != nil || av == "", "blob", av)
@@ -100,22 +108,25 @@ func cloneStrings(in []string) []string {
 }
 
 type activeCloneInfo struct {
-	TaskID, Alias, Title, LastTool string
+	TaskID, Alias, Title, Status, LastTool string
+	Order                                  int
 }
 type DispatchGuardFunc func(ctx context.Context) bool
 type AlertDedupFunc func(ctx context.Context, dedupKey string, window time.Duration) bool
 type Manager struct {
-	store                                                            *state.Store
-	sender                                                           Sender
-	mu                                                               sync.Mutex
-	dispatchGuard                                                    DispatchGuardFunc
-	alertDedup                                                       AlertDedupFunc
-	beforeDispatch                                                   func(ctx context.Context)
-	botRuns                                                          map[string]*botRunState
-	activeClones                                                     map[string]map[string]*activeCloneInfo
-	activeTakeover                                                   map[string]string
-	knownQuestions, knownApprovals, knownSecrets, activeApprovalBots map[string]bool
-	approvalSummary, botNames                                        map[string]string
+	store                                                                              *state.Store
+	sender                                                                             Sender
+	mu                                                                                 sync.Mutex
+	dispatchGuard                                                                      DispatchGuardFunc
+	alertDedup                                                                         AlertDedupFunc
+	beforeDispatch                                                                     func(ctx context.Context)
+	botRuns                                                                            map[string]*botRunState
+	activeClones                                                                       map[string]map[string]*activeCloneInfo
+	cloneOrderSeq                                                                      int
+	activeTakeover                                                                     map[string]string
+	knownQuestions, knownApprovals, knownSecrets, activeApprovalBots, mainApprovalBots map[string]bool
+	approvalSummary, botNames                                                          map[string]string
+	taskApprovals                                                                      map[string]map[string]string
 	recentTaskDoneAt                                                 map[string]time.Time
 	nowFunc                                                          func() time.Time
 	botProfiles                                                      map[string]BotProfile
@@ -173,7 +184,7 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 }
 func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]string), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
+	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]string), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
 	if sender != nil {
 		m.wg.Add(1)
 		go m.worker()
@@ -393,6 +404,26 @@ func isActiveCloneStatus(status string) bool {
 		return false
 	}
 }
+func isBlockedCloneStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
+		return true
+	default:
+		return false
+	}
+}
+func countBlockedClones(clones map[string]*activeCloneInfo, taskApprs map[string]string) int {
+	n := 0
+	for id, info := range clones {
+		if info == nil {
+			continue
+		}
+		if isBlockedCloneStatus(info.Status) || (taskApprs != nil && strings.TrimSpace(taskApprs[id]) != "") {
+			n++
+		}
+	}
+	return n
+}
 func cloneDisplayName(info *activeCloneInfo) string {
 	if info == nil {
 		return ""
@@ -497,7 +528,9 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 	delete(m.botRuns, botID)
 	delete(m.activeClones, botID)
 	delete(m.activeApprovalBots, botID)
+	delete(m.mainApprovalBots, botID)
 	delete(m.approvalSummary, botID)
+	delete(m.taskApprovals, botID)
 	delete(m.recentTaskDoneAt, botID)
 	m.mu.Unlock()
 	if wasBusy {
@@ -629,8 +662,12 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		}
 		info, ok := clones[taskID]
 		if !ok {
-			info = &activeCloneInfo{TaskID: taskID}
+			m.cloneOrderSeq++
+			info = &activeCloneInfo{TaskID: taskID, Order: m.cloneOrderSeq}
 			clones[taskID] = info
+		}
+		if status != "" {
+			info.Status = status
 		}
 		if alias := strings.TrimSpace(t.Alias); alias != "" {
 			info.Alias = alias
@@ -691,6 +728,12 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	var steps int
 	var replyPreview string
 	if existed {
+		if botApprs := m.taskApprovals[botID]; botApprs != nil {
+			delete(botApprs, taskID)
+			if len(botApprs) == 0 {
+				delete(m.taskApprovals, botID)
+			}
+		}
 		if run, exists := m.botRuns[botID]; exists && run.Busy && !run.MainBusy {
 			if run.ActiveCloneTaskID == taskID {
 				run.ActiveCloneTaskID, run.LastCloneTool = "", ""
@@ -792,8 +835,12 @@ func (m *Manager) handleTaskToolUse(botID string, payload any) {
 		m.botRuns[botID] = run
 	}
 	run.StepCount++
-	run.LastTool, run.ActiveCloneTaskID, run.LastCloneTool = toolName, taskID, toolName
-	if run.RecentTools = appendRecentTool(run.RecentTools, toolName); run.MainBusy || m.activeApprovalBots[botID] {
+	run.ActiveCloneTaskID, run.LastCloneTool = taskID, toolName
+	if !run.MainBusy {
+		run.LastTool = toolName
+	}
+	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
+	if m.activeApprovalBots[botID] {
 		m.mu.Unlock()
 		return
 	}

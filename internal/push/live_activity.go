@@ -1,6 +1,7 @@
 package push
 
 import (
+	"bot-hub/internal/state"
 	"cmp"
 	"errors"
 	"slices"
@@ -8,7 +9,13 @@ import (
 	"time"
 )
 
-const unifiedBotActivityKey, maxLiveActivityBots, defaultStartDebounceDelay, defaultIdleEndDelay, pushToStartCooldown = "bots", 4, 1500 * time.Millisecond, 125 * time.Second, 30 * time.Second
+const unifiedBotActivityKey, maxLiveActivityBots, maxLiveActivitySubBots, defaultStartDebounceDelay, defaultIdleEndDelay, pushToStartCooldown = "bots", 4, 3, 1500 * time.Millisecond, 125 * time.Second, 30 * time.Second
+
+type rawSubBot struct {
+	TaskID, Label, Status, LastTool, ApprovalSummary string
+	Order                                            int
+	Blocked                                          bool
+}
 
 type rawActiveBot struct {
 	BotID, BotName    string
@@ -18,9 +25,88 @@ type rawActiveBot struct {
 	LastTool          string
 	RecentTools       []string
 	ActiveCloneCount  int
+	BlockedCloneCount int
 	CloneStatus       string
+	SubBots           []rawSubBot
 	InApproval        bool
+	MainApproval      bool
 	ApprovalSummary   string
+}
+
+func buildRawSubBots(clones map[string]*activeCloneInfo, taskApprs map[string]string) ([]rawSubBot, int) {
+	if len(clones) == 0 {
+		return nil, 0
+	}
+	list := make([]rawSubBot, 0, len(clones))
+	blockedCount := 0
+	for id, info := range clones {
+		if info == nil {
+			continue
+		}
+		aprSum := ""
+		if taskApprs != nil {
+			aprSum = strings.TrimSpace(taskApprs[id])
+		}
+		blocked := aprSum != "" || info.Status == state.TaskStatusWaitingQuestion || info.Status == state.TaskStatusWaitingSecret || info.Status == state.TaskStatusWaitingTakeover
+		if blocked {
+			blockedCount++
+		}
+		lbl := cmp.Or(cloneDisplayName(info), id)
+		list = append(list, rawSubBot{
+			TaskID:          id,
+			Label:           lbl,
+			Status:          info.Status,
+			LastTool:        info.LastTool,
+			ApprovalSummary: aprSum,
+			Order:           info.Order,
+			Blocked:         blocked,
+		})
+	}
+	slices.SortFunc(list, func(a, b rawSubBot) int {
+		if a.Blocked != b.Blocked {
+			if a.Blocked {
+				return -1
+			}
+			return 1
+		}
+		aQueued := a.Status == state.TaskStatusQueued
+		bQueued := b.Status == state.TaskStatusQueued
+		if aQueued != bQueued {
+			if !aQueued {
+				return -1
+			}
+			return 1
+		}
+		if a.Order != b.Order {
+			return cmp.Compare(a.Order, b.Order)
+		}
+		return cmp.Compare(a.TaskID, b.TaskID)
+	})
+	return list, blockedCount
+}
+
+func formatSubBotStatusText(sb rawSubBot) string {
+	if sb.ApprovalSummary != "" {
+		return compactPreview(sb.ApprovalSummary, 48)
+	}
+	switch sb.Status {
+	case state.TaskStatusWaitingApproval:
+		return "Approval required"
+	case state.TaskStatusWaitingQuestion:
+		return "Waiting for reply"
+	case state.TaskStatusWaitingSecret:
+		return "Waiting for input"
+	case state.TaskStatusWaitingTakeover:
+		return "Waiting for takeover"
+	default:
+		if sb.LastTool != "" {
+			return compactPreview(sb.LastTool, 44)
+		}
+		if sb.Status == state.TaskStatusQueued {
+			return "Queued"
+		}
+		return "Thinking…"
+	}
 }
 
 func (m *Manager) OnActivityTokenRegistered(deviceID, activityKey, token string) {
@@ -44,10 +130,28 @@ func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, Liv
 			continue
 		}
 		clones, cloneStatus := m.activeClones[botID], ""
+		subList, blockedClones := buildRawSubBots(clones, m.taskApprovals[botID])
 		if !run.MainBusy && len(clones) > 0 {
 			cloneStatus = formatActiveClonesStatus(clones, run.ActiveCloneTaskID, run.LastCloneTool)
 		}
-		rawList = append(rawList, rawActiveBot{BotID: botID, BotName: run.BotName, StartedAt: run.StartedAt, StepCount: run.StepCount, Queued: run.Queued, MainBusy: run.MainBusy, LastTool: run.LastTool, RecentTools: cloneStrings(run.RecentTools), ActiveCloneCount: len(clones), CloneStatus: cloneStatus, InApproval: m.activeApprovalBots[botID], ApprovalSummary: m.approvalSummary[botID]})
+		inAppr := m.activeApprovalBots[botID] || blockedClones > 0
+		rawList = append(rawList, rawActiveBot{
+			BotID:             botID,
+			BotName:           run.BotName,
+			StartedAt:         run.StartedAt,
+			StepCount:         run.StepCount,
+			Queued:            run.Queued,
+			MainBusy:          run.MainBusy,
+			LastTool:          run.LastTool,
+			RecentTools:       cloneStrings(run.RecentTools),
+			ActiveCloneCount:  len(clones),
+			BlockedCloneCount: blockedClones,
+			CloneStatus:       cloneStatus,
+			SubBots:           subList,
+			InApproval:        inAppr,
+			MainApproval:      m.mainApprovalBots[botID] || (m.activeApprovalBots[botID] && len(m.taskApprovals[botID]) == 0),
+			ApprovalSummary:   m.approvalSummary[botID],
+		})
 	}
 	m.mu.Unlock()
 	if len(rawList) == 0 {
@@ -68,9 +172,11 @@ func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, Liv
 		}
 		return cmp.Compare(a.BotID, b.BotID)
 	})
-	totalActive, totalSteps, earliestStarted, anyApproval := len(rawList), 0, rawList[0].StartedAt, false
+	totalActive, totalSteps, totalSubBots, totalBlockedSubBots, earliestStarted, anyApproval := len(rawList), 0, 0, 0, rawList[0].StartedAt, false
 	for _, r := range rawList {
 		totalSteps += r.StepCount
+		totalSubBots += r.ActiveCloneCount
+		totalBlockedSubBots += r.BlockedCloneCount
 		if !r.StartedAt.IsZero() && (earliestStarted.IsZero() || r.StartedAt.Before(earliestStarted)) {
 			earliestStarted = r.StartedAt
 		}
@@ -79,21 +185,30 @@ func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, Liv
 	if earliestStarted.IsZero() {
 		earliestStarted = m.now()
 	}
-	limit := totalActive
-	limit = min(limit, maxLiveActivityBots)
+	limit := min(totalActive, maxLiveActivityBots)
 	items := make([]LiveActivityBotItem, 0, limit)
 	for i := 0; i < limit; i++ {
 		r := rawList[i]
 		prof := m.resolveBotProfile(r.BotID, r.BotName)
 		name, phase, statusText, summary := cmp.Or(strings.TrimSpace(r.BotName), prof.Name), "running", "Thinking…", ""
 		if r.InApproval {
-			phase, statusText, summary = "approval", "Approval required", r.ApprovalSummary
+			phase = "approval"
+		}
+		if r.MainApproval {
+			statusText, summary = "Approval required", r.ApprovalSummary
 		} else if r.MainBusy {
 			if r.LastTool != "" {
 				statusText = "Running " + r.LastTool
 			}
+		} else if r.BlockedCloneCount > 0 {
+			statusText = "Waiting for sub-bot confirmation"
+			if len(r.SubBots) == 0 {
+				summary = r.ApprovalSummary
+			}
 		} else if r.CloneStatus != "" {
 			statusText = r.CloneStatus
+		} else if r.InApproval {
+			statusText, summary = "Approval required", r.ApprovalSummary
 		} else {
 			statusText = "Running"
 		}
@@ -103,18 +218,56 @@ func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, Liv
 		if totalActive == 1 {
 			recentTools = r.RecentTools
 		}
-		items = append(items, LiveActivityBotItem{BotID: r.BotID, BotName: name, BotAvatar: prof.Avatar, BotColor: prof.Color, Phase: phase, StatusText: statusText, StartedAt: float64(started.UnixMilli()) / 1000.0, Summary: summary, RecentTools: recentTools})
+		items = append(items, LiveActivityBotItem{
+			BotID:              r.BotID,
+			BotName:            name,
+			BotAvatar:          prof.Avatar,
+			BotColor:           prof.Color,
+			Phase:              phase,
+			StatusText:         statusText,
+			StartedAt:          float64(started.UnixMilli()) / 1000.0,
+			Summary:            summary,
+			RecentTools:        recentTools,
+			ActiveSubBotCount:  r.ActiveCloneCount,
+			BlockedSubBotCount: r.BlockedCloneCount,
+		})
 	}
 	primary, aggPhase := items[0], "running"
 	zzSet(anyApproval, &aggPhase, "approval")
-	aggStatus, aggSummary, queuedCount, activeTaskCount := primary.StatusText, "", 0, 0
+	aggStatus, aggSummary, queuedCount, activeTaskCount, overflowSubBots, blockedSubBots := primary.StatusText, "", 0, 0, 0, 0
 	var recentTools []string
+	var subBotItems []LiveActivitySubBotItem
 	if totalActive == 1 {
-		aggSummary, queuedCount, activeTaskCount, recentTools = primary.Summary, rawList[0].Queued, rawList[0].ActiveCloneCount, primary.RecentTools
-	} else if anyApproval {
-		aggStatus, aggSummary = "Approval required", primary.Summary
+		r0 := rawList[0]
+		aggSummary, queuedCount, activeTaskCount, blockedSubBots, recentTools = primary.Summary, r0.Queued, r0.ActiveCloneCount, r0.BlockedCloneCount, primary.RecentTools
+		if len(r0.SubBots) > 0 {
+			subLimit := min(len(r0.SubBots), maxLiveActivitySubBots)
+			subBotItems = make([]LiveActivitySubBotItem, 0, subLimit)
+			for i := 0; i < subLimit; i++ {
+				sb := r0.SubBots[i]
+				sbPhase := "running"
+				if sb.Blocked {
+					sbPhase = "approval"
+				}
+				subBotItems = append(subBotItems, LiveActivitySubBotItem{
+					TaskID:     sb.TaskID,
+					Label:      sb.Label,
+					Color:      resolveSubBotColorHex(cmp.Or(sb.TaskID, sb.Label), primary.BotColor),
+					Phase:      sbPhase,
+					StatusText: formatSubBotStatusText(sb),
+				})
+			}
+			if r0.ActiveCloneCount > subLimit {
+				overflowSubBots = r0.ActiveCloneCount - subLimit
+			}
+		}
+	} else {
+		activeTaskCount, blockedSubBots = totalSubBots, totalBlockedSubBots
+		if anyApproval {
+			aggStatus, aggSummary = "Approval required", primary.Summary
+		}
 	}
-	attrs, stateVal := LiveActivityAttributes{Kind: "bot", BotID: primary.BotID, BotName: primary.BotName, BotAvatar: primary.BotAvatar, BotColor: primary.BotColor}, LiveActivityContentState{Phase: aggPhase, StatusText: aggStatus, StepCount: totalSteps, StartedAt: float64(earliestStarted.UnixMilli()) / 1000.0, Summary: aggSummary, ActiveTaskCount: activeTaskCount, QueuedCount: queuedCount, RecentTools: recentTools, BotID: primary.BotID, BotName: primary.BotName, BotAvatar: primary.BotAvatar, BotColor: primary.BotColor, Bots: items, TotalActiveBots: totalActive}
+	attrs, stateVal := LiveActivityAttributes{Kind: "bot", BotID: primary.BotID, BotName: primary.BotName, BotAvatar: primary.BotAvatar, BotColor: primary.BotColor}, LiveActivityContentState{Phase: aggPhase, StatusText: aggStatus, StepCount: totalSteps, StartedAt: float64(earliestStarted.UnixMilli()) / 1000.0, Summary: aggSummary, ActiveTaskCount: activeTaskCount, QueuedCount: queuedCount, RecentTools: recentTools, BotID: primary.BotID, BotName: primary.BotName, BotAvatar: primary.BotAvatar, BotColor: primary.BotColor, Bots: items, TotalActiveBots: totalActive, SubBots: subBotItems, OverflowSubBotCount: overflowSubBots, BlockedSubBotCount: blockedSubBots}
 	return attrs, stateVal, totalActive
 }
 func (m *Manager) syncUnifiedBotActivity(allowStart bool, finishedBotID, finishedName string, finishedStartedAt time.Time, finishedSteps int, finishedSummary string) {

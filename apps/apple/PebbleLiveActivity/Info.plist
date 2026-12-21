@@ -11,6 +11,12 @@
 	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Pebble Live Activities</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>PebbleDotsBright.ttf</string>
+		<string>PebbleDotsMid.ttf</string>
+		<string>PebbleDotsDim.ttf</string>
+	</array>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

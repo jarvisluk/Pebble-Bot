@@ -168,3 +168,89 @@ func TestManagerLiveActivityInvalidTokenFallsBackToPushToStart(t *testing.T) {
 	tbFailIf(t, err != nil || !ok, "GetPushDevice failed: ok=%v err=%v", ok, err)
 	tbGotEq(t, dev.ActivityTokens[unifiedBotActivityKey], "", "expected dead activity token cleared from store, got %q")
 }
+
+func TestManagerLiveActivitySubBotRowsOverflowAndBlockedElevation(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-1",
+		Platform:               "ios",
+		Env:                    "sandbox",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-tok",
+		LiveActivityStartToken: "start-tok",
+		Enabled:                true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-unified"))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay, mgr.idleEndDelay = 0, 2*time.Minute
+	defer mgr.Close()
+	clock := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+
+	// Start main bot + 4 sub-bots while main bot is busy.
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "dev", Payload: map[string]any{
+		"id": "dev", "name": "Pebble Dev", "color": "#7aaa98", "busy": true,
+	}})
+	for _, tk := range []map[string]any{
+		{"id": "t1", "botId": "dev", "alias": "swift-ui", "status": "running"},
+		{"id": "t2", "botId": "dev", "alias": "@research", "status": "running"},
+		{"id": "t3", "botId": "dev", "title": "Deploy audit", "status": "queued"},
+		{"id": "t4", "botId": "dev", "alias": "qa", "status": "running"},
+	} {
+		mgr.processEvent(rawEvent{Type: "task_created", BotID: "dev", Payload: tk})
+	}
+	clock = clock.Add(4 * time.Second)
+	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "dev", Payload: map[string]any{
+		"botId": "dev", "tool": "go test ./internal/mesh",
+	}})
+	clock = clock.Add(4 * time.Second)
+	mgr.processEvent(rawEvent{Type: "task_tool_use", BotID: "dev", Payload: map[string]any{
+		"botId": "dev", "taskId": "t1", "tool": "edit_file LiveActivityView",
+	}})
+
+	latestState := func() *LiveActivityContentState {
+		reqs := sender.list()
+		for i := len(reqs) - 1; i >= 0; i-- {
+			if reqs[i].PushType == PushTypeLiveActivity {
+				pl, _ := reqs[i].Payload.(APNSPayload)
+				return pl.APS.ContentState
+			}
+		}
+		return nil
+	}
+
+	cs := latestState()
+	tbFailIf(t, cs == nil, "expected live activity content state")
+	tbGotEq(t, cs.Phase, "running", "expected running phase, got %q")
+	tbGotEq(t, cs.ActiveTaskCount, 4, "expected ActiveTaskCount=4, got %d")
+	tbGotEq(t, cs.OverflowSubBotCount, 1, "expected OverflowSubBotCount=1, got %d")
+	tbGotEq(t, len(cs.SubBots), 3, "expected 3 displayed sub-bots, got %d")
+	tbGotEq(t, cs.SubBots[0].Label, "@swift-ui", "expected @swift-ui first, got %q")
+	tbGotEq(t, cs.SubBots[0].StatusText, "edit_file LiveActivityView", "expected live tool on sub-bot t1, got %q")
+	tbFailIf(t, cs.SubBots[0].Color == "#7aaa98", "sub-bot pebble color must contrast with parent bot #7aaa98, got %q", cs.SubBots[0].Color)
+
+	// Sub-bot t3 enters task-scoped approval -> elevates activity phase to approval and sorts t3 first.
+	clock = clock.Add(4 * time.Second)
+	mgr.processEvent(rawEvent{Type: "task_updated", BotID: "dev", Payload: map[string]any{
+		"id": "t3", "botId": "dev", "alias": "deploy", "status": "waiting_approval",
+	}})
+	mgr.processEvent(rawEvent{Type: "approvals", Payload: map[string]any{
+		"items": []map[string]any{{
+			"id": "apr-t3", "botId": "dev", "botName": "Pebble Dev",
+			"taskId": "t3", "taskAlias": "deploy", "toolName": "bash", "summary": "systemctl restart",
+		}},
+	}})
+
+	cs = latestState()
+	tbFailIf(t, cs == nil, "expected approval content state")
+	tbGotEq(t, cs.Phase, "approval", "expected phase elevated to approval when sub-bot blocked, got %q")
+	tbGotEq(t, cs.BlockedSubBotCount, 1, "expected BlockedSubBotCount=1, got %d")
+	tbGotEq(t, cs.SubBots[0].TaskID, "t3", "expected blocked sub-bot t3 sorted first, got %q")
+	tbGotEq(t, cs.SubBots[0].Phase, "approval", "expected blocked sub-bot phase=approval, got %q")
+	tbGotEq(t, cs.SubBots[0].StatusText, "bash: systemctl restart", "expected task approval summary on t3, got %q")
+	// Main bot is still running go test, so main statusText stays main bot's work rather than swallowing sub-bots.
+	tbGotEq(t, cs.StatusText, "Running go test ./internal/mesh", "expected main status preserved while sub-bot awaits approval, got %q")
+}

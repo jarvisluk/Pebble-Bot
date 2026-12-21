@@ -46,6 +46,7 @@ var (
 	reOuterSelectionFillBg    = regexp.MustCompile(`\.background\s*\([\s\S]*?RoundedRectangle[\s\S]*?\.fill\s*\(`)
 	reTimerIntervalCall       = regexp.MustCompile(`Text\s*\(\s*timerInterval\s*:`)
 	reTimerDateStyleCall      = regexp.MustCompile(`Text\s*\([^)]*style\s*:\s*\.(?:timer|relative)\b`)
+	rePebbleDotsGlyphFontCall = regexp.MustCompile(`\.custom\s*\(\s*(?:"PebbleDots|fontName\b|layer\.fontName\b)`)
 	reAndroidChronometerTrue  = regexp.MustCompile(`setUsesChronometer\s*\(\s*true\s*\)`)
 	reDistantFuture           = regexp.MustCompile(`\.distantFuture\b`)
 	reFixedSizeCall           = regexp.MustCompile(`\.fixedSize\s*\(`)
@@ -636,14 +637,14 @@ func checkLiveActivityTimerLayout(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
-		if !reTimerIntervalCall.MatchString(line) {
+		if !reTimerIntervalCall.MatchString(line) && !reTimerDateStyleCall.MatchString(line) {
 			continue
 		}
 		if reDistantFuture.MatchString(line) {
 			violations = append(violations, fmt.Sprintf("%s:%d: unbounded Date.distantFuture in Live Activity Text(timerInterval:) (use a bounded range instead): %s", rel, i+1, strings.TrimSpace(line)))
 		}
 		if hasPatternInWindow(lines, i, 0, 8, reFixedSizeCall) {
-			violations = append(violations, fmt.Sprintf("%s:%d: .fixedSize() applied to or wrapping Live Activity Text(timerInterval:) breaks WidgetKit Lock Screen rendering: %s", rel, i+1, strings.TrimSpace(line)))
+			violations = append(violations, fmt.Sprintf("%s:%d: .fixedSize() applied to or wrapping Live Activity timer Text breaks WidgetKit Lock Screen rendering: %s", rel, i+1, strings.TrimSpace(line)))
 		}
 	}
 	return violations
@@ -652,7 +653,14 @@ func checkLiveActivityNoElapsedTimer(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
-		if reTimerIntervalCall.MatchString(line) || reTimerDateStyleCall.MatchString(line) {
+		if reTimerIntervalCall.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: elapsed timer text is disallowed in Live Activity UI: %s", rel, i+1, strings.TrimSpace(line)))
+			continue
+		}
+		if reTimerDateStyleCall.MatchString(line) {
+			if hasPatternInWindow(lines, i, 2, 4, rePebbleDotsGlyphFontCall) && strings.Contains(src, `"PebbleDots`) {
+				continue
+			}
 			violations = append(violations, fmt.Sprintf("%s:%d: elapsed timer text is disallowed in Live Activity UI: %s", rel, i+1, strings.TrimSpace(line)))
 		}
 	}
@@ -785,6 +793,12 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkLiveActivityNoElapsedTimer("apps/apple/PebbleLiveActivity/Foo.swift", "Text(timerInterval: range, countsDown: false)\nText(date, style: .timer)"); len(got) != 2 {
 		t.Fatalf("expected Live Activity elapsed timer catches, got %v", got)
+	}
+	if got := checkLiveActivityNoElapsedTimer("apps/apple/PebbleLiveActivity/Foo.swift", "let f = \"PebbleDotsBright\"\nText(date, style: .timer)\n  .font(.custom(\"PebbleDotsBright\", fixedSize: 10))"); len(got) != 0 {
+		t.Fatalf("expected non-numeric PebbleDots glyph timer exemption, got %v", got)
+	}
+	if got := checkLiveActivityTimerLayout("apps/apple/PebbleLiveActivity/Foo.swift", "Text(date, style: .timer)\n  .font(.custom(\"PebbleDotsBright\", fixedSize: 10))\n  .fixedSize()"); len(got) != 1 {
+		t.Fatalf("expected .fixedSize() catch on PebbleDots timer Text, got %v", got)
 	}
 	if got := checkAndroidNoChronometer("apps/android/app/src/main/java/ai/pebble/android/notify/NotificationHelper.kt", "builder.setUsesChronometer(true)"); len(got) != 1 {
 		t.Fatalf("expected Android chronometer catch, got %v", got)

@@ -167,34 +167,32 @@ func (m *Manager) handleSecrets(payload any) {
 func (m *Manager) handleApprovals(payload any) {
 	var p struct {
 		Items []struct {
-			ID       string `json:"id"`
-			BotID    string `json:"botId"`
-			BotName  string `json:"botName"`
-			ToolName string `json:"toolName"`
-			Title    string `json:"title"`
-			Summary  string `json:"summary"`
+			ID        string `json:"id"`
+			BotID     string `json:"botId"`
+			BotName   string `json:"botName"`
+			TaskID    string `json:"taskId"`
+			TaskAlias string `json:"taskAlias"`
+			TaskTitle string `json:"taskTitle"`
+			ToolName  string `json:"toolName"`
+			Title     string `json:"title"`
+			Summary   string `json:"summary"`
 		} `json:"items"`
 	}
 	if !decodePayload(payload, &p) {
 		return
 	}
-	currentIDs, currentBots := make(map[string]bool, len(p.Items)), make(map[string]bool)
+	currentIDs, currentBots, currentMainBots := make(map[string]bool, len(p.Items)), make(map[string]bool), make(map[string]bool)
+	currentTaskApprs := make(map[string]map[string]string)
 	for _, item := range p.Items {
 		currentIDs[item.ID] = true
-		zzIf(item.BotID != "", func() { currentBots[item.BotID] = true })
-		m.mu.Lock()
-		seen := m.knownApprovals[item.ID]
-		m.knownApprovals[item.ID] = true
-		run := m.botRuns[item.BotID]
-		var startedAt time.Time
-		var steps, queued int
-		zzIf(run != nil, func() { startedAt, steps, queued = run.StartedAt, run.StepCount, run.Queued })
-		m.mu.Unlock()
-		if seen {
-			continue
+		botID := strings.TrimSpace(item.BotID)
+		taskID := strings.TrimSpace(item.TaskID)
+		if botID != "" {
+			currentBots[botID] = true
+			if taskID == "" {
+				currentMainBots[botID] = true
+			}
 		}
-		name := m.resolveBotProfile(item.BotID, item.BotName).Name
-		name = cmp.Or(name, "Bot")
 		label := compactPreview(item.ToolName, 64)
 		zzIf(label == "", func() { label = compactPreview(item.Title, 64) })
 		summary, body := compactPreview(item.Summary, 100), label
@@ -206,13 +204,59 @@ func (m *Manager) handleApprovals(payload any) {
 			}
 		}
 		body = cmp.Or(body, "Approval required to run action")
-		m.pushAlert(APSAlert{Title: name + " needs approval", Body: body}, "time-sensitive", "approval-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "approval")
-		if item.BotID != "" {
+		if botID != "" && taskID != "" {
+			byTask := currentTaskApprs[botID]
+			if byTask == nil {
+				byTask = make(map[string]string)
+				currentTaskApprs[botID] = byTask
+			}
+			byTask[taskID] = body
+		}
+
+		m.mu.Lock()
+		seen := m.knownApprovals[item.ID]
+		m.knownApprovals[item.ID] = true
+		run := m.botRuns[botID]
+		var startedAt time.Time
+		var steps, queued int
+		zzIf(run != nil, func() { startedAt, steps, queued = run.StartedAt, run.StepCount, run.Queued })
+		if botID != "" && taskID != "" {
+			if clones := m.activeClones[botID]; clones != nil {
+				if info := clones[taskID]; info != nil {
+					if info.Alias == "" && strings.TrimSpace(item.TaskAlias) != "" {
+						info.Alias = strings.TrimSpace(item.TaskAlias)
+					}
+					if info.Title == "" && strings.TrimSpace(item.TaskTitle) != "" {
+						info.Title = strings.TrimSpace(item.TaskTitle)
+					}
+				}
+			}
+		}
+		m.mu.Unlock()
+		if seen {
+			continue
+		}
+		name := m.resolveBotProfile(botID, item.BotName).Name
+		name = cmp.Or(name, "Bot")
+		m.pushAlert(APSAlert{Title: name + " needs approval", Body: body}, "time-sensitive", "approval-"+botID, "pebble://bot/"+url.PathEscape(botID), botID, "", "approval")
+		if botID != "" {
 			zzIf(startedAt.IsZero(), func() { startedAt = m.now() })
 			m.mu.Lock()
-			m.activeApprovalBots[item.BotID], m.approvalSummary[item.BotID] = true, body
-			if run := m.botRuns[item.BotID]; run == nil || !run.Busy {
-				m.botRuns[item.BotID] = &botRunState{BotID: item.BotID, BotName: name, StartedAt: startedAt, StepCount: steps, Queued: queued, MainBusy: true, Busy: true}
+			m.activeApprovalBots[botID] = true
+			if taskID != "" {
+				if m.taskApprovals[botID] == nil {
+					m.taskApprovals[botID] = make(map[string]string)
+				}
+				m.taskApprovals[botID][taskID] = body
+				if m.approvalSummary[botID] == "" {
+					m.approvalSummary[botID] = body
+				}
+			} else {
+				m.mainApprovalBots[botID] = true
+				m.approvalSummary[botID] = body
+			}
+			if run := m.botRuns[botID]; run == nil || !run.Busy {
+				m.botRuns[botID] = &botRunState{BotID: botID, BotName: name, StartedAt: startedAt, StepCount: steps, Queued: queued, MainBusy: taskID == "", Busy: true}
 			}
 			m.mu.Unlock()
 			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
@@ -223,10 +267,39 @@ func (m *Manager) handleApprovals(payload any) {
 	for id := range m.knownApprovals {
 		zzIf(!currentIDs[id], func() { delete(m.knownApprovals, id) })
 	}
+	for botID := range m.mainApprovalBots {
+		if !currentMainBots[botID] {
+			delete(m.mainApprovalBots, botID)
+			restoredAny = true
+		}
+	}
+	for botID, prevTasks := range m.taskApprovals {
+		nextTasks := currentTaskApprs[botID]
+		if len(nextTasks) == 0 {
+			delete(m.taskApprovals, botID)
+			if len(prevTasks) > 0 {
+				restoredAny = true
+			}
+			continue
+		}
+		for tid := range prevTasks {
+			if _, ok := nextTasks[tid]; !ok {
+				restoredAny = true
+			}
+		}
+		m.taskApprovals[botID] = nextTasks
+	}
+	for botID, nextTasks := range currentTaskApprs {
+		if _, ok := m.taskApprovals[botID]; !ok {
+			m.taskApprovals[botID] = nextTasks
+		}
+	}
 	for botID := range m.activeApprovalBots {
 		if !currentBots[botID] {
 			delete(m.activeApprovalBots, botID)
+			delete(m.mainApprovalBots, botID)
 			delete(m.approvalSummary, botID)
+			delete(m.taskApprovals, botID)
 			if run := m.botRuns[botID]; run != nil && run.Busy {
 				restoredAny = true
 			}
