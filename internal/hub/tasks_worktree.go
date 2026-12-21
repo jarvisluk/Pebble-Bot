@@ -215,7 +215,7 @@ func cleanGitEnv(extraEnv []string) []string {
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "GIT_TERMINAL_PROMPT=0")
+	out = append(out, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	out = append(out, extraEnv...)
 	return out
 }
