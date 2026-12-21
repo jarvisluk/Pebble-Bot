@@ -93,6 +93,7 @@ public struct PebbleStageChromeLayout<
     private let drawerContent: (_ isCompact: Bool) -> DrawerContent
 
     public static var compactWidthBreakpoint: CGFloat { 540 }
+    public static var compactHeightBreakpoint: CGFloat { 500 }
     #if os(macOS)
     public static var touchTargetSize: CGFloat { 28 }
     private static var edgeHitWidth: CGFloat { 24 }
@@ -167,13 +168,17 @@ public struct PebbleStageChromeLayout<
 
     public var body: some View {
         GeometryReader { geo in
-            let isCompact = geo.size.width < Self.compactWidthBreakpoint
+            let isCompactWidth = geo.size.width < Self.compactWidthBreakpoint
+            let isCompactHeight = geo.size.height < Self.compactHeightBreakpoint
             #if os(macOS)
+            let isCompact = isCompactWidth
             let useNativeCompactSheet = false
+            let showCompactPill = false
             #else
+            let isCompact = isCompactWidth || isCompactHeight
             let useNativeCompactSheet = isCompact
-            #endif
             let showCompactPill = isCompact && compactTopPill != nil
+            #endif
             let compactSheetBinding = Binding<Bool>(
                 get: { isDrawerOpen && useNativeCompactSheet },
                 set: { presented in
@@ -193,7 +198,7 @@ public struct PebbleStageChromeLayout<
                             .padding(.top, showCompactPill ? 56 : 8)
                             .padding(.horizontal, 12)
 
-                        if let compactTopPill, isCompact {
+                        if let compactTopPill, showCompactPill {
                             PebbleStageCompactTopPill(
                                 config: compactTopPill,
                                 statusTone: statusTone,
@@ -588,9 +593,9 @@ public struct PebbleStageCompactTopPill: View {
 }
 
 /// 2×2 quick action tile for the Scheme B1 Control Center Drawer/Sheet.
-/// Fixed equal height (`standardHeight = 68pt`) keeps tiles with and without subtitles aligned.
+/// Fixed equal height (`standardHeight = 76pt`) keeps tiles with and without subtitles aligned.
 public struct PebbleStageDrawerTile: View {
-    public static let standardHeight: CGFloat = 68
+    public static let standardHeight: CGFloat = 76
 
     public let systemName: String
     public let title: String

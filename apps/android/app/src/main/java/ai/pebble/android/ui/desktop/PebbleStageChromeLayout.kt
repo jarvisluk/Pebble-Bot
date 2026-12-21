@@ -127,7 +127,7 @@ data class PebbleStageCompactTopPillConfig(
 /**
  * Fixed baseline height for [PebbleStageDrawerTile] so tiles with and without subtitles stay aligned.
  */
-val PebbleStageDrawerTileHeight: Dp = 68.dp
+val PebbleStageDrawerTileHeight: Dp = 76.dp
 
 /**
  * Unified Scheme B1 remote desktop HUD chrome shared across Pebble Android apps.
@@ -163,7 +163,9 @@ fun PebbleStageChromeLayout(
     drawerContent: @Composable ColumnScope.(isCompact: Boolean) -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val isCompact = maxWidth < 540.dp
+        val isCompactWidth = maxWidth < 540.dp
+        val isCompactHeight = maxHeight < 500.dp
+        val isCompact = isCompactWidth || isCompactHeight
         val showCompactPill = isCompact && compactTopPill != null
         val reducedMotion = rememberPebbleReducedMotion()
         val isEnd = edgeSide == PebbleStageEdgeSide.END
@@ -188,7 +190,7 @@ fun PebbleStageChromeLayout(
         }
 
         // 1b. Optional mobile floating top pill (clears left/right system back-gesture zones)
-        if (isCompact && compactTopPill != null) {
+        if (showCompactPill && compactTopPill != null) {
             PebbleStageCompactTopPill(
                 config = compactTopPill,
                 statusTone = statusTone,
