@@ -43,8 +43,18 @@ func containsAnySecretString(s string, secrets []string) bool {
 	var present [4]uint64
 	sLen := len(s)
 	for _, sec := range secrets {
+		if len(sec) < minRedactSecretBytes {
+			continue
+		}
+		trimmed := sec
+		for len(trimmed) > 0 && (trimmed[len(trimmed)-1] == '\n' || trimmed[len(trimmed)-1] == '\r') {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		if len(trimmed) > 0 {
+			sec = trimmed
+		}
 		n := len(sec)
-		if n < minRedactSecretBytes || n > sLen {
+		if n > sLen {
 			continue
 		}
 		last := sec[n-1]
@@ -88,8 +98,18 @@ func containsAnySecretBytes(data []byte, secrets []string) bool {
 	var present [4]uint64
 	dLen := len(data)
 	for _, sec := range secrets {
+		if len(sec) < minRedactSecretBytes {
+			continue
+		}
+		trimmed := sec
+		for len(trimmed) > 0 && (trimmed[len(trimmed)-1] == '\n' || trimmed[len(trimmed)-1] == '\r') {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		if len(trimmed) > 0 {
+			sec = trimmed
+		}
 		n := len(sec)
-		if n < minRedactSecretBytes || n > dLen {
+		if n > dLen {
 			continue
 		}
 		last := sec[n-1]

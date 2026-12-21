@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/secretstore"
 	"bytes"
 	"fmt"
 	"strings"
@@ -113,4 +114,70 @@ func TestR21_RedactParityAndNoLeak(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+}
+
+func legacyRedactReference(data []byte, secrets []string) []byte {
+	norm := NormalizeRedactSecrets(secrets)
+	if len(data) == 0 || len(norm) == 0 {
+		return data
+	}
+	var buf bytes.Buffer
+	rw := secretstore.NewRedactWriter(&buf, norm)
+	_, _ = rw.Write(data)
+	_ = rw.Flush()
+	return buf.Bytes()
+}
+
+func TestR21_RedactTrailingNewlineParity(t *testing.T) {
+	cases := []struct {
+		name    string
+		secrets []string
+		inputs  []string
+	}{
+		{
+			name:    "trailing_lf_and_crlf",
+			secrets: []string{"super-secret-value\n", "other-token-xyz\r\n"},
+			inputs: []string{
+				"token=super-secret-value",
+				"line1\ntoken=super-secret-value",
+				"hdr=other-token-xyz&ok=1",
+				"clean output without any token",
+			},
+		},
+		{
+			name:    "short_trimmed_after_min_raw_len",
+			secrets: []string{"abc\n", "xy\r\n", "z\r\n\n"},
+			inputs: []string{
+				"token=abc",
+				"pair=xy!",
+				"char=z.",
+				"clean=12345",
+			},
+		},
+		{
+			name:    "all_crlf_secret",
+			secrets: []string{"\r\n\r\n"},
+			inputs: []string{
+				"a\r\n\r\nb",
+				"single\r\nline",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, in := range tc.inputs {
+				want := string(legacyRedactReference([]byte(in), tc.secrets))
+				if got := RedactString(in, tc.secrets); got != want {
+					t.Fatalf("RedactString(%q) = %q, want %q", in, got, want)
+				}
+				if gotB := string(RedactBytes([]byte(in), tc.secrets)); gotB != want {
+					t.Fatalf("RedactBytes(%q) = %q, want %q", in, gotB, want)
+				}
+				if gotL := string(redactLineBytes([]byte(in), tc.secrets)); gotL != want {
+					t.Fatalf("redactLineBytes(%q) = %q, want %q", in, gotL, want)
+				}
+			}
+		})
+	}
 }
