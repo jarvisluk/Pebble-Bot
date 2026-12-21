@@ -11,12 +11,36 @@ private struct InterimShimmerFooter: View {
         let active = windowVisible && !reduceMotion
         Text(text)
             .font(AppFont.font(.caption))
-            .foregroundStyle(p.mute)
             .lineLimit(1)
             .truncationMode(.tail)
-            .opacity(active ? (pulse ? 0.42 : 0.96) : 0.82)
-            .animation(active ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil, value: pulse)
-            .task(id: active) { pulse = active }
+            .fixedSize(horizontal: false, vertical: true)
+            .hidden()
+            .overlay(alignment: .leading) {
+                Text(text)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .opacity(active ? (pulse ? 0.42 : 0.96) : 0.82)
+                    .animation(
+                        active && pulse
+                            ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true)
+                            : nil,
+                        value: pulse
+                    )
+            }
+            .transaction { $0.animation = nil }
+            .task(id: active) {
+                guard active else {
+                    pulse = false
+                    return
+                }
+                pulse = false
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                pulse = true
+            }
     }
 }
 
@@ -28,13 +52,31 @@ private struct LiveProseTailDot: View {
 
     var body: some View {
         let active = windowVisible && !reduceMotion
-        Circle()
-            .fill(p.mute)
+        Color.clear
             .frame(width: 6, height: 6)
-            .scaleEffect(active ? (pulse ? 1.08 : 0.84) : 1.0)
-            .opacity(active ? (pulse ? 0.92 : 0.32) : 0.72)
-            .animation(active ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true) : nil, value: pulse)
-            .task(id: active) { pulse = active }
+            .overlay {
+                Circle()
+                    .fill(p.mute)
+                    .scaleEffect(active ? (pulse ? 1.08 : 0.84) : 1.0)
+                    .opacity(active ? (pulse ? 0.92 : 0.32) : 0.72)
+                    .animation(
+                        active && pulse
+                            ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true)
+                            : nil,
+                        value: pulse
+                    )
+            }
+            .transaction { $0.animation = nil }
+            .task(id: active) {
+                guard active else {
+                    pulse = false
+                    return
+                }
+                pulse = false
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                pulse = true
+            }
             .accessibilityHidden(true)
     }
 }
