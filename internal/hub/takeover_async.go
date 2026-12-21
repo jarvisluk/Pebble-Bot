@@ -261,6 +261,9 @@ func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, ta
 				if h.desktop != nil {
 					h.desktop.CancelTakeoversByTask(task.ID)
 				}
+				if h.store != nil {
+					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": cur.Req.Target, "state": "cancelled"})
+				}
 				return "", "", "", false
 			}
 			if res.Replaced {

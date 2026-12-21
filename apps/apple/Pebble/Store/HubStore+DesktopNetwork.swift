@@ -252,6 +252,17 @@ extension HubStore {
             throw error
         }
     }
+    func cancelTakeover(_ id: String) async throws {
+        let prev = takeovers
+        takeovers = prev.filter { $0.id != id }
+        do {
+            let r: TakeoversResp = try await callAPI("/api/desktop/takeover/resolve", method: "POST", body: ["id": id, "cancelled": true, "action": "dismiss"])
+            takeovers = r.items ?? []
+        } catch {
+            takeovers = prev
+            throw error
+        }
+    }
     func replyQuestion(id: String, answers: [String: Any], cancelled: Bool) async throws {
         let prev = questions
         questions = prev.filter { $0.id != id }

@@ -312,3 +312,88 @@ func TestDesktopTakeoverScopedTargetAndCoordNormalization(t *testing.T) {
 	tbFailIf(t, len(peerList) != 1 || peerList[0].Target != "host:luks-macbook-pro", "expected takeover target host:luks-macbook-pro, got %+v", peerList)
 	s.desktopCoord().CancelTakeoversByBot("ops")
 }
+
+func TestDesktopTakeoverCancelDoesNotResume(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, msgStore, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), tbVal(state.NewMessageStore(filepath.Join(tmp, "messages")))(t), harness.NewRegistry()
+	reg.Register(&stubHTTPTestHarness{})
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), MessagesDir: filepath.Join(tmp, "messages"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "stub"}}}
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+
+	evID, evCh := h.Subscribe()
+	defer h.Unsubscribe(evID)
+
+	// 1. Main-session takeover cancelled via cancelled:true clears banner, broadcasts empty takeovers, and does NOT send Done & Resume AI.
+	mainHandle, ok := h.BeginBotTakeover("ops", "local", "Ops", "Confirm payment", "", "")
+	tbFailNowIf(t, !ok, "BeginBotTakeover failed")
+	tbFailIf(t, len(s.desktopCoord().ListTakeovers()) != 1, "expected 1 active takeover")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/resolve", bytes.NewBufferString(`{"id":"`+mainHandle.ID+`","cancelled":true}`))
+	req.Host = "127.0.0.1:3789"
+	req.Header.Set("Authorization", "Bearer master-tok")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	tbFailIf(t, rec.Code != http.StatusOK, "cancel takeover status = %d (%s)", rec.Code, rec.Body.String())
+
+	var cancelResp struct {
+		OK        bool  `json:"ok"`
+		Cancelled bool  `json:"cancelled"`
+		Items     []any `json:"items"`
+	}
+	tbFailNowIf(t, json.Unmarshal(rec.Body.Bytes(), &cancelResp) != nil, "unmarshal cancel resp failed")
+	tbFailIf(t, !cancelResp.OK || !cancelResp.Cancelled, "expected ok=true cancelled=true, got %+v", cancelResp)
+	tbFailIf(t, len(cancelResp.Items) != 0, "expected empty items after cancel, got %d", len(cancelResp.Items))
+	tbFailIf(t, len(s.desktopCoord().ListTakeovers()) != 0, "expected coordinator takeovers empty")
+
+	// Wait for SSE broadcast of takeovers update.
+	sawTakeoverEvent := false
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for !sawTakeoverEvent {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "takeover" {
+				sawTakeoverEvent = true
+			}
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for takeovers SSE broadcast after cancel")
+		}
+	}
+
+	// Ensure no "Done & Resume AI" message was enqueued/sent to ops.
+	msgs, _ := msgStore.List("ops", 20)
+	for _, m := range msgs {
+		if strings.Contains(m.Text, "Done & Resume AI") || strings.Contains(m.Text, "[Human Takeover Completed]") {
+			t.Fatalf("unexpected resume message sent after cancel: %+v", m)
+		}
+	}
+
+	// 2. action:"dismiss" cancels a task takeover without cancelling sibling main-session takeover.
+	main2 := s.desktopCoord().StartTakeover("local", "ops", "Ops", "Main manual step", "", "", "", "")
+	taskH := s.desktopCoord().StartTakeover("local", "ops", "Ops", "Task manual step", "", "tsk_cancel_1", "", "")
+	tbFailIf(t, len(s.desktopCoord().ListTakeovers()) != 2, "expected 2 active takeovers")
+
+	reqTask := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/resolve", bytes.NewBufferString(`{"id":"`+taskH.ID+`","action":"dismiss"}`))
+	reqTask.Host = "127.0.0.1:3789"
+	reqTask.Header.Set("Authorization", "Bearer master-tok")
+	recTask := httptest.NewRecorder()
+	mux.ServeHTTP(recTask, reqTask)
+	tbFailIf(t, recTask.Code != http.StatusOK, "dismiss task takeover status = %d (%s)", recTask.Code, recTask.Body.String())
+
+	// taskH.ResultCh must be closed (ok == false), not resolved.
+	select {
+	case _, open := <-taskH.ResultCh:
+		tbFailIf(t, open, "expected task takeover ResultCh to be closed on dismiss, not resolved")
+	case <-time.After(1 * time.Second):
+		t.Fatalf("timed out waiting for task takeover ResultCh close")
+	}
+
+	remaining := s.desktopCoord().ListTakeovers()
+	tbFailIf(t, len(remaining) != 1 || remaining[0].ID != main2.ID, "expected only main takeover remaining, got %+v", remaining)
+	s.desktopCoord().CancelTakeoversByBot("ops")
+}

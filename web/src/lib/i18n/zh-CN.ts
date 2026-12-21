@@ -2144,6 +2144,7 @@ export const zhCN: Record<string, string> = {
   tagsPh: '例如 proxy, deploy',
   tailcatTunnel: 'Tailcat 远程加密隧道',
   takeoverBanner: '人工接管（{bot} · {target}）：{reason}',
+  takeoverDismissed: '已取消人工接管',
   takeoverDoneNote: '已在远程桌面完成操作，请继续。',
   takeoverTitle: '人工接管',
   takeoverWaitingBadge: '待接管',

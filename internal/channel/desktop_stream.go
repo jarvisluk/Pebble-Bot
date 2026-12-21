@@ -848,14 +848,23 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 func (s *HTTPServer) handleDesktopTakeoverResolve(w http.ResponseWriter, r *http.Request) {
 	rawBody, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<12))
 	var body struct {
-		ID    string `json:"id"`
-		BotID string `json:"botId"`
-		Note  string `json:"note"`
+		ID        string `json:"id"`
+		BotID     string `json:"botId"`
+		Note      string `json:"note"`
+		Cancelled bool   `json:"cancelled"`
+		Action    string `json:"action"`
 	}
 	_ = json.Unmarshal(rawBody, &body)
 	key := strings.TrimSpace(body.ID)
 	zzIf(key == "", func() { key = strings.TrimSpace(body.BotID) })
-	ok := s.desktopCoord().ResolveTakeover(key, body.Note)
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	cancelled := body.Cancelled || action == "cancel" || action == "dismiss"
+	var ok bool
+	if cancelled {
+		ok = s.cancelLocalTakeover(key)
+	} else {
+		ok = s.desktopCoord().ResolveTakeover(key, body.Note)
+	}
 	if !ok && key != "" && s.hub != nil && r.Header.Get(headerPeerForwarded) == "" {
 		if originHost, found := s.hub.LookupRemoteTakeoverOrigin(key); found {
 			s.forwardPendingReplyToPeer(w, r, originHost, "/api/desktop/takeover/resolve", rawBody, "takeover", func() {
@@ -864,7 +873,43 @@ func (s *HTTPServer) handleDesktopTakeoverResolve(w http.ResponseWriter, r *http
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "items": s.listTakeoversMerged()})
+	resp := map[string]any{"ok": ok, "items": s.listTakeoversMerged()}
+	if cancelled {
+		resp["cancelled"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *HTTPServer) cancelLocalTakeover(key string) bool {
+	if key = strings.TrimSpace(key); key == "" {
+		return false
+	}
+	coord := s.desktopCoord()
+	items := coord.ListTakeovers()
+	var matched []desktop.TakeoverRequest
+	for _, it := range items {
+		if it.ID == key {
+			matched = append(matched, it)
+		}
+	}
+	if len(matched) == 0 {
+		for _, it := range items {
+			if it.BotID == key {
+				matched = append(matched, it)
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return false
+	}
+	for _, it := range matched {
+		if tid := strings.TrimSpace(it.TaskID); tid != "" {
+			coord.CancelTakeoversByTask(tid)
+		} else if bid := strings.TrimSpace(it.BotID); bid != "" {
+			coord.CancelMainSessionTakeoversByBot(bid)
+		}
+	}
+	return true
 }
 func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {

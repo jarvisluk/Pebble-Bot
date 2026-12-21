@@ -2144,6 +2144,7 @@ export const en: Record<string, string> = {
   tagsPh: 'e.g. proxy, deploy',
   tailcatTunnel: 'Tailcat Encrypted Tunnel',
   takeoverBanner: 'Human takeover ({bot} · {target}): {reason}',
+  takeoverDismissed: 'Takeover cancelled',
   takeoverDoneNote: 'Completed manual step on remote desktop, please continue.',
   takeoverTitle: 'Takeover',
   takeoverWaitingBadge: 'Takeover',

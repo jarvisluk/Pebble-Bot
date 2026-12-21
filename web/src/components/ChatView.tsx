@@ -50,7 +50,7 @@ interface ChatViewProps {
   onOpenStageRef?: (ref: StageRef) => void;
   onOpenDesktopTarget: (target: string, botId?: string) => void;
   onSwitchBackLocal?: () => void;
-  onResolveTakeover: (to: TakeoverRequest) => void;
+  onResolveTakeover: (to: TakeoverRequest, opts?: { cancelled?: boolean }) => void;
   onReplyApproval: (
     id: string,
     decision: 'allow_once' | 'allow_always' | 'reject',

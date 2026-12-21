@@ -1567,6 +1567,7 @@
     "diagAndOnboardingSection": "Diagnostics & Onboarding",
     "discardChanges": "Discard",
     "dismiss": "Dismiss",
+    "takeoverDismissed": "Takeover cancelled",
     "done": "Done",
     "dropFilesHint": "Drop files to attach",
     "editBot": "Edit Bot",

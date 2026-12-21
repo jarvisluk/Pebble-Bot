@@ -155,6 +155,11 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                                     enabled = !resolvingTakeover,
                                     colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                                 ) { Text(store.t("resumeAI"), fontSize = PebbleFont.secondary) }
+                                TextButton(
+                                    onClick = { if (!resolvingTakeover) { resolvingTakeover = true; scope.launch { runCatching { store.cancelTakeover(matchingTakeover.id) }; resolvingTakeover = false } } },
+                                    enabled = !resolvingTakeover,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.secondary) }
                             }
                         }
                         }

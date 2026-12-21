@@ -249,12 +249,33 @@ struct ChatView: View {
                 .buttonStyle(.plain)
                 .help(reason.isEmpty ? title : reason)
                 HStack(spacing: 6) {
+                    if reason.isEmpty {
+                        Button(hub.t("cancel")) { Task { try? await hub.cancelTakeover(to.id) } }.buttonStyle(.bordered).tint(p.text2)
+                    }
                     Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }.buttonStyle(.bordered)
                     Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }.buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(activeForeground: pal.text)
                 }.fixedSize(horizontal: true, vertical: false)
             }
             .controlSize(platformControlSize)
-            if isExpanded, !reason.isEmpty { Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.leading, 22).padding(.bottom, 2) }
+            if isExpanded, !reason.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button(hub.t("cancel")) {
+                            takeoverExpanded = false
+                            expandedTakeoverId = nil
+                            Task { try? await hub.cancelTakeover(to.id) }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(p.text2)
+                        .controlSize(platformControlSize)
+                        .frame(minHeight: platformMinHitTarget)
+                    }
+                }
+                .padding(.leading, 22)
+                .padding(.bottom, 2)
+            }
         }.padding(.horizontal, 16).padding(.vertical, 6).background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
     }
     private func bannerRow<L: View, A: View>(label: L, @ViewBuilder actions: () -> A) -> some View {

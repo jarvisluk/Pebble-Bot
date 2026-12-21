@@ -572,6 +572,16 @@ struct StageTaskView: View {
                 }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: resolvingTakeover)
                 .controlSize(platformControlSize)
                 .disabled(resolvingTakeover)
+                Button(hub.t("cancel")) {
+                    guard !resolvingTakeover else { return }; feedbackCount += 1; resolvingTakeover = true
+                    Task {
+                        defer { resolvingTakeover = false }; try? await hub.cancelTakeover(to.id)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(p.text2)
+                .controlSize(platformControlSize)
+                .disabled(resolvingTakeover)
             }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous) .strokeBorder(p.s2, lineWidth: 0.5))
     }

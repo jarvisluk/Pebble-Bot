@@ -38,7 +38,7 @@ interface StageTaskPaneProps {
   ) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
   onRespondSecret: (id: string, payload: SecretRespondPayload) => Promise<void>;
-  onResolveTakeover: (to: TakeoverRequest) => Promise<void>;
+  onResolveTakeover: (to: TakeoverRequest, opts?: { cancelled?: boolean }) => Promise<void>;
   onOpenDesktopTarget: (target: string) => void;
 }
 interface LandConflictInfo { message: string; conflicts: string[]; branch?: string; } function formatLandSuccessToast(res: TaskLandResult, t: (k: string, vars?: Record<string, string | number>) => string): string { if (res.clean) return t('taskLandClean'); const count = res.appliedFiles?.length ?? 0; if (res.targetBranch) { return t('taskLandDoneBranch', { n: count, branch: res.targetBranch }); } if (Array.isArray(res.appliedFiles)) { return t('taskLandDone', { n: count }); } return t('taskLandOk'); }
@@ -120,7 +120,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = React.memo(({ taskId,
 
                   {(task.status === 'waiting_secret' || matchingSecret) && (matchingSecret ? (<SecretRequestCard request={matchingSecret} bots={bots} lang={lang} showTaskOrigin={false} onRespond={onRespondSecret} />) : (<div className="note">{t('taskWaitingSecretHint')}</div>))}
 
-                  {task.status === 'waiting_takeover' && (() => { const resolvedTakeoverTarget = resolveTakeoverTarget(matchingTakeover, task); return (<div className="task-drawer-takeover"><div className="task-drawer-takeover-head"><span className="task-pill busy">{t('takeoverWaitingBadge')}</span>{resolvedTakeoverTarget !== 'local' && (<span className="task-drawer-takeover-target">{resolvedTakeoverTarget}</span>)}</div><div className="task-drawer-takeover-msg">{matchingTakeover?.reason || t('taskWaitingTakeoverHint')}</div><div className="task-drawer-takeover-acts"><button type="button" className="btn" onClick={() => onOpenDesktopTarget(resolvedTakeoverTarget)}>{t('taskOpenDesktop')}</button>{matchingTakeover && (<button type="button" className="btn go" onClick={() => void onResolveTakeover(matchingTakeover)}>{t('taskResumeAI')}</button>)}</div></div>); })()}
+                  {task.status === 'waiting_takeover' && (() => { const resolvedTakeoverTarget = resolveTakeoverTarget(matchingTakeover, task); return (<div className="task-drawer-takeover"><div className="task-drawer-takeover-head"><span className="task-pill busy">{t('takeoverWaitingBadge')}</span>{resolvedTakeoverTarget !== 'local' && (<span className="task-drawer-takeover-target">{resolvedTakeoverTarget}</span>)}</div><div className="task-drawer-takeover-msg">{matchingTakeover?.reason || t('taskWaitingTakeoverHint')}</div><div className="task-drawer-takeover-acts"><button type="button" className="btn" onClick={() => onOpenDesktopTarget(resolvedTakeoverTarget)}>{t('taskOpenDesktop')}</button>{matchingTakeover && (<><button type="button" className="btn go" onClick={() => void onResolveTakeover(matchingTakeover)}>{t('taskResumeAI')}</button><button type="button" className="btn ghost" onClick={() => void onResolveTakeover(matchingTakeover, { cancelled: true })}>{t('cancel')}</button></>)}</div></div>); })()}
 
                   {task.status === 'paused_quota' && (<div className="subchat-quota-card"><div className="subchat-quota-msg">{task.error || t('subBotQuotaPausedHint')}</div><button type="button" className="btn go ripple-mini-btn" onClick={() => setOpenSettingsTrigger((n) => n + 1)}>{t('subBotSwitchModelBtn')}</button></div>)}
 

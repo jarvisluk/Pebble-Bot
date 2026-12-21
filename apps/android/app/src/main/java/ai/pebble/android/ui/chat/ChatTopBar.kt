@@ -94,10 +94,22 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) { Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp)); Text(text = titleText, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!expanded && reasonText.isNotEmpty()) { Text(text = "·", color = p.mute, fontSize = PebbleFont.secondary); Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }; if (reasonText.isNotEmpty()) { Icon(painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp)) } }
+                if (reasonText.isEmpty()) {
+                    TextButton(onClick = { scope.launch { runCatching { store.cancelTakeover(to.id) } } }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("cancel"), fontSize = PebbleFont.secondary, color = p.text2) }
+                }
                 OutlinedButton(onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(to), to.botId) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("handleAction"), fontSize = PebbleFont.secondary, color = p.text) }
                 Button(onClick = { scope.launch { runCatching { store.resolveTakeover(to.id) } } }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("resumeShort"), fontSize = PebbleFont.secondary) }
             }
-            if (expanded && reasonText.isNotEmpty()) { Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier .fillMaxWidth() .padding(start = 38.dp, end = 16.dp, bottom = 10.dp)) }; HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+            if (expanded && reasonText.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth().padding(start = 38.dp, end = 16.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.fillMaxWidth())
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { expanded = false; scope.launch { runCatching { store.cancelTakeover(to.id) } } }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text(store.t("cancel"), fontSize = PebbleFont.secondary, color = p.text2)
+                        }
+                    }
+                }
+            }; HorizontalDivider(thickness = 0.5.dp, color = p.s2)
         }
     }
 }
