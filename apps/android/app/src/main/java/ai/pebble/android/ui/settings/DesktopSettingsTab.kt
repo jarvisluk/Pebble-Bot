@@ -56,9 +56,10 @@ import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text
             if (permBannerMsg.isNotEmpty()) { StatusTextBanner(text = permBannerMsg, error = true) }
             if (deskPerms.isEmpty()) { if (deskPermsLoading) { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = p.accent) } else { Text(store.t("deskPermsDesc"), color = p.text2, fontSize = PebbleFont.secondary) } } else { Unit;
                 deskPerms.forEachIndexed { idx, item -> if (idx > 0) CardDivider()
+                    val isNotReq = item.status == "not_required" || item.status == "unsupported"
                     val stLabel = when (item.status) {
                         "granted" -> store.t("deskPermGranted"); "denied" -> store.t("deskPermDenied")
-                        "unsupported" -> store.t("deskPermUnsupported")
+                        "not_required", "unsupported" -> store.t("deskPermNotRequired")
                         else -> store.t("deskPermNotDetermined")
                     }
                     val fg = when (item.status) {
@@ -66,11 +67,11 @@ import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text
                         "denied" -> p.danger
                         else -> p.text2
                     }
-                    val permName = store.t("deskPermName_${item.id}").let { if (it == "deskPermName_${item.id}") item.name else it }; val permDesc = store.t("deskPermDesc_${item.id}").let { if (it == "deskPermDesc_${item.id}") item.description else it }; val canReset = item.status != "granted" && item.status != "unsupported" && item.id != "full_disk_access" && attemptedPermIds.contains(item.id)
+                    val permName = store.t("deskPermName_${item.id}").let { if (it == "deskPermName_${item.id}") item.name else it }; val permDesc = store.t("deskPermDesc_${item.id}").let { if (it == "deskPermDesc_${item.id}") item.description else it }; val canReset = item.status != "granted" && !isNotReq && item.id != "full_disk_access" && attemptedPermIds.contains(item.id)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(permName, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); StatusIndicator(text = stLabel, color = fg) }
-                        if (item.status != "granted" && permDesc.isNotBlank()) { Text(permDesc, color = p.text2, fontSize = PebbleFont.secondary) }; if (canReset) { Text(store.t("deskPermResetHint"), color = p.mute, fontSize = PebbleFont.caption) }
-                        if ((item.canPrompt == true && item.status != "granted") || item.canOpenSettings == true) {
+                        if (item.status != "granted" && !isNotReq && permDesc.isNotBlank()) { Text(permDesc, color = p.text2, fontSize = PebbleFont.secondary) }; if (canReset) { Text(store.t("deskPermResetHint"), color = p.mute, fontSize = PebbleFont.caption) }
+                        if (!isNotReq && ((item.canPrompt == true && item.status != "granted") || item.canOpenSettings == true)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { if (item.canPrompt == true && item.status != "granted") { Button(onClick = { triggerPermRequest(item.id, openSettings = false) }, enabled = permBusyId != item.id, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(store.t("deskPermRequest"), fontSize = PebbleFont.secondary) } }; if (item.canOpenSettings == true) { OutlinedButton(onClick = { triggerPermRequest(item.id, openSettings = true) }, enabled = permBusyId != item.id, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(store.t("deskPermOpenSettings"), fontSize = PebbleFont.secondary, color = p.text) } }; if (canReset) { OutlinedButton(onClick = { triggerPermRequest(item.id, openSettings = false, reset = true) }, enabled = permBusyId != item.id, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(store.t("deskPermResetRetry"), fontSize = PebbleFont.secondary, color = p.text) } } }
                         }
                     }

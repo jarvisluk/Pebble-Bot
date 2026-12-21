@@ -1750,23 +1750,27 @@ func (s *HTTPServer) handlePeerDesktopPermissions(w http.ResponseWriter, r *http
 		return
 	}
 	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	eng, err := s.localDeskPool().ForSlot(slot)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	pCtx, pCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	pCtx, pCancel := context.WithTimeout(ctx, 2*time.Second)
 	lp, err := eng.Permissions(pCtx)
 	pCancel()
 	if err != nil {
+		if isDesktopPeerTimeoutErr(err) {
+			writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "timed out checking desktop permissions on target device", "code": "peer_timeout"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	var resp desktop.PermissionsResponse
 	zzIf(lp != nil, func() { resp = *lp })
-	zzIf(resp.Items == nil, func() { resp.Items = []desktop.PermissionItem{} })
+	normalizeDesktopPermissionsResponse(&resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 func (s *HTTPServer) handlePeerDesktopPermissionRequest(w http.ResponseWriter, r *http.Request) {

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -190,14 +191,67 @@ func (s *HTTPServer) checkRemoteDesktopCapability(nodeID, slot, requiredCap stri
 	}
 	return 0, "", "", true
 }
+func isDarwinPlatformName(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "darwin", "macos", "osx":
+		return true
+	default:
+		return false
+	}
+}
+func normalizeDesktopPermissionsResponse(resp *desktop.PermissionsResponse) {
+	if resp == nil {
+		return
+	}
+	if resp.Items == nil {
+		resp.Items = []desktop.PermissionItem{}
+	}
+	plat := strings.TrimSpace(resp.Platform)
+	if plat != "" && !isDarwinPlatformName(plat) {
+		for i := range resp.Items {
+			st := strings.TrimSpace(resp.Items[i].Status)
+			if st == "" || strings.EqualFold(st, "unsupported") || strings.EqualFold(st, "not_determined") {
+				resp.Items[i].Status = "not_required"
+			}
+			resp.Items[i].CanPrompt = false
+			resp.Items[i].CanOpenSettings = false
+			resp.Items[i].NeedsRestart = false
+		}
+		resp.NeedsRestart = false
+		return
+	}
+	for i := range resp.Items {
+		if strings.EqualFold(strings.TrimSpace(resp.Items[i].Status), "unsupported") {
+			resp.Items[i].Status = "not_required"
+			resp.Items[i].CanPrompt = false
+			resp.Items[i].CanOpenSettings = false
+			resp.Items[i].NeedsRestart = false
+		}
+	}
+}
+func isDesktopPeerTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
 func synthesizePermissionsFromStatus(target string, st desktop.HostStatus, fallbackOS string) desktop.PermissionsResponse {
 	plat, items := cmp.Or(strings.TrimSpace(st.Platform), fallbackOS), make([]desktop.PermissionItem, 0, 2)
-	if sr := strings.TrimSpace(st.ScreenRecording); sr != "" && sr != "unsupported" {
-		items = append(items, desktop.PermissionItem{ID: "screen_recording", Name: "Screen Recording", Description: "Capture this device's desktop screen for live remote desktop preview.", Status: sr, CanOpenSettings: plat == "darwin"})
+	isDarwin := isDarwinPlatformName(plat)
+	sr := strings.TrimSpace(st.ScreenRecording)
+	if sr == "" || strings.EqualFold(sr, "unsupported") || (!isDarwin && strings.EqualFold(sr, "not_determined")) {
+		sr = "not_required"
 	}
-	if ax := strings.TrimSpace(st.Accessibility); ax != "" && ax != "unsupported" {
-		items = append(items, desktop.PermissionItem{ID: "accessibility", Name: "Accessibility", Description: "Inject remote mouse, scroll, and keyboard input and inspect desktop windows.", Status: ax, CanOpenSettings: plat == "darwin"})
+	items = append(items, desktop.PermissionItem{ID: "screen_recording", Name: "Screen Recording", Description: "Capture this device's desktop screen for live remote desktop preview.", Status: sr, CanOpenSettings: isDarwin && sr != "not_required"})
+	ax := strings.TrimSpace(st.Accessibility)
+	if ax == "" || strings.EqualFold(ax, "unsupported") || (!isDarwin && strings.EqualFold(ax, "not_determined")) {
+		ax = "not_required"
 	}
+	items = append(items, desktop.PermissionItem{ID: "accessibility", Name: "Accessibility", Description: "Inject remote mouse, scroll, and keyboard input and inspect desktop windows.", Status: ax, CanOpenSettings: isDarwin && ax != "not_required"})
 	return desktop.PermissionsResponse{Target: target, Platform: plat, Items: items}
 }
 func (s *HTTPServer) callRemoteDesktop(ctx context.Context, nodeID, action string, args any, timeout time.Duration, out any) error {
@@ -559,7 +613,7 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
 	target := s.resolveDesktopTarget(r, "")
 	spec := desktop.ParseTarget(target)
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	var resp desktop.PermissionsResponse
 	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
@@ -568,10 +622,14 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		pCtx, pCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		pCtx, pCancel := context.WithTimeout(ctx, 2*time.Second)
 		lp, err := eng.Permissions(pCtx)
 		pCancel()
 		if err != nil {
+			if isDesktopPeerTimeoutErr(err) {
+				writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "timed out checking desktop permissions on target device", "code": "peer_timeout"})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -589,6 +647,10 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 				writePeerHTTPError(w, pe)
 				return
 			}
+			if isDesktopPeerTimeoutErr(err) {
+				writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "timed out checking desktop permissions on target device", "code": "peer_timeout"})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -600,18 +662,25 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 		if n, found := s.nodes().Get(spec.NodeID); found && n.Connected && !n.HasCapability(protocol.CapNodeDesktopPermissions) {
 			var st desktop.HostStatus
 			if err := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_status", withSlotArg(map[string]any{}, spec.VirtualSlot), 6*time.Second, &st); err != nil {
+				if isDesktopPeerTimeoutErr(err) {
+					writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "timed out checking desktop permissions on target device", "code": "peer_timeout"})
+					return
+				}
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
 			resp = synthesizePermissionsFromStatus(target, st, n.OS)
 		} else if err := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_permissions", withSlotArg(map[string]any{}, spec.VirtualSlot), 6*time.Second, &resp); err != nil {
+			if isDesktopPeerTimeoutErr(err) {
+				writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": "timed out checking desktop permissions on target device", "code": "peer_timeout"})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	if resp.Target = target; resp.Items == nil {
-		resp.Items = []desktop.PermissionItem{}
-	}
+	resp.Target = target
+	normalizeDesktopPermissionsResponse(&resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.Request) {
