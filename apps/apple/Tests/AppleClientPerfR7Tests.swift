@@ -361,6 +361,10 @@ private func testAndBenchNormalizeToolLabel() {
     checkEqual(formatToolChipLabel("File README.md"), "README.md", "formatToolChipLabel single file")
     checkEqual(formatToolChipLabel("read_file"), "read_file", "formatToolChipLabel tool name")
     checkEqual(formatToolChipLabel("grep_search \u{00d7}4"), "grep_search \u{00d7}4", "formatToolChipLabel tool name with suffix")
+    checkEqual(formatToolChipLabel("grep -rn \"magpie\" \"$HOME/config/app/$\" | head -n 35"), "grep -rn \"magpie\" \"$HOME/config/app/$\"", "formatToolChipLabel piped shell command")
+    checkEqual(formatToolChipLabel("cat /tmp/out.log >/dev/null; sleep 4 $P guard"), "cat /tmp/out.log", "formatToolChipLabel redirected shell command")
+    checkEqual(formatToolChipLabel("python3 /Users/junrong/scratch/edge-adc-oauth.py 2>&1 | tail -n 10 \u{00d7}2"), "python3 /Users/junrong/scratch/edge-adc-oauth.py \u{00d7}2", "formatToolChipLabel stderr redirect with count suffix")
+    checkEqual(formatToolChipLabel("ssh macbook 'echo a | b'"), "ssh macbook 'echo a | b'", "formatToolChipLabel preserves pipe inside quotes")
     print(String(format: "[BENCH] normalizeToolLabel fast-path (7 inputs x %d iters): legacy=%.2fms fast=%.2fms speedup=%.2fx", iters, legacyMs, fastMs, legacyMs / max(fastMs, 0.0001)))
 }
 

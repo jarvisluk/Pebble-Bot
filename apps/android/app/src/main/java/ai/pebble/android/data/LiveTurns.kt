@@ -746,12 +746,25 @@ internal fun visibleLiveTimelineItems(
     items: List<LiveTimelineItem>,
     expanded: Boolean,
 ): List<LiveTimelineItem> {
-    if (expanded || items.isEmpty()) return items
+    if (expanded || items.size <= 1) return items
     val lastIdx = items.lastIndex
+    var pairedThoughtIdx = -1
+    if (items[lastIdx] is LiveTimelineItem.ToolBurst) {
+        for (i in lastIdx - 1 downTo 0) {
+            val item = items[i]
+            if (item is LiveTimelineItem.Segment) {
+                if (item.kind == "thought") {
+                    pairedThoughtIdx = i
+                }
+                break
+            }
+        }
+    }
     var allVisible = true
     for (idx in 0 until lastIdx) {
         val item = items[idx]
-        if (item !is LiveTimelineItem.Segment || item.kind == "thought") {
+        val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
+        if (!isProse && idx != pairedThoughtIdx) {
             allVisible = false
             break
         }
@@ -761,7 +774,7 @@ internal fun visibleLiveTimelineItems(
     for (idx in 0..lastIdx) {
         val item = items[idx]
         val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
-        if (isProse || idx == lastIdx) {
+        if (isProse || idx == lastIdx || idx == pairedThoughtIdx) {
             out.add(item)
         }
     }

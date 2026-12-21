@@ -244,6 +244,13 @@ class LiveTurnsAndComposerTest {
         assertEquals(listOf("p1", "b2"), visibleLiveTimelineItems(items, expanded = false).map { it.id })
         assertEquals(listOf("t1", "b1", "p1", "b2"), visibleLiveTimelineItems(items, expanded = true).map { it.id })
         assertEquals(listOf("p1"), visibleLiveTimelineItems(items.dropLast(1), expanded = false).map { it.id })
+        val thoughtAndTool = listOf(
+            LiveTimelineItem.Segment(id = "t1", seq = 1L, kind = "thought", text = "Old thought", createdAt = 1000L, order = 1L, isActive = false),
+            LiveTimelineItem.ToolBurst(id = "b1", steps = listOf(LiveTurnStep(seq = 1L, kind = "tool", tool = "read_file", createdAt = 1010L, order = 2L)), chips = listOf("read_file"), createdAt = 1010L, order = 2L),
+            LiveTimelineItem.Segment(id = "t2", seq = 2L, kind = "thought", text = "Checking magpie config", createdAt = 1020L, order = 3L, isActive = false),
+            LiveTimelineItem.ToolBurst(id = "b2", steps = listOf(LiveTurnStep(seq = 2L, kind = "tool", tool = "grep", createdAt = 1030L, order = 4L)), chips = listOf("grep"), createdAt = 1030L, order = 4L),
+        )
+        assertEquals(listOf("t2", "b2"), visibleLiveTimelineItems(thoughtAndTool, expanded = false).map { it.id })
     }
     @Test fun midTurnSteerShowsPreSteerToolHistoryBetweenUsersAndKeepsLiveTurnAtBottom() {
         val u1 = ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 5, text = "first", createdAt = "2026-12-12T10:00:00.000Z")
@@ -281,6 +288,10 @@ class LiveTurnsAndComposerTest {
         assertEquals("README.md", ai.pebble.android.data.formatToolChipLabel("File README.md"))
         assertEquals("read_file", ai.pebble.android.data.formatToolChipLabel("read_file"))
         assertEquals("grep_search \u00d74", ai.pebble.android.data.formatToolChipLabel("grep_search \u00d74"))
+        assertEquals("grep -rn \"magpie\" \"\$HOME/config/app/\$\"", ai.pebble.android.data.formatToolChipLabel("grep -rn \"magpie\" \"\$HOME/config/app/\$\" | head -n 35"))
+        assertEquals("cat /tmp/out.log", ai.pebble.android.data.formatToolChipLabel("cat /tmp/out.log >/dev/null; sleep 4 \$P guard"))
+        assertEquals("python3 /Users/junrong/scratch/edge-adc-oauth.py \u00d72", ai.pebble.android.data.formatToolChipLabel("python3 /Users/junrong/scratch/edge-adc-oauth.py 2>&1 | tail -n 10 \u00d72"))
+        assertEquals("ssh macbook 'echo a | b'", ai.pebble.android.data.formatToolChipLabel("ssh macbook 'echo a | b'"))
     }
     @Test fun findLiveTurnInsertIndexStopsAtBoundaryMessagesAtOrBeforeLiveStart() {
         val u1 = TimelineEntry.Message(ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 5, text = "go", createdAt = "2026-12-21T10:00:00.000Z"))

@@ -9,3 +9,21 @@ test('formatToolChipLabel compacts File paths and traversal prefixes while keepi
   assert.equal(formatToolChipLabel('read_file'), 'read_file');
   assert.equal(formatToolChipLabel('grep_search \u00d74'), 'grep_search \u00d74');
 });
+test('formatToolChipLabel keeps readable command head for piped and redirected shell commands', () => {
+  assert.equal(
+    formatToolChipLabel('grep -rn "magpie" "$HOME/config/app/$" | head -n 35'),
+    'grep -rn "magpie" "$HOME/config/app/$"'
+  );
+  assert.equal(
+    formatToolChipLabel('cat /tmp/out.log >/dev/null; sleep 4 $P guard'),
+    'cat /tmp/out.log'
+  );
+  assert.equal(
+    formatToolChipLabel('python3 /Users/junrong/scratch/edge-adc-oauth.py 2>&1 | tail -n 10 \u00d72'),
+    'python3 /Users/junrong/scratch/edge-adc-oauth.py \u00d72'
+  );
+  assert.equal(
+    formatToolChipLabel("ssh macbook 'echo a | b'"),
+    "ssh macbook 'echo a | b'"
+  );
+});

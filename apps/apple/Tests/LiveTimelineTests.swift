@@ -257,6 +257,14 @@ enum LiveTimelineTests {
             .thought(id: "t2", seq: 2, text: "Thought 2", isStreaming: true, createdAt: 1010)
         ]
         expectEqual(visibleLiveTimelineItems(from: processOnly, expanded: false).map(\.id), ["t2"], "collapsed mode with only process items keeps only latest tail item")
+
+        let thoughtAndTool: [LiveTimelineItem] = [
+            .thought(id: "t1", seq: 1, text: "Old thought", isStreaming: false, createdAt: 1000),
+            .toolBurst(id: "b1", chips: ["read_file"], stepCount: 1, latestTool: "read_file", isActive: false),
+            .thought(id: "t2", seq: 2, text: "Checking magpie config", isStreaming: false, createdAt: 1010),
+            .toolBurst(id: "b2", chips: ["grep -rn magpie /tmp/a | head -n 35"], stepCount: 1, latestTool: "grep", isActive: true)
+        ]
+        expectEqual(visibleLiveTimelineItems(from: thoughtAndTool, expanded: false).map(\.id), ["t2", "b2"], "collapsed mode pairs trailing tool burst with latest thought")
     }
 
     private static func runStreamDripPacerTests() {

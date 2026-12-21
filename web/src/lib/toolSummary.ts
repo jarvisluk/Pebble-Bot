@@ -89,7 +89,44 @@ export function normalizeToolLabel(raw: string): string {
   return normalized;
 }
 const RE_FILE_PREFIX = /^file\s+/i;
+const RE_SHELL_META = /[\s|;&><$'"`]/;
 const MAX_TOOL_CHIP_PATH_CHARS = 36;
+function extractPrimaryCommand(cmd: string): string {
+  let quote = 0;
+  let cut = -1;
+  for (let i = 0; i < cmd.length; i += 1) {
+    const c = cmd.charCodeAt(i);
+    if (quote === 39) {
+      if (c === 39) quote = 0;
+      continue;
+    }
+    if (quote === 34) {
+      if (c === 92 && i + 1 < cmd.length) {
+        i += 1;
+        continue;
+      }
+      if (c === 34) quote = 0;
+      continue;
+    }
+    if (c === 39 || c === 34) {
+      quote = c;
+      continue;
+    }
+    if (c === 124 || c === 59 || c === 38) {
+      cut = i;
+      break;
+    }
+    if (c === 62) {
+      cut = i > 1 && cmd.charCodeAt(i - 1) === 50 && cmd.charCodeAt(i - 2) <= 32 ? i - 1 : i;
+      break;
+    }
+  }
+  if (cut > 0) {
+    const head = cmd.slice(0, cut).trim();
+    if (head) return head;
+  }
+  return cmd;
+}
 export function formatToolChipLabel(raw: string): string {
   const normalized = normalizeToolLabel(raw);
   if (!normalized) return '';
@@ -105,11 +142,16 @@ export function formatToolChipLabel(raw: string): string {
     }
   }
   const hasFilePrefix = RE_FILE_PREFIX.test(body);
+  let treatedAsFile = false;
   if (hasFilePrefix) {
     const stripped = body.replace(RE_FILE_PREFIX, '').trim();
     if (stripped && (stripped.includes('/') || stripped.includes('\\') || stripped.startsWith('.') || stripped.startsWith('~') || /\.[A-Za-z0-9]{1,12}$/.test(stripped))) {
       body = stripped;
+      treatedAsFile = true;
     }
+  }
+  if (!treatedAsFile && RE_SHELL_META.test(body)) {
+    return `${extractPrimaryCommand(body)}${suffix}`;
   }
   if (body.includes('/') || body.includes('\\')) {
     const parts = body.replace(/\\/g, '/').split('/').filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');

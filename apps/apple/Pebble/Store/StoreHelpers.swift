@@ -1628,6 +1628,59 @@ func normalizeToolLabel(_ raw: String) -> String {
     return out
 }
 private let maxToolChipPathChars = 36
+private func isShellCommandToolLabel(_ s: String) -> Bool {
+    for sc in s.unicodeScalars {
+        switch sc {
+        case " ", "\t", "\n", "\r", "|", ";", "&", ">", "<", "$", "'", "\"", "`":
+            return true
+        default:
+            continue
+        }
+    }
+    return false
+}
+private func extractPrimaryCommand(_ cmd: String) -> String {
+    let bytes = Array(cmd.utf8)
+    var quote: UInt8 = 0
+    var cut = -1
+    var i = 0
+    while i < bytes.count {
+        let b = bytes[i]
+        if quote == 39 { // '
+            if b == 39 { quote = 0 }
+            i += 1
+            continue
+        }
+        if quote == 34 { // "
+            if b == 92 && i + 1 < bytes.count { // \
+                i += 2
+                continue
+            }
+            if b == 34 { quote = 0 }
+            i += 1
+            continue
+        }
+        if b == 39 || b == 34 {
+            quote = b
+            i += 1
+            continue
+        }
+        if b == 124 || b == 59 || b == 38 { // | ; &
+            cut = i
+            break
+        }
+        if b == 62 { // >
+            cut = (i > 1 && bytes[i - 1] == 50 && bytes[i - 2] <= 32) ? i - 1 : i
+            break
+        }
+        i += 1
+    }
+    if cut > 0 {
+        let head = fastTrimWhitespace(String(decoding: bytes[0..<cut], as: UTF8.self))
+        if !head.isEmpty { return head }
+    }
+    return cmd
+}
 func formatToolChipLabel(_ raw: String) -> String {
     let normalized = normalizeToolLabel(raw)
     guard !normalized.isEmpty else { return "" }
@@ -1637,6 +1690,7 @@ func formatToolChipLabel(_ raw: String) -> String {
         body = fastTrimWhitespace(String(normalized[..<parsed.nameEnd]))
         suffix = " \u{00d7}\(parsed.count)"
     }
+    var treatedAsFile = false
     if body.count > 5 && body.prefix(5).lowercased() == "file " {
         let stripped = fastTrimWhitespace(String(body.dropFirst(5)))
         let hasExt = stripped.lastIndex(of: ".").map { dot in
@@ -1645,7 +1699,11 @@ func formatToolChipLabel(_ raw: String) -> String {
         } ?? false
         if !stripped.isEmpty && (stripped.contains("/") || stripped.contains("\\") || stripped.hasPrefix(".") || stripped.hasPrefix("~") || hasExt) {
             body = stripped
+            treatedAsFile = true
         }
+    }
+    if !treatedAsFile && isShellCommandToolLabel(body) {
+        return extractPrimaryCommand(body) + suffix
     }
     if body.contains("/") || body.contains("\\") {
         let parts = body
@@ -2158,16 +2216,30 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     return items
 }
 func visibleLiveTimelineItems(from items: [LiveTimelineItem], expanded: Bool) -> [LiveTimelineItem] {
-    guard !expanded, !items.isEmpty else { return items }
+    guard !expanded, items.count > 1 else { return items }
+    let lastIdx = items.count - 1
+    var pairedThoughtIdx = -1
+    if case .toolBurst = items[lastIdx] {
+        var i = lastIdx - 1
+        while i >= 0 {
+            if case .thought = items[i] {
+                pairedThoughtIdx = i
+                break
+            }
+            if case .prose = items[i] {
+                break
+            }
+            i -= 1
+        }
+    }
     var visible: [LiveTimelineItem] = []
     visible.reserveCapacity(items.count)
-    let lastIdx = items.count - 1
     for (idx, item) in items.enumerated() {
         switch item {
         case .prose:
             visible.append(item)
         case .thought, .toolBurst:
-            if idx == lastIdx {
+            if idx == lastIdx || idx == pairedThoughtIdx {
                 visible.append(item)
             }
         }

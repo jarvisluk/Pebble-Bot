@@ -1348,9 +1348,21 @@ export function visibleLiveTimelineItems(
 ): LinearTimelineItem[] {
   if (expanded || items.length <= 1) return items;
   const lastIdx = items.length - 1;
+  let pairedThoughtIdx = -1;
+  if (items[lastIdx].kind === 'tool_burst') {
+    for (let i = lastIdx - 1; i >= 0; i -= 1) {
+      if (items[i].kind === 'thought') {
+        pairedThoughtIdx = i;
+        break;
+      }
+      if (items[i].kind === 'prose') {
+        break;
+      }
+    }
+  }
   let allVisible = true;
   for (let i = 0; i < lastIdx; i += 1) {
-    if (items[i].kind !== 'prose') {
+    if (items[i].kind !== 'prose' && i !== pairedThoughtIdx) {
       allVisible = false;
       break;
     }
@@ -1358,7 +1370,7 @@ export function visibleLiveTimelineItems(
   if (allVisible) return items;
   const out: LinearTimelineItem[] = [];
   for (let i = 0; i < lastIdx; i += 1) {
-    if (items[i].kind === 'prose') out.push(items[i]);
+    if (items[i].kind === 'prose' || i === pairedThoughtIdx) out.push(items[i]);
   }
   out.push(items[lastIdx]);
   return out;

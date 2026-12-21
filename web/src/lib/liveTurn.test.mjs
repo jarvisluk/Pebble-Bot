@@ -404,7 +404,33 @@ test('visibleLiveTimelineItems folds historical thoughts and tool bursts when co
   );
   assert.deepEqual(
     visibleLiveTimelineItems(timeline, false).map((item) => item.kind),
-    ['prose', 'tool_burst']
+    ['prose', 'thought', 'tool_burst']
   );
   assert.equal(visibleLiveTimelineItems(timeline, true).length, 5);
+});
+
+test('visibleLiveTimelineItems pairs trailing tool burst with latest thought when collapsed', () => {
+  const map = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-pair',
+    startedAt: 1000,
+    segments: [
+      { seq: 1, kind: 'thought', text: 'First thought', createdAt: 1001, order: 1 },
+      { seq: 2, kind: 'thought', text: 'Checking magpie config', createdAt: 1003, order: 3 },
+    ],
+    steps: [
+      { seq: 1, kind: 'tool', tool: 'read', createdAt: 1002, order: 2 },
+      { seq: 2, kind: 'tool', tool: 'grep -rn "magpie" /tmp/foo | head -n 35', createdAt: 1004, order: 4 },
+    ],
+  });
+  const timeline = buildLinearTimeline(map[BOT]);
+  assert.deepEqual(
+    timeline.map((item) => item.kind),
+    ['thought', 'tool_burst', 'thought', 'tool_burst']
+  );
+  const collapsed = visibleLiveTimelineItems(timeline, false);
+  assert.deepEqual(
+    collapsed.map((item) => item.kind),
+    ['thought', 'tool_burst']
+  );
+  assert.equal(collapsed[0].kind === 'thought' ? collapsed[0].text : '', 'Checking magpie config');
 });

@@ -135,6 +135,55 @@ internal fun normalizeToolLabel(raw: String): String {
     return sb.toString()
 }
 private const val MAX_TOOL_CHIP_PATH_CHARS = 36
+private fun isShellCommandToolLabel(s: String): Boolean {
+    for (i in 0 until s.length) {
+        when (s[i]) {
+            ' ', '\t', '\n', '\r', '|', ';', '&', '>', '<', '$', '\'', '"', '`' -> return true
+        }
+    }
+    return false
+}
+private fun extractPrimaryCommand(cmd: String): String {
+    var quote = '\u0000'
+    var cut = -1
+    var i = 0
+    while (i < cmd.length) {
+        val c = cmd[i]
+        if (quote == '\'') {
+            if (c == '\'') quote = '\u0000'
+            i += 1
+            continue
+        }
+        if (quote == '"') {
+            if (c == '\\' && i + 1 < cmd.length) {
+                i += 2
+                continue
+            }
+            if (c == '"') quote = '\u0000'
+            i += 1
+            continue
+        }
+        if (c == '\'' || c == '"') {
+            quote = c
+            i += 1
+            continue
+        }
+        if (c == '|' || c == ';' || c == '&') {
+            cut = i
+            break
+        }
+        if (c == '>') {
+            cut = if (i > 1 && cmd[i - 1] == '2' && cmd[i - 2] <= ' ') i - 1 else i
+            break
+        }
+        i += 1
+    }
+    if (cut > 0) {
+        val head = cmd.substring(0, cut).trim()
+        if (head.isNotEmpty()) return head
+    }
+    return cmd
+}
 internal fun formatToolChipLabel(raw: String): String {
     val normalized = normalizeToolLabel(raw)
     if (normalized.isEmpty()) return ""
@@ -149,13 +198,18 @@ internal fun formatToolChipLabel(raw: String): String {
             suffix = " \u00d7$parsed"
         }
     }
+    var treatedAsFile = false
     if (body.length > 5 && body.substring(0, 5).equals("file ", ignoreCase = true)) {
         val stripped = body.substring(5).trim()
         val dotIdx = stripped.lastIndexOf('.')
         val hasExt = dotIdx > 0 && (stripped.length - dotIdx - 1) in 1..12
         if (stripped.isNotEmpty() && (stripped.contains('/') || stripped.contains('\\') || stripped.startsWith('.') || stripped.startsWith('~') || hasExt)) {
             body = stripped
+            treatedAsFile = true
         }
+    }
+    if (!treatedAsFile && isShellCommandToolLabel(body)) {
+        return extractPrimaryCommand(body) + suffix
     }
     if (body.contains('/') || body.contains('\\')) {
         val parts = body.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
