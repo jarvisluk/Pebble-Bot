@@ -1535,6 +1535,7 @@ type HubConfig struct {
 	Intranet                        *IntranetConfig         `json:"intranet,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
 	VaultSecurity                   *VaultSecurityConfig    `json:"vaultSecurity,omitempty"`
+	UIMode                          *UIModeConfig           `json:"uiMode,omitempty"`
 	OpenCodeServerURL               string                  `json:"opencodeServerUrl,omitempty"`
 	SharedDir                       string                  `json:"sharedDir,omitempty"`
 	StateFile                       string                  `json:"stateFile,omitempty"`
