@@ -32,10 +32,127 @@ func NormalizeRedactSecrets(secrets []string) []string {
 	return out
 }
 
+// containsAnySecretString performs a zero-allocation, mathematically exact
+// pre-scan using a stack-local absent-byte bitmap and SIMD IndexByte checks.
+// Returns true if any secret of length >= minRedactSecretBytes is a substring of s.
+func containsAnySecretString(s string, secrets []string) bool {
+	if s == "" || len(secrets) == 0 {
+		return false
+	}
+	var absent [4]uint64
+	var present [4]uint64
+	sLen := len(s)
+	for _, sec := range secrets {
+		if len(sec) < minRedactSecretBytes {
+			continue
+		}
+		trimmed := sec
+		for len(trimmed) > 0 && (trimmed[len(trimmed)-1] == '\n' || trimmed[len(trimmed)-1] == '\r') {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		if len(trimmed) > 0 {
+			sec = trimmed
+		}
+		n := len(sec)
+		if n > sLen {
+			continue
+		}
+		last := sec[n-1]
+		lWord, lBit := last>>6, uint64(1)<<(last&63)
+		if absent[lWord]&lBit != 0 {
+			continue
+		}
+		if present[lWord]&lBit == 0 {
+			if strings.IndexByte(s, last) < 0 {
+				absent[lWord] |= lBit
+				continue
+			}
+			present[lWord] |= lBit
+		}
+		mid := sec[n>>1]
+		mWord, mBit := mid>>6, uint64(1)<<(mid&63)
+		if absent[mWord]&mBit != 0 {
+			continue
+		}
+		if present[mWord]&mBit == 0 {
+			if strings.IndexByte(s, mid) < 0 {
+				absent[mWord] |= mBit
+				continue
+			}
+			present[mWord] |= mBit
+		}
+		if strings.Contains(s, sec) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsAnySecretBytes is the zero-allocation []byte counterpart to
+// containsAnySecretString.
+func containsAnySecretBytes(data []byte, secrets []string) bool {
+	if len(data) == 0 || len(secrets) == 0 {
+		return false
+	}
+	var absent [4]uint64
+	var present [4]uint64
+	dLen := len(data)
+	for _, sec := range secrets {
+		if len(sec) < minRedactSecretBytes {
+			continue
+		}
+		trimmed := sec
+		for len(trimmed) > 0 && (trimmed[len(trimmed)-1] == '\n' || trimmed[len(trimmed)-1] == '\r') {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		if len(trimmed) > 0 {
+			sec = trimmed
+		}
+		n := len(sec)
+		if n > dLen {
+			continue
+		}
+		last := sec[n-1]
+		lWord, lBit := last>>6, uint64(1)<<(last&63)
+		if absent[lWord]&lBit != 0 {
+			continue
+		}
+		if present[lWord]&lBit == 0 {
+			if bytes.IndexByte(data, last) < 0 {
+				absent[lWord] |= lBit
+				continue
+			}
+			present[lWord] |= lBit
+		}
+		mid := sec[n>>1]
+		mWord, mBit := mid>>6, uint64(1)<<(mid&63)
+		if absent[mWord]&mBit != 0 {
+			continue
+		}
+		if present[mWord]&mBit == 0 {
+			if bytes.IndexByte(data, mid) < 0 {
+				absent[mWord] |= mBit
+				continue
+			}
+			present[mWord] |= mBit
+		}
+		if bytes.Contains(data, []byte(sec)) {
+			return true
+		}
+	}
+	return false
+}
+
 // RedactBytes redacts all occurrences of secrets in data using secretstore.RedactWriter.
 func RedactBytes(data []byte, secrets []string) []byte {
+	if len(data) == 0 || len(secrets) == 0 {
+		return data
+	}
+	if !containsAnySecretBytes(data, secrets) {
+		return data
+	}
 	norm := NormalizeRedactSecrets(secrets)
-	if len(data) == 0 || len(norm) == 0 {
+	if len(norm) == 0 {
 		return data
 	}
 	var buf bytes.Buffer
@@ -47,8 +164,14 @@ func RedactBytes(data []byte, secrets []string) []byte {
 
 // RedactString redacts all occurrences of secrets in s using secretstore.RedactWriter.
 func RedactString(s string, secrets []string) string {
+	if s == "" || len(secrets) == 0 {
+		return s
+	}
+	if !containsAnySecretString(s, secrets) {
+		return s
+	}
 	norm := NormalizeRedactSecrets(secrets)
-	if s == "" || len(norm) == 0 {
+	if len(norm) == 0 {
 		return s
 	}
 	var buf bytes.Buffer
@@ -167,15 +290,7 @@ func redactLineBytes(line []byte, secrets []string) []byte {
 		return line
 	}
 	// Fast path: skip allocation when none of the secrets appear in the line.
-	s := string(line)
-	matched := false
-	for _, sec := range secrets {
-		if strings.Contains(s, sec) {
-			matched = true
-			break
-		}
-	}
-	if !matched {
+	if !containsAnySecretBytes(line, secrets) {
 		return line
 	}
 	return RedactBytes(line, secrets)

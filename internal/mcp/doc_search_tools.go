@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -428,82 +429,314 @@ func truncateToTokenBudget(text string, maxTokens int) (string, bool) {
 	return out.String(), true
 }
 
-func searchRuleDocs(root, query, scope, docFilter string, maxTokens, limit int) (string, error) {
-	files, err := collectDocFiles(root, scope, docFilter)
-	if err != nil {
-		return "", err
+const (
+	docSearchCacheMaxRoots   = 16
+	docSearchCacheMaxQueries = 64
+)
+
+type docFileStatSig struct {
+	abs       string
+	size      int64
+	mtimeNano int64
+}
+
+type indexedDocSection struct {
+	docSection
+	lPath string
+	lHead string
+	lBody string
+}
+
+type docSearchQueryKey struct {
+	query     string
+	docFilter string
+	maxTokens int
+	limit     int
+}
+
+type docSearchIndexKey struct {
+	root  string
+	scope string
+}
+
+type docSearchIndexEntry struct {
+	rulesDir          string
+	rulesDirMtimeNano int64
+	sigs              []docFileStatSig
+	files             []string
+	sections          []indexedDocSection
+	queryCache        map[docSearchQueryKey]string
+}
+
+var (
+	docSearchCacheMu sync.RWMutex
+	docSearchCache   = make(map[docSearchIndexKey]*docSearchIndexEntry)
+)
+
+func invalidateDocSearchCache() {
+	docSearchCacheMu.Lock()
+	clear(docSearchCache)
+	docSearchCacheMu.Unlock()
+}
+
+func docSearchEntryValid(ent *docSearchIndexEntry) bool {
+	if ent == nil {
+		return false
 	}
+	dirInfo, err := os.Stat(ent.rulesDir)
+	if err != nil || !dirInfo.IsDir() || dirInfo.ModTime().UnixNano() != ent.rulesDirMtimeNano {
+		return false
+	}
+	for i := range ent.sigs {
+		sig := &ent.sigs[i]
+		fi, err := os.Stat(sig.abs)
+		if sig.size < 0 {
+			if err == nil {
+				return false
+			}
+			continue
+		}
+		if err != nil || fi.IsDir() || fi.Size() != sig.size || fi.ModTime().UnixNano() != sig.mtimeNano {
+			return false
+		}
+	}
+	return true
+}
+
+func buildDocSearchIndexEntry(root, scope string) (*docSearchIndexEntry, error) {
+	rulesDir := filepath.Join(root, "docs", "rules")
+	dirInfo, err := os.Stat(rulesDir)
+	if err != nil {
+		return nil, fmt.Errorf("read docs/rules: %w", err)
+	}
+	files, err := collectDocFiles(root, scope, "")
+	if err != nil {
+		return nil, err
+	}
+	sigs := make([]docFileStatSig, 0, len(files)+3)
+	var sections []indexedDocSection
+	for _, rel := range files {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		fi, serr := os.Stat(abs)
+		if serr != nil {
+			continue
+		}
+		raw, rerr := os.ReadFile(abs)
+		if rerr != nil {
+			continue
+		}
+		sigs = append(sigs, docFileStatSig{
+			abs:       abs,
+			size:      fi.Size(),
+			mtimeNano: fi.ModTime().UnixNano(),
+		})
+		for _, sec := range parseMarkdownSections(rel, string(raw)) {
+			sections = append(sections, indexedDocSection{
+				docSection: sec,
+				lPath:      strings.ToLower(sec.Path),
+				lHead:      strings.ToLower(sec.Heading),
+				lBody:      strings.ToLower(sec.Body),
+			})
+		}
+	}
+	if scope == "all" {
+		for _, extra := range []string{"AGENTS.md", "DESIGN.md", "README.md"} {
+			found := false
+			for _, f := range files {
+				if f == extra {
+					found = true
+					break
+				}
+			}
+			if !found {
+				sigs = append(sigs, docFileStatSig{abs: filepath.Join(root, extra), size: -1})
+			}
+		}
+	}
+	return &docSearchIndexEntry{
+		rulesDir:          rulesDir,
+		rulesDirMtimeNano: dirInfo.ModTime().UnixNano(),
+		sigs:              sigs,
+		files:             files,
+		sections:          sections,
+		queryCache:        make(map[docSearchQueryKey]string, 8),
+	}, nil
+}
+
+func scoreIndexedDocSection(sec *indexedDocSection, lowerPhrase string, tokens []string) int {
+	score := 0
+	if lowerPhrase != "" {
+		if strings.Contains(sec.lHead, lowerPhrase) {
+			score += 20
+		}
+		if strings.Contains(sec.lPath, lowerPhrase) {
+			score += 12
+		}
+		if strings.Contains(sec.lBody, lowerPhrase) {
+			score += 10
+		}
+	}
+	distinctHits := 0
+	for _, tok := range tokens {
+		hit := false
+		if strings.Contains(sec.lHead, tok) {
+			score += 5
+			hit = true
+		}
+		if strings.Contains(sec.lPath, tok) {
+			score += 4
+			hit = true
+		}
+		if c := strings.Count(sec.lBody, tok); c > 0 {
+			score += min(c, 4)
+			hit = true
+		}
+		if hit {
+			distinctHits++
+		}
+	}
+	if distinctHits > 1 {
+		score += distinctHits * 3
+	}
+	return score
+}
+
+func searchRuleDocs(root, query, scope, docFilter string, maxTokens, limit int) (string, error) {
+	idxKey := docSearchIndexKey{root: filepath.Clean(root), scope: scope}
+	qKey := docSearchQueryKey{
+		query:     query,
+		docFilter: docFilter,
+		maxTokens: maxTokens,
+		limit:     limit,
+	}
+
+	docSearchCacheMu.RLock()
+	ent := docSearchCache[idxKey]
+	cachedRes, hasQueryHit := "", false
+	if ent != nil {
+		cachedRes, hasQueryHit = ent.queryCache[qKey]
+	}
+	docSearchCacheMu.RUnlock()
+
+	if ent != nil && docSearchEntryValid(ent) {
+		if hasQueryHit {
+			return cachedRes, nil
+		}
+	} else {
+		rebuilt, err := buildDocSearchIndexEntry(idxKey.root, scope)
+		if err != nil {
+			return "", err
+		}
+		docSearchCacheMu.Lock()
+		if len(docSearchCache) >= docSearchCacheMaxRoots {
+			clear(docSearchCache)
+		}
+		docSearchCache[idxKey] = rebuilt
+		docSearchCacheMu.Unlock()
+		ent = rebuilt
+	}
+
+	var allowedSet map[string]struct{}
+	docCount := len(ent.files)
+	if docFilter != "" {
+		normFilter := strings.ToLower(filepath.ToSlash(filepath.Clean(docFilter)))
+		for _, f := range ent.files {
+			lf := strings.ToLower(f)
+			if lf == normFilter || strings.ToLower(filepath.Base(f)) == normFilter {
+				if allowedSet == nil {
+					allowedSet = make(map[string]struct{}, 2)
+				}
+				allowedSet[f] = struct{}{}
+			}
+		}
+		if len(allowedSet) == 0 {
+			return "", fmt.Errorf("no doc matching %q in scope %q", docFilter, scope)
+		}
+		docCount = len(allowedSet)
+	}
+
 	lowerPhrase := strings.ToLower(strings.TrimSpace(query))
 	tokens := tokenizeDocQuery(query)
 
 	var matches []scoredDocSection
-	for _, rel := range files {
-		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
-			continue
-		}
-		for _, sec := range parseMarkdownSections(rel, string(raw)) {
-			if sc := scoreDocSection(sec, lowerPhrase, tokens); sc > 0 {
-				matches = append(matches, scoredDocSection{docSection: sec, Score: sc})
-			}
-		}
-	}
-	if len(matches) == 0 {
-		return fmt.Sprintf("No matching sections found for %q (scope=%s, docs=%d).", query, scope, len(files)), nil
-	}
-
-	slices.SortFunc(matches, func(a, b scoredDocSection) int {
-		if c := cmp.Compare(b.Score, a.Score); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.Path, b.Path); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.StartLine, b.StartLine)
-	})
-
-	// Reserve small budget for summary header and optional omitted footer.
-	const overheadReserveTokens = 48
-	remaining := maxTokens - overheadReserveTokens
-	if remaining < 60 {
-		remaining = maxTokens
-	}
-
-	var blocks []string
-	usedTokens := 0
-	for i, m := range matches {
-		if len(blocks) >= limit {
-			break
-		}
-		header := fmt.Sprintf("## [%s:%d-%d] %s", m.Path, m.StartLine, m.EndLine, m.Heading)
-		headerTokens := estimateDocTokens(header) + 2
-		if remaining <= headerTokens+16 {
-			break
-		}
-		bodyBudget := remaining - headerTokens
-		snippet, truncated := truncateToTokenBudget(m.Body, bodyBudget)
-		if snippet == "" {
-			if i == 0 {
+	for i := range ent.sections {
+		sec := &ent.sections[i]
+		if allowedSet != nil {
+			if _, ok := allowedSet[sec.Path]; !ok {
 				continue
 			}
-			break
 		}
-		block := header + "\n" + snippet
-		bt := estimateDocTokens(block)
-		blocks = append(blocks, block)
-		usedTokens += bt
-		remaining -= bt
-		if truncated && remaining < 80 {
-			break
+		if sc := scoreIndexedDocSection(sec, lowerPhrase, tokens); sc > 0 {
+			matches = append(matches, scoredDocSection{docSection: sec.docSection, Score: sc})
 		}
+	}
+	var outStr string
+	if len(matches) == 0 {
+		outStr = fmt.Sprintf("No matching sections found for %q (scope=%s, docs=%d).", query, scope, docCount)
+	} else {
+		slices.SortFunc(matches, func(a, b scoredDocSection) int {
+			if c := cmp.Compare(b.Score, a.Score); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.Path, b.Path); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.StartLine, b.StartLine)
+		})
+
+		// Reserve small budget for summary header and optional omitted footer.
+		const overheadReserveTokens = 48
+		remaining := maxTokens - overheadReserveTokens
+		if remaining < 60 {
+			remaining = maxTokens
+		}
+
+		var blocks []string
+		usedTokens := 0
+		for i, m := range matches {
+			if len(blocks) >= limit {
+				break
+			}
+			header := fmt.Sprintf("## [%s:%d-%d] %s", m.Path, m.StartLine, m.EndLine, m.Heading)
+			headerTokens := estimateDocTokens(header) + 2
+			if remaining <= headerTokens+16 {
+				break
+			}
+			bodyBudget := remaining - headerTokens
+			snippet, truncated := truncateToTokenBudget(m.Body, bodyBudget)
+			if snippet == "" {
+				if i == 0 {
+					continue
+				}
+				break
+			}
+			block := header + "\n" + snippet
+			bt := estimateDocTokens(block)
+			blocks = append(blocks, block)
+			usedTokens += bt
+			remaining -= bt
+			if truncated && remaining < 80 {
+				break
+			}
+		}
+
+		omitted := len(matches) - len(blocks)
+		var out strings.Builder
+		fmt.Fprintf(&out, "doc_search: %q (scope=%s, matched=%d, returned=%d, ~%d/%d tok)\n\n", query, scope, len(matches), len(blocks), usedTokens, maxTokens)
+		out.WriteString(strings.Join(blocks, "\n\n"))
+		if omitted > 0 {
+			fmt.Fprintf(&out, "\n\n[%d more matching section(s) omitted; narrow with doc=... or more specific query]", omitted)
+		}
+		outStr = out.String()
 	}
 
-	omitted := len(matches) - len(blocks)
-	var out strings.Builder
-	fmt.Fprintf(&out, "doc_search: %q (scope=%s, matched=%d, returned=%d, ~%d/%d tok)\n\n", query, scope, len(matches), len(blocks), usedTokens, maxTokens)
-	out.WriteString(strings.Join(blocks, "\n\n"))
-	if omitted > 0 {
-		fmt.Fprintf(&out, "\n\n[%d more matching section(s) omitted; narrow with doc=... or more specific query]", omitted)
+	docSearchCacheMu.Lock()
+	if cur := docSearchCache[idxKey]; cur == ent {
+		if len(cur.queryCache) >= docSearchCacheMaxQueries {
+			clear(cur.queryCache)
+		}
+		cur.queryCache[qKey] = outStr
 	}
-	return out.String(), nil
+	docSearchCacheMu.Unlock()
+	return outStr, nil
 }
