@@ -115,6 +115,159 @@ func validateBrowserOpenURL(raw string) (string, error) {
 	}
 }
 
+// scanTopLevelStringType checks if the top-level JSON object in raw has a "type"
+// string field whose value is ASCII-only (no backslash escapes). It returns
+// (value, true) when unambiguously found, or ("", false) to fall back to json.Unmarshal.
+func scanTopLevelStringType(raw []byte) ([]byte, bool) {
+	i, n := 0, len(raw)
+	for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+		i++
+	}
+	if i >= n || raw[i] != '{' {
+		return nil, false
+	}
+	i++
+	depth := 1
+	expectKey := true
+	for i < n {
+		c := raw[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',' || c == ':' {
+			i++
+			continue
+		}
+		if c == '{' || c == '[' {
+			depth++
+			expectKey = (c == '{')
+			i++
+			continue
+		}
+		if c == '}' || c == ']' {
+			depth--
+			if depth == 0 {
+				return nil, false
+			}
+			i++
+			continue
+		}
+		if c == '"' {
+			start := i + 1
+			i++
+			escaped := false
+			for i < n {
+				b := raw[i]
+				if b == '\\' {
+					escaped = true
+					i += 2
+					continue
+				}
+				if b == '"' {
+					break
+				}
+				i++
+			}
+			if i >= n {
+				return nil, false
+			}
+			end := i
+			i++
+			if depth == 1 && expectKey {
+				expectKey = false
+				if !escaped && end-start == 4 &&
+					raw[start] == 't' && raw[start+1] == 'y' && raw[start+2] == 'p' && raw[start+3] == 'e' {
+					for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+						i++
+					}
+					if i >= n || raw[i] != ':' {
+						return nil, false
+					}
+					i++
+					for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+						i++
+					}
+					if i >= n || raw[i] != '"' {
+						return nil, false
+					}
+					vStart := i + 1
+					i++
+					vEscaped := false
+					for i < n {
+						b := raw[i]
+						if b == '\\' {
+							vEscaped = true
+							i += 2
+							continue
+						}
+						if b == '"' {
+							break
+						}
+						i++
+					}
+					if i >= n || vEscaped {
+						return nil, false
+					}
+					return raw[vStart:i], true
+				}
+			} else if depth == 1 {
+				// After a non-"type" value at depth 1, next string after comma is a key.
+				for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+					i++
+				}
+				if i < n && raw[i] == ',' {
+					expectKey = true
+					i++
+				}
+			}
+			continue
+		}
+		// Skip primitive token at current depth.
+		for i < n && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' {
+			i++
+		}
+		if depth == 1 && i < n && raw[i] == ',' {
+			expectKey = true
+			i++
+		}
+	}
+	return nil, false
+}
+
+func isASCIIDocumentType(s []byte) bool {
+	if len(s) != 8 {
+		return false
+	}
+	const want = "document"
+	for i := 0; i < 8; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func extractDocumentResponseStatus(raw []byte, wantFrameID string) (int, bool) {
+	if typ, ok := scanTopLevelStringType(raw); ok && !isASCIIDocumentType(typ) {
+		return 0, false
+	}
+	var ev struct {
+		FrameID  string `json:"frameId"`
+		Type     string `json:"type"`
+		Response struct {
+			Status int    `json:"status"`
+			URL    string `json:"url"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(raw, &ev) == nil && strings.EqualFold(ev.Type, "Document") {
+		if wantFrameID == "" || ev.FrameID == wantFrameID {
+			return ev.Response.Status, true
+		}
+	}
+	return 0, false
+}
+
 func Open(ctx context.Context, opts Options, targetURL string) (*OpenResult, error) {
 	u, err := validateBrowserOpenURL(targetURL)
 	if err != nil {
@@ -146,18 +299,8 @@ func Open(ctx context.Context, opts Options, targetURL string) (*OpenResult, err
 		for {
 			select {
 			case raw := <-respCh:
-				var ev struct {
-					FrameID  string `json:"frameId"`
-					Type     string `json:"type"`
-					Response struct {
-						Status int    `json:"status"`
-						URL    string `json:"url"`
-					} `json:"response"`
-				}
-				if json.Unmarshal(raw, &ev) == nil && strings.EqualFold(ev.Type, "Document") {
-					if navResp.FrameID == "" || ev.FrameID == navResp.FrameID {
-						mainStatus = ev.Response.Status
-					}
+				if status, ok := extractDocumentResponseStatus(raw, navResp.FrameID); ok {
+					mainStatus = status
 				}
 			default:
 				return
@@ -170,18 +313,8 @@ func Open(ctx context.Context, opts Options, targetURL string) (*OpenResult, err
 	for !loaded {
 		select {
 		case raw := <-respCh:
-			var ev struct {
-				FrameID  string `json:"frameId"`
-				Type     string `json:"type"`
-				Response struct {
-					Status int    `json:"status"`
-					URL    string `json:"url"`
-				} `json:"response"`
-			}
-			if json.Unmarshal(raw, &ev) == nil && strings.EqualFold(ev.Type, "Document") {
-				if navResp.FrameID == "" || ev.FrameID == navResp.FrameID {
-					mainStatus = ev.Response.Status
-				}
+			if status, ok := extractDocumentResponseStatus(raw, navResp.FrameID); ok {
+				mainStatus = status
 			}
 		case <-loadCh:
 			loaded = true

@@ -1,7 +1,9 @@
 package channel
 
 import (
+	"bot-hub/internal/hub"
 	"net/http"
+	"slices"
 	"testing"
 )
 
@@ -40,6 +42,46 @@ func BenchmarkR21_DetectRawWorkspaceMIME_Binary(b *testing.B) {
 		if mt := detectRawWorkspaceMIME(p, nil); mt == "" {
 			b.Fatalf("empty mime for %s", p)
 		}
+	}
+}
+
+func BenchmarkR21_SummarizeBotUpdateFields(b *testing.B) {
+	name := "alpha"
+	model := "claude-sonnet-4"
+	priv := true
+	upd := hub.BotUpdate{
+		Name:            &name,
+		Model:           &model,
+		PrivateSessions: &priv,
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		fields := summarizeBotUpdateFields(upd)
+		if len(fields) != 3 {
+			b.Fatalf("expected 3 fields, got %v", fields)
+		}
+	}
+}
+
+func TestR21_SummarizeBotUpdateFieldsParity(t *testing.T) {
+	if got := summarizeBotUpdateFields(hub.BotUpdate{}); len(got) != 0 {
+		t.Fatalf("expected empty, got %v", got)
+	}
+	name := "beta"
+	mode := "ask"
+	flag := false
+	upd := hub.BotUpdate{
+		Name:                &name,
+		PermissionMode:      &mode,
+		PrivateSessions:     &flag,
+		ClearSessionContext: true,
+		AllowedProjects:     []string{},
+		ModelOptions:        map[string]string{},
+	}
+	got := summarizeBotUpdateFields(upd)
+	want := []string{"allowedProjects", "clearSessionContext", "modelOptions", "name", "permissionMode", "privateSessions"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 

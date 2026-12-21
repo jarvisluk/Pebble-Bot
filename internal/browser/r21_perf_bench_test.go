@@ -1,6 +1,10 @@
 package browser
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func BenchmarkR21_ValidateBrowserOpenURL(b *testing.B) {
 	u := "https://example.com/docs/getting-started?lang=en#install"
@@ -10,6 +14,53 @@ func BenchmarkR21_ValidateBrowserOpenURL(b *testing.B) {
 		if err != nil || got != u {
 			b.Fatalf("unexpected: %q %v", got, err)
 		}
+	}
+}
+
+func makeRealisticNonDocCDPResponse(extraBytes int) []byte {
+	var b strings.Builder
+	b.WriteString(`{"requestId":"1234.56","loaderId":"loader-1","timestamp":12345.678,"type":"Script","frameId":"frame-main","response":{"url":"https://cdn.example.com/assets/app.bundle.js","status":200,"statusText":"OK","mimeType":"application/javascript","headers":{`)
+	for i := 0; b.Len() < extraBytes; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `"x-header-%d":"value-padding-payload-%d-abcdef0123456789"`, i, i)
+	}
+	b.WriteString(`},"timing":{"requestTime":12345.0,"dnsStart":0,"dnsEnd":1,"connectStart":1,"connectEnd":2}}}`)
+	return []byte(b.String())
+}
+
+func BenchmarkR21_ExtractDocumentResponseStatus_NonDoc12KB(b *testing.B) {
+	raw := makeRealisticNonDocCDPResponse(12 * 1024)
+	b.SetBytes(int64(len(raw)))
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, ok := extractDocumentResponseStatus(raw, "frame-main"); ok {
+			b.Fatal("expected non-document event to return false")
+		}
+	}
+}
+
+func TestR21_ExtractDocumentResponseStatusParity(t *testing.T) {
+	nonDoc := makeRealisticNonDocCDPResponse(8 * 1024)
+	if status, ok := extractDocumentResponseStatus(nonDoc, "frame-main"); ok || status != 0 {
+		t.Fatalf("expected non-doc false, got (%d, %v)", status, ok)
+	}
+	doc := []byte(`{"frameId":"frame-main","type":"Document","response":{"status":204,"url":"https://example.com"}}`)
+	if status, ok := extractDocumentResponseStatus(doc, "frame-main"); !ok || status != 204 {
+		t.Fatalf("expected (204, true), got (%d, %v)", status, ok)
+	}
+	docWrongFrame := []byte(`{"frameId":"other","type":"Document","response":{"status":200,"url":"https://example.com"}}`)
+	if _, ok := extractDocumentResponseStatus(docWrongFrame, "frame-main"); ok {
+		t.Fatal("expected wrong frame to return false")
+	}
+	docEscaped := []byte(`{"frameId":"frame-main","type":"\u0044ocument","response":{"status":201,"url":"https://example.com"}}`)
+	if status, ok := extractDocumentResponseStatus(docEscaped, "frame-main"); !ok || status != 201 {
+		t.Fatalf("expected escaped Document (201, true), got (%d, %v)", status, ok)
+	}
+	docEmptyFrame := []byte(`{"frameId":"any","type":"document","response":{"status":404,"url":"https://example.com"}}`)
+	if status, ok := extractDocumentResponseStatus(docEmptyFrame, ""); !ok || status != 404 {
+		t.Fatalf("expected empty wantFrameID (404, true), got (%d, %v)", status, ok)
 	}
 }
 
