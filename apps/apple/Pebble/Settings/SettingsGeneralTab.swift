@@ -1,6 +1,6 @@
 import SwiftUI
 struct SettingsGeneralTab: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @State private var notesExpanded = false; @State private var trashLoading = false; @State private var trashLoaded = false; @State private var trashBusyId: String? = nil; @State private var pendingPurgeBot: TrashedBotSummary? = nil; @State private var showDebugLogs = false; @State private var diagUploading = false; @State private var diagUploadNotice = ""
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @State private var notesExpanded = false; @State private var trashLoading = false; @State private var trashLoaded = false; @State private var trashBusyId: String? = nil; @State private var pendingPurgeBot: TrashedBotSummary? = nil; @State private var showDebugLogs = false; @State private var diagUploading = false; @State private var diagUploadNotice = ""; @State private var uiModeCustomExpanded = false; @State private var showSyncAllConfirm = false
     private static let isoFractionalFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -14,11 +14,12 @@ struct SettingsGeneralTab: View {
         return df
     }()
     var body: some View {
+        let devDiag = hub.resolvedUIMode.enabled("devDiag")
         appearanceSection
-        if hub.isConnected { messagingSection; primaryBotSection; botTrashSection }
+        if hub.isConnected { uiModeSection; messagingSection; primaryBotSection; botTrashSection }
         notificationsSection
         if hub.isConnected && hub.supports("update.check") { updateSection }
-        if !hub.isConnected || hub.supports("debug.logs") { diagnosticsSection }
+        if !hub.isConnected || (hub.supports("debug.logs") && devDiag) { diagnosticsSection }
         aboutSection
             .sheet(isPresented: $showDebugLogs) {
                 SettingsDiagnosticsSheet(onClose: { showDebugLogs = false }).hubSheetFrame(width: 640, height: 520)
@@ -32,6 +33,172 @@ struct SettingsGeneralTab: View {
                     }
                 }
             } message: { Text(hub.t("botTrashPurgeDesc")) }
+            .alert(hub.t("uiModeSyncAllConfirmTitle"), isPresented: $showSyncAllConfirm) {
+                Button(hub.t("cancel"), role: .cancel) {}
+                Button(hub.t("uiModeSyncAllConfirmBtn"), role: .destructive) {
+                    Task { await syncUIModeToAllNodes() }
+                }
+            } message: {
+                let ovIds = Array((hub.settings?.uiMode?.nodeOverrides ?? [:]).keys).sorted()
+                let names = ovIds.map { id in
+                    let raw = hub.nodes.first(where: { $0.id == id })?.name ?? ""
+                    return raw.isEmpty ? id : raw
+                }.joined(separator: ", ")
+                Text(hub.t("uiModeSyncAllConfirmMsg", ["count": ovIds.count, "nodes": names]))
+            }
+    }
+    private static let uiModeCategoryItems: [(key: String, titleKey: String, descKey: String)] = [
+        ("chat", "uiModeCatChat", "uiModeCatChatDesc"),
+        ("aiSafety", "uiModeCatAiSafety", "uiModeCatAiSafetyDesc"),
+        ("usageCost", "uiModeCatUsageCost", "uiModeCatUsageCostDesc"),
+        ("memoryEngine", "uiModeCatMemoryEngine", "uiModeCatMemoryEngineDesc"),
+        ("devicesNet", "uiModeCatDevicesNet", "uiModeCatDevicesNetDesc"),
+        ("toolsRoutines", "uiModeCatToolsRoutines", "uiModeCatToolsRoutinesDesc"),
+        ("devDiag", "uiModeCatDevDiag", "uiModeCatDevDiagDesc"),
+    ]
+    private var localNodeIdForUIMode: String {
+        (hub.settings?.node?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var uiModeSection: some View {
+        let resolved = hub.resolvedUIMode
+        let isMultiNode = hub.nodes.count > 1
+        let overrideCount = hub.settings?.uiMode?.nodeOverrides?.count ?? 0
+        let localId = localNodeIdForUIMode
+        let hasLocalOverride = !localId.isEmpty && (hub.settings?.uiMode?.nodeOverrides?[localId] != nil)
+        return Section {
+            HubSegmentedPicker(
+                selection: Binding(
+                    get: { resolved.mode == "developer" ? "developer" : "focus" },
+                    set: { next in Task { await setUIModePreset(next) } }
+                ),
+                options: [
+                    ("focus", hub.t("uiModeFocus")),
+                    ("developer", hub.t("uiModeDeveloper")),
+                ]
+            )
+            Text(resolved.mode == "developer" ? hub.t("uiModeDevDesc") : hub.t("uiModeFocusDesc"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+            if isMultiNode && !localId.isEmpty {
+                Toggle(isOn: Binding(
+                    get: { hasLocalOverride },
+                    set: { next in Task { await toggleLocalUIModeOverride(next) } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hub.t("uiModeLocalOverrideLabel")).font(AppFont.font(.body)).foregroundStyle(p.text)
+                        Text(hub.t("uiModeLocalOverrideDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                    }
+                }.tint(p.sageInk)
+                LabeledContent {
+                    Button(hub.t("uiModeSyncAllBtn")) {
+                        if overrideCount > 0 {
+                            showSyncAllConfirm = true
+                        } else {
+                            Task { await syncUIModeToAllNodes() }
+                        }
+                    }
+                    .buttonStyle(.bordered).controlSize(platformControlSize)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hub.t("uiModeSyncAllLabel")).font(AppFont.font(.body)).foregroundStyle(p.text)
+                        Text(overrideCount > 0
+                             ? hub.t("uiModeSyncAllOverridesCount", ["count": overrideCount])
+                             : hub.t("uiModeSyncAllDesc"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                    }
+                }
+            }
+            DisclosureGroup(
+                uiModeCustomExpanded ? hub.t("uiModeHideCustom") : hub.t("uiModeShowCustom"),
+                isExpanded: $uiModeCustomExpanded
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(hub.t("uiModeCustomDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                    ForEach(Self.uiModeCategoryItems, id: \.key) { item in
+                        Toggle(isOn: Binding(
+                            get: { resolved.enabled(item.key) },
+                            set: { next in Task { await setUIModeCategory(item.key, enabled: next) } }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hub.t(item.titleKey)).font(AppFont.font(.body)).foregroundStyle(p.text)
+                                Text(hub.t(item.descKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            }
+                        }.tint(p.sageInk)
+                    }
+                }.padding(.top, 6)
+            }
+        } header: { Text(hub.t("uiModeSection")) } footer: {
+            if resolved.legacyAutoDetected {
+                Text(hub.t("uiModeLegacyHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+            }
+        }
+    }
+    private func setUIModePreset(_ nextMode: String) async {
+        let mode = nextMode == "developer" ? "developer" : "focus"
+        var cfg = hub.settings?.uiMode ?? UIModeConfig()
+        let localId = localNodeIdForUIMode
+        let isLocalOverride = hub.nodes.count > 1 && !localId.isEmpty && (cfg.nodeOverrides?[localId] != nil)
+        if isLocalOverride {
+            var ovs = cfg.nodeOverrides ?? [:]
+            ovs[localId] = UIModeNodeOverride(mode: mode, categories: [:])
+            cfg.nodeOverrides = ovs
+        } else {
+            cfg.mode = mode
+            cfg.categories = [:]
+            cfg.explicitlyChosen = true
+            cfg.legacyAutoDetected = false
+        }
+        await hub.saveUIMode(cfg)
+        hub.showToast(mode == "developer" ? hub.t("uiModeSwitchedDevToast") : hub.t("uiModeSwitchedFocusToast"))
+    }
+    private func setUIModeCategory(_ key: String, enabled: Bool) async {
+        let resolved = hub.resolvedUIMode
+        var cfg = hub.settings?.uiMode ?? UIModeConfig()
+        let localId = localNodeIdForUIMode
+        let isLocalOverride = hub.nodes.count > 1 && !localId.isEmpty && (cfg.nodeOverrides?[localId] != nil)
+        if isLocalOverride {
+            var ovs = cfg.nodeOverrides ?? [:]
+            var ov = ovs[localId] ?? UIModeNodeOverride(mode: resolved.mode, categories: resolved.categories)
+            var cats = ov.categories ?? resolved.categories
+            cats[key] = enabled
+            ov.categories = cats
+            ovs[localId] = ov
+            cfg.nodeOverrides = ovs
+        } else {
+            var cats = cfg.categories ?? resolved.categories
+            cats[key] = enabled
+            cfg.mode = resolved.mode
+            cfg.categories = cats
+            cfg.explicitlyChosen = true
+            cfg.legacyAutoDetected = false
+        }
+        await hub.saveUIMode(cfg)
+    }
+    private func toggleLocalUIModeOverride(_ enabled: Bool) async {
+        let localId = localNodeIdForUIMode
+        guard !localId.isEmpty else { return }
+        let resolved = hub.resolvedUIMode
+        var cfg = hub.settings?.uiMode ?? UIModeConfig()
+        var ovs = cfg.nodeOverrides ?? [:]
+        if enabled {
+            ovs[localId] = UIModeNodeOverride(mode: resolved.mode, categories: resolved.categories)
+        } else {
+            ovs.removeValue(forKey: localId)
+        }
+        cfg.nodeOverrides = ovs.isEmpty ? nil : ovs
+        await hub.saveUIMode(cfg)
+    }
+    private func syncUIModeToAllNodes() async {
+        let resolved = hub.resolvedUIMode
+        var cfg = hub.settings?.uiMode ?? UIModeConfig()
+        cfg.mode = resolved.mode
+        cfg.categories = resolved.categories
+        cfg.nodeOverrides = nil
+        cfg.explicitlyChosen = true
+        cfg.legacyAutoDetected = false
+        await hub.saveUIMode(cfg)
+        hub.showToast(hub.t("uiModeSyncAllDoneToast"))
     }
     @ViewBuilder private var primaryBotSection: some View {
         if !hub.bots.isEmpty {
@@ -83,7 +250,20 @@ struct SettingsGeneralTab: View {
             trashLoading = false
         }
     }
-    private var messagingSection: some View { let mode = hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer"; let strictIso = hub.settings?.strictHarnessIsolation ?? true; return Section { HubMenuPicker(title: hub.t("runningSendModeLabel"), selection: Binding(get: { mode }, set: { next in Task { try? await hub.setDefaultRunningSendMode(next) } }), options: [("steer", hub.t("runningSendModeSteer")), ("queue", hub.t("runningSendModeQueue"))]); Toggle(hub.t("strictHarnessIsolationLabel"), isOn: Binding(get: { strictIso }, set: { next in Task { try? await hub.setStrictHarnessIsolation(next) } })).tint(p.sageInk) } footer: { Text((mode == "queue" ? hub.t("runningSendModeQueueDesc") : hub.t("runningSendModeSteerDesc")) + "\n" + hub.t("strictHarnessIsolationSub")).font(AppFont.font(.caption)).foregroundStyle(p.mute) } }
+    private var messagingSection: some View {
+        let mode = hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer"
+        let strictIso = hub.settings?.strictHarnessIsolation ?? true
+        let showDev = hub.resolvedUIMode.enabled("devDiag")
+        return Section {
+            HubMenuPicker(title: hub.t("runningSendModeLabel"), selection: Binding(get: { mode }, set: { next in Task { try? await hub.setDefaultRunningSendMode(next) } }), options: [("steer", hub.t("runningSendModeSteer")), ("queue", hub.t("runningSendModeQueue"))])
+            if showDev {
+                Toggle(hub.t("strictHarnessIsolationLabel"), isOn: Binding(get: { strictIso }, set: { next in Task { try? await hub.setStrictHarnessIsolation(next) } })).tint(p.sageInk)
+            }
+        } footer: {
+            let desc = mode == "queue" ? hub.t("runningSendModeQueueDesc") : hub.t("runningSendModeSteerDesc")
+            Text(showDev ? (desc + "\n" + hub.t("strictHarnessIsolationSub")) : desc).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+        }
+    }
     private var appearanceSection: some View {
         @Bindable var h = hub
         return Section(hub.t("appearance")) {
@@ -137,7 +317,7 @@ struct SettingsGeneralTab: View {
         .task {
             if hub.updateStatus == nil { await hub.refreshUpdateStatus() }
         }
-        if st != nil {
+        if st != nil && hub.resolvedUIMode.enabled("devDiag") {
             Section {
                 Toggle(hub.t("updateAutoCheck"), isOn: Binding(get: { autoCheck }, set: { next in Task { await hub.saveUpdateConfig(autoCheck: next) } })).tint(p.sageInk)
                 Toggle(hub.t("updateAutoFollowPeers"), isOn: Binding(get: { autoFollowPeers }, set: { next in Task { await hub.saveUpdateConfig(autoFollowPeers: next) } })).tint(p.sageInk)

@@ -57,11 +57,15 @@ fun SettingsSidebar(store: PebbleStore, compact: Boolean, selectedTab: SettingsT
             title = { Text(store.t("settings"), fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
         )
         val totalRoutineErrors = remember(store.bots) { store.totalRoutineErrors }
+        val visibleTabs = store.visibleSettingsTabs
         Column(modifier = Modifier .fillMaxSize() .verticalScroll(rememberScrollState()) .navigationBarsPadding() .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
-            SettingsGroup.entries.forEach { group -> SectionHeader(store.t(group.titleKey))
+            SettingsGroup.entries.forEach { group ->
+                val groupTabs = group.tabs.filter { it.name.lowercase() in visibleTabs }
+                if (groupTabs.isEmpty()) return@forEach
+                SectionHeader(store.t(group.titleKey))
                 if (compact) {
                     SectionCard {
-                        group.tabs.forEachIndexed { idx, tab -> if (idx > 0) CardDivider()
+                        groupTabs.forEachIndexed { idx, tab -> if (idx > 0) CardDivider()
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
                                     .clickable { onSelectTab(tab) }
@@ -73,7 +77,7 @@ fun SettingsSidebar(store: PebbleStore, compact: Boolean, selectedTab: SettingsT
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        group.tabs.forEach { tab -> val active = selectedTab == tab
+                        groupTabs.forEach { tab -> val active = selectedTab == tab
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape).background(if (active) p.sel else androidx.compose.ui.graphics.Color.Transparent)
                                     .clickable { onSelectTab(tab) }
@@ -128,6 +132,12 @@ fun SettingsSidebar(store: PebbleStore, compact: Boolean, selectedTab: SettingsT
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 fun SettingsDetailScreen(store: PebbleStore, router: PebbleRouter, tab: SettingsTab, compact: Boolean, onBack: () -> Unit, onOpenConnect: () -> Unit, onOpenCreateBot: () -> Unit, onOpenDesktop: (String, String?) -> Unit) {
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); val scrollState = rememberScrollState(); var saving by remember { mutableStateOf(false) }; var error by remember { mutableStateOf("") }; var saved by remember { mutableStateOf("") }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var saveErrorDialog by remember { mutableStateOf<String?>(null) }; var showUnsavedAlert by remember { mutableStateOf(false) }; var alertTargetTab by remember { mutableStateOf<SettingsTab?>(null) }; var alertTargetBotId by remember { mutableStateOf<String?>(null) }; var alertLeaveRequested by remember { mutableStateOf(false) }; var alertToSidebarOnly by remember { mutableStateOf(false) }; fun clearUnsavedPrompt() { showUnsavedAlert = false; alertTargetTab = null; alertTargetBotId = null; alertLeaveRequested = false; alertToSidebarOnly = false; router.requestLeaveSettings = false; router.pendingSettingsTab = null; router.pendingBotInfoId = null; router.pendingBackToSidebar = false }; suspend fun runSaveAction(): Boolean { saving = true; router.settingsSaving = true; return try { router.settingsSaveAction?.invoke() ?: true } finally { saving = false; router.settingsSaving = false } }; suspend fun showSaveError() { saveErrorDialog = error.trim().ifEmpty { store.t("saveFailed") }; scrollState.animateScrollTo(0) }
+    val visibleTabs = store.visibleSettingsTabs
+    LaunchedEffect(tab, visibleTabs) {
+        if (tab != SettingsTab.GENERAL && tab.name.lowercase() !in visibleTabs) {
+            router.settingsTab = SettingsTab.GENERAL
+        }
+    }
     LaunchedEffect(tab) { error = ""; saved = ""; saveErrorDialog = null; scrollState.scrollTo(0) }
     DisposableEffect(Unit) { onDispose { router.clearSettingsDirty() } }
     LaunchedEffect(router.requestLeaveSettings) { if (router.requestLeaveSettings) { val toSidebar = router.pendingBackToSidebar; router.requestLeaveSettings = false; router.pendingBackToSidebar = false; if (saving) return@LaunchedEffect; alertToSidebarOnly = toSidebar; alertLeaveRequested = true; alertTargetTab = null; alertTargetBotId = null; showUnsavedAlert = true } }

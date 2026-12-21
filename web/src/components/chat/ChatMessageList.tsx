@@ -10,6 +10,7 @@ import type {
   PendingSecretRequest,
   QueuedItem,
   ResolvedLang,
+  ResolvedUIMode,
   Ripple,
   SecretRespondPayload,
   SettingsData,
@@ -71,6 +72,7 @@ interface ChatMessageListProps {
   questions: PendingQuestion[];
   secrets: PendingSecretRequest[];
   showContextStats?: boolean;
+  resolvedUiMode?: ResolvedUIMode;
   liveTurn?: LiveTurnState;
   canUseTerminal?: boolean;
   lang: ResolvedLang;
@@ -144,6 +146,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   questions,
   secrets,
   showContextStats = false,
+  resolvedUiMode,
   liveTurn,
   canUseTerminal = false,
   lang,
@@ -927,6 +930,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       activeBotName={activeBot.name}
                       activeBotColor={activeBotColor}
                       showContextStats={showContextStats}
+                      resolvedUiMode={resolvedUiMode}
                       canUseTerminal={canUseTerminal}
                       lang={lang}
                       isReplyOpen={m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false}

@@ -221,3 +221,81 @@ suspend fun PebbleStore.saveCustomHarnesses(list: List<CustomHarnessConfig>): Re
 } catch (e: Throwable) {
     Result.failure(e)
 }
+
+internal val UI_MODE_ALL_CATEGORIES = listOf(
+    "chat",
+    "aiSafety",
+    "usageCost",
+    "memoryEngine",
+    "devicesNet",
+    "toolsRoutines",
+    "devDiag",
+)
+
+internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
+    get() {
+        val srv = settings?.resolvedUiMode
+        if (srv != null) return srv
+        val cats = LinkedHashMap<String, Boolean>(UI_MODE_ALL_CATEGORIES.size)
+        UI_MODE_ALL_CATEGORIES.forEach { cats[it] = false }
+        var mode = "focus"
+        var legacy = false
+        var overridden = false
+        val u = settings?.uiMode
+        if (u != null && (u.mode == "focus" || u.mode == "developer")) {
+            mode = u.mode
+            legacy = u.legacyAutoDetected
+            if (mode == "developer") {
+                UI_MODE_ALL_CATEGORIES.forEach { cats[it] = true }
+            }
+            u.categories?.forEach { (k, v) ->
+                if (k in cats) cats[k] = v
+            }
+        }
+        val hostId = effectiveSelfHostId.trim()
+        if (u != null && hostId.isNotEmpty()) {
+            val ov = u.nodeOverrides?.get(hostId)
+            if (ov != null) {
+                overridden = true
+                if (ov.mode == "focus" || ov.mode == "developer") {
+                    mode = ov.mode
+                    val baseVal = mode == "developer"
+                    UI_MODE_ALL_CATEGORIES.forEach { cats[it] = baseVal }
+                }
+                ov.categories?.forEach { (k, v) ->
+                    if (k in cats) cats[k] = v
+                }
+            }
+        }
+        return ResolvedUIMode(
+            mode = mode,
+            categories = cats,
+            isOverridden = overridden,
+            legacyAutoDetected = legacy,
+        )
+    }
+
+internal val PebbleStore.visibleSettingsTabsImpl: Set<String>
+    get() {
+        val cats = resolvedUIMode.categories
+        val tabs = mutableSetOf("general", "models", "memory", "remote")
+        if (cats["usageCost"] == true) tabs.add("quota")
+        if (cats["devDiag"] == true) {
+            tabs.add("context")
+            tabs.add("projects")
+            tabs.add("vault")
+        }
+        if (cats["toolsRoutines"] == true || totalRoutineErrors > 0) tabs.add("routines")
+        if (cats["devicesNet"] == true) tabs.add("desktop")
+        return tabs
+    }
+
+internal suspend fun PebbleStore.saveUIModeImpl(next: UIModeConfig): SettingsData {
+    val updated: SettingsData = api.call(
+        "/api/settings",
+        method = "PATCH",
+        body = mapOf("uiMode" to next.toBodyMap()),
+    )
+    applySettingsFromServer(updated)
+    return updated
+}
