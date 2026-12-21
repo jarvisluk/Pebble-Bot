@@ -1636,7 +1636,29 @@ func (s *HTTPServer) mountWebDAVIfEnabled(mux *http.ServeMux) {
 const (
 	defaultAutoSyncInterval = 60 * time.Second
 	minAutoSyncInterval     = 10 * time.Second
+	maxAutoSyncBackoff      = 10 * time.Minute
 )
+
+func nextAutoSyncDelay(base time.Duration, consecutiveFailures int) time.Duration {
+	if base <= 0 {
+		base = defaultAutoSyncInterval
+	}
+	if consecutiveFailures <= 0 {
+		return base
+	}
+	capDelay := maxAutoSyncBackoff
+	if base > capDelay {
+		return base
+	}
+	delay := base
+	for i := 0; i < consecutiveFailures; i++ {
+		if delay >= capDelay/2 {
+			return capDelay
+		}
+		delay *= 2
+	}
+	return delay
+}
 
 func effectiveAutoSyncInterval(intervalSec int) time.Duration {
 	if intervalSec <= 0 {
@@ -1696,8 +1718,9 @@ func (s *HTTPServer) runAutoSyncLoop(ctx context.Context) {
 	// Pre-warm the manifest snapshot + gzip payload off the HTTP request path so
 	// the first peer autoSync poll hits a warm in-memory cache.
 	s.scheduleManifestPrewarm()
+	consecutiveFailures := 0
 	for {
-		interval := s.autoSyncInterval()
+		interval := nextAutoSyncDelay(s.autoSyncInterval(), consecutiveFailures)
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
@@ -1709,21 +1732,34 @@ func (s *HTTPServer) runAutoSyncLoop(ctx context.Context) {
 			continue
 		}
 		if enabled, _ := s.hub.SyncAutoConfig(); !enabled || len(s.configuredPeerHosts()) == 0 {
+			consecutiveFailures = 0
 			continue
 		}
-		s.runAutoSyncCycle(ctx)
+		synced, skipped := s.runAutoSyncCycleWithStatus(ctx)
+		if skipped {
+			continue
+		}
+		if synced > 0 {
+			consecutiveFailures = 0
+		} else if consecutiveFailures < 8 {
+			consecutiveFailures++
+		}
 	}
 }
 func (s *HTTPServer) runAutoSyncCycle(ctx context.Context) int {
+	synced, _ := s.runAutoSyncCycleWithStatus(ctx)
+	return synced
+}
+func (s *HTTPServer) runAutoSyncCycleWithStatus(ctx context.Context) (int, bool) {
 	if ctx == nil || ctx.Err() != nil {
-		return 0
+		return 0, true
 	}
 	if !s.autoSyncInFlight.CompareAndSwap(false, true) {
-		return 0
+		return 0, true
 	}
 	defer s.autoSyncInFlight.Store(false)
 	_, syncedPeers, _, _, _ := s.syncConfiguredPeers(ctx, "both")
-	return syncedPeers
+	return syncedPeers, false
 }
 
 type statusCaptureWriter struct {

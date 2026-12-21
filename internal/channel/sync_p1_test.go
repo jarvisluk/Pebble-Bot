@@ -43,6 +43,28 @@ func TestEffectiveAutoSyncIntervalBounds(t *testing.T) {
 		t.Fatalf("intervalSec=45 => %v, want 45s", got)
 	}
 }
+func TestNextAutoSyncDelayExponentialBackoff(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		base     time.Duration
+		failures int
+		want     time.Duration
+	}{
+		{60 * time.Second, 0, 60 * time.Second},
+		{60 * time.Second, 1, 120 * time.Second},
+		{60 * time.Second, 2, 240 * time.Second},
+		{60 * time.Second, 3, 480 * time.Second},
+		{60 * time.Second, 4, 10 * time.Minute},
+		{60 * time.Second, 10, 10 * time.Minute},
+		{15 * time.Minute, 2, 15 * time.Minute},
+		{0, 1, 120 * time.Second},
+	}
+	for _, tc := range cases {
+		if got := nextAutoSyncDelay(tc.base, tc.failures); got != tc.want {
+			t.Fatalf("nextAutoSyncDelay(%v, %d) = %v, want %v", tc.base, tc.failures, got, tc.want)
+		}
+	}
+}
 func TestBackgroundAutoSyncLoopRunsRespectsDisabledAndShutdown(t *testing.T) {
 	t.Parallel()
 	srvA, hubA := newTestServer(t, `{
