@@ -17,17 +17,20 @@ struct SettingsSidebarView: View {
         if compact {
             List {
                 ForEach(SettingsGroup.allCases) { group in
-                    Section {
-                        ForEach(group.tabs) { tab in
-                            Button { router.selectSettingsTab(tab) } label: {
-                                HStack(spacing: 8) {
-                                    tabLabel(tab).foregroundStyle(p.text)
-                                    Spacer(minLength: 4)
-                                    Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true)
-                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.listRowBackground(p.formCard)
-                        }
-                    } header: { Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute) }
+                    let tabs = group.tabs.filter { hub.visibleSettingsTabs.contains($0) }
+                    if !tabs.isEmpty {
+                        Section {
+                            ForEach(tabs) { tab in
+                                Button { router.selectSettingsTab(tab) } label: {
+                                    HStack(spacing: 8) {
+                                        tabLabel(tab).foregroundStyle(p.text)
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true)
+                                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }.listRowBackground(p.formCard)
+                            }
+                        } header: { Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute) }
+                    }
                 }
                 if !hub.bots.isEmpty {
                     Section {
@@ -48,11 +51,14 @@ struct SettingsSidebarView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(SettingsGroup.allCases) { group in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, 12).padding(.top, 2)
-                            ForEach(group.tabs) { tab in
-                                let active = router.botInfoBotId == nil && (router.settingsTab ?? .general) == tab
-                                Button { router.selectSettingsTab(tab) } label: { tabLabel(tab).font(AppFont.font(.body, weight: active ? .semibold : .regular)).foregroundStyle(active ? p.text : p.text2).padding(.vertical, 9).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) }.buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12)).accessibilityAddTraits(active ? .isSelected : [])
+                        let tabs = group.tabs.filter { hub.visibleSettingsTabs.contains($0) }
+                        if !tabs.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, 12).padding(.top, 2)
+                                ForEach(tabs) { tab in
+                                    let active = router.botInfoBotId == nil && (router.settingsTab ?? .general) == tab
+                                    Button { router.selectSettingsTab(tab) } label: { tabLabel(tab).font(AppFont.font(.body, weight: active ? .semibold : .regular)).foregroundStyle(active ? p.text : p.text2).padding(.vertical, 9).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) }.buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12)).accessibilityAddTraits(active ? .isSelected : [])
+                                }
                             }
                         }
                     }

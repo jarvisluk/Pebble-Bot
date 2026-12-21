@@ -3,9 +3,14 @@ import android.Manifest; import android.content.Intent; import android.net.Uri; 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.BuildConfig; import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UpdateStatus; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
+import android.widget.Toast
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.AlertDialog
+import ai.pebble.android.data.UIModeConfig
+import ai.pebble.android.data.UIModeNodeOverride
 import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import java.time.Instant; import java.time.ZoneId; import java.time.format.DateTimeFormatter; import java.time.format.FormatStyle; import java.util.Locale
 @Composable fun GeneralSettingsTab(store: PebbleStore) {
-    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var notifGranted by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }; val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> notifGranted = granted || NotificationHelper.hasNotificationPermission(context) }; val lifecycleOwner = LocalLifecycleOwner.current; androidx.compose.runtime.DisposableEffect(lifecycleOwner) { val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) { notifGranted = NotificationHelper.hasNotificationPermission(context) } }; lifecycleOwner.lifecycle.addObserver(observer); onDispose { lifecycleOwner.lifecycle.removeObserver(observer) } }; SectionHeader(store.t("appearance"))
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var notifGranted by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }; val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> notifGranted = granted || NotificationHelper.hasNotificationPermission(context) }; val lifecycleOwner = LocalLifecycleOwner.current; androidx.compose.runtime.DisposableEffect(lifecycleOwner) { val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) { notifGranted = NotificationHelper.hasNotificationPermission(context) } }; lifecycleOwner.lifecycle.addObserver(observer); onDispose { lifecycleOwner.lifecycle.removeObserver(observer) } }; val showDevDiag = store.resolvedUIMode.categories["devDiag"] == true; val showDevicesNet = store.resolvedUIMode.categories["devicesNet"] == true; if (store.isConnected) { UIModeSettingsSection(store = store) }; SectionHeader(store.t("appearance"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
             val themes = listOf("system" to store.t("followSystem"), "light" to store.t("themeLight"), "dark" to store.t("themeDark"))
@@ -18,7 +23,7 @@ import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.Pe
             )
             Text(store.t("language"), color = p.text2, fontSize = PebbleFont.secondary)
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { langs.forEachIndexed { idx, (key, lbl) -> SegmentedButton(selected = store.langPref == key, onClick = { store.updateLangPref(key) }, shape = SegmentedButtonDefaults.itemShape(idx, langs.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
-            if (store.isConnected) { CardDivider(); val runningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val sendModes = listOf("steer" to store.t("runningSendModeSteer"), "queue" to store.t("runningSendModeQueue")); Text(store.t("runningSendModeLabel"), color = p.text2, fontSize = PebbleFont.secondary); SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { sendModes.forEachIndexed { idx, (key, lbl) -> SegmentedButton(selected = runningMode == key, onClick = { if (runningMode != key) { scope.launch { runCatching { store.setDefaultRunningSendMode(key) } } } }, shape = SegmentedButtonDefaults.itemShape(idx, sendModes.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }; Text(text = store.t(if (runningMode == "queue") "runningSendModeQueueDesc" else "runningSendModeSteerDesc"), color = p.mute, fontSize = PebbleFont.caption); CardDivider(); val strictIso = store.settings?.strictHarnessIsolation ?: true; Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = store.t("strictHarnessIsolationLabel"), color = p.text, fontSize = PebbleFont.body); Text(text = store.t("strictHarnessIsolationSub"), color = p.mute, fontSize = PebbleFont.caption) }; PebbleSwitch(checked = strictIso, onCheckedChange = { next -> scope.launch { runCatching { store.setStrictHarnessIsolation(next) } } }) } }
+            if (store.isConnected) { CardDivider(); val runningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val sendModes = listOf("steer" to store.t("runningSendModeSteer"), "queue" to store.t("runningSendModeQueue")); Text(store.t("runningSendModeLabel"), color = p.text2, fontSize = PebbleFont.secondary); SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { sendModes.forEachIndexed { idx, (key, lbl) -> SegmentedButton(selected = runningMode == key, onClick = { if (runningMode != key) { scope.launch { runCatching { store.setDefaultRunningSendMode(key) } } } }, shape = SegmentedButtonDefaults.itemShape(idx, sendModes.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }; Text(text = store.t(if (runningMode == "queue") "runningSendModeQueueDesc" else "runningSendModeSteerDesc"), color = p.mute, fontSize = PebbleFont.caption); if (showDevDiag) { CardDivider(); val strictIso = store.settings?.strictHarnessIsolation ?: true; Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = store.t("strictHarnessIsolationLabel"), color = p.text, fontSize = PebbleFont.body); Text(text = store.t("strictHarnessIsolationSub"), color = p.mute, fontSize = PebbleFont.caption) }; PebbleSwitch(checked = strictIso, onCheckedChange = { next -> scope.launch { runCatching { store.setStrictHarnessIsolation(next) } } }) } } }
         }
     }
     if (store.isConnected) { PrimaryBotAndTrashSections(store) }; SectionHeader(store.t("pushSection"))
@@ -70,8 +75,10 @@ import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.Pe
             SectionCard {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(store.t("updateAutoCheck"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = autoCheck, onCheckedChange = { next -> scope.launch { store.saveUpdateConfig(autoCheck = next) } }) }
-                    CardDivider()
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(store.t("updateAutoFollowPeers"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = autoFollowPeers, onCheckedChange = { next -> scope.launch { store.saveUpdateConfig(autoFollowPeers = next) } }) }
+                    if (showDevicesNet || showDevDiag) {
+                        CardDivider()
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(store.t("updateAutoFollowPeers"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = autoFollowPeers, onCheckedChange = { next -> scope.launch { store.saveUpdateConfig(autoFollowPeers = next) } }) }
+                    }
                     if (autoCheck) {
                         CardDivider()
                         Box(modifier = Modifier.fillMaxWidth()) { Unit;
@@ -84,13 +91,15 @@ import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.Pe
                             DropdownMenu(expanded = intervalMenuOpen, onDismissRequest = { intervalMenuOpen = false }, containerColor = p.card) { listOf("30m", "1h", "6h", "24h").forEach { iv -> DropdownMenuItem(text = { Text(store.t("updateInterval_$iv"), color = p.text, fontSize = PebbleFont.body) }, onClick = { intervalMenuOpen = false; scope.launch { store.saveUpdateConfig(interval = iv) } }) } }
                         }
                     }
-                    CardDivider(); val channels = listOf("stable" to store.t("updateChannel_stable"), "prerelease" to store.t("updateChannel_prerelease")); Text(store.t("updateChannel"), color = p.text2, fontSize = PebbleFont.secondary)
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { channels.forEachIndexed { idx, (key, lbl) -> SegmentedButton(selected = channel == key, onClick = { scope.launch { store.saveUpdateConfig(channel = key) } }, shape = SegmentedButtonDefaults.itemShape(idx, channels.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+                    if (showDevDiag) {
+                        CardDivider(); val channels = listOf("stable" to store.t("updateChannel_stable"), "prerelease" to store.t("updateChannel_prerelease")); Text(store.t("updateChannel"), color = p.text2, fontSize = PebbleFont.secondary)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { channels.forEachIndexed { idx, (key, lbl) -> SegmentedButton(selected = channel == key, onClick = { scope.launch { store.saveUpdateConfig(channel = key) } }, shape = SegmentedButtonDefaults.itemShape(idx, channels.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+                    }
                 }
             }
         }
     }
-    if (!store.isConnected || store.supports("debug.logs")) {
+    if (!store.isConnected || (showDevDiag && store.supports("debug.logs"))) {
         val canSyncDebugLogs = store.isConnected && store.supports("debug.logs")
         var showDebugLogs by remember { mutableStateOf(false) }; var diagUploading by remember { mutableStateOf(false) }; var diagNotice by remember { mutableStateOf("") }; SectionHeader(store.t("debugLogsSection"))
         SectionCard {
@@ -139,6 +148,336 @@ import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.Pe
         }
     }
     SectionFooter(store.t("openSourceDesc"))
+}
+
+private val UI_MODE_CATEGORY_SPECS = listOf(
+    Triple("chat", "uiModeCatChat", "uiModeCatChatDesc"),
+    Triple("aiSafety", "uiModeCatAiSafety", "uiModeCatAiSafetyDesc"),
+    Triple("usageCost", "uiModeCatUsageCost", "uiModeCatUsageCostDesc"),
+    Triple("memoryEngine", "uiModeCatMemoryEngine", "uiModeCatMemoryEngineDesc"),
+    Triple("devicesNet", "uiModeCatDevicesNet", "uiModeCatDevicesNetDesc"),
+    Triple("toolsRoutines", "uiModeCatToolsRoutines", "uiModeCatToolsRoutinesDesc"),
+    Triple("devDiag", "uiModeCatDevDiag", "uiModeCatDevDiagDesc"),
+)
+
+@Composable
+private fun UIModeSettingsSection(store: PebbleStore) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val resolved = store.resolvedUIMode
+    val cfg = store.settings?.uiMode
+    val selfHostId = store.effectiveSelfHostId.trim()
+    val isMultiNode = store.nodes.size > 1 ||
+        (store.clusterStatus?.hosts?.size ?: 0) > 1 ||
+        (store.settings?.mesh?.connectedPeers?.isNotEmpty() == true)
+    val overridesMap = cfg?.nodeOverrides.orEmpty()
+    val overrideCount = overridesMap.size
+    val overrideNames = remember(overridesMap, store.nodes, store.clusterStatus) {
+        overridesMap.keys.joinToString(", ") { hid ->
+            store.nodes.firstOrNull { it.id == hid }?.name?.takeIf { it.isNotBlank() }
+                ?: store.clusterStatus?.hosts.orEmpty().firstOrNull { it.hostId == hid }?.name?.takeIf { it.isNotBlank() }
+                ?: hid
+        }
+    }
+    var customExpanded by remember { mutableStateOf(false) }
+    var showSyncConfirm by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+
+    fun persist(next: UIModeConfig, toastKey: String? = null) {
+        if (saving) return
+        saving = true
+        scope.launch {
+            runCatching { store.saveUIMode(next) }
+                .onSuccess {
+                    if (!toastKey.isNullOrEmpty()) {
+                        Toast.makeText(context, store.t(toastKey), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            saving = false
+        }
+    }
+
+    fun applyPreset(targetMode: String) {
+        val baseCats = UI_MODE_CATEGORY_SPECS.associate { (key, _, _) ->
+            key to (targetMode == "developer")
+        }
+        val toastKey = if (targetMode == "developer") "uiModeSwitchedDevToast" else "uiModeSwitchedFocusToast"
+        if (resolved.isOverridden && selfHostId.isNotEmpty()) {
+            val nextOverrides = overridesMap.toMutableMap()
+            nextOverrides[selfHostId] = UIModeNodeOverride(
+                mode = targetMode,
+                categories = baseCats,
+                updatedAt = Instant.now().toString(),
+            )
+            val nextCfg = (cfg ?: UIModeConfig()).copy(
+                nodeOverrides = nextOverrides,
+                explicitlyChosen = true,
+                legacyAutoDetected = false,
+            )
+            persist(nextCfg, toastKey)
+        } else {
+            val nextCfg = (cfg ?: UIModeConfig()).copy(
+                mode = targetMode,
+                categories = baseCats,
+                explicitlyChosen = true,
+                legacyAutoDetected = false,
+            )
+            persist(nextCfg, toastKey)
+        }
+    }
+
+    fun toggleCategory(catKey: String, enabled: Boolean) {
+        val nextCats = UI_MODE_CATEGORY_SPECS.associate { (key, _, _) ->
+            key to (if (key == catKey) enabled else (resolved.categories[key] == true))
+        }
+        if (resolved.isOverridden && selfHostId.isNotEmpty()) {
+            val nextOverrides = overridesMap.toMutableMap()
+            nextOverrides[selfHostId] = UIModeNodeOverride(
+                mode = resolved.mode,
+                categories = nextCats,
+                updatedAt = Instant.now().toString(),
+            )
+            val nextCfg = (cfg ?: UIModeConfig()).copy(
+                nodeOverrides = nextOverrides,
+                explicitlyChosen = true,
+                legacyAutoDetected = false,
+            )
+            persist(nextCfg)
+        } else {
+            val nextCfg = (cfg ?: UIModeConfig()).copy(
+                mode = resolved.mode,
+                categories = nextCats,
+                explicitlyChosen = true,
+                legacyAutoDetected = false,
+            )
+            persist(nextCfg)
+        }
+    }
+
+    fun toggleLocalOverride(enabled: Boolean) {
+        if (selfHostId.isEmpty()) return
+        val nextOverrides = overridesMap.toMutableMap()
+        if (enabled) {
+            nextOverrides[selfHostId] = UIModeNodeOverride(
+                mode = resolved.mode,
+                categories = resolved.categories,
+                updatedAt = Instant.now().toString(),
+            )
+        } else {
+            nextOverrides.remove(selfHostId)
+        }
+        val nextCfg = (cfg ?: UIModeConfig()).copy(
+            nodeOverrides = nextOverrides.ifEmpty { null },
+            explicitlyChosen = true,
+        )
+        persist(nextCfg)
+    }
+
+    fun syncAllDevices() {
+        val nextCfg = (cfg ?: UIModeConfig()).copy(
+            mode = resolved.mode,
+            categories = resolved.categories,
+            nodeOverrides = null,
+            explicitlyChosen = true,
+            legacyAutoDetected = false,
+        )
+        persist(nextCfg, "uiModeSyncAllDoneToast")
+    }
+
+    if (showSyncConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSyncConfirm = false },
+            containerColor = p.card,
+            title = {
+                Text(
+                    text = store.t("uiModeSyncAllConfirmTitle"),
+                    color = p.text,
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = store.t(
+                        "uiModeSyncAllConfirmMsg",
+                        mapOf("count" to overrideCount, "nodes" to overrideNames),
+                    ),
+                    color = p.text2,
+                    fontSize = PebbleFont.body,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSyncConfirm = false
+                        syncAllDevices()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                ) {
+                    Text(
+                        text = store.t("uiModeSyncAllConfirmBtn"),
+                        fontSize = PebbleFont.body,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSyncConfirm = false }) {
+                    Text(
+                        text = store.t("cancel"),
+                        color = p.text2,
+                        fontSize = PebbleFont.body,
+                    )
+                }
+            },
+        )
+    }
+
+    SectionHeader(store.t("uiModeSection"))
+    SectionCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(store.t("uiModePresetLabel"), color = p.text2, fontSize = PebbleFont.secondary)
+            val presets = listOf(
+                "focus" to store.t("uiModeFocus"),
+                "developer" to store.t("uiModeDeveloper"),
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                presets.forEachIndexed { idx, (key, label) ->
+                    SegmentedButton(
+                        selected = resolved.mode == key,
+                        onClick = { if (resolved.mode != key) applyPreset(key) },
+                        enabled = !saving,
+                        shape = SegmentedButtonDefaults.itemShape(idx, presets.size),
+                        label = {
+                            Text(
+                                text = label,
+                                fontSize = PebbleFont.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                }
+            }
+            Text(
+                text = store.t(if (resolved.mode == "developer") "uiModeDevDesc" else "uiModeFocusDesc"),
+                color = p.mute,
+                fontSize = PebbleFont.caption,
+            )
+            if (resolved.legacyAutoDetected) {
+                Text(
+                    text = store.t("uiModeLegacyHint"),
+                    color = p.sageInk,
+                    fontSize = PebbleFont.caption,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.rowShape)
+                        .background(p.sage)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
+            if (isMultiNode && selfHostId.isNotEmpty()) {
+                CardDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(store.t("uiModeLocalOverrideLabel"), color = p.text, fontSize = PebbleFont.body)
+                        Text(store.t("uiModeLocalOverrideDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                    }
+                    PebbleSwitch(
+                        checked = resolved.isOverridden,
+                        enabled = !saving,
+                        onCheckedChange = { toggleLocalOverride(it) },
+                    )
+                }
+                CardDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(store.t("uiModeSyncAllLabel"), color = p.text, fontSize = PebbleFont.body)
+                        Text(store.t("uiModeSyncAllDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                        if (overrideCount > 0) {
+                            Text(
+                                text = store.t("uiModeSyncAllOverridesCount", mapOf("count" to overrideCount)),
+                                color = p.sageInk,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        enabled = !saving,
+                        onClick = {
+                            if (overrideCount > 0) {
+                                showSyncConfirm = true
+                            } else {
+                                syncAllDevices()
+                            }
+                        },
+                    ) {
+                        Text(store.t("uiModeSyncAllBtn"), fontSize = PebbleFont.secondary)
+                    }
+                }
+            }
+            CardDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(PebbleDimens.rowShape)
+                    .clickable { customExpanded = !customExpanded }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(store.t("uiModeCustomLabel"), color = p.text, fontSize = PebbleFont.body)
+                    Text(store.t("uiModeCustomDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                Text(
+                    text = store.t(if (customExpanded) "uiModeHideCustom" else "uiModeShowCustom"),
+                    color = p.accent,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.Medium,
+                )
+                Icon(
+                    painter = painterResource(if (customExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                    contentDescription = store.t(if (customExpanded) "uiModeHideCustom" else "uiModeShowCustom"),
+                    tint = p.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (customExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    UI_MODE_CATEGORY_SPECS.forEachIndexed { idx, (catKey, titleKey, descKey) ->
+                        if (idx > 0) CardDivider()
+                        val checked = resolved.categories[catKey] == true
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(store.t(titleKey), color = p.text, fontSize = PebbleFont.body)
+                                Text(store.t(descKey), color = p.mute, fontSize = PebbleFont.caption)
+                            }
+                            PebbleSwitch(
+                                checked = checked,
+                                enabled = !saving,
+                                onCheckedChange = { toggleCategory(catKey, it) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 private fun updateApplyingText(store: PebbleStore, st: UpdateStatus): String {
     val ver = when {

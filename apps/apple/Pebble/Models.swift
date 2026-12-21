@@ -383,12 +383,78 @@ struct TrashedBotSummary: Codable, Identifiable, Hashable { var id: String; var 
 struct TrashedBotsResp: Codable { var bots: [TrashedBotSummary]?; var retentionDays: Int? }
 struct BackgroundModelConfig: Codable, Equatable { var provider: String?; var harness: String?; var model: String?; var baseUrl: String?; var hasApiKey: Bool?; var apiKeyEnvRef: String?; var configured: Bool?; var effectiveLabel: String?; var legacyDreamModel: String? }
 struct BackgroundModelTestResp: Codable { var ok: Bool; var provider: String?; var harness: String?; var model: String?; var reply: String?; var latencyMs: Int?; var error: String? }
+struct UIModeNodeOverride: Codable, Equatable {
+    var mode: String? = nil
+    var categories: [String: Bool]? = nil
+    var updatedAt: String? = nil
+}
+struct UIModeConfig: Codable, Equatable {
+    var mode: String? = nil
+    var categories: [String: Bool]? = nil
+    var nodeOverrides: [String: UIModeNodeOverride]? = nil
+    var explicitlyChosen: Bool? = nil
+    var legacyAutoDetected: Bool? = nil
+    var updatedAt: String? = nil
+    var updatedBy: String? = nil
+}
+struct ResolvedUIMode: Codable, Equatable {
+    var mode: String
+    var categories: [String: Bool]
+    var isOverridden: Bool
+    var legacyAutoDetected: Bool
+
+    static let allCategories: [String] = [
+        "chat",
+        "aiSafety",
+        "usageCost",
+        "memoryEngine",
+        "devicesNet",
+        "toolsRoutines",
+        "devDiag",
+    ]
+
+    static let focusDefault = ResolvedUIMode(
+        mode: "focus",
+        categories: Dictionary(uniqueKeysWithValues: allCategories.map { ($0, false) }),
+        isOverridden: false,
+        legacyAutoDetected: false
+    )
+
+    func enabled(_ key: String) -> Bool {
+        categories[key] == true
+    }
+
+    init(
+        mode: String = "focus",
+        categories: [String: Bool] = [:],
+        isOverridden: Bool = false,
+        legacyAutoDetected: Bool = false
+    ) {
+        self.mode = mode
+        self.categories = categories
+        self.isOverridden = isOverridden
+        self.legacyAutoDetected = legacyAutoDetected
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode, categories, isOverridden, legacyAutoDetected
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = (try? c.decodeIfPresent(String.self, forKey: .mode)) ?? "focus"
+        categories = (try? c.decodeIfPresent([String: Bool].self, forKey: .categories)) ?? [:]
+        isOverridden = (try? c.decodeIfPresent(Bool.self, forKey: .isOverridden)) ?? false
+        legacyAutoDetected = (try? c.decodeIfPresent(Bool.self, forKey: .legacyAutoDetected)) ?? false
+    }
+}
 struct SettingsData: Codable {
     var primaryBotId: String?
     var pinnedBots: [String]? = nil; var pinnedBotsUpdatedAt: String? = nil
     var onboarding: OnboardingInfo?; var desktopHarness: String?; var desktopModel: String?
     var backgroundModel: BackgroundModelConfig? = nil
     var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var strictHarnessIsolation: Bool?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
+    var uiMode: UIModeConfig? = nil; var resolvedUiMode: ResolvedUIMode? = nil
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil
 }
 struct TailcatStatus: Codable { var state: String?; var link: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String? }

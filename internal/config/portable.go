@@ -114,6 +114,15 @@ type PortableVaultSecurity struct {
 	UpdatedAt                string `json:"updatedAt,omitempty"`
 	UpdatedBy                string `json:"updatedBy,omitempty"`
 }
+type PortableUIMode struct {
+	Mode               string                        `json:"mode,omitempty"`
+	Categories         map[string]bool               `json:"categories,omitempty"`
+	NodeOverrides      map[string]UIModeNodeOverride `json:"nodeOverrides,omitempty"`
+	ExplicitlyChosen   bool                          `json:"explicitlyChosen,omitempty"`
+	LegacyAutoDetected bool                          `json:"legacyAutoDetected,omitempty"`
+	UpdatedAt          string                        `json:"updatedAt,omitempty"`
+	UpdatedBy          string                        `json:"updatedBy,omitempty"`
+}
 type PortableBundle struct {
 	Version                         int                      `json:"version"`
 	SettingsOnly                    bool                     `json:"settingsOnly,omitempty"`
@@ -145,6 +154,7 @@ type PortableBundle struct {
 	BackgroundModel                 *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
 	MeshSchedule                    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
 	VaultSecurity                   *PortableVaultSecurity   `json:"vaultSecurity,omitempty"`
+	UIMode                          *PortableUIMode          `json:"uiMode,omitempty"`
 	Projects                        []project.ProjectConfig  `json:"projects,omitempty"`
 	DeletedProjects                 []PortableDeletedProject `json:"deletedProjects,omitempty"`
 	Bots                            []PortableBotConfig      `json:"bots,omitempty"`
@@ -923,6 +933,7 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
+		UIMode:                          exportPortableUIMode(cfg.UIMode),
 	}
 	b.ContentHash = ComputePortableContentHash(&b)
 	return b
@@ -1030,6 +1041,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
+		UIMode:                          exportPortableUIMode(cfg.UIMode),
 		Projects:                        exportPortableProjects(cfg.Projects),
 		Bots:                            make([]PortableBotConfig, 0, len(cfg.Bots)),
 	}
@@ -1304,6 +1316,52 @@ func exportPortableMeshSchedule(m *MeshConfig) *PortableMeshSchedule {
 		return nil
 	}
 	return &PortableMeshSchedule{DeviceOrder: order, OnDemandDevices: onDemand, UpdatedAt: updatedAt}
+}
+func exportPortableUIMode(u *UIModeConfig) *PortableUIMode {
+	norm := NormalizeUIModeConfig(u)
+	if norm == nil {
+		return nil
+	}
+	return &PortableUIMode{
+		Mode:               norm.Mode,
+		Categories:         norm.Categories,
+		NodeOverrides:      norm.NodeOverrides,
+		ExplicitlyChosen:   norm.ExplicitlyChosen,
+		LegacyAutoDetected: norm.LegacyAutoDetected,
+		UpdatedAt:          norm.UpdatedAt,
+		UpdatedBy:          norm.UpdatedBy,
+	}
+}
+func applyPortableUIMode(dst *UIModeConfig, src *PortableUIMode, remoteHost, localHost string) (*UIModeConfig, bool) {
+	if src == nil {
+		return dst, false
+	}
+	in := NormalizeUIModeConfig(&UIModeConfig{
+		Mode:               src.Mode,
+		Categories:         src.Categories,
+		NodeOverrides:      src.NodeOverrides,
+		ExplicitlyChosen:   src.ExplicitlyChosen,
+		LegacyAutoDetected: src.LegacyAutoDetected,
+		UpdatedAt:          src.UpdatedAt,
+		UpdatedBy:          src.UpdatedBy,
+	})
+	if in == nil {
+		return dst, false
+	}
+	if in.UpdatedBy == "" {
+		in.UpdatedBy = strings.TrimSpace(remoteHost)
+	}
+	if dst != nil {
+		curAt := strings.TrimSpace(dst.UpdatedAt)
+		inAt := strings.TrimSpace(in.UpdatedAt)
+		if curAt != "" && inAt != "" && inAt < curAt {
+			return dst, false
+		}
+		if curAt == inAt && portableDigestHex(dst, 8) == portableDigestHex(in, 8) {
+			return dst, false
+		}
+	}
+	return CloneUIModeConfig(in), true
 }
 func exportPortableVaultSecurity(v *VaultSecurityConfig) *PortableVaultSecurity {
 	if v == nil {
@@ -2115,6 +2173,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			cfg.VaultSecurity, res.Changed = nextVS, true
 		}
 	}
+	if bundle.UIMode != nil {
+		if nextUM, umChanged := applyPortableUIMode(cfg.UIMode, bundle.UIMode, remoteHost, localHost); umChanged {
+			cfg.UIMode, res.Changed = nextUM, true
+		}
+	}
 	if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {
 		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, bundle.DeletedProjects, opts.LocalProjectMeta, opts.SkipProjects)
 		if res.ProjectCollisions = collisions; projChanged {
@@ -2220,6 +2283,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if bundle.VaultSecurity != nil {
 			if nextVS, vsChanged := applyPortableVaultSecurity(raw.VaultSecurity, bundle.VaultSecurity, remoteHost, localHost); vsChanged {
 				raw.VaultSecurity = nextVS
+			}
+		}
+		if bundle.UIMode != nil {
+			if nextUM, umChanged := applyPortableUIMode(raw.UIMode, bundle.UIMode, remoteHost, localHost); umChanged {
+				raw.UIMode = nextUM
 			}
 		}
 		if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {

@@ -1,9 +1,9 @@
 import SwiftUI
 struct MacUnboxFlowView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onDone: () -> Void; private enum Step: String, CaseIterable { case device; case permissions; case invite }; @State private var step: Step = .device; @State private var deviceName = ""; @State private var priorityTier = "standard"; @State private var selectedHarness = ""
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onDone: () -> Void; private enum Step: String, CaseIterable { case device; case uiMode; case permissions; case invite }; @State private var step: Step = .device; @State private var deviceName = ""; @State private var priorityTier = "standard"; @State private var selectedHarness = ""; @State private var selectedUIMode = "focus"
     @State private var invite: MeshInviteRecord?
     @State private var inviteQRData: Data?
-    @State private var inviteBusy = false; @State private var saving = false; @State private var err = ""; private var isJoinedPeerLocalSetup: Bool { (hub.settings?.onboarding?.meshInitialized ?? false) && (hub.settings?.onboarding?.needsLocalSetup ?? false) }; private var steps: [Step] { isJoinedPeerLocalSetup ? [.device, .permissions] : [.device, .permissions, .invite] }; private var stepIndex: Int { steps.firstIndex(of: step) ?? 0 }
+    @State private var inviteBusy = false; @State private var saving = false; @State private var err = ""; private var isJoinedPeerLocalSetup: Bool { (hub.settings?.onboarding?.meshInitialized ?? false) && (hub.settings?.onboarding?.needsLocalSetup ?? false) }; private var steps: [Step] { isJoinedPeerLocalSetup ? [.device, .uiMode, .permissions] : [.device, .uiMode, .permissions, .invite] }; private var stepIndex: Int { steps.firstIndex(of: step) ?? 0 }
     var body: some View {
         VStack(spacing: 0) {
             if step == .permissions {
@@ -21,10 +21,10 @@ struct MacUnboxFlowView: View {
                     VStack(spacing: 20) {
                         VStack(spacing: 8) {
                             BotAvatar(id: "assistant", size: 64, color: pebbleColor, busy: saving || inviteBusy, interactive: true)
-                            Text(step == .device ? hub.t("ubDeviceTitle") : hub.t("meshInviteTitle")).font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text)
-                            Text(step == .device ? hub.t("ubDeviceSub") : hub.t("meshInviteSub")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
+                            Text(step == .device ? hub.t("ubDeviceTitle") : (step == .uiMode ? hub.t("ubUiModeTitle") : hub.t("meshInviteTitle"))).font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text)
+                            Text(step == .device ? hub.t("ubDeviceSub") : (step == .uiMode ? hub.t("ubUiModeSub") : hub.t("meshInviteSub"))).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
                         }.padding(.top, 20)
-                        if step == .device { deviceStepContent } else { inviteStepContent }
+                        if step == .device { deviceStepContent } else if step == .uiMode { uiModeStepContent } else { inviteStepContent }
                         if !err.isEmpty { StatusText(text: err) }
                     }.frame(maxWidth: 560).padding(.horizontal, 24).padding(.vertical, 12).frame(maxWidth: .infinity)
                 }
@@ -81,6 +81,55 @@ struct MacUnboxFlowView: View {
             }
         }
     }
+    private var uiModeStepContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            uiModeOptionCard(
+                value: "focus",
+                title: hub.t("ubUiModeFocusTitle"),
+                badge: hub.t("ubUiModeFocusBadge"),
+                bodyText: hub.t("ubUiModeFocusBody"),
+                summary: hub.t("ubUiModeFocusSummary")
+            )
+            uiModeOptionCard(
+                value: "developer",
+                title: hub.t("ubUiModeDevTitle"),
+                badge: hub.t("ubUiModeDevBadge"),
+                bodyText: hub.t("ubUiModeDevBody"),
+                summary: hub.t("ubUiModeDevSummary")
+            )
+            Text(hub.t("ubUiModeScopeCurrentOnly"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+                .padding(.horizontal, 4)
+        }
+    }
+    private func uiModeOptionCard(value: String, title: String, badge: String, bodyText: String, summary: String) -> some View {
+        let selected = selectedUIMode == value
+        return Button {
+            selectedUIMode = value
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? p.accent : p.mute)
+                    Text(title).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text)
+                    Tag(text: badge, bg: selected ? p.sage : p.s1, fg: selected ? p.sageInk : p.text2)
+                    Spacer()
+                }
+                Text(bodyText).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.leading)
+                Text(summary).font(AppFont.font(.caption)).foregroundStyle(p.mute).multilineTextAlignment(.leading)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(selected ? p.accent : p.s2, lineWidth: selected ? 1.5 : 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
     private var inviteStepContent: some View {
         VStack(spacing: 14) {
             if let data = inviteQRData, let img = PlatformImage(data: data) { Image(platform: img).interpolation(.none).resizable().scaledToFit().frame(width: 196, height: 196).padding(12).background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous)) } else if inviteBusy { ProgressView().padding(.vertical, 32) }
@@ -95,5 +144,5 @@ struct MacUnboxFlowView: View {
             }
         }.padding(18).frame(maxWidth: .infinity).background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
-    private func tierDesc(_ tier: String) -> String { switch tier { case "primary": return hub.t("ubDeviceTierPrimaryDesc"); case "on_demand": return hub.t("ubDeviceTierOnDemandDesc"); default: return hub.t("ubDeviceTierStandardDesc") } }; private func generateInvite() async { inviteBusy = true; err = ""; defer { inviteBusy = false }; do { let inv = try await hub.createMeshInvite(); invite = inv; inviteQRData = await hub.fetchMeshInviteQRData(inv) } catch { err = errText(error, hub.t("opFailed")) } }; private func advance() async { err = ""; if stepIndex + 1 < steps.count { step = steps[stepIndex + 1]; return }; await finish() }; private func finish() async { saving = true; err = ""; defer { saving = false }; do { try await hub.completeLocalOnboarding(deviceName: deviceName, priorityTier: priorityTier, defaultHarness: isJoinedPeerLocalSetup ? nil : (selectedHarness.isEmpty ? nil : selectedHarness)); PermissionsManager.shared.markUnboxDone(); onDone() } catch { err = errText(error, hub.t("opFailed")) } }
+    private func tierDesc(_ tier: String) -> String { switch tier { case "primary": return hub.t("ubDeviceTierPrimaryDesc"); case "on_demand": return hub.t("ubDeviceTierOnDemandDesc"); default: return hub.t("ubDeviceTierStandardDesc") } }; private func generateInvite() async { inviteBusy = true; err = ""; defer { inviteBusy = false }; do { let inv = try await hub.createMeshInvite(); invite = inv; inviteQRData = await hub.fetchMeshInviteQRData(inv) } catch { err = errText(error, hub.t("opFailed")) } }; private func advance() async { err = ""; if stepIndex + 1 < steps.count { step = steps[stepIndex + 1]; return }; await finish() }; private func finish() async { saving = true; err = ""; defer { saving = false }; do { var uiCfg = hub.settings?.uiMode ?? UIModeConfig(); let localId = (hub.settings?.node?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if isJoinedPeerLocalSetup && !localId.isEmpty { var ovs = uiCfg.nodeOverrides ?? [:]; ovs[localId] = UIModeNodeOverride(mode: selectedUIMode, categories: [:]); uiCfg.nodeOverrides = ovs } else { uiCfg.mode = selectedUIMode; uiCfg.categories = [:]; uiCfg.explicitlyChosen = true; uiCfg.legacyAutoDetected = false }; await hub.saveUIMode(uiCfg); try await hub.completeLocalOnboarding(deviceName: deviceName, priorityTier: priorityTier, defaultHarness: isJoinedPeerLocalSetup ? nil : (selectedHarness.isEmpty ? nil : selectedHarness)); PermissionsManager.shared.markUnboxDone(); onDone() } catch { err = errText(error, hub.t("opFailed")) } }
 }
