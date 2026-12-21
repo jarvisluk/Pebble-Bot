@@ -260,6 +260,49 @@ func (h *Hub) StrictHarnessIsolation() bool {
 	defer h.lanesMu.RUnlock()
 	return h.cfg.EffectiveStrictHarnessIsolation()
 }
+func (h *Hub) UIMode() *config.UIModeConfig {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return config.CloneUIModeConfig(h.cfg.UIMode)
+}
+func (h *Hub) ResolvedUIMode(hostID string) config.ResolvedUIMode {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if hostID == "" {
+		hostID = strings.TrimSpace(h.HostID())
+	}
+	return config.ResolveEffectiveUIMode(h.cfg, hostID)
+}
+func (h *Hub) SetUIMode(patch *config.UIModeConfig) error {
+	norm := config.NormalizeUIModeConfig(patch)
+	h.lanesMu.Lock()
+	var prevUpdated string
+	if h.cfg.UIMode != nil {
+		prevUpdated = h.cfg.UIMode.UpdatedAt
+	}
+	updatedAt := nextMonotonicEmbedTimestamp(prevUpdated)
+	if norm == nil {
+		norm = &config.UIModeConfig{}
+	}
+	norm.UpdatedAt = updatedAt
+	if norm.UpdatedBy == "" {
+		norm.UpdatedBy = strings.TrimSpace(h.HostID())
+	}
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	h.cfg.UIMode = config.CloneUIModeConfig(norm)
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		saved := config.CloneUIModeConfig(norm)
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "uiMode", func(raw *config.HubConfig) error {
+			raw.UIMode = config.CloneUIModeConfig(saved)
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
+	return nil
+}
 func (h *Hub) SetStrictHarnessIsolation(enabled bool) error {
 	h.lanesMu.Lock()
 	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.StrictHarnessIsolationUpdatedAt)
