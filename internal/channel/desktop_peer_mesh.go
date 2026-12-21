@@ -280,8 +280,8 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 	}
 }
 const (
-	peerMeshDirectUpgradeCooldown = 30 * time.Second
-	peerMeshDirectUpgradeTimeout  = 100 * time.Millisecond
+	peerMeshDirectUpgradeCooldown = 10 * time.Second
+	peerMeshDirectUpgradeTimeout  = 400 * time.Millisecond
 	meshDgramStallWarningTimeout  = 2500 * time.Millisecond
 	meshDgramFirstFrameTimeout    = 6 * time.Second
 	defaultMeshHIDDatagramCooldown = 10 * time.Second

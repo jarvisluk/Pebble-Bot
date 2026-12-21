@@ -219,6 +219,7 @@ struct WakeupsResp: Decodable { var wakeups: [DeferredWakeup]? }
 struct WakeupResp: Decodable { var wakeup: DeferredWakeup }
 struct BotStatus: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var tag: String?; var description: String?; var avatar: String?; var color: String?; var workspace: String?; var harness: String?; var model: String?; var modelOptions: [String: String]? = nil
+    var subagentHarness: String? = nil; var subagentModel: String? = nil
     var isPrimary: Bool? = nil
     var modelInherited: Bool?; var privateSessions: Bool?; var desktopTarget: String?; var projectTarget: String?; var browserMode: String?; var permissionMode: String?
     var workspaceSandbox: Bool? = nil
@@ -452,6 +453,7 @@ struct SettingsData: Codable {
     var primaryBotId: String?
     var pinnedBots: [String]? = nil; var pinnedBotsUpdatedAt: String? = nil
     var onboarding: OnboardingInfo?; var desktopHarness: String?; var desktopModel: String?
+    var subagentHarness: String? = nil; var subagentModel: String? = nil
     var backgroundModel: BackgroundModelConfig? = nil
     var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var strictHarnessIsolation: Bool?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var uiMode: UIModeConfig? = nil; var resolvedUiMode: ResolvedUIMode? = nil

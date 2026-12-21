@@ -25,6 +25,8 @@ type BotStatus struct {
 	Harness               string                       `json:"harness"`
 	Model                 string                       `json:"model,omitempty"`
 	ModelOptions          map[string]string            `json:"modelOptions,omitempty"`
+	SubagentHarness       string                       `json:"subagentHarness,omitempty"`
+	SubagentModel         string                       `json:"subagentModel,omitempty"`
 	IsPrimary             bool                         `json:"isPrimary,omitempty"`
 	LiveTurn              *LiveTurnStatus              `json:"liveTurn,omitempty"`
 	ModelInherited        bool                         `json:"modelInherited"`
@@ -68,6 +70,8 @@ type CreateBotRequest struct {
 	Harness               string            `json:"harness,omitempty"`
 	Model                 string            `json:"model,omitempty"`
 	ModelOptions          map[string]string `json:"modelOptions,omitempty"`
+	SubagentHarness       string            `json:"subagentHarness,omitempty"`
+	SubagentModel         string            `json:"subagentModel,omitempty"`
 	Instructions          string            `json:"instructions,omitempty"`
 	PrivateSessions       bool     `json:"privateSessions,omitempty"`
 	DesktopTarget         string   `json:"desktopTarget,omitempty"`
@@ -90,6 +94,8 @@ type BotUpdate struct {
 	Harness               *string                      `json:"harness,omitempty"`
 	Model                 *string                      `json:"model,omitempty"`
 	ModelOptions          map[string]string            `json:"modelOptions,omitzero"`
+	SubagentHarness       *string                      `json:"subagentHarness,omitempty"`
+	SubagentModel         *string                      `json:"subagentModel,omitempty"`
 	Instructions          *string                      `json:"instructions,omitempty"`
 	PrivateSessions       *bool                        `json:"privateSessions,omitempty"`
 	DesktopTarget         *string                      `json:"desktopTarget,omitempty"`
@@ -547,7 +553,7 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 	}
 	// snap.bot.AllowedProjects, EnvRefs, RequiresBins, SessionContext, CoordinatorCanApprove
 	// are already owned deep clones produced by snapshotLaneLocked.
-	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, PendingWakeups: pendingWakeups, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
+	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), SubagentHarness: snap.bot.SubagentHarness, SubagentModel: snap.bot.SubagentModel, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, PendingWakeups: pendingWakeups, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
 	if !st.Busy && !st.Compacting && st.LiveTurn == nil && st.Queued == 0 && !st.QueueHeld {
 		if remote, ok := h.lookupRemoteBotLive(snap.bot.ID); ok {
 			st.Busy = remote.Busy
@@ -745,7 +751,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		h.lanesMu.Unlock()
 		return nil, err
 	}
-	bot := config.BotConfig{ID: req.ID, Name: req.Name, Tag: req.Tag, Description: req.Description, Avatar: req.Avatar, Color: req.Color, Model: req.Model, ModelOptions: config.CloneModelOptions(req.ModelOptions), Harness: req.Harness, PrivateSessions: req.PrivateSessions, DesktopTarget: req.DesktopTarget, ProjectTarget: req.ProjectTarget, BrowserMode: req.BrowserMode, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox, CoordinatorCanApprove: req.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(req.AllowedProjects), EnvRefs: config.CloneEnvRefs(req.EnvRefs), RequiresBins: config.CloneStringSlice(req.RequiresBins), SetupCommand: req.SetupCommand}
+	bot := config.BotConfig{ID: req.ID, Name: req.Name, Tag: req.Tag, Description: req.Description, Avatar: req.Avatar, Color: req.Color, Model: req.Model, ModelOptions: config.CloneModelOptions(req.ModelOptions), SubagentHarness: strings.TrimSpace(req.SubagentHarness), SubagentModel: strings.TrimSpace(req.SubagentModel), Harness: req.Harness, PrivateSessions: req.PrivateSessions, DesktopTarget: req.DesktopTarget, ProjectTarget: req.ProjectTarget, BrowserMode: req.BrowserMode, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox, CoordinatorCanApprove: req.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(req.AllowedProjects), EnvRefs: config.CloneEnvRefs(req.EnvRefs), RequiresBins: config.CloneStringSlice(req.RequiresBins), SetupCommand: req.SetupCommand}
 	config.NormalizeBot(&bot, h.cfg)
 	if !harness.CapabilitiesOf(runner).SupportsMode(bot.EffectivePermissionMode()) {
 		bot.PermissionMode = config.PermissionModeAuto
@@ -789,6 +795,8 @@ type BotUpdatePreview struct {
 	BotID              string `json:"botId"`
 	Harness            string `json:"harness"`
 	Model              string `json:"model"`
+	SubagentHarness    string `json:"subagentHarness,omitempty"`
+	SubagentModel      string `json:"subagentModel,omitempty"`
 	ModelInherited     bool   `json:"modelInherited"`
 	WorkspaceSandbox   bool   `json:"workspaceSandbox,omitempty"`
 	HarnessChanged     bool   `json:"harnessChanged"`
@@ -865,6 +873,20 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 			return err
 		}
 	}
+	if upd.SubagentHarness != nil {
+		*upd.SubagentHarness = strings.TrimSpace(*upd.SubagentHarness)
+		if *upd.SubagentHarness != "" {
+			if _, err := h.registry.Get(*upd.SubagentHarness); err != nil {
+				return err
+			}
+		}
+	}
+	if upd.SubagentModel != nil {
+		*upd.SubagentModel = strings.TrimSpace(*upd.SubagentModel)
+		if err := config.ValidateModelID(*upd.SubagentModel); err != nil {
+			return err
+		}
+	}
 	if upd.AllowedProjects != nil {
 		norm, err := config.NormalizeAllowedProjects(upd.AllowedProjects)
 		if err != nil {
@@ -926,6 +948,14 @@ func (h *Hub) ValidateCreateBot(ctx context.Context, req CreateBotRequest, stric
 	}
 	model := strings.TrimSpace(req.Model)
 	if err := config.ValidateModelID(model); err != nil {
+		return err
+	}
+	if sh := strings.TrimSpace(req.SubagentHarness); sh != "" {
+		if _, err := h.registry.Get(sh); err != nil {
+			return err
+		}
+	}
+	if err := config.ValidateModelID(strings.TrimSpace(req.SubagentModel)); err != nil {
 		return err
 	}
 	if err := config.ValidateModelOptions(req.ModelOptions); err != nil {
@@ -1018,7 +1048,15 @@ func (h *Hub) ValidateBotUpdate(ctx context.Context, botID string, upd BotUpdate
 			}
 		}
 	}
-	return &BotUpdatePreview{DryRun: true, Valid: true, BotID: botID, Harness: nextHarness, Model: nextModel, ModelInherited: nextInherited, WorkspaceSandbox: nextWorkspaceSandbox, HarnessChanged: harnessChanged, SessionWillArchive: false}, nil
+	nextSubagentHarness := bot.SubagentHarness
+	if upd.SubagentHarness != nil {
+		nextSubagentHarness = *upd.SubagentHarness
+	}
+	nextSubagentModel := bot.SubagentModel
+	if upd.SubagentModel != nil {
+		nextSubagentModel = *upd.SubagentModel
+	}
+	return &BotUpdatePreview{DryRun: true, Valid: true, BotID: botID, Harness: nextHarness, Model: nextModel, SubagentHarness: nextSubagentHarness, SubagentModel: nextSubagentModel, ModelInherited: nextInherited, WorkspaceSandbox: nextWorkspaceSandbox, HarnessChanged: harnessChanged, SessionWillArchive: false}, nil
 }
 func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if err := h.normalizeBotUpdate(&upd); err != nil {
@@ -1054,6 +1092,12 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if upd.Model != nil {
 		bot.Model = *upd.Model
 		bot.ModelInherited = bot.Model == ""
+	}
+	if upd.SubagentHarness != nil {
+		bot.SubagentHarness = *upd.SubagentHarness
+	}
+	if upd.SubagentModel != nil {
+		bot.SubagentModel = *upd.SubagentModel
 	}
 	if upd.PrivateSessions != nil {
 		bot.PrivateSessions = *upd.PrivateSessions
@@ -1187,6 +1231,8 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		updPerm := upd.PermissionMode != nil
 		updModel := upd.Model != nil
 		updModelOpts := upd.ModelOptions != nil
+		updSubHarness := upd.SubagentHarness != nil
+		updSubModel := upd.SubagentModel != nil
 		h.cfgPersist.enqueue(cfgPath, projectRoot, "bot:"+botID, func(raw *config.HubConfig) error {
 			for i := range raw.Bots {
 				rb := &raw.Bots[i]
@@ -1196,6 +1242,12 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				rb.Name, rb.Tag, rb.Description, rb.Harness = botCopy.Name, botCopy.Tag, botCopy.Description, botCopy.Harness
 				rb.Avatar, rb.Color = botCopy.Avatar, botCopy.Color
 				rb.PrivateSessions, rb.DesktopTarget, rb.ProjectTarget, rb.BrowserMode, rb.WorkspaceSandbox = botCopy.PrivateSessions, botCopy.DesktopTarget, botCopy.ProjectTarget, botCopy.BrowserMode, botCopy.WorkspaceSandbox
+				if updSubHarness {
+					rb.SubagentHarness = botCopy.SubagentHarness
+				}
+				if updSubModel {
+					rb.SubagentModel = botCopy.SubagentModel
+				}
 				if updCoord {
 					rb.CoordinatorCanApprove = botCopy.CoordinatorCanApprove
 				}

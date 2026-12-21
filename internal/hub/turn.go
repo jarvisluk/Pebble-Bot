@@ -834,6 +834,12 @@ type turnBuildMetrics struct {
 	tasks                 bool
 	semanticRecall        bool
 	changedFilesDur       time.Duration
+	// MCP + Skill control telemetry (metrics only; never mutates prompt or cache key).
+	sysAppendBytes      int
+	toolSchemaEstTokens int
+	loadedSkillNames    []string
+	discoverProxyCalls  int64
+	docSearchCalls      int64
 }
 
 func (m *turnBuildMetrics) prefixFlagsString() string {

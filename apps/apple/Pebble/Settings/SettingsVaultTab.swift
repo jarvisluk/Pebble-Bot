@@ -11,7 +11,12 @@ struct SettingsVaultTab: View {
     @Binding var confirm: ConfirmItem?
     @State private var filter: VaultFilterKind = .all; @State private var query: String = ""; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
     @State private var biometricToggleGate = PebbleBiometricToggleGate()
+    @State private var vaultGate = PebbleVaultAccessGate()
     @State private var biometricAuthError: String = ""
+
+    private var isVaultAccessLocked: Bool {
+        hub.vaultBiometricLockEnabled && !vaultGate.isUnlocked
+    }
     private static func matchesVaultQuery(_ it: VaultItemSummary, lowerQuery q: String) -> Bool {
         if fastCaseInsensitiveContains(it.title, lowerNeedle: q) { return true }
         if let v = it.subtitle, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
@@ -39,10 +44,36 @@ struct SettingsVaultTab: View {
     private var hasRevealedTotp: Bool { revealedMap.values.contains { $0.item.hasTotp } }
     var body: some View {
         Group {
-            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else if !hub.vaultSupported { Section { Label(hub.t("vaultNotSupported"), systemImage: "info.circle").foregroundStyle(p.mute) } } else if router.vaultSubTab == .bridge { externalBridgeSection } else { securitySection; overviewSection; itemsSection }
+            if !hub.isConnected {
+                Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) }
+            } else if !hub.vaultSupported {
+                Section { Label(hub.t("vaultNotSupported"), systemImage: "info.circle").foregroundStyle(p.mute) }
+            } else if isVaultAccessLocked {
+                vaultLockedSection
+            } else if router.vaultSubTab == .bridge {
+                externalBridgeSection
+            } else {
+                securitySection; overviewSection; itemsSection
+            }
+        }
+        .onAppear {
+            syncVaultLockState()
+        }
+        .onChange(of: hub.vaultBiometricLockEnabled) { _, _ in
+            syncVaultLockState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: VaultBiometricGuard.willResignActiveNotification)) { _ in
+            if hub.vaultBiometricLockEnabled {
+                VaultBiometricGuard.invalidateSession()
+                vaultGate.lock()
+                revealedMap.removeAll()
+            }
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.vaultRefreshSeq)") {
-            guard hub.isConnected, hub.vaultSupported else { return }; await hub.refreshVault(quiet: !hub.vaultItems.isEmpty)
+            guard hub.isConnected, hub.vaultSupported else { return }
+            syncVaultLockState()
+            guard !isVaultAccessLocked else { return }
+            await hub.refreshVault(quiet: !hub.vaultItems.isEmpty)
         }
         .task(id: hasRevealedTotp) {
             guard hasRevealedTotp else { return }
@@ -53,6 +84,77 @@ struct SettingsVaultTab: View {
             if case .success = result { error = ""; saved = hub.t("vaultExportedToast") } else if case let .failure(err) = result { error = err.localizedDescription }
         }
     }
+    private func syncVaultLockState() {
+        vaultGate.syncLockState(
+            lockEnabled: hub.vaultBiometricLockEnabled,
+            isSessionUnlocked: VaultBiometricGuard.isSessionUnlocked
+        )
+    }
+
+    private func unlockVaultAccess() async {
+        let result = await vaultGate.unlock(
+            reason: hub.t("vaultBiometricRevealReason"),
+            lockEnabled: hub.vaultBiometricLockEnabled,
+            isSessionUnlocked: VaultBiometricGuard.isSessionUnlocked,
+            cancelledMessage: hub.t("vaultBiometricRevealReason") + " (" + hub.t("cancel") + ")",
+            authenticate: { reason in
+                await VaultBiometricGuard.authenticate(reason: reason)
+            }
+        )
+        if result == .unlocked {
+            biometricAuthError = ""
+            await hub.refreshVault(quiet: !hub.vaultItems.isEmpty)
+        }
+    }
+
+    private var vaultLockedSection: some View {
+        let biometry = VaultBiometricGuard.availableBiometry
+        return Section {
+            VStack(spacing: 12) {
+                Image(systemName: biometry.systemImage)
+                    .font(AppFont.font(.hero, weight: .medium))
+                    .foregroundStyle(p.accent)
+                    .accessibilityHidden(true)
+
+                Text(hub.t("vaultBiometricLock"))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .foregroundStyle(p.text)
+
+                Text(hub.t("vaultBiometricRevealReason"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+
+                if let error = vaultGate.authError, !error.isEmpty {
+                    Text(error)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.danger)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 340)
+                }
+
+                Button {
+                    Task { await unlockVaultAccess() }
+                } label: {
+                    Label(
+                        vaultGate.hasAttemptedVerification
+                            ? hub.t("retry")
+                            : hub.t("vaultUnlockAction"),
+                        systemImage: biometry.systemImage
+                    )
+                    .hubProminentForeground()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .controlSize(platformControlSize)
+                .disabled(vaultGate.isAuthenticating)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+        }
+    }
+
     private var vaultBiometricLockBinding: Binding<Bool> {
         Binding(
             get: { hub.vaultBiometricLockEnabled },

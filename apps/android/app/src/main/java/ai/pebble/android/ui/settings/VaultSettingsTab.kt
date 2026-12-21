@@ -2,7 +2,7 @@ package ai.pebble.android.ui.settings
 import android.net.Uri; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.animateColorAsState; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.VaultExportRequest; import ai.pebble.android.data.VaultExportResult; import ai.pebble.android.data.containsIgnoreCaseAsciiFast
-import ai.pebble.android.data.VaultImportRequest; import ai.pebble.android.data.VaultImportResult; import ai.pebble.android.data.VaultInstallAgentResult; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultUpsertInput; import ai.pebble.android.data.VaultBiometricAuthHelper; import ai.pebble.android.data.VaultBiometricToggleGuard; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext
+import ai.pebble.android.data.VaultImportRequest; import ai.pebble.android.data.VaultImportResult; import ai.pebble.android.data.VaultInstallAgentResult; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultUpsertInput; import ai.pebble.android.data.VaultBiometricAuthHelper; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.VaultBiometricToggleGuard; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext
 internal enum class VaultFilter(val raw: String, val labelKey: String) {
     ALL("all", "vaultFilterAll"),
     SYSTEM("system_key", "vaultFilterSystem"),
@@ -131,7 +131,45 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
     LaunchedEffect(store.isConnected, store.activeServer?.id, store.vaultRefreshSeq) { if (!store.isConnected || !store.supports("vault")) return@LaunchedEffect; runCatching { store.refreshVault(quiet = store.vaultItems.isNotEmpty()) }.onFailure { err -> onError(err.message ?: "") }; runCatching { store.refreshNodes() } }
     val hasRevealedTotp by remember { derivedStateOf { revealedMap.values.any { it.item.hasTotp } } }
     LaunchedEffect(hasRevealedTotp) { if (!hasRevealedTotp) return@LaunchedEffect; while (true) { delay(5000); val ids = revealedMap.values.filter { it.item.hasTotp }.map { it.item.id }; if (ids.isEmpty()) break; for (id in ids) { runCatching { store.revealVaultItem(id) }.getOrNull()?.let { fresh -> if (revealedMap.containsKey(id)) { revealedMap[id] = fresh } } } } }
-    if (!store.isConnected) { SectionCard { Text(text = store.t("notConnectedHost"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; if (!store.supports("vault")) { SectionCard { Text(text = store.t("vaultNotSupported"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; val filteredItems = remember(store.vaultItems, filter, query) { filterVaultItems(store.vaultItems, filter, query) }
+    if (!store.isConnected) { SectionCard { Text(text = store.t("notConnectedHost"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; if (!store.supports("vault")) { SectionCard { Text(text = store.t("vaultNotSupported"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }
+    var vaultAccessUnlocked by remember(store.vaultBiometricLockEnabled) { mutableStateOf(!store.vaultBiometricLockEnabled || VaultBiometricSessionCache.isUnlocked()) }
+    var vaultUnlockAttempted by remember { mutableStateOf(false) }
+    var vaultUnlockError by remember { mutableStateOf("") }
+    if (store.vaultBiometricLockEnabled && !vaultAccessUnlocked) {
+        SectionCard {
+            Column(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(text = store.t("vaultBiometricLock"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold)
+                Text(text = store.t("vaultBiometricRevealReason"), color = p.mute, fontSize = PebbleFont.caption)
+                if (vaultUnlockError.isNotBlank()) {
+                    Text(text = vaultUnlockError, color = p.danger, fontSize = PebbleFont.caption)
+                }
+                Button(
+                    onClick = {
+                        vaultUnlockError = ""
+                        VaultBiometricAuthHelper.authenticate(
+                            context = context,
+                            title = store.t("vaultBiometricLock"),
+                            subtitle = store.t("vaultBiometricRevealReason"),
+                            onSuccess = {
+                                vaultUnlockAttempted = true
+                                vaultAccessUnlocked = true
+                                vaultUnlockError = ""
+                            },
+                            onError = { err ->
+                                vaultUnlockAttempted = true
+                                vaultAccessUnlocked = false
+                                vaultUnlockError = err.ifBlank { store.t("vaultBiometricRevealReason") }
+                            },
+                        )
+                    },
+                ) {
+                    Text(if (vaultUnlockAttempted) store.t("retry") else store.t("vaultUnlockAction"))
+                }
+            }
+        }
+        return
+    }
+    val filteredItems = remember(store.vaultItems, filter, query) { filterVaultItems(store.vaultItems, filter, query) }
     fun categoryLabel(item: VaultItemSummary): String = when (item.kind) {
         "ssh_key" -> store.t("vaultKindSshKey")
         "website_login" -> store.t("vaultKindWebsiteLogin")

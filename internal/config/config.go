@@ -137,6 +137,8 @@ type BotConfig struct {
 	Harness                          string                `json:"harness,omitempty"`
 	Model                            string                `json:"model,omitempty"`
 	ModelOptions                     map[string]string     `json:"modelOptions,omitempty"`
+	SubagentHarness                  string                `json:"subagentHarness,omitempty"`
+	SubagentModel                    string                `json:"subagentModel,omitempty"`
 	HarnessInherited, ModelInherited bool                  `json:"-"`
 	Agent                            string                `json:"agent,omitempty"`
 	AutoApprove                      *bool                 `json:"autoApprove,omitempty"`
@@ -428,6 +430,31 @@ func (b BotConfig) CanCoordinatorApprove(hubCfg *HubConfig) bool {
 		return *hubCfg.CoordinatorCanApprove
 	}
 	return false
+}
+func (b BotConfig) ResolveSubagentTarget(hubCfg *HubConfig, reqHarness, reqModel string) (string, string) {
+	reqH, reqM := strings.TrimSpace(reqHarness), strings.TrimSpace(reqModel)
+	botH, botM := strings.TrimSpace(b.SubagentHarness), strings.TrimSpace(b.SubagentModel)
+	var hubH, hubM string
+	if hubCfg != nil {
+		hubH, hubM = strings.TrimSpace(hubCfg.SubagentHarness), strings.TrimSpace(hubCfg.SubagentModel)
+	}
+	targetHarness := cmp.Or(reqH, botH, hubH, b.Harness)
+	targetModel := reqM
+	if targetModel == "" {
+		if botM != "" && (botH == "" || strings.EqualFold(targetHarness, botH)) {
+			targetModel = botM
+		} else if hubM != "" && (hubH == "" || strings.EqualFold(targetHarness, hubH)) {
+			targetModel = hubM
+		}
+	}
+	if targetModel == "" {
+		if targetHarness == b.Harness {
+			targetModel = b.Model
+		} else if hubCfg != nil {
+			targetModel = hubCfg.DefaultModelFor(targetHarness)
+		}
+	}
+	return targetHarness, targetModel
 }
 func (b BotConfig) EffectivePermissionMode() string {
 	if pm, err := NormalizePermissionMode(b.PermissionMode); err == nil && pm != "" {
@@ -1542,6 +1569,9 @@ type HubConfig struct {
 	DesktopHarness                  string                  `json:"desktopHarness,omitempty"`
 	DesktopModel                    string                  `json:"desktopModel,omitempty"`
 	DesktopWorkerUpdatedAt          string                  `json:"desktopWorkerUpdatedAt,omitempty"`
+	SubagentHarness                 string                  `json:"subagentHarness,omitempty"`
+	SubagentModel                   string                  `json:"subagentModel,omitempty"`
+	SubagentWorkerUpdatedAt         string                  `json:"subagentWorkerUpdatedAt,omitempty"`
 	Desktop                         DesktopConfig           `json:"desktop,omitempty"`
 	Intranet                        *IntranetConfig         `json:"intranet,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig  `json:"backgroundModel,omitempty"`

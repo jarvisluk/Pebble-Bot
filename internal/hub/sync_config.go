@@ -1132,6 +1132,9 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 		DesktopHarness:                  h.cfg.DesktopHarness,
 		DesktopModel:                    h.cfg.DesktopModel,
 		DesktopWorkerUpdatedAt:          h.cfg.DesktopWorkerUpdatedAt,
+		SubagentHarness:                 h.cfg.SubagentHarness,
+		SubagentModel:                   h.cfg.SubagentModel,
+		SubagentWorkerUpdatedAt:         h.cfg.SubagentWorkerUpdatedAt,
 		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
@@ -1245,6 +1248,9 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		DesktopHarness:                  h.cfg.DesktopHarness,
 		DesktopModel:                    h.cfg.DesktopModel,
 		DesktopWorkerUpdatedAt:          h.cfg.DesktopWorkerUpdatedAt,
+		SubagentHarness:                 h.cfg.SubagentHarness,
+		SubagentModel:                   h.cfg.SubagentModel,
+		SubagentWorkerUpdatedAt:         h.cfg.SubagentWorkerUpdatedAt,
 		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
@@ -1362,6 +1368,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	prevCustomHarnesses, prevCustomHarnessesAt := config.CloneCustomHarnesses(h.cfg.CustomHarnesses), h.cfg.CustomHarnessesUpdatedAt
 	prevDefModel, prevDefModels, prevDefModelsAt := h.cfg.DefaultModel, maps.Clone(h.cfg.DefaultModels), h.cfg.DefaultModelsUpdatedAt
 	prevDeskHarness, prevDeskModel, prevDeskWorkerAt := h.cfg.DesktopHarness, h.cfg.DesktopModel, h.cfg.DesktopWorkerUpdatedAt
+	prevSubHarness, prevSubModel, prevSubWorkerAt := h.cfg.SubagentHarness, h.cfg.SubagentModel, h.cfg.SubagentWorkerUpdatedAt
 	prevBackgroundModel := config.CloneBackgroundModelConfig(h.cfg.BackgroundModel)
 	prevSessionCtx := cloneSessionContextConfig(h.cfg.SessionContext)
 	prevDefPerm, prevDefPermAt := h.cfg.DefaultPermissionMode, h.cfg.DefaultPermissionModeUpdatedAt
@@ -1437,6 +1444,9 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.cfg.DesktopHarness = prevDeskHarness
 		h.cfg.DesktopModel = prevDeskModel
 		h.cfg.DesktopWorkerUpdatedAt = prevDeskWorkerAt
+		h.cfg.SubagentHarness = prevSubHarness
+		h.cfg.SubagentModel = prevSubModel
+		h.cfg.SubagentWorkerUpdatedAt = prevSubWorkerAt
 		if !settingsOnlyFast {
 			h.cfg.Bots = prevBots
 			if hasProjectUpdates {
@@ -1481,6 +1491,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 	defModelsChanged := prevDefModel != h.cfg.DefaultModel || !maps.Equal(prevDefModels, h.cfg.DefaultModels) || prevDefModelsAt != h.cfg.DefaultModelsUpdatedAt
 	deskWorkerChanged := prevDeskHarness != h.cfg.DesktopHarness || prevDeskModel != h.cfg.DesktopModel || prevDeskWorkerAt != h.cfg.DesktopWorkerUpdatedAt
+	subWorkerChanged := prevSubHarness != h.cfg.SubagentHarness || prevSubModel != h.cfg.SubagentModel || prevSubWorkerAt != h.cfg.SubagentWorkerUpdatedAt
 	sessionCtxChanged := !sessionContextEqualHub(prevSessionCtx, h.cfg.SessionContext)
 	defPermChanged := prevDefPerm != h.cfg.DefaultPermissionMode || prevDefPermAt != h.cfg.DefaultPermissionModeUpdatedAt
 	defRunSendChanged := prevDefRunSend != h.cfg.DefaultRunningSendMode || prevDefRunSendAt != h.cfg.DefaultRunningSendModeUpdatedAt
@@ -1888,7 +1899,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	if customHarnessesChanged {
 		harness.InvalidateDetectCache()
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()

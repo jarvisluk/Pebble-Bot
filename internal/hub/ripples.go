@@ -933,8 +933,10 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 			return nil, err
 		}
 	}
-	targetHarness := strings.TrimSpace(req.Harness)
-	if targetHarness = cmp.Or(targetHarness, bot.Harness); !remote {
+	h.lanesMu.RLock()
+	targetHarness, _ := bot.ResolveSubagentTarget(h.cfg, req.Harness, req.Model)
+	h.lanesMu.RUnlock()
+	if !remote {
 		if _, err := h.registry.Get(targetHarness); err != nil {
 			return nil, err
 		}

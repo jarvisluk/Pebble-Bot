@@ -84,6 +84,11 @@ func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 			return desktop.TransportWAN
 		}
 	}
+	// Delegate IP/localhost/IPv6-zone classification to pebble-kit SSOT.
+	if cls := desktopv2.ClassifyTransportClass(r); cls != desktop.TransportWAN {
+		return cls
+	}
+	// Only apply bot-hub local-subnet fallback when generic classification returned WAN.
 	host := strings.TrimSpace(r.RemoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -92,14 +97,7 @@ func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 	if zoneIdx := strings.IndexByte(host, '%'); zoneIdx >= 0 {
 		host = host[:zoneIdx]
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return desktop.TransportWAN
-	}
-	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-		return desktop.TransportTailscale
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || mesh.IsLocalSubnetIP(ip) {
+	if ip := net.ParseIP(host); ip != nil && mesh.IsLocalSubnetIP(ip) {
 		return desktop.TransportLAN
 	}
 	return desktop.TransportWAN

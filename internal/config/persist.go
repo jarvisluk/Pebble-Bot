@@ -219,7 +219,10 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		cfg.DefaultModels[k] = strings.TrimSpace(expandEnv(v))
 	}
 	cfg.DesktopHarness = strings.TrimSpace(cfg.DesktopHarness)
-	if cfg.DesktopModel = strings.TrimSpace(expandEnv(cfg.DesktopModel)); cfg.BackgroundModel != nil {
+	cfg.DesktopModel = strings.TrimSpace(expandEnv(cfg.DesktopModel))
+	cfg.SubagentHarness = strings.TrimSpace(cfg.SubagentHarness)
+	cfg.SubagentModel = strings.TrimSpace(expandEnv(cfg.SubagentModel))
+	if cfg.BackgroundModel != nil {
 		if err := ValidateBackgroundModelConfig(cfg.BackgroundModel); err != nil {
 			return nil, cfgPath, err
 		}
@@ -446,7 +449,8 @@ func absFrom(root, p string) string {
 }
 
 type rawTokenDoc struct {
-	DesktopModel string `json:"desktopModel"`
+	DesktopModel  string `json:"desktopModel"`
+	SubagentModel string `json:"subagentModel"`
 	HTTP         struct {
 		APIToken  string `json:"apiToken"`
 		Tailscale *struct {

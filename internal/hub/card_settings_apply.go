@@ -109,6 +109,10 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		deskHarnessVal    string
 		hasDeskModel      bool
 		deskModelVal      string
+		hasSubHarness     bool
+		subHarnessVal     string
+		hasSubModel       bool
+		subModelVal       string
 		hasDefHarness     bool
 		defHarnessVal     string
 		hasDefModel       bool
@@ -204,6 +208,10 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 			hasDeskHarness, deskHarnessVal = true, val.(string)
 		case item.Key == "desktop.model":
 			hasDeskModel, deskModelVal = true, val.(string)
+		case item.Key == "subagent.harness":
+			hasSubHarness, subHarnessVal = true, val.(string)
+		case item.Key == "subagent.model":
+			hasSubModel, subModelVal = true, val.(string)
 		case item.Key == "defaults.harness":
 			hasDefHarness, defHarnessVal = true, val.(string)
 		case item.Key == "defaults.model":
@@ -228,6 +236,12 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 			case "bot.model":
 				s := val.(string)
 				p.Model = &s
+			case "bot.subagentHarness":
+				s := val.(string)
+				p.SubagentHarness = &s
+			case "bot.subagentModel":
+				s := val.(string)
+				p.SubagentModel = &s
 			case "bot.permissionMode":
 				s := val.(string)
 				p.PermissionMode = &s
@@ -305,6 +319,20 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	}
 	if (hasDeskHarness || hasDeskModel) && nextDeskModel != "" && nextDeskHarness != "" {
 		if err := h.ValidateModelForHarness(ctx, nextDeskHarness, nextDeskModel); err != nil {
+			return nil, "", false, false, err
+		}
+	}
+	curSubHarness, curSubModel := h.SubagentWorkerSnapshot()
+	nextSubHarness, nextSubModel := curSubHarness, curSubModel
+	zzIf(hasSubHarness, func() { nextSubHarness = subHarnessVal })
+	zzIf(hasSubModel, func() { nextSubModel = subModelVal })
+	if hasSubHarness && nextSubHarness != "" {
+		if err := h.ValidateHarnessReady(ctx, nextSubHarness); err != nil {
+			return nil, "", false, false, err
+		}
+	}
+	if (hasSubHarness || hasSubModel) && nextSubModel != "" && nextSubHarness != "" {
+		if err := h.ValidateModelForHarness(ctx, nextSubHarness, nextSubModel); err != nil {
 			return nil, "", false, false, err
 		}
 	}
@@ -419,6 +447,12 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	}()
 	if hasDeskHarness || hasDeskModel {
 		if err := h.SetDesktopWorker(nextDeskHarness, nextDeskModel); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
+	if hasSubHarness || hasSubModel {
+		if err := h.SetSubagentWorker(nextSubHarness, nextSubModel); err != nil {
 			return nil, "", false, false, err
 		}
 		mutatedSettings = true
@@ -594,7 +628,7 @@ func buildAppliedSettingsSummary(items []state.ChatCardSetting) string {
 	}
 	if len(items) == 2 {
 		k0, k1 := items[0].Key, items[1].Key
-		if (k0 == "desktop.harness" && k1 == "desktop.model") || (k0 == "defaults.harness" && k1 == "defaults.model") || (k0 == "bot.harness" && k1 == "bot.model") {
+		if (k0 == "desktop.harness" && k1 == "desktop.model") || (k0 == "subagent.harness" && k1 == "subagent.model") || (k0 == "defaults.harness" && k1 == "defaults.model") || (k0 == "bot.harness" && k1 == "bot.model") || (k0 == "bot.subagentHarness" && k1 == "bot.subagentModel") {
 			hStr, _ := items[0].Applied.(string)
 			mStr, _ := items[1].Applied.(string)
 			if hStr != "" && mStr != "" {

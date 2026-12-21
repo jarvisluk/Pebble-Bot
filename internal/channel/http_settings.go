@@ -68,6 +68,8 @@ type settingsBody struct {
 	DefaultModelsPatch     map[string]string               `json:"defaultModelsPatch,omitempty"`
 	DesktopHarness         *string                         `json:"desktopHarness,omitempty"`
 	DesktopModel           *string                         `json:"desktopModel,omitempty"`
+	SubagentHarness        *string                         `json:"subagentHarness,omitempty"`
+	SubagentModel          *string                         `json:"subagentModel,omitempty"`
 	BackgroundModel        *hub.BackgroundModelConfigPatch `json:"backgroundModel,omitempty"`
 	SharedUserMD           *string                         `json:"sharedUserMd,omitempty"`
 	OnboardingCompleted    *bool                           `json:"onboardingCompleted,omitempty"`
@@ -407,6 +409,7 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 	}
 	defaultModel, defaultModels := s.hub.DefaultModelsSnapshot()
 	deskHarness, deskModel := s.hub.DesktopWorkerSnapshot()
+	subHarness, subModel := s.hub.SubagentWorkerSnapshot()
 	topo, harnessesMs, peerCapsMs := s.loadSettingsTopoSnapshot(ctx, allowCachedTopo)
 	harnesses := topo.harnesses
 	localCap := topo.localCap
@@ -466,7 +469,7 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 			"meshMs":      strconv.FormatInt(meshMs, 10),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "backgroundModel": s.hub.BackgroundModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "customHarnesses": s.hub.CustomHarnesses(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "strictHarnessIsolation": s.hub.StrictHarnessIsolation(), "uiMode": s.hub.UIMode(), "resolvedUiMode": s.hub.ResolvedUIMode(""), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
+	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "subagentHarness": subHarness, "subagentModel": subModel, "backgroundModel": s.hub.BackgroundModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "customHarnesses": s.hub.CustomHarnesses(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "strictHarnessIsolation": s.hub.StrictHarnessIsolation(), "uiMode": s.hub.UIMode(), "resolvedUiMode": s.hub.ResolvedUIMode(""), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
 }
 func sortedMapKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
@@ -516,6 +519,12 @@ func settingsPatchFields(body settingsBody) []string {
 	}
 	if body.DesktopModel != nil {
 		fields = append(fields, "desktopModel")
+	}
+	if body.SubagentHarness != nil {
+		fields = append(fields, "subagentHarness")
+	}
+	if body.SubagentModel != nil {
+		fields = append(fields, "subagentModel")
 	}
 	if body.BackgroundModel != nil {
 		fields = append(fields, "backgroundModel")
@@ -675,6 +684,23 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	curSubHarness, curSubModel := s.hub.SubagentWorkerSnapshot()
+	nextSubHarness, nextSubModel := curSubHarness, curSubModel
+	if body.SubagentHarness != nil {
+		if nextSubHarness = strings.TrimSpace(*body.SubagentHarness); nextSubHarness != "" {
+			if err := s.hub.ValidateHarnessKey(nextSubHarness); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+	}
+	if body.SubagentModel != nil {
+		nextSubModel = strings.TrimSpace(*body.SubagentModel)
+		if err := config.ValidateModelID(nextSubModel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.BackgroundModel != nil {
 		if err := s.hub.ValidateBackgroundModelPatch(*body.BackgroundModel); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -778,9 +804,22 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if body.SubagentHarness != nil && nextSubHarness != "" {
+			if err := s.hub.ValidateHarnessReady(vctx, nextSubHarness); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if subagentTargetChanged := nextSubHarness != curSubHarness || (nextSubHarness == "" && nextDefaultHarness != curDefaultHarness); (body.SubagentModel != nil || subagentTargetChanged) && nextSubModel != "" {
+			target := cmp.Or(nextSubHarness, nextDefaultHarness)
+			if err := s.hub.ValidateModelForHarness(vctx, target, nextSubModel); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
 	}
 	if queryBool(r, "dryRun") {
-		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "valid": true, "primaryBotId": nextPrimaryBotID, "defaultHarness": nextDefaultHarness, "defaultModel": nextDefaultModel, "defaultModels": nextPerHarness, "desktopHarness": nextDeskHarness, "desktopModel": nextDeskModel, "affectedBots": s.hub.PreviewDefaultModelsImpact(nextDefaultModel, nextPerHarness)})
+		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "valid": true, "primaryBotId": nextPrimaryBotID, "defaultHarness": nextDefaultHarness, "defaultModel": nextDefaultModel, "defaultModels": nextPerHarness, "desktopHarness": nextDeskHarness, "desktopModel": nextDeskModel, "subagentHarness": nextSubHarness, "subagentModel": nextSubModel, "affectedBots": s.hub.PreviewDefaultModelsImpact(nextDefaultModel, nextPerHarness)})
 		return
 	}
 	if p.Kind == principalScoped && !p.IsChief {
@@ -807,6 +846,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.DesktopHarness != nil || body.DesktopModel != nil {
 		if err := s.hub.SetDesktopWorker(nextDeskHarness, nextDeskModel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.SubagentHarness != nil || body.SubagentModel != nil {
+		if err := s.hub.SetSubagentWorker(nextSubHarness, nextSubModel); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

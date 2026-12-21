@@ -61,6 +61,14 @@ enum VaultBiometricGuard {
     @MainActor
     private static var lastAuthenticatedAt: Date?
 
+    #if canImport(UIKit)
+    static let willResignActiveNotification: Notification.Name = UIApplication.willResignActiveNotification
+    #elseif canImport(AppKit)
+    static let willResignActiveNotification: Notification.Name = NSApplication.willResignActiveNotification
+    #else
+    static let willResignActiveNotification: Notification.Name = Notification.Name("VaultBiometricGuard.willResignActive")
+    #endif
+
     @MainActor
     private static var lifecycleObserversInstalled = false
 

@@ -1268,3 +1268,23 @@ func run(o opts) string {
 		t.Fatalf("expected fileReferencesSymbolInFuncBody to detect live selector reference, got ref=%v err=%v", ref, err)
 	}
 }
+
+func TestClassifyTransportClassDelegatesToPebbleKit(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	rel := "internal/channel/desktop_v2_control.go"
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	src := string(raw)
+	if !strings.Contains(src, "desktopv2.ClassifyTransportClassWithBase(") {
+		t.Fatalf("%s must delegate transport class clamping to desktopv2.ClassifyTransportClassWithBase", rel)
+	}
+	if strings.Contains(src, `const headerClientTransportClass =`) {
+		t.Fatalf("%s must not redeclare headerClientTransportClass; use pebble-kit/desktop/v2 SSOT", rel)
+	}
+	if strings.Contains(src, "ip4[0] == 100 && ip4[1] >= 64") {
+		t.Fatalf("%s must not duplicate Tailscale CGNAT IP classification; use pebble-kit/desktop/v2 SSOT", rel)
+	}
+}

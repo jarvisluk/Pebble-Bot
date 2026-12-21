@@ -633,6 +633,51 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 	h.notifyLocalSettingsSync()
 	return nil
 }
+func (h *Hub) SubagentWorkerSnapshot() (string, string) {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.cfg.SubagentHarness, h.cfg.SubagentModel
+}
+func (h *Hub) SetSubagentWorker(harnessKind, model string) error {
+	harnessKind, model = strings.TrimSpace(harnessKind), strings.TrimSpace(model)
+	if err := config.ValidateModelID(model); err != nil {
+		return err
+	}
+	if harnessKind != "" {
+		if _, err := h.registry.Get(harnessKind); err != nil {
+			return err
+		}
+	}
+	h.lanesMu.Lock()
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	if cfgPath != "" {
+		if err := validateConfigFileWritable(cfgPath); err != nil {
+			h.lanesMu.Unlock()
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.SubagentWorkerUpdatedAt)
+	prevExpandedModel := h.cfg.SubagentModel
+	h.cfg.SubagentHarness = harnessKind
+	h.cfg.SubagentModel = model
+	h.cfg.SubagentWorkerUpdatedAt = updatedAt
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "subagentWorker", func(raw *config.HubConfig) error {
+			raw.SubagentHarness = harnessKind
+			raw.SubagentWorkerUpdatedAt = updatedAt
+			if model == prevExpandedModel && config.ContainsEnvRef(raw.SubagentModel) {
+				return nil
+			}
+			raw.SubagentModel = model
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
+	return nil
+}
 func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	h.lanesMu.RLock()
 	sc := h.cfg.SessionContext

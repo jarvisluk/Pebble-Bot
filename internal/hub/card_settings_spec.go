@@ -95,6 +95,10 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "harness", labelKey: "cardSettingDesktopHarness", allowEmpty: true}, nil
 	case "desktop.model":
 		return cardSettingSpec{control: "model", labelKey: "cardSettingDesktopModel", harnessKey: "desktop.harness", allowEmpty: true}, nil
+	case "subagent.harness":
+		return cardSettingSpec{control: "harness", labelKey: "cardSettingSubagentHarness", allowEmpty: true}, nil
+	case "subagent.model":
+		return cardSettingSpec{control: "model", labelKey: "cardSettingSubagentModel", harnessKey: "subagent.harness", allowEmpty: true}, nil
 	case "defaults.harness":
 		return cardSettingSpec{control: "harness", labelKey: "defaultHarness", allowEmpty: false}, nil
 	case "defaults.model":
@@ -107,6 +111,10 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "harness", labelKey: "cardSettingBotHarness", allowEmpty: false, isBotScoped: true}, nil
 	case "bot.model":
 		return cardSettingSpec{control: "model", labelKey: "cardSettingBotModel", harnessKey: "bot.harness", allowEmpty: true, isBotScoped: true}, nil
+	case "bot.subagentHarness":
+		return cardSettingSpec{control: "harness", labelKey: "cardSettingBotSubagentHarness", allowEmpty: true, isBotScoped: true}, nil
+	case "bot.subagentModel":
+		return cardSettingSpec{control: "model", labelKey: "cardSettingBotSubagentModel", harnessKey: "bot.subagentHarness", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.permissionMode":
 		return cardSettingSpec{control: "enum", labelKey: "permMode", harnessKey: "bot.harness", choices: permModeChoices, isBotScoped: true}, nil
 	case "bot.browserMode":
@@ -493,6 +501,9 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 				switch spec.harnessKey {
 				case "desktop.harness":
 					item.Harness = curDeskHarness
+				case "subagent.harness":
+					curSubH, _ := h.SubagentWorkerSnapshot()
+					item.Harness = curSubH
 				case "defaults.harness":
 					item.Harness = curDefHarness
 				case "bot.harness":

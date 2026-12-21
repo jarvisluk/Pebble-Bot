@@ -582,16 +582,23 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			rawDeviceID, req.DeviceID = autoDev, autoDev
 		}
 	}
-	targetHarness := strings.TrimSpace(req.Harness)
-	zzSet(targetHarness == "", &targetHarness, bot.Harness)
-	targetModel := strings.TrimSpace(req.Model)
-	if targetModel == "" {
-		if targetHarness == bot.Harness {
-			targetModel = bot.Model
-		} else {
-			h.lanesMu.RLock()
-			targetModel = h.cfg.DefaultModelFor(targetHarness)
-			h.lanesMu.RUnlock()
+	var targetHarness, targetModel string
+	if kind == state.TaskKindWorker {
+		h.lanesMu.RLock()
+		targetHarness, targetModel = bot.ResolveSubagentTarget(h.cfg, req.Harness, req.Model)
+		h.lanesMu.RUnlock()
+	} else {
+		targetHarness = strings.TrimSpace(req.Harness)
+		zzSet(targetHarness == "", &targetHarness, bot.Harness)
+		targetModel = strings.TrimSpace(req.Model)
+		if targetModel == "" {
+			if targetHarness == bot.Harness {
+				targetModel = bot.Model
+			} else {
+				h.lanesMu.RLock()
+				targetModel = h.cfg.DefaultModelFor(targetHarness)
+				h.lanesMu.RUnlock()
+			}
 		}
 	}
 	placementTarget, placementTaskKind := h.resolvePlacementTargetDevice(kind, rawDeviceID), h.inferPlacementTaskKind(req, kind)
@@ -3570,6 +3577,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	var res *harness.TurnResult
 	var fatalSessionRetried, workerGuardrailChecked bool
+	skillDedup := config.NewSessionSkillDedup()
 	var transientRetries int
 	var lastAttemptStart time.Time
 	var lastTtftMs int64 = -1
@@ -3581,6 +3589,13 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		zzSet(strings.TrimSpace(req.OverridePrompt) != "", &promptForTurn, req.OverridePrompt)
 		sessionID, handoffKind, effectivePrompt := h.prepareTaskHarnessTurn(turnCtx, task, bot, promptForTurn, bot.Workspace, excludeEventSeqs)
 		zzSet(ephemeral, &sessionID, "")
+		if config.SkillInjectEnabled() && sessionID == "" && !isComputerUse {
+			if matched := config.MatchSkillsForTurn1(promptForTurn, task.Role, nil); len(matched) > 0 {
+				if _, pointerBlock := skillDedup.Filter(matched, config.SkillInjectMaxTokens); pointerBlock != "" {
+					effectivePrompt = pointerBlock + "\n\n" + effectivePrompt
+				}
+			}
+		}
 		if !ephemeral && !isComputerUse && !workerGuardrailChecked && sessionID != "" && handoffKind != handoffSeed {
 			workerGuardrailChecked = true
 			h.lanesMu.RLock()
