@@ -424,10 +424,12 @@ func (h *Hub) SetMeshDeviceSchedule(deviceOrder []string, onDemandDevices *[]str
 		}
 	}
 	if syncLocalNode {
-		if h.cfg.Node == nil {
-			h.cfg.Node = &config.NodeConfig{}
+		var nextNode config.NodeConfig
+		if h.cfg.Node != nil {
+			nextNode = *h.cfg.Node
 		}
-		h.cfg.Node.PriorityTier, h.cfg.Node.PriorityWeight = nextLocalTier, nextLocalWeight
+		nextNode.PriorityTier, nextNode.PriorityWeight = nextLocalTier, nextLocalWeight
+		h.cfg.Node = &nextNode
 	}
 	if err := h.persistMeshAndNodeScheduleLocked(next, syncLocalNode, nextLocalTier, nextLocalWeight); err != nil {
 		h.cfg.Mesh, h.cfg.Node = prevMesh, prevNode
