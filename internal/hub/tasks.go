@@ -3541,6 +3541,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			mcpEnv["PEBBLE_RIPPLE_ROLE"] = task.Role
 		}
 	}
+	if !strings.EqualFold(role, "computer_use") {
+		mcpEnv = applyExternalMCPEnv(mcpEnv, bot.MCPAllow, bot.MCPDeny)
+	}
 	delete(extraEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
 	ephemeral := task.Kind != state.TaskKindWorker
 	var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)

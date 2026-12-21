@@ -184,6 +184,42 @@ func (s *Server) handleDiscoverTools(rawArgs json.RawMessage) (string, bool) {
 			score: score,
 		})
 	}
+	if s.externalToolsAllowed() {
+		for _, def := range s.aggregator.ListTools(context.Background()) {
+			name, _ := def["name"].(string)
+			if name == "" {
+				continue
+			}
+			desc, _ := def["description"].(string)
+			score := scoreToolMatch(name, desc, def["inputSchema"], query, terms)
+			if len(terms) > 0 && score == 0 {
+				continue
+			}
+			if len(terms) == 0 {
+				score = 2
+			}
+			var req []string
+			var schema map[string]any
+			if m, ok := def["inputSchema"].(map[string]any); ok {
+				if r, ok := m["required"].([]string); ok && len(r) > 0 {
+					req = r
+				}
+				if args.IncludeSchema {
+					schema = m
+				}
+			}
+			matches = append(matches, scoredTool{
+				info: discoveredToolInfo{
+					Name:        name,
+					Scope:       "external",
+					Description: desc,
+					Required:    req,
+					InputSchema: schema,
+				},
+				score: score,
+			})
+		}
+	}
 
 	slices.SortFunc(matches, func(a, b scoredTool) int {
 		if c := cmp.Compare(b.score, a.score); c != 0 {
@@ -280,6 +316,22 @@ func (s *Server) handleCallToolProxy(ctx context.Context, rawArgs json.RawMessag
 	}
 	if target == "call_tool" || target == "discover_tools" {
 		return fmt.Sprintf("cannot recursively invoke %q via call_tool", target), true
+	}
+	if isExternalToolName(target) {
+		if !s.externalToolsAllowed() {
+			return fmt.Sprintf("external tool %q is not permitted in this scope", target), true
+		}
+		trimmed := bytes.TrimSpace(args.Arguments)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			trimmed = json.RawMessage(`{}`)
+		} else if trimmed[0] != '{' {
+			return "arguments must be a JSON object", true
+		}
+		text, isErr := s.aggregator.CallTool(ctx, target, trimmed)
+		if !isErr {
+			text = maybeOffloadToolOutput(target, text, s.workspaceDir, defaultOffloadThresholdBytes)
+		}
+		return text, isErr
 	}
 	if _, ok := cachedToolDefinitionsByName()[target]; !ok {
 		return fmt.Sprintf("unknown tool %q; use discover_tools to find valid tool names", target), true

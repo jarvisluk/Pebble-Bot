@@ -54,6 +54,8 @@ type ScheduleConfig struct {
 	Timezone        string   `json:"timezone,omitempty"`
 	PermissionMode  string   `json:"permissionMode,omitempty"`
 	EnvRefs         []string `json:"envRefs,omitempty"`
+	MCPAllow        []string `json:"mcpAllow,omitempty"`
+	MCPDeny         []string `json:"mcpDeny,omitempty"`
 	RequiresBins    []string `json:"requiresBins,omitempty"`
 	SetupCommand    string   `json:"setupCommand,omitempty"`
 	WorkloadKey     string   `json:"workloadKey,omitempty"`
@@ -149,6 +151,8 @@ type BotConfig struct {
 	CoordinatorCanApprove            *bool                 `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects                  []string              `json:"allowedProjects,omitempty"`
 	EnvRefs                          []string              `json:"envRefs,omitempty"`
+	MCPAllow                         []string              `json:"mcpAllow,omitempty"`
+	MCPDeny                          []string              `json:"mcpDeny,omitempty"`
 	RequiresBins                     []string              `json:"requiresBins,omitempty"`
 	SetupCommand                     string                `json:"setupCommand,omitempty"`
 	SessionContext                   *SessionContextConfig `json:"sessionContext,omitempty"`

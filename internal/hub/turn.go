@@ -1860,6 +1860,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		mcpEnv["PEBBLE_COORDINATOR_CAN_APPROVE"] = "1"
 	}
+	mcpEnv = applyExternalMCPEnv(mcpEnv, bot.MCPAllow, bot.MCPDeny)
 	isAutoCompact, isPebbleCompact := isAutoCompactSource(opts), isPebbleCompactSource(opts)
 	isSynthCompact := isAutoCompact || isPebbleCompact
 	if isPebbleCompact {

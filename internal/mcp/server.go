@@ -25,6 +25,9 @@ var errRPCFrameTooLarge = errors.New("JSON-RPC frame exceeds maximum size")
 
 type ServerOptions struct {
 	HubURL, SelfBotID, ConfigPath, Token, Cwd, Toolset string
+	HostMCPConfigPath                                  string
+	ExternalMCPAllow, ExternalMCPDeny                  []string
+	ExternalMCPEager                                   bool
 }
 type Server struct {
 	client                       *pebbleapi.Client
@@ -34,6 +37,8 @@ type Server struct {
 	visibleToolsFrozen           bool
 	maxFrameBytes, maxConcurrent int
 	toolHandler                  func(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool)
+	aggregator                   *Aggregator
+	externalEager                bool
 }
 
 func NewServer(hubURL, selfBotID string) *Server {
@@ -45,13 +50,50 @@ func NewServerWithConfig(hubURL, selfBotID, configPath string) *Server {
 func NewServerWithOptions(opts ServerOptions) *Server {
 	client := pebbleapi.NewClientFromWorkspace(pebbleapi.Options{HubURL: opts.HubURL, BotID: opts.SelfBotID, ConfigPath: opts.ConfigPath, Token: opts.Token}, opts.Cwd)
 	toolset := resolveToolset(opts.Toolset)
-	return &Server{
+	srv := &Server{
 		client:             client,
 		toolset:            toolset,
 		workspaceDir:       strings.TrimSpace(opts.Cwd),
 		visibleToolsKey:    computeVisibleToolsKey(client, toolset),
 		visibleToolsFrozen: true,
 	}
+	if !client.Policy().IsComputerUse() && toolset != ToolsetVault {
+		allow := opts.ExternalMCPAllow
+		if len(allow) == 0 {
+			allow = parsePolicyList(config.LookupEnv(pebbleMCPExternalAllowEnv, ""))
+		}
+		deny := opts.ExternalMCPDeny
+		if len(deny) == 0 {
+			deny = parsePolicyList(config.LookupEnv(pebbleMCPExternalDenyEnv, ""))
+		}
+		policy := NewAggregatorPolicy(allow, deny)
+		if policy.HasRules() {
+			hostCfg := strings.TrimSpace(opts.HostMCPConfigPath)
+			if hostCfg == "" {
+				hostCfg = strings.TrimSpace(config.LookupEnv(pebbleMCPHostConfigEnv, ""))
+			}
+			if servers, _, err := LoadHostMCPServers(hostCfg); err == nil && len(servers) > 0 {
+				srv.aggregator = NewAggregator(servers, policy)
+			}
+		}
+		srv.externalEager = opts.ExternalMCPEager || config.LookupEnv(pebbleMCPExternalEagerEnv, "") == "1"
+	}
+	return srv
+}
+func (s *Server) Close() error {
+	if s == nil || s.aggregator == nil {
+		return nil
+	}
+	return s.aggregator.Close()
+}
+func (s *Server) externalToolsAllowed() bool {
+	if s == nil || s.aggregator == nil {
+		return false
+	}
+	if s.client != nil && s.client.Policy().IsComputerUse() {
+		return false
+	}
+	return s.toolset != ToolsetVault
 }
 func resolveToolset(explicit string) string {
 	v := strings.ToLower(strings.TrimSpace(explicit))
@@ -712,6 +754,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	zzSet(maxConc <= 0, &maxConc, defaultMaxConcurrentRPC)
 	serveCtx, serveCancel := context.WithCancel(ctx)
 	defer serveCancel()
+	defer func() { _ = s.Close() }()
 	br, sem := bufio.NewReaderSize(r, 64*1024), make(chan struct{}, maxConc)
 	var writeMu, writeErrMu sync.Mutex
 	var writeErr error
@@ -948,6 +991,12 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 	}
 	if s.client.TaskID() != "" && isCoordinatorOnlyTool(name) {
 		return name + " requires coordinator scope and cannot be called from inside a sub-bot task", true
+	}
+	if isExternalToolName(name) {
+		if !s.externalToolsAllowed() {
+			return name + " is not permitted in this scope", true
+		}
+		return s.aggregator.CallTool(ctx, name, rawArgs)
 	}
 	if text, isErr, handled := s.callMemoryTool(ctx, name, rawArgs); handled {
 		return text, isErr
@@ -1734,6 +1783,9 @@ func visibleToolNamesForKey(key uint8) []string {
 }
 
 func (s *Server) visibleToolsJSONAny(ctx context.Context) any {
+	if s.externalEager && s.externalToolsAllowed() {
+		return map[string]any{"tools": s.visibleTools(ctx)}
+	}
 	key := s.frozenVisibleToolsKey()
 	if p := visibleToolsJSONAnyTable[key].Load(); p != nil {
 		return *p
@@ -1775,7 +1827,7 @@ func (s *Server) visibleToolsJSON(_ context.Context) json.RawMessage {
 	return out
 }
 
-func (s *Server) visibleTools(_ context.Context) []map[string]any {
+func (s *Server) visibleTools(ctx context.Context) []map[string]any {
 	byName := cachedToolDefinitionsByName()
 	names := visibleToolNamesForKey(s.frozenVisibleToolsKey())
 	out := make([]map[string]any, 0, len(names))
@@ -1783,6 +1835,9 @@ func (s *Server) visibleTools(_ context.Context) []map[string]any {
 		if def, ok := byName[n]; ok {
 			out = append(out, def)
 		}
+	}
+	if s.externalEager && s.externalToolsAllowed() {
+		out = append(out, s.aggregator.ListTools(ctx)...)
 	}
 	return out
 }

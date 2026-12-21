@@ -18,6 +18,8 @@ type IsolatedOptions struct {
 	TimeoutSec                                      int
 	TextOnly                                        bool
 	EnvRefs                                         []string
+	MCPAllow                                        []string
+	MCPDeny                                         []string
 	ExtraEnv                                        map[string]string
 	OnToolUse                                       func(toolName string)
 }
@@ -176,6 +178,15 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 			}
 			mcpEnv["PEBBLE_MCP_ROLE"] = role
 		}
+		if !isComputerUse {
+			allow := opts.MCPAllow
+			if len(allow) == 0 {
+				allow = bot.MCPAllow
+			}
+			deny := append([]string(nil), bot.MCPDeny...)
+			deny = append(deny, opts.MCPDeny...)
+			mcpEnv = applyExternalMCPEnv(mcpEnv, allow, deny)
+		}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	cancelID := h.registerIsolatedCancel(bot.ID, cancel)
@@ -212,6 +223,21 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	res.Tools = formatToolCounts(toolOrder, toolCounts)
 	toolMu.Unlock()
 	return res, nil
+}
+func applyExternalMCPEnv(mcpEnv map[string]string, allow, deny []string) map[string]string {
+	if len(allow) > 0 {
+		if mcpEnv == nil {
+			mcpEnv = make(map[string]string, 2)
+		}
+		mcpEnv["PEBBLE_MCP_EXTERNAL_ALLOW"] = strings.Join(allow, ",")
+	}
+	if len(deny) > 0 {
+		if mcpEnv == nil {
+			mcpEnv = make(map[string]string, 1)
+		}
+		mcpEnv["PEBBLE_MCP_EXTERNAL_DENY"] = strings.Join(deny, ",")
+	}
+	return mcpEnv
 }
 func (h *Hub) AppendRoutineReceipt(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int) state.ChatMessage {
 	return h.AppendRoutineReceiptWithStage(botID, routineName, text, durMs, costUSD, inTok, outTok, nil)

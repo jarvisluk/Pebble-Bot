@@ -221,7 +221,7 @@ func syncAuthFile(src, dst string) {
 	}
 	if !srcInfo.IsDir() {
 		if raw, rerr := os.ReadFile(src); rerr == nil {
-			if writeFileIfChanged(dst, raw, srcInfo.Mode().Perm()) == nil && srcFP != "" {
+			if writeFileIfChanged(dst, raw, 0o600) == nil && srcFP != "" {
 				_ = writeFileIfChanged(sidecar, []byte(srcFP), 0o600)
 			}
 		}
@@ -414,6 +414,14 @@ func qoderHostAuthFingerprint(binary string, opts RunOptions) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
+func isCustomACPAuthFilename(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "auth.json", ".auth", "credentials.json", ".credentials.json", "credentials", "oauth_creds.json", "oauth.json", "oauth_token.json", "oauth-token.json", "token.json", "tokens.json", ".token":
+		return true
+	default:
+		return false
+	}
+}
 func dirAuthFilesFingerprint(hostDir string) string {
 	dir := strings.TrimSpace(hostDir)
 	if dir == "" {
@@ -432,7 +440,7 @@ func dirAuthFilesFingerprint(hostDir string) string {
 		if strings.HasSuffix(low, authHostFPSidecarSuffix) {
 			continue
 		}
-		if strings.Contains(low, "auth") || strings.Contains(low, "cred") || strings.Contains(low, "token") {
+		if isCustomACPAuthFilename(ent.Name()) {
 			names = append(names, ent.Name())
 		}
 	}
@@ -472,7 +480,7 @@ func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict b
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return isolatedDirHandle{}, fmt.Errorf("create %s probe dir: %w", kind, err)
 		}
-		return isolatedDirHandle{dir: dir}, nil
+		return isolatedDirHandle{dir: dir, tempDir: dir}, nil
 	}
 	if strict {
 		dir, err := os.MkdirTemp("", "pebble-"+kind+"-iso-*")
@@ -1204,8 +1212,7 @@ func prepareCustomACPConfigDir(kind, stateDir, configDir string, opts RunOptions
 		if ent.IsDir() {
 			continue
 		}
-		low := strings.ToLower(ent.Name())
-		if strings.Contains(low, "auth") || strings.Contains(low, "cred") || strings.Contains(low, "token") {
+		if isCustomACPAuthFilename(ent.Name()) {
 			syncAuthFile(filepath.Join(hostDir, ent.Name()), filepath.Join(h.dir, ent.Name()))
 		}
 	}

@@ -426,6 +426,10 @@ func parseMCPServerOptions(args []string, cwd string, errOut io.Writer) (mcp.Ser
 		fs.SetOutput(errOut)
 	}
 	hubURL, botID, cfgPath, token, toolset, vaultOnly := fs.String("hub-url", "", "running Pebble HTTP base URL (defaults to env, .pebble/context.json, or http://127.0.0.1:3789)"), fs.String("bot-id", "", "caller bot ID"), fs.String("config", "", "path to bots.json config file"), fs.String("token", "", "pebble API token"), fs.String("toolset", "", "MCP toolset preset: core (default), full, or vault"), fs.Bool("vault", false, "run vault-only MCP server for external host agents")
+	hostMCPCfg := fs.String("host-mcp-config", "", "optional path to canonical host MCP server config JSON")
+	extAllow := fs.String("external-allow", "", "comma-separated allowlist of external host MCP servers/tools (empty = deny all)")
+	extDeny := fs.String("external-deny", "", "comma-separated denylist of external host MCP servers/tools (overrides allow)")
+	extEager := fs.Bool("external-eager", false, "include allowed external MCP tools directly in tools/list instead of discover_tools only")
 	if err := fs.Parse(args); err != nil {
 		return mcp.ServerOptions{}, err
 	}
@@ -433,7 +437,30 @@ func parseMCPServerOptions(args []string, cwd string, errOut io.Writer) (mcp.Ser
 	if *vaultOnly {
 		ts = mcp.ToolsetVault
 	}
-	return mcp.ServerOptions{HubURL: *hubURL, SelfBotID: *botID, ConfigPath: *cfgPath, Token: *token, Cwd: cwd, Toolset: ts}, nil
+	splitCSV := func(raw string) []string {
+		if strings.TrimSpace(raw) == "" {
+			return nil
+		}
+		var out []string
+		for _, p := range strings.Split(raw, ",") {
+			if t := strings.TrimSpace(p); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	return mcp.ServerOptions{
+		HubURL:            *hubURL,
+		SelfBotID:         *botID,
+		ConfigPath:        *cfgPath,
+		Token:             *token,
+		Cwd:               cwd,
+		Toolset:           ts,
+		HostMCPConfigPath: *hostMCPCfg,
+		ExternalMCPAllow:  splitCSV(*extAllow),
+		ExternalMCPDeny:   splitCSV(*extDeny),
+		ExternalMCPEager:  *extEager,
+	}, nil
 }
 func runMCPWithContext(ctx context.Context, args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts, err := parseMCPServerOptions(args, cwd, stderr)
