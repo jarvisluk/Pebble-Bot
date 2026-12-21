@@ -52,6 +52,11 @@ func WithSQLiteClock(clock func() time.Time) SQLiteOption {
 	return func(s *SQLiteStepStore) { zzIf(clock != nil, func() { s.clock = clock }) }
 }
 
+type cachedCompletedStep struct {
+	res StepResult
+	ok  bool
+}
+
 type SQLiteStepStore struct {
 	db                    *sql.DB
 	conn                  *sql.Conn
@@ -65,6 +70,60 @@ type SQLiteStepStore struct {
 	stmtRenewLease        *sql.Stmt
 	stmtReleaseLease      *sql.Stmt
 	stmtInsertStep        *sql.Stmt
+	stepsCache            map[string][]StepRecord
+	completedCache        map[string]map[uint64]cachedCompletedStep
+	taskIDsCache          []string
+	taskIDsValid          bool
+	knownTaskIDs          map[string]struct{}
+}
+
+func cloneStepRecordSlice(in []StepRecord) []StepRecord {
+	if len(in) == 0 {
+		return nil
+	}
+	totalBytes := 0
+	for i := range in {
+		totalBytes += len(in[i].Payload)
+	}
+	out := make([]StepRecord, len(in))
+	copy(out, in)
+	if totalBytes > 0 {
+		slab := make([]byte, totalBytes)
+		off := 0
+		for i := range out {
+			if n := len(in[i].Payload); n > 0 {
+				copy(slab[off:off+n], in[i].Payload)
+				out[i].Payload = json.RawMessage(slab[off : off+n])
+				off += n
+			}
+		}
+	}
+	return out
+}
+
+func cloneStepResult(r StepResult) StepResult {
+	if len(r.Output) > 0 {
+		cp := make(json.RawMessage, len(r.Output))
+		copy(cp, r.Output)
+		r.Output = cp
+	}
+	return r
+}
+
+func (s *SQLiteStepStore) invalidateTaskCacheLocked(taskID string) {
+	if s.stepsCache != nil {
+		delete(s.stepsCache, taskID)
+	}
+	if s.completedCache != nil {
+		delete(s.completedCache, taskID)
+	}
+	if s.taskIDsValid {
+		if _, known := s.knownTaskIDs[taskID]; !known {
+			s.taskIDsValid = false
+			s.taskIDsCache = nil
+			s.knownTaskIDs = nil
+		}
+	}
 }
 
 var _ StepLog = (*SQLiteStepStore)(nil)
@@ -145,6 +204,13 @@ func (s *SQLiteStepStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	s.mu.Lock()
+	s.stepsCache = nil
+	s.completedCache = nil
+	s.taskIDsCache = nil
+	s.taskIDsValid = false
+	s.knownTaskIDs = nil
+	s.mu.Unlock()
 	for _, st := range []*sql.Stmt{
 		s.stmtCurrentLease,
 		s.stmtLoadCompletedStep,
@@ -397,6 +463,9 @@ func (s *SQLiteStepStore) AppendStep(ctx context.Context, record StepRecord) err
 			ctx,
 			record.TaskID, int64(record.StepSeq), string(record.EventKind), record.StepKind, string(record.State), string(record.Status), int64(record.LeaseEpoch), record.OwnerPeer, record.IdempotencyKey, string(record.Payload), record.Error, formatTimeUTC(createdAt),
 		)
+		if err == nil {
+			s.invalidateTaskCacheLocked(record.TaskID)
+		}
 		return err
 	})
 }
@@ -406,10 +475,27 @@ func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if bySeq := s.completedCache[taskID]; bySeq != nil {
+		if entry, hit := bySeq[stepSeq]; hit {
+			if !entry.ok {
+				return StepResult{}, false, nil
+			}
+			return cloneStepResult(entry.res), true, nil
+		}
+	}
 	var stepKind, statusStr, payloadStr, errText string
 	var leaseEpoch int64
 	err := s.stmtLoadCompletedStep.QueryRowContext(ctx, taskID, int64(stepSeq), string(EventStepCompleted)).Scan(&stepKind, &statusStr, &leaseEpoch, &payloadStr, &errText)
 	if errors.Is(err, sql.ErrNoRows) {
+		if s.completedCache == nil {
+			s.completedCache = make(map[string]map[uint64]cachedCompletedStep)
+		}
+		bySeq := s.completedCache[taskID]
+		if bySeq == nil {
+			bySeq = make(map[uint64]cachedCompletedStep)
+			s.completedCache[taskID] = bySeq
+		}
+		bySeq[stepSeq] = cachedCompletedStep{}
 		return StepResult{}, false, nil
 	}
 	if err != nil {
@@ -421,7 +507,7 @@ func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, 
 	if payloadStr != "" {
 		out = json.RawMessage(payloadStr)
 	}
-	return StepResult{
+	res := StepResult{
 		TaskID:     taskID,
 		StepSeq:    stepSeq,
 		Kind:       stepKind,
@@ -430,7 +516,17 @@ func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, 
 		Error:      errText,
 		Replayed:   true,
 		LeaseEpoch: uint64(leaseEpoch),
-	}, true, nil
+	}
+	if s.completedCache == nil {
+		s.completedCache = make(map[string]map[uint64]cachedCompletedStep)
+	}
+	bySeq := s.completedCache[taskID]
+	if bySeq == nil {
+		bySeq = make(map[uint64]cachedCompletedStep)
+		s.completedCache[taskID] = bySeq
+	}
+	bySeq[stepSeq] = cachedCompletedStep{res: cloneStepResult(res), ok: true}
+	return res, true, nil
 }
 func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
@@ -438,6 +534,9 @@ func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepR
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if cached, hit := s.stepsCache[taskID]; hit {
+		return cloneStepRecordSlice(cached), nil
+	}
 	rows, err := s.stmtLoadSteps.QueryContext(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -465,11 +564,23 @@ func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepR
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if s.stepsCache == nil {
+		s.stepsCache = make(map[string][]StepRecord)
+	}
+	s.stepsCache[taskID] = cloneStepRecordSlice(out)
 	return out, nil
 }
 func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.taskIDsValid {
+		if len(s.taskIDsCache) == 0 {
+			return nil, nil
+		}
+		cp := make([]string, len(s.taskIDsCache))
+		copy(cp, s.taskIDsCache)
+		return cp, nil
+	}
 	rows, err := s.conn.QueryContext(ctx, `SELECT task_id FROM durable_steps GROUP BY task_id ORDER BY MIN(log_seq) ASC`)
 	if err != nil {
 		return nil, err
@@ -483,5 +594,17 @@ func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
 		}
 		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	known := make(map[string]struct{}, len(ids))
+	cp := make([]string, len(ids))
+	copy(cp, ids)
+	for _, id := range ids {
+		known[id] = struct{}{}
+	}
+	s.taskIDsCache = cp
+	s.knownTaskIDs = known
+	s.taskIDsValid = true
+	return ids, nil
 }

@@ -197,6 +197,7 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 	if rep.RoutineRunsPruned > 0 {
 		s.routineErrCache.bump()
 		s.latestRoutineRunCache.bump()
+		s.routineSlotDoneCache.bump()
 	}
 
 	isFileDB := s.dbPath != "" && s.dbPath != ":memory:"
