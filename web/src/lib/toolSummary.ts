@@ -88,5 +88,42 @@ export function normalizeToolLabel(raw: string): string {
   normalizeLabelCache.set(raw, normalized);
   return normalized;
 }
+const RE_FILE_PREFIX = /^file\s+/i;
+const MAX_TOOL_CHIP_PATH_CHARS = 36;
+export function formatToolChipLabel(raw: string): string {
+  const normalized = normalizeToolLabel(raw);
+  if (!normalized) return '';
+  let body = normalized;
+  let suffix = '';
+  const mulIdx = normalized.lastIndexOf('\u00d7');
+  if (mulIdx > 0) {
+    const tail = normalized.slice(mulIdx + 1).trim();
+    const n = Number.parseInt(tail, 10);
+    if (Number.isFinite(n) && n > 0 && String(n) === tail) {
+      body = normalized.slice(0, mulIdx).trim();
+      suffix = ` \u00d7${n}`;
+    }
+  }
+  const hasFilePrefix = RE_FILE_PREFIX.test(body);
+  if (hasFilePrefix) {
+    const stripped = body.replace(RE_FILE_PREFIX, '').trim();
+    if (stripped && (stripped.includes('/') || stripped.includes('\\') || stripped.startsWith('.') || stripped.startsWith('~') || /\.[A-Za-z0-9]{1,12}$/.test(stripped))) {
+      body = stripped;
+    }
+  }
+  if (body.includes('/') || body.includes('\\')) {
+    const parts = body.replace(/\\/g, '/').split('/').filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+    if (parts.length > 0) {
+      const file = parts[parts.length - 1];
+      if (parts.length >= 2) {
+        const parentFile = `${parts[parts.length - 2]}/${file}`;
+        body = parentFile.length <= MAX_TOOL_CHIP_PATH_CHARS ? parentFile : file;
+      } else {
+        body = file;
+      }
+    }
+  }
+  return `${body}${suffix}`;
+}
 export function aggregateToolChips(steps: Array<{ tool: string; }>): string[] { const order: string[] = []; const map = new Map<string, number>(); for (const step of steps) { const tool = normalizeToolLabel(step.tool); if (!tool) continue; const prev = map.get(tool); if (prev === undefined) { order.push(tool); map.set(tool, 1); } else { map.set(tool, prev + 1); } } return order.map((tool) => { const n = map.get(tool) || 1; return n > 1 ? `${tool} \u00d7${n}` : tool; }); } function capitalizeFirst(s: string): string { if (!s) return s; return s[0].toUpperCase() + s.slice(1); }
 export function formatToolSummary(tools: string[] | undefined, t: (key: string, vars?: Record<string, string | number>) => string): string { const c = summarizeToolCounts(tools); if (c.total === 0) return ''; const parts: string[] = []; if (c.read > 0) { parts.push(c.read === 1 ? t('toolSummaryReadOne') : t('toolSummaryRead', { count: c.read })); } if (c.edit > 0) { parts.push(c.edit === 1 ? t('toolSummaryEditOne') : t('toolSummaryEdit', { count: c.edit })); } if (c.run > 0) { parts.push(c.run === 1 ? t('toolSummaryRunOne') : t('toolSummaryRun', { count: c.run })); } if (c.search > 0) { parts.push(c.search === 1 ? t('toolSummarySearchOne') : t('toolSummarySearch', { count: c.search })); } if (c.other > 0) { parts.push(c.other === 1 ? t('toolSummaryOtherOne') : t('toolSummaryOther', { count: c.other })); } return capitalizeFirst(parts.join(t('toolSummaryListSep'))); }

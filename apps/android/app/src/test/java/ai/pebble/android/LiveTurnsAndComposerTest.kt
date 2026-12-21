@@ -273,4 +273,13 @@ class LiveTurnsAndComposerTest {
         )
         assertEquals(listOf("u1", "a_final"), buildTimelineEntries(legacy, showContextStats = false).map { (it as TimelineEntry.Message).msg.id })
     }
+    @Test fun formatToolChipLabelCompactsFilePathsAndKeepsSuffix() {
+        assertEquals("pebble-setup/SKILL.md", ai.pebble.android.data.formatToolChipLabel("File .agents/skills/pebble-setup/SKILL.md"))
+        assertEquals("pebble/desktop_task.json", ai.pebble.android.data.formatToolChipLabel("File ../../state/harnesses/agy/pebble-acp/mcp/pebble/desktop_task.json"))
+        assertEquals("pebble/request_takeover.json", ai.pebble.android.data.formatToolChipLabel("File ../../state/harnesses/agy/pebble-acp/mcp/pebble/request_takeover.json"))
+        assertEquals("src/App.tsx \u00d73", ai.pebble.android.data.formatToolChipLabel("File /Users/junrong/codespace/bot-hub/web/src/App.tsx \u00d73"))
+        assertEquals("README.md", ai.pebble.android.data.formatToolChipLabel("File README.md"))
+        assertEquals("read_file", ai.pebble.android.data.formatToolChipLabel("read_file"))
+        assertEquals("grep_search \u00d74", ai.pebble.android.data.formatToolChipLabel("grep_search \u00d74"))
+    }
 }

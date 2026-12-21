@@ -134,6 +134,43 @@ internal fun normalizeToolLabel(raw: String): String {
     }
     return sb.toString()
 }
+private const val MAX_TOOL_CHIP_PATH_CHARS = 36
+internal fun formatToolChipLabel(raw: String): String {
+    val normalized = normalizeToolLabel(raw)
+    if (normalized.isEmpty()) return ""
+    var body = normalized
+    var suffix = ""
+    val mulIdx = normalized.lastIndexOf('\u00d7')
+    if (mulIdx > 0) {
+        val tail = normalized.substring(mulIdx + 1).trim()
+        val parsed = tail.toIntOrNull()
+        if (parsed != null && parsed > 0 && parsed.toString() == tail) {
+            body = normalized.substring(0, mulIdx).trim()
+            suffix = " \u00d7$parsed"
+        }
+    }
+    if (body.length > 5 && body.substring(0, 5).equals("file ", ignoreCase = true)) {
+        val stripped = body.substring(5).trim()
+        val dotIdx = stripped.lastIndexOf('.')
+        val hasExt = dotIdx > 0 && (stripped.length - dotIdx - 1) in 1..12
+        if (stripped.isNotEmpty() && (stripped.contains('/') || stripped.contains('\\') || stripped.startsWith('.') || stripped.startsWith('~') || hasExt)) {
+            body = stripped
+        }
+    }
+    if (body.contains('/') || body.contains('\\')) {
+        val parts = body.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+        if (parts.isNotEmpty()) {
+            val file = parts.last()
+            body = if (parts.size >= 2) {
+                val parentFile = "${parts[parts.size - 2]}/$file"
+                if (parentFile.length <= MAX_TOOL_CHIP_PATH_CHARS) parentFile else file
+            } else {
+                file
+            }
+        }
+    }
+    return body + suffix
+}
 internal fun aggregateToolChips(steps: List<LiveTurnStep>, fallbackTools: List<String>? = null): List<String> { if (steps.isNotEmpty()) { val order = ArrayList<String>(); val counts = HashMap<String, Int>(); for (step in steps) { val name = normalizeToolLabel(step.tool); if (name.isEmpty()) continue; if (!counts.containsKey(name)) order.add(name); counts[name] = (counts[name] ?: 0) + 1 }; return order.map { name -> val n = counts[name] ?: 1; if (n > 1) "$name \u00d7$n" else name } }; return fallbackTools.orEmpty().map { normalizeToolLabel(it) }.filter { it.isNotEmpty() } }
 internal fun formatToolSummary(tools: List<String>?, t: (String, Map<String, Any>) -> String): String {
     if (tools.isNullOrEmpty()) return ""; var readCount = 0; var editCount = 0; var runCount = 0; var searchCount = 0; var otherCount = 0; for (raw in tools) { val trimmed = raw.trim(); if (trimmed.isEmpty()) continue; val idx = trimmed.lastIndexOf('\u00d7'); val name: String; val count: Int; if (idx >= 0) { val parsed = trimmed.substring(idx + 1).trim().toIntOrNull(); name = trimmed.substring(0, idx).trim(); count = if (parsed != null && parsed > 0) parsed else 1 } else { name = trimmed; count = 1 }; if (name.isEmpty()) continue; when (classifyToolName(name)) { ToolSummaryCategory.READ -> readCount += count; ToolSummaryCategory.EDIT -> editCount += count; ToolSummaryCategory.RUN -> runCount += count; ToolSummaryCategory.SEARCH -> searchCount += count; ToolSummaryCategory.OTHER -> otherCount += count } }

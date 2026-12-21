@@ -7,6 +7,7 @@ import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.aggregateToolChips
 import ai.pebble.android.data.buildLiveTurnTimeline
 import ai.pebble.android.data.formatDurationMs
+import ai.pebble.android.data.formatToolChipLabel
 import ai.pebble.android.data.formatToolSummary
 import ai.pebble.android.data.visibleLiveTimelineItems
 import ai.pebble.android.ui.theme.BotAvatar
@@ -44,6 +45,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -237,86 +239,127 @@ private fun ThoughtTimelineBlock(store: PebbleStore, text: String, expanded: Boo
     }
 }
 
+@Composable
+internal fun ToolChipInspectDialog(store: PebbleStore, fullChip: String, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = {
+            SelectionContainer {
+                Text(
+                    text = fullChip,
+                    color = p.text,
+                    fontSize = PebbleFont.caption,
+                    fontFamily = MonoFont,
+                    modifier = Modifier
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                copyToClipboard(context, fullChip)
+                store.showToast(store.t("copied"))
+                onDismiss()
+            }) {
+                Text(store.t("copy"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(store.t("cancel"))
+            }
+        },
+    )
+}
+
+@Composable
+internal fun ToolChipPill(chip: String, maxWidthDp: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    val displayLabel = remember(chip) { formatToolChipLabel(chip) }
+    Surface(
+        color = p.s1,
+        shape = RoundedCornerShape(8.dp),
+        onClick = onClick,
+        modifier = modifier.widthIn(max = maxWidthDp.dp),
+    ) {
+        Text(
+            text = displayLabel,
+            color = p.text2,
+            fontSize = PebbleFont.caption,
+            fontFamily = MonoFont,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ToolBurstRow(store: PebbleStore, chips: List<String>, expanded: Boolean, compact: Boolean) {
     val p = LocalPalette.current
-    val context = LocalContext.current
     var inspectingChip by remember { mutableStateOf<String?>(null) }
-    val chipCap = if (compact) 3 else 4
+    val chipCap = if (compact) 2 else 3
     val overflow = if (!expanded && chips.size > chipCap) chips.size - chipCap else 0
     val shownChips = if (overflow > 0) chips.take(chipCap) else chips
-    FlowRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("chat.liveTurn.toolBurst"),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        shownChips.forEach { chip ->
-            Surface(
-                color = p.s1,
-                shape = RoundedCornerShape(8.dp),
-                onClick = { inspectingChip = chip },
-            ) {
-                Text(
-                    text = chip,
-                    color = p.text2,
-                    fontSize = PebbleFont.caption,
-                    fontFamily = MonoFont,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    if (expanded) {
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("chat.liveTurn.toolBurst"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            shownChips.forEach { chip ->
+                ToolChipPill(
+                    chip = chip,
+                    maxWidthDp = if (compact) 220 else 260,
+                    onClick = { inspectingChip = chip },
                 )
             }
         }
-        if (overflow > 0) {
-            Surface(
-                color = p.s1,
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Text(
-                    text = "+$overflow",
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    fontFamily = MonoFont,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("chat.liveTurn.toolBurst"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            shownChips.forEach { chip ->
+                ToolChipPill(
+                    chip = chip,
+                    maxWidthDp = if (compact) 150 else 180,
+                    onClick = { inspectingChip = chip },
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+            }
+            if (overflow > 0) {
+                Surface(
+                    color = p.s1,
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = "+$overflow",
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontFamily = MonoFont,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
     }
     inspectingChip?.let { fullChip ->
-        AlertDialog(
-            onDismissRequest = { inspectingChip = null },
-            text = {
-                SelectionContainer {
-                    Text(
-                        text = fullChip,
-                        color = p.text,
-                        fontSize = PebbleFont.caption,
-                        fontFamily = MonoFont,
-                        modifier = Modifier
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState()),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    copyToClipboard(context, fullChip)
-                    store.showToast(store.t("copied"))
-                    inspectingChip = null
-                }) {
-                    Text(store.t("copy"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { inspectingChip = null }) {
-                    Text(store.t("cancel"))
-                }
-            },
+        ToolChipInspectDialog(
+            store = store,
+            fullChip = fullChip,
+            onDismiss = { inspectingChip = null },
         )
     }
 }

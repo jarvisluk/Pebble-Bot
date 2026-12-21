@@ -1627,6 +1627,42 @@ func normalizeToolLabel(_ raw: String) -> String {
     }
     return out
 }
+private let maxToolChipPathChars = 36
+func formatToolChipLabel(_ raw: String) -> String {
+    let normalized = normalizeToolLabel(raw)
+    guard !normalized.isEmpty else { return "" }
+    var body = normalized
+    var suffix = ""
+    if let parsed = parseToolCountSuffix(normalized) {
+        body = fastTrimWhitespace(String(normalized[..<parsed.nameEnd]))
+        suffix = " \u{00d7}\(parsed.count)"
+    }
+    if body.count > 5 && body.prefix(5).lowercased() == "file " {
+        let stripped = fastTrimWhitespace(String(body.dropFirst(5)))
+        let hasExt = stripped.lastIndex(of: ".").map { dot in
+            let extLen = stripped.distance(from: stripped.index(after: dot), to: stripped.endIndex)
+            return extLen >= 1 && extLen <= 12 && dot != stripped.startIndex
+        } ?? false
+        if !stripped.isEmpty && (stripped.contains("/") || stripped.contains("\\") || stripped.hasPrefix(".") || stripped.hasPrefix("~") || hasExt) {
+            body = stripped
+        }
+    }
+    if body.contains("/") || body.contains("\\") {
+        let parts = body
+            .replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/")
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        if let file = parts.last {
+            if parts.count >= 2 {
+                let parentFile = "\(parts[parts.count - 2])/\(file)"
+                body = parentFile.count <= maxToolChipPathChars ? parentFile : String(file)
+            } else {
+                body = String(file)
+            }
+        }
+    }
+    return body + suffix
+}
 func aggregateToolChips(steps: [LiveTurnStep], fallbackTools: [String]? = nil) -> [String] {
     if !steps.isEmpty {
         var order: [String] = []

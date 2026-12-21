@@ -207,22 +207,25 @@ private struct ElapsedTimerLabel: View {
     }
 }
 
-private struct LiveToolChipView: View {
+struct LiveToolChipView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
     var chip: String
+    var maxWidth: CGFloat? = nil
     @State private var showFull = false
 
     var body: some View {
+        let display = formatToolChipLabel(chip)
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        Text(chip)
+        Text(display)
             .font(AppFont.font(.caption, design: .monospaced))
             .foregroundStyle(p.text2)
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
+            .frame(maxWidth: maxWidth, alignment: .leading)
             .background(p.s1, in: shape)
             .contentShape(shape)
             .help(chip)
@@ -426,28 +429,43 @@ struct LiveTurnCardView: View {
             }
 
         case let .toolBurst(_, chips, _, _, isActive):
-            let chipCap = compact ? 3 : 4
+            let chipCap = compact ? 2 : 3
             let overflow = (!expanded && chips.count > chipCap) ? (chips.count - chipCap) : 0
             let shownChips = overflow > 0 ? Array(chips.prefix(chipCap)) : chips
-            FlowLayout(spacing: 6) {
-                ForEach(Array(shownChips.enumerated()), id: \.offset) { _, chip in
-                    LiveToolChipView(chip: chip)
+            if expanded {
+                FlowLayout(spacing: 6) {
+                    ForEach(Array(shownChips.enumerated()), id: \.offset) { _, chip in
+                        LiveToolChipView(chip: chip, maxWidth: 260)
+                    }
+                    if isActive {
+                        ProgressView()
+                            .controlSize(platformInlineProgressControlSize)
+                            .padding(.leading, 2)
+                    }
                 }
-                if overflow > 0 {
-                    Text("+\(overflow)")
-                        .font(AppFont.font(.caption, design: .monospaced))
-                        .foregroundStyle(p.mute)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(p.s1, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 6) {
+                    ForEach(Array(shownChips.enumerated()), id: \.offset) { _, chip in
+                        LiveToolChipView(chip: chip, maxWidth: compact ? 150 : 180)
+                    }
+                    if overflow > 0 {
+                        Text("+\(overflow)")
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                            .fixedSize()
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(p.s1, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    if isActive {
+                        ProgressView()
+                            .controlSize(platformInlineProgressControlSize)
+                            .padding(.leading, 2)
+                    }
                 }
-                if isActive {
-                    ProgressView()
-                        .controlSize(platformInlineProgressControlSize)
-                        .padding(.leading, 2)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
         case let .prose(_, _, text, isStreaming, _):
             LiveProseBubbleView(text: text, isStreaming: isStreaming, inSidebar: inSidebar, compact: compact)

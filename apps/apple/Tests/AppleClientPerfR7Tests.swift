@@ -354,6 +354,13 @@ private func testAndBenchNormalizeToolLabel() {
         for s in inputs { fastSum &+= normalizeToolLabel(s).utf8.count }
     }
     checkEqual(fastSum, legacySum, "normalizeToolLabel benchmark parity")
+    checkEqual(formatToolChipLabel("File .agents/skills/pebble-setup/SKILL.md"), "pebble-setup/SKILL.md", "formatToolChipLabel relative path")
+    checkEqual(formatToolChipLabel("File ../../state/harnesses/agy/pebble-acp/mcp/pebble/desktop_task.json"), "pebble/desktop_task.json", "formatToolChipLabel traversal path")
+    checkEqual(formatToolChipLabel("File ../../state/harnesses/agy/pebble-acp/mcp/pebble/request_takeover.json"), "pebble/request_takeover.json", "formatToolChipLabel takeover path")
+    checkEqual(formatToolChipLabel("File /Users/junrong/codespace/bot-hub/web/src/App.tsx \u{00d7}3"), "src/App.tsx \u{00d7}3", "formatToolChipLabel absolute path with suffix")
+    checkEqual(formatToolChipLabel("File README.md"), "README.md", "formatToolChipLabel single file")
+    checkEqual(formatToolChipLabel("read_file"), "read_file", "formatToolChipLabel tool name")
+    checkEqual(formatToolChipLabel("grep_search \u{00d7}4"), "grep_search \u{00d7}4", "formatToolChipLabel tool name with suffix")
     print(String(format: "[BENCH] normalizeToolLabel fast-path (7 inputs x %d iters): legacy=%.2fms fast=%.2fms speedup=%.2fx", iters, legacyMs, fastMs, legacyMs / max(fastMs, 0.0001)))
 }
 

@@ -255,9 +255,12 @@ struct AgentReplyBubble: View {
                     let footer = footerMeta; let toolList = (msg.tools ?? []).map { normalizeToolLabel($0) }.filter { !$0.isEmpty }
                     VStack(alignment: .leading, spacing: 6) {
                         if !toolList.isEmpty {
-                            VStack(alignment: .leading, spacing: 3) {
-                                ForEach(Array(toolList.enumerated()), id: \.offset) { _, tool in Text(tool).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
+                            FlowLayout(spacing: 6) {
+                                ForEach(Array(toolList.enumerated()), id: \.offset) { _, tool in
+                                    LiveToolChipView(chip: tool, maxWidth: compact ? 220 : 260)
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
                         MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia)

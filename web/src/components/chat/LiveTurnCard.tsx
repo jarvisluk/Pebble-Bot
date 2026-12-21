@@ -11,7 +11,7 @@ import { renderMarkdownHtml, renderStreamingMarkdownParts } from '../../lib/mark
 import { pebbleMoodFor } from '../../lib/pebbleAvatar';
 import { useStreamDrip } from '../../lib/streamDrip';
 import { formatClockTime, formatDurationMs } from '../../lib/theme';
-import { aggregateToolChips, formatToolSummary } from '../../lib/toolSummary';
+import { aggregateToolChips, formatToolChipLabel, formatToolSummary } from '../../lib/toolSummary';
 import { BotAvatar } from '../BotAvatar';
 
 interface LiveTurnCardProps {
@@ -162,9 +162,10 @@ const LiveToolBurstItem: React.FC<LiveToolBurstItemProps> = React.memo(({ steps,
   return (
     <div className="live-tl-tool-burst" title={summary || undefined}>
       <ToolIcon />
-      <div className="live-tl-tool-chips">
+      <div className={`live-tl-tool-chips${showAll ? ' is-expanded' : ''}`}>
         {visibleChips.map((chip) => {
           const isOpen = expandedChip === chip;
+          const displayLabel = isOpen ? chip : formatToolChipLabel(chip);
           return (
             <button
               key={chip}
@@ -174,7 +175,7 @@ const LiveToolBurstItem: React.FC<LiveToolBurstItemProps> = React.memo(({ steps,
               aria-expanded={isOpen}
               onClick={() => setExpandedChip((cur) => (cur === chip ? null : chip))}
             >
-              {chip}
+              {displayLabel}
             </button>
           );
         })}
