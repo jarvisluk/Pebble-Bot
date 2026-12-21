@@ -350,7 +350,7 @@ struct ChatComposerView: View {
                     .hubSheetFrame(width: 500, height: 560)
                 }
                 Spacer(minLength: 6)
-                if let fill = ringFillState { ContextRingButton(fill: fill, session: currentBot?.session, botId: botId, inSidebar: inDesktopSidebar) }
+                if hub.resolvedUIMode.enabled("usageCost"), let fill = ringFillState { ContextRingButton(fill: fill, session: currentBot?.session, botId: botId, inSidebar: inDesktopSidebar) }
                 let modelDisplay = compactModelDisplay
                 let activeThinkingLabel: String? = {
                     if let lvl = modelDisplay.thinkingLevel, !lvl.isEmpty { return hub.t("thinkingLevel_\(lvl)") }

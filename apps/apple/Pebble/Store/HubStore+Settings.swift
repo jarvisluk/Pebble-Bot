@@ -16,17 +16,7 @@ extension HubStore {
     func saveSessionContext(_ sessionContext: [String: Any]) async throws { settings = try await callAPI("/api/settings", method: "PUT", body: ["sessionContext": sessionContext]) }; func setDefaultRunningSendMode(_ mode: String) async throws { let norm = mode == "queue" ? "queue" : "steer"; let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["defaultRunningSendMode": norm]); settings = updated }; func setStrictHarnessIsolation(_ enabled: Bool) async throws { let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["strictHarnessIsolation": enabled]); settings = updated }; func setPrimaryBot(_ botId: String) async throws { let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return }; let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["primaryBotId": trimmed]); settings = updated; try? await refreshBots() }
     var resolvedUIMode: ResolvedUIMode { settings?.resolvedUiMode ?? .focusDefault }
     var visibleSettingsTabs: Set<SettingsTab> {
-        let mode = resolvedUIMode
-        var tabs: Set<SettingsTab> = [.general, .models, .memory, .remote]
-        if mode.enabled("usageCost") { tabs.insert(.quota) }
-        if mode.enabled("devDiag") {
-            tabs.insert(.context)
-            tabs.insert(.projects)
-            tabs.insert(.vault)
-        }
-        if mode.enabled("toolsRoutines") || totalRoutineErrors > 0 { tabs.insert(.routines) }
-        if mode.enabled("devicesNet") { tabs.insert(.desktop) }
-        return tabs
+        Set(SettingsTab.allCases)
     }
     func saveUIMode(_ next: UIModeConfig) async {
         guard !baseURL.isEmpty else { return }

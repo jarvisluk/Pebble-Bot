@@ -119,11 +119,15 @@ struct MessageBubble: View {
                 }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing)
             }
         case "assistant":
-            let clock = formatClockTime(msg.createdAt); let toolCalls = countToolCalls(msg.tools); let dur = formatDurationMs(msg.durationMs); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs)
-            let contextMeta = hub.showContextStatsInChat(for: botId)
+            let clock = formatClockTime(msg.createdAt)
+            let showUsageMetrics = hub.resolvedUIMode.enabled("usageCost")
+            let toolCalls = showUsageMetrics ? countToolCalls(msg.tools) : 0
+            let dur = showUsageMetrics ? formatDurationMs(msg.durationMs) : ""
+            let tps = showUsageMetrics ? formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs) : ""
+            let contextMeta = (showUsageMetrics && hub.showContextStatsInChat(for: botId))
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
-            let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (msg.costUsd ?? 0) > 0 ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
+            let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
             VStack(alignment: .leading, spacing: 6) {
                 ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -216,8 +220,10 @@ struct AgentReplyBubble: View {
         return (label, parts.joined(separator: " · "))
     }
     private var footerMeta: [String] {
-        let clock = formatClockTime(msg.createdAt); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs)
-        let contextMeta = hub.showContextStatsInChat(for: botId)
+        let clock = formatClockTime(msg.createdAt)
+        let showUsageMetrics = hub.resolvedUIMode.enabled("usageCost")
+        let tps = showUsageMetrics ? formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs) : ""
+        let contextMeta = (showUsageMetrics && hub.showContextStatsInChat(for: botId))
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil
         return [clock.isEmpty ? nil : clock, tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta].compactMap { $0 }

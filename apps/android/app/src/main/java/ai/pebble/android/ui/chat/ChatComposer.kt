@@ -277,7 +277,7 @@ onRemoveAttachment(att.id) },
                             }
                         }
                         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
-                            if (showContextRing) { ComposerContextRing(store = store, botId = botId, bot = bot, onError = onError) }
+                            if (showContextRing && store.resolvedUIMode.categories["usageCost"] == true) { ComposerContextRing(store = store, botId = botId, bot = bot, onError = onError) }
                             val activeThinkingLabel = remember(compactDisplay.thinkingLevel, bot?.modelOptions, store.langRevision) { resolveComposerThinkingLabel(compactDisplay.thinkingLevel, bot?.modelOptions, store::t) }
                             TextButton(onClick = { chatSettingsOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = p.text), modifier = Modifier .weight(1f, fill = false) .heightIn(min = 40.dp) .semantics { contentDescription = store.t("chatSettings") } .testTag("chat.composer.modelTrigger")) {
                                 SubcomposeLayout { constraints ->

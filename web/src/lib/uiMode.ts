@@ -78,21 +78,21 @@ export interface VisibleTabsInput {
 }
 
 /**
- * Returns the exact set of visible Settings tabs for the resolved UI mode.
- * Always keeps core safe tabs visible: general, models, memory, remote.
- * Conditionally surfaces routines when active tasks exist, and desktop when sharing is active.
+ * Returns the set of visible top-level Settings tabs.
+ * All top-level Settings categories stay visible in both Focus and Developer modes;
+ * Focus mode only tucks away low-level/developer controls inside each page and chat.
  */
-export function getVisibleSettingsTabs(input: VisibleTabsInput): Set<SettingsTab> {
-  const { uiMode, hasActiveRoutines = false, desktopSharingActive = false } = input;
-  const c = uiMode.categories;
-  const tabs = new Set<SettingsTab>(['general', 'models', 'memory', 'remote']);
-  if (c.usageCost) tabs.add('quota');
-  if (c.devDiag) {
-    tabs.add('context');
-    tabs.add('projects');
-    tabs.add('vault');
-  }
-  if (c.toolsRoutines || hasActiveRoutines) tabs.add('routines');
-  if (c.devicesNet || desktopSharingActive) tabs.add('desktop');
-  return tabs;
+export function getVisibleSettingsTabs(_input: VisibleTabsInput): Set<SettingsTab> {
+  return new Set<SettingsTab>([
+    'general',
+    'models',
+    'quota',
+    'context',
+    'memory',
+    'projects',
+    'vault',
+    'routines',
+    'desktop',
+    'remote',
+  ]);
 }

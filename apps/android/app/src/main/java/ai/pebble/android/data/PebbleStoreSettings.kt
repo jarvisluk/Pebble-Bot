@@ -276,19 +276,18 @@ internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
     }
 
 internal val PebbleStore.visibleSettingsTabsImpl: Set<String>
-    get() {
-        val cats = resolvedUIMode.categories
-        val tabs = mutableSetOf("general", "models", "memory", "remote")
-        if (cats["usageCost"] == true) tabs.add("quota")
-        if (cats["devDiag"] == true) {
-            tabs.add("context")
-            tabs.add("projects")
-            tabs.add("vault")
-        }
-        if (cats["toolsRoutines"] == true || totalRoutineErrors > 0) tabs.add("routines")
-        if (cats["devicesNet"] == true) tabs.add("desktop")
-        return tabs
-    }
+    get() = setOf(
+        "general",
+        "models",
+        "quota",
+        "context",
+        "memory",
+        "projects",
+        "vault",
+        "routines",
+        "desktop",
+        "remote",
+    )
 
 internal suspend fun PebbleStore.saveUIModeImpl(next: UIModeConfig): SettingsData {
     val updated: SettingsData = api.call(
