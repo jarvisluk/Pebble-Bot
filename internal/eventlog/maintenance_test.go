@@ -73,6 +73,7 @@ func TestAppendLocalBatchAndSubscribers(t *testing.T) {
 }
 
 func TestRunMaintenanceWALCheckpointAndTempBlobCleanup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	log := openTestLog(t, newTestKey(t))
 

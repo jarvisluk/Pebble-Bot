@@ -30,6 +30,7 @@ func fileSHA256(t *testing.T, path string) [32]byte {
 	return sha256.Sum256(raw)
 }
 func TestAnonymousGitSnapshotDoesNotDirtyHeadOrIndexAndRestoresLosslessly(t *testing.T) {
+	t.Parallel()
 	ctx, repoDir := context.Background(), t.TempDir()
 	headBefore := initTestGitRepo(t, repoDir)
 	tbMustf(t, os.WriteFile(filepath.Join(repoDir, "staged.txt"), []byte("staged-v2\n"), 0o644), "write staged.txt: %v")
@@ -105,6 +106,7 @@ func TestAnonymousGitSnapshotDoesNotDirtyHeadOrIndexAndRestoresLosslessly(t *tes
 	tbFailNowIf(t, cloneHeadAfter != cloneHeadBefore || cloneIdxAfter != cloneIdxBefore, "RestoreGitPackToWorktree mutated target repo HEAD or index")
 }
 func TestAnonymousGitSnapshotUnbornHead(t *testing.T) {
+	t.Parallel()
 	ctx, repoDir := context.Background(), t.TempDir()
 	tbMustf(t, tbDrop1(runGit(ctx, repoDir, nil, nil, "init", "--quiet")), "git init: %v")
 	tbMustf(t, os.WriteFile(filepath.Join(repoDir, "hello.txt"), []byte("unborn\n"), 0o644), "write hello.txt: %v")
@@ -119,6 +121,7 @@ func TestAnonymousGitSnapshotUnbornHead(t *testing.T) {
 	tbFailIf(t, err != nil || string(got) != "unborn\n", "restored unborn file mismatch: got %q err=%v", string(got), err)
 }
 func TestRestoreGitPackBlocksPostCheckoutHook(t *testing.T) {
+	t.Parallel()
 	tbIf(runtime.GOOS == "windows", func() { t.Skip("POSIX shell hook test") })
 	ctx, srcRepo := context.Background(), t.TempDir()
 	baseSHA := initTestGitRepo(t, srcRepo)

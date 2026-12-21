@@ -31,6 +31,7 @@ func (c *countingConn) Write(p []byte) (int, error) {
 }
 
 func TestReconcileCompressedWireSavings(t *testing.T) {
+	t.Parallel()
 	_, privA, _ := ed25519.GenerateKey(rand.Reader)
 	_, privB, _ := ed25519.GenerateKey(rand.Reader)
 	dir := t.TempDir()
@@ -87,6 +88,7 @@ func TestReconcileCompressedWireSavings(t *testing.T) {
 }
 
 func TestReconcileFrameCompressionSafety(t *testing.T) {
+	t.Parallel()
 	msg := reconcileMsg{WantIDs: make([][32]byte, 32)}
 	for i := range msg.WantIDs {
 		msg.WantIDs[i][0] = byte(i)

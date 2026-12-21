@@ -54,6 +54,7 @@ func assertLogsBitForBitIdentical(t *testing.T, ctx context.Context, a, b *Log) 
 	}
 }
 func TestNegentropyConcurrentDivergentConvergence(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	base := time.UnixMilli(1700000000000).UTC()
@@ -101,6 +102,7 @@ func TestNegentropyConcurrentDivergentConvergence(t *testing.T) {
 	tbFailIf(t, statsA2.Rounds > 2 || statsB2.Rounds > 2, "converged reconcile should finish in 1 round: A=%+v B=%+v", statsA2, statsB2)
 }
 func TestNegentropyEmptyCatchupAndEmptyBoth(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	logA, logB := openTestLog(t, newTestKey(t)), openTestLog(t, newTestKey(t))
@@ -119,6 +121,7 @@ func TestNegentropyEmptyCatchupAndEmptyBoth(t *testing.T) {
 	assertLogsBitForBitIdentical(t, ctx, logA, logB)
 }
 func TestNegentropyRejectsInvalidSignatureAndPeerMismatch(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	privVictim, privRogue := newTestKey(t), newTestKey(t)
@@ -186,6 +189,7 @@ func TestNegentropyRejectsInvalidSignatureAndPeerMismatch(t *testing.T) {
 	tbFailIf(t, !errors.Is(err1, ErrPeerMismatch), "expected ErrPeerMismatch, got %v", err1)
 }
 func TestNegentropyThreePeerTransitiveGossipAndCancel(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	logA, logB, logC := openTestLog(t, newTestKey(t)), openTestLog(t, newTestKey(t)), openTestLog(t, newTestKey(t))
