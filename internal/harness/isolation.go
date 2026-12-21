@@ -545,20 +545,28 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 		}
 		return h, nil
 	}
-	if _, serr := os.Stat(cfgJSONPath); os.IsNotExist(serr) {
+	if strict {
 		if err := writeFileIfChanged(cfgJSONPath, []byte("{}\n"), 0o600); err != nil {
 			h.cleanup()
 			return isolatedDirHandle{}, err
 		}
-	}
-	if strict {
 		for _, name := range []string{"GEMINI.md", "skills", "agents"} {
 			removeSymlinkIfPresent(filepath.Join(cfgDir, name))
 		}
-	} else if hostGemini != "" && !sameAsHost {
-		hostCfg := filepath.Join(hostGemini, "config")
-		for _, name := range []string{"GEMINI.md", "skills", "agents"} {
-			ensureSymlinkOrCopy(filepath.Join(hostCfg, name), filepath.Join(cfgDir, name))
+	} else {
+		var hostCfgJSON []byte
+		if hostGemini != "" && !sameAsHost {
+			hostCfg := filepath.Join(hostGemini, "config")
+			for _, name := range []string{"GEMINI.md", "skills", "agents"} {
+				ensureSymlinkOrCopy(filepath.Join(hostCfg, name), filepath.Join(cfgDir, name))
+			}
+			hostCfgJSON, _ = os.ReadFile(filepath.Join(hostCfg, "config.json"))
+		}
+		existingCfgJSON, _ := os.ReadFile(cfgJSONPath)
+		merged := mergeAgyConfigJSON(existingCfgJSON, hostCfgJSON)
+		if err := writeFileIfChanged(cfgJSONPath, merged, 0o600); err != nil {
+			h.cleanup()
+			return isolatedDirHandle{}, err
 		}
 	}
 	// Always keep config/mcp_config.json empty so agy acp never asynchronously loads
@@ -812,8 +820,13 @@ func codexKeepSection(section string, includeUserMCP bool) (keep bool, filterFea
 	}
 	root := strings.ToLower(parts[0])
 	switch root {
-	case "model_providers", "profiles":
+	case "model_providers", "profiles", "web_search":
 		return true, false
+	case "tools":
+		if len(parts) >= 2 && strings.ToLower(parts[1]) == "web_search" {
+			return true, false
+		}
+		return false, false
 	case "features":
 		return true, true
 	case "mcp_servers":
@@ -826,7 +839,7 @@ func codexKeepSection(section string, includeUserMCP bool) (keep bool, filterFea
 			}
 		}
 		return true, false
-	case "tui", "projects", "hooks", "plugins", "memories", "memory", "history", "notice":
+	case "tui", "projects", "hooks", "plugins", "memories", "memory", "apps", "history", "notice", "sandbox_workspace_write":
 		return false, false
 	default:
 		return false, false
@@ -1084,6 +1097,47 @@ func loadAgyHostACPServers(opts RunOptions) []any {
 	}
 	return parseAgyHostACPServers(raw)
 }
+func isBlockedSettingsJSONKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "hooks", "codex_hooks", "plugins", "enabledplugins", "memories", "memory", "apps", "projects", "notify", "unsafe", "permissions",
+		"auth", "oauth", "token", "tokens", "credentials", "credential", "api_key", "apikey", "secret", "secrets", "password":
+		return true
+	default:
+		return false
+	}
+}
+func mergeAgyConfigJSON(existingRaw, hostRaw []byte) []byte {
+	dst := map[string]any{}
+	if len(bytes.TrimSpace(existingRaw)) > 0 {
+		var existing map[string]any
+		if json.Unmarshal(existingRaw, &existing) == nil {
+			for k, v := range existing {
+				lk := strings.ToLower(strings.TrimSpace(k))
+				if lk == "mcpservers" || lk == "mcp_servers" || lk == "mcp" || isBlockedSettingsJSONKey(k) {
+					continue
+				}
+				dst[k] = v
+			}
+		}
+	}
+	if len(bytes.TrimSpace(hostRaw)) > 0 {
+		var host map[string]any
+		if json.Unmarshal(hostRaw, &host) == nil {
+			for k, v := range host {
+				lk := strings.ToLower(strings.TrimSpace(k))
+				if lk == "mcpservers" || lk == "mcp_servers" || lk == "mcp" || isBlockedSettingsJSONKey(k) {
+					continue
+				}
+				dst[k] = v
+			}
+		}
+	}
+	b, err := json.MarshalIndent(dst, "", "  ")
+	if err != nil {
+		return []byte("{}\n")
+	}
+	return append(b, '\n')
+}
 func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 	if !includeUserMCP || len(bytes.TrimSpace(raw)) == 0 {
 		return []byte("{}\n")
@@ -1093,17 +1147,26 @@ func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 		return []byte("{}\n")
 	}
 	dst := map[string]any{}
-	if rawMCP, ok := src["mcpServers"].(map[string]any); ok && len(rawMCP) > 0 {
-		filtered := make(map[string]any, len(rawMCP))
-		for k, v := range rawMCP {
-			if k == config.MCPServerName || k == config.LegacyMCPServerName {
-				continue
+	for k, v := range src {
+		if k == "mcpServers" {
+			if rawMCP, ok := v.(map[string]any); ok && len(rawMCP) > 0 {
+				filtered := make(map[string]any, len(rawMCP))
+				for mk, mv := range rawMCP {
+					if mk == config.MCPServerName || mk == config.LegacyMCPServerName {
+						continue
+					}
+					filtered[mk] = mv
+				}
+				if len(filtered) > 0 {
+					dst["mcpServers"] = filtered
+				}
 			}
-			filtered[k] = v
+			continue
 		}
-		if len(filtered) > 0 {
-			dst["mcpServers"] = filtered
+		if strings.EqualFold(k, "mcp_servers") || isBlockedSettingsJSONKey(k) {
+			continue
 		}
+		dst[k] = v
 	}
 	b, err := json.MarshalIndent(dst, "", "  ")
 	if err != nil {

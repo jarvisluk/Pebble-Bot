@@ -459,7 +459,7 @@ func ClassifyToolKind(toolName string) string {
 	switch {
 	case n == "bash" || n == "shell" || n == "exec" || n == "execute" || n == "run_command" || n == "command_execution" || n == "terminal" || strings.Contains(n, "command") && !strings.Contains(n, "status"):
 		return "shell"
-	case n == "fetch" || n == "webfetch" || n == "web_fetch" || n == "websearch" || n == "web_search" || n == "read_url_content" || n == "search_web" || strings.HasPrefix(n, "browser"):
+	case n == "fetch" || n == "webfetch" || n == "web_fetch" || n == "websearch" || n == "web_search" || n == "read_url_content" || n == "search_web" || n == "google_search" || n == "x_search" || n == "url_context" || strings.HasPrefix(n, "browser"):
 		return "network"
 	case n == "read" || n == "read_file" || n == "view_file" || n == "view_file_outline" || n == "view_code_item" || n == "glob" || n == "grep" || n == "grep_search" || n == "find_by_name" || n == "list_dir" || n == "ls" || n == "command_status" || n == "read_terminal" || n == "recall_session" || n == "search_history" || n == "todoread" || n == "todo_read":
 		return "read"
@@ -484,7 +484,7 @@ func isReadOnlyMCPTool(toolName string) bool {
 	}
 	switch base {
 	case "recall_memory", "read_memory", "recall_session", "search_history", "list_attachments", "list_intranet_services", "task_status", "task_read", "task_diff", "ripple_read", "ripple_status", "tool_search",
-		"web_search", "web_fetch", "webfetch", "websearch", "search_web", "read_url_content",
+		"web_search", "web_fetch", "webfetch", "websearch", "search_web", "read_url_content", "google_search", "x_search", "url_context",
 		"vault_list", "list_vault_items", "desktop_targets", "desktop_focus", "bot_list",
 		"send_card", "secret_request", "request_secret", "desktop_takeover", "request_takeover", "askuserquestion":
 		return true

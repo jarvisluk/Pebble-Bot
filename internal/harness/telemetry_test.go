@@ -26,6 +26,15 @@ func TestUsageTotalInputTokens(t *testing.T) {
 func TestClassifyToolKindSearchHistory(t *testing.T) {
 	t.Parallel()
 	tbGotEq(t, ClassifyToolKind("search_history"), "read", "ClassifyToolKind(search_history) = %q, want read")
+	for _, tool := range []string{"google_search", "x_search", "url_context"} {
+		tbGotEq(t, ClassifyToolKind(tool), "network", "ClassifyToolKind("+tool+") = %q, want network")
+		tbFailIf(t, !IsReadOnlyTool("", tool), "IsReadOnlyTool(%q) = false, want true", tool)
+		tbFailIf(t, !isReadOnlyMCPTool("mcp__search__"+tool), "isReadOnlyMCPTool(mcp__search__%s) = false, want true", tool)
+	}
+	for _, unsafe := range []string{"bash", "exec", "run_command", "write_file", "edit_file", "computer_use"} {
+		tbFailIf(t, IsReadOnlyTool("", unsafe), "IsReadOnlyTool(%q) = true, want false", unsafe)
+		tbFailIf(t, isReadOnlyMCPTool("mcp__host__"+unsafe), "isReadOnlyMCPTool(mcp__host__%s) = true, want false", unsafe)
+	}
 }
 func TestClaudeTelemetryProviderAndNoPoolTwoTurnProbe(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())

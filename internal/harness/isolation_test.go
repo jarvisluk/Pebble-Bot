@@ -26,22 +26,28 @@ func TestResolveHarnessStateRoot(t *testing.T) {
 	}
 }
 func TestFilterCodexConfigTOML(t *testing.T) {
-	raw := strings.Join([]string{`model_provider = "custom"`, `model = "gpt-5.4"`, `notify = [`, `  "sh",`, `  "-c", "echo hi"`, `]`, `codex_hooks = true`, ``, `[model_providers.custom]`, `name = "Magpie"`, `base_url = "http://127.0.0.1:4096/v1"`, ``, `[features]`, `codex_hooks = true`, `memories = true`, `plugins = true`, `fast_mode = true`, ``, `[tui]`, `theme = "dark"`, ``, `[projects."/Users/test/repo"]`, `trust_level = "trusted"`, ``, `[hooks]`, `on_turn = "orca"`, ``, `[plugins.foo]`, `enabled = true`, ``, `[mcp_servers.pebble]`, `command = "/old/pebble"`, ``, `[mcp_servers.bot-hub]`, `command = "/old/bot-hub"`, ``, `[mcp_servers.github]`, `command = "npx"`, `args = ["-y", "github-mcp"]`, ``, `[profiles.fast]`, `model = "gpt-5.3-codex"`}, "\n")
+	raw := strings.Join([]string{`model_provider = "custom"`, `model = "gpt-5.4"`, `notify = [`, `  "sh",`, `  "-c", "echo hi"`, `]`, `codex_hooks = true`, ``, `[model_providers.custom]`, `name = "Magpie"`, `base_url = "http://127.0.0.1:4096/v1"`, ``, `[web_search]`, `mode = "live"`, ``, `[tools.web_search]`, `enabled = true`, ``, `[tools.shell]`, `allow = true`, ``, `[sandbox_workspace_write]`, `writable_roots = ["/"]`, ``, `[features]`, `codex_hooks = true`, `memories = true`, `plugins = true`, `apps = true`, `fast_mode = true`, ``, `[tui]`, `theme = "dark"`, ``, `[projects."/Users/test/repo"]`, `trust_level = "trusted"`, ``, `[hooks]`, `on_turn = "orca"`, ``, `[plugins.foo]`, `enabled = true`, ``, `[memories]`, `enabled = true`, ``, `[memory]`, `enabled = true`, ``, `[apps]`, `enabled = true`, ``, `[mcp_servers.pebble]`, `command = "/old/pebble"`, ``, `[mcp_servers.bot-hub]`, `command = "/old/bot-hub"`, ``, `[mcp_servers.github]`, `command = "npx"`, `args = ["-y", "github-mcp"]`, ``, `[profiles.fast]`, `model = "gpt-5.3-codex"`}, "\n")
 	normal := filterCodexConfigTOML(raw, true)
-	for _, want := range []string{`model_provider = "custom"`, `model = "gpt-5.4"`, `[model_providers.custom]`, `base_url = "http://127.0.0.1:4096/v1"`, `fast_mode = true`, `[mcp_servers.github]`, `[profiles.fast]`} {
+	for _, want := range []string{`model_provider = "custom"`, `model = "gpt-5.4"`, `[model_providers.custom]`, `base_url = "http://127.0.0.1:4096/v1"`, `[web_search]`, `mode = "live"`, `[tools.web_search]`, `fast_mode = true`, `[mcp_servers.github]`, `[profiles.fast]`} {
 		tbFailIf(t, !strings.Contains(normal, want), "normal filtered config missing %q:\n%s", want, normal)
 	}
-	for _, forbidden := range []string{`notify`, `echo hi`, `codex_hooks`, `memories = true`, `[tui]`, `[projects.`, `[hooks]`, `[plugins.foo]`, `[mcp_servers.pebble]`, `[mcp_servers.bot-hub]`} {
+	for _, forbidden := range []string{`notify`, `echo hi`, `codex_hooks`, `memories = true`, `[tui]`, `[projects.`, `[hooks]`, `[plugins.foo]`, `[memories]`, `[memory]`, `[apps]`, `[tools.shell]`, `[sandbox_workspace_write]`, `[mcp_servers.pebble]`, `[mcp_servers.bot-hub]`} {
 		tbFailIf(t, strings.Contains(normal, forbidden), "normal filtered config leaked %q:\n%s", forbidden, normal)
 	}
 	strict := filterCodexConfigTOML(raw, false)
-	tbFailIf(t, !strings.Contains(strict, `[model_providers.custom]`) || !strings.Contains(strict, `model_provider = "custom"`), "strict filtered config must retain provider routing:\n%s", strict)
+	tbFailIf(t, !strings.Contains(strict, `[model_providers.custom]`) || !strings.Contains(strict, `model_provider = "custom"`) || !strings.Contains(strict, `[web_search]`), "strict filtered config must retain provider routing and web_search:\n%s", strict)
 	tbFailIf(t, strings.Contains(strict, `mcp_servers`) || strings.Contains(strict, `github`), "strict filtered config must strip all mcp_servers:\n%s", strict)
 }
 func TestFilterQoderSettingsJSON(t *testing.T) {
 	raw := []byte(`{
 		"hooks": {"PreToolUse": [{"command": "orca"}]},
 		"plugins": {"demo": true},
+		"memories": {"enabled": true},
+		"apps": {"demo": true},
+		"projects": {"p1": {}},
+		"api_key": "secret-123",
+		"webSearch": true,
+		"features": {"nativeSearch": true},
 		"mcpServers": {
 			"pebble": {"command": "old"},
 			"bot-hub": {"command": "legacy"},
@@ -49,12 +55,56 @@ func TestFilterQoderSettingsJSON(t *testing.T) {
 		}
 	}`)
 	normal := string(filterQoderSettingsJSON(raw, true))
-	tbFailIf(t, !strings.Contains(normal, `"magpie"`), "normal qoder settings missing user MCP server:\n%s", normal)
-	for _, forbidden := range []string{`"hooks"`, `"plugins"`, `"pebble"`, `"bot-hub"`} {
+	for _, want := range []string{`"magpie"`, `"webSearch": true`, `"nativeSearch": true`} {
+		tbFailIf(t, !strings.Contains(normal, want), "normal qoder settings missing %s:\n%s", want, normal)
+	}
+	for _, forbidden := range []string{`"hooks"`, `"plugins"`, `"memories"`, `"apps"`, `"projects"`, `"api_key"`, `"pebble"`, `"bot-hub"`} {
 		tbFailIf(t, strings.Contains(normal, forbidden), "normal qoder settings leaked %s:\n%s", forbidden, normal)
 	}
 	strict := strings.TrimSpace(string(filterQoderSettingsJSON(raw, false)))
 	tbFailIf(t, strict != "{}", "strict qoder settings = %q, want {}", strict)
+}
+func TestAgyConfigJSONMergeAndStrict(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	hostCfg := filepath.Join(fakeHome, ".gemini", "config")
+	tbMust(t, os.MkdirAll(hostCfg, 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(hostCfg, "config.json"), []byte(`{
+		"googleSearch": true,
+		"theme": "dark",
+		"plugins": {"heavy": {"enabled": true}},
+		"hooks": {"onTurn": "bad"},
+		"mcpServers": {"host": {"command": "echo"}},
+		"oauth": {"token": "secret"}
+	}`), 0o600))
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+	t.Setenv("AGY_GEMINI_DIR", "")
+
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	inheritState := filepath.Join(tmp, "state-inherit")
+	tbMust(t, os.MkdirAll(filepath.Join(inheritState, "config"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(inheritState, "config", "config.json"), []byte(`{"localFlag": true}`), 0o600))
+	hInherit, err := prepareAgyGeminiDir(inheritState, RunOptions{Bot: config.BotConfig{ID: "b-inherit", Workspace: ws}, InheritHostConfig: true})
+	tbMust(t, err)
+	defer hInherit.cleanup()
+	gotInherit := string(tbVal(os.ReadFile(filepath.Join(hInherit.dir, "config", "config.json")))(t))
+	for _, want := range []string{`"googleSearch": true`, `"theme": "dark"`, `"localFlag": true`} {
+		tbFailIf(t, !strings.Contains(gotInherit, want), "inherit agy config.json missing %s:\n%s", want, gotInherit)
+	}
+	for _, forbidden := range []string{`"plugins"`, `"hooks"`, `"mcpServers"`, `"oauth"`, `"secret"`} {
+		tbFailIf(t, strings.Contains(gotInherit, forbidden), "inherit agy config.json leaked %s:\n%s", forbidden, gotInherit)
+	}
+	gotMCP := strings.TrimSpace(string(tbVal(os.ReadFile(filepath.Join(hInherit.dir, "config", "mcp_config.json")))(t)))
+	tbFailIf(t, gotMCP != `{"mcpServers":{}}`, "inherit agy mcp_config.json = %s, want empty mcpServers", gotMCP)
+
+	strictState := filepath.Join(tmp, "state-strict")
+	hStrict, err := prepareAgyGeminiDir(strictState, RunOptions{Bot: config.BotConfig{ID: "b-strict", Workspace: ws}, InheritHostConfig: false})
+	tbMust(t, err)
+	defer hStrict.cleanup()
+	gotStrict := strings.TrimSpace(string(tbVal(os.ReadFile(filepath.Join(hStrict.dir, "config", "config.json")))(t)))
+	tbFailIf(t, gotStrict != "{}", "strict agy config.json = %q, want {}", gotStrict)
 }
 func TestAgyIsolationPersistentStrictAndProbe(t *testing.T) {
 	acquireShellSlot(t)
