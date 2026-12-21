@@ -369,7 +369,7 @@ PY
       echo "ERROR: --seed-script exited with code $seed_rc: $seed_script" >&2
       stop_pid_and_wait_port "$pid" "$port"
       if [ "$created_dir" -eq 1 ]; then
-        rm -rf "$sandbox_dir"
+        remove_sandbox_dir "$sandbox_dir"
       fi
       exit "$seed_rc"
     fi
@@ -389,6 +389,18 @@ print(f"export PEBBLE_SANDBOX_DB={shlex.quote(d['dbPath'])}")
 print(f"export PEBBLE_SANDBOX_PID={shlex.quote(str(d['pid']))}")
 PY
   fi
+}
+remove_sandbox_dir() {
+  local dir="$1"; local attempt=0
+  while [ -e "$dir" ] && [ "$attempt" -lt 10 ]; do
+    rm -rf "$dir" 2>/dev/null || true
+    if [ ! -e "$dir" ]; then
+      return 0
+    fi
+    sleep 0.1
+    attempt=$((attempt + 1))
+  done
+  rm -rf "$dir"
 }
 cmd_stop() {
   local raw_dir="${1:-}"
@@ -439,7 +451,7 @@ PY
     port="$meta_port"; meta_dir="$meta_sdir"
   fi
   stop_pid_and_wait_port "$pid" "$port" "$sandbox_dir" "$meta_dir"
-  rm -rf "$sandbox_dir"
+  remove_sandbox_dir "$sandbox_dir"
 }
 cmd_status() {
   local raw_dir="${1:-}"
