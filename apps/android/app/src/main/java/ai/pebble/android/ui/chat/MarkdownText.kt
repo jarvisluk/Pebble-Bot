@@ -146,7 +146,7 @@ private fun RenderMarkdownBlock(
             }
             val headColor = if (block.level >= 5) p.text2 else fg
             val inlineText = remember(block.text, p.dark, headColor, L.lang, useCache) {
-                buildInlineMarkdown(block.text, p, headColor, useCache = useCache)
+                buildInlineMarkdown(block.text, p, headColor, useCache = useCache, alreadySanitized = true)
             }
             Text(
                 text = inlineText,
@@ -166,7 +166,7 @@ private fun RenderMarkdownBlock(
         }
         is MarkdownBlock.Quote -> {
             val quoteText = remember(block.text, p.dark, L.lang, useCache) {
-                buildInlineMarkdown(block.text, p, p.text2, useCache = useCache)
+                buildInlineMarkdown(block.text, p, p.text2, useCache = useCache, alreadySanitized = true)
             }
             Row(
                 modifier = Modifier.height(IntrinsicSize.Min),
@@ -218,7 +218,7 @@ private fun RenderMarkdownBlock(
                         }
                         val itemColor = if (item.task && item.checked) p.text2 else fg
                         val itemText = remember(item.text, p.dark, itemColor, L.lang, useCache) {
-                            buildInlineMarkdown(item.text, p, itemColor, useCache = useCache)
+                            buildInlineMarkdown(item.text, p, itemColor, useCache = useCache, alreadySanitized = true)
                         }
                         Text(
                             text = itemText,
@@ -233,7 +233,7 @@ private fun RenderMarkdownBlock(
         }
         is MarkdownBlock.Footnote -> {
             val fnText = remember(block.text, p.dark, L.lang, useCache) {
-                buildInlineMarkdown(block.text, p, p.text2, useCache = useCache)
+                buildInlineMarkdown(block.text, p, p.text2, useCache = useCache, alreadySanitized = true)
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -256,7 +256,7 @@ private fun RenderMarkdownBlock(
         is MarkdownBlock.ImageBlock -> MarkdownImageView(alt = block.alt, url = block.url)
         is MarkdownBlock.Para -> {
             val paraText = remember(block.text, p.dark, fg, L.lang, useCache) {
-                buildInlineMarkdown(block.text, p, fg, useCache = useCache)
+                buildInlineMarkdown(block.text, p, fg, useCache = useCache, alreadySanitized = true)
             }
             Text(
                 text = paraText,
@@ -362,7 +362,7 @@ private fun TableBlockView(
                             contentAlignment = align.boxAlign(),
                         ) {
                             val cellInline = remember(cellText, p.dark, fg, L.lang, useCache) {
-                                buildInlineMarkdown(cellText, p, fg, useCache = useCache)
+                                buildInlineMarkdown(cellText, p, fg, useCache = useCache, alreadySanitized = true)
                             }
                             Text(
                                 text = cellInline,

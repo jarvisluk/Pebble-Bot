@@ -5,10 +5,11 @@ import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.LiveTurnPlan
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.aggregateToolChips
-import ai.pebble.android.data.buildLiveTurnTimeline
+import ai.pebble.android.data.buildLiveTurnStaticTimeline
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatToolChipLabel
 import ai.pebble.android.data.formatToolSummary
+import ai.pebble.android.data.resolveLiveTurnTimeline
 import ai.pebble.android.data.visibleLiveTimelineItems
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.LocalPalette
@@ -562,7 +563,21 @@ internal fun LiveTurnCard(
     val p = LocalPalette.current
     val reducedMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
-    val timeline = remember(liveTurn) { buildLiveTurnTimeline(liveTurn) }
+    val staticTimeline = remember(
+        liveTurn.turnId,
+        liveTurn.segments,
+        liveTurn.steps,
+        liveTurn.tools,
+        liveTurn.segmentSeq,
+        liveTurn.interimKind,
+        liveTurn.interimOrder,
+        liveTurn.startedAt,
+    ) {
+        buildLiveTurnStaticTimeline(liveTurn)
+    }
+    val timeline = remember(staticTimeline, liveTurn.interimText, liveTurn.text) {
+        resolveLiveTurnTimeline(staticTimeline, liveTurn.interimText, liveTurn.text)
+    }
     val resolvedExpandKey = expandKey.ifEmpty { liveTurn.turnId.ifEmpty { "live_$botId" } }
     val expanded = store.expandedReplyKeys[resolvedExpandKey] == true
     val canToggle = timeline.isNotEmpty()

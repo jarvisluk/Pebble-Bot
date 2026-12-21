@@ -236,7 +236,14 @@ internal fun splitTrailingPunct(url: String): Pair<String, String> {
     return url.substring(0, end) to url.substring(end)
 }
 internal fun isSafeUrl(url: String): Boolean { return WorkspaceLinkResolver.classifyHref(url, allowMailto = true) != MarkdownHrefKind.UNSAFE }
-internal fun buildInlineMarkdown(src: String, p: PebblePalette, baseColor: Color, depth: Int = 0, useCache: Boolean = true): AnnotatedString {
+internal fun buildInlineMarkdown(
+    src: String,
+    p: PebblePalette,
+    baseColor: Color,
+    depth: Int = 0,
+    useCache: Boolean = true,
+    alreadySanitized: Boolean = false,
+): AnnotatedString {
     if (src.isEmpty()) return AnnotatedString("")
     val cacheKey = if (useCache && depth == 0) InlineCacheKey(L.lang, p.dark, baseColor.value, src) else null
     if (cacheKey != null) { synchronized(inlineMarkdownCache) { inlineMarkdownCache[cacheKey]?.let { return it } } }
@@ -245,7 +252,7 @@ internal fun buildInlineMarkdown(src: String, p: PebblePalette, baseColor: Color
         if (cacheKey != null) { synchronized(inlineMarkdownCache) { inlineMarkdownCache[cacheKey] = fast } }
         return fast
     }
-    val cleaned = if (depth == 0) MarkdownParser.sanitizeHtml(src) else src
+    val cleaned = if (depth == 0 && !alreadySanitized) MarkdownParser.sanitizeHtml(src) else src
     if (cleaned.isEmpty()) return AnnotatedString("")
     if (depth > 8) { return AnnotatedString(cleaned, listOf(AnnotatedString.Range(SpanStyle(color = baseColor), 0, cleaned.length))) }
     val built = buildAnnotatedString {
