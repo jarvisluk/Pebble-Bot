@@ -14,7 +14,7 @@ extension HubStore {
         }
     }
     func setAppActive(_ active: Bool) {
-        isAppActive = active; guard active else { return }; mergePendingRemoteUnread()
+        isAppActive = active; guard active else { flushPendingCachePersists(); return }; mergePendingRemoteUnread()
         if let botId = activeChat, !botId.isEmpty {
             if (unread[botId] ?? 0) > 0 { unread[botId] = nil }; PushManager.shared.clearDeliveredNotifications(for: botId)
         }
@@ -22,6 +22,7 @@ extension HubStore {
     }
     func setActiveChat(_ botId: String?) {
         activeChat = botId
+        if let botId, !botId.isEmpty { prehydrateBotFromCacheSync(botId) }
         if let botId, isAppActive {
             if unread[botId] != nil { unread[botId] = nil }; PushManager.shared.clearDeliveredNotifications(for: botId)
         }

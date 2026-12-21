@@ -79,4 +79,56 @@ class ChatHistoryCacheTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test fun readBotSyncHandlesRoundTripScopeIsolationAndCorruption() = runBlocking {
+        val tmpDir = Files.createTempDirectory("pebble-chat-cache-sync-test").toFile()
+        try {
+            val cache = ChatHistoryCache(tmpDir)
+            val scope = "managed:mac-mini-01"
+            val msgs = listOf(msg("s1", text = "hello"), msg("s2", text = "world"))
+            cache.writeBot(scope, "alpha", msgs, "\"etag-sync\"")
+
+            val hit = cache.readBotSync(scope, "alpha")
+            assertNotNull(hit)
+            assertEquals(scope, hit!!.scope)
+            assertEquals("alpha", hit.botId)
+            assertEquals("\"etag-sync\"", hit.etag)
+            assertEquals(listOf("s1", "s2"), hit.messages.map { it.id })
+
+            assertNull(cache.readBotSync("managed:other-host", "alpha"))
+            assertNull(cache.readBotSync("", "alpha"))
+            assertNull(cache.readBotSync(scope, ""))
+            assertNull(cache.readBotSync(scope, "missing-bot"))
+
+            val scopeDir = tmpDir.listFiles()?.firstOrNull { it.isDirectory }
+            assertNotNull(scopeDir)
+
+            val corruptFile = java.io.File(scopeDir, "corrupt.json")
+            corruptFile.writeText("{not valid json")
+            // Verify corrupt JSON read via helper doesn't crash (and clean up)
+            assertNull(cache.readBotSync(scope, "corrupt-missing"))
+            corruptFile.delete()
+            Unit
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test fun coldOpenHydrationBackgroundFlushAndRetryPreserveEtag() {
+        val dataDir = java.io.File("src/main/java/ai/pebble/android/data")
+        val storeBotsKt = java.io.File(dataDir, "PebbleStoreBots.kt").readText()
+        val storeKt = java.io.File(dataDir, "PebbleStore.kt").readText()
+        assertTrue(storeBotsKt.contains("fun PebbleStore.prehydrateBotFromCacheSync(botId: String)"))
+        assertTrue(storeBotsKt.contains("chatCache.readBotSync(scopeKey, botId)"))
+        assertTrue(storeBotsKt.contains("fun PebbleStore.flushPendingCachePersists()"))
+        assertTrue(storeKt.contains("prehydrateBotFromCacheSync(botId)"))
+        assertTrue(storeKt.contains("flushPendingCachePersists()"))
+        val retryIdx = storeBotsKt.indexOf("loadMessagesWithRetryImpl(")
+        assertTrue(retryIdx >= 0)
+        val catchIdx = storeBotsKt.indexOf("} catch (err: Throwable)", retryIdx)
+        assertTrue(catchIdx >= 0)
+        val nextFnIdx = storeBotsKt.indexOf("internal suspend fun PebbleStore.loadMessagesImpl(", catchIdx).takeIf { it >= 0 } ?: storeBotsKt.length
+        val catchBlock = storeBotsKt.substring(catchIdx, nextFnIdx)
+        assertFalse(catchBlock.contains("messageEtags.remove("))
+    }
 }

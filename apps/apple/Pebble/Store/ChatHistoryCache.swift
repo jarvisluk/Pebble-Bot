@@ -139,6 +139,13 @@ actor ChatHistoryCache {
     private func scopeDir(for scope: String) -> URL { baseDirectory.appendingPathComponent(cachedScopeHash(scope), isDirectory: true) }
     private nonisolated func snapshotURL(scope: String) -> URL { baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true).appendingPathComponent(botSnapshotFileName, isDirectory: false) }
     private func fileURL(scope: String, botId: String) -> URL { scopeDir(for: scope).appendingPathComponent("\(cachedBotIdHash(botId)).json", isDirectory: false) }
+    private nonisolated func botFileURLSync(scope: String, botId: String) -> URL {
+        baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true).appendingPathComponent("\(sha256Hex(botId)).json", isDirectory: false)
+    }
+    nonisolated func readBotSync(scope: String, botId: String) -> CachedBotHistory? {
+        guard !scope.isEmpty, !botId.isEmpty else { return nil }
+        return Self.readBotFile(url: botFileURLSync(scope: scope, botId: botId), scope: scope, botId: botId)
+    }
     nonisolated func readBotSnapshotSync(scope: String) -> CachedBotSnapshot? {
         guard !scope.isEmpty else { return nil }
         let url = snapshotURL(scope: scope)

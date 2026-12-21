@@ -75,6 +75,67 @@ enum ChatHistoryCacheTests {
         await dedupCache.writeBotSnapshot(scope: "s-dedup", bots: [snapBot], last: ["alpha": msg("d2")])
         expect(dedupCache.readBotSnapshotSync(scope: "s-dedup") != nil, "writeBotSnapshot after removeScope persists again")
 
+        // readBotSync cold-open safety & corruption/oversize/mismatch handling
+        let syncDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pebble-chat-cache-sync-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: syncDir) }
+        let syncCache = ChatHistoryCache(baseDirectory: syncDir)
+        let syncScope = "managed:mac-mini-01"
+        let syncMsgs = [msg("s1", text: "hello"), msg("s2", text: "world")]
+        await syncCache.writeBot(scope: syncScope, botId: "alpha", messages: syncMsgs, etag: "\"etag-sync\"")
+        let syncHit = syncCache.readBotSync(scope: syncScope, botId: "alpha")
+        expectEqual(syncHit?.scope, syncScope, "readBotSync returns matching scope")
+        expectEqual(syncHit?.botId, "alpha", "readBotSync returns matching botId")
+        expectEqual(syncHit?.etag, "\"etag-sync\"", "readBotSync preserves etag")
+        expectEqual(syncHit?.messages.map(\.id), ["s1", "s2"], "readBotSync returns persisted messages synchronously")
+        expect(syncCache.readBotSync(scope: "managed:other-host", botId: "alpha") == nil, "readBotSync isolates different scopes")
+        expect(syncCache.readBotSync(scope: "", botId: "alpha") == nil, "readBotSync returns nil for empty scope")
+        expect(syncCache.readBotSync(scope: syncScope, botId: "") == nil, "readBotSync returns nil for empty botId")
+        expect(syncCache.readBotSync(scope: syncScope, botId: "missing-bot") == nil, "readBotSync returns nil for missing file")
+
+        let scopeFolder = syncDir.appendingPathComponent(sha256Hex(syncScope), isDirectory: true)
+        try? FileManager.default.createDirectory(at: scopeFolder, withIntermediateDirectories: true)
+
+        // Corrupt JSON must return nil and delete file
+        let corruptURL = scopeFolder.appendingPathComponent("\(sha256Hex("corrupt-bot")).json")
+        try? Data("{not valid json".utf8).write(to: corruptURL)
+        expect(syncCache.readBotSync(scope: syncScope, botId: "corrupt-bot") == nil, "readBotSync returns nil for corrupt JSON")
+        expect(!FileManager.default.fileExists(atPath: corruptURL.path), "readBotSync removes corrupt JSON file")
+
+        // Oversized (> 10MB) file must return nil and delete file
+        let hugeURL = scopeFolder.appendingPathComponent("\(sha256Hex("huge-bot")).json")
+        FileManager.default.createFile(atPath: hugeURL.path, contents: Data(count: 10 * 1024 * 1024 + 1))
+        expect(syncCache.readBotSync(scope: syncScope, botId: "huge-bot") == nil, "readBotSync returns nil for >10MB file")
+        expect(!FileManager.default.fileExists(atPath: hugeURL.path), "readBotSync removes oversized file")
+
+        // Mismatched scope/version must return nil and delete file
+        let badScopeURL = scopeFolder.appendingPathComponent("\(sha256Hex("bad-scope-bot")).json")
+        let badPayload = #"{"version":1,"scope":"wrong-scope","botId":"bad-scope-bot","etag":"e","updatedAt":1,"messages":[]}"#
+        try? Data(badPayload.utf8).write(to: badScopeURL)
+        expect(syncCache.readBotSync(scope: syncScope, botId: "bad-scope-bot") == nil, "readBotSync returns nil for mismatched scope")
+        expect(!FileManager.default.fileExists(atPath: badScopeURL.path), "readBotSync removes mismatched scope file")
+
+        // Cold-open hydration, background flush, and transient-error retry contract guards
+        let appleRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let botsSwift = (try? String(contentsOf: appleRoot.appendingPathComponent("Pebble/Store/HubStore+Bots.swift"), encoding: .utf8)) ?? ""
+        let eventsSwift = (try? String(contentsOf: appleRoot.appendingPathComponent("Pebble/Store/HubStore+Events.swift"), encoding: .utf8)) ?? ""
+        let derivedSwift = (try? String(contentsOf: appleRoot.appendingPathComponent("Pebble/Store/HubDerivedCache.swift"), encoding: .utf8)) ?? ""
+        expect(botsSwift.contains("func prehydrateBotFromCacheSync(_ botId: String)"), "HubStore+Bots defines prehydrateBotFromCacheSync")
+        expect(botsSwift.contains("chatCache.readBotSync(scope: scope, botId: botId)"), "prehydrateBotFromCacheSync reads cache synchronously")
+        expect(botsSwift.contains("func flushPendingCachePersists()"), "HubStore+Bots defines flushPendingCachePersists")
+        expect(eventsSwift.contains("prehydrateBotFromCacheSync(botId)"), "setActiveChat triggers sync prehydration")
+        expect(eventsSwift.contains("flushPendingCachePersists()"), "setAppActive(false) flushes pending cache persists")
+        expect(derivedSwift.contains("prehydrateBotFromCacheSync(botId)"), "setActiveChat(owner:) triggers sync prehydration")
+        if let retryStart = botsSwift.range(of: "func loadMessagesWithRetry("),
+           let catchRange = botsSwift.range(of: "} catch {", range: retryStart.lowerBound..<botsSwift.endIndex),
+           let endRange = botsSwift.range(of: "func markMessageUpdated(", range: catchRange.upperBound..<botsSwift.endIndex) {
+            let catchBlock = String(botsSwift[catchRange.upperBound..<endRange.lowerBound])
+            expect(!catchBlock.contains("messageEtags.removeValue"), "loadMessagesWithRetry transient error preserves ETag")
+            expect(!catchBlock.contains("messageGapBots.insert"), "loadMessagesWithRetry transient error preserves messageGapBots")
+        } else {
+            expect(false, "located loadMessagesWithRetry catch block")
+        }
+
         print("ChatHistoryCacheTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }
