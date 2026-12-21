@@ -149,6 +149,253 @@ struct PebbleActivityAttributes: Codable {
 extension PebbleActivityAttributes: ActivityAttributes {}
 #endif
 
+enum PebbleLiveActivityToolKind: String, Codable, Equatable, CaseIterable, Sendable {
+    case thinking
+    case searching
+    case reading
+    case editing
+    case terminal
+    case browsing
+    case subBots
+    case extensionTool
+    case desktop
+
+    var sfSymbolName: String {
+        switch self {
+        case .thinking: return "sparkles"
+        case .searching: return "magnifyingglass"
+        case .reading: return "doc.text"
+        case .editing: return "pencil.line"
+        case .terminal: return "terminal"
+        case .browsing: return "globe"
+        case .subBots: return "square.stack.3d.up"
+        case .extensionTool: return "puzzlepiece.extension"
+        case .desktop: return "display"
+        }
+    }
+
+    var l10nKey: String {
+        switch self {
+        case .thinking: return "la.tool.thinking"
+        case .searching: return "la.tool.searching"
+        case .reading: return "la.tool.reading"
+        case .editing: return "la.tool.editing"
+        case .terminal: return "la.tool.terminal"
+        case .browsing: return "la.tool.browsing"
+        case .subBots: return "la.tool.subbots"
+        case .extensionTool: return "la.tool.extension"
+        case .desktop: return "la.tool.desktop"
+        }
+    }
+
+    private static let zhStrings: [String: String] = {
+        let candidates: [String?] = [
+            Bundle.main.path(forResource: "zh-Hans", ofType: "lproj").map { ($0 as NSString).appendingPathComponent("Localizable.strings") },
+            "apps/apple/PebbleLiveActivity/zh-Hans.lproj/Localizable.strings"
+        ]
+        for case let path? in candidates where FileManager.default.fileExists(atPath: path) {
+            if let dict = NSDictionary(contentsOfFile: path) as? [String: String] {
+                return dict
+            }
+        }
+        return [:]
+    }()
+
+    private static let thinkingExact: Set<String> = {
+        var set: Set<String> = [
+            "thinking…", "thinking...", "thinking",
+            "queued",
+            "automation resumed",
+            "takeover resolved", "takeover completed"
+        ]
+        for key in ["la.status.thinking", "la.status.queued", "la.status.resumed", "la.status.takeoverDone"] {
+            if let val = zhStrings[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !val.isEmpty {
+                set.insert(val)
+                let stripped = val.trimmingCharacters(in: CharacterSet(charactersIn: ".…"))
+                if !stripped.isEmpty {
+                    set.insert(stripped)
+                    set.insert(stripped + "...")
+                }
+            }
+        }
+        return set
+    }()
+
+    private static let browsingTokens: Set<String> = [
+        "web_search", "websearch", "web_fetch", "webfetch",
+        "google_search", "google:search", "google:browse",
+        "brave_search", "exa_search", "tavily", "tavily_search",
+        "browser", "agent-browser", "agent_browser", "web_browser",
+        "web_browser_agent:actuate", "actuate", "playwright", "puppeteer",
+        "navigate", "open_url", "fetch_url", "browse", "curl", "wget", "http_request"
+    ]
+
+    private static let subBotTokens: Set<String> = [
+        "task", "subagent", "sub_agent", "invoke_subagent", "spawn_agent",
+        "spawn_subagent", "delegate", "agent_task", "dispatch_agent",
+        "wait_task", "wait_for_task", "send_message"
+    ]
+
+    private static let searchingTokens: Set<String> = [
+        "rg", "ripgrep", "grep", "egrep", "fgrep", "ugrep", "ack", "ag",
+        "glob", "find", "fd", "batch_search", "file_search", "code_search",
+        "search_files", "search_code", "find_by_name", "grep_search",
+        "symbol_search", "quick_outline", "memory_search", "workspace_search", "search"
+    ]
+
+    private static let readingTokens: Set<String> = [
+        "read", "read_file", "read_slices", "read_many_files", "read_resource",
+        "view", "view_file", "view_code_item", "view_line_range",
+        "cat", "head", "tail", "less", "more", "ls", "dir",
+        "list_dir", "list_directory", "list_files", "tree", "stat", "file",
+        "inspect", "open_file", "get_file", "load_file", "memory_view", "memory_list"
+    ]
+
+    private static let editingTokens: Set<String> = [
+        "edit", "edit_file", "multi_edit", "multiedit", "fast_edit_file",
+        "apply_edits", "apply_patch", "patch", "write", "write_file",
+        "write_to_file", "create_file", "notebookedit", "notebook_edit",
+        "replace", "str_replace", "str_replace_editor", "str_replace_based_edit_tool",
+        "insert_edit_into_file", "delete_file", "remove_file",
+        "sed", "gofmt", "prettier", "eslint", "memory_save", "memory_delete"
+    ]
+
+    private static let terminalTokens: Set<String> = [
+        "bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd", "shell", "terminal",
+        "exec", "exec_command", "execute", "execute_bash", "run_command",
+        "run_terminal_cmd", "run_in_terminal", "run_checks", "command_status",
+        "send_command_input", "manage_task", "poll_execution", "cancel_execution",
+        "go", "git", "gh", "make", "cmake", "ninja", "cargo", "rustc",
+        "npm", "npx", "pnpm", "yarn", "bun", "node", "deno",
+        "python", "python3", "uv", "pip", "pytest",
+        "swift", "swiftc", "xcodebuild", "xcrun", "gradle", "gradlew", "mvn",
+        "javac", "java", "kotlinc", "adb", "docker", "kubectl", "helm", "terraform",
+        "ssh", "scp", "rsync", "tar", "zip", "unzip", "chmod", "mkdir", "cp", "mv", "rm",
+        "kill", "pkill", "ps", "pgrep", "lsof"
+    ]
+
+    private static let explicitExtensionTokens: Set<String> = [
+        "lookup_skills", "get_skill_resources", "expand_tools", "retriever:expand_tools",
+        "save_skill", "update_skill", "pebble_mcp"
+    ]
+
+    static func resolve(
+        isDesktop: Bool = false,
+        isMultiBot: Bool = false,
+        statusText: String,
+        activeSubBotCount: Int = 0
+    ) -> PebbleLiveActivityToolKind {
+        if isDesktop { return .desktop }
+        if isMultiBot { return .subBots }
+
+        let trimmed = statusText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return activeSubBotCount > 0 ? .subBots : .thinking
+        }
+        let lower = trimmed.lowercased()
+
+        if thinkingExact.contains(lower) {
+            return .thinking
+        }
+        let zhRunning = zhStrings["la.status.running"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if lower == "running" || (!zhRunning.isEmpty && trimmed == zhRunning) {
+            return activeSubBotCount > 0 ? .subBots : .thinking
+        }
+
+        // Sub-bot coordination summaries ("1 sub-bot working", "2 sub-bots · ...", or localized equivalents)
+        let zhSubBotSuffix = (zhStrings["la.status.subBotMany"] ?? "")
+            .replacingOccurrences(of: "%d", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let zhSubBotMid = (zhStrings["la.task.many"] ?? "")
+            .replacingOccurrences(of: "%d", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if lower.contains("sub-bot working") || lower.contains("sub-bots working") || lower.contains("sub-bots ·")
+            || (!zhSubBotSuffix.isEmpty && trimmed.contains(zhSubBotSuffix))
+            || (!zhSubBotMid.isEmpty && trimmed.contains("\(zhSubBotMid) ·")) {
+            return .subBots
+        }
+
+        // Extract tool expression from "Running <expr>", "<alias>: Running <expr>", or localized equivalents
+        let rawExpr: String
+        let hasExplicitRunPrefix: Bool
+        let zhRunSpace = zhRunning.isEmpty ? "" : "\(zhRunning) "
+        let zhColonRunSpace = zhRunning.isEmpty ? "" : "\u{FF1A}\(zhRunning) "
+        if trimmed.lowercased().hasPrefix("running ") {
+            rawExpr = String(trimmed.dropFirst("running ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            hasExplicitRunPrefix = true
+        } else if !zhRunSpace.isEmpty && trimmed.hasPrefix(zhRunSpace) {
+            rawExpr = String(trimmed.dropFirst(zhRunSpace.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            hasExplicitRunPrefix = true
+        } else if let r = trimmed.range(of: ": Running ", options: .caseInsensitive) {
+            rawExpr = String(trimmed[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            hasExplicitRunPrefix = true
+        } else if !zhColonRunSpace.isEmpty, let r = trimmed.range(of: zhColonRunSpace) {
+            rawExpr = String(trimmed[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            hasExplicitRunPrefix = true
+        } else {
+            rawExpr = trimmed
+            hasExplicitRunPrefix = false
+        }
+
+        guard !rawExpr.isEmpty else { return .thinking }
+        if let classified = classifyToolExpression(rawExpr) {
+            return classified
+        }
+        return hasExplicitRunPrefix ? .extensionTool : .thinking
+    }
+
+    static func classifyToolExpression(_ expr: String) -> PebbleLiveActivityToolKind? {
+        let cleaned = expr.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "`\"'")))
+        guard !cleaned.isEmpty else { return nil }
+        let firstWord = cleaned.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? cleaned
+        let token = firstWord
+            .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'(),;"))
+            .replacingOccurrences(of: ":", with: ":", options: [])
+        let lowerFull = token.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+        guard !lowerFull.isEmpty else { return nil }
+
+        // Explicit MCP / plugin / extension prefixes
+        if lowerFull.hasPrefix("mcp__") || lowerFull.hasPrefix("mcp:") || lowerFull.hasPrefix("mcp.")
+            || lowerFull.hasPrefix("custom_mcp") || lowerFull.hasPrefix("pebble_mcp")
+            || lowerFull.hasPrefix("plugin__") || lowerFull.hasPrefix("plugin:")
+            || explicitExtensionTokens.contains(lowerFull) {
+            return .extensionTool
+        }
+
+        // Handle slash paths (/bin/zsh -> zsh) and non-MCP namespaces (default_api:read_file -> read_file)
+        let slashBase = lowerFull.split(separator: "/").last.map(String.init) ?? lowerFull
+        let colonLeaf = slashBase.split(separator: ":").last.map(String.init) ?? slashBase
+        let dotLeaf = colonLeaf.split(separator: ".").last.map(String.init) ?? colonLeaf
+        let candidates = [lowerFull, slashBase, colonLeaf, dotLeaf]
+
+        for c in candidates where browsingTokens.contains(c) { return .browsing }
+        for c in candidates where subBotTokens.contains(c) { return .subBots }
+        for c in candidates where searchingTokens.contains(c) { return .searching }
+        for c in candidates where readingTokens.contains(c) { return .reading }
+        for c in candidates where editingTokens.contains(c) { return .editing }
+        for c in candidates where terminalTokens.contains(c) { return .terminal }
+
+        // Substring heuristics for compound camelCase/snake_case tool names (e.g. search_workspace, edit_notebook)
+        if colonLeaf.contains("web") && (colonLeaf.contains("search") || colonLeaf.contains("fetch") || colonLeaf.contains("browse")) {
+            return .browsing
+        }
+        if colonLeaf.contains("browser") { return .browsing }
+        if colonLeaf.contains("subagent") || colonLeaf.contains("sub_bot") || colonLeaf.contains("subbot") { return .subBots }
+        if colonLeaf.contains("search") || colonLeaf.contains("grep") || colonLeaf.contains("glob") { return .searching }
+        if colonLeaf.hasPrefix("read_") || colonLeaf.hasSuffix("_read") || colonLeaf.hasPrefix("view_") || colonLeaf.hasPrefix("list_") {
+            return .reading
+        }
+        if colonLeaf.hasPrefix("edit_") || colonLeaf.hasSuffix("_edit") || colonLeaf.hasPrefix("write_") || colonLeaf.contains("patch") {
+            return .editing
+        }
+        if colonLeaf.contains("bash") || colonLeaf.contains("shell") || colonLeaf.contains("terminal") || colonLeaf.hasPrefix("run_") || colonLeaf.hasPrefix("exec_") {
+            return .terminal
+        }
+
+        return nil
+    }
+}
+
 enum PebbleSharedStore {
     static let pendingInterruptDarwinName = "ai.pebble.pendingInterrupt"
     static let pendingInterruptNotification = Notification.Name("ai.pebble.pendingInterrupt")

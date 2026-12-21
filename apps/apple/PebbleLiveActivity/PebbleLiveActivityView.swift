@@ -1,24 +1,7 @@
 import ActivityKit
-import CoreText
 import SwiftUI
 import UIKit
 import WidgetKit
-
-private enum PebbleDotsFont {
-    static let brightName = "PebbleDotsBright"
-    static let midName = "PebbleDotsMid"
-    static let dimName = "PebbleDotsDim"
-
-    static let isReady: Bool = {
-        let names = [brightName, midName, dimName]
-        for name in names where UIFont(name: name, size: 10) == nil {
-            if let url = Bundle.main.url(forResource: name, withExtension: "ttf") {
-                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-            }
-        }
-        return names.allSatisfy { UIFont(name: $0, size: 10) != nil }
-    }()
-}
 
 private enum LiveActivityL10n {
     static func t(_ key: String) -> String {
@@ -252,6 +235,32 @@ private struct ActivityModel {
         }
     }
 
+    var runningToolKind: PebbleLiveActivityToolKind {
+        PebbleLiveActivityToolKind.resolve(
+            isDesktop: isDesktop,
+            isMultiBot: isMultiBot,
+            statusText: context.state.statusText,
+            activeSubBotCount: activeSubBotCount
+        )
+    }
+
+    var runningToolLabel: String {
+        if isMultiBot {
+            return LiveActivityL10n.t("la.phase.running")
+        }
+        return LiveActivityL10n.t(runningToolKind.l10nKey)
+    }
+
+    var lockScreenSubBotHeaderMeta: String? {
+        guard !isDesktop, phase == "running", activeSubBotCount > 0 else { return nil }
+        if runningToolKind == .subBots && !isMultiBot {
+            return nil
+        }
+        return activeSubBotCount == 1
+            ? LiveActivityL10n.t("la.subbot.shortOne")
+            : LiveActivityL10n.format("la.subbot.shortMany", activeSubBotCount)
+    }
+
     func phaseTextColor(tokens: PebbleSurfaceTokens) -> Color {
         switch phase {
         case "takeover", "approval": return tokens.busyInk
@@ -361,54 +370,6 @@ private struct ActivityModel {
     }
 }
 
-private struct PebbleRunningDots: View {
-    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let color: Color
-    let startedDate: Date
-    let compact: Bool
-
-    private var fontSize: CGFloat { compact ? 10.0 : 11.8 }
-    private var cellWidth: CGFloat { compact ? 25.0 : 29.5 }
-    private var cellHeight: CGFloat { compact ? 10.0 : 11.8 }
-
-    var body: some View {
-        if !isLuminanceReduced && !reduceMotion && PebbleDotsFont.isReady {
-            ZStack {
-                dotTimerLayer(fontName: "PebbleDotsBright", opacity: 1.00)
-                dotTimerLayer(fontName: "PebbleDotsMid", opacity: 0.58)
-                dotTimerLayer(fontName: "PebbleDotsDim", opacity: 0.28)
-            }
-            .environment(\.layoutDirection, .leftToRight)
-            .frame(width: cellWidth, height: cellHeight, alignment: .trailing)
-            .clipped()
-            .accessibilityHidden(true)
-        } else {
-            staticFallbackDots
-        }
-    }
-
-    private func dotTimerLayer(fontName: String, opacity: Double) -> some View {
-        Text(startedDate, style: .timer)
-            .font(.custom(fontName, fixedSize: fontSize))
-            .foregroundStyle(color.opacity(opacity))
-            .multilineTextAlignment(.trailing)
-            .lineLimit(1)
-            .frame(width: cellWidth * 12, height: cellHeight, alignment: .trailing)
-    }
-
-    private var staticFallbackDots: some View {
-        let dotSize: CGFloat = compact ? 5.5 : 6.5
-        let gap: CGFloat = compact ? 3.5 : 4.0
-        return HStack(spacing: gap) {
-            Circle().fill(color).frame(width: dotSize, height: dotSize)
-            Circle().fill(color.opacity(0.28)).frame(width: dotSize, height: dotSize)
-            Circle().fill(color.opacity(0.58)).frame(width: dotSize, height: dotSize)
-        }
-        .accessibilityHidden(true)
-    }
-}
-
 private struct PebbleCompactLeadingView: View {
     let model: ActivityModel
     let tokens: PebbleSurfaceTokens
@@ -514,45 +475,67 @@ private struct PebbleExpandedLeadingAvatar: View {
 }
 
 private struct PebbleCompactTrailingIndicator: View {
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     let model: ActivityModel
     let tokens: PebbleSurfaceTokens
 
     var body: some View {
         switch model.phase {
         case "approval":
-            Image(systemName: "checkmark.shield.fill").font(.caption.weight(.semibold)).foregroundStyle(tokens.busy)
+            Image(systemName: "checkmark.shield.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tokens.busy)
         case "takeover":
-            Image(systemName: "display").font(.caption.weight(.semibold)).foregroundStyle(tokens.busy)
+            Image(systemName: "display")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tokens.busy)
         case "completed":
-            Image(systemName: "checkmark.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(tokens.sageInk)
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tokens.sageInk)
         case "error":
-            Image(systemName: "exclamationmark.triangle.fill").font(.caption.weight(.semibold)).foregroundStyle(tokens.danger)
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tokens.danger)
         default:
-            PebbleRunningDots(color: model.botAccent, startedDate: model.startedDate, compact: true)
+            Image(systemName: model.runningToolKind.sfSymbolName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(model.botAccent.opacity(isLuminanceReduced ? 0.68 : 0.88))
         }
     }
 }
 
 private struct PebbleActivityStatusBadge: View {
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     let model: ActivityModel
     let tokens: PebbleSurfaceTokens
 
     var body: some View {
         if model.phase == "running" {
-            PebbleRunningDots(color: model.botAccent, startedDate: model.startedDate, compact: false)
+            HStack(spacing: 5) {
+                Image(systemName: model.runningToolKind.sfSymbolName)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(model.botAccent.opacity(isLuminanceReduced ? 0.72 : 0.92))
+                Text(model.runningToolLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(tokens.text2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .fixedSize(horizontal: true, vertical: false)
         } else {
             HStack(spacing: 5) {
                 switch model.phase {
                 case "approval":
-                    Image(systemName: "checkmark.shield.fill").font(.caption).foregroundStyle(tokens.busyInk)
+                    Image(systemName: "checkmark.shield.fill").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(tokens.busyInk)
                 case "takeover":
-                    Image(systemName: "display").font(.caption).foregroundStyle(tokens.busyInk)
+                    Image(systemName: "display").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(tokens.busyInk)
                 case "completed":
-                    Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(tokens.sageInk)
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(tokens.sageInk)
                 case "error":
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(tokens.danger)
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(tokens.danger)
                 default:
-                    Circle().fill(model.botAccent).frame(width: 6, height: 6)
+                    Image(systemName: model.runningToolKind.sfSymbolName).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(model.botAccent)
                 }
                 Text(model.phaseLabel)
                     .font(.caption.weight(.medium))
@@ -560,6 +543,7 @@ private struct PebbleActivityStatusBadge: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 }
@@ -835,7 +819,7 @@ private struct PebbleLockScreenView: View {
                         .foregroundStyle(tokens.text)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    if let meta = model.subBotHeaderMeta, model.phase == "running" {
+                    if let meta = model.lockScreenSubBotHeaderMeta {
                         Text(meta)
                             .font(.caption)
                             .foregroundStyle(tokens.mute)
@@ -883,7 +867,7 @@ private struct PebbleLockScreenView: View {
                                 .foregroundStyle(tokens.text)
                                 .lineLimit(1)
                             Spacer(minLength: 6)
-                            if let meta = model.subBotHeaderMeta, model.phase == "running" {
+                            if let meta = model.lockScreenSubBotHeaderMeta {
                                 Text(meta)
                                     .font(.caption)
                                     .foregroundStyle(tokens.mute)
