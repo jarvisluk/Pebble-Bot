@@ -58,11 +58,21 @@ func (h *Hub) ElectionVetoReason() string {
 	return ""
 }
 
+func (h *Hub) getClusterManifestMeta() string {
+	if h == nil || h.store == nil {
+		return ""
+	}
+	if raw := strings.TrimSpace(h.store.GetMeta(cluster.ManifestMetaKey)); raw != "" {
+		return raw
+	}
+	return strings.TrimSpace(h.store.GetMeta(cluster.LegacyManifestMetaKey))
+}
+
 func (h *Hub) ClusterManifestInfo() (fingerprint string, epoch int64) {
 	if h == nil || h.store == nil {
 		return "", 0
 	}
-	raw := strings.TrimSpace(h.store.GetMeta(hubClusterManifestMetaKey))
+	raw := h.getClusterManifestMeta()
 	if raw == "" {
 		return "", 0
 	}

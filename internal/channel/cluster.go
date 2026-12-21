@@ -1724,7 +1724,7 @@ func (s *HTTPServer) handleSyncConflictResolve(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conflict": resolved})
 }
 
-const clusterManifestMetaKey = "cluster_manifest_v1"
+const clusterManifestMetaKey = cluster.ManifestMetaKey
 
 func sanitizePeerPublicURL(raw string) string {
 	clean, _ := tunnel.ExtractTokenFromLink(raw)

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -696,6 +697,113 @@ func DiscoverRunningCDP(ctx context.Context) (string, error) {
 	return "", errors.New("no running Chromium CDP endpoint found (start Chrome with --remote-debugging-port=9222, or omit --auto-connect to launch a managed --headed browser and use request_secret/request_takeover if login is needed)")
 }
 
+const (
+	defaultCDPReadyTimeout = 30 * time.Second
+	browserStderrTailBytes = 8 * 1024
+)
+
+var cdpReadyTimeout = defaultCDPReadyTimeout
+
+type boundedStderrBuffer struct {
+	mu    sync.Mutex
+	buf   []byte
+	limit int
+}
+
+func (b *boundedStderrBuffer) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= b.limit {
+		b.buf = append(b.buf[:0], p[len(p)-b.limit:]...)
+		return len(p), nil
+	}
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > b.limit {
+		drop := len(b.buf) - b.limit
+		copy(b.buf, b.buf[drop:])
+		b.buf = b.buf[:b.limit]
+	}
+	return len(p), nil
+}
+
+func (b *boundedStderrBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(string(b.buf))
+}
+
+func formatBrowserLaunchError(base, stderrTail string) string {
+	if stderrTail == "" {
+		return base
+	}
+	return fmt.Sprintf("%s (stderr: %s)", base, stderrTail)
+}
+
+func startProcessAndWaitCDP(ctx context.Context, exe string, args []string, httpBase string, readyTimeout time.Duration, fetchVersion func(context.Context, string) (*VersionInfo, error)) (int, *VersionInfo, error) {
+	cmd := exec.Command(exe, args...)
+	setDetachedProcAttr(cmd)
+	var stderrBuf boundedStderrBuffer
+	stderrBuf.limit = browserStderrTailBytes
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, &stderrBuf
+	cmd.WaitDelay = 500 * time.Millisecond
+	if err := cmd.Start(); err != nil {
+		return 0, nil, fmt.Errorf("launch browser %s: %w", filepath.Base(exe), err)
+	}
+	pid := cmd.Process.Pid
+	exitCh := make(chan error, 1)
+	go func() {
+		exitCh <- cmd.Wait()
+	}()
+	if readyTimeout <= 0 {
+		readyTimeout = defaultCDPReadyTimeout
+	}
+	deadline := time.Now().Add(readyTimeout)
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		if ctx.Err() != nil {
+			terminateProcess(pid)
+			return 0, nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser launch canceled before CDP endpoint became ready: %v", ctx.Err()), stderrBuf.String()))
+		}
+		if v, err := fetchVersion(ctx, httpBase); err == nil && v != nil && v.WebSocketDebuggerURL != "" {
+			return pid, v, nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			terminateProcess(pid)
+			return 0, nil, errors.New(formatBrowserLaunchError("browser launched but CDP endpoint did not become ready in time", stderrBuf.String()))
+		}
+		waitDur := 100 * time.Millisecond
+		if remaining < waitDur {
+			waitDur = remaining
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(waitDur)
+		select {
+		case waitErr := <-exitCh:
+			if waitErr == nil {
+				return 0, nil, errors.New(formatBrowserLaunchError("browser exited with status 0 before CDP endpoint became ready", stderrBuf.String()))
+			}
+			return 0, nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser exited before CDP endpoint became ready: %v", waitErr), stderrBuf.String()))
+		case <-ctx.Done():
+			terminateProcess(pid)
+			return 0, nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser launch canceled before CDP endpoint became ready: %v", ctx.Err()), stderrBuf.String()))
+		case <-timer.C:
+		}
+	}
+}
+
 func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, error) {
 	exe, err := FindBrowserExecutableForMode(opts.Headed)
 	if err != nil {
@@ -724,29 +832,10 @@ func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, err
 		}
 	}()
 	args := buildBrowserLaunchArgs(exe, port, profileDir, opts.Headed, runtime.GOOS, os.Geteuid() == 0)
-	cmd := exec.Command(exe, args...)
-	setDetachedProcAttr(cmd)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("launch browser %s: %w", filepath.Base(exe), err)
-	}
-	pid := cmd.Process.Pid
-	_ = cmd.Process.Release()
-	httpBase, deadline := loopbackHTTPBase(port), time.Now().Add(10*time.Second)
-	var ver *VersionInfo
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			break
-		}
-		if v, err := FetchCDPVersion(ctx, httpBase); err == nil && v != nil && v.WebSocketDebuggerURL != "" {
-			ver = v
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if ver == nil {
-		terminateProcess(pid)
-		return nil, errors.New("browser launched but CDP endpoint did not become ready in time")
+	httpBase := loopbackHTTPBase(port)
+	pid, ver, err := startProcessAndWaitCDP(ctx, exe, args, httpBase, cdpReadyTimeout, FetchCDPVersion)
+	if err != nil {
+		return nil, err
 	}
 	cleanupProfile = false
 	return &SessionState{Session: opts.Session, PID: pid, Owned: true, HTTPBase: httpBase, WSURL: ver.WebSocketDebuggerURL, DebugPort: port, UserDataDir: profileDir, TempProfile: tempProfile, Headed: opts.Headed, UpdatedAt: time.Now().UnixMilli()}, nil

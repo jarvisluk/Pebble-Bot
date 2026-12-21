@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	hubClusterManifestMetaKey = "cluster_manifest"
+	hubClusterManifestMetaKey = cluster.ManifestMetaKey
 	// GenesisMeshIDMetaKey persists the immutable genesis meshId for this node's
 	// current mesh membership so all peers in a cluster report the same meshId
 	// across topology changes while legacy nodes preserve their existing ID.
@@ -527,7 +527,7 @@ func (h *Hub) rebuildMeshTrustSnapshot() *meshTrustSnapshot {
 	h.lanesMu.RUnlock()
 
 	if h.store != nil {
-		if raw := strings.TrimSpace(h.store.GetMeta(hubClusterManifestMetaKey)); raw != "" {
+		if raw := h.getClusterManifestMeta(); raw != "" {
 			var cm cluster.ClusterManifest
 			if json.Unmarshal([]byte(raw), &cm) == nil {
 				revokedHostIDs := make(map[string]struct{}, len(cm.RevokedHostIDs))
@@ -1203,7 +1203,7 @@ func (h *Hub) LeaveMeshNetwork() (MeshLeaveResult, error) {
 		}()
 	}
 	if h.store != nil {
-		removedPush, didClearMeta, _ := h.store.ClearMeshNetworkState(hubClusterManifestMetaKey, "cluster_manifest_v1")
+		removedPush, didClearMeta, _ := h.store.ClearMeshNetworkState(cluster.ManifestMetaKey, cluster.LegacyManifestMetaKey)
 		res.RemovedMobileClients = removedPush
 		clearedMeta = didClearMeta
 	}

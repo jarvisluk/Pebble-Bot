@@ -20,7 +20,14 @@ import (
 
 type RoleState string
 
-const RoleStandalone, RoleActive, RoleStandby, RoleOfflineLocal, RoleRejoining, RoleHandingBack RoleState = "standalone", "active", "standby", "offline_local", "rejoining", "handing_back"
+const (
+	RoleStandalone, RoleActive, RoleStandby, RoleOfflineLocal, RoleRejoining, RoleHandingBack RoleState = "standalone", "active", "standby", "offline_local", "rejoining", "handing_back"
+
+	// ManifestMetaKey is the canonical store metadata key for the persisted cluster manifest.
+	ManifestMetaKey = "cluster_manifest_v1"
+	// LegacyManifestMetaKey is retained for backwards-compatible fallback reads and cleanup.
+	LegacyManifestMetaKey = "cluster_manifest"
+)
 
 type HostIdentity struct {
 	HostID     string             `json:"hostId"`

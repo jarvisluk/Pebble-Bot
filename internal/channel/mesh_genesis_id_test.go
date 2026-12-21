@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 
@@ -155,5 +156,40 @@ func TestLegacyClusterLazilyPersistsExistingMeshIDAndProfileBackup(t *testing.T)
 	}
 	if string(raw) != `{"legacy":true}` {
 		t.Fatalf("unexpected legacy pre-pull.json content: %q", string(raw))
+	}
+}
+
+func TestClusterFingerprintAfterManifestSync(t *testing.T) {
+	srv, h := newMeshOnboardingTestServer(t, "tok-fp-sync")
+
+	// Freshly synced manifest is persisted under canonical key cluster_manifest_v1.
+	manifest, err := srv.syncClusterManifest("", nil, "")
+	if err != nil {
+		t.Fatalf("syncClusterManifest failed: %v", err)
+	}
+	wantFP := manifest.ClusterFingerprint()
+	if wantFP == "" {
+		t.Fatal("expected non-empty manifest.ClusterFingerprint()")
+	}
+	if raw := strings.TrimSpace(h.Store().GetMeta(cluster.ManifestMetaKey)); raw == "" {
+		t.Fatalf("expected manifest persisted under %q", cluster.ManifestMetaKey)
+	}
+	if raw := strings.TrimSpace(h.Store().GetMeta(cluster.LegacyManifestMetaKey)); raw != "" {
+		t.Fatalf("did not expect fresh sync to write legacy key %q", cluster.LegacyManifestMetaKey)
+	}
+	if got := srv.clusterFingerprint(); got != wantFP {
+		t.Fatalf("srv.clusterFingerprint() after sync = %q, want %q", got, wantFP)
+	}
+
+	// Fallback read of legacy cluster_manifest remains supported when v1 is absent.
+	savedV1 := h.Store().GetMeta(cluster.ManifestMetaKey)
+	if err := h.Store().SetMeta(cluster.ManifestMetaKey, ""); err != nil {
+		t.Fatalf("clear v1 manifest: %v", err)
+	}
+	if err := h.Store().SetMeta(cluster.LegacyManifestMetaKey, savedV1); err != nil {
+		t.Fatalf("write legacy manifest: %v", err)
+	}
+	if got := srv.clusterFingerprint(); got != wantFP {
+		t.Fatalf("srv.clusterFingerprint() from legacy key = %q, want %q", got, wantFP)
 	}
 }

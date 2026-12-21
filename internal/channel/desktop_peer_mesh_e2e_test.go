@@ -197,7 +197,9 @@ func TestPeerDesktopV2VideoOverQUICStream4KThroughputAndDatagramFallback(t *test
 				Backend string `json:"backend"`
 			}
 			if json.Unmarshal(data, &env) == nil && env.Type == "video_ready" {
-				readyPreset, readyBackend = env.Preset, env.Backend
+				if readyPreset == "" {
+					readyPreset, readyBackend = env.Preset, env.Backend
+				}
 			}
 			continue
 		}
