@@ -201,14 +201,17 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	l.syncThoughtLocked()
 	l.syncTextLocked()
 	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimOrder: l.InterimOrder, InterimKind: l.InterimKind, InterimText: l.InterimText, ContextTokens: l.ContextTokens, ContextWindowTokens: l.ContextWindowTokens, nextSeq: l.nextSeq, nextOrder: l.nextOrder, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
-	if l.Steps != nil {
-		cp.Steps = append([]LiveTurnStep(nil), l.Steps...)
+	if len(l.Steps) > 0 {
+		cp.Steps = make([]LiveTurnStep, len(l.Steps))
+		copy(cp.Steps, l.Steps)
 	}
-	if l.Tools != nil {
-		cp.Tools = append([]string(nil), l.Tools...)
+	if len(l.Tools) > 0 {
+		cp.Tools = make([]string, len(l.Tools))
+		copy(cp.Tools, l.Tools)
 	}
-	if l.Segments != nil {
-		cp.Segments = append([]LiveTurnSegment(nil), l.Segments...)
+	if len(l.Segments) > 0 {
+		cp.Segments = make([]LiveTurnSegment, len(l.Segments))
+		copy(cp.Segments, l.Segments)
 	}
 	if l.Plan != nil {
 		p := *l.Plan
@@ -628,23 +631,35 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		curText := lt.textBuf.String()
 		zzSet(curText != "" && !strings.HasSuffix(curText, "\n") && !strings.HasPrefix(chunk, "\n"), &chunk, "\n"+chunk)
 	}
+	if lt.activeProseFullBuf.Cap() == 0 {
+		lt.activeProseFullBuf.Grow(max(512, len(chunk)))
+	}
 	lt.activeProseFullBuf.WriteString(chunk)
 	visibleChunk := lt.filterNextStepLiveChunkLocked(chunk)
 	if visibleChunk != "" {
 		if rem := liveTextMaxBytes - lt.textBuf.Len(); rem > 0 {
-			if len(visibleChunk) > rem {
-				lt.textBuf.WriteString(truncateUTF8(visibleChunk, rem))
-			} else {
-				lt.textBuf.WriteString(visibleChunk)
+			toWrite := visibleChunk
+			if len(toWrite) > rem {
+				toWrite = truncateUTF8(toWrite, rem)
 			}
+			if lt.textBuf.Cap() == 0 {
+				lt.textBuf.Grow(max(512, len(toWrite)))
+			}
+			lt.textBuf.WriteString(toWrite)
 		}
 		if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
-			if len(visibleChunk) > rem {
-				lt.activeProseBuf.WriteString(truncateUTF8(visibleChunk, rem))
-			} else {
-				lt.activeProseBuf.WriteString(visibleChunk)
+			toWrite := visibleChunk
+			if len(toWrite) > rem {
+				toWrite = truncateUTF8(toWrite, rem)
 			}
+			if lt.activeProseBuf.Cap() == 0 {
+				lt.activeProseBuf.Grow(max(512, len(toWrite)))
+			}
+			lt.activeProseBuf.WriteString(toWrite)
 			lt.proseDirty = true
+		}
+		if cap(lane.liveChunk) == 0 {
+			lane.liveChunk = make([]byte, 0, max(liveChunkFlushBytes, len(visibleChunk)))
 		}
 		lane.liveChunk, lane.liveChunkDirty = append(lane.liveChunk, visibleChunk...), true
 		now := time.Now()
@@ -711,11 +726,14 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.InterimKind = "thought"
 	}
 	if rem := liveInterimMaxBytes - lt.activeThoughtBuf.Len(); rem > 0 {
-		if len(chunk) > rem {
-			lt.activeThoughtBuf.WriteString(truncateUTF8(chunk, rem))
-		} else {
-			lt.activeThoughtBuf.WriteString(chunk)
+		toWrite := chunk
+		if len(toWrite) > rem {
+			toWrite = truncateUTF8(toWrite, rem)
 		}
+		if lt.activeThoughtBuf.Cap() == 0 {
+			lt.activeThoughtBuf.Grow(max(256, len(toWrite)))
+		}
+		lt.activeThoughtBuf.WriteString(toWrite)
 		lt.thoughtDirty, lane.liveChunkDirty = true, true
 		now := time.Now()
 		if lane.liveTimer == nil && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay) {
