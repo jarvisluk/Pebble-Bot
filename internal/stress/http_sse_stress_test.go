@@ -23,6 +23,9 @@ import (
 )
 
 func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping stress test in -short mode")
+	}
 	heavy := isHeavy()
 	const apiToken, botCount = "stress-sse-secret-token", 8
 	fastSubs, slowSubs, churnSubs, totalEvents, restWorkers, restIters := 20, 10, 10, 1200, 8, 12
@@ -337,6 +340,9 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 	tbErrIf(t, goroutineDelta > 10, "goroutine leak suspected after shutdown: base=%d final=%d delta=%+d", baseGoroutines, finalGoroutines, goroutineDelta)
 }
 func TestHTTPShutdownWithStalledSSEBuffer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping stress test in -short mode")
+	}
 	const apiToken = "stress-stalled-sse-token"
 	baseGoroutines, tmp := goroutineBaseline(), t.TempDir()
 	sharedDir := filepath.Join(tmp, "workspaces", "_shared")

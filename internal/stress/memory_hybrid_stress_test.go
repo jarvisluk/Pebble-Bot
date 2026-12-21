@@ -143,6 +143,9 @@ func seedMemoryCorpus(t testing.TB, wsDir string, totalDocs, conflictDecoys int,
 	}
 }
 func TestMemoryHybridSearchAndSlowEmbeddingStress(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping stress test in -short mode")
+	}
 	heavy, totalDocs, conflictDecoys, readerWorkers, writerWorkers, runDur, batchDelay := isHeavy(), 140, 16, 10, 3, 2*time.Second, 30*time.Millisecond
 	if heavy {
 		totalDocs, conflictDecoys, readerWorkers, writerWorkers, runDur, batchDelay = 400, 40, 20, 4, 5*time.Second, 50*time.Millisecond

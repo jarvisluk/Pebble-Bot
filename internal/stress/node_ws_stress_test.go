@@ -120,6 +120,9 @@ func (m *mockWSNode) Close() {
 	<-m.done
 }
 func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping stress test in -short mode")
+	}
 	heavy := isHeavy()
 	const adminToken, plainDevTok, hashDevTok, revokedTok = "stress-node-admin-token", "stress-dev-plain-token", "stress-dev-hash-token", "stress-dev-revoked-token"
 	nodeCount, rpcWorkers, rpcIters, churnIters, fuzzBursts := 4, 12, 50, 8, 25

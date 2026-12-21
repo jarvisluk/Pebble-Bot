@@ -19,6 +19,9 @@ import (
 )
 
 func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping stress test in -short mode")
+	}
 	heavy, botCount, turnWorkers, tokenWorkers, taskWorkers, cycleWorkers, steadyDur, chaosTail := isHeavy(), 8, 8, 8, 6, 4, 1500*time.Millisecond, 250*time.Millisecond
 	if heavy {
 		botCount, turnWorkers, tokenWorkers, taskWorkers, cycleWorkers, steadyDur, chaosTail = 18, 18, 16, 12, 8, 3500*time.Millisecond, 400*time.Millisecond

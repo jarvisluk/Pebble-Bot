@@ -13,6 +13,9 @@ import (
 )
 
 func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping stress test in -short mode")
+	}
 	heavy, workers, opsPerWorker, botCount := isHeavy(), 24, 40, 8
 	tbIf(heavy, func() { workers, opsPerWorker = 48, 180 })
 	baseGoroutines, memBefore, dbPath := goroutineBaseline(), readMemSnap(), filepath.Join(t.TempDir(), "hub.db")

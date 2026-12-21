@@ -35,6 +35,7 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       guards: ${{ steps.filter.outputs.guards }}
       android: ${{ steps.filter.outputs.android }}
+      apple: ${{ steps.filter.outputs.apple }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v3
@@ -100,6 +101,10 @@ jobs:
               - 'apps/android/**'
               - 'i18n/**'
               - '.github/workflows/ci.yml'
+            apple:
+              - 'apps/apple/**'
+              - 'i18n/**'
+              - '.github/workflows/ci.yml'
 
   verify-android:
     needs: changes
@@ -143,6 +148,45 @@ jobs:
             export ANDROID_SDK_ROOT="$SDK_ROOT"
           fi
           cd apps/android && ./gradlew testDebugUnitTest
+
+  verify-apple:
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: bot-hub
+    steps:
+      - name: Checkout Pebble-Bot
+        uses: actions/checkout@v7
+        with:
+          path: bot-hub
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Build macOS and iOS schemes (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac \
+            -destination "platform=macOS" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES build -quiet
+          xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble \
+            -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES build -quiet
+
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
   verify-web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
@@ -452,8 +496,9 @@ jobs:
           )
           go test -race -timeout=8m -parallel=6 -count=1 -tags="$GO_TAGS" "${RACE_PKGS[@]}"
           # Test remaining non-race packages once without re-running already-tested packages
+          # Exclude ./internal/stress (runs on schedule/dispatch in .github/workflows/stress.yml)
           ALL_PKGS=$(go list -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/libbothub)
-          COVERED_PKGS=$(go list -tags="$GO_TAGS" ./internal/channel/... ./internal/hub/... ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck "${RACE_PKGS[@]}")
+          COVERED_PKGS=$(go list -tags="$GO_TAGS" ./internal/channel/... ./internal/hub/... ./internal/stress/... ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck "${RACE_PKGS[@]}")
           REMAINING_PKGS=$(comm -23 <(printf '%s\n' "$ALL_PKGS" | sort -u) <(printf '%s\n' "$COVERED_PKGS" | sort -u))
           if [ -n "$REMAINING_PKGS" ]; then
             echo "$REMAINING_PKGS" | xargs go test -timeout=8m -count=1 -tags="$GO_TAGS"

@@ -1,0 +1,64 @@
+name: Stress & Chaos Tests
+
+on:
+  schedule:
+    # Daily nightly run (03:17 UTC) so heavy chaos/stress suites do not block regular merges.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: stress-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GOPRIVATE: github.com/jarvisluk/*
+  GONOSUMDB: github.com/jarvisluk/*
+  PEBBLE_STRICT_GOMOD: "1"
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+
+jobs:
+  verify-stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: bot-hub
+    steps:
+      - name: Checkout Pebble-Bot
+        uses: actions/checkout@v7
+        with:
+          path: bot-hub
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: bot-hub/go.mod
+          cache: true
+          cache-dependency-path: bot-hub/go.sum
+
+      - name: Run internal/stress chaos suite with race detector
+        run: |
+          set -euo pipefail
+          GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
+          go test -race -count=1 -timeout=12m -tags="$GO_TAGS" ./internal/stress/...
+
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"

@@ -3,16 +3,21 @@
 # Mirrors key CI checks locally before code hits GitHub / Xcode builds.
 #
 # Environment knobs:
-#   SKIP_PRE_PUSH=1     Bypass all checks in emergencies.
-#   PRE_PUSH_FULL=1     Run full Go test suite (./..., no -short) and force cross-compile.
-#   PRE_PUSH_NO_CACHE=1 Force uncached Go tests (-count=1).
-#   PRE_PUSH_VERBOSE=1  Print logs of passing jobs as well as failing jobs.
-#   PEBBLE_GO_JOBS=N    Override Go parallelism (default: CPU count clamped to [2, 12]).
+#   SKIP_PRE_PUSH=1       Bypass all checks in emergencies.
+#   PEBBLE_FULL_PREPUSH=1 Run full local suite (alias: PRE_PUSH_FULL=1): full -race ./..., cross-compile, xcodebuild, Android tests, Web browser audit.
+#   PRE_PUSH_NO_CACHE=1   Force uncached Go tests (-count=1).
+#   PRE_PUSH_VERBOSE=1    Print logs of passing jobs as well as failing jobs.
+#   PEBBLE_GO_JOBS=N      Override Go parallelism (default: CPU count clamped to [2, 12]).
 set -euo pipefail
 
 if [[ "${SKIP_PRE_PUSH:-0}" == "1" ]]; then
   echo "[pre-push] SKIP_PRE_PUSH=1 set; skipping local verification."
   exit 0
+fi
+
+FULL_PREPUSH=0
+if [[ "${PEBBLE_FULL_PREPUSH:-0}" == "1" || "${PRE_PUSH_FULL:-0}" == "1" ]]; then
+  FULL_PREPUSH=1
 fi
 
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -301,7 +306,7 @@ wait_all_jobs() {
   return "$overall_rc"
 }
 
-echo "[pre-push] Pebble-Bot: verifying changed paths (jobs=$GO_JOBS_DISPLAY, full=${PRE_PUSH_FULL:-0}, no_cache=${PRE_PUSH_NO_CACHE:-0})..."
+echo "[pre-push] Pebble-Bot: verifying changed paths (jobs=$GO_JOBS_DISPLAY, full=$FULL_PREPUSH, no_cache=${PRE_PUSH_NO_CACHE:-0})..."
 
 # Collect Go static check packages into a single combined `go test` invocation.
 static_check_pkgs=()
@@ -354,41 +359,46 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
     vet_tag_args=(-tags="$linux_vet_tags")
   fi
 
-  # Decide affected Go packages (diff-aware + reverse dependents unless PRE_PUSH_FULL=1 or root module files changed).
-  go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-420s}"
-  if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$)'; then
+  # Decide affected Go packages (fast diff-aware -short by default; full -race ./... + cross-compile with PEBBLE_FULL_PREPUSH=1).
+  go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-120s}"
+  if [[ "$FULL_PREPUSH" == "1" ]]; then
+    go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-420s}"
     start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
     go_test_ran_all=1
-    if [[ "${PRE_PUSH_FULL:-0}" == "1" ]]; then
-      start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ./...
-    else
-      start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ./...
+    start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ./...
+  elif has_match '(^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$)'; then
+    start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
+    fast_pkgs=()
+    while IFS= read -r pkg_line; do
+      [[ -n "$pkg_line" ]] && fast_pkgs+=("$pkg_line")
+    done < <(go list ${go_tag_args[@]+"${go_tag_args[@]}"} ./... | grep -Ev '/internal/stress(/|$)' || true)
+    if [[ "${#fast_pkgs[@]}" -gt 0 ]]; then
+      go_test_ran_all=1
+      start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} "${fast_pkgs[@]}"
     fi
   else
-    go_dirs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -r -n1 dirname 2>/dev/null | sort -u || true)"
+    go_dirs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -r -n1 dirname 2>/dev/null | grep -Ev '^internal/stress(/|$)' | sort -u || true)"
     if [[ -n "$go_dirs" ]]; then
-      affected_pkgs="$(compute_affected_go_pkgs "$go_dirs")"
-      if [[ -n "$affected_pkgs" ]]; then
-        go_test_covered_pkgs="$affected_pkgs"
-        go_pkgs_arr=()
-        while IFS= read -r pkg_line; do
-          [[ -n "$pkg_line" ]] && go_pkgs_arr+=("$pkg_line")
-        done <<< "$affected_pkgs"
-        start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ${go_pkgs_arr[@]+"${go_pkgs_arr[@]}"}
-        start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ${go_pkgs_arr[@]+"${go_pkgs_arr[@]}"}
+      go_pkgs_arr=()
+      while IFS= read -r dir_line; do
+        [[ -z "$dir_line" ]] && continue
+        if [[ "$dir_line" == "." ]]; then
+          go_pkgs_arr+=(".")
+        else
+          go_pkgs_arr+=("./$dir_line")
+        fi
+      done <<< "$go_dirs"
+      if [[ "${#go_pkgs_arr[@]}" -gt 0 ]]; then
+        go_test_covered_pkgs="$(printf '%s\n' "${go_pkgs_arr[@]}")"
+        start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${go_pkgs_arr[@]}"
+        start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} "${go_pkgs_arr[@]}"
       fi
     fi
   fi
 
-  # Skip heavy cross-compiles when only *_test.go files changed.
-  needs_cross_build=0
-  if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/archcheck/)'; then
-    needs_cross_build=1
-  elif printf '%s\n' "$changed_files" | grep -E '\.go$' | grep -vqE '_test\.go$'; then
-    needs_cross_build=1
-  fi
-
-  if [[ "$needs_cross_build" == "1" ]]; then
+  # Cross-platform compilation is covered by GitHub Actions (verify-cross / verify-windows).
+  # Run locally only when PEBBLE_FULL_PREPUSH=1.
+  if [[ "$FULL_PREPUSH" == "1" ]]; then
     CROSS_TMP_DIR="$(mktemp -d)"
     linux_desktop_tags="purego"
     if [[ -n "$GO_TAGS" ]]; then
@@ -396,13 +406,11 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
     fi
     start_job "cross-win-pebble" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-windows-amd64.exe" ./cmd/pebble
     start_job "cross-win-desktop" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
-    if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '_windows\.go$'; then
-      start_job "cross-win-vet" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ${go_tag_args[@]+"${go_tag_args[@]}"} ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
-    fi
+    start_job "cross-win-vet" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ${go_tag_args[@]+"${go_tag_args[@]}"} ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
     start_job "cross-linux-arm64-pebble" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-linux-arm64" ./cmd/pebble
     start_job "cross-linux-arm64-desktop" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath -tags="$linux_desktop_tags" -o "$CROSS_TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
   else
-    echo "[pre-push] -> skipping cross-compile (only *_test.go changed)"
+    echo "[pre-push] -> skipping cross-compile (covered by CI verify-cross/verify-windows; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   fi
 fi
 
@@ -419,7 +427,9 @@ if has_match '^rust/'; then
 fi
 
 if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|txt)$|/\.gitignore$'; then
-  if [[ "$(uname -s)" != "Darwin" ]]; then
+  if [[ "$FULL_PREPUSH" != "1" ]]; then
+    echo "[pre-push] -> skipping Xcode build (covered by CI verify-apple; set PEBBLE_FULL_PREPUSH=1 to run locally)"
+  elif [[ "$(uname -s)" != "Darwin" ]]; then
     echo "[pre-push] -> skipping Xcode build (non-Darwin host: $(uname -s))"
   elif ! command -v xcodebuild >/dev/null 2>&1; then
     echo "[pre-push] -> skipping Xcode build (xcodebuild not installed)"
@@ -474,7 +484,13 @@ if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|tx
 fi
 
 if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.mjs$)'; then
-  need_web_build=0
+  if [[ "$FULL_PREPUSH" != "1" ]]; then
+    if has_match '^web/' && [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
+      start_job "web-unit-tests" npm --prefix web test
+    fi
+    echo "[pre-push] -> skipping full Web build, browser layout/FPS audit & PEBBLE_REQUIRE_WEB_DIST -race tests (covered by CI verify-web; set PEBBLE_FULL_PREPUSH=1 to run locally)"
+  else
+    need_web_build=0
   if has_match '^(web/|scripts/web-layout-audit\.mjs$)'; then
     need_web_build=1
   fi
@@ -528,13 +544,18 @@ if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.m
     else
       echo "[pre-push] -> skipping PEBBLE_REQUIRE_WEB_DIST test (internal/web/dist/index.html not built)"
     fi
-  else
-    echo "[pre-push] -> skipping duplicate web-dist-go-tests (already covered by go-test)"
+    else
+      echo "[pre-push] -> skipping duplicate web-dist-go-tests (already covered by go-test)"
+    fi
   fi
 fi
 
 if has_match '^apps/android/' && [[ -x apps/android/gradlew ]]; then
-  start_job "android-unit-tests" bash -c 'cd apps/android && ./gradlew testDebugUnitTest --quiet'
+  if [[ "$FULL_PREPUSH" == "1" ]]; then
+    start_job "android-unit-tests" bash -c 'cd apps/android && ./gradlew testDebugUnitTest --quiet'
+  else
+    echo "[pre-push] -> skipping Android unit tests (covered by CI verify-android; set PEBBLE_FULL_PREPUSH=1 to run locally)"
+  fi
 fi
 
 if [[ -x scripts/check-generated-sync.sh ]] && has_match '^(apps/apple/|apps/android/|web/|site/|internal/desktop/|internal/vault/|internal/diaglog/|scripts/version\.py$|scripts/sync_i18n\.py$|scripts/release/|scripts/check-generated-sync\.sh$|testdata/pebble/)'; then
