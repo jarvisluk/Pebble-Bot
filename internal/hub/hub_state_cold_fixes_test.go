@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"path/filepath"
 	"strings"
@@ -715,4 +716,133 @@ func TestFix8_PreExpiryWarmAndAutoRotateFallbackToBinding(t *testing.T) {
 		tbMust(t, err)
 		tbFailIf(t, !compactRan, "expected pre_expiry_warm /compact to run using binding.RuntimeSessionID fallback, got res=%+v", res)
 	})
+}
+
+// TestCrossHostHandoffRetryPreservesColdReason verifies Bug 3a:
+// when a cross-host handoff clears runtime with ColdReasonCrossHostSuperseded and fails
+// before establishing a new runtime session, the retry turn preserves ColdReasonCrossHostSuperseded
+// instead of mislabeling it as missing_runtime_session.
+func TestCrossHostHandoffRetryPreservesColdReason(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				err: errors.New("runner daemon EOF"),
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-6",
+				text:     "handoff succeeded on retry",
+				usage: harness.Usage{
+					ContextUsedTokens: 20000,
+					InputTokens:       2000,
+					CacheWriteTokens:  18000,
+					FirstStep:         &harness.StepUsage{InputTokens: 2000, CacheWriteTokens: 18000},
+				},
+			},
+		},
+	}
+	h, clock, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, nil)
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	_, err = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
+		Harness:       "claude",
+		Provider:      "anthropic",
+		Model:         "claude-sonnet-4-6",
+		ContextTokens: 20000,
+		IncrementTurn: true,
+	})
+	tbMust(t, err)
+	tbMust(t, h.store.UpsertHarnessBinding(state.HarnessBinding{
+		OwnerKind:         state.HarnessBindingOwnerSession,
+		OwnerID:           sess.ID,
+		Harness:           "claude",
+		HostID:            "remote-host-other",
+		RuntimeSessionID:  "rt-remote-1",
+		LastProvider:      "anthropic",
+		LastModel:         "claude-sonnet-4-6",
+		LastContextTokens: 20000,
+		UpdatedAt:         clock.UTC().Format(state.FixedWidthUTCFormat),
+	}))
+
+	// Attempt 1 clears remote binding with cross_host_superseded and fails before creating a runtime session.
+	_, err = h.HandleInput(context.Background(), "coder", "first handoff attempt", SendOptions{Source: "web"})
+	tbFailIf(t, err == nil, "expected attempt 1 to fail")
+
+	// Attempt 2 retries on the same host with empty runtime_session_id and LastColdReason=cross_host_superseded.
+	_, err = h.HandleInput(context.Background(), "coder", "retry handoff", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	msgs, err := h.store.ListMessages("coder", 20)
+	tbMust(t, err)
+	var assistant *state.ChatMessage
+	for i := range msgs {
+		if msgs[i].Role == "assistant" && strings.Contains(msgs[i].Text, "handoff succeeded on retry") {
+			assistant = &msgs[i]
+			break
+		}
+	}
+	tbFailIf(t, assistant == nil, "expected assistant message from retry")
+	tbGotEq(t, assistant.ColdReason, state.ColdReasonCrossHostSuperseded, "retry coldReason = %q, want %q")
+}
+
+// TestPendingColdReasonRestoredOnTurnFailure verifies Bug 3b:
+// when a turn consumes PendingColdReason=ColdReasonInstructionsUpdated and fails before committing
+// a new runtime session, the pending cold reason is restored so the retry turn still records it.
+func TestPendingColdReasonRestoredOnTurnFailure(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				err: errors.New("runner daemon EOF"),
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-6",
+				text:     "retry after instructions edit",
+				usage: harness.Usage{
+					ContextUsedTokens: 20000,
+					InputTokens:       2000,
+					CacheWriteTokens:  18000,
+					FirstStep:         &harness.StepUsage{InputTokens: 2000, CacheWriteTokens: 18000},
+				},
+			},
+		},
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, nil)
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	_, err = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
+		Harness:       "claude",
+		Provider:      "anthropic",
+		Model:         "claude-sonnet-4-6",
+		ContextTokens: 20000,
+		IncrementTurn: true,
+	})
+	tbMust(t, err)
+	tbMust(t, h.store.SetPendingColdReason("coder", sess.ID, state.ColdReasonInstructionsUpdated))
+
+	// Attempt 1 consumes instructions_updated and fails before establishing a runtime session.
+	_, err = h.HandleInput(context.Background(), "coder", "first attempt", SendOptions{Source: "web"})
+	tbFailIf(t, err == nil, "expected attempt 1 to fail")
+
+	// Attempt 2 retries and must still record ColdReasonInstructionsUpdated.
+	_, err = h.HandleInput(context.Background(), "coder", "second attempt", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	msgs, err := h.store.ListMessages("coder", 20)
+	tbMust(t, err)
+	var assistant *state.ChatMessage
+	for i := range msgs {
+		if msgs[i].Role == "assistant" && strings.Contains(msgs[i].Text, "retry after instructions edit") {
+			assistant = &msgs[i]
+			break
+		}
+	}
+	tbFailIf(t, assistant == nil, "expected assistant message from retry")
+	tbGotEq(t, assistant.ColdReason, state.ColdReasonInstructionsUpdated, "retry coldReason = %q, want %q")
 }

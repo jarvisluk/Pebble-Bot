@@ -291,7 +291,7 @@ func TestFix5_UpdateBotInstructionsEditCancelsTimersAndSetsColdReason(t *testing
 	tbFailIf(t, hasPreAfter || hasIdleAfter, "changed AGENTS.md must cancel both preExpiryWarmTimer and idleCompactTimer")
 	prChanged, err := h.store.ConsumePendingColdReason("coder", sess.ID)
 	tbMust(t, err)
-	tbFailIf(t, prChanged != coldReasonInstructionsUpdated, "expected PendingColdReason=%q, got %q", coldReasonInstructionsUpdated, prChanged)
+	tbFailIf(t, prChanged != state.ColdReasonInstructionsUpdated, "expected PendingColdReason=%q, got %q", state.ColdReasonInstructionsUpdated, prChanged)
 }
 
 // Fix #6: CheckpointSession defaults to timing="on_cold" when Timing=="" and Defer==false.

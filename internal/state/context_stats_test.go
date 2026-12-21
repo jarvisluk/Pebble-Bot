@@ -424,6 +424,26 @@ func TestClassifyCacheMissBuckets(t *testing.T) {
 			in:   CacheMissTurnInput{CacheHitRate: -1, CacheWriteTokens: 12000, ColdReason: string(ColdReasonImplicitCacheMiss)},
 			want: "prefix_drift",
 		},
+		{
+			name: "cross host superseded is expected fresh cold start even with large idle",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonCrossHostSuperseded), IdleSec: 600, EffectiveTTLSec: 300},
+			want: "",
+		},
+		{
+			name: "cross host superseded is expected fresh cold start even with short idle",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonCrossHostSuperseded), IdleSec: 30, EffectiveTTLSec: 300},
+			want: "",
+		},
+		{
+			name: "instructions updated is expected fresh cold start even with large idle",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonInstructionsUpdated), IdleSec: 600, EffectiveTTLSec: 300},
+			want: "",
+		},
+		{
+			name: "instructions updated is expected fresh cold start even with short idle",
+			in:   CacheMissTurnInput{CacheHitRate: 0, ColdReason: string(ColdReasonInstructionsUpdated), IdleSec: 30, EffectiveTTLSec: 300},
+			want: "",
+		},
 	}
 
 	for _, tc := range cases {

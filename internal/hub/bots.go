@@ -1269,7 +1269,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 			h.cancelIdleCompactTimer(lane, "instructions_updated")
 			if h.store != nil {
 				if sess, ok := h.store.Get(botID); ok && sess.ID != "" {
-					_ = h.store.SetPendingColdReason(botID, sess.ID, coldReasonInstructionsUpdated)
+					_ = h.store.SetPendingColdReason(botID, sess.ID, state.ColdReasonInstructionsUpdated)
 				}
 			}
 		}

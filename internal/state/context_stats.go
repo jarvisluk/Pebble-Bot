@@ -235,6 +235,9 @@ func ClassifyCacheMiss(in CacheMissTurnInput) string {
 	if cr == ColdReasonModelSwitched || cr == ColdReasonHarnessSwitched {
 		return "model_switch"
 	}
+	if cr == ColdReasonCrossHostSuperseded || cr == ColdReasonInstructionsUpdated {
+		return ""
+	}
 	if in.AfterCompaction {
 		return "compaction"
 	}

@@ -2054,6 +2054,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			sessionDbDur += h.now().Sub(dbT0)
 		}
+		if hasBinding && effectiveRuntimeSessionID == "" && !crossHostSuperseded && !missingRuntimeCleared && retryColdReason == state.ColdReasonNone {
+			prevReason := state.NormalizeColdReason(string(binding.LastColdReason))
+			if prevReason == state.ColdReasonCrossHostSuperseded {
+				crossHostSuperseded = true
+			} else if prevReason.IsExpectedFreshColdStart() && pendingColdReason == state.ColdReasonNone {
+				pendingColdReason = prevReason
+			}
+		}
 		prevExecutedTarget, hasPrevExecuted := resolveLastExecutedTarget(bot.Harness, sess.Harness, sess.Provider, sess.Model, binding, hasBinding)
 		prevContextTokensForSwitch := sess.LastContextTokens
 		if prevContextTokensForSwitch == 0 && hasBinding {
@@ -2776,6 +2784,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					h.clearInFlightRun(runID, usedRunnerd)
 				}
 			}
+			restorePendingColdReason := func() {
+				if h.store != nil && sess.ID != "" && pendingColdReason != state.ColdReasonNone && gen == lane.sessionGen.Load() {
+					_ = h.store.SetPendingColdReason(bot.ID, sess.ID, pendingColdReason)
+				}
+			}
 			if isPebbleCompact {
 				clearCurrentInFlight()
 				if !errors.Is(ctx.Err(), context.Canceled) && gen == lane.sessionGen.Load() {
@@ -2802,6 +2815,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 					}
 				}
+				restorePendingColdReason()
 				return nil, err
 			}
 			if isAutoCompact {
@@ -2818,6 +2832,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 					}
 				}
+				restorePendingColdReason()
 				return nil, err
 			}
 			userStopped := errors.Is(context.Cause(ctx), errTurnUserStopped)
@@ -2895,12 +2910,18 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					} else {
 						commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), OriginHost: localHost})
 					}
+					if commitIn.Binding == nil && pendingColdReason != state.ColdReasonNone {
+						commitIn.SetPendingColdReason = pendingColdReason
+					}
 					if commitRes, cErr := h.store.CommitTurnOutcome(commitIn); cErr == nil {
 						if commitIn.TurnUpdate != nil || commitIn.Binding != nil {
 							h.InvalidateBotStatusCache(bot.ID)
 						}
 						h.publishCommittedMessages(commitRes)
 					} else {
+						if commitIn.Binding == nil {
+							restorePendingColdReason()
+						}
 						clearCurrentInFlight()
 					}
 					if usedRunnerd {
@@ -2998,10 +3019,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					if errors.Is(context.Cause(ctx), errTurnUserStopped) {
 						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
 						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
+						restorePendingColdReason()
 						clearCurrentInFlight()
 						return nil, sleepErr
 					}
 					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, sleepErr))})
+					restorePendingColdReason()
 					clearCurrentInFlight()
 					return nil, sleepErr
 				}
@@ -3010,6 +3033,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					clearCurrentInFlight()
 					return nil, err
 				}
+				restorePendingColdReason()
 				clearCurrentInFlight()
 				rec.attachRunID, rec.inFlightRunID = "", ""
 				continue
@@ -3028,6 +3052,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						commitIn.AdvanceBindingSeq = effectiveRuntimeSessionID == ""
 					}
 				}
+				if commitIn.Binding == nil && pendingColdReason != state.ColdReasonNone {
+					commitIn.SetPendingColdReason = pendingColdReason
+				}
 				if res != nil && strings.TrimSpace(res.Text) != "" {
 					commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "internal", From: "bot:" + bot.ID, Text: res.Text})
 				}
@@ -3038,6 +3065,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					}
 					h.publishCommittedMessages(commitRes)
 				} else {
+					if commitIn.Binding == nil {
+						restorePendingColdReason()
+					}
 					clearCurrentInFlight()
 				}
 				if usedRunnerd {

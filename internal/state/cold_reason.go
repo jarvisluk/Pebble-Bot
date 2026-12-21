@@ -16,6 +16,7 @@ const (
 	ColdReasonAutoRotated           ColdReason = "auto_rotated"
 	ColdReasonAutoCompacted         ColdReason = "auto_compacted"
 	ColdReasonCrossHostSuperseded   ColdReason = "cross_host_superseded"
+	ColdReasonInstructionsUpdated   ColdReason = "instructions_updated"
 	ColdReasonModelSwitched         ColdReason = "model_switched"
 	ColdReasonHarnessSwitched       ColdReason = "harness_switched"
 	ColdReasonContextOverflowReset  ColdReason = "context_overflow_reset"
@@ -43,6 +44,7 @@ func (r ColdReason) IsExpectedFreshColdStart() bool {
 		ColdReasonAutoRotated,
 		ColdReasonAutoCompacted,
 		ColdReasonCrossHostSuperseded,
+		ColdReasonInstructionsUpdated,
 		ColdReasonModelSwitched,
 		ColdReasonHarnessSwitched,
 		ColdReasonContextOverflowReset:
