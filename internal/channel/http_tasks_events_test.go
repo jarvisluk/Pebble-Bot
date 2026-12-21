@@ -50,14 +50,6 @@ func TestTaskEventsExcludeChunks(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	tbFailIf(t, spawned.Status != state.TaskStatusCompleted, "task not completed: %+v", spawned)
-	fullRec := doJSON(http.MethodGet, "/api/tasks/"+spawned.ID+"/events", "")
-	if fullRec.Code != http.StatusOK || !strings.Contains(fullRec.Body.String(), "part1:") {
-		t.Fatalf("full events missing chunk: %d %s", fullRec.Code, fullRec.Body.String())
-	}
-	var fullBody struct {
-		Events []state.BotTaskEvent `json:"events"`
-	}
-	_ = json.Unmarshal(fullRec.Body.Bytes(), &fullBody)
 	filteredRec := doJSON(http.MethodGet, "/api/tasks/"+spawned.ID+"/events?excludeChunks=1", "")
 	if filteredRec.Code != http.StatusOK {
 		t.Fatalf("excludeChunks failed: %d %s", filteredRec.Code, filteredRec.Body.String())
@@ -69,6 +61,14 @@ func TestTaskEventsExcludeChunks(t *testing.T) {
 		Events []state.BotTaskEvent `json:"events"`
 	}
 	_ = json.Unmarshal(filteredRec.Body.Bytes(), &filteredBody)
+	fullRec := doJSON(http.MethodGet, "/api/tasks/"+spawned.ID+"/events", "")
+	if fullRec.Code != http.StatusOK || !strings.Contains(fullRec.Body.String(), "part1:") {
+		t.Fatalf("full events missing chunk: %d %s", fullRec.Code, fullRec.Body.String())
+	}
+	var fullBody struct {
+		Events []state.BotTaskEvent `json:"events"`
+	}
+	_ = json.Unmarshal(fullRec.Body.Bytes(), &fullBody)
 	chunkCount, nonChunkCount := 0, 0
 	for _, e := range filteredBody.Events {
 		if e.EventType == state.TaskEventChunk {
