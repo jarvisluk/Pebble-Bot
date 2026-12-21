@@ -109,6 +109,7 @@ CONTRACT_TESTS=(
   "AttachmentPickerTests|apps/apple/Tests/AttachmentPickerTests.swift apps/apple/Pebble/AttachmentPickerLogic.swift"
   "BotListLayoutTests|apps/apple/Tests/BotListLayoutTests.swift apps/apple/Pebble/BotListLayout.swift apps/apple/Pebble/Models.swift @LAN"
   "ChatHistoryCacheTests|apps/apple/Tests/ChatHistoryCacheTests.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Models.swift @LAN @ISO @CHAT_CACHE"
+  "ChatRoundtripInteractionTests|apps/apple/Tests/ChatRoundtripInteractionTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/SSEEventDecoder.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift"
   "ChatSearchTests|apps/apple/Tests/ChatSearchTests.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift"
   "DeepLinkRouteTests|apps/apple/Tests/DeepLinkRouteTests.swift apps/apple/Pebble/DeepLinkRoute.swift"
   "DesktopFullscreenTests|apps/apple/Tests/DesktopFullscreenTests.swift apps/apple/Pebble/Stage/StageState.swift apps/apple/Pebble/Models.swift @LAN @ISO @L"

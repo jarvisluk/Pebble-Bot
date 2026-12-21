@@ -1843,6 +1843,24 @@ func shouldDisplayAgentReply(at index: Int, in ordered: [ChatMessage]) -> Bool {
     return true
 }
 func findSubBotLiveInsertIndex(count: Int, isUserAt: (Int) -> Bool, isRunContentAt: (Int) -> Bool, isBarrierAt: (Int) -> Bool) -> Int { var idx = count; while idx > 0 && isUserAt(idx - 1) { var hasEarlierInRun = false; var i = idx - 2; while i >= 0 { if isUserAt(i) || isRunContentAt(i) { hasEarlierInRun = true; break }; if isBarrierAt(i) { break }; i -= 1 }; if hasEarlierInRun { idx -= 1 } else { break } }; return idx }
+func isStaleLiveTurnEvent(
+    current: LiveTurn,
+    incomingTurnId: String,
+    incomingSessionId: String?,
+    incomingTurn: Int?
+) -> Bool {
+    guard !current.turnId.isEmpty,
+          !incomingTurnId.isEmpty,
+          current.turnId != incomingTurnId,
+          let curTurn = current.turn, curTurn > 0,
+          let inTurn = incomingTurn, inTurn > 0,
+          inTurn < curTurn else {
+        return false
+    }
+    let curSession = current.sessionId ?? ""
+    let inSession = incomingSessionId ?? ""
+    return curSession.isEmpty || inSession.isEmpty || curSession == inSession
+}
 func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, collabMessageAt: ((Int) -> ChatMessage?)? = nil, live: LiveTurn?, isBusy: Bool, queuedCount: Int, isCompacting: Bool) -> Int {
     guard !isCompacting else { return count }; let queued = max(0, queuedCount)
     if let live, let liveTurnNum = live.turn, liveTurnNum > 0 {
