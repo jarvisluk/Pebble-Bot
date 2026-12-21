@@ -1,8 +1,9 @@
 package ai.pebble.android.ui.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.CANONICAL_PERMISSION_MODES
+import ai.pebble.android.data.BotModelUpdatePatch
 import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.errText; import ai.pebble.android.data.normalizePermissionMode; import ai.pebble.android.data.resolveDefaultModel; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import kotlinx.coroutines.launch
-private data class BotModelDraft(val harness: String, val model: String)
+private data class BotModelDraft(val harness: String, val model: String, val subagentHarness: String, val subagentModel: String)
 @Composable fun ModelsSettingsTab(store: PebbleStore, router: PebbleRouter, onOpenCreateBot: () -> Unit, onError: (String) -> Unit, onSaved: (String) -> Unit) {
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); val installedHarnesses = installedHarnessList(store); fun currentBaseDefaultHarness(): String { val primary = installedHarnessList(store).firstOrNull()?.id.orEmpty(); return store.settings?.defaultHarness?.takeIf { it.isNotEmpty() } ?: primary }; fun currentBaseDefaultModel(): String { val baseH = currentBaseDefaultHarness(); return store.settings?.defaultModels?.get(baseH)?.trim()?.takeIf { it.isNotEmpty() } ?: store.settings?.defaultModel.orEmpty().trim() }
     fun currentBaseDefaultPermMode(): String = normalizePermissionMode(store.settings?.defaultPermissionMode).takeIf { it in CANONICAL_PERMISSION_MODES } ?: "auto"
@@ -11,8 +12,10 @@ private data class BotModelDraft(val harness: String, val model: String)
     fun currentBaseSubagentModel(): String = store.settings?.subagentModel.orEmpty().trim()
     var defaultHarness by remember { mutableStateOf(currentBaseDefaultHarness()) }; var defaultHarnessTouched by remember { mutableStateOf(false) }; var defaultPermMode by remember { mutableStateOf(currentBaseDefaultPermMode()) }; var defaultPermModeTouched by remember { mutableStateOf(false) }; var defaultModel by remember { mutableStateOf(currentBaseDefaultModel()) }; var defaultTouched by remember { mutableStateOf(false) }; var subagentHarness by remember { mutableStateOf(currentBaseSubagentHarness()) }; var subagentModel by remember { mutableStateOf(currentBaseSubagentModel()) }; var subagentTouched by remember { mutableStateOf(false) }; var bgDraft by remember { mutableStateOf(currentBaseBgDraft()) }; var bgTouched by remember { mutableStateOf(false) }; val drafts = remember { mutableStateMapOf<String, BotModelDraft>() }; var touchedBots by remember { mutableStateOf(setOf<String>()) }; var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
     fun origModel(b: BotStatus): String = (if (b.modelInherited == true) "" else b.model.orEmpty()).trim()
-    fun syncDrafts() { val validIds = store.bots.map { it.id }.toSet(); drafts.keys.toList().filterNot { it in validIds }.forEach { drafts.remove(it) }; for (b in store.bots) { if (b.id !in touchedBots) { drafts[b.id] = BotModelDraft(b.harness.orEmpty(), origModel(b)) } } }; fun sync() { store.settings ?: return; if (!defaultHarnessTouched) defaultHarness = currentBaseDefaultHarness(); if (!defaultPermModeTouched) defaultPermMode = currentBaseDefaultPermMode(); if (!defaultTouched) defaultModel = currentBaseDefaultModel(); if (!subagentTouched) { subagentHarness = currentBaseSubagentHarness(); subagentModel = currentBaseSubagentModel() }; if (!bgTouched) bgDraft = currentBaseBgDraft(); syncDrafts() }
-    fun currentBotUpdates(): List<Triple<String, String, String>> = store.bots.mapNotNull { b -> if (b.id !in touchedBots) return@mapNotNull null; val d = drafts[b.id] ?: return@mapNotNull null; val m = d.model.trim(); if (d.harness != b.harness.orEmpty() || m != origModel(b)) Triple(b.id, d.harness, m) else null }
+    fun origSubagentHarness(b: BotStatus): String = b.subagentHarness.orEmpty().trim()
+    fun origSubagentModel(b: BotStatus): String = b.subagentModel.orEmpty().trim()
+    fun syncDrafts() { val validIds = store.bots.map { it.id }.toSet(); drafts.keys.toList().filterNot { it in validIds }.forEach { drafts.remove(it) }; for (b in store.bots) { if (b.id !in touchedBots) { drafts[b.id] = BotModelDraft(b.harness.orEmpty(), origModel(b), origSubagentHarness(b), origSubagentModel(b)) } } }; fun sync() { store.settings ?: return; if (!defaultHarnessTouched) defaultHarness = currentBaseDefaultHarness(); if (!defaultPermModeTouched) defaultPermMode = currentBaseDefaultPermMode(); if (!defaultTouched) defaultModel = currentBaseDefaultModel(); if (!subagentTouched) { subagentHarness = currentBaseSubagentHarness(); subagentModel = currentBaseSubagentModel() }; if (!bgTouched) bgDraft = currentBaseBgDraft(); syncDrafts() }
+    fun currentBotUpdates(): List<BotModelUpdatePatch> = store.bots.mapNotNull { b -> if (b.id !in touchedBots) return@mapNotNull null; val d = drafts[b.id] ?: return@mapNotNull null; val m = d.model.trim(); val sh = d.subagentHarness.trim(); val sm = d.subagentModel.trim(); if (d.harness != b.harness.orEmpty() || m != origModel(b) || sh != origSubagentHarness(b) || sm != origSubagentModel(b)) BotModelUpdatePatch(b.id, d.harness, m, sh, sm) else null }
     fun currentHarnessChanged(): Boolean = store.settings != null && defaultHarnessTouched && defaultHarness != currentBaseDefaultHarness()
     fun currentPermModeChanged(): Boolean = store.settings != null && defaultPermModeTouched && defaultPermMode != currentBaseDefaultPermMode()
     fun currentModelChanged(): Boolean = store.settings != null && defaultTouched && defaultModel.trim() != currentBaseDefaultModel()
@@ -100,7 +103,8 @@ private data class BotModelDraft(val harness: String, val model: String)
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             if (store.bots.isEmpty()) { Text(store.t("noBotsInSettings"), color = p.mute, fontSize = PebbleFont.body) } else {
                 store.bots.forEachIndexed { idx, b -> if (idx > 0) CardDivider()
-                    val d = drafts[b.id] ?: BotModelDraft(b.harness.orEmpty(), origModel(b))
+                    val d = drafts[b.id] ?: BotModelDraft(b.harness.orEmpty(), origModel(b), origSubagentHarness(b), origSubagentModel(b))
+                    val hasSubOverride = d.subagentHarness.trim().isNotEmpty() || d.subagentModel.trim().isNotEmpty()
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
                             BotAvatar(id = b.id, size = 28.dp, index = idx, avatar = b.avatar, color = b.color)
@@ -114,13 +118,37 @@ private data class BotModelDraft(val harness: String, val model: String)
                             onSelect = { nextH, nextM ->
                                 val resolvedH = nextH.ifEmpty { d.harness }
                                 if (resolvedH != d.harness || nextM != d.model) {
-                                    drafts[b.id] = BotModelDraft(harness = resolvedH, model = nextM)
+                                    drafts[b.id] = d.copy(harness = resolvedH, model = nextM)
                                     touchedBots = touchedBots + b.id
                                     onSaved("")
                                 }
                             },
+                            label = store.t("statModel"),
                             title = store.t("statModel"),
                         )
+                        HarnessModelInputWithMenu(
+                            harness = d.subagentHarness.ifEmpty { subagentHarness.ifEmpty { d.harness.ifEmpty { defaultHarness } } },
+                            model = d.subagentModel,
+                            placeholder = store.t("botSubagentInheritGlobalPh"),
+                            store = store,
+                            onSelect = { nextH, nextM ->
+                                val resolvedH = nextH.ifEmpty { d.subagentHarness }
+                                if (resolvedH != d.subagentHarness || nextM != d.subagentModel) {
+                                    drafts[b.id] = d.copy(subagentHarness = resolvedH, subagentModel = nextM)
+                                    touchedBots = touchedBots + b.id
+                                    onSaved("")
+                                }
+                            },
+                            label = store.t("subagentDefaultModel"),
+                            title = store.t("subagentDefaultModel"),
+                        )
+                        if (hasSubOverride) {
+                            TextButton(onClick = {
+                                drafts[b.id] = d.copy(subagentHarness = "", subagentModel = "")
+                                touchedBots = touchedBots + b.id
+                                onSaved("")
+                            }) { Text(store.t("clear"), color = p.text2) }
+                        }
                     }
                 }
             }

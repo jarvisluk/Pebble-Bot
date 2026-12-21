@@ -110,6 +110,8 @@ export const en: Record<string, string> = {
   botSecModelPolicy: 'Model & Execution Policy',
   botSecWorkspaceEnv: 'Workspace & Environment',
   botSidebar: 'Sidebar',
+  botSubagentDesc: 'Optional per-Bot override for spawned worker tasks and Ripple members. Leave empty to follow the global subagent setting.',
+  botSubagentInheritGlobalPh: 'Follow global subagent setting',
   botTag: 'Tag',
   botTagHint: 'Shown next to the name, up to 16 chars',
   botTagPh: 'Short role or skill, e.g. Architect',

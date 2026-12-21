@@ -2,11 +2,11 @@ import SwiftUI
 struct SettingsModelsTab: View {
     @Environment(HubStore.self) var hub; @Environment(Router.self) private var router; @Environment(\.palette) var p; @Environment(\.openURL) var openURL; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-    struct BotDraft: Equatable { var harness: String; var model: String }
+    struct BotDraft: Equatable { var harness: String; var model: String; var subagentHarness: String; var subagentModel: String }
     @State var defaultHarness = ""; @State private var defaultHarnessTouched = false; @State private var defaultPermMode = "auto"; @State private var defaultPermModeTouched = false; @State private var defaultModel = ""; @State private var defaultTouched = false; @State private var subagentHarness = ""; @State private var subagentModel = ""; @State private var subagentTouched = false; @State var bgProvider = "harness"; @State var bgHarness = ""; @State var bgModel = ""; @State var bgBaseUrl = ""; @State var bgApiKey = ""; @State var bgClearApiKey = false; @State var bgTouched = false; @State var bgTesting = false; @State var bgTestOk: Bool? = nil; @State var bgTestMessage = ""; @State private var drafts: [String: BotDraft] = [:]; @State private var touchedBots: Set<String> = []; @State private var saveFeedbackSeq = 0; @State private var selectionFeedbackSeq = 0; var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }; var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
-    private var baseDefaultHarness: String { if let dh = hub.settings?.defaultHarness, !dh.isEmpty { return dh }; return installedHarnesses.first?.id ?? "" }; private var baseDefaultModel: String { let override = (hub.settings?.defaultModels?[baseDefaultHarness] ?? "").trimmingCharacters(in: .whitespaces); if !override.isEmpty { return override }; return (hub.settings?.defaultModel ?? "").trimmingCharacters(in: .whitespaces) }; private var baseSubagentHarness: String { (hub.settings?.subagentHarness ?? "").trimmingCharacters(in: .whitespaces) }; private var baseSubagentModel: String { (hub.settings?.subagentModel ?? "").trimmingCharacters(in: .whitespaces) }; private var baseDefaultPermMode: String { let m = PermissionModes.normalize(hub.settings?.defaultPermissionMode); return m.isEmpty ? "auto" : m }; private func origModel(_ b: BotStatus) -> String { (b.modelInherited == true ? "" : (b.model ?? "")).trimmingCharacters(in: .whitespaces) }; private var botSnapshotKeys: [String] { hub.bots.map { "\($0.id)|\($0.harness ?? "")|\($0.model ?? "")|\($0.modelInherited ?? false)" } }
-    private var botUpdates: [(id: String, harness: String, model: String)] {
-        hub.bots.compactMap { b in guard touchedBots.contains(b.id), let d = drafts[b.id] else { return nil }; let m = d.model.trimmingCharacters(in: .whitespaces); return d.harness != (b.harness ?? "") || m != origModel(b) ? (b.id, d.harness, m) : nil }
+    private var baseDefaultHarness: String { if let dh = hub.settings?.defaultHarness, !dh.isEmpty { return dh }; return installedHarnesses.first?.id ?? "" }; private var baseDefaultModel: String { let override = (hub.settings?.defaultModels?[baseDefaultHarness] ?? "").trimmingCharacters(in: .whitespaces); if !override.isEmpty { return override }; return (hub.settings?.defaultModel ?? "").trimmingCharacters(in: .whitespaces) }; private var baseSubagentHarness: String { (hub.settings?.subagentHarness ?? "").trimmingCharacters(in: .whitespaces) }; private var baseSubagentModel: String { (hub.settings?.subagentModel ?? "").trimmingCharacters(in: .whitespaces) }; private var baseDefaultPermMode: String { let m = PermissionModes.normalize(hub.settings?.defaultPermissionMode); return m.isEmpty ? "auto" : m }; private func origModel(_ b: BotStatus) -> String { (b.modelInherited == true ? "" : (b.model ?? "")).trimmingCharacters(in: .whitespaces) }; private func origSubagentHarness(_ b: BotStatus) -> String { (b.subagentHarness ?? "").trimmingCharacters(in: .whitespaces) }; private func origSubagentModel(_ b: BotStatus) -> String { (b.subagentModel ?? "").trimmingCharacters(in: .whitespaces) }; private var botSnapshotKeys: [String] { hub.bots.map { "\($0.id)|\($0.harness ?? "")|\($0.model ?? "")|\($0.modelInherited ?? false)|\($0.subagentHarness ?? "")|\($0.subagentModel ?? "")" } }
+    private var botUpdates: [(id: String, harness: String, model: String, subagentHarness: String, subagentModel: String)] {
+        hub.bots.compactMap { b in guard touchedBots.contains(b.id), let d = drafts[b.id] else { return nil }; let m = d.model.trimmingCharacters(in: .whitespaces); let sh = d.subagentHarness.trimmingCharacters(in: .whitespaces); let sm = d.subagentModel.trimmingCharacters(in: .whitespaces); return d.harness != (b.harness ?? "") || m != origModel(b) || sh != origSubagentHarness(b) || sm != origSubagentModel(b) ? (b.id, d.harness, m, sh, sm) : nil }
     }
     private var subagentChanged: Bool { subagentTouched && (subagentHarness.trimmingCharacters(in: .whitespaces) != baseSubagentHarness || subagentModel.trimmingCharacters(in: .whitespaces) != baseSubagentModel) }
     private var settingsChanged: Bool { guard hub.settings != nil else { return false }; return (defaultHarnessTouched && defaultHarness != baseDefaultHarness) || (defaultPermModeTouched && defaultPermMode != baseDefaultPermMode) || (defaultTouched && defaultModel.trimmingCharacters(in: .whitespaces) != baseDefaultModel) || subagentChanged || bgChanged }; private var dirty: Bool { settingsChanged || !botUpdates.isEmpty }; private var modelsPreloadTaskKey: String { let ids = installedHarnesses.map(\.id).joined(separator: ","); return "\(hub.isConnected)|\(hub.modelsGeneration)|\(ids)" }
@@ -111,8 +111,9 @@ struct SettingsModelsTab: View {
         Section(hub.t("botModelsSection")) {
             if hub.bots.isEmpty { Text(hub.t("noBotsInSettings")).foregroundStyle(.secondary) } else {
                 ForEach(Array(hub.bots.enumerated()), id: \.element.id) { i, b in
-                    let d = drafts[b.id] ?? BotDraft(harness: b.harness ?? "", model: origModel(b))
+                    let d = drafts[b.id] ?? BotDraft(harness: b.harness ?? "", model: origModel(b), subagentHarness: origSubagentHarness(b), subagentModel: origSubagentModel(b))
                     let botAccent = p.bot(b.id, i, custom: b.color).accent
+                    let hasSubOverride = !d.subagentHarness.trimmingCharacters(in: .whitespaces).isEmpty || !d.subagentModel.trimmingCharacters(in: .whitespaces).isEmpty
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 10) {
                             BotAvatar(id: b.id, size: 28, index: i, avatar: b.avatar, color: b.color)
@@ -122,43 +123,101 @@ struct SettingsModelsTab: View {
                             }
                             Spacer(minLength: 0)
                         }
-                        HarnessModelFieldRow(
-                            title: hub.t("statModel"),
-                            harness: Binding(
-                                get: { drafts[b.id]?.harness ?? d.harness },
-                                set: { next in
-                                    var cur = drafts[b.id] ?? d
-                                    cur.harness = next
-                                    drafts[b.id] = cur
-                                    touchedBots.insert(b.id)
-                                    saved = ""
+                        HubFormField(label: hub.t("statModel")) {
+                            HarnessModelFieldRow(
+                                title: hub.t("statModel"),
+                                harness: Binding(
+                                    get: { drafts[b.id]?.harness ?? d.harness },
+                                    set: { next in
+                                        var cur = drafts[b.id] ?? d
+                                        cur.harness = next
+                                        drafts[b.id] = cur
+                                        touchedBots.insert(b.id)
+                                        saved = ""
+                                    }
+                                ),
+                                model: Binding(
+                                    get: { drafts[b.id]?.model ?? d.model },
+                                    set: { next in
+                                        var cur = drafts[b.id] ?? d
+                                        cur.model = next
+                                        drafts[b.id] = cur
+                                        touchedBots.insert(b.id)
+                                        saved = ""
+                                    }
+                                ),
+                                placeholder: hub.t("inheritDefaultPh"),
+                                accentColor: botAccent,
+                                onChanged: { nextH, _ in
+                                    selectionFeedbackSeq += 1
+                                    if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
+                                },
+                                onError: { error = $0 }
+                            )
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(hub.t("subagentDefaultModel"))
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 8)
+                                if hasSubOverride {
+                                    Button(role: .destructive) {
+                                        var cur = drafts[b.id] ?? d
+                                        cur.subagentHarness = ""
+                                        cur.subagentModel = ""
+                                        drafts[b.id] = cur
+                                        touchedBots.insert(b.id)
+                                        saved = ""
+                                    } label: {
+                                        Text(hub.t("clear")).font(AppFont.font(.caption))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                            ),
-                            model: Binding(
-                                get: { drafts[b.id]?.model ?? d.model },
-                                set: { next in
-                                    var cur = drafts[b.id] ?? d
-                                    cur.model = next
-                                    drafts[b.id] = cur
-                                    touchedBots.insert(b.id)
-                                    saved = ""
-                                }
-                            ),
-                            placeholder: hub.t("inheritDefaultPh"),
-                            accentColor: botAccent,
-                            onChanged: { nextH, _ in
-                                selectionFeedbackSeq += 1
-                                if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
-                            },
-                            onError: { error = $0 }
-                        )
+                            }
+                            HarnessModelFieldRow(
+                                title: hub.t("subagentDefaultModel"),
+                                harness: Binding(
+                                    get: {
+                                        let cur = drafts[b.id]?.subagentHarness ?? d.subagentHarness
+                                        if !cur.isEmpty { return cur }
+                                        if !subagentHarness.isEmpty { return subagentHarness }
+                                        return !d.harness.isEmpty ? d.harness : defaultHarness
+                                    },
+                                    set: { next in
+                                        var cur = drafts[b.id] ?? d
+                                        cur.subagentHarness = next
+                                        drafts[b.id] = cur
+                                        touchedBots.insert(b.id)
+                                        saved = ""
+                                    }
+                                ),
+                                model: Binding(
+                                    get: { drafts[b.id]?.subagentModel ?? d.subagentModel },
+                                    set: { next in
+                                        var cur = drafts[b.id] ?? d
+                                        cur.subagentModel = next
+                                        drafts[b.id] = cur
+                                        touchedBots.insert(b.id)
+                                        saved = ""
+                                    }
+                                ),
+                                placeholder: hub.t("botSubagentInheritGlobalPh"),
+                                accentColor: botAccent,
+                                onChanged: { nextH, _ in
+                                    selectionFeedbackSeq += 1
+                                    if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
+                                },
+                                onError: { error = $0 }
+                            )
+                        }
                     }.padding(.vertical, 2)
                 }
             }
             Button { router.sheet = .createBot } label: { Label(hub.t("newBot"), systemImage: "plus") }
         }
     }
-    private func sync() { guard hub.settings != nil else { return }; if !defaultHarnessTouched { defaultHarness = baseDefaultHarness }; if !defaultPermModeTouched { defaultPermMode = baseDefaultPermMode }; if !defaultTouched { defaultModel = baseDefaultModel }; if !subagentTouched { subagentHarness = baseSubagentHarness; subagentModel = baseSubagentModel }; syncBackgroundModel(); syncDrafts() }; private func syncDrafts() { let validIds = Set(hub.bots.map(\.id)); for id in drafts.keys where !validIds.contains(id) { drafts.removeValue(forKey: id) }; for b in hub.bots where !touchedBots.contains(b.id) { drafts[b.id] = BotDraft(harness: b.harness ?? "", model: origModel(b)) } }; private func registerHandlers() { router.registerSettingsHandlers(for: .models, dirty: dirty, save: { await saveAll() }, discard: { defaultHarnessTouched = false; defaultPermModeTouched = false; defaultTouched = false; subagentTouched = false; bgTouched = false; bgTestOk = nil; bgTestMessage = ""; touchedBots = []; drafts = [:]; sync() }) }
+    private func sync() { guard hub.settings != nil else { return }; if !defaultHarnessTouched { defaultHarness = baseDefaultHarness }; if !defaultPermModeTouched { defaultPermMode = baseDefaultPermMode }; if !defaultTouched { defaultModel = baseDefaultModel }; if !subagentTouched { subagentHarness = baseSubagentHarness; subagentModel = baseSubagentModel }; syncBackgroundModel(); syncDrafts() }; private func syncDrafts() { let validIds = Set(hub.bots.map(\.id)); for id in drafts.keys where !validIds.contains(id) { drafts.removeValue(forKey: id) }; for b in hub.bots where !touchedBots.contains(b.id) { drafts[b.id] = BotDraft(harness: b.harness ?? "", model: origModel(b), subagentHarness: origSubagentHarness(b), subagentModel: origSubagentModel(b)) } }; private func registerHandlers() { router.registerSettingsHandlers(for: .models, dirty: dirty, save: { await saveAll() }, discard: { defaultHarnessTouched = false; defaultPermModeTouched = false; defaultTouched = false; subagentTouched = false; bgTouched = false; bgTestOk = nil; bgTestMessage = ""; touchedBots = []; drafts = [:]; sync() }) }
     private func saveAll() async -> Bool {
         hubDismissKeyboard(); error = ""; saved = ""
         do {

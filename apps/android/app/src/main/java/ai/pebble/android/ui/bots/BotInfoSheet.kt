@@ -273,6 +273,8 @@ fun BotInfoSheet(
     var editInst by remember(botId) { mutableStateOf("") }
     var editHarness by remember(botId) { mutableStateOf("") }
     var editModel by remember(botId) { mutableStateOf("") }
+    var editSubagentHarness by remember(botId) { mutableStateOf("") }
+    var editSubagentModel by remember(botId) { mutableStateOf("") }
     var editPrivate by remember(botId) { mutableStateOf(false) }
     var editRecentMessages by remember(botId) { mutableStateOf("") }
     var editDesktopTarget by remember(botId) { mutableStateOf("") }
@@ -311,7 +313,7 @@ fun BotInfoSheet(
 
     val dirty = remember(
         active, detail, store.settings, editName, editTag, editDesc, editAvatar, editColor,
-        editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget,
+        editHarness, editModel, editSubagentHarness, editSubagentModel, editPrivate, editRecentMessages, editDesktopTarget,
         editProjectTarget, editBrowserMode, editPermMode, editWorkspaceSandbox, editInst,
         editRestrictProjects, editAllowedProjects, editEnvRefs, canBindDesktop, canIsolateBrowser,
     ) {
@@ -332,6 +334,8 @@ fun BotInfoSheet(
                 editColor != active.color.orEmpty() ||
                 editHarness != active.harness.orEmpty() ||
                 editModel.trim() != baseModel ||
+                editSubagentHarness.trim() != active.subagentHarness.orEmpty().trim() ||
+                editSubagentModel.trim() != active.subagentModel.orEmpty().trim() ||
                 editPrivate != (active.privateSessions == true) ||
                 editRecentMessages.trim() != baseRecent ||
                 (canBindDesktop && editDesktopTarget != active.desktopTarget.orEmpty()) ||
@@ -391,6 +395,8 @@ fun BotInfoSheet(
         editColor = d.color.orEmpty()
         editHarness = d.harness.orEmpty()
         editModel = (if (d.modelInherited == true) "" else d.model.orEmpty()).trim()
+        editSubagentHarness = d.subagentHarness.orEmpty().trim()
+        editSubagentModel = d.subagentModel.orEmpty().trim()
         editInst = d.instructions.orEmpty()
         editPrivate = d.privateSessions == true
         editRecentMessages = d.sessionContext?.recentMessages?.toString().orEmpty()
@@ -406,6 +412,9 @@ fun BotInfoSheet(
         if (editHarness.isNotEmpty()) {
             scope.launch { runCatching { store.loadModels(editHarness) } }
         }
+        if (editSubagentHarness.isNotEmpty()) {
+            scope.launch { runCatching { store.loadModels(editSubagentHarness) } }
+        }
     }
 
     LaunchedEffect(botId) {
@@ -417,6 +426,8 @@ fun BotInfoSheet(
         editColor = src?.color.orEmpty()
         editHarness = src?.harness.orEmpty()
         editModel = (if (src?.modelInherited == true) "" else src?.model.orEmpty()).trim()
+        editSubagentHarness = src?.subagentHarness.orEmpty().trim()
+        editSubagentModel = src?.subagentModel.orEmpty().trim()
         editInst = detail?.instructions.orEmpty()
         editPrivate = src?.privateSessions == true
         editRecentMessages = src?.sessionContext?.recentMessages?.toString().orEmpty()
@@ -453,6 +464,8 @@ fun BotInfoSheet(
                 "color" to editColor,
                 "harness" to editHarness,
                 "model" to editModel.trim(),
+                "subagentHarness" to editSubagentHarness.trim(),
+                "subagentModel" to editSubagentModel.trim(),
                 "instructions" to editInst,
                 "privateSessions" to editPrivate,
                 "permissionMode" to store.clampPermissionMode(editPermMode, editHarness),
@@ -815,6 +828,38 @@ fun BotInfoSheet(
                                 fontSize = PebbleFont.caption,
                             )
                         }
+                        CardDivider()
+                        val hasSubOverride = editSubagentHarness.trim().isNotEmpty() || editSubagentModel.trim().isNotEmpty()
+                        HarnessModelInputWithMenu(
+                            harness = editSubagentHarness.ifEmpty { store.settings?.subagentHarness.orEmpty().trim().ifEmpty { editHarness } },
+                            model = editSubagentModel,
+                            placeholder = store.t("botSubagentInheritGlobalPh"),
+                            store = store,
+                            onSelect = { nextH, nextM ->
+                                editSubagentHarness = nextH.ifEmpty { editSubagentHarness }
+                                editSubagentModel = nextM
+                            },
+                            label = store.t("subagentDefaultModel"),
+                            title = store.t("subagentDefaultModel"),
+                            accentColor = pal.accent,
+                        )
+                        if (hasSubOverride) {
+                            TextButton(onClick = {
+                                editSubagentHarness = ""
+                                editSubagentModel = ""
+                            }) { Text(store.t("clear"), color = p.text2) }
+                        } else {
+                            Text(
+                                text = store.t("botInheritedFromGlobal"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                        Text(
+                            text = store.t("botSubagentDesc"),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                        )
                         CardDivider()
                         val permModes = store.supportedPermissionModes(editHarness)
                         val activePermMode = store.clampPermissionMode(editPermMode, editHarness)

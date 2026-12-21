@@ -1182,6 +1182,8 @@
     "subagentDefaultModel": "子任务模型",
     "subagentDefaultDesc": "可选的全局覆盖，用于派发的子任务与 Ripple 成员。留空则继承各 Bot 的主模型。",
     "subagentInheritPh": "继承 Bot 主模型",
+    "botSubagentInheritGlobalPh": "跟随全局子任务设置",
+    "botSubagentDesc": "可选的单 Bot 覆盖，用于该 Bot 派发的子任务与 Ripple 成员。留空则跟随全局子任务设置。",
     "cardSettingFallbackTtlSec": "回退缓存 TTL",
     "cardSettingFollowDefault": "默认",
     "cardSettingMemoryCoexistence": "外部记忆共存",

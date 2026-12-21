@@ -122,23 +122,40 @@ struct SettingsGeneralTab: View {
             }
             .padding(.vertical, 2)
 
-            DisclosureGroup(
-                hub.t("chatDetailAdvancedToggle"),
-                isExpanded: $uiModeCustomExpanded
-            ) {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Self.chatDetailFlagItems, id: \.key) { item in
-                        Toggle(isOn: Binding(
-                            get: { resolved.chatFlag(item.key) },
-                            set: { next in Task { await setChatDetailFlag(item.key, enabled: next) } }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(hub.t(item.titleKey)).font(AppFont.font(.body)).foregroundStyle(p.text)
-                                Text(hub.t(item.descKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                            }
-                        }.tint(p.sageInk)
-                    }
-                }.padding(.top, 6)
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    uiModeCustomExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(hub.t("chatDetailAdvancedToggle"))
+                        .font(AppFont.font(.body))
+                        .foregroundStyle(p.text)
+                    Spacer(minLength: 8)
+                    Text(hub.t(uiModeCustomExpanded ? "uiModeHideCustom" : "uiModeShowCustom"))
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.accent)
+                    Image(systemName: uiModeCustomExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(p.accent)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if uiModeCustomExpanded {
+                ForEach(Self.chatDetailFlagItems, id: \.key) { item in
+                    Toggle(isOn: Binding(
+                        get: { resolved.chatFlag(item.key) },
+                        set: { next in Task { await setChatDetailFlag(item.key, enabled: next) } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(hub.t(item.titleKey)).font(AppFont.font(.body)).foregroundStyle(p.text)
+                            Text(hub.t(item.descKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        }
+                    }.tint(p.sageInk)
+                }
             }
         } header: { Text(hub.t("chatDetailSection")) }
 

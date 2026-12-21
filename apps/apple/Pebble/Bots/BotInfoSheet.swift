@@ -18,6 +18,8 @@ struct BotInfoSheet: View {
     @State private var appearOpen = false
     @State private var editHarness = ""
     @State private var editModel = ""
+    @State private var editSubagentHarness = ""
+    @State private var editSubagentModel = ""
     @State private var editInst = ""
     @State private var editPrivate = false
     @State private var editDesktopTarget = ""
@@ -79,6 +81,8 @@ struct BotInfoSheet: View {
             || editColor != (a.color ?? "")
             || editHarness != (a.harness ?? "")
             || editModel.trimmingCharacters(in: .whitespaces) != baseModel
+            || editSubagentHarness.trimmingCharacters(in: .whitespaces) != (a.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
+            || editSubagentModel.trimmingCharacters(in: .whitespaces) != (a.subagentModel ?? "").trimmingCharacters(in: .whitespaces)
             || editPrivate != (a.privateSessions ?? false)
             || (canBindDesktop && editDesktopTarget != (a.desktopTarget ?? ""))
             || editProjectTarget != (a.projectTarget ?? "")
@@ -409,6 +413,48 @@ struct BotInfoSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            VStack(alignment: .leading, spacing: 6) {
+                let hasSubOverride = !editSubagentHarness.trimmingCharacters(in: .whitespaces).isEmpty || !editSubagentModel.trimmingCharacters(in: .whitespaces).isEmpty
+                HubFormField(label: hub.t("subagentDefaultModel")) {
+                    HarnessModelFieldRow(
+                        title: hub.t("subagentDefaultModel"),
+                        harness: Binding(
+                            get: {
+                                if !editSubagentHarness.isEmpty { return editSubagentHarness }
+                                let globalH = (hub.settings?.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
+                                if !globalH.isEmpty { return globalH }
+                                return editHarness
+                            },
+                            set: { next in editSubagentHarness = next }
+                        ),
+                        model: $editSubagentModel,
+                        placeholder: hub.t("botSubagentInheritGlobalPh"),
+                        accentColor: accent,
+                        onChanged: { nextH, _ in
+                            if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
+                        },
+                        onError: { err = $0 }
+                    )
+                }
+                if hasSubOverride {
+                    Button(role: .destructive) {
+                        editSubagentHarness = ""
+                        editSubagentModel = ""
+                    } label: {
+                        Text(hub.t("clear")).font(AppFont.font(.caption))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Label(hub.t("botInheritedFromGlobal"), systemImage: "arrow.turn.down.right")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(hub.t("botSubagentDesc"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             globalJumpRow(title: hub.t("botOpenGlobalModels"), systemImage: "cpu", tab: .models)
 
             let permModes = hub.supportedPermissionModes(for: editHarness)
@@ -572,6 +618,8 @@ struct BotInfoSheet: View {
         editColor = src?.color ?? ""
         editHarness = src?.harness ?? ""
         editModel = (src?.modelInherited == true ? "" : (src?.model ?? "")).trimmingCharacters(in: .whitespaces)
+        editSubagentHarness = (src?.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
+        editSubagentModel = (src?.subagentModel ?? "").trimmingCharacters(in: .whitespaces)
         editInst = detail?.instructions ?? ""
         editPrivate = src?.privateSessions ?? false
         editDesktopTarget = src?.desktopTarget ?? ""
@@ -607,6 +655,8 @@ struct BotInfoSheet: View {
         editColor = d.color ?? ""
         editHarness = d.harness ?? ""
         editModel = (d.modelInherited == true ? "" : (d.model ?? "")).trimmingCharacters(in: .whitespaces)
+        editSubagentHarness = (d.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
+        editSubagentModel = (d.subagentModel ?? "").trimmingCharacters(in: .whitespaces)
         editInst = d.instructions ?? ""
         editPrivate = d.privateSessions ?? false
         editDesktopTarget = d.desktopTarget ?? ""
@@ -622,6 +672,7 @@ struct BotInfoSheet: View {
         editRequiresBins = formatRequiredBinsCSV(d.requiresBins ?? [])
         editSetupCommand = d.setupCommand ?? ""
         if !editHarness.isEmpty { Task { _ = try? await hub.loadModels(editHarness) } }
+        if !editSubagentHarness.isEmpty { Task { _ = try? await hub.loadModels(editSubagentHarness) } }
     }
 
     private func save(afterSuccess: BotInfoPendingAction? = nil) {
@@ -657,6 +708,8 @@ struct BotInfoSheet: View {
                     "color": editColor,
                     "harness": editHarness,
                     "model": editModel.trimmingCharacters(in: .whitespaces),
+                    "subagentHarness": editSubagentHarness.trimmingCharacters(in: .whitespaces),
+                    "subagentModel": editSubagentModel.trimmingCharacters(in: .whitespaces),
                     "instructions": editInst,
                     "privateSessions": editPrivate,
                     "permissionMode": hub.clampPermissionMode(editPermMode, harnessId: editHarness),

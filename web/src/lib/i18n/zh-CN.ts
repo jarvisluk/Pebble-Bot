@@ -110,6 +110,8 @@ export const zhCN: Record<string, string> = {
   botSecModelPolicy: '模型与执行策略',
   botSecWorkspaceEnv: '工作区与环境',
   botSidebar: '侧边栏',
+  botSubagentDesc: '可选的单 Bot 覆盖，用于该 Bot 派发的子任务与 Ripple 成员。留空则跟随全局子任务设置。',
+  botSubagentInheritGlobalPh: '跟随全局子任务设置',
   botTag: '标签',
   botTagHint: '显示在名称后，最多 16 字',
   botTagPh: '职位或能力短词，如：架构师',

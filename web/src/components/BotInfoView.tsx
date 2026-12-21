@@ -136,6 +136,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const [editPrivate, setEditPrivate] = useState(false);
   const [editHarness, setEditHarness] = useState('opencode');
   const [editModel, setEditModel] = useState('');
+  const [editSubagentHarness, setEditSubagentHarness] = useState('');
+  const [editSubagentModel, setEditSubagentModel] = useState('');
   const [editDesktopTarget, setEditDesktopTarget] = useState('');
   const [editProjectTarget, setEditProjectTarget] = useState('');
   const [editBrowserMode, setEditBrowserMode] = useState('');
@@ -209,7 +211,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       .then((list) => setVaultItems(list))
       .catch(() => {});
     if (detail.harness) void onLoadModels(detail.harness);
-  }, [open, detail?.id, detail?.harness, onLoadModels]);
+    if (detail.subagentHarness) void onLoadModels(detail.subagentHarness);
+  }, [open, detail?.id, detail?.harness, detail?.subagentHarness, onLoadModels]);
 
   useEffect(() => {
     if (!open || !detail) return;
@@ -257,6 +260,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     setEditPrivate(Boolean(detail.privateSessions));
     setEditHarness(detail.harness || settings?.defaultHarness || 'opencode');
     setEditModel((detail.modelInherited ? '' : detail.model || '').trim());
+    setEditSubagentHarness((detail.subagentHarness || '').trim());
+    setEditSubagentModel((detail.subagentModel || '').trim());
     setEditDesktopTarget(detail.desktopTarget || '');
     setEditProjectTarget(detail.projectTarget || '');
     setEditBrowserMode(detail.browserMode || '');
@@ -297,6 +302,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     detail?.privateSessions,
     detail?.harness,
     detail?.model,
+    detail?.subagentHarness,
+    detail?.subagentModel,
     detail?.modelInherited,
     detail?.desktopTarget,
     detail?.projectTarget,
@@ -321,6 +328,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
 
   const origModel = detail ? (detail.modelInherited ? '' : detail.model || '').trim() : '';
   const origHarness = detail?.harness || settings?.defaultHarness || 'opencode';
+  const origSubagentHarness = (detail?.subagentHarness || '').trim();
+  const origSubagentModel = (detail?.subagentModel || '').trim();
   const origPermissionMode = clampPermissionMode(detail?.permissionMode || 'auto', ALL_PERMISSION_MODES);
   const harnessesLoaded = Boolean(settings?.harnesses?.length);
   const sandboxSupported = harnessesLoaded
@@ -354,6 +363,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
         editPrivate !== Boolean(detail.privateSessions) ||
         editHarness !== origHarness ||
         editModel.trim() !== origModel ||
+        editSubagentHarness.trim() !== origSubagentHarness ||
+        editSubagentModel.trim() !== origSubagentModel ||
         (canBindDesktop && editDesktopTarget !== (detail.desktopTarget || '')) ||
         editProjectTarget !== (detail.projectTarget || '') ||
         (canIsolateBrowser && editBrowserMode !== (detail.browserMode || '')) ||
@@ -402,6 +413,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
         color: editColor,
         harness: editHarness,
         model: editModel.trim(),
+        subagentHarness: editSubagentHarness.trim(),
+        subagentModel: editSubagentModel.trim(),
         instructions: editInst,
         privateSessions: editPrivate,
       };
@@ -443,6 +456,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     editColor,
     editHarness,
     editModel,
+    editSubagentHarness,
+    editSubagentModel,
     editInst,
     editPrivate,
     canBindDesktop,
@@ -960,6 +975,46 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                         resolvedDefaultModel={resolvedDefModel}
                         onLoadModels={onLoadModels}
                       />
+                    </div>
+                    <div className="fld">
+                      <div className="bot-fld-hd">
+                        <label htmlFor="peSubagentModel">{t('subagentDefaultModel')}</label>
+                        {!editSubagentHarness.trim() && !editSubagentModel.trim() ? (
+                          <span className="bot-inherited-pill">{t('botInheritedFromGlobal')}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="brow-stack-clear"
+                            onClick={() => {
+                              setEditSubagentHarness('');
+                              setEditSubagentModel('');
+                            }}
+                          >
+                            {t('clear')}
+                          </button>
+                        )}
+                      </div>
+                      <ModelPickerField
+                        id="peSubagentModel"
+                        title={t('subagentDefaultModel')}
+                        value={editSubagentModel}
+                        onChange={setEditSubagentModel}
+                        onChangeHarnessModel={(nextH, nextM) => {
+                          setEditSubagentHarness(nextH || editSubagentHarness);
+                          setEditSubagentModel(nextM);
+                          if (nextH && nextH !== editSubagentHarness) void onLoadModels(nextH);
+                        }}
+                        harness={editSubagentHarness || settings?.subagentHarness || editHarness}
+                        harnesses={settings?.harnesses}
+                        models={models}
+                        modelNames={modelNames}
+                        lang={lang}
+                        placeholder={t('botSubagentInheritGlobalPh')}
+                        resolvedDefaultModel={(settings?.subagentModel || '').trim()}
+                        defaultRowModel=""
+                        onLoadModels={onLoadModels}
+                      />
+                      <div className="set-card-desc mt-4">{t('botSubagentDesc')}</div>
                     </div>
                     <div className="fld">
                       <label htmlFor="pePermissionMode">{t('permMode')}</label>

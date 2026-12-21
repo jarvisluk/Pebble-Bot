@@ -1128,6 +1128,8 @@
     "subagentDefaultModel": "Subagent model",
     "subagentDefaultDesc": "Optional global override for spawned worker tasks and Ripple members. Leave empty to inherit each Bot's main model.",
     "subagentInheritPh": "Inherit bot model",
+    "botSubagentInheritGlobalPh": "Follow global subagent setting",
+    "botSubagentDesc": "Optional per-Bot override for spawned worker tasks and Ripple members. Leave empty to follow the global subagent setting.",
     "cardSettingFallbackTtlSec": "Fallback cache TTL",
     "cardSettingFollowDefault": "Default",
     "cardSettingMemoryCoexistence": "Memory coexistence",

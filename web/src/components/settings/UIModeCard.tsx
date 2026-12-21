@@ -204,22 +204,32 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
             </p>
           </div>
 
-          <div className="set-row">
+          <button
+            type="button"
+            id="sUiModeCustomToggle"
+            className="set-row set-row-toggle"
+            aria-expanded={showAdvancedChat}
+            onClick={() => setShowAdvancedChat((v) => !v)}
+          >
             <div className="set-row-main">
               <span className="set-row-lbl">{t('chatDetailAdvancedToggle')}</span>
             </div>
-            <div className="set-row-ctrl">
-              <button
-                type="button"
-                id="sUiModeCustomToggle"
-                className="mp"
-                aria-expanded={showAdvancedChat}
-                onClick={() => setShowAdvancedChat((v) => !v)}
+            <div className="set-row-ctrl set-row-toggle-ctrl">
+              <span>{showAdvancedChat ? t('uiModeHideCustom') : t('uiModeShowCustom')}</span>
+              <svg
+                className={`set-row-chev${showAdvancedChat ? ' open' : ''}`}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
               >
-                {showAdvancedChat ? t('uiModeHideCustom') : t('uiModeShowCustom')}
-              </button>
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </div>
-          </div>
+          </button>
 
           {showAdvancedChat && CHAT_DETAIL_FLAG_META.map((item) => {
             const on = Boolean(resolved.chatFlags[item.id]);
