@@ -67,7 +67,10 @@ extension HubStore {
                 merged.steps = steps.isEmpty ? nil : steps; let curToolTotal = cur.toolCount ?? countToolCalls(cur.tools); let inToolTotal = incoming.toolCount ?? countToolCalls(incoming.tools); let bestCount = max(curToolTotal, inToolTotal, steps.count); merged.toolCount = bestCount > 0 ? bestCount : nil; if countToolCalls(incoming.tools) >= countToolCalls(cur.tools), let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools } else if merged.tools == nil, let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools }; if let latestStepTool = steps.last?.tool, !latestStepTool.isEmpty { merged.lastTool = latestStepTool } else if let lt = incoming.lastTool, !lt.isEmpty { merged.lastTool = lt }; let curText = cur.text ?? ""; let inText = incoming.text ?? ""
                 if inText.isEmpty { merged.text = curText.isEmpty ? nil : curText } else if curText.isEmpty || isTextLongerOrEqual(inText, than: curText) { merged.text = inText } else { merged.text = curText }; mergeInterimState(into: &merged, from: incoming); setLiveTurn(botId, merged)
                 return
-            } else { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId)); if (incoming.lastTool ?? "").isEmpty { setBotTool(botId, nil) } }
+            } else {
+                if isStaleLiveTurnEvent(current: cur, incomingTurnId: incoming.turnId, incomingSessionId: incoming.sessionId, incomingTurn: incoming.turn) { return }
+                expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId)); if (incoming.lastTool ?? "").isEmpty { setBotTool(botId, nil) }
+            }
         }
         var fresh = incoming; if (fresh.startedAt ?? 0) <= 0 { fresh.startedAt = Int64(Date().timeIntervalSince1970 * 1000) }
         if var steps = fresh.steps, !steps.isEmpty {
@@ -272,6 +275,7 @@ extension HubStore {
             let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind; mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: fallbackKind, interimText: fallbackInterim, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
             setLiveTurn(bid, cur)
         } else {
+            if let old = liveTurns[bid], isStaleLiveTurnEvent(current: old, incomingTurnId: turnId, incomingSessionId: sessionId, incomingTurn: turnNum) { return }
             if let old = liveTurns[bid] { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId)) }; let trimmedChunk = chunk.utf8.count <= maxLiveChars ? chunk : (chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk)
             let effectiveInterim = (interimText ?? "").isEmpty
                 ? fastTrimWhitespace(trimmedChunk)
@@ -383,7 +387,10 @@ extension HubStore {
                     if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }; if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }; if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }; if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }; if !chunk.isEmpty { existing.chunk += chunk }; if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }; if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }; if let interimText, !interimText.isEmpty { existing.interimText = interimText }; if let interimOrder, interimOrder > 0, (existing.interimOrder ?? 0) <= 0 { existing.interimOrder = interimOrder }; if let rawSegmentsData { existing.rawSegmentsData = rawSegmentsData }; pendingTurnChunks[bid] = existing
                     scheduleTurnChunkFlush()
                 } else { pendingTurnChunks[bid] = incomingBatch; scheduleTurnChunkFlush() }
-            } else { flushPendingTurnChunks(for: bid); applyTurnChunkBatch(botId: bid, batch: incomingBatch) }
+            } else {
+                if let cur = liveTurns[bid], isStaleLiveTurnEvent(current: cur, incomingTurnId: turnId, incomingSessionId: sessionId, incomingTurn: turnNum) { break }
+                flushPendingTurnChunks(for: bid); applyTurnChunkBatch(botId: bid, batch: incomingBatch)
+            }
         case let .turnPlan(payload):
             guard let bid = payload.botId, !bid.isEmpty, let plan = payload.plan else { break }; flushPendingTurnChunks(for: bid); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, plan: plan)
             mergeLiveTurn(bid, incoming: incoming)

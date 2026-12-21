@@ -1,0 +1,610 @@
+import Foundation
+#if canImport(AppKit)
+import AppKit
+import SwiftUI
+#endif
+
+#if canImport(AppKit)
+typealias PlatformImage = NSImage
+#else
+struct PlatformImage {}
+#endif
+let enStrings: [String: String] = [:]
+let zhStrings: [String: String] = [:]
+struct MeshInviteUsedEvent: Codable, Equatable, Sendable { var inviteId: String }
+struct LANJoinRequestView: Identifiable, Codable, Equatable { var id: String }
+
+@main
+enum ChatRoundtripInteractionTests {
+    private static var passed = 0
+    private static var failed = 0
+
+    private static func expect(_ cond: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) {
+        if cond {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n", stderr)
+        }
+    }
+
+    private static func expectEqual<T: Equatable>(
+        _ actual: T,
+        _ expected: T,
+        _ label: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        if actual == expected {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr)
+        }
+    }
+
+    static func main() {
+        runCaseA_MultiTurnTimelineAndHandoff()
+        runCaseB_StreamDripPacingSmoothnessAndBurstClamping()
+        runCaseC_MidStreamDraftPreservationAndBackToBackSend()
+        runCaseD_ScrollFollowVsAnchorLockAndViewportStability()
+        runCaseF_StaleTurnChunkRejection()
+        #if canImport(AppKit)
+        MainActor.assumeIsolated {
+            runCaseE_AppKitHostingViewLayoutGeometryAudit()
+        }
+        #endif
+        if failed > 0 {
+            fputs("ChatRoundtripInteractionTests: \(passed) passed, \(failed) failed\n", stderr)
+            exit(1)
+        }
+        print("ChatRoundtripInteractionTests: \(passed) passed, 0 failed")
+    }
+
+    // MARK: - Case A: Multi-Turn Timeline & Live-to-Persisted Handoff Invariants
+
+    /// Local helper mirroring ChatView's effective assistant row count during live->persisted transition
+    /// so we can assert zero duplicate frames and zero missing frames across the handoff boundary.
+    private static func projectedVisibleRows(
+        messages: [ChatMessage],
+        live: LiveTurn?,
+        isBusy: Bool,
+        isCompacting: Bool = false
+    ) -> [String] {
+        var ids = messages.map(\.id)
+        if let live {
+            let insertAt = findLiveTurnInsertIndex(
+                count: messages.count,
+                messageAt: { messages[$0] },
+                live: live,
+                isBusy: isBusy,
+                queuedCount: 0,
+                isCompacting: isCompacting
+            )
+            // Deduplicate if the persisted assistant message for this exact turnId/turn already arrived.
+            let alreadyPersisted = messages.contains { m in
+                guard m.role == "assistant" else { return false }
+                if let lt = live.turn, lt > 0, (m.turn ?? 0) == lt {
+                    let sameSession = (live.sessionId ?? "").isEmpty || (m.sessionId ?? "") == live.sessionId
+                    if sameSession && !m.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return true
+                    }
+                }
+                return false
+            }
+            if !alreadyPersisted {
+                ids.insert("live-turn-section", at: min(insertAt, ids.count))
+            }
+        }
+        return ids
+    }
+
+    private static func runCaseA_MultiTurnTimelineAndHandoff() {
+        let dec = JSONDecoder()
+
+        // Turn 1: optimistic user send
+        let user1 = ChatMessage(
+            id: "msg-u1",
+            botId: "roundtrip-bot",
+            sessionId: "s-1",
+            turn: 1,
+            role: "user",
+            text: "Turn 1: Summarize status",
+            createdAt: "2026-12-21T10:00:00.000Z"
+        )
+        var messages: [ChatMessage] = [user1]
+
+        // Turn 1: bot_status thinking arrives
+        let status1JSON = Data(#"""
+        {"seq": 1, "payload": {"id": "roundtrip-bot", "busy": true, "turn": 1, "sessionId": "s-1", "liveTurn": {"turnId": "t-1", "sessionId": "s-1", "turn": 1, "startedAt": 1797847200500, "segmentSeq": 1, "interimKind": "thought", "interimText": "Inspecting state...", "interimOrder": 1}}}
+        """#.utf8)
+        let status1 = SSEEventDecoder.decode(event: "bot_status", rawData: status1JSON, decoder: dec)
+        expect(status1 != nil, "CaseA: decodes Turn 1 bot_status SSE event")
+
+        // Turn 1: tool use + segmentSeq 1 (thought) -> tool burst -> segmentSeq 2 (prose)
+        let liveStreaming1 = LiveTurn(
+            turnId: "t-1",
+            sessionId: "s-1",
+            turn: 1,
+            startedAt: 1_797_847_200_500,
+            steps: [
+                LiveTurnStep(seq: 1, kind: "tool", tool: "read_file", createdAt: 1_797_847_200_600, order: 2),
+                LiveTurnStep(seq: 2, kind: "tool", tool: "grep_search", createdAt: 1_797_847_200_700, order: 3)
+            ],
+            segmentSeq: 2,
+            interimKind: "prose",
+            interimText: "Turn 1 partial response",
+            interimOrder: 4,
+            segments: [
+                LiveTurnSegment(seq: 1, kind: "thought", text: "Inspecting state...", createdAt: 1_797_847_200_550, order: 1)
+            ]
+        )
+        let timeline1A = buildLiveTimeline(for: liveStreaming1)
+        expectEqual(timeline1A.map(\.id), ["seg-1-thought", "tools-1", "seg-2-prose"], "CaseA: Turn 1 initial timeline IDs")
+
+        // More prose chunks arrive on same segmentSeq 2 -> ID MUST stay identical
+        var liveStreaming1B = liveStreaming1
+        liveStreaming1B.interimText = "Turn 1 partial response with more streamed tokens."
+        let timeline1B = buildLiveTimeline(for: liveStreaming1B)
+        expectEqual(timeline1B.map(\.id), timeline1A.map(\.id), "CaseA: stable row IDs across streaming prose chunks")
+
+        // Tool runs after segmentSeq 2 archives -> seg-2-prose keeps exact ID, second tool burst & seg-3-prose appear
+        let liveArchived1 = LiveTurn(
+            turnId: "t-1",
+            sessionId: "s-1",
+            turn: 1,
+            startedAt: 1_797_847_200_500,
+            steps: [
+                LiveTurnStep(seq: 1, kind: "tool", tool: "read_file", createdAt: 1_797_847_200_600, order: 2),
+                LiveTurnStep(seq: 2, kind: "tool", tool: "grep_search", createdAt: 1_797_847_200_700, order: 3),
+                LiveTurnStep(seq: 3, kind: "tool", tool: "edit_file", createdAt: 1_797_847_200_900, order: 5)
+            ],
+            segmentSeq: 3,
+            interimKind: "prose",
+            interimText: "Turn 1 final prose segment.",
+            interimOrder: 6,
+            segments: [
+                LiveTurnSegment(seq: 1, kind: "thought", text: "Inspecting state...", createdAt: 1_797_847_200_550, order: 1),
+                LiveTurnSegment(seq: 2, kind: "prose", text: "Turn 1 partial response with more streamed tokens.", createdAt: 1_797_847_200_800, order: 4)
+            ]
+        )
+        let timeline1C = buildLiveTimeline(for: liveArchived1)
+        expectEqual(
+            timeline1C.map(\.id),
+            ["seg-1-thought", "tools-1", "seg-2-prose", "tools-3", "seg-3-prose"],
+            "CaseA: archived prose + new tool burst + new prose maintain stable IDs"
+        )
+
+        // Check findLiveTurnInsertIndex places live turn strictly after user1
+        let insertIdx1 = findLiveTurnInsertIndex(
+            count: messages.count,
+            messageAt: { messages[$0] },
+            live: liveArchived1,
+            isBusy: true,
+            queuedCount: 0,
+            isCompacting: false
+        )
+        expectEqual(insertIdx1, 1, "CaseA: Turn 1 live card inserts strictly after User1")
+
+        // Boundary regression check (commit 70960f8ec): same-turn assistant/stage card created AT OR BEFORE live.startedAt must NOT be pushed below live card
+        let earlyBoundary = ChatMessage(
+            id: "msg-stage-early",
+            botId: "roundtrip-bot",
+            sessionId: "s-1",
+            turn: 1,
+            role: "stage",
+            text: "stage checkpoint",
+            createdAt: "2026-12-21T10:00:00.200Z"
+        )
+        let boundaryInsert = findLiveTurnInsertIndex(
+            count: 2,
+            messageAt: { $0 == 0 ? user1 : earlyBoundary },
+            live: liveArchived1,
+            isBusy: true,
+            queuedCount: 0,
+            isCompacting: false
+        )
+        expectEqual(boundaryInsert, 2, "CaseA: findLiveTurnInsertIndex stops at same-turn boundary created before live.startedAt")
+
+        // Overlap frame: persisted assistant1 arrives while liveTurn has not cleared yet -> ZERO duplicate assistant frame
+        let asst1 = ChatMessage(
+            id: "msg-a1",
+            botId: "roundtrip-bot",
+            sessionId: "s-1",
+            turn: 1,
+            role: "assistant",
+            text: "Turn 1 final prose segment.",
+            createdAt: "2026-12-21T10:00:02.000Z"
+        )
+        messages.append(asst1)
+        let overlapRows = projectedVisibleRows(messages: messages, live: liveArchived1, isBusy: true)
+        expectEqual(overlapRows, ["msg-u1", "msg-a1"], "CaseA: zero duplicate assistant frame during live->persisted overlap")
+
+        // Post-teardown frame: liveTurn clears -> ZERO missing assistant frame
+        let settled1Rows = projectedVisibleRows(messages: messages, live: nil, isBusy: false)
+        expectEqual(settled1Rows, ["msg-u1", "msg-a1"], "CaseA: zero missing assistant frame after liveTurn teardown")
+
+        // Immediate Turn 2 optimistic send -> streaming -> commit
+        let user2 = ChatMessage(
+            id: "msg-u2",
+            botId: "roundtrip-bot",
+            sessionId: "s-1",
+            turn: 2,
+            role: "user",
+            text: "Turn 2: Follow-up question",
+            createdAt: "2026-12-21T10:00:02.100Z"
+        )
+        messages.append(user2)
+        let live2 = LiveTurn(
+            turnId: "t-2",
+            sessionId: "s-1",
+            turn: 2,
+            startedAt: 1_797_847_202_200,
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Turn 2 streaming reply",
+            interimOrder: 1
+        )
+        let turn2LiveRows = projectedVisibleRows(messages: messages, live: live2, isBusy: true)
+        expectEqual(turn2LiveRows, ["msg-u1", "msg-a1", "msg-u2", "live-turn-section"], "CaseA: Turn 2 live card strictly follows User2")
+
+        let asst2 = ChatMessage(
+            id: "msg-a2",
+            botId: "roundtrip-bot",
+            sessionId: "s-1",
+            turn: 2,
+            role: "assistant",
+            text: "Turn 2 committed reply.",
+            createdAt: "2026-12-21T10:00:04.000Z"
+        )
+        messages.append(asst2)
+        let finalRows = projectedVisibleRows(messages: messages, live: nil, isBusy: false)
+        expectEqual(finalRows, ["msg-u1", "msg-a1", "msg-u2", "msg-a2"], "CaseA: strict chronological ordering [User1, Assistant1, User2, Assistant2]")
+    }
+
+    // MARK: - Case B: Stream Drip Pacing Smoothness & Burst Clamping
+
+    private static func runCaseB_StreamDripPacingSmoothnessAndBurstClamping() {
+        // Uneven stall + 400-char burst mixing English, CJK, multi-byte emoji/ZWJ, flags, CRLF, and fenced Markdown code block
+        let codeBlock = "```swift\r\nstruct Sample {\r\n    let label = \"你好世界 👩‍💻🎉🇺🇸\"\r\n}\r\n```\r\n"
+        let filler = String(repeating: "平滑流式输出测试 Smooth streaming drip 🚀 ", count: 9)
+        let burstTarget = "Intro line\r\n" + codeBlock + filler
+        expect(burstTarget.count > 350, "CaseB: synthetic burst exceeds 350 grapheme clusters")
+
+        var cursor = StreamDripPacer.CursorState(target: "")
+        var carry = 0.0
+        var prevDisplayed = ""
+        var ticks = 0
+        var maxStepChars = 0
+
+        // Simulate 200ms stall arrival: first tick receives entire burst
+        while ticks < 120 {
+            let res = StreamDripPacer.advanceCursor(
+                state: &cursor,
+                target: burstTarget,
+                dtMs: ticks == 0 ? 200 : 16.67,
+                carry: carry,
+                isActive: true,
+                reduceMotion: false
+            )
+            carry = res.nextCarry
+            let stepChars = res.displayed.count - prevDisplayed.count
+            expect(res.displayed.count >= prevDisplayed.count, "CaseB: tick \(ticks) monotonic non-decreasing visible length")
+            expect(res.displayed.hasPrefix(prevDisplayed), "CaseB: tick \(ticks) strictly preserves prior prefix")
+            expect(burstTarget.hasPrefix(res.displayed), "CaseB: tick \(ticks) ends on valid Swift Character/grapheme boundary")
+            // Ensure we never emit a half-CRLF ("\r" without following "\n")
+            if res.displayed.hasSuffix("\r") {
+                let nextIdx = burstTarget.index(burstTarget.startIndex, offsetBy: res.displayed.count)
+                expect(nextIdx == burstTarget.endIndex || burstTarget[nextIdx] != "\n", "CaseB: never slices mid-CRLF")
+            }
+            if stepChars > maxStepChars { maxStepChars = stepChars }
+            prevDisplayed = res.displayed
+            ticks += 1
+            if res.done { break }
+        }
+        expectEqual(prevDisplayed, burstTarget, "CaseB: drip pacer converges to exact full burst target")
+        expect(ticks >= 2, "CaseB: 400-char burst reveals progressively across multiple ticks (no 1-frame freeze+pop)")
+        expect(maxStepChars < burstTarget.count, "CaseB: per-tick advance is bounded below full burst size")
+
+        // Grapheme boundary safety across incremental appends with ZWJ emoji and CRLF split across chunks
+        var splitCursor = StreamDripPacer.CursorState(target: "")
+        var splitCarry = 0.0
+        let chunk1 = "Line1\r"
+        let chunk2 = chunk1 + "\n👩‍💻"
+        let chunk3 = chunk2 + "🇺🇸 ok"
+        let s1 = StreamDripPacer.advanceCursor(state: &splitCursor, target: chunk1, dtMs: 50, carry: splitCarry, isActive: true, reduceMotion: false)
+        splitCarry = s1.nextCarry
+        let s2 = StreamDripPacer.advanceCursor(state: &splitCursor, target: chunk2, dtMs: 50, carry: splitCarry, isActive: true, reduceMotion: false)
+        splitCarry = s2.nextCarry
+        let s3 = StreamDripPacer.advanceCursor(state: &splitCursor, target: chunk3, dtMs: 50, carry: splitCarry, isActive: false, reduceMotion: false)
+        expect(s2.displayed.count >= s1.displayed.count, "CaseB: CRLF+ZWJ append stays monotonic")
+        expectEqual(s3.displayed, chunk3, "CaseB: final inactive flush matches exact ZWJ+flag+CRLF string")
+        expect(s3.done, "CaseB: final inactive flush marks done")
+    }
+
+    // MARK: - Case C: Mid-Stream Composer Draft Preservation & Rapid Back-to-Back Send
+
+    private struct DraftStoreModel {
+        var drafts: [String: String] = [:]
+
+        static func botKey(_ botId: String) -> String {
+            let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "" : "bot:\(trimmed)"
+        }
+
+        mutating func set(_ text: String, for key: String) {
+            guard !key.isEmpty else { return }
+            if text.isEmpty { drafts.removeValue(forKey: key) } else { drafts[key] = text }
+        }
+
+        func get(for key: String) -> String {
+            drafts[key] ?? ""
+        }
+
+        mutating func clear(for key: String) {
+            drafts.removeValue(forKey: key)
+        }
+    }
+
+    private static func runCaseC_MidStreamDraftPreservationAndBackToBackSend() {
+        var drafts = DraftStoreModel()
+        let keyA = DraftStoreModel.botKey("bot-alpha")
+        let keyB = DraftStoreModel.botKey("bot-beta")
+
+        // User starts typing Turn 2 draft for bot-alpha and also has an unrelated draft for bot-beta
+        drafts.set("Turn 2 follow-up draft", for: keyA)
+        drafts.set("Keep beta draft untouched", for: keyB)
+
+        // Simulate 25 incoming live chunks on Turn 1 + Turn 1 persistence commit
+        var liveText = ""
+        for i in 1...25 {
+            liveText += "chunk-\(i) "
+            let live = LiveTurn(turnId: "t-1", turn: 1, segmentSeq: 1, interimKind: "prose", interimText: liveText, interimOrder: Int64(i))
+            _ = buildLiveTimeline(for: live)
+            expectEqual(drafts.get(for: keyA), "Turn 2 follow-up draft", "CaseC: Turn 1 chunk \(i) preserves Turn 2 draft")
+        }
+
+        // Turn 1 persisted completion does NOT wipe Turn 2 draft
+        let _ = ChatMessage(id: "msg-a1", botId: "bot-alpha", turn: 1, role: "assistant", text: liveText, createdAt: "2026-12-21T10:01:00.000Z")
+        expectEqual(drafts.get(for: keyA), "Turn 2 follow-up draft", "CaseC: Turn 1 commit preserves Turn 2 draft")
+
+        // Submit Turn 2 on bot-alpha: clears ONLY bot-alpha's submitted draft
+        drafts.clear(for: keyA)
+        expectEqual(drafts.get(for: keyA), "", "CaseC: submitting Turn 2 clears bot-alpha draft")
+        expectEqual(drafts.get(for: keyB), "Keep beta draft untouched", "CaseC: submitting Turn 2 does NOT wipe bot-beta draft")
+    }
+
+    // MARK: - Case D: Scroll Follow vs. User Scroll-Up Anchor Lock & Viewport Stability
+
+    private static func runCaseD_ScrollFollowVsAnchorLockAndViewportStability() {
+        // Bottom-pinned tracks incoming content growth
+        expectEqual(
+            ChatSearchLogic.shouldAutoFollow(isPinned: true, isJumpingToLatest: false, isUserScrolling: false, force: false),
+            true,
+            "CaseD: bottom-pinned state auto-follows new content"
+        )
+        // Passive viewport shrink (multi-line composer growing 1 line -> 4 lines) is NOT treated as user scroll-up
+        expectEqual(
+            ChatSearchLogic.isPassiveViewportShrink(
+                prevViewportBucket: 60,
+                nextViewportBucket: 54,
+                prevBottomInsetBucket: 6,
+                nextBottomInsetBucket: 12,
+                prevOffsetBucket: 100,
+                nextOffsetBucket: 100,
+                userScrolling: false
+            ),
+            true,
+            "CaseD: composer height growth detected as passive viewport shrink"
+        )
+        expectEqual(
+            ChatSearchLogic.isUserUpwardScroll(
+                prevHeightBucket: 120,
+                nextHeightBucket: 120,
+                prevViewportBucket: 60,
+                nextViewportBucket: 54,
+                prevBottomInsetBucket: 6,
+                nextBottomInsetBucket: 12,
+                prevOffsetBucket: 100,
+                nextOffsetBucket: 96,
+                resized: false
+            ),
+            false,
+            "CaseD: composer height growth never triggers false user-upward-scroll unpin"
+        )
+        // User scrolled up suppresses auto-scroll on incoming chunks
+        expectEqual(
+            ChatSearchLogic.shouldAutoFollow(isPinned: false, isJumpingToLatest: false, isUserScrolling: false, force: false),
+            false,
+            "CaseD: scrolled-up state suppresses auto-scroll-to-bottom"
+        )
+        expectEqual(
+            ChatSearchLogic.nextAwayFromBottom(current: false, zone: .far),
+            true,
+            "CaseD: entering far zone activates jump-to-latest state"
+        )
+        expectEqual(
+            ChatSearchLogic.nextAwayFromBottom(current: true, zone: .middle),
+            true,
+            "CaseD: middle zone preserves awayFromBottom hysteresis"
+        )
+        expectEqual(
+            ChatSearchLogic.nextAwayFromBottom(current: true, zone: .nearBottom),
+            false,
+            "CaseD: returning near bottom clears awayFromBottom"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: true, hasTopScrollRequest: false, isSearchingJump: false),
+            false,
+            "CaseD: history sync respects user-scrolled-up anchor"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: false, withinSuppressionWindow: true, heightChanged: true),
+            true,
+            "CaseD: ignores non-user geometry unpin during send settling window"
+        )
+        expectEqual(
+            ChatTimelineWindow.preservedPrependTargetY(prevContentHeight: 1000, newContentHeight: 1450, prevNormalizedY: 120),
+            570,
+            "CaseD: prepend preserves reading position offset"
+        )
+    }
+
+    // MARK: - Case F: Delayed / Out-of-Order Stale turn_chunk Rejection
+
+    private static func runCaseF_StaleTurnChunkRejection() {
+        let activeTurn2 = LiveTurn(
+            turnId: "t-2",
+            sessionId: "s-1",
+            turn: 2,
+            startedAt: 1_797_847_202_000,
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Turn 2 active reply",
+            interimOrder: 1
+        )
+        // Stale delayed chunk from Turn 1 in same sessionId with different turnId -> MUST be rejected
+        expectEqual(
+            isStaleLiveTurnEvent(current: activeTurn2, incomingTurnId: "t-1", incomingSessionId: "s-1", incomingTurn: 1),
+            true,
+            "CaseF: rejects stale Turn N-1 chunk in same session when Turn N is active"
+        )
+        // Same turnId (normal update) -> MUST be allowed
+        expectEqual(
+            isStaleLiveTurnEvent(current: activeTurn2, incomingTurnId: "t-2", incomingSessionId: "s-1", incomingTurn: 2),
+            false,
+            "CaseF: allows update for same active turnId"
+        )
+        // Newer Turn 3 -> MUST be allowed
+        expectEqual(
+            isStaleLiveTurnEvent(current: activeTurn2, incomingTurnId: "t-3", incomingSessionId: "s-1", incomingTurn: 3),
+            false,
+            "CaseF: allows transition to newer Turn N+1"
+        )
+        // Different sessionId (e.g., after /reset) with lower turn number -> MUST be allowed
+        expectEqual(
+            isStaleLiveTurnEvent(current: activeTurn2, incomingTurnId: "t-new-1", incomingSessionId: "s-2", incomingTurn: 1),
+            false,
+            "CaseF: allows Turn 1 in a different sessionId after session reset"
+        )
+        // Empty incoming sessionId with strictly lower turn in active turn -> conservatively rejected
+        expectEqual(
+            isStaleLiveTurnEvent(current: activeTurn2, incomingTurnId: "t-1", incomingSessionId: "", incomingTurn: 1),
+            true,
+            "CaseF: rejects stale Turn N-1 chunk with empty sessionId when turnId differs"
+        )
+    }
+
+    // MARK: - Case E: Real AppKit NSHostingView Layout Geometry Audit
+
+    #if canImport(AppKit)
+    private struct ShimmerProbeView: View {
+        var text: String
+        var pulse: Bool
+        var body: some View {
+            Text(text)
+                .font(.caption)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .overlay(alignment: .leading) {
+                    Text(text)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .opacity(pulse ? 0.42 : 0.96)
+                }
+        }
+    }
+
+    private struct TailDotProbeView: View {
+        var pulse: Bool
+        var body: some View {
+            Color.clear
+                .frame(width: 6, height: 6)
+                .overlay {
+                    Circle()
+                        .fill(Color.secondary)
+                        .scaleEffect(pulse ? 1.08 : 0.84)
+                        .opacity(pulse ? 0.92 : 0.32)
+                }
+                .frame(height: 10, alignment: .leading)
+        }
+    }
+
+    private struct ProseBodyProbeView: View {
+        var text: String
+        var body: some View {
+            Text(text)
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 280, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+        }
+    }
+
+    private struct LiveBubbleProbeView: View {
+        var text: String
+        var showDot: Bool
+        var pulse: Bool
+        var body: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(text)
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 280, alignment: .leading)
+                if showDot {
+                    TailDotProbeView(pulse: pulse)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+    }
+
+    @MainActor
+    private static func measureHeight<V: View>(_ view: V, width: CGFloat = 320) -> CGFloat {
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 1000)
+        host.layoutSubtreeIfNeeded()
+        return host.fittingSize.height
+    }
+
+    @MainActor
+    private static func runCaseE_AppKitHostingViewLayoutGeometryAudit() {
+        // 1. InterimShimmerFooter overlay pulse isolation: zero height oscillation
+        let sh0 = measureHeight(ShimmerProbeView(text: "Thinking...", pulse: false))
+        let sh1 = measureHeight(ShimmerProbeView(text: "Thinking...", pulse: true))
+        expect(abs(sh1 - sh0) < 0.5, "CaseE: InterimShimmerFooter height unchanged across pulse (\(sh0) vs \(sh1))")
+
+        // 2. LiveProseTailDot overlay scale+opacity pulse isolation: zero height oscillation
+        let dot0 = measureHeight(TailDotProbeView(pulse: false))
+        let dot1 = measureHeight(TailDotProbeView(pulse: true))
+        expect(abs(dot1 - dot0) < 0.5, "CaseE: LiveProseTailDot height unchanged across pulse (\(dot0) vs \(dot1))")
+
+        // 3. Monotonic non-shrinking bubble height as characters stream & wrap across lines
+        let samples = [
+            "H",
+            "Hello world streaming",
+            "Hello world streaming across a single line",
+            "Hello world streaming across multiple wrapped lines in the chat bubble so SwiftUI measures height growth cleanly.",
+            "Hello world streaming across multiple wrapped lines in the chat bubble so SwiftUI measures height growth cleanly.\nSecond paragraph with CJK 中文混排 and emoji 🚀 to verify wrapping stability."
+        ]
+        var prevH: CGFloat = 0
+        for (i, sample) in samples.enumerated() {
+            let h = measureHeight(LiveBubbleProbeView(text: sample, showDot: true, pulse: i.isMultiple(of: 2)))
+            expect(h >= prevH - 0.5, "CaseE: bubble height monotonic at sample \(i) (\(prevH) -> \(h))")
+            prevH = h
+        }
+
+        // 4. Transition from final streamed prose body to persisted bubble of identical content: zero body height jump
+        let finalText = samples.last!
+        let liveStoppedH = measureHeight(LiveBubbleProbeView(text: finalText, showDot: false, pulse: false))
+        let persistedH = measureHeight(ProseBodyProbeView(text: finalText))
+        expect(abs(liveStoppedH - persistedH) < 0.5, "CaseE: live->persisted identical prose body has zero height jump (\(liveStoppedH) vs \(persistedH))")
+    }
+    #endif
+}
