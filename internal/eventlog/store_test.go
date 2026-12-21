@@ -96,9 +96,14 @@ func TestQueryStreamStrictHLCOrderNeverInsertionOrder(t *testing.T) {
 	logA := openTestLog(t, privA, WithClockNowFunc(func() time.Time { return base }))
 	eLate, err := SignEvent(privA, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 300, Logical: 0}, "msg.appended", []byte("late"))
 	tbFailIf(t, err != nil, "sign eLate: %v", err)
-	eMidLow, err := SignEvent(privA, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 200, Logical: 0}, "msg.appended", []byte("midLow"))
-	tbFailIf(t, err != nil, "sign eMidLow: %v", err)
-	var eMidHigh Event
+	var eMidLow, eMidHigh Event
+	for attempt := 0; attempt < 256; attempt++ {
+		if cand := tbVal(SignEvent(privA, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 200, Logical: 0}, "msg.appended", []byte(fmt.Sprintf("midLow-%d", attempt))))(t, "sign eMidLow: %v"); cand.ID[0] >= 0x80 {
+			eMidLow = cand
+			break
+		}
+	}
+	tbFailNowIf(t, eMidLow.ID == [32]byte{}, "failed to construct high-byte eMidLow for HLC tie test")
 	for attempt := 0; attempt < 256; attempt++ {
 		if cand := tbVal(SignEvent(privB, "chat:room", HLC{PhysicalMs: base.UnixMilli() + 200, Logical: 0}, "msg.appended", []byte(fmt.Sprintf("midHigh-%d", attempt))))(t, "sign eMidHigh: %v"); bytes.Compare(cand.ID[:], eMidLow.ID[:]) < 0 {
 			eMidHigh = cand
