@@ -313,10 +313,12 @@ func (h *Hub) reconcileMeshScheduleConfig(sched MeshDeviceSchedule, selfHostID s
 		h.cfg.Mesh.DeviceOrder, h.cfg.Mesh.OnDemandDevices, h.cfg.Mesh.DeviceOrderUpdatedAt = append([]string(nil), sched.DeviceOrder...), append([]string(nil), sched.OnDemandDevices...), sched.UpdatedAt
 	}
 	if nodeNeeds {
-		if h.cfg.Node == nil {
-			h.cfg.Node = &config.NodeConfig{}
+		var nextNode config.NodeConfig
+		if h.cfg.Node != nil {
+			nextNode = *h.cfg.Node
 		}
-		h.cfg.Node.PriorityTier, h.cfg.Node.PriorityWeight = nextTier, nextWeight
+		nextNode.PriorityTier, nextNode.PriorityWeight = nextTier, nextWeight
+		h.cfg.Node = &nextNode
 	}
 	if syncNeeds {
 		applyScheduleToSyncConfig(h.cfg.Sync, selfHostID, rankByID)

@@ -1174,16 +1174,16 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 		return fmt.Errorf("project %q not found: %w", pid, ErrProjectNotFound)
 	}
 	prevProjs := config.CloneProjects(h.cfg.Projects)
-	var prevLocalWS []config.NodeWorkspaceConfig
-	if h.cfg.Node != nil {
-		prevLocalWS = append([]config.NodeWorkspaceConfig(nil), h.cfg.Node.Workspaces...)
-	}
-	if h.cfg.Projects = append(h.cfg.Projects[:idx], h.cfg.Projects[idx+1:]...); h.cfg.Node != nil {
-		for i := range h.cfg.Node.Workspaces {
-			if strings.TrimSpace(h.cfg.Node.Workspaces[i].ProjectID) == pid {
-				h.cfg.Node.Workspaces[i].ProjectID = ""
+	prevNode := h.cfg.Node
+	if h.cfg.Projects = append(h.cfg.Projects[:idx], h.cfg.Projects[idx+1:]...); prevNode != nil {
+		nextNode := *prevNode
+		nextNode.Workspaces = append([]config.NodeWorkspaceConfig(nil), prevNode.Workspaces...)
+		for i := range nextNode.Workspaces {
+			if strings.TrimSpace(nextNode.Workspaces[i].ProjectID) == pid {
+				nextNode.Workspaces[i].ProjectID = ""
 			}
 		}
+		h.cfg.Node = &nextNode
 	}
 	if err := h.persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		next := make([]project.ProjectConfig, 0, len(raw.Projects))
@@ -1201,9 +1201,8 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 		}
 		return nil
 	}); err != nil {
-		if h.cfg.Projects = prevProjs; h.cfg.Node != nil {
-			h.cfg.Node.Workspaces = prevLocalWS
-		}
+		h.cfg.Projects = prevProjs
+		h.cfg.Node = prevNode
 		h.lanesMu.Unlock()
 		return fmt.Errorf("save config: %w", err)
 	}
@@ -1341,10 +1340,11 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 	}
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
-	var prevWorkspaces []config.NodeWorkspaceConfig
-	hadNode := h.cfg.Node != nil
-	if hadNode {
-		prevWorkspaces = append([]config.NodeWorkspaceConfig(nil), h.cfg.Node.Workspaces...)
+	prevNode := h.cfg.Node
+	var nextNode config.NodeConfig
+	if prevNode != nil {
+		nextNode = *prevNode
+		nextNode.Workspaces = append([]config.NodeWorkspaceConfig(nil), prevNode.Workspaces...)
 	}
 	apply := func(nc **config.NodeConfig) string {
 		if *nc == nil {
@@ -1399,7 +1399,9 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 		(*nc).Workspaces = list
 		return wsID
 	}
-	wsID := apply(&h.cfg.Node)
+	nextNodePtr := &nextNode
+	wsID := apply(&nextNodePtr)
+	h.cfg.Node = nextNodePtr
 	if err := h.persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		rawWS := ws
 		if rawWS.ID = wsID; raw.Node == nil {
@@ -1428,11 +1430,7 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 		}
 		return nil
 	}); err != nil {
-		if hadNode {
-			h.cfg.Node.Workspaces = prevWorkspaces
-		} else {
-			h.cfg.Node = nil
-		}
+		h.cfg.Node = prevNode
 		return "", err
 	}
 	return wsID, nil

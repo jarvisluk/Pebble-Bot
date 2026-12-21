@@ -94,11 +94,13 @@ func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	if h.cfg.Node == nil {
-		h.cfg.Node = &config.NodeConfig{}
+	var nextNode config.NodeConfig
+	if h.cfg.Node != nil {
+		nextNode = *h.cfg.Node
 	}
-	h.cfg.Node.PriorityTier = nextTier
-	h.cfg.Node.PriorityWeight = nextWeight
+	nextNode.PriorityTier = nextTier
+	nextNode.PriorityWeight = nextWeight
+	h.cfg.Node = &nextNode
 	return nil
 }
 func (h *Hub) SetNodeName(name string) error {
@@ -122,10 +124,12 @@ func (h *Hub) SetNodeName(name string) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	if h.cfg.Node == nil {
-		h.cfg.Node = &config.NodeConfig{}
+	var nextNode config.NodeConfig
+	if h.cfg.Node != nil {
+		nextNode = *h.cfg.Node
 	}
-	h.cfg.Node.Name = clean
+	nextNode.Name = clean
+	h.cfg.Node = &nextNode
 	return nil
 }
 func (h *Hub) DefaultHarness() string {
