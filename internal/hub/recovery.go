@@ -288,6 +288,7 @@ type botInFlightMeta struct {
 	CrossHostSuperseded  bool             `json:"crossHostSuperseded,omitempty"`
 	PendingColdReason    state.ColdReason `json:"pendingColdReason,omitempty"`
 	HandoffKind          string           `json:"handoffKind,omitempty"`
+	TurnStartAt          string           `json:"turnStartAt,omitempty"`
 }
 type taskInFlightMeta struct {
 	IsFollowUp      bool              `json:"isFollowUp,omitempty"`
@@ -420,12 +421,18 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 	var revokeRestored func()
 	var restoredScopedTokenHash string
 	var restoredMeta botInFlightMeta
+	var restoredTurnStart time.Time
 	if attachMode {
 		restoredMeta = botMeta
 		if strings.TrimSpace(botMeta.ScopedTokenHash) != "" {
 			restoredScopedTokenHash = strings.TrimSpace(botMeta.ScopedTokenHash)
 			restoredMeta.ScopedTokenHash = restoredScopedTokenHash
 			revokeRestored = h.RestoreScopedTokenHash(restoredScopedTokenHash, ScopedTokenClaims{BotID: row.BotID, DynamicApprove: true})
+		}
+		if ts, ok := parseTimestamp(botMeta.TurnStartAt); ok {
+			restoredTurnStart = ts
+		} else if ts, ok := parseTimestamp(row.CreatedAt); ok {
+			restoredTurnStart = ts
 		}
 	}
 	overridePrompt, attachRunID := "", ""
@@ -444,7 +451,7 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 	}
 	lane.queueMu.Lock()
 	lane.nextMemSeq++
-	qJob := &queuedBotJob{id: -lane.nextMemSeq, priority: 0, mode: state.DeliveryModeQueuedFront, createdAt: row.CreatedAt, persisted: false, msgPersisted: true, job: turnJob{ctx: h.TurnContext(), prompt: row.Prompt, overridePrompt: overridePrompt, attachments: atts, opts: opts, userMsgID: row.UserMsgID, queuedSessionID: row.SessionID, queuedTurn: row.TurnNum, attachRunID: attachRunID, inFlightRunID: row.RunID, recoveryCount: row.RecoveryCount, restoredScopedTokenHash: restoredScopedTokenHash, restoredMeta: restoredMeta, onTurnDone: revokeRestored}}
+	qJob := &queuedBotJob{id: -lane.nextMemSeq, priority: 0, mode: state.DeliveryModeQueuedFront, createdAt: row.CreatedAt, persisted: false, msgPersisted: true, job: turnJob{ctx: h.TurnContext(), prompt: row.Prompt, overridePrompt: overridePrompt, attachments: atts, opts: opts, userMsgID: row.UserMsgID, queuedSessionID: row.SessionID, queuedTurn: row.TurnNum, attachRunID: attachRunID, inFlightRunID: row.RunID, recoveryCount: row.RecoveryCount, restoredScopedTokenHash: restoredScopedTokenHash, restoredMeta: restoredMeta, restoredTurnStart: restoredTurnStart, onTurnDone: revokeRestored}}
 	if lane.slots != nil {
 		select {
 		case lane.slots <- struct{}{}:
@@ -535,8 +542,9 @@ func serializeBotInFlightRun(runID string, bot config.BotConfig, sessID, runtime
 	} else {
 		meta.HandoffKind = hk
 	}
+	meta.TurnStartAt = strings.TrimSpace(meta.TurnStartAt)
 	metaJSON := "{}"
-	if meta.ScopedTokenHash != "" || meta.RotatedPrevSessionID != "" || meta.RotatedPrevTurns > 0 || meta.CrossHostSuperseded || meta.PendingColdReason != state.ColdReasonNone || meta.HandoffKind != "" {
+	if meta.ScopedTokenHash != "" || meta.RotatedPrevSessionID != "" || meta.RotatedPrevTurns > 0 || meta.CrossHostSuperseded || meta.PendingColdReason != state.ColdReasonNone || meta.HandoffKind != "" || meta.TurnStartAt != "" {
 		if b, err := json.Marshal(meta); err == nil {
 			metaJSON = string(b)
 		}

@@ -178,3 +178,47 @@ func TestHarnessCacheEvalDeduplicatesAuthoritativeRowInsteadOfColumnMax(t *testi
 	tbFailIf(t, ev.WarmTurnCount != 1 || ev.AvgCacheHitRate != 0.0,
 		"expected authoritative row (origin_host=host-mini, hitRate=0.0) instead of column-wise MAX(0.95), got %+v", ev)
 }
+
+func TestHarnessCacheEvalExcludesResumedFailedTurnOneFromStartupHealth(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
+	tbFailIf(t, err != nil, "NewStore: %v", err)
+	defer store.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	r0 := 0.0
+
+	sFresh, err := store.EnsureActiveSession("bot-fresh", "agy", "gemini-helium-high")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "bot-fresh", SessionID: sFresh.ID, Turn: 1, Role: "assistant", From: "bot:bot-fresh",
+		Text: "normal cold start", ContextTokens: 20535, FirstStepContextTokens: 20535,
+		CacheWriteTokens: 20535, CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: now,
+	})))
+
+	sResumedTTL, err := store.EnsureActiveSession("bot-ttl", "agy", "gemini-helium-high")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "bot-ttl", SessionID: sResumedTTL.ID, Turn: 1, Role: "assistant", From: "bot:bot-ttl",
+		Text: "resumed after timeout", ContextTokens: 62259, FirstStepContextTokens: 62259,
+		CacheWriteTokens: 62259, CacheHitRate: &r0, ColdReason: ColdReasonProviderTTLExpired, CreatedAt: now,
+	})))
+
+	sResumedImp, err := store.EnsureActiveSession("bot-imp", "agy", "gemini-helium-high")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "bot-imp", SessionID: sResumedImp.ID, Turn: 1, Role: "assistant", From: "bot:bot-imp",
+		Text: "resumed implicit miss", ContextTokens: 55000, FirstStepContextTokens: 55000,
+		CacheWriteTokens: 55000, CacheHitRate: &r0, ColdReason: ColdReasonImplicitCacheMiss, CreatedAt: now,
+	})))
+
+	summary := tbVal(store.GetContextStats("", 30, 20))(t, "GetContextStats: %v")
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
+	ev := summary.HarnessEvaluations[0]
+	tbFailIf(t, ev.FirstTurnCount != 1 || ev.AvgFirstTurnTokens != 20535 || ev.P90FirstTurnTokens != 20535 || ev.StartupHealth != "good",
+		"expected resumed Turn 1 excluded from StartupHealth (count=1 avg=20535 p90=20535 good), got %+v", ev)
+	tbFailIf(t, ev.WarmTurnCount != 2 || ev.AvgCacheHitRate != 0.0,
+		"expected resumed Turn 1 misses to flow into warm evaluation (warmCount=2 avgHit=0.0), got %+v", ev)
+}

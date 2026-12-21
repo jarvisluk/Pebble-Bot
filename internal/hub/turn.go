@@ -39,6 +39,7 @@ type turnRecoveryMeta struct {
 	recoveryCount                              int
 	restoredScopedTokenHash                    string
 	restoredMeta                               botInFlightMeta
+	restoredTurnStart                          time.Time
 	autoCompactDeadline                        time.Time
 	autoCompactExpectedTurn                    int
 }
@@ -58,6 +59,7 @@ type turnJob struct {
 	recoveryCount              int
 	restoredScopedTokenHash    string
 	restoredMeta               botInFlightMeta
+	restoredTurnStart          time.Time
 	onTurnDone                 func()
 	respCh                     chan turnResponse
 }
@@ -443,7 +445,7 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.busy.Store(true)
 		h.emitStatus(lane)
 		h.notifyDrainState()
-		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, restoredMeta: job.restoredMeta, autoCompactDeadline: job.autoCompactDeadline, autoCompactExpectedTurn: job.autoCompactExpectedTurn})
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, restoredMeta: job.restoredMeta, restoredTurnStart: job.restoredTurnStart, autoCompactDeadline: job.autoCompactDeadline, autoCompactExpectedTurn: job.autoCompactExpectedTurn})
 		if job.onTurnDone != nil {
 			job.onTurnDone()
 		}
@@ -1916,7 +1918,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		} else if isAutoCompact {
 			return &harness.TurnResult{BotID: bot.ID}, nil
 		}
-		turnStart := h.now()
+		execStart := h.now()
+		turnStart := execStart
+		if rec.attachRunID != "" && attempt == 0 && !rec.restoredTurnStart.IsZero() {
+			turnStart = rec.restoredTurnStart
+		}
 		var (
 			sessionDbDur time.Duration
 			memSnapDur   time.Duration
@@ -2575,6 +2581,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if attachMode && strings.TrimSpace(rec.restoredScopedTokenHash) != "" {
 				inFlightTokHash = strings.TrimSpace(rec.restoredScopedTokenHash)
 			}
+			turnStartAt := turnStart.UTC().Format(time.RFC3339Nano)
+			if attachMode && attempt == 0 && rec.restoredTurnStart.IsZero() {
+				turnStartAt = ""
+			}
 			inFlightMeta := botInFlightMeta{
 				ScopedTokenHash:      inFlightTokHash,
 				RotatedPrevSessionID: rotatedPrevSessionID,
@@ -2582,6 +2592,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				CrossHostSuperseded:  crossHostSuperseded,
 				PendingColdReason:    pendingColdReason,
 				HandoffKind:          handoffKindMetaValue(handoffKind),
+				TurnStartAt:          turnStartAt,
 			}
 			dbT0 := h.now()
 			_ = h.store.UpsertInFlightRun(serializeBotInFlightRun(runID, bot, sess.ID, effectiveRuntimeSessionID, turnNum, userMsgID, prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount, inFlightMeta))
@@ -2593,7 +2604,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			runBot.TimeoutSec = effectiveBotTurnTimeoutSec(runBot.TimeoutSec)
 		}
 		harnessStart := h.now()
-		contextBuildMs := harnessStart.Sub(turnStart).Milliseconds()
+		contextBuildMs := harnessStart.Sub(execStart).Milliseconds()
 		if contextBuildMs < 0 {
 			contextBuildMs = 0
 		}
@@ -2631,6 +2642,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if harnessMs < 0 {
 				harnessMs = 0
+			}
+			if attachMode && res != nil && res.DurationMs > 0 && harnessMs < res.DurationMs {
+				harnessMs = res.DurationMs
 			}
 			var pauseWaitMs int64
 			if res != nil && res.Timing != nil && res.Timing.PauseWaitMs > 0 {
@@ -3346,7 +3360,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			coldReason = state.NormalizeColdReason(res.PoolColdReason)
 		case turnNum > 1 && coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
 			coldReason = state.ColdReasonMissingRuntimeSession
-		case turnNum > 1 && !coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
+		case !coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
 			ttl := resolveCurrentTTL()
 			if turnIdleSec >= 0 && ttl.TTLSec > 0 && turnIdleSec < ttl.TTLSec && ttl.CacheMode != cachewindow.CacheModeExplicit {
 				coldReason = state.ColdReasonImplicitCacheMiss
@@ -3717,6 +3731,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			passiveSkipReason = "first_turn"
 		case coldFreshRuntime:
 			passiveSkipReason = "cold_fresh_runtime"
+		case attachMode && attempt == 0 && rec.restoredTurnStart.IsZero():
+			passiveSkipReason = "reattached_unknown_start"
 		case pendingColdReason != state.ColdReasonNone:
 			passiveSkipReason = "pending_cold_reason"
 		case !sameTarget:

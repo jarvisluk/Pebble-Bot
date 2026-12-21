@@ -248,6 +248,9 @@ func ClassifyCacheMiss(in CacheMissTurnInput) string {
 	if modelChanged || providerChanged {
 		return "model_switch"
 	}
+	if cr == ColdReasonNewSession {
+		return ""
+	}
 	if in.IsFirstTurn && (cr == ColdReasonNone || cr == ColdReasonNewSession) {
 		return ""
 	}
@@ -935,7 +938,7 @@ func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *Co
 			Provider:         r.provider,
 			PrevProvider:     prev.provider,
 			AfterCompaction:  afterCompaction,
-			IsFirstTurn:      isFirstInSess && r.turn <= 1 && !hasPrev,
+			IsFirstTurn:      isFirstInSess && r.turn <= 1,
 		})
 		switch bucket {
 		case "ttl_expired":

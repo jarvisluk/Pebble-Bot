@@ -641,3 +641,73 @@ func TestContextStatsInPlaceModelSwitchNotCompaction(t *testing.T) {
 		t.Fatalf("unexpected CacheMissAttribution: got %+v, want {ModelSwitch:1}", got)
 	}
 }
+
+func TestClassifyCacheMissNewSessionAfterPriorSession(t *testing.T) {
+	t.Parallel()
+	// Unit check: new_session must never be misclassified as prefix_drift regardless of IsFirstTurn.
+	for _, isFirst := range []bool{true, false} {
+		got := ClassifyCacheMiss(CacheMissTurnInput{
+			ColdReason:       string(ColdReasonNewSession),
+			CacheHitRate:     0.0,
+			CacheWriteTokens: 20_000,
+			ContextTokens:    20_000,
+			IdleSec:          158,
+			EffectiveTTLSec:  300,
+			Model:            "gemini-helium-high",
+			PrevModel:        "gemini-helium-high",
+			Provider:         "google",
+			PrevProvider:     "google",
+			IsFirstTurn:      isFirst,
+		})
+		if got != "" {
+			t.Fatalf("ClassifyCacheMiss(new_session, isFirst=%v) = %q, want empty", isFirst, got)
+		}
+	}
+
+	// Integration check: after /reset on the same model, Turn 1 of Session 2 must not increment prefix_drift,
+	// while Session 3 switching models must still increment model_switch.
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	base := time.Now().UTC().Add(-15 * time.Minute)
+	r0, r90 := 0.0, 0.90
+
+	s1, err := store.EnsureActiveSession("pebble", "agy", "gemini-helium-high")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "pebble", SessionID: s1.ID, Turn: 1, Role: "assistant", From: "bot:pebble",
+		Text: "s1 t1", InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
+		CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Format(time.RFC3339Nano),
+	})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "pebble", SessionID: s1.ID, Turn: 2, Role: "assistant", From: "bot:pebble",
+		Text: "s1 t2", InputTokens: 1000, CacheReadTokens: 19000, ContextTokens: 20000,
+		CacheHitRate: &r90, CreatedAt: base.Add(30 * time.Second).Format(time.RFC3339Nano),
+	})))
+
+	_, _, err = store.ArchiveActive("pebble", "reset", "", "")
+	tbMust(t, err)
+	s2, err := store.EnsureActiveSession("pebble", "agy", "gemini-helium-high")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "pebble", SessionID: s2.ID, Turn: 1, Role: "assistant", From: "bot:pebble",
+		Text: "s2 t1 after /reset", InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
+		CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(188 * time.Second).Format(time.RFC3339Nano),
+	})))
+
+	_, _, err = store.ArchiveActive("pebble", "archived", "", "")
+	tbMust(t, err)
+	s3, err := store.EnsureActiveSession("pebble", "agy", "claude-sonnet-4-6")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "pebble", SessionID: s3.ID, Turn: 1, Role: "assistant", From: "bot:pebble",
+		Text: "s3 t1 model switch", InputTokens: 2000, CacheWriteTokens: 22000, ContextTokens: 24000,
+		CacheHitRate: &r0, CreatedAt: base.Add(220 * time.Second).Format(time.RFC3339Nano),
+	})))
+
+	stats := tbVal(store.GetContextStats("pebble", 7, 10))(t)
+	tbFailIf(t, stats.CacheMissAttribution == nil, "expected non-nil CacheMissAttribution")
+	if got := *stats.CacheMissAttribution; got.PrefixDrift != 0 || got.ModelSwitch != 1 || got.TTLExpired != 0 || got.Compaction != 0 {
+		t.Fatalf("unexpected CacheMissAttribution: got %+v, want {ModelSwitch:1}", got)
+	}
+}

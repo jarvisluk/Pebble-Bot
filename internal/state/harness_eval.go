@@ -255,7 +255,8 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		if acc == nil {
 			continue
 		}
-		if m.turn == 1 {
+		resumedFailedFirstTurn := m.turn == 1 && (m.coldReason == string(ColdReasonProviderTTLExpired) || m.coldReason == string(ColdReasonImplicitCacheMiss))
+		if m.turn == 1 && !resumedFailedFirstTurn {
 			startTokens := m.firstStepTokens
 			if startTokens <= 0 && m.sessionID != "" {
 				startTokens = rotFirstBySession[m.sessionID]

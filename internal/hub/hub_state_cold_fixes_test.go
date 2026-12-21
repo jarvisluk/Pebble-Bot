@@ -846,3 +846,281 @@ func TestPendingColdReasonRestoredOnTurnFailure(t *testing.T) {
 	tbFailIf(t, assistant == nil, "expected assistant message from retry")
 	tbGotEq(t, assistant.ColdReason, state.ColdReasonInstructionsUpdated, "retry coldReason = %q, want %q")
 }
+
+// TestReattachUsesRestoredTurnStartForIdleAndUnknownStartGuard verifies Bug 1:
+// - serializeBotInFlightRun persists TurnStartAt.
+// - enqueueBotRecoveryJob parses TurnStartAt (falling back to row.CreatedAt when empty).
+// - executeTurn with restoredTurnStart records the true idleSec (not reattach wall-clock gap)
+//   and uses res.DurationMs for harnessMs when attached.
+// - executeTurn with attachMode=true and zero restoredTurnStart skips passive recording
+//   with passiveSkipReason="reattached_unknown_start".
+func TestReattachUsesRestoredTurnStartForIdleAndUnknownStartGuard(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	prevTouch := base
+	trueTurnStart := base.Add(15 * time.Second)
+	reattachNow := base.Add(22*time.Minute + 18*time.Second)
+
+	// 1. Verify serializeBotInFlightRun persists TurnStartAt.
+	ser := serializeBotInFlightRun("run-ts", config.BotConfig{ID: "b1", Harness: "agy"}, "ses-1", "rt-1", 2, "u1", "work", nil, SendOptions{}, true, 0, botInFlightMeta{
+		TurnStartAt: trueTurnStart.UTC().Format(time.RFC3339Nano),
+	})
+	tbFailIf(t, !strings.Contains(ser.MetaJSON, `"turnStartAt":"`), "expected turnStartAt in MetaJSON, got %s", ser.MetaJSON)
+
+	// 2. Verify enqueueBotRecoveryJob parses TurnStartAt and falls back to row.CreatedAt.
+	// Use an unstarted lane so runLane cannot race to pop attachMode jobs before inspection.
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "sessions.json")
+	st, err := state.NewStore(stateFile)
+	tbMust(t, err)
+	defer st.Close()
+	reg := harness.NewRegistry()
+	h := New(&config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   stateFile,
+		Bots:        []config.BotConfig{{ID: "b1", Name: "B1", Workspace: filepath.Join(tmp, "workspaces", "b1"), Harness: "agy", Model: "gemini-helium-high"}},
+	}, st, nil, reg)
+	defer h.Close()
+
+	inspLane := &botLane{bot: config.BotConfig{ID: "inspect-b1", Harness: "agy"}, slots: make(chan struct{}, 8), wakeCh: make(chan struct{}, 1), stopCh: make(chan struct{}), stopped: make(chan struct{})}
+	h.lanesMu.Lock()
+	h.lanes["inspect-b1"] = inspLane
+	h.lanesMu.Unlock()
+
+	rowWithMeta := state.InFlightRun{
+		RunID: "run-with-meta", BotID: "inspect-b1", SessionID: "ses-1", TurnNum: 2,
+		CreatedAt: base.Add(99 * time.Second).UTC().Format(time.RFC3339Nano),
+		MetaJSON:  `{"turnStartAt":"` + trueTurnStart.UTC().Format(time.RFC3339Nano) + `"}`,
+	}
+	h.enqueueBotRecoveryJob(rowWithMeta, true)
+
+	rowFallback := state.InFlightRun{
+		RunID: "run-fallback", BotID: "inspect-b1", SessionID: "ses-1", TurnNum: 2,
+		CreatedAt: base.Add(42 * time.Second).UTC().Format(time.RFC3339Nano),
+		MetaJSON:  `{}`,
+	}
+	h.enqueueBotRecoveryJob(rowFallback, true)
+
+	inspLane.queueMu.Lock()
+	var gotMetaStart, gotFallbackStart time.Time
+	for _, q := range inspLane.pendingJobs {
+		if q.job.attachRunID == "run-with-meta" {
+			gotMetaStart = q.job.restoredTurnStart
+		}
+		if q.job.attachRunID == "run-fallback" {
+			gotFallbackStart = q.job.restoredTurnStart
+		}
+	}
+	inspLane.queueMu.Unlock()
+
+	h.lanesMu.Lock()
+	delete(h.lanes, "inspect-b1")
+	h.lanesMu.Unlock()
+
+	tbFailIf(t, !gotMetaStart.Equal(trueTurnStart), "expected restoredTurnStart from meta=%s, got %s", trueTurnStart, gotMetaStart)
+	tbFailIf(t, !gotFallbackStart.Equal(base.Add(42*time.Second)), "expected restoredTurnStart fallback to CreatedAt=%s, got %s", base.Add(42*time.Second), gotFallbackStart)
+
+	// 3. Verify executeTurn uses restoredTurnStart for passive observation idleSec and skips when unknown.
+	runnerDir := filepath.Join(tmp, "runner")
+	rh := &recoveryTestHarness{
+		kind: "reattachidle",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{
+				BotID:      opts.Bot.ID,
+				SessionID:  "rt-idle-1",
+				Provider:   "google",
+				Model:      "gemini-helium-high",
+				Text:       "done",
+				DurationMs: 22*60*1000 + 18*1000,
+				Usage: harness.Usage{
+					ContextUsedTokens: 50000,
+					InputTokens:       5000,
+					CacheReadTokens:   45000,
+					FirstStep:         &harness.StepUsage{InputTokens: 5000, CacheReadTokens: 45000},
+				},
+			}, nil
+		},
+	}
+	runnerReg := harness.NewRegistry()
+	runnerReg.Register(rh)
+	srv, err := runnerd.NewServer(runnerd.ServerOptions{StateDir: runnerDir, Version: "0.2.52", Commit: "abc111", Registry: runnerReg})
+	tbMust(t, err)
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(srvCtx) }()
+	defer func() {
+		srvCancel()
+		srv.Close()
+		<-srvDone
+	}()
+	meta := srv.Meta()
+
+	st2, err := state.NewStore(filepath.Join(tmp, "sessions2.json"))
+	tbMust(t, err)
+	defer st2.Close()
+	reg2 := harness.NewRegistry()
+	reg2.Register(rh)
+	rc := runnerd.NewClient(runnerd.ClientOptions{StateDir: runnerDir, MetaOverride: &meta})
+	h2 := NewWithOptions(&config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces2", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions2.json"),
+		Bots:        []config.BotConfig{{ID: "agybot", Name: "AgyBot", Workspace: filepath.Join(tmp, "workspaces2", "agybot"), Harness: rh.Kind(), Model: "gemini-helium-high"}},
+	}, st2, nil, reg2, HubOptions{RunnerClient: rc})
+	defer h2.Close()
+	nowFn := func() time.Time { return reattachNow }
+	h2.nowFunc.Store(&nowFn)
+
+	sess2, err := st2.EnsureActiveSession("agybot", rh.Kind(), "gemini-helium-high")
+	tbMust(t, err)
+	_, err = st2.RecordTurnDetail(sess2.ID, state.TurnRecordUpdate{
+		RuntimeSessionID: "rt-idle-1",
+		Harness:          rh.Kind(),
+		Provider:         "google",
+		Model:            "gemini-helium-high",
+		ContextTokens:    50000,
+		TouchAt:          prevTouch.UTC().Format(time.RFC3339),
+		IncrementTurn:    true,
+	})
+	tbMust(t, err)
+
+	botCfg, ok := h2.GetBot("agybot")
+	tbFailIf(t, !ok, "missing agybot")
+	h2.lanesMu.RLock()
+	lane2 := h2.lanes["agybot"]
+	h2.lanesMu.RUnlock()
+
+	runStartAttach := func(runID string, restoredStart time.Time) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		_, sErr := rc.StartRun(ctx, nil, runnerd.StartRunRequest{
+			RunID:       runID,
+			OwnerKind:   state.InFlightOwnerBot,
+			OwnerID:     "agybot",
+			HarnessKind: rh.Kind(),
+			Options:     runnerd.SerializableRunOptions{Bot: botCfg, Prompt: "hi", SessionID: "rt-idle-1"},
+		}, runnerd.RunCallbacks{})
+		tbMust(t, sErr)
+		_, eErr := h2.executeTurn(ctx, lane2, botCfg, "hi", nil, SendOptions{Source: "web"}, "", sess2.ID, 2, rh.Kind(), 0, turnRecoveryMeta{
+			attachRunID:       runID,
+			restoredTurnStart: restoredStart,
+		})
+		tbMust(t, eErr)
+	}
+
+	targetKey := cachewindow.NormalizeTarget(rh.Kind(), "google", "gemini-helium-high", "").Key()
+	// Case A: zero restoredTurnStart -> must skip passive recording with reattached_unknown_start.
+	runStartAttach("run-unknown-start", time.Time{})
+	obsAfterUnknown, err := st2.ListCacheWindowObservations(targetKey, 20)
+	tbMust(t, err)
+	if len(obsAfterUnknown) != 0 {
+		t.Fatalf("expected 0 passive observations when restoredTurnStart is zero, got %+v", obsAfterUnknown)
+	}
+	unknownDiags := findDiagEntries(h2, "cache", "cache_diag")
+	foundUnknownSkip := false
+	for _, e := range unknownDiags {
+		if e.Fields["runId"] == "run-unknown-start" && e.Fields["passiveSkipReason"] == "reattached_unknown_start" {
+			foundUnknownSkip = true
+		}
+	}
+	if !foundUnknownSkip {
+		t.Fatalf("expected passiveSkipReason=reattached_unknown_start for run-unknown-start, got %+v", unknownDiags)
+	}
+
+	// Re-seed prevTouch for Case B (since Case A committed its touchAt at reattachNow).
+	// Update both sessions.last_cache_touch_at and the existing binding directly while
+	// preserving LastSyncedSeq so Case B is not treated as a delta handoff.
+	prevTouchRFC := prevTouch.UTC().Format(time.RFC3339)
+	_, err = st2.DB().Exec(`UPDATE sessions SET last_cache_touch_at = ? WHERE id = ?`, prevTouchRFC, sess2.ID)
+	tbMust(t, err)
+	curBind, hasCurBind, err := st2.GetHarnessBinding(state.HarnessBindingOwnerSession, sess2.ID, rh.Kind())
+	tbFailIf(t, err != nil || !hasCurBind, "expected existing harness binding after Case A: has=%v err=%v", hasCurBind, err)
+	curBind.LastCacheTouchAt = prevTouchRFC
+	curBind.UpdatedAt = prevTouch.UTC().Format(state.FixedWidthUTCFormat)
+	curBind.LastColdReason = state.ColdReasonNone
+	tbMust(t, st2.UpsertHarnessBinding(curBind))
+
+	// Case B: restoredTurnStart = prevTouch + 15s -> must record idleSec=15 (not 1338s from reattach clock).
+	runStartAttach("run-known-start", trueTurnStart)
+
+	obs, err := st2.ListCacheWindowObservations(targetKey, 20)
+	tbMust(t, err)
+	if len(obs) != 1 {
+		t.Fatalf("expected exactly 1 passive observation (unknown start skipped), got %d; cache_diag=%+v", len(obs), findDiagEntries(h2, "cache", "cache_diag"))
+	}
+	tbFailIf(t, obs[0].IdleSec != 15, "expected idleSec=15 (trueTurnStart - prevTouch), got %d", obs[0].IdleSec)
+	var foundPerf bool
+	for _, e := range findDiagEntries(h2, "perf", "turn_perf") {
+		if e.Fields["runId"] == "run-known-start" {
+			foundPerf = true
+			tbFailIf(t, e.Fields["harnessMs"] != "1338000", "expected harnessMs=1338000 from res.DurationMs, got %q", e.Fields["harnessMs"])
+		}
+	}
+	tbFailIf(t, !foundPerf, "expected turn_perf entry for run-known-start")
+}
+
+// TestResumedFailedTurnOneSetsColdReason verifies Bug 3 (Hub side):
+// when Turn 1 attempt 1 fails after saving RuntimeSessionID (leaving TurnCount=0)
+// and Turn 1 attempt 2 resumes that runtime session with cacheHitRate=0.0,
+// executeTurn sets ColdReason=provider_ttl_expired instead of leaving it empty.
+func TestResumedFailedTurnOneSetsColdReason(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	attempt := 0
+	var seenResumeID string
+	rh := &recoveryTestHarness{
+		kind: "claude",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			attempt++
+			cur := attempt
+			if cur == 2 {
+				seenResumeID = opts.SessionID
+			}
+			mu.Unlock()
+			if cur == 1 {
+				return &harness.TurnResult{
+					BotID:     opts.Bot.ID,
+					SessionID: "rt-t1-timeout",
+					Provider:  "anthropic",
+					Model:     "claude-sonnet-4-6",
+				}, errors.New("turn timed out after 900s")
+			}
+			return &harness.TurnResult{
+				BotID:     opts.Bot.ID,
+				SessionID: "rt-t1-timeout",
+				Provider:  "anthropic",
+				Model:     "claude-sonnet-4-6",
+				Text:      "resumed turn 1 succeeded",
+				Usage: harness.Usage{
+					ContextUsedTokens: 62259,
+					InputTokens:       2000,
+					CacheWriteTokens:  60259,
+					FirstStep:         &harness.StepUsage{InputTokens: 2000, CacheWriteTokens: 60259},
+				},
+			}, nil
+		},
+	}
+	h, _, _ := newCacheTestHub(t, rh, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, nil)
+
+	_, err := h.HandleInput(context.Background(), "coder", "first attempt", SendOptions{Source: "web"})
+	tbFailIf(t, err == nil, "expected attempt 1 to fail")
+
+	_, err = h.HandleInput(context.Background(), "coder", "second attempt", SendOptions{Source: "web"})
+	tbMust(t, err)
+	tbGotEq(t, seenResumeID, "rt-t1-timeout", "attempt 2 SessionID = %q, want %q")
+
+	msgs, err := h.store.ListMessages("coder", 20)
+	tbMust(t, err)
+	var assistant *state.ChatMessage
+	for i := range msgs {
+		if msgs[i].Role == "assistant" && strings.Contains(msgs[i].Text, "resumed turn 1 succeeded") {
+			assistant = &msgs[i]
+			break
+		}
+	}
+	tbFailIf(t, assistant == nil, "expected assistant message from resumed turn 1")
+	tbFailIf(t, assistant.Turn != 1, "expected turn=1, got %d", assistant.Turn)
+	tbGotEq(t, assistant.ColdReason, state.ColdReasonProviderTTLExpired, "resumed turn 1 coldReason = %q, want %q")
+}
