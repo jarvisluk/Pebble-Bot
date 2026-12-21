@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"io"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -24,7 +23,6 @@ import (
 const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 6 * time.Millisecond, 512
 const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError = "start", "cancel", "chunk", "tool_use", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error"
 
-var validShellEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var meshTurnCBOREnc, _ = cbor.CanonicalEncOptions().EncMode()
 var meshTurnCBORDec, _ = cbor.DecOptions{MaxArrayElements: 16384, MaxMapPairs: 4096}.DecMode()
 
@@ -1041,13 +1039,30 @@ func (e *MeshRemoteExecutor) CancelTurn(ctx context.Context, taskID string, disp
 	return fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCancel, TaskID: taskID, DispatchSeq: dispatchSeq, Text: reason})
 }
 func singleQuotePOSIXShell(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+func isValidShellEnvKey(k string) bool {
+	if len(k) == 0 {
+		return false
+	}
+	c0 := k[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(k); i++ {
+		c := k[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func buildMeshShellCommandWithEnv(cmdText string, env map[string]string) (string, error) {
 	if len(env) == 0 {
 		return cmdText, nil
 	}
 	keys := make([]string, 0, len(env))
 	for k := range env {
-		if !validShellEnvKeyRe.MatchString(k) {
+		if !isValidShellEnvKey(k) {
 			return "", fmt.Errorf("invalid shell environment variable name %q", k)
 		}
 		keys = append(keys, k)

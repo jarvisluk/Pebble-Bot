@@ -510,6 +510,22 @@ func isGitSmartHTTPRoute(method, reqPath string) bool {
 		return false
 	}
 }
+func splitTwoSegments(s string) (first, second string, count int) {
+	if s == "" {
+		return "", "", 0
+	}
+	idx := strings.IndexByte(s, '/')
+	if idx < 0 {
+		return s, "", 1
+	}
+	first = s[:idx]
+	rest := s[idx+1:]
+	if strings.IndexByte(rest, '/') >= 0 {
+		return "", "", 3
+	}
+	return first, rest, 2
+}
+
 func isScopedProjectRoute(method, reqPath string) bool {
 	p := cleanAPIPath(reqPath)
 	if p == "/api/projects" || p == "/api/project-context" {
@@ -518,12 +534,12 @@ func isScopedProjectRoute(method, reqPath string) bool {
 	if !strings.HasPrefix(p, "/api/projects/") {
 		return false
 	}
-	parts := strings.Split(strings.TrimPrefix(p, "/api/projects/"), "/")
-	if len(parts) == 1 && isSingleSegment(parts[0]) {
+	seg0, seg1, n := splitTwoSegments(p[len("/api/projects/"):])
+	if n == 1 && isSingleSegment(seg0) {
 		return method == http.MethodGet
 	}
-	if len(parts) == 2 && isSingleSegment(parts[0]) {
-		switch parts[1] {
+	if n == 2 && isSingleSegment(seg0) {
+		switch seg1 {
 		case "status", "log", "diff", "context":
 			return method == http.MethodGet
 		case "sync":
@@ -540,7 +556,7 @@ func isCoordinatorProjectRegisterRoute(method, reqPath string) bool {
 	if !strings.HasPrefix(p, "/api/projects/") {
 		return false
 	}
-	if parts := strings.Split(strings.TrimPrefix(p, "/api/projects/"), "/"); len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "attach" {
+	if seg0, seg1, n := splitTwoSegments(p[len("/api/projects/"):]); n == 2 && isSingleSegment(seg0) && seg1 == "attach" {
 		return method == http.MethodPost
 	}
 	return false

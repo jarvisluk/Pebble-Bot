@@ -16,7 +16,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -598,20 +597,110 @@ func (s *HTTPServer) handleValidateBot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, preview)
 }
 func summarizeBotUpdateFields(upd hub.BotUpdate) []string {
-	raw, err := json.Marshal(upd)
-	if err != nil {
+	var buf [24]string
+	n := 0
+	if upd.AllowedProjects != nil {
+		buf[n] = "allowedProjects"
+		n++
+	}
+	if upd.Avatar != nil {
+		buf[n] = "avatar"
+		n++
+	}
+	if upd.BrowserMode != nil {
+		buf[n] = "browserMode"
+		n++
+	}
+	if upd.ClearSessionContext {
+		buf[n] = "clearSessionContext"
+		n++
+	}
+	if upd.Color != nil {
+		buf[n] = "color"
+		n++
+	}
+	if upd.CoordinatorCanApprove != nil {
+		buf[n] = "coordinatorCanApprove"
+		n++
+	}
+	if upd.Description != nil {
+		buf[n] = "description"
+		n++
+	}
+	if upd.DesktopTarget != nil {
+		buf[n] = "desktopTarget"
+		n++
+	}
+	if upd.EnvRefs != nil {
+		buf[n] = "envRefs"
+		n++
+	}
+	if upd.Harness != nil {
+		buf[n] = "harness"
+		n++
+	}
+	if upd.Instructions != nil {
+		buf[n] = "instructions"
+		n++
+	}
+	if upd.Model != nil {
+		buf[n] = "model"
+		n++
+	}
+	if upd.ModelOptions != nil {
+		buf[n] = "modelOptions"
+		n++
+	}
+	if upd.Name != nil {
+		buf[n] = "name"
+		n++
+	}
+	if upd.PermissionMode != nil {
+		buf[n] = "permissionMode"
+		n++
+	}
+	if upd.PrivateSessions != nil {
+		buf[n] = "privateSessions"
+		n++
+	}
+	if upd.ProjectTarget != nil {
+		buf[n] = "projectTarget"
+		n++
+	}
+	if upd.RequiresBins != nil {
+		buf[n] = "requiresBins"
+		n++
+	}
+	if upd.SessionContext != nil {
+		buf[n] = "sessionContext"
+		n++
+	}
+	if upd.SetupCommand != nil {
+		buf[n] = "setupCommand"
+		n++
+	}
+	if upd.SubagentHarness != nil {
+		buf[n] = "subagentHarness"
+		n++
+	}
+	if upd.SubagentModel != nil {
+		buf[n] = "subagentModel"
+		n++
+	}
+	if upd.Tag != nil {
+		buf[n] = "tag"
+		n++
+	}
+	if upd.WorkspaceSandbox != nil {
+		buf[n] = "workspaceSandbox"
+		n++
+	}
+	if n == 0 {
 		return nil
 	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
+	out := make([]string, n)
+	copy(out, buf[:n])
+	return out
 }
 func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 	var upd hub.BotUpdate
