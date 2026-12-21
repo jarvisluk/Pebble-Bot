@@ -62,7 +62,7 @@ struct ContextThermalStatusRow: View {
     }
 }
 struct ContextRotationDivider: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var msg: ChatMessage; var inSidebar: Bool = false; @State private var expanded = false; private var isAutoCompact: Bool { msg.rotation?.reason == "auto_compact" }; private var savedBadgeTokens: Int? { guard let rot = msg.rotation, rot.prevContextTokens > 0 else { return nil }; let saved = rot.effectiveSavedTokens; return saved > 0 ? saved : nil }; private var pillSummary: String { guard let rot = msg.rotation else { let trimmed = msg.body.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? hub.t("ctxRotationCleanStart") : trimmed }; let titleKey = isAutoCompact ? "ctxRotationAutoCompact" : "ctxRotationCleanStart"; var parts: [String] = [hub.t(titleKey)]; let transition = formatRotationTransition(rot); if !transition.isEmpty && rot.prevContextTokens > 0 { parts.append(transition) }; return parts.joined(separator: " · ") }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var msg: ChatMessage; var inSidebar: Bool = false; @State private var expanded = false; private var isAutoCompact: Bool { msg.rotation?.reason == "auto_compact" }; private var isManualRotate: Bool { msg.rotation?.reason == "manual" }; private var savedBadgeTokens: Int? { guard let rot = msg.rotation, rot.prevContextTokens > 0 else { return nil }; if isManualRotate { return rot.prevContextTokens }; let saved = rot.effectiveSavedTokens; return saved > 0 ? saved : nil }; private var pillSummary: String { guard let rot = msg.rotation else { let trimmed = msg.body.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? hub.t("ctxRotationCleanStart") : trimmed }; let titleKey = isAutoCompact ? "ctxRotationAutoCompact" : (isManualRotate ? "ctxRotationManual" : "ctxRotationCleanStart"); var parts: [String] = [hub.t(titleKey)]; if isManualRotate { if rot.prevContextTokens > 0 { parts.append("\(formatCompactTokens(rot.prevContextTokens)) → 0") } } else { let transition = formatRotationTransition(rot); if !transition.isEmpty && rot.prevContextTokens > 0 { parts.append(transition) } }; return parts.joined(separator: " · ") }
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
@@ -85,13 +85,15 @@ struct ContextRotationDivider: View {
     }
     @ViewBuilder private func rotationDetailCard(_ rot: ContextRotationRecord) -> some View {
         let compactEvent = rot.reason == "auto_compact"
+        let manualEvent = rot.reason == "manual"
         VStack(alignment: .leading, spacing: 6) {
             detailRow(label: hub.t("ctxRotationDetailReason")) { Tag(text: contextRotationReasonLabel(rot.reason, hub: hub), bg: p.s1, fg: p.text2) }
             if rot.prevContextTokens > 0 || rot.effectiveNewTokens > 0 {
                 detailRow(label: hub.t("ctxRotationDetailContext")) {
                     HStack(spacing: 6) {
-                        Text(formatRotationTransition(rot)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text)
-                        if rot.effectiveSavedTokens > 0 { Tag(text: hub.t("ctxStatsSavedBadge", ["tokens": formatCompactTokens(rot.effectiveSavedTokens)]), bg: p.sage, fg: p.sageInk) }
+                        Text(manualEvent ? "\(formatCompactTokens(rot.prevContextTokens)) → 0" : formatRotationTransition(rot)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text)
+                        let badgeTokens = manualEvent ? rot.prevContextTokens : rot.effectiveSavedTokens
+                        if badgeTokens > 0 { Tag(text: hub.t("ctxStatsSavedBadge", ["tokens": formatCompactTokens(badgeTokens)]), bg: p.sage, fg: p.sageInk) }
                     }
                 }
             }
@@ -100,9 +102,9 @@ struct ContextRotationDivider: View {
                     Text("\(formatContextDurationSec(rot.idleSec)) / \(formatContextDurationSec(rot.effectiveTtlSec))").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2)
                 }
             }
-            if !compactEvent { detailRow(label: hub.t("ctxRotationDetailHitProb")) { Text(formatHitRatePercent(rot.hitProb)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2) } }
-            if !compactEvent, rot.seedMessages > 0 || rot.seedChars > 0 { detailRow(label: hub.t("ctxRotationDetailSeed")) { Text(hub.t("ctxStatsSeedSummary", ["msgs": rot.seedMessages, "chars": formatCompactChars(rot.seedChars)])).font(AppFont.font(.caption)).foregroundStyle(p.text2) } }
-            if !compactEvent, rot.memorySnapshotChars > 0 { detailRow(label: hub.t("ctxRotationDetailMemory")) { Text(hub.t("ctxStatsMemSummary", ["chars": formatCompactChars(rot.memorySnapshotChars)])).font(AppFont.font(.caption)).foregroundStyle(p.text2) } }
+            if !compactEvent && !manualEvent { detailRow(label: hub.t("ctxRotationDetailHitProb")) { Text(formatHitRatePercent(rot.hitProb)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2) } }
+            if !compactEvent && !manualEvent, rot.seedMessages > 0 || rot.seedChars > 0 { detailRow(label: hub.t("ctxRotationDetailSeed")) { Text(hub.t("ctxStatsSeedSummary", ["msgs": rot.seedMessages, "chars": formatCompactChars(rot.seedChars)])).font(AppFont.font(.caption)).foregroundStyle(p.text2) } }
+            if !compactEvent && !manualEvent, rot.memorySnapshotChars > 0 { detailRow(label: hub.t("ctxRotationDetailMemory")) { Text(hub.t("ctxStatsMemSummary", ["chars": formatCompactChars(rot.memorySnapshotChars)])).font(AppFont.font(.caption)).foregroundStyle(p.text2) } }
             let modelText = [rot.harness, rot.provider, rot.model]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " / ")
             if !modelText.isEmpty { detailRow(label: hub.t("ctxRotationDetailModel")) { Text(modelText).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.middle) } }

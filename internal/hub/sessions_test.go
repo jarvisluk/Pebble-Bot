@@ -246,3 +246,60 @@ func TestPostRotationRecallTracking(t *testing.T) {
 		tbFailIf(t, recalledCount(t, store) != 1, "expected archived SearchHistory to mark recalled=1, got %d", recalledCount(t, store))
 	})
 }
+
+func TestNewSlashCommandAndManualRotationDivider(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "pebble.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "pebble.db"),
+		Bots:        []config.BotConfig{{ID: "a", Name: "Bot A", Workspace: filepath.Join(tmp, "workspaces", "a"), Harness: "stub"}},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(h.Close)
+
+	cmds, err := h.ListBotCommands(context.Background(), "a")
+	tbMust(t, err)
+	foundNew := false
+	for _, c := range cmds {
+		if c.Name == "new" && c.Source == "hub" {
+			foundNew = true
+			break
+		}
+	}
+	tbFailIf(t, !foundNew, "expected hub builtin /new in ListBotCommands, got %+v", cmds)
+
+	sess, err := store.EnsureActiveSession("a", "stub", "m1")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
+		RuntimeSessionID: "rt_1",
+		ContextTokens:    120_000,
+		IncrementTurn:    true,
+	})))
+
+	res, err := h.HandleInput(context.Background(), "a", "/new", SendOptions{})
+	tbMustf(t, err, "/new failed: %v")
+	tbFailIf(t, res == nil || !strings.Contains(res.Text, sess.ID), "unexpected /new result: %+v", res)
+
+	msgs, err := h.Messages("a", 10)
+	tbMust(t, err)
+	var rotMsg *state.ChatMessage
+	for i := range msgs {
+		if msgs[i].Role == "context_rotation" {
+			rotMsg = &msgs[i]
+		}
+	}
+	tbFailIf(t, rotMsg == nil, "expected persisted context_rotation message after /new, got %+v", msgs)
+	tbFailIf(t, rotMsg.From != "system" || rotMsg.Rotation == nil, "expected system rotation payload, got %+v", rotMsg)
+	tbFailIf(t, rotMsg.Rotation.Reason != "manual" || rotMsg.Rotation.PrevContextTokens != 120_000 || rotMsg.Rotation.OldSessionID != sess.ID, "unexpected manual rotation record: %+v", rotMsg.Rotation)
+	tbFailIf(t, rotMsg.Rotation.CompletedAt != "", "manual rotation must leave completedAt empty so aggregate savings stats stay unskewed, got %+v", rotMsg.Rotation)
+
+	stats, err := store.GetContextStats("a", 7, 10)
+	tbMust(t, err)
+	tbFailIf(t, stats.CompletedRotationCount != 0 || stats.NegativeSavingsCount != 0, "manual rotation must not skew completed/negative savings stats: %+v", stats)
+}

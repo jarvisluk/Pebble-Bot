@@ -200,7 +200,7 @@ struct MessageBubble: View {
                     Spacer(minLength: 0)
                 }.accessibilityIdentifier("chat.message.card")
             }
-        case "context_rotation": if hub.resolvedUIMode.chatFlag("thinking") && (hub.showContextStatsInChat(for: botId) || msg.rotation?.reason == "auto_compact") { ContextRotationDivider(msg: msg, inSidebar: inSidebar) } else { EmptyView() }
+        case "context_rotation": if hub.resolvedUIMode.chatFlag("thinking") && (hub.showContextStatsInChat(for: botId) || msg.rotation?.reason == "auto_compact" || msg.rotation?.reason == "manual") { ContextRotationDivider(msg: msg, inSidebar: inSidebar) } else { EmptyView() }
         default:
             if msg.from == "command" { ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) { Text(msg.body).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled) } } else if msg.from == "error" {
                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let errTaskId = msg.stage?.taskId

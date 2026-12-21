@@ -858,6 +858,16 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		}
 		text := fmt.Sprintf("Bot: %s (%s)\nWorkspace: %s%s\nModel: %s\nSession: %s\nTurns: %d | Cost: $%.4f\nQueue: %s (pending: %d)", st.Name, st.ID, st.Workspace, projLine, modelStr, sessID, turns, cost, stateStr, st.Queued)
 		return &harness.TurnResult{BotID: botID, SessionID: sessID, Text: text}, true, nil
+	case "/new":
+		res, err := h.RotateSession(botID, "", false)
+		if err != nil {
+			return nil, true, err
+		}
+		text := "No active session to rotate."
+		if res.Rotated {
+			text = fmt.Sprintf("Session rotated (previous: %s). The next turn will start a new session.", res.SessionID)
+		}
+		return &harness.TurnResult{BotID: botID, SessionID: res.SessionID, Text: text}, true, nil
 	case "/reset":
 		prev, existed, err := h.ResetSession(botID)
 		if err != nil {

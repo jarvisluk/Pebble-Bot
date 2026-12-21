@@ -149,7 +149,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
         }
         "card" -> { val card = msg.card; if (card != null) { val targetBotId = msg.botId?.takeIf { it.isNotBlank() } ?: botId; Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { ActionCardView(store = store, card = card, botId = targetBotId, inSidebar = inSidebar, modifier = Modifier.testTag("chat.message.card")) } } }
-        "context_rotation" -> { if (!store.resolvedUIMode.chatFlag("thinking") || (!store.showContextStatsInChatFor(botId) && msg.rotation?.reason != "auto_compact")) return; ContextRotationDivider(store = store, msg = msg, modifier = modifier) } else -> {
+        "context_rotation" -> { if (!store.resolvedUIMode.chatFlag("thinking") || (!store.showContextStatsInChatFor(botId) && msg.rotation?.reason != "auto_compact" && msg.rotation?.reason != "manual")) return; ContextRotationDivider(store = store, msg = msg, modifier = modifier) } else -> {
             if (msg.from == "command") { ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = p.card, shape = bubbleShape) { SelectionContainer { Text(text = msg.body, fontFamily = MonoFont, fontSize = PebbleFont.body, color = p.text, modifier = Modifier.padding(horizontal = hPad, vertical = vPad)) } } } } else if (msg.from == "error") {
                 val errStage = msg.stage; val errTaskId = errStage?.taskId?.takeIf { it.isNotBlank() }
                 ChatErrorCard(

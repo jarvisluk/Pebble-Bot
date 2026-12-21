@@ -160,12 +160,12 @@ func TestRotateContextClearsSessionWithoutCallingUpstreamCompact(t *testing.T) {
 		if m.Role == "user" && m.Text == "hello before rotate" {
 			sawUser = true
 		}
-		if m.Role == "system" && strings.Contains(m.Text, "Session archived") && strings.Contains(m.Text, s1.ID) {
+		if m.Role == "context_rotation" && m.From == "system" && m.Rotation != nil && m.Rotation.Reason == "manual" && m.Rotation.OldSessionID == s1.ID {
 			sawSystemDivider = true
 		}
 	}
 	if !sawUser || !sawSystemDivider {
-		t.Fatalf("expected preserved user message and system divider after rotate, got %+v", msgs)
+		t.Fatalf("expected preserved user message and context_rotation divider after rotate, got %+v", msgs)
 	}
 }
 func TestOutboundCollabAndMediaEndpoints(t *testing.T) {

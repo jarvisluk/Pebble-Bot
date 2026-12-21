@@ -412,6 +412,8 @@ export const en: Record<string, string> = {
   ctxRotFieldSaved: 'Saved',
   ctxRotFieldSeed: 'Carried seed',
   ctxRotIdleTtl: 'Idle {idle} / TTL {ttl}',
+  ctxRotManualDividerEmpty: 'Manual rotate',
+  ctxRotManualDividerSummary: 'Manual rotate · {from} → 0',
   ctxRotMemChars: '{chars} chars',
   ctxRotRecalled: 'Recalled',
   ctxRotSeedMeta: '{msgs} msgs · {chars} chars',

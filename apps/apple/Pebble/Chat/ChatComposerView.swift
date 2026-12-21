@@ -109,7 +109,7 @@ struct ChatComposerView: View {
                         if showSlashAC {
                             ForEach(matchedCommands.prefix(12)) { cmd in
                                 Button {
-                                    let immediate: Set<String> = ["status", "bots", "reset", "compact", "clear", "cost", "context"]; acDismissed = true; input = (immediate.contains(cmd.name) && (cmd.argumentHint ?? "").isEmpty) ? "/\(cmd.name)" : "/\(cmd.name) "
+                                    let immediate: Set<String> = ["status", "bots", "reset", "new", "compact", "clear", "cost", "context"]; acDismissed = true; input = (immediate.contains(cmd.name) && (cmd.argumentHint ?? "").isEmpty) ? "/\(cmd.name)" : "/\(cmd.name) "
                                     focusRequestSeq += 1
                                 } label: {
                                     HStack(spacing: 10) {

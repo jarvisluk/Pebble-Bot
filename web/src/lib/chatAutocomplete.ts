@@ -13,6 +13,7 @@ export const IMMEDIATE_NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
   'reset',
   'compact',
   'clear',
+  'new',
   'cost',
   'context',
 ]);

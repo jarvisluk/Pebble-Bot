@@ -86,7 +86,36 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	h.InvalidateBotStatusCache(botID)
 	zzIf(h.store != nil, func() { _ = h.store.DismissPendingReceipts(botID) })
 	if existed {
-		h.appendMessage(state.ChatMessage{BotID: botID, SessionID: prev.ID, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", prev.ID)})
+		now := h.now().UTC()
+		nowStr := now.Format(time.RFC3339Nano)
+		idleSec := 0
+		if prev.LastCacheTouchAt != "" {
+			if touch, pErr := time.Parse(time.RFC3339Nano, prev.LastCacheTouchAt); pErr == nil {
+				if d := int(now.Sub(touch).Seconds()); d > 0 {
+					idleSec = d
+				}
+			}
+		}
+		rotRec := state.ContextRotationRecord{
+			ID:                state.NewContextRotationID(),
+			BotID:             botID,
+			OldSessionID:      prev.ID,
+			Harness:           prev.Harness,
+			Provider:          prev.Provider,
+			Model:             prev.Model,
+			Reason:            "manual",
+			TTLSource:         prev.EffectiveTTLSource,
+			IdleSec:           idleSec,
+			EffectiveTTLSec:   prev.EffectiveTTLSec,
+			PrevContextTokens: prev.LastContextTokens,
+			CreatedAt:         nowStr,
+		}
+		rotCopy := rotRec
+		dividerMsg := h.appendMessage(state.ChatMessage{BotID: botID, SessionID: prev.ID, Turn: prev.TurnCount, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy})
+		rotRec.DividerMsgUID = dividerMsg.ID
+		if h.store != nil {
+			_, _ = h.store.InsertContextRotation(rotRec)
+		}
 		h.emitStatus(lane)
 		zzIf(note == "" && prev.TurnCount >= 3, func() { h.triggerSessionFlushAsync(botID, prev.ID, "session_rotate") })
 	}

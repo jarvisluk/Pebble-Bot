@@ -87,7 +87,7 @@ internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats:
         val m = ordered[idx]
         if (m.role == "internal") continue
         if (m.role == "agent_reply" && !shouldDisplayAgentReply(ordered, idx)) continue
-        if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact") continue
+        if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact" && m.rotation?.reason != "manual") continue
         if (m.role == "bot_out" || m.role == "bot_in") {
             val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty()
             val peerId = rawPeer.removePrefix("bot:")
