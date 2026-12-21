@@ -8,6 +8,7 @@ public enum PebbleDesktopPermissionStatus: String, Equatable, Sendable {
     case denied
     case notDetermined
     case requested
+    case notRequired
     case unsupported
 
     public init(rawBackendStatus raw: String) {
@@ -18,6 +19,8 @@ public enum PebbleDesktopPermissionStatus: String, Equatable, Sendable {
             self = .denied
         case "requested":
             self = .requested
+        case "not_required", "not-required":
+            self = .notRequired
         case "unsupported":
             self = .unsupported
         default:
@@ -72,8 +75,12 @@ public struct PebbleDesktopPermissionItem: Codable, Identifiable, Equatable, Sen
         permissionStatus == .granted
     }
 
+    public var isNotRequired: Bool {
+        permissionStatus == .notRequired || permissionStatus == .unsupported
+    }
+
     public var isResolved: Bool {
-        permissionStatus == .granted || permissionStatus == .requested
+        permissionStatus == .granted || permissionStatus == .requested || isNotRequired
     }
 
     public var isAdvanced: Bool {

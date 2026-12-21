@@ -337,7 +337,7 @@ public final class PebbleDesktopPermissionsCoordinator {
 
         var built: [PebbleDesktopPermissionItem] = []
         var divergentIds: [String] = []
-        for var hp in (hostResp?.items ?? []) where hp.permissionStatus != .unsupported {
+        for var hp in (hostResp?.items ?? []) where !hp.isNotRequired {
             var itemNeedsRestart = hp.needsRestart == true
             if localTarget && matchesCurrentBundle {
                 if hp.id == "accessibility" && mainBundleAXTrusted && !hp.isGranted {
@@ -400,7 +400,7 @@ public final class PebbleDesktopPermissionsCoordinator {
             autoReloadAttemptedKey = divergenceKey
             lastAutoDaemonReloadAt = Date()
             if await reloadDaemonFn(), let refreshed = try? await fetchPermissionsFn() {
-                let reloaded = (refreshed.items ?? []).filter { $0.permissionStatus != .unsupported }
+                let reloaded = (refreshed.items ?? []).filter { !$0.isNotRequired }
                 if items != reloaded {
                     items = reloaded
                 }
@@ -458,7 +458,7 @@ public final class PebbleDesktopPermissionsCoordinator {
             do {
                 let res = try await requestPermissionFn("all", false, true)
                 if let nextItems = res?.items {
-                    items = nextItems.filter { $0.permissionStatus != .unsupported }
+                    items = nextItems.filter { !$0.isNotRequired }
                 }
             } catch {
                 lastError = error.localizedDescription
@@ -518,7 +518,7 @@ public final class PebbleDesktopPermissionsCoordinator {
             do {
                 let res = try await requestPermissionFn(itemId, openSettings, reset)
                 if let nextItems = res?.items {
-                    items = nextItems.filter { $0.permissionStatus != .unsupported }
+                    items = nextItems.filter { !$0.isNotRequired }
                 }
                 if reset {
                     feedback = feedbackStrings.resetSingle
