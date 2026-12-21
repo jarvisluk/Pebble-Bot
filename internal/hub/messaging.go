@@ -763,6 +763,9 @@ func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundI
 		if lane.turnSteeredByUser.Load() {
 			lane.turnSentAfterUserSteer.Add(1)
 		}
+		if h.checkpointLiveTurnForBoundary(lane, botID, sessID, turn, h.now(), false) {
+			h.emitStatus(lane)
+		}
 	}
 	h.markLaneInitialRead(lane)
 	return saved, nil

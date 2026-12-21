@@ -195,6 +195,13 @@ enum P15ContractTests {
 
         let emptyCheckpoint = [u1, msg("r_empty", role: "agent_reply", turn: 5, text: "   ", tools: []), u2]
         expectEqual(shouldDisplayAgentReply(at: 1, in: emptyCheckpoint), false, "empty agent_reply checkpoint is hidden")
+
+        let aMid = msg("a_mid", role: "assistant", turn: 5, ts: "2025-12-06T05:46:44.000Z", text: "progress update")
+        let stMid = msg("st_mid", role: "stage", turn: 5, ts: "2025-12-06T05:46:45.000Z", text: "Worker task")
+        let liveAfterSend = LiveTurn(turnId: "s1:5:\(tStart + 4000):s2", sessionId: "s1", turn: 5, startedAt: tStart + 4000)
+        let liveAfterTask = LiveTurn(turnId: "s1:5:\(tStart + 5000):s3", sessionId: "s1", turn: 5, startedAt: tStart + 5000)
+        expectEqual(anchor([u1, aMid], live: liveAfterSend, queued: 0), 2, "live turn started at/after mid-turn assistant stays below assistant")
+        expectEqual(anchor([u1, aMid, stMid], live: liveAfterTask, queued: 0), 3, "live turn started at/after task stage card stays below stage card")
     }
     private static func testLiveTurnInsertIndexWithQueuedMessages() {
         let tStart: Int64 = 1_765_000_000_000; let tsBefore = "2025-12-06T05:46:39.000Z"; let tsAfter1 = "2025-12-06T05:46:42.000Z"; let tsAfter2 = "2025-12-06T05:46:45.000Z"; let live1 = LiveTurn(turnId: "s1:1:\(tStart)", sessionId: "s1", turn: 1, startedAt: tStart); expectEqual(anchor([msg("u1", role: "user", turn: 1, ts: tsBefore)], live: live1, queued: 0), 1, "normal turn: live card after user prompt"); expectEqual(anchor([msg("u1", role: "user", turn: 1, ts: tsBefore), msg("u2", role: "user", turn: 1, ts: tsAfter1)], live: live1, queued: 1), 1, "1 queued user bubble: live card stays above queued bubble"); expectEqual(anchor([msg("u1", role: "user", turn: 1, ts: tsBefore), msg("u2", role: "user", turn: 1, ts: tsAfter1), msg("u3", role: "user", turn: 1, ts: tsAfter2)], live: live1, queued: 2), 1, "2 queued user bubbles: live card stays above both"); expectEqual(anchor([ msg("u1", role: "user", turn: 1, ts: tsBefore), msg("a1", role: "assistant", turn: 1, ts: tsAfter1), msg("u2", role: "user", turn: 1, ts: tsAfter1), msg("a2", role: "assistant", turn: 1, ts: tsAfter2) ], live: live1, queued: 1), 1, "mid-turn assistant + queued user + mid-turn assistant: anchored right after u1")

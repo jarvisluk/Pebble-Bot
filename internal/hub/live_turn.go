@@ -290,6 +290,9 @@ func (l *LiveTurnStatus) extractCheckpointTrace() string {
 	return strings.Join(traceParts, "\n\n")
 }
 func (h *Hub) checkpointLiveTurnForSteer(lane *botLane, botID, sessionID string, turnNum int, now time.Time) bool {
+	return h.checkpointLiveTurnForBoundary(lane, botID, sessionID, turnNum, now, true)
+}
+func (h *Hub) checkpointLiveTurnForBoundary(lane *botLane, botID, sessionID string, turnNum int, now time.Time, emitAgentReply bool) bool {
 	if lane == nil {
 		return false
 	}
@@ -304,19 +307,23 @@ func (h *Hub) checkpointLiveTurnForSteer(lane *botLane, botID, sessionID string,
 	tools := append([]string(nil), snap.Tools...)
 	trace := snap.extractCheckpointTrace()
 	hasContent := len(tools) > 0 || trace != ""
+	if !emitAgentReply && !hasContent {
+		lane.liveMu.Unlock()
+		return false
+	}
 	nextEpoch := snap.steerEpoch + 1
-	nowMs := now.UnixMilli()
+	nowMs := max(now.UnixMilli(), snap.StartedAt)
 	newTurnID := fmt.Sprintf("%s:%d:%d:s%d", sessionID, turnNum, nowMs, nextEpoch)
 	lane.live = &LiveTurnStatus{
 		TurnID:             newTurnID,
 		SessionID:          sessionID,
 		Turn:               turnNum,
 		StartedAt:          nowMs,
-		hadSteerCheckpoint: snap.hadSteerCheckpoint || hasContent,
+		hadSteerCheckpoint: snap.hadSteerCheckpoint || (emitAgentReply && hasContent),
 		steerEpoch:         nextEpoch,
 	}
 	lane.liveMu.Unlock()
-	if hasContent {
+	if emitAgentReply && hasContent {
 		durMs := max(int64(0), nowMs-snap.StartedAt)
 		h.appendMessage(state.ChatMessage{
 			BotID:      botID,

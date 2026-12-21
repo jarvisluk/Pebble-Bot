@@ -69,3 +69,62 @@ test('mid-turn steer displays pre-steer tool history between user 1 and steered 
   ];
   assert.equal(shouldDisplayAgentReply(emptyCheckpoint, 1), false);
 });
+
+test('findLiveTurnInsertIndex stops at same-turn assistant and stage messages created at or before live start', () => {
+  const sendMsgTime = '2026-12-21T10:00:05.000Z';
+  const taskCardTime = '2026-12-21T10:00:08.000Z';
+  const afterSendLiveStart = Date.parse('2026-12-21T10:00:05.050Z');
+  const afterTaskLiveStart = Date.parse('2026-12-21T10:00:08.000Z');
+
+  // Tool call -> streamed/sent assistant message -> new live segment stays below assistant message.
+  const withAssistant = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'go', createdAt: '2026-12-21T10:00:00.000Z' } },
+    { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 5, text: 'progress', createdAt: sendMsgTime } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(withAssistant, 's1', 5, 0, afterSendLiveStart), 2);
+
+  // Subagent task stage card -> new live segment stays below stage card.
+  const withTaskStage = [
+    ...withAssistant,
+    { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 5, text: 'Worker', createdAt: taskCardTime } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(withTaskStage, 's1', 5, 0, afterTaskLiveStart), 3);
+
+  // Earlier liveTurn before outbound bubble (msg.createdAt > liveStartedAtMs) still anchors above outbound bubble.
+  const beforeSendLiveStart = Date.parse('2026-12-21T10:00:01.000Z');
+  assert.equal(findLiveTurnInsertIndex(withAssistant, 's1', 5, 0, beforeSendLiveStart), 1);
+});
+
+test('buildLinearTimeline splits alternating tool bursts and prose/thought segments cleanly', async () => {
+  const { buildLinearTimeline } = await import('./liveTurn.ts');
+  const items = buildLinearTimeline({
+    turnId: 's1:5:1000',
+    sessionId: 's1',
+    turn: 5,
+    text: 'done',
+    steps: [
+      { seq: 1, kind: 'tool', tool: 'read_file', createdAt: 1001, order: 1 },
+      { seq: 2, kind: 'tool', tool: 'grep', createdAt: 1002, order: 2 },
+      { seq: 3, kind: 'tool', tool: 'edit_file', createdAt: 1004, order: 4 },
+      { seq: 4, kind: 'tool', tool: 'bash', createdAt: 1006, order: 6 },
+    ],
+    lastTool: 'bash',
+    toolCount: 4,
+    startedAt: 1000,
+    segmentSeq: 3,
+    interimKind: 'prose',
+    interimText: 'done',
+    interimOrder: 7,
+    segments: [
+      { seq: 1, kind: 'prose', text: 'first message', createdAt: 1003, order: 3 },
+      { seq: 2, kind: 'thought', text: 'planning patch', createdAt: 1005, order: 5 },
+    ],
+  });
+  assert.deepEqual(
+    items.map((it) => it.kind),
+    ['tool_burst', 'prose', 'tool_burst', 'thought', 'tool_burst', 'prose']
+  );
+  assert.deepEqual(items[0].steps.map((s) => s.tool), ['read_file', 'grep']);
+  assert.deepEqual(items[2].steps.map((s) => s.tool), ['edit_file']);
+  assert.deepEqual(items[4].steps.map((s) => s.tool), ['bash']);
+});

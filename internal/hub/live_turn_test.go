@@ -846,3 +846,65 @@ func TestLiveTurnThoughtResumesAfterSealedProse(t *testing.T) {
 	h.endLiveTurn(lane)
 	_ = drainEvents(ch, 50*time.Millisecond)
 }
+
+func TestLiveTurnCheckpointsOnBoundaryMessages(t *testing.T) {
+	t.Parallel()
+	m := &liveTurnMockHarness{}
+	h := newLiveTurnTestHub(t, m)
+	lane := h.lanes["alpha"]
+	sess, err := h.store.EnsureActiveSession("alpha", "mock", "m1")
+	tbMust(t, err)
+	lane.turnMu.Lock()
+	lane.activeSessionID = sess.ID
+	lane.activeTurn = 1
+	lane.turnMu.Unlock()
+
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	h.startLiveTurn(lane, sess.ID, 1, t0)
+	h.emitLiveToolStep(lane, "alpha", "read_file")
+	h.liveAppendText(lane, "before outbound")
+	beforeSnap := lane.liveTurnSnapshot()
+	tbFailNowIf(t, beforeSnap == nil, "expected initial liveTurn snapshot")
+
+	// 1. Mid-turn send_message checkpoints live turn into a fresh segment without emitting agent_reply.
+	saved, err := h.SendOutboundMessage("alpha", "progress update", nil)
+	tbMust(t, err)
+	tbFailIf(t, saved.Role != "assistant", "expected assistant outbound message, got %+v", saved)
+	afterSend := lane.liveTurnSnapshot()
+	tbFailNowIf(t, afterSend == nil, "expected liveTurn after send_message checkpoint")
+	tbFailIf(t, afterSend.TurnID == beforeSnap.TurnID, "expected new TurnID after send_message, still %q", afterSend.TurnID)
+	tbFailIf(t, len(afterSend.Steps) != 0 || len(afterSend.Segments) != 0 || afterSend.InterimText != "", "expected reset liveTurn after send_message, got %+v", afterSend)
+	tbFailIf(t, afterSend.StartedAt < beforeSnap.StartedAt, "expected monotonic StartedAt after send_message")
+
+	// 2. Subsequent tool call + subagent task stage card checkpoints live turn again.
+	h.emitLiveToolStep(lane, "alpha", "grep")
+	midSnap := lane.liveTurnSnapshot()
+	tbFailNowIf(t, midSnap == nil, "expected liveTurn in post-send segment")
+	tbFailIf(t, len(midSnap.Steps) != 1, "expected 1 step in post-send segment, got %+v", midSnap)
+
+	h.appendTaskStageCard(state.BotTask{
+		ID:     "tsk_split_1",
+		BotID:  "alpha",
+		Kind:   state.TaskKindWorker,
+		Title:  "Subagent task",
+		Status: state.TaskStatusRunning,
+	})
+	afterTask := lane.liveTurnSnapshot()
+	tbFailNowIf(t, afterTask == nil, "expected liveTurn after task stage card checkpoint")
+	tbFailIf(t, afterTask.TurnID == midSnap.TurnID, "expected new TurnID after task stage card, still %q", afterTask.TurnID)
+	tbFailIf(t, len(afterTask.Steps) != 0 || len(afterTask.Segments) != 0, "expected reset liveTurn after task stage card, got %+v", afterTask)
+
+	// 3. Post-task tool call + streaming text starts cleanly in the new segment.
+	h.emitLiveToolStep(lane, "alpha", "edit_file")
+	h.liveAppendText(lane, "after task")
+	finalSnap := lane.liveTurnSnapshot()
+	tbFailNowIf(t, finalSnap == nil, "expected liveTurn after post-task events")
+	tbFailIf(t, len(finalSnap.Steps) != 1 || finalSnap.Steps[0].Tool != "edit_file", "expected only post-task step, got %+v", finalSnap.Steps)
+	h.endLiveTurn(lane)
+
+	msgs, err := h.Messages("alpha", 20)
+	tbMust(t, err)
+	for _, msg := range msgs {
+		tbFailIf(t, msg.Role == "agent_reply", "boundary checkpoint should not emit agent_reply, got %+v", msgs)
+	}
+}

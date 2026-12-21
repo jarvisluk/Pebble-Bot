@@ -282,4 +282,49 @@ class LiveTurnsAndComposerTest {
         assertEquals("read_file", ai.pebble.android.data.formatToolChipLabel("read_file"))
         assertEquals("grep_search \u00d74", ai.pebble.android.data.formatToolChipLabel("grep_search \u00d74"))
     }
+    @Test fun findLiveTurnInsertIndexStopsAtBoundaryMessagesAtOrBeforeLiveStart() {
+        val u1 = TimelineEntry.Message(ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 5, text = "go", createdAt = "2026-12-21T10:00:00.000Z"))
+        val aMid = TimelineEntry.Message(ChatMessage(id = "a_mid", role = "assistant", sessionId = "s1", turn = 5, text = "progress", createdAt = "2026-12-21T10:00:05.000Z"))
+        val stMid = TimelineEntry.Message(ChatMessage(id = "st_mid", role = "stage", sessionId = "s1", turn = 5, text = "Worker task", createdAt = "2026-12-21T10:00:08.000Z"))
+        val afterSendMs = java.time.Instant.parse("2026-12-21T10:00:05.050Z").toEpochMilli()
+        val afterTaskMs = java.time.Instant.parse("2026-12-21T10:00:08.000Z").toEpochMilli()
+        val beforeSendMs = java.time.Instant.parse("2026-12-21T10:00:01.000Z").toEpochMilli()
+
+        assertEquals(2, findLiveTurnInsertIndex(listOf(u1, aMid), "s1", 5, queuedCount = 0, liveStartedAtMs = afterSendMs))
+        assertEquals(3, findLiveTurnInsertIndex(listOf(u1, aMid, stMid), "s1", 5, queuedCount = 0, liveStartedAtMs = afterTaskMs))
+        assertEquals(1, findLiveTurnInsertIndex(listOf(u1, aMid), "s1", 5, queuedCount = 0, liveStartedAtMs = beforeSendMs))
+    }
+    @Test fun buildLiveTurnTimelineSplitsAlternatingToolBurstsAndSegments() {
+        val live = LiveTurn(
+            turnId = "s1:5:1000",
+            sessionId = "s1",
+            turn = 5,
+            startedAt = 1000L,
+            steps = listOf(
+                LiveTurnStep(seq = 1L, kind = "tool", tool = "read_file", createdAt = 1001L, order = 1L),
+                LiveTurnStep(seq = 2L, kind = "tool", tool = "grep", createdAt = 1002L, order = 2L),
+                LiveTurnStep(seq = 3L, kind = "tool", tool = "edit_file", createdAt = 1004L, order = 4L),
+                LiveTurnStep(seq = 4L, kind = "tool", tool = "bash", createdAt = 1006L, order = 6L),
+            ),
+            segments = listOf(
+                LiveTurnSegment(seq = 1L, kind = "prose", text = "first message", createdAt = 1003L, order = 3L),
+                LiveTurnSegment(seq = 2L, kind = "thought", text = "planning patch", createdAt = 1005L, order = 5L),
+            ),
+            segmentSeq = 3L,
+            interimKind = "prose",
+            interimText = "done",
+            interimOrder = 7L,
+        )
+        val items = buildLiveTurnTimeline(live)
+        assertEquals(6, items.size)
+        assertTrue(items[0] is LiveTimelineItem.ToolBurst)
+        assertEquals("prose", (items[1] as LiveTimelineItem.Segment).kind)
+        assertTrue(items[2] is LiveTimelineItem.ToolBurst)
+        assertEquals("thought", (items[3] as LiveTimelineItem.Segment).kind)
+        assertTrue(items[4] is LiveTimelineItem.ToolBurst)
+        assertEquals("prose", (items[5] as LiveTimelineItem.Segment).kind)
+        assertEquals(listOf("read_file", "grep"), (items[0] as LiveTimelineItem.ToolBurst).chips)
+        assertEquals(listOf("edit_file"), (items[2] as LiveTimelineItem.ToolBurst).chips)
+        assertEquals(listOf("bash"), (items[4] as LiveTimelineItem.ToolBurst).chips)
+    }
 }

@@ -974,6 +974,11 @@ func (h *Hub) appendTaskStageCard(task state.BotTask) {
 	}
 	sessID, turn := h.currentMessageTurnContext(task.BotID)
 	h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "stage", From: "stage", Text: ref.Title, Stage: ref})
+	if lane := h.lanes[task.BotID]; lane != nil {
+		if h.checkpointLiveTurnForBoundary(lane, task.BotID, sessID, turn, h.now(), false) {
+			h.emitStatus(lane)
+		}
+	}
 }
 func (h *Hub) AcquireTaskOp(taskID, op string, requireNotRunning bool) (func(), error) {
 	taskID = strings.TrimSpace(taskID)

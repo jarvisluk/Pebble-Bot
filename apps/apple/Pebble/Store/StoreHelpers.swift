@@ -1849,13 +1849,18 @@ func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, colla
         let targetSession = live.sessionId ?? ""; func matchesSession(_ m: ChatMessage) -> Bool { targetSession.isEmpty || (m.sessionId ?? "") == targetSession }; func matchesSessionOrEmpty(_ m: ChatMessage) -> Bool { targetSession.isEmpty || (m.sessionId ?? "").isEmpty || (m.sessionId ?? "") == targetSession }
         func hasEarlierCurrentTurnEntry(before beforeIdx: Int) -> Bool { var i = beforeIdx - 1; while i >= 0 { if let pm = messageAt(i) { guard pm.role == "user" || pm.role == "assistant" || pm.role == "stage" || pm.role == "card" else { return false }; guard matchesSessionOrEmpty(pm) else { return false }; let pmTurn = pm.turn ?? 0; if pmTurn == liveTurnNum { return true }; if pm.role == "user" && (pmTurn > liveTurnNum || pmTurn == 0) { i -= 1; continue }; return false }; if let collabFirst = collabMessageAt?(i) { return matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum }; return false }; return false }
         let startedDate = live.startedDate; var remainingQueued = queued
+        func isAtOrBeforeLiveStart(_ m: ChatMessage) -> Bool {
+            guard let startedDate, let msgDate = parseISO(m.createdAt) else { return false }
+            return msgDate.timeIntervalSince(startedDate) <= 0
+        }
         var idx = count
         while idx > 0 {
-            if let collabFirst = collabMessageAt?(idx - 1) { if matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum { idx -= 1; continue }; break }
+            if let collabFirst = collabMessageAt?(idx - 1) { if matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum && !isAtOrBeforeLiveStart(collabFirst) { idx -= 1; continue }; break }
             guard let m = messageAt(idx - 1) else { break }; let mTurn = m.turn ?? 0
             if (m.role == "assistant" || m.role == "stage" || m.role == "card"),
                mTurn == liveTurnNum,
-               matchesSession(m) { idx -= 1; continue }
+               matchesSession(m),
+               !isAtOrBeforeLiveStart(m) { idx -= 1; continue }
             if m.role == "user" { if m.steered == true { break }; if mTurn > liveTurnNum && matchesSession(m) { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue }; if (mTurn == 0 || mTurn == liveTurnNum) && matchesSessionOrEmpty(m) { let afterLiveStart: Bool = { guard let startedDate, let msgDate = parseISO(m.createdAt) else { return false }; return msgDate.timeIntervalSince(startedDate) > 0.1 }(); let queuedByCount = remainingQueued > 0 && hasEarlierCurrentTurnEntry(before: idx - 1); if queuedByCount || afterLiveStart { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue } } }
             break
         }

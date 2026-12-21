@@ -267,6 +267,11 @@ export function findLiveTurnInsertIndex(
     const msgMs = parseIsoMs(msg.createdAt);
     return Number.isFinite(msgMs) && msgMs - liveStartedAtMs > 100;
   };
+  const isAtOrBeforeLiveStart = (msg: ChatMessage): boolean => {
+    if (!liveStartedAtMs || liveStartedAtMs <= 0 || !msg.createdAt) return false;
+    const msgMs = parseIsoMs(msg.createdAt);
+    return Number.isFinite(msgMs) && msgMs <= liveStartedAtMs;
+  };
   let cachedBefore = -1;
   let cachedStop = -1;
   let cachedFound = false;
@@ -306,14 +311,14 @@ export function findLiveTurnInsertIndex(
     if (entry.kind === 'collab') {
       const items = entry.items;
       const first = items && items.length > 0 ? items[0] : undefined;
-      if (hasTurn && first && matchesSession(first) && (first.turn ?? 0) === turn) { idx -= 1; continue; }
+      if (hasTurn && first && matchesSession(first) && (first.turn ?? 0) === turn && !isAtOrBeforeLiveStart(first)) { idx -= 1; continue; }
       break;
     }
     if (entry.kind !== 'msg' || !entry.msg) break;
     const msg = entry.msg;
     const msgTurn = msg.turn ?? 0;
     if (msg.role === 'assistant' || msg.role === 'stage' || msg.role === 'card') {
-      if (hasTurn && msgTurn === turn && matchesSession(msg)) { idx -= 1; continue; }
+      if (hasTurn && msgTurn === turn && matchesSession(msg) && !isAtOrBeforeLiveStart(msg)) { idx -= 1; continue; }
       break;
     }
     if (msg.role === 'user') {
