@@ -457,6 +457,149 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
     }
 }
 
+// MARK: - Unified Pairing URI Dispatcher (pair / join / pair/v2)
+
+/// Parsed `pebble://pair/v2?...` QR pairing payload (matches `pebble-kit/pairing/uri.go`).
+public struct PebbleParsedPairV2URI: Hashable, Sendable {
+    public var rawURI: String
+    public var sessionId: String
+    public var hostFingerprint: String
+    public var hostPeerId: String
+    public var pairSecretBase64URL: String
+    public var sessionNonceBase64URL: String
+    public var endpoints: [String]
+    public var relay: String
+    public var hostName: String
+    public var expiresAtUnix: Int64
+
+    public init(
+        rawURI: String,
+        sessionId: String,
+        hostFingerprint: String,
+        hostPeerId: String = "",
+        pairSecretBase64URL: String,
+        sessionNonceBase64URL: String,
+        endpoints: [String] = [],
+        relay: String = "",
+        hostName: String = "",
+        expiresAtUnix: Int64
+    ) {
+        self.rawURI = rawURI
+        self.sessionId = sessionId
+        self.hostFingerprint = hostFingerprint
+        self.hostPeerId = hostPeerId
+        self.pairSecretBase64URL = pairSecretBase64URL
+        self.sessionNonceBase64URL = sessionNonceBase64URL
+        self.endpoints = endpoints
+        self.relay = relay
+        self.hostName = hostName
+        self.expiresAtUnix = expiresAtUnix
+    }
+
+    public func isExpired(at date: Date = Date()) -> Bool {
+        Int64(date.timeIntervalSince1970) >= expiresAtUnix
+    }
+
+    public static func parse(_ raw: String) -> PebbleParsedPairV2URI? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "pebble",
+              comps.host?.lowercased() == "pair",
+              comps.path == "/v2" else {
+            return nil
+        }
+
+        var sid = ""
+        var fp = ""
+        var secret = ""
+        var nonce = ""
+        var expRaw = ""
+        var hostPeerId = ""
+        var relay = ""
+        var hostName = ""
+        var endpoints: [String] = []
+
+        for item in comps.queryItems ?? [] {
+            let rawVal = item.value ?? ""
+            let val = rawVal.replacingOccurrences(of: "+", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            switch item.name {
+            case "sid": if sid.isEmpty { sid = val }
+            case "fp": if fp.isEmpty { fp = val.lowercased() }
+            case "s": if secret.isEmpty { secret = rawVal.trimmingCharacters(in: .whitespacesAndNewlines) }
+            case "n": if nonce.isEmpty { nonce = rawVal.trimmingCharacters(in: .whitespacesAndNewlines) }
+            case "exp": if expRaw.isEmpty { expRaw = val }
+            case "p": if hostPeerId.isEmpty { hostPeerId = val }
+            case "r": if relay.isEmpty { relay = val }
+            case "h": if hostName.isEmpty { hostName = val }
+            case "e": if !val.isEmpty { endpoints.append(val) }
+            default: break
+            }
+        }
+
+        guard !sid.isEmpty,
+              fp.count == 64,
+              fp.allSatisfy({ $0.isHexDigit }),
+              let expUnix = Int64(expRaw), expUnix > 0,
+              decodeBase64URL(secret)?.count == 16,
+              decodeBase64URL(nonce)?.count == 16 else {
+            return nil
+        }
+        if !hostPeerId.isEmpty, (hostPeerId.count != 64 || !hostPeerId.allSatisfy({ $0.isHexDigit })) {
+            return nil
+        }
+
+        return PebbleParsedPairV2URI(
+            rawURI: trimmed,
+            sessionId: sid,
+            hostFingerprint: fp,
+            hostPeerId: hostPeerId.lowercased(),
+            pairSecretBase64URL: secret,
+            sessionNonceBase64URL: nonce,
+            endpoints: endpoints,
+            relay: relay,
+            hostName: hostName,
+            expiresAtUnix: expUnix
+        )
+    }
+
+    private static func decodeBase64URL(_ raw: String) -> Data? {
+        var b64 = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 {
+            b64.append(String(repeating: "=", count: 4 - rem))
+        }
+        return Data(base64Encoded: b64)
+    }
+}
+
+/// Unified pairing QR dispatcher covering `pebble://pair/v2`, `pebble://pair`, and `pebble://join` / `bothub://join`.
+public enum PebblePairingPayload: Hashable, Sendable {
+    case pairV1(PebbleParsedPairingURI)
+    case join(PebbleParsedMeshInviteURI)
+    case pairV2(PebbleParsedPairV2URI)
+
+    public static func parse(_ raw: String) -> PebblePairingPayload? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let v2 = PebbleParsedPairV2URI.parse(trimmed) {
+            return .pairV2(v2)
+        }
+        if let v1 = PebbleParsedPairingURI.parse(trimmed) {
+            return .pairV1(v1)
+        }
+        if let invite = PebbleParsedMeshInviteURI.parse(trimmed) {
+            return .join(invite)
+        }
+        return nil
+    }
+
+    public static func isValid(_ raw: String) -> Bool {
+        parse(raw) != nil
+    }
+}
+
 // MARK: - Canonical pebble://mesh/... URL Helpers
 
 /// Shared canonical `pebble://mesh/...` URL helpers with full backward compatibility

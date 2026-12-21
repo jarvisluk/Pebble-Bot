@@ -418,6 +418,12 @@ if [[ "${#static_check_pkgs[@]}" -gt 0 ]]; then
   start_job "go-static-checks" go test ${go_p_args[@]+"${go_p_args[@]}"} ${go_cache_args[@]+"${go_cache_args[@]}"} ${static_check_pkgs[@]+"${static_check_pkgs[@]}"}
 fi
 
+if has_match '(pair|mesh_onboarding|QrScanner|QRScanner|PebbleMeshPairing)'; then
+  if command -v go >/dev/null 2>&1; then
+    start_job "pairing-l1-crossapp" go test -count=1 -run 'TestPairingRoundtripCrossAppL2' ./internal/channel
+  fi
+fi
+
 if has_match '^rust/'; then
   if command -v cargo >/dev/null 2>&1; then
     start_job "rust-check" bash -c 'cd rust && cargo check --workspace --all-targets'
