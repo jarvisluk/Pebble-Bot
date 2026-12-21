@@ -1237,6 +1237,7 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 
 type MeshConfig struct {
 	Enabled              *bool    `json:"enabled,omitempty"`
+	MeshID               string   `json:"meshId,omitempty"`
 	ListenAddr           string   `json:"listenAddr,omitempty"`
 	RelayAddr            string   `json:"relayAddr,omitempty"`
 	RelayToken           string   `json:"relayToken,omitempty"`
@@ -1246,6 +1247,12 @@ type MeshConfig struct {
 }
 
 func (m *MeshConfig) IsEnabled() bool { return m == nil || m.Enabled == nil || *m.Enabled }
+func (m *MeshConfig) EffectiveMeshID() string {
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.MeshID)
+}
 func (m *MeshConfig) EffectiveListenAddr() string {
 	if m != nil {
 		if addr := strings.TrimSpace(m.ListenAddr); addr != "" {

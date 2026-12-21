@@ -24,7 +24,13 @@ import (
 	"time"
 )
 
-const hubClusterManifestMetaKey = "cluster_manifest"
+const (
+	hubClusterManifestMetaKey = "cluster_manifest"
+	// GenesisMeshIDMetaKey persists the immutable genesis meshId for this node's
+	// current mesh membership so all peers in a cluster report the same meshId
+	// across topology changes while legacy nodes preserve their existing ID.
+	GenesisMeshIDMetaKey = "mesh_id"
+)
 
 type MeshSecurityStatus struct {
 	KEX                 string `json:"kex"`
@@ -34,6 +40,7 @@ type MeshSecurityStatus struct {
 }
 type MeshStatus struct {
 	Enabled        bool                `json:"enabled"`
+	MeshID         string              `json:"meshId,omitempty"`
 	PeerID         string              `json:"peerId,omitempty"`
 	Link           string              `json:"link,omitempty"`
 	ListenAddrs    []string            `json:"listenAddrs"`
@@ -892,6 +899,7 @@ func (h *Hub) MeshStatus() MeshStatus {
 		return st
 	}
 	st.Enabled = true
+	st.MeshID = h.GenesisMeshID()
 	st.PeerID = mn.PeerIDString()
 	st.Link = mn.Link()
 	st.TailcatAddr = mn.AdvertisedTailcatAddr()
@@ -952,6 +960,124 @@ type MeshLeaveResult struct {
 	RemovedMobileClients int `json:"removedMobileClients"`
 }
 
+// GenesisMeshID returns this node's immutable genesis meshId.
+// Precedence:
+//  1. Configured mesh.meshId (set on `pebble init`, `pebble join`, or adoption).
+//  2. Persisted state meta `mesh_id`.
+//  3. Legacy seed fallback from local PeerID (or HostID), lazily persisted to
+//     state meta so existing clusters keep their exact current meshId and
+//     mesh-profiles/<oldMeshId>/ backups stay valid.
+//
+// Membership changes (adding/removing peers) never mutate this value; use
+// ClusterFingerprint() for membership-set equality / split-brain detection.
+func (h *Hub) GenesisMeshID() string {
+	if h == nil {
+		return ""
+	}
+	h.lanesMu.RLock()
+	var cfgMeshID string
+	if h.cfg != nil && h.cfg.Mesh != nil {
+		cfgMeshID = h.cfg.Mesh.EffectiveMeshID()
+	}
+	h.lanesMu.RUnlock()
+	if cfgMeshID != "" {
+		if clean, err := mesh.SanitizeProfileID(cfgMeshID); err == nil && clean != "" {
+			if h.store != nil && strings.TrimSpace(h.store.GetMeta(GenesisMeshIDMetaKey)) == "" {
+				_ = h.store.SetMeta(GenesisMeshIDMetaKey, clean)
+			}
+			return clean
+		}
+	}
+	if h.store != nil {
+		if stored := strings.TrimSpace(h.store.GetMeta(GenesisMeshIDMetaKey)); stored != "" {
+			if clean, err := mesh.SanitizeProfileID(stored); err == nil && clean != "" {
+				return clean
+			}
+		}
+	}
+	var seed string
+	if mn := h.MeshNode(); mn != nil {
+		if pid := mn.PeerID(); !pid.IsZero() {
+			seed = pid.String()
+		}
+	}
+	if seed == "" {
+		seed = strings.TrimSpace(h.HostID())
+	}
+	derived := mesh.MeshIDFromSeed(seed)
+	if derived != "" && h.store != nil {
+		if clean, err := mesh.SanitizeProfileID(derived); err == nil && clean != "" {
+			_ = h.store.SetMeta(GenesisMeshIDMetaKey, clean)
+			return clean
+		}
+	}
+	return derived
+}
+
+// SetGenesisMeshID validates and persists an adopted genesis meshId (used when
+// joining an existing cluster via QR/invite, direction="pull" approval, or
+// cluster join).
+func (h *Hub) SetGenesisMeshID(raw string) (string, error) {
+	if h == nil {
+		return "", errors.New("hub is nil")
+	}
+	clean, err := mesh.SanitizeProfileID(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	if h.store != nil {
+		if err := h.store.SetMeta(GenesisMeshIDMetaKey, clean); err != nil {
+			return "", err
+		}
+	}
+	h.lanesMu.Lock()
+	var cfgPath string
+	if h.cfg != nil {
+		if h.cfg.Mesh == nil {
+			h.cfg.Mesh = &config.MeshConfig{}
+		}
+		h.cfg.Mesh.MeshID = clean
+		cfgPath = strings.TrimSpace(h.cfg.ConfigPath)
+	}
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		_ = h.cfgPersist.updateRawNoSync(h.cfg, func(rawCfg *config.HubConfig) error {
+			if rawCfg.Mesh == nil {
+				rawCfg.Mesh = &config.MeshConfig{}
+			}
+			rawCfg.Mesh.MeshID = clean
+			return nil
+		})
+	}
+	return clean, nil
+}
+
+// ClearGenesisMeshID clears the persisted genesis meshId (used on leave so a
+// newly-standalone node derives a fresh standalone genesis ID).
+func (h *Hub) ClearGenesisMeshID() {
+	if h == nil {
+		return
+	}
+	if h.store != nil {
+		_ = h.store.SetMeta(GenesisMeshIDMetaKey, "")
+	}
+	h.lanesMu.Lock()
+	var cfgPath string
+	if h.cfg != nil && h.cfg.Mesh != nil {
+		h.cfg.Mesh.MeshID = ""
+		cfgPath = strings.TrimSpace(h.cfg.ConfigPath)
+	}
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		_ = h.cfgPersist.updateRawNoSync(h.cfg, func(rawCfg *config.HubConfig) error {
+			if rawCfg.Mesh != nil {
+				rawCfg.Mesh.MeshID = ""
+			}
+			return nil
+		})
+	}
+}
+
 func (h *Hub) LeaveMeshNetwork() (MeshLeaveResult, error) {
 	var res MeshLeaveResult
 	if h == nil {
@@ -993,7 +1119,8 @@ func (h *Hub) LeaveMeshNetwork() (MeshLeaveResult, error) {
 		if mc := h.cfg.Mesh; mc != nil {
 			meshDirty = len(mc.DeviceOrder) > 0 ||
 				len(mc.OnDemandDevices) > 0 ||
-				strings.TrimSpace(mc.DeviceOrderUpdatedAt) != ""
+				strings.TrimSpace(mc.DeviceOrderUpdatedAt) != "" ||
+				strings.TrimSpace(mc.MeshID) != ""
 		}
 		if syncDirty || meshDirty {
 			var prevSync *config.SyncConfig
@@ -1009,6 +1136,7 @@ func (h *Hub) LeaveMeshNetwork() (MeshLeaveResult, error) {
 			}
 			if meshDirty {
 				prevMesh = config.CloneMeshConfig(h.cfg.Mesh)
+				h.cfg.Mesh.MeshID = ""
 				h.cfg.Mesh.DeviceOrder = nil
 				h.cfg.Mesh.OnDemandDevices = nil
 				h.cfg.Mesh.DeviceOrderUpdatedAt = ""
@@ -1030,6 +1158,7 @@ func (h *Hub) LeaveMeshNetwork() (MeshLeaveResult, error) {
 						if raw.Mesh == nil {
 							raw.Mesh = &config.MeshConfig{}
 						}
+						raw.Mesh.MeshID = ""
 						raw.Mesh.DeviceOrder = nil
 						raw.Mesh.OnDemandDevices = nil
 						raw.Mesh.DeviceOrderUpdatedAt = ""

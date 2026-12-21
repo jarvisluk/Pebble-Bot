@@ -218,14 +218,16 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 	}
 	var ms struct {
 		PeerID string `json:"peerId"`
+		MeshID string `json:"meshId"`
 		Link   string `json:"link"`
 	}
 	_, _, _ = doJoinJSON(dctx, cli, http.MethodGet, base+"/api/mesh/status", tok, nil, nil, &ms)
 	linkOut := mesh.CanonicalizeMeshURL(strings.TrimSpace(cleanLink))
+	resolvedMeshID := cmp.Or(strings.TrimSpace(ms.MeshID), mesh.MeshIDFromSeed(ms.PeerID))
 	if mesh.IsMeshURL(ms.Link) && !mesh.IsMeshURL(linkOut) {
-		return MeshBootstrapResult{MeshID: mesh.MeshIDFromSeed(ms.PeerID), RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, FallbackLinks: []string{mesh.CanonicalizeMeshURL(strings.TrimSpace(ms.Link))}, Token: tok, Role: role}, nil
+		return MeshBootstrapResult{MeshID: resolvedMeshID, RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, FallbackLinks: []string{mesh.CanonicalizeMeshURL(strings.TrimSpace(ms.Link))}, Token: tok, Role: role}, nil
 	}
-	return MeshBootstrapResult{MeshID: mesh.MeshIDFromSeed(ms.PeerID), RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, Token: tok, Role: role}, nil
+	return MeshBootstrapResult{MeshID: resolvedMeshID, RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, Token: tok, Role: role}, nil
 }
 func RequestLANJoin(ctx context.Context, targetLink string, opts MeshJoinClientOptions) (LANJoinPending, error) {
 	if opts.Identity == nil {

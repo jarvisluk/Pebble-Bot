@@ -583,6 +583,7 @@ func TestMeshPullEnrollSingleUseAndDirectionPullApprove(t *testing.T) {
 	})
 
 	// Seed a sentinel vault file on srvNew so we can verify automatic backup on pull approval.
+	origNewMeshID := srvNew.meshFingerprint()
 	newStateDir := srvNew.meshProfileStateDir()
 	prePullVault := filepath.Join(newStateDir, "vault", "pre-pull.json")
 	tbMustf(t, os.MkdirAll(filepath.Dir(prePullVault), 0o700), "mkdir srvNew vault: %v")
@@ -646,8 +647,12 @@ func TestMeshPullEnrollSingleUseAndDirectionPullApprove(t *testing.T) {
 	tbFailIf(t, !approveResp.OK || approveResp.Status != "approved" || approveResp.Direction != "pull" || approveResp.Bootstrap == nil || approveResp.Bootstrap.MeshID != srvMesh.meshFingerprint() || !strings.HasPrefix(approveResp.Bootstrap.Token, "pbd_"),
 		"unexpected pull approve response: %+v", approveResp)
 
-	// Verify srvNew's previous Mesh profile was automatically backed up before joining srvMesh.
-	backedUpVault := filepath.Join(newStateDir, meshProfilesDirName, srvNew.meshFingerprint(), "vault", "pre-pull.json")
+	// Verify srvNew adopted the target cluster's immutable genesis meshId after joining srvMesh.
+	tbFailIf(t, srvNew.meshFingerprint() != srvMesh.meshFingerprint(),
+		"expected pulled-in node meshId=%q to match target cluster meshId=%q", srvNew.meshFingerprint(), srvMesh.meshFingerprint())
+
+	// Verify srvNew's previous Mesh profile was automatically backed up under its old meshId before joining srvMesh.
+	backedUpVault := filepath.Join(newStateDir, meshProfilesDirName, origNewMeshID, "vault", "pre-pull.json")
 	rawBackup, err := os.ReadFile(backedUpVault)
 	tbMustf(t, err, "expected pre-pull vault backup at %s: %v", backedUpVault, err)
 	tbFailIf(t, string(rawBackup) != `{"origin":"srvNew"}`, "unexpected backed up vault content: %q", string(rawBackup))

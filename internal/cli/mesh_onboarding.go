@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/hub"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
@@ -90,8 +91,22 @@ func runInitCmd(_ context.Context, args []string, cwd string, stdout, stderr io.
 	if err != nil {
 		return err
 	}
+	genesisMeshID := mesh.MeshIDFromSeed(id.PeerID.String())
+	if cfg.Mesh != nil && strings.TrimSpace(cfg.Mesh.MeshID) != "" {
+		if clean, serr := mesh.SanitizeProfileID(cfg.Mesh.MeshID); serr == nil && clean != "" {
+			genesisMeshID = clean
+		}
+	} else {
+		_ = config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
+			zzIf(raw.Mesh == nil, func() { raw.Mesh = &config.MeshConfig{} })
+			if strings.TrimSpace(raw.Mesh.MeshID) == "" {
+				raw.Mesh.MeshID = genesisMeshID
+			}
+			return nil
+		})
+	}
 	if *jsonOut {
-		return json.NewEncoder(stdout).Encode(map[string]any{"ok": true, "created": created, "dir": dir, "configPath": cfgPath, "peerId": id.PeerID.String(), "meshId": mesh.MeshIDFromSeed(id.PeerID.String()), "deviceName": devName, "priorityTier": tier})
+		return json.NewEncoder(stdout).Encode(map[string]any{"ok": true, "created": created, "dir": dir, "configPath": cfgPath, "peerId": id.PeerID.String(), "meshId": genesisMeshID, "deviceName": devName, "priorityTier": tier})
 	}
 	fmt.Fprintf(stdout, "Initialized Pebble mesh node\n")
 	fmt.Fprintf(stdout, "  dir:    %s\n", dir)
@@ -210,6 +225,9 @@ func persistJoinedPeerConfig(dir, devName, tier string, bootstrap tunnel.MeshBoo
 		enabled := true
 		zzIf(raw.Mesh == nil, func() { raw.Mesh = &config.MeshConfig{} })
 		raw.Mesh.Enabled, raw.OnboardingCompleted = &enabled, true
+		if cleanMeshID, merr := mesh.SanitizeProfileID(strings.TrimSpace(bootstrap.MeshID)); merr == nil && cleanMeshID != "" {
+			raw.Mesh.MeshID = cleanMeshID
+		}
 		zzIf(raw.Sync == nil, func() { raw.Sync = &config.SyncConfig{} })
 		peerID := strings.TrimSpace(bootstrap.RemoteHostID)
 		zzIf(peerID == "", func() { peerID = strings.TrimSpace(bootstrap.InviterPeerID) })
@@ -233,6 +251,9 @@ func persistJoinedPeerConfig(dir, devName, tier string, bootstrap tunnel.MeshBoo
 		return err
 	}
 	if st, err := state.NewStore(cfg.StateFile); err == nil {
+		if cleanMeshID, merr := mesh.SanitizeProfileID(strings.TrimSpace(bootstrap.MeshID)); merr == nil && cleanMeshID != "" {
+			_ = st.SetMeta(hub.GenesisMeshIDMetaKey, cleanMeshID)
+		}
 		_ = st.SetMeta("local_setup_completed", "0")
 		if len(cfg.Bots) == 1 && config.IsUnmodifiedStarterBot(cfg.Bots[0]) {
 			_ = st.SetMeta("pending_initial_mesh_sync", "1")

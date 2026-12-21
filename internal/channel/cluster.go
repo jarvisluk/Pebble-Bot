@@ -2543,6 +2543,12 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": merr.Error()})
 		return
 	}
+	var remoteMeshStatus struct {
+		MeshID string `json:"meshId"`
+	}
+	if _, rerr := doPeerJSONGet(ctx, cli, base+"/api/mesh/status", tok, &remoteMeshStatus); rerr == nil && strings.TrimSpace(remoteMeshStatus.MeshID) != "" {
+		_, _ = s.hub.SetGenesisMeshID(remoteMeshStatus.MeshID)
+	}
 	s.ensureAutoSyncLoop()
 	s.fleetRuntime().InvalidateStatus()
 	s.hub.BroadcastEvent("cluster_status", "", map[string]any{"joinedHostId": remoteHostID, "clusterId": manifest.ClusterID, "epoch": manifest.Epoch})

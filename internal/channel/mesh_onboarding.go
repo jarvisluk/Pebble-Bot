@@ -217,11 +217,8 @@ func (s *HTTPServer) meshFingerprint() string {
 		return ""
 	}
 	if s.hub != nil {
-		if mn := s.hub.MeshNode(); mn != nil {
-			return mesh.MeshIDFromSeed(mn.PeerID().String())
-		}
-		if hid := strings.TrimSpace(s.hub.HostID()); hid != "" {
-			return mesh.MeshIDFromSeed(hid)
+		if id := s.hub.GenesisMeshID(); id != "" {
+			return id
 		}
 	}
 	return mesh.MeshIDFromSeed(s.selfHostID())
@@ -1375,6 +1372,9 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 			}
 			s.registerJoinedMeshPeer(joinBS.InviterPeerID, cmp.Or(joinBS.InviterName, recTargetMeshName, "Mesh Peer"), "peer", protocol.PeerPriorityStandard, invAddrs)
 		}
+		if s.hub != nil && strings.TrimSpace(joinBS.MeshID) != "" {
+			_, _ = s.hub.SetGenesisMeshID(joinBS.MeshID)
+		}
 		pullBoot := &meshJoinBootstrap{
 			MeshID:        joinBS.MeshID,
 			RemoteHostID:  joinBS.RemoteHostID,
@@ -1808,6 +1808,7 @@ func (s *HTTPServer) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.hub.ClearGenesisMeshID()
 	selfHostID := s.cachedSelfHostID()
 	clearedObs := false
 	s.fleetObsMu.Lock()
