@@ -29,6 +29,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const MOCK_ACP_SCRIPT = path.join(REPO_ROOT, 'scripts', 'fixtures', 'mock_stream_acp.py');
 const BOT_ID = 'roundtrip-bot';
+const RAPID_BOT_ID = 'stress-rapid-bot';
 const HISTORY_BOT_ID = 'stress-history-bot';
 const HARNESS_ID = 'mock-stream-acp';
 const MODEL_ID = 'mock-stream-1';
@@ -164,6 +165,7 @@ async function startPebbleSandbox(opts) {
   fs.mkdirSync(path.join(sandboxDir, 'config'), { recursive: true });
   fs.mkdirSync(path.join(sandboxDir, 'state', 'messages'), { recursive: true });
   fs.mkdirSync(path.join(sandboxDir, 'workspaces', BOT_ID), { recursive: true });
+  fs.mkdirSync(path.join(sandboxDir, 'workspaces', RAPID_BOT_ID), { recursive: true });
   fs.mkdirSync(path.join(sandboxDir, 'workspaces', HISTORY_BOT_ID), { recursive: true });
 
   // Seed 300 persisted messages for TC-08 long-history virtual scroll stress test
@@ -232,6 +234,17 @@ async function startPebbleSandbox(opts) {
         avatar: 'pebble-2',
         color: '#5b8bb5',
         workspace: `./workspaces/${BOT_ID}`,
+        harness: HARNESS_ID,
+        model: MODEL_ID,
+        permissionMode: 'auto',
+      },
+      {
+        id: RAPID_BOT_ID,
+        name: 'Rapid Stress Bot',
+        description: 'Dedicated bot for TC-07 10-turn rapid back-and-forth stress verification',
+        avatar: 'pebble-4',
+        color: '#8a6bb5',
+        workspace: `./workspaces/${RAPID_BOT_ID}`,
         harness: HARNESS_ID,
         model: MODEL_ID,
         permissionMode: 'auto',
@@ -422,7 +435,8 @@ async function launchBrowser(browserBin, headed) {
   }
   const cleanup = () => {
     try { proc.kill('SIGTERM'); } catch {}
-    setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} }, 1000).unref();
+    try { execFileSync('pkill', ['-KILL', '-f', userDataDir], { stdio: 'ignore' }); } catch {}
+    try { proc.kill('SIGKILL'); } catch {}
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   };
   return { proc, wsUrl: pageTarget.webSocketDebuggerUrl, cleanup };
@@ -461,7 +475,43 @@ async function setViewport(cdp, width, height, mobile = false) {
     deviceScaleFactor: 1,
     mobile,
   });
+  try {
+    await cdp.send('Page.bringToFront');
+  } catch {
+    // ignore
+  }
   await sleep(120);
+}
+
+async function openBotCleanly(cdp, baseUrl, botId, expectedTitleFragment = '') {
+  try {
+    await cdp.send('Page.bringToFront');
+  } catch {
+    // ignore
+  }
+  await cdp.send('Page.navigate', {
+    url: `${baseUrl}/?bot_case=${encodeURIComponent(botId)}_${Date.now()}#/bot/${encodeURIComponent(botId)}?lang=zh-CN&theme=light`,
+  });
+  await waitForComposer(cdp);
+  try {
+    await cdp.send('Page.bringToFront');
+  } catch {
+    // ignore
+  }
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const ready = await cdp.eval(`(() => {
+      const hd = document.querySelector('.chat-hd');
+      if (!hd) return false;
+      if (document.body.innerText.includes('需要访问令牌')) return false;
+      if (document.querySelector('.hello h2')?.textContent?.includes('还没有 Bot')) return false;
+      const frag = ${JSON.stringify(expectedTitleFragment)};
+      return !frag || Boolean(hd.textContent?.includes(frag));
+    })()`);
+    if (ready) break;
+    await sleep(80);
+  }
+  await sleep(250);
 }
 
 async function loginAndOpenBot(cdp, baseUrl, token) {
@@ -479,16 +529,7 @@ async function loginAndOpenBot(cdp, baseUrl, token) {
   if (!ok) {
     throw new Error('POST /api/login failed inside browser');
   }
-  await cdp.send('Page.navigate', { url: `${baseUrl}/#/bot/${encodeURIComponent(BOT_ID)}?lang=zh-CN&theme=light` });
-  await waitForComposer(cdp);
-  // Wait for /api/bots to load so roundtrip-bot is active and not showing the empty/login state.
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    const ready = await cdp.eval(`Boolean(document.querySelector('.chat-hd') && !document.body.innerText.includes('需要访问令牌') && !document.querySelector('.hello h2')?.textContent?.includes('还没有 Bot'))`);
-    if (ready) break;
-    await sleep(100);
-  }
-  await sleep(300);
+  await openBotCleanly(cdp, baseUrl, BOT_ID, 'Roundtrip Bot');
 }
 
 async function focusComposer(cdp) {
@@ -599,6 +640,21 @@ async function waitForPersistedAssistantCount(cdp, minCount, timeoutMs = 15000) 
     bodyPreview: (document.body.innerText || '').slice(0, 240),
   }))()`);
   throw new Error(`Timed out waiting for persisted assistant count >= ${minCount}: ${JSON.stringify(diag)}`);
+}
+
+async function waitForAssistantMarkerSettled(cdp, marker, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const done = await cdp.eval(`(() => {
+      const hasLive = Boolean(document.querySelector('.live-turn-row, .live'));
+      if (hasLive) return false;
+      const bots = Array.from(document.querySelectorAll('.msg.bot[data-msg-role="assistant"]'));
+      return bots.some((el) => (el.textContent || '').includes(${JSON.stringify(marker)}));
+    })()`);
+    if (done) return true;
+    await sleep(50);
+  }
+  throw new Error(`Timed out waiting for assistant marker ${JSON.stringify(marker)} to persist`);
 }
 
 async function waitForLiveProseChars(cdp, minChars, timeoutMs = 10000) {
@@ -1310,10 +1366,10 @@ async function runCaseTC06(cdp, opts) {
   };
 }
 
-async function runCaseTC07(cdp, opts) {
+async function runCaseTC07(cdp, baseUrl, opts) {
   const failures = [];
   await setViewport(cdp, 1440, 900, false);
-  const baseline = await cdp.eval(`document.querySelectorAll('.msg.bot[data-msg-role="assistant"]').length`);
+  await openBotCleanly(cdp, baseUrl, RAPID_BOT_ID, 'Rapid Stress Bot');
 
   const beforePerf = await cdp.eval(`(() => ({
     domNodes: document.getElementsByTagName('*').length,
@@ -1326,7 +1382,7 @@ async function runCaseTC07(cdp, opts) {
   for (let i = 1; i <= totalTurns; i++) {
     const scenario = i === 1 ? 'STRESS_BURST40' : 'STRESS_STREAM';
     await typeAndSend(cdp, `[SCENARIO:${scenario}] stress-turn-${i}`);
-    await waitForPersistedAssistantCount(cdp, baseline + i, 20000);
+    await waitForPersistedAssistantCount(cdp, i, 20000);
   }
   const elapsedMs = Date.now() - tStart;
   await sleep(150);
@@ -1374,16 +1430,8 @@ async function runCaseTC08(cdp, baseUrl, opts) {
   const failures = [];
   await setViewport(cdp, 1440, 900, false);
 
-  // Switch to the seeded 300-message bot via hash route (#/bot/<id>)
-  await cdp.eval(`(() => { window.location.hash = '#/bot/${encodeURIComponent(HISTORY_BOT_ID)}?lang=zh-CN&theme=light'; })()`);
-  await waitForComposer(cdp);
-  const botDeadline = Date.now() + 10000;
-  while (Date.now() < botDeadline) {
-    const isHistoryBot = await cdp.eval(`Boolean(document.querySelector('.chat-hd')?.textContent?.includes('History Stress Bot'))`);
-    if (isHistoryBot) break;
-    await sleep(100);
-  }
-  await sleep(300);
+  // Switch cleanly via full page navigate to the seeded 300-message bot so probes/DOM start pristine
+  await openBotCleanly(cdp, baseUrl, HISTORY_BOT_ID, 'History Stress Bot');
 
   // Wait for seeded messages to load and virtualizer to render
   const loadDeadline = Date.now() + 10000;
@@ -1407,15 +1455,18 @@ async function runCaseTC08(cdp, baseUrl, opts) {
   const scInfo = await cdp.eval(`(() => {
     const sc = document.querySelector('#scroll, .scroll');
     if (!sc) return null;
+    sc.scrollTop = sc.scrollHeight;
+    sc.dispatchEvent(new Event('scroll', { bubbles: true }));
     return { scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight, scrollTop: sc.scrollTop };
   })()`);
   if (!scInfo || scInfo.scrollHeight <= scInfo.clientHeight + 200) {
     failures.push(`Expected tall scrollable history container, got ${JSON.stringify(scInfo)}`);
   }
+  await sleep(120);
 
-  // Trigger a sustained stream, scroll up mid-history, type a 60-char CJK+ASCII draft concurrently
-  await typeAndSend(cdp, '[SCENARIO:SLOW_STREAM] long-history-concurrent-stream');
-  await waitForLiveProseChars(cdp, 20, 12000);
+  // Trigger a sustained 3.8s stream, scroll up mid-history, type a 55-char CJK+ASCII draft concurrently
+  await typeAndSend(cdp, '[SCENARIO:LONG_SLOW_STREAM] long-history-concurrent-stream');
+  await waitForLiveProseChars(cdp, 20, 15000);
 
   // Scroll to mid-history using wheel/scrollTop
   const scCenter = await cdp.eval(`(() => {
@@ -1536,6 +1587,16 @@ async function main() {
     await cdp.connect();
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
+    try {
+      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    } catch {
+      // ignore on older Chromium
+    }
+    try {
+      await cdp.send('Page.bringToFront');
+    } catch {
+      // ignore
+    }
     await setViewport(cdp, 1440, 900, false);
     await loginAndOpenBot(cdp, sandbox.baseUrl, sandbox.token);
 
@@ -1545,7 +1606,7 @@ async function main() {
     if (selected.has('TC-04')) results.push(await runCaseTC04(cdp, opts));
     if (selected.has('TC-05')) results.push(await runCaseTC05(cdp, opts));
     if (selected.has('TC-06')) results.push(await runCaseTC06(cdp, opts));
-    if (selected.has('TC-07')) results.push(await runCaseTC07(cdp, opts));
+    if (selected.has('TC-07')) results.push(await runCaseTC07(cdp, sandbox.baseUrl, opts));
     if (selected.has('TC-08')) results.push(await runCaseTC08(cdp, sandbox.baseUrl, opts));
   } finally {
     cleanAll();
@@ -1580,7 +1641,7 @@ async function main() {
     console.log(`\nchat-roundtrip-e2e: ${allPassed ? 'PASS' : 'FAIL'} (${passedCount}/${results.length}). Report: ${reportPath}`);
   }
 
-  if (!allPassed) process.exit(1);
+  process.exit(allPassed ? 0 : 1);
 }
 
 main().catch((err) => {

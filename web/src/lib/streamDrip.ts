@@ -79,8 +79,22 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+function isDocumentHidden(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.hidden || document.visibilityState === 'hidden');
+}
+
+export function shouldBypassDripAnimation(
+  docHidden = isDocumentHidden(),
+  reducedMotion = prefersReducedMotion()
+): boolean {
+  return Boolean(docHidden || reducedMotion);
+}
+
 export function useStreamDrip(targetText: string, isActive: boolean): string {
-  const [displayed, setDisplayed] = useState(() => (!isActive || prefersReducedMotion() ? targetText : ''));
+  const [displayed, setDisplayed] = useState(() =>
+    !isActive || shouldBypassDripAnimation() ? targetText : ''
+  );
   const displayedRef = useRef(displayed);
   const targetRef = useRef(targetText);
   const prevTargetRef = useRef(targetText);
@@ -91,9 +105,43 @@ export function useStreamDrip(targetText: string, isActive: boolean): string {
   displayedRef.current = displayed;
   targetRef.current = targetText;
 
+  // Cancel any pending rAF only on component unmount so incoming targetText updates
+  // do not cancel in-flight animation frames or reset elapsed frame dt.
   useEffect(() => {
-    const reduced = prefersReducedMotion();
-    if (!isActive || reduced) {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
+
+  // Flush buffered text immediately if the tab/window becomes hidden while streaming
+  // (browsers suspend requestAnimationFrame while hidden).
+  useEffect(() => {
+    if (!isActive || typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      if (!isDocumentHidden()) return;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      carryRef.current = 0;
+      const curTarget = targetRef.current;
+      if (displayedRef.current !== curTarget) {
+        displayedRef.current = curTarget;
+        setDisplayed(curTarget);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [isActive]);
+
+  useEffect(() => {
+    const bypass = shouldBypassDripAnimation();
+    if (!isActive || bypass) {
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -133,7 +181,7 @@ export function useStreamDrip(targetText: string, isActive: boolean): string {
       const curTarget = targetRef.current;
       const res = advanceDripText(curDisplayed, curTarget, dt, carryRef.current, {
         isActive: true,
-        reducedMotion: prefersReducedMotion(),
+        reducedMotion: shouldBypassDripAnimation(),
         skipPrefixCheck: true,
       });
       carryRef.current = res.nextCarry;
@@ -148,13 +196,6 @@ export function useStreamDrip(targetText: string, isActive: boolean): string {
       }
     };
     rafRef.current = requestAnimationFrame(tick);
-
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
   }, [targetText, isActive]);
 
   return displayed;

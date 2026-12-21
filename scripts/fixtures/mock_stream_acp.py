@@ -14,6 +14,7 @@ Recognizes scenario tags inside user prompt text:
   - [SCENARIO:BURST_STALL]
   - [SCENARIO:TALL_OVERFLOW]
   - [SCENARIO:SLOW_STREAM]
+  - [SCENARIO:LONG_SLOW_STREAM]
   - [SCENARIO:STRESS_STREAM]
   - [SCENARIO:STRESS_BURST40]
 """
@@ -322,6 +323,21 @@ class MockStreamAgent:
             if self._sleep_cancelable(session_state, 0.045):
                 return
 
+    def _run_long_slow_stream(self, session_id: str, session_state: dict[str, Any], turn: int, echo: str) -> None:
+        self._emit_thought(session_id, "开始长周期稳定流式输出，覆盖 300 条长历史虚拟列表滚动与并发打字窗口。\n")
+        if self._sleep_cancelable(session_state, 0.04):
+            return
+
+        self._emit_message(session_id, f"[TURN_{turn}_ECHO:{echo}] ### Long History Concurrent Stream\n\n")
+        if self._sleep_cancelable(session_state, 0.04):
+            return
+
+        for i in range(1, 76):
+            chunk = f"- 第 {i:02d} 段长历史并发流式输出 (`hist-chunk-{i:02d}`) — 验证虚拟窗口锚点锁定与输入框零掉字。\n"
+            self._emit_message(session_id, chunk)
+            if self._sleep_cancelable(session_state, 0.05):
+                return
+
     def _run_stress_stream(self, session_id: str, session_state: dict[str, Any], turn: int, echo: str) -> None:
         self._emit_thought(session_id, f"执行高频压力回合 {turn}：富文本、代码、表格与工具交错。\n")
         if self._sleep_cancelable(session_state, 0.015):
@@ -401,6 +417,8 @@ class MockStreamAgent:
             self._run_tall_overflow(session_id, state, turn_num, echo)
         elif scenario == "SLOW_STREAM":
             self._run_slow_stream(session_id, state, turn_num, echo)
+        elif scenario == "LONG_SLOW_STREAM":
+            self._run_long_slow_stream(session_id, state, turn_num, echo)
         elif scenario == "STRESS_STREAM":
             self._run_stress_stream(session_id, state, turn_num, echo)
         elif scenario == "STRESS_BURST40":

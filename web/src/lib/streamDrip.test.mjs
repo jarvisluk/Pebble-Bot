@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceDripText, computeDripStep } from './streamDrip.ts';
+import { advanceDripText, computeDripStep, shouldBypassDripAnimation } from './streamDrip.ts';
 
 test('computeDripStep returns 0 for empty backlog', () => {
   assert.deepEqual(computeDripStep(0, 16.67, 0.5), { count: 0, nextCarry: 0 });
@@ -45,4 +45,11 @@ test('advanceDripText resets cleanly on non-prefix target and preserves surrogat
     baseCharsPerSec: 54,
   });
   assert.ok(step.displayed === 'Hi ' || step.displayed.startsWith('Hi 😀'), 'must not split surrogate pair');
+});
+
+test('shouldBypassDripAnimation flushes when document is hidden or reducedMotion is active', () => {
+  assert.equal(shouldBypassDripAnimation(false, false), false);
+  assert.equal(shouldBypassDripAnimation(true, false), true);
+  assert.equal(shouldBypassDripAnimation(false, true), true);
+  assert.equal(shouldBypassDripAnimation(true, true), true);
 });

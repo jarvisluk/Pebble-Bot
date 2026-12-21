@@ -24,7 +24,7 @@ build/apple-ios/
 build/apple-ios-sim/
 build/apple-ios-dev/
 *.tsbuildinfo
-web/node_modules/
+web/node_modules
 /dist/
 internal/web/dist/*
 !internal/web/dist/.gitkeep
