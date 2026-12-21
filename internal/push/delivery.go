@@ -368,7 +368,7 @@ func (m *Manager) handleProjectDiverged(payload any) {
 	if fp := strings.TrimSpace(p.Fingerprint); fp != "" {
 		dedupKey = "project_diverged:" + projectID + ":" + fp
 	}
-	m.pushAlertWithDedup(
+	m.pushAlertWithOptions(
 		APSAlert{
 			Title: "Repo sync diverged: " + name,
 			Body:  body,
@@ -383,24 +383,66 @@ func (m *Manager) handleProjectDiverged(payload any) {
 		projectDivergedDedupWindow,
 	)
 }
-func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, target, kind string) {
-	m.pushAlertWithDedup(alert, level, collapseID, deepLink, botID, target, kind, "", alertDedupWindow)
+
+// QuotaAlertOptions configures a quota alert push with a caller-supplied stable
+// dedup key and custom dedup window (bypassing the default 30s body-hash dedup).
+type QuotaAlertOptions struct {
+	Alert       APSAlert
+	Level       string        // "active" or "time-sensitive"
+	CollapseID  string        // short stable collapse ID (<= 64 chars)
+	DeepLink    string
+	Kind        string        // e.g. "quota_warn", "quota_critical", "quota_reset", "quota_reset_soon", "quota_test"
+	DedupKey    string        // stable key e.g. "<cycleKey>:<kind>"
+	DedupWindow time.Duration // custom dedup window e.g. 7*24*time.Hour
 }
-func (m *Manager) pushAlertWithDedup(alert APSAlert, level, collapseID, deepLink, botID, target, kind, customDedupKey string, dedupWindow time.Duration) {
+
+// SendQuotaAlert dispatches a quota alert notification honoring a caller-provided
+// stable dedupKey and dedupWindow. Returns true if the alert passed guards and was dispatched.
+func (m *Manager) SendQuotaAlert(opts QuotaAlertOptions) bool {
+	level := strings.TrimSpace(opts.Level)
+	if level == "" {
+		level = "active"
+	}
+	kind := strings.TrimSpace(opts.Kind)
+	if kind == "" {
+		kind = "quota_alert"
+	}
+	collapseID := strings.TrimSpace(opts.CollapseID)
+	if len(collapseID) > 64 {
+		sum := sha256.Sum256([]byte(collapseID))
+		var hexBuf [16]byte
+		hex.Encode(hexBuf[:], sum[:8])
+		collapseID = "quota-" + string(hexBuf[:])
+	}
+	dedupWindow := opts.DedupWindow
+	if dedupWindow <= 0 {
+		dedupWindow = alertDedupWindow
+	}
+	return m.pushAlertWithOptions(opts.Alert, level, collapseID, opts.DeepLink, "", "", kind, strings.TrimSpace(opts.DedupKey), dedupWindow)
+}
+
+func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, target, kind string) {
+	m.pushAlertWithOptions(alert, level, collapseID, deepLink, botID, target, kind, "", alertDedupWindow)
+}
+
+func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration) bool {
 	parentCtx := m.parentContext()
-	dedupKey := strings.TrimSpace(customDedupKey)
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.shouldDispatch(parentCtx) {
+		return false
+	}
+	dedupKey := strings.TrimSpace(explicitDedupKey)
 	if dedupKey == "" {
 		dedupKey = buildAlertDedupKey(kind, collapseID, botID, target, alert)
 	}
 	if dedupWindow <= 0 {
 		dedupWindow = alertDedupWindow
 	}
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.shouldDispatch(parentCtx) || !m.claimAlertDedup(parentCtx, dedupKey, dedupWindow) {
-		return
+	if !m.claimAlertDedup(parentCtx, dedupKey, dedupWindow) {
+		return false
 	}
 	devices, err := m.store.ListPushDevices()
 	if err != nil {
-		return
+		return false
 	}
 	defaultBadge := 1
 	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &defaultBadge, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, Target: target, Kind: kind}
@@ -428,7 +470,7 @@ func (m *Manager) pushAlertWithDedup(alert APSAlert, level, collapseID, deepLink
 		for _, d := range eligible {
 			sendOne(d)
 		}
-		return
+		return len(eligible) > 0
 	}
 	const maxPushConcurrency = 8
 	sem := make(chan struct{}, min(len(eligible), maxPushConcurrency))
@@ -448,6 +490,7 @@ func (m *Manager) pushAlertWithDedup(alert APSAlert, level, collapseID, deepLink
 		}(d)
 	}
 	wg.Wait()
+	return len(eligible) > 0
 }
 func (m *Manager) pushDesktopActivity(activityKey, target, botID, event string, stateVal LiveActivityContentState) {
 	m.pushLiveActivity(activityKey, LiveActivityAttributes{Kind: "desktop", BotID: botID, Target: target}, event, stateVal)

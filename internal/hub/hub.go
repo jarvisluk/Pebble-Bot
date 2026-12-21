@@ -452,7 +452,10 @@ type Hub struct {
 	meshNode                                                     *mesh.Node
 	meshSync                                                     *eventlog.MeshSync
 	meshPushSyncMu                                               sync.Mutex
+	meshPushDedupMu                                              sync.Mutex
 	meshPushSyncCursor                                           eventlog.HLC
+	peerQuotaFetcherMu                                           sync.RWMutex
+	peerQuotaFetcher                                             func(ctx context.Context, peerID string) ([]harness.HarnessQuota, error)
 	meshBotTrashSyncMu                                           sync.Mutex
 	meshSSH                                                      *mesh.SSHServer
 	meshTurnSrv                                                  *execplane.MeshTurnServer
@@ -607,6 +610,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	}
 	h.startBotTrashGCLoop()
 	h.startProjectSyncLoops()
+	h.startQuotaAlertsLoop()
 	return h
 }
 func (h *Hub) repoMutex(repoRoot string) *sync.Mutex {

@@ -38,6 +38,7 @@ type QuotaBucket struct {
 	ResetAt          string              `json:"resetAt,omitempty"`
 	Disabled         bool                `json:"disabled,omitempty"`
 	Note             string              `json:"note,omitempty"`
+	SyntheticReset   bool                `json:"syntheticReset,omitempty"`
 	History          []QuotaHistoryPoint `json:"history,omitempty"`
 }
 
@@ -247,6 +248,12 @@ func inferQuotaWindowMinutes(window, label string) int {
 		return 1440
 	}
 	return 0
+}
+
+// ResetAtRolledOver reports whether next represents a new quota cycle relative to prev,
+// absorbing minor clock/rounding jitter of up to 5 minutes into the same cycle.
+func ResetAtRolledOver(prev, next string) bool {
+	return resetAtRolledOver(prev, next)
 }
 
 func resetAtRolledOver(prev, next string) bool {
@@ -1676,6 +1683,7 @@ func queryClaudeQuota(_ context.Context, base HarnessQuota) HarnessQuota {
 							b.UsedPercent = ptrFloat(0)
 							b.RemainingPercent = ptrFloat(100)
 							b.ResetAt = ""
+							b.SyntheticReset = true
 							b.History = nil
 							rolledAny = true
 						}

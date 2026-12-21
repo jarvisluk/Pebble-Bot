@@ -5,6 +5,8 @@ import (
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/state"
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -45,4 +47,31 @@ func TestMeshPushDeviceReplicationRoundTrip(t *testing.T) {
 	hubB.SyncMeshPushDevices(context.Background())
 	devicesB := tbVal(hubB.Store().ListPushDevices())(t, "ListPushDevices on hubB: %v")
 	tbFailIf(t, len(devicesB) != 1 || devicesB[0].DeviceID != "iphone-16" || devicesB[0].PushToken != "tok-apns-1" || devicesB[0].ActivityTokens["bots"] != "tok-la-bots", "unexpected replicated push devices on hubB: %+v", devicesB)
+}
+
+func TestMeshPushAlertDedupConcurrent(t *testing.T) {
+	t.Parallel()
+	meshEnabled := true
+	hubA, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Node, cfg.Mesh = &config.NodeConfig{ID: "host-a", PriorityTier: config.PeerPriorityPrimary}, &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+	const workers = 16
+	var winners atomic.Int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if hubA.claimMeshPushAlert(context.Background(), "quota-race-key", 7*24*time.Hour) {
+				winners.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := winners.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 winner under concurrent claimMeshPushAlert, got %d", got)
+	}
 }

@@ -1,0 +1,525 @@
+package hub
+
+import (
+	"bot-hub/internal/harness"
+	"bot-hub/internal/push"
+	"bot-hub/internal/state"
+	"context"
+	"fmt"
+	"log"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	quotaAlertsPollInterval = 5 * time.Minute
+	quotaAlertsPeerTimeout  = 10 * time.Second
+	quotaAlertsDedupWindow  = 7 * 24 * time.Hour
+
+	quotaLevelOK       = "ok"
+	quotaLevelWarn     = "warn"
+	quotaLevelCritical = "critical"
+)
+
+// QuotaAlertSample is a single normalized bucket observation fed into the pure state machine.
+type QuotaAlertSample struct {
+	AccountKey       string
+	DisplayLabel     string
+	HarnessID        string
+	HarnessLabel     string
+	BucketID         string
+	BucketLabel      string
+	Window           string
+	RemainingPercent float64
+	HasRemaining     bool
+	ResetAt          string
+	Disabled         bool
+	SyntheticReset   bool
+}
+
+// QuotaAlertEvent describes a push notification emitted by EvaluateQuotaBucketAlert.
+type QuotaAlertEvent struct {
+	Kind       string // "quota_warn", "quota_critical", "quota_reset", "quota_reset_soon"
+	Level      string // "active" or "time-sensitive"
+	DedupKey   string
+	CollapseID string
+	DeepLink   string
+	Title      string
+	Body       string
+	Suppressed bool // true when suppressed by quiet hours / DND
+}
+
+func formatFixedUTCString(t time.Time) string {
+	return t.UTC().Format(state.FixedWidthUTCFormat)
+}
+
+func quotaCycleKey(accountKey, bucketID, resetAt string) string {
+	rt := strings.TrimSpace(resetAt)
+	if rt == "" {
+		return accountKey + ":" + bucketID + ":no-reset"
+	}
+	if t, err := time.Parse(time.RFC3339Nano, rt); err == nil {
+		return accountKey + ":" + bucketID + ":" + t.UTC().Format(time.RFC3339)
+	}
+	return accountKey + ":" + bucketID + ":" + rt
+}
+
+func parseHHMMMinutes(hhmm string) (int, bool) {
+	s := strings.TrimSpace(hhmm)
+	if len(s) != 5 || s[2] != ':' {
+		return 0, false
+	}
+	h, err1 := strconv.Atoi(s[:2])
+	m, err2 := strconv.Atoi(s[3:])
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
+func isInQuietHours(cfg state.QuotaAlertsConfig, now time.Time) bool {
+	if !cfg.QuietHoursEnabled {
+		return false
+	}
+	startMin, ok1 := parseHHMMMinutes(cfg.QuietHoursStart)
+	endMin, ok2 := parseHHMMMinutes(cfg.QuietHoursEnd)
+	if !ok1 || !ok2 || startMin == endMin {
+		return false
+	}
+	cur := now.Hour()*60 + now.Minute()
+	if startMin < endMin {
+		return cur >= startMin && cur < endMin
+	}
+	return cur >= startMin || cur < endMin
+}
+
+func buildQuotaDeepLink(harnessID, accountKey, window string) string {
+	q := url.Values{}
+	if h := strings.TrimSpace(harnessID); h != "" {
+		q.Set("harness", h)
+	}
+	if a := strings.TrimSpace(accountKey); a != "" {
+		q.Set("account", a)
+	}
+	if w := strings.TrimSpace(window); w != "" {
+		q.Set("window", w)
+	}
+	if enc := q.Encode(); enc != "" {
+		return "pebble://settings/quota?" + enc
+	}
+	return "pebble://settings/quota"
+}
+
+func quotaDisplayTarget(sample QuotaAlertSample) string {
+	name := strings.TrimSpace(sample.HarnessLabel)
+	if name == "" {
+		name = strings.TrimSpace(sample.HarnessID)
+	}
+	if lbl := strings.TrimSpace(sample.DisplayLabel); lbl != "" {
+		return fmt.Sprintf("%s (%s)", name, lbl)
+	}
+	return name
+}
+
+// EvaluateQuotaBucketAlert is the pure, side-effect-free V1 quota alert state machine.
+// It enforces:
+//   - Credit-only harness exclusion (grok, dsh).
+//   - Synthetic reset suppression (never fires quota_reset from Claude synthetic 100% snapshots).
+//   - Cycle rollover via harness.ResetAtRolledOver (abs(cur - prev) > 5m); no fixed 5m/1h buckets.
+//   - Warn/critical hysteresis to prevent boundary flapping.
+//   - Reset-soon gating (low quota only by default).
+//   - Quiet hours / DND with optional critical time-sensitive bypass.
+func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAlertState, sample QuotaAlertSample, now time.Time) (state.QuotaAlertState, []QuotaAlertEvent) {
+	nowUTC := now.UTC()
+	var next state.QuotaAlertState
+	if prev != nil {
+		next = *prev
+	}
+	next.AccountKey = sample.AccountKey
+	next.HarnessID = strings.ToLower(strings.TrimSpace(sample.HarnessID))
+	next.BucketID = sample.BucketID
+
+	if !harness.IsPercentageQuotaHarness(sample.HarnessID) || sample.Disabled || !sample.HasRemaining {
+		return next, nil
+	}
+
+	// Synthetic reset snapshots (e.g. Claude clock passing b.ResetAt) must NEVER
+	// trigger a quota_reset notification or overwrite real cycle state.
+	if sample.SyntheticReset {
+		next.LastSyntheticReset = true
+		next.UpdatedAt = formatFixedUTCString(nowUTC)
+		return next, nil
+	}
+
+	rem := sample.RemainingPercent
+	if rem < 0 {
+		rem = 0
+	}
+	if rem > 100 {
+		rem = 100
+	}
+	if next.LastLevel == "" {
+		next.LastLevel = quotaLevelOK
+	}
+
+	inDND := isInQuietHours(cfg, now)
+	target := quotaDisplayTarget(sample)
+	bucketName := strings.TrimSpace(sample.BucketLabel)
+	if bucketName == "" {
+		bucketName = sample.BucketID
+	}
+	deepLink := buildQuotaDeepLink(sample.HarnessID, sample.AccountKey, sample.Window)
+	var events []QuotaAlertEvent
+
+	// Cycle initialization & rollover detection (no fixed 5m rounding, no hourly no-reset bucket).
+	curResetAt := strings.TrimSpace(sample.ResetAt)
+	prevResetAt := strings.TrimSpace(next.LastResetAt)
+	if prev == nil || next.CycleKey == "" {
+		next.LastResetAt = curResetAt
+		next.CycleKey = quotaCycleKey(sample.AccountKey, sample.BucketID, curResetAt)
+	} else if curResetAt != "" && prevResetAt != "" && harness.ResetAtRolledOver(prevResetAt, curResetAt) {
+		oldCycle := next.CycleKey
+		newCycle := quotaCycleKey(sample.AccountKey, sample.BucketID, curResetAt)
+		if cfg.ResetNotify && next.ResetSentCycle != oldCycle {
+			dedupKey := oldCycle + ":reset"
+			events = append(events, QuotaAlertEvent{
+				Kind:       "quota_reset",
+				Level:      "active",
+				DedupKey:   dedupKey,
+				CollapseID: harness.QuotaCollapseID(sample.AccountKey, sample.BucketID, "quota_reset"),
+				DeepLink:   deepLink,
+				Title:      fmt.Sprintf("%s quota reset", target),
+				Body:       fmt.Sprintf("%s is back to %.0f%% remaining.", bucketName, rem),
+				Suppressed: inDND,
+			})
+			next.ResetSentCycle = oldCycle
+		}
+		next.LastResetAt = curResetAt
+		next.CycleKey = newCycle
+		next.LastLevel = quotaLevelOK
+		next.WarnSentAt = ""
+		next.CriticalSentAt = ""
+		next.ResetSoonSentAt = ""
+	} else if curResetAt != "" && prevResetAt == "" {
+		// Real resetAt appeared after a no-reset or synthetic state: bind to this real cycle.
+		next.LastResetAt = curResetAt
+		next.CycleKey = quotaCycleKey(sample.AccountKey, sample.BucketID, curResetAt)
+		if next.LastSyntheticReset && rem >= 80 && prev.LastRemainingPct < 50 && cfg.ResetNotify && next.ResetSentCycle != next.CycleKey {
+			// Real post-reset event arrived with replenished quota.
+			oldCycle := next.CycleKey
+			events = append(events, QuotaAlertEvent{
+				Kind:       "quota_reset",
+				Level:      "active",
+				DedupKey:   oldCycle + ":reset",
+				CollapseID: harness.QuotaCollapseID(sample.AccountKey, sample.BucketID, "quota_reset"),
+				DeepLink:   deepLink,
+				Title:      fmt.Sprintf("%s quota reset", target),
+				Body:       fmt.Sprintf("%s is back to %.0f%% remaining.", bucketName, rem),
+				Suppressed: inDND,
+			})
+			next.ResetSentCycle = oldCycle
+			next.LastLevel = quotaLevelOK
+			next.WarnSentAt = ""
+			next.CriticalSentAt = ""
+			next.ResetSoonSentAt = ""
+		}
+	}
+
+	next.LastSyntheticReset = false
+
+	// Threshold & hysteresis state transitions.
+	warn := float64(cfg.WarnPercent)
+	crit := float64(cfg.CriticalPercent)
+	hyst := float64(cfg.HysteresisPercent)
+	curLevel := next.LastLevel
+	newLevel := curLevel
+
+	switch curLevel {
+	case quotaLevelCritical:
+		if rem > warn+hyst {
+			newLevel = quotaLevelOK
+		} else if rem > crit+hyst {
+			newLevel = quotaLevelWarn
+		}
+	case quotaLevelWarn:
+		if rem <= crit {
+			newLevel = quotaLevelCritical
+		} else if rem > warn+hyst {
+			newLevel = quotaLevelOK
+		}
+	default: // quotaLevelOK
+		if rem <= crit {
+			newLevel = quotaLevelCritical
+		} else if rem <= warn {
+			newLevel = quotaLevelWarn
+		}
+	}
+
+	if newLevel == quotaLevelCritical && next.CriticalSentAt == "" {
+		level := "active"
+		suppressed := inDND
+		if cfg.CriticalBypassDND {
+			level = "time-sensitive"
+			suppressed = false
+		}
+		events = append(events, QuotaAlertEvent{
+			Kind:       "quota_critical",
+			Level:      level,
+			DedupKey:   next.CycleKey + ":critical",
+			CollapseID: harness.QuotaCollapseID(sample.AccountKey, sample.BucketID, "quota_critical"),
+			DeepLink:   deepLink,
+			Title:      fmt.Sprintf("%s quota critical", target),
+			Body:       fmt.Sprintf("%s has %.0f%% remaining.", bucketName, rem),
+			Suppressed: suppressed,
+		})
+		next.CriticalSentAt = formatFixedUTCString(nowUTC)
+	} else if newLevel == quotaLevelWarn && curLevel == quotaLevelOK && next.WarnSentAt == "" {
+		events = append(events, QuotaAlertEvent{
+			Kind:       "quota_warn",
+			Level:      "active",
+			DedupKey:   next.CycleKey + ":warn",
+			CollapseID: harness.QuotaCollapseID(sample.AccountKey, sample.BucketID, "quota_warn"),
+			DeepLink:   deepLink,
+			Title:      fmt.Sprintf("%s quota low", target),
+			Body:       fmt.Sprintf("%s has %.0f%% remaining.", bucketName, rem),
+			Suppressed: inDND,
+		})
+		next.WarnSentAt = formatFixedUTCString(nowUTC)
+	}
+
+	// Reset-soon reminder (only when low by default to avoid noise at 90% remaining).
+	if cfg.ResetSoonMinutes > 0 && curResetAt != "" && next.ResetSoonSentAt == "" {
+		lowEnough := !cfg.ResetSoonOnlyWhenLow || newLevel == quotaLevelWarn || newLevel == quotaLevelCritical
+		if lowEnough {
+			if resetTime, err := time.Parse(time.RFC3339Nano, curResetAt); err == nil {
+				until := resetTime.UTC().Sub(nowUTC)
+				if until > 0 && until <= time.Duration(cfg.ResetSoonMinutes)*time.Minute {
+					mins := int(until.Round(time.Minute).Minutes())
+					if mins < 1 {
+						mins = 1
+					}
+					events = append(events, QuotaAlertEvent{
+						Kind:       "quota_reset_soon",
+						Level:      "active",
+						DedupKey:   next.CycleKey + ":reset_soon",
+						CollapseID: harness.QuotaCollapseID(sample.AccountKey, sample.BucketID, "quota_reset_soon"),
+						DeepLink:   deepLink,
+						Title:      fmt.Sprintf("%s resets soon", target),
+						Body:       fmt.Sprintf("%s resets in %dm (%.0f%% left).", bucketName, mins, rem),
+						Suppressed: inDND,
+					})
+					next.ResetSoonSentAt = formatFixedUTCString(nowUTC)
+				}
+			}
+		}
+	}
+
+	next.LastLevel = newLevel
+	next.LastRemainingPct = rem
+	next.UpdatedAt = formatFixedUTCString(nowUTC)
+	return next, events
+}
+
+// SetPeerQuotaFetcher installs the callback used by the schedule leader to fetch
+// remote peer quotas (typically wired by HTTPServer via callPeerJSON("/api/harnesses/quota")).
+func (h *Hub) SetPeerQuotaFetcher(fn func(ctx context.Context, peerID string) ([]harness.HarnessQuota, error)) {
+	if h == nil {
+		return
+	}
+	h.peerQuotaFetcherMu.Lock()
+	h.peerQuotaFetcher = fn
+	h.peerQuotaFetcherMu.Unlock()
+}
+
+// GetQuotaAlertsConfig returns the persisted V1 quota alerts config (or defaults).
+func (h *Hub) GetQuotaAlertsConfig() state.QuotaAlertsConfig {
+	if h == nil || h.store == nil {
+		return state.DefaultQuotaAlertsConfig()
+	}
+	return h.store.GetQuotaAlertsConfig()
+}
+
+// SetQuotaAlertsConfig validates and persists the V1 quota alerts config.
+func (h *Hub) SetQuotaAlertsConfig(cfg state.QuotaAlertsConfig) error {
+	if h == nil || h.store == nil {
+		return fmt.Errorf("store unavailable")
+	}
+	return h.store.SetQuotaAlertsConfig(cfg)
+}
+
+// SendTestQuotaAlert sends a manual test notification through the real push pipeline.
+func (h *Hub) SendTestQuotaAlert(ctx context.Context) bool {
+	if h == nil || h.push == nil {
+		return false
+	}
+	_ = ctx
+	return h.push.SendQuotaAlert(push.QuotaAlertOptions{
+		Alert: push.APSAlert{
+			Title: "Quota alerts test",
+			Body:  "Notifications for low quota and resets are working.",
+		},
+		Level:       "active",
+		CollapseID:  harness.QuotaCollapseID("test", "test", "quota_test"),
+		DeepLink:    "pebble://settings/quota",
+		Kind:        "quota_test",
+		DedupKey:    fmt.Sprintf("quota_test:%d", time.Now().UTC().UnixNano()),
+		DedupWindow: 10 * time.Second,
+	})
+}
+
+func (h *Hub) startQuotaAlertsLoop() {
+	if h == nil || h.bgCtx == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(quotaAlertsPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-h.bgCtx.Done():
+				return
+			case <-ticker.C:
+				h.runQuotaAlertsTick(h.bgCtx)
+			}
+		}
+	}()
+}
+
+func (h *Hub) collectAllClusterQuotas(ctx context.Context) []harness.HarnessQuota {
+	selfID := strings.TrimSpace(h.selfCanonicalScheduleID())
+	var mu sync.Mutex
+	var all []harness.HarnessQuota
+
+	var wg sync.WaitGroup
+	// Local host quotas with independent 10s timeout.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		lCtx, cancel := context.WithTimeout(ctx, quotaAlertsPeerTimeout)
+		defer cancel()
+		quotas := h.HarnessQuotas(lCtx, "", false)
+		for i := range quotas {
+			if strings.TrimSpace(quotas[i].PeerID) == "" {
+				quotas[i].PeerID = selfID
+			}
+		}
+		mu.Lock()
+		all = append(all, quotas...)
+		mu.Unlock()
+	}()
+
+	// Remote online peers fetched concurrently with independent 10s timeouts.
+	h.peerQuotaFetcherMu.RLock()
+	fetcher := h.peerQuotaFetcher
+	h.peerQuotaFetcherMu.RUnlock()
+	if fetcher != nil && h.nodes != nil {
+		for _, n := range h.nodes.List() {
+			if !n.Connected || strings.TrimSpace(n.ID) == "" || strings.EqualFold(strings.TrimSpace(n.ID), selfID) {
+				continue
+			}
+			peerID := strings.TrimSpace(n.ID)
+			wg.Add(1)
+			go func(pid string) {
+				defer wg.Done()
+				pCtx, cancel := context.WithTimeout(ctx, quotaAlertsPeerTimeout)
+				defer cancel()
+				quotas, err := fetcher(pCtx, pid)
+				if err != nil {
+					log.Printf("[quota-alerts] peer=%s quota fetch skipped: %v", pid, err)
+					return
+				}
+				for i := range quotas {
+					if strings.TrimSpace(quotas[i].PeerID) == "" {
+						quotas[i].PeerID = pid
+					}
+				}
+				mu.Lock()
+				all = append(all, quotas...)
+				mu.Unlock()
+			}(peerID)
+		}
+	}
+
+	wg.Wait()
+	return all
+}
+
+func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
+	if h == nil || h.store == nil || h.push == nil {
+		return
+	}
+	cfg := h.store.GetQuotaAlertsConfig()
+	if !cfg.Enabled {
+		return
+	}
+	isLeader, _, _ := h.IsMeshScheduleLeader(ctx)
+	if !isLeader {
+		return
+	}
+	quotas := h.collectAllClusterQuotas(ctx)
+	now := time.Now()
+	for _, q := range quotas {
+		if !harness.IsPercentageQuotaHarness(q.HarnessID) {
+			continue
+		}
+		acctKey, displayLabel := harness.NormalizeAccountKey(q.HarnessID, q.PeerID, q.Account, cfg.AccountAliases)
+		for _, g := range q.Groups {
+			for _, b := range g.Buckets {
+				if b.Disabled || b.RemainingPercent == nil {
+					continue
+				}
+				bucketID := strings.TrimSpace(b.ID)
+				if bucketID == "" {
+					bucketID = strings.TrimSpace(b.Label)
+				}
+				if bucketID == "" {
+					continue
+				}
+				prev, err := h.store.GetQuotaAlertState(acctKey, bucketID)
+				if err != nil {
+					log.Printf("[quota-alerts] load state failed acct=%s bucket=%s: %v", acctKey, bucketID, err)
+					continue
+				}
+				sample := QuotaAlertSample{
+					AccountKey:       acctKey,
+					DisplayLabel:     displayLabel,
+					HarnessID:        q.HarnessID,
+					HarnessLabel:     q.Label,
+					BucketID:         bucketID,
+					BucketLabel:      b.Label,
+					Window:           b.Window,
+					RemainingPercent: *b.RemainingPercent,
+					HasRemaining:     true,
+					ResetAt:          b.ResetAt,
+					Disabled:         b.Disabled,
+					SyntheticReset:   b.SyntheticReset,
+				}
+				next, events := EvaluateQuotaBucketAlert(cfg, prev, sample, now)
+				if err := h.store.UpsertQuotaAlertState(next); err != nil {
+					log.Printf("[quota-alerts] persist state failed acct=%s bucket=%s: %v", acctKey, bucketID, err)
+					continue
+				}
+				for _, ev := range events {
+					if ev.Suppressed {
+						continue
+					}
+					h.push.SendQuotaAlert(push.QuotaAlertOptions{
+						Alert: push.APSAlert{
+							Title: ev.Title,
+							Body:  ev.Body,
+						},
+						Level:       ev.Level,
+						CollapseID:  ev.CollapseID,
+						DeepLink:    ev.DeepLink,
+						Kind:        ev.Kind,
+						DedupKey:    ev.DedupKey,
+						DedupWindow: quotaAlertsDedupWindow,
+					})
+				}
+			}
+		}
+	}
+}

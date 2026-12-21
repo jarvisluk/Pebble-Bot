@@ -538,6 +538,15 @@ fun QuotaSettingsTab(
         }
     }
 
+    QuotaAlertsCard(
+        store = store,
+        aliasTargets = visibleMachines.flatMap { mv ->
+            mv.liveQuotas
+                .filter { it.harnessId != "grok" && it.harnessId != "dsh" && it.account.isNullOrBlank() }
+                .map { QuotaAlertAliasTarget(key = "${mv.machine.peerId}:${it.harnessId}", label = "${mv.machine.name} · ${it.label}") }
+        },
+    )
+
     if (loading && visibleMachines.all { it.resp == null }) {
         SectionCard {
             Row(

@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
+	"log"
 	"strings"
 	"time"
 )
@@ -48,6 +49,8 @@ func (h *Hub) claimMeshPushAlert(ctx context.Context, dedupKey string, window ti
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	h.meshPushDedupMu.Lock()
+	defer h.meshPushDedupMu.Unlock()
 	streamID, now := meshPushDedupStreamPrefix+key, time.Now().UTC()
 	if events, err := evLog.QueryStream(qCtx, streamID, eventlog.HLC{}, 0); err == nil {
 		for _, ev := range events {
@@ -59,12 +62,18 @@ func (h *Hub) claimMeshPushAlert(ctx context.Context, dedupKey string, window ti
 				return false
 			}
 		}
+	} else {
+		log.Printf("[mesh-push] query dedup stream failed key=%s: %v", key, err)
 	}
 	raw, err := json.Marshal(meshPushDedupEvent{OriginHost: h.selfCanonicalScheduleID(), SentAt: now.Format(time.RFC3339Nano)})
 	if err != nil {
 		return true
 	}
-	_, _ = evLog.AppendLocal(qCtx, streamID, meshPushAlertSentKind, raw)
+	if _, err := evLog.AppendLocal(qCtx, streamID, meshPushAlertSentKind, raw); err != nil {
+		log.Printf("[mesh-push] append dedup event failed key=%s: %v", key, err)
+	} else {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
 	return true
 }
 func (h *Hub) publishMeshPushDeviceUpsert(d state.PushDevice) {

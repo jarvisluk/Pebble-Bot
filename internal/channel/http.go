@@ -346,6 +346,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 			return err
 		})
 		h.SetRemoteTerminalHook(s.openPeerTerminal)
+		h.SetPeerQuotaFetcher(s.fetchPeerQuotasForAlerts)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)
@@ -539,6 +540,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/models", s.handleModels)
 	mux.HandleFunc("GET /api/harnesses", s.handleHarnesses)
 	mux.HandleFunc("GET /api/harnesses/quota", s.handleHarnessQuotas)
+	mux.HandleFunc("GET /api/harnesses/quota/alerts/config", s.handleGetQuotaAlertsConfig)
+	mux.HandleFunc("PUT /api/harnesses/quota/alerts/config", s.handlePutQuotaAlertsConfig)
+	mux.HandleFunc("POST /api/harnesses/quota/alerts/test", s.handleTestQuotaAlert)
 	mux.HandleFunc("POST /api/harnesses/{id}/install", s.handleHarnessInstallStart)
 	mux.HandleFunc("GET /api/harnesses/{id}/install", s.handleHarnessInstallStatus)
 	mux.HandleFunc("POST /api/harnesses/{id}/install-all", s.handleHarnessInstallAllStart)

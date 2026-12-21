@@ -28,6 +28,14 @@ class DeepLinkRouteTest {
         assertEquals(ModelsSubTab.ENGINES, router.modelsSubTab)
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/quota?sub=stats")!!.action)
         assertEquals(QuotaSubTab.STATS, router.quotaSubTab)
+        assertEquals(
+            DeepLinkRoute(DeepLinkAction.Settings(tab = SettingsTab.QUOTA, harness = "codex", account = "acct:codex:id:0123456789abcdef", window = "5h")),
+            DeepLinkRoute.parse("pebble://settings/quota?harness=codex&account=acct%3Acodex%3Aid%3A0123456789abcdef&window=5h")
+        )
+        assertEquals(
+            DeepLinkRoute(DeepLinkAction.Settings(tab = SettingsTab.QUOTA, harness = null, account = null, window = null)),
+            DeepLinkRoute.parse("pebble://settings/quota?harness=bad%20val&account=&window=5h%0Aevil")
+        )
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/context?sub=probe")!!.action)
         assertEquals(ContextSubTab.DIAGNOSTICS, router.contextSubTab)
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/memory?sub=content")!!.action)

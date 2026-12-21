@@ -700,6 +700,22 @@ CREATE TABLE IF NOT EXISTS deferred_wakeups (
 );
 CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_target_status ON deferred_wakeups(target_kind, target_id, status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_fire ON deferred_wakeups(status, fire_at ASC);
+CREATE TABLE IF NOT EXISTS quota_alert_state (
+  account_key           TEXT NOT NULL,
+  harness_id            TEXT NOT NULL,
+  bucket_id             TEXT NOT NULL,
+  last_reset_at         TEXT NOT NULL DEFAULT '',
+  cycle_key             TEXT NOT NULL DEFAULT '',
+  last_level            TEXT NOT NULL DEFAULT 'ok',
+  last_remaining_pct    REAL NOT NULL DEFAULT 100,
+  warn_sent_at          TEXT NOT NULL DEFAULT '',
+  critical_sent_at      TEXT NOT NULL DEFAULT '',
+  reset_soon_sent_at    TEXT NOT NULL DEFAULT '',
+  reset_sent_cycle      TEXT NOT NULL DEFAULT '',
+  last_synthetic_reset  INTEGER NOT NULL DEFAULT 0,
+  updated_at            TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (account_key, bucket_id)
+);
 `
 
 func (s *Store) DB() *sql.DB {

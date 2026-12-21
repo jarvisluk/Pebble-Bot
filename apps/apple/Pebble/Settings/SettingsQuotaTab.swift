@@ -517,6 +517,14 @@ struct SettingsQuotaTab: View {
             await loadAll(fresh: false)
         }
 
+        SettingsQuotaAlertsSection(
+            aliasTargets: currentVisible.flatMap { mv in
+                mv.liveQuotas
+                    .filter { $0.harnessId != "grok" && $0.harnessId != "dsh" && ($0.account ?? "").isEmpty }
+                    .map { QuotaAlertAliasTarget(key: "\(mv.machine.peerId):\($0.harnessId)", label: "\(mv.machine.name) · \($0.label)") }
+            }
+        )
+
         if loading && currentVisible.allSatisfy({ $0.resp == nil }) {
             Section {
                 HStack(spacing: 10) {

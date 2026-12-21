@@ -11,6 +11,7 @@ import {
   type QuotaAnalytics,
 } from '../../lib/quotaAnalytics';
 import { ContextStatsCard } from './ContextStatsCard';
+import { QuotaAlertsCard } from './QuotaAlertsCard';
 
 export type QuotaSubTab = 'buckets' | 'stats';
 
@@ -606,6 +607,16 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, subTab: controlledSu
           </div>
         </div>
       </div>
+
+      <QuotaAlertsCard
+        lang={lang}
+        aliasTargets={visibleMachines.flatMap((mv) =>
+          mv.liveQuotas
+            .filter((q) => q.harnessId !== 'grok' && q.harnessId !== 'dsh' && !q.account)
+            .map((q) => ({ key: `${mv.machine.peerId}:${q.harnessId}`, label: `${mv.machine.name} · ${q.label || q.harnessId}` })),
+        )}
+        onToast={onToast}
+      />
 
       {loading && visibleMachines.every((mv) => !mv.resp) && (
         <div className="set-group">

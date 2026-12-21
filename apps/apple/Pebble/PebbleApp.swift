@@ -1707,7 +1707,7 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
             if router.selected != botId { router.openBot(botId) }
             openStageDeepLink(botId: botId, stageKind: stageKind, taskId: taskId, rippleId: rippleId, path: path, hub: hub, router: router)
         }
-    case let .settings(tab, sub):
+    case let .settings(tab, sub, _, _, _):
         router.sheet = nil
         router.desktop = nil; router.detailOpen = false
         router.clearSettingsDirty()
