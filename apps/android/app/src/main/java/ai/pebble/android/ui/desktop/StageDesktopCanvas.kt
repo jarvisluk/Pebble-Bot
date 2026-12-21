@@ -1870,6 +1870,7 @@ internal fun StageDesktopCanvas(
                     var settingsMenuOpen by remember { mutableStateOf(false) }
                     var displayMenuOpen by remember { mutableStateOf(false) }
                     var isDrawerOpen by remember { mutableStateOf(false) }
+                    androidx.activity.compose.BackHandler(enabled = isFullscreen && isDrawerOpen) { isDrawerOpen = false }
                     var edgeSide by remember { mutableStateOf(PebbleStageEdgeSide.END) }
                     var topTargetMenuOpen by remember { mutableStateOf(false) }
                     val isNarrowBar = with(density) { boxW.toDp() } < 540.dp

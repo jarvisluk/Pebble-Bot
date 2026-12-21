@@ -42,7 +42,7 @@ func linesInIOSOnlyBranch(lines []string) []bool {
 	for i, raw := range lines {
 		tr := strings.TrimSpace(raw)
 		if reDirectiveIf.MatchString(tr) {
-			ios := reIfOSIOSOnly.MatchString(tr)
+			ios := reIfOSIOSOnly.MatchString(tr) || strings.Contains(tr, "!os(macOS)")
 			stack = append(stack, branchState{isIOS: ios})
 			currentIOS = false
 			for _, s := range stack {

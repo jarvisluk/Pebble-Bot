@@ -17,18 +17,53 @@ public enum PebbleStageStatusTone: Sendable {
     case offline
 }
 
+/// Optional configuration for the compact mobile floating top control pill.
+/// Displayed only on compact viewports (`< 540pt`) while desktop/wide viewports keep Scheme B1 edge chrome.
+public struct PebbleStageCompactTopPillConfig: Sendable {
+    public var fpsText: String?
+    public var isKeyboardActive: Bool
+    public var autoFadeDelay: TimeInterval
+    public var backLabel: String
+    public var keyboardLabel: String
+    public var menuLabel: String
+    public var onBack: @Sendable () -> Void
+    public var onToggleKeyboard: @Sendable () -> Void
+    public var onOpenMenu: (@Sendable () -> Void)?
+
+    public init(
+        fpsText: String? = nil,
+        isKeyboardActive: Bool = false,
+        autoFadeDelay: TimeInterval = 3.5,
+        backLabel: String = "Back",
+        keyboardLabel: String = "Keyboard",
+        menuLabel: String = "Controls",
+        onBack: @escaping @Sendable () -> Void,
+        onToggleKeyboard: @escaping @Sendable () -> Void,
+        onOpenMenu: (@Sendable () -> Void)? = nil
+    ) {
+        self.fpsText = fpsText
+        self.isKeyboardActive = isKeyboardActive
+        self.autoFadeDelay = autoFadeDelay
+        self.backLabel = backLabel
+        self.keyboardLabel = keyboardLabel
+        self.menuLabel = menuLabel
+        self.onBack = onBack
+        self.onToggleKeyboard = onToggleKeyboard
+        self.onOpenMenu = onOpenMenu
+    }
+}
+
 /// Unified Scheme B1 remote desktop HUD chrome shared across Pebble apps.
 ///
 /// Layout invariants:
-/// - Zero persistent top bar and zero persistent bottom dock on the remote desktop stage.
-/// - Idle handle: a 3pt × 46pt flush edge sliver hugging the docked edge (`trailing` or `leading`)
+/// - Zero persistent top bar and zero persistent bottom dock on desktop/wide viewports.
+/// - On compact mobile viewports (`< 540pt`), an optional auto-fading floating top pill
+///   (`[‹] · [● FPS] · [Keyboard] · [⋯]`) clears OS left/right back-gesture zones.
+/// - Idle desktop handle: a 3pt × 46pt flush edge sliver hugging the docked edge (`trailing` or `leading`)
 ///   with 0pt gap, resting opacity 0.24 (or amber highlight when `statusTone == .alert`).
-/// - Generous invisible edge hit/hover zone expands on pointer hover into a 14pt × 64pt frosted tab
-///   with status dot + grip bar; tap or inward swipe opens the Control Center Drawer/Sheet.
-/// - Contextual on-stage overlays only: `topBanner` (e.g. View-Only / Taken-Over), Zoom-Reset pill
-///   (only when `isZoomed`), and `keyboardOverlay` (only when keyboard accessory bar is active).
 /// - Control Center Drawer: 296pt floating frosted side panel on wide viewports (`>= 540pt`),
-///   or bottom sheet card with grabber on compact viewports (`< 540pt`).
+///   or native `.sheet` with `.presentationDetents([.medium, .large])`, visible drag indicator,
+///   and `.ultraThinMaterial` background on compact viewports (`< 540pt`).
 public struct PebbleStageChromeLayout<
     TopBanner: View,
     KeyboardOverlay: View,
@@ -48,6 +83,7 @@ public struct PebbleStageChromeLayout<
     public let healthProvider: (() -> PebbleDesktopHealthMetrics)?
     public let onLowerQuality: (() -> Void)?
     public let onRefreshStream: (() -> Void)?
+    public let compactTopPill: PebbleStageCompactTopPillConfig?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isEdgeHovered: Bool = false
@@ -82,6 +118,7 @@ public struct PebbleStageChromeLayout<
         healthProvider: (() -> PebbleDesktopHealthMetrics)? = nil,
         onLowerQuality: (() -> Void)? = nil,
         onRefreshStream: (() -> Void)? = nil,
+        compactTopPill: PebbleStageCompactTopPillConfig? = nil,
         @ViewBuilder topBanner: @escaping () -> TopBanner = { EmptyView() },
         @ViewBuilder keyboardOverlay: @escaping () -> KeyboardOverlay = { EmptyView() },
         @ViewBuilder drawerContent: @escaping (_ isCompact: Bool) -> DrawerContent
@@ -100,6 +137,7 @@ public struct PebbleStageChromeLayout<
         self.healthProvider = healthProvider
         self.onLowerQuality = onLowerQuality
         self.onRefreshStream = onRefreshStream
+        self.compactTopPill = compactTopPill
         self.topBanner = topBanner
         self.keyboardOverlay = keyboardOverlay
         self.drawerContent = drawerContent
@@ -130,14 +168,44 @@ public struct PebbleStageChromeLayout<
     public var body: some View {
         GeometryReader { geo in
             let isCompact = geo.size.width < Self.compactWidthBreakpoint
+            #if os(macOS)
+            let useNativeCompactSheet = false
+            #else
+            let useNativeCompactSheet = isCompact
+            #endif
+            let showCompactPill = isCompact && compactTopPill != nil
+            let compactSheetBinding = Binding<Bool>(
+                get: { isDrawerOpen && useNativeCompactSheet },
+                set: { presented in
+                    if !presented && isDrawerOpen {
+                        closeDrawer()
+                    } else if presented && !isDrawerOpen {
+                        openDrawer()
+                    }
+                }
+            )
 
             ZStack {
-                // 1. Contextual top banner + optional Zoom-Reset pill + bottom keyboard overlay
+                // 1. Contextual top banner + optional mobile top pill + optional Zoom-Reset pill + bottom keyboard overlay
                 VStack(spacing: 0) {
                     ZStack(alignment: .top) {
                         topBanner()
-                            .padding(.top, 8)
+                            .padding(.top, showCompactPill ? 56 : 8)
                             .padding(.horizontal, 12)
+
+                        if let compactTopPill, isCompact {
+                            PebbleStageCompactTopPill(
+                                config: compactTopPill,
+                                statusTone: statusTone,
+                                accentColor: accentColor,
+                                inkColor: inkColor,
+                                isDrawerOpen: isDrawerOpen,
+                                onDefaultOpenMenu: { openDrawer() }
+                            )
+                            .padding(.top, 8)
+                            .padding(.horizontal, 28)
+                            .transition(.opacity)
+                        }
 
                         if isZoomed {
                             HStack {
@@ -163,7 +231,7 @@ public struct PebbleStageChromeLayout<
                                     Spacer(minLength: 0)
                                 }
                             }
-                            .padding(.top, 8)
+                            .padding(.top, showCompactPill ? 56 : 8)
                             .padding(.horizontal, 12)
                             .transition(.scale(scale: 0.92).combined(with: .opacity))
                         }
@@ -177,8 +245,8 @@ public struct PebbleStageChromeLayout<
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 2. Resting edge anchor (Pebble Health Dock when telemetry is wired, otherwise 3pt sliver)
-                if !isDrawerOpen {
+                // 2. Resting edge anchor (Scheme B1 on desktop/wide or compact without top pill)
+                if !isDrawerOpen && !showCompactPill {
                     if let healthProvider {
                         PebbleDesktopHealthDock(
                             edgeSide: edgeSide,
@@ -207,9 +275,9 @@ public struct PebbleStageChromeLayout<
                     }
                 }
 
-                // 3. Control Center Drawer / Sheet overlay
-                if isDrawerOpen {
-                    Color.black.opacity(isCompact ? 0.34 : 0.22)
+                // 3. Wide / desktop floating side panel (compact uses native .sheet below)
+                if isDrawerOpen && !useNativeCompactSheet {
+                    Color.black.opacity(0.22)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -219,27 +287,29 @@ public struct PebbleStageChromeLayout<
                         .accessibilityLabel(closeControlsLabel)
                         .transition(.opacity)
 
-                    if isCompact {
-                        compactSheetView(maxHeight: min(geo.size.height * 0.78, 560))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else {
-                        wideSidePanelView(maxHeight: max(geo.size.height - 24, 240))
-                            .frame(
-                                maxWidth: .infinity,
-                                maxHeight: .infinity,
-                                alignment: edgeSide == .trailing ? .trailing : .leading
-                            )
-                            .transition(
-                                .move(edge: edgeSide == .trailing ? .trailing : .leading)
-                                    .combined(with: .opacity)
-                            )
-                    }
+                    wideSidePanelView(maxHeight: max(geo.size.height - 24, 240))
+                        .frame(
+                            maxWidth: .infinity,
+                            maxHeight: .infinity,
+                            alignment: edgeSide == .trailing ? .trailing : .leading
+                        )
+                        .transition(
+                            .move(edge: edgeSide == .trailing ? .trailing : .leading)
+                                .combined(with: .opacity)
+                        )
                 }
             }
             .animation(PebbleMotion.resolved(PebbleMotion.panel, reduceMotion: reduceMotion), value: isDrawerOpen)
             .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: isZoomed)
             .animation(PebbleMotion.resolved(PebbleMotion.fast, reduceMotion: reduceMotion), value: isEdgeHovered)
+            #if !os(macOS)
+            .sheet(isPresented: compactSheetBinding) {
+                nativeCompactSheetView
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(.ultraThinMaterial)
+            }
+            #endif
         }
     }
 
@@ -319,65 +389,16 @@ public struct PebbleStageChromeLayout<
         .padding(edgeSide == .trailing ? .trailing : .leading, 12)
     }
 
-    private func compactSheetView(maxHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            Capsule()
-                .fill(Color.white.opacity(0.28))
-                .frame(width: 36, height: 4)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 12) {
-                    drawerContent(true)
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 4)
-                .padding(.bottom, 18)
+    private var nativeCompactSheetView: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                drawerContent(true)
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 18)
+            .padding(.bottom, 18)
         }
-        .frame(maxWidth: .infinity)
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(
-            UnevenRoundedRectangle(
-                topLeadingRadius: 22,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 22,
-                style: .continuous
-            )
-            .fill(.ultraThinMaterial)
-        )
-        .background(
-            UnevenRoundedRectangle(
-                topLeadingRadius: 22,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 22,
-                style: .continuous
-            )
-            .fill(Color(red: 0.08, green: 0.08, blue: 0.09).opacity(0.86))
-        )
-        .overlay(
-            UnevenRoundedRectangle(
-                topLeadingRadius: 22,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 22,
-                style: .continuous
-            )
-            .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
-        )
-        .shadow(color: .black.opacity(0.42), radius: 20, y: -4)
-        .gesture(
-            DragGesture(minimumDistance: 16)
-                .onEnded { value in
-                    if value.translation.height > 44 {
-                        closeDrawer()
-                    }
-                }
-        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private func openDrawer() {
@@ -396,8 +417,181 @@ public struct PebbleStageChromeLayout<
     }
 }
 
+/// Lightweight auto-fading floating top control pill for compact touch mobile viewports.
+/// Layout: `[‹ Back] · [● FPS] · [Keyboard] · [⋯ Menu]`.
+public struct PebbleStageCompactTopPill: View {
+    public let config: PebbleStageCompactTopPillConfig
+    public let statusTone: PebbleStageStatusTone
+    public let accentColor: Color
+    public let inkColor: Color
+    public let isDrawerOpen: Bool
+    public let onDefaultOpenMenu: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isDimmed: Bool = false
+    @State private var interactionTick: Int = 0
+
+    public static let restingOpacity: Double = 0.28
+    public static let alertRestingOpacity: Double = 0.82
+
+    public init(
+        config: PebbleStageCompactTopPillConfig,
+        statusTone: PebbleStageStatusTone = .connected,
+        accentColor: Color = Color(red: 0.478, green: 0.667, blue: 0.596),
+        inkColor: Color = Color(red: 0.953, green: 0.945, blue: 0.933),
+        isDrawerOpen: Bool = false,
+        onDefaultOpenMenu: @escaping () -> Void = {}
+    ) {
+        self.config = config
+        self.statusTone = statusTone
+        self.accentColor = accentColor
+        self.inkColor = inkColor
+        self.isDrawerOpen = isDrawerOpen
+        self.onDefaultOpenMenu = onDefaultOpenMenu
+    }
+
+    private var dotColor: Color {
+        switch statusTone {
+        case .connected: return accentColor
+        case .connecting, .alert: return Color(red: 0.96, green: 0.62, blue: 0.04)
+        case .offline: return Color(red: 0.88, green: 0.34, blue: 0.32)
+        }
+    }
+
+    private var targetOpacity: Double {
+        if !isDimmed || isDrawerOpen {
+            return 1.0
+        }
+        switch statusTone {
+        case .alert, .offline:
+            return Self.alertRestingOpacity
+        case .connected, .connecting:
+            return Self.restingOpacity
+        }
+    }
+
+    private var buttonSize: CGFloat {
+        #if os(macOS)
+        return 30
+        #else
+        return 36
+        #endif
+    }
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                bumpActivity()
+                pebbleTriggerDesktopHaptic(.selection)
+                config.onBack()
+            } label: {
+                Image(systemName: "chevron.backward")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(inkColor)
+                    .frame(width: buttonSize, height: buttonSize)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PebbleInstantButtonStyle())
+            .accessibilityLabel(config.backLabel)
+            .help(config.backLabel)
+
+            pillDivider
+
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                if let fps = config.fpsText, !fps.isEmpty {
+                    Text(fps)
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(inkColor.opacity(0.92))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(minHeight: buttonSize)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                bumpActivity()
+            }
+
+            pillDivider
+
+            Button {
+                bumpActivity()
+                pebbleTriggerDesktopHaptic(.selection)
+                config.onToggleKeyboard()
+            } label: {
+                Image(systemName: "keyboard")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(config.isKeyboardActive ? accentColor : inkColor)
+                    .frame(width: buttonSize, height: buttonSize)
+                    .background(
+                        Circle().fill(config.isKeyboardActive ? accentColor.opacity(0.22) : Color.clear)
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PebbleInstantButtonStyle())
+            .accessibilityLabel(config.keyboardLabel)
+            .help(config.keyboardLabel)
+
+            pillDivider
+
+            Button {
+                bumpActivity()
+                pebbleTriggerDesktopHaptic(.selection)
+                if let onOpenMenu = config.onOpenMenu {
+                    onOpenMenu()
+                } else {
+                    onDefaultOpenMenu()
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(inkColor)
+                    .frame(width: buttonSize, height: buttonSize)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PebbleInstantButtonStyle())
+            .accessibilityLabel(config.menuLabel)
+            .help(config.menuLabel)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .pebbleStageGlassCapsule()
+        .opacity(targetOpacity)
+        .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: targetOpacity)
+        .task(id: "\(interactionTick)-\(isDrawerOpen)-\(config.autoFadeDelay)") {
+            guard !isDrawerOpen, config.autoFadeDelay > 0 else {
+                isDimmed = false
+                return
+            }
+            isDimmed = false
+            let nanos = UInt64(max(0.2, config.autoFadeDelay) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            if !Task.isCancelled && !isDrawerOpen {
+                isDimmed = true
+            }
+        }
+    }
+
+    private var pillDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.16))
+            .frame(width: 0.75, height: 16)
+    }
+
+    private func bumpActivity() {
+        isDimmed = false
+        interactionTick &+= 1
+    }
+}
+
 /// 2×2 quick action tile for the Scheme B1 Control Center Drawer/Sheet.
+/// Fixed equal height (`standardHeight = 68pt`) keeps tiles with and without subtitles aligned.
 public struct PebbleStageDrawerTile: View {
+    public static let standardHeight: CGFloat = 68
+
     public let systemName: String
     public let title: String
     public let subtitle: String?
@@ -429,7 +623,7 @@ public struct PebbleStageDrawerTile: View {
             pebbleTriggerDesktopHaptic(.selection)
             action()
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Image(systemName: systemName)
                         .font(.subheadline.weight(.semibold))
@@ -451,9 +645,11 @@ public struct PebbleStageDrawerTile: View {
                         .foregroundStyle(inkColor.opacity(0.62))
                         .lineLimit(1)
                 }
+                Spacer(minLength: 0)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: Self.standardHeight, maxHeight: Self.standardHeight, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(active ? accentColor.opacity(0.18) : Color.white.opacity(0.06))

@@ -143,10 +143,10 @@ struct SettingsVaultTab: View {
                             : hub.t("vaultUnlockAction"),
                         systemImage: biometry.systemImage
                     )
-                    .hubProminentForeground()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.accent)
+                .hubProminentForeground(disabled: vaultGate.isAuthenticating)
                 .controlSize(platformControlSize)
                 .disabled(vaultGate.isAuthenticating)
             }

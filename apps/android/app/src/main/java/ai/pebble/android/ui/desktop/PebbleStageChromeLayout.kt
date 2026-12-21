@@ -4,18 +4,16 @@
 package ai.pebble.android.ui.desktop
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,17 +37,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -105,17 +109,40 @@ data class PebbleStageChromeColors(
 )
 
 /**
+ * Optional configuration for the compact mobile floating top control pill.
+ * Displayed only on compact viewports (< 540dp) while desktop/wide viewports keep Scheme B1 edge chrome.
+ */
+data class PebbleStageCompactTopPillConfig(
+    val fpsText: String? = null,
+    val isKeyboardActive: Boolean = false,
+    val autoFadeDelayMs: Long = 3_500L,
+    val backLabel: String = "Back",
+    val keyboardLabel: String = "Keyboard",
+    val menuLabel: String = "Controls",
+    val onBack: () -> Unit,
+    val onToggleKeyboard: () -> Unit,
+    val onOpenMenu: (() -> Unit)? = null,
+)
+
+/**
+ * Fixed baseline height for [PebbleStageDrawerTile] so tiles with and without subtitles stay aligned.
+ */
+val PebbleStageDrawerTileHeight: Dp = 68.dp
+
+/**
  * Unified Scheme B1 remote desktop HUD chrome shared across Pebble Android apps.
  *
  * Layout invariants (matching Apple PebbleStageChromeLayout):
- * - Zero persistent top bar and zero persistent bottom dock on the remote desktop stage.
- * - Idle handle: a 3dp × 46dp flush edge sliver hugging the docked edge (END or START)
- *   inside a generous 28dp × 104dp invisible touch/swipe target.
- * - Contextual on-stage overlays only: topBanner (View-Only / Taken-Over), Zoom-Reset pill
- *   (only when zoomed), and keyboardOverlay (only when keyboard accessory bar is active).
+ * - Zero persistent top bar and zero persistent bottom dock on desktop/wide viewports.
+ * - On compact mobile viewports (< 540dp), an optional auto-fading floating top pill
+ *   ([‹] · [● FPS] · [Keyboard] · [⋯]) clears OS left/right back-gesture zones.
+ * - Idle desktop handle: a 3dp × 46dp flush edge sliver hugging the docked edge (END or START)
+ *   inside a generous 48dp × 104dp invisible touch/swipe target.
  * - Control Center Drawer: 296dp floating side panel on wide viewports (>= 540dp),
- *   or bottom sheet card with grabber handle on compact viewports (< 540dp).
+ *   or native Material 3 [ModalBottomSheet] on compact viewports (< 540dp) with standard
+ *   back-button dismiss and drag gesture.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PebbleStageChromeLayout(
     isZoomed: Boolean,
@@ -130,12 +157,14 @@ fun PebbleStageChromeLayout(
     healthProvider: (() -> PebbleDesktopHealthMetrics)? = null,
     onLowerQuality: (() -> Unit)? = null,
     onRefreshStream: (() -> Unit)? = null,
+    compactTopPill: PebbleStageCompactTopPillConfig? = null,
     topBanner: @Composable BoxScope.() -> Unit = {},
     keyboardOverlay: @Composable BoxScope.() -> Unit = {},
     drawerContent: @Composable ColumnScope.(isCompact: Boolean) -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isCompact = maxWidth < 540.dp
+        val showCompactPill = isCompact && compactTopPill != null
         val reducedMotion = rememberPebbleReducedMotion()
         val isEnd = edgeSide == PebbleStageEdgeSide.END
 
@@ -151,11 +180,26 @@ fun PebbleStageChromeLayout(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(top = if (showCompactPill) 58.dp else 10.dp, start = 12.dp, end = 12.dp, bottom = 10.dp)
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
             topBanner()
+        }
+
+        // 1b. Optional mobile floating top pill (clears left/right system back-gesture zones)
+        if (isCompact && compactTopPill != null) {
+            PebbleStageCompactTopPill(
+                config = compactTopPill,
+                statusTone = statusTone,
+                colors = colors,
+                isDrawerOpen = isDrawerOpen,
+                onDefaultOpenMenu = { onDrawerOpenChange(true) },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, start = 28.dp, end = 28.dp),
+            )
         }
 
         // 2. Contextual Zoom-Reset pill (only when zoomed)
@@ -166,7 +210,7 @@ fun PebbleStageChromeLayout(
             modifier = Modifier
                 .align(if (isEnd) Alignment.TopStart else Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(top = if (showCompactPill) 58.dp else 10.dp, start = 12.dp, end = 12.dp, bottom = 10.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -197,9 +241,9 @@ fun PebbleStageChromeLayout(
             keyboardOverlay()
         }
 
-        // 4. Resting edge anchor (Pebble Health Dock when telemetry is wired, otherwise 3dp sliver)
+        // 4. Resting edge anchor (Scheme B1 on desktop/wide or compact without top pill)
         AnimatedVisibility(
-            visible = !isDrawerOpen,
+            visible = !isDrawerOpen && !showCompactPill,
             enter = fadeIn(PebbleMotion.fastTween(reducedMotion)),
             exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
             modifier = Modifier.align(if (isEnd) Alignment.CenterEnd else Alignment.CenterStart),
@@ -255,9 +299,9 @@ fun PebbleStageChromeLayout(
             }
         }
 
-        // 5. Scrim backdrop when drawer is open
+        // 5. Scrim backdrop for wide/desktop side panel only (compact uses native ModalBottomSheet scrim)
         AnimatedVisibility(
-            visible = isDrawerOpen,
+            visible = isDrawerOpen && !isCompact,
             enter = fadeIn(PebbleMotion.fastTween(reducedMotion)),
             exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
             modifier = Modifier.fillMaxSize(),
@@ -265,7 +309,7 @@ fun PebbleStageChromeLayout(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isCompact) 0.38f else 0.24f))
+                    .background(Color.Black.copy(alpha = 0.24f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -274,53 +318,27 @@ fun PebbleStageChromeLayout(
             )
         }
 
-        // 6. Control Center Drawer (Wide: floating side panel; Compact: bottom sheet)
+        // 6. Control Center Drawer (Wide: floating side panel; Compact: native Material 3 ModalBottomSheet)
         if (isCompact) {
-            AnimatedVisibility(
-                visible = isDrawerOpen,
-                enter = fadeIn(PebbleMotion.viewTween(reducedMotion)) +
-                    slideInVertically(PebbleMotion.panelTween(reducedMotion)) { it / 2 },
-                exit = fadeOut(PebbleMotion.fastTween(reducedMotion)) +
-                    slideOutVertically(PebbleMotion.panelTween(reducedMotion)) { it / 2 },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                val sheetShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = maxHeight * 0.78f)
-                        .clip(sheetShape)
-                        .background(colors.surface)
-                        .border(0.75.dp, colors.border, sheetShape)
-                        .navigationBarsPadding()
-                        .pointerInput(Unit) {
-                            var dragY = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = { dragY = 0f },
-                                onVerticalDrag = { _, dy ->
-                                    dragY += dy
-                                    if (dragY > 56f) {
-                                        dragY = 0f
-                                        onDrawerOpenChange(false)
-                                    }
-                                },
-                            )
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            if (isDrawerOpen) {
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+                ModalBottomSheet(
+                    onDismissRequest = { onDrawerOpenChange(false) },
+                    sheetState = sheetState,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    containerColor = colors.surface,
+                    contentColor = colors.ink,
+                    dragHandle = {
+                        BottomSheetDefaults.DragHandle(color = colors.ink.copy(alpha = 0.28f))
+                    },
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 10.dp, bottom = 6.dp)
-                            .width(36.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(colors.ink.copy(alpha = 0.28f)),
-                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .navigationBarsPadding()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         drawerContent(true)
@@ -359,6 +377,210 @@ fun PebbleStageChromeLayout(
     }
 }
 
+/**
+ * Lightweight auto-fading floating top control pill for compact touch mobile viewports.
+ * Layout: `[‹ Back] · [● FPS] · [Keyboard] · [⋯ Menu]`.
+ */
+@Composable
+fun PebbleStageCompactTopPill(
+    config: PebbleStageCompactTopPillConfig,
+    colors: PebbleStageChromeColors,
+    modifier: Modifier = Modifier,
+    statusTone: PebbleStageStatusTone = PebbleStageStatusTone.CONNECTED,
+    isDrawerOpen: Boolean = false,
+    onDefaultOpenMenu: () -> Unit = {},
+) {
+    val reducedMotion = rememberPebbleReducedMotion()
+    var isDimmed by remember { mutableStateOf(false) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(interactionTick, isDrawerOpen, config.autoFadeDelayMs) {
+        if (isDrawerOpen || config.autoFadeDelayMs <= 0L) {
+            isDimmed = false
+            return@LaunchedEffect
+        }
+        isDimmed = false
+        delay(config.autoFadeDelayMs.coerceAtLeast(200L))
+        if (!isDrawerOpen) {
+            isDimmed = true
+        }
+    }
+
+    val targetAlpha = when {
+        !isDimmed || isDrawerOpen -> 1f
+        statusTone == PebbleStageStatusTone.ALERT || statusTone == PebbleStageStatusTone.OFFLINE -> 0.82f
+        else -> 0.28f
+    }
+    val pillAlpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = PebbleMotion.viewTween(reducedMotion),
+        label = "pebbleCompactTopPillAlpha",
+    )
+    val dotColor = when (statusTone) {
+        PebbleStageStatusTone.CONNECTED -> colors.accent
+        PebbleStageStatusTone.CONNECTING, PebbleStageStatusTone.ALERT -> colors.warn
+        PebbleStageStatusTone.OFFLINE -> colors.danger
+    }
+
+    fun bumpActivity() {
+        isDimmed = false
+        interactionTick += 1
+    }
+
+    Row(
+        modifier = modifier
+            .alpha(pillAlpha)
+            .clip(CircleShape)
+            .background(colors.surface.copy(alpha = 0.86f))
+            .border(0.75.dp, colors.border, CircleShape)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // Back / Exit
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable {
+                    bumpActivity()
+                    config.onBack()
+                }
+                .semantics {
+                    contentDescription = config.backLabel
+                    role = Role.Button
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(16.dp)) {
+                val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val path = Path().apply {
+                    moveTo(size.width * 0.65f, size.height * 0.20f)
+                    lineTo(size.width * 0.30f, size.height * 0.50f)
+                    lineTo(size.width * 0.65f, size.height * 0.80f)
+                }
+                drawPath(path, color = colors.ink, style = stroke)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .width(0.75.dp)
+                .height(16.dp)
+                .background(colors.ink.copy(alpha = 0.16f)),
+        )
+
+        // Status dot + optional FPS label
+        Row(
+            modifier = Modifier
+                .heightIn(min = 38.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { bumpActivity() },
+                )
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            if (!config.fpsText.isNullOrBlank()) {
+                Text(
+                    text = config.fpsText,
+                    color = colors.ink.copy(alpha = 0.92f),
+                    fontSize = 11.sp, // nativecheck:allow
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .width(0.75.dp)
+                .height(16.dp)
+                .background(colors.ink.copy(alpha = 0.16f)),
+        )
+
+        // Keyboard toggle
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(if (config.isKeyboardActive) colors.accent.copy(alpha = 0.22f) else Color.Transparent)
+                .clickable {
+                    bumpActivity()
+                    config.onToggleKeyboard()
+                }
+                .semantics {
+                    contentDescription = config.keyboardLabel
+                    role = Role.Button
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val iconColor = if (config.isKeyboardActive) colors.accent else colors.ink
+            Canvas(modifier = Modifier.size(18.dp)) {
+                val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawRoundRect(
+                    color = iconColor,
+                    topLeft = Offset(size.width * 0.08f, size.height * 0.22f),
+                    size = Size(size.width * 0.84f, size.height * 0.56f),
+                    cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                    style = stroke,
+                )
+                val dotR = 1.dp.toPx()
+                for (i in 0..2) {
+                    val x = size.width * (0.30f + i * 0.20f)
+                    drawCircle(color = iconColor, radius = dotR, center = Offset(x, size.height * 0.42f))
+                }
+                drawLine(
+                    color = iconColor,
+                    start = Offset(size.width * 0.30f, size.height * 0.61f),
+                    end = Offset(size.width * 0.70f, size.height * 0.61f),
+                    strokeWidth = 1.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .width(0.75.dp)
+                .height(16.dp)
+                .background(colors.ink.copy(alpha = 0.16f)),
+        )
+
+        // Menu (⋯)
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable {
+                    bumpActivity()
+                    (config.onOpenMenu ?: onDefaultOpenMenu)()
+                }
+                .semantics {
+                    contentDescription = config.menuLabel
+                    role = Role.Button
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(16.dp)) {
+                val r = 1.5.dp.toPx()
+                drawCircle(color = colors.ink, radius = r, center = Offset(size.width * 0.20f, size.height * 0.50f))
+                drawCircle(color = colors.ink, radius = r, center = Offset(size.width * 0.50f, size.height * 0.50f))
+                drawCircle(color = colors.ink, radius = r, center = Offset(size.width * 0.80f, size.height * 0.50f))
+            }
+        }
+    }
+}
+
 @Composable
 fun PebbleStageDrawerTile(
     title: String,
@@ -375,13 +597,13 @@ fun PebbleStageDrawerTile(
 
     Column(
         modifier = modifier
-            .heightIn(min = 60.dp)
+            .height(PebbleStageDrawerTileHeight)
             .clip(tileShape)
             .background(bg)
             .border(0.75.dp, borderColor, tileShape)
             .clickable(onClick = onClick)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

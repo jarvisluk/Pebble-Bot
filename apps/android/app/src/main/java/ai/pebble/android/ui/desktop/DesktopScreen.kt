@@ -291,7 +291,17 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         val isWide = isWideStageViewport(maxWidth.value, maxHeight.value); val isCompactLandscape = isCompactLandscapeViewport(maxWidth.value, maxHeight.value); val showChatSidebar = if (isWide) showChatSidebarWide else showChatSidebarCompact
         LaunchedEffect(standalone, isCompactLandscape, activeKind) { if (standalone) return@LaunchedEffect; fsState = if (activeKind != StageKind.DESKTOP) { fsState.reset() } else { fsState.onLandscapeChanged(isCompactLandscape) } }
         LaunchedEffect(deskFullscreen) { if (deskFullscreen && showChatSidebarCompact) { showChatSidebarCompact = false } }
-        BackHandler(enabled = deskFullscreen || standalone) { if (standalone) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false } else { triggerClose() } } else { fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape) } }
+        BackHandler(enabled = deskFullscreen || standalone) {
+            when {
+                showText -> {
+                    lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                    showText = false
+                }
+                showAccessoryBar -> showAccessoryBar = false
+                standalone -> triggerClose()
+                else -> fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape)
+            }
+        }
         if (showFileTransferSheet) {
             DesktopFileTransferSheet(
                 store = store,
