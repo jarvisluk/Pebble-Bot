@@ -607,7 +607,7 @@ final class PermissionsManager {
         case .granted: .granted
         case .denied: .denied
         case .requested: .requested
-        case .unsupported: .unsupported
+        case .unsupported, .notRequired: .unsupported
         case .notDetermined: .notDetermined
         }
         return UnboxPermissionItem(
