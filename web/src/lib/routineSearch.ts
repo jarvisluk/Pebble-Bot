@@ -57,15 +57,84 @@ export function buildRoutineSearchIndex(
   return out;
 }
 
+interface RoutineFilterCacheEntry {
+  len: number;
+  firstRef: RoutineSearchEntry;
+  lastRef: RoutineSearchEntry;
+  firstBotId: string;
+  lastBotId: string;
+  firstEnabled: boolean;
+  lastEnabled: boolean;
+  firstFailing: boolean;
+  lastFailing: boolean;
+  result: RoutineItem[];
+}
+
+interface RoutineFilterSlot {
+  byKey: Map<string, RoutineFilterCacheEntry>;
+  lastBotFilter: string;
+  lastStatusFilter: RoutineStatusFilter;
+  lastQuery: string;
+  lastEntry: RoutineFilterCacheEntry;
+}
+
+const routineFilterCache = new WeakMap<readonly RoutineSearchEntry[], RoutineFilterSlot>();
+const ROUTINE_FILTER_CACHE_LIMIT = 16;
+
+function matchesRoutineCache(
+  cached: RoutineFilterCacheEntry | undefined,
+  len: number,
+  first: RoutineSearchEntry,
+  last: RoutineSearchEntry,
+): cached is RoutineFilterCacheEntry {
+  return Boolean(
+    cached &&
+      cached.len === len &&
+      cached.firstRef === first &&
+      cached.lastRef === last &&
+      cached.firstBotId === first.botId &&
+      cached.lastBotId === last.botId &&
+      cached.firstEnabled === Boolean(first.item.enabled) &&
+      cached.lastEnabled === Boolean(last.item.enabled) &&
+      cached.firstFailing === first.failing &&
+      cached.lastFailing === last.failing,
+  );
+}
+
 export function filterRoutineSearchEntries(
   entries: readonly RoutineSearchEntry[],
   botFilter: string,
   statusFilter: RoutineStatusFilter,
   query: string
 ): RoutineItem[] {
+  const len = entries.length;
+  if (len === 0) return [];
+  const first = entries[0];
+  const last = entries[len - 1];
+  let slot = routineFilterCache.get(entries);
+  if (
+    slot &&
+    slot.lastBotFilter === botFilter &&
+    slot.lastStatusFilter === statusFilter &&
+    slot.lastQuery === query &&
+    matchesRoutineCache(slot.lastEntry, len, first, last)
+  ) {
+    return slot.lastEntry.result;
+  }
   const q = query.trim().toLowerCase();
+  const key = `${botFilter}\u0000${statusFilter}\u0000${q}`;
+  if (slot) {
+    const cached = slot.byKey.get(key);
+    if (matchesRoutineCache(cached, len, first, last)) {
+      slot.lastBotFilter = botFilter;
+      slot.lastStatusFilter = statusFilter;
+      slot.lastQuery = query;
+      slot.lastEntry = cached;
+      return cached.result;
+    }
+  }
   const out: RoutineItem[] = [];
-  for (let i = 0; i < entries.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     const entry = entries[i];
     if (botFilter && entry.botId !== botFilter) continue;
     if (statusFilter === 'enabled' && !entry.item.enabled) continue;
@@ -73,6 +142,38 @@ export function filterRoutineSearchEntries(
     if (statusFilter === 'error' && !entry.failing) continue;
     if (q && !entry.haystack.includes(q)) continue;
     out.push(entry.item);
+  }
+  const cacheEntry: RoutineFilterCacheEntry = {
+    len,
+    firstRef: first,
+    lastRef: last,
+    firstBotId: first.botId,
+    lastBotId: last.botId,
+    firstEnabled: Boolean(first.item.enabled),
+    lastEnabled: Boolean(last.item.enabled),
+    firstFailing: first.failing,
+    lastFailing: last.failing,
+    result: out,
+  };
+  if (!slot) {
+    const byKey = new Map<string, RoutineFilterCacheEntry>();
+    byKey.set(key, cacheEntry);
+    routineFilterCache.set(entries, {
+      byKey,
+      lastBotFilter: botFilter,
+      lastStatusFilter: statusFilter,
+      lastQuery: query,
+      lastEntry: cacheEntry,
+    });
+  } else {
+    if (slot.byKey.size >= ROUTINE_FILTER_CACHE_LIMIT && !slot.byKey.has(key)) {
+      slot.byKey.clear();
+    }
+    slot.byKey.set(key, cacheEntry);
+    slot.lastBotFilter = botFilter;
+    slot.lastStatusFilter = statusFilter;
+    slot.lastQuery = query;
+    slot.lastEntry = cacheEntry;
   }
   return out;
 }

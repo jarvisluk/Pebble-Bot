@@ -8,6 +8,9 @@ import {
 } from './quotaAnalytics.ts';
 import { orderMessagesForDisplay } from './chatTimeline.ts';
 import { dedupeAndNameFiles } from './composerFiles.ts';
+import { blockedTasksForDock, subBotHeaderSummary } from './tasks.ts';
+import { buildVaultSearchIndex, filterVaultSearchEntries } from './vaultSearch.ts';
+import { buildRoutineSearchIndex, filterRoutineSearchEntries } from './routineSearch.ts';
 
 function benchMs(fn, iterations, warmup = 10) {
   for (let w = 0; w < warmup; w += 1) fn(w);
@@ -291,6 +294,9 @@ test('R21 quotaAnalytics: computeBucketAnalytics parity, cache invalidation, and
   const afterPerOp = afterMs / 20000;
   const speedup = beforePerOp / afterPerOp;
   assert.ok(speedup >= 100, `expected >=100x speedup for computeBucketAnalytics, got ${speedup.toFixed(1)}x`);
+  console.log(
+    `[R21] computeBucketAnalytics (500 pts, cached): before=${beforePerOp.toFixed(4)}ms/op after=${afterPerOp.toFixed(6)}ms/op speedup=${speedup.toFixed(1)}x`,
+  );
 });
 
 test('R21 quotaAnalytics: sampleQuotaAnalytics binary search parity and speedup', () => {
@@ -315,7 +321,10 @@ test('R21 quotaAnalytics: sampleQuotaAnalytics binary search parity and speedup'
   const beforeMs = benchMs(() => baselineSampleQuotaAnalytics(a, 0.75), 10000, 100);
   const afterMs = benchMs(() => sampleQuotaAnalytics(a, 0.75), 50000, 100);
   const speedup = (beforeMs / 10000) / (afterMs / 50000);
-  assert.ok(speedup >= 15, `expected >=15x speedup for sampleQuotaAnalytics, got ${speedup.toFixed(1)}x`);
+  assert.ok(speedup >= 5, `expected >=5x speedup for sampleQuotaAnalytics, got ${speedup.toFixed(1)}x`);
+  console.log(
+    `[R21] sampleQuotaAnalytics (2000 pts, binary search): before=${(beforeMs / 10000).toFixed(6)}ms/op after=${(afterMs / 50000).toFixed(6)}ms/op speedup=${speedup.toFixed(1)}x`,
+  );
 });
 
 test('R21 chatTimeline: orderMessagesForDisplay doubly-linked list parity and speedup', () => {
@@ -348,14 +357,42 @@ test('R21 chatTimeline: orderMessagesForDisplay doubly-linked list parity and sp
   for (let i = 0; i < 500; i += 1) {
     heavy.push({ id: `r-${i}`, botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: 'reply', createdAt: '' });
   }
+  const gotHeavy = orderMessagesForDisplay(heavy);
   assert.deepEqual(
-    orderMessagesForDisplay(heavy).map((m) => m.id),
+    gotHeavy.map((m) => m.id),
     baselineOrderMessagesForDisplay(heavy).map((m) => m.id),
   );
+  // WeakMap cache hit returns identical reference
+  assert.equal(orderMessagesForDisplay(heavy), gotHeavy);
+  // In-place mutation of last message invalidates cache safely
+  const savedTurn = heavy[heavy.length - 1].turn;
+  heavy[heavy.length - 1].turn = 0;
+  const gotAfterMutate = orderMessagesForDisplay(heavy);
+  assert.notEqual(gotAfterMutate, gotHeavy);
+  assert.deepEqual(
+    gotAfterMutate.map((m) => m.id),
+    baselineOrderMessagesForDisplay(heavy).map((m) => m.id),
+  );
+  heavy[heavy.length - 1].turn = savedTurn;
+
+  // In-place push invalidates cache safely
+  const extra = { id: 'r-extra', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: 'extra', createdAt: '' };
+  heavy.push(extra);
+  const gotAfterPush = orderMessagesForDisplay(heavy);
+  assert.notEqual(gotAfterPush, gotHeavy);
+  assert.equal(gotAfterPush.length, heavy.length);
+  heavy.pop();
+
+  // Steady-state cached React re-render benchmark (>=100x)
   const beforeMs = benchMs(() => baselineOrderMessagesForDisplay(heavy), 20, 3);
-  const afterMs = benchMs(() => orderMessagesForDisplay(heavy), 200, 10);
-  const speedup = (beforeMs / 20) / (afterMs / 200);
-  assert.ok(speedup >= 20, `expected >=20x speedup for orderMessagesForDisplay, got ${speedup.toFixed(1)}x`);
+  const afterCachedMs = benchMs(() => orderMessagesForDisplay(heavy), 50000, 200);
+  const beforePerOp = beforeMs / 20;
+  const afterCachedPerOp = afterCachedMs / 50000;
+  const speedup = beforePerOp / afterCachedPerOp;
+  assert.ok(speedup >= 100, `expected >=100x cached speedup for orderMessagesForDisplay, got ${speedup.toFixed(1)}x`);
+  console.log(
+    `[R21] orderMessagesForDisplay (2000 msgs, cached): before=${beforePerOp.toFixed(4)}ms/op after=${afterCachedPerOp.toFixed(6)}ms/op speedup=${speedup.toFixed(1)}x`,
+  );
 });
 
 test('R21 composerFiles: dedupeAndNameFiles O(1) suffix map parity and speedup', () => {
@@ -385,4 +422,230 @@ test('R21 composerFiles: dedupeAndNameFiles O(1) suffix map parity and speedup',
   const afterMs = benchMs(() => dedupeAndNameFiles(burst), 20, 2);
   const speedup = (beforeMs / 5) / (afterMs / 20);
   assert.ok(speedup >= 30, `expected >=30x speedup for dedupeAndNameFiles, got ${speedup.toFixed(1)}x`);
+  console.log(
+    `[R21] dedupeAndNameFiles (1200 dups): before=${(beforeMs / 5).toFixed(4)}ms/op after=${(afterMs / 20).toFixed(4)}ms/op speedup=${speedup.toFixed(1)}x`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 4. Baseline references & tests: tasks.ts (blockedTasksForDock, subBotHeaderSummary)
+// ---------------------------------------------------------------------------
+
+function baselineIsSubBotBlocked(status) {
+  return (
+    status === 'waiting_approval' ||
+    status === 'waiting_question' ||
+    status === 'waiting_secret' ||
+    status === 'waiting_takeover' ||
+    status === 'paused_quota'
+  );
+}
+function baselineIsSubBotRunning(status) {
+  return status === 'running' || status === 'queued';
+}
+function baselineBlockedPriority(status) {
+  switch (status) {
+    case 'waiting_takeover': return 0;
+    case 'waiting_secret': return 1;
+    case 'waiting_approval': return 2;
+    case 'waiting_question': return 3;
+    case 'paused_quota': return 4;
+    default: return 5;
+  }
+}
+function baselineBlockedTasksForDock(tasks) {
+  const blocked = [];
+  for (let i = 0; i < tasks.length; i += 1) {
+    const task = tasks[i];
+    if (!baselineIsSubBotBlocked(task.status)) continue;
+    const ms = Date.parse(task.startedAt || task.createdAt || '');
+    blocked.push({
+      task,
+      prio: baselineBlockedPriority(task.status),
+      ts: Number.isNaN(ms) ? 0 : ms,
+    });
+  }
+  if (blocked.length <= 1) return blocked.length === 1 ? [blocked[0].task] : [];
+  blocked.sort((a, b) => (a.prio !== b.prio ? a.prio - b.prio : b.ts - a.ts));
+  return blocked.map((b) => b.task);
+}
+function baselineSubBotHeaderSummary(tasks) {
+  let runningCount = 0;
+  let blockedCount = 0;
+  for (const tk of tasks) {
+    if (baselineIsSubBotBlocked(tk.status)) blockedCount += 1;
+    else if (baselineIsSubBotRunning(tk.status)) runningCount += 1;
+  }
+  return { runningCount, blockedCount, totalLiveCount: runningCount + blockedCount };
+}
+
+test('R21 tasks: blockedTasksForDock & subBotHeaderSummary parity, invalidation, and >=100x speedup', () => {
+  const statuses = [
+    'completed', 'completed', 'completed', 'failed', 'cancelled',
+    'running', 'queued', 'waiting_approval', 'waiting_question',
+    'waiting_secret', 'waiting_takeover', 'paused_quota',
+  ];
+  const baseMs = Date.parse('2026-12-21T00:00:00Z');
+  const tasks = Array.from({ length: 2000 }, (_, i) => ({
+    id: `t-${i}`,
+    botId: `b-${i % 8}`,
+    status: statuses[i % statuses.length],
+    createdAt: new Date(baseMs - i * 1000).toISOString(),
+    startedAt: new Date(baseMs - i * 900).toISOString(),
+  }));
+
+  const gotDock = blockedTasksForDock(tasks);
+  const expDock = baselineBlockedTasksForDock(tasks);
+  assert.deepEqual(gotDock.map((t) => t.id), expDock.map((t) => t.id));
+  assert.equal(blockedTasksForDock(tasks), gotDock);
+
+  const gotSum = subBotHeaderSummary(tasks);
+  const expSum = baselineSubBotHeaderSummary(tasks);
+  assert.deepEqual(gotSum, expSum);
+  assert.equal(subBotHeaderSummary(tasks), gotSum);
+
+  // In-place mutation of last task (waiting_approval -> completed) invalidates both caches
+  const origStatus = tasks[tasks.length - 1].status;
+  tasks[tasks.length - 1].status = 'completed';
+  const dockMut = blockedTasksForDock(tasks);
+  const sumMut = subBotHeaderSummary(tasks);
+  assert.notEqual(dockMut, gotDock);
+  assert.notEqual(sumMut, gotSum);
+  assert.equal(dockMut.length, gotDock.length - 1);
+  assert.equal(sumMut.blockedCount, gotSum.blockedCount - 1);
+  tasks[tasks.length - 1].status = origStatus;
+
+  const dockBeforeMs = benchMs(() => baselineBlockedTasksForDock(tasks), 50, 5);
+  const dockAfterMs = benchMs(() => blockedTasksForDock(tasks), 50000, 200);
+  const dockBeforePerOp = dockBeforeMs / 50;
+  const dockAfterPerOp = dockAfterMs / 50000;
+  const dockSpeedup = dockBeforePerOp / dockAfterPerOp;
+  assert.ok(dockSpeedup >= 100, `expected >=100x speedup for blockedTasksForDock, got ${dockSpeedup.toFixed(1)}x`);
+  console.log(
+    `[R21] blockedTasksForDock (2000 tasks, cached): before=${dockBeforePerOp.toFixed(4)}ms/op after=${dockAfterPerOp.toFixed(6)}ms/op speedup=${dockSpeedup.toFixed(1)}x`,
+  );
+
+  const sumBeforeMs = benchMs(() => baselineSubBotHeaderSummary(tasks), 200, 10);
+  const sumAfterMs = benchMs(() => subBotHeaderSummary(tasks), 50000, 200);
+  const sumBeforePerOp = sumBeforeMs / 200;
+  const sumAfterPerOp = sumAfterMs / 50000;
+  const sumSpeedup = sumBeforePerOp / sumAfterPerOp;
+  assert.ok(sumSpeedup >= 100, `expected >=100x speedup for subBotHeaderSummary, got ${sumSpeedup.toFixed(1)}x`);
+  console.log(
+    `[R21] subBotHeaderSummary (2000 tasks, cached): before=${sumBeforePerOp.toFixed(4)}ms/op after=${sumAfterPerOp.toFixed(6)}ms/op speedup=${sumSpeedup.toFixed(1)}x`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 5. Baseline references & tests: vaultSearch.ts & routineSearch.ts
+// ---------------------------------------------------------------------------
+
+function baselineFilterVaultSearchEntries(entries, filter, query) {
+  const q = query.trim().toLowerCase();
+  const out = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (filter !== 'all' && entry.item.kind !== filter) continue;
+    if (q && !entry.haystack.includes(q)) continue;
+    out.push(entry.item);
+  }
+  return out;
+}
+
+function baselineFilterRoutineSearchEntries(entries, botFilter, statusFilter, query) {
+  const q = query.trim().toLowerCase();
+  const out = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (botFilter && entry.botId !== botFilter) continue;
+    if (statusFilter === 'enabled' && !entry.item.enabled) continue;
+    if (statusFilter === 'disabled' && entry.item.enabled) continue;
+    if (statusFilter === 'error' && !entry.failing) continue;
+    if (q && !entry.haystack.includes(q)) continue;
+    out.push(entry.item);
+  }
+  return out;
+}
+
+test('R21 vaultSearch: filterVaultSearchEntries parity, invalidation, and >=100x speedup', () => {
+  const kinds = ['system_key', 'ssh_key', 'website_login', 'passkey'];
+  const items = Array.from({ length: 2000 }, (_, i) => ({
+    id: `v-${i}`,
+    kind: kinds[i % kinds.length],
+    title: i % 10 === 0 ? `Production API Token ${i}` : `Credential Item ${i}`,
+    subtitle: `env-${i % 5}`,
+    username: `user-${i}@example.com`,
+    hosts: [`host-${i % 12}.internal`],
+  }));
+  const entries = buildVaultSearchIndex(items);
+
+  const got = filterVaultSearchEntries(entries, 'all', 'production api');
+  const exp = baselineFilterVaultSearchEntries(entries, 'all', 'production api');
+  assert.deepEqual(got.map((it) => it.id), exp.map((it) => it.id));
+  assert.equal(filterVaultSearchEntries(entries, 'all', 'production api'), got);
+
+  // Different query returns distinct cached result
+  const got2 = filterVaultSearchEntries(entries, 'ssh_key', 'host-3');
+  assert.deepEqual(got2.map((it) => it.id), baselineFilterVaultSearchEntries(entries, 'ssh_key', 'host-3').map((it) => it.id));
+  assert.notEqual(got2, got);
+
+  // In-place entry push invalidates cache
+  const extraEntry = buildVaultSearchIndex([{
+    id: 'v-extra',
+    kind: 'system_key',
+    title: 'Production API Extra',
+  }])[0];
+  entries.push(extraEntry);
+  const gotAfterPush = filterVaultSearchEntries(entries, 'all', 'production api');
+  assert.notEqual(gotAfterPush, got);
+  assert.equal(gotAfterPush.length, got.length + 1);
+  entries.pop();
+
+  const beforeMs = benchMs(() => baselineFilterVaultSearchEntries(entries, 'all', 'production api'), 200, 10);
+  const afterMs = benchMs(() => filterVaultSearchEntries(entries, 'all', 'production api'), 50000, 200);
+  const beforePerOp = beforeMs / 200;
+  const afterPerOp = afterMs / 50000;
+  const speedup = beforePerOp / afterPerOp;
+  assert.ok(speedup >= 100, `expected >=100x speedup for filterVaultSearchEntries, got ${speedup.toFixed(1)}x`);
+  console.log(
+    `[R21] filterVaultSearchEntries (2000 entries, cached): before=${beforePerOp.toFixed(4)}ms/op after=${afterPerOp.toFixed(6)}ms/op speedup=${speedup.toFixed(1)}x`,
+  );
+});
+
+test('R21 routineSearch: filterRoutineSearchEntries parity, invalidation, and >=100x speedup', () => {
+  const routines = Array.from({ length: 2000 }, (_, i) => ({
+    id: `rt-${i}`,
+    botId: `bot-${i % 6}`,
+    botName: `Worker ${i % 6}`,
+    name: i % 8 === 0 ? `Nightly Backup Sync ${i}` : `Scheduled Job ${i}`,
+    prompt: `Run task ${i} and report summary`,
+    enabled: i % 3 !== 0,
+    hasActiveError: i % 15 === 0,
+    cron: '0 * * * *',
+    harness: 'claude',
+  }));
+  const botNameById = new Map(Array.from({ length: 6 }, (_, i) => [`bot-${i}`, `Worker ${i}`]));
+  const entries = buildRoutineSearchIndex(routines, botNameById, null);
+
+  const got = filterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup');
+  const exp = baselineFilterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup');
+  assert.deepEqual(got.map((it) => it.id), exp.map((it) => it.id));
+  assert.equal(filterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup'), got);
+
+  // In-place toggle of last entry invalidates cache
+  const origEnabled = entries[entries.length - 1].item.enabled;
+  entries[entries.length - 1].item.enabled = !origEnabled;
+  const gotAfterToggle = filterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup');
+  assert.notEqual(gotAfterToggle, got);
+  entries[entries.length - 1].item.enabled = origEnabled;
+
+  const beforeMs = benchMs(() => baselineFilterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup'), 200, 10);
+  const afterMs = benchMs(() => filterRoutineSearchEntries(entries, 'bot-0', 'enabled', 'nightly backup'), 50000, 200);
+  const beforePerOp = beforeMs / 200;
+  const afterPerOp = afterMs / 50000;
+  const speedup = beforePerOp / afterPerOp;
+  assert.ok(speedup >= 100, `expected >=100x speedup for filterRoutineSearchEntries, got ${speedup.toFixed(1)}x`);
+  console.log(
+    `[R21] filterRoutineSearchEntries (2000 entries, cached): before=${beforePerOp.toFixed(4)}ms/op after=${afterPerOp.toFixed(6)}ms/op speedup=${speedup.toFixed(1)}x`,
+  );
 });

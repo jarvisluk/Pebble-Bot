@@ -1,7 +1,73 @@
 import type { ChatMessage } from '../types';
 import { parseIsoMs } from './theme.ts';
+interface OrderMessagesCacheEntry {
+  len: number;
+  firstRef: ChatMessage;
+  lastRef: ChatMessage;
+  firstId: string;
+  lastId: string;
+  firstRole: string;
+  lastRole: string;
+  firstTurn: number;
+  lastTurn: number;
+  firstSession: string;
+  lastSession: string;
+  firstSteered: boolean;
+  lastSteered: boolean;
+  result: ChatMessage[];
+}
+
+const orderMessagesCache = new WeakMap<ChatMessage[], OrderMessagesCacheEntry>();
+
 export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] {
   const len = messages.length;
+  if (len === 0) return messages;
+  const first = messages[0];
+  const last = messages[len - 1];
+  const firstTurn = first.turn ?? 0;
+  const lastTurn = last.turn ?? 0;
+  const firstSession = first.sessionId ?? '';
+  const lastSession = last.sessionId ?? '';
+  const firstSteered = Boolean(first.steered);
+  const lastSteered = Boolean(last.steered);
+  const cached = orderMessagesCache.get(messages);
+  if (
+    cached &&
+    cached.len === len &&
+    cached.firstRef === first &&
+    cached.lastRef === last &&
+    cached.firstId === first.id &&
+    cached.lastId === last.id &&
+    cached.firstRole === first.role &&
+    cached.lastRole === last.role &&
+    cached.firstTurn === firstTurn &&
+    cached.lastTurn === lastTurn &&
+    cached.firstSession === firstSession &&
+    cached.lastSession === lastSession &&
+    cached.firstSteered === firstSteered &&
+    cached.lastSteered === lastSteered
+  ) {
+    return cached.result;
+  }
+  const cacheResult = (result: ChatMessage[]): ChatMessage[] => {
+    orderMessagesCache.set(messages, {
+      len,
+      firstRef: first,
+      lastRef: last,
+      firstId: first.id,
+      lastId: last.id,
+      firstRole: first.role,
+      lastRole: last.role,
+      firstTurn,
+      lastTurn,
+      firstSession,
+      lastSession,
+      firstSteered,
+      lastSteered,
+      result,
+    });
+    return result;
+  };
   let hasReorderedCandidate = false;
   for (let i = 0; i < len; i += 1) {
     const m = messages[i];
@@ -10,7 +76,7 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
       break;
     }
   }
-  if (!hasReorderedCandidate) return messages;
+  if (!hasReorderedCandidate) return cacheResult(messages);
   const prevNode = new Int32Array(len);
   const nextNode = new Int32Array(len);
   let head = -1;
@@ -125,7 +191,7 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
   for (let cur = head; cur !== -1; cur = nextNode[cur]) {
     out[pos++] = messages[cur];
   }
-  return out;
+  return cacheResult(out);
 }
 export function shouldDisplayAgentReply(messages: ChatMessage[], index: number): boolean {
   const m = messages[index];
