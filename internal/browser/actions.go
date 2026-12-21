@@ -60,11 +60,35 @@ func isCleanHTTPURL(u string) bool {
 	if len(rest) == 0 || rest[0] == '/' || rest[0] == '?' || rest[0] == '#' || rest[0] == ':' {
 		return false
 	}
+	inAuthority := true
+	inPort := false
+	portDigits := 0
 	for i := 0; i < len(rest); i++ {
 		c := rest[i]
-		if c <= 0x20 || c >= 0x7f || c == '\\' || c == '%' || c == '@' {
+		if c <= 0x20 || c >= 0x7f || c == '\\' || c == '%' || c == '@' || c == '[' || c == ']' {
 			return false
 		}
+		if inAuthority {
+			if c == '/' || c == '?' || c == '#' {
+				if inPort && portDigits == 0 {
+					return false
+				}
+				inAuthority = false
+			} else if c == ':' {
+				if inPort {
+					return false
+				}
+				inPort = true
+			} else if inPort {
+				if c < '0' || c > '9' {
+					return false
+				}
+				portDigits++
+			}
+		}
+	}
+	if inAuthority && inPort && portDigits == 0 {
+		return false
 	}
 	return true
 }
