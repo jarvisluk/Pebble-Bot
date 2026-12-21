@@ -21,7 +21,13 @@ var (
 	reBorderedButtonStyle     = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.bordered(?:Prominent)?\b`)
 	reHubTouchTargetCall      = regexp.MustCompile(`\.hubTouchTarget\s*\(`)
 	reSafeProminentContrast   = regexp.MustCompile(`\.hubProminentForeground\s*\(|\.foregroundStyle\s*\(|p\.danger|role:\s*\.destructive`)
-	reSafeProminentTint       = regexp.MustCompile(`\.tint\s*\(|p\.danger|role:\s*\.destructive`)
+	reSafeProminentTint       = regexp.MustCompile(`\.tint\s*\(`)
+	reSwipeActionsCall        = regexp.MustCompile(`\.swipeActions\s*(?:\([^)]*\))?\s*\{`)
+	reButtonCall              = regexp.MustCompile(`\bButton\s*(?:\(|\{)`)
+	reDestructiveRole         = regexp.MustCompile(`role:\s*\.destructive`)
+	reTintExpr                = regexp.MustCompile(`\.tint\s*\(([^)]*)\)`)
+	reUnsafeSwipeTint         = regexp.MustCompile(`(?:\baccent\b|accentColor|\.white\b|\.clear\b)`)
+	reSafeDestructiveTint     = regexp.MustCompile(`(?:\bdanger\b|\.red\b)`)
 	reInteractiveStarter      = regexp.MustCompile(`(?:^|(?:=|return)\s+)(?:Button|Menu)(?:\s*\(|\s*\{)`)
 	reFixedFrameDims          = regexp.MustCompile(`\.frame\s*\(([^)]*)\)`)
 	reWidthOrHeightNum        = regexp.MustCompile(`\b(?:width|height)\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
@@ -319,6 +325,11 @@ func checkThemeWCAGContrast(themeSrc string) []string {
 			violations = append(violations, fmt.Sprintf("missing %s swipePinTint", mode))
 		} else if ratio := wcagContrastRatio("#ffffff", swipe); ratio < 4.5 {
 			violations = append(violations, fmt.Sprintf("%s palette swipePinTint (#ffffff on %s) contrast %.2f < 4.50 WCAG AA", mode, swipe, ratio))
+		}
+		if swipeRead := pal["swipeReadTint"]; swipeRead == "" {
+			violations = append(violations, fmt.Sprintf("missing %s swipeReadTint", mode))
+		} else if ratio := wcagContrastRatio("#ffffff", swipeRead); ratio < 4.5 {
+			violations = append(violations, fmt.Sprintf("%s palette swipeReadTint (#ffffff on %s) contrast %.2f < 4.50 WCAG AA", mode, swipeRead, ratio))
 		}
 		if danger := pal["danger"]; danger == "" {
 			violations = append(violations, fmt.Sprintf("missing %s danger", mode))
@@ -718,6 +729,18 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.tint(p.accent)\n.hubProminentForeground()"); len(got) != 0 {
 		t.Fatalf("expected hubProminentForeground pass, got %v", got)
 	}
+	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Delete\", role: .destructive) {}\n.buttonStyle(.borderedProminent)"); len(got) != 1 {
+		t.Fatalf("expected destructive borderedProminent without .tint catch, got %v", got)
+	}
+	if got := checkAppleSwipeActionsExplicitSafeTint("apps/apple/Pebble/BotListView.swift", ".swipeActions(edge: .trailing) {\n  Button(role: .destructive) { del() } label: { Label(\"Del\", systemImage: \"trash\") }\n}"); len(got) != 1 {
+		t.Fatalf("expected swipeActions destructive missing .tint catch, got %v", got)
+	}
+	if got := checkAppleSwipeActionsExplicitSafeTint("apps/apple/Pebble/BotListView.swift", ".swipeActions(edge: .trailing) {\n  Button { read() } label: { Label(\"Read\", systemImage: \"envelope.open\") }.tint(p.accent)\n}"); len(got) != 1 {
+		t.Fatalf("expected swipeActions monochrome accent .tint catch, got %v", got)
+	}
+	if got := checkAppleSwipeActionsExplicitSafeTint("apps/apple/Pebble/BotListView.swift", ".swipeActions(edge: .trailing) {\n  Button(role: .destructive) { del() } label: { Label(\"Del\", systemImage: \"trash\") }.tint(p.danger)\n  Button { read() } label: { Label(\"Read\", systemImage: \"envelope.open\") }.tint(p.swipeReadTint)\n}"); len(got) != 0 {
+		t.Fatalf("expected safe swipeActions pass, got %v", got)
+	}
 	if got := checkAppleNoTinyFixedInteractiveFrames("apps/apple/Pebble/ChatView.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\")\n}\n.frame(width: 28, height: 28)"); len(got) != 1 {
 		t.Fatalf("expected tiny outer button frame catch, got %v", got)
 	}
@@ -848,5 +871,82 @@ func TestAppleNoNestedSettingsNavigationDestination(t *testing.T) {
 		if strings.Contains(string(raw), ".navigationDestination(") {
 			t.Fatalf("%s must not attach .navigationDestination(...) directly; compact Settings must use a dedicated NavigationStack(path:) to avoid SwiftUI NavigationSplitView infinite layout/update loops on iOS", rel)
 		}
+	}
+}
+
+func checkAppleSwipeActionsExplicitSafeTint(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		loc := reSwipeActionsCall.FindStringIndex(line)
+		if loc == nil {
+			continue
+		}
+		braceCol := strings.IndexByte(line[loc[0]:], '{')
+		if braceCol == -1 {
+			continue
+		}
+		end := braceBlockEndFromCol(lines, i, loc[0]+braceCol)
+		if end == -1 {
+			continue
+		}
+		for j := i; j <= end; j++ {
+			bLoc := reButtonCall.FindStringIndex(lines[j])
+			if bLoc == nil {
+				continue
+			}
+			// Find button statement end (either matching brace or end of line chain).
+			btnEnd := j
+			if strings.Contains(lines[j][bLoc[0]:], "{") {
+				if openOff := strings.IndexByte(lines[j][bLoc[0]:], '{'); openOff != -1 {
+					if closeLine := braceBlockEndFromCol(lines, j, bLoc[0]+openOff); closeLine != -1 {
+						btnEnd = advanceTrailingClosures(lines, closeLine)
+					}
+				}
+			}
+			// Inspect the button text + trailing modifiers up to its own line end or chain end.
+			stmtEnd := modifierChainEnd(lines, btnEnd)
+			if stmtEnd > end {
+				stmtEnd = end
+			}
+			btnChunk := linesRange(lines, j, 0, stmtEnd-j)
+			// For single-line statements with multiple buttons or closing braces, limit to the button's own slice.
+			if btnEnd == j && j == stmtEnd {
+				btnChunk = lines[j][bLoc[0]:]
+			} else if strings.Contains(lines[j], ".swipeActions") && j == end {
+				btnChunk = lines[j][bLoc[0]:]
+			}
+			tintMatch := reTintExpr.FindStringSubmatch(btnChunk)
+			if len(tintMatch) < 2 {
+				violations = append(violations, fmt.Sprintf("%s:%d: .swipeActions Button missing explicit safe .tint(...) (inherits monochrome accent #f3f1ee on dark iOS 26/27 Liquid Glass -> white-on-white): %s", rel, j+1, strings.TrimSpace(lines[j])))
+				continue
+			}
+			tintArg := strings.TrimSpace(tintMatch[1])
+			if reUnsafeSwipeTint.MatchString(tintArg) {
+				violations = append(violations, fmt.Sprintf("%s:%d: .swipeActions Button uses unsafe monochrome/white .tint(%s) (causes white-on-white on dark Liquid Glass): %s", rel, j+1, tintArg, strings.TrimSpace(lines[j])))
+				continue
+			}
+			if reDestructiveRole.MatchString(btnChunk) && !reSafeDestructiveTint.MatchString(tintArg) {
+				violations = append(violations, fmt.Sprintf("%s:%d: destructive .swipeActions Button must use explicit .tint(p.danger) or .tint(.red), got .tint(%s): %s", rel, j+1, tintArg, strings.TrimSpace(lines[j])))
+			}
+		}
+	}
+	return violations
+}
+
+func TestAppleSwipeActionsExplicitSafeTint(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := readFileCached(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleSwipeActionsExplicitSafeTint(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("Apple .swipeActions explicit safe tint violations:\n%s", strings.Join(all, "\n"))
 	}
 }

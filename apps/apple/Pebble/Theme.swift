@@ -134,7 +134,7 @@ struct Palette {
     var accent, onAccent, accentSoft, sel, segmentThumb: Color
     var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, busyInk, danger, eye: Color
     var quotaOk, quotaOkInk, quotaWarn, quotaWarnInk, quotaLow, quotaLowInk: Color
-    var stage, stagePill, stageText, stageMute, stageAccent, swipePinTint: Color
+    var stage, stagePill, stageText, stageMute, stageAccent, swipePinTint, swipeReadTint: Color
 
     init(dark: Bool) {
         self.dark = dark
@@ -175,6 +175,7 @@ struct Palette {
         stageMute = dark ? Color(hex: "#9b958f") : Color(hex: "#a6a09a")
         stageAccent = Color(hex: "#5a8ec8")
         swipePinTint = dark ? Color(hex: "#3a3a3c") : Color(hex: "#171717")
+        swipeReadTint = Color(hex: "#2563eb")
     }
 
     static let light = Palette(dark: false)

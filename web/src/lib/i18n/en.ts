@@ -1033,6 +1033,8 @@ export const en: Record<string, string> = {
   localNodeDisabled: 'Device node disabled',
   localNodeEnabled: 'Device node enabled',
   localNodeNamePh: 'Device node name',
+  markRead: 'Mark as Read',
+  markUnread: 'Mark as Unread',
   mdDetails: 'Details',
   mdImage: 'Image',
   memAdvSection: 'Advanced',

@@ -115,10 +115,11 @@ struct BotListView: View {
         draggableRow(botRowItem(idx: item.rawIndex, bot: bot, pinned: pinned, active: false), payload: draggablePayload, dropTarget: dropTarget).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button { togglePin(bot.id) } label: { Label(hub.t(pinned ? "unpinBot" : "pinBot"), systemImage: pinned ? "pin.slash" : "pin") }.tint(p.swipePinTint)
-            Button { toggleUnread(bot.id) } label: { Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge") }.tint(p.danger)
+            Button { toggleUnread(bot.id) } label: { Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge") }.tint(p.swipeReadTint)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if hub.bots.count > 1 && !bot.isPrimaryBot { Button(role: .destructive) { promptDelete(bot) } label: { Label(hub.t("delete"), systemImage: "trash") } }
+            if hub.bots.count > 1 && !bot.isPrimaryBot { Button(role: .destructive) { promptDelete(bot) } label: { Label(hub.t("delete"), systemImage: "trash") }.tint(p.danger) }
+            if isUnread { Button { toggleUnread(bot.id) } label: { Label(hub.t("markRead"), systemImage: "envelope.open") }.tint(p.swipeReadTint) }
         }
     }
     @ViewBuilder private func compactGroupHeader(_ group: BotGroup, members: [ResolvedBotItem]) -> some View { groupHeaderView(group, members: members).listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }

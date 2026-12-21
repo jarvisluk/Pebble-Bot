@@ -1033,6 +1033,8 @@ export const zhCN: Record<string, string> = {
   localNodeDisabled: '已关闭本机节点',
   localNodeEnabled: '已开启本机节点',
   localNodeNamePh: '本机节点名称',
+  markRead: '标为已读',
+  markUnread: '标为未读',
   mdDetails: '详情',
   mdImage: '图片',
   memAdvSection: '高级选项',
