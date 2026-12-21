@@ -26,35 +26,63 @@ struct ContextRingButton: View {
 }
 private struct ContextFillPopoverContent: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var fill: ContextFillState; var session: SessionRecord?; var botId: String; var title: String; var showStats: Bool; @Binding var showPopover: Bool
+    @State private var isRotating = false
     var body: some View {
         let bot = hub.bot(for: botId)
         let isCompacting = bot?.isCompacting == true
         let isBusy = bot?.isBusy == true
-        let compactDisabled = fill.usedTokens <= 0 || isBusy || isCompacting
+        let compactDisabled = fill.usedTokens <= 0 || isBusy || isCompacting || isRotating
+        let rotateDisabled = fill.usedTokens <= 0 || isBusy || isCompacting || isRotating
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             ContextFillBarView(state: fill, height: 6)
             if showStats { ContextThermalStatusRow(session: session, botId: botId) }
             Divider()
-            Button {
-                showPopover = false
-                let targetBotId = botId
-                Task {
-                    do {
-                        _ = try await hub.sendMessage(targetBotId, "/compact")
-                    } catch {
-                        hub.showToast(errText(error, hub.t("sendFailed")))
+            VStack(spacing: 6) {
+                Button {
+                    showPopover = false
+                    let targetBotId = botId
+                    Task {
+                        do {
+                            _ = try await hub.sendMessage(targetBotId, "/compact")
+                        } catch {
+                            hub.showToast(errText(error, hub.t("sendFailed")))
+                        }
                     }
+                } label: {
+                    Label(hub.t(isCompacting ? "ctxCompactingStatus" : "ctxCompactNow"), systemImage: "arrow.down.right.and.arrow.up.left")
+                        .frame(maxWidth: .infinity)
                 }
-            } label: {
-                Label(hub.t(isCompacting ? "ctxCompactingStatus" : "ctxCompactNow"), systemImage: "arrow.down.right.and.arrow.up.left")
-                    .frame(maxWidth: .infinity)
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(compactDisabled)
+                .help(hub.t("ctxCompactNowHint"))
+                .accessibilityIdentifier("chat.composer.contextRing.compactNow")
+
+                Button {
+                    guard !isRotating else { return }
+                    isRotating = true
+                    let targetBotId = botId
+                    Task {
+                        defer { isRotating = false }
+                        do {
+                            try await hub.rotateBot(targetBotId)
+                            showPopover = false
+                        } catch {
+                            hub.showToast(errText(error, hub.t("ctxRotateFailed")))
+                        }
+                    }
+                } label: {
+                    Label(hub.t(isRotating ? "ctxRotatingStatus" : "ctxRotateNow"), systemImage: "arrow.triangle.2.circlepath")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(p.text2)
+                .controlSize(platformControlSize)
+                .disabled(rotateDisabled)
+                .help(hub.t("ctxRotateNowHint"))
+                .accessibilityIdentifier("chat.composer.contextRing.rotateNow")
             }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
-            .disabled(compactDisabled)
-            .help(hub.t("ctxCompactNowHint"))
-            .accessibilityIdentifier("chat.composer.contextRing.compactNow")
         }.padding(14).frame(minWidth: 240, idealWidth: 280, maxWidth: 320, alignment: .leading)
     }
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'; import type { BotStatus, HarnessInfo, MessageReplyTo, PendingAttachment, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { deleteStagedAttachment, uploadBotAttachment } from '../../lib/api'; import { chatDraftStore } from '../../lib/chatDrafts'; import { extractClipboardFiles, isEditableTarget, isImageFile } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages'; import { useChatDraft, useDraftAttachments } from '../../hooks/useChatDraft'; import { ChatComposer } from './ChatComposer'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import { useChatAutocomplete } from './useChatAutocomplete'; const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_COMMANDS: SlashCommandItem[] = []; const WAKEUP_SLASH_RE = /^\/(wait|after)(?:\s+([\s\S]*))?$/i;
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'; import type { BotStatus, HarnessInfo, MessageReplyTo, PendingAttachment, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { api, deleteStagedAttachment, uploadBotAttachment } from '../../lib/api'; import { chatDraftStore } from '../../lib/chatDrafts'; import { extractClipboardFiles, isEditableTarget, isImageFile } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages'; import { useChatDraft, useDraftAttachments } from '../../hooks/useChatDraft'; import { ChatComposer } from './ChatComposer'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import { useChatAutocomplete } from './useChatAutocomplete'; const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_COMMANDS: SlashCommandItem[] = []; const WAKEUP_SLASH_RE = /^\/(wait|after)(?:\s+([\s\S]*))?$/i;
 export interface ChatComposerControllerProps {
   draftKey: string | null;
   scopeId?: string;
@@ -60,7 +60,12 @@ export interface ChatComposerControllerProps {
   topDock?: React.ReactNode;
 }
 const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ draftKey, scopeId, uploadBotId, acBotId, pasteEnabled, pasteMode, optimisticClear = false, composerWrapRef, inputRef, uploadFilesRef, inDesktopSidebar, activeBot, settings, harnesses, models, modelNames, lang, dragging, showContextStats = false, resolvedUiMode, fallbackCacheTtlSec = 300, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, availableModes, currentMode, modeBusy, canChangeMode, pendingInsert, onConsumePendingInsert, onSetDragging, onBeforeSend, onSendMessage, replyTo, onCancelReply, onRestoreReply, onInterrupt, onSwitchMode, onLoadModels, onUpdateBotRuntime, placeholder, openSettingsTrigger, allowWorkspaceSandbox = true, running = false, supportsSteer = false, queueHeld = false, queuedCount = 0, queuedItems = EMPTY_QUEUED_ITEMS, defaultRunningSendMode, onResumeQueue, onSteerQueueItem, onEditQueueItem, onDeleteQueueItem, onOpenWakeup, topDock }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const [draft, setDraft] = useChatDraft(draftKey); const [cursorPos, setCursorPos] = useState(0); const [attachments, setAttachments] = useDraftAttachments(draftKey); const [sendingByScope, setSendingByScope] = useState<Record<string, number>>({}); const sending = Boolean(scopeId && (sendingByScope[scopeId] ?? 0) > 0); const fileInputRef = useRef<HTMLInputElement>(null); const uploadControllersRef = useRef<Map<string, AbortController>>(new Map()); const mountedRef = useRef(true); const scopeIdRef = useRef<string | undefined>(scopeId); scopeIdRef.current = scopeId; const lastTaMetaRef = useRef({ len: 0, lines: 1, customHeight: false });
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const [draft, setDraft] = useChatDraft(draftKey); const [cursorPos, setCursorPos] = useState(0); const [attachments, setAttachments] = useDraftAttachments(draftKey); const [sendingByScope, setSendingByScope] = useState<Record<string, number>>({});
+  const [rotatingByScope, setRotatingByScope] = useState<Record<string, boolean>>({});
+  const [rotateErrorByScope, setRotateErrorByScope] = useState<Record<string, string>>({});
+  const sending = Boolean(scopeId && (sendingByScope[scopeId] ?? 0) > 0);
+  const rotating = Boolean(scopeId && rotatingByScope[scopeId]);
+  const rotateError = scopeId ? rotateErrorByScope[scopeId] : undefined; const fileInputRef = useRef<HTMLInputElement>(null); const uploadControllersRef = useRef<Map<string, AbortController>>(new Map()); const mountedRef = useRef(true); const scopeIdRef = useRef<string | undefined>(scopeId); scopeIdRef.current = scopeId; const lastTaMetaRef = useRef({ len: 0, lines: 1, customHeight: false });
   const extraCommands = useMemo<SlashCommandItem[]>(() => (onOpenWakeup ? [{ name: 'wait', description: translate(lang, 'wakeupModeDep'), source: 'hub' }, { name: 'after', description: translate(lang, 'wakeupModeTimer'), source: 'hub' }] : EMPTY_COMMANDS), [onOpenWakeup, lang]);
   const { acRef, acContext, filteredCommands, mentionItems, acOpen, acIndex, setAcIndex, setAcDismissed, applySlashCommand: baseApplySlashCommand, applyMention } = useChatAutocomplete({ botId: acBotId, draft, cursorPos, inputRef, setDraft, setCursorPos, extraCommands }); const acListLen = acContext?.kind === 'slash' ? filteredCommands.length : mentionItems.length;
   const applySlashCommand = useCallback((cmd: SlashCommandItem) => {
@@ -137,10 +142,53 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
       }
     }
   }, [activeBot, onBeforeSend, onSendMessage, running, scopeId, sending]);
+  const clearRotateError = useCallback(() => {
+    if (!scopeId) return;
+    setRotateErrorByScope((prev) => {
+      if (!(scopeId in prev)) return prev;
+      const next = { ...prev };
+      delete next[scopeId];
+      return next;
+    });
+  }, [scopeId]);
+  const handleRotateNow = useCallback(async (): Promise<boolean> => {
+    if (!scopeId || !activeBot || sending || rotating || running || activeBot.busy || activeBot.compacting) return false;
+    const sendScopeId = scopeId;
+    const targetBotId = activeBot.id;
+    setRotateErrorByScope((prev) => {
+      if (!(sendScopeId in prev)) return prev;
+      const next = { ...prev };
+      delete next[sendScopeId];
+      return next;
+    });
+    setRotatingByScope((prev) => ({ ...prev, [sendScopeId]: true }));
+    try {
+      await api(`/api/bots/${encodeURIComponent(targetBotId)}/rotate`, {
+        method: 'POST',
+        body: { handoffNote: '', defer: false },
+      });
+      return true;
+    } catch (e) {
+      if (mountedRef.current) {
+        const msg = e instanceof Error && e.message ? e.message : t('ctxRotateFailed');
+        setRotateErrorByScope((prev) => ({ ...prev, [sendScopeId]: msg }));
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) {
+        setRotatingByScope((prev) => {
+          if (!(sendScopeId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sendScopeId];
+          return next;
+        });
+      }
+    }
+  }, [activeBot, rotating, running, scopeId, sending, t]);
   return (
     <ChatComposer
       topDock={topDock} replyTo={replyTo} onCancelReply={onCancelReply} running={running} supportsSteer={supportsSteer} queueHeld={queueHeld} queuedCount={queuedCount} queuedItems={queuedItems} defaultRunningSendMode={defaultRunningSendMode} onResumeQueue={onResumeQueue} onSteerQueueItem={onSteerQueueItem} onEditQueueItem={onEditQueueItem} onDeleteQueueItem={onDeleteQueueItem} onOpenWakeup={onOpenWakeup} composerWrapRef={composerWrapRef} fileInputRef={fileInputRef} inputRef={inputRef} acRef={acRef} inDesktopSidebar={inDesktopSidebar} activeBot={activeBot} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} lang={lang} draft={draft} dragging={dragging} showContextStats={showContextStats} resolvedUiMode={resolvedUiMode} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} attachments={attachments} canSend={canSend} stopMode={stopMode} availableModes={availableModes} currentMode={currentMode} modeBusy={modeBusy} acContext={acContext} acOpen={acOpen} acIndex={acIndex} acListLen={acListLen} canChangeMode={canChangeMode} filteredCommands={filteredCommands} mentionItems={mentionItems}
-      placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onSend={handleSend} onCompactNow={handleCompactNow} compactBusy={sending} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
+      placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onSend={handleSend} onCompactNow={handleCompactNow} compactBusy={sending} onRotateNow={handleRotateNow} rotateBusy={rotating} rotateError={rotateError} onClearRotateError={clearRotateError} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
     />
   );
 };

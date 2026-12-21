@@ -78,6 +78,96 @@ func TestSessionRecallRotatePrivateAndMemoryRoutes(t *testing.T) {
 	mux.ServeHTTP(memRec, memReq)
 	tbLazyF(t, memRec.Code != http.StatusOK || !strings.Contains(memRec.Body.String(), `"items":`), "GET /api/memory failed: %d %s", func() []any { return []any{memRec.Code, memRec.Body.String()} })
 }
+
+type rotateCountingHarness struct {
+	noopHarness
+	calls int
+}
+
+func (r *rotateCountingHarness) SupportsCompact() bool { return true }
+func (r *rotateCountingHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	r.calls++
+	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: opts.SessionID, Text: "unexpected upstream call"}, nil
+}
+
+func TestRotateContextClearsSessionWithoutCallingUpstreamCompact(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	msgStore := tbVal(state.NewMessageStore(filepath.Join(tmp, "messages")))(t)
+	ch := &rotateCountingHarness{noopHarness: noopHarness{kind: "claude"}}
+	reg := harness.NewRegistry()
+	reg.Register(ch)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		MessagesDir: filepath.Join(tmp, "messages"),
+		Bots:        []config.BotConfig{{ID: "a", Name: "A", Workspace: filepath.Join(tmp, "workspaces", "a"), Harness: "claude"}},
+	}
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+
+	s1 := tbVal(store.EnsureActiveSession("a", "claude", ""))(t)
+	tbMust(t, tbDrop1(store.RecordTurnDetail(s1.ID, state.TurnRecordUpdate{
+		RuntimeSessionID:    "upstream-sid-123",
+		Harness:             "claude",
+		ContextTokens:       73100,
+		ContextWindowTokens: 400000,
+		CacheTTLSec:         500,
+	})))
+	tbMust(t, tbDrop1(store.AppendMessage(state.ChatMessage{BotID: "a", SessionID: s1.ID, Turn: 1, Role: "user", From: "web", Text: "hello before rotate"})))
+
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+
+	rotReq := httptest.NewRequest(http.MethodPost, "/api/bots/a/rotate", bytes.NewBufferString(`{"handoffNote":"","defer":false}`))
+	rotReq.Host = "127.0.0.1:3789"
+	rotRec := httptest.NewRecorder()
+	mux.ServeHTTP(rotRec, rotReq)
+	if rotRec.Code != http.StatusOK || !strings.Contains(rotRec.Body.String(), `"rotated":true`) {
+		t.Fatalf("POST /api/bots/a/rotate failed: %d %s", rotRec.Code, rotRec.Body.String())
+	}
+	if ch.calls != 0 {
+		t.Fatalf("expected 0 upstream harness calls on rotate, got %d", ch.calls)
+	}
+	if active, ok := store.Get("a"); ok && active.ID != "" {
+		t.Fatalf("expected active session cleared after rotate, got %+v", active)
+	}
+	botReq := httptest.NewRequest(http.MethodGet, "/api/bots/a", nil)
+	botReq.Host = "127.0.0.1:3789"
+	botRec := httptest.NewRecorder()
+	mux.ServeHTTP(botRec, botReq)
+	if botRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/bots/a failed: %d %s", botRec.Code, botRec.Body.String())
+	}
+	var botBody struct {
+		Session state.SessionRecord `json:"session"`
+	}
+	if err := json.Unmarshal(botRec.Body.Bytes(), &botBody); err != nil {
+		t.Fatalf("decode GET /api/bots/a: %v", err)
+	}
+	if botBody.Session.RuntimeSessionID != "" || botBody.Session.LastContextTokens != 0 || botBody.Session.LastCacheTouchAt != "" {
+		t.Fatalf("expected context meter reset to 0/cold after rotate, got %+v", botBody.Session)
+	}
+	msgs, err := h.Messages("a", 20)
+	if err != nil {
+		t.Fatalf("h.Messages failed: %v", err)
+	}
+	var sawUser, sawSystemDivider bool
+	for _, m := range msgs {
+		if m.Role == "user" && m.Text == "hello before rotate" {
+			sawUser = true
+		}
+		if m.Role == "system" && strings.Contains(m.Text, "Session archived") && strings.Contains(m.Text, s1.ID) {
+			sawSystemDivider = true
+		}
+	}
+	if !sawUser || !sawSystemDivider {
+		t.Fatalf("expected preserved user message and system divider after rotate, got %+v", msgs)
+	}
+}
 func TestOutboundCollabAndMediaEndpoints(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()

@@ -260,6 +260,9 @@ extension HubStore {
     func resetBot(_ botId: String) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))/reset", method: "POST"); try await refreshBots()
     }
+    func rotateBot(_ botId: String) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/rotate", method: "POST", body: ["handoffNote": "", "defer": false]); try await refreshBots()
+    }
     func botDetail(_ botId: String) async throws -> BotStatus {
         try await callAPI("/api/bots/\(enc(botId))")
     }

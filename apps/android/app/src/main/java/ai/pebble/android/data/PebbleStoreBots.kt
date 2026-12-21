@@ -166,6 +166,7 @@ internal suspend fun PebbleStore.cancelWakeupImpl(id: String, targetKind: String
 }
 internal suspend fun PebbleStore.interruptBotImpl(botId: String): Boolean = api.call<InterruptResp>("/api/bots/${encodeURIComponent(botId)}/interrupt", method = "POST").interrupted == true
 internal suspend fun PebbleStore.resetBotImpl(botId: String) { api.rawText("/api/bots/${encodeURIComponent(botId)}/reset", method = "POST"); refreshBots() }
+internal suspend fun PebbleStore.rotateBotImpl(botId: String) { api.rawText("/api/bots/${encodeURIComponent(botId)}/rotate", method = "POST", body = mapOf("handoffNote" to "", "defer" to false)); refreshBots() }
 internal suspend fun PebbleStore.botDetailImpl(botId: String): BotStatus = api.call("/api/bots/${encodeURIComponent(botId)}")
 internal suspend fun PebbleStore.createBotImpl(body: Map<String, Any?>): BotStatus { val st = api.call<BotStatus>("/api/bots", method = "POST", body = body); if (botIndexOf(st.id) < 0) bots = bots + st; scheduleBotSnapshotPersist(); return st }
 internal suspend fun PebbleStore.createBotImpl(req: CreateBotRequest): BotStatus { val st = api.createBot(req); if (botIndexOf(st.id) < 0) bots = bots + st; scheduleBotSnapshotPersist(); return st }
