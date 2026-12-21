@@ -660,3 +660,50 @@ func TestNodeCallPreservesScopedEphemeralBrowserSession(t *testing.T) {
 	env3, _ := got3["env"].(map[string]any)
 	tbFailIf(t, env3["AGENT_BROWSER_SESSION"] != "bot-alpha" || got3["browserProfileBotId"] != "alpha", "expected spoofed session overwritten with bot-alpha & browserProfileBotId=alpha, got %#v", got3)
 }
+
+func TestHealthEndpointSkipsNonLocalAndVetoedWatchProbes(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{{
+			ID:        "mercury",
+			Name:      "Mercury",
+			Workspace: filepath.Join(tmp, "mercury"),
+			Harness:   "opencode",
+			Schedules: []config.ScheduleConfig{
+				{ID: "watch-remote-pinned", Name: "Remote Watch", EveryMinutes: 5, WatchCommand: "echo ok", Prompt: "check", TargetDevice: "predator-a0c1", FailoverPolicy: config.RoutineFailoverManual},
+				{ID: "watch-local", Name: "Local Watch", EveryMinutes: 5, WatchCommand: "echo ok", Prompt: "check"},
+			},
+		}},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	staleAt := now.Add(-48 * time.Hour).Format(state.FixedWidthUTCFormat)
+	tbMust(t, store.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "mercury", RoutineID: "watch-remote-pinned", LastExitCode: 0, LastCheckedAt: staleAt}))
+	tbMust(t, store.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "mercury", RoutineID: "watch-local", LastExitCode: 0, LastCheckedAt: staleAt}))
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+	srv.startedAt = now.Add(-1 * time.Hour)
+	srv.healthNowFn = func() time.Time { return now }
+
+	// 1. Remote-pinned watch with non-auto failover must be skipped; local watch still flags stale.
+	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	tbFailIf(t, rec.Code != http.StatusOK, "status=%d body=%s", rec.Code, rec.Body.String())
+	tbFailIf(t, report.Summary.WatchRoutines != 2, "expected 2 watchRoutines, got %+v", report.Summary)
+	tbFailIf(t, len(report.Issues) != 1 || report.Issues[0].Code != "watch_probe_stale" || report.Issues[0].TargetID != "watch-local", "expected only watch-local stale, got %+v", report.Issues)
+
+	// 2. When local node is vetoed from leader election, do not emit cascading watch_probe_stale errors.
+	h.SetElectionVetoReason("handshake_mismatch: higher-priority peer unreachable")
+	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	tbFailIf(t, rec.Code != http.StatusOK, "status=%d body=%s", rec.Code, rec.Body.String())
+	tbFailIf(t, report.Summary.WatchRoutines != 2, "expected 2 watchRoutines, got %+v", report.Summary)
+	tbFailIf(t, report.Summary.Errors != 0 || report.Summary.Warnings != 1 || len(report.Issues) != 1 || report.Issues[0].Code != "scheduler_election_vetoed", "expected only scheduler_election_vetoed warning, got %+v", report.Issues)
+}

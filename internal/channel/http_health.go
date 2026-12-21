@@ -112,7 +112,8 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report, usedSet := HealthReport{CheckedAt: now.Format(time.RFC3339), StuckSec: stuckSec, Summary: HealthSummary{Bots: len(statuses)}, Issues: []HealthIssue{}}, make(map[string]struct{}, len(statuses))
-	if veto := s.hub.ElectionVetoReason(); veto != "" {
+	veto := s.hub.ElectionVetoReason()
+	if veto != "" {
 		report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityWarn, Kind: "cluster", Code: "scheduler_election_vetoed", Message: "local node is vetoed from leader election and scheduled routines", Detail: sanitizeHealthSingleLine(veto, 240)})
 	}
 	for _, st := range statuses {
@@ -284,6 +285,9 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			report.Summary.WatchRoutines++
+			if !s.shouldCheckLocalWatchHealth(r.Context(), bot, sc, veto) {
+				continue
+			}
 			ws, hasWS := s.hub.GetRoutineWatchState(bot.ID, rid)
 			if hasWS && ws.LastExitCode != 0 {
 				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "watch", Code: "watch_probe_failed", BotID: bot.ID, TargetID: rid, Message: fmt.Sprintf("watch probe exited with code %d", ws.LastExitCode)})
@@ -366,6 +370,49 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		OrphanTempProfiles: browserDiag.OrphanTempProfiles,
 	}
 	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *HTTPServer) shouldCheckLocalWatchHealth(ctx context.Context, bot config.BotConfig, sc config.ScheduleConfig, veto string) bool {
+	if s == nil || s.hub == nil {
+		return true
+	}
+	if veto != "" {
+		return false
+	}
+	targetDev := strings.TrimSpace(sc.TargetDevice)
+	isAutoTarget := targetDev == "" || strings.EqualFold(targetDev, "auto")
+	if !isAutoTarget {
+		if isLocal, isOnline, _ := s.hub.ResolveRoutineTargetDevice(ctx, targetDev); !isLocal && (isOnline || sc.EffectiveFailoverPolicy() != config.RoutineFailoverAuto) {
+			return false
+		}
+	}
+	if s.hub.MeshNode() != nil {
+		if isAutoTarget && !s.hub.IsHighestConfiguredScheduleDevice() && sc.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
+			return false
+		}
+		var reqBins []string
+		if len(bot.RequiresBins) > 0 || len(sc.RequiresBins) > 0 {
+			seen := make(map[string]struct{}, len(bot.RequiresBins)+len(sc.RequiresBins))
+			reqBins = make([]string, 0, len(bot.RequiresBins)+len(sc.RequiresBins))
+			for _, list := range [][]string{bot.RequiresBins, sc.RequiresBins} {
+				for _, raw := range list {
+					bin := strings.TrimSpace(raw)
+					if bin == "" {
+						continue
+					}
+					if _, ok := seen[bin]; ok {
+						continue
+					}
+					seen[bin] = struct{}{}
+					reqBins = append(reqBins, bin)
+				}
+			}
+		}
+		if isLeader, _, _ := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins}); !isLeader {
+			return false
+		}
+	}
+	return true
 }
 func healthSeverityRank(sev string) int {
 	switch sev {
