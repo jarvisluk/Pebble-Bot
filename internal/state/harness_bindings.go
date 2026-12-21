@@ -198,6 +198,7 @@ func (s *Store) UpsertHarnessBinding(b HarnessBinding) error {
 	}
 	if err == nil {
 		s.bindingCache.bump()
+		s.bindingListCache.bump()
 	}
 	return err
 }
@@ -275,6 +276,7 @@ func (s *Store) RecordHarnessCompactOutcome(ownerKind, ownerID, harness string, 
 		`, ownerKind, ownerID, harness, hostID, turn, compactAt, afterTokens, initFailures, initLowGain, now)
 		if err == nil {
 			s.bindingCache.bump()
+			s.bindingListCache.bump()
 		}
 		return err
 	}
@@ -295,6 +297,7 @@ func (s *Store) RecordHarnessCompactOutcome(ownerKind, ownerID, harness string, 
 	`, ownerKind, ownerID, harness, hostID, turn, compactAt, afterTokens, initLowGain, now, initLowGain)
 	if err == nil {
 		s.bindingCache.bump()
+		s.bindingListCache.bump()
 	}
 	return err
 }
@@ -362,6 +365,15 @@ func (s *Store) ConsumePendingColdReason(botID, sessionID string) (ColdReason, e
 	s.metaCache.bump()
 	return NormalizeColdReason(val), nil
 }
+func cloneHarnessBindings(in []HarnessBinding) []HarnessBinding {
+	if len(in) == 0 {
+		return []HarnessBinding{}
+	}
+	cp := make([]HarnessBinding, len(in))
+	copy(cp, in)
+	return cp
+}
+
 func (s *Store) ListHarnessBindings(ownerKind, ownerID string) ([]HarnessBinding, error) {
 	if s == nil || s.reader() == nil {
 		return []HarnessBinding{}, nil
@@ -370,6 +382,11 @@ func (s *Store) ListHarnessBindings(ownerKind, ownerID string) ([]HarnessBinding
 	if ownerKind == "" || ownerID == "" {
 		return []HarnessBinding{}, nil
 	}
+	key := harnessBindingListKey{ownerKind: ownerKind, ownerID: ownerID}
+	if cached, _, hit := s.bindingListCache.get(key); hit {
+		return cloneHarnessBindings(cached), nil
+	}
+	_, ver, _ := s.bindingListCache.get(key)
 	rows, err := s.reader().Query(
 		`
 		SELECT `+harnessBindingSelectCols+`
@@ -382,7 +399,12 @@ func (s *Store) ListHarnessBindings(ownerKind, ownerID string) ([]HarnessBinding
 	if err != nil {
 		return nil, err
 	}
-	return scanAllRows(rows, scanHarnessBinding, 4)
+	out, err := scanAllRows(rows, scanHarnessBinding, 4)
+	if err != nil {
+		return nil, err
+	}
+	s.bindingListCache.put(key, ver, cloneHarnessBindings(out), 256)
+	return out, nil
 }
 func (s *Store) DeleteHarnessBinding(ownerKind, ownerID, harness string) error {
 	if s == nil || s.db == nil {
@@ -398,6 +420,7 @@ func (s *Store) DeleteHarnessBinding(ownerKind, ownerID, harness string) error {
 	`, ownerKind, ownerID, harness)
 	if err == nil {
 		s.bindingCache.bump()
+		s.bindingListCache.bump()
 	}
 	return err
 }
@@ -415,6 +438,7 @@ func (s *Store) DeleteHarnessBindingsByOwner(ownerKind, ownerID string) error {
 	`, ownerKind, ownerID)
 	if err == nil {
 		s.bindingCache.bump()
+		s.bindingListCache.bump()
 	}
 	return err
 }

@@ -746,6 +746,7 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 	if inserted > 0 {
 		s.routineErrCache.bump()
 		s.latestRoutineRunCache.bump()
+		s.routineSlotDoneCache.bump()
 	}
 	return inserted, nil
 }
@@ -979,6 +980,7 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	}
 	if out.RoutineRunsInserted > 0 {
 		s.latestRoutineRunCache.bump()
+		s.routineSlotDoneCache.bump()
 	}
 	if out.RoutineAcksSynced > 0 {
 		s.routineAckMapCache.bump()

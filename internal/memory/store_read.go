@@ -243,13 +243,71 @@ func (s *Store) Status(ctx context.Context) (*StatusSummary, error) {
 	return &StatusSummary{Backend: BackendPebble, Config: cfg.summary(), DocCount: docCount, ChunkCount: chunkCount, Counts: counts, Semantic: semantic, Magpie: magpiePtr, RecentDreams: dreams}, nil
 }
 func (s *Store) IsDismissed(ctx context.Context, scope, botID, title, text string) bool {
-	if s == nil || s.readerDB() == nil {
+	if s == nil {
 		return false
 	}
-	fp := Fingerprint(scope, botID, title, text)
-	var exists int
-	err := s.readerDB().QueryRowContext(ctx, `SELECT 1 FROM memory_dismissed WHERE fingerprint = ? LIMIT 1`, fp).Scan(&exists)
-	return err == nil
+	rdb := s.readerDB()
+	if rdb == nil {
+		return false
+	}
+	rawKey := dismissedRawKey{scope: scope, botID: botID, title: title, text: text}
+	s.dismissedMu.RLock()
+	gen := s.dismissedGen
+	if s.dismissedLoaded {
+		if dismissed, hit := s.dismissedRawCache[rawKey]; hit {
+			s.dismissedMu.RUnlock()
+			return dismissed
+		}
+		if len(s.dismissedSet) == 0 {
+			s.dismissedMu.RUnlock()
+			return false
+		}
+		s.dismissedMu.RUnlock()
+		fp := Fingerprint(scope, botID, title, text)
+		s.dismissedMu.Lock()
+		if s.dismissedLoaded {
+			_, dismissed := s.dismissedSet[fp]
+			if s.dismissedRawCache == nil || len(s.dismissedRawCache) >= 2048 {
+				s.dismissedRawCache = make(map[dismissedRawKey]bool, 64)
+			}
+			s.dismissedRawCache[rawKey] = dismissed
+			s.dismissedMu.Unlock()
+			return dismissed
+		}
+		s.dismissedMu.Unlock()
+	} else {
+		s.dismissedMu.RUnlock()
+	}
+	rows, err := rdb.QueryContext(ctx, `SELECT fingerprint FROM memory_dismissed`)
+	if err != nil {
+		fp := Fingerprint(scope, botID, title, text)
+		var exists int
+		return rdb.QueryRowContext(ctx, `SELECT 1 FROM memory_dismissed WHERE fingerprint = ? LIMIT 1`, fp).Scan(&exists) == nil
+	}
+	set := make(map[string]struct{})
+	for rows.Next() {
+		var fp string
+		if scanErr := rows.Scan(&fp); scanErr == nil {
+			set[fp] = struct{}{}
+		}
+	}
+	_ = rows.Close()
+	dismissed := false
+	if len(set) > 0 {
+		fp := Fingerprint(scope, botID, title, text)
+		_, dismissed = set[fp]
+	}
+	s.dismissedMu.Lock()
+	if s.dismissedGen == gen {
+		s.dismissedSet = set
+		s.dismissedLoaded = true
+		if s.dismissedRawCache == nil || len(s.dismissedRawCache) >= 2048 {
+			s.dismissedRawCache = make(map[dismissedRawKey]bool, 64)
+		}
+		s.dismissedRawCache[rawKey] = dismissed
+	}
+	s.dismissedMu.Unlock()
+	return dismissed
 }
 func (s *Store) loadItemByID(ctx context.Context, id string) (absPath, relPath string, fm Frontmatter, body string, err error) {
 	absPath, relPath, fm, body, _, err = s.loadItemByIDWithRaw(ctx, id)

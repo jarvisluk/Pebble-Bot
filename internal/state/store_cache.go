@@ -103,6 +103,11 @@ type harnessBindingCacheKey struct {
 	harness   string
 }
 
+type harnessBindingListKey struct {
+	ownerKind string
+	ownerID   string
+}
+
 type pushDevicesSnapshot struct {
 	list []PushDevice
 	byID map[string]PushDevice

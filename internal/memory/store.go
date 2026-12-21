@@ -51,6 +51,27 @@ type Store struct {
 	syncFlightMu               sync.Mutex
 	syncFlight                 *diskSyncFlight
 	nextSyncFlight             *diskSyncFlight
+	dismissedMu                sync.RWMutex
+	dismissedGen               uint64
+	dismissedLoaded            bool
+	dismissedSet               map[string]struct{}
+	dismissedRawCache          map[dismissedRawKey]bool
+}
+
+type dismissedRawKey struct {
+	scope string
+	botID string
+	title string
+	text  string
+}
+
+func (s *Store) invalidateDismissedCache() {
+	s.dismissedMu.Lock()
+	s.dismissedGen++
+	s.dismissedLoaded = false
+	s.dismissedSet = nil
+	s.dismissedRawCache = nil
+	s.dismissedMu.Unlock()
 }
 
 type diskSyncFlight struct {
@@ -193,6 +214,7 @@ func (s *Store) Close() {
 	}
 	s.bgWG.Wait()
 	s.invalidateVecCache()
+	s.invalidateDismissedCache()
 	s.swapDiskCache(nil)
 	s.recordAccessMu.Lock()
 	for i, st := range s.recordAccessStmts {
@@ -500,6 +522,7 @@ func (s *Store) Forget(ctx context.Context, id string, opts ForgetOpts) (*Forget
 			VALUES (?, ?, ?, ?, ?)
 		`, fp, fm.Scope, ownerID, summary, nowISO)
 		s.mu.Unlock()
+		s.invalidateDismissedCache()
 	}
 	if opts.HardDelete {
 		s.mu.Lock()
