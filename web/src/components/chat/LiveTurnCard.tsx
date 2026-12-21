@@ -25,8 +25,15 @@ interface LiveTurnCardProps {
 }
 
 const MAX_INLINE_TOOL_CHIPS = 4;
+const MAX_FOOTER_TOOL_CHARS = 48;
 const THOUGHT_COMPACT_CHARS = 220;
 const THOUGHT_COMPACT_LINES = 3;
+
+function compactToolLabel(raw: string, maxLen = MAX_FOOTER_TOOL_CHARS): string {
+  const clean = raw.trim().replace(/\s+/g, ' ');
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trimEnd()}\u2026`;
+}
 
 const ChecklistIcon: React.FC = () => (
   <svg
@@ -142,6 +149,7 @@ function sameToolBurstSteps(a: LiveTurnToolStep[], b: LiveTurnToolStep[]): boole
 
 const LiveToolBurstItem: React.FC<LiveToolBurstItemProps> = React.memo(({ steps, lang }) => {
   const [showAll, setShowAll] = useState(false);
+  const [expandedChip, setExpandedChip] = useState<string | null>(null);
   const chips = useMemo(() => aggregateToolChips(steps), [steps]);
   const summary = useMemo(
     () => formatToolSummary(chips, (k, vars) => translate(lang, k, vars)),
@@ -155,11 +163,21 @@ const LiveToolBurstItem: React.FC<LiveToolBurstItemProps> = React.memo(({ steps,
     <div className="live-tl-tool-burst" title={summary || undefined}>
       <ToolIcon />
       <div className="live-tl-tool-chips">
-        {visibleChips.map((chip) => (
-          <span key={chip} className="live-tl-tool-chip">
-            {chip}
-          </span>
-        ))}
+        {visibleChips.map((chip) => {
+          const isOpen = expandedChip === chip;
+          return (
+            <button
+              key={chip}
+              type="button"
+              className={`live-tl-tool-chip${isOpen ? ' is-expanded' : ''}`}
+              title={chip}
+              aria-expanded={isOpen}
+              onClick={() => setExpandedChip((cur) => (cur === chip ? null : chip))}
+            >
+              {chip}
+            </button>
+          );
+        })}
         {overflow > 0 && (
           <button
             type="button"
@@ -355,8 +373,12 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     () => formatToolSummary(toolChips, (k, vars) => translate(lang, k, vars)),
     [toolChips, lang]
   );
-  const pillLabel = semanticSummary || (liveTurn.lastTool ? t('callingTool', { tool: liveTurn.lastTool }) : t('processing'));
-  const shimmerLabel = liveTurn.lastTool ? t('callingToolEllipsis', { tool: liveTurn.lastTool }) : t('thinking');
+  const compactLastTool = useMemo(
+    () => (liveTurn.lastTool ? compactToolLabel(liveTurn.lastTool) : ''),
+    [liveTurn.lastTool]
+  );
+  const pillLabel = semanticSummary || (compactLastTool ? t('callingTool', { tool: compactLastTool }) : t('processing'));
+  const shimmerLabel = compactLastTool ? t('callingToolEllipsis', { tool: compactLastTool }) : t('thinking');
   const mood = pebbleMoodFor(liveTurn.lastTool, liveTurn.interimKind, waiting);
 
   const drawerHistory = useMemo(() => {
@@ -395,6 +417,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
 
   const lastItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const tailHasActiveProse = Boolean(lastItem && lastItem.kind === 'prose' && lastItem.isActive);
+  const footerLabel = lastItem?.kind === 'thought' ? t('thinking') : shimmerLabel;
 
   return (
     <div className="msg bot live-turn-row">
@@ -512,7 +535,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
             })}
             {!tailHasActiveProse && (
               <div className="interim-foot live-tl-foot">
-                <span className="shimmer-txt">{shimmerLabel}</span>
+                <span className="shimmer-txt">{footerLabel}</span>
               </div>
             )}
           </div>

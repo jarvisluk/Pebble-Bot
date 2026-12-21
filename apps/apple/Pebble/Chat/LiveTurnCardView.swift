@@ -12,7 +12,8 @@ private struct InterimShimmerFooter: View {
         Text(text)
             .font(AppFont.font(.caption))
             .foregroundStyle(p.mute)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
+            .truncationMode(.tail)
             .opacity(active ? (pulse ? 0.42 : 0.96) : 0.82)
             .animation(active ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil, value: pulse)
             .task(id: active) { pulse = active }
@@ -206,6 +207,59 @@ private struct ElapsedTimerLabel: View {
     }
 }
 
+private struct LiveToolChipView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+    var chip: String
+    @State private var showFull = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Text(chip)
+            .font(AppFont.font(.caption, design: .monospaced))
+            .foregroundStyle(p.text2)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(p.s1, in: shape)
+            .contentShape(shape)
+            .help(chip)
+            .onTapGesture { showFull = true }
+            .contextMenu {
+                Button(hub.t("copy"), systemImage: "doc.on.doc") {
+                    copyToClipboard(chip)
+                    hub.showToast(hub.t("copied"))
+                }
+            }
+            .popover(isPresented: $showFull) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ScrollView {
+                        Text(chip)
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.text)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 220)
+                    HStack {
+                        Spacer()
+                        Button(hub.t("copy"), systemImage: "doc.on.doc") {
+                            copyToClipboard(chip)
+                            hub.showToast(hub.t("copied"))
+                            showFull = false
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(14)
+                .frame(minWidth: compact ? nil : 260, idealWidth: compact ? nil : 360, maxWidth: 480)
+                .presentationCompactAdaptation(.popover)
+            }
+    }
+}
+
 struct LiveTurnCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -233,11 +287,6 @@ struct LiveTurnCardView: View {
         if !semantic.isEmpty { return semantic }
         if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }
         return hub.t("processing")
-    }
-
-    private var shimmerLabel: String {
-        if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }
-        return hub.t("thinking")
     }
 
     private func isExpanded(for live: LiveTurn) -> Bool {
@@ -365,7 +414,7 @@ struct LiveTurnCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if isStreaming {
-                    InterimShimmerFooter(text: shimmerLabel)
+                    InterimShimmerFooter(text: hub.t("thinking"))
                 }
             }
             .padding(.leading, 10)
@@ -382,13 +431,7 @@ struct LiveTurnCardView: View {
             let shownChips = overflow > 0 ? Array(chips.prefix(chipCap)) : chips
             FlowLayout(spacing: 6) {
                 ForEach(Array(shownChips.enumerated()), id: \.offset) { _, chip in
-                    Text(chip)
-                        .font(AppFont.font(.caption, design: .monospaced))
-                        .foregroundStyle(p.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(p.s1, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    LiveToolChipView(chip: chip)
                 }
                 if overflow > 0 {
                     Text("+\(overflow)")

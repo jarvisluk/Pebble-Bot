@@ -15,6 +15,7 @@ import ai.pebble.android.ui.theme.LocalReduceMotion
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.pebbleMoodFor
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.animation.animateContentSize
@@ -43,10 +44,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -120,6 +127,14 @@ private fun LivePulseDot(color: Color, reducedMotion: Boolean) {
     }
 }
 
+private const val MAX_FOOTER_TOOL_CHARS = 48
+
+private fun compactToolLabel(raw: String, maxLen: Int = MAX_FOOTER_TOOL_CHARS): String {
+    val clean = raw.trim().replace(Regex("\\s+"), " ")
+    if (clean.length <= maxLen) return clean
+    return clean.take(maxLen - 1).trimEnd() + "\u2026"
+}
+
 @Composable
 private fun InterimShimmerFooter(text: String, color: Color, reducedMotion: Boolean) {
     val alphaState = if (reducedMotion) {
@@ -140,6 +155,8 @@ private fun InterimShimmerFooter(text: String, color: Color, reducedMotion: Bool
         text = text,
         color = color,
         fontSize = PebbleFont.caption,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier.graphicsLayer { alpha = alphaState?.value ?: 0.82f },
     )
 }
@@ -222,8 +239,10 @@ private fun ThoughtTimelineBlock(store: PebbleStore, text: String, expanded: Boo
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToolBurstRow(chips: List<String>, expanded: Boolean, compact: Boolean) {
+private fun ToolBurstRow(store: PebbleStore, chips: List<String>, expanded: Boolean, compact: Boolean) {
     val p = LocalPalette.current
+    val context = LocalContext.current
+    var inspectingChip by remember { mutableStateOf<String?>(null) }
     val chipCap = if (compact) 3 else 4
     val overflow = if (!expanded && chips.size > chipCap) chips.size - chipCap else 0
     val shownChips = if (overflow > 0) chips.take(chipCap) else chips
@@ -238,12 +257,15 @@ private fun ToolBurstRow(chips: List<String>, expanded: Boolean, compact: Boolea
             Surface(
                 color = p.s1,
                 shape = RoundedCornerShape(8.dp),
+                onClick = { inspectingChip = chip },
             ) {
                 Text(
                     text = chip,
                     color = p.text2,
                     fontSize = PebbleFont.caption,
                     fontFamily = MonoFont,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
@@ -264,6 +286,38 @@ private fun ToolBurstRow(chips: List<String>, expanded: Boolean, compact: Boolea
                 )
             }
         }
+    }
+    inspectingChip?.let { fullChip ->
+        AlertDialog(
+            onDismissRequest = { inspectingChip = null },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = fullChip,
+                        color = p.text,
+                        fontSize = PebbleFont.caption,
+                        fontFamily = MonoFont,
+                        modifier = Modifier
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    copyToClipboard(context, fullChip)
+                    store.showToast(store.t("copied"))
+                    inspectingChip = null
+                }) {
+                    Text(store.t("copy"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { inspectingChip = null }) {
+                    Text(store.t("cancel"))
+                }
+            },
+        )
     }
 }
 
@@ -462,17 +516,19 @@ internal fun LiveTurnCard(
     val toolChips = remember(steps, liveTurn.tools) { aggregateToolChips(steps, liveTurn.tools) }
     val semanticSummary = remember(toolChips, store.langRevision) { formatToolSummary(toolChips, store::t) }
     val lastTool = liveTurn.lastTool.orEmpty()
+    val compactLastTool = remember(lastTool) { if (lastTool.isNotEmpty()) compactToolLabel(lastTool) else "" }
     val activeKind = liveTurn.interimKind.orEmpty()
     val pillLabel = when {
         semanticSummary.isNotEmpty() -> semanticSummary
-        lastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to lastTool))
+        compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
         activeKind == "thought" -> store.t("thinking")
         else -> store.t("processing")
     }
-    val shimmerLabel = if (lastTool.isNotEmpty()) {
-        store.t("callingTool", mapOf("tool" to lastTool))
-    } else {
-        store.t("thinking")
+    val lastTimelineItem = visibleTimeline.lastOrNull()
+    val shimmerLabel = when {
+        (lastTimelineItem as? LiveTimelineItem.Segment)?.kind == "thought" -> store.t("thinking")
+        compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
+        else -> store.t("thinking")
     }
     val mood = pebbleMoodFor(lastTool, activeKind, waiting)
     val plan = liveTurn.plan?.takeIf { it.total > 0 }
@@ -563,7 +619,7 @@ internal fun LiveTurnCard(
                             }
                         }
                         is LiveTimelineItem.ToolBurst -> {
-                            ToolBurstRow(chips = item.chips, expanded = expanded, compact = compact)
+                            ToolBurstRow(store = store, chips = item.chips, expanded = expanded, compact = compact)
                         }
                     }
                 }
