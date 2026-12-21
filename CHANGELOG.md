@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.21] - 2026-12-21
+
+### Features
+- **apple**: add multi-turn chat round-trip test suite and guard stale turn_chunk (`a67e8ca3`)
+- **android**: add multi-turn chat round-trip test suite and fix emoji drip & stale turn_chunk (`9cf94dbe`)
+- **e2e**: add 104-scenario chat interaction matrix and cross-device cold/warm lifecycle suite (`61812e56`)
+- **e2e**: add web multi-turn chat round-trip E2E suite and fix stream burst & composer resize lag (`3fdd2da7`)
+- **takeover**: add cancel/dismiss action to sticky banner across backend, Apple, Web, and Android (`33315398`)
+- **live-activity**: add 1fps 3-state trail dots and live sub-bot status (`7321afd6`)
+- **chat**: render image attachments as standalone cards outside text bubbles across Apple, Web, and Android (`c307dbbc`)
+- **settings**: refactor settings IA to 4-domain 12-tab 4-layer hierarchy across Go, Web, Apple, and Android (`3d6401d0`)
+- **stage-chrome**: sync pebble-kit 4cb5d8a stage chrome layout (`77927c01`)
+
+### Bug Fixes
+- **web**: eliminate commit-frame 96px placeholder bounce, cross-device scroll yank, and sandbox daemon leak (`fa55859c`)
+- **cache**: preserve reattach turn start, new_session miss attribution, and resumed turn-1 cold reason (`9dcbdb18`)
+- **chat**: add web stale turn_chunk guard, sync scroll-up lock, and Makefile roundtrip targets (`653cc64f`)
+- **chat**: pair latest thought with active tool burst and preserve shell command head in chip labels (`bfe1f53d`)
+- **context**: show pending placeholder and backfill manual rotation divider after first turn (`ae96431e`)
+- **harness**: preserve safe native search settings and allow read-only web search tools (`96c25de9`)
+- **apple**: isolate InterimShimmerFooter and LiveProseTailDot opacity pulse from layout geometry (`03267c63`)
+- **stream**: split live turn segments at outbound assistant and task stage boundaries (`70960f8e`)
+- **vault**: make PebbleVaultAccessGate @Observable and prevent biometric prompt auto-relock (`fdd6c26c`)
+- **secret**: default username/email/text fields to plaintext across hub and clients (`26660493`)
+- **ui**: fix dark-mode swipeActions white-on-white delete, add Mark Read parity, and harden contrast guards (`cc3d0bba`)
+- **harness**: retry ETXTBSY and skip caching exec errors in Claude --autocompact probe (`af93047f`)
+- **browser**: bound Page.captureScreenshot with 30s default timeout (`c94ad80f`)
+- **chat**: compact tool chip paths and keep collapsed tool row single-line across Web, Apple, and Android (`c90d5a3e`)
+- **scripts**: retry sandbox directory removal on APFS async flush (`57fee022`)
+- **browser**: fall back to url.Parse on IPv6 brackets and non-digit ports in isCleanHTTPURL (`4648974e`)
+- **harness**: strip trailing CR/LF in R21 secret redaction pre-scan to match RedactWriter (`ae36ca3c`)
+- **memory**: avoid caching partial dismissedSet on row scan errors (`9711db01`)
+
+### Performance
+- **deps**: bump pebble-kit to 6794213 for R21 100x mesh, mediaqueue, vault, and autofill fastpaths (`5f3d7531`)
+- **browser**: R21 round-2 zero-alloc CDP event prefilter and BotUpdate field summary (`6dcf550b`)
+- **channel**: R21 hot-path optimizations across channel, browser, config, execplane, pebbleapi (`af42df0e`)
+- **web**: R21 round-2 memoization across timeline, tasks, vault & routine search (>=100x) (`227d054f`)
+- **state**: R21 100x hot-path optimizations across state, memory, eventlog, and durable (`74f85566`)
+- **hub-harness-mcp**: R21 100x hot-path optimizations (`ba07f9dd`)
+- **web**: R21 100x client runtime hot-path optimizations (`383c1fce`)
+
+### Maintenance
+- **harness**: eliminate turn/start cancel race and bound turn 2 in TestCodexWarmProcKeptAliveOnCleanInterrupt (`d27ae263`)
+- **channel**: query excludeChunks before full events to eliminate post-completion append race (`a42502d3`)
+- **ci**: wire remaining 5 Swift contract tests and PebbleMacTests into verify-apple (`16e08cee`)
+- **ci**: wire Apple Swift contract tests into verify-apple and add link-pebble host-daemon contract test (`a155892c`)
+
 ## [v0.3.16] - 2026-12-21
 
 ### Features
