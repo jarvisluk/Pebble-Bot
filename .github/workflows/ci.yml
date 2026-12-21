@@ -157,7 +157,7 @@ jobs:
   verify-apple:
     needs: changes
     if: needs.changes.outputs.apple == 'true'
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 20
     defaults:
       run:
@@ -255,7 +255,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: web-dist
-          path: bot-hub/web/dist
+          path: bot-hub/internal/web/dist
           retention-days: 1
           if-no-files-found: error
 
@@ -633,7 +633,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: web-dist
-          path: bot-hub/web/dist
+          path: bot-hub/internal/web/dist
 
       - name: Build Web UI
         if: needs.verify-web.result != 'success'

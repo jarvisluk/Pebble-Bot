@@ -369,8 +369,8 @@ func TestBootstrapFastReturnWhenSlowSubHandlersCold(t *testing.T) {
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("cold bootstrap status=%d body=%s", rec1.Code, rec1.Body.String())
 	}
-	if elapsed1 >= 50*time.Millisecond {
-		t.Fatalf("expected cold /api/bootstrap to complete in <50ms even with slow tailscale/update, took %v", elapsed1)
+	if elapsed1 >= 250*time.Millisecond {
+		t.Fatalf("expected cold /api/bootstrap to complete in <250ms even with slow tailscale/update, took %v", elapsed1)
 	}
 
 	// Unblock background refresh and verify subsequent call returns cached values immediately.

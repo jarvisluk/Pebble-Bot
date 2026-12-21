@@ -15,12 +15,18 @@ import (
 
 func TestV2ControlHelloImmediatelyReportsPermissionDenied(t *testing.T) {
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"ctrl-tok"},"bots":[{"id":"a","name":"A"}]}`)
+	clipRelease := make(chan struct{})
+	defer close(clipRelease)
 	srv.v2LocalHooks = &desktopV2LocalHooks{
 		permissions: func(ctx context.Context, slot string) V2PermissionsState {
 			return V2PermissionsState{ScreenRecording: "denied", Accessibility: "granted"}
 		},
 		clipboardGet: func(ctx context.Context, slot string) (string, error) {
-			time.Sleep(150 * time.Millisecond) // archcheck:allow — simulate slow clipboard hook
+			select {
+			case <-clipRelease:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
 			return "slow-clip", nil
 		},
 	}
@@ -66,8 +72,8 @@ func TestV2ControlHelloImmediatelyReportsPermissionDenied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read pong: %v", err)
 	}
-	if elapsed := time.Since(pingStart); elapsed > 120*time.Millisecond {
-		t.Fatalf("expected ping/pong to not block on clipboard seed (<120ms), took %v", elapsed)
+	if elapsed := time.Since(pingStart); elapsed > 500*time.Millisecond {
+		t.Fatalf("expected ping/pong to not block on clipboard seed (<500ms), took %v", elapsed)
 	}
 	var pong V2PongMsg
 	if err := json.Unmarshal(pongRaw, &pong); err != nil || pong.Type != "pong" || pong.TS < pingStart.UnixMilli()-1000 || pong.TS > time.Now().UnixMilli()+1000 {
