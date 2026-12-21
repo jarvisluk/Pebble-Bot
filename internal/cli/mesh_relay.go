@@ -148,8 +148,11 @@ func runMeshRelay(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return err
 	case <-ctx.Done():
 	}
+	if wssSrv != nil {
+		_ = wssSrv.Close()
+	}
 	if httpSrv != nil {
-		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
 		if err := httpSrv.Shutdown(sctx); err != nil {
 			_ = httpSrv.Close()
 		}
