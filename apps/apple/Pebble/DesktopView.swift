@@ -37,7 +37,7 @@ struct DesktopView: View {
         if standalone { return !standaloneGridMode }
         return activeTab.kind == .desktop && fsState.mode != .none
     }
-    private func closeView() { guard !isClosing else { return }; isClosing = true; hubDismissKeyboard(); if let onClose { onClose() } else { dismiss() }; if windowFsCtrl.currentWindowFullscreen { windowFsCtrl.setSystemFullscreen(false) }; hub.desktopStream.stopNowDeferred() }
+    private func closeView() { guard !isClosing else { return }; isClosing = true; hubDismissKeyboard(); if let onClose { onClose() } else { dismiss(); if windowFsCtrl.currentWindowFullscreen { windowFsCtrl.setSystemFullscreen(false) } }; hub.desktopStream.stopNowDeferred() }
     private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, verticalIsCompact: isPhoneLandscape, size: stageSafeSize) }
     private var remoteWindowVideoSize: (width: Int, height: Int) {
         if let meta = streamCtrl.meta {

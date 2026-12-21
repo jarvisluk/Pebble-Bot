@@ -74,7 +74,9 @@ private struct MacStandaloneDesktopWindowView: View {
             initialTarget: targetKey,
             standalone: true,
             onClose: {
-                dismissWindow(id: "remote-desktop", value: targetKey)
+                DesktopWindowSizing.dismissRemoteDesktopWindowSafely(hostKey: targetKey) {
+                    dismissWindow(id: "remote-desktop", value: targetKey)
+                }
             }
         )
         .frame(minWidth: 320, minHeight: 240)

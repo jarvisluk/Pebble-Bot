@@ -100,7 +100,7 @@ e = text.find(end_marker, s if s != -1 else 0)
 if s == -1 or e == -1:
     sys.exit(f"[apple-tests] ERROR: failed to extract DesktopWindowSizing from {src_path}")
 with open(dst_path, "w", encoding="utf-8") as f:
-    f.write("import CoreGraphics\nimport Foundation\n\n" + text[s:e])
+    f.write("#if os(macOS)\nimport AppKit\n#endif\nimport CoreGraphics\nimport Foundation\n\n" + text[s:e])
 PYEOF
 
 # Each entry: NAME|src1 src2 ...

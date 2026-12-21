@@ -543,3 +543,38 @@ func TestMacOSBuildNeverAutoBundlesCachedLegacyBotHostAndHoverOmitsButtonsSet(t 
 		t.Fatalf("H264StreamView.swift must omit buttonsSet on zero-button hover moves")
 	}
 }
+
+func TestAppleNoZeroContentAspectRatioGuard(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	appleDir := filepath.Join(root, "apps", "apple", "Pebble")
+	reZeroAspect := regexp.MustCompile(`\.(?:contentAspectRatio|aspectRatio)\s*=\s*(?:\.zero|NSZeroSize|CGSize\.zero|NSSize\.zero)`)
+	var violations []string
+	err := filepath.WalkDir(appleDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".swift" {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		for i, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "//") {
+				continue
+			}
+			if reZeroAspect.MatchString(line) {
+				violations = append(violations, fmt.Sprintf("%s:%d: use DesktopWindowSizing.clearContentAspectRatio(on:) (contentResizeIncrements = 1x1) instead of assigning .zero to contentAspectRatio (triggers NSWindow.m:1086 fullscreen exit freeze)", rel, i+1))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk appleDir: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple NSWindow contentAspectRatio=.zero violations:\n%s", strings.Join(violations, "\n"))
+	}
+}

@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import CoreGraphics
 import Foundation
 
@@ -157,6 +160,39 @@ enum DesktopWindowSizingTests {
         // 11. Safe-area inset respected in windowed mode, ignored only in fullscreen
         expectEqual(DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: false), false, "windowed mode respects titlebar safe area")
         expectEqual(DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: true), true, "fullscreen mode fills edge-to-edge")
+
+        #if os(macOS)
+        // 12. AppKit aspect-ratio unlock must restore resizeIncrements to (1, 1) so exiting fullscreen never hits NSWindow.m:1086
+        MainActor.assumeIsolated {
+            let win = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 800, height: 600),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            DesktopWindowSizing.applyContentAspectRatio(videoWidth: 1920, videoHeight: 1080, unlocked: false, to: win)
+            expectEqual(win.contentAspectRatio, NSSize(width: 1920, height: 1080), "1:1 lock sets positive contentAspectRatio")
+
+            DesktopWindowSizing.clearContentAspectRatio(on: win)
+            expectEqual(win.contentAspectRatio, .zero, "clearContentAspectRatio resets contentAspectRatio to zero")
+            expectEqual(win.resizeIncrements, NSSize(width: 1, height: 1), "clearContentAspectRatio restores resizeIncrements to (1,1)")
+            expectEqual(win.contentResizeIncrements, NSSize(width: 1, height: 1), "clearContentAspectRatio restores contentResizeIncrements to (1,1)")
+
+            DesktopWindowSizing.applyContentAspectRatio(videoWidth: 1920, videoHeight: 1080, unlocked: true, to: win)
+            expectEqual(win.resizeIncrements, NSSize(width: 1, height: 1), "unlocked applyContentAspectRatio keeps resizeIncrements at (1,1)")
+
+            DesktopWindowSizing.applyContentAspectRatio(videoWidth: 0, videoHeight: 0, unlocked: false, to: win)
+            expectEqual(win.resizeIncrements, NSSize(width: 1, height: 1), "zero video dimensions keep resizeIncrements at (1,1)")
+
+            var dismissedImmediately = false
+            DesktopWindowSizing.registerRemoteDesktopWindow(win, forHost: "test-host")
+            DesktopWindowSizing.dismissRemoteDesktopWindowSafely(hostKey: "test-host") {
+                dismissedImmediately = true
+            }
+            expectTrue(dismissedImmediately, "non-fullscreen remote desktop window dismisses immediately")
+            DesktopWindowSizing.unregisterRemoteDesktopWindow(win)
+        }
+        #endif
 
         if failed > 0 {
             fputs("DesktopWindowSizingTests: \(passed) passed, \(failed) failed\n", stderr)
