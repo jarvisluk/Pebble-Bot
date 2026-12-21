@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -50,13 +51,54 @@ func setupPeerMirrorStressEnv(tb testing.TB, projectCount int) (hubA, hubB *hub.
 	httpA := NewHTTPServer(hubA, config.HTTPConfig{Host: "127.0.0.1", Port: 0, APIToken: "peer-tok"})
 	srvA = httptest.NewServer(httpA.srv.Handler)
 	tb.Cleanup(srvA.Close)
-	repos = make([]string, 0, projectCount)
+	repos = make([]string, projectCount)
+	repoBase := tb.TempDir()
+	var wg sync.WaitGroup
+	initErrs := make([]error, projectCount)
 	for i := 0; i < projectCount; i++ {
 		pid := fmt.Sprintf("proj-%02d", i)
-		repoDir := filepath.Join(tb.TempDir(), pid)
-		tbMust(tb, os.MkdirAll(repoDir, 0o755))
-		initTempGitRepo(tb, repoDir, pid)
-		repos = append(repos, repoDir)
+		repoDir := filepath.Join(repoBase, pid)
+		repos[i] = repoDir
+		wg.Add(1)
+		go func(idx int, id, dir string) {
+			defer wg.Done()
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				initErrs[idx] = err
+				return
+			}
+			for _, args := range [][]string{
+				{"init", "-b", "main"},
+				{"config", "user.name", "Stress"},
+				{"config", "user.email", "stress@example.com"},
+			} {
+				full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", dir}, args...)
+				if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
+					initErrs[idx] = fmt.Errorf("git %v: %v\n%s", args, err, out)
+					return
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(id+"\n"), 0o644); err != nil {
+				initErrs[idx] = err
+				return
+			}
+			for _, args := range [][]string{{"add", "."}, {"commit", "-m", "chore: init " + id}} {
+				full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", dir}, args...)
+				if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
+					initErrs[idx] = fmt.Errorf("git %v: %v\n%s", args, err, out)
+					return
+				}
+			}
+		}(i, pid, repoDir)
+	}
+	wg.Wait()
+	for i, err := range initErrs {
+		if err != nil {
+			tb.Fatalf("initTempGitRepo(proj-%02d): %v", i, err)
+		}
+	}
+	for i := 0; i < projectCount; i++ {
+		pid := fmt.Sprintf("proj-%02d", i)
+		repoDir := repos[i]
 		if _, err := hubA.AddProject(ctx, hub.ProjectCreateRequest{ID: pid, Name: pid, InitialMount: &hub.ProjectInitialMount{Path: repoDir}}); err != nil {
 			tb.Fatalf("hubA.AddProject(%s): %v", pid, err)
 		}
