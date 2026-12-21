@@ -12,7 +12,15 @@ struct SettingsMemoryTab: View {
     private var indexDirty: Bool { indexTouched && MemoryKindConstants.rtrim(indexDraft) != MemoryKindConstants.rtrim(indexDoc?.content ?? "") }; private var anyDirty: Bool { userMdDirty || indexDirty || cfgTouched }; var effectiveMagpie: MemoryMagpieStatus? { memStatus?.magpie }; var effectiveSemantic: MemorySemanticStatus? { memStatus?.semantic ?? mem?.semantic }; var effectiveLocalEmbed: LocalEmbedStatus? { hub.localEmbedStatus ?? memStatus?.localEmbed ?? effectiveSemantic?.local }; private var candidateCount: Int { mem?.counts?.candidate ?? memStatus?.counts?.candidate ?? 0 }
     var body: some View {
         Group {
-            if router.memorySubTab == .content { sharedUserSection; globalIndexSection; memoryItemsSection } else { settingsMaintenanceSection }
+            switch router.memorySubTab {
+            case .items:
+                memoryItemsSection
+            case .profile:
+                sharedUserSection
+                globalIndexSection
+            case .engine:
+                settingsMaintenanceSection
+            }
         }
             .task(id: hub.isConnected) {
                 guard hub.isConnected else { return }; _ = try? await hub.loadSettings()

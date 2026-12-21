@@ -1,4 +1,4 @@
-export type LangPref = 'system' | 'zh-CN' | 'en'; export type ResolvedLang = 'zh-CN' | 'en'; export type ThemePref = 'system' | 'light' | 'dark'; export type SettingsTab = 'general' | 'models' | 'quota' | 'context' | 'memory' | 'routines' | 'desktop' | 'remote' | 'projects' | 'vault'; export type PermissionMode = 'auto' | 'ask' | 'plan';
+export type LangPref = 'system' | 'zh-CN' | 'en'; export type ResolvedLang = 'zh-CN' | 'en'; export type ThemePref = 'system' | 'light' | 'dark'; export type SettingsTab = 'general' | 'system' | 'models' | 'quota' | 'context' | 'memory' | 'bots' | 'projects' | 'routines' | 'vault' | 'remote' | 'desktop'; export type PermissionMode = 'auto' | 'ask' | 'plan';
 export interface QuotaHistoryPoint { ts: string; remainingPercent: number; }
 export interface QuotaBucket { id: string; label: string; window?: string; windowMinutes?: number; usedPercent?: number; remainingPercent?: number; resetAt?: string; disabled?: boolean; note?: string; history?: QuotaHistoryPoint[]; }
 export interface QuotaGroup { id?: string; name: string; description?: string; buckets: QuotaBucket[]; }

@@ -160,7 +160,7 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
             else -> null
         }
         internal fun parseSettingsTab(raw: String?): SettingsTab? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
-            "general" -> SettingsTab.GENERAL; "models" -> SettingsTab.MODELS; "quota" -> SettingsTab.QUOTA; "context" -> SettingsTab.CONTEXT; "memory" -> SettingsTab.MEMORY; "routines" -> SettingsTab.ROUTINES; "desktop" -> SettingsTab.DESKTOP; "projects" -> SettingsTab.PROJECTS; "vault" -> SettingsTab.VAULT
+            "general" -> SettingsTab.GENERAL; "system" -> SettingsTab.SYSTEM; "models" -> SettingsTab.MODELS; "quota" -> SettingsTab.QUOTA; "context" -> SettingsTab.CONTEXT; "memory" -> SettingsTab.MEMORY; "bots" -> SettingsTab.BOTS; "routines" -> SettingsTab.ROUTINES; "desktop" -> SettingsTab.DESKTOP; "projects" -> SettingsTab.PROJECTS; "vault" -> SettingsTab.VAULT
             "remote" -> SettingsTab.REMOTE
             else -> null
         }

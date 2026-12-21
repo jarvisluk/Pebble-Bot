@@ -124,6 +124,31 @@ export function renderSettingsMain(ctx) {
           .join('')}
       </div>
     `;
+  } else if (state.settingsTab === 'system') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '主机更新与诊断' : 'Host Update & Diagnostics'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">Pebble v0.3.14</div><div class="pb-set-d">${isZh ? '自动检查更新 · 同步更新其他设备' : 'Auto-check · Update peer devices automatically'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '已是最新版本' : 'Up to date'}</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '诊断日志' : 'Diagnostic Logs'}</div><div class="pb-set-d">${isZh ? '汇总各设备与客户端的连接和远程桌面诊断日志' : 'Connection and remote desktop logs across devices'}</div></div>
+          <span class="pb-lilac-pill">JSONL</span>
+        </div>
+      </div>
+    `;
+  } else if (state.settingsTab === 'bots') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '机器人列表与回收站' : 'Active Bots & Trash'}</div>
+      <div class="pb-set-card">
+        ${state.bots.map((b) => `
+          <div class="pb-set-row">
+            <div><div class="pb-set-k">${pick(b.name)}</div><div class="pb-set-d">${pick(b.tag)} · ${b.model || 'Default'}</div></div>
+            <span class="pb-sem-ok">${isZh ? '正常' : 'Active'}</span>
+          </div>`).join('')}
+      </div>
+    `;
   } else if (state.settingsTab === 'desktop') {
     body = `
       <div class="pb-set-group-lbl">${isZh ? '低干扰远程桌面策略' : 'Non-Intrusive Remote Desktop'}</div>
@@ -157,7 +182,7 @@ export function renderSettingsMain(ctx) {
       <div class="pb-set-foot">${isZh ? '纯 Go 用户态 QUIC + Ed25519 后量子 mTLS，无需安装外部 Tailscale / VPN。' : 'Pure-Go userland QUIC + Ed25519 post-quantum mTLS. No external VPN required.'}</div>
     `;
   }
-  const titles = { general: isZh ? '通用' : 'General', models: isZh ? '模型与引擎' : 'Models & Harnesses', quota: isZh ? '配额' : 'Quota', context: isZh ? '上下文' : 'Context', memory: isZh ? '长期记忆' : 'Memory', projects: isZh ? '已注册项目' : 'Projects', vault: isZh ? '密码库' : 'Vault', routines: isZh ? '定时例程' : 'Routines', desktop: isZh ? '远程桌面' : 'Remote Desktop', remote: isZh ? '连接与设备' : 'Mesh & Devices' };
+  const titles = { general: isZh ? '通用' : 'General', system: isZh ? '系统' : 'System', models: isZh ? '模型' : 'Models', quota: isZh ? '额度' : 'Quota', context: isZh ? '上下文' : 'Context', memory: isZh ? '记忆' : 'Memory', bots: isZh ? '机器人' : 'Bots', projects: isZh ? '项目' : 'Projects', routines: isZh ? '定时任务' : 'Routines', vault: isZh ? '密钥库' : 'Vault', remote: isZh ? '设备与网络' : 'Devices & Network', desktop: isZh ? '桌面操控' : 'Desktop Control' };
   return `
     <div class="pb-set-main">
       <div class="pb-set-hd">

@@ -10,9 +10,14 @@ import {
   sampleQuotaAnalytics,
   type QuotaAnalytics,
 } from '../../lib/quotaAnalytics';
+import { ContextStatsCard } from './ContextStatsCard';
+
+export type QuotaSubTab = 'buckets' | 'stats';
 
 interface QuotaTabProps {
   active: boolean;
+  subTab?: QuotaSubTab;
+  onSubTabChange?: (sub: QuotaSubTab) => void;
   selfHostId?: string;
   selfDeviceName?: string;
   nodes: NodeInfo[];
@@ -295,8 +300,14 @@ const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, lang, t }
   );
 };
 
-export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDeviceName, nodes, clusterRefreshSeq = 0, lang, onToast, onOpenModels }) => {
+export const QuotaTab: React.FC<QuotaTabProps> = ({ active, subTab: controlledSubTab, onSubTabChange, selfHostId, selfDeviceName, nodes, clusterRefreshSeq = 0, lang, onToast, onOpenModels }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
+  const [localSubTab, setLocalSubTab] = useState<QuotaSubTab>('buckets');
+  const subTab = controlledSubTab ?? localSubTab;
+  const setSubTab = (next: QuotaSubTab) => {
+    setLocalSubTab(next);
+    onSubTabChange?.(next);
+  };
   const [byNode, setByNode] = useState<Record<string, HarnessQuotasResponse>>(() => ({ ...readQuotaCache() }));
   const [clusterStatus, setClusterStatus] = useState<ClusterStatus | null>(null);
   const [nodeErrors, setNodeErrors] = useState<Record<string, string>>({});
@@ -525,6 +536,33 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
 
   return (
     <div className="quota-page">
+      <div className="set-sub-bar" role="tablist" aria-label={t('tabQuota')}>
+        <button
+          type="button"
+          id="sQuotaSubBuckets"
+          role="tab"
+          aria-selected={subTab === 'buckets'}
+          className={`set-sub-btn${subTab === 'buckets' ? ' on' : ''}`}
+          onClick={() => setSubTab('buckets')}
+        >
+          {t('quotaSubBuckets')}
+        </button>
+        <button
+          type="button"
+          id="sQuotaSubStats"
+          role="tab"
+          aria-selected={subTab === 'stats'}
+          className={`set-sub-btn${subTab === 'stats' ? ' on' : ''}`}
+          onClick={() => setSubTab('stats')}
+        >
+          {t('quotaSubStats')}
+        </button>
+      </div>
+
+      {subTab === 'stats' ? (
+        <ContextStatsCard active={active && subTab === 'stats'} lang={lang} />
+      ) : (
+        <>
       <div className="set-group">
         <div className="quota-toolbar">
           <div className="quota-toolbar-left">
@@ -806,6 +844,8 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDevi
           </div>
         );
       })}
+        </>
+      )}
     </div>
   );
 };

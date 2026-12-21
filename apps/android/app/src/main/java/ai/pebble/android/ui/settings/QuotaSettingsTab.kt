@@ -24,10 +24,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -317,12 +321,31 @@ private fun sampleQuotaAnalytics(a: QuotaBucketAnalytics, rawFrac: Float): Quota
     return QuotaChartSample(f, value.coerceIn(0.0, 100.0), uniformPct, true, instant)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuotaSettingsTab(
     store: PebbleStore,
     router: PebbleRouter,
     onError: (String) -> Unit,
 ) {
+    val subTabs = listOf(
+        QuotaSubTab.BUCKETS to store.t("quotaSubBuckets"),
+        QuotaSubTab.STATS to store.t("quotaSubStats"),
+    )
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        subTabs.forEachIndexed { idx, (sub, label) ->
+            SegmentedButton(
+                selected = router.quotaSubTab == sub,
+                onClick = { router.quotaSubTab = sub },
+                shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
+                label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            )
+        }
+    }
+    if (router.quotaSubTab == QuotaSubTab.STATS) {
+        ContextStatsCard(store = store, onError = onError)
+        return
+    }
     val p = LocalPalette.current
     val reducedMotion = rememberPebbleReducedMotion()
     val scope = rememberCoroutineScope()
@@ -535,7 +558,12 @@ fun QuotaSettingsTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(store.t("quotaEmpty"), color = p.mute, fontSize = PebbleFont.body)
-                OutlinedButton(onClick = { router.settingsTab = SettingsTab.MODELS }) {
+                OutlinedButton(
+                    onClick = {
+                        router.modelsSubTab = ModelsSubTab.ENGINES
+                        router.requestSelectSettingsTab(SettingsTab.MODELS)
+                    },
+                ) {
                     Text(store.t("quotaOpenModels"), fontSize = PebbleFont.caption)
                 }
             }

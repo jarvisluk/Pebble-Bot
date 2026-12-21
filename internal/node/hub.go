@@ -1066,7 +1066,7 @@ func (r *Registry) resolveConnectedNodeLocked(nodeID, reqPerm string) (string, *
 		switch len(connected) {
 		case 0:
 			r.mu.Unlock()
-			return "", nil, errors.New("no connected remote Mesh devices (join the same Mesh in Pebble Settings -> Connections & Devices on the other computer)")
+			return "", nil, errors.New("no connected remote Mesh devices (join the same Mesh in Pebble Settings -> Devices & Network on the other computer)")
 		case 1:
 			targetID = connected[0]
 		default:

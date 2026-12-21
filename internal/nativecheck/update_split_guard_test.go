@@ -50,7 +50,7 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 		}
 	}
 	for _, rel := range []string{
-		"apps/apple/Pebble/Settings/SettingsGeneralTab.swift",
+		"apps/apple/Pebble/Settings/SettingsSystemTab.swift",
 		"apps/apple/Pebble/BotListView.swift",
 	} {
 		b, err := os.ReadFile(filepath.Join(root, rel))
@@ -65,9 +65,9 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 		}
 	}
 
-	// 3. Android must expose clientUpdateDownloadBtn in GeneralSettingsTab, BotListScreen, and NetworkSettingsTab.
+	// 3. Android must expose clientUpdateDownloadBtn in SystemSettingsTab, BotListScreen, and NetworkSettingsTab.
 	for _, rel := range []string{
-		"apps/android/app/src/main/java/ai/pebble/android/ui/settings/GeneralSettingsTab.kt",
+		"apps/android/app/src/main/java/ai/pebble/android/ui/settings/SystemSettingsTab.kt",
 		"apps/android/app/src/main/java/ai/pebble/android/ui/bots/BotListScreen.kt",
 		"apps/android/app/src/main/java/ai/pebble/android/ui/settings/NetworkSettingsTab.kt",
 	} {
@@ -80,13 +80,13 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 		}
 	}
 
-	// 4. Web GeneralTab must expose clientUpdateDownloadBtn alongside appVersionLbl.
-	webPath := filepath.Join(root, "web/src/components/settings/GeneralTab.tsx")
+	// 4. Web SystemTab must expose clientUpdateDownloadBtn alongside appVersionLbl.
+	webPath := filepath.Join(root, "web/src/components/settings/SystemTab.tsx")
 	webSrc, err := os.ReadFile(webPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", webPath, err)
 	}
 	if !strings.Contains(string(webSrc), "clientUpdateDownloadBtn") {
-		t.Errorf("web/src/components/settings/GeneralTab.tsx: missing clientUpdateDownloadBtn")
+		t.Errorf("web/src/components/settings/SystemTab.tsx: missing clientUpdateDownloadBtn")
 	}
 }

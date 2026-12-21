@@ -100,7 +100,7 @@
 - **原生端 Deep Link（macOS / iOS / iPadOS / Android）**：
   - `pebble://connect?link=<url>[&token=<tok>][&ephemeral=1]`（回归 runner 默认附带 `ephemeral=1`，仅在内存中切换连接，**不覆盖**本地持久化的真实 Hub 配对与凭证）
   - `pebble://bot/<botId>[?panel=chat|detail|info|files|stage&kind=task|ripple|file|files|desktop|new&taskId=<id>&rippleId=<id>&path=<relpath>&scroll=top|bottom&theme=...&lang=...]`（`panel=stage` 支持直达指定子标签，且 `taskId` / `rippleId` / `path` 存在时自动推断对应 `kind`）
-  - `pebble://settings[/<tab>][?theme=...&lang=...]`（`tab`：`general|models|context|memory|desktop|remote`）
+  - `pebble://settings[/<tab>][?sub=<subtab>&theme=...&lang=...]`（`tab`：`general|system|models|quota|context|memory|bots|projects|routines|vault|remote|desktop`）
   - `pebble://close-settings`、`pebble://create-bot`、`pebble://desktop[?target=local&bot=<botId>]`、`pebble://appearance?theme=...&lang=...`
 - **Web 端 Hash 路由**：
   - `#/<route>[?theme=dark|light&lang=zh-CN|en]`，支持与原生端一致的 Stage 子标签与滚动参数（如 `#/bot/assistant?panel=stage&kind=task&taskId=tsk_regress_parser`、`#/bot/assistant?panel=stage&kind=ripple&rippleId=rpl_regress_1`、`#/bot/assistant?panel=stage&kind=file&path=README.md&scroll=top`、`#/settings/context?theme=light`、`#/create-bot`、`#/chat`）。

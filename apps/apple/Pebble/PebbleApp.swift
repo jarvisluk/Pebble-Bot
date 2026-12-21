@@ -218,21 +218,34 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
     case app
     case agent
     case workspace
+    case devices
     var id: String { rawValue }
     var titleKey: String {
         switch self {
         case .app: return "settingsGroupApp"
         case .agent: return "settingsGroupAgent"
         case .workspace: return "settingsGroupWorkspace"
+        case .devices: return "settingsGroupDevices"
         }
     }
     var tabs: [SettingsTab] {
         switch self {
-        case .app: return [.general]
+        case .app: return [.general, .system]
         case .agent: return [.models, .quota, .context, .memory]
-        case .workspace: return [.projects, .vault, .routines, .desktop, .remote]
+        case .workspace: return [.bots, .projects, .routines, .vault]
+        case .devices: return [.remote, .desktop]
         }
     }
+}
+enum ModelsSubTab: String, CaseIterable, Identifiable, Hashable {
+    case routing
+    case engines
+    var id: String { rawValue }
+}
+enum QuotaSubTab: String, CaseIterable, Identifiable, Hashable {
+    case buckets
+    case stats
+    var id: String { rawValue }
 }
 enum ContextSubTab: String, CaseIterable, Identifiable, Hashable {
     case policy
@@ -240,8 +253,14 @@ enum ContextSubTab: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
 }
 enum MemorySubTab: String, CaseIterable, Identifiable, Hashable {
-    case content
+    case items
+    case profile
     case engine
+    var id: String { rawValue }
+}
+enum BotsSubTab: String, CaseIterable, Identifiable, Hashable {
+    case active
+    case trash
     var id: String { rawValue }
 }
 enum VaultSubTab: String, CaseIterable, Identifiable, Hashable {
@@ -249,51 +268,63 @@ enum VaultSubTab: String, CaseIterable, Identifiable, Hashable {
     case bridge
     var id: String { rawValue }
 }
+enum RemoteSubTab: String, CaseIterable, Identifiable, Hashable {
+    case mesh
+    case tunnels
+    var id: String { rawValue }
+}
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
+    case system
     case models
     case quota
     case context
     case memory
-    case routines
-    case desktop
-    case remote
+    case bots
     case projects
+    case routines
     case vault
+    case remote
+    case desktop
     var id: String { rawValue }
     var group: SettingsGroup {
         switch self {
-        case .general: return .app
+        case .general, .system: return .app
         case .models, .quota, .context, .memory: return .agent
-        case .projects, .vault, .routines, .desktop, .remote: return .workspace
+        case .bots, .projects, .routines, .vault: return .workspace
+        case .remote, .desktop: return .devices
         }
     }
     var titleKey: String {
         switch self {
         case .general: return "tabGeneral"
+        case .system: return "tabSystem"
         case .models: return "tabModels"
         case .quota: return "tabQuota"
         case .context: return "tabContext"
         case .memory: return "tabMemory"
-        case .routines: return "tabRoutines"
-        case .desktop: return "tabDesktop"
-        case .remote: return "tabRemote"
+        case .bots: return "tabBots"
         case .projects: return "tabProjects"
+        case .routines: return "tabRoutines"
         case .vault: return "tabVault"
+        case .remote: return "tabRemote"
+        case .desktop: return "tabDesktop"
         }
     }
     var icon: String {
         switch self {
-        case .general: return "gearshape"
+        case .general: return "slider.horizontal.3"
+        case .system: return "checkmark.shield"
         case .models: return "cpu"
         case .quota: return "gauge.with.dots.needle.67percent"
         case .context: return "square.stack.3d.up"
-        case .memory: return "brain"
-        case .routines: return "clock.arrow.2.circlepath"
-        case .desktop: return "display"
-        case .remote: return "network"
+        case .memory: return "book.closed"
+        case .bots: return "bubble.left.and.bubble.right"
         case .projects: return "arrow.triangle.branch"
+        case .routines: return "clock.arrow.2.circlepath"
         case .vault: return "key.horizontal"
+        case .remote: return "network"
+        case .desktop: return "display"
         }
     }
 }
@@ -326,7 +357,7 @@ final class Router {
     var pendingBotInfoAction: BotInfoPendingAction? = nil
     var detailOpen = false
     var desktop: DesktopPresentation?
-    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .content; var vaultSubTab: VaultSubTab = .credentials; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
+    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var modelsHarnessScope: String = "all"; var quotaSubTab: QuotaSubTab = .buckets; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .items; var botsSubTab: BotsSubTab = .active; var vaultSubTab: VaultSubTab = .credentials; var remoteSubTab: RemoteSubTab = .mesh; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
     @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil
     var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil
     @ObservationIgnored private var chatScrollSeq = 0
@@ -436,7 +467,7 @@ final class Router {
     func openBotInfoFromSettings(_ id: String, compact: Bool, section: BotInfoSection = .overview) {
         cancelCompactPopCleanup()
         if pendingBotId == id { pendingBotId = nil }
-        let returnTab: SettingsTab? = compact ? nil : (settingsTab ?? .general)
+        let returnTab: SettingsTab? = settingsTab ?? (compact ? .bots : .general)
         settingsReturnToBotInfo = nil
         clearSettingsDirty()
         clearBotInfoDirty()
@@ -1538,9 +1569,28 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
         router.desktop = nil; router.detailOpen = false
         router.clearSettingsDirty()
         let mappedTab = tab.flatMap { SettingsTab(rawValue: $0.rawValue) }
-        if mappedTab == .context, let sub, let parsed = ContextSubTab(rawValue: sub) { router.contextSubTab = parsed }
-        if mappedTab == .memory, let sub, let parsed = MemorySubTab(rawValue: sub) { router.memorySubTab = parsed }
-        if mappedTab == .vault, let sub, let parsed = VaultSubTab(rawValue: sub) { router.vaultSubTab = parsed }
+        if let sub {
+            switch mappedTab {
+            case .models:
+                if let parsed = ModelsSubTab(rawValue: sub) { router.modelsSubTab = parsed }
+            case .quota:
+                if let parsed = QuotaSubTab(rawValue: sub) { router.quotaSubTab = parsed }
+            case .context:
+                if sub == "probe" { router.contextSubTab = .diagnostics }
+                else if let parsed = ContextSubTab(rawValue: sub) { router.contextSubTab = parsed }
+            case .memory:
+                if sub == "content" { router.memorySubTab = .profile }
+                else if let parsed = MemorySubTab(rawValue: sub) { router.memorySubTab = parsed }
+            case .bots:
+                if let parsed = BotsSubTab(rawValue: sub) { router.botsSubTab = parsed }
+            case .vault:
+                if let parsed = VaultSubTab(rawValue: sub) { router.vaultSubTab = parsed }
+            case .remote:
+                if let parsed = RemoteSubTab(rawValue: sub) { router.remoteSubTab = parsed }
+            default:
+                break
+            }
+        }
         router.openSettings(compact: compact)
         if let mappedTab { router.settingsTab = mappedTab }
     case .closeSettings: router.leaveSettings(ignoreReturnToBot: true)

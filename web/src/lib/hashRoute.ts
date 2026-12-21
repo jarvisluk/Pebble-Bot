@@ -1,10 +1,12 @@
-import type { LangPref, SettingsTab, ThemePref } from '../types'; export type BotHashPanel = 'chat' | 'detail' | 'info' | 'files' | 'stage'; export type BotStageKind = 'task' | 'ripple' | 'terminal' | 'file' | 'files' | 'desktop' | 'new'; export type HashScrollPosition = 'top' | 'bottom'; export interface HashRouteScrollRequest { seq: number; botId: string; position: HashScrollPosition; } export interface HashRouteAppearance { theme?: ThemePref; lang?: LangPref; } export type HashRoute = | ({ kind: 'chat'; } & HashRouteAppearance) | ({ kind: 'bot'; botId: string; panel: BotHashPanel; stageKind?: BotStageKind; taskId?: string; rippleId?: string; path?: string; scroll?: HashScrollPosition; } & HashRouteAppearance) | ({ kind: 'settings'; tab: SettingsTab; } & HashRouteAppearance) | ({ kind: 'close-settings'; } & HashRouteAppearance) | ({ kind: 'create-bot'; } & HashRouteAppearance) | ({ kind: 'desktop'; target?: string; botId?: string; } & HashRouteAppearance) | ({ kind: 'appearance'; } & HashRouteAppearance);
-export const VALID_SETTINGS_TABS: readonly SettingsTab[] = ['general', 'models', 'quota', 'context', 'memory', 'routines', 'desktop', 'remote', 'projects', 'vault'];
+import type { LangPref, SettingsTab, ThemePref } from '../types'; export type BotHashPanel = 'chat' | 'detail' | 'info' | 'files' | 'stage'; export type BotStageKind = 'task' | 'ripple' | 'terminal' | 'file' | 'files' | 'desktop' | 'new'; export type HashScrollPosition = 'top' | 'bottom'; export interface HashRouteScrollRequest { seq: number; botId: string; position: HashScrollPosition; } export interface HashRouteAppearance { theme?: ThemePref; lang?: LangPref; } export type HashRoute = | ({ kind: 'chat'; } & HashRouteAppearance) | ({ kind: 'bot'; botId: string; panel: BotHashPanel; stageKind?: BotStageKind; taskId?: string; rippleId?: string; path?: string; scroll?: HashScrollPosition; } & HashRouteAppearance) | ({ kind: 'settings'; tab: SettingsTab; sub?: string; } & HashRouteAppearance) | ({ kind: 'close-settings'; } & HashRouteAppearance) | ({ kind: 'create-bot'; } & HashRouteAppearance) | ({ kind: 'desktop'; target?: string; botId?: string; } & HashRouteAppearance) | ({ kind: 'appearance'; } & HashRouteAppearance);
+export const VALID_SETTINGS_TABS: readonly SettingsTab[] = ['general', 'system', 'models', 'quota', 'context', 'memory', 'bots', 'projects', 'routines', 'vault', 'remote', 'desktop'];
+export const VALID_SETTINGS_SUBTABS: readonly string[] = ['routing', 'engines', 'buckets', 'stats', 'policy', 'diagnostics', 'probe', 'items', 'profile', 'content', 'engine', 'active', 'trash', 'credentials', 'bridge', 'mesh', 'tunnels'];
 export const VALID_BOT_PANELS: readonly BotHashPanel[] = ['chat', 'detail', 'info', 'files', 'stage'];
 export const VALID_BOT_STAGE_KINDS: readonly BotStageKind[] = ['task', 'ripple', 'terminal', 'file', 'files', 'desktop', 'new'];
 export const VALID_SCROLL_POSITIONS: readonly HashScrollPosition[] = ['top', 'bottom'];
 
 const VALID_SETTINGS_TAB_SET: ReadonlySet<string> = new Set(VALID_SETTINGS_TABS);
+const VALID_SETTINGS_SUBTAB_SET: ReadonlySet<string> = new Set(VALID_SETTINGS_SUBTABS);
 const VALID_BOT_PANEL_SET: ReadonlySet<string> = new Set(VALID_BOT_PANELS);
 const VALID_BOT_STAGE_KIND_SET: ReadonlySet<string> = new Set(VALID_BOT_STAGE_KINDS);
 const VALID_SCROLL_POSITION_SET: ReadonlySet<string> = new Set(VALID_SCROLL_POSITIONS);
@@ -122,6 +124,13 @@ function parseSettingsTab(raw: string): SettingsTab | null {
   return null;
 }
 
+function parseSettingsSubTab(raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (VALID_SETTINGS_SUBTAB_SET.has(v)) return v;
+  return undefined;
+}
+
 export function parseHashRoute(hash: string): HashRoute | null {
   if (typeof hash !== 'string') return null;
   const trimmed = hash.length > 0 && (hash.charCodeAt(0) <= 32 || hash.charCodeAt(hash.length - 1) <= 32) ? hash.trim() : hash;
@@ -177,7 +186,20 @@ export function parseHashRoute(hash: string): HashRoute | null {
       if (scroll !== undefined) route.scroll = scroll;
       return route;
     }
-    case 'settings': { if (segments.length === 1) { return { kind: 'settings', tab: 'general', ...appearance }; } if (segments.length === 2) { const tab = parseSettingsTab(segments[1]); if (!tab) return null; return { kind: 'settings', tab, ...appearance }; } return null; }
+    case 'settings': {
+      let tab: SettingsTab = 'general';
+      if (segments.length === 2) {
+        const parsed = parseSettingsTab(segments[1]);
+        if (!parsed) return null;
+        tab = parsed;
+      } else if (segments.length !== 1) {
+        return null;
+      }
+      const sub = parseSettingsSubTab(getQueryParam(qmap, 'sub', 'sub'));
+      const route: Extract<HashRoute, { kind: 'settings'; }> = { kind: 'settings', tab, ...appearance };
+      if (sub !== undefined) route.sub = sub;
+      return route;
+    }
     case 'close-settings': if (segments.length !== 1) return null; return { kind: 'close-settings', ...appearance };
     case 'create-bot': if (segments.length !== 1) return null; return { kind: 'create-bot', ...appearance };
     case 'desktop': {

@@ -18,13 +18,11 @@ struct SettingsDesktopTab: View {
             }
             .onAppear {
                 syncWorker()
-                registerHandlers()
             }
             .onDisappear {
                 permPollTask?.cancel()
                 permPollTask = nil
-                router.clearSettingsHandlers(for: .desktop)
-            }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in guard hub.isConnected else { return }; Task { await refreshPermissionsOnly(for: permTarget, silent: true) } }.onChange(of: hub.settings?.desktopHarness) { _, _ in syncWorker() }.onChange(of: hub.settings?.desktopModel) { _, _ in syncWorker() }.onChange(of: deskDirty) { _, dirty in if dirty { registerHandlers() } else { router.updateSettingsDirty(for: .desktop, dirty: false) } }.sensoryFeedback(.success, trigger: saveFeedbackSeq)
+            }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in guard hub.isConnected else { return }; Task { await refreshPermissionsOnly(for: permTarget, silent: true) } }.onChange(of: hub.settings?.desktopHarness) { _, _ in syncWorker() }.onChange(of: hub.settings?.desktopModel) { _, _ in syncWorker() }.sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
     private var desktopPermissionsSection: some View {
         let opts = targetOptions
@@ -101,23 +99,18 @@ struct SettingsDesktopTab: View {
                     placeholder: hub.t("deskWorkerModelPh"),
                     allowFollowParent: true,
                     followParentLabel: hub.t("deskWorkerFollowBot"),
-                    onChanged: { _, _ in
-                        deskTouched = true
-                        saved = ""
+                    onChanged: { nextH, nextM in
+                        deskHarness = nextH
+                        deskModel = nextM
+                        Task { _ = await saveWorkerInstant(harness: nextH, model: nextM) }
                     },
                     onError: { error = $0 }
                 )
             }
-            HStack {
-                Spacer()
-                Button { Task { _ = await saveWorker() } } label: { HubLoadingLabel(loading: deskSaving) { Text(hub.t("save")) } }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !deskDirty || deskSaving)
-                .controlSize(platformControlSize)
-                .disabled(!deskDirty || deskSaving)
-            }
         } header: { Text(hub.t("deskWorkerTitle")) }
     }
-    private func permText(_ key: String, _ fallback: String) -> String { let val = hub.t(key); return val == key ? fallback : val }; private func syncWorker() { guard !deskTouched, let s = hub.settings else { return }; deskHarness = s.desktopHarness ?? ""; deskModel = s.desktopModel ?? "" }; private func registerHandlers() { router.registerSettingsHandlers(for: .desktop, dirty: deskDirty, save: { await saveWorker() }, discard: { deskTouched = false; deskHarness = hub.settings?.desktopHarness ?? ""; deskModel = hub.settings?.desktopModel ?? "" }) }
-    private func saveWorker() async -> Bool { hubDismissKeyboard(); error = ""; saved = ""; deskSaving = true; defer { deskSaving = false }; do { try await hub.setDesktopWorker(harness: deskHarness, model: deskModel); deskTouched = false; deskHarness = hub.settings?.desktopHarness ?? ""; deskModel = hub.settings?.desktopModel ?? ""; router.updateSettingsDirty(for: .desktop, dirty: false); saved = hub.t("deskWorkerSaved"); saveFeedbackSeq += 1; return true } catch { self.error = errText(error, hub.t("saveFailed")); return false } }; private func loadTargetDetails(for target: String) async { deskPermsLoading = true; permBannerMsg = ""; defer { deskPermsLoading = false }; do { let st = try await hub.fetchDesktopState(target); selectedIsSelf = st.isSelf ?? hub.isLocalDesktopTarget(target); allowPeerView = st.allowPeerView ?? true; allowPeerControl = st.allowPeerControl ?? allowPeerView } catch let hubErr as HubError { if hubErr.code == "peer_view_disabled" { selectedIsSelf = false; allowPeerView = false; allowPeerControl = false } } catch {}; do { let resp = try await hub.fetchDesktopPermissions(target); deskPerms = resp.items ?? [] } catch let hubErr as HubError { deskPerms = []; if hubErr.code == "peer_view_disabled" { permBannerMsg = hub.t("desktopPeerViewDisabled") } else if hubErr.code == "peer_timeout" { permBannerMsg = hub.t("peer_timeout") } else { permBannerMsg = hubErr.message } } catch { guard !isCancellationError(error) else { return }; deskPerms = []; permBannerMsg = errText(error, hub.t("opFailed")) } }
+    private func permText(_ key: String, _ fallback: String) -> String { let val = hub.t(key); return val == key ? fallback : val }; private func syncWorker() { guard let s = hub.settings else { return }; deskHarness = s.desktopHarness ?? ""; deskModel = s.desktopModel ?? "" }
+    private func saveWorkerInstant(harness: String, model: String) async -> Bool { hubDismissKeyboard(); error = ""; saved = ""; deskSaving = true; defer { deskSaving = false }; do { try await hub.setDesktopWorker(harness: harness, model: model); syncWorker(); saved = hub.t("deskWorkerSaved"); saveFeedbackSeq += 1; return true } catch { self.error = errText(error, hub.t("saveFailed")); return false } }; private func loadTargetDetails(for target: String) async { deskPermsLoading = true; permBannerMsg = ""; defer { deskPermsLoading = false }; do { let st = try await hub.fetchDesktopState(target); selectedIsSelf = st.isSelf ?? hub.isLocalDesktopTarget(target); allowPeerView = st.allowPeerView ?? true; allowPeerControl = st.allowPeerControl ?? allowPeerView } catch let hubErr as HubError { if hubErr.code == "peer_view_disabled" { selectedIsSelf = false; allowPeerView = false; allowPeerControl = false } } catch {}; do { let resp = try await hub.fetchDesktopPermissions(target); deskPerms = resp.items ?? [] } catch let hubErr as HubError { deskPerms = []; if hubErr.code == "peer_view_disabled" { permBannerMsg = hub.t("desktopPeerViewDisabled") } else if hubErr.code == "peer_timeout" { permBannerMsg = hub.t("peer_timeout") } else { permBannerMsg = hubErr.message } } catch { guard !isCancellationError(error) else { return }; deskPerms = []; permBannerMsg = errText(error, hub.t("opFailed")) } }
     private func updateSharing(allowPeerView nextView: Bool?, allowPeerControl nextControl: Bool?) async { guard !sharingBusy else { return }; sharingBusy = true; if let nextView { optimisticPeerView = nextView }; if let nextControl { optimisticPeerControl = nextControl }; defer { sharingBusy = false; optimisticPeerView = nil; optimisticPeerControl = nil }; error = ""; saved = ""; do { let updated = try await hub.updateDesktopSharing(allowPeerView: nextView, allowPeerControl: nextControl); if let d = updated.desktop { allowPeerView = d.allowPeerView; allowPeerControl = d.allowPeerControl }; saveFeedbackSeq += 1; saved = hub.t("desktopSharingSaved") } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func refreshPermissionsOnly(for target: String, silent: Bool) async { if !silent { deskPermsLoading = true }; defer { if !silent { deskPermsLoading = false } }; if let resp = try? await hub.fetchDesktopPermissions(target) { let nextItems = resp.items ?? []; let hadNewGrant = nextItems.contains { item in item.status == "granted" && deskPerms.first(where: { $0.id == item.id })?.status != "granted" }; deskPerms = nextItems; if hadNewGrant { saveFeedbackSeq += 1 } } }
     private func startFollowUpPolling(for target: String) { permPollTask?.cancel(); permPollTask = Task { for _ in 0..<40 { try? await Task.sleep(for: .milliseconds(1000)); guard !Task.isCancelled else { return }; await refreshPermissionsOnly(for: target, silent: true); let pending = deskPerms.contains { $0.id != "full_disk_access" && $0.status != "not_required" && $0.status != "unsupported" && $0.status != "granted" }; if !pending { break } } } }; private func reloadLocalDaemon() { error = ""; saved = ""; permBusyId = "reload"; Task { defer { permBusyId = "" }; if await platformHotReloadLocalDesktopDaemon() { try? await Task.sleep(for: .milliseconds(350)); await refreshPermissionsOnly(for: permTarget, silent: true); saveFeedbackSeq += 1; saved = hub.t("deskPermApplied") } } }; private func reqPerm(_ id: String, openSettings: Bool, reset: Bool = false) {
         error = ""; saved = ""; permBusyId = id; attemptedPermIds.insert(id)

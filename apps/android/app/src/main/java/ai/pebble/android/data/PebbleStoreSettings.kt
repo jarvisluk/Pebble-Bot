@@ -329,15 +329,17 @@ internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
 internal val PebbleStore.visibleSettingsTabsImpl: Set<String>
     get() = setOf(
         "general",
+        "system",
         "models",
         "quota",
         "context",
         "memory",
+        "bots",
         "projects",
-        "vault",
         "routines",
-        "desktop",
+        "vault",
         "remote",
+        "desktop",
     )
 
 internal suspend fun PebbleStore.saveUIModeImpl(next: UIModeConfig): SettingsData {

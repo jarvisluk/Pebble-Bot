@@ -29,15 +29,15 @@ struct SettingsContextTab: View {
         }()
         return cw * pct / 100
     }
-    private var dirty: Bool { guard hub.settings != nil, scTouched else { return false }; return scAutoRotate != baseScAutoRotate || scPreExpiryWarmCompact != baseScPreExpiryWarmCompact || scShowContextStats != baseScShowContextStats || scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScRecentMessages)" || scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScMinRotateTokens)" || scSeedMaxChars.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScSeedMaxChars)" || scFallbackTtlSec.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScFallbackTtlSec)" || scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines) != baseScContextWindowTokensText || scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScAutoCompactThresholdPct)" }
+    private var dirty: Bool { guard hub.settings != nil, scTouched else { return false }; return scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScRecentMessages)" || scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScMinRotateTokens)" || scSeedMaxChars.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScSeedMaxChars)" || scFallbackTtlSec.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScFallbackTtlSec)" || scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines) != baseScContextWindowTokensText || scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScAutoCompactThresholdPct)" }
     var body: some View {
         Group {
-            if router.contextSubTab == .policy { autoCompactSection; sessionContextSection } else { harnessEvalSection; contextStatsSection; cacheWindowsSection }
+            if router.contextSubTab == .policy { autoCompactSection; sessionContextSection } else { cacheWindowsSection }
         }
             .task(id: "\(hub.isConnected)|\(router.contextSubTab.rawValue)") {
                 guard hub.isConnected else { return }; _ = try? await hub.loadSettings()
                 sync()
-                if router.contextSubTab == .diagnostics { _ = try? await hub.loadContextStats(days: evalDays); _ = try? await hub.loadCacheWindows() }
+                if router.contextSubTab == .diagnostics { _ = try? await hub.loadCacheWindows() }
             }.task(id: "\(hub.isConnected)|\(hub.modelsGeneration)|\(installedHarnesses.map(\.id).joined(separator: ","))") { guard hub.isConnected else { return }; await preloadAllModels(force: false) }
             .task(id: "\(hub.isConnected)|\(hub.activeCacheProbes.isEmpty)") {
                 guard hub.isConnected, !hub.activeCacheProbes.isEmpty else { return }
@@ -58,7 +58,7 @@ struct SettingsContextTab: View {
     }
     private var sessionContextSection: some View {
         Section {
-            Toggle(hub.t("sessionContextAutoRotate"), isOn: scBinding($scAutoRotate)).tint(p.sageInk)
+            Toggle(hub.t("sessionContextAutoRotate"), isOn: autoSwitchBinding($scAutoRotate, key: "autoRotate")).tint(p.sageInk)
             if !harnessAutoRotateOverrides.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -84,10 +84,10 @@ struct SettingsContextTab: View {
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                Toggle(hub.t("sessionContextPreExpiryWarmCompact"), isOn: scBinding($scPreExpiryWarmCompact)).tint(p.sageInk)
+                Toggle(hub.t("sessionContextPreExpiryWarmCompact"), isOn: autoSwitchBinding($scPreExpiryWarmCompact, key: "preExpiryWarmCompact")).tint(p.sageInk)
                 Text(hub.t("sessionContextPreExpiryWarmCompactDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
             }
-            Toggle(hub.t("sessionContextShowStats"), isOn: scBinding($scShowContextStats)).tint(p.sageInk)
+            Toggle(hub.t("sessionContextShowStats"), isOn: autoSwitchBinding($scShowContextStats, key: "showContextStats")).tint(p.sageInk)
             DisclosureGroup(hub.t("ctxAdvancedSettings"), isExpanded: $showAdvanced) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(hub.t("ctxAdvancedSettingsDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
@@ -102,6 +102,27 @@ struct SettingsContextTab: View {
             }
         } header: { Text(hub.t("sessionContextTitle")) } footer: { Text(hub.t("sessionContextDesc")) }
     }
+    private func autoSwitchBinding(_ binding: Binding<Bool>, key: String) -> Binding<Bool> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: { next in
+                guard next != binding.wrappedValue else { return }
+                let prev = binding.wrappedValue
+                binding.wrappedValue = next
+                error = ""
+                saved = ""
+                Task {
+                    do {
+                        try await hub.saveSessionContext([key: next])
+                        saveFeedbackSeq += 1
+                    } catch {
+                        binding.wrappedValue = prev
+                        self.error = errText(error, hub.t("saveFailed"))
+                    }
+                }
+            }
+        )
+    }
     private func scBinding<T: Equatable>(_ binding: Binding<T>) -> Binding<T> {
         Binding(
             get: { binding.wrappedValue },
@@ -110,7 +131,7 @@ struct SettingsContextTab: View {
             }
         )
     }
-    private func sync() { guard hub.settings != nil else { return }; if !scTouched { scAutoRotate = baseScAutoRotate; scPreExpiryWarmCompact = baseScPreExpiryWarmCompact; scShowContextStats = baseScShowContextStats; scRecentMessages = "\(baseScRecentMessages)"; scMinRotateTokens = "\(baseScMinRotateTokens)"; scSeedMaxChars = "\(baseScSeedMaxChars)"; scFallbackTtlSec = "\(baseScFallbackTtlSec)"; scContextWindowTokens = baseScContextWindowTokensText; scAutoCompactThresholdPct = "\(baseScAutoCompactThresholdPct)" }; if probeHarness.isEmpty { probeHarness = baseDefaultHarness.isEmpty ? (installedHarnesses.first?.id ?? "") : baseDefaultHarness } }; private func registerHandlers() { router.registerSettingsHandlers(for: .context, dirty: dirty, save: { await saveAll() }, discard: { scTouched = false; sync() }) }
+    private func sync() { guard hub.settings != nil else { return }; scAutoRotate = baseScAutoRotate; scPreExpiryWarmCompact = baseScPreExpiryWarmCompact; scShowContextStats = baseScShowContextStats; if !scTouched { scRecentMessages = "\(baseScRecentMessages)"; scMinRotateTokens = "\(baseScMinRotateTokens)"; scSeedMaxChars = "\(baseScSeedMaxChars)"; scFallbackTtlSec = "\(baseScFallbackTtlSec)"; scContextWindowTokens = baseScContextWindowTokensText; scAutoCompactThresholdPct = "\(baseScAutoCompactThresholdPct)" }; if probeHarness.isEmpty { probeHarness = baseDefaultHarness.isEmpty ? (installedHarnesses.first?.id ?? "") : baseDefaultHarness } }; private func registerHandlers() { router.registerSettingsHandlers(for: .context, dirty: dirty, save: { await saveAll() }, discard: { scTouched = false; sync() }) }
     private func saveAll() async -> Bool {
         hubDismissKeyboard(); error = ""; saved = ""
         let rmStr = scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines)

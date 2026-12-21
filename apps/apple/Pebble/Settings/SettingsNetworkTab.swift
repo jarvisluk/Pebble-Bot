@@ -9,13 +9,32 @@ struct SettingsNetworkTab: View {
     private var mobileTailscaleText: String { guard let t = hub.mobileTailscale else { return hub.t("tsNotBound") }; switch t.state { case "running": return t.tailnet ?? hub.t("tailcatReady"); case "starting": return hub.t("tsBinding"); case "needs_login": return hub.t("tsNeedsLogin"); case "disabled": return hub.t("tsNotBound"); default: return (t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error! } }; private var tailcatStatusView: (text: String, color: Color) { guard let t = hub.tailcat else { return (hub.t("tailcatUnknown"), .secondary) }; switch t.state { case "ready": return (hub.t("tailcatReady"), p.sageInk); case "connecting": return (hub.t("tailcatConnecting"), p.busyInk); case "disabled": return (hub.t("tailcatDisabled"), .secondary); default: return ((t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!, p.danger) } }
     private var hostTailscaleStatusView: (text: String, color: Color) { guard let t = hub.hostTailscale else { return (hub.t("tailcatUnknown"), .secondary) }; switch t.state { case "running": return (t.tailnet ?? hub.t("tailcatReady"), p.sageInk); case "starting": return (hub.t("tsBinding"), p.busyInk); case "needs_login": return (hub.t("tsNeedsLogin"), p.busyInk); case "disabled": return (hub.t("tailcatDisabled"), .secondary); default: return ((t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!, p.danger) } }; private var tcFooterText: String { let st = hub.tailcat?.state ?? "disabled"; let envRef = hub.tailcat?.tokenEnvRef ?? ""; switch st { case "ready": return hub.t(envRef.isEmpty ? "remoteHelpReady" : "remoteHelpEnvReady"); case "connecting": return hub.t("remoteHelpConnecting"); case "error": return (hub.tailcat?.error ?? "").isEmpty ? hub.t("tailcatErr") : hub.tailcat!.error!; default: return hub.t("remoteHelpOff") } }; private var tsFooterText: String { let st = hub.hostTailscale?.state ?? "disabled"; switch st { case "running": return hub.t("tsHelpReady", ["tailnet": hub.hostTailscale?.tailnet ?? "Tailscale"]); case "needs_login": return hub.t("tsHelpLogin"); case "starting": return hub.t("tsHelpStarting"); case "error": return (hub.hostTailscale?.error ?? "").isEmpty ? hub.t("tailcatErr") : hub.hostTailscale!.error!; default: return hub.t("tsHelpOff") } }
     var body: some View {
-        DevicesMatrixCard(saved: $saved, error: $error, confirm: $confirm, onPeersUpdated: { peers in meshPeers = peers }, onManageHarnesses: { peerId in harnessScope = peerId }, onMeshLeft: { meshInvite = nil; meshInviteQRImage = nil; meshInvitePairedName = "" })
-        DeviceHarnessesSection(peers: meshPeers, selectedScope: $harnessScope, saved: $saved, error: $error)
-        SettingsIntranetSection(peers: meshPeers, saved: $saved, error: $error)
-        connectionOrManagedSection
-        meshInviteSection
-        tailcatPairingSection
-        hostTailscaleSection
+        Group {
+            if router.remoteSubTab == .mesh {
+                DevicesMatrixCard(
+                    saved: $saved,
+                    error: $error,
+                    confirm: $confirm,
+                    onPeersUpdated: { peers in meshPeers = peers },
+                    onManageHarnesses: { peerId in
+                        router.modelsHarnessScope = peerId
+                        router.modelsSubTab = .engines
+                        router.selectSettingsTab(.models)
+                    },
+                    onMeshLeft: {
+                        meshInvite = nil
+                        meshInviteQRImage = nil
+                        meshInvitePairedName = ""
+                    }
+                )
+                connectionOrManagedSection
+                meshInviteSection
+            } else {
+                tailcatPairingSection
+                hostTailscaleSection
+                SettingsIntranetSection(peers: meshPeers, saved: $saved, error: $error)
+            }
+        }
             .task(id: "\(hub.activeServerId ?? "")|\(hub.authToken)") { tcTokenVal = ""; tcTokenShow = false; await loadAll() }
             .task(id: "\(hub.tailcat?.state ?? "")|\(hub.tailcat?.link ?? "")") {
                 if hub.tailcat?.state == "ready", let inv = meshInvite, !inv.effectiveChannels.contains("tailcat"), !meshInviteBusy { await ensureMeshInvite(forceNew: true) }

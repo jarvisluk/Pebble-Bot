@@ -438,6 +438,15 @@ struct SettingsQuotaTab: View {
     }
 
     var body: some View {
+        if router.quotaSubTab == .stats {
+            SettingsContextStatsSection()
+        } else {
+            liveQuotaBody
+        }
+    }
+
+    @ViewBuilder
+    private var liveQuotaBody: some View {
         let currentMachines = machines
         let currentViews = buildMachineViews(for: currentMachines)
         let currentVisible = currentViews.filter { $0.hasContent || $0.resp == nil }
@@ -527,6 +536,7 @@ struct SettingsQuotaTab: View {
                         .foregroundStyle(p.mute)
                         .multilineTextAlignment(.center)
                     Button(hub.t("quotaOpenModels")) {
+                        router.modelsSubTab = .engines
                         router.selectSettingsTab(.models)
                     }
                     .buttonStyle(.bordered)

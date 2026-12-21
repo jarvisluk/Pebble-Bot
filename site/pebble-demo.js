@@ -127,7 +127,28 @@ export function initPebbleDemo(container, hooks) {
   function renderSidebar() {
     const isZh = zh();
     if (state.view === 'settings') {
-      const navGroups = [ { label: isZh ? '应用' : 'App', items: [{ id: 'general', icon: ICONS.sliders, label: isZh ? '通用' : 'General' }] }, { label: 'Agent', items: [ { id: 'models', icon: ICONS.layers, label: isZh ? '模型与引擎' : 'Models & Harnesses' }, { id: 'quota', icon: ICONS.gauge, label: isZh ? '配额' : 'Quota' }, { id: 'context', icon: ICONS.refresh, label: isZh ? '上下文' : 'Context' }, { id: 'memory', icon: ICONS.book, label: isZh ? '长期记忆' : 'Memory' }] }, { label: isZh ? '工作区' : 'Workspace', items: [ { id: 'projects', icon: ICONS.git, label: isZh ? '已注册项目' : 'Projects' }, { id: 'vault', icon: ICONS.key, label: isZh ? '密码库' : 'Vault' }, { id: 'routines', icon: ICONS.clock, label: isZh ? '定时例程' : 'Routines' }, { id: 'desktop', icon: ICONS.desktop, label: isZh ? '远程桌面' : 'Remote Desktop' }, { id: 'remote', icon: ICONS.globe, label: isZh ? '连接与设备' : 'Mesh & Devices' }] }];
+      const navGroups = [
+        { label: isZh ? '应用' : 'App', items: [
+          { id: 'general', icon: ICONS.sliders, label: isZh ? '通用' : 'General' },
+          { id: 'system', icon: ICONS.shield, label: isZh ? '系统' : 'System' },
+        ] },
+        { label: isZh ? '智能体' : 'Agents', items: [
+          { id: 'models', icon: ICONS.layers, label: isZh ? '模型' : 'Models' },
+          { id: 'quota', icon: ICONS.gauge, label: isZh ? '额度' : 'Quota' },
+          { id: 'context', icon: ICONS.refresh, label: isZh ? '上下文' : 'Context' },
+          { id: 'memory', icon: ICONS.book, label: isZh ? '记忆' : 'Memory' },
+        ] },
+        { label: isZh ? '工作区' : 'Workspace', items: [
+          { id: 'bots', icon: ICONS.bots, label: isZh ? '机器人' : 'Bots' },
+          { id: 'projects', icon: ICONS.git, label: isZh ? '项目' : 'Projects' },
+          { id: 'routines', icon: ICONS.clock, label: isZh ? '定时任务' : 'Routines' },
+          { id: 'vault', icon: ICONS.key, label: isZh ? '密钥库' : 'Vault' },
+        ] },
+        { label: isZh ? '设备' : 'Devices', items: [
+          { id: 'remote', icon: ICONS.globe, label: isZh ? '设备与网络' : 'Devices & Network' },
+          { id: 'desktop', icon: ICONS.desktop, label: isZh ? '桌面操控' : 'Desktop Control' },
+        ] },
+      ];
       return `
         <aside class="pb-side${state.mobileSideOpen ? ' mobile-open' : ''}">
           <div class="pb-side-hd"><h2>${isZh ? '设置' : 'Settings'}</h2></div>
