@@ -39,25 +39,80 @@ func contentSHA256(s string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+type compiledSkillTrigger struct {
+	lower  string
+	hasHan bool
+}
+
+type compiledSkillEntry struct {
+	entry    SkillIndexEntry
+	triggers []compiledSkillTrigger
+}
+
+var (
+	distilledSkillOnce    sync.Once
+	distilledSkillEntries []SkillIndexEntry
+	distilledSkillCompiled []compiledSkillEntry
+)
+
+func initDistilledSkillIndex() {
+	distilledSkillOnce.Do(func() {
+		entries := []SkillIndexEntry{
+			{
+				Name:       PebbleSetupSkillName,
+				Summary:    "Configure Pebble models, bots, routines, projects, nodes, desktop.",
+				Triggers:   []string{"pebble", "settings", "model", "routine", "配置", "模型", "定时任务", "远程节点"}, // i18n:allow-cjk
+				SHA256:     contentSHA256(PebbleSetupSkillText()),
+				SourcePath: ".agents/skills/pebble-setup/SKILL.md",
+			},
+			{
+				Name:       PebbleRippleSkillName,
+				Summary:    "Sub-bot task & parallel Ripple coordinator playbook.",
+				Triggers:   []string{"ripple", "task spawn", "sub-bot", "worktree", "并行", "派发", "拆解"}, // i18n:allow-cjk
+				SHA256:     contentSHA256(PebbleRippleSkillText()),
+				SourcePath: ".agents/skills/pebble-ripple/SKILL.md",
+			},
+		}
+		compiled := make([]compiledSkillEntry, len(entries))
+		for i, e := range entries {
+			trigs := make([]compiledSkillTrigger, len(e.Triggers))
+			for j, t := range e.Triggers {
+				low := strings.ToLower(strings.TrimSpace(t))
+				hasHan := false
+				for _, r := range low {
+					if unicode.Is(unicode.Han, r) {
+						hasHan = true
+						break
+					}
+				}
+				trigs[j] = compiledSkillTrigger{lower: low, hasHan: hasHan}
+			}
+			compiled[i] = compiledSkillEntry{entry: e, triggers: trigs}
+		}
+		distilledSkillEntries = entries
+		distilledSkillCompiled = compiled
+	})
+}
+
+func cloneSkillIndexEntry(e SkillIndexEntry) SkillIndexEntry {
+	cp := e
+	if len(e.Triggers) > 0 {
+		trigs := make([]string, len(e.Triggers))
+		copy(trigs, e.Triggers)
+		cp.Triggers = trigs
+	}
+	return cp
+}
+
 // DistilledSkillIndex returns the compacted trigger+summary index for embedded skills.
 // Full SKILL.md files remain untouched on disk for on-demand loading.
 func DistilledSkillIndex() []SkillIndexEntry {
-	return []SkillIndexEntry{
-		{
-			Name:       PebbleSetupSkillName,
-			Summary:    "Configure Pebble models, bots, routines, projects, nodes, desktop.",
-			Triggers:   []string{"pebble", "settings", "model", "routine", "配置", "模型", "定时任务", "远程节点"}, // i18n:allow-cjk
-			SHA256:     contentSHA256(PebbleSetupSkillText()),
-			SourcePath: ".agents/skills/pebble-setup/SKILL.md",
-		},
-		{
-			Name:       PebbleRippleSkillName,
-			Summary:    "Sub-bot task & parallel Ripple coordinator playbook.",
-			Triggers:   []string{"ripple", "task spawn", "sub-bot", "worktree", "并行", "派发", "拆解"}, // i18n:allow-cjk
-			SHA256:     contentSHA256(PebbleRippleSkillText()),
-			SourcePath: ".agents/skills/pebble-ripple/SKILL.md",
-		},
+	initDistilledSkillIndex()
+	out := make([]SkillIndexEntry, len(distilledSkillEntries))
+	for i, e := range distilledSkillEntries {
+		out[i] = cloneSkillIndexEntry(e)
 	}
+	return out
 }
 
 // ValidateSkillIndex enforces deterministic budget and schema rules on distilled skill entries.
@@ -129,25 +184,85 @@ func isWordChar(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }
 
+func containsCompiledBoundaryTerm(hayLower string, trig compiledSkillTrigger) bool {
+	if trig.lower == "" {
+		return false
+	}
+	if trig.hasHan {
+		return strings.Contains(hayLower, trig.lower)
+	}
+	start := 0
+	for {
+		idx := strings.Index(hayLower[start:], trig.lower)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(trig.lower)
+		leftOK := pos == 0 || !isWordChar(rune(hayLower[pos-1]))
+		rightOK := end >= len(hayLower) || !isWordChar(rune(hayLower[end]))
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
+func asciiLower(s string) (string, bool) {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		} else if c >= 0x80 {
+			return strings.ToLower(s), true
+		}
+	}
+	if !hasUpper {
+		return s, false
+	}
+	return strings.ToLower(s), true
+}
+
 // MatchSkillsForTurn1 runs zero-cost deterministic matching on Turn-1 prompt, task role, and paths.
 // It never invokes a small model at runtime and never mutates warm-session system prompts.
 func MatchSkillsForTurn1(prompt, role string, paths []string) []SkillIndexEntry {
-	hay := strings.ToLower(prompt + " " + role + " " + strings.Join(paths, " "))
+	initDistilledSkillIndex()
+	promptLower, _ := asciiLower(prompt)
+	roleLower, _ := asciiLower(strings.TrimSpace(role))
+	var pathLowers []string
 	var matched []SkillIndexEntry
-	for _, e := range DistilledSkillIndex() {
+	for _, c := range distilledSkillCompiled {
 		hit := false
-		for _, trig := range e.Triggers {
-			if containsBoundaryTerm(hay, strings.ToLower(strings.TrimSpace(trig))) {
+		for _, trig := range c.triggers {
+			if containsCompiledBoundaryTerm(promptLower, trig) || (roleLower != "" && containsCompiledBoundaryTerm(roleLower, trig)) {
 				hit = true
 				break
 			}
+			if len(paths) > 0 {
+				if pathLowers == nil {
+					pathLowers = make([]string, len(paths))
+					for i, p := range paths {
+						pathLowers[i], _ = asciiLower(p)
+					}
+				}
+				for _, pl := range pathLowers {
+					if containsCompiledBoundaryTerm(pl, trig) {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					break
+				}
+			}
 		}
 		// Task role shortcut for coordinator/orchestrator turns.
-		if !hit && e.Name == PebbleRippleSkillName && strings.EqualFold(strings.TrimSpace(role), "coordinator") {
+		if !hit && c.entry.Name == PebbleRippleSkillName && roleLower == "coordinator" {
 			hit = true
 		}
 		if hit {
-			matched = append(matched, e)
+			matched = append(matched, cloneSkillIndexEntry(c.entry))
 		}
 	}
 	return matched

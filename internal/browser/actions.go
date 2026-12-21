@@ -48,7 +48,31 @@ type ScreenshotResult struct {
 	DataBase64 string `json:"dataBase64,omitempty"`
 }
 
+func isCleanHTTPURL(u string) bool {
+	var rest string
+	if strings.HasPrefix(u, "https://") {
+		rest = u[len("https://"):]
+	} else if strings.HasPrefix(u, "http://") {
+		rest = u[len("http://"):]
+	} else {
+		return false
+	}
+	if len(rest) == 0 || rest[0] == '/' || rest[0] == '?' || rest[0] == '#' || rest[0] == ':' {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c <= 0x20 || c >= 0x7f || c == '\\' || c == '%' || c == '@' {
+			return false
+		}
+	}
+	return true
+}
+
 func validateBrowserOpenURL(raw string) (string, error) {
+	if isCleanHTTPURL(raw) {
+		return raw, nil
+	}
 	u := strings.TrimSpace(raw)
 	if u == "" {
 		return "", errors.New("url is required")
