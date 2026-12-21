@@ -365,6 +365,17 @@ private fun ToolBurstRow(store: PebbleStore, chips: List<String>, expanded: Bool
 }
 
 internal object StreamDripPacer {
+    fun snapToCodePointBoundary(text: String, index: Int): Int {
+        val clamped = index.coerceIn(0, text.length)
+        if (clamped > 0 && clamped < text.length &&
+            Character.isHighSurrogate(text[clamped - 1]) &&
+            Character.isLowSurrogate(text[clamped])
+        ) {
+            return (clamped + 1).coerceAtMost(text.length)
+        }
+        return clamped
+    }
+
     fun stepCount(backlog: Int, dtMs: Long, baseCharsPerSec: Double = 54.0): Int {
         if (backlog <= 0 || dtMs <= 0L) return 0
         return when {
@@ -387,7 +398,8 @@ internal object StreamDripPacer {
         if (displayed.length == target.length) return target
         val step = stepCount(backlog = target.length - displayed.length, dtMs = dtMs)
         if (step <= 0) return displayed
-        return target.take((displayed.length + step).coerceAtMost(target.length))
+        val nextLen = snapToCodePointBoundary(target, (displayed.length + step).coerceAtMost(target.length))
+        return if (nextLen == target.length) target else target.take(nextLen)
     }
 }
 
@@ -492,7 +504,7 @@ private fun ProseTimelineBubble(
             if (displayedLen >= target.length) continue
             val step = StreamDripPacer.stepCount(backlog = target.length - displayedLen, dtMs = dtMs)
             if (step <= 0) continue
-            val nextLen = (displayedLen + step).coerceAtMost(target.length)
+            val nextLen = StreamDripPacer.snapToCodePointBoundary(target, (displayedLen + step).coerceAtMost(target.length))
             if (nextLen > displayedLen) {
                 displayedLen = nextLen
                 displayedText = if (nextLen == target.length) target else target.substring(0, nextLen)

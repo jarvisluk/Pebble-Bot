@@ -23,8 +23,12 @@ export function computeDripStep(
     rate = Math.max(safeBase * 1.5, 90);
   }
   const total = Math.max(0, carry) + (rate * clampedDt) / 1000;
-  const count = Math.min(backlog, Math.floor(total));
-  const nextCarry = count >= backlog ? 0 : total - count;
+  let count = Math.min(backlog, Math.floor(total));
+  if (backlog > 96) {
+    const maxBurstStep = Math.max(1, Math.ceil(backlog * 0.35));
+    if (count > maxBurstStep) count = maxBurstStep;
+  }
+  const nextCarry = count >= backlog ? 0 : Math.min(1, Math.max(0, total - count));
   return { count, nextCarry };
 }
 

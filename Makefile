@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web test-chat-roundtrip test-chat-apple-e2e test-chat-cross-device e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
 
 _USER_VERSION_OVR := $(if $(filter undefined,$(origin VERSION)),,v=$(VERSION))
 _USER_COMMIT_OVR := $(if $(filter undefined,$(origin GIT_COMMIT)),,c=$(GIT_COMMIT))
@@ -421,6 +421,19 @@ check:
 
 test-web: ensure-web-deps
 	cd web && npm test
+
+test-chat-roundtrip: web build
+	node scripts/chat-roundtrip-e2e.mjs $(ROUNDTRIP_ARGS)
+
+test-chat-apple-e2e:
+	python3 scripts/apple-chat-roundtrip-e2e.py --self-test
+	@if [ "$${APPLE_LIVE:-0}" = "1" ]; then \
+		python3 scripts/apple-chat-roundtrip-e2e.py --app "$(APP)" --bin "$(BIN)" $(APPLE_ROUNDTRIP_ARGS); \
+	fi
+
+test-chat-cross-device:
+	python3 -m unittest scripts/e2e/test_chat_cross_device_lifecycle.py
+	python3 scripts/e2e/chat_cross_device_lifecycle_e2e.py $(CROSS_E2E_ARGS)
 
 e2e-remote:
 	python3 scripts/e2e/remote_regression.py $(E2E_ARGS)
