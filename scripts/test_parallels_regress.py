@@ -71,7 +71,16 @@ class ParallelsRegressTests(unittest.TestCase):
         self.assertEqual(lc2.initial_state, "stopped"); self.assertEqual(lc2.final_state, "suspended"); self.assertIn(["prlctl", "start", stopped_vm.uuid], runner2.calls); self.assertIn(["prlctl", "suspend", stopped_vm.uuid], runner2.calls)
     def test_generated_guest_scripts_forbid_port_3789(self) -> None:
         win_ps1 = pr.build_windows_guest_script("deadbeef", list(pr.DEFAULT_PACKAGES)); self.assertIn("3789", win_ps1); self.assertIn("pebble-win-regress-deadbeef", win_ps1); self.assertIn("Start-InteractiveHidden", win_ps1)
+        self.assertIn("[int]$CdpPort = 0", win_ps1)
         lin_sh = pr.build_linux_guest_script("deadbeef", list(pr.DEFAULT_PACKAGES), "pebble"); self.assertIn("3789", lin_sh); self.assertIn("pebble-linux-regress-deadbeef", lin_sh); self.assertIn('"mode": "virtual"', lin_sh)
+    def test_windows_guest_script_webview2_cdp_and_sse_probe(self) -> None:
+        win_ps1 = pr.build_windows_guest_script("cafebabe", list(pr.DEFAULT_PACKAGES), webview2_cdp_port=9222)
+        self.assertIn("[int]$CdpPort = 9222", win_ps1)
+        self.assertIn("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", win_ps1)
+        self.assertIn("--remote-debugging-port=$CdpPort", win_ps1)
+        self.assertIn("/json/version", win_ps1)
+        self.assertIn("/api/events", win_ps1)
+        self.assertIn("text/event-stream", win_ps1)
     def test_dry_run_and_gallery_generation(self) -> None:
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as td:

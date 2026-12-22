@@ -12,18 +12,18 @@
 .win-caption-controls { position: fixed; top: 0; right: 0; height: 32px; display: flex; align-items: stretch; z-index: 9999; app-region: no-drag; -webkit-app-region: no-drag; --wails-draggable: no-drag; user-select: none; -webkit-user-select: none; }
 html.win-app:not(.win-maximized)::after { content: ""; position: fixed; inset: 0; border: 1px solid var(--s2); pointer-events: none; z-index: 10000; }
 html:not(.win-app) .win-caption-controls { display: none; }
-.win-cap-btn { width: 46px; height: 32px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); display: grid; place-items: center; cursor: default; transition: background var(--dur-fast), color var(--dur-fast); app-region: no-drag; -webkit-app-region: no-drag; --wails-draggable: no-drag; }
-.win-cap-btn svg { width: 10px; height: 10px; display: block; }
-.win-cap-btn:hover { background: var(--s1); }
-.win-cap-btn:active { background: var(--s2); }
-.win-cap-btn.win-cap-close:hover { background: var(--win-close-hover); color: var(--win-close-ink); }
-.win-cap-btn.win-cap-close:active { background: var(--win-close-active); color: var(--win-close-ink); }
-html.win-app:has(.desk-fs-shell.desk-page-fs) .win-cap-btn { color: var(--stage-text); }
-html.win-app:has(.desk-fs-shell.desk-page-fs) .win-cap-btn:hover { background: rgba(255, 255, 255, 0.12); }
+.win-caption-btn { width: 46px; height: 32px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); display: grid; place-items: center; cursor: default; transition: background var(--dur-fast), color var(--dur-fast); app-region: no-drag; -webkit-app-region: no-drag; --wails-draggable: no-drag; }
+.win-caption-btn svg { width: 10px; height: 10px; display: block; }
+.win-caption-btn:hover { background: var(--s1); }
+.win-caption-btn:active { background: var(--s2); }
+.win-caption-btn.win-caption-close:hover { background: var(--win-close-hover); color: var(--win-close-ink); }
+.win-caption-btn.win-caption-close:active { background: var(--win-close-active); color: var(--win-close-ink); }
+html.win-app:has(.desk-fs-shell.desk-page-fs) .win-caption-btn { color: var(--stage-text); }
+html.win-app:has(.desk-fs-shell.desk-page-fs) .win-caption-btn:hover { background: rgba(255, 255, 255, 0.12); }
 html.win-app .img-lightbox { padding-top: 40px; }
-.win-cap-btn .win-cap-restore { display: none; }
-html.win-maximized .win-cap-btn .win-cap-max { display: none; }
-html.win-maximized .win-cap-btn .win-cap-restore { display: block; }
+.win-caption-btn .win-icon-restore { display: none; }
+html.win-maximized .win-caption-btn .win-icon-max { display: none; }
+html.win-maximized .win-caption-btn .win-icon-restore { display: block; }
 html.win-app .chat-hd, html.win-app .set-hd, html.win-app .bot-info-hd, html.win-app .standalone-grid-bar, html.win-app .stage-topbar { padding-right: 146px; }
 html.win-app .hd-acts { margin-right: 0; }
 @media (min-width: 821px) { html.win-app .desk-fs-shell.chat-open .desk-chat-side .chat-hd { padding-right: 10px; } }

@@ -133,7 +133,7 @@ def cross_compile_target(runner: PrlRunner, *, target_os: str, target_arch: str,
             pkg_tags = append_tag(base_tags, "purego") if (target_os == "linux" and pkg == "cmd/bot-hub-desktop") else base_tags; test_name = pkg.replace("/", "_") + f".test{ext}"
             cmd = ["go", "test", *tag_flag(pkg_tags), "-c", "-o", str(out_dir / test_name), f"./{pkg}"]; runner.run(cmd, cwd=repo_root, env=env, check=True, timeout=300)
     return out_dir
-def build_windows_guest_script(run_id: str, packages: list[str]) -> str:
+def build_windows_guest_script(run_id: str, packages: list[str], webview2_cdp_port: int = 0) -> str:
     test_entries = []
     for pkg in packages:
         bin_name = pkg.replace("/", "_") + ".test.exe"
@@ -146,7 +146,8 @@ def build_windows_guest_script(run_id: str, packages: list[str]) -> str:
     [Parameter(Mandatory=$true)][string]$SrcDir,
     [Parameter(Mandatory=$true)][string]$OutDir,
     [ValidateSet("tests","server_desktop","wails_setup","wails_local","cleanup")]
-    [string]$Mode = "tests"
+    [string]$Mode = "tests",
+    [int]$CdpPort = {int(webview2_cdp_port)}
 )
 $ErrorActionPreference = "Stop"
 $WorkDir = "C:\\ProgramData\\pebble-win-regress-{run_id}"
@@ -318,8 +319,10 @@ if ($Mode -eq "wails_setup" -or $Mode -eq "wails_local") {{
     if (Test-Path $dataDir) {{ Remove-Item -Path $dataDir -Recurse -Force -ErrorAction SilentlyContinue }}
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $tn = if ($Mode -eq "wails_setup") {{ "${{TaskPrefix}}_WailsSetup" }} else {{ "${{TaskPrefix}}_WailsLocal" }}
+    $localPort = 0
     if ($Mode -eq "wails_local") {{
         $port = Get-FreeLoopbackPort
+        $localPort = $port
         $cfgDir = Join-Path $dataDir "config"
         $wsDir = Join-Path $dataDir "workspaces\\assistant"
         New-Item -ItemType Directory -Force -Path $cfgDir,$wsDir | Out-Null
@@ -331,16 +334,54 @@ if ($Mode -eq "wails_setup" -or $Mode -eq "wails_local") {{
         [System.IO.File]::WriteAllText((Join-Path $dataDir "desktop.json"), '{{"mode":"local"}}', [System.Text.UTF8Encoding]::new($false))
     }}
     & icacls $dataDir /grant "Users:(OI)(CI)F" /T /Q | Out-Null
-    Start-InteractiveHidden -TaskName $tn -Exe $desktopExe -Arguments "" -WorkDirectory $dataDir -EnvVars @{{
+    $wailsEnv = @{{
         PEBBLE_DATA_DIR = $dataDir
         BOT_HUB_DATA_DIR = $dataDir
     }}
+    if ($CdpPort -gt 0) {{
+        $wailsEnv["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--remote-debugging-port=$CdpPort"
+    }}
+    Start-InteractiveHidden -TaskName $tn -Exe $desktopExe -Arguments "" -WorkDirectory $dataDir -EnvVars $wailsEnv
     Start-Sleep -Seconds 7
     $proc = Get-Process -Name "bot-hub-desktop" -ErrorAction SilentlyContinue | Select-Object -First 1
     $wv2 = @(Get-Process -Name "msedgewebview2" -ErrorAction SilentlyContinue).Count
     if (-not $proc) {{
         $errTxt = Get-Content -Raw (Join-Path $dataDir "$tn.err.log") -ErrorAction SilentlyContinue
         throw "bot-hub-desktop.exe exited early in $Mode. stderr=$errTxt"
+    }}
+    if ($CdpPort -gt 0) {{
+        $cdpVer = $null
+        for ($i = 0; $i -lt 20; $i++) {{
+            try {{
+                $cdpVer = Invoke-RestMethod -Uri "http://127.0.0.1:$CdpPort/json/version" -TimeoutSec 2
+                break
+            }} catch {{
+                Start-Sleep -Milliseconds 300
+            }}
+        }}
+        if (-not $cdpVer) {{
+            throw "WebView2 CDP endpoint did not respond on 127.0.0.1:$CdpPort"
+        }}
+        $cdpTargets = @(Invoke-RestMethod -Uri "http://127.0.0.1:$CdpPort/json/list" -TimeoutSec 3)
+        Write-Output "WEBVIEW2_CDP_OK port=$CdpPort targets=$($cdpTargets.Count) browser=$($cdpVer.Browser)"
+        if ($Mode -eq "wails_local" -and $localPort -gt 0) {{
+            $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$localPort/api/events")
+            $req.Method = "GET"
+            $req.Timeout = 5000
+            $req.ReadWriteTimeout = 5000
+            $req.Accept = "text/event-stream"
+            $resp = $null
+            try {{
+                $resp = $req.GetResponse()
+                $ct = [string]$resp.ContentType
+                if ($ct -notmatch "text/event-stream") {{
+                    throw "unexpected /api/events content-type: $ct"
+                }}
+                Write-Output "SSE_OK port=$localPort contentType=$ct"
+            }} finally {{
+                if ($resp) {{ $resp.Close() }}
+            }}
+        }}
     }}
     Write-Output "WAILS_OK mode=$Mode pid=$($proc.Id) session=$($proc.SessionId) webview2=$wv2"
     exit 0
@@ -625,14 +666,17 @@ def resolve_vm_ip(runner: PrlRunner, vm: VMInfo) -> str:
     leases = Path("/Library/Preferences/Parallels/parallels_dhcp_leases")
     if mac and leases.is_file(): return parse_dhcp_lease_ip(leases.read_text(encoding="utf-8", errors="ignore"), mac)
     return ""
-def run_windows_target(runner: PrlRunner, vm: VMInfo, *, stage_dir: Path, out_dir: Path, checks: set[str], packages: list[str], run_id: str, skip_build: bool, suspend_on_exit: bool, dry_run: bool) -> TargetReport:
+def run_windows_target(runner: PrlRunner, vm: VMInfo, *, stage_dir: Path, out_dir: Path, checks: set[str], packages: list[str], run_id: str, skip_build: bool, suspend_on_exit: bool, dry_run: bool, webview2_cdp_port: int = 0) -> TargetReport:
     report = TargetReport(target="windows", vm_name=vm.name, vm_uuid=vm.uuid, arch=vm.arch, initial_state=vm.status)
     if dry_run: report.final_state = vm.status; report.checks.append(CheckResult("dry-run", "skipped", f"Would run {sorted(checks)} on {vm.name} ({vm.arch})")); return report
     if not skip_build: bin_dir = cross_compile_target(runner, target_os="windows", target_arch=vm.arch, stage_dir=stage_dir, checks=checks, packages=packages)
     else: bin_dir = stage_dir / f"windows-{vm.arch}"
-    script_host = bin_dir / "pebble_win_regress.ps1"; script_host.write_text(build_windows_guest_script(run_id, packages), encoding="utf-8"); stage_out = stage_dir / "win-out"; stage_out.mkdir(parents=True, exist_ok=True)
+    script_host = bin_dir / "pebble_win_regress.ps1"; script_host.write_text(build_windows_guest_script(run_id, packages, webview2_cdp_port=webview2_cdp_port), encoding="utf-8"); stage_out = stage_dir / "win-out"; stage_out.mkdir(parents=True, exist_ok=True)
     src_unc = host_path_to_windows_unc(bin_dir); out_unc = host_path_to_windows_unc(stage_out); script_unc = host_path_to_windows_unc(script_host)
-    def ps_exec(mode: str, timeout: int = 180) -> subprocess.CompletedProcess[str]: return runner.run(["prlctl", "exec", vm.uuid, "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script_unc, "-SrcDir", src_unc, "-OutDir", out_unc, "-Mode", mode], check=False, timeout=timeout)
+    def ps_exec(mode: str, timeout: int = 180) -> subprocess.CompletedProcess[str]:
+        cmd = ["prlctl", "exec", vm.uuid, "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script_unc, "-SrcDir", src_unc, "-OutDir", out_unc, "-Mode", mode]
+        if webview2_cdp_port > 0: cmd.extend(["-CdpPort", str(webview2_cdp_port)])
+        return runner.run(cmd, check=False, timeout=timeout)
     lifecycle = ParallelsVMLifecycle(runner, vm, suspend_on_exit=suspend_on_exit); lifecycle.guest_cleanup_fn = lambda: ps_exec("cleanup", timeout=60)
     try:
         with lifecycle:
@@ -765,7 +809,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--linux-user", default=os.environ.get("PEBBLE_LINUX_VM_USER", DEFAULT_LINUX_USER), help="Linux guest username"); p.add_argument("--linux-ssh-key", default=os.environ.get("PEBBLE_LINUX_SSH_KEY", str(DEFAULT_LINUX_SSH_KEY)), help="Linux guest SSH private key"); p.add_argument("--out", default="", help="Output directory for captured screenshots & JSON report")
     p.add_argument("--gallery", default="", help="Optional Markdown gallery report output path"); p.add_argument("--build-dir", default="", help="Optional staging dir under $HOME for cross-compiled binaries")
     p.add_argument("--skip-build", action="store_true", help="Reuse prebuilt binaries in --build-dir"); p.add_argument("--suspend-after", action="store_true", help="Suspend non-running VMs after test even if initially stopped")
-    p.add_argument("--dry-run", action="store_true", help="Print plan without modifying VM power state"); return p
+    p.add_argument("--dry-run", action="store_true", help="Print plan without modifying VM power state")
+    p.add_argument("--webview2-cdp-port", type=int, default=int(os.environ.get("PEBBLE_WEBVIEW2_CDP_PORT", "0") or "0"), help="Optional WebView2 remote debugging port to inject and probe /json/version + /api/events SSE (0 disables)")
+    return p
 def main(argv: list[str] | None = None, runner: PrlRunner | None = None) -> int:
     parser = build_arg_parser(); args = parser.parse_args(argv); r = runner or PrlRunner(); targets = parse_csv(args.targets, VALID_TARGETS, "--targets"); checks = set(parse_csv(args.checks, VALID_CHECKS, "--checks"))
     packages = [p.strip() for p in args.packages.split(",") if p.strip()]; run_id = uuid.uuid4().hex[:8]
@@ -781,7 +827,7 @@ def main(argv: list[str] | None = None, runner: PrlRunner | None = None) -> int:
         for target in targets:
             explicit = args.windows_vm if target == "windows" else args.linux_vm; vm = discover_vm(r, target, explicit=explicit)
             if vm is None: rep = TargetReport(target=target, vm_name=explicit or "(not found)", vm_uuid="", arch="", initial_state="missing", final_state="missing", status="failed", error=f"No Parallels {target} VM found (hint: run scripts/parallels-provision-linux.sh for Linux)"); reports.append(rep); continue
-            if target == "windows": rep = run_windows_target(r, vm, stage_dir=stage_dir, out_dir=out_dir, checks=checks, packages=packages, run_id=run_id, skip_build=args.skip_build, suspend_on_exit=args.suspend_after, dry_run=args.dry_run)
+            if target == "windows": rep = run_windows_target(r, vm, stage_dir=stage_dir, out_dir=out_dir, checks=checks, packages=packages, run_id=run_id, skip_build=args.skip_build, suspend_on_exit=args.suspend_after, dry_run=args.dry_run, webview2_cdp_port=args.webview2_cdp_port)
             else: rep = run_linux_target(r, vm, stage_dir=stage_dir, out_dir=out_dir, checks=checks, packages=packages, run_id=run_id, skip_build=args.skip_build, suspend_on_exit=args.suspend_after, dry_run=args.dry_run, linux_user=args.linux_user, ssh_key=Path(args.linux_ssh_key))
             reports.append(rep)
     finally:

@@ -910,6 +910,34 @@ const GEOMETRY_AUDIT_EXPR = `
           }
         }
       }
+      // Verify real .win-caption-btn maximize/restore icons never display simultaneously.
+      const maxIcon = cap.querySelector('.win-caption-btn .win-icon-max');
+      const restoreIcon = cap.querySelector('.win-caption-btn .win-icon-restore');
+      if (maxIcon && restoreIcon) {
+        const root = document.documentElement;
+        const wasMax = root.classList.contains('win-maximized');
+        root.classList.remove('win-maximized');
+        const maxShowA = getComputedStyle(maxIcon).display !== 'none';
+        const resShowA = getComputedStyle(restoreIcon).display !== 'none';
+        if (!maxShowA || resShowA) {
+          violations.push({
+            rule: 'win-caption-icon-toggle',
+            selector: '.win-caption-btn',
+            detail: 'unmaximized state expects max=visible,restore=none; got max=' + getComputedStyle(maxIcon).display + ',restore=' + getComputedStyle(restoreIcon).display,
+          });
+        }
+        root.classList.add('win-maximized');
+        const maxShowB = getComputedStyle(maxIcon).display !== 'none';
+        const resShowB = getComputedStyle(restoreIcon).display !== 'none';
+        if (maxShowB || !resShowB) {
+          violations.push({
+            rule: 'win-caption-icon-toggle',
+            selector: '.win-caption-btn',
+            detail: 'maximized state expects max=none,restore=visible; got max=' + getComputedStyle(maxIcon).display + ',restore=' + getComputedStyle(restoreIcon).display,
+          });
+        }
+        if (!wasMax) root.classList.remove('win-maximized');
+      }
     }
   }
 
