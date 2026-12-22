@@ -2,7 +2,7 @@ package ai.pebble.android.ui.settings
 import android.Manifest; import android.content.Intent; import android.os.Build; import android.provider.Settings; import android.widget.Toast; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Slider; import androidx.compose.material3.SliderDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UIModeConfig; import ai.pebble.android.data.UIModeNodeOverride; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
+import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UIModeConfig; import ai.pebble.android.data.UIModeNodeOverride; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import java.time.Instant; import kotlin.math.roundToInt
 
 @Composable
@@ -169,7 +169,26 @@ private fun UIModeSettingsSection(store: PebbleStore) {
     var showSyncConfirm by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val activeIdx = CHAT_DETAIL_LEVEL_SPECS.indexOfFirst { it.first == resolved.chatDetail }.coerceAtLeast(0)
-    val activeLevel = CHAT_DETAIL_LEVEL_SPECS[activeIdx]
+    var sliderPosition by remember { mutableFloatStateOf(activeIdx.toFloat()) }
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var pendingDetailKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeIdx, saving) {
+        if (!saving) {
+            pendingDetailKey = null
+        }
+        if (!isDraggingSlider && pendingDetailKey == null) {
+            sliderPosition = activeIdx.toFloat()
+        }
+    }
+    val pendingIdx = pendingDetailKey?.let { key ->
+        CHAT_DETAIL_LEVEL_SPECS.indexOfFirst { it.first == key }.takeIf { it >= 0 }
+    }
+    val displayIdx = if (isDraggingSlider) {
+        sliderPosition.roundToInt().coerceIn(0, CHAT_DETAIL_LEVEL_SPECS.lastIndex)
+    } else {
+        pendingIdx ?: activeIdx
+    }
+    val displayLevel = CHAT_DETAIL_LEVEL_SPECS[displayIdx]
 
     fun persist(next: UIModeConfig, toastKey: String? = null) {
         if (saving) return
@@ -360,17 +379,24 @@ private fun UIModeSettingsSection(store: PebbleStore) {
                 }
             }
             Slider(
-                value = activeIdx.toFloat(),
+                value = if (isDraggingSlider) sliderPosition else displayIdx.toFloat(),
                 onValueChange = { raw ->
-                    val idx = raw.roundToInt().coerceIn(0, CHAT_DETAIL_LEVEL_SPECS.lastIndex)
+                    isDraggingSlider = true
+                    sliderPosition = raw
+                },
+                onValueChangeFinished = {
+                    val idx = sliderPosition.roundToInt().coerceIn(0, CHAT_DETAIL_LEVEL_SPECS.lastIndex)
+                    sliderPosition = idx.toFloat()
+                    isDraggingSlider = false
                     val target = CHAT_DETAIL_LEVEL_SPECS[idx].first
                     if (target != resolved.chatDetail || resolved.chatCustom) {
+                        pendingDetailKey = target
                         applyChatDetail(target)
                     }
                 },
                 valueRange = 0f..CHAT_DETAIL_LEVEL_SPECS.lastIndex.toFloat(),
                 steps = CHAT_DETAIL_LEVEL_SPECS.size - 2,
-                enabled = !saving,
+                enabled = !saving || isDraggingSlider,
                 colors = SliderDefaults.colors(
                     thumbColor = p.accent,
                     activeTrackColor = p.accent,
@@ -384,20 +410,25 @@ private fun UIModeSettingsSection(store: PebbleStore) {
                 CHAT_DETAIL_LEVEL_SPECS.forEachIndexed { idx, (key, titleKey, _) ->
                     Text(
                         text = store.t(titleKey),
-                        color = if (idx == activeIdx) p.text else p.mute,
+                        color = if (idx == displayIdx) p.text else p.mute,
                         fontSize = PebbleFont.caption,
-                        fontWeight = if (idx == activeIdx) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (idx == displayIdx) FontWeight.SemiBold else FontWeight.Normal,
                         modifier = Modifier
                             .clip(PebbleDimens.rowShape)
-                            .clickable(enabled = !saving) { applyChatDetail(key) }
+                            .clickable(enabled = !saving) {
+                                sliderPosition = idx.toFloat()
+                                pendingDetailKey = key
+                                applyChatDetail(key)
+                            }
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }
             }
             Text(
-                text = "${store.t(activeLevel.second)}: ${store.t(activeLevel.third)}",
+                text = "${store.t(displayLevel.second)}: ${store.t(displayLevel.third)}",
                 color = p.text2,
                 fontSize = PebbleFont.caption,
+                minLines = 2,
             )
             CardDivider()
             Row(

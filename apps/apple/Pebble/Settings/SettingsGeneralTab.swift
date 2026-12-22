@@ -5,6 +5,11 @@ struct SettingsGeneralTab: View {
     @Environment(\.palette) private var p
     @State private var uiModeCustomExpanded = false
     @State private var showSyncAllConfirm = false
+    @State private var chatDetailSliderValue: Double = 1
+    @State private var chatDetailDragging = false
+    @State private var chatDetailPendingTarget: String?
+    @State private var chatDetailLastSnappedIdx: Int = -1
+    @State private var chatDetailHapticSeq: Int = 0
 
     private static let chatDetailLevels: [(key: String, titleKey: String, descKey: String)] = [
         ("minimal", "chatDetailMinimal", "chatDetailMinimalDesc"),
@@ -12,6 +17,10 @@ struct SettingsGeneralTab: View {
         ("standard", "chatDetailStandard", "chatDetailStandardDesc"),
         ("detailed", "chatDetailDetailed", "chatDetailDetailedDesc"),
     ]
+
+    private static func clampedChatDetailIndex(_ raw: Double) -> Int {
+        min(max(Int(raw.rounded()), 0), chatDetailLevels.count - 1)
+    }
 
     private static let chatDetailFlagItems: [(key: String, titleKey: String, descKey: String)] = [
         ("tools", "chatDetailFlagTools", "chatDetailFlagToolsDesc"),
@@ -153,7 +162,13 @@ struct SettingsGeneralTab: View {
         let localId = localNodeIdForUIMode
         let hasLocalOverride = !localId.isEmpty && (hub.settings?.uiMode?.nodeOverrides?[localId] != nil)
         let activeIdx = Self.chatDetailLevels.firstIndex(where: { $0.key == resolved.chatDetail }) ?? 1
-        let activeLevel = Self.chatDetailLevels[activeIdx]
+        let pendingIdx = chatDetailPendingTarget.flatMap { target in
+            Self.chatDetailLevels.firstIndex(where: { $0.key == target })
+        }
+        let displayIdx = chatDetailDragging
+            ? Self.clampedChatDetailIndex(chatDetailSliderValue)
+            : (pendingIdx ?? activeIdx)
+        let displayLevel = Self.chatDetailLevels[displayIdx]
 
         Section {
             VStack(alignment: .leading, spacing: 10) {
@@ -168,28 +183,61 @@ struct SettingsGeneralTab: View {
                     }
                 }
                 Slider(
-                    value: Binding<Double>(
-                        get: { Double(activeIdx) },
-                        set: { val in
-                            let idx = min(max(Int(val.rounded()), 0), Self.chatDetailLevels.count - 1)
+                    value: $chatDetailSliderValue,
+                    in: 0...Double(Self.chatDetailLevels.count - 1),
+                    onEditingChanged: { editing in
+                        if editing {
+                            chatDetailDragging = true
+                            chatDetailLastSnappedIdx = Self.clampedChatDetailIndex(chatDetailSliderValue)
+                        } else {
+                            chatDetailDragging = false
+                            let idx = Self.clampedChatDetailIndex(chatDetailSliderValue)
                             let target = Self.chatDetailLevels[idx].key
+                            withAnimation(.snappy(duration: 0.16)) {
+                                chatDetailSliderValue = Double(idx)
+                            }
                             if target != resolved.chatDetail || resolved.chatCustom {
                                 Task { await setChatDetailLevel(target) }
                             }
                         }
-                    ),
-                    in: 0...Double(Self.chatDetailLevels.count - 1),
-                    step: 1
+                    }
                 )
                 .tint(p.accent)
+                .onChange(of: chatDetailSliderValue) { _, newValue in
+                    guard chatDetailDragging else { return }
+                    let snapped = Self.clampedChatDetailIndex(newValue)
+                    if snapped != chatDetailLastSnappedIdx {
+                        chatDetailLastSnappedIdx = snapped
+                        chatDetailHapticSeq &+= 1
+                    }
+                }
+                .sensoryFeedback(.selection, trigger: chatDetailHapticSeq)
+                .onAppear {
+                    let seed = pendingIdx ?? activeIdx
+                    chatDetailSliderValue = Double(seed)
+                    chatDetailLastSnappedIdx = seed
+                }
+                .onChange(of: activeIdx) { _, nextIdx in
+                    if !chatDetailDragging && chatDetailPendingTarget == nil {
+                        chatDetailSliderValue = Double(nextIdx)
+                        chatDetailLastSnappedIdx = nextIdx
+                    }
+                }
                 HStack {
                     ForEach(Array(Self.chatDetailLevels.enumerated()), id: \.element.key) { idx, item in
                         Button {
+                            withAnimation(.snappy(duration: 0.16)) {
+                                chatDetailSliderValue = Double(idx)
+                            }
+                            if idx != chatDetailLastSnappedIdx {
+                                chatDetailLastSnappedIdx = idx
+                                chatDetailHapticSeq &+= 1
+                            }
                             Task { await setChatDetailLevel(item.key) }
                         } label: {
                             Text(hub.t(item.titleKey))
-                                .font(AppFont.font(.caption, weight: idx == activeIdx ? .semibold : .regular))
-                                .foregroundStyle(idx == activeIdx ? p.text : p.mute)
+                                .font(AppFont.font(.caption, weight: idx == displayIdx ? .semibold : .regular))
+                                .foregroundStyle(idx == displayIdx ? p.text : p.mute)
                         }
                         .buttonStyle(.borderless)
                         if idx < Self.chatDetailLevels.count - 1 {
@@ -197,9 +245,10 @@ struct SettingsGeneralTab: View {
                         }
                     }
                 }
-                Text("\(hub.t(activeLevel.titleKey)): \(hub.t(activeLevel.descKey))")
+                Text("\(hub.t(displayLevel.titleKey)): \(hub.t(displayLevel.descKey))")
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.text2)
+                    .lineLimit(2, reservesSpace: true)
             }
             .padding(.vertical, 2)
 
@@ -305,6 +354,11 @@ struct SettingsGeneralTab: View {
     }
 
     private func setChatDetailLevel(_ level: String) async {
+        chatDetailPendingTarget = level
+        if let idx = Self.chatDetailLevels.firstIndex(where: { $0.key == level }) {
+            chatDetailSliderValue = Double(idx)
+            chatDetailLastSnappedIdx = idx
+        }
         let resolved = hub.resolvedUIMode
         var cfg = hub.settings?.uiMode ?? UIModeConfig()
         let localId = localNodeIdForUIMode
@@ -324,6 +378,14 @@ struct SettingsGeneralTab: View {
             cfg.legacyAutoDetected = false
         }
         await hub.saveUIMode(cfg)
+        if chatDetailPendingTarget == level {
+            chatDetailPendingTarget = nil
+            if !chatDetailDragging {
+                let syncedIdx = Self.chatDetailLevels.firstIndex(where: { $0.key == hub.resolvedUIMode.chatDetail }) ?? 1
+                chatDetailSliderValue = Double(syncedIdx)
+                chatDetailLastSnappedIdx = syncedIdx
+            }
+        }
     }
 
     private func setChatDetailFlag(_ key: String, enabled: Bool) async {
