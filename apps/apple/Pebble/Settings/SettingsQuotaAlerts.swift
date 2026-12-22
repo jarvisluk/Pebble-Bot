@@ -37,7 +37,9 @@ extension HubStore {
     }
 
     func saveQuotaAlertsConfig(_ cfg: QuotaAlertsConfigDTO) async throws -> QuotaAlertsConfigDTO {
-        try await callAPI("/api/harnesses/quota/alerts/config", method: "PUT", body: cfg)
+        let data = try SharedJSONCodec.encode(cfg)
+        let raw = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        return try await callAPI("/api/harnesses/quota/alerts/config", method: "PUT", body: raw)
     }
 
     func sendTestQuotaAlert() async throws {
@@ -50,7 +52,9 @@ extension HubStore {
     }
 
     func savePushCategories(_ cats: PushCategoriesDTO) async throws -> PushCategoriesDTO {
-        try await callAPI("/api/push/categories", method: "PUT", body: cats)
+        let data = try SharedJSONCodec.encode(cats)
+        let raw = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        return try await callAPI("/api/push/categories", method: "PUT", body: raw)
     }
 }
 
