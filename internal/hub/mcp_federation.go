@@ -17,11 +17,295 @@ import (
 )
 
 const (
-	ActionMCPCatalog          = "mcp.catalog"
-	ActionMCPCall             = "mcp.call"
-	defaultMCPCatalogTimeout  = 15 * time.Second
-	defaultMCPCallTimeout     = 30 * time.Second
+	ActionMCPCatalog         = "mcp.catalog"
+	ActionMCPCall            = "mcp.call"
+	defaultMCPCatalogTimeout = 8 * time.Second
+	defaultMCPCallTimeout    = 30 * time.Second
+	mcpCatalogCacheTTL       = 60 * time.Second
+	mcpCatalogCacheStaleTTL  = 5 * time.Minute
 )
+
+type mcpCatalogRequest struct {
+	SummaryOnly bool `json:"summaryOnly,omitempty"`
+}
+
+type mcpCatalogCacheEntry struct {
+	entries   []mcp.RemoteMCPToolEntry
+	fetchedAt time.Time
+	policyKey string
+}
+
+type mcpCatalogCacheStore struct {
+	mu       sync.Mutex
+	local    mcpCatalogCacheEntry
+	remote   map[string]mcpCatalogCacheEntry
+	inflight map[string]chan struct{}
+}
+
+// hubMCPCatalogCaches stores per-Hub catalog caches without bloating the Hub struct
+// across unrelated packages or test fixtures.
+var hubMCPCatalogCaches sync.Map // *Hub -> *mcpCatalogCacheStore
+
+func (h *Hub) mcpCatalogCache() *mcpCatalogCacheStore {
+	if h == nil {
+		return nil
+	}
+	if v, ok := hubMCPCatalogCaches.Load(h); ok {
+		return v.(*mcpCatalogCacheStore)
+	}
+	st := &mcpCatalogCacheStore{
+		remote:   make(map[string]mcpCatalogCacheEntry),
+		inflight: make(map[string]chan struct{}),
+	}
+	actual, _ := hubMCPCatalogCaches.LoadOrStore(h, st)
+	return actual.(*mcpCatalogCacheStore)
+}
+
+// InvalidateMCPCatalogCache clears cached local and remote MCP catalog entries
+// for this Hub (e.g. after global allow/deny policy changes).
+func (h *Hub) InvalidateMCPCatalogCache() {
+	if c := h.mcpCatalogCache(); c != nil {
+		c.mu.Lock()
+		c.local = mcpCatalogCacheEntry{}
+		clear(c.remote)
+		c.mu.Unlock()
+	}
+}
+
+func mcpPolicyCacheKey(allow, deny []string) string {
+	a := slices.Clone(allow)
+	d := slices.Clone(deny)
+	slices.Sort(a)
+	slices.Sort(d)
+	return strings.Join(a, ",") + "|" + strings.Join(d, ",")
+}
+
+func cloneMCPCatalogEntries(in []mcp.RemoteMCPToolEntry) []mcp.RemoteMCPToolEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]mcp.RemoteMCPToolEntry, len(in))
+	copy(out, in)
+	return out
+}
+
+func stripMCPCatalogSchemas(in []mcp.RemoteMCPToolEntry) []mcp.RemoteMCPToolEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]mcp.RemoteMCPToolEntry, len(in))
+	for i, e := range in {
+		e.InputSchema = nil
+		e.Description = ""
+		out[i] = e
+	}
+	return out
+}
+
+func (h *Hub) cachedLocalMCPCatalog(ctx context.Context, allow, deny []string) []mcp.RemoteMCPToolEntry {
+	c := h.mcpCatalogCache()
+	policyKey := mcpPolicyCacheKey(allow, deny)
+	now := time.Now()
+	if c != nil {
+		c.mu.Lock()
+		if c.local.policyKey == policyKey && !c.local.fetchedAt.IsZero() {
+			age := now.Sub(c.local.fetchedAt)
+			if age < mcpCatalogCacheTTL {
+				out := cloneMCPCatalogEntries(c.local.entries)
+				c.mu.Unlock()
+				return out
+			}
+			if age < mcpCatalogCacheStaleTTL {
+				out := cloneMCPCatalogEntries(c.local.entries)
+				if _, running := c.inflight["local"]; !running {
+					done := make(chan struct{})
+					c.inflight["local"] = done
+					go func() {
+						defer func() {
+							c.mu.Lock()
+							delete(c.inflight, "local")
+							close(done)
+							c.mu.Unlock()
+						}()
+						bgCtx, cancel := context.WithTimeout(context.Background(), defaultMCPCatalogTimeout)
+						defer cancel()
+						srv := h.newLocalMCPGatewayServer(allow, deny, "", 0)
+						entries := srv.ExportLocalCatalog(bgCtx)
+						_ = srv.Close()
+						c.mu.Lock()
+						c.local = mcpCatalogCacheEntry{entries: entries, fetchedAt: time.Now(), policyKey: policyKey}
+						c.mu.Unlock()
+					}()
+				}
+				c.mu.Unlock()
+				return out
+			}
+		}
+		if done, running := c.inflight["local"]; running {
+			c.mu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return nil
+			}
+			c.mu.Lock()
+			out := cloneMCPCatalogEntries(c.local.entries)
+			c.mu.Unlock()
+			return out
+		}
+		done := make(chan struct{})
+		c.inflight["local"] = done
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			delete(c.inflight, "local")
+			close(done)
+			c.mu.Unlock()
+		}()
+	}
+
+	srv := h.newLocalMCPGatewayServer(allow, deny, "", 0)
+	entries := srv.ExportLocalCatalog(ctx)
+	_ = srv.Close()
+	if c != nil && entries != nil {
+		c.mu.Lock()
+		c.local = mcpCatalogCacheEntry{entries: entries, fetchedAt: time.Now(), policyKey: policyKey}
+		c.mu.Unlock()
+	}
+	return cloneMCPCatalogEntries(entries)
+}
+
+func (h *Hub) cachedRemoteMCPCatalog(ctx context.Context, nodeID string, summaryOnly bool) []mcp.RemoteMCPToolEntry {
+	c := h.mcpCatalogCache()
+	key := "remote:" + strings.ToLower(strings.TrimSpace(nodeID))
+	now := time.Now()
+	fetchRemote := func(fctx context.Context) []mcp.RemoteMCPToolEntry {
+		var rawArgs json.RawMessage
+		if summaryOnly {
+			rawArgs, _ = json.Marshal(mcpCatalogRequest{SummaryOnly: true})
+		}
+		res, err := h.callRemoteProjectRPC(fctx, nodeID, ActionMCPCatalog, rawArgs, defaultMCPCatalogTimeout)
+		if err != nil || res == nil || !res.OK || strings.TrimSpace(res.Output) == "" {
+			return nil
+		}
+		var items []mcp.RemoteMCPToolEntry
+		if json.Unmarshal([]byte(res.Output), &items) != nil {
+			return nil
+		}
+		for j := range items {
+			if strings.TrimSpace(items[j].NodeID) == "" {
+				items[j].NodeID = nodeID
+			}
+			if strings.TrimSpace(items[j].SourceNode) == "" {
+				items[j].SourceNode = nodeID
+			}
+			items[j].Online = true
+		}
+		return items
+	}
+	if c != nil {
+		c.mu.Lock()
+		cached, hasCached := c.remote[key]
+		if hasCached && !cached.fetchedAt.IsZero() {
+			age := now.Sub(cached.fetchedAt)
+			if age < mcpCatalogCacheTTL && (!summaryOnly || len(cached.entries) >= 0) {
+				// Full cache entries satisfy both full and summary callers.
+				if !summaryOnly && cached.policyKey != "full" {
+					// Need full schemas; fall through to fetch full.
+				} else {
+					out := cloneMCPCatalogEntries(cached.entries)
+					c.mu.Unlock()
+					if summaryOnly {
+						return stripMCPCatalogSchemas(out)
+					}
+					return out
+				}
+			}
+			if age < mcpCatalogCacheStaleTTL && (summaryOnly || cached.policyKey == "full") {
+				out := cloneMCPCatalogEntries(cached.entries)
+				inflightKey := key + ":full"
+				if _, running := c.inflight[inflightKey]; !running {
+					done := make(chan struct{})
+					c.inflight[inflightKey] = done
+					go func() {
+						defer func() {
+							c.mu.Lock()
+							delete(c.inflight, inflightKey)
+							close(done)
+							c.mu.Unlock()
+						}()
+						bgCtx, cancel := context.WithTimeout(context.Background(), defaultMCPCatalogTimeout)
+						defer cancel()
+						if items := fetchRemote(bgCtx); items != nil {
+							mode := "full"
+							if summaryOnly {
+								mode = "summary"
+							}
+							c.mu.Lock()
+							// Never downgrade a full cache entry with a summary entry.
+							if prev, ok := c.remote[key]; ok && prev.policyKey == "full" && mode == "summary" {
+								c.mu.Unlock()
+								return
+							}
+							c.remote[key] = mcpCatalogCacheEntry{entries: items, fetchedAt: time.Now(), policyKey: mode}
+							c.mu.Unlock()
+						}
+					}()
+				}
+				c.mu.Unlock()
+				if summaryOnly {
+					return stripMCPCatalogSchemas(out)
+				}
+				return out
+			}
+		}
+		inflightKey := key + ":full"
+		if summaryOnly {
+			inflightKey = key + ":summary"
+		}
+		if done, running := c.inflight[inflightKey]; running {
+			c.mu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return nil
+			}
+			c.mu.Lock()
+			out := cloneMCPCatalogEntries(c.remote[key].entries)
+			c.mu.Unlock()
+			if summaryOnly {
+				return stripMCPCatalogSchemas(out)
+			}
+			return out
+		}
+		done := make(chan struct{})
+		c.inflight[inflightKey] = done
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			delete(c.inflight, inflightKey)
+			close(done)
+			c.mu.Unlock()
+		}()
+	}
+
+	items := fetchRemote(ctx)
+	if c != nil && items != nil {
+		mode := "full"
+		if summaryOnly {
+			mode = "summary"
+		}
+		c.mu.Lock()
+		if prev, ok := c.remote[key]; !(ok && prev.policyKey == "full" && mode == "summary") {
+			c.remote[key] = mcpCatalogCacheEntry{entries: items, fetchedAt: time.Now(), policyKey: mode}
+		}
+		c.mu.Unlock()
+	}
+	if summaryOnly {
+		return stripMCPCatalogSchemas(items)
+	}
+	return cloneMCPCatalogEntries(items)
+}
 
 // MCPServerSummary is the redacted, secret-free server entry exposed to
 // Settings UI across Web, Apple, and Android via GET /api/mcp/servers.
@@ -114,11 +398,16 @@ func isRemoteHighRiskServer(name string) bool {
 // handleRPCMCPCatalog serves the peer/node RPC action "mcp.catalog".
 // It returns only redacted external MCP tool metadata & schemaHash (no env/secrets)
 // and excludes high-risk local execution servers.
-func (h *Hub) handleRPCMCPCatalog(ctx context.Context, _ json.RawMessage) node.Result {
+func (h *Hub) handleRPCMCPCatalog(ctx context.Context, rawArgs json.RawMessage) node.Result {
+	var req mcpCatalogRequest
+	if len(rawArgs) > 0 {
+		_ = json.Unmarshal(rawArgs, &req)
+	}
 	allow, deny := h.globalMCPPolicy()
-	srv := h.newLocalMCPGatewayServer(allow, deny, "", 0)
-	defer func() { _ = srv.Close() }()
-	entries := srv.ExportLocalCatalog(ctx)
+	entries := h.cachedLocalMCPCatalog(ctx, allow, deny)
+	if req.SummaryOnly {
+		entries = stripMCPCatalogSchemas(entries)
+	}
 	b, err := json.Marshal(entries)
 	if err != nil {
 		return node.Result{OK: false, Error: err.Error()}
@@ -219,9 +508,7 @@ func (h *Hub) ListFederatedMCPCatalog(ctx context.Context) []mcp.RemoteMCPToolEn
 		return nil
 	}
 	allow, deny := h.globalMCPPolicy()
-	srv := h.newLocalMCPGatewayServer(allow, deny, "", 0)
-	defer func() { _ = srv.Close() }()
-	localEntries := srv.ExportLocalCatalog(ctx)
+	localEntries := h.cachedLocalMCPCatalog(ctx, allow, deny)
 
 	remoteIDs := h.onlineRemoteNodeIDs()
 	if len(remoteIDs) == 0 {
@@ -233,24 +520,7 @@ func (h *Hub) ListFederatedMCPCatalog(ctx context.Context) []mcp.RemoteMCPToolEn
 		wg.Add(1)
 		go func(idx int, nodeID string) {
 			defer wg.Done()
-			res, err := h.callRemoteProjectRPC(ctx, nodeID, ActionMCPCatalog, nil, defaultMCPCatalogTimeout)
-			if err != nil || res == nil || !res.OK || strings.TrimSpace(res.Output) == "" {
-				return
-			}
-			var items []mcp.RemoteMCPToolEntry
-			if json.Unmarshal([]byte(res.Output), &items) != nil {
-				return
-			}
-			for j := range items {
-				if strings.TrimSpace(items[j].NodeID) == "" {
-					items[j].NodeID = nodeID
-				}
-				if strings.TrimSpace(items[j].SourceNode) == "" {
-					items[j].SourceNode = nodeID
-				}
-				items[j].Online = true
-			}
-			perNode[idx] = items
+			perNode[idx] = h.cachedRemoteMCPCatalog(ctx, nodeID, false)
 		}(i, nid)
 	}
 	wg.Wait()
@@ -328,23 +598,7 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 			wg.Add(1)
 			go func(idx int, nodeID string) {
 				defer wg.Done()
-				res, err := h.callRemoteProjectRPC(ctx, nodeID, ActionMCPCatalog, nil, defaultMCPCatalogTimeout)
-				if err != nil || res == nil || !res.OK || strings.TrimSpace(res.Output) == "" {
-					return
-				}
-				var items []mcp.RemoteMCPToolEntry
-				if json.Unmarshal([]byte(res.Output), &items) == nil {
-					for j := range items {
-						if items[j].NodeID == "" {
-							items[j].NodeID = nodeID
-						}
-						if items[j].SourceNode == "" {
-							items[j].SourceNode = nodeID
-						}
-						items[j].Online = true
-					}
-					perNode[idx] = items
-				}
+				perNode[idx] = h.cachedRemoteMCPCatalog(ctx, nodeID, true)
 			}(i, nid)
 		}
 		wg.Wait()
@@ -468,6 +722,7 @@ func (h *Hub) UpdateGlobalMCPPolicy(allow, deny []string) error {
 			return err
 		}
 	}
+	h.InvalidateMCPCatalogCache()
 	h.broadcast(Event{Type: "settings_changed", Payload: map[string]any{"section": "mcp"}})
 	return nil
 }

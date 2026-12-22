@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMCPFederationPolicyAndTogglePersistence(t *testing.T) {
@@ -110,5 +111,37 @@ func TestIsRemoteHighRiskServer(t *testing.T) {
 	}
 	if isRemoteHighRiskServer("magpie") || isRemoteHighRiskServer("github") {
 		t.Fatal("expected normal MCP servers not to be flagged")
+	}
+}
+
+func TestMCPCatalogCacheHelpersAndInvalidation(t *testing.T) {
+	h := &Hub{}
+	c := h.mcpCatalogCache()
+	if c == nil {
+		t.Fatal("expected non-nil catalog cache")
+	}
+	sample := []mcp.RemoteMCPToolEntry{{
+		NodeID:      "node-a",
+		ServerID:    "magpie",
+		ToolName:    "ping",
+		Description: "desc",
+		InputSchema: map[string]any{"type": "object"},
+	}}
+	stripped := stripMCPCatalogSchemas(sample)
+	if len(stripped) != 1 || stripped[0].InputSchema != nil || stripped[0].Description != "" {
+		t.Fatalf("expected stripped schema/description, got %+v", stripped)
+	}
+	if sample[0].InputSchema == nil || sample[0].Description == "" {
+		t.Fatal("stripMCPCatalogSchemas mutated input slice")
+	}
+	c.mu.Lock()
+	c.local = mcpCatalogCacheEntry{entries: sample, fetchedAt: time.Now(), policyKey: mcpPolicyCacheKey(nil, nil)}
+	c.remote["remote:node-a"] = mcpCatalogCacheEntry{entries: sample, fetchedAt: time.Now(), policyKey: "full"}
+	c.mu.Unlock()
+	h.InvalidateMCPCatalogCache()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.local.entries) != 0 || len(c.remote) != 0 {
+		t.Fatalf("expected cache cleared after invalidation, local=%d remote=%d", len(c.local.entries), len(c.remote))
 	}
 }
