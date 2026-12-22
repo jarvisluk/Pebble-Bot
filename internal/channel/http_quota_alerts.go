@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/harness"
+	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
@@ -75,4 +76,28 @@ func (s *HTTPServer) handleTestQuotaAlert(w http.ResponseWriter, r *http.Request
 	}
 	sent := s.hub.SendTestQuotaAlert(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sent": sent})
+}
+
+func (s *HTTPServer) handleGetPushCategories(w http.ResponseWriter, r *http.Request) {
+	if !requireQuotaAlertsAdmin(w, r) {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.hub.GetPushCategories())
+}
+
+func (s *HTTPServer) handlePutPushCategories(w http.ResponseWriter, r *http.Request) {
+	if !requireQuotaAlertsAdmin(w, r) {
+		return
+	}
+	var view hub.PushCategoriesView
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&view); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body", "code": "invalid_json"})
+		return
+	}
+	saved, err := s.hub.SetPushCategories(view)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "save_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
 }

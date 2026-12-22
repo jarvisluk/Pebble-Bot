@@ -1,10 +1,12 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/push"
 	"bot-hub/internal/state"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/url"
@@ -378,6 +380,70 @@ func (h *Hub) SetQuotaAlertsConfig(cfg state.QuotaAlertsConfig) error {
 		return fmt.Errorf("store unavailable")
 	}
 	return h.store.SetQuotaAlertsConfig(cfg)
+}
+
+const pushCategoriesMetaKey = "push_categories_v1"
+
+// PushCategoriesView is the resolved boolean representation of push category toggles.
+type PushCategoriesView struct {
+	Bot                  bool `json:"bot"`
+	ApprovalsAndTakeover bool `json:"approvalsAndTakeover"`
+	ProjectSync          bool `json:"projectSync"`
+	Quota                bool `json:"quota"`
+	SystemAndMesh        bool `json:"systemAndMesh"`
+}
+
+func resolvePushCategoriesView(c config.PushCategoriesConfig) PushCategoriesView {
+	return PushCategoriesView{
+		Bot:                  c.Bot == nil || *c.Bot,
+		ApprovalsAndTakeover: c.ApprovalsAndTakeover == nil || *c.ApprovalsAndTakeover,
+		ProjectSync:          c.ProjectSync == nil || *c.ProjectSync,
+		Quota:                c.Quota == nil || *c.Quota,
+		SystemAndMesh:        c.SystemAndMesh == nil || *c.SystemAndMesh,
+	}
+}
+
+// GetPushCategories returns the effective push category toggles (SQLite meta override -> bots.json -> all true).
+func (h *Hub) GetPushCategories() PushCategoriesView {
+	var cats config.PushCategoriesConfig
+	if h != nil && h.cfg != nil {
+		cats = h.cfg.Push.Categories
+	}
+	if h != nil && h.store != nil {
+		if raw := strings.TrimSpace(h.store.GetMeta(pushCategoriesMetaKey)); raw != "" {
+			var persisted config.PushCategoriesConfig
+			if json.Unmarshal([]byte(raw), &persisted) == nil {
+				cats = persisted
+			}
+		}
+	}
+	return resolvePushCategoriesView(cats)
+}
+
+// SetPushCategories persists push category toggles in SQLite meta and updates the live push manager.
+func (h *Hub) SetPushCategories(v PushCategoriesView) (PushCategoriesView, error) {
+	if h == nil || h.store == nil {
+		return v, fmt.Errorf("store unavailable")
+	}
+	bBot, bAppr, bProj, bQuota, bSys := v.Bot, v.ApprovalsAndTakeover, v.ProjectSync, v.Quota, v.SystemAndMesh
+	cats := config.PushCategoriesConfig{
+		Bot:                  &bBot,
+		ApprovalsAndTakeover: &bAppr,
+		ProjectSync:          &bProj,
+		Quota:                &bQuota,
+		SystemAndMesh:        &bSys,
+	}
+	raw, err := json.Marshal(cats)
+	if err != nil {
+		return v, err
+	}
+	if err := h.store.SetMeta(pushCategoriesMetaKey, string(raw)); err != nil {
+		return v, err
+	}
+	if h.push != nil {
+		h.push.SetCategories(cats)
+	}
+	return v, nil
 }
 
 // SendTestQuotaAlert sends a manual test notification through the real push pipeline.

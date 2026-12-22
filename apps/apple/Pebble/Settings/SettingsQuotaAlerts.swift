@@ -5,6 +5,8 @@ struct QuotaAlertsConfigDTO: Codable, Equatable {
     var warnPercent: Int = 20
     var criticalPercent: Int = 5
     var hysteresisPercent: Int = 5
+    var burnFastPercentPerHour: Int = 30
+    var dailyCap: Int = 10
     var resetNotify: Bool = true
     var resetSoonMinutes: Int = 0
     var resetSoonOnlyWhenLow: Bool = true
@@ -13,6 +15,14 @@ struct QuotaAlertsConfigDTO: Codable, Equatable {
     var quietHoursStart: String = "23:00"
     var quietHoursEnd: String = "08:00"
     var accountAliases: [String: String]? = [:]
+}
+
+struct PushCategoriesDTO: Codable, Equatable {
+    var bot: Bool = true
+    var approvalsAndTakeover: Bool = true
+    var projectSync: Bool = true
+    var quota: Bool = true
+    var systemAndMesh: Bool = true
 }
 
 struct QuotaAlertAliasTarget: Identifiable {
@@ -34,6 +44,14 @@ extension HubStore {
         struct Ack: Codable { let ok: Bool }
         let _: Ack = try await callAPI("/api/harnesses/quota/alerts/test", method: "POST")
     }
+
+    func loadPushCategories() async throws -> PushCategoriesDTO {
+        try await callAPI("/api/push/categories")
+    }
+
+    func savePushCategories(_ cats: PushCategoriesDTO) async throws -> PushCategoriesDTO {
+        try await callAPI("/api/push/categories", method: "PUT", body: cats)
+    }
 }
 
 struct SettingsQuotaAlertsSection: View {
@@ -42,6 +60,7 @@ struct SettingsQuotaAlertsSection: View {
     let aliasTargets: [QuotaAlertAliasTarget]
 
     @State private var cfg = QuotaAlertsConfigDTO()
+    @State private var pushCats = PushCategoriesDTO()
     @State private var loaded = false
     @State private var saving = false
     @State private var showAdvanced = false
@@ -127,17 +146,24 @@ struct SettingsQuotaAlertsSection: View {
             if let remote = try? await hub.loadQuotaAlertsConfig() {
                 cfg = remote
             }
+            if let cats = try? await hub.loadPushCategories() {
+                pushCats = cats
+            }
             loaded = true
         }
         .sheet(isPresented: $showAdvanced) {
             SettingsQuotaAlertsAdvancedSheet(
                 cfg: $cfg,
+                pushCats: $pushCats,
                 aliasTargets: aliasTargets,
-                onSave: { await saveConfig() },
+                onSave: {
+                    await saveConfig()
+                    await savePushCategories()
+                },
                 onTest: { await sendTest() },
                 onClose: { showAdvanced = false }
             )
-            .hubSheetFrame(width: 460, height: 480)
+            .hubSheetFrame(width: 460, height: 540)
         }
     }
 
@@ -156,6 +182,12 @@ struct SettingsQuotaAlertsSection: View {
         }
     }
 
+    private func savePushCategories() async {
+        if let saved = try? await hub.savePushCategories(pushCats) {
+            pushCats = saved
+        }
+    }
+
     private func sendTest() async {
         do {
             try await hub.sendTestQuotaAlert()
@@ -170,6 +202,7 @@ private struct SettingsQuotaAlertsAdvancedSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Binding var cfg: QuotaAlertsConfigDTO
+    @Binding var pushCats: PushCategoriesDTO
     let aliasTargets: [QuotaAlertAliasTarget]
     let onSave: () async -> Void
     let onTest: () async -> Void
@@ -179,6 +212,31 @@ private struct SettingsQuotaAlertsAdvancedSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section(header: Text(hub.t("quotaAlertBurnFastRate"))) {
+                    Stepper(value: $cfg.burnFastPercentPerHour, in: 0...100, step: 5) {
+                        LabeledContent(hub.t("quotaAlertBurnFastRate")) {
+                            Text("\(cfg.burnFastPercentPerHour)%")
+                                .font(AppFont.font(.body, design: .monospaced))
+                                .foregroundStyle(p.text2)
+                        }
+                    }
+                    Stepper(value: $cfg.dailyCap, in: 0...100, step: 1) {
+                        LabeledContent(hub.t("quotaAlertDailyCap")) {
+                            Text("\(cfg.dailyCap)")
+                                .font(AppFont.font(.body, design: .monospaced))
+                                .foregroundStyle(p.text2)
+                        }
+                    }
+                }
+
+                Section(header: Text(hub.t("pushCategoriesTitle"))) {
+                    Toggle(hub.t("pushCatBot"), isOn: $pushCats.bot)
+                    Toggle(hub.t("pushCatApprovals"), isOn: $pushCats.approvalsAndTakeover)
+                    Toggle(hub.t("pushCatProjectSync"), isOn: $pushCats.projectSync)
+                    Toggle(hub.t("pushCatQuota"), isOn: $pushCats.quota)
+                    Toggle(hub.t("pushCatSystem"), isOn: $pushCats.systemAndMesh)
+                }
+
                 Section(header: Text(hub.t("quotaAlertResetSoon"))) {
                     Picker(hub.t("quotaAlertResetSoon"), selection: $cfg.resetSoonMinutes) {
                         Text(hub.t("quotaAlertResetSoonMinutesOff")).tag(0)

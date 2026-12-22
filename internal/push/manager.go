@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -171,6 +172,14 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 	m := NewManagerWithSender(store, sender)
 	if cfg != nil {
 		m.SetCategories(cfg.Push.Categories)
+	}
+	if store != nil {
+		if raw := strings.TrimSpace(store.GetMeta("push_categories_v1")); raw != "" {
+			var persisted config.PushCategoriesConfig
+			if json.Unmarshal([]byte(raw), &persisted) == nil {
+				m.SetCategories(persisted)
+			}
+		}
 	}
 	if cfg != nil && len(cfg.Bots) > 0 {
 		m.mu.Lock()

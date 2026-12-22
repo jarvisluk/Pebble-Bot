@@ -8,6 +8,8 @@ export interface QuotaAlertsConfig {
   warnPercent: number;
   criticalPercent: number;
   hysteresisPercent: number;
+  burnFastPercentPerHour: number;
+  dailyCap: number;
   resetNotify: boolean;
   resetSoonMinutes: number;
   resetSoonOnlyWhenLow: boolean;
@@ -18,11 +20,21 @@ export interface QuotaAlertsConfig {
   accountAliases?: Record<string, string>;
 }
 
+export interface PushCategoriesConfig {
+  bot: boolean;
+  approvalsAndTakeover: boolean;
+  projectSync: boolean;
+  quota: boolean;
+  systemAndMesh: boolean;
+}
+
 const DEFAULT_CFG: QuotaAlertsConfig = {
   enabled: false,
   warnPercent: 20,
   criticalPercent: 5,
   hysteresisPercent: 5,
+  burnFastPercentPerHour: 30,
+  dailyCap: 10,
   resetNotify: true,
   resetSoonMinutes: 0,
   resetSoonOnlyWhenLow: true,
@@ -31,6 +43,14 @@ const DEFAULT_CFG: QuotaAlertsConfig = {
   quietHoursStart: '23:00',
   quietHoursEnd: '08:00',
   accountAliases: {},
+};
+
+const DEFAULT_PUSH_CATS: PushCategoriesConfig = {
+  bot: true,
+  approvalsAndTakeover: true,
+  projectSync: true,
+  quota: true,
+  systemAndMesh: true,
 };
 
 interface QuotaAlertsCardProps {
@@ -42,6 +62,7 @@ interface QuotaAlertsCardProps {
 export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTargets, onToast }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [cfg, setCfg] = useState<QuotaAlertsConfig>(DEFAULT_CFG);
+  const [pushCats, setPushCats] = useState<PushCategoriesConfig>(DEFAULT_PUSH_CATS);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -49,20 +70,40 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
 
   useEffect(() => {
     let cancelled = false;
-    api<QuotaAlertsConfig>('/api/harnesses/quota/alerts/config')
-      .then((res) => {
-        if (!cancelled && res && typeof res === 'object') {
-          setCfg({ ...DEFAULT_CFG, ...res, accountAliases: res.accountAliases ?? {} });
-          setLoaded(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLoaded(true);
-      });
+    Promise.all([
+      api<QuotaAlertsConfig>('/api/harnesses/quota/alerts/config').catch(() => null),
+      api<PushCategoriesConfig>('/api/push/categories').catch(() => null),
+    ]).then(([res, cats]) => {
+      if (cancelled) return;
+      if (res && typeof res === 'object') {
+        setCfg({ ...DEFAULT_CFG, ...res, accountAliases: res.accountAliases ?? {} });
+      }
+      if (cats && typeof cats === 'object') {
+        setPushCats({ ...DEFAULT_PUSH_CATS, ...cats });
+      }
+      setLoaded(true);
+    });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const persistCats = useCallback(async (next: PushCategoriesConfig) => {
+    setPushCats(next);
+    setSaving(true);
+    try {
+      const saved = await api<PushCategoriesConfig>('/api/push/categories', {
+        method: 'PUT',
+        body: next,
+      });
+      setPushCats({ ...DEFAULT_PUSH_CATS, ...saved });
+      onToast(t('quotaAlertSaved'));
+    } catch {
+      onToast(t('quotaAlertInvalidThresholds'));
+    } finally {
+      setSaving(false);
+    }
+  }, [onToast, t]);
 
   const persist = useCallback(async (next: QuotaAlertsConfig) => {
     if (next.criticalPercent >= next.warnPercent) {
@@ -194,6 +235,37 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
           <>
             <div className="set-row">
               <div className="set-row-l">
+                <div className="set-row-title">{t('quotaAlertBurnFastRate')}</div>
+              </div>
+              <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  type="number"
+                  className="inp"
+                  style={{ width: 68 }}
+                  min={0}
+                  max={100}
+                  value={cfg.burnFastPercentPerHour}
+                  aria-label={t('quotaAlertBurnFastRate')}
+                  onChange={(e) => setCfg((prev) => ({ ...prev, burnFastPercentPerHour: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))}
+                  onBlur={() => void persist(cfg)}
+                />
+                <span className="set-row-desc">{t('quotaAlertDailyCap')}</span>
+                <input
+                  type="number"
+                  className="inp"
+                  style={{ width: 68 }}
+                  min={0}
+                  max={100}
+                  value={cfg.dailyCap}
+                  aria-label={t('quotaAlertDailyCap')}
+                  onChange={(e) => setCfg((prev) => ({ ...prev, dailyCap: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))}
+                  onBlur={() => void persist(cfg)}
+                />
+              </div>
+            </div>
+
+            <div className="set-row">
+              <div className="set-row-l">
                 <div className="set-row-title">{t('quotaAlertResetSoon')}</div>
               </div>
               <div className="set-row-r">
@@ -314,6 +386,34 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
                 ))}
               </div>
             )}
+
+            <div className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+              <div className="set-row-l">
+                <div className="set-row-title">{t('pushCategoriesTitle')}</div>
+              </div>
+              {(
+                [
+                  ['bot', 'pushCatBot'],
+                  ['approvalsAndTakeover', 'pushCatApprovals'],
+                  ['projectSync', 'pushCatProjectSync'],
+                  ['quota', 'pushCatQuota'],
+                  ['systemAndMesh', 'pushCatSystem'],
+                ] as const
+              ).map(([field, labelKey]) => (
+                <div key={field} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span className="set-row-desc">{t(labelKey)}</span>
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={pushCats[field]}
+                      disabled={saving}
+                      onChange={(e) => void persistCats({ ...pushCats, [field]: e.target.checked })}
+                    />
+                    <span className="switch-track" />
+                  </label>
+                </div>
+              ))}
+            </div>
 
             <div className="set-row">
               <div className="set-row-l">

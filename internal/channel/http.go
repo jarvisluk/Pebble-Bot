@@ -537,6 +537,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/push/activity-token", s.handlePushActivityToken)
 	mux.HandleFunc("DELETE /api/push/devices/{deviceId}", s.handlePushDeleteDevice)
 	mux.HandleFunc("GET /api/push/status", s.handlePushStatus)
+	mux.HandleFunc("GET /api/push/categories", s.handleGetPushCategories)
+	mux.HandleFunc("PUT /api/push/categories", s.handlePutPushCategories)
 	mux.HandleFunc("GET /api/models", s.handleModels)
 	mux.HandleFunc("GET /api/harnesses", s.handleHarnesses)
 	mux.HandleFunc("GET /api/harnesses/quota", s.handleHarnessQuotas)
