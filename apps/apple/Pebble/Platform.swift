@@ -315,11 +315,7 @@ var platformIsTouch: Bool {
     #endif
 }
 var platformControlSize: ControlSize {
-    #if os(macOS)
-    return .small
-    #else
     return .regular
-    #endif
 }
 var platformMinHitTarget: CGFloat {
     #if os(macOS)
@@ -337,7 +333,7 @@ var platformStageTabHeight: CGFloat {
 }
 var platformStageTabCloseWidth: CGFloat {
     #if os(macOS)
-    return 26
+    return 28
     #else
     return 44
     #endif

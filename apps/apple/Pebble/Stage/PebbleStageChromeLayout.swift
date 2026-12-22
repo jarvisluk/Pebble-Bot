@@ -1753,9 +1753,9 @@ public struct PebbleDesktopHealthDock: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(inkColor)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(inkColor.opacity(0.12), in: Capsule())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(inkColor.opacity(0.14), in: Capsule())
                 .buttonStyle(PebbleInstantButtonStyle())
             }
             Button {
@@ -1765,7 +1765,7 @@ public struct PebbleDesktopHealthDock: View {
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(inkColor.opacity(0.66))
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: 28, minHeight: 28)
                     .contentShape(Circle())
             }
             .buttonStyle(PebbleInstantButtonStyle())

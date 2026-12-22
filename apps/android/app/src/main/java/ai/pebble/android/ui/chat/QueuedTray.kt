@@ -86,14 +86,14 @@ private fun wakeupStatusLabel(store: PebbleStore, wakeup: DeferredWakeup, nowMs:
                 Box(modifier = Modifier .size(6.dp) .background(p.busy, CircleShape)); Text(text = if (queueHeld) store.t("queuePaused") else store.t("queueCount", mapOf("n" to count)), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 if (queueHeld && count > 0) { Text(text = "· ${store.t("queueCount", mapOf("n" to count))}", color = p.mute, fontSize = PebbleFont.caption, maxLines = 1) }
                 Spacer(modifier = Modifier.weight(1f))
-                if (shownItems.size > MAX_COLLAPSED_QUEUE) { TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.heightIn(min = 36.dp)) { Text(text = if (expanded) store.t("queueCollapse") else store.t("queueShowMore", mapOf("n" to hiddenCount)), color = p.text2, fontSize = PebbleFont.caption) } }
+                if (shownItems.size > MAX_COLLAPSED_QUEUE) { TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.heightIn(min = 44.dp)) { Text(text = if (expanded) store.t("queueCollapse") else store.t("queueShowMore", mapOf("n" to hiddenCount)), color = p.text2, fontSize = PebbleFont.caption) } }
                 if (queueHeld && onResume != null) {
                     Button(
                         onClick = { if (resuming) return@Button; resuming = true; scope.launch { runCatching { onResume() }.onFailure { onError(it.message ?: store.t("sendFailed")) }; resuming = false } },
                         enabled = !resuming,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
-                        modifier = Modifier.heightIn(min = 36.dp),
+                        modifier = Modifier.heightIn(min = 44.dp),
                     ) { Text(store.t("sendResume"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) }
                 }
             }

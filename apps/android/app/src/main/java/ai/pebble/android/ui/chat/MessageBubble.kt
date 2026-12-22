@@ -201,7 +201,7 @@ internal fun formatAgentReplyPillMeta(t: (String, Map<String, Any>) -> String, m
         Column(horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val haptic = LocalHapticFeedback.current
             Row(
-                modifier = Modifier.heightIn(min = 36.dp)
+                modifier = Modifier.heightIn(min = 44.dp)
                     .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); store.expandedReplyKeys[msg.id] = !expanded }
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,

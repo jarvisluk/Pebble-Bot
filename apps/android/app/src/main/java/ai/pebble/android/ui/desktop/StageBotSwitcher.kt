@@ -32,7 +32,7 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
             ) { BotAvatar(id = currentBot.id, size = 22.dp, index = currentIndex, avatar = currentBot.avatar, color = currentBot.color, busy = currentBot.isBusy, interactive = false); Icon(painter = painterResource(PebbleIcons.KeyboardArrowDown), contentDescription = null, tint = p.mute, modifier = Modifier.size(14.dp)) }
         } else {
             Row(
-                modifier = Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(10.dp)).background(if (expanded) p.s1 else Color.Transparent).semantics { contentDescription = switchLabel }
+                modifier = Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp)).background(if (expanded) p.s1 else Color.Transparent).semantics { contentDescription = switchLabel }
                     .clickable(role = Role.DropdownList) { expanded = true }
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
