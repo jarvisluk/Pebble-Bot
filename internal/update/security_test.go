@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -269,7 +270,10 @@ func TestAutoApplyConfigPersistence(t *testing.T) {
 	mgr2.latest = &ReleaseInfo{Version: "1.1.0", Tag: "v1.1.0", Build: 5}
 	mgr2.latestCh = ChannelStable
 	mgr2.mu.Unlock()
-	if _, err := mgr2.StartApply(context.Background(), ApplyOptions{}); ErrorCodeOf(err) != ErrCodeDowngradeBlocked {
-		t.Fatalf("expected downgrade_blocked error, got %v", err)
+	// In-place binary self-update is unsupported on Windows (covered by TestDetectInstallTargetWindows).
+	if runtime.GOOS != "windows" {
+		if _, err := mgr2.StartApply(context.Background(), ApplyOptions{}); ErrorCodeOf(err) != ErrCodeDowngradeBlocked {
+			t.Fatalf("expected downgrade_blocked error, got %v", err)
+		}
 	}
 }
