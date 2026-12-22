@@ -295,7 +295,7 @@ struct StageDesktopCanvas: View {
     @Binding var frameFps: Int; @Binding var error: String; var streamCtrl: H264StreamController; @Binding var draftFocused: Bool; var fullscreenMode: DesktopFullscreenMode = .none; var fullscreenSafeInsets: EdgeInsets = EdgeInsets(); var onTogglePageFullscreen: (() -> Void)? = nil; var onToggleDisplayFullscreen: (() -> Void)? = nil; var standalone: Bool = false; var allTargets: [DesktopTarget] = []; var onOpenAllScreens: (() -> Void)? = nil; var onCloseStandalone: (() -> Void)? = nil
     enum StreamMode: Equatable { case wsHEVC; case wsH264; case wsJPEG; case framePolling }
     @State private var coordinator = DesktopStageCoordinator(); @State private var accessibilityBannerDismissed = false; @State private var serverFlaggedSelfControl = false; @State private var showViewOnlyAlert = false; @State private var resolvingTakeover = false; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var feedbackCount = 0; @State private var viewport = DesktopViewportState(); @State private var virtualCursor = DesktopVirtualCursorState(); @State private var stickyMods = DesktopStickyModifiers(); @State private var tapRipple: DesktopTapRipple? = nil; @State private var rippleClearTask: Task<Void, Never>? = nil; @State private var lastKeyboardClosedAt: Date = .distantPast; @State private var localHintText: String = ""; @State private var localHintTask: Task<Void, Never>? = nil; @State private var clipboardPullTask: Task<Void, Never>? = nil
-    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var showShortcutBar = false; @State private var isDrawerOpen = false; @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw = PebbleStageEdgeSide.trailing.rawValue; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.localZoom.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue; @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
+    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var showShortcutBar = false; @State private var isDrawerOpen = false; @State private var showInlineDiagnostics = false; @State private var exitConfirmArmed = false; @State private var exitArmResetTask: Task<Void, Never>? = nil; @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw = PebbleStageEdgeSide.trailing.rawValue; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.localZoom.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue; @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
     private var gestureMode: DesktopGestureMode { DesktopGestureMode(rawValue: gestureModeRaw) ?? .localZoom }
     private var keyRemapMode: DesktopKeyRemapMode { DesktopKeyRemapMode(rawValue: keyRemapModeRaw) ?? (smartShortcutMap ? .auto : .raw) }
     private var effectiveKeyRemapMode: DesktopKeyRemapMode { if swapCmdCtrl { return .swapCmdCtrl }; return keyRemapMode == .swapCmdCtrl ? .raw : keyRemapMode }
@@ -856,6 +856,17 @@ struct StageDesktopCanvas: View {
             onRefreshStream: {
                 refreshVideoStream()
             },
+            isKeyboardOpen: showText || showShortcutBar,
+            onEdgeSideChange: { next in
+                edgeSideRaw = next.rawValue
+            },
+            onLongPressPill: {
+                if !inputReadOnly {
+                    feedbackCount += 1
+                    showText = true
+                    draftFocused = true
+                }
+            },
             topBanner: {
                 if showStatsHUD || viewOnly || effectiveSelfControl {
                     HStack {
@@ -884,8 +895,8 @@ struct StageDesktopCanvas: View {
                 }
             },
             drawerContent: { _ in
-                // Header: status + target switcher + close drawer
-                HStack(spacing: 8) {
+                // L1 Header: status + target + clickable telemetry pill (inline diagnostics) + Refresh + Close
+                HStack(spacing: 6) {
                     if canSwitchTarget {
                         Menu {
                             targetSwitcherMenuContent
@@ -924,7 +935,48 @@ struct StageDesktopCanvas: View {
                                 .truncationMode(.tail)
                         }
                     }
-                    Spacer(minLength: 4)
+
+                    Button {
+                        feedbackCount += 1
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showInlineDiagnostics.toggle()
+                        }
+                    } label: {
+                        let fpsVal = isPolling ? coordinator.frameFps : streamCtrl.fps
+                        let rttVal = controlClient.rttMs ?? streamCtrl.rttMs
+                        HStack(spacing: 3) {
+                            Text(rttVal.map { "\(fpsVal)fps · \($0)ms" } ?? "\(fpsVal)fps")
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .foregroundStyle(p.stageText.opacity(0.82))
+                                .lineLimit(1)
+                            Image(systemName: showInlineDiagnostics ? "chevron.up" : "chevron.down")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.stageMute)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(platformControlSize)
+                    .accessibilityLabel(hub.t("deskStatsHud"))
+                    .help(hub.t("deskStatsHud"))
+
+                    Spacer(minLength: 2)
+
+                    Button {
+                        feedbackCount += 1
+                        refreshVideoStream()
+                        isDrawerOpen = false
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.stageMute)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hub.t("deskRefreshStream"))
+                    .help(hub.t("deskRefreshStream"))
+
                     Button {
                         feedbackCount += 1
                         isDrawerOpen = false
@@ -932,7 +984,7 @@ struct StageDesktopCanvas: View {
                         Image(systemName: "xmark")
                             .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.stageMute)
-                            .frame(width: platformMinHitTarget, height: platformMinHitTarget)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -940,22 +992,46 @@ struct StageDesktopCanvas: View {
                     .help(hub.t("close"))
                 }
 
-                // 2x2 Quick Action Tiles
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    if !inputReadOnly && platformIsTouch {
-                        PebbleStageDrawerTile(
-                            systemName: pointerMode == .trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.tap",
-                            title: pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch"),
-                            active: pointerMode == .trackpad,
-                            accentColor: p.sageInk,
-                            inkColor: p.stageText
-                        ) {
-                            feedbackCount += 1
-                            let next = pointerMode.toggled; pointerMode = next
-                            next.persist()
+                // Inline collapsible read-only stream diagnostics (0 submenus)
+                if showInlineDiagnostics {
+                    let fpsVal = isPolling ? coordinator.frameFps : streamCtrl.fps
+                    let rttVal = controlClient.rttMs ?? streamCtrl.rttMs
+                    let bitrateKbps = isPolling ? coordinator.frameBitrateKbps : streamCtrl.liveBitrateKbps
+                    let codecText: String = {
+                        switch activeStreamMode {
+                        case .wsHEVC: return "HEVC"
+                        case .wsH264: return "H.264"
+                        case .wsJPEG: return "JPEG"
+                        case .framePolling: return "HTTP"
                         }
+                    }()
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Codec").font(.caption2).foregroundStyle(p.stageMute)
+                            Text(codecText).font(.caption.monospaced().weight(.semibold)).foregroundStyle(p.stageText)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("FPS").font(.caption2).foregroundStyle(p.stageMute)
+                            Text("\(fpsVal)").font(.caption.monospaced().weight(.semibold)).foregroundStyle(p.stageText)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("RTT").font(.caption2).foregroundStyle(p.stageMute)
+                            Text(rttVal.map { "\($0)ms" } ?? "--").font(.caption.monospaced().weight(.semibold)).foregroundStyle(p.stageText)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Bitrate").font(.caption2).foregroundStyle(p.stageMute)
+                            Text(bitrateKbps >= 1000 ? String(format: "%.1fM", Double(bitrateKbps) / 1000.0) : "\(bitrateKbps)k")
+                                .font(.caption.monospaced().weight(.semibold)).foregroundStyle(p.stageText)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.stageText.opacity(0.05)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.stageText.opacity(0.08), lineWidth: 0.75))
+                }
 
+                // L2 Core 4 Action Tiles (2x2)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                     if !inputReadOnly {
                         PebbleStageDrawerTile(
                             systemName: showText ? "keyboard.chevron.compact.down" : "keyboard",
@@ -968,6 +1044,31 @@ struct StageDesktopCanvas: View {
                             showText.toggle()
                             draftFocused = showText
                             if showText { isDrawerOpen = false }
+                        }
+                    }
+
+                    if !inputReadOnly && platformIsTouch {
+                        PebbleStageDrawerTile(
+                            systemName: pointerMode == .trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.tap",
+                            title: pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch"),
+                            active: pointerMode == .trackpad,
+                            accentColor: p.sageInk,
+                            inkColor: p.stageText
+                        ) {
+                            feedbackCount += 1
+                            let next = pointerMode.toggled; pointerMode = next
+                            next.persist()
+                        }
+                    } else if !inputReadOnly && !platformIsTouch && platformSupportsCaptureShortcuts {
+                        PebbleStageDrawerTile(
+                            systemName: captureSystemShortcuts ? "command.square.fill" : "command.square",
+                            title: hub.t("deskCaptureSystemShortcuts"),
+                            active: captureSystemShortcuts,
+                            accentColor: p.sageInk,
+                            inkColor: p.stageText
+                        ) {
+                            feedbackCount += 1
+                            captureSystemShortcuts.toggle()
                         }
                     }
 
@@ -992,152 +1093,123 @@ struct StageDesktopCanvas: View {
                         feedbackCount += 1
                         streaming.toggle()
                     }
+                }
 
-                    if !inputReadOnly && platformIsTouch {
-                        PebbleStageDrawerTile(
-                            systemName: "command.square",
-                            title: hub.t("deskAccessoryBar"),
-                            active: showShortcutBar && !showText,
-                            accentColor: p.sageInk,
-                            inkColor: p.stageText
-                        ) {
-                            feedbackCount += 1
-                            showShortcutBar.toggle()
-                            if showShortcutBar { isDrawerOpen = false }
+                // L3 Inline Segmented Controls (0 submenus): Quality + Display + Key Remap
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker(hub.t("deskQualityPreset"), selection: $qualityPresetRaw) {
+                        ForEach(DesktopQualityPreset.allCases) { item in
+                            Text(hub.t(item.i18nKey)).tag(item.rawValue)
                         }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
 
-                    if !inputReadOnly && !platformIsTouch && platformSupportsCaptureShortcuts {
-                        PebbleStageDrawerTile(
-                            systemName: captureSystemShortcuts ? "command.square.fill" : "command.square",
-                            title: hub.t("deskCaptureSystemShortcuts"),
-                            active: captureSystemShortcuts,
-                            accentColor: p.sageInk,
-                            inkColor: p.stageText
-                        ) {
-                            feedbackCount += 1
-                            captureSystemShortcuts.toggle()
+                    HStack(spacing: 6) {
+                        if controlClient.displays.count > 1 {
+                            HStack(spacing: 4) {
+                                ForEach(Array(controlClient.displays.enumerated()), id: \.element.id) { idx, disp in
+                                    let active = disp.id == controlClient.activeDisplayId
+                                    Button("\(idx + 1)") {
+                                        feedbackCount += 1
+                                        _ = controlClient.sendSwitchDisplay(disp.id)
+                                    }
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(active ? Color.black : p.stageText)
+                                    .frame(minWidth: 30, minHeight: 28)
+                                    .background(active ? p.sageInk : p.stageText.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
+
+                        Picker(hub.t("deskKeyRemap"), selection: $keyRemapModeRaw) {
+                            Text(hub.t("deskKeyRemapAuto")).tag(DesktopKeyRemapMode.auto.rawValue)
+                            Text(hub.t("deskKeyRemapSwap")).tag(DesktopKeyRemapMode.swapCmdCtrl.rawValue)
+                            Text(hub.t("deskKeyRemapRaw")).tag(DesktopKeyRemapMode.raw.rawValue)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
                     }
                 }
 
-                // Displays selector
-                if controlClient.displays.count > 1 {
-                    Menu {
-                        ForEach(controlClient.displays) { disp in
-                            Button {
-                                feedbackCount += 1
-                                _ = controlClient.sendSwitchDisplay(disp.id)
-                            } label: {
-                                Label(disp.displayLabel, systemImage: disp.id == controlClient.activeDisplayId ? "checkmark" : "display")
+                // L4 Footer: Compact inline View-Only toggle + 2-tap safe Exit/Close at bottom-right
+                HStack(spacing: 6) {
+                    Button {
+                        feedbackCount += 1
+                        viewOnly.toggle()
+                    } label: {
+                        Label(hub.t("deskViewOnlyBadge"), systemImage: viewOnly ? "lock.fill" : "hand.draw")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(platformControlSize)
+                    .tint(viewOnly ? p.busy : p.stageText)
+
+                    if standalone && platformSupportsDisplayFullscreen {
+                        let displayActive = fullscreenMode == .display
+                        Button {
+                            feedbackCount += 1
+                            onToggleDisplayFullscreen?()
+                        } label: {
+                            Image(systemName: displayActive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(displayActive ? Color.black : p.stageText.opacity(0.85))
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                .background(displayActive ? p.sageInk : p.stageText.opacity(0.08), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"))
+                        .help(displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button(role: .destructive) {
+                        feedbackCount += 1
+                        if exitConfirmArmed {
+                            exitArmResetTask?.cancel()
+                            exitConfirmArmed = false
+                            isDrawerOpen = false
+                            if standalone {
+                                onCloseStandalone?()
+                            } else if fullscreenMode == .display {
+                                onToggleDisplayFullscreen?()
+                            } else {
+                                onTogglePageFullscreen?()
+                            }
+                        } else {
+                            exitConfirmArmed = true
+                            exitArmResetTask?.cancel()
+                            exitArmResetTask = Task {
+                                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                                if !Task.isCancelled {
+                                    await MainActor.run { exitConfirmArmed = false }
+                                }
                             }
                         }
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "display.2")
-                                .font(AppFont.font(.secondary, weight: .medium))
-                                .foregroundStyle(p.stageText)
-                            Text(hub.t("deskSwitchDisplay"))
-                                .font(AppFont.font(.secondary, weight: .medium))
-                                .foregroundStyle(p.stageText)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(AppFont.font(.caption, weight: .medium))
-                                .foregroundStyle(p.stageMute)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.stageText.opacity(0.05)))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.stageText.opacity(0.08), lineWidth: 0.75))
+                        Label(
+                            exitConfirmArmed ? "\(standalone ? hub.t("closeDesktop") : hub.t("deskExitFullscreen"))?" : (standalone ? hub.t("closeDesktop") : hub.t("deskExitFullscreen")),
+                            systemImage: standalone ? "xmark" : "arrow.down.right.and.arrow.up.left"
+                        )
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .lineLimit(1)
                     }
-                    .buttonStyle(.plain)
-                    .hubBorderlessMenu()
-                    .menuIndicator(.hidden)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(platformControlSize)
+                    .tint(exitConfirmArmed ? p.danger : Color(red: 0.95, green: 0.42, blue: 0.40).opacity(0.24))
+                    .accessibilityIdentifier(standalone ? "standalone.desktop.close" : "stage.desktop.exitFullscreen")
                 }
-
-                // Display fullscreen toggle (standalone macOS)
-                if standalone && platformSupportsDisplayFullscreen {
-                    let displayActive = fullscreenMode == .display
-                    PebbleStageDrawerRow(
-                        systemName: displayActive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                        title: displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"),
-                        active: displayActive,
-                        accentColor: p.sageInk,
-                        inkColor: p.stageText
-                    ) {
-                        feedbackCount += 1
-                        onToggleDisplayFullscreen?()
+                .onChange(of: isDrawerOpen) { _, open in
+                    if !open {
+                        exitArmResetTask?.cancel()
+                        exitConfirmArmed = false
                     }
                 }
-
-                // More / Advanced Settings Menu
-                Menu {
-                    if !platformIsTouch && !inputReadOnly {
-                        if platformSupportsCaptureShortcuts {
-                            Toggle(isOn: $captureShortcuts) { Label(hub.t("deskCaptureShortcuts"), systemImage: "command") }
-                            Toggle(isOn: $captureSystemShortcuts) { Label(hub.t("deskCaptureSystemShortcuts"), systemImage: "command.square") }
-                        }
-                        if desktopSupportsRelativeMouse {
-                            Toggle(isOn: $relativeMouseMode) { Label(hub.t("deskRelativeMouse"), systemImage: "cursorarrow.motionlines") }
-                        }
-                        Divider()
-                    }
-                    advancedDesktopMenuContent(boxSize: boxSize)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(AppFont.font(.secondary, weight: .medium))
-                            .foregroundStyle(p.stageText)
-                        Text(hub.t("moreActions"))
-                            .font(AppFont.font(.secondary, weight: .medium))
-                            .foregroundStyle(p.stageText)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.stageMute)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.stageText.opacity(0.05)))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.stageText.opacity(0.08), lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-                .hubBorderlessMenu()
-                .menuIndicator(.hidden)
-
-                // Edge Handle Dock Side toggle
-                PebbleStageDrawerRow(
-                    systemName: edgeSide == .trailing ? "sidebar.right" : "sidebar.left",
-                    title: hub.t("deskEdgeDockSide"),
-                    value: edgeSide == .trailing ? hub.t("deskEdgeRight") : hub.t("deskEdgeLeft"),
-                    accentColor: p.sageInk,
-                    inkColor: p.stageText
-                ) {
-                    feedbackCount += 1
-                    edgeSideRaw = (edgeSide == .trailing ? PebbleStageEdgeSide.leading : PebbleStageEdgeSide.trailing).rawValue
-                }
-
-                // Footer: Exit / Close
-                PebbleStageDrawerRow(
-                    systemName: standalone ? "xmark" : "arrow.down.right.and.arrow.up.left",
-                    title: standalone ? hub.t("closeDesktop") : hub.t("deskExitFullscreen"),
-                    destructive: true,
-                    accentColor: p.sageInk,
-                    inkColor: p.stageText
-                ) {
-                    feedbackCount += 1
-                    isDrawerOpen = false
-                    if standalone {
-                        onCloseStandalone?()
-                    } else if fullscreenMode == .display {
-                        onToggleDisplayFullscreen?()
-                    } else {
-                        onTogglePageFullscreen?()
-                    }
-                }
-                .accessibilityIdentifier(standalone ? "standalone.desktop.close" : "stage.desktop.exitFullscreen")
             }
         )
         .environment(\.colorScheme, .dark)

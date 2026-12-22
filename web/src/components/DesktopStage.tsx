@@ -176,14 +176,13 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
       return 'right';
     }
   });
-  const toggleEdgeSide = useCallback(() => {
-    setEdgeSide((prev) => {
-      const next = prev === 'right' ? 'left' : 'right';
-      try {
-        window.localStorage.setItem('pebble.desktop.edgeSide', next);
-      } catch {}
-      return next;
-    });
+  const [closeArmed, setCloseArmed] = useState(false);
+
+  const setEdgeSidePersisted = useCallback((next: 'left' | 'right') => {
+    setEdgeSide(next);
+    try {
+      window.localStorage.setItem('pebble.desktop.edgeSide', next);
+    } catch {}
   }, []);
   const [typeDraft, setTypeDraft] = useState('');
   const [stickyMods, setStickyMods] = useState<DesktopStickyModifiers>(INITIAL_STICKY_MODS);
@@ -1898,6 +1897,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
           viewOnly={viewOnly}
           hasAlert={Boolean(activeTakeover) || session.state === 'error'}
           drawerOpen={drawerOpen}
+          keyboardOpen={typePopOpen}
           samples={healthSamples}
           lowQualityActive={qualityPreset === 'low' || (targetFps > 0 && targetFps <= 30)}
           anchorId="deskEdgeHandle"
@@ -1906,6 +1906,8 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
           title={t('deskControlCenter')}
           lang={lang}
           onOpenDrawer={() => setDrawerOpen(true)}
+          onEdgeSideChange={setEdgeSidePersisted}
+          onLongPressPill={() => setTypePopOpen(true)}
           onLowerQuality={() => {
             handleQualityPresetChange('low');
             handleTargetFpsChange(30);
@@ -2353,18 +2355,6 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               </button>
             </div>
 
-            <div className="d-more-row">
-              <span className="d-more-lbl">{t('deskEdgeDockSide')}</span>
-              <button
-                type="button"
-                id="deskEdgeSideBtn"
-                className="d-key-chip"
-                onClick={toggleEdgeSide}
-              >
-                {edgeSide === 'right' ? t('deskEdgeRight') : t('deskEdgeLeft')}
-              </button>
-            </div>
-
             {control.connected && !inputReadOnly && (
               <>
                 <div className="d-more-sep" />
@@ -2602,11 +2592,17 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                 id="deskCloseBtn"
                 className="d-drawer-danger"
                 onClick={() => {
-                  setDrawerOpen(false);
-                  handleCloseDesktop();
+                  if (closeArmed) {
+                    setCloseArmed(false);
+                    setDrawerOpen(false);
+                    handleCloseDesktop();
+                  } else {
+                    setCloseArmed(true);
+                    window.setTimeout(() => setCloseArmed(false), 3000);
+                  }
                 }}
               >
-                {t('closeDesktop')}
+                {closeArmed ? `${t('closeDesktop')}?` : t('closeDesktop')}
               </button>
             </div>
           )}

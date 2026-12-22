@@ -1870,6 +1870,19 @@ internal fun StageDesktopCanvas(
                     var settingsMenuOpen by remember { mutableStateOf(false) }
                     var displayMenuOpen by remember { mutableStateOf(false) }
                     var isDrawerOpen by remember { mutableStateOf(false) }
+                    var showDiagnostics by remember { mutableStateOf(false) }
+                    var exitArmed by remember { mutableStateOf(false) }
+                    LaunchedEffect(exitArmed) {
+                        if (exitArmed) {
+                            kotlinx.coroutines.delay(3000L)
+                            exitArmed = false
+                        }
+                    }
+                    LaunchedEffect(isDrawerOpen) {
+                        if (!isDrawerOpen) {
+                            exitArmed = false
+                        }
+                    }
                     androidx.activity.compose.BackHandler(enabled = isFullscreen && isDrawerOpen) { isDrawerOpen = false }
                     var edgeSide by remember { mutableStateOf(PebbleStageEdgeSide.END) }
                     var topTargetMenuOpen by remember { mutableStateOf(false) }
@@ -2485,6 +2498,9 @@ internal fun StageDesktopCanvas(
                             colors = chromeColors,
                             modifier = Modifier.then(fullscreenCutoutModifier),
                             edgeSide = edgeSide,
+                            onEdgeSideChange = { edgeSide = it },
+                            isKeyboardOpen = showText,
+                            onLongPressPill = { if (!showText) onToggleText() },
                             statusTone = statusTone,
                             healthProvider = {
                                 val connState = when (sessionState) {
@@ -2620,6 +2636,36 @@ internal fun StageDesktopCanvas(
                                         }
                                     }
                                     PebbleStageBarIconButton(
+                                        active = showDiagnostics,
+                                        accentColor = stageAccent,
+                                        onClick = { showDiagnostics = !showDiagnostics },
+                                    ) {
+                                        Text(
+                                            text = "${streamFpsProvider()}f",
+                                            color = if (showDiagnostics) stageAccent else pillMute,
+                                            fontSize = PebbleFont.caption,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    PebbleStageBarIconButton(
+                                        active = false,
+                                        accentColor = stageAccent,
+                                        onClick = {
+                                            if (sessionState == DesktopSessionState.Streaming) {
+                                                onRefreshStream()
+                                            } else {
+                                                onRetryConnect()
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Refresh),
+                                            contentDescription = store.t("refresh"),
+                                            tint = pillMute,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    PebbleStageBarIconButton(
                                         active = false,
                                         accentColor = stageAccent,
                                         onClick = { isDrawerOpen = false },
@@ -2630,6 +2676,29 @@ internal fun StageDesktopCanvas(
                                             tint = pillMute,
                                             modifier = Modifier.size(18.dp),
                                         )
+                                    }
+                                }
+
+                                if (showDiagnostics) {
+                                    Surface(
+                                        color = pillText.copy(alpha = 0.06f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "$activeCodecLabel · ${streamFpsProvider()} FPS · ${controlRttMsProvider() ?: 0} ms · ${streamBitrateKbpsProvider()} kbps",
+                                                color = pillMute,
+                                                fontSize = PebbleFont.caption,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                 }
 
@@ -2741,31 +2810,23 @@ internal fun StageDesktopCanvas(
                                     settingsDropdown()
                                 }
 
-                                // Edge Handle Dock Side toggle
+                                // Footer: 2-tap safe Exit / Close (edge dock is adjusted by dragging the floating Pebble pill)
                                 PebbleStageDrawerRow(
-                                    title = store.t("deskEdgeDockSide"),
-                                    value = store.t(if (edgeSide == PebbleStageEdgeSide.END) "deskEdgeRight" else "deskEdgeLeft"),
-                                    colors = chromeColors,
-                                    onClick = {
-                                        edgeSide = if (edgeSide == PebbleStageEdgeSide.END) PebbleStageEdgeSide.START else PebbleStageEdgeSide.END
+                                    title = if (exitArmed) {
+                                        store.t("confirm")
+                                    } else {
+                                        store.t(if (standalone) "closeDesktop" else "deskExitFullscreen")
                                     },
-                                ) {
-                                    Icon(
-                                        painter = painterResource(PebbleIcons.Devices),
-                                        contentDescription = null,
-                                        tint = pillText,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-
-                                // Footer: Exit / Close
-                                PebbleStageDrawerRow(
-                                    title = store.t(if (standalone) "closeDesktop" else "deskExitFullscreen"),
                                     colors = chromeColors,
                                     destructive = true,
                                     onClick = {
-                                        isDrawerOpen = false
-                                        onExitFullscreen()
+                                        if (exitArmed) {
+                                            exitArmed = false
+                                            isDrawerOpen = false
+                                            onExitFullscreen()
+                                        } else {
+                                            exitArmed = true
+                                        }
                                     },
                                 ) {
                                     Icon(

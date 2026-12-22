@@ -73,6 +73,9 @@ export interface DesktopHealthDockProps {
   onOpenDrawer: () => void;
   onLowerQuality?: () => void;
   onRefreshStream?: () => void;
+  keyboardOpen?: boolean;
+  onEdgeSideChange?: (side: 'left' | 'right') => void;
+  onLongPressPill?: () => void;
 }
 
 function formatBitrate(kbps?: number): string {
@@ -178,12 +181,65 @@ export function DesktopHealthDock({
   onOpenDrawer,
   onLowerQuality,
   onRefreshStream,
+  keyboardOpen = false,
+  onEdgeSideChange,
+  onLongPressPill,
 }: DesktopHealthDockProps) {
   const [diagOpen, setDiagOpen] = useState(false);
   const [alertDismissed, setAlertDismissed] = useState(false);
   const [gaze, setGaze] = useState<PebbleGaze>({ k: 0, gx: 0, gy: 0, eye: 1 });
   const dockRef = useRef<HTMLDivElement | null>(null);
   const sparkRef = useRef<HTMLCanvasElement | null>(null);
+  const dragStartXRef = useRef<number | null>(null);
+  const draggedEdgeRef = useRef(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const handleAnchorPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    dragStartXRef.current = e.clientX;
+    draggedEdgeRef.current = false;
+    longPressTriggeredRef.current = false;
+    clearLongPress();
+    if (onLongPressPill) {
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTriggeredRef.current = true;
+        setDiagOpen(false);
+        onLongPressPill();
+      }, 450);
+    }
+  };
+
+  const handleAnchorPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (dragStartXRef.current === null) return;
+    const dx = e.clientX - dragStartXRef.current;
+    if (Math.abs(dx) > 10) {
+      clearLongPress();
+    }
+    if (onEdgeSideChange && !draggedEdgeRef.current) {
+      const threshold = Math.max(window.innerWidth * 0.35, 110);
+      if (edgeSide === 'right' && dx <= -threshold) {
+        draggedEdgeRef.current = true;
+        setDiagOpen(false);
+        onEdgeSideChange('left');
+      } else if (edgeSide === 'left' && dx >= threshold) {
+        draggedEdgeRef.current = true;
+        setDiagOpen(false);
+        onEdgeSideChange('right');
+      }
+    }
+  };
+
+  const handleAnchorPointerUp = () => {
+    clearLongPress();
+    dragStartXRef.current = null;
+  };
 
   const health = useMemo(
     () =>
@@ -353,7 +409,7 @@ export function DesktopHealthDock({
 
   return (
     <>
-      {!drawerOpen && (
+      {!drawerOpen && !keyboardOpen && (
         <div
           ref={dockRef}
           className={`phd-dock-zone phd-side-${edgeSide}${showAlertCapsule ? ' has-alert-pill' : ''}`}
@@ -367,7 +423,19 @@ export function DesktopHealthDock({
             className={`phd-edge-anchor ${anchorClassName}${alertStateClass}`.trim()}
             aria-label={ariaLabel || 'Connection status & controls'}
             title={title || 'Connection status'}
-            onClick={() => setDiagOpen((cur) => !cur)}
+            onPointerDown={handleAnchorPointerDown}
+            onPointerMove={handleAnchorPointerMove}
+            onPointerUp={handleAnchorPointerUp}
+            onPointerCancel={handleAnchorPointerUp}
+            onClick={() => {
+              if (draggedEdgeRef.current || longPressTriggeredRef.current) {
+                draggedEdgeRef.current = false;
+                longPressTriggeredRef.current = false;
+                return;
+              }
+              setDiagOpen(false);
+              onOpenDrawer();
+            }}
           >
             <span className="phd-peek-wrap" aria-hidden="true">
               <PebbleAvatarSvg

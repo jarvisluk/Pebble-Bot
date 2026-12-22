@@ -13,6 +13,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -92,6 +94,21 @@ enum class PebbleStageEdgeSide {
     END,
 }
 
+/**
+ * Resolves edge snap side when dragging the floating Pebble pill horizontally across the viewport.
+ */
+fun resolvePebbleEdgeSideByDrag(
+    current: PebbleStageEdgeSide,
+    translationXPx: Float,
+    viewportWidthPx: Float,
+): PebbleStageEdgeSide {
+    val threshold = max(viewportWidthPx * 0.35f, 220f)
+    return when (current) {
+        PebbleStageEdgeSide.END -> if (translationXPx <= -threshold) PebbleStageEdgeSide.START else PebbleStageEdgeSide.END
+        PebbleStageEdgeSide.START -> if (translationXPx >= threshold) PebbleStageEdgeSide.END else PebbleStageEdgeSide.START
+    }
+}
+
 enum class PebbleStageStatusTone {
     CONNECTED,
     CONNECTING,
@@ -158,6 +175,9 @@ fun PebbleStageChromeLayout(
     onLowerQuality: (() -> Unit)? = null,
     onRefreshStream: (() -> Unit)? = null,
     compactTopPill: PebbleStageCompactTopPillConfig? = null,
+    isKeyboardOpen: Boolean = false,
+    onEdgeSideChange: ((PebbleStageEdgeSide) -> Unit)? = null,
+    onLongPressPill: (() -> Unit)? = null,
     topBanner: @Composable BoxScope.() -> Unit = {},
     keyboardOverlay: @Composable BoxScope.() -> Unit = {},
     drawerContent: @Composable ColumnScope.(isCompact: Boolean) -> Unit,
@@ -169,6 +189,7 @@ fun PebbleStageChromeLayout(
         val showCompactPill = isCompact && compactTopPill != null
         val reducedMotion = rememberPebbleReducedMotion()
         val isEnd = edgeSide == PebbleStageEdgeSide.END
+        val viewportWidthPx = constraints.maxWidth.toFloat()
 
         val sliverColor = when (statusTone) {
             PebbleStageStatusTone.ALERT -> colors.warn.copy(alpha = 0.78f)
@@ -243,9 +264,9 @@ fun PebbleStageChromeLayout(
             keyboardOverlay()
         }
 
-        // 4. Resting edge anchor (Scheme B1 on desktop/wide or compact without top pill)
+        // 4. Resting edge anchor (single floating Pebble pill; auto-hides when drawer or keyboard is open)
         AnimatedVisibility(
-            visible = !isDrawerOpen && !showCompactPill,
+            visible = !isDrawerOpen && !isKeyboardOpen && !showCompactPill,
             enter = fadeIn(PebbleMotion.fastTween(reducedMotion)),
             exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
             modifier = Modifier.align(if (isEnd) Alignment.CenterEnd else Alignment.CenterStart),
@@ -258,6 +279,11 @@ fun PebbleStageChromeLayout(
                     onOpenControlCenter = { onDrawerOpenChange(true) },
                     onLowerQuality = onLowerQuality,
                     onRefreshStream = onRefreshStream,
+                    viewportWidthPx = viewportWidthPx,
+                    isZoomed = isZoomed,
+                    onResetZoom = onResetZoom,
+                    onEdgeSideChange = onEdgeSideChange,
+                    onLongPressPill = onLongPressPill,
                 )
             } else {
                 val sliverShape = if (isEnd) {
@@ -265,26 +291,38 @@ fun PebbleStageChromeLayout(
                 } else {
                     RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp)
                 }
+                @OptIn(ExperimentalFoundationApi::class)
                 Box(
                     modifier = Modifier
                         .width(48.dp)
                         .height(104.dp)
-                        .clickable(
+                        .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = { onDrawerOpenChange(true) },
+                            onDoubleClick = {
+                                if (isZoomed) onResetZoom() else onDrawerOpenChange(true)
+                            },
+                            onLongClick = { onLongPressPill?.invoke() },
                         )
-                        .pointerInput(isEnd) {
+                        .pointerInput(isEnd, viewportWidthPx) {
                             var dragAccum = 0f
                             detectHorizontalDragGestures(
                                 onDragStart = { dragAccum = 0f },
+                                onDragEnd = {
+                                    val snapped = resolvePebbleEdgeSideByDrag(edgeSide, dragAccum, viewportWidthPx)
+                                    if (snapped != edgeSide && onEdgeSideChange != null) {
+                                        onEdgeSideChange(snapped)
+                                    } else {
+                                        val inward = if (isEnd) -dragAccum else dragAccum
+                                        if (inward > 24f) {
+                                            onDrawerOpenChange(true)
+                                        }
+                                    }
+                                    dragAccum = 0f
+                                },
                                 onHorizontalDrag = { _, dragAmount ->
                                     dragAccum += dragAmount
-                                    val inward = if (isEnd) -dragAccum else dragAccum
-                                    if (inward > 24f) {
-                                        dragAccum = 0f
-                                        onDrawerOpenChange(true)
-                                    }
                                 },
                             )
                         },
@@ -1209,6 +1247,11 @@ fun PebbleDesktopHealthDock(
     modifier: Modifier = Modifier,
     onLowerQuality: (() -> Unit)? = null,
     onRefreshStream: (() -> Unit)? = null,
+    viewportWidthPx: Float = 1080f,
+    isZoomed: Boolean = false,
+    onResetZoom: (() -> Unit)? = null,
+    onEdgeSideChange: ((PebbleStageEdgeSide) -> Unit)? = null,
+    onLongPressPill: (() -> Unit)? = null,
 ) {
     val reducedMotion = rememberPebbleReducedMotion()
     val isEnd = edgeSide == PebbleStageEdgeSide.END
@@ -1330,12 +1373,33 @@ fun PebbleDesktopHealthDock(
             }
             PebbleHealthEdgeAnchor(
                 isEnd = true,
+                edgeSide = edgeSide,
+                viewportWidthPx = viewportWidthPx,
+                isZoomed = isZoomed,
                 healthEval = healthEval,
                 colors = colors,
                 tierColor = tierColor,
                 description = "$statusTitle, $compactMetrics",
                 reducedMotion = reducedMotion,
-                onTap = { isPopoverOpen = !isPopoverOpen },
+                onTap = {
+                    isPopoverOpen = false
+                    onOpenControlCenter()
+                },
+                onDoubleTap = {
+                    if (isZoomed && onResetZoom != null) {
+                        onResetZoom()
+                    } else {
+                        isPopoverOpen = false
+                        onOpenControlCenter()
+                    }
+                },
+                onLongPress = {
+                    if (onLongPressPill != null) {
+                        isPopoverOpen = false
+                        onLongPressPill()
+                    }
+                },
+                onEdgeSideChange = onEdgeSideChange,
                 onSwipeInward = {
                     isPopoverOpen = false
                     onOpenControlCenter()
@@ -1344,12 +1408,33 @@ fun PebbleDesktopHealthDock(
         } else {
             PebbleHealthEdgeAnchor(
                 isEnd = false,
+                edgeSide = edgeSide,
+                viewportWidthPx = viewportWidthPx,
+                isZoomed = isZoomed,
                 healthEval = healthEval,
                 colors = colors,
                 tierColor = tierColor,
                 description = "$statusTitle, $compactMetrics",
                 reducedMotion = reducedMotion,
-                onTap = { isPopoverOpen = !isPopoverOpen },
+                onTap = {
+                    isPopoverOpen = false
+                    onOpenControlCenter()
+                },
+                onDoubleTap = {
+                    if (isZoomed && onResetZoom != null) {
+                        onResetZoom()
+                    } else {
+                        isPopoverOpen = false
+                        onOpenControlCenter()
+                    }
+                },
+                onLongPress = {
+                    if (onLongPressPill != null) {
+                        isPopoverOpen = false
+                        onLongPressPill()
+                    }
+                },
+                onEdgeSideChange = onEdgeSideChange,
                 onSwipeInward = {
                     isPopoverOpen = false
                     onOpenControlCenter()
@@ -1394,15 +1479,22 @@ fun PebbleDesktopHealthDock(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PebbleHealthEdgeAnchor(
     isEnd: Boolean,
+    edgeSide: PebbleStageEdgeSide,
+    viewportWidthPx: Float,
+    isZoomed: Boolean,
     healthEval: DesktopHealthEval,
     colors: PebbleStageChromeColors,
     tierColor: Color,
     description: String,
     reducedMotion: Boolean,
     onTap: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onLongPress: () -> Unit,
+    onEdgeSideChange: ((PebbleStageEdgeSide) -> Unit)?,
     onSwipeInward: () -> Unit,
 ) {
     val barHeights = listOf(12.dp, 10.dp, 8.dp)
@@ -1420,22 +1512,31 @@ private fun PebbleHealthEdgeAnchor(
                 contentDescription = description
                 role = Role.Button
             }
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onTap,
+                onDoubleClick = onDoubleTap,
+                onLongClick = onLongPress,
             )
-            .pointerInput(isEnd) {
+            .pointerInput(isEnd, viewportWidthPx) {
                 var dragAccum = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { dragAccum = 0f },
+                    onDragEnd = {
+                        val snapped = resolvePebbleEdgeSideByDrag(edgeSide, dragAccum, viewportWidthPx)
+                        if (snapped != edgeSide && onEdgeSideChange != null) {
+                            onEdgeSideChange(snapped)
+                        } else {
+                            val inward = if (isEnd) -dragAccum else dragAccum
+                            if (inward > 24f) {
+                                onSwipeInward()
+                            }
+                        }
+                        dragAccum = 0f
+                    },
                     onHorizontalDrag = { _, dragAmount ->
                         dragAccum += dragAmount
-                        val inward = if (isEnd) -dragAccum else dragAccum
-                        if (inward > 24f) {
-                            dragAccum = 0f
-                            onSwipeInward()
-                        }
                     },
                 )
             },

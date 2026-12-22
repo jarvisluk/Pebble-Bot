@@ -7,6 +7,22 @@ import SwiftUI
 public enum PebbleStageEdgeSide: String, CaseIterable, Sendable {
     case leading
     case trailing
+
+    /// Resolves edge snap side when dragging the floating Pebble pill horizontally.
+    /// Crossing >= 35% of the viewport width (min 110pt) toward the opposite side snaps to that side.
+    public static func resolvedByDrag(
+        current: PebbleStageEdgeSide,
+        translationX: CGFloat,
+        viewportWidth: CGFloat
+    ) -> PebbleStageEdgeSide {
+        let threshold = max(viewportWidth * 0.35, 110)
+        switch current {
+        case .trailing:
+            return translationX <= -threshold ? .leading : .trailing
+        case .leading:
+            return translationX >= threshold ? .trailing : .leading
+        }
+    }
 }
 
 /// Visual status tone surfaced on the B1 edge sliver & hover tab.
@@ -84,6 +100,9 @@ public struct PebbleStageChromeLayout<
     public let onLowerQuality: (() -> Void)?
     public let onRefreshStream: (() -> Void)?
     public let compactTopPill: PebbleStageCompactTopPillConfig?
+    public let isKeyboardOpen: Bool
+    public let onEdgeSideChange: ((PebbleStageEdgeSide) -> Void)?
+    public let onLongPressPill: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isEdgeHovered: Bool = false
@@ -120,6 +139,9 @@ public struct PebbleStageChromeLayout<
         onLowerQuality: (() -> Void)? = nil,
         onRefreshStream: (() -> Void)? = nil,
         compactTopPill: PebbleStageCompactTopPillConfig? = nil,
+        isKeyboardOpen: Bool = false,
+        onEdgeSideChange: ((PebbleStageEdgeSide) -> Void)? = nil,
+        onLongPressPill: (() -> Void)? = nil,
         @ViewBuilder topBanner: @escaping () -> TopBanner = { EmptyView() },
         @ViewBuilder keyboardOverlay: @escaping () -> KeyboardOverlay = { EmptyView() },
         @ViewBuilder drawerContent: @escaping (_ isCompact: Bool) -> DrawerContent
@@ -139,6 +161,9 @@ public struct PebbleStageChromeLayout<
         self.onLowerQuality = onLowerQuality
         self.onRefreshStream = onRefreshStream
         self.compactTopPill = compactTopPill
+        self.isKeyboardOpen = isKeyboardOpen
+        self.onEdgeSideChange = onEdgeSideChange
+        self.onLongPressPill = onLongPressPill
         self.topBanner = topBanner
         self.keyboardOverlay = keyboardOverlay
         self.drawerContent = drawerContent
@@ -250,8 +275,8 @@ public struct PebbleStageChromeLayout<
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 2. Resting edge anchor (Scheme B1 on desktop/wide or compact without top pill)
-                if !isDrawerOpen && !showCompactPill {
+                // 2. Resting edge anchor (single floating Pebble pill; auto-hides when drawer or keyboard is open)
+                if !isDrawerOpen && !isKeyboardOpen && !showCompactPill {
                     if let healthProvider {
                         PebbleDesktopHealthDock(
                             edgeSide: edgeSide,
@@ -261,7 +286,12 @@ public struct PebbleStageChromeLayout<
                             metricsProvider: healthProvider,
                             onOpenControlCenter: { openDrawer() },
                             onLowerQuality: onLowerQuality,
-                            onRefreshStream: onRefreshStream
+                            onRefreshStream: onRefreshStream,
+                            containerWidth: geo.size.width,
+                            isZoomed: isZoomed,
+                            onResetZoom: onResetZoom,
+                            onEdgeSideChange: onEdgeSideChange,
+                            onLongPressPill: onLongPressPill
                         )
                         .frame(
                             maxWidth: .infinity,
@@ -270,7 +300,7 @@ public struct PebbleStageChromeLayout<
                         )
                         .transition(.opacity)
                     } else {
-                        edgeHandleView
+                        edgeHandleView(viewportWidth: geo.size.width)
                             .frame(
                                 maxWidth: .infinity,
                                 maxHeight: .infinity,
@@ -318,7 +348,7 @@ public struct PebbleStageChromeLayout<
         }
     }
 
-    private var edgeHandleView: some View {
+    private func edgeHandleView(viewportWidth: CGFloat) -> some View {
         let isTrailing = edgeSide == .trailing
         let sliverShape = UnevenRoundedRectangle(
             topLeadingRadius: isTrailing ? 3 : 0,
@@ -361,12 +391,36 @@ public struct PebbleStageChromeLayout<
         .onHover { hovering in
             isEdgeHovered = hovering
         }
-        .onTapGesture {
+        .onTapGesture(count: 2) {
+            if isZoomed {
+                pebbleTriggerDesktopHaptic(.selection)
+                onResetZoom()
+            } else {
+                openDrawer()
+            }
+        }
+        .onTapGesture(count: 1) {
             openDrawer()
+        }
+        .onLongPressGesture(minimumDuration: 0.45) {
+            if let onLongPressPill {
+                pebbleTriggerDesktopHaptic(.selection)
+                onLongPressPill()
+            }
         }
         .gesture(
             DragGesture(minimumDistance: 12)
                 .onEnded { value in
+                    let snapped = PebbleStageEdgeSide.resolvedByDrag(
+                        current: edgeSide,
+                        translationX: value.translation.width,
+                        viewportWidth: viewportWidth
+                    )
+                    if snapped != edgeSide, let onEdgeSideChange {
+                        pebbleTriggerDesktopHaptic(.selection)
+                        onEdgeSideChange(snapped)
+                        return
+                    }
                     let inward = isTrailing ? -value.translation.width : value.translation.width
                     if inward > 18 {
                         openDrawer()
@@ -1388,6 +1442,11 @@ public struct PebbleDesktopHealthDock: View {
     public let onOpenControlCenter: () -> Void
     public let onLowerQuality: (() -> Void)?
     public let onRefreshStream: (() -> Void)?
+    public let containerWidth: CGFloat
+    public let isZoomed: Bool
+    public let onResetZoom: (() -> Void)?
+    public let onEdgeSideChange: ((PebbleStageEdgeSide) -> Void)?
+    public let onLongPressPill: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var metrics: PebbleDesktopHealthMetrics = PebbleDesktopHealthMetrics(connectionState: "connecting")
@@ -1412,7 +1471,12 @@ public struct PebbleDesktopHealthDock: View {
         metricsProvider: @escaping () -> PebbleDesktopHealthMetrics,
         onOpenControlCenter: @escaping () -> Void,
         onLowerQuality: (() -> Void)? = nil,
-        onRefreshStream: (() -> Void)? = nil
+        onRefreshStream: (() -> Void)? = nil,
+        containerWidth: CGFloat = 600,
+        isZoomed: Bool = false,
+        onResetZoom: (() -> Void)? = nil,
+        onEdgeSideChange: ((PebbleStageEdgeSide) -> Void)? = nil,
+        onLongPressPill: (() -> Void)? = nil
     ) {
         self.edgeSide = edgeSide
         self.accentColor = accentColor
@@ -1422,6 +1486,11 @@ public struct PebbleDesktopHealthDock: View {
         self.onOpenControlCenter = onOpenControlCenter
         self.onLowerQuality = onLowerQuality
         self.onRefreshStream = onRefreshStream
+        self.containerWidth = containerWidth
+        self.isZoomed = isZoomed
+        self.onResetZoom = onResetZoom
+        self.onEdgeSideChange = onEdgeSideChange
+        self.onLongPressPill = onLongPressPill
     }
 
     private var tierColor: Color {
@@ -1547,13 +1616,42 @@ public struct PebbleDesktopHealthDock: View {
         .onHover { hovering in
             isHovered = hovering
         }
-        .onTapGesture {
+        .onTapGesture(count: 2) {
+            if isZoomed, let onResetZoom {
+                pebbleTriggerDesktopHaptic(.selection)
+                onResetZoom()
+            } else {
+                pebbleTriggerDesktopHaptic(.selection)
+                isPopoverOpen = false
+                onOpenControlCenter()
+            }
+        }
+        .onTapGesture(count: 1) {
             pebbleTriggerDesktopHaptic(.selection)
-            isPopoverOpen.toggle()
+            isPopoverOpen = false
+            onOpenControlCenter()
+        }
+        .onLongPressGesture(minimumDuration: 0.45) {
+            if let onLongPressPill {
+                pebbleTriggerDesktopHaptic(.selection)
+                isPopoverOpen = false
+                onLongPressPill()
+            }
         }
         .gesture(
             DragGesture(minimumDistance: 12)
                 .onEnded { value in
+                    let snapped = PebbleStageEdgeSide.resolvedByDrag(
+                        current: edgeSide,
+                        translationX: value.translation.width,
+                        viewportWidth: containerWidth
+                    )
+                    if snapped != edgeSide, let onEdgeSideChange {
+                        pebbleTriggerDesktopHaptic(.selection)
+                        isPopoverOpen = false
+                        onEdgeSideChange(snapped)
+                        return
+                    }
                     let inward = isTrailing ? -value.translation.width : value.translation.width
                     if inward > 18 {
                         isPopoverOpen = false
