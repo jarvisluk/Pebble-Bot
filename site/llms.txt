@@ -1,23 +1,28 @@
-# Pebble Bot
+# Pebble Bot Hub
 
-> Private mesh multi-agent orchestrator for Claude Code, Codex, OpenCode, and 10 coding harnesses across a built-in pure-Go private QUIC mesh, with Git worktree Ripples, post-quantum Pebble Vault, MCP integration, and non-intrusive 4K60 native remote desktop.
+> Private-mesh persistent bots & multi-agent orchestrator (v0.3.24) for Claude Code, Codex, OpenCode, and 10 local coding agents across macOS, Linux, Windows, iOS, iPadOS, Android, and Web—with parallel Git worktree Ripples, Focus/Developer modes, Scheduled Routines, post-quantum Pebble Vault, MCP aggregator gateway, and non-intrusive 4K60 native remote desktop.
 
 - **Official Site (EN)**: https://jarvisluk.github.io/Pebble-Bot/
 - **Official Site (简体中文)**: https://jarvisluk.github.io/Pebble-Bot/zh/
 - **Full LLM Reference**: https://jarvisluk.github.io/Pebble-Bot/llms-full.txt
 - **Source Code (MIT)**: https://github.com/jarvisluk/Pebble-Bot
 - **Releases**: https://github.com/jarvisluk/Pebble-Bot/releases
-- **iOS TestFlight**: https://testflight.apple.com/join/kdArxvms
+- **iOS & iPadOS TestFlight**: https://testflight.apple.com/join/kdArxvms
+- **Sister Project (Pebble Remote Desktop)**: https://jarvisluk.github.io/pebble-remote-desktop/
 
-## Core Capabilities
+## Three Core Pillars
 
-- **10 Coding Harnesses Together**: Orchestrates OpenCode (`opencode`), Claude Code (`claude`), Codex (`codex`), Pi (`pi`), DeepSeek (`dsh`), Antigravity (`agy`), CodeBuddy (`codebuddy`), Qoder (`qoder`), Trae (`trae`), and Grok (`grok`) with `1 Bot = 1 Workspace = 1 Session`.
-- **Built-in Pure-Go Multi-Protocol Mesh**: 5-stage Happy Eyeballs racing across LAN/USB direct, WAN QUIC/UDP, Tailcat, T2 TCP/TLS 443 + Yamux, T3 WSS + Yamux, and T4 HTTP/2 & L7 streaming fallback with dual-lane `LaneBulk`/`LaneMedia` separation, Ed25519 + post-quantum mTLS 1.3, LAN mDNS discovery, QR/SAS pairing, HLC + Negentropy offline sync, LeaseEpoch failover, and portless `pebble ssh` (StreamSSH). No OS TUN driver or external VPN required.
-- **Zero-Proxy Credential Isolation**: CLI OAuth sessions and API keys stay strictly on the peer where you authenticated; config writes preserve `${VAR}` references on disk.
-- **Post-Quantum Pebble Vault & MCP**: Passwordless OS Keychain/Keystore auto-unlock, per-item HKDF-SHA512 + XChaCha20-Poly1305 encryption, X25519 + ML-KEM-1024 hybrid KEM keyring sync, and least-privilege `pebble mcp --vault` / `0600` TTL secret injection so secrets never enter LLM context.
-- **Git Worktree Ripples**: Parallel sub-bots in isolated Git worktrees with live per-task diffs, test verification, and one-click Land All or Rollback.
-- **Non-Intrusive 4K60 Remote Desktop v2**: ScreenCaptureKit / NVENC hardware encoding over QUIC RFC 9221 Datagrams, preferring isolated browsers and virtual displays, yielding to user mouse/keyboard via HID idle-yield leases, and pausing for 2FA takeover.
-- **Native Clients**: macOS (SwiftUI, menu bar launcher, Liquid Glass), iOS & iPadOS (SwiftUI, Dynamic Island Live Activities), Android (Kotlin + Jetpack Compose Material 3), Linux/Windows CLI, and zero-CDN embedded React Web UI.
+- **Private Mesh (`私网`)**: Built-in pure-Go multi-protocol private mesh with 5-stage Happy Eyeballs racing across LAN/USB direct, WAN QUIC/UDP, Tailcat, T2 TCP/TLS 443 + Yamux, T3 WSS + Yamux, and T4 HTTP/2 & L7 streaming fallback—plus dual-lane `LaneBulk`/`LaneMedia` separation, Ed25519 + post-quantum mTLS 1.3, LAN mDNS discovery, QR/SAS pairing, HLC + Negentropy offline sync, LeaseEpoch failover, and portless `pebble ssh` (StreamSSH). No OS TUN driver, external VPN, or exposed port 22 required.
+- **Persistent Bots (`常驻 Bot`)**: Follows `1 Bot = 1 Workspace = 1 Session` with cross-device state sync, file-first local Markdown memory (`MEMORY.md`, SQLite FTS5 + local GGUF/Mesh embeddings, nightly Dream consolidation), Scheduled Routines for unattended recurring checks, non-intrusive 4K60 Remote Desktop v2 (isolated browsers, virtual displays, HID idle-yield leases, 2FA takeover cards), and post-quantum Pebble Vault (passwordless OS Keychain/Keystore unlock, HKDF-SHA512 + XChaCha20-Poly1305, X25519 + ML-KEM-1024 hybrid KEM sync, `pebble mcp --vault` / `0600` TTL injection so secrets never enter LLM context).
+- **Multi-Agent Orchestration (`Agent 编排`)**: Orchestrates 10 local open- and closed-source coding harnesses side by side—OpenCode (`opencode`), Claude Code (`claude`), Codex (`codex`), Pi (`pi`), DeepSeek (`dsh`), Antigravity (`agy`), CodeBuddy (`codebuddy`), Qoder (`qoder`), Trae (`trae`), and Grok (`grok`)—with parallel Git worktree Ripples (live diffs, test checks, one-click Land All or Rollback), split-screen Stage with mid-turn soft steer & dashed queue, Focus Mode vs. Developer Mode, and a built-in MCP server & aggregator gateway (`pebble mcp`).
+
+## Distribution & Platform Clients
+
+- **macOS (Apple Silicon / Intel)**: Native SwiftUI app (menu bar launcher, Liquid Glass toolbars, fullscreen split Stage, ScreenCaptureKit 4K60 capture). Distributed as an Apple Developer ID notarized direct `.dmg` download (unsandboxed to support local CLI agent orchestration, Git worktrees, and screen control).
+- **iOS & iPadOS**: Universal native SwiftUI app (iPad landscape orchestration & diff review; iPhone unified multi-bot Dynamic Island Live Activities, APNs badges, trackpad Remote Desktop v2, Vault biometric autofill). Available on the App Store across 174 regions (excluding Mainland China) and via TestFlight.
+- **Android**: Native Kotlin + Jetpack Compose Material 3 client (`.apk`) with live tool-trail notifications and MediaCodec hardware-decoded Remote Desktop v2.
+- **Linux, Windows & Web**: Single Go binary with embedded zero-CDN Vite/React Web UI, headless daemon, interactive terminal chat, and zero-port-22 `pebble ssh` (`./bin/pebble serve`).
+- **Boundary with Pebble Remote Desktop**: Pebble Bot Hub is the all-in-one private-mesh bot and multi-agent orchestrator with integrated non-intrusive computer-use remote desktop; Pebble Remote Desktop is the standalone remote-screen app sharing the same QUIC RFC 9221 Datagram streaming engine.
 
 ## Architecture Documentation
 
