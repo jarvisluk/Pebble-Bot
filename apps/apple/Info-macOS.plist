@@ -26,6 +26,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>pebble</string>
+				<string>pebble-remote</string>
 				<string>bothub</string>
 				<string>mesh</string>
 				<string>tailcat</string>
@@ -44,7 +45,10 @@
 	<string>Connect to your Pebble host on the local network.</string>
 	<key>NSBonjourServices</key>
 	<array>
+		<string>_http._tcp</string>
 		<string>_pebble._tcp</string>
+		<string>_pebble-desktop._tcp</string>
+		<string>_pebble-remote._tcp</string>
 	</array>
 </dict>
 </plist>

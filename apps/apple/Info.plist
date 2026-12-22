@@ -18,8 +18,13 @@
 	</dict>
 	<key>NSBonjourServices</key>
 	<array>
+		<string>_http._tcp</string>
 		<string>_pebble._tcp</string>
+		<string>_pebble-desktop._tcp</string>
+		<string>_pebble-remote._tcp</string>
 	</array>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
@@ -34,6 +39,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>pebble</string>
+				<string>pebble-remote</string>
 				<string>bothub</string>
 				<string>mesh</string>
 				<string>tailcat</string>
