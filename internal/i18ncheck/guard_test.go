@@ -650,3 +650,108 @@ func TestBackendErrorCodeAndCapabilityConsistency(t *testing.T) {
 		t.Fatalf("backend error code / capability consistency violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+func TestInfoPlistStringsLocalizationParity(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	entryRE := regexp.MustCompile(`(?m)^\s*"([^"]+)"\s*=\s*"((?:\\.|[^"])*)"\s*;`)
+	usageRE := regexp.MustCompile(`<key>([A-Za-z0-9_]+UsageDescription)</key>`)
+	pbxUsageRE := regexp.MustCompile(`INFOPLIST_KEY_([A-Za-z0-9_]+UsageDescription)\s*=`)
+	parseStrings := func(rel string) map[string]string {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		out := map[string]string{}
+		for _, m := range entryRE.FindAllStringSubmatch(string(raw), -1) {
+			out[m[1]] = m[2]
+		}
+		return out
+	}
+	en := parseStrings("apps/apple/Pebble/en.lproj/InfoPlist.strings")
+	zh := parseStrings("apps/apple/Pebble/zh-Hans.lproj/InfoPlist.strings")
+	for k := range en {
+		if _, ok := zh[k]; !ok {
+			t.Errorf("Pebble/zh-Hans.lproj/InfoPlist.strings missing key %q", k)
+		}
+	}
+	for k := range zh {
+		if _, ok := en[k]; !ok {
+			t.Errorf("Pebble/en.lproj/InfoPlist.strings missing key %q", k)
+		}
+	}
+	for _, rel := range []string{"apps/apple/Info.plist", "apps/apple/Info-macOS.plist"} {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		src := string(raw)
+		for _, m := range usageRE.FindAllStringSubmatch(src, -1) {
+			k := m[1]
+			if _, ok := en[k]; !ok {
+				t.Errorf("%s declares %s missing from en.lproj/InfoPlist.strings", rel, k)
+			}
+			if _, ok := zh[k]; !ok {
+				t.Errorf("%s declares %s missing from zh-Hans.lproj/InfoPlist.strings", rel, k)
+			}
+		}
+	}
+	if pbxRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble.xcodeproj/project.pbxproj")); err == nil {
+		for _, m := range pbxUsageRE.FindAllStringSubmatch(string(pbxRaw), -1) {
+			k := m[1]
+			if _, ok := en[k]; !ok {
+				t.Errorf("project.pbxproj declares %s missing from en.lproj/InfoPlist.strings", k)
+			}
+			if _, ok := zh[k]; !ok {
+				t.Errorf("project.pbxproj declares %s missing from zh-Hans.lproj/InfoPlist.strings", k)
+			}
+		}
+	}
+}
+
+func TestCanonicalPlaceholderParity(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	phRE := regexp.MustCompile(`\{\{?[A-Za-z0-9_]+\}?\}|%[0-9]*\$?[@dfs]`)
+	extract := func(s string) string {
+		m := phRE.FindAllString(s, -1)
+		sort.Strings(m)
+		return strings.Join(m, ",")
+	}
+	loadMaps := func(rel string) map[string]map[string]string {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		var doc struct {
+			Shared     map[string]string `json:"shared"`
+			Native     map[string]string `json:"native"`
+			WebApple   map[string]string `json:"web_apple"`
+			WebAndroid map[string]string `json:"web_android"`
+			Web        map[string]string `json:"web"`
+			Apple      map[string]string `json:"apple"`
+			Android    map[string]string `json:"android"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s: %v", rel, err)
+		}
+		return map[string]map[string]string{
+			"shared": doc.Shared, "native": doc.Native, "web_apple": doc.WebApple,
+			"web_android": doc.WebAndroid, "web": doc.Web, "apple": doc.Apple, "android": doc.Android,
+		}
+	}
+	enScopes := loadMaps("i18n/en.json")
+	zhScopes := loadMaps("i18n/zh-CN.json")
+	for scope, enMap := range enScopes {
+		zhMap := zhScopes[scope]
+		for k, ev := range enMap {
+			zv, ok := zhMap[k]
+			if !ok {
+				continue
+			}
+			if eph, zph := extract(ev), extract(zv); eph != zph {
+				t.Errorf("placeholder mismatch in %s.%s: en=[%s] zh=[%s]", scope, k, eph, zph)
+			}
+		}
+	}
+}
