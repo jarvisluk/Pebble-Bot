@@ -4,8 +4,6 @@ import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
-	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"bytes"
@@ -16,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/coder/websocket"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"io"
 	"log"
 	"net"
@@ -72,6 +72,49 @@ func (s *HTTPServer) configuredPeerHosts() []config.SyncPeerConfig {
 	if len(out) == 0 && strings.TrimSpace(peerURL) != "" {
 		u := strings.TrimRight(strings.TrimSpace(peerURL), "/")
 		out = append(out, config.SyncPeerConfig{ID: "peer", Label: "Peer Host", URL: u, Token: peerToken, Priority: 20})
+	}
+	return out
+}
+
+// liveSyncPeerHosts returns static sync.peers plus any currently connected,
+// trusted (and non-revoked) same-mesh peers not already represented in static
+// config. This guarantees live SSE events (bot_status, turn_chunk, tool_use,
+// task_*) still reach peers even when sync.peers is temporarily asymmetric.
+func (s *HTTPServer) liveSyncPeerHosts() []config.SyncPeerConfig {
+	out := s.configuredPeerHosts()
+	if s == nil || s.hub == nil {
+		return out
+	}
+	mn := s.hub.MeshNode()
+	if mn == nil {
+		return out
+	}
+	connPeers := mn.ConnectedPeers()
+	if len(connPeers) == 0 {
+		return out
+	}
+	selfPID := mn.PeerID()
+	seenMesh := make(map[mesh.PeerID]bool, len(out))
+	for _, p := range out {
+		if pid, ok := s.resolveKnownPeerMeshID(p); ok && !pid.IsZero() {
+			seenMesh[pid] = true
+		}
+	}
+	for _, pid := range connPeers {
+		if pid.IsZero() || pid == selfPID || seenMesh[pid] {
+			continue
+		}
+		if !s.isMeshPeerTrusted(pid) {
+			continue
+		}
+		seenMesh[pid] = true
+		pidStr := pid.String()
+		out = append(out, config.SyncPeerConfig{
+			ID:       pidStr,
+			Label:    pidStr[:min(12, len(pidStr))],
+			URL:      "pebble://mesh/" + pidStr,
+			Priority: 20,
+		})
 	}
 	return out
 }
@@ -414,6 +457,7 @@ func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTar
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, lastUsed: p.now()}, nil
 	}
 }
+
 var errPeerTunnelPoolDialInvalidated = errors.New("peer tunnel pool dial invalidated")
 
 func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig) (*peerTunnelEntry, string, error) {
@@ -1119,6 +1163,7 @@ func (e *peerHTTPError) Error() string {
 	}
 	return fmt.Sprintf("peer desktop request failed (http %d)", e.Status)
 }
+
 const maxPooledPeerJSONBufCap = 2 << 20
 
 var peerJSONBodyBufPool = sync.Pool{
@@ -1355,6 +1400,7 @@ func (s *HTTPServer) handlePeerDesktopThumb(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jpegBase64": fr.JPEGBase64, "imageWidth": fr.ImageWidth, "imageHeight": fr.ImageHeight, "logicalX": fr.LogicalX, "logicalY": fr.LogicalY, "logicalWidth": fr.LogicalWidth, "logicalHeight": fr.LogicalHeight, "hash": hash, "powerState": string(pState), "timestamp": fr.Timestamp})
 }
+
 const (
 	peerDesktopStateFreshTTL        = 2 * time.Second
 	peerDesktopStateStaleTTL        = 15 * time.Second

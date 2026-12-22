@@ -242,7 +242,7 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 		return
 	}
 	enabled, _ := s.hub.SyncAutoConfig()
-	if !enabled || len(s.configuredPeerHosts()) == 0 {
+	if !enabled || len(s.liveSyncPeerHosts()) == 0 {
 		return
 	}
 	ctx := s.serverBaseContext()
@@ -429,7 +429,7 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 	if !enabled {
 		return
 	}
-	peers := s.configuredPeerHosts()
+	peers := s.liveSyncPeerHosts()
 	if len(peers) == 0 {
 		return
 	}
