@@ -40,8 +40,10 @@ var modelPricingTable = map[string]ModelPricing{
 	"claude-mythos-5.1": {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.50},
 	"claude-fable-5":    {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 1, CacheWritePerMTok: 12.50},
 	"claude-mythos-5":   {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 1, CacheWritePerMTok: 12.50},
+	"claude-opus-5.6":   {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20, CacheWritePerMTok: 5},
 	"claude-opus-5.5":   {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20, CacheWritePerMTok: 5},
 	"opus":              {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20, CacheWritePerMTok: 5},
+	"claude-sonnet-5.6": {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50},
 	"claude-sonnet-5.5": {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50},
 	"sonnet":            {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50},
 	"claude-sonnet-5":   {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.50},
@@ -68,6 +70,7 @@ var modelPricingTable = map[string]ModelPricing{
 	// OpenAI
 	"gpt-6.3-astra": {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.40},
 	"gpt-6.2-astra": {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.40},
+	"gpt-6-astra":   {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 1},
 	"gpt-6.2-sol":   {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
 	"gpt-6.1-sol":   {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
 	"gpt-6-sol":     {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
