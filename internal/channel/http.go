@@ -9,6 +9,7 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/intranet"
 	"github.com/jarvisluk/pebble-kit/coalesce"
+	"github.com/jarvisluk/pebble-kit/compat"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
@@ -1228,10 +1229,12 @@ func originHostMatches(origin, reqHost string) bool {
 var (
 	canonicalHeaderProtocol   = http.CanonicalHeaderKey(protocol.HeaderProtocol)
 	canonicalHeaderVersion    = http.CanonicalHeaderKey(protocol.HeaderVersion)
+	canonicalHeaderApp        = http.CanonicalHeaderKey(compat.HeaderApp)
 	canonicalHeaderH2C        = http.CanonicalHeaderKey("X-Pebble-H2C")
 	canonicalHeaderAcceptGzip = http.CanonicalHeaderKey("X-Pebble-Accept-Gzip")
 	headerValProtocol         = []string{currentProtocolHeaderVal}
 	headerValVersion          = []string{protocol.AppVersion}
+	headerValApp              = []string{compat.AppPebble}
 	headerValOne              = []string{"1"}
 )
 
@@ -1307,15 +1310,18 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 			hdr := w.Header()
 			hdr[canonicalHeaderProtocol] = headerValProtocol
 			hdr[canonicalHeaderVersion] = headerValVersion
+			hdr[canonicalHeaderApp] = headerValApp
 			hdr[canonicalHeaderH2C] = headerValOne
 			hdr[canonicalHeaderAcceptGzip] = headerValOne
 			if !publicAssetOrTicket {
-				if isNodeAgentRoute(r.Method, r.URL.Path) {
-					if !s.enforceNodeProtocol(w, r, 0) {
+				if !compat.IsPairingExemptPath(r.URL.Path) {
+					if isNodeAgentRoute(r.Method, r.URL.Path) {
+						if !s.enforceNodeProtocol(w, r, 0) {
+							return
+						}
+					} else if !isNodeBundleRoute(r.Method, r.URL.Path) && !s.enforceClientProtocol(w, r) {
 						return
 					}
-				} else if !isNodeBundleRoute(r.Method, r.URL.Path) && !s.enforceClientProtocol(w, r) {
-					return
 				}
 				if tunneled && s.shouldAdvertiseDirectMeshUpgrade(r) {
 					if dlink := s.cachedDirectMeshLink(); dlink != "" {

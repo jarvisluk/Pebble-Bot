@@ -2,20 +2,24 @@ package desktophost
 
 import (
 	"bot-hub/internal/config"
-	"github.com/jarvisluk/pebble-kit/mesh"
+	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 type JoinMeshRequest struct {
@@ -263,11 +267,23 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 		} else {
 			_ = st.SetMeta("local_setup_completed", "0")
 		}
+		if meshID := strings.TrimSpace(bootstrap.MeshID); meshID != "" {
+			_ = st.SetMeta(hub.GenesisMeshIDMetaKey, meshID)
+		}
 		if len(cfg.Bots) == 1 && config.IsUnmodifiedStarterBot(cfg.Bots[0]) {
 			_ = st.SetMeta("pending_initial_mesh_sync", "1")
 		}
 		_ = st.Close()
 	}
+	h.mu.Lock()
+	if bootstrap.Compat != nil {
+		cp := *bootstrap.Compat
+		h.joinCompat = &cp
+	} else {
+		h.joinCompat = nil
+	}
+	h.initialSyncWarning = ""
+	h.mu.Unlock()
 	p := h.Prefs()
 	p.Mode, p.DeviceName, p.PriorityTier, p.LegacyRemoteLink, p.LegacyRemoteToken = "local", devName, tier, "", ""
 	modeURL, ok := h.startLocked(p)
@@ -280,15 +296,61 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 		defer scancel()
 		req, rerr := http.NewRequestWithContext(sctx, http.MethodPost, syncBase+"/api/sync/now", strings.NewReader(`{"direction":"both"}`))
 		if rerr != nil {
+			h.setInitialSyncWarning(fmt.Sprintf("initial sync request failed: %v", rerr))
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
 		zzIf(syncTok != "", func() { req.Header.Set("Authorization", "Bearer "+syncTok) })
 		resp, derr := (&http.Client{Timeout: 20 * time.Second}).Do(req)
-		zzIf(derr == nil && resp != nil, func() { _ = resp.Body.Close() })
+		if derr != nil {
+			h.setInitialSyncWarning(fmt.Sprintf("initial sync failed: %v", derr))
+			return
+		}
+		if resp == nil {
+			h.setInitialSyncWarning("initial sync failed: empty response")
+			return
+		}
+		rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			var errPayload struct {
+				Error string `json:"error"`
+				Code  string `json:"code"`
+			}
+			_ = json.Unmarshal(rawBody, &errPayload)
+			detail := strings.TrimSpace(errPayload.Error)
+			if detail == "" {
+				detail = strings.TrimSpace(string(rawBody))
+			}
+			if detail == "" {
+				detail = http.StatusText(resp.StatusCode)
+			}
+			h.setInitialSyncWarning(fmt.Sprintf("initial sync failed (HTTP %d): %s", resp.StatusCode, detail))
+			return
+		}
+		var syncResp struct {
+			Error       string `json:"error"`
+			SyncedPeers int    `json:"syncedPeers"`
+		}
+		if len(rawBody) > 0 && json.Unmarshal(rawBody, &syncResp) == nil && strings.TrimSpace(syncResp.Error) != "" {
+			h.setInitialSyncWarning(fmt.Sprintf("initial sync warning: %s", strings.TrimSpace(syncResp.Error)))
+			return
+		}
+		h.setInitialSyncWarning("")
 	}()
 	zzIf(h.hooks.OnModeURL != nil, func() { h.hooks.OnModeURL(modeURL) })
 	return nil
+}
+
+func (h *Host) setInitialSyncWarning(msg string) {
+	msg = strings.TrimSpace(msg)
+	h.mu.Lock()
+	changed := h.initialSyncWarning != msg
+	h.initialSyncWarning = msg
+	h.mu.Unlock()
+	if changed {
+		h.notify()
+	}
 }
 func (h *Host) StartJoinMesh(req JoinMeshRequest) {
 	h.CancelLANJoinRequest()

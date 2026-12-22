@@ -88,15 +88,27 @@ func TestClusterCompatGatesExcludeOldPeersAndPreserveUpdateEscapeHatch(t *testin
 		"bots": [{"id": "a", "name": "A", "harness": "opencode"}]
 	}`)
 	srvNew.SetUpdater(update.NewManager(update.Options{StateDir: filepath.Join(dirNew, "state"), CurrentVersion: "0.2.0", InstallTargetPath: binNew}))
-	syncReq := httptest.NewRequest(http.MethodGet, "/api/sync/manifest", nil)
-	syncReq.Host = "127.0.0.1:3789"
-	syncReq.Header.Set("Authorization", "Bearer tok-new")
-	syncReq.Header.Set(protocol.HeaderProtocol, "2")
-	syncReq.Header.Set(protocol.HeaderVersion, "0.1.0")
-	syncRec := httptest.NewRecorder()
-	srvNew.srv.Handler.ServeHTTP(syncRec, syncReq)
-	tbLazyF(t, syncRec.Code != http.StatusUpgradeRequired, "expected 426 for old peer sync, got %d body=%s", func() []any { return []any{syncRec.Code, syncRec.Body.String()} })
-	tbLazyF(t, !strings.Contains(syncRec.Body.String(), protocol.ErrCodePeerVersionTooOld), "expected %s in 426 body, got %s", func() []any { return []any{protocol.ErrCodePeerVersionTooOld, syncRec.Body.String()} })
+	// Read-only sync (GET) from an older peer is allowed with degraded header so old peers can pull & recover.
+	syncGetReq := httptest.NewRequest(http.MethodGet, "/api/sync/manifest", nil)
+	syncGetReq.Host = "127.0.0.1:3789"
+	syncGetReq.Header.Set("Authorization", "Bearer tok-new")
+	syncGetReq.Header.Set(protocol.HeaderProtocol, "2")
+	syncGetReq.Header.Set(protocol.HeaderVersion, "0.1.0")
+	syncGetRec := httptest.NewRecorder()
+	srvNew.srv.Handler.ServeHTTP(syncGetRec, syncGetReq)
+	tbLazyF(t, syncGetRec.Code != http.StatusOK, "expected 200 read-only sync pull for old peer, got %d body=%s", func() []any { return []any{syncGetRec.Code, syncGetRec.Body.String()} })
+	tbGotEq(t, syncGetRec.Header().Get("X-Pebble-Compat-Status"), "degraded", "X-Pebble-Compat-Status = %q, want degraded")
+
+	// Write sync (POST) from an older peer is still blocked with 426 to prevent LWW zero-value overwrites.
+	syncPostReq := httptest.NewRequest(http.MethodPost, "/api/sync/portable", strings.NewReader(`{}`))
+	syncPostReq.Host = "127.0.0.1:3789"
+	syncPostReq.Header.Set("Authorization", "Bearer tok-new")
+	syncPostReq.Header.Set(protocol.HeaderProtocol, "2")
+	syncPostReq.Header.Set(protocol.HeaderVersion, "0.1.0")
+	syncPostRec := httptest.NewRecorder()
+	srvNew.srv.Handler.ServeHTTP(syncPostRec, syncPostReq)
+	tbLazyF(t, syncPostRec.Code != http.StatusUpgradeRequired, "expected 426 for old peer write sync, got %d body=%s", func() []any { return []any{syncPostRec.Code, syncPostRec.Body.String()} })
+	tbLazyF(t, !strings.Contains(syncPostRec.Body.String(), protocol.ErrCodePeerVersionTooOld), "expected %s in 426 body, got %s", func() []any { return []any{protocol.ErrCodePeerVersionTooOld, syncPostRec.Body.String()} })
 	bundleReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/update/self-bundle?os=%s&arch=%s&kind=binary", runtime.GOOS, runtime.GOARCH), nil)
 	bundleReq.Host = "127.0.0.1:3789"
 	bundleReq.Header.Set("Authorization", "Bearer tok-new")
@@ -136,7 +148,27 @@ func TestClusterCompatGatesExcludeOldPeersAndPreserveUpdateEscapeHatch(t *testin
 	joinReq.Header.Set("Authorization", "Bearer tok-new")
 	joinRec := httptest.NewRecorder()
 	srvNew.srv.Handler.ServeHTTP(joinRec, joinReq)
-	tbLazyF(t, joinRec.Code != http.StatusUpgradeRequired, "expected 426 on incompatible cluster join, got %d body=%s", func() []any { return []any{joinRec.Code, joinRec.Body.String()} })
+	tbLazyF(t, joinRec.Code != http.StatusOK, "expected 200 degraded join on older peer, got %d body=%s", func() []any { return []any{joinRec.Code, joinRec.Body.String()} })
+	var joinBody struct {
+		OK           bool   `json:"ok"`
+		Degraded     bool   `json:"degraded"`
+		CompatStatus string `json:"compatStatus"`
+		Compat       struct {
+			Status  string `json:"status"`
+			CanPair bool   `json:"canPair"`
+		} `json:"compat"`
+	}
+	tbMust(t, json.Unmarshal(joinRec.Body.Bytes(), &joinBody))
+	tbFailIf(t, !joinBody.OK || !joinBody.Degraded || joinBody.CompatStatus != protocol.CompatIncompatible || !joinBody.Compat.CanPair, "unexpected degraded cluster join response: %+v", joinBody)
+
+	// Legacy X-Pebble-Protocol: 1 client must NOT be blocked on /api/meta or /api/mesh/join.
+	metaReq := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
+	metaReq.Host = "127.0.0.1:3789"
+	metaReq.Header.Set("Authorization", "Bearer tok-new")
+	metaReq.Header.Set(protocol.HeaderProtocol, "1")
+	metaRec := httptest.NewRecorder()
+	srvNew.srv.Handler.ServeHTTP(metaRec, metaReq)
+	tbLazyF(t, metaRec.Code != http.StatusOK, "expected 200 on /api/meta for legacy proto=1 client, got %d body=%s", func() []any { return []any{metaRec.Code, metaRec.Body.String()} })
 }
 func TestRemoteNodeCompatQuarantineAndAutoSelfUpdate(t *testing.T) {
 	tbIf(runtime.GOOS == "windows", func() { t.Skip("unix-only remote node auto-update test") })

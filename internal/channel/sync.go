@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jarvisluk/pebble-kit/compat"
 	"io"
 	"net"
 	"net/http"
@@ -56,6 +57,13 @@ func (s *HTTPServer) enforcePeerSyncVersion(w http.ResponseWriter, r *http.Reque
 		return true
 	}
 	if err := protocol.CheckPeerVersion(peerVer, protocol.MinPeerVersion); err != nil {
+		w.Header().Set(compat.HeaderCompatStatus, string(compat.StatusDegraded))
+		// Sync read/write split: allow older peers to pull (GET/HEAD) so they can
+		// receive remote bots and recover without leaving phantom starter bots, while
+		// blocking writes (POST/PUT) to prevent LWW zero-value field overwrites.
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			return true
+		}
 		writeJSON(w, http.StatusUpgradeRequired, protocol.WriteErrorPayload(err))
 		return false
 	}
@@ -96,6 +104,7 @@ func (s *HTTPServer) handleSyncStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, syncStatusWithMesh{SyncStatus: s.syncService().Status(), MeshSync: s.meshSyncSnapshot()})
 }
+
 const (
 	portableExportFreshTTL = 5 * time.Second
 	portableExportStaleTTL = 10 * time.Minute
@@ -109,12 +118,12 @@ var (
 	portablePostBufPool         = sync.Pool{
 		New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
 	}
-	syncPortableBodyTimeout    = 15 * time.Second
-	syncLiveBodyTimeout        = 10 * time.Second
-	syncVaultBodyTimeout       = 20 * time.Second
-	syncFilePutBodyTimeout     = 30 * time.Second
-	syncGetWriteTimeout        = 10 * time.Second
-	gitInfoRefsWriteTimeout    = 15 * time.Second
+	syncPortableBodyTimeout = 15 * time.Second
+	syncLiveBodyTimeout     = 10 * time.Second
+	syncVaultBodyTimeout    = 20 * time.Second
+	syncFilePutBodyTimeout  = 30 * time.Second
+	syncGetWriteTimeout     = 10 * time.Second
+	gitInfoRefsWriteTimeout = 15 * time.Second
 )
 
 // setResponseWriteDeadline bounds response writes on non-streaming sync GET

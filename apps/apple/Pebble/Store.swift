@@ -138,8 +138,30 @@ final class HubStore {
     private static let explicitOptInCaps: Set<String> = ["desktop.v2", "desktop.v2_hevc", "desktop.v2_remote_video"]
     func supports(_ cap: String) -> Bool { if unsupportedCaps.contains(cap) { return false }; if let info = serverInfo { return info.capabilities?.contains(cap) ?? false }; if Self.explicitOptInCaps.contains(cap) { return false }; return true }
     func markUnsupported(_ cap: String) { unsupportedCaps.insert(cap) }; var isClientOutdated: Bool { (serverInfo?.protocolVersion ?? 0) > ClientProtocol.current }; var isClientUpgradeRequired: Bool { (serverInfo?.minClientProtocol ?? 1) > ClientProtocol.current }
-    var showCompatBanner: Bool { guard let info = serverInfo, info.protocolVersion > ClientProtocol.current else { return false }; return isClientUpgradeRequired || dismissedCompatProto != info.protocolVersion }
-    func dismissCompatBanner() { if let proto = serverInfo?.protocolVersion { dismissedCompatProto = proto } }
+    var isVersionMismatched: Bool {
+        guard let info = serverInfo, let sv = info.version?.trimmingCharacters(in: .whitespacesAndNewlines), !sv.isEmpty else { return false }
+        let cv = platformCurrentShortVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cv.isEmpty else { return false }
+        let sParts = sv.split(separator: "."), cParts = cv.split(separator: ".")
+        guard sParts.count >= 2, cParts.count >= 2 else { return false }
+        return sParts[0] != cParts[0] || sParts[1] != cParts[1]
+    }
+    var showCompatBanner: Bool {
+        guard let info = serverInfo else { return false }
+        if info.protocolVersion > ClientProtocol.current { return isClientUpgradeRequired || dismissedCompatProto != info.protocolVersion }
+        if info.protocolVersion > 0 && info.protocolVersion < ClientProtocol.current { return dismissedCompatProto != info.protocolVersion }
+        if isVersionMismatched { return dismissedCompatProto != -1 }
+        return false
+    }
+    var compatBannerText: String {
+        if isClientUpgradeRequired { return t("clientUpgradeRequired") }
+        if isClientOutdated { return t("clientUpdateHint") }
+        let sv = serverInfo?.version ?? "?"
+        return t("serverVersionMismatchHint", ["client": platformCurrentShortVersion, "server": sv])
+    }
+    func dismissCompatBanner() {
+        if let proto = serverInfo?.protocolVersion, proto != ClientProtocol.current { dismissedCompatProto = proto } else { dismissedCompatProto = -1 }
+    }
     var effectiveHasUpdate: Bool { guard let st = updateStatus else { return false }; if st.hasUpdate { return true }; if let ver = st.latest?.version, !ver.isEmpty { return isSemVerNewer(ver, than: platformCurrentShortVersion) }; return false }
     var showUpdateBanner: Bool {
         guard !isClientUpgradeRequired,

@@ -30,7 +30,7 @@ export const DeviceHarnessesCard: React.FC<DeviceHarnessesCardProps> = ({ active
       </div>
     );
   };
-  const canOpenPeerDesktop = Boolean(isRemotePeer && activePeer?.desktopTarget && activePeer.online && activePeer.compatStatus !== 'incompatible' && activePeer.allowPeerControl); const isSameAsActivePeer = useCallback((p: { id: string; isSelf?: boolean; }) => { if (!isRemotePeer && p.isSelf) return true; if (activePeer && p.id.toLowerCase() === activePeer.id.toLowerCase()) return true; return false; }, [isRemotePeer, activePeer]);
+  const canOpenPeerDesktop = Boolean(isRemotePeer && activePeer?.desktopTarget && activePeer.online && activePeer.allowPeerControl); const isSameAsActivePeer = useCallback((p: { id: string; isSelf?: boolean; }) => { if (!isRemotePeer && p.isSelf) return true; if (activePeer && p.id.toLowerCase() === activePeer.id.toLowerCase()) return true; return false; }, [isRemotePeer, activePeer]);
   const renderSingleInstalled = (h: HarnessInfo) => {
     const mKey = taskMapKey(effectiveScope, h.id); const loginTask = loginTasks[mKey]; const loggingIn = loginTask?.state === 'running'; const needsLogin = h.requiresLogin === true && h.authStatus !== 'ready'; const authReady = h.authStatus === 'ready'; const loginErr = loginTask?.state === 'error' ? loginTask.error || '' : ''; const otherReady = (meshPeerMetaByHarness.get(h.id)?.meshReadyPeers || []).filter((p) => p.online && !isSameAsActivePeer(p)); const otherHint = otherReady.length > 0 ? t('engineAlsoOnPeers', { peers: otherReady.map((p) => p.name).join(', ') }) : ''; const subParts = [h.summary || (authReady ? t('engineReady') : h.id), otherHint].filter(Boolean);
     return (

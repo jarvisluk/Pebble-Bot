@@ -306,7 +306,7 @@ struct BotListView: View {
     }
     private var compatBanner: some View {
         HStack(alignment: .center, spacing: 8) {
-            Text(hub.t(hub.isClientUpgradeRequired ? "clientUpgradeRequired" : "clientUpdateHint")).font(AppFont.font(.secondary)).foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : p.text2).frame(maxWidth: .infinity, alignment: .leading)
+            Text(hub.compatBannerText).font(AppFont.font(.secondary)).foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : p.text2).frame(maxWidth: .infinity, alignment: .leading)
             Button(hub.t(platformClientUpdateBtnKey)) { openExternalURL(platformClientUpdateURL) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
             .controlSize(platformControlSize)
             if !hub.isClientUpgradeRequired {
