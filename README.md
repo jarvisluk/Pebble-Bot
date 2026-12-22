@@ -11,7 +11,7 @@
 <p align="center">
   <b>Private-mesh, distributed multi-agent orchestrator unifying 14+ AI coding harnesses — including OpenCode, Claude Code, Codex, Copilot, Kimi, Qwen, MiniMax, and Custom ACP — across macOS, iOS, Android, Windows, and Web.</b><br>
   Built on a pure-Go multi-protocol mesh (QUIC/UDP, Tailcat, TCP/TLS 443, WSS, HTTP/2 &amp; L7 fallback) with isolated Git worktrees, scoped MCP tools, a post-quantum Vault, and 4K60 remote desktop.<br>
-  <code>14+ Harnesses</code> · <code>Multi-Protocol Mesh</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT-NC (Non-Commercial)</code></a><br>
+  <code>14+ Harnesses</code> · <code>Multi-Protocol Mesh</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT-NC + No Claude</code></a><br>
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/Pebble-Bot/">Official Site</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">Releases</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -206,7 +206,9 @@ pebble/
 
 ## License
 
-MIT-NC (Non-Commercial) — see [LICENSE](LICENSE).
+MIT-NC + No Claude (Non-Commercial, Anthropic/Claude Excluded) — see [LICENSE](LICENSE).
+
+All rights are reserved against excluded parties, including an express EU TDM reservation (see [`.well-known/tdmrep.json`](.well-known/tdmrep.json)); Anthropic, PBC and Claude crawlers and systems are excluded.
 
 <p align="center">
   <img src="docs/assets/bots/footer-huddle.svg" height="44" alt="Pebble bots">
