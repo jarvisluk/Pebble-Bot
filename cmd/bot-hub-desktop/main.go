@@ -148,8 +148,39 @@ func (d *desktop) execPendingRestart() error {
 	return req.Exec()
 }
 func (d *desktop) setWindowURL(u string) { zzIf(d.win != nil, func() { d.win.SetURL(u) }) }
+func webview2AdditionalBrowserArgs(getenv func(string) string) []string {
+	if getenv == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(getenv("PEBBLE_WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"))
+	if raw == "" {
+		raw = strings.TrimSpace(getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"))
+	}
+	if raw == "" {
+		return nil
+	}
+	return strings.Fields(raw)
+}
+
+func desktopWindowsOptions(wndProc func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool), getenv func(string) string) application.WindowsOptions {
+	opts := application.WindowsOptions{
+		WndProcInterceptor:    wndProc,
+		AdditionalBrowserArgs: webview2AdditionalBrowserArgs(getenv),
+	}
+	if getenv != nil {
+		userDataDir := strings.TrimSpace(getenv("PEBBLE_WEBVIEW2_USER_DATA_FOLDER"))
+		if userDataDir == "" {
+			userDataDir = strings.TrimSpace(getenv("WEBVIEW2_USER_DATA_FOLDER"))
+		}
+		if userDataDir != "" {
+			opts.WebviewUserDataPath = userDataDir
+		}
+	}
+	return opts
+}
+
 func (d *desktop) run() {
-	app := application.New(application.Options{Name: "Pebble", Description: "Personal bot hub", Icon: appIcon, Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, Windows: application.WindowsOptions{WndProcInterceptor: d.winWndProcInterceptor()}, OnShutdown: func() { d.host.Halt() }})
+	app := application.New(application.Options{Name: "Pebble", Description: "Personal bot hub", Icon: appIcon, Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, Windows: desktopWindowsOptions(d.winWndProcInterceptor(), os.Getenv), OnShutdown: func() { d.host.Halt() }})
 	d.restartMu.Lock()
 	d.app = app
 	d.restartMu.Unlock()

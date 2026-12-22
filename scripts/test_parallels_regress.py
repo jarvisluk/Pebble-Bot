@@ -76,11 +76,19 @@ class ParallelsRegressTests(unittest.TestCase):
     def test_windows_guest_script_webview2_cdp_and_sse_probe(self) -> None:
         win_ps1 = pr.build_windows_guest_script("cafebabe", list(pr.DEFAULT_PACKAGES), webview2_cdp_port=9222)
         self.assertIn("[int]$CdpPort = 9222", win_ps1)
+        self.assertIn("PEBBLE_WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", win_ps1)
         self.assertIn("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", win_ps1)
+        self.assertIn("PEBBLE_WEBVIEW2_USER_DATA_FOLDER", win_ps1)
+        self.assertIn("WEBVIEW2_USER_DATA_FOLDER", win_ps1)
         self.assertIn("--remote-debugging-port=$CdpPort", win_ps1)
         self.assertIn("/json/version", win_ps1)
         self.assertIn("/api/events", win_ps1)
         self.assertIn("text/event-stream", win_ps1)
+        self.assertIn("-LogonType Interactive", win_ps1)
+        self.assertIn("No active interactive Windows console user found", win_ps1)
+        self.assertIn("session=$($proc.SessionId)", win_ps1)
+        self.assertIn("stderr=$errTxt", win_ps1)
+        self.assertEqual(win_ps1.count("-WindowStyle Hidden -RedirectStandardOutput"), 2)
     def test_dry_run_and_gallery_generation(self) -> None:
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as td:

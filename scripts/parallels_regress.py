@@ -84,7 +84,7 @@ def parse_dhcp_lease_ip(leases_text: str, mac_addr: str) -> str:
     return ""
 def parse_prlctl_status(output: str) -> str: tokens = output.strip().split(); return tokens[-1].lower() if tokens else "unknown"
 class PrlRunner:
-    def run(self, cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, check: bool = True, timeout: int | None = None) -> subprocess.CompletedProcess[str]: return subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, text=True, capture_output=True, check=check, timeout=timeout)
+    def run(self, cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, check: bool = True, timeout: int | None = None) -> subprocess.CompletedProcess[str]: return subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, text=True, encoding="utf-8", errors="replace", capture_output=True, check=check, timeout=timeout)
 def discover_vm(runner: PrlRunner, target: str, explicit: str = "") -> VMInfo | None:
     if explicit:
         res = runner.run(["prlctl", "list", "--info", explicit], check=False)
@@ -193,7 +193,7 @@ function Start-InteractiveHidden([string]$TaskName, [string]$Exe, [string]$Argum
         $argEsc = $Arguments.Replace("'", "''")
         $lines += "Start-Process -FilePath '$exeEsc' -ArgumentList '$argEsc' -WorkingDirectory '$wdEsc' -WindowStyle Hidden -RedirectStandardOutput '$outEsc' -RedirectStandardError '$errEsc'"
     }} else {{
-        $lines += "Start-Process -FilePath '$exeEsc' -WorkingDirectory '$wdEsc' -RedirectStandardOutput '$outEsc' -RedirectStandardError '$errEsc'"
+        $lines += "Start-Process -FilePath '$exeEsc' -WorkingDirectory '$wdEsc' -WindowStyle Hidden -RedirectStandardOutput '$outEsc' -RedirectStandardError '$errEsc'"
     }}
     [System.IO.File]::WriteAllText($psLauncher, ($lines -join "`r`n") + "`r`n", [System.Text.UTF8Encoding]::new($false))
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -333,13 +333,19 @@ if ($Mode -eq "wails_setup" -or $Mode -eq "wails_local") {{
         [System.IO.File]::WriteAllText((Join-Path $cfgDir "bots.json"), $cfg, [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText((Join-Path $dataDir "desktop.json"), '{{"mode":"local"}}', [System.Text.UTF8Encoding]::new($false))
     }}
+    $wv2DataDir = Join-Path $dataDir "webview2"
+    New-Item -ItemType Directory -Force -Path $wv2DataDir | Out-Null
     & icacls $dataDir /grant "Users:(OI)(CI)F" /T /Q | Out-Null
     $wailsEnv = @{{
         PEBBLE_DATA_DIR = $dataDir
         BOT_HUB_DATA_DIR = $dataDir
+        PEBBLE_WEBVIEW2_USER_DATA_FOLDER = $wv2DataDir
+        WEBVIEW2_USER_DATA_FOLDER = $wv2DataDir
     }}
     if ($CdpPort -gt 0) {{
-        $wailsEnv["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--remote-debugging-port=$CdpPort"
+        $cdpArg = "--remote-debugging-port=$CdpPort"
+        $wailsEnv["PEBBLE_WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = $cdpArg
+        $wailsEnv["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = $cdpArg
     }}
     Start-InteractiveHidden -TaskName $tn -Exe $desktopExe -Arguments "" -WorkDirectory $dataDir -EnvVars $wailsEnv
     Start-Sleep -Seconds 7
@@ -360,7 +366,8 @@ if ($Mode -eq "wails_setup" -or $Mode -eq "wails_local") {{
             }}
         }}
         if (-not $cdpVer) {{
-            throw "WebView2 CDP endpoint did not respond on 127.0.0.1:$CdpPort"
+            $errTxt = Get-Content -Raw (Join-Path $dataDir "$tn.err.log") -ErrorAction SilentlyContinue
+            throw "WebView2 CDP endpoint did not respond on 127.0.0.1:$CdpPort (pid=$($proc.Id) session=$($proc.SessionId)). stderr=$errTxt"
         }}
         $cdpTargets = @(Invoke-RestMethod -Uri "http://127.0.0.1:$CdpPort/json/list" -TimeoutSec 3)
         Write-Output "WEBVIEW2_CDP_OK port=$CdpPort targets=$($cdpTargets.Count) browser=$($cdpVer.Browser)"

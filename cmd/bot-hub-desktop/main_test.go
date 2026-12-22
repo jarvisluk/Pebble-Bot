@@ -84,3 +84,29 @@ func TestDesktopWindowOptions(t *testing.T) {
 	tbFailIf(t, macOpts.AllowSimpleEventEmit, "expected non-Windows AllowSimpleEventEmit=false")
 	tbFailIf(t, macOpts.BackgroundColour != application.NewRGB(255, 255, 255), "expected white non-Windows background, got %+v", macOpts.BackgroundColour)
 }
+
+func TestDesktopWindowsOptionsForwardWebView2Env(t *testing.T) {
+	empty := desktopWindowsOptions(nil, func(string) string { return "" })
+	tbFailIf(t, len(empty.AdditionalBrowserArgs) != 0, "expected empty AdditionalBrowserArgs, got %v", empty.AdditionalBrowserArgs)
+	tbFailIf(t, empty.WebviewUserDataPath != "", "expected empty WebviewUserDataPath, got %q", empty.WebviewUserDataPath)
+
+	env := map[string]string{
+		"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "  --remote-debugging-port=9222   --disable-gpu  ",
+		"WEBVIEW2_USER_DATA_FOLDER":             `C:\temp\wv2`,
+	}
+	opts := desktopWindowsOptions(nil, func(k string) string { return env[k] })
+	tbFailIf(t, len(opts.AdditionalBrowserArgs) != 2, "expected 2 AdditionalBrowserArgs, got %v", opts.AdditionalBrowserArgs)
+	tbFailIf(t, opts.AdditionalBrowserArgs[0] != "--remote-debugging-port=9222", "unexpected arg[0]: %q", opts.AdditionalBrowserArgs[0])
+	tbFailIf(t, opts.AdditionalBrowserArgs[1] != "--disable-gpu", "unexpected arg[1]: %q", opts.AdditionalBrowserArgs[1])
+	tbFailIf(t, opts.WebviewUserDataPath != `C:\temp\wv2`, "unexpected WebviewUserDataPath: %q", opts.WebviewUserDataPath)
+
+	pebbleEnv := map[string]string{
+		"PEBBLE_WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=9333",
+		"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS":        "--remote-debugging-port=9222",
+		"PEBBLE_WEBVIEW2_USER_DATA_FOLDER":             `C:\pebble\wv2`,
+		"WEBVIEW2_USER_DATA_FOLDER":                    `C:\legacy\wv2`,
+	}
+	pOpts := desktopWindowsOptions(nil, func(k string) string { return pebbleEnv[k] })
+	tbFailIf(t, len(pOpts.AdditionalBrowserArgs) != 1 || pOpts.AdditionalBrowserArgs[0] != "--remote-debugging-port=9333", "expected PEBBLE_ env precedence, got %v", pOpts.AdditionalBrowserArgs)
+	tbFailIf(t, pOpts.WebviewUserDataPath != `C:\pebble\wv2`, "expected PEBBLE_ user data dir precedence, got %q", pOpts.WebviewUserDataPath)
+}
