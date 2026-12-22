@@ -21,6 +21,8 @@ import (
 	"time"
 )
 
+const maxBotMsgHTTPCacheEntries = 64
+
 func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	sts, err := s.hub.Status("")
 	if err != nil {
@@ -212,10 +214,15 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ckey := botMsgHTTPCacheKey{botID: botID, limit: limit}
-	s.botMsgHTTPMu.RLock()
+	s.botMsgHTTPMu.Lock()
 	ent, cached := s.botMsgHTTPCache[ckey]
-	s.botMsgHTTPMu.RUnlock()
 	cacheHit := cached && ent.epoch == epoch && ent.ver == ver && ent.rewriteVer == rewriteVer && ent.etag != ""
+	if cacheHit {
+		s.botMsgHTTPSeq++
+		ent.lastAccess = s.botMsgHTTPSeq
+		s.botMsgHTTPCache[ckey] = ent
+	}
+	s.botMsgHTTPMu.Unlock()
 	var etag string
 	var etagVal []string
 	if cacheHit {
@@ -295,9 +302,25 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, curVer, curRW, vErr := s.hub.MessagesVersions(botID); vErr == nil && curVer == ver && curRW == rewriteVer {
 			s.botMsgHTTPMu.Lock()
-			if s.botMsgHTTPCache == nil || len(s.botMsgHTTPCache) >= 64 {
+			if s.botMsgHTTPCache == nil {
 				s.botMsgHTTPCache = make(map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry, 16)
+			} else if _, exists := s.botMsgHTTPCache[ckey]; !exists && len(s.botMsgHTTPCache) >= maxBotMsgHTTPCacheEntries {
+				var (
+					lruKey    botMsgHTTPCacheKey
+					lruAccess uint64
+					found     bool
+				)
+				for k, cur := range s.botMsgHTTPCache {
+					if !found || cur.lastAccess < lruAccess {
+						lruKey, lruAccess, found = k, cur.lastAccess, true
+					}
+				}
+				if found {
+					delete(s.botMsgHTTPCache, lruKey)
+				}
 			}
+			s.botMsgHTTPSeq++
+			ent.lastAccess = s.botMsgHTTPSeq
 			s.botMsgHTTPCache[ckey] = ent
 			s.botMsgHTTPMu.Unlock()
 		}

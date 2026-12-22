@@ -21,6 +21,48 @@ import (
 )
 
 const headerPeerForwarded = "X-Pebble-Forwarded"
+const defaultHarnessesCacheTTL = 5 * time.Second
+
+type harnessesCacheKey struct {
+	forwarded bool
+}
+
+type harnessesCacheEntry struct {
+	body     []byte
+	cachedAt time.Time
+}
+
+type harnessesCacheState struct {
+	mu      sync.Mutex
+	entries map[harnessesCacheKey]harnessesCacheEntry
+	sf      singleflightGroup[harnessesCacheKey, []byte]
+}
+
+func (s *HTTPServer) getCachedHarnessesBody(key harnessesCacheKey, ttl time.Duration, now time.Time) ([]byte, bool) {
+	if ttl <= 0 {
+		return nil, false
+	}
+	s.harnessesCache.mu.Lock()
+	defer s.harnessesCache.mu.Unlock()
+	ent, ok := s.harnessesCache.entries[key]
+	if !ok || ent.cachedAt.IsZero() || now.Sub(ent.cachedAt) >= ttl {
+		return nil, false
+	}
+	return ent.body, true
+}
+
+func (s *HTTPServer) storeCachedHarnessesBody(key harnessesCacheKey, ttl time.Duration, body []byte) {
+	if ttl <= 0 || len(body) == 0 {
+		return
+	}
+	now := time.Now()
+	s.harnessesCache.mu.Lock()
+	if s.harnessesCache.entries == nil {
+		s.harnessesCache.entries = make(map[harnessesCacheKey]harnessesCacheEntry, 4)
+	}
+	s.harnessesCache.entries[key] = harnessesCacheEntry{body: body, cachedAt: now}
+	s.harnessesCache.mu.Unlock()
+}
 
 type PeerHarnessInstallResult struct {
 	PeerID   string   `json:"peerId"`
@@ -191,28 +233,35 @@ func (s *HTTPServer) enrichHarnessesWithMeshSnapshot(harnesses []hub.HarnessInfo
 	if len(harnesses) == 0 {
 		return harnesses
 	}
-	idxByKind := make(map[string]int, len(harnesses))
-	for i := range harnesses {
-		idxByKind[strings.ToLower(strings.TrimSpace(harnesses[i].ID))], harnesses[i].MeshReadyPeers, harnesses[i].MeshInstalledPeers = i, nil, nil
+	// Clone the slice so callers sharing a cached harness list cannot observe in-place mutations.
+	out := make([]hub.HarnessInfo, len(harnesses))
+	copy(out, harnesses)
+	idxByKind := make(map[string]int, len(out))
+	for i := range out {
+		idxByKind[strings.ToLower(strings.TrimSpace(out[i].ID))], out[i].MeshReadyPeers, out[i].MeshInstalledPeers = i, nil, nil
 	}
-	seenReady, seenInstalled := make([]map[string]bool, len(harnesses)), make([]map[string]bool, len(harnesses))
-	for i := range harnesses {
-		seenReady[i], seenInstalled[i] = make(map[string]bool), make(map[string]bool)
+	hasPeerRef := func(list []hub.HarnessPeerRef, key string) bool {
+		for _, existing := range list {
+			if strings.EqualFold(strings.TrimSpace(existing.ID), key) {
+				return true
+			}
+		}
+		return false
 	}
 	addInstalled := func(idx int, ref hub.HarnessPeerRef) {
 		k := strings.ToLower(strings.TrimSpace(ref.ID))
-		if k == "" || seenInstalled[idx][k] {
+		if k == "" || hasPeerRef(out[idx].MeshInstalledPeers, k) {
 			return
 		}
-		seenInstalled[idx][k], harnesses[idx].MeshInstalledPeers = true, append(harnesses[idx].MeshInstalledPeers, ref)
+		out[idx].MeshInstalledPeers = append(out[idx].MeshInstalledPeers, ref)
 	}
 	addReady := func(idx int, ref hub.HarnessPeerRef) {
 		addInstalled(idx, ref)
 		k := strings.ToLower(strings.TrimSpace(ref.ID))
-		if k == "" || seenReady[idx][k] {
+		if k == "" || hasPeerRef(out[idx].MeshReadyPeers, k) {
 			return
 		}
-		seenReady[idx][k], harnesses[idx].MeshReadyPeers = true, append(harnesses[idx].MeshReadyPeers, ref)
+		out[idx].MeshReadyPeers = append(out[idx].MeshReadyPeers, ref)
 	}
 	for _, p := range peers {
 		if strings.EqualFold(p.ScheduleMode, protocol.PeerPriorityClientOnly) {
@@ -220,11 +269,11 @@ func (s *HTTPServer) enrichHarnessesWithMeshSnapshot(harnesses []hub.HarnessInfo
 		}
 		ref := hub.HarnessPeerRef{ID: p.ID, Name: p.Name, IsSelf: p.IsSelf, Online: p.Online}
 		if p.IsSelf {
-			for i := range harnesses {
-				if !harnesses[i].Installed {
+			for i := range out {
+				if !out[i].Installed {
 					continue
 				}
-				if strings.EqualFold(harnesses[i].AuthStatus, "ready") || !harnesses[i].RequiresLogin {
+				if strings.EqualFold(out[i].AuthStatus, "ready") || !out[i].RequiresLogin {
 					addReady(i, ref)
 				} else {
 					addInstalled(i, ref)
@@ -255,7 +304,7 @@ func (s *HTTPServer) enrichHarnessesWithMeshSnapshot(harnesses []hub.HarnessInfo
 			addReady(idx, ref)
 		}
 	}
-	return harnesses
+	return out
 }
 func (s *HTTPServer) handleHarnesses(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -277,10 +326,58 @@ func (s *HTTPServer) handleHarnesses(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	zzIf(fresh, func() { harness.InvalidateAuthCache() })
-	harnesses := s.hub.Harnesses(ctx)
-	zzIf(!isPeerForwardedRequest(r), func() { harnesses = s.enrichHarnessesWithMesh(ctx, harnesses) })
-	writeJSON(w, http.StatusOK, peerHarnessesResponse{PeerID: s.selfHostID(), Harnesses: harnesses})
+	forwarded := isPeerForwardedRequest(r)
+	key := harnessesCacheKey{forwarded: forwarded}
+	ttl := s.harnessesCacheTTL
+	if !fresh && ttl > 0 {
+		if body, hit := s.getCachedHarnessesBody(key, ttl, time.Now()); hit {
+			writeHealthJSONBytes(w, body)
+			return
+		}
+	}
+	compute := func(c context.Context) ([]byte, error) {
+		var (
+			resp peerHarnessesResponse
+			err  error
+		)
+		if s.harnessesComputeFn != nil {
+			resp, err = s.harnessesComputeFn(c, forwarded)
+		} else {
+			harnesses := s.hub.Harnesses(c)
+			zzIf(!forwarded, func() { harnesses = s.enrichHarnessesWithMesh(c, harnesses) })
+			resp = peerHarnessesResponse{PeerID: s.selfHostID(), Harnesses: harnesses}
+		}
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(resp)
+	}
+	var (
+		body []byte
+		err  error
+	)
+	if fresh || ttl <= 0 {
+		zzIf(fresh, func() { harness.InvalidateAuthCache() })
+		body, err = compute(ctx)
+		if err == nil && ttl > 0 {
+			s.storeCachedHarnessesBody(key, ttl, body)
+		}
+	} else {
+		body, err, _ = s.harnessesCache.sf.Do(ctx, key, func() ([]byte, error) {
+			sfCtx, sfCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer sfCancel()
+			res, cerr := compute(sfCtx)
+			if cerr == nil {
+				s.storeCachedHarnessesBody(key, ttl, res)
+			}
+			return res, cerr
+		})
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeHealthJSONBytes(w, body)
 }
 func (s *HTTPServer) peerHasHarnessInstalled(ctx context.Context, peerID, kind string) (installed bool, known bool) {
 	pctx, cancel := context.WithTimeout(ctx, 6*time.Second)

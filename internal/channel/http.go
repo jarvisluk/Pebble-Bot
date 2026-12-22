@@ -206,7 +206,11 @@ type HTTPServer struct {
 	healthHarnessesFn                                   func(context.Context) []hub.HarnessInfo
 	healthCacheTTL                                      time.Duration
 	healthCache                                         healthReportCacheState
-	botMsgHTTPMu                                        sync.RWMutex
+	harnessesCacheTTL                                   time.Duration
+	harnessesCache                                      harnessesCacheState
+	harnessesComputeFn                                  func(context.Context, bool) (peerHarnessesResponse, error)
+	botMsgHTTPMu                                        sync.Mutex
+	botMsgHTTPSeq                                       uint64
 	botMsgHTTPCache                                     map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry
 	directMeshLinkMu                                    sync.Mutex
 	directMeshLinkVal                                   string
@@ -229,6 +233,7 @@ type botMsgHTTPCacheEntry struct {
 	etag            string
 	etagVal         []string
 	weakETagVal     []string
+	lastAccess      uint64
 	raw, gz         []byte
 }
 type mediaTicket struct {
@@ -344,7 +349,7 @@ func (s *HTTPServer) notifyTokenChanged(token string) {
 }
 func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
-	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC(), healthCacheTTL: defaultHealthCacheTTL, loginLimiter: newIPRateLimiter(10, 6*time.Second), meshJoinLimiter: newIPRateLimiter(10, 6*time.Second)}
+	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC(), healthCacheTTL: defaultHealthCacheTTL, harnessesCacheTTL: defaultHarnessesCacheTTL, loginLimiter: newIPRateLimiter(10, 6*time.Second), meshJoinLimiter: newIPRateLimiter(10, 6*time.Second)}
 	s.rebuildAuthTokenIndexLocked()
 	if h != nil {
 		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
