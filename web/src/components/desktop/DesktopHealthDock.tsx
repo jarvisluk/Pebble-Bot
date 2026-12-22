@@ -101,10 +101,19 @@ function PebbleAvatarSvg({ mood, fillColor, outline, waitDot, gaze }: PebbleAvat
       setTickSec(0);
       return;
     }
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setTickSec(0);
+      return;
+    }
     let raf = 0;
     const t0 = performance.now();
+    let lastEmit = 0;
+    const MIN_FRAME_MS = 1000 / 30;
     const step = (now: number) => {
-      setTickSec((now - t0) / 1000);
+      if (!document.hidden && now - lastEmit >= MIN_FRAME_MS) {
+        lastEmit = now;
+        setTickSec((now - t0) / 1000);
+      }
       raf = window.requestAnimationFrame(step);
     };
     raf = window.requestAnimationFrame(step);
@@ -191,9 +200,13 @@ export function DesktopHealthDock({
   const dockRef = useRef<HTMLDivElement | null>(null);
   const sparkRef = useRef<HTMLCanvasElement | null>(null);
   const dragStartXRef = useRef<number | null>(null);
+  const dragViewportWidthRef = useRef<number>(0);
   const draggedEdgeRef = useRef(false);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
+  const dockRectRef = useRef<DOMRect | null>(null);
+  const pendingGazeRef = useRef<PebbleGaze | null>(null);
+  const gazeRafRef = useRef<number | null>(null);
 
   const clearLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -202,8 +215,27 @@ export function DesktopHealthDock({
     }
   };
 
+  useEffect(() => {
+    return () => {
+      clearLongPress();
+      if (gazeRafRef.current !== null) {
+        window.cancelAnimationFrame(gazeRafRef.current);
+        gazeRafRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (drawerOpen || keyboardOpen) {
+      clearLongPress();
+      dragStartXRef.current = null;
+      dockRectRef.current = null;
+    }
+  }, [drawerOpen, keyboardOpen]);
+
   const handleAnchorPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     dragStartXRef.current = e.clientX;
+    dragViewportWidthRef.current = window.innerWidth;
     draggedEdgeRef.current = false;
     longPressTriggeredRef.current = false;
     clearLongPress();
@@ -223,7 +255,8 @@ export function DesktopHealthDock({
       clearLongPress();
     }
     if (onEdgeSideChange && !draggedEdgeRef.current) {
-      const threshold = Math.max(window.innerWidth * 0.35, 110);
+      const vw = dragViewportWidthRef.current || window.innerWidth;
+      const threshold = Math.max(vw * 0.35, 110);
       if (edgeSide === 'right' && dx <= -threshold) {
         draggedEdgeRef.current = true;
         setDiagOpen(false);
@@ -336,10 +369,18 @@ export function DesktopHealthDock({
     ctx.fill();
   }, [diagOpen, samples, fps, health.tier, heroColor]);
 
+  const handleDockPointerEnter = () => {
+    const el = dockRef.current;
+    if (el) {
+      dockRectRef.current = el.getBoundingClientRect();
+    }
+  };
+
   const handleDockPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = dockRef.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    const r = dockRectRef.current ?? el.getBoundingClientRect();
+    dockRectRef.current = r;
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
     const dx = e.clientX - cx;
@@ -347,15 +388,30 @@ export function DesktopHealthDock({
     const dist = Math.hypot(dx, dy);
     const angle = Math.atan2(dy, dx);
     const reach = Math.min(1, dist / 60);
-    setGaze({
+    pendingGazeRef.current = {
       k: 0.85,
       gx: Math.cos(angle) * 7.2 * reach,
       gy: Math.sin(angle) * 5.2 * reach,
       eye: 1,
-    });
+    };
+    if (gazeRafRef.current === null) {
+      gazeRafRef.current = window.requestAnimationFrame(() => {
+        gazeRafRef.current = null;
+        if (pendingGazeRef.current) {
+          setGaze(pendingGazeRef.current);
+          pendingGazeRef.current = null;
+        }
+      });
+    }
   };
 
   const handleDockPointerLeave = () => {
+    dockRectRef.current = null;
+    pendingGazeRef.current = null;
+    if (gazeRafRef.current !== null) {
+      window.cancelAnimationFrame(gazeRafRef.current);
+      gazeRafRef.current = null;
+    }
     setGaze({ k: 0, gx: 0, gy: 0, eye: 1 });
   };
 
@@ -413,6 +469,7 @@ export function DesktopHealthDock({
         <div
           ref={dockRef}
           className={`phd-dock-zone phd-side-${edgeSide}${showAlertCapsule ? ' has-alert-pill' : ''}`}
+          onPointerEnter={handleDockPointerEnter}
           onPointerMove={handleDockPointerMove}
           onPointerLeave={handleDockPointerLeave}
         >
