@@ -203,3 +203,79 @@ func TestBotAllowedProjectsCRUDTokensAndPreviewSessionPreserved(t *testing.T) {
 	preview := tbVal(h.ValidateBotUpdate(context.Background(), "qa", BotUpdate{Harness: &nextH}, false))(t, "ValidateBotUpdate failed: %v")
 	tbFailIf(t, !preview.HarnessChanged || preview.SessionWillArchive, "expected HarnessChanged=true and SessionWillArchive=false, got %+v", preview)
 }
+
+func TestCreateBotInheritsDefaultHarnessAndModelWithoutCustomFallback(t *testing.T) {
+	origDetect := detectHarnessFunc
+	t.Cleanup(func() { detectHarnessFunc = origDetect })
+	detectHarnessFunc = func(kind string) (bool, string) {
+		return kind == "claude", "/usr/bin/" + kind
+	}
+
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "config")
+	tbMust(t, os.MkdirAll(cfgDir, 0o755))
+	cfgPath := filepath.Join(cfgDir, "bots.json")
+	tbMust(t, os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"parent","name":"Parent","harness":"custom-ready","model":"custom-model"}]}`), 0o600))
+	cfg, _ := tbVal2(config.Load(tmp, cfgPath))(t)
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	reg.Register(&customDetectHarness{kind: "custom-ready", installed: true, binPath: "/usr/local/bin/custom-acp"})
+	reg.Register(&modelCatalogHarness{kind: "opencode", models: []string{"anthropic/claude-sonnet-4-5"}})
+	reg.Register(&modelCatalogHarness{kind: "claude", models: []string{"sonnet", "opus"}})
+	reg.Register(&modelCatalogHarness{kind: "agy", models: []string{"gemini-4-neon-medium"}})
+
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	if got := h.DefaultHarness(); got != "claude" {
+		t.Fatalf("DefaultHarness() = %q, want built-in claude (must not auto-pick custom-ready)", got)
+	}
+
+	// 1. Omitting harness/model when global DefaultHarness is unset picks built-in default and marks inherited.
+	stUnset := tbVal(h.CreateBot(CreateBotRequest{ID: "child-unset", Name: "Child Unset"}))(t, "CreateBot child-unset failed: %v")
+	if stUnset.Harness != "claude" || !stUnset.ModelInherited {
+		t.Fatalf("child-unset got harness=%q model=%q modelInherited=%v, want claude/modelInherited=true", stUnset.Harness, stUnset.Model, stUnset.ModelInherited)
+	}
+	bUnset, ok := h.GetBot("child-unset")
+	if !ok || !bUnset.HarnessInherited || !bUnset.ModelInherited {
+		t.Fatalf("child-unset config got %+v (ok=%v), want HarnessInherited=true ModelInherited=true", bUnset, ok)
+	}
+
+	// 2. Explicit global DefaultHarness + DefaultModel are inherited, persisted as empty, and track later changes.
+	tbMustf(t, h.SetDefaultHarness("agy"), "SetDefaultHarness(agy): %v")
+	tbMustf(t, h.SetDefaultModels("gemini-4-neon-medium", nil), "SetDefaultModels: %v")
+	stDef := tbVal(h.CreateBot(CreateBotRequest{ID: "child-def", Name: "Child Def"}))(t, "CreateBot child-def failed: %v")
+	if stDef.Harness != "agy" || stDef.Model != "gemini-4-neon-medium" || !stDef.ModelInherited {
+		t.Fatalf("child-def got harness=%q model=%q modelInherited=%v, want agy/gemini-4-neon-medium/true", stDef.Harness, stDef.Model, stDef.ModelInherited)
+	}
+
+	// 3. Explicit harness/model overrides (including explicit custom harness) are preserved.
+	stExp := tbVal(h.CreateBot(CreateBotRequest{ID: "child-custom", Name: "Child Custom", Harness: "custom-ready", Model: "custom-model"}))(t, "CreateBot child-custom failed: %v")
+	if stExp.Harness != "custom-ready" || stExp.Model != "custom-model" || stExp.ModelInherited {
+		t.Fatalf("child-custom got harness=%q model=%q modelInherited=%v, want custom-ready/custom-model/false", stExp.Harness, stExp.Model, stExp.ModelInherited)
+	}
+
+	tbMust(t, h.FlushConfigPersist())
+	reloaded, _ := tbVal2(config.Load(tmp, cfgPath))(t)
+	byID := map[string]config.BotConfig{}
+	for _, b := range reloaded.Bots {
+		byID[b.ID] = b
+	}
+	if !byID["child-def"].HarnessInherited || !byID["child-def"].ModelInherited {
+		t.Fatalf("reloaded child-def lost inherited flags: %+v", byID["child-def"])
+	}
+	if byID["child-custom"].Harness != "custom-ready" || byID["child-custom"].HarnessInherited || byID["child-custom"].Model != "custom-model" || byID["child-custom"].ModelInherited {
+		t.Fatalf("reloaded child-custom unexpected: %+v", byID["child-custom"])
+	}
+
+	// Changing global default harness updates inherited bots only, leaving explicit custom bot pinned.
+	tbMustf(t, h.SetDefaultHarness("opencode"), "SetDefaultHarness(opencode): %v")
+	if b, _ := h.GetBot("child-def"); b.Harness != "opencode" {
+		t.Fatalf("child-def did not follow SetDefaultHarness(opencode), got %q", b.Harness)
+	}
+	if b, _ := h.GetBot("child-custom"); b.Harness != "custom-ready" || b.Model != "custom-model" {
+		t.Fatalf("child-custom should stay pinned to explicit custom harness/model, got %+v", b)
+	}
+}

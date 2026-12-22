@@ -589,6 +589,7 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 				if rel, err := filepath.Rel(cfg.ProjectRoot, b.Workspace); err == nil && !strings.HasPrefix(rel, "..") {
 					b.Workspace = "./" + filepath.ToSlash(rel)
 				}
+				zzSet(b.HarnessInherited, &b.Harness, "")
 				zzSet(b.ModelInherited, &b.Model, "")
 				zzSet(b.TimeoutInherited, &b.TimeoutSec, 0)
 				onDisk.Bots = append(onDisk.Bots, b)
@@ -603,6 +604,7 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 		if rel, err := filepath.Rel(cfg.ProjectRoot, b.Workspace); err == nil && !strings.HasPrefix(rel, "..") {
 			bc.Workspace = "./" + filepath.ToSlash(rel)
 		}
+		zzSet(bc.HarnessInherited, &bc.Harness, "")
 		zzSet(bc.ModelInherited, &bc.Model, "")
 		zzSet(bc.TimeoutInherited, &bc.TimeoutSec, 0)
 		toSave.Bots[i] = bc

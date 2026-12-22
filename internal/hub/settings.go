@@ -144,9 +144,6 @@ func (h *Hub) DefaultHarness() string {
 	}
 	for _, r := range h.registry.All() {
 		if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
-			if installed, _ := bd.DetectBinary(); installed {
-				return r.Kind()
-			}
 			continue
 		}
 		if installed, _ := detectHarnessFunc(r.Kind()); installed {

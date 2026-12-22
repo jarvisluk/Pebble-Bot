@@ -680,10 +680,12 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	if err := config.ValidateModelID(req.Model); err != nil {
 		return nil, err
 	}
-	if req.Harness = strings.TrimSpace(req.Harness); req.Harness == "" {
-		req.Harness = h.DefaultHarness()
+	harnessInput := strings.TrimSpace(req.Harness)
+	effectiveHarness := harnessInput
+	if effectiveHarness == "" {
+		effectiveHarness = h.DefaultHarness()
 	}
-	runner, err := h.registry.Get(req.Harness)
+	runner, err := h.registry.Get(effectiveHarness)
 	if err != nil {
 		return nil, err
 	}
@@ -712,10 +714,10 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		return nil, err
 	}
 	if pm != "" && !harness.CapabilitiesOf(runner).SupportsMode(pm) {
-		return nil, fmt.Errorf("harness %q does not support permission mode %q", req.Harness, pm)
+		return nil, fmt.Errorf("harness %q does not support permission mode %q", effectiveHarness, pm)
 	}
 	if req.WorkspaceSandbox && !harness.CapabilitiesOf(runner).SupportsNativeSandbox {
-		return nil, fmt.Errorf("harness %q does not support native workspace sandbox", req.Harness)
+		return nil, fmt.Errorf("harness %q does not support native workspace sandbox", effectiveHarness)
 	}
 	req.PermissionMode = pm
 	allowedProjects, err := config.NormalizeAllowedProjects(req.AllowedProjects)
@@ -751,8 +753,14 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		h.lanesMu.Unlock()
 		return nil, err
 	}
-	bot := config.BotConfig{ID: req.ID, Name: req.Name, Tag: req.Tag, Description: req.Description, Avatar: req.Avatar, Color: req.Color, Model: req.Model, ModelOptions: config.CloneModelOptions(req.ModelOptions), SubagentHarness: strings.TrimSpace(req.SubagentHarness), SubagentModel: strings.TrimSpace(req.SubagentModel), Harness: req.Harness, PrivateSessions: req.PrivateSessions, DesktopTarget: req.DesktopTarget, ProjectTarget: req.ProjectTarget, BrowserMode: req.BrowserMode, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox, CoordinatorCanApprove: req.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(req.AllowedProjects), EnvRefs: config.CloneEnvRefs(req.EnvRefs), RequiresBins: config.CloneStringSlice(req.RequiresBins), SetupCommand: req.SetupCommand}
+	bot := config.BotConfig{ID: req.ID, Name: req.Name, Tag: req.Tag, Description: req.Description, Avatar: req.Avatar, Color: req.Color, Model: req.Model, ModelOptions: config.CloneModelOptions(req.ModelOptions), SubagentHarness: strings.TrimSpace(req.SubagentHarness), SubagentModel: strings.TrimSpace(req.SubagentModel), Harness: harnessInput, PrivateSessions: req.PrivateSessions, DesktopTarget: req.DesktopTarget, ProjectTarget: req.ProjectTarget, BrowserMode: req.BrowserMode, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox, CoordinatorCanApprove: req.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(req.AllowedProjects), EnvRefs: config.CloneEnvRefs(req.EnvRefs), RequiresBins: config.CloneStringSlice(req.RequiresBins), SetupCommand: req.SetupCommand}
 	config.NormalizeBot(&bot, h.cfg)
+	if bot.HarnessInherited && strings.TrimSpace(h.cfg.DefaultHarness) == "" && bot.Harness != effectiveHarness {
+		bot.Harness = effectiveHarness
+		if bot.ModelInherited {
+			bot.Model = h.cfg.DefaultModelFor(bot.Harness)
+		}
+	}
 	if !harness.CapabilitiesOf(runner).SupportsMode(bot.EffectivePermissionMode()) {
 		bot.PermissionMode = config.PermissionModeAuto
 	}
