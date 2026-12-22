@@ -17,6 +17,7 @@ import (
 const (
 	alertDedupWindow           = 30 * time.Second
 	projectDivergedDedupWindow = 24 * time.Hour
+	systemAlertDedupWindow     = time.Hour
 )
 
 func buildAlertDedupKey(kind, collapseID, botID, target string, alert APSAlert) string {
@@ -384,6 +385,128 @@ func (m *Manager) handleProjectDiverged(payload any) {
 	)
 }
 
+func (m *Manager) handleProjectSyncFailed(payload any) {
+	var p struct {
+		ProjectID   string `json:"projectId"`
+		ProjectName string `json:"projectName"`
+		Failures    int    `json:"failures"`
+		Error       string `json:"error"`
+	}
+	if !decodePayload(payload, &p) {
+		return
+	}
+	projectID := strings.TrimSpace(p.ProjectID)
+	if projectID == "" {
+		return
+	}
+	name := compactPreview(cmp.Or(strings.TrimSpace(p.ProjectName), projectID), 48)
+	errText := compactPreview(cmp.Or(strings.TrimSpace(p.Error), "Upstream sync failed"), 140)
+	dedupKey := "project_sync_failed:" + projectID + ":" + buildAlertDedupKey("project_sync_failed", projectID, "", "", APSAlert{Body: errText})
+	m.pushAlertWithOptions(
+		APSAlert{
+			Title: "Repo sync failed: " + name,
+			Body:  errText,
+		},
+		"active",
+		"project-sync-failed-"+projectID,
+		"pebble://settings/projects",
+		"",
+		"",
+		"project_sync_failed",
+		dedupKey,
+		projectDivergedDedupWindow,
+	)
+}
+
+func (m *Manager) handleTaskPausedQuota(botID string, payload any) {
+	var p struct {
+		TaskID  string `json:"taskId"`
+		BotID   string `json:"botId"`
+		Alias   string `json:"alias"`
+		Harness string `json:"harness"`
+		Model   string `json:"model"`
+		Error   string `json:"error"`
+	}
+	if !decodePayload(payload, &p) {
+		return
+	}
+	resolvedBotID := cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(botID))
+	taskID := strings.TrimSpace(p.TaskID)
+	if resolvedBotID == "" && taskID == "" {
+		return
+	}
+	name := m.resolveBotProfile(resolvedBotID, "").Name
+	name = cmp.Or(strings.TrimSpace(name), strings.TrimSpace(p.Alias), "Bot")
+	detail := strings.TrimSpace(p.Model)
+	if h := strings.TrimSpace(p.Harness); h != "" && detail != "" {
+		detail = h + "/" + detail
+	} else if detail == "" {
+		detail = h
+	}
+	body := compactPreview(cmp.Or(strings.TrimSpace(p.Error), "Quota or rate limit reached"), 140)
+	if detail != "" {
+		body = compactPreview(detail+": "+body, 160)
+	}
+	deepLink := "pebble://settings/quota"
+	if resolvedBotID != "" {
+		deepLink = "pebble://bot/" + url.PathEscape(resolvedBotID)
+	}
+	dedupKey := "task_paused_quota:" + cmp.Or(taskID, resolvedBotID) + ":" + strings.TrimSpace(p.Model)
+	m.pushAlertWithOptions(
+		APSAlert{
+			Title: name + " paused (quota limit)",
+			Body:  body,
+		},
+		"time-sensitive",
+		"task-paused-quota-"+cmp.Or(taskID, resolvedBotID),
+		deepLink,
+		resolvedBotID,
+		"",
+		"task_paused_quota",
+		dedupKey,
+		systemAlertDedupWindow,
+	)
+}
+
+func (m *Manager) handleMeshJoinRequest(payload any) {
+	var p struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		PeerID  string `json:"peerId"`
+		SASCode string `json:"sasCode"`
+		Status  string `json:"status"`
+	}
+	if !decodePayload(payload, &p) {
+		return
+	}
+	reqID := strings.TrimSpace(p.ID)
+	if reqID == "" {
+		return
+	}
+	if st := strings.TrimSpace(p.Status); st != "" && !strings.EqualFold(st, "pending") {
+		return
+	}
+	deviceName := compactPreview(cmp.Or(strings.TrimSpace(p.Name), strings.TrimSpace(p.PeerID), "New device"), 48)
+	body := deviceName + " requested to join your mesh"
+	if sas := strings.TrimSpace(p.SASCode); sas != "" {
+		body += " (code: " + sas + ")"
+	}
+	m.pushAlertWithOptions(
+		APSAlert{
+			Title: "New device join request",
+			Body:  compactPreview(body, 160),
+		},
+		"time-sensitive",
+		"mesh-join-"+reqID,
+		"pebble://settings/remote",
+		"",
+		"",
+		"mesh_join_request",
+		"mesh_join_request:"+reqID,
+		systemAlertDedupWindow,
+	)
+}
+
 // QuotaAlertOptions configures a quota alert push with a caller-supplied stable
 // dedup key and custom dedup window (bypassing the default 30s body-hash dedup).
 type QuotaAlertOptions struct {
@@ -427,7 +550,7 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 
 func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration) bool {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.shouldDispatch(parentCtx) {
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.isKindEnabled(kind) || !m.shouldDispatch(parentCtx) {
 		return false
 	}
 	dedupKey := strings.TrimSpace(explicitDedupKey)

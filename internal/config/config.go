@@ -821,10 +821,41 @@ type APNsConfig struct {
 	BundleID   string `json:"bundleId,omitempty"`
 	DefaultEnv string `json:"defaultEnv,omitempty"`
 }
+type PushCategoriesConfig struct {
+	Bot                  *bool `json:"bot,omitempty"`
+	ApprovalsAndTakeover *bool `json:"approvalsAndTakeover,omitempty"`
+	ProjectSync          *bool `json:"projectSync,omitempty"`
+	Quota                *bool `json:"quota,omitempty"`
+	SystemAndMesh        *bool `json:"systemAndMesh,omitempty"`
+}
+
+func boolPtrDefaultTrue(v *bool) bool { return v == nil || *v }
+
+// IsKindEnabled reports whether a push notification kind is allowed by the
+// configured category toggles. Unset categories default to true.
+func (c PushCategoriesConfig) IsKindEnabled(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	switch {
+	case k == "quota_test":
+		return true
+	case k == "approval" || k == "question" || k == "secret" || k == "takeover":
+		return boolPtrDefaultTrue(c.ApprovalsAndTakeover)
+	case k == "project_diverged" || k == "project_sync_failed":
+		return boolPtrDefaultTrue(c.ProjectSync)
+	case strings.HasPrefix(k, "quota_") || k == "task_paused_quota":
+		return boolPtrDefaultTrue(c.Quota)
+	case k == "mesh_join_request" || strings.HasPrefix(k, "system_"):
+		return boolPtrDefaultTrue(c.SystemAndMesh)
+	default:
+		return boolPtrDefaultTrue(c.Bot)
+	}
+}
+
 type PushConfig struct {
-	Enabled  *bool      `json:"enabled,omitempty"`
-	RelayURL string     `json:"relayUrl,omitempty"`
-	APNs     APNsConfig `json:"apns,omitempty"`
+	Enabled    *bool                `json:"enabled,omitempty"`
+	RelayURL   string               `json:"relayUrl,omitempty"`
+	APNs       APNsConfig           `json:"apns,omitempty"`
+	Categories PushCategoriesConfig `json:"categories,omitempty"`
 }
 
 func (p PushConfig) IsEnabled() bool { return p.Enabled == nil || *p.Enabled }

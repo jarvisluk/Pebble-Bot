@@ -119,6 +119,7 @@ type Manager struct {
 	mu                                                                                 sync.Mutex
 	dispatchGuard                                                                      DispatchGuardFunc
 	alertDedup                                                                         AlertDedupFunc
+	categories                                                                         config.PushCategoriesConfig
 	beforeDispatch                                                                     func(ctx context.Context)
 	botRuns                                                                            map[string]*botRunState
 	activeClones                                                                       map[string]map[string]*activeCloneInfo
@@ -168,6 +169,9 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 		}
 	}
 	m := NewManagerWithSender(store, sender)
+	if cfg != nil {
+		m.SetCategories(cfg.Push.Categories)
+	}
 	if cfg != nil && len(cfg.Bots) > 0 {
 		m.mu.Lock()
 		for i, b := range cfg.Bots {
@@ -214,6 +218,23 @@ func (m *Manager) SetAlertDedup(fn AlertDedupFunc) {
 	m.mu.Lock()
 	m.alertDedup = fn
 	m.mu.Unlock()
+}
+func (m *Manager) SetCategories(cats config.PushCategoriesConfig) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.categories = cats
+	m.mu.Unlock()
+}
+func (m *Manager) isKindEnabled(kind string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	cats := m.categories
+	m.mu.Unlock()
+	return cats.IsKindEnabled(kind)
 }
 func (m *Manager) SetBeforeDispatch(fn func(ctx context.Context)) {
 	if m == nil {
@@ -324,7 +345,7 @@ func (m *Manager) Status() Status {
 }
 func isPushRelevantEvent(evtType string) bool {
 	switch evtType {
-	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged":
+	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request":
 		return true
 	default:
 		return false
@@ -396,6 +417,12 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleRoutineRun(evt.BotID, evt.Payload)
 	case "project_diverged":
 		m.handleProjectDiverged(evt.Payload)
+	case "project_sync_failed":
+		m.handleProjectSyncFailed(evt.Payload)
+	case "task_paused_quota":
+		m.handleTaskPausedQuota(evt.BotID, evt.Payload)
+	case "mesh_join_request":
+		m.handleMeshJoinRequest(evt.Payload)
 	}
 }
 func isActiveCloneStatus(status string) bool {

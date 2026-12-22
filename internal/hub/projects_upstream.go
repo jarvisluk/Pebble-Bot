@@ -2,10 +2,13 @@ package hub
 
 import (
 	"bot-hub/internal/project"
+	"cmp"
 	"log"
 	"strings"
 	"time"
 )
+
+const projectUpstreamAlertThreshold = 3
 
 type projectUpstreamSyncState struct {
 	lastFetch      time.Time
@@ -13,6 +16,7 @@ type projectUpstreamSyncState struct {
 	consecFailures int
 	fingerprint    string
 	lastErr        string
+	alertedErr     string
 	lastLogAt      time.Time
 	suppressedLogs int
 }
@@ -71,6 +75,7 @@ func (h *Hub) recordProjectUpstreamSuccess(projectID string, up *project.Upstrea
 	st.consecFailures = 0
 	st.nextRetryAt = time.Time{}
 	st.lastErr = ""
+	st.alertedErr = ""
 	st.lastLogAt = time.Time{}
 	st.suppressedLogs = 0
 	return prevFailures
@@ -91,10 +96,16 @@ func (h *Hub) recordProjectUpstreamFailure(projectID, fp string, interval time.D
 	st.lastFetch = now
 	st.fingerprint = fp
 	st.consecFailures++
-	backoff := projectUpstreamBackoff(interval, st.consecFailures)
+	consec := st.consecFailures
+	backoff := projectUpstreamBackoff(interval, consec)
 	st.nextRetryAt = now.Add(backoff)
 
-	shouldLog := st.consecFailures == 1 || errMsg != st.lastErr || st.lastLogAt.IsZero() || now.Sub(st.lastLogAt) >= time.Hour
+	shouldAlert := consec >= projectUpstreamAlertThreshold && st.alertedErr != errMsg
+	if shouldAlert {
+		st.alertedErr = errMsg
+	}
+
+	shouldLog := consec == 1 || errMsg != st.lastErr || st.lastLogAt.IsZero() || now.Sub(st.lastLogAt) >= time.Hour
 	suppressed := 0
 	if shouldLog {
 		suppressed = st.suppressedLogs
@@ -105,6 +116,22 @@ func (h *Hub) recordProjectUpstreamFailure(projectID, fp string, interval time.D
 	}
 	st.lastErr = errMsg
 	h.projectsMu.Unlock()
+
+	if shouldAlert && !h.isClosed() {
+		projectName := projectID
+		if proj, ok := h.findProjectConfig(projectID); ok {
+			projectName = cmp.Or(strings.TrimSpace(proj.Name), projectID)
+		}
+		h.broadcast(Event{
+			Type: "project_sync_failed",
+			Payload: map[string]any{
+				"projectId":   projectID,
+				"projectName": projectName,
+				"failures":    consec,
+				"error":       errMsg,
+			},
+		})
+	}
 
 	if !shouldLog {
 		return

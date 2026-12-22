@@ -711,7 +711,10 @@ CREATE TABLE IF NOT EXISTS quota_alert_state (
   warn_sent_at          TEXT NOT NULL DEFAULT '',
   critical_sent_at      TEXT NOT NULL DEFAULT '',
   reset_soon_sent_at    TEXT NOT NULL DEFAULT '',
+  burn_fast_sent_at     TEXT NOT NULL DEFAULT '',
+  reset_sent_at         TEXT NOT NULL DEFAULT '',
   reset_sent_cycle      TEXT NOT NULL DEFAULT '',
+  last_observed_at      TEXT NOT NULL DEFAULT '',
   last_synthetic_reset  INTEGER NOT NULL DEFAULT 0,
   updated_at            TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (account_key, bucket_id)
@@ -1389,6 +1392,7 @@ var schemaMigrations = []struct {
 	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != ''`}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
 	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_pending ON agent_deliveries(target_kind, target_id, priority ASC, id ASC) WHERE status = 'pending'`}},
 	{table: "bot_task_events", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_task_events_created ON bot_task_events(created_at)`}},
+	{table: "quota_alert_state", cols: []schemaColSpec{{"burn_fast_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"reset_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"last_observed_at", "TEXT NOT NULL DEFAULT ''"}}},
 }
 
 func ensureSchemaMigrations(db *sql.DB) error {

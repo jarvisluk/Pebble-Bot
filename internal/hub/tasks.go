@@ -3168,6 +3168,14 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "code": "quota_paused"})
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusPausedQuota})
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
+	h.broadcast(Event{Type: "task_paused_quota", BotID: task.BotID, Payload: map[string]any{
+		"taskId":  task.ID,
+		"botId":   task.BotID,
+		"alias":   task.Alias,
+		"harness": task.Harness,
+		"model":   task.Model,
+		"error":   firstLineSummary(errMsg, 160),
+	}})
 	pausedTask := *task
 	return func() {
 		_, _ = h.PostRippleBoard(context.Background(), pausedTask.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", pausedTask.Alias, pausedTask.Harness, pausedTask.Model, firstLineSummary(errMsg, 180), pausedTask.RippleID, pausedTask.Alias)})

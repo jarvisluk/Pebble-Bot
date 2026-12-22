@@ -14,36 +14,40 @@ const QuotaAlertsConfigMetaKey = "quota_alerts_config_v1"
 
 // QuotaAlertsConfig holds V1 quota alert settings stored under meta[quota_alerts_config_v1].
 type QuotaAlertsConfig struct {
-	Enabled              bool              `json:"enabled"`
-	WarnPercent          int               `json:"warnPercent"`
-	CriticalPercent      int               `json:"criticalPercent"`
-	HysteresisPercent    int               `json:"hysteresisPercent"`
-	ResetNotify          bool              `json:"resetNotify"`
-	ResetSoonMinutes     int               `json:"resetSoonMinutes"`
-	ResetSoonOnlyWhenLow bool              `json:"resetSoonOnlyWhenLow"`
-	CriticalBypassDND    bool              `json:"criticalBypassDnd"`
-	QuietHoursEnabled    bool              `json:"quietHoursEnabled"`
-	QuietHoursStart      string            `json:"quietHoursStart"`
-	QuietHoursEnd        string            `json:"quietHoursEnd"`
-	AccountAliases       map[string]string `json:"accountAliases,omitempty"`
+	Enabled                bool              `json:"enabled"`
+	WarnPercent            int               `json:"warnPercent"`
+	CriticalPercent        int               `json:"criticalPercent"`
+	HysteresisPercent      int               `json:"hysteresisPercent"`
+	BurnFastPercentPerHour int               `json:"burnFastPercentPerHour"`
+	DailyCap               int               `json:"dailyCap"`
+	ResetNotify            bool              `json:"resetNotify"`
+	ResetSoonMinutes       int               `json:"resetSoonMinutes"`
+	ResetSoonOnlyWhenLow   bool              `json:"resetSoonOnlyWhenLow"`
+	CriticalBypassDND      bool              `json:"criticalBypassDnd"`
+	QuietHoursEnabled      bool              `json:"quietHoursEnabled"`
+	QuietHoursStart        string            `json:"quietHoursStart"`
+	QuietHoursEnd          string            `json:"quietHoursEnd"`
+	AccountAliases         map[string]string `json:"accountAliases,omitempty"`
 }
 
 // DefaultQuotaAlertsConfig returns the recommended V1 defaults.
 // Enabled is false so upgrades introduce zero unexpected notifications.
 func DefaultQuotaAlertsConfig() QuotaAlertsConfig {
 	return QuotaAlertsConfig{
-		Enabled:              false,
-		WarnPercent:          20,
-		CriticalPercent:      5,
-		HysteresisPercent:    5,
-		ResetNotify:          true,
-		ResetSoonMinutes:     0,
-		ResetSoonOnlyWhenLow: true,
-		CriticalBypassDND:    true,
-		QuietHoursEnabled:    false,
-		QuietHoursStart:      "23:00",
-		QuietHoursEnd:        "08:00",
-		AccountAliases:       map[string]string{},
+		Enabled:                false,
+		WarnPercent:            20,
+		CriticalPercent:        5,
+		HysteresisPercent:      5,
+		BurnFastPercentPerHour: 30,
+		DailyCap:               10,
+		ResetNotify:            true,
+		ResetSoonMinutes:       0,
+		ResetSoonOnlyWhenLow:   true,
+		CriticalBypassDND:      true,
+		QuietHoursEnabled:      false,
+		QuietHoursStart:        "23:00",
+		QuietHoursEnd:          "08:00",
+		AccountAliases:         map[string]string{},
 	}
 }
 
@@ -73,6 +77,12 @@ func NormalizeAndValidateQuotaAlertsConfig(cfg *QuotaAlertsConfig) error {
 	}
 	if cfg.HysteresisPercent < 0 || cfg.HysteresisPercent > 20 {
 		return fmt.Errorf("hysteresisPercent must be between 0 and 20 (got %d)", cfg.HysteresisPercent)
+	}
+	if cfg.BurnFastPercentPerHour < 0 || cfg.BurnFastPercentPerHour > 100 {
+		return fmt.Errorf("burnFastPercentPerHour must be between 0 and 100 (got %d)", cfg.BurnFastPercentPerHour)
+	}
+	if cfg.DailyCap < 0 || cfg.DailyCap > 100 {
+		return fmt.Errorf("dailyCap must be between 0 and 100 (got %d)", cfg.DailyCap)
 	}
 	switch cfg.ResetSoonMinutes {
 	case 0, 15, 30, 60:
@@ -156,7 +166,10 @@ type QuotaAlertState struct {
 	WarnSentAt         string
 	CriticalSentAt     string
 	ResetSoonSentAt    string
+	BurnFastSentAt     string
+	ResetSentAt        string
 	ResetSentCycle     string
+	LastObservedAt     string
 	LastSyntheticReset bool
 	UpdatedAt          string
 }
@@ -171,13 +184,15 @@ func (s *Store) GetQuotaAlertState(accountKey, bucketID string) (*QuotaAlertStat
 	err := s.reader().QueryRow(`
 		SELECT account_key, harness_id, bucket_id, last_reset_at, cycle_key,
 		       last_level, last_remaining_pct, warn_sent_at, critical_sent_at,
-		       reset_soon_sent_at, reset_sent_cycle, last_synthetic_reset, updated_at
+		       reset_soon_sent_at, burn_fast_sent_at, reset_sent_at, reset_sent_cycle,
+		       last_observed_at, last_synthetic_reset, updated_at
 		FROM quota_alert_state
 		WHERE account_key = ? AND bucket_id = ?
 	`, accountKey, bucketID).Scan(
 		&st.AccountKey, &st.HarnessID, &st.BucketID, &st.LastResetAt, &st.CycleKey,
 		&st.LastLevel, &st.LastRemainingPct, &st.WarnSentAt, &st.CriticalSentAt,
-		&st.ResetSoonSentAt, &st.ResetSentCycle, &synth, &st.UpdatedAt,
+		&st.ResetSoonSentAt, &st.BurnFastSentAt, &st.ResetSentAt, &st.ResetSentCycle,
+		&st.LastObservedAt, &synth, &st.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -187,6 +202,26 @@ func (s *Store) GetQuotaAlertState(accountKey, bucketID string) (*QuotaAlertStat
 	}
 	st.LastSyntheticReset = synth != 0
 	return &st, nil
+}
+
+// CountQuotaAlertsSentSince returns the total number of quota alert dispatches
+// recorded at or after sinceUTC across all accounts and buckets.
+func (s *Store) CountQuotaAlertsSentSince(sinceUTC string) (int, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(sinceUTC) == "" {
+		return 0, nil
+	}
+	var count int
+	err := s.reader().QueryRow(`
+		SELECT COALESCE(SUM(
+			(CASE WHEN warn_sent_at >= ? THEN 1 ELSE 0 END) +
+			(CASE WHEN critical_sent_at >= ? THEN 1 ELSE 0 END) +
+			(CASE WHEN reset_soon_sent_at >= ? THEN 1 ELSE 0 END) +
+			(CASE WHEN burn_fast_sent_at >= ? THEN 1 ELSE 0 END) +
+			(CASE WHEN reset_sent_at >= ? THEN 1 ELSE 0 END)
+		), 0)
+		FROM quota_alert_state
+	`, sinceUTC, sinceUTC, sinceUTC, sinceUTC, sinceUTC).Scan(&count)
+	return count, err
 }
 
 // UpsertQuotaAlertState inserts or replaces a row in quota_alert_state using fixed-width UTC timestamps.
@@ -212,8 +247,9 @@ func (s *Store) UpsertQuotaAlertState(st QuotaAlertState) error {
 		INSERT INTO quota_alert_state (
 			account_key, harness_id, bucket_id, last_reset_at, cycle_key,
 			last_level, last_remaining_pct, warn_sent_at, critical_sent_at,
-			reset_soon_sent_at, reset_sent_cycle, last_synthetic_reset, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			reset_soon_sent_at, burn_fast_sent_at, reset_sent_at, reset_sent_cycle,
+			last_observed_at, last_synthetic_reset, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(account_key, bucket_id) DO UPDATE SET
 			harness_id           = excluded.harness_id,
 			last_reset_at        = excluded.last_reset_at,
@@ -223,13 +259,17 @@ func (s *Store) UpsertQuotaAlertState(st QuotaAlertState) error {
 			warn_sent_at         = excluded.warn_sent_at,
 			critical_sent_at     = excluded.critical_sent_at,
 			reset_soon_sent_at   = excluded.reset_soon_sent_at,
+			burn_fast_sent_at    = excluded.burn_fast_sent_at,
+			reset_sent_at        = excluded.reset_sent_at,
 			reset_sent_cycle     = excluded.reset_sent_cycle,
+			last_observed_at     = excluded.last_observed_at,
 			last_synthetic_reset = excluded.last_synthetic_reset,
 			updated_at           = excluded.updated_at
 	`,
 		st.AccountKey, st.HarnessID, st.BucketID, lastResetAt, st.CycleKey,
 		st.LastLevel, st.LastRemainingPct, st.WarnSentAt, st.CriticalSentAt,
-		st.ResetSoonSentAt, st.ResetSentCycle, synth, updatedAt,
+		st.ResetSoonSentAt, st.BurnFastSentAt, st.ResetSentAt, st.ResetSentCycle,
+		st.LastObservedAt, synth, updatedAt,
 	)
 	return err
 }

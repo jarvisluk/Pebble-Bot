@@ -196,6 +196,7 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 				Suppressed: inDND,
 			})
 			next.ResetSentCycle = oldCycle
+			next.ResetSentAt = formatFixedUTCString(nowUTC)
 		}
 		next.LastResetAt = curResetAt
 		next.CycleKey = newCycle
@@ -203,6 +204,7 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 		next.WarnSentAt = ""
 		next.CriticalSentAt = ""
 		next.ResetSoonSentAt = ""
+		next.BurnFastSentAt = ""
 	} else if curResetAt != "" && prevResetAt == "" {
 		// Real resetAt appeared after a no-reset or synthetic state: bind to this real cycle.
 		next.LastResetAt = curResetAt
@@ -221,10 +223,12 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 				Suppressed: inDND,
 			})
 			next.ResetSentCycle = oldCycle
+			next.ResetSentAt = formatFixedUTCString(nowUTC)
 			next.LastLevel = quotaLevelOK
 			next.WarnSentAt = ""
 			next.CriticalSentAt = ""
 			next.ResetSoonSentAt = ""
+			next.BurnFastSentAt = ""
 		}
 	}
 
@@ -317,8 +321,34 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 		}
 	}
 
+	// Burn-rate alert ("quota burning too fast"): at most once per cycle when
+	// remaining quota drops significantly over >= 5 minutes faster than configured %/h.
+	if cfg.BurnFastPercentPerHour > 0 && next.BurnFastSentAt == "" && prev != nil && prev.CycleKey == next.CycleKey && strings.TrimSpace(prev.LastObservedAt) != "" && rem > crit {
+		if prevObs, err := time.Parse(time.RFC3339Nano, prev.LastObservedAt); err == nil {
+			dt := nowUTC.Sub(prevObs.UTC())
+			drop := prev.LastRemainingPct - rem
+			if dt >= 5*time.Minute && drop >= 5.0 {
+				ratePerHour := drop / dt.Hours()
+				if ratePerHour >= float64(cfg.BurnFastPercentPerHour) {
+					events = append(events, QuotaAlertEvent{
+						Kind:       "quota_burn_fast",
+						Level:      "active",
+						DedupKey:   next.CycleKey + ":burn_fast",
+						CollapseID: harness.QuotaCollapseID(sample.AccountKey, sample.BucketID, "quota_burn_fast"),
+						DeepLink:   deepLink,
+						Title:      fmt.Sprintf("%s burning quota fast", target),
+						Body:       fmt.Sprintf("%s dropped %.0f%% (~%.0f%%/h), %.0f%% remaining.", bucketName, drop, ratePerHour, rem),
+						Suppressed: inDND,
+					})
+					next.BurnFastSentAt = formatFixedUTCString(nowUTC)
+				}
+			}
+		}
+	}
+
 	next.LastLevel = newLevel
 	next.LastRemainingPct = rem
+	next.LastObservedAt = formatFixedUTCString(nowUTC)
 	next.UpdatedAt = formatFixedUTCString(nowUTC)
 	return next, events
 }
@@ -461,6 +491,13 @@ func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
 	}
 	quotas := h.collectAllClusterQuotas(ctx)
 	now := time.Now()
+	sentToday := 0
+	if cfg.DailyCap > 0 {
+		dayStart := now.UTC().Truncate(24 * time.Hour)
+		if n, err := h.store.CountQuotaAlertsSentSince(formatFixedUTCString(dayStart)); err == nil {
+			sentToday = n
+		}
+	}
 	for _, q := range quotas {
 		if !harness.IsPercentageQuotaHarness(q.HarnessID) {
 			continue
@@ -506,7 +543,11 @@ func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
 					if ev.Suppressed {
 						continue
 					}
-					h.push.SendQuotaAlert(push.QuotaAlertOptions{
+					if cfg.DailyCap > 0 && sentToday >= cfg.DailyCap {
+						log.Printf("[quota-alerts] daily cap (%d) reached; suppressing %s for acct=%s bucket=%s", cfg.DailyCap, ev.Kind, acctKey, bucketID)
+						continue
+					}
+					if h.push.SendQuotaAlert(push.QuotaAlertOptions{
 						Alert: push.APSAlert{
 							Title: ev.Title,
 							Body:  ev.Body,
@@ -517,7 +558,9 @@ func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
 						Kind:        ev.Kind,
 						DedupKey:    ev.DedupKey,
 						DedupWindow: quotaAlertsDedupWindow,
-					})
+					}) {
+						sentToday++
+					}
 				}
 			}
 		}
