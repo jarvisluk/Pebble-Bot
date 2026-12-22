@@ -131,8 +131,33 @@ type botLane struct {
 	cancelMu                                                                                                                         sync.Mutex
 	cancel                                                                                                                           context.CancelCauseFunc
 	activePauseGroup                                                                                                                 *harness.TurnTimeoutPauseGroup
-	projCtxMu                                                                                                                        sync.Mutex
-	projCtxKey, projCtxDigest, lastProjSessID, lastProjHarness, lastProjTarget, lastProjDigest, sessionProjTarget, sessionProjSessID string
+	projCtxMu                                                                                                                                              sync.Mutex
+	projCtxKey, projCtxDigest, lastProjSessID, lastProjHarness, lastProjTarget, lastProjDigest, sessionProjTarget, sessionProjSessID                       string
+	lastAgentsSessID, lastAgentsHarness, lastAgentsDigest                                                                                                  string
+}
+
+func workspaceInstructionsDigest(workspace string) string {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return ""
+	}
+	h := sha256.New()
+	found := false
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		raw, err := os.ReadFile(filepath.Join(ws, name))
+		if err != nil {
+			continue
+		}
+		found = true
+		_, _ = h.Write([]byte(name))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(raw)
+		_, _ = h.Write([]byte{0})
+	}
+	if !found {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (l *botLane) clearInjectedProjectContext() {
@@ -2424,6 +2449,17 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				buildMetrics.tasks = true
 			}
 		}
+		turnStartAgentsDigest := ""
+		agentsInstructionsChanged := false
+		if !isSlashCmd && !isSynthCompact && sess.ID != "" {
+			turnStartAgentsDigest = workspaceInstructionsDigest(bot.Workspace)
+			lane.projCtxMu.Lock()
+			prevAgentsSess, prevAgentsHarness, prevAgentsDigest := lane.lastAgentsSessID, lane.lastAgentsHarness, lane.lastAgentsDigest
+			lane.projCtxMu.Unlock()
+			if turnNum > 1 && prevTurnCount >= 1 && prevAgentsSess == sess.ID && prevAgentsHarness == bot.Harness && prevAgentsDigest != "" && prevAgentsDigest != turnStartAgentsDigest {
+				agentsInstructionsChanged = true
+			}
+		}
 		var (
 			terminalCursors     map[string]int64
 			termBlock           string
@@ -3361,6 +3397,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			coldReason = state.NormalizeColdReason(res.PoolColdReason)
 		case turnNum > 1 && coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
 			coldReason = state.ColdReasonMissingRuntimeSession
+		case !coldFreshRuntime && agentsInstructionsChanged && cacheHitRate != nil && *cacheHitRate == 0.0:
+			coldReason = state.ColdReasonInstructionsUpdated
 		case !coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
 			ttl := resolveCurrentTTL()
 			if turnIdleSec >= 0 && ttl.TTLSec > 0 && turnIdleSec < ttl.TTLSec && ttl.CacheMode != cachewindow.CacheModeExplicit {
@@ -3691,6 +3729,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if !isSlashCmd && !isAutoCompact && boundRuntimeID != "" {
 			lane.recordProjectsContextInjected(sess.ID, bot.Harness, boundRuntimeID, currentProjCtx)
 		}
+		if !isSlashCmd && !isAutoCompact && sess.ID != "" {
+			lane.projCtxMu.Lock()
+			lane.lastAgentsSessID, lane.lastAgentsHarness, lane.lastAgentsDigest = sess.ID, bot.Harness, turnStartAgentsDigest
+			lane.projCtxMu.Unlock()
+		}
 		if !isCompactTurn {
 			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstStepContextTokens, actualContextTokens)
 			if coldResetDividerID != "" && h.store != nil {
@@ -3736,6 +3779,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			passiveSkipReason = "reattached_unknown_start"
 		case pendingColdReason != state.ColdReasonNone:
 			passiveSkipReason = "pending_cold_reason"
+		case coldReason == state.ColdReasonInstructionsUpdated:
+			passiveSkipReason = "instructions_updated"
 		case !sameTarget:
 			passiveSkipReason = "target_changed"
 		case prevContextTokens < cachewindow.MinClassifyContextTokens:

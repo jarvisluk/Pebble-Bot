@@ -174,6 +174,18 @@ func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) 
 	if p.LowerBoundSec > unsupportedShortIdleSec && p.UpperBoundSec == 0 && prior.Known && prior.TTLSec > p.EstimatedTTLSec {
 		p.EstimatedTTLSec = prior.TTLSec
 	}
+	if p.Status != StatusProbed && p.LowerBoundSec > 0 && p.UpperBoundSec > p.LowerBoundSec {
+		if prior.Known && prior.TTLSec > 0 && p.LowerBoundSec <= prior.TTLSec && p.UpperBoundSec > prior.TTLSec {
+			if p.EstimatedTTLSec > prior.TTLSec {
+				p.EstimatedTTLSec = prior.TTLSec
+			}
+		} else if (!prior.Known || p.LowerBoundSec > prior.TTLSec) && p.UpperBoundSec > p.LowerBoundSec*2 {
+			capSec := max(prior.TTLSec, p.LowerBoundSec*2)
+			if p.EstimatedTTLSec > capSec {
+				p.EstimatedTTLSec = capSec
+			}
+		}
+	}
 	p.Key = target.Key()
 	p.Harness, p.Provider, p.Model = target.Harness, target.Provider, target.Model
 	return p
@@ -510,10 +522,13 @@ type logisticBucket struct {
 }
 
 func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
-	lo, hi := float64(lowerBound), float64(upperBound)
+	lo := math.Log(math.Max(float64(lowerBound), 1.0))
+	hi := math.Log(math.Max(float64(upperBound), 1.0))
 	span, mid := hi-lo, (lo+hi)/2.0
-	k := 4.0 / math.Max(span, 30.0)
-	reg := 0.05 * k / math.Max(span, 30.0)
+	minSpan := 30.0 / math.Max(float64(upperBound), 30.0)
+	effSpan := math.Max(span, minSpan)
+	k := 4.0 / effSpan
+	reg := 0.05 * k / effSpan
 	var pooledBucketsPtr *[]logisticBucket
 	var buckets []logisticBucket
 	if len(items) <= 64 {
@@ -537,7 +552,7 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 		if !it.hit && it.idleSec <= lowerBound {
 			continue
 		}
-		t := float64(it.idleSec)
+		t := math.Log(math.Max(float64(it.idleSec), 1.0))
 		wk := it.weight * k
 		if n := len(buckets); n > 0 && buckets[n-1].t == t {
 			if it.hit {
@@ -556,10 +571,10 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 		}
 		buckets = append(buckets, b)
 	}
-	grad := func(T float64) float64 {
-		g := reg * (T - mid)
+	grad := func(U float64) float64 {
+		g := reg * (U - mid)
 		for _, bk := range buckets {
-			p := sigmoid(-k * (bk.t - T))
+			p := sigmoid(-k * (bk.t - U))
 			g += bk.missWK*p - bk.hitWK*(1.0-p)
 		}
 		return g
@@ -572,7 +587,7 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 	}
 	a, b := lo, hi
 	for i := 0; i < 40; i++ {
-		if math.Round(a) == math.Round(b) {
+		if math.Round(math.Exp(a)) == math.Round(math.Exp(b)) {
 			break
 		}
 		if m := (a + b) / 2.0; grad(m) < 0 {
@@ -581,7 +596,7 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 			b = m
 		}
 	}
-	t50 := int(math.Round((a + b) / 2.0))
+	t50 := int(math.Round(math.Exp((a + b) / 2.0)))
 	if t50 < lowerBound {
 		return lowerBound
 	}

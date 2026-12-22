@@ -247,3 +247,75 @@ func TestDecideRotationRequestStartAnchorAndAmortization(t *testing.T) {
 	tbFailIf(t, !dec6Turns.ShouldRotate || dec6Turns.Reason != "cost_optimal_uncertain_zone",
 		"expected 6-turn amortized horizon to rotate, got %+v", dec6Turns)
 }
+
+func TestRecomputeProfileForTargetLogSpaceAndOvernightMissMonotonicity(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	t.Run("gemini-4-neon-medium overnight misses stay <= prior 3600s", func(t *testing.T) {
+		target := NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+		hitsOnly := []Observation{
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 120, Hit: true, ContextTokens: 50000, ObservedAt: now.Add(-48 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 998, Hit: true, ContextTokens: 50000, ObservedAt: now.Add(-36 * time.Hour)},
+		}
+		pBefore := RecomputeProfileForTarget(target, hitsOnly, now)
+		obs := append(append([]Observation(nil), hitsOnly...),
+			Observation{Source: SourcePassive, SessionID: "s2", IdleSec: 15588, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-24 * time.Hour)},
+			Observation{Source: SourcePassive, SessionID: "s3", IdleSec: 27616, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-18 * time.Hour)},
+			Observation{Source: SourcePassive, SessionID: "s4", IdleSec: 79414, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-6 * time.Hour)},
+			Observation{Source: SourcePassive, SessionID: "s5", IdleSec: 130094, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-2 * time.Hour)},
+		)
+		pAfter := RecomputeProfileForTarget(target, obs, now)
+		tbFailIf(t, pAfter.LowerBoundSec != 998 || pAfter.UpperBoundSec != 27616,
+			"unexpected bounds: %+v", pAfter)
+		tbFailIf(t, pAfter.EstimatedTTLSec > 3600,
+			"gemini-4-neon-medium EstimatedTTLSec = %d, want <= 3600 (before=%d)", pAfter.EstimatedTTLSec, pBefore.EstimatedTTLSec)
+		tbFailIf(t, pAfter.EstimatedTTLSec > pBefore.EstimatedTTLSec,
+			"adding overnight misses raised EstimatedTTLSec from %d to %d", pBefore.EstimatedTTLSec, pAfter.EstimatedTTLSec)
+	})
+
+	t.Run("gemini-helium-medium overnight misses stay <= prior 300s", func(t *testing.T) {
+		target := NormalizeTarget("agy", "google", "gemini-helium-medium", "")
+		hitsOnly := []Observation{
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 60, Hit: true, ContextTokens: 50000, ObservedAt: now.Add(-24 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 182, Hit: true, ContextTokens: 50000, ObservedAt: now.Add(-18 * time.Hour)},
+		}
+		pBefore := RecomputeProfileForTarget(target, hitsOnly, now)
+		obs := append(append([]Observation(nil), hitsOnly...),
+			Observation{Source: SourcePassive, SessionID: "s2", IdleSec: 617, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-12 * time.Hour)},
+			Observation{Source: SourcePassive, SessionID: "s3", IdleSec: 43147, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-6 * time.Hour)},
+			Observation{Source: SourcePassive, SessionID: "s4", IdleSec: 43325, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-2 * time.Hour)},
+		)
+		pAfter := RecomputeProfileForTarget(target, obs, now)
+		tbFailIf(t, pAfter.LowerBoundSec != 182 || pAfter.UpperBoundSec != 43147,
+			"unexpected bounds: %+v", pAfter)
+		tbFailIf(t, pAfter.EstimatedTTLSec > 300,
+			"gemini-helium-medium EstimatedTTLSec = %d, want <= 300 (before=%d)", pAfter.EstimatedTTLSec, pBefore.EstimatedTTLSec)
+		tbFailIf(t, pAfter.EstimatedTTLSec > pBefore.EstimatedTTLSec,
+			"adding overnight misses raised EstimatedTTLSec from %d to %d", pBefore.EstimatedTTLSec, pAfter.EstimatedTTLSec)
+	})
+
+	t.Run("unknown prior caps wide overnight passive interval at 2x lowerBound", func(t *testing.T) {
+		target := NormalizeTarget("custom", "example.com", "custom-model-x", "")
+		obs := []Observation{
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 600, Hit: true, ContextTokens: 50000, ObservedAt: now.Add(-24 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s2", IdleSec: 43200, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-2 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s3", IdleSec: 86400, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-1 * time.Hour)},
+		}
+		p := RecomputeProfileForTarget(target, obs, now)
+		tbFailIf(t, p.LowerBoundSec != 600 || p.UpperBoundSec != 86400, "unexpected bounds: %+v", p)
+		tbFailIf(t, p.EstimatedTTLSec > 1200, "EstimatedTTLSec = %d, want <= 1200 (2x lowerBound)", p.EstimatedTTLSec)
+	})
+
+	t.Run("narrow bracket stays close to geometric midpoint", func(t *testing.T) {
+		obs := []Observation{
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 240, Hit: true, ContextTokens: 50000, ObservedAt: now.Add(-2 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s2", IdleSec: 240, Hit: true, ContextTokens: 50000, ObservedAt: now.Add(-100 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s3", IdleSec: 360, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-90 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s4", IdleSec: 360, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-1 * time.Hour)},
+		}
+		p := RecomputeProfile(obs, now)
+		tbFailIf(t, p.LowerBoundSec != 240 || p.UpperBoundSec != 360, "unexpected bounds: %+v", p)
+		tbFailIf(t, p.EstimatedTTLSec < 285 || p.EstimatedTTLSec > 315, "narrow bracket EstimatedTTLSec = %d, want in [285, 315]", p.EstimatedTTLSec)
+	})
+}

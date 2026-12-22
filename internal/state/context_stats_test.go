@@ -711,3 +711,73 @@ func TestClassifyCacheMissNewSessionAfterPriorSession(t *testing.T) {
 		t.Fatalf("unexpected CacheMissAttribution: got %+v, want {ModelSwitch:1}", got)
 	}
 }
+
+func TestContextStatsManualResetAndNonCompactionRotationsExcluded(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	base := time.Now().UTC().Add(-15 * time.Minute)
+	r0 := 0.0
+
+	s1, err := store.EnsureActiveSession("manual-bot", "agy", "gemini-helium-medium")
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "manual-bot", SessionID: s1.ID, Turn: 1, Role: "assistant", From: "bot:manual-bot",
+		Text: "s1 t1", InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
+		CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Format(time.RFC3339Nano),
+	})))
+
+	// Manual /reset creates a rotation with empty new_session_id and a divider message.
+	_, _, err = store.ArchiveActive("manual-bot", "reset", "", "")
+	tbMust(t, err)
+	s2, err := store.EnsureActiveSession("manual-bot", "agy", "gemini-helium-medium")
+	tbMust(t, err)
+	divider, err := store.AppendMessage(ChatMessage{
+		BotID: "manual-bot", SessionID: s2.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "manual reset",
+		CreatedAt: base.Add(1 * time.Minute).Format(time.RFC3339Nano),
+	})
+	tbMust(t, err)
+	_, err = store.InsertContextRotation(ContextRotationRecord{
+		ID: NewContextRotationID(), BotID: "manual-bot", OldSessionID: s1.ID, NewSessionID: "",
+		Harness: "agy", Provider: "google", Model: "gemini-helium-medium", Reason: "manual",
+		PrevContextTokens: 20000, DividerMsgUID: divider.ID,
+		CreatedAt: base.Add(1 * time.Minute).Format(time.RFC3339Nano),
+	})
+	tbMust(t, err)
+
+	// Backfill binds new_session_id = s2.ID.
+	_, ok, err := store.BackfillPendingManualRotationAndDivider("manual-bot", s2.ID, 15000)
+	tbFailIf(t, err != nil || !ok, "BackfillPendingManualRotationAndDivider: ok=%v err=%v", ok, err)
+
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+		BotID: "manual-bot", SessionID: s2.ID, Turn: 1, Role: "assistant", From: "bot:manual-bot",
+		Text: "s2 t1 after manual reset", InputTokens: 2000, CacheWriteTokens: 13000, ContextTokens: 15000,
+		CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(2 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	// Also verify cross_host_superseded and instructions_updated rotations do not trigger compaction attribution.
+	for i, reason := range []string{"cross_host_superseded", "instructions_updated"} {
+		_, _, err = store.ArchiveActive("manual-bot", "archived", "", "")
+		tbMust(t, err)
+		sn, err := store.EnsureActiveSession("manual-bot", "agy", "gemini-helium-medium")
+		tbMust(t, err)
+		_, err = store.InsertContextRotation(ContextRotationRecord{
+			ID: NewContextRotationID(), BotID: "manual-bot", OldSessionID: s2.ID, NewSessionID: sn.ID,
+			Harness: "agy", Provider: "google", Model: "gemini-helium-medium", Reason: reason,
+			PrevContextTokens: 15000,
+			CreatedAt: base.Add(time.Duration(3+i*2) * time.Minute).Format(time.RFC3339Nano),
+		})
+		tbMust(t, err)
+		tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
+			BotID: "manual-bot", SessionID: sn.ID, Turn: 1, Role: "assistant", From: "bot:manual-bot",
+			Text: "after " + reason, InputTokens: 2000, CacheWriteTokens: 13000, ContextTokens: 15000,
+			CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(time.Duration(4+i*2) * time.Minute).Format(time.RFC3339Nano),
+		})))
+	}
+
+	stats := tbVal(store.GetContextStats("manual-bot", 7, 10))(t)
+	if stats.CacheMissAttribution != nil && *stats.CacheMissAttribution != (CacheMissAttribution{}) {
+		t.Fatalf("unexpected CacheMissAttribution: got %+v, want nil or all zeros", *stats.CacheMissAttribution)
+	}
+}

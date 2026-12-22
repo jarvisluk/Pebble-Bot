@@ -747,7 +747,7 @@ func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *Co
 
 	// Track sessions created by a rotation or compaction so their first turn is attributed to compaction.
 	rotatedSessions := map[string]bool{}
-	rotWhere, rotArgs := `created_at >= ? AND new_session_id != '' AND (old_session_id = '' OR old_session_id != new_session_id) AND reason NOT IN ('model_switched', 'harness_switched')`, []any{cutoff}
+	rotWhere, rotArgs := `created_at >= ? AND new_session_id != '' AND (old_session_id = '' OR old_session_id != new_session_id) AND reason NOT IN ('manual', 'model_switched', 'harness_switched', 'cross_host_superseded', 'instructions_updated')`, []any{cutoff}
 	if botID != "" {
 		rotWhere += ` AND bot_id = ?`
 		rotArgs = append(rotArgs, botID)
