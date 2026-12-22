@@ -4,8 +4,6 @@ import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
-	"github.com/jarvisluk/pebble-kit/mesh"
-	"github.com/jarvisluk/pebble-kit/pairing"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"cmp"
@@ -16,6 +14,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/compat"
+	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/pairing"
 	"net"
 	"net/http"
 	"os"
@@ -61,13 +62,19 @@ type meshJoinBootstrap struct {
 	MeshID             string              `json:"meshId"`
 	ClusterFingerprint string              `json:"clusterFingerprint,omitempty"`
 	RemoteHostID       string              `json:"remoteHostId"`
-	InviterPeerID string              `json:"inviterPeerId"`
-	InviterName   string              `json:"inviterName"`
-	MeshLink      string              `json:"meshLink"`
-	FallbackLinks []string            `json:"fallbackLinks,omitempty"`
-	Token         string              `json:"token,omitempty"`
-	Role          string              `json:"role"`
-	Peers         []meshBootstrapPeer `json:"peers,omitempty"`
+	InviterPeerID      string              `json:"inviterPeerId"`
+	InviterName        string              `json:"inviterName"`
+	MeshLink           string              `json:"meshLink"`
+	FallbackLinks      []string            `json:"fallbackLinks,omitempty"`
+	Token              string              `json:"token,omitempty"`
+	Role               string              `json:"role"`
+	ServerVersion      string              `json:"serverVersion,omitempty"`
+	ServerApp          string              `json:"serverApp,omitempty"`
+	ProtocolVersion    int                 `json:"protocolVersion,omitempty"`
+	MinClientProtocol  int                 `json:"minClientProtocol,omitempty"`
+	Capabilities       []string            `json:"capabilities,omitempty"`
+	Compat             *compat.Report      `json:"compat,omitempty"`
+	Peers              []meshBootstrapPeer `json:"peers,omitempty"`
 }
 type meshBootstrapPeer struct {
 	HostID       string `json:"hostId,omitempty"`
@@ -78,23 +85,27 @@ type meshBootstrapPeer struct {
 	Online       bool   `json:"online"`
 }
 type lanJoinRequestRecord struct {
-	ID                string    `json:"id"`
-	PeerID            string    `json:"peerId"`
-	Name              string    `json:"name"`
-	OS                string    `json:"os,omitempty"`
-	Arch              string    `json:"arch,omitempty"`
-	Role              string    `json:"role"`
-	PriorityTier      string    `json:"priorityTier,omitempty"`
-	ListenAddrs       []string  `json:"listenAddrs,omitempty"`
-	SASCode           string    `json:"sasCode"`
-	Status            string    `json:"status"`
-	SourceAddr        string    `json:"sourceAddr,omitempty"`
-	Direction         string    `json:"direction,omitempty"`
-	TargetMeshID      string    `json:"targetMeshId,omitempty"`
-	TargetMeshName    string    `json:"targetMeshName,omitempty"`
-	TargetInviteURI   string    `json:"-"`
-	CreatedAt         time.Time `json:"createdAt"`
-	ExpiresAt         time.Time `json:"expiresAt"`
+	ID                string         `json:"id"`
+	PeerID            string         `json:"peerId"`
+	Name              string         `json:"name"`
+	OS                string         `json:"os,omitempty"`
+	Arch              string         `json:"arch,omitempty"`
+	App               string         `json:"app,omitempty"`
+	Version           string         `json:"version,omitempty"`
+	ProtocolVersion   int            `json:"protocolVersion,omitempty"`
+	Compat            *compat.Report `json:"compat,omitempty"`
+	Role              string         `json:"role"`
+	PriorityTier      string         `json:"priorityTier,omitempty"`
+	ListenAddrs       []string       `json:"listenAddrs,omitempty"`
+	SASCode           string         `json:"sasCode"`
+	Status            string         `json:"status"`
+	SourceAddr        string         `json:"sourceAddr,omitempty"`
+	Direction         string         `json:"direction,omitempty"`
+	TargetMeshID      string         `json:"targetMeshId,omitempty"`
+	TargetMeshName    string         `json:"targetMeshName,omitempty"`
+	TargetInviteURI   string         `json:"-"`
+	CreatedAt         time.Time      `json:"createdAt"`
+	ExpiresAt         time.Time      `json:"expiresAt"`
 	nonce             string
 	includeBootstrap  bool
 	bootstrap         *meshJoinBootstrap
@@ -155,23 +166,29 @@ func (s *HTTPServer) scheduleLANJoinRequestExpiryLocked(rec *lanJoinRequestRecor
 		}
 	})
 }
+
 type lanJoinRequestView struct {
-	ID           string `json:"id"`
-	PeerID       string `json:"peerId"`
-	Name         string `json:"name"`
-	OS           string `json:"os,omitempty"`
-	Arch         string `json:"arch,omitempty"`
-	Role         string `json:"role"`
-	PriorityTier string `json:"priorityTier,omitempty"`
-	SASCode      string `json:"sasCode"`
-	Status       string `json:"status"`
-	Source         string `json:"source,omitempty"`
-	Direction      string `json:"direction,omitempty"`
-	TargetMeshID   string `json:"targetMeshId,omitempty"`
-	TargetMeshName string `json:"targetMeshName,omitempty"`
-	CreatedAt      string `json:"createdAt"`
-	ExpiresAt    string `json:"expiresAt"`
+	ID              string         `json:"id"`
+	PeerID          string         `json:"peerId"`
+	Name            string         `json:"name"`
+	OS              string         `json:"os,omitempty"`
+	Arch            string         `json:"arch,omitempty"`
+	App             string         `json:"app,omitempty"`
+	Version         string         `json:"version,omitempty"`
+	ProtocolVersion int            `json:"protocolVersion,omitempty"`
+	Compat          *compat.Report `json:"compat,omitempty"`
+	Role            string         `json:"role"`
+	PriorityTier    string         `json:"priorityTier,omitempty"`
+	SASCode         string         `json:"sasCode"`
+	Status          string         `json:"status"`
+	Source          string         `json:"source,omitempty"`
+	Direction       string         `json:"direction,omitempty"`
+	TargetMeshID    string         `json:"targetMeshId,omitempty"`
+	TargetMeshName  string         `json:"targetMeshName,omitempty"`
+	CreatedAt       string         `json:"createdAt"`
+	ExpiresAt       string         `json:"expiresAt"`
 }
+
 const (
 	localMeshAddrsCacheTTL = 5 * time.Second
 )
@@ -573,7 +590,48 @@ func (s *HTTPServer) buildMeshBootstrapPayload(role, deviceToken string) meshJoi
 			}
 		}
 	}
-	return meshJoinBootstrap{MeshID: s.meshFingerprint(), ClusterFingerprint: s.clusterFingerprint(), RemoteHostID: s.selfHostID(), InviterPeerID: inviterPeerID, InviterName: s.localDeviceDisplayName(), MeshLink: meshLink, FallbackLinks: fallbackLinks, Token: deviceToken, Role: role, Peers: peersOut}
+	return meshJoinBootstrap{
+		MeshID:             s.meshFingerprint(),
+		ClusterFingerprint: s.clusterFingerprint(),
+		RemoteHostID:       s.selfHostID(),
+		InviterPeerID:      inviterPeerID,
+		InviterName:        s.localDeviceDisplayName(),
+		MeshLink:           meshLink,
+		FallbackLinks:      fallbackLinks,
+		Token:              deviceToken,
+		Role:               role,
+		ServerVersion:      protocol.AppVersion,
+		ServerApp:          compat.AppPebble,
+		ProtocolVersion:    protocol.CurrentProtocol,
+		MinClientProtocol:  protocol.MinClientProtocol,
+		Capabilities:       protocol.ServerCapabilities(false),
+		Peers:              peersOut,
+	}
+}
+
+func (s *HTTPServer) evaluateJoinCompat(r *http.Request, bodyApp, bodyVersion string, bodyProto int, bodyCaps []string) compat.Report {
+	hdrDesc := compat.ParseRequestDescriptor(r)
+	remoteApp := compat.NormalizeApp(cmp.Or(strings.TrimSpace(bodyApp), hdrDesc.App))
+	remoteVer := cmp.Or(strings.TrimSpace(bodyVersion), hdrDesc.Version)
+	remoteProto := bodyProto
+	if remoteProto <= 0 {
+		remoteProto = hdrDesc.ProtocolVersion
+	}
+	local := compat.EndpointDescriptor{
+		App:             compat.AppPebble,
+		Version:         s.updateManager().CurrentVersion(),
+		MinVersion:      protocol.MinPeerVersion,
+		ProtocolVersion: protocol.CurrentProtocol,
+		MinProtocol:     protocol.MinClientProtocol,
+		Capabilities:    protocol.ServerCapabilities(false),
+	}
+	remote := compat.EndpointDescriptor{
+		App:             remoteApp,
+		Version:         remoteVer,
+		ProtocolVersion: remoteProto,
+		Capabilities:    bodyCaps,
+	}
+	return compat.Evaluate(local, remote, nil)
 }
 func (s *HTTPServer) registerJoinedMeshPeer(peerIDStr, name, role, tier string, listenAddrs []string) {
 	if s == nil || s.hub == nil {
@@ -656,6 +714,7 @@ func isLANJoinRequestSource(r *http.Request) ([]string, bool) {
 	}
 	return []string{"ip:" + ip.String()}, true
 }
+
 type pairedDeviceView struct {
 	ID         string   `json:"id"`
 	PeerID     string   `json:"peerId,omitempty"`
@@ -667,6 +726,7 @@ type pairedDeviceView struct {
 	Revoked    bool     `json:"revoked"`
 	Connected  bool     `json:"connected"`
 }
+
 func (s *HTTPServer) handleMeshDevicesList(w http.ResponseWriter, _ *http.Request) {
 	connected := make(map[mesh.PeerID]struct{})
 	if s.hub != nil {
@@ -765,21 +825,25 @@ func toLANJoinRequestView(rec *lanJoinRequestRecord) lanJoinRequestView {
 		src = "invite"
 	}
 	return lanJoinRequestView{
-		ID:             rec.ID,
-		PeerID:         rec.PeerID,
-		Name:           rec.Name,
-		OS:             rec.OS,
-		Arch:           rec.Arch,
-		Role:           rec.Role,
-		PriorityTier:   rec.PriorityTier,
-		SASCode:        rec.SASCode,
-		Status:         rec.Status,
-		Source:         src,
-		Direction:      rec.Direction,
-		TargetMeshID:   rec.TargetMeshID,
-		TargetMeshName: rec.TargetMeshName,
-		CreatedAt:      rec.CreatedAt.UTC().Format(time.RFC3339),
-		ExpiresAt:      rec.ExpiresAt.UTC().Format(time.RFC3339),
+		ID:              rec.ID,
+		PeerID:          rec.PeerID,
+		Name:            rec.Name,
+		OS:              rec.OS,
+		Arch:            rec.Arch,
+		App:             rec.App,
+		Version:         rec.Version,
+		ProtocolVersion: rec.ProtocolVersion,
+		Compat:          rec.Compat,
+		Role:            rec.Role,
+		PriorityTier:    rec.PriorityTier,
+		SASCode:         rec.SASCode,
+		Status:          rec.Status,
+		Source:          src,
+		Direction:       rec.Direction,
+		TargetMeshID:    rec.TargetMeshID,
+		TargetMeshName:  rec.TargetMeshName,
+		CreatedAt:       rec.CreatedAt.UTC().Format(time.RFC3339),
+		ExpiresAt:       rec.ExpiresAt.UTC().Format(time.RFC3339),
 	}
 }
 func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Request) {
@@ -927,14 +991,19 @@ func (s *HTTPServer) handleMeshJoinRequestCreate(w http.ResponseWriter, r *http.
 		selfPeerID = s.selfHostID()
 	}
 	var body struct {
-		PeerID       string   `json:"peerId"`
-		Name         string   `json:"name"`
-		OS           string   `json:"os"`
-		Arch         string   `json:"arch"`
-		Role         string   `json:"role"`
-		PriorityTier string   `json:"priorityTier"`
-		Nonce        string   `json:"nonce"`
-		ListenAddrs  []string `json:"listenAddrs"`
+		PeerID          string   `json:"peerId"`
+		Name            string   `json:"name"`
+		OS              string   `json:"os"`
+		Arch            string   `json:"arch"`
+		App             string   `json:"app"`
+		Version         string   `json:"version"`
+		ClientVersion   string   `json:"clientVersion"`
+		ProtocolVersion int      `json:"protocolVersion"`
+		Capabilities    []string `json:"capabilities"`
+		Role            string   `json:"role"`
+		PriorityTier    string   `json:"priorityTier"`
+		Nonce           string   `json:"nonce"`
+		ListenAddrs     []string `json:"listenAddrs"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -1014,7 +1083,8 @@ func (s *HTTPServer) handleMeshJoinRequestCreate(w http.ResponseWriter, r *http.
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many pending join requests", "code": "too_many_pending_requests"})
 		return
 	}
-	rec := &lanJoinRequestRecord{ID: "ljr_" + reqTok, PeerID: peerIDStr, Name: name, OS: strings.TrimSpace(body.OS), Arch: strings.TrimSpace(body.Arch), Role: role, PriorityTier: tier, ListenAddrs: append([]string(nil), body.ListenAddrs...), SASCode: sas, Status: "pending", SourceAddr: strings.Join(srcKeys, ","), CreatedAt: now, ExpiresAt: now.Add(defaultLANJoinRequestTTL), nonce: nonce, notifyCh: make(chan struct{})}
+	joinCompat := s.evaluateJoinCompat(r, body.App, cmp.Or(body.Version, body.ClientVersion), body.ProtocolVersion, body.Capabilities)
+	rec := &lanJoinRequestRecord{ID: "ljr_" + reqTok, PeerID: peerIDStr, Name: name, OS: strings.TrimSpace(body.OS), Arch: strings.TrimSpace(body.Arch), App: joinCompat.RemoteApp, Version: joinCompat.RemoteVersion, ProtocolVersion: joinCompat.RemoteProtocol, Compat: &joinCompat, Role: role, PriorityTier: tier, ListenAddrs: append([]string(nil), body.ListenAddrs...), SASCode: sas, Status: "pending", SourceAddr: strings.Join(srcKeys, ","), CreatedAt: now, ExpiresAt: now.Add(defaultLANJoinRequestTTL), nonce: nonce, notifyCh: make(chan struct{})}
 	s.meshOnboard.joinReqs[rec.ID] = rec
 	s.scheduleLANJoinRequestExpiryLocked(rec)
 	for _, k := range srcKeys {
@@ -1023,7 +1093,7 @@ func (s *HTTPServer) handleMeshJoinRequestCreate(w http.ResponseWriter, r *http.
 	view := toLANJoinRequestView(rec)
 	s.meshOnboard.mu.Unlock()
 	s.hub.BroadcastEvent("mesh_join_request", "", view)
-	writeJSON(w, http.StatusAccepted, map[string]any{"id": view.ID, "status": view.Status, "sasCode": view.SASCode, "expiresAt": view.ExpiresAt, "inviterPeerId": selfPeerID, "inviterName": s.localDeviceDisplayName(), "meshId": s.meshFingerprint()})
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": view.ID, "status": view.Status, "sasCode": view.SASCode, "expiresAt": view.ExpiresAt, "inviterPeerId": selfPeerID, "inviterName": s.localDeviceDisplayName(), "meshId": s.meshFingerprint(), "compat": &joinCompat})
 }
 func (s *HTTPServer) handleMeshJoinRequestPoll(w http.ResponseWriter, r *http.Request) {
 	id, nonce := strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.Header.Get("X-Pebble-Join-Nonce"))
@@ -1248,6 +1318,10 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 	}
 
 	bs := s.buildMeshBootstrapPayload(recRole, rawTok)
+	if rec.Compat != nil {
+		cp := *rec.Compat
+		bs.Compat = &cp
+	}
 
 	s.meshOnboard.mu.Lock()
 	s.pruneMeshOnboardingLocked(time.Now().UTC())
@@ -1325,6 +1399,11 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		DeviceName       string   `json:"deviceName"`
 		OS               string   `json:"os"`
 		Arch             string   `json:"arch"`
+		App              string   `json:"app"`
+		Version          string   `json:"version"`
+		ClientVersion    string   `json:"clientVersion"`
+		ProtocolVersion  int      `json:"protocolVersion"`
+		Capabilities     []string `json:"capabilities"`
 		Role             string   `json:"role"`
 		PriorityTier     string   `json:"priorityTier"`
 		Nonce            string   `json:"nonce"`
@@ -1386,6 +1465,7 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	if len(devName) > 64 {
 		devName = devName[:64]
 	}
+	joinCompat := s.evaluateJoinCompat(r, body.App, cmp.Or(body.Version, body.ClientVersion), body.ProtocolVersion, body.Capabilities)
 
 	if !bearerAuthorized {
 		now := time.Now().UTC()
@@ -1445,7 +1525,8 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 				s.registerJoinedMeshPeer(peerIDStr, devName, role, tier, body.ListenAddrs)
 			}
 			bs := s.buildMeshBootstrapPayload(role, rawTok)
-			resp := map[string]any{"ok": true, "status": "approved", "bootstrap": bs}
+			bs.Compat = &joinCompat
+			resp := map[string]any{"ok": true, "status": "approved", "bootstrap": bs, "serverVersion": protocol.AppVersion, "serverApp": compat.AppPebble, "protocolVersion": protocol.CurrentProtocol, "compat": joinCompat}
 			if includeBootstrap {
 				bootReq := r.Clone(withAuthPrincipal(r.Context(), authPrincipal{Kind: principalDevice, TokenID: mintedDT.ID, Scopes: mintedDT.Scopes}))
 				bootReq.Method = http.MethodGet
@@ -1496,6 +1577,10 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			Name:             devName,
 			OS:               strings.TrimSpace(body.OS),
 			Arch:             strings.TrimSpace(body.Arch),
+			App:              joinCompat.RemoteApp,
+			Version:          joinCompat.RemoteVersion,
+			ProtocolVersion:  joinCompat.RemoteProtocol,
+			Compat:           &joinCompat,
 			Role:             role,
 			PriorityTier:     tier,
 			ListenAddrs:      append([]string(nil), body.ListenAddrs...),
@@ -1519,15 +1604,19 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 
 		s.hub.BroadcastEvent("mesh_join_request", "", view)
 		writeJSON(w, http.StatusAccepted, map[string]any{
-			"status":        "pending",
-			"id":            view.ID,
-			"requestId":     view.ID,
-			"sasCode":       view.SASCode,
-			"pollNonce":     pollNonce,
-			"expiresAt":     view.ExpiresAt,
-			"inviterPeerId": selfPeerID,
-			"inviterName":   s.localDeviceDisplayName(),
-			"meshId":        s.meshFingerprint(),
+			"status":          "pending",
+			"id":              view.ID,
+			"requestId":       view.ID,
+			"sasCode":         view.SASCode,
+			"pollNonce":       pollNonce,
+			"expiresAt":       view.ExpiresAt,
+			"inviterPeerId":   selfPeerID,
+			"inviterName":     s.localDeviceDisplayName(),
+			"meshId":          s.meshFingerprint(),
+			"serverVersion":   protocol.AppVersion,
+			"serverApp":       compat.AppPebble,
+			"protocolVersion": protocol.CurrentProtocol,
+			"compat":          joinCompat,
 		})
 		h := s.hub
 		s.bgWG.Add(1)
@@ -1547,7 +1636,8 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		s.registerJoinedMeshPeer(peerIDStr, devName, role, tier, body.ListenAddrs)
 	}
 	bs := s.buildMeshBootstrapPayload(role, rawTok)
-	resp := map[string]any{"ok": true, "bootstrap": bs}
+	bs.Compat = &joinCompat
+	resp := map[string]any{"ok": true, "bootstrap": bs, "serverVersion": protocol.AppVersion, "serverApp": compat.AppPebble, "protocolVersion": protocol.CurrentProtocol, "compat": joinCompat}
 	if includeBootstrap {
 		bootReq := r.Clone(withAuthPrincipal(r.Context(), authPrincipal{Kind: principalAdmin}))
 		bootReq.Method = http.MethodGet
@@ -1561,6 +1651,7 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
+
 type meshLeaveResponse struct {
 	OK                   bool           `json:"ok"`
 	RoleState            string         `json:"roleState"`

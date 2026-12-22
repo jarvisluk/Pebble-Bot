@@ -3,7 +3,6 @@ package desktophost
 import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
@@ -15,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/compat"
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 type Prefs struct {
@@ -28,20 +30,22 @@ type Prefs struct {
 	AutoUpdate        *bool  `json:"autoUpdate,omitempty"`
 }
 type Snapshot struct {
-	Mode             string                 `json:"mode"`
-	DataDir          string                 `json:"dataDir"`
-	ActiveURL        string                 `json:"activeUrl"`
-	ActiveToken      string                 `json:"activeToken"`
-	Status           string                 `json:"status"`
-	StatusState      string                 `json:"statusState"`
-	StatusError      string                 `json:"statusError"`
-	HostID           string                 `json:"hostId,omitempty"`
-	DeviceName       string                 `json:"deviceName,omitempty"`
-	PriorityTier     string                 `json:"priorityTier,omitempty"`
-	LegacyRemoteLink string                 `json:"legacyRemoteLink,omitempty"`
-	PendingLANJoin   *tunnel.LANJoinPending `json:"pendingLanJoin,omitempty"`
-	LocalSiblingMesh *LocalSiblingMesh      `json:"localSiblingMesh,omitempty"`
-	DaemonProtocol   int                    `json:"daemonProtocol,omitempty"`
+	Mode               string                 `json:"mode"`
+	DataDir            string                 `json:"dataDir"`
+	ActiveURL          string                 `json:"activeUrl"`
+	ActiveToken        string                 `json:"activeToken"`
+	Status             string                 `json:"status"`
+	StatusState        string                 `json:"statusState"`
+	StatusError        string                 `json:"statusError"`
+	HostID             string                 `json:"hostId,omitempty"`
+	DeviceName         string                 `json:"deviceName,omitempty"`
+	PriorityTier       string                 `json:"priorityTier,omitempty"`
+	LegacyRemoteLink   string                 `json:"legacyRemoteLink,omitempty"`
+	PendingLANJoin     *tunnel.LANJoinPending `json:"pendingLanJoin,omitempty"`
+	LocalSiblingMesh   *LocalSiblingMesh      `json:"localSiblingMesh,omitempty"`
+	DaemonProtocol     int                    `json:"daemonProtocol,omitempty"`
+	JoinCompat         *compat.Report         `json:"joinCompat,omitempty"`
+	InitialSyncWarning string                 `json:"initialSyncWarning,omitempty"`
 }
 type Hooks struct {
 	ServeLocal      func(ctx context.Context, dir string) error
@@ -68,6 +72,8 @@ type Host struct {
 	cachedHostIDValid                                        bool
 	prefs                                                    Prefs
 	activeURL, activeToken, status, statusState, statusError string
+	joinCompat                                               *compat.Report
+	initialSyncWarning                                       string
 	stop                                                     func()
 	localEmbed                                               *memory.LocalLlamaManager
 	browseLANFn                                              func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
@@ -149,6 +155,12 @@ func (h *Host) localHostID() string {
 func (h *Host) Snapshot() Snapshot {
 	h.mu.Lock()
 	p, activeURL, activeToken, status, statusState, statusError := h.prefs, h.activeURL, h.activeToken, h.status, h.statusState, h.statusError
+	var joinCompatCopy *compat.Report
+	if h.joinCompat != nil {
+		cp := *h.joinCompat
+		joinCompatCopy = &cp
+	}
+	initialSyncWarn := h.initialSyncWarning
 	h.mu.Unlock()
 	h.lanJoinMu.Lock()
 	var pendingCopy *tunnel.LANJoinPending
@@ -164,7 +176,7 @@ func (h *Host) Snapshot() Snapshot {
 	if strings.TrimSpace(p.Mode) == "" {
 		localSibling = DetectLocalSiblingMesh("", h.dir)
 	}
-	return Snapshot{Mode: p.Mode, DataDir: h.dir, ActiveURL: activeURL, ActiveToken: activeToken, Status: status, StatusState: statusState, StatusError: statusError, HostID: h.localHostID(), DeviceName: devName, PriorityTier: protocol.EffectivePriorityTier(p.PriorityTier), LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink), PendingLANJoin: pendingCopy, LocalSiblingMesh: localSibling, DaemonProtocol: protocol.CurrentProtocol}
+	return Snapshot{Mode: p.Mode, DataDir: h.dir, ActiveURL: activeURL, ActiveToken: activeToken, Status: status, StatusState: statusState, StatusError: statusError, HostID: h.localHostID(), DeviceName: devName, PriorityTier: protocol.EffectivePriorityTier(p.PriorityTier), LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink), PendingLANJoin: pendingCopy, LocalSiblingMesh: localSibling, DaemonProtocol: protocol.CurrentProtocol, JoinCompat: joinCompatCopy, InitialSyncWarning: initialSyncWarn}
 }
 func (h *Host) notify() { zzIf(h.hooks.OnChange != nil, func() { h.hooks.OnChange(h.Snapshot()) }) }
 func (h *Host) Load() {

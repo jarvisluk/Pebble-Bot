@@ -336,7 +336,7 @@ class ApiClient(val base: String, val token: String) {
         private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
         private val EMPTY_JSON_BODY = "{}".toRequestBody(JSON_MEDIA_TYPE)
         fun attachClientHeaders(builder: Request.Builder): Request.Builder = builder
-                .header("X-Pebble-Protocol", CLIENT_PROTOCOL.toString()).header("X-Pebble-Client", "android").header("X-Pebble-Version", BuildConfig.VERSION_NAME)
+                .header("X-Pebble-Protocol", CLIENT_PROTOCOL.toString()).header("X-Pebble-Client", "android").header("X-Pebble-App", "pebble").header("X-Pebble-Version", BuildConfig.VERSION_NAME)
         internal fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean = a.scheme == b.scheme && a.host == b.host && a.port == b.port
     }
     private val trimmedBase: String = base.trim().trimEnd('/')

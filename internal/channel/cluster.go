@@ -5,8 +5,6 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
-	"github.com/jarvisluk/pebble-kit/mesh"
-	"github.com/jarvisluk/pebble-kit/pairing"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -22,6 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/compat"
+	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/pairing"
 	"io"
 	"log"
 	"net"
@@ -834,6 +835,7 @@ func canPeerServeNative(obs cluster.PeerObservation, wantOS, wantArch, wantKind 
 	_, ok := update.CanServeSelfBundleFor(peerTarget, obs.OS, obs.Arch, wantOS, wantArch, wantKind)
 	return ok
 }
+
 const (
 	clusterStatusSlowTimeout       = 1500 * time.Millisecond
 	clusterStatusWorkspaceTimeout  = 800 * time.Millisecond
@@ -1994,6 +1996,7 @@ func (s *HTTPServer) persistManifestLocked(m cluster.ClusterManifest) {
 		}
 	}
 }
+
 type httpManifestTrustSnapshot struct {
 	trusted map[mesh.PeerID]struct{}
 	revoked map[mesh.PeerID]struct{}
@@ -2332,7 +2335,7 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 	peerCfg := config.SyncPeerConfig{ID: strings.TrimSpace(body.PeerID), Label: strings.TrimSpace(body.PeerLabel), URL: cleanPeerURL, Token: peerTok, Priority: body.Priority}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	remoteBundle, remoteManifest, _, _, cli, base, tok, cleanup, err := s.fetchPeerJoinArtifacts(ctx, peerCfg, true)
+	remoteBundle, remoteManifest, remoteMeta, compatRes, cli, base, tok, cleanup, err := s.fetchPeerJoinArtifacts(ctx, peerCfg, false)
 	if err != nil {
 		var ue *protocol.UpgradeError
 		if errors.As(err, &ue) && ue != nil {
@@ -2343,6 +2346,36 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cleanup()
+	localVer := s.updateManager().CurrentVersion()
+	var remoteVer, remoteMinPeer string
+	var remoteProto int
+	var remoteCaps []string
+	if remoteMeta != nil {
+		remoteVer = strings.TrimSpace(remoteMeta.Version)
+		remoteMinPeer = strings.TrimSpace(remoteMeta.MinPeerVersion)
+		remoteProto = remoteMeta.ProtocolVersion
+		remoteCaps = remoteMeta.Capabilities
+	}
+	joinCompatReport := compat.Evaluate(
+		compat.EndpointDescriptor{
+			App:             compat.AppPebble,
+			Version:         localVer,
+			MinVersion:      protocol.MinPeerVersion,
+			ProtocolVersion: protocol.CurrentProtocol,
+			MinProtocol:     protocol.MinClientProtocol,
+		},
+		compat.EndpointDescriptor{
+			App:             compat.AppPebble,
+			Version:         remoteVer,
+			MinVersion:      remoteMinPeer,
+			ProtocolVersion: remoteProto,
+			Capabilities:    remoteCaps,
+		},
+		nil,
+	)
+	degradedJoin := compatRes.Status == protocol.CompatIncompatible ||
+		joinCompatReport.Status == compat.StatusDegraded ||
+		joinCompatReport.Severity == compat.SeverityWarning
 	localCfg := s.hub.ConfigSnapshotForJoin()
 	plan := syncer.BuildJoinMergePlan(localCfg, remoteBundle, s.selfHostID())
 	type renameOp struct {
@@ -2506,15 +2539,33 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc := s.syncService()
-	pullSum, pullErr := svc.PullFromPeerWithOptions(ctx, cli, base, tok, syncer.PullOptions{SkipPortable: true})
-	if pullErr != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("join pull sync failed: %v", pullErr)})
-		return
-	}
-	pushSum, pushErr := svc.PushToPeer(ctx, cli, base, tok)
-	if pushErr != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("join push sync failed: %v", pushErr)})
-		return
+	var pullSum, pushSum syncer.SyncSummary
+	var syncWarnings []string
+	if degradedJoin {
+		// Cross-version degraded pairing: keep the peer paired even if older sync endpoints are unavailable,
+		// and surface any pull/push failures as concrete syncWarnings instead of swallowing them.
+		if ps, pErr := svc.PullFromPeerWithOptions(ctx, cli, base, tok, syncer.PullOptions{SkipPortable: true}); pErr == nil {
+			pullSum = ps
+		} else {
+			syncWarnings = append(syncWarnings, fmt.Sprintf("pull sync degraded: %v", pErr))
+		}
+		if ps, pErr := svc.PushToPeer(ctx, cli, base, tok); pErr == nil {
+			pushSum = ps
+		} else {
+			syncWarnings = append(syncWarnings, fmt.Sprintf("push sync degraded: %v", pErr))
+		}
+	} else {
+		var pullErr, pushErr error
+		pullSum, pullErr = svc.PullFromPeerWithOptions(ctx, cli, base, tok, syncer.PullOptions{SkipPortable: true})
+		if pullErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("join pull sync failed: %v", pullErr)})
+			return
+		}
+		pushSum, pushErr = svc.PushToPeer(ctx, cli, base, tok)
+		if pushErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("join push sync failed: %v", pushErr)})
+			return
+		}
 	}
 	_, _ = s.syncPeerProjectMirrors(ctx, peerCfg)
 	var adoptClusterID string
@@ -2552,7 +2603,27 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 	peerResp := peerCfg
 	peerResp.Token = ""
 	peerResp.URL = sanitizePeerPublicURL(peerCfg.URL)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "peer": peerResp, "plan": plan, "applied": applyRes, "pull": pullSum, "push": pushSum, "manifest": manifest})
+	if joinCompatReport.Status != "" && joinCompatReport.Status != compat.StatusCompatible {
+		w.Header().Set(compat.HeaderCompatStatus, string(joinCompatReport.Status))
+	}
+	respPayload := map[string]any{
+		"ok":              true,
+		"degraded":        degradedJoin,
+		"compatStatus":    compatRes.Status,
+		"compatReason":    compatRes.Reason,
+		"requiredVersion": compatRes.RequiredVersion,
+		"compat":          joinCompatReport,
+		"peer":            peerResp,
+		"plan":            plan,
+		"applied":         applyRes,
+		"pull":            pullSum,
+		"push":            pushSum,
+		"manifest":        manifest,
+	}
+	if len(syncWarnings) > 0 {
+		respPayload["syncWarnings"] = syncWarnings
+	}
+	writeJSON(w, http.StatusOK, respPayload)
 }
 func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) (summaries []syncer.SyncSummary, syncedPeers int, totalMsgs int, totalFiles int, totalConflicts int) {
 	if s.hub == nil || s.hub.Config() == nil {
