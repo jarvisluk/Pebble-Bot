@@ -106,7 +106,40 @@ func normalizeReleaseInfo(rel *ReleaseInfo, repo, webBase string) (*ReleaseInfo,
 		return nil, false
 	}
 	name := cmp.Or(strings.TrimSpace(rel.Name), tag)
-	return &ReleaseInfo{Version: v.Normalized, Tag: tag, Name: name, URL: urlStr, Notes: clampNotes(rel.Notes), PublishedAt: strings.TrimSpace(rel.PublishedAt), Prerelease: rel.Prerelease || len(v.Prerelease) > 0}, true
+	var compat *CompatInfo
+	if rel.Compat != nil {
+		cp := *rel.Compat
+		cp.MinClientVersion = strings.TrimSpace(cp.MinClientVersion)
+		cp.MinHubVersion = strings.TrimSpace(cp.MinHubVersion)
+		if cp.MinClientVersion != "" || cp.MinHubVersion != "" || cp.HardGate {
+			compat = &cp
+		}
+	}
+	minClient := strings.TrimSpace(rel.MinClientVersion)
+	if minClient == "" && compat != nil {
+		minClient = compat.MinClientVersion
+	}
+	rollout := rel.RolloutPercent
+	if rollout < 0 {
+		rollout = 0
+	} else if rollout > 100 {
+		rollout = 100
+	}
+	return &ReleaseInfo{
+		Version:          v.Normalized,
+		Tag:              tag,
+		Name:             name,
+		URL:              urlStr,
+		Notes:            clampNotes(rel.Notes),
+		PublishedAt:      strings.TrimSpace(rel.PublishedAt),
+		Prerelease:       rel.Prerelease || len(v.Prerelease) > 0,
+		Build:            rel.Build,
+		MinClientVersion: minClient,
+		Compat:           compat,
+		RolloutPercent:   rollout,
+		Yanked:           rel.Yanked,
+		FallbackURLs:     sanitizeFallbackURLs(rel.FallbackURLs),
+	}, true
 }
 func clampNotes(raw string) string {
 	notes := strings.TrimSpace(raw)
@@ -151,6 +184,9 @@ func (c *Checker) checkManifest(ctx context.Context, client *http.Client, repo, 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("update manifest returned HTTP %d", resp.StatusCode)}
 	}
+	if err := c.verifyManifestSignatureIfConfigured(ctx, client, manifestURL, body); err != nil {
+		return nil, "", err
+	}
 	var doc Manifest
 	if err := json.Unmarshal(body, &doc); err != nil || doc.SchemaVersion < 1 || doc.Channels == nil {
 		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: "invalid update manifest JSON", Err: err}
@@ -167,13 +203,16 @@ func (c *Checker) checkManifest(ctx context.Context, client *http.Client, repo, 
 		if info.Prerelease {
 			return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("prerelease %q is not allowed on stable channel", info.Tag)}
 		}
+		if info.Yanked {
+			return nil, etag, nil
+		}
 		return info, etag, nil
 	}
 	var best *ReleaseInfo
 	var bestVer Version
 	for _, key := range []string{ChannelPrerelease, ChannelStable} {
 		info, ok := normalizeReleaseInfo(doc.Channels[key], repo, webBase)
-		if !ok {
+		if !ok || info.Yanked {
 			continue
 		}
 		if v, _ := ParseVersion(info.Version); best == nil || Compare(v, bestVer) > 0 {

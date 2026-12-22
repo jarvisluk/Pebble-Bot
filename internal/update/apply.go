@@ -182,6 +182,16 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 	} else {
 		cacheChannelMatches := (m.latestCh == wantCh) || (m.latestCh == "" && wantCh == m.cfg.Channel)
 		if cacheAllowedForChannel := m.latest != nil && cacheChannelMatches && !(wantCh == ChannelStable && m.latest.Prerelease); cacheAllowedForChannel && (opts.Force || IsNewer(m.latest.Version, m.currentVersion)) {
+			if !opts.Force && m.latest.Yanked {
+				snap := m.snapshotLocked()
+				m.mu.Unlock()
+				return snap, &CheckError{Code: ErrCodeYanked, Message: fmt.Sprintf("release %s has been yanked and cannot be installed", m.latest.Tag)}
+			}
+			if !opts.Force && IsDowngrade(m.latest.Build, m.currentBuild) {
+				snap := m.snapshotLocked()
+				m.mu.Unlock()
+				return snap, &CheckError{Code: ErrCodeDowngradeBlocked, Message: fmt.Sprintf("target build %d is older than current build %d", m.latest.Build, m.currentBuild)}
+			}
 			targetVer, targetTag = m.latest.Version, m.latest.Tag
 			zzIf(targetTag == "", func() { targetTag = "v" + targetVer })
 		} else {
@@ -343,7 +353,13 @@ func (m *Manager) runApplyBody(ctx context.Context, id uint64, target InstallTar
 	}
 	defer cleanupClient()
 	repo := m.checker.effectiveRepo()
-	sumsRaw, err := m.checker.fetchReleaseAssetBytes(ctx, client, repo, targetTag, "SHA256SUMS.txt", maxSumsBytes)
+	m.mu.Lock()
+	var fallbackURLs []string
+	if m.latest != nil && (m.latest.Version == targetVer || m.latest.Tag == targetTag) && len(m.latest.FallbackURLs) > 0 {
+		fallbackURLs = append([]string(nil), m.latest.FallbackURLs...)
+	}
+	m.mu.Unlock()
+	sumsRaw, err := m.checker.fetchReleaseAssetBytes(ctx, client, repo, targetTag, "SHA256SUMS.txt", maxSumsBytes, fallbackURLs...)
 	if err != nil {
 		if ctx.Err() != nil {
 			m.cancelApplyCleanup(id, false)
@@ -376,7 +392,7 @@ func (m *Manager) runApplyBody(ctx context.Context, id uint64, target InstallTar
 		zzIf(changed, func() { m.emit(snap) })
 	}
 	if target.Kind == InstallKindBinary && strings.HasSuffix(strings.ToLower(assetName), ".tar.gz") {
-		stagedPath, actualSHA, err := m.checker.downloadAndExtractBinaryTarGz(ctx, client, repo, targetTag, assetName, filepath.Dir(target.Path), maxDownloadBytes, onPct)
+		stagedPath, actualSHA, err := m.checker.downloadAndExtractBinaryTarGz(ctx, client, repo, targetTag, assetName, filepath.Dir(target.Path), maxDownloadBytes, onPct, fallbackURLs...)
 		if err != nil {
 			if ctx.Err() != nil {
 				m.cancelApplyCleanup(id, false)
@@ -421,7 +437,7 @@ func (m *Manager) runApplyBody(ctx context.Context, id uint64, target InstallTar
 	tmpArchive := tmpFile.Name()
 	_ = tmpFile.Close()
 	defer os.Remove(tmpArchive)
-	actualSHA, err := m.checker.downloadReleaseAssetToFile(ctx, client, repo, targetTag, assetName, tmpArchive, maxDownloadBytes, onPct)
+	actualSHA, err := m.checker.downloadReleaseAssetToFile(ctx, client, repo, targetTag, assetName, tmpArchive, maxDownloadBytes, onPct, fallbackURLs...)
 	if err != nil {
 		if ctx.Err() != nil {
 			m.cancelApplyCleanup(id, false)
@@ -655,6 +671,16 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 			cleanupStaged()
 			m.failApply(id, err, draining)
 			return err
+		}
+		if backupPath != "" && m.statePath != "" {
+			_ = writePendingHealthMarker(filepath.Dir(m.statePath), pendingHealthMarker{
+				TargetPath:      target.Path,
+				BackupPath:      backupPath,
+				PreviousVersion: m.currentVersion,
+				NewVersion:      targetVer,
+				StartedAt:       time.Now().UTC().Format(time.RFC3339),
+				Attempts:        0,
+			})
 		}
 		targetPath := target.Path
 		req = RestartRequest{

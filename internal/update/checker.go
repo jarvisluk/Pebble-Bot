@@ -19,13 +19,19 @@ import (
 const DefaultRepo, DefaultAPIBase, ChannelStable, ChannelPrerelease, ErrCodeRateLimited, ErrCodeNetwork, ErrCodeInvalidResponse, ErrCodeInvalidProxy, maxNotesRunes = "jarvisluk/Pebble-Bot", "https://api.github.com", "stable", "prerelease", "rate_limited", "network_error", "invalid_response", "invalid_proxy", 8000
 
 type ReleaseInfo struct {
-	Version     string `json:"version"`
-	Tag         string `json:"tag"`
-	Name        string `json:"name,omitempty"`
-	URL         string `json:"url"`
-	Notes       string `json:"notes,omitempty"`
-	PublishedAt string `json:"publishedAt,omitempty"`
-	Prerelease  bool   `json:"prerelease,omitempty"`
+	Version          string      `json:"version"`
+	Tag              string      `json:"tag"`
+	Name             string      `json:"name,omitempty"`
+	URL              string      `json:"url"`
+	Notes            string      `json:"notes,omitempty"`
+	PublishedAt      string      `json:"publishedAt,omitempty"`
+	Prerelease       bool        `json:"prerelease,omitempty"`
+	Build            int64       `json:"build,omitempty"`
+	MinClientVersion string      `json:"minClientVersion,omitempty"`
+	Compat           *CompatInfo `json:"compat,omitempty"`
+	RolloutPercent   int         `json:"rolloutPercent,omitempty"`
+	Yanked           bool        `json:"yanked,omitempty"`
+	FallbackURLs     []string    `json:"fallbackUrls,omitempty"`
 }
 type CheckError struct {
 	Code, Message string
@@ -53,6 +59,10 @@ func (e *CheckError) Unwrap() error {
 
 type Checker struct {
 	Repo, ManifestURL, WebBase, APIBase, CurrentVersion, Token string
+	CurrentBuild                                               int64
+	ManifestPublicKeys                                         []string
+	RequireManifestSignature                                   bool
+	FallbackURLs                                               []string
 	HTTPClient                                                 *http.Client
 	DisableGHAuth, AllowPrivateHosts                           bool
 	ghTokenFn                                                  func(context.Context) string

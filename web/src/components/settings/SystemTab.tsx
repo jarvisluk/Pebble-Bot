@@ -21,6 +21,7 @@ interface SystemTabProps {
   onCancelUpdate: () => Promise<void>;
   onSaveUpdateConfig: (patch: {
     autoCheck?: boolean;
+    autoApply?: boolean;
     autoFollowPeers?: boolean;
     interval?: string;
     channel?: string;
@@ -121,6 +122,12 @@ export const SystemTab: React.FC<SystemTabProps> = ({
         return t('updateErrPeerUnavailable');
       case 'checksum_mismatch':
         return t('updateErrChecksum');
+      case 'signature_invalid':
+        return t('updateErrSignature');
+      case 'downgrade_blocked':
+        return t('updateErrDowngrade');
+      case 'release_yanked':
+        return t('updateErrYanked');
       case 'verify_failed':
         return t('updateErrVerify');
       case 'drain_timeout':
@@ -137,7 +144,11 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   })();
 
   const autoCheck = updateStatus?.config?.autoCheck ?? true;
+  const autoApply = updateStatus?.config?.autoApply ?? false;
   const autoFollowPeers = updateStatus?.config?.autoFollowPeers ?? true;
+  const minClientVersion = (latest?.compat?.minClientVersion || latest?.minClientVersion || '').trim();
+  const hardCompatGate = Boolean(latest?.compat?.hardGate);
+  const rolledBackFrom = (updateStatus?.rolledBackFrom || '').trim();
   const interval = updateStatus?.config?.interval || '6h';
   const channel = updateStatus?.config?.channel || 'stable';
   const showDev = resolvedUiMode.showDeveloperSettings;
@@ -203,6 +214,20 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                 </div>
               </div>
 
+              {rolledBackFrom && (
+                <div className="set-row">
+                  <span className="update-err">{t('updateRolledBack', { version: rolledBackFrom })}</span>
+                </div>
+              )}
+
+              {hasUpdate && minClientVersion && (
+                <div className="set-row">
+                  <span className={hardCompatGate ? 'update-err' : 'update-meta'}>
+                    {t(hardCompatGate ? 'updateCompatHard' : 'updateCompatSoft', { version: minClientVersion })}
+                  </span>
+                </div>
+              )}
+
               {hasUpdate && latest && safeReleaseUrl && (
                 <div className="set-row">
                   <a id="sViewRelease" className="set-row-link" href={safeReleaseUrl} target="_blank" rel="noopener noreferrer">
@@ -236,6 +261,23 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                     aria-checked={autoCheck}
                     className={`sw${autoCheck ? ' on' : ''}`}
                     onClick={() => void onSaveUpdateConfig({ autoCheck: !autoCheck })}
+                  />
+                </div>
+              </div>
+
+              <div className="set-row">
+                <div className="set-row-main">
+                  <label htmlFor="sUpdateAutoApply" className="set-row-lbl">{t('updateAutoApply')}</label>
+                  <span className="set-row-sub">{t('updateAutoApplyDesc')}</span>
+                </div>
+                <div className="set-row-ctrl">
+                  <button
+                    type="button"
+                    id="sUpdateAutoApply"
+                    role="switch"
+                    aria-checked={autoApply}
+                    className={`sw${autoApply ? ' on' : ''}`}
+                    onClick={() => void onSaveUpdateConfig({ autoApply: !autoApply })}
                   />
                 </div>
               </div>
