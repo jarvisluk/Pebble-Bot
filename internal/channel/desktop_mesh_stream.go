@@ -234,6 +234,10 @@ func writeMeshVideoFrameRawBuf(w io.Writer, dl meshStreamDeadliner, timeout time
 }
 
 func readMeshVideoFrameRaw(r io.Reader, dl meshStreamDeadliner, timeout time.Duration) (byte, []byte, error) {
+	return readMeshVideoFrameRawInto(r, dl, timeout, nil)
+}
+
+func readMeshVideoFrameRawInto(r io.Reader, dl meshStreamDeadliner, timeout time.Duration, scratch *[]byte) (byte, []byte, error) {
 	if dl != nil && timeout > 0 {
 		_ = dl.SetReadDeadline(time.Now().Add(timeout))
 		defer func() { _ = dl.SetReadDeadline(time.Time{}) }()
@@ -256,7 +260,15 @@ func readMeshVideoFrameRaw(r io.Reader, dl meshStreamDeadliner, timeout time.Dur
 	default:
 		return 0, nil, fmt.Errorf("unknown mesh video stream frame kind 0x%02x", kind)
 	}
-	payload := make([]byte, n)
+	var payload []byte
+	if scratch != nil && cap(*scratch) >= int(n) {
+		payload = (*scratch)[:n]
+	} else {
+		payload = make([]byte, n)
+		if scratch != nil && int(n) <= meshVideoStreamMaxJSON {
+			*scratch = payload
+		}
+	}
 	if n > 0 {
 		if _, err := io.ReadFull(r, payload); err != nil {
 			return 0, nil, err
@@ -497,8 +509,9 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 
 	go func() {
 		defer cancel()
+		var readBuf []byte
 		for {
-			mkind, data, rerr := readMeshVideoFrameRaw(reader, nil, 0)
+			mkind, data, rerr := readMeshVideoFrameRawInto(reader, nil, 0, &readBuf)
 			if rerr != nil {
 				return
 			}
@@ -600,6 +613,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 		return eng.SubscribeVideoStreamV2(sctx, preset, codec, onMeta, onReady, onPacket)
 	}
 
+	var connWireBuf []byte
 	for ctx.Err() == nil {
 		mu.Lock()
 		isPaused := paused
@@ -724,9 +738,14 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				} else {
 					ep = currentWireEpoch()
 				}
-				wireBytes, encErr := encodeVideoPacketV2ToWire(pkt, ep, lastMeta)
+				wireBytes, encErr := encodeVideoPacketV2ToWireInto(connWireBuf, pkt, ep, lastMeta)
 				if encErr != nil {
 					return encErr
+				}
+				if cap(wireBytes) <= 4<<20 {
+					connWireBuf = wireBytes
+				} else {
+					connWireBuf = nil
 				}
 				writeDur, werr := mw.writeBinary(sctx, wireBytes)
 				if werr != nil {

@@ -40,7 +40,11 @@ export { extractAvcCodecFromAnnexB };
 const canvas2dCtxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D | null>();
 function get2dCtx(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
   if (!canvas2dCtxCache.has(canvas)) {
-    canvas2dCtxCache.set(canvas, canvas.getContext('2d'));
+    const ctx =
+      canvas.getContext('2d', { alpha: false, desynchronized: true }) ||
+      canvas.getContext('2d', { alpha: false }) ||
+      canvas.getContext('2d');
+    canvas2dCtxCache.set(canvas, ctx);
   }
   return canvas2dCtxCache.get(canvas) ?? null;
 }

@@ -1555,7 +1555,16 @@ export function createDesktopVideoWorkerHandler(
     switch (msg.type) {
       case 'attach_canvas': {
         canvas = msg.canvas;
-        ctx = canvas.getContext('2d');
+        ctx =
+          (canvas.getContext as (id: '2d', opts?: CanvasRenderingContext2DSettings) => OffscreenCanvasRenderingContext2D | null)(
+            '2d',
+            { alpha: false, desynchronized: true },
+          ) ||
+          (canvas.getContext as (id: '2d', opts?: CanvasRenderingContext2DSettings) => OffscreenCanvasRenderingContext2D | null)(
+            '2d',
+            { alpha: false },
+          ) ||
+          canvas.getContext('2d');
         break;
       }
       case 'start_session': {

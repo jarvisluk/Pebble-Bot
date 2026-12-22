@@ -1619,6 +1619,22 @@ struct StageDesktopCanvas: View {
     func send(_ body: [String: Any]) {
         guard isActive, !inputReadOnly else { return }
         let alreadyCoalesced = (body[DesktopControlClient.coalescedMarkerKey] as? Bool) == true
+        let rawKind = (body["kind"] as? String) ?? ""
+        if rawKind == "move" || rawKind == "wheel" {
+            let fastPayload: [String: Any]
+            if alreadyCoalesced {
+                var stripped = body
+                stripped.removeValue(forKey: DesktopControlClient.coalescedMarkerKey)
+                fastPayload = stripped
+            } else {
+                fastPayload = body
+            }
+            if controlClient.sendInput(fastPayload, alreadyCoalesced: alreadyCoalesced) { return }
+            if streamCtrl.connected && !streamCtrl.isV2Mode {
+                streamCtrl.sendInput(fastPayload)
+            }
+            return
+        }
         var cleanBody = body
         cleanBody.removeValue(forKey: DesktopControlClient.coalescedMarkerKey)
         let payload = DesktopShortcutMapper.translate(cleanBody, clientIsMac: !platformIsTouch, remotePlatform: controlClient.platform, mode: effectiveKeyRemapMode)

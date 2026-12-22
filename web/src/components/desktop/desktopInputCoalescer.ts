@@ -157,11 +157,18 @@ export function createDesktopInputCoalescer(
     }
 
     if (sample.relative && pending && pending.relative) {
-      pending = {
-        ...sample,
-        dx: (pending.dx ?? 0) + (sample.dx ?? 0),
-        dy: (pending.dy ?? 0) + (sample.dy ?? 0),
-      };
+      pending.dx = (pending.dx ?? 0) + (sample.dx ?? 0);
+      pending.dy = (pending.dy ?? 0) + (sample.dy ?? 0);
+      pending.buttons = sample.buttons;
+      pending.isStylus = sample.isStylus;
+    } else if (pending !== null) {
+      pending.nx = sample.nx;
+      pending.ny = sample.ny;
+      pending.dx = sample.dx;
+      pending.dy = sample.dy;
+      pending.relative = sample.relative;
+      pending.buttons = sample.buttons;
+      pending.isStylus = sample.isStylus;
     } else {
       pending = { ...sample };
     }

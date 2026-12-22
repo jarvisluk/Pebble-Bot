@@ -340,6 +340,8 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
     private val stillJpegLock = Any()
     private var latestStillJpeg: PendingStillJpeg? = null
     private var stillJpegScheduled: Boolean = false
+    private val stillJpegGen = AtomicLong(0L)
+    private var stillJpegExecutor: java.util.concurrent.ExecutorService? = null
     @Volatile private var activeAttemptId: Long = 0L
     private var vps: ByteArray? = null
     private var sps: ByteArray? = null
@@ -370,6 +372,7 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
                 codecLabel: String,
                 isIdleHeartbeat: Boolean,
             ) {
+                stillJpegGen.incrementAndGet()
                 if (showingStillJpeg) {
                     showingStillJpeg = false
                     mainHandler.post {
@@ -432,6 +435,7 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
 
     fun beginAttempt(nextAttemptId: Long) {
         activeAttemptId = nextAttemptId
+        stillJpegGen.incrementAndGet()
         synchronized(stillJpegLock) { latestStillJpeg = null }
         decoder.beginSession(nextAttemptId)
         decoder.postOnDecodeThread {
@@ -533,20 +537,34 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
         )
     }
 
+    private fun ensureStillJpegExecutorLocked(): java.util.concurrent.ExecutorService {
+        val existing = stillJpegExecutor
+        if (existing != null && !existing.isShutdown) return existing
+        return java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "pebble-still-jpeg").apply { isDaemon = true }
+        }.also { stillJpegExecutor = it }
+    }
+
     fun enqueueV2StillJpeg(attemptId: Long, header: DesktopV2FrameHeader, raw: ByteArray, payloadOffset: Int, payloadLen: Int) {
-        val shouldSchedule: Boolean
+        val execToRun: java.util.concurrent.ExecutorService?
         synchronized(stillJpegLock) {
             if (latestStillJpeg != null) { hub.recordDroppedFrames(1) }
             latestStillJpeg = PendingStillJpeg(attemptId, header, raw, payloadOffset, payloadLen)
-            shouldSchedule = !stillJpegScheduled
-            if (shouldSchedule) stillJpegScheduled = true
+            if (!stillJpegScheduled) {
+                stillJpegScheduled = true
+                execToRun = ensureStillJpegExecutorLocked()
+            } else {
+                execToRun = null
+            }
         }
-        if (shouldSchedule) {
-            decoder.postOnDecodeThread { drainStillJpegOnDecodeThread() }
+        if (execToRun != null) {
+            runCatching { execToRun.execute { drainStillJpegOnWorkerThread() } }.onFailure {
+                synchronized(stillJpegLock) { stillJpegScheduled = false }
+            }
         }
     }
 
-    private fun drainStillJpegOnDecodeThread() {
+    private fun drainStillJpegOnWorkerThread() {
         while (true) {
             val item = synchronized(stillJpegLock) {
                 val next = latestStillJpeg
@@ -555,14 +573,17 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
                 next
             } ?: return
             if (item.attemptId != activeAttemptId) continue
+            val genBeforeDecode = stillJpegGen.get()
             val t0 = SystemClock.elapsedRealtimeNanos()
             val bmp: Bitmap? = runCatching { BitmapFactory.decodeByteArray(item.raw, item.payloadOffset, item.payloadLen) }.getOrNull()
             val decodeMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
             if (bmp == null) { hub.notifyDecoderError(item.attemptId, "failed to decode StillJPEG frame"); continue }
             hub.recordDecodeSample(decodeMs)
+            if (item.attemptId != activeAttemptId || stillJpegGen.get() != genBeforeDecode) {
+                bmp.recycle()
+                continue
+            }
             val header = item.header
-            val w = if (header.width > 0) header.width else bmp.width
-            val h = if (header.height > 0) header.height else bmp.height
             val meta = header.toStreamMeta() ?: DesktopStreamMeta(
                 imageWidth = bmp.width.toDouble(),
                 imageHeight = bmp.height.toDouble(),
@@ -573,6 +594,10 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
             )
             showingStillJpeg = true
             mainHandler.post {
+                if (item.attemptId != activeAttemptId || stillJpegGen.get() != genBeforeDecode) {
+                    bmp.recycle()
+                    return@post
+                }
                 jpegImageView.setImageBitmap(bmp)
                 if (jpegImageView.visibility != View.VISIBLE) { jpegImageView.visibility = View.VISIBLE }
                 deliverMeta(meta)
@@ -637,6 +662,7 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
     }
 
     fun resetDecoder(clearStillFrame: Boolean = false) {
+        stillJpegGen.incrementAndGet()
         synchronized(stillJpegLock) { latestStillJpeg = null }
         decoder.reset()
         decoder.postOnDecodeThreadIfAlive {
@@ -685,6 +711,13 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
     }
 
     override fun onDetachedFromWindow() {
+        stillJpegGen.incrementAndGet()
+        synchronized(stillJpegLock) {
+            latestStillJpeg = null
+            stillJpegScheduled = false
+            stillJpegExecutor?.shutdownNow()
+            stillJpegExecutor = null
+        }
         hub.detachView(owner, this)
         decoder.shutdown()
         super.onDetachedFromWindow()

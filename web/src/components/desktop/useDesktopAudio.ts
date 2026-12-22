@@ -188,6 +188,12 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
         const src = audioCtx.createBufferSource();
         src.buffer = buf;
         src.connect(audioCtx.destination);
+        src.onended = () => {
+          src.onended = null;
+          try {
+            src.disconnect();
+          } catch {}
+        };
         src.start(startAt);
         nextPlayTimeRef.current = startAt + buf.duration;
       } catch {}
