@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"io/fs"
+	"mime"
 	"os"
 	"regexp"
 	"strings"
@@ -63,5 +64,23 @@ func TestDistFSContainsIndexAndReferencedAssets(t *testing.T) {
 	tbErrNowIf(t, !hasCSS, "index.html does not reference any /assets/*.css bundle")
 	if data, err := fs.ReadFile(dist, "assets/theme-init.js"); err != nil || len(data) == 0 {
 		t.Fatalf("assets/theme-init.js missing or empty in DistFS: err=%v len=%d", err, len(data))
+	}
+}
+
+func TestCanonicalWebAssetMIMETypes(t *testing.T) {
+	cases := []struct {
+		ext  string
+		want string
+	}{
+		{ext: ".svg", want: "image/svg+xml"},
+		{ext: ".css", want: "text/css"},
+		{ext: ".js", want: "text/javascript"},
+		{ext: ".mjs", want: "text/javascript"},
+	}
+	for _, tc := range cases {
+		got := mime.TypeByExtension(tc.ext)
+		if !strings.HasPrefix(got, tc.want) {
+			t.Errorf("mime.TypeByExtension(%q) = %q, want prefix %q", tc.ext, got, tc.want)
+		}
 	}
 }

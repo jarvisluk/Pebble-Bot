@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   formatCustomAcpArgs,
   formatCustomAcpEnv,
@@ -102,4 +105,40 @@ test('upsertCustomHarness appends new entries and updates existing entries in pl
   assert.equal(updated.length, 2);
   assert.equal(updated[0].label, 'Goose Updated');
   assert.deepEqual(updated[0].args, ['acp', '--debug']);
+});
+
+test('HarnessIcon inlines all SVGs via ?raw and isolates SVGs with internal IDs in img data URIs', () => {
+  const libDir = dirname(fileURLToPath(import.meta.url));
+  const harnessIconPath = join(libDir, '..', 'components', 'HarnessIcon.tsx');
+  const assetsDir = join(libDir, '..', 'assets', 'harnesses');
+  const src = readFileSync(harnessIconPath, 'utf8');
+
+  const importRe = /import\s+(\w+)\s+from\s+['"]\.\.\/assets\/harnesses\/([^'"]+)['"];/g;
+  const imports = new Map();
+  let m;
+  while ((m = importRe.exec(src)) !== null) {
+    const [, varName, spec] = m;
+    assert.ok(spec.endsWith('.svg?raw'), `HarnessIcon asset ${spec} must use ?raw to avoid Vite assetsInlineLimit splits`);
+    imports.set(varName, spec.slice(0, -4));
+  }
+  assert.ok(imports.size >= 10, `expected >= 10 harness SVG imports, got ${imports.size}`);
+
+  const entryRe = /(\w+):\s*\{\s*kind:\s*'(img|svg)'\s*,\s*(?:src:\s*svgDataUri\((\w+)\)|raw:\s*(\w+))\s*\}/g;
+  const checked = new Set();
+  while ((m = entryRe.exec(src)) !== null) {
+    const [, id, kind, imgVar, svgVar] = m;
+    const varName = imgVar || svgVar;
+    const fileName = imports.get(varName);
+    assert.ok(fileName, `unknown imported variable ${varName} for harness ${id}`);
+    const svgContent = readFileSync(join(assetsDir, fileName), 'utf8');
+    if (/\bid=["'][^"']+["']/.test(svgContent)) {
+      assert.equal(
+        kind,
+        'img',
+        `harness ${id} (${fileName}) contains SVG id= attributes and must use kind: 'img' data URI to avoid DOM ID collisions`
+      );
+    }
+    checked.add(id);
+  }
+  assert.ok(checked.has('agy'), 'agy harness must be registered in HarnessIcon');
 });

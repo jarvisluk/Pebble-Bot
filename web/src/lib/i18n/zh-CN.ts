@@ -2581,7 +2581,6 @@ export const zhCN: Record<string, string> = {
   ubUiModeTitle: '选择你的 Pebble 界面风格',
   ubViewDocs: '查看安装文档',
   ubViewInstall: '查看安装',
-  uiModeAutoExecWarn: '自动执行中',
   uiModeCatAiSafety: 'AI 与安全确认',
   uiModeCatAiSafetyDesc: '权限模式选择、后台模型、输入栏权限/沙箱芯片与桌面模型',
   uiModeCatChat: '聊天与外观',

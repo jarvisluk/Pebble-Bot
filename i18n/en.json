@@ -2878,7 +2878,6 @@
     "ubUiModeScopeSyncAll": "Also sync to all paired devices",
     "ubUiModeSub": "AI capabilities, memory, and features are 100% identical—only the visible switches change. Switch anytime in 1 second.",
     "ubUiModeTitle": "Choose your Pebble style",
-    "uiModeAutoExecWarn": "Auto-run active",
     "uiModeCatAiSafety": "AI & Safety Checks",
     "uiModeCatAiSafetyDesc": "Permission modes, background model, composer chips, and desktop worker model",
     "uiModeCatChat": "Chat & Layout",

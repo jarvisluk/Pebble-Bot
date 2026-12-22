@@ -2581,7 +2581,6 @@ export const en: Record<string, string> = {
   ubUiModeTitle: 'Choose your Pebble style',
   ubViewDocs: 'View install docs',
   ubViewInstall: 'Install',
-  uiModeAutoExecWarn: 'Auto-run active',
   uiModeCatAiSafety: 'AI & Safety Checks',
   uiModeCatAiSafetyDesc: 'Permission modes, background model, composer chips, and desktop worker model',
   uiModeCatChat: 'Chat & Layout',
