@@ -1128,7 +1128,7 @@ func (s *HTTPServer) handleModels(w http.ResponseWriter, r *http.Request) {
 		if len(val.names) > 0 {
 			resp["modelNames"] = val.names
 		}
-		writeJSON(w, http.StatusOK, resp)
+		writeJSONWithETag(w, r, resp)
 		return
 	}
 	peerForwarded := isPeerForwardedRequest(r)
@@ -1159,5 +1159,5 @@ func (s *HTTPServer) handleModels(w http.ResponseWriter, r *http.Request) {
 	if len(val.names) > 0 {
 		resp["modelNames"] = val.names
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSONWithETag(w, r, resp)
 }

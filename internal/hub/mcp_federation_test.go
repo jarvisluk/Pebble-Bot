@@ -145,3 +145,38 @@ func TestMCPCatalogCacheHelpersAndInvalidation(t *testing.T) {
 		t.Fatalf("expected cache cleared after invalidation, local=%d remote=%d", len(c.local.entries), len(c.remote))
 	}
 }
+
+func TestLocalCatalogServerReuseAndCleanup(t *testing.T) {
+	h := &Hub{}
+	defer h.closeMCPCatalogCache()
+
+	pk1 := mcpPolicyCacheKey(nil, nil)
+	s1 := h.getOrCreateLocalCatalogServer(nil, nil, pk1)
+	if s1 == nil {
+		t.Fatal("expected non-nil local catalog server")
+	}
+	s2 := h.getOrCreateLocalCatalogServer(nil, nil, pk1)
+	if s1 != s2 {
+		t.Fatal("expected local catalog server to be reused for same policyKey")
+	}
+
+	pk2 := mcpPolicyCacheKey(nil, []string{"magpie"})
+	s3 := h.getOrCreateLocalCatalogServer(nil, []string{"magpie"}, pk2)
+	if s3 == nil || s3 == s1 {
+		t.Fatal("expected new local catalog server when policyKey changes")
+	}
+
+	h.InvalidateMCPCatalogCache()
+	c := h.mcpCatalogCache()
+	c.mu.Lock()
+	if c.localSrv != nil || c.localSrvPolicy != "" {
+		c.mu.Unlock()
+		t.Fatal("expected localSrv cleared on InvalidateMCPCatalogCache")
+	}
+	c.mu.Unlock()
+
+	h.closeMCPCatalogCache()
+	if _, ok := hubMCPCatalogCaches.Load(h); ok {
+		t.Fatal("expected hubMCPCatalogCaches entry removed on closeMCPCatalogCache")
+	}
+}

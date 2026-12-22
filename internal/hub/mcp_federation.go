@@ -36,10 +36,12 @@ type mcpCatalogCacheEntry struct {
 }
 
 type mcpCatalogCacheStore struct {
-	mu       sync.Mutex
-	local    mcpCatalogCacheEntry
-	remote   map[string]mcpCatalogCacheEntry
-	inflight map[string]chan struct{}
+	mu             sync.Mutex
+	local          mcpCatalogCacheEntry
+	remote         map[string]mcpCatalogCacheEntry
+	inflight       map[string]chan struct{}
+	localSrv       *mcp.Server
+	localSrvPolicy string
 }
 
 // hubMCPCatalogCaches stores per-Hub catalog caches without bloating the Hub struct
@@ -62,14 +64,64 @@ func (h *Hub) mcpCatalogCache() *mcpCatalogCacheStore {
 }
 
 // InvalidateMCPCatalogCache clears cached local and remote MCP catalog entries
-// for this Hub (e.g. after global allow/deny policy changes).
+// for this Hub (e.g. after global allow/deny policy changes) and closes the
+// reusable local catalog server so policy changes take effect immediately.
 func (h *Hub) InvalidateMCPCatalogCache() {
 	if c := h.mcpCatalogCache(); c != nil {
 		c.mu.Lock()
 		c.local = mcpCatalogCacheEntry{}
 		clear(c.remote)
+		srv := c.localSrv
+		c.localSrv = nil
+		c.localSrvPolicy = ""
 		c.mu.Unlock()
+		if srv != nil {
+			_ = srv.Close()
+		}
 	}
+}
+
+func (h *Hub) closeMCPCatalogCache() {
+	if h == nil {
+		return
+	}
+	v, ok := hubMCPCatalogCaches.LoadAndDelete(h)
+	if !ok {
+		return
+	}
+	c := v.(*mcpCatalogCacheStore)
+	c.mu.Lock()
+	srv := c.localSrv
+	c.localSrv = nil
+	c.localSrvPolicy = ""
+	c.local = mcpCatalogCacheEntry{}
+	clear(c.remote)
+	c.mu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+}
+
+func (h *Hub) getOrCreateLocalCatalogServer(allow, deny []string, policyKey string) *mcp.Server {
+	c := h.mcpCatalogCache()
+	if c == nil {
+		return h.newLocalMCPGatewayServer(allow, deny, "", 0)
+	}
+	c.mu.Lock()
+	if c.localSrv != nil && c.localSrvPolicy == policyKey {
+		srv := c.localSrv
+		c.mu.Unlock()
+		return srv
+	}
+	old := c.localSrv
+	srv := h.newLocalMCPGatewayServer(allow, deny, "", 0)
+	c.localSrv = srv
+	c.localSrvPolicy = policyKey
+	c.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return srv
 }
 
 func mcpPolicyCacheKey(allow, deny []string) string {
@@ -129,9 +181,8 @@ func (h *Hub) cachedLocalMCPCatalog(ctx context.Context, allow, deny []string) [
 						}()
 						bgCtx, cancel := context.WithTimeout(context.Background(), defaultMCPCatalogTimeout)
 						defer cancel()
-						srv := h.newLocalMCPGatewayServer(allow, deny, "", 0)
+						srv := h.getOrCreateLocalCatalogServer(allow, deny, policyKey)
 						entries := srv.ExportLocalCatalog(bgCtx)
-						_ = srv.Close()
 						c.mu.Lock()
 						c.local = mcpCatalogCacheEntry{entries: entries, fetchedAt: time.Now(), policyKey: policyKey}
 						c.mu.Unlock()
@@ -164,9 +215,8 @@ func (h *Hub) cachedLocalMCPCatalog(ctx context.Context, allow, deny []string) [
 		}()
 	}
 
-	srv := h.newLocalMCPGatewayServer(allow, deny, "", 0)
+	srv := h.getOrCreateLocalCatalogServer(allow, deny, policyKey)
 	entries := srv.ExportLocalCatalog(ctx)
-	_ = srv.Close()
 	if c != nil && entries != nil {
 		c.mu.Lock()
 		c.local = mcpCatalogCacheEntry{entries: entries, fetchedAt: time.Now(), policyKey: policyKey}

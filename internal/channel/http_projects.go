@@ -98,6 +98,23 @@ func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) 
 	if list == nil {
 		list = []hub.ProjectView{}
 	}
+	includeMirror := false
+	for _, inc := range r.URL.Query()["include"] {
+		for _, tok := range strings.Split(inc, ",") {
+			switch strings.ToLower(strings.TrimSpace(tok)) {
+			case "mirror", "full":
+				includeMirror = true
+			}
+		}
+	}
+	if !includeMirror {
+		slim := make([]hub.ProjectView, len(list))
+		for i, item := range list {
+			item.Mirror = summarizeMirrorStatus(item.Mirror)
+			slim[i] = item
+		}
+		list = slim
+	}
 	writeJSONWithETag(w, r, map[string]any{"projects": list})
 }
 func isPlainJSONString(s string) bool {
@@ -768,4 +785,25 @@ func (s *HTTPServer) syncPeerProjectMirrorsWithClient(ctx context.Context, peer 
 	}
 	defer proxyCleanup()
 	return s.hub.SyncProjectMirrorsFromPeerWithDigests(ctx, gitBase, tok, peerDigests, hasDigests)
+}
+
+func summarizeMirrorStatus(src *project.MirrorStatus) *project.MirrorStatus {
+	if src == nil {
+		return nil
+	}
+	out := &project.MirrorStatus{
+		ProjectID:        src.ProjectID,
+		Exists:           src.Exists,
+		DefaultBranch:    src.DefaultBranch,
+		RootCommit:       src.RootCommit,
+		UpdatedAt:        src.UpdatedAt,
+		DivergedBranches: src.DivergedBranches,
+		WIPRefCount:      src.WIPRefCount,
+	}
+	if src.Upstream != nil && src.Upstream.UpdatedAt != "" {
+		out.Upstream = &project.UpstreamMirrorState{
+			UpdatedAt: src.Upstream.UpdatedAt,
+		}
+	}
+	return out
 }

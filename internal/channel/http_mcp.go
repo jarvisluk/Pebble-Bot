@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/hub"
 	"bot-hub/internal/mcp"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,7 @@ func (s *HTTPServer) handleMCPCatalog(w http.ResponseWriter, r *http.Request) {
 	if entries == nil {
 		entries = []mcp.RemoteMCPToolEntry{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tools": entries})
+	writeJSONWithETag(w, r, map[string]any{"tools": entries})
 }
 
 func (s *HTTPServer) handleMCPCall(w http.ResponseWriter, r *http.Request) {
@@ -61,10 +62,10 @@ func (s *HTTPServer) handleMCPServersList(w http.ResponseWriter, r *http.Request
 	}
 	servers := s.hub.ListMCPServersSummary(r.Context())
 	if servers == nil {
-		servers = nil
+		servers = []hub.MCPServerSummary{}
 	}
 	allow, deny := s.hub.GlobalMCPPolicy()
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONWithETag(w, r, map[string]any{
 		"servers": servers,
 		"allow":   allow,
 		"deny":    deny,

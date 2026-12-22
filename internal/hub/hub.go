@@ -726,6 +726,7 @@ func (h *Hub) Close() {
 	h.cancelAllCacheProbes()
 	h.stopAllWakeupTimers()
 	h.cleanupTaskWakeCoalescer()
+	h.closeMCPCatalogCache()
 	h.lanesMu.RLock()
 	lanes, botIDs := make([]*botLane, 0, len(h.order)), make([]string, 0, len(h.order))
 	for _, id := range h.order {

@@ -729,6 +729,11 @@ func (s *HTTPServer) Start() error {
 			defer cancel()
 			s.hub.WarmModelsCache(ctx)
 		}()
+		go func() {
+			ctx, cancel := context.WithTimeout(s.serverBaseContext(), 20*time.Second)
+			defer cancel()
+			_ = s.hub.ListFederatedMCPCatalog(ctx)
+		}()
 		go s.runFleetHeartbeatLoop(s.serverBaseContext())
 		s.ensureAutoSyncLoop()
 		s.scheduleManifestPrewarm()
