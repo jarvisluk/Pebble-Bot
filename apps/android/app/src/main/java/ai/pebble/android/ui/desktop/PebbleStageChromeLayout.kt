@@ -300,10 +300,12 @@ fun PebbleStageChromeLayout(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = { onDrawerOpenChange(true) },
-                            onDoubleClick = {
-                                if (isZoomed) onResetZoom() else onDrawerOpenChange(true)
+                            onDoubleClick = if (isZoomed) {
+                                { onResetZoom() }
+                            } else {
+                                null
                             },
-                            onLongClick = { onLongPressPill?.invoke() },
+                            onLongClick = onLongPressPill,
                         )
                         .pointerInput(isEnd, viewportWidthPx) {
                             var dragAccum = 0f
@@ -1156,6 +1158,8 @@ private fun PebbleHealthMascotCanvas(
     reducedMotion: Boolean,
 ) {
     var animSeconds by remember { mutableDoubleStateOf(0.0) }
+    val bodyPath = remember { Path() }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f) }
 
     LaunchedEffect(mood, reducedMotion) {
         if (mood == DesktopHealthMood.IDLE || reducedMotion) {
@@ -1163,10 +1167,18 @@ private fun PebbleHealthMascotCanvas(
             return@LaunchedEffect
         }
         var startNanos = 0L
+        var lastTickNanos = 0L
+        val minFrameIntervalNanos = 41_666_666L // Cap mascot animation to 24fps (matching Apple)
         while (true) {
             withFrameNanos { frameNanos ->
-                if (startNanos == 0L) startNanos = frameNanos
-                animSeconds = ((frameNanos - startNanos) / 1_000_000_000.0) % 600.0
+                if (startNanos == 0L) {
+                    startNanos = frameNanos
+                    lastTickNanos = frameNanos
+                    animSeconds = 0.0
+                } else if (frameNanos - lastTickNanos >= minFrameIntervalNanos) {
+                    lastTickNanos = frameNanos
+                    animSeconds = ((frameNanos - startNanos) / 1_000_000_000.0) % 600.0
+                }
             }
         }
     }
@@ -1178,7 +1190,7 @@ private fun PebbleHealthMascotCanvas(
             val sy = this.size.height / 100f
             val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
 
-            val path = Path()
+            bodyPath.rewind()
             frame.corners.forEachIndexed { idx, c ->
                 val ax = (c.ax * sx).toFloat()
                 val ay = (c.ay * sy).toFloat()
@@ -1186,25 +1198,25 @@ private fun PebbleHealthMascotCanvas(
                 val vy = (c.vy * sy).toFloat()
                 val bx = (c.bx * sx).toFloat()
                 val by = (c.by * sy).toFloat()
-                if (idx == 0) path.moveTo(ax, ay) else path.lineTo(ax, ay)
-                path.quadraticTo(vx, vy, bx, by)
+                if (idx == 0) bodyPath.moveTo(ax, ay) else bodyPath.lineTo(ax, ay)
+                bodyPath.quadraticTo(vx, vy, bx, by)
             }
-            path.close()
+            bodyPath.close()
 
             rotate(degrees = frame.bodyRotDeg.toFloat(), pivot = center) {
                 if (outline) {
-                    drawPath(path = path, color = fillColor.copy(alpha = 0.14f))
+                    drawPath(path = bodyPath, color = fillColor.copy(alpha = 0.14f))
                     drawPath(
-                        path = path,
+                        path = bodyPath,
                         color = fillColor.copy(alpha = 0.86f),
                         style = Stroke(
                             width = max(2.2f, this.size.minDimension * 0.08f),
                             cap = StrokeCap.Round,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f),
+                            pathEffect = dashEffect,
                         ),
                     )
                 } else {
-                    drawPath(path = path, color = fillColor)
+                    drawPath(path = bodyPath, color = fillColor)
                 }
 
                 val eyeColor = if (outline) eyeInk.copy(alpha = 0.84f) else Color.Black.copy(alpha = 0.84f)
@@ -1270,15 +1282,30 @@ fun PebbleDesktopHealthDock(
         )
     }
     var samples by remember { mutableStateOf<List<DesktopHealthSample>>(emptyList()) }
-    var lastTotalDrops by remember { mutableStateOf<Int?>(null) }
     var isPopoverOpen by remember { mutableStateOf(false) }
     var dismissedTier by remember { mutableStateOf<DesktopHealthTier?>(null) }
 
+    // Non-state rolling buffer so 1Hz telemetry polling causes zero Compose recompositions
+    // while the stream is healthy and the diagnostics popover is closed.
+    val sampleBuffer = remember { ArrayDeque<DesktopHealthSample>(30) }
+    val latestMetricsBox = remember { arrayOf(PebbleDesktopHealthMetrics(connectionState = "connecting")) }
+    val lastTotalDropsBox = remember { arrayOf<Int?>(null) }
+
+    LaunchedEffect(isPopoverOpen) {
+        if (isPopoverOpen) {
+            metrics = latestMetricsBox[0]
+            samples = sampleBuffer.toList()
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
+            // Wait for an active UI frame so polling automatically pauses when backgrounded.
+            withFrameNanos { }
+
             val next = metricsProvider()
-            val deltaDrops = lastTotalDrops?.let { max(0, next.totalDroppedFrames - it) } ?: 0
-            lastTotalDrops = next.totalDroppedFrames
+            val deltaDrops = lastTotalDropsBox[0]?.let { max(0, next.totalDroppedFrames - it) } ?: 0
+            lastTotalDropsBox[0] = next.totalDroppedFrames
 
             val evaluated = evaluateDesktopHealth(
                 DesktopHealthInput(
@@ -1290,20 +1317,34 @@ fun PebbleDesktopHealthDock(
                     isIdleFrame = next.isIdleFrame,
                 ),
             )
-            metrics = next
-            healthEval = evaluated
-            if (!evaluated.autoPop) dismissedTier = null
-            samples = appendHealthSample(
-                samples = samples,
-                next = DesktopHealthSample(
+            latestMetricsBox[0] = next
+            if (sampleBuffer.size >= 30) {
+                sampleBuffer.removeFirst()
+            }
+            sampleBuffer.addLast(
+                DesktopHealthSample(
                     tsMs = System.currentTimeMillis(),
                     fps = next.fps,
                     rttMs = next.rttMs,
                     droppedFrames = deltaDrops,
                     bitrateKbps = next.bitrateKbps,
                 ),
-                maxLen = 30,
             )
+
+            val evalChanged = evaluated != healthEval
+            if (evalChanged) {
+                healthEval = evaluated
+            }
+            if (!evaluated.autoPop && dismissedTier != null) {
+                dismissedTier = null
+            }
+            val wantsLiveMetrics = isPopoverOpen || (evaluated.autoPop && dismissedTier != evaluated.tier) || evalChanged
+            if (wantsLiveMetrics) {
+                metrics = next
+                if (isPopoverOpen) {
+                    samples = sampleBuffer.toList()
+                }
+            }
             delay(1000L)
         }
     }
@@ -1385,19 +1426,18 @@ fun PebbleDesktopHealthDock(
                     isPopoverOpen = false
                     onOpenControlCenter()
                 },
-                onDoubleTap = {
-                    if (isZoomed && onResetZoom != null) {
-                        onResetZoom()
-                    } else {
-                        isPopoverOpen = false
-                        onOpenControlCenter()
-                    }
+                onDoubleTap = if (isZoomed && onResetZoom != null) {
+                    { onResetZoom() }
+                } else {
+                    null
                 },
-                onLongPress = {
-                    if (onLongPressPill != null) {
+                onLongPress = if (onLongPressPill != null) {
+                    {
                         isPopoverOpen = false
                         onLongPressPill()
                     }
+                } else {
+                    null
                 },
                 onEdgeSideChange = onEdgeSideChange,
                 onSwipeInward = {
@@ -1420,19 +1460,18 @@ fun PebbleDesktopHealthDock(
                     isPopoverOpen = false
                     onOpenControlCenter()
                 },
-                onDoubleTap = {
-                    if (isZoomed && onResetZoom != null) {
-                        onResetZoom()
-                    } else {
-                        isPopoverOpen = false
-                        onOpenControlCenter()
-                    }
+                onDoubleTap = if (isZoomed && onResetZoom != null) {
+                    { onResetZoom() }
+                } else {
+                    null
                 },
-                onLongPress = {
-                    if (onLongPressPill != null) {
+                onLongPress = if (onLongPressPill != null) {
+                    {
                         isPopoverOpen = false
                         onLongPressPill()
                     }
+                } else {
+                    null
                 },
                 onEdgeSideChange = onEdgeSideChange,
                 onSwipeInward = {
@@ -1492,8 +1531,8 @@ private fun PebbleHealthEdgeAnchor(
     description: String,
     reducedMotion: Boolean,
     onTap: () -> Unit,
-    onDoubleTap: () -> Unit,
-    onLongPress: () -> Unit,
+    onDoubleTap: (() -> Unit)?,
+    onLongPress: (() -> Unit)?,
     onEdgeSideChange: ((PebbleStageEdgeSide) -> Unit)?,
     onSwipeInward: () -> Unit,
 ) {
@@ -1814,6 +1853,8 @@ private fun PebbleHealthDiagnosticsCard(
                     fontFamily = FontFamily.Monospace,
                 )
             }
+            val linePath = remember { Path() }
+            val fillPath = remember { Path() }
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1830,8 +1871,8 @@ private fun PebbleHealthDiagnosticsCard(
                 }
                 val maxFps = max(60.0, samples.maxOf { it.fps })
                 val stepX = size.width / (samples.size - 1).coerceAtLeast(1)
-                val linePath = Path()
-                val fillPath = Path()
+                linePath.rewind()
+                fillPath.rewind()
                 samples.forEachIndexed { idx, s ->
                     val x = idx * stepX
                     val ratio = healthClamp(s.fps / maxFps, 0.0, 1.0)

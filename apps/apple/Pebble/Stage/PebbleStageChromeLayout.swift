@@ -391,17 +391,14 @@ public struct PebbleStageChromeLayout<
         .onHover { hovering in
             isEdgeHovered = hovering
         }
-        .onTapGesture(count: 2) {
-            if isZoomed {
+        .pebbleTapAndOptionalDoubleTap(
+            doubleTapEnabled: isZoomed,
+            onSingleTap: { openDrawer() },
+            onDoubleTap: {
                 pebbleTriggerDesktopHaptic(.selection)
                 onResetZoom()
-            } else {
-                openDrawer()
             }
-        }
-        .onTapGesture(count: 1) {
-            openDrawer()
-        }
+        )
         .onLongPressGesture(minimumDuration: 0.45) {
             if let onLongPressPill {
                 pebbleTriggerDesktopHaptic(.selection)
@@ -1341,13 +1338,14 @@ private struct PebbleHealthMascotView: View {
     let size: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             if mood == .idle || reduceMotion {
                 mascotCanvas(t: 0)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: scenePhase != .active)) { context in
                     mascotCanvas(t: context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 600))
                 }
             }
@@ -1430,6 +1428,32 @@ private struct PebbleHealthMascotView: View {
     }
 }
 
+private final class PebbleHealthSampleBuffer {
+    var latestMetrics: PebbleDesktopHealthMetrics = PebbleDesktopHealthMetrics(connectionState: "connecting")
+    var samples: [DesktopHealthSample] = []
+    var lastTotalDrops: Int? = nil
+}
+
+private extension View {
+    /// Attaches a double-tap recognizer ONLY when `doubleTapEnabled` is true so single-tap
+    /// fires immediately with zero ~250–300ms double-tap disambiguation lag at 1× zoom.
+    @ViewBuilder
+    func pebbleTapAndOptionalDoubleTap(
+        doubleTapEnabled: Bool,
+        onSingleTap: @escaping () -> Void,
+        onDoubleTap: @escaping () -> Void
+    ) -> some View {
+        if doubleTapEnabled {
+            self
+                .onTapGesture(count: 2, perform: onDoubleTap)
+                .onTapGesture(count: 1, perform: onSingleTap)
+        } else {
+            self
+                .onTapGesture(count: 1, perform: onSingleTap)
+        }
+    }
+}
+
 /// Native SwiftUI Connection Health Dock:
 /// Peeking Pebble mascot stacked ABOVE a 3-bar vertical signal sliver on the stage edge,
 /// auto-popping restrained warm-charcoal capsule on lag/reconnecting, and 1-tap 30s diagnostics popover.
@@ -1449,12 +1473,13 @@ public struct PebbleDesktopHealthDock: View {
     public let onLongPressPill: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var metrics: PebbleDesktopHealthMetrics = PebbleDesktopHealthMetrics(connectionState: "connecting")
     @State private var healthEval: DesktopHealthEval = DesktopHealthEval(
         tier: .reconnecting, bars: 0, mood: .read, outline: true, waitDot: false, autoPop: false
     )
     @State private var samples: [DesktopHealthSample] = []
-    @State private var lastTotalDrops: Int? = nil
+    @State private var sampleBuffer = PebbleHealthSampleBuffer()
     @State private var isHovered: Bool = false
     @State private var isPopoverOpen: Bool = false
     @State private var dismissedTier: DesktopHealthTier? = nil
@@ -1576,7 +1601,19 @@ public struct PebbleDesktopHealthDock: View {
         .animation(PebbleMotion.resolved(PebbleMotion.panel, reduceMotion: reduceMotion), value: isPopoverOpen)
         .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: shouldShowAutoCapsule)
         .animation(PebbleMotion.resolved(PebbleMotion.fast, reduceMotion: reduceMotion), value: isHovered)
-        .task {
+        .onChange(of: isPopoverOpen) { _, open in
+            if open {
+                metrics = sampleBuffer.latestMetrics
+                samples = sampleBuffer.samples
+            }
+        }
+        .onChange(of: isHovered) { _, hovering in
+            if hovering {
+                metrics = sampleBuffer.latestMetrics
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             await sampleLoop()
         }
     }
@@ -1616,21 +1653,18 @@ public struct PebbleDesktopHealthDock: View {
         .onHover { hovering in
             isHovered = hovering
         }
-        .onTapGesture(count: 2) {
-            if isZoomed, let onResetZoom {
-                pebbleTriggerDesktopHaptic(.selection)
-                onResetZoom()
-            } else {
+        .pebbleTapAndOptionalDoubleTap(
+            doubleTapEnabled: isZoomed && onResetZoom != nil,
+            onSingleTap: {
                 pebbleTriggerDesktopHaptic(.selection)
                 isPopoverOpen = false
                 onOpenControlCenter()
+            },
+            onDoubleTap: {
+                pebbleTriggerDesktopHaptic(.selection)
+                onResetZoom?()
             }
-        }
-        .onTapGesture(count: 1) {
-            pebbleTriggerDesktopHaptic(.selection)
-            isPopoverOpen = false
-            onOpenControlCenter()
-        }
+        )
         .onLongPressGesture(minimumDuration: 0.45) {
             if let onLongPressPill {
                 pebbleTriggerDesktopHaptic(.selection)
@@ -1947,12 +1981,12 @@ public struct PebbleDesktopHealthDock: View {
         while !Task.isCancelled {
             let next = metricsProvider()
             let deltaDrops: Int
-            if let prev = lastTotalDrops {
+            if let prev = sampleBuffer.lastTotalDrops {
                 deltaDrops = max(0, next.totalDroppedFrames - prev)
             } else {
                 deltaDrops = 0
             }
-            lastTotalDrops = next.totalDroppedFrames
+            sampleBuffer.lastTotalDrops = next.totalDroppedFrames
 
             let evaluated = evaluateDesktopHealth(
                 DesktopHealthInput(
@@ -1965,13 +1999,9 @@ public struct PebbleDesktopHealthDock: View {
                 )
             )
 
-            metrics = next
-            healthEval = evaluated
-            if !evaluated.autoPop {
-                dismissedTier = nil
-            }
-            samples = appendHealthSample(
-                samples,
+            sampleBuffer.latestMetrics = next
+            sampleBuffer.samples = appendHealthSample(
+                sampleBuffer.samples,
                 next: DesktopHealthSample(
                     ts: Date().timeIntervalSince1970,
                     fps: next.fps,
@@ -1981,6 +2011,21 @@ public struct PebbleDesktopHealthDock: View {
                 ),
                 maxLen: 30
             )
+
+            let evalChanged = evaluated != healthEval
+            if evalChanged {
+                healthEval = evaluated
+            }
+            if !evaluated.autoPop && dismissedTier != nil {
+                dismissedTier = nil
+            }
+            let wantsLiveMetrics = isPopoverOpen || isHovered || (evaluated.autoPop && dismissedTier != evaluated.tier) || evalChanged
+            if wantsLiveMetrics {
+                metrics = next
+                if isPopoverOpen {
+                    samples = sampleBuffer.samples
+                }
+            }
 
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
