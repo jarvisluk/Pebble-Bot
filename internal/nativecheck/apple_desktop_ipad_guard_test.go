@@ -1149,3 +1149,43 @@ struct ChatBubbleRowLayout: Layout {
 		t.Fatalf("expected 2 violations for constrained vertical height in chat layouts, got %d: %v", len(got), got)
 	}
 }
+
+func checkApplePlatformControlSizeAccessible(src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	inBlock := false
+	depth := 0
+	for i, line := range lines {
+		if !inBlock && strings.Contains(line, "var platformControlSize: ControlSize") {
+			inBlock = true
+			depth = 0
+		}
+		if !inBlock {
+			continue
+		}
+		depth += strings.Count(line, "{") - strings.Count(line, "}")
+		if strings.Contains(line, "return .small") || strings.Contains(line, "return .mini") {
+			violations = append(violations, fmt.Sprintf("Platform.swift:%d: platformControlSize must not return .small or .mini (shrinks macOS buttons to 20pt, below WCAG 2.2 AA 24pt and platformMinHitTarget 28pt)", i+1))
+		}
+		if depth <= 0 && strings.Contains(line, "}") {
+			break
+		}
+	}
+	return violations
+}
+
+func TestApplePlatformControlSizeAccessible(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := readFileCached(filepath.Join(root, "apps", "apple", "Pebble", "Platform.swift"))
+	if err != nil {
+		t.Fatalf("read Platform.swift: %v", err)
+	}
+	if violations := checkApplePlatformControlSizeAccessible(string(raw)); len(violations) > 0 {
+		t.Fatalf("Apple platformControlSize accessibility violations:\n%s", strings.Join(violations, "\n"))
+	}
+	bad := "var platformControlSize: ControlSize {\n    #if os(macOS)\n    return .small\n    #else\n    return .regular\n    #endif\n}"
+	if got := checkApplePlatformControlSizeAccessible(bad); len(got) != 1 {
+		t.Fatalf("expected 1 violation for .small platformControlSize, got %d: %v", len(got), got)
+	}
+}

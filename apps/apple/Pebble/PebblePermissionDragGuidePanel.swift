@@ -732,7 +732,7 @@ private struct PebblePermissionDragGuideContentView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(minWidth: 24, minHeight: 24)
+                        .frame(minWidth: 28, minHeight: 28)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -763,7 +763,7 @@ private struct PebblePermissionDragGuideContentView: View {
                     Button(state.strings.relaunchButton, action: onApplyRestart)
                         .buttonStyle(.borderedProminent)
                         .tint(.accentColor)
-                        .controlSize(.small)
+                        .controlSize(.regular)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -813,11 +813,11 @@ private struct PebblePermissionDragGuideContentView: View {
             HStack(spacing: 8) {
                 Button(state.strings.resetButton, action: onReset)
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
                 Spacer(minLength: 4)
                 Button(state.strings.revealButton, action: onRevealInFinder)
                     .buttonStyle(.borderless)
-                    .controlSize(.small)
+                    .controlSize(.regular)
                     .foregroundStyle(.secondary)
             }
         }

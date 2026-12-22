@@ -83,7 +83,7 @@ private struct CollabEntryRow: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
                             PebbleMotion.withMotion(PebbleMotion.fast, reduceMotion: reduceMotion) { copied = false }
                         }
-                    } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(copied ? p.sageInk : p.mute).frame(minWidth: 24, minHeight: 24).contentShape(Rectangle()) }
+                    } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(copied ? p.sageInk : p.mute).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                     .help(hub.t(copied ? "copied" : "copy")).accessibilityLabel(hub.t(copied ? "copied" : "copy")).sensoryFeedback(.success, trigger: copySeq)
                 }

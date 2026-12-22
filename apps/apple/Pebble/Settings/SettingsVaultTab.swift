@@ -328,7 +328,7 @@ struct SettingsVaultTab: View {
         if let actor = item.lastUsedBy, !actor.isEmpty { metaParts.append(hub.t("vaultLastUsed", ["actor": actor])) }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) { Image(systemName: categoryIcon(for: item)).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text2).padding(.top, 2).accessibilityHidden(true); VStack(alignment: .leading, spacing: 3) { HStack(alignment: .firstTextBaseline, spacing: 8) { Text(item.title).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); StatusIndicator(text: item.autoApprove ? hub.t("vaultBadgeAuto") : hub.t("vaultBadgeConfirm"), color: item.autoApprove ? p.sageInk : p.mute, showDot: item.autoApprove) }; Text(metaParts.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(2) } }
-            FlowLayout(spacing: 6) {
+            FlowLayout(spacing: 8) {
                 if item.kind == "ssh_key", let pub = item.sshPublicKey, !pub.isEmpty {
                     Button(hub.t("vaultCopyPub")) { copyValue(pub) }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
