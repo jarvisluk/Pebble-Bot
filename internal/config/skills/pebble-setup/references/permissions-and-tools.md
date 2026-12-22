@@ -19,6 +19,7 @@ Schemas are served via `tools/list`:
 - Interactive UI & Control: `open_stage`, `send_card`, `desktop_task`, `request_takeover`
 - Secrets & Vault: `request_secret`, `list_vault_items`
 - Scheduling & Discovery: `wakeup_schedule`, `wakeup_list`, `wakeup_cancel`, `doc_search`, `discover_tools`, `call_tool`
+- Federated Host MCP: `discover_tools` and `call_tool` aggregate local and online cross-node host MCP servers (default-allow with provenance and approval unpacking) alongside deferred Pebble tools.
 
 Full toolset is available via `PEBBLE_MCP_TOOLSET=full`.
 

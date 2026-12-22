@@ -7,7 +7,7 @@
 1. **Read IDs First**: Run `pebble bot get` and `pebble settings models [--harness <h>]` and copy model IDs verbatim.
 2. **Minimum Scope**: For "your model", update only `bot.model`. Touch hub defaults (`defaults.*`) only when requested.
 3. **Preview & Rollback (Admin CLI)**: Run `--dry-run` before changing global defaults or a bot's `harness`. Use `--force` only for explicit custom/unlisted model IDs. Note old/new value and rollback command.
-4. **Propose via Card**: For admin settings, choices, or confirmations, propose via `send_card(kind="settings"|"choice"|"confirm")` after checking `pebble settings models`.
+4. **Propose via Card**: For admin settings (including push category toggles and quota burn-rate/daily cap alerts), choices, or confirmations, propose via `send_card(kind="settings"|"choice"|"confirm")` after checking `pebble settings models`.
 
 ## Model & Harness Timing
 

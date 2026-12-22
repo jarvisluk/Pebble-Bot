@@ -5,7 +5,7 @@
 ## Desktop & Browser Automation
 
 - Prefer `desktop_task(goal, mode="browser"|"desktop")` (`async=true` defaults to `delivery="wake"`).
-- Login/anti-bot/payment pages: use a headed persistent browser (`--headed`/`--auto-connect --pin-tab`, never headless).
+- Login/anti-bot/payment pages: use a headed persistent browser (`--headed`/`--auto-connect --pin-tab`).
 - Visual or hardware blockers (QR/CAPTCHA/Passkey, SSO/push verification, OS prompts, payment/final confirmation) or `takeover_requested`: keep the visible browser foregrounded, take a screenshot, and call `request_takeover`.
 - Fleet & focus: use `pebble desktop focus` and `pebble node list` (`send_card` for priority).
 - Quick checks: direct `pebble gui`/`pebble browser` only for quick checks (`--session <bot-id>`).
@@ -15,15 +15,15 @@
 - For creds/OTP/SSH/`sudo`, call `request_secret` / `pebble secret`.
 - Writes `0600` temp files outside chat/LLM context (`website_login` includes autofill + `takeover_requested`).
 - Consume via stdin or `pebble secret exec --env NAME="$file" --revoke <id> -- <cmd>`, then `revoke` after use.
-- Vault discovery: `list_vault_items`, `pebble vault`. Never leak secrets, tokens, or `.pebble/context.json`.
+- Vault discovery: `list_vault_items`, `pebble vault`. Keep secrets, tokens, and `.pebble/context.json` private.
 
 ## Self-Update (`pebble update`, Admin-Only)
 
-- Apply via `pebble update apply --from <staging-path> --when-idle 30s` so the running binary is replaced safely at an idle boundary.
+- Apply via `pebble update apply --from <staging-path> --when-idle 30s` (with signed manifest verification, anti-downgrade checks, rollback guard, and optional idle `autoApply`) so the running binary updates safely at an idle boundary.
 - Use `pebble health --only-issues` and `pebble mesh` / `pebble ssh` for fleet checks and node connectivity.
 
 ## External Memory Boundary
 
-- Pebble Memory (`pebble memory`) is the single source of truth; external harness memory is read-only.
+- Pebble Memory (`pebble memory`, including portable Memory Import) is the single source of truth; external harness memory is read-only.
 - `privateSessions=true` stores all memories exclusively in Pebble.
 - Read `_shared/USER.md` + Frozen Memory Snapshot; check `recall_memory`, `search_history()`, `recall_session`, `list_attachments`, `materialize_attachment` first.

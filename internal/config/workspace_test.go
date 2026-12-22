@@ -21,6 +21,8 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 		"task_land",
 		"desktop_task(mode=\"desktop\"|\"browser\", async=true)",
 		"discover_tools",
+		"federated local/cross-node host MCP tools",
+		"/new",
 		"save_memory",
 	} {
 		tbFailIf(t, !strings.Contains(plat, want), "PlatformInstructionsText missing %q:\n%s", want, plat)
