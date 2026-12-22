@@ -1,7 +1,7 @@
 {
   "appId": "6847233705",
   "bundleId": "com.jarvislu.pebble",
-  "targetVersionString": "0.3.16",
+  "targetVersionString": "0.3.24",
   "primaryCategory": "DEVELOPER_TOOLS",
   "secondaryCategory": "PRODUCTIVITY",
   "copyright": "2026 Pebble",
