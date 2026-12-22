@@ -32,7 +32,7 @@ struct SettingsMCPServersSection: View {
         Section {
             if servers.isEmpty {
                 Text(hub.t("mcpServersEmpty"))
-                    .font(AppFont.font(.subheadline))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(p.mute)
             } else {
                 ForEach(servers) { srv in
@@ -44,7 +44,7 @@ struct SettingsMCPServersSection: View {
                                     .foregroundStyle(p.text)
                                 if srv.remoteBlocked == true {
                                     Text(hub.t("mcpServersRemoteBlocked"))
-                                        .font(AppFont.font(.caption2, weight: .medium))
+                                        .font(AppFont.font(.caption, weight: .medium))
                                         .foregroundStyle(p.text2)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)

@@ -151,7 +151,7 @@ fun MCPServersSection(store: PebbleStore) {
                                 if (srv.remoteBlocked) {
                                     TagPill(
                                         text = store.t("mcpServersRemoteBlocked"),
-                                        bg = p.surface2,
+                                        bg = p.s2,
                                         fg = p.text2,
                                     )
                                 }

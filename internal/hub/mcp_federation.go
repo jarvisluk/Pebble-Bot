@@ -19,7 +19,7 @@ import (
 const (
 	ActionMCPCatalog          = "mcp.catalog"
 	ActionMCPCall             = "mcp.call"
-	defaultMCPCatalogTimeout  = 5 * time.Second
+	defaultMCPCatalogTimeout  = 15 * time.Second
 	defaultMCPCallTimeout     = 30 * time.Second
 )
 
