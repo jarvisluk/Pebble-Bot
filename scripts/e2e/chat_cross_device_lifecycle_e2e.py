@@ -520,18 +520,47 @@ class SSEListener:
         self._thread = threading.Thread(target=self._run, args=(auto_reconnect,), name=f"sse-{self.name}", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    @staticmethod
+    def _shutdown_response(resp: Any) -> None:
+        if resp is None:
+            return
+        # Unblock any thread currently reading from HTTPResponse.fp.readline()
+        # by shutting down the underlying TCP socket before closing.
+        sock = None
+        try:
+            fp = getattr(resp, "fp", None)
+            raw = getattr(fp, "raw", None) if fp is not None else None
+            sock = getattr(raw, "_sock", None) if raw is not None else None
+        except Exception:
+            sock = None
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+    def request_stop(self) -> None:
         self._stop.set()
         with self._lock:
             resp = self._resp
             self._resp = None
-        if resp is not None:
-            try:
-                resp.close()
-            except Exception:
-                pass
+        self._shutdown_response(resp)
+
+    def join(self, timeout: float = 2.0) -> None:
         if self._thread is not None:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=timeout)
+
+    def stop(self) -> None:
+        self.request_stop()
+        self.join(timeout=2.0)
 
     def _run(self, auto_reconnect: bool) -> None:
         attempt = 0
@@ -546,11 +575,21 @@ class SSEListener:
                 with self._lock:
                     self.reconnects += 1
             attempt += 1
+            resp = None
             try:
                 req = urllib.request.Request(url, headers=headers, method="GET")
                 resp = urllib.request.urlopen(req, timeout=15.0)
                 with self._lock:
-                    self._resp = resp
+                    if self._stop.is_set():
+                        self._resp = None
+                        stop_now = True
+                    else:
+                        self._resp = resp
+                        stop_now = False
+                if stop_now:
+                    self._shutdown_response(resp)
+                    resp = None
+                    break
                 cur_event = ""
                 for raw in resp:
                     if self._stop.is_set():
@@ -1636,7 +1675,9 @@ def run_suite(args: argparse.Namespace) -> int:
                 return ok, details, metrics, []
             finally:
                 for ln in listeners:
-                    ln.stop()
+                    ln.request_stop()
+                for ln in listeners:
+                    ln.join(timeout=2.0)
 
         # XTC-10: Multi-Wave TCP Blackhole/Sever Chaos Storm + Interleaved Cold & Warm Reconnect
         def xtc_10():

@@ -4,12 +4,129 @@ import (
 	"bot-hub/internal/secretstore"
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"net/url"
+	"sort"
 	"strings"
 	"sync"
 )
 
-const minRedactSecretBytes = 4
+const (
+	minRedactSecretBytes        = 4
+	minEncodedRedactSecretBytes = 6
+)
+
+func lowerPercentEscapes(s string) string {
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			c1, c2 := s[i+1], s[i+2]
+			l1, l2 := c1, c2
+			if c1 >= 'A' && c1 <= 'F' {
+				l1 = c1 + ('a' - 'A')
+				changed = true
+			}
+			if c2 >= 'A' && c2 <= 'F' {
+				l2 = c2 + ('a' - 'A')
+				changed = true
+			}
+			b.WriteByte('%')
+			b.WriteByte(l1)
+			b.WriteByte(l2)
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+func appendUniqueVariant(out *[]string, seen map[string]struct{}, v string) {
+	if len(v) < minRedactSecretBytes {
+		return
+	}
+	if _, ok := seen[v]; ok {
+		return
+	}
+	seen[v] = struct{}{}
+	*out = append(*out, v)
+}
+
+func jsonEscapeInner(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil || len(b) < 2 {
+		return s
+	}
+	return string(b[1 : len(b)-1])
+}
+
+func appendEncodedVariants(out *[]string, seen map[string]struct{}, raw string) {
+	if len(raw) < minEncodedRedactSecretBytes {
+		return
+	}
+	rb := []byte(raw)
+	// Base64 (standard, raw standard, URL-safe, raw URL-safe)
+	appendUniqueVariant(out, seen, base64.StdEncoding.EncodeToString(rb))
+	appendUniqueVariant(out, seen, base64.RawStdEncoding.EncodeToString(rb))
+	appendUniqueVariant(out, seen, base64.URLEncoding.EncodeToString(rb))
+	appendUniqueVariant(out, seen, base64.RawURLEncoding.EncodeToString(rb))
+	// URL-encoded (query & path, upper & lower hex escapes)
+	qe := url.QueryEscape(raw)
+	appendUniqueVariant(out, seen, qe)
+	appendUniqueVariant(out, seen, lowerPercentEscapes(qe))
+	pe := url.PathEscape(raw)
+	appendUniqueVariant(out, seen, pe)
+	appendUniqueVariant(out, seen, lowerPercentEscapes(pe))
+	// Hex-encoded (lower & upper)
+	hx := hex.EncodeToString(rb)
+	appendUniqueVariant(out, seen, hx)
+	appendUniqueVariant(out, seen, strings.ToUpper(hx))
+	// JSON-escaped inner form (e.g. quotes, backslashes, <, >, &)
+	appendUniqueVariant(out, seen, jsonEscapeInner(raw))
+}
+
+// expandRedactSecrets returns deduplicated raw secrets plus encoded variants
+// (Base64 std/raw/url/rawurl, URL query/path upper/lower, Hex lower/upper,
+// JSON-escaped) sorted longest-first so padded encodings match before unpadded ones.
+func expandRedactSecrets(secrets []string) []string {
+	if len(secrets) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(secrets)*8)
+	out := make([]string, 0, len(secrets)*8)
+	for _, s := range secrets {
+		if len(s) < minRedactSecretBytes {
+			continue
+		}
+		appendUniqueVariant(&out, seen, s)
+		trimmed := strings.TrimRight(s, "\r\n")
+		if len(trimmed) >= minRedactSecretBytes && trimmed != s {
+			appendUniqueVariant(&out, seen, trimmed)
+		}
+		base := s
+		if len(trimmed) >= minEncodedRedactSecretBytes {
+			base = trimmed
+		}
+		appendEncodedVariants(&out, seen, base)
+		if base != s && len(s) >= minEncodedRedactSecretBytes {
+			appendEncodedVariants(&out, seen, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return len(out[i]) > len(out[j])
+	})
+	return out
+}
 
 // NormalizeRedactSecrets deduplicates non-empty secret values that are long enough
 // to redact safely without mangling trivial flags such as "1" or "ok".
@@ -143,39 +260,35 @@ func containsAnySecretBytes(data []byte, secrets []string) bool {
 	return false
 }
 
-// RedactBytes redacts all occurrences of secrets in data using secretstore.RedactWriter.
+// RedactBytes redacts all occurrences of secrets (and encoded variants) in data
+// using secretstore.RedactWriter.
 func RedactBytes(data []byte, secrets []string) []byte {
 	if len(data) == 0 || len(secrets) == 0 {
 		return data
 	}
-	if !containsAnySecretBytes(data, secrets) {
-		return data
-	}
-	norm := NormalizeRedactSecrets(secrets)
-	if len(norm) == 0 {
+	expanded := expandRedactSecrets(secrets)
+	if len(expanded) == 0 || !containsAnySecretBytes(data, expanded) {
 		return data
 	}
 	var buf bytes.Buffer
-	rw := secretstore.NewRedactWriter(&buf, norm)
+	rw := secretstore.NewRedactWriter(&buf, expanded)
 	_, _ = rw.Write(data)
 	_ = rw.Flush()
 	return buf.Bytes()
 }
 
-// RedactString redacts all occurrences of secrets in s using secretstore.RedactWriter.
+// RedactString redacts all occurrences of secrets (and encoded variants) in s
+// using secretstore.RedactWriter.
 func RedactString(s string, secrets []string) string {
 	if s == "" || len(secrets) == 0 {
 		return s
 	}
-	if !containsAnySecretString(s, secrets) {
-		return s
-	}
-	norm := NormalizeRedactSecrets(secrets)
-	if len(norm) == 0 {
+	expanded := expandRedactSecrets(secrets)
+	if len(expanded) == 0 || !containsAnySecretString(s, expanded) {
 		return s
 	}
 	var buf bytes.Buffer
-	rw := secretstore.NewRedactWriter(&buf, norm)
+	rw := secretstore.NewRedactWriter(&buf, expanded)
 	_, _ = rw.Write([]byte(s))
 	_ = rw.Flush()
 	return buf.String()
@@ -215,13 +328,14 @@ func WrapRunOptionsWithRedaction(opts RunOptions) (RunOptions, func(*TurnResult,
 	if len(secrets) == 0 {
 		return opts, func(res *TurnResult, err error) (*TurnResult, error) { return res, err }
 	}
+	expanded := expandRedactSecrets(secrets)
 	wrapped := opts
 	wrapped.RedactSecrets = secrets
 
 	var textMu sync.Mutex
 	var textRW *secretstore.RedactWriter
 	if origText := opts.OnText; origText != nil {
-		textRW = secretstore.NewRedactWriter(callbackChunkWriter{cb: origText}, secrets)
+		textRW = secretstore.NewRedactWriter(callbackChunkWriter{cb: origText}, expanded)
 		wrapped.OnText = func(chunk string) {
 			if chunk == "" {
 				return
@@ -244,7 +358,7 @@ func WrapRunOptionsWithRedaction(opts RunOptions) (RunOptions, func(*TurnResult,
 	var thoughtMu sync.Mutex
 	var thoughtRW *secretstore.RedactWriter
 	if origThought := opts.OnThought; origThought != nil {
-		thoughtRW = secretstore.NewRedactWriter(callbackChunkWriter{cb: origThought}, secrets)
+		thoughtRW = secretstore.NewRedactWriter(callbackChunkWriter{cb: origThought}, expanded)
 		wrapped.OnThought = func(chunk string) {
 			if chunk == "" {
 				return
@@ -287,10 +401,6 @@ func RunTurnWithRedaction(ctx context.Context, runner Harness, opts RunOptions) 
 
 func redactLineBytes(line []byte, secrets []string) []byte {
 	if len(line) == 0 || len(secrets) == 0 {
-		return line
-	}
-	// Fast path: skip allocation when none of the secrets appear in the line.
-	if !containsAnySecretBytes(line, secrets) {
 		return line
 	}
 	return RedactBytes(line, secrets)
