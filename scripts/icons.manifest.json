@@ -1,7 +1,7 @@
 {
   "generators": {
     "scripts/generate-icons.swift": "052c2bcc74b5ace951903ee17018f2693804ff60de2b2e61d8908ca11af2640e",
-    "scripts/generate-win-syso.py": "ae3de63517929feb4ed5ad302f4eb05e2a5f14b9053072ba5106c6ae766a0858"
+    "scripts/generate-win-syso.py": "4600fbbb3cccce2c70b1a6e0da33c9e845a109361e48749b789987424a01fb88"
   },
   "harness_sources": {
     "web/src/assets/harnesses/agy.svg": "652128cf55a28bb958563ee372d0bd00208d9e6fd446f523f77aafd811eef8ca",
@@ -109,12 +109,20 @@
       "width": 44
     },
     "cmd/bot-hub-desktop/rsrc_windows_amd64.syso": {
-      "bytes": 31598,
-      "sha256": "058f8d4f9cced86ee99214afb163696ef012cbb0bf6b89717c8db2b4fdbe3c75"
+      "bytes": 32288,
+      "sha256": "95dc22ce52d18d91cad08e0cfb26dd3ef2c0549b3384798da50906db374ad69d"
     },
     "cmd/bot-hub-desktop/rsrc_windows_arm64.syso": {
-      "bytes": 31598,
-      "sha256": "97ddc78df625f40b4e3c587ab52cb76958d0869dfbe687b74e305a564598feeb"
+      "bytes": 32288,
+      "sha256": "f448a813e6264ba17cfa226f5e12ff15ef1adf62f43201000aaea56ea5dae19f"
+    },
+    "cmd/pebble/rsrc_windows_amd64.syso": {
+      "bytes": 780,
+      "sha256": "b86db016e4d7dc12f1ae57ed9f73c80fcde4594804dccad97ca9c32d5ec11227"
+    },
+    "cmd/pebble/rsrc_windows_arm64.syso": {
+      "bytes": 780,
+      "sha256": "39db5fd33e12f803a371d760df534ddf97be9e96dbaa29541569160c18d81ebf"
     },
     "site/apple-touch-icon.png": {
       "bytes": 12384,

@@ -646,3 +646,24 @@ func TestEnsureOpenCodeMCPConfigPreservesScopedTokenOnEmptyReload(t *testing.T) 
 	tbFailIf(t, !strings.Contains(string(cleanedRaw), `"/tmp/bot.token"`), "EnsureOpenCodeMCPConfig must preserve PEBBLE_API_TOKEN_FILE:\n%s", cleanedRaw)
 }
 
+func TestMeshConfigEffectiveListenAddr(t *testing.T) {
+	var nilCfg *MeshConfig
+	cases := []struct {
+		name string
+		cfg  *MeshConfig
+		want string
+	}{
+		{name: "nil", cfg: nilCfg, want: ":4433"},
+		{name: "empty", cfg: &MeshConfig{}, want: ":4433"},
+		{name: "whitespace", cfg: &MeshConfig{ListenAddr: "   "}, want: ":4433"},
+		{name: "explicit", cfg: &MeshConfig{ListenAddr: "127.0.0.1:14433"}, want: "127.0.0.1:14433"},
+		{name: "explicit-zero", cfg: &MeshConfig{ListenAddr: ":0"}, want: ":0"},
+	}
+	for _, tc := range cases {
+		if got := tc.cfg.EffectiveListenAddr(); got != tc.want {
+			t.Fatalf("%s: EffectiveListenAddr() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+

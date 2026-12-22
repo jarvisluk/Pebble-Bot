@@ -151,7 +151,30 @@ def build_windows_guest_script(run_id: str, packages: list[str], webview2_cdp_po
 )
 $ErrorActionPreference = "Stop"
 $WorkDir = "C:\\ProgramData\\pebble-win-regress-{run_id}"
+$BinDir = "C:\\ProgramData\\pebble-win-regress\\bin"
+$FwRulePrefix = "Pebble-Win-Regress-Bin"
 $TaskPrefix = "PebbleRegress_{run_id}"
+function Ensure-RegressFirewallRule([string]$RuleName, [string]$ProgramPath) {{
+    $existing = & netsh advfirewall firewall show rule name="$RuleName" 2>$null
+    if ($LASTEXITCODE -eq 0 -and ($existing -match [regex]::Escape($ProgramPath)) -and ($existing -match "Private")) {{
+        return
+    }}
+    if ($LASTEXITCODE -eq 0) {{
+        & netsh advfirewall firewall delete rule name="$RuleName" | Out-Null
+    }}
+    & netsh advfirewall firewall add rule name="$RuleName" dir=in action=allow program="$ProgramPath" profile=private enable=yes | Out-Null
+}}
+function Stop-BinDirProcess([string]$ProcName) {{
+    Get-Process -Name $ProcName -ErrorAction SilentlyContinue | ForEach-Object {{
+        try {{
+            if ($_.Path -and ($_.Path.StartsWith($BinDir, [System.StringComparison]::OrdinalIgnoreCase) -or $_.Path.StartsWith($WorkDir, [System.StringComparison]::OrdinalIgnoreCase))) {{
+                Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+            }}
+        }} catch {{
+            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+        }}
+    }}
+}}
 function Get-ConsoleUser {{
     try {{
         $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
@@ -209,28 +232,29 @@ if ($Mode -eq "cleanup") {{
         Stop-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
     }}
-    Get-Process -Name "bot-hub-desktop","pebble" -ErrorAction SilentlyContinue | ForEach-Object {{
-        try {{
-            if ($_.Path -and $_.Path.StartsWith($WorkDir, [System.StringComparison]::OrdinalIgnoreCase)) {{
-                Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-            }}
-        }} catch {{
-            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-        }}
-    }}
+    Stop-BinDirProcess "bot-hub-desktop"
+    Stop-BinDirProcess "pebble"
     Start-Sleep -Milliseconds 500
     if (Test-Path $WorkDir) {{ Remove-Item -Path $WorkDir -Recurse -Force -ErrorAction SilentlyContinue }}
     Write-Output "CLEANUP_OK"
     exit 0
 }}
-New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+New-Item -ItemType Directory -Force -Path $WorkDir,$BinDir | Out-Null
 & icacls $WorkDir /grant "Users:(OI)(CI)F" /T /Q | Out-Null
+& icacls $BinDir /grant "Users:(OI)(CI)F" /T /Q | Out-Null
 if ($Mode -eq "tests") {{
-    Copy-Item -Path (Join-Path $SrcDir "*.exe") -Destination $WorkDir -Force
+    Copy-Item -Path (Join-Path $SrcDir "*.test.exe") -Destination $WorkDir -Force
+    Stop-BinDirProcess "pebble"
+    Stop-BinDirProcess "bot-hub-desktop"
+    Copy-Item -Path (Join-Path $SrcDir "pebble.exe") -Destination (Join-Path $BinDir "pebble.exe") -Force
+    Copy-Item -Path (Join-Path $SrcDir "bot-hub-desktop.exe") -Destination (Join-Path $BinDir "bot-hub-desktop.exe") -Force
     & icacls $WorkDir /grant "Users:(OI)(CI)F" /T /Q | Out-Null
-    $v1 = (& (Join-Path $WorkDir "pebble.exe") version --json 2>&1 | Out-String).Trim()
+    & icacls $BinDir /grant "Users:(OI)(CI)F" /T /Q | Out-Null
+    Ensure-RegressFirewallRule -RuleName "$FwRulePrefix-pebble" -ProgramPath (Join-Path $BinDir "pebble.exe")
+    Ensure-RegressFirewallRule -RuleName "$FwRulePrefix-desktop" -ProgramPath (Join-Path $BinDir "bot-hub-desktop.exe")
+    $v1 = (& (Join-Path $BinDir "pebble.exe") version --json 2>&1 | Out-String).Trim()
     Write-Output "PEBBLE_VERSION=$v1"
-    $v2 = (& (Join-Path $WorkDir "bot-hub-desktop.exe") version --json 2>&1 | Out-String).Trim()
+    $v2 = (& (Join-Path $BinDir "bot-hub-desktop.exe") version --json 2>&1 | Out-String).Trim()
     Write-Output "WAILS_VERSION=$v2"
     $tests = @(
 {tests_array}
@@ -257,8 +281,9 @@ if ($Mode -eq "tests") {{
     exit 0
 }}
 if ($Mode -eq "server_desktop") {{
-    $pebbleExe = Join-Path $WorkDir "pebble.exe"
+    $pebbleExe = Join-Path $BinDir "pebble.exe"
     if (-not (Test-Path $pebbleExe)) {{ Copy-Item -Path (Join-Path $SrcDir "pebble.exe") -Destination $pebbleExe -Force }}
+    Ensure-RegressFirewallRule -RuleName "$FwRulePrefix-pebble" -ProgramPath $pebbleExe
     $srvDir = Join-Path $WorkDir "srv-data"
     $cfgDir = Join-Path $srvDir "config"
     $wsDir = Join-Path $srvDir "workspaces\\assistant"
@@ -267,6 +292,7 @@ if ($Mode -eq "server_desktop") {{
     $tok = "win_tok_" + [Guid]::NewGuid().ToString("N").Substring(0, 12)
     $cfg = @{{
         http = @{{ host = "127.0.0.1"; port = $port; apiToken = $tok }}
+        mesh = @{{ enabled = $false }}
         bots = @(@{{ id = "assistant"; name = "Assistant"; harness = "opencode"; workspace = $wsDir }})
     }} | ConvertTo-Json -Depth 5
     $cfgPath = Join-Path $cfgDir "bots.json"
@@ -311,9 +337,10 @@ if ($Mode -eq "server_desktop") {{
     exit 0
 }}
 if ($Mode -eq "wails_setup" -or $Mode -eq "wails_local") {{
-    $desktopExe = Join-Path $WorkDir "bot-hub-desktop.exe"
+    $desktopExe = Join-Path $BinDir "bot-hub-desktop.exe"
     if (-not (Test-Path $desktopExe)) {{ Copy-Item -Path (Join-Path $SrcDir "bot-hub-desktop.exe") -Destination $desktopExe -Force }}
-    Get-Process -Name "bot-hub-desktop" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Ensure-RegressFirewallRule -RuleName "$FwRulePrefix-desktop" -ProgramPath $desktopExe
+    Stop-BinDirProcess "bot-hub-desktop"
     Start-Sleep -Milliseconds 400
     $dataDir = Join-Path $WorkDir ("wails-" + $Mode)
     if (Test-Path $dataDir) {{ Remove-Item -Path $dataDir -Recurse -Force -ErrorAction SilentlyContinue }}
@@ -328,6 +355,7 @@ if ($Mode -eq "wails_setup" -or $Mode -eq "wails_local") {{
         New-Item -ItemType Directory -Force -Path $cfgDir,$wsDir | Out-Null
         $cfg = @{{
             http = @{{ host = "127.0.0.1"; port = $port }}
+            mesh = @{{ enabled = $false }}
             bots = @(@{{ id = "assistant"; name = "Assistant"; harness = "opencode"; workspace = $wsDir }})
         }} | ConvertTo-Json -Depth 5
         [System.IO.File]::WriteAllText((Join-Path $cfgDir "bots.json"), $cfg, [System.Text.UTF8Encoding]::new($false))

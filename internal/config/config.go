@@ -1317,7 +1317,7 @@ func (m *MeshConfig) EffectiveListenAddr() string {
 			return addr
 		}
 	}
-	return ":0"
+	return ":4433"
 }
 func (m *MeshConfig) EffectiveRelayAddr() string {
 	if m == nil {

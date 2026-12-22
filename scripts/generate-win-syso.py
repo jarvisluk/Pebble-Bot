@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import re
 import struct
 from pathlib import Path
 
@@ -13,8 +15,11 @@ from PIL import Image
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 RT_ICON = 3
 RT_GROUP_ICON = 14
+RT_VERSION = 16
 GROUP_ICON_ID = 3  # Loaded by both Windows Explorer and Wails v3 NewIconFromResource(hInst, 3)
+VERSION_INFO_ID = 1
 LANG_EN_US = 0x0409
+CP_UNICODE = 0x04B0
 
 IMAGE_FILE_MACHINE_AMD64 = 0x8664
 IMAGE_FILE_MACHINE_ARM64 = 0xAA64
@@ -61,13 +66,110 @@ def align4(n: int) -> int:
     return (n + 3) & ~3
 
 
-def build_rsrc_section(frames: list[tuple[int, bytes]]) -> tuple[bytes, list[int]]:
+def _pad4(data: bytes) -> bytes:
+    rem = len(data) & 3
+    return data if rem == 0 else data + b"\x00" * (4 - rem)
+
+
+def _utf16z(text: str) -> bytes:
+    return (text + "\x00").encode("utf-16le")
+
+
+def _version_block(key: str, value: bytes, w_type: int, value_len: int | None = None, children: list[bytes] | None = None) -> bytes:
+    key_bytes = _utf16z(key)
+    header = struct.pack("<HHH", 0, len(value) if value_len is None else value_len, w_type) + key_bytes
+    body = _pad4(header)
+    if value:
+        body += value
+    if children:
+        for child in children:
+            body = _pad4(body) + child
+    return struct.pack("<H", len(body)) + body[2:]
+
+
+def _parse_version_tuple(root: Path) -> tuple[int, int, int, int, str]:
+    version_path = root / "version.json"
+    version_str = "0.0.0"
+    build = 0
+    if version_path.is_file():
+        data = json.loads(version_path.read_text(encoding="utf-8"))
+        version_str = str(data.get("version") or "0.0.0").strip()
+        try:
+            build = int(data.get("build") or 0)
+        except (TypeError, ValueError):
+            build = 0
+    nums = [int(x) for x in re.findall(r"\d+", version_str)[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    major, minor, patch = (max(0, min(65535, n)) for n in nums)
+    build = max(0, min(65535, build))
+    return major, minor, patch, build, version_str
+
+
+def build_version_info(
+    *,
+    major: int,
+    minor: int,
+    patch: int,
+    build: int,
+    product_name: str,
+    company_name: str,
+    file_description: str,
+    internal_name: str,
+    original_filename: str,
+    product_version: str,
+) -> bytes:
+    """Build a Windows VS_VERSIONINFO (RT_VERSION) resource payload using pure stdlib."""
+    file_version_str = f"{major}.{minor}.{patch}.{build}"
+    fixed = struct.pack(
+        "<13I",
+        0xFEEF04BD,  # dwSignature
+        0x00010000,  # dwStrucVersion
+        (major << 16) | minor,  # dwFileVersionMS
+        (patch << 16) | build,  # dwFileVersionLS
+        (major << 16) | minor,  # dwProductVersionMS
+        (patch << 16) | build,  # dwProductVersionLS
+        0x3F,  # dwFileFlagsMask
+        0,  # dwFileFlags
+        0x00040004,  # dwFileOS = VOS_NT_WINDOWS32
+        0x00000001,  # dwFileType = VFT_APP
+        0,  # dwFileSubtype
+        0,  # dwFileDateMS
+        0,  # dwFileDateLS
+    )
+    entries = [
+        ("CompanyName", company_name),
+        ("FileDescription", file_description),
+        ("FileVersion", file_version_str),
+        ("InternalName", internal_name),
+        ("OriginalFilename", original_filename),
+        ("ProductName", product_name),
+        ("ProductVersion", product_version),
+    ]
+    string_children = []
+    for k, v in entries:
+        v_bytes = _utf16z(v)
+        string_children.append(_version_block(k, v_bytes, w_type=1, value_len=len(v_bytes) // 2))
+    lang_cp_key = f"{LANG_EN_US:04X}{CP_UNICODE:04X}"
+    string_table = _version_block(lang_cp_key, b"", w_type=1, children=string_children)
+    string_file_info = _version_block("StringFileInfo", b"", w_type=1, children=[string_table])
+    var_entry = _version_block("Translation", struct.pack("<HH", LANG_EN_US, CP_UNICODE), w_type=0)
+    var_file_info = _version_block("VarFileInfo", b"", w_type=1, children=[var_entry])
+    return _version_block("VS_VERSION_INFO", fixed, w_type=0, children=[string_file_info, var_file_info])
+
+
+def build_rsrc_section(
+    frames: list[tuple[int, bytes]] | None,
+    version_info: bytes | None = None,
+) -> tuple[bytes, list[int]]:
     """Build a 3-level Windows .rsrc section and return (section_bytes, data_entry_offsets)."""
     # Resource tree: type_id -> [(name_id, [(lang_id, payload)])]
-    tree: list[tuple[int, list[tuple[int, list[tuple[int, bytes]]]]]] = [
-        (RT_ICON, [(idx, [(LANG_EN_US, png)]) for idx, (_, png) in enumerate(frames, start=1)]),
-        (RT_GROUP_ICON, [(GROUP_ICON_ID, [(LANG_EN_US, build_group_icon_data(frames))])]),
-    ]
+    tree: list[tuple[int, list[tuple[int, list[tuple[int, bytes]]]]]] = []
+    if frames:
+        tree.append((RT_ICON, [(idx, [(LANG_EN_US, png)]) for idx, (_, png) in enumerate(frames, start=1)]))
+        tree.append((RT_GROUP_ICON, [(GROUP_ICON_ID, [(LANG_EN_US, build_group_icon_data(frames))])]))
+    if version_info is not None:
+        tree.append((RT_VERSION, [(VERSION_INFO_ID, [(LANG_EN_US, version_info)])]))
     tree.sort(key=lambda item: item[0])
 
     # Pre-compute sizes of directory tables and data entries.
@@ -202,11 +304,44 @@ def main() -> None:
     web_favicon_ico = root / "web" / "public" / "favicon.ico"
     site_favicon_ico = root / "site" / "favicon.ico"
 
-    rsrc_data, reloc_rvas = build_rsrc_section(frames)
+    major, minor, patch, build, version_str = _parse_version_tuple(root)
+    desktop_ver = build_version_info(
+        major=major,
+        minor=minor,
+        patch=patch,
+        build=build,
+        product_name="Pebble",
+        company_name="Pebble",
+        file_description="Pebble Desktop",
+        internal_name="Pebble",
+        original_filename="Pebble.exe",
+        product_version=version_str,
+    )
+    cli_ver = build_version_info(
+        major=major,
+        minor=minor,
+        patch=patch,
+        build=build,
+        product_name="Pebble",
+        company_name="Pebble",
+        file_description="Pebble CLI",
+        internal_name="pebble",
+        original_filename="pebble.exe",
+        product_version=version_str,
+    )
+
+    rsrc_data, reloc_rvas = build_rsrc_section(frames, version_info=desktop_ver)
     amd64_path = desktop_dir / "rsrc_windows_amd64.syso"
     arm64_path = desktop_dir / "rsrc_windows_arm64.syso"
     amd64_bytes = build_coff_syso(IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB, rsrc_data, reloc_rvas)
     arm64_bytes = build_coff_syso(IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB, rsrc_data, reloc_rvas)
+
+    cli_dir = root / "cmd" / "pebble"
+    cli_rsrc_data, cli_reloc_rvas = build_rsrc_section(None, version_info=cli_ver)
+    cli_amd64_path = cli_dir / "rsrc_windows_amd64.syso"
+    cli_arm64_path = cli_dir / "rsrc_windows_arm64.syso"
+    cli_amd64_bytes = build_coff_syso(IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB, cli_rsrc_data, cli_reloc_rvas)
+    cli_arm64_bytes = build_coff_syso(IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB, cli_rsrc_data, cli_reloc_rvas)
 
     targets = [
         (ico_path, ico_bytes),
@@ -214,6 +349,8 @@ def main() -> None:
         (site_favicon_ico, favicon_ico_bytes),
         (amd64_path, amd64_bytes),
         (arm64_path, arm64_bytes),
+        (cli_amd64_path, cli_amd64_bytes),
+        (cli_arm64_path, cli_arm64_bytes),
     ]
 
     if check_only:
@@ -228,11 +365,12 @@ def main() -> None:
                 + ", ".join(drifted)
                 + " (run `python3 scripts/generate-win-syso.py` to regenerate)"
             )
-        print("OK: Windows .ico and .syso assets match app_icon.png")
+        print(f"OK: Windows .ico and .syso assets match app_icon.png and version {version_str}.{build}")
         return
 
     web_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
     site_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
+    cli_dir.mkdir(parents=True, exist_ok=True)
     for path, expected in targets:
         path.write_bytes(expected)
     print(
@@ -240,7 +378,9 @@ def main() -> None:
         f"{web_favicon_ico.relative_to(root)} ({web_favicon_ico.stat().st_size} bytes), "
         f"{site_favicon_ico.relative_to(root)} ({site_favicon_ico.stat().st_size} bytes), "
         f"{amd64_path.relative_to(root)} ({amd64_path.stat().st_size} bytes), "
-        f"{arm64_path.relative_to(root)} ({arm64_path.stat().st_size} bytes)"
+        f"{arm64_path.relative_to(root)} ({arm64_path.stat().st_size} bytes), "
+        f"{cli_amd64_path.relative_to(root)} ({cli_amd64_path.stat().st_size} bytes), "
+        f"{cli_arm64_path.relative_to(root)} ({cli_arm64_path.stat().st_size} bytes)"
     )
 
 

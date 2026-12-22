@@ -42,6 +42,8 @@ STATIC_OUTPUTS = (
     "cmd/bot-hub-desktop/assets/tray_mac_template.png",
     "cmd/bot-hub-desktop/rsrc_windows_amd64.syso",
     "cmd/bot-hub-desktop/rsrc_windows_arm64.syso",
+    "cmd/pebble/rsrc_windows_amd64.syso",
+    "cmd/pebble/rsrc_windows_arm64.syso",
     "web/public/apple-touch-icon.png",
     "web/public/favicon.ico",
     "web/public/favicon.png",

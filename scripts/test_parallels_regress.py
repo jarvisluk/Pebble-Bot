@@ -89,6 +89,14 @@ class ParallelsRegressTests(unittest.TestCase):
         self.assertIn("session=$($proc.SessionId)", win_ps1)
         self.assertIn("stderr=$errTxt", win_ps1)
         self.assertEqual(win_ps1.count("-WindowStyle Hidden -RedirectStandardOutput"), 2)
+    def test_windows_guest_script_fixed_bin_firewall_and_mesh_disabled(self) -> None:
+        win_ps1 = pr.build_windows_guest_script("0123abcd", list(pr.DEFAULT_PACKAGES))
+        self.assertIn(r'$BinDir = "C:\ProgramData\pebble-win-regress\bin"', win_ps1)
+        self.assertIn("Pebble-Win-Regress-Bin", win_ps1)
+        self.assertIn("netsh advfirewall firewall add rule", win_ps1)
+        self.assertIn("profile=private", win_ps1)
+        self.assertIn("Ensure-RegressFirewallRule", win_ps1)
+        self.assertGreaterEqual(win_ps1.count("mesh = @{ enabled = $false }"), 2)
     def test_dry_run_and_gallery_generation(self) -> None:
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as td:
