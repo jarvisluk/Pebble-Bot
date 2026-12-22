@@ -11,7 +11,7 @@ func wakeupToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "wakeup_schedule",
-			"description": "Schedule a deferred or dependency-triggered wakeup for a bot/task. Non-blocking; fires immediately if waitTargets are already settled.",
+			"description": "Schedule a non-blocking deferred or dependency-triggered wakeup for a bot or task, then yield your turn until it fires; fires immediately if waitTargets are already settled.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
