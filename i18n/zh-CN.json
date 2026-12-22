@@ -3205,7 +3205,8 @@
     "worklogThoughtTag": "思考",
     "workspaceFiles": "工作区文件",
     "yesterday": "昨天",
-    "youPrefix": "你: "
+    "youPrefix": "你: ",
+    "deskFFmpegMissing": "当前主机需要安装 ffmpeg 才能开启视频流。"
   },
   "web": {
     "addMemoryBtn": "+ 添加记忆",

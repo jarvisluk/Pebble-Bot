@@ -3151,7 +3151,8 @@
     "worklogThoughtTag": "Thought",
     "workspaceFiles": "Workspace Files",
     "yesterday": "Yesterday",
-    "youPrefix": "You: "
+    "youPrefix": "You: ",
+    "deskFFmpegMissing": "ffmpeg is required on this host to enable video streaming."
   },
   "web": {
     "addMemoryBtn": "+ Add Memory",

@@ -35,7 +35,6 @@ export {
   V2_WIRE_VERSION,
   codecByteToName,
   createV2FrameHeader,
-  desktopErrorCodeToI18nKey,
   encodeDesktopV2CodecConfig,
   encodeDesktopV2Packet,
   isTerminalV2Error,
@@ -65,8 +64,16 @@ export type {
 
 const { audio_unavailable: _omittedAudioUnavailable, ...BOTHUB_ERROR_I18N_KEYS } =
   WIRE_DESKTOP_ERROR_I18N_KEYS;
-export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> =
-  BOTHUB_ERROR_I18N_KEYS;
+export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> = {
+  ...BOTHUB_ERROR_I18N_KEYS,
+  ffmpeg_missing: 'deskFFmpegMissing',
+};
+
+export function desktopErrorCodeToI18nKey(code: string): string | null {
+  const normalized = (code || '').trim().toLowerCase();
+  return DESKTOP_ERROR_I18N_KEYS[normalized] ?? null;
+}
+
 
 /**
  * Zero-allocation strict hot-path parser for 60fps Desktop V2 frames.

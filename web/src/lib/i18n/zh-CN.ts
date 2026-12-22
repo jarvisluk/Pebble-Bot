@@ -572,6 +572,7 @@ export const zhCN: Record<string, string> = {
   deskExitFullscreen: '退出全屏',
   deskExitPageFullscreen: '退出页面内全屏',
   deskExitPointerLock: '退出相对鼠标',
+  deskFFmpegMissing: '当前主机需要安装 ffmpeg 才能开启视频流。',
   deskFiles: '文件传输',
   deskFilesDownload: '下载',
   deskFilesDropHint: '拖放文件到此处以上传至远程桌面',

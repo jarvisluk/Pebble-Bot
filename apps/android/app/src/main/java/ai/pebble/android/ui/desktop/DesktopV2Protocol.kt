@@ -33,7 +33,8 @@ object DesktopV2Protocol {
     const val ERR_SELF_CONTROL_BLOCKED = DesktopV2WireCore.ERR_SELF_CONTROL_BLOCKED
     const val ERR_CONTROL_HELD = DesktopV2WireCore.ERR_CONTROL_HELD
     const val ERR_AUDIO_UNAVAILABLE = DesktopV2WireCore.ERR_AUDIO_UNAVAILABLE
-    fun errorI18nKey(code: String): String? = DesktopV2WireCore.errorI18nKey(code)
+    const val ERR_FFMPEG_MISSING = "ffmpeg_missing"
+    fun errorI18nKey(code: String): String? = if (code.trim().lowercase() == ERR_FFMPEG_MISSING) "deskFFmpegMissing" else DesktopV2WireCore.errorI18nKey(code)
     fun isTerminalSessionError(code: String): Boolean = DesktopV2WireCore.isTerminalSessionError(code)
     fun codecLabel(codec: Int): String = DesktopV2WireCore.codecLabel(codec)
     fun resolveErrorMessage(code: String, rawError: String, translate: (String) -> String, ownerClientName: String = "", translateWithVars: ((String, Map<String, Any>) -> String)? = null): String { val normalized = code.trim().lowercase(); if (normalized == ERR_CONTROL_HELD) { val cleanOwner = ownerClientName.trim(); if (cleanOwner.isNotEmpty() && translateWithVars != null) { return translateWithVars("deskControlHeldBy", mapOf("name" to cleanOwner)) }; return translate("deskControlHeld") }; val key = errorI18nKey(code); if (key != null) return translate(key); return rawError.trim().ifEmpty { translate("connFailed") } }; fun computeReconnectDelayMs(backoffIndex: Int, jitterUnit: Double = (Math.random() * 2.0 - 1.0)): Long { val idx = backoffIndex.coerceIn(0, RECONNECT_BACKOFF_MS.lastIndex); val base = RECONNECT_BACKOFF_MS[idx]; val clampedJitter = jitterUnit.coerceIn(-1.0, 1.0); val factor = 1.0 + clampedJitter * RECONNECT_JITTER_FRACTION; return (base * factor).toLong().coerceAtLeast(100L) }

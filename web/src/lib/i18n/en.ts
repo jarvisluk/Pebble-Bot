@@ -572,6 +572,7 @@ export const en: Record<string, string> = {
   deskExitFullscreen: 'Exit fullscreen',
   deskExitPageFullscreen: 'Exit page fullscreen',
   deskExitPointerLock: 'Exit Relative Mouse',
+  deskFFmpegMissing: 'ffmpeg is required on this host to enable video streaming.',
   deskFiles: 'Files',
   deskFilesDownload: 'Download',
   deskFilesDropHint: 'Drop files here to upload to remote desktop',
