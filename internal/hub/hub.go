@@ -250,6 +250,7 @@ type Hub struct {
 	projectMounts                                                map[string]*projectMountRuntime
 	meshPeerWorkspaces                                           map[string]meshPeerWorkspaceState
 	projectUpstreamState                                         map[string]*projectUpstreamSyncState
+	projectDivergenceFingerprints                                map[string]string
 	projectStandbyLastSync                                       time.Time
 	projectSyncWake                                              chan struct{}
 	projectPollInterval, projectDebounce, projectStandbyInterval time.Duration

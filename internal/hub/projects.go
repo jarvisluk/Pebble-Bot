@@ -2024,6 +2024,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 	}
 	resp.Nodes = append(resp.Nodes, resultByIdx...)
 	h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "sync", "updatedAt": time.Now().UTC().Format(time.RFC3339)}})
+	h.checkProjectDivergenceAsync(proj)
 	return resp, nil
 }
 func (h *Hub) GetProjectStatus(ctx context.Context, id string) (*project.MirrorStatus, error) {
@@ -2141,6 +2142,7 @@ func (h *Hub) notifyAfterPush(proj project.ProjectConfig, sourceNodeID string, u
 		h.schedulePeerMirrorPush(proj.ID, proj.Relay.EffectiveRefNamespace(), sourceNodeID)
 	}
 	h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "node", "nodeId": sourceNodeID, "updatedRefs": updatedRefs, "updatedAt": time.Now().UTC().Format(time.RFC3339)}})
+	h.checkProjectDivergenceAsync(proj)
 }
 func (h *Hub) schedulePeerMirrorPush(projectID, refNS, sourceNodeID string) {
 	if h == nil || h.isClosed() || strings.TrimSpace(projectID) == "" || strings.TrimSpace(sourceNodeID) == "" {
@@ -2465,6 +2467,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 				h.broadcastProjectPolicyToNodes(ctx, proj, "upstream", "", nil)
 				h.queueLocalProjectFetch(proj.ID)
 				h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "upstream", "updatedAt": upRes.UpdatedAt}})
+				h.checkProjectDivergenceAsync(proj)
 			}
 		}
 	}

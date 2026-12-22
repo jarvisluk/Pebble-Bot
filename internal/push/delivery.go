@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const alertDedupWindow = 30 * time.Second
+const (
+	alertDedupWindow           = 30 * time.Second
+	projectDivergedDedupWindow = 24 * time.Hour
+)
 
 func buildAlertDedupKey(kind, collapseID, botID, target string, alert APSAlert) string {
 	parts := [7]string{
@@ -320,9 +323,79 @@ func senderSupportsPlatform(sender Sender, platform string) bool {
 	}
 	return true
 }
+func (m *Manager) handleProjectDiverged(payload any) {
+	var p struct {
+		ProjectID     string   `json:"projectId"`
+		ProjectName   string   `json:"projectName"`
+		Branches      []string `json:"branches"`
+		DivergedPeers []string `json:"divergedPeers"`
+		Fingerprint   string   `json:"fingerprint"`
+	}
+	if !decodePayload(payload, &p) {
+		return
+	}
+	projectID := strings.TrimSpace(p.ProjectID)
+	if projectID == "" || len(p.Branches) == 0 {
+		return
+	}
+	cleanBranches := make([]string, 0, len(p.Branches))
+	for _, b := range p.Branches {
+		if trimmed := strings.TrimSpace(b); trimmed != "" {
+			cleanBranches = append(cleanBranches, trimmed)
+		}
+	}
+	if len(cleanBranches) == 0 {
+		return
+	}
+	name := compactPreview(cmp.Or(strings.TrimSpace(p.ProjectName), projectID), 48)
+	branchLabel := "Branch: "
+	if len(cleanBranches) > 1 {
+		branchLabel = "Branches: "
+	}
+	body := branchLabel + strings.Join(cleanBranches, ", ")
+	cleanPeers := make([]string, 0, len(p.DivergedPeers))
+	for _, peer := range p.DivergedPeers {
+		if trimmed := strings.TrimSpace(peer); trimmed != "" {
+			cleanPeers = append(cleanPeers, trimmed)
+		}
+	}
+	if len(cleanPeers) > 0 {
+		body += " (" + strings.Join(cleanPeers, ", ") + ")"
+	}
+	body = compactPreview(body, 160)
+
+	dedupKey := ""
+	if fp := strings.TrimSpace(p.Fingerprint); fp != "" {
+		dedupKey = "project_diverged:" + projectID + ":" + fp
+	}
+	m.pushAlertWithDedup(
+		APSAlert{
+			Title: "Repo sync diverged: " + name,
+			Body:  body,
+		},
+		"active",
+		"project-diverged-"+projectID,
+		"pebble://settings/projects",
+		"",
+		"",
+		"project_diverged",
+		dedupKey,
+		projectDivergedDedupWindow,
+	)
+}
 func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, target, kind string) {
+	m.pushAlertWithDedup(alert, level, collapseID, deepLink, botID, target, kind, "", alertDedupWindow)
+}
+func (m *Manager) pushAlertWithDedup(alert APSAlert, level, collapseID, deepLink, botID, target, kind, customDedupKey string, dedupWindow time.Duration) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.shouldDispatch(parentCtx) || !m.claimAlertDedup(parentCtx, buildAlertDedupKey(kind, collapseID, botID, target, alert), alertDedupWindow) {
+	dedupKey := strings.TrimSpace(customDedupKey)
+	if dedupKey == "" {
+		dedupKey = buildAlertDedupKey(kind, collapseID, botID, target, alert)
+	}
+	if dedupWindow <= 0 {
+		dedupWindow = alertDedupWindow
+	}
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.shouldDispatch(parentCtx) || !m.claimAlertDedup(parentCtx, dedupKey, dedupWindow) {
 		return
 	}
 	devices, err := m.store.ListPushDevices()

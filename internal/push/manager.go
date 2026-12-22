@@ -324,7 +324,7 @@ func (m *Manager) Status() Status {
 }
 func isPushRelevantEvent(evtType string) bool {
 	switch evtType {
-	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run":
+	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged":
 		return true
 	default:
 		return false
@@ -394,6 +394,8 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleSecrets(evt.Payload)
 	case "routine_run":
 		m.handleRoutineRun(evt.BotID, evt.Payload)
+	case "project_diverged":
+		m.handleProjectDiverged(evt.Payload)
 	}
 }
 func isActiveCloneStatus(status string) bool {
