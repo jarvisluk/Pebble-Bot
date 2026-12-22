@@ -79,3 +79,4 @@ python3 scripts/e2e/remote_regression.py \
 - 所有 `#token=...` 与 `Bearer ...` 在日志、`report.json`、`report.md` 中自动脱敏为 `***`，绝不写入仓库目录；
 - 删除 Bot 前严格校验 `e2e-reg-` 前缀白名单；
 - 报告与截图默认输出到系统临时目录或调用方指定的 Artifact 目录，严禁写入 Git 工作区。
+- 若回归链路使用了 Tailscale（`100.64.0.0/10`、`*.ts.net`、Tailscale IP/Serve/Funnel），必须同步补跑一次非 Tailscale 对照路径（`lan_direct` 或 `pebble_mesh` / `tailcat://`），并在报告中分开标注两类结果；若远端无非 Tailscale 可用路径，必须在报告中显式输出 `non_tailscale: unavailable (reason)`。

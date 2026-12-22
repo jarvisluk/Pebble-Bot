@@ -47,4 +47,17 @@ class RemoteRegressionTests(unittest.TestCase):
             rollback_script = rr.build_remote_swap_script(str(app_dir), str(missing_staging), str(backup_dir)); env = dict(os.environ); env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             proc = subprocess.run(["bash", "-s"], input=rollback_script, env=env, capture_output=True, text=True, check=False); self.assertNotEqual(proc.returncode, 0); self.assertTrue(app_dir.is_dir(), "original app must be restored after staging mv failure")
             self.assertEqual((app_dir / "marker.txt").read_text(encoding="utf-8"), "original-app"); self.assertFalse(backup_dir.exists(), "backup must be moved back into app_dir")
+    def test_transport_path_classification_and_non_tailscale_status(self) -> None:
+        self.assertTrue(rr.is_tailscale_addr("https://mac-mini.tailnet.ts.net"))
+        self.assertTrue(rr.is_tailscale_addr("http://100.119.227.117:3789"))
+        self.assertFalse(rr.is_tailscale_addr("http://192.168.31.86:3789"))
+        self.assertEqual(rr.classify_transport_path("tailcat://connect/tc123?port=3789"), "pebble_mesh")
+        self.assertEqual(rr.classify_transport_path("http://100.64.1.2:3789"), "tailscale")
+        self.assertEqual(rr.classify_transport_path("http://192.168.31.86:3789"), "lan_direct")
+        self.assertEqual(rr.classify_transport_path("http://127.0.0.1:3789"), "loopback")
+        self.assertTrue(rr.evaluate_non_tailscale_status("tailscale", reason="only tailscale active").startswith("unavailable ("))
+        self.assertEqual(rr.evaluate_non_tailscale_status("tailscale", non_tailscale_link="tailcat://connect/tc1"), "available (pebble_mesh)")
+        self.assertEqual(rr.evaluate_non_tailscale_status("pebble_mesh"), "not_applicable")
+        md = rr.render_markdown_report({"runId": "r1", "timestamp": "t", "remoteLabel": "h", "transportPath": "tailscale", "nonTailscale": "unavailable (only tailscale active)", "serverVersion": "1", "protocolVersion": 1, "harness": "opencode", "model": "m", "botId": "e2e-reg-1", "botCleanedUp": True, "grandTotalSec": 1.0, "passed": True, "globalTimings": {}, "platforms": []})
+        self.assertIn("non_tailscale: unavailable (only tailscale active)", md)
 if __name__ == "__main__": unittest.main()

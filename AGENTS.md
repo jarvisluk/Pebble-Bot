@@ -24,6 +24,7 @@
 - **并发协作纪律**：可能存在多会话并行开发。只修改与当前任务直接相关的文件；遇到非本任务引入的构建或测试失败先报告，不顺手修改；重启本项目的常驻服务或应用包时只操作本项目自身实例，不误伤宿主机其他进程。
 - **测试稳定性与环境兼容纪律**：异步或并发单测禁止用短 `time.Sleep` 后直接断言，统一改用 channel 同步或带超时（2–3s）的条件轮询；涉及超时/静默窗口的测试在 `-race` 下须留足余量（≥3–5 倍）或注入可控时钟；新增或修改并发/定时测试须在合并前以 `go test -race -count=5 -run <TestName>` 验证无偶发失败。调用 `git` 等系统 CLI 时须兼容 Ubuntu 24.04 LTS 基线（如 Git 2.43 不支持向 `git merge-tree --write-tree` 直接传 tree 对象），且在无用户 D-Bus 会话的 systemd 系统服务环境下必须能安全回退。
 - **测速与性能巡检全端全段硬规则**：所有测速与性能巡检必须覆盖全端全段（端到端采集→编码→传输→解码→渲染→输入回传；Mesh 发现→握手→直连→中继→回退；消息发送→流式输出→工具/卡片→同步→客户端重连/水合），禁止只测单段、只用 loopback 或默认 `skipSpeedtest: true` 冒充全链路达标；缺少哪段必须在报告中显式标红缺测。
+- **禁止仅测 Tailscale（必补非 Tailscale 对照路径）**：凡跨端测试、压测、连通性/eval 脚本走了 Tailscale（`100.64.0.0/10`、`*.ts.net`、Tailscale IP/Serve/Funnel），**必须同步补跑一次非 Tailscale 对照路径**（真实局域网直连 `lan_direct` 或 Pebble 原生 Mesh 路径 `pebble_mesh`），报告中分开标注两类结果；若两机确实无非 Tailscale 直连路由，必须显式输出 `non_tailscale: unavailable (reason)`，严禁静默拿 Tailscale 数据充当真实直连性能。
 - **模拟器并发与常驻策略**：允许多台模拟器同时在线以支持跨端并行与多会话并发开发；**每个平台最多保留 1 台常驻标准机型**（iPhone `iPhone Air`、iPad `iPad Pro 11-inch (M5)`，可用 `PEBBLE_IOS_SIM_NAME` / `PEBBLE_IPAD_SIM_NAME` 覆盖，Android 1 台）。优先复用对应平台的常驻标准机型；若标准机型被其他并发会话占用（如 `DEVICE_IN_USE`），允许从 `device_list` 新开同平台备用机型并发跑任务。**收尾规则**：凡本次任务或并发新开的模拟器（包括所有备用机型）用完必须立即关闭（T3 `device_close(shutdown=true)` 或 `xcrun simctl shutdown`），原本已在运行的常驻标准机型不误关，确保空闲时每平台最多 1 台常驻（或全关）。`scripts/ui-regress.sh` 支持各平台并行运行并自动关闭本运行新拉起的模拟器。
 
 ## 改动范围与验证矩阵

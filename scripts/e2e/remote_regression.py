@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse; import base64; import json; import os; import random; import re; import shlex; import shutil; import signal; import socket; import subprocess; import sys; import tempfile; import time; import urllib.error; import urllib.parse
+import argparse; import base64; import ipaddress; import json; import os; import random; import re; import shlex; import shutil; import signal; import socket; import subprocess; import sys; import tempfile; import time; import urllib.error; import urllib.parse
 import urllib.request; import xml.etree.ElementTree as ET; from dataclasses import dataclass, field; from datetime import datetime, timezone; from pathlib import Path; from typing import Any; REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMP_BOT_PREFIX = "e2e-reg-"; DEFAULT_ENV_FILE = Path.home() / ".config" / "pebble" / "e2e.env"
 ANDROID_ADB_CANDIDATES = [shutil.which("adb"), "/opt/homebrew/share/android-commandlinetools/platform-tools/adb", str(Path.home() / "Library/Android/sdk/platform-tools/adb")]
@@ -43,6 +43,42 @@ def redact_secrets(text: str, secrets: list[str]) -> str:
         if len(s) >= 6: out = out.replace(s, "***"); out = out.replace(urllib.parse.quote(s, safe=""), "***")
     return out
 def is_safe_temp_bot_id(bot_id: str) -> bool: return bool(re.fullmatch(r"e2e-reg-[a-z0-9-]+", bot_id.strip()))
+_TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+def is_tailscale_addr(value: str) -> bool:
+    raw = (value or "").strip()
+    if not raw: return False
+    host = raw
+    if "://" in raw:
+        try: host = urllib.parse.urlparse(raw).hostname or ""
+        except ValueError: host = ""
+    elif ":" in raw and not raw.startswith("["):
+        host = raw.split(":", 1)[0]
+    host = host.strip("[]").lower()
+    if not host: return False
+    if host == "ts.net" or host.endswith(".ts.net"): return True
+    try:
+        return ipaddress.ip_address(host) in _TAILSCALE_NET
+    except ValueError:
+        return False
+def classify_transport_path(link: str) -> str:
+    raw = (link or "").strip().lower()
+    if raw.startswith("tailcat://"): return "pebble_mesh"
+    if is_tailscale_addr(raw): return "tailscale"
+    if raw:
+        try:
+            host = (urllib.parse.urlparse(raw if "://" in raw else f"http://{raw}").hostname or "").lower()
+            if host == "localhost": return "loopback"
+            if ipaddress.ip_address(host).is_loopback: return "loopback"
+        except ValueError:
+            pass
+    return "lan_direct"
+def evaluate_non_tailscale_status(transport_path: str, *, non_tailscale_link: str = "", reason: str = "") -> str:
+    if transport_path != "tailscale":
+        return "not_applicable"
+    if non_tailscale_link and not is_tailscale_addr(non_tailscale_link):
+        return f"available ({classify_transport_path(non_tailscale_link)})"
+    msg = (reason or "no non-tailscale route configured").strip()
+    return f"unavailable ({msg})"
 SCREEN_BOT_INSTRUCTIONS = (
     "You are an ephemeral automated end-to-end regression test bot running on macOS. "
     "When the user sends `RUN_E2E_SCREEN <A> + <B> TAG=<TAG>`, do NOT search for skills, "
@@ -591,7 +627,7 @@ def run_android_platform(*, serial: str, apk_path: Path | None, pairing_link: st
         if not ui_seen and server_result.get("replyRole") == "assistant": raise RegressionError(f"Android UI did not render live reply {expected_token!r}")
     return {"platform": "android", "status": "passed", "uiRendered": ui_seen, "server": server_result, "timings": timers.timings, "screenshots": screenshots}
 def render_markdown_report(report: dict[str, Any]) -> str:
-    lines = ["# Pebble Real Remote Regression Report", "", f"- **Run ID**: `{report['runId']}`", f"- **Timestamp (UTC)**: `{report['timestamp']}`", f"- **Remote Target**: `{report['remoteLabel']}` (server `{report['serverVersion']}`, proto `{report['protocolVersion']}`)", f"- **Harness / Model**: `{report['harness']}` / `{report['model']}`", f"- **Temporary Bot**: `{report['botId']}` (cleaned up: `{report['botCleanedUp']}`)", f"- **Grand Total Wall Time**: `{report['grandTotalSec']}s`", f"- **Overall Status**: `{'PASSED' if report['passed'] else 'FAILED'}`", "", "## Global Stage Timings", "", "| Stage | Duration (s) |", "|---|---:|"]
+    lines = ["# Pebble Real Remote Regression Report", "", f"- **Run ID**: `{report['runId']}`", f"- **Timestamp (UTC)**: `{report['timestamp']}`", f"- **Remote Target**: `{report['remoteLabel']}` (server `{report['serverVersion']}`, proto `{report['protocolVersion']}`)", f"- **Transport Path**: `{report.get('transportPath', 'unknown')}`" + (f" | `non_tailscale: {report['nonTailscale']}`" if str(report.get('nonTailscale', '')).startswith('unavailable') else ""), f"- **Harness / Model**: `{report['harness']}` / `{report['model']}`", f"- **Temporary Bot**: `{report['botId']}` (cleaned up: `{report['botCleanedUp']}`)", f"- **Grand Total Wall Time**: `{report['grandTotalSec']}s`", f"- **Overall Status**: `{'PASSED' if report['passed'] else 'FAILED'}`", "", "## Global Stage Timings", "", "| Stage | Duration (s) |", "|---|---:|"]
     for k, v in (report.get("globalTimings") or {}).items(): lines.append(f"| `{k}` | {v:.2f} |")
     lines.append(f"| **`grand_total`** | **{report['grandTotalSec']:.2f}** |"); lines.append(""); lines.append("## Per-Platform Results"); lines.append("")
     lines.append("| Platform | Status | UI Rendered | Reply Role | Tools | Media | Model Turn (ms) | Platform Timings (s) |"); lines.append("|---|---|---|---|---|---:|---:|---|")
@@ -642,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         expected_commit = run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT).stdout.strip()
         with StageTimer(global_timers, "deploy_remote"):
             deploy_macos_app_to_remote(local_app=Path(args.macos_app), ssh_host=args.remote_ssh, remote_app_path=args.remote_app_path, expected_commit=expected_commit)
-    remote_label = args.remote_ssh or "remote-link"; pairing_link = ""; token = args.remote_token.strip(); control_base_url = ""; web_proxy_url = ""; bot_created = False; bot_cleaned_up = False; client: HubClient | None = None
+    remote_label = args.remote_ssh or "remote-link"; pairing_link = ""; token = args.remote_token.strip(); control_base_url = ""; web_proxy_url = ""; transport_path = "unknown"; non_tailscale_status = "not_applicable"; bot_created = False; bot_cleaned_up = False; client: HubClient | None = None
     platform_results: list[dict[str, Any]] = []; server_version = ""; protocol_version = 0
     try:
         with StageTimer(global_timers, "preflight"):
@@ -650,11 +686,19 @@ def main(argv: list[str] | None = None) -> int:
                 rinfo = fetch_remote_connection_via_ssh(args.remote_ssh); token = token or str(rinfo.get("token") or ""); tc_link = str(rinfo.get("tailcatLink") or "").strip(); ts_link = str(rinfo.get("tailscaleLink") or "").strip()
                 chosen_link = tc_link or ts_link
                 if not chosen_link: raise RegressionError(f"Remote host {args.remote_ssh} has neither tailcat nor tailscale link active")
+                transport_path = classify_transport_path(chosen_link)
+                non_tailscale_status = evaluate_non_tailscale_status(transport_path, non_tailscale_link=tc_link, reason="only tailscale link active on remote host")
+                if non_tailscale_status.startswith("unavailable"):
+                    print(f"[e2e] WARN: non_tailscale: {non_tailscale_status}", file=sys.stderr, flush=True)
                 pairing_link = build_pairing_link(chosen_link, token); secrets.extend([token, pairing_link]); fwd_port, fwd_proc = start_ssh_port_forward(args.remote_ssh, int(rinfo.get("port") or 3789)); bg_procs.append(fwd_proc)
                 control_base_url = f"http://127.0.0.1:{fwd_port}"
             else:
                 if not args.remote_link: raise RegressionError("Provide --remote-link or --remote-ssh (or configure ~/.config/pebble/e2e.env)")
                 clean, extracted = split_link_and_token(args.remote_link, token); token = extracted; pairing_link = build_pairing_link(clean, token); secrets.extend([token, pairing_link])
+                transport_path = classify_transport_path(clean)
+                non_tailscale_status = evaluate_non_tailscale_status(transport_path, reason="remote-link uses tailscale; run a separate lan_direct or tailcat:// control pass")
+                if non_tailscale_status.startswith("unavailable"):
+                    print(f"[e2e] WARN: non_tailscale: {non_tailscale_status}", file=sys.stderr, flush=True)
                 if clean.startswith("tailcat://"):
                     pebble_bin = Path(args.macos_app) / "Contents/Resources/bin/pebble"
                     if not pebble_bin.is_file(): pebble_bin = REPO_ROOT / "bin/pebble"
@@ -709,7 +753,7 @@ def main(argv: list[str] | None = None) -> int:
                     client.delete_bot(bot_id); bot_cleaned_up = True
                 except Exception as e: print(f"[warn] failed to delete temp bot {bot_id}: {redact_secrets(str(e), secrets)}", file=sys.stderr)
             for bp in reversed(bg_procs): bp.stop()
-    passed = bool(platform_results) and all(r.get("status") == "passed" for r in platform_results); report = {"runId": run_id, "timestamp": utc_now_iso(), "remoteLabel": remote_label, "serverVersion": server_version, "protocolVersion": protocol_version, "harness": args.harness, "model": args.model, "botId": bot_id, "botCleanedUp": bot_cleaned_up, "passed": passed, "grandTotalSec": round(time.monotonic() - grand_start, 2), "globalTimings": global_timers.timings, "platforms": platform_results, "reportDir": str(report_dir)}
+    passed = bool(platform_results) and all(r.get("status") == "passed" for r in platform_results); report = {"runId": run_id, "timestamp": utc_now_iso(), "remoteLabel": remote_label, "transportPath": transport_path, "nonTailscale": non_tailscale_status, "serverVersion": server_version, "protocolVersion": protocol_version, "harness": args.harness, "model": args.model, "botId": bot_id, "botCleanedUp": bot_cleaned_up, "passed": passed, "grandTotalSec": round(time.monotonic() - grand_start, 2), "globalTimings": global_timers.timings, "platforms": platform_results, "reportDir": str(report_dir)}
     report_json_path = report_dir / "report.json"; report_md_path = report_dir / "report.md"; report_json_path.write_text(redact_secrets(json.dumps(report, indent=2, ensure_ascii=False), secrets), encoding="utf-8")
     report_md_path.write_text(redact_secrets(render_markdown_report(report), secrets), encoding="utf-8"); print(redact_secrets(json.dumps(report, indent=2, ensure_ascii=False), secrets)); print(f"\nReport written to: {report_md_path}", file=sys.stderr)
     return 0 if passed else 1

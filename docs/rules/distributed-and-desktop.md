@@ -28,6 +28,7 @@
 
 - 新增或升级重型网络、隧道或 CGo 依赖前，必须评估传递 Go 包依赖图膨胀以及对移动端 FFI 共享库（`cmd/libbothub/`）产物体积、构建耗时与双端（iOS / Android）兼容性的影响。
 - 避免在 `internal/tunnel/` 与 `cmd/libbothub/` 中长期双轨维护功能重叠的多套内嵌隧道栈（如重叠承载 `tailcat` 与全量 `tsnet` 栈而缺乏单一收敛路线）；引入替代方案时必须同步明确收敛边界与清理计划。
+- **跨端连通性与性能测试双路径规则**：凡涉及 Tailscale（`100.64.0.0/10`、`*.ts.net`、Tailscale IP/Serve/Funnel）的跨端测试、压测或 eval，必须同步补跑非 Tailscale 对照路径（真实局域网直连 `lan_direct` 或 Pebble 原生 Mesh 路径 `pebble_mesh`）并在报告中分开标注；若两机确实无非 Tailscale 直连路由，必须显式输出 `non_tailscale: unavailable (reason)`，严禁静默以 Tailscale 结果充当真实直连性能。
 
 ## 4. 自动化架构门禁
 
