@@ -22,7 +22,94 @@ import (
 	"time"
 )
 
-const localHostNameCacheTTL = 30 * time.Second
+const (
+	localHostNameCacheTTL    = 30 * time.Second
+	localDeskStatusCacheTTL  = 2500 * time.Millisecond
+	localDeskStatusErrorTTL  = 1 * time.Second
+	localDeskStatusTimeout   = 500 * time.Millisecond
+)
+
+type localDeskStatusSnapshot struct {
+	pool          *desktop.EnginePool
+	status        *desktop.HostStatus
+	expiresAtNano int64
+}
+
+type localDeskStatusCacheState struct {
+	mu      sync.Mutex
+	snap    *localDeskStatusSnapshot
+	sf      singleflightGroup[*desktop.EnginePool, *desktop.HostStatus]
+	probeFn func(context.Context) (*desktop.HostStatus, error)
+	nowFn   func() time.Time
+}
+
+func (s *HTTPServer) cachedLocalDeskStatus(ctx context.Context, pool *desktop.EnginePool) *desktop.HostStatus {
+	nowFn := time.Now
+	s.localDeskStatus.mu.Lock()
+	if s.localDeskStatus.nowFn != nil {
+		nowFn = s.localDeskStatus.nowFn
+	}
+	probeFn := s.localDeskStatus.probeFn
+	now := nowFn()
+	if snap := s.localDeskStatus.snap; snap != nil && snap.pool == pool && now.UnixNano() < snap.expiresAtNano {
+		st := snap.status
+		s.localDeskStatus.mu.Unlock()
+		return st
+	}
+	s.localDeskStatus.mu.Unlock()
+
+	val, _, _ := s.localDeskStatus.sf.Do(ctx, pool, func() (*desktop.HostStatus, error) {
+		s.localDeskStatus.mu.Lock()
+		now := nowFn()
+		if snap := s.localDeskStatus.snap; snap != nil && snap.pool == pool && now.UnixNano() < snap.expiresAtNano {
+			st := snap.status
+			s.localDeskStatus.mu.Unlock()
+			return st, nil
+		}
+		var prev *desktop.HostStatus
+		if snap := s.localDeskStatus.snap; snap != nil && snap.pool == pool {
+			prev = snap.status
+		}
+		s.localDeskStatus.mu.Unlock()
+
+		stCtx, stCancel := context.WithTimeout(context.WithoutCancel(ctx), localDeskStatusTimeout)
+		var (
+			st  *desktop.HostStatus
+			err error
+		)
+		if probeFn != nil {
+			st, err = probeFn(stCtx)
+		} else if pool != nil {
+			st, err = pool.Default().Status(stCtx)
+		}
+		stCancel()
+
+		var stored *desktop.HostStatus
+		ttl := localDeskStatusCacheTTL
+		if err != nil {
+			ttl = localDeskStatusErrorTTL
+			if st != nil {
+				copied := *st
+				stored = &copied
+			} else {
+				stored = prev
+			}
+		} else if st != nil {
+			copied := *st
+			stored = &copied
+		}
+
+		s.localDeskStatus.mu.Lock()
+		s.localDeskStatus.snap = &localDeskStatusSnapshot{
+			pool:          pool,
+			status:        stored,
+			expiresAtNano: nowFn().Add(ttl).UnixNano(),
+		}
+		s.localDeskStatus.mu.Unlock()
+		return stored, err
+	})
+	return val
+}
 
 var localHostNameMu sync.Mutex
 var localHostNameCached string
@@ -288,9 +375,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	defer cancel()
 	coord, selfHostID := s.desktopCoord(), s.selfHostID()
 	localCanonical, pool := desktop.CanonicalTarget("local", selfHostID), s.localDeskPool()
-	stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	localSt, _ := pool.Default().Status(stCtx)
-	stCancel()
+	localSt := s.cachedLocalDeskStatus(ctx, pool)
 	backend := ""
 	if localSt != nil {
 		backend = localSt.Backend
@@ -312,9 +397,11 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	}
 	localEntry["selfControl"] = localSelfControl
 	targets, seenTargets, remoteNodes, boundByCanonical := []map[string]any{localEntry}, map[string]bool{"local": true, localCanonical: true}, make(map[string]node.NodeInfo), make(map[string][]string)
+	var hubBots []hub.BotStatus
 	if s.hub != nil {
 		if bots, err := s.hub.Status(""); err == nil {
-			for _, b := range bots {
+			hubBots = bots
+			for _, b := range hubBots {
 				if strings.TrimSpace(b.DesktopTarget) == "" {
 					continue
 				}
@@ -424,32 +511,30 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		nodeMachine := map[string]any{"machineId": canonNode, "kind": "node", "nodeId": n.ID, "name": n.Name, "os": n.OS, "arch": n.Arch, "online": true, "capabilities": caps, "primaryTargetId": n.ID, "canonicalId": canonNode, "boundBotIds": boundByCanonical[canonNode], "screen": coord.ScreenState(n.ID), "virtualScreens": []map[string]any{}, "selfControl": nodeSelfControl}
 		machines = append(machines, nodeMachine)
 	}
-	if s.hub != nil {
-		if bots, err := s.hub.Status(""); err == nil {
-			for _, b := range bots {
-				if strings.TrimSpace(b.DesktopTarget) == "" {
+	if len(hubBots) > 0 {
+		for _, b := range hubBots {
+			if strings.TrimSpace(b.DesktopTarget) == "" {
+				continue
+			}
+			spec := desktop.ParseTarget(b.DesktopTarget)
+			if !spec.IsVirtualSlot() || seenTargets[spec.Raw] {
+				continue
+			}
+			if spec.IsLocalFor(selfHostID) {
+				if !localVirtualSupported {
 					continue
 				}
-				spec := desktop.ParseTarget(b.DesktopTarget)
-				if !spec.IsVirtualSlot() || seenTargets[spec.Raw] {
-					continue
-				}
-				if spec.IsLocalFor(selfHostID) {
-					if !localVirtualSupported {
-						continue
-					}
-					canonSlot := desktop.CanonicalTarget(spec.Raw, selfHostID)
-					seenTargets[spec.Raw], seenTargets[canonSlot] = true, true
-					vEntry := map[string]any{"id": spec.Raw, "canonicalId": canonSlot, "name": "Virtual Screen · " + spec.VirtualSlot, "local": true, "hostId": selfHostID, "slot": spec.VirtualSlot, "virtual": true, "selfControl": false, "supported": true, "boundBotIds": boundByCanonical[canonSlot], "screen": coord.ScreenState(s.normalizeCoordTarget(spec.Raw))}
-					targets, machines[0]["virtualScreens"] = append(targets, vEntry), append(machines[0]["virtualScreens"].([]map[string]any), vEntry)
-				} else if n, ok := remoteNodes[spec.NodeID]; ok && n.HasCapability(protocol.CapNodeVirtualSlots) {
-					canonSlot := desktop.CanonicalTarget(spec.Raw, selfHostID)
-					seenTargets[spec.Raw], seenTargets[canonSlot] = true, true
-					vEntry := map[string]any{"id": spec.Raw, "canonicalId": canonSlot, "name": n.Name + " · Virtual Screen " + spec.VirtualSlot, "local": false, "hostId": n.ID, "slot": spec.VirtualSlot, "os": n.OS, "arch": n.Arch, "virtual": true, "selfControl": false, "supported": true, "boundBotIds": boundByCanonical[canonSlot], "screen": coord.ScreenState(s.normalizeCoordTarget(spec.Raw))}
-					targets = append(targets, vEntry)
-					if idx, exists := nodeMachineIdx[n.ID]; exists {
-						machines[idx]["virtualScreens"] = append(machines[idx]["virtualScreens"].([]map[string]any), vEntry)
-					}
+				canonSlot := desktop.CanonicalTarget(spec.Raw, selfHostID)
+				seenTargets[spec.Raw], seenTargets[canonSlot] = true, true
+				vEntry := map[string]any{"id": spec.Raw, "canonicalId": canonSlot, "name": "Virtual Screen · " + spec.VirtualSlot, "local": true, "hostId": selfHostID, "slot": spec.VirtualSlot, "virtual": true, "selfControl": false, "supported": true, "boundBotIds": boundByCanonical[canonSlot], "screen": coord.ScreenState(s.normalizeCoordTarget(spec.Raw))}
+				targets, machines[0]["virtualScreens"] = append(targets, vEntry), append(machines[0]["virtualScreens"].([]map[string]any), vEntry)
+			} else if n, ok := remoteNodes[spec.NodeID]; ok && n.HasCapability(protocol.CapNodeVirtualSlots) {
+				canonSlot := desktop.CanonicalTarget(spec.Raw, selfHostID)
+				seenTargets[spec.Raw], seenTargets[canonSlot] = true, true
+				vEntry := map[string]any{"id": spec.Raw, "canonicalId": canonSlot, "name": n.Name + " · Virtual Screen " + spec.VirtualSlot, "local": false, "hostId": n.ID, "slot": spec.VirtualSlot, "os": n.OS, "arch": n.Arch, "virtual": true, "selfControl": false, "supported": true, "boundBotIds": boundByCanonical[canonSlot], "screen": coord.ScreenState(s.normalizeCoordTarget(spec.Raw))}
+				targets = append(targets, vEntry)
+				if idx, exists := nodeMachineIdx[n.ID]; exists {
+					machines[idx]["virtualScreens"] = append(machines[idx]["virtualScreens"].([]map[string]any), vEntry)
 				}
 			}
 		}

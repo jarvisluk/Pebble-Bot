@@ -1,14 +1,18 @@
 package channel
 
 import (
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -130,5 +134,153 @@ func TestBotBindingHTTPAndNodeExecForwarding(t *testing.T) {
 		tbFailIf(t, args.Env["AGENT_BROWSER_SESSION"] != "bot-a" || args.BrowserProfileBotID != "a", "unexpected forwarded exec args: %+v", args)
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for node exec command")
+	}
+}
+
+func TestDesktopTargetsLocalStatusCacheAndSingleflight(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0},
+		"bots": [{"id": "a", "name": "A"}]
+	}`)
+
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+		probes  atomic.Int64
+		fail    atomic.Bool
+		started = make(chan struct{}, 1)
+		release = make(chan struct{})
+	)
+
+	s.localDeskStatus.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	s.localDeskStatus.probeFn = func(ctx context.Context) (*desktop.HostStatus, error) {
+		n := probes.Add(1)
+		if n == 1 {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		if fail.Load() {
+			return nil, errors.New("probe timeout")
+		}
+		backend := "cg"
+		if n >= 2 {
+			backend = "sck"
+		}
+		return &desktop.HostStatus{
+			Supported:  true,
+			Backend:    backend,
+			PowerState: "awake",
+		}, nil
+	}
+
+	const workers = 12
+	var wg sync.WaitGroup
+	codes := make([]int, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
+			s.handleDesktopTargets(rec, req)
+			codes[idx] = rec.Code
+		}(i)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first status probe")
+	}
+	// Hold probe briefly so concurrent callers coalesce via singleflight.
+	time.Sleep(30 * time.Millisecond) // archcheck:allow — hold probe briefly so concurrent callers coalesce via singleflight
+	close(release)
+	wg.Wait()
+
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("worker %d got status %d", i, code)
+		}
+	}
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced status probe, got %d", got)
+	}
+
+	readLocalBackend := func(query string) string {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/targets"+query, nil)
+		s.handleDesktopTargets(rec, req)
+		tbLazyF(t, rec.Code != http.StatusOK, "status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+		var resp struct {
+			Targets []struct {
+				Local   bool   `json:"local"`
+				Backend string `json:"backend"`
+			} `json:"targets"`
+		}
+		tbMust(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		for _, tgt := range resp.Targets {
+			if tgt.Local {
+				return tgt.Backend
+			}
+		}
+		t.Fatalf("missing local target in %s", rec.Body.String())
+		return ""
+	}
+
+	// Within TTL: reuse cached value without re-probing.
+	if b := readLocalBackend(""); b != "cg" {
+		t.Fatalf("expected cached backend cg, got %q", b)
+	}
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("expected cache hit (1 probe), got %d", got)
+	}
+
+	// After TTL expires: re-probe and observe updated backend.
+	clockMu.Lock()
+	now = now.Add(localDeskStatusCacheTTL + time.Millisecond)
+	clockMu.Unlock()
+	if b := readLocalBackend(""); b != "sck" {
+		t.Fatalf("expected refreshed backend sck, got %q", b)
+	}
+	if got := probes.Load(); got != 2 {
+		t.Fatalf("expected 2 probes after TTL expiry, got %d", got)
+	}
+
+	// On probe error: retain previous snapshot and cache for shorter error TTL.
+	fail.Store(true)
+	clockMu.Lock()
+	now = now.Add(localDeskStatusCacheTTL + time.Millisecond)
+	clockMu.Unlock()
+	if b := readLocalBackend(""); b != "sck" {
+		t.Fatalf("expected previous backend sck on error, got %q", b)
+	}
+	if got := probes.Load(); got != 3 {
+		t.Fatalf("expected 3 probes on error refresh, got %d", got)
+	}
+	if b := readLocalBackend(""); b != "sck" {
+		t.Fatalf("expected cached backend sck within error TTL, got %q", b)
+	}
+	if got := probes.Load(); got != 3 {
+		t.Fatalf("expected error TTL cache hit (3 probes), got %d", got)
+	}
+
+	// After error TTL expires and probe recovers: refresh succeeds.
+	fail.Store(false)
+	clockMu.Lock()
+	now = now.Add(localDeskStatusErrorTTL + time.Millisecond)
+	clockMu.Unlock()
+	if b := readLocalBackend("?botId=a"); b != "sck" {
+		t.Fatalf("expected backend sck after recovery, got %q", b)
+	}
+	if got := probes.Load(); got != 4 {
+		t.Fatalf("expected 4 probes after error TTL expiry, got %d", got)
 	}
 }

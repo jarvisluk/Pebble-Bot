@@ -125,6 +125,7 @@ type HTTPServer struct {
 	modelsCache                                                                                        modelsCacheState
 	peerDesktopStateMu                                                                                 sync.Mutex
 	peerDesktopStateCache                                                                              map[string]*peerDesktopStateCacheEntry
+	localDeskStatus                                                                                    localDeskStatusCacheState
 	intranetServicesMu                                                                                 sync.Mutex
 	intranetServicesCache                                                                              map[intranetServicesCacheKey]*intranetServicesCacheEntry
 	intranetServicesGen                                                                                uint64
