@@ -27,8 +27,48 @@ extension Image {
     #endif
 }
 #if os(iOS)
-let platformClientUpdateURL = URL(string: "https://testflight.apple.com/join/kdArxvms")!
-let platformClientUpdateBtnKey = "clientUpdateTestFlightBtn"
+enum AppleDistributionChannel: String {
+    case appStore
+    case testFlight
+    case sideload
+}
+
+var platformAppleDistributionChannel: AppleDistributionChannel {
+    #if targetEnvironment(simulator)
+    return .sideload
+    #else
+    if let receiptName = Bundle.main.appStoreReceiptURL?.lastPathComponent, receiptName == "sandboxReceipt" {
+        return .testFlight
+    }
+    if Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil {
+        return .sideload
+    }
+    return .appStore
+    #endif
+}
+
+let platformClientUpdateURL: URL = {
+    switch platformAppleDistributionChannel {
+    case .appStore:
+        // App Store listing "Pebble Bot Hub" excludes CHN storefront; sideload falls back to GitHub Releases.
+        return URL(string: "https://testflight.apple.com/join/kdArxvms")!
+    case .testFlight:
+        return URL(string: "https://testflight.apple.com/join/kdArxvms")!
+    case .sideload:
+        return URL(string: "https://github.com/jarvisluk/Pebble-Bot/releases/latest")!
+    }
+}()
+
+let platformClientUpdateBtnKey: String = {
+    switch platformAppleDistributionChannel {
+    case .appStore:
+        return "clientUpdateAppStoreBtn"
+    case .testFlight:
+        return "clientUpdateTestFlightBtn"
+    case .sideload:
+        return "clientUpdateDownloadBtn"
+    }
+}()
 #else
 let platformClientUpdateURL = URL(string: "https://github.com/jarvisluk/Pebble-Bot/releases/latest")!
 let platformClientUpdateBtnKey = "clientUpdateDownloadBtn"
