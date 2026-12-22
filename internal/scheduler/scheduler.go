@@ -925,7 +925,17 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		return &run, errors.New(errText)
 	}
 	outboundSent := s.hub.ConsumeTaskOutboundSent(task.ID)
-	if isSilentOutput(finishedTask.Output) {
+	leakedTagFragment := outboundSent == 0 && len(finishedTask.Tools) == 0 && hub.IsLeakedControlTagFragment(finishedTask.Output)
+	if isSilentOutput(finishedTask.Output) || leakedTagFragment {
+		if leakedTagFragment {
+			s.hub.LogDiag("warn", "routine", fmt.Sprintf("Routine %q suppressed leaked internal control tag fragment", cmp.Or(strings.TrimSpace(sched.Name), rid)), map[string]string{
+				"botId":     botID,
+				"routineId": rid,
+				"runId":     finishedTask.ID,
+				"model":     finModel,
+			})
+			log.Printf("[scheduler] suppressed leaked control tag fragment %s/%s in %dms (model=%s, len=%d)", botID, rid, run.DurationMs, finModel, len(strings.TrimSpace(finishedTask.Output)))
+		}
 		if watchOut.pendingState != nil && watchOut.pendingState.LastExitCode != 0 {
 			errText := watchOut.probeError
 			if errText == "" {

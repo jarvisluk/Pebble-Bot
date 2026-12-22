@@ -227,6 +227,57 @@ func IsNoReplyMarker(s string) bool {
 func isNoReplyMarker(s string) bool {
 	return IsNoReplyMarker(s)
 }
+
+var internalControlTagLabels = map[string]struct{}{
+	"specialty":     {},
+	"thought":       {},
+	"thinking":      {},
+	"reasoning":     {},
+	"reflection":    {},
+	"scratchpad":    {},
+	"internal":      {},
+	"plan":          {},
+	"planning":      {},
+	"analysis":      {},
+	"decision":      {},
+	"action":        {},
+	"tool":          {},
+	"tool_call":     {},
+	"function_call": {},
+	"observation":   {},
+	"system":        {},
+	"developer":     {},
+	"assistant":     {},
+	"channel":       {},
+}
+
+// IsLeakedControlTagFragment reports whether s looks like a single-line,
+// unclosed model internal control or planning tag fragment (for example,
+// "< Specialty: I need to check if any live recording is in progress.").
+// It is intentionally narrow and separate from IsNoReplyMarker so normal prose,
+// HTML tags, code snippets, and comparisons ("< 50ms", "a < b") never match.
+func IsLeakedControlTagFragment(s string) bool {
+	clean := strings.TrimSpace(s)
+	if !strings.HasPrefix(clean, "<") || len(clean) > 320 {
+		return false
+	}
+	if strings.ContainsAny(clean, ">\r\n") {
+		return false
+	}
+	after := strings.TrimLeft(clean[1:], " \t")
+	label, rest, ok := strings.Cut(after, ":")
+	if !ok {
+		return false
+	}
+	rest = strings.TrimSpace(rest)
+	if rest == "" || strings.HasPrefix(rest, "//") {
+		return false
+	}
+	if _, known := internalControlTagLabels[strings.ToLower(label)]; !known {
+		return false
+	}
+	return true
+}
 func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, processTrace string) {
 	fallback := strings.TrimSpace(fallbackText)
 	if l == nil {

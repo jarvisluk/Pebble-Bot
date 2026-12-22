@@ -908,3 +908,99 @@ func TestLiveTurnCheckpointsOnBoundaryMessages(t *testing.T) {
 		tbFailIf(t, msg.Role == "agent_reply", "boundary checkpoint should not emit agent_reply, got %+v", msgs)
 	}
 }
+
+func TestIsLeakedControlTagFragment(t *testing.T) {
+	t.Parallel()
+	const incident = "< Specialty: I need to check if any live recording is in progress."
+	if IsNoReplyMarker(incident) {
+		t.Fatalf("IsNoReplyMarker must remain strict and not match %q", incident)
+	}
+	if !IsNoReplyMarker("NO_REPLY") || IsLeakedControlTagFragment("NO_REPLY") {
+		t.Fatalf("NO_REPLY must be classified only by IsNoReplyMarker")
+	}
+
+	shouldMatch := []string{
+		incident,
+		"  " + incident + "  ",
+		"<Specialty: checking active sessions",
+		"< Thought: let me verify whether any recording is active.",
+		"<Planning: inspect current status",
+		"< Action: check live recordings",
+		"< Tool_call: status",
+	}
+	for _, s := range shouldMatch {
+		if !IsLeakedControlTagFragment(s) {
+			t.Errorf("expected IsLeakedControlTagFragment(%q) == true", s)
+		}
+	}
+
+	shouldNotMatch := []string{
+		"",
+		"Normal English summary of the live recording.",
+		"正常的中文摘要文本，当前没有正在进行的录制。",
+		"Summary<br>Second line",
+		"<br>",
+		"<p>Specialty: test</p>",
+		"<div>hello</div>",
+		"<stdio.h>",
+		"`< Specialty: foo`",
+		"< 50ms",
+		"Latency dropped to < 50ms and a < b holds.",
+		"< 50ms: p95 latency improved",
+		"a < b",
+		"< Note: disk usage is 91%",
+		"< Alert: API returned 500",
+		"< Specialty:",
+		"< Specialty: //example.com",
+		"< Specialty: line 1\nline 2",
+		"Specialty: normal text without angle bracket",
+	}
+	for _, s := range shouldNotMatch {
+		if IsLeakedControlTagFragment(s) {
+			t.Errorf("expected IsLeakedControlTagFragment(%q) == false", s)
+		}
+	}
+}
+
+func TestAppendTaskDirectReceiptSuppressesLeakedControlTag(t *testing.T) {
+	t.Parallel()
+	h := newLiveTurnTestHub(t, &liveTurnMockHarness{})
+	const incident = "< Specialty: I need to check if any live recording is in progress."
+
+	if ok := h.appendTaskDirectReceipt(state.BotTask{
+		ID:     "tsk_leak_0",
+		BotID:  "alpha",
+		Title:  "live-rolling-summary",
+		Status: state.TaskStatusCompleted,
+		Output: incident,
+	}, "live-rolling-summary"); ok {
+		t.Fatalf("expected leaked control tag fragment with 0 tool calls to be suppressed")
+	}
+
+	if ok := h.appendTaskDirectReceipt(state.BotTask{
+		ID:     "tsk_ok_with_tool",
+		BotID:  "alpha",
+		Title:  "live-rolling-summary",
+		Status: state.TaskStatusCompleted,
+		Tools:  []string{"read"},
+		Output: incident,
+	}, "live-rolling-summary"); !ok {
+		t.Fatalf("expected receipt with tool calls not to be suppressed")
+	}
+
+	if ok := h.appendTaskDirectReceipt(state.BotTask{
+		ID:     "tsk_ok_normal",
+		BotID:  "alpha",
+		Title:  "live-rolling-summary",
+		Status: state.TaskStatusCompleted,
+		Output: "Latency < 50ms, a < b.<br>OK.",
+	}, "live-rolling-summary"); !ok {
+		t.Fatalf("expected normal summary with angle brackets and <br> not to be suppressed")
+	}
+
+	msgs, err := h.Messages("alpha", 20)
+	tbMust(t, err)
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 delivered receipts, got %d: %+v", len(msgs), msgs)
+	}
+}

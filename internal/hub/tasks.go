@@ -4227,6 +4227,14 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 	if text == "" || (task.Status == state.TaskStatusCompleted && IsNoReplyMarker(text)) {
 		return false
 	}
+	if task.Status == state.TaskStatusCompleted && len(task.Tools) == 0 && IsLeakedControlTagFragment(text) {
+		h.LogDiag("warn", "task", "Suppressed leaked internal control tag fragment from direct receipt", map[string]string{
+			"botId":  task.BotID,
+			"taskId": task.ID,
+			"label":  label,
+		})
+		return false
+	}
 	var sessID string
 	var turn int
 	if h.store != nil {
