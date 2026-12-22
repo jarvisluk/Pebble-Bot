@@ -342,6 +342,131 @@ func TestHTTPListAllRoutinesAndPrivacy(t *testing.T) {
 	recPriv := doGet("/api/routines?botId=secret", scopedTok)
 	tbFailIf(t, recPriv.Code != http.StatusForbidden, "GET /api/routines?botId=secret (scoped ops) = %d, want 403", recPriv.Code)
 }
+func TestHTTPListAllRoutinesBatchAndPermissions(t *testing.T) {
+	dir := t.TempDir()
+	enabledTrue := true
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "master-tok"},
+		Bots: []config.BotConfig{
+			{
+				ID:        "ops",
+				Name:      "Ops Bot",
+				Harness:   "opencode",
+				Workspace: filepath.Join(dir, "ws-ops"),
+				Schedules: []config.ScheduleConfig{
+					{ID: "err-unacked", Name: "Err Unacked", EveryMinutes: 15, Prompt: "p", Enabled: &enabledTrue},
+					{ID: "err-acked", Name: "Err Acked", EveryMinutes: 15, Prompt: "p", Enabled: &enabledTrue},
+					{ID: "watch-fail", Name: "Watch Fail", EveryMinutes: 15, WatchCommand: "echo check", Prompt: "p", Enabled: &enabledTrue},
+					{ID: "no-runs", Name: "No Runs", EveryMinutes: 15, Prompt: "p", Enabled: &enabledTrue},
+				},
+			},
+			{
+				ID:        "dev",
+				Name:      "Dev Bot",
+				Harness:   "opencode",
+				Workspace: filepath.Join(dir, "ws-dev"),
+				Schedules: []config.ScheduleConfig{
+					{ID: "dev-ok", Name: "Dev OK", EveryMinutes: 30, Prompt: "p", Enabled: &enabledTrue},
+				},
+			},
+			{
+				ID:              "secret",
+				Name:            "Private Bot",
+				Harness:         "opencode",
+				Workspace:       filepath.Join(dir, "ws-secret"),
+				PrivateSessions: true,
+				Schedules: []config.ScheduleConfig{
+					{ID: "priv-err", Name: "Priv Err", EveryMinutes: 60, Prompt: "p", Enabled: &enabledTrue},
+				},
+			},
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(routineEchoHarness{})
+	st := tbVal(state.NewStore(filepath.Join(dir, "hub.db")))(t)
+	defer st.Close()
+	h := hub.New(cfg, st, nil, reg)
+	defer h.Close()
+
+	ts := "2026-12-20T05:00:00Z"
+	_, _ = h.RecordRoutineRun(state.RoutineRun{ID: "r_unacked", BotID: "ops", RoutineID: "err-unacked", Status: "error", Error: "boom", StartedAt: ts, FinishedAt: ts})
+	_, _ = h.RecordRoutineRun(state.RoutineRun{ID: "r_acked", BotID: "ops", RoutineID: "err-acked", Status: "error", Error: "old", StartedAt: ts, FinishedAt: ts})
+	_, err := h.AckRoutineError("ops", "err-acked")
+	tbMust(t, err)
+	tbMust(t, h.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "ops", RoutineID: "watch-fail", LastHash: "w1", LastExitCode: 2, LastCheckedAt: ts}))
+	_, _ = h.RecordRoutineRun(state.RoutineRun{ID: "r_dev_ok", BotID: "dev", RoutineID: "dev-ok", Status: "ok", StartedAt: ts, FinishedAt: ts})
+	_, _ = h.RecordRoutineRun(state.RoutineRun{ID: "r_priv_err", BotID: "secret", RoutineID: "priv-err", Status: "error", Error: "secret-err", StartedAt: ts, FinishedAt: ts})
+
+	sched, srv := scheduler.New(h), NewHTTPServer(h, cfg.HTTP)
+	srv.SetScheduler(sched)
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	doGet := func(path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Master sees all 6 routines with accurate prefetched state.
+	recAll := doGet("/api/routines", "master-tok")
+	tbFailIf(t, recAll.Code != http.StatusOK, "master GET /api/routines = %d %s", recAll.Code, recAll.Body.String())
+	var allResp struct {
+		Routines []routineDTO `json:"routines"`
+	}
+	tbMust(t, json.Unmarshal(recAll.Body.Bytes(), &allResp))
+	tbFailIf(t, len(allResp.Routines) != 6, "master routines len = %d, want 6", len(allResp.Routines))
+	byKey := make(map[string]routineDTO, len(allResp.Routines))
+	for _, dto := range allResp.Routines {
+		byKey[dto.BotID+"/"+dto.ID] = dto
+	}
+	if d := byKey["ops/err-unacked"]; !d.HasActiveError || d.ErrorAcked || d.LastRun == nil || d.LastRun.ID != "r_unacked" {
+		t.Fatalf("ops/err-unacked = %+v", d)
+	}
+	if d := byKey["ops/err-acked"]; d.HasActiveError || !d.ErrorAcked || d.ErrorAckedAt == "" {
+		t.Fatalf("ops/err-acked = %+v", d)
+	}
+	if d := byKey["ops/watch-fail"]; !d.HasActiveError || d.WatchState == nil || d.WatchState.LastExitCode != 2 {
+		t.Fatalf("ops/watch-fail = %+v", d)
+	}
+	if d := byKey["ops/no-runs"]; d.LastRun != nil || d.HasActiveError || d.ErrorAcked {
+		t.Fatalf("ops/no-runs = %+v", d)
+	}
+	if d := byKey["dev/dev-ok"]; d.HasActiveError || d.LastRun == nil || d.LastRun.ID != "r_dev_ok" {
+		t.Fatalf("dev/dev-ok = %+v", d)
+	}
+	if d := byKey["secret/priv-err"]; !d.HasActiveError || d.LastRun == nil || d.LastRun.ID != "r_priv_err" {
+		t.Fatalf("secret/priv-err = %+v", d)
+	}
+
+	// Status filter returns only unacked active errors.
+	recErr := doGet("/api/routines?status=error", "master-tok")
+	var errResp struct {
+		Routines []routineDTO `json:"routines"`
+	}
+	tbMust(t, json.Unmarshal(recErr.Body.Bytes(), &errResp))
+	tbFailIf(t, len(errResp.Routines) != 3, "master ?status=error len = %d, want 3", len(errResp.Routines))
+
+	// Scoped token for ops must not see secret bot routines.
+	scopedTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "bot"})
+	defer h.RevokeScopedToken(scopedTok)
+	recScoped := doGet("/api/routines", scopedTok)
+	tbFailIf(t, recScoped.Code != http.StatusOK, "scoped GET /api/routines = %d", recScoped.Code)
+	var scopedResp struct {
+		Routines []routineDTO `json:"routines"`
+	}
+	tbMust(t, json.Unmarshal(recScoped.Body.Bytes(), &scopedResp))
+	tbFailIf(t, len(scopedResp.Routines) != 5, "scoped routines len = %d, want 5", len(scopedResp.Routines))
+	for _, dto := range scopedResp.Routines {
+		tbFailIf(t, dto.BotID == "secret", "scoped token leaked private bot routine: %+v", dto)
+	}
+	recPriv := doGet("/api/routines?botId=secret", scopedTok)
+	tbFailIf(t, recPriv.Code != http.StatusForbidden, "scoped ?botId=secret = %d, want 403", recPriv.Code)
+}
 
 type routineAltEchoHarness struct{}
 

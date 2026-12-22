@@ -701,6 +701,12 @@ func (h *Hub) LatestRoutineRun(botID, routineID string) (state.RoutineRun, bool)
 	}
 	return h.store.LatestRoutineRun(botID, routineID)
 }
+func (h *Hub) LatestRoutineRunsBatch(botIDs []string) map[string]map[string]state.RoutineRun {
+	if h == nil || h.store == nil {
+		return map[string]map[string]state.RoutineRun{}
+	}
+	return h.store.LatestRoutineRunsBatch(botIDs)
+}
 func (h *Hub) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 	if h.store == nil {
 		return false
@@ -722,6 +728,12 @@ func (h *Hub) GetRoutineWatchState(botID, routineID string) (state.RoutineWatchS
 	}
 	return h.store.GetRoutineWatchState(botID, routineID)
 }
+func (h *Hub) RoutineWatchStatesBatch(botIDs []string) map[string]map[string]state.RoutineWatchState {
+	if h == nil || h.store == nil {
+		return map[string]map[string]state.RoutineWatchState{}
+	}
+	return h.store.RoutineWatchStatesBatch(botIDs)
+}
 func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
 	if h.store == nil {
 		return nil
@@ -740,6 +752,12 @@ func (h *Hub) GetRoutineErrorAck(botID, routineID string) (state.RoutineErrorAck
 		return state.RoutineErrorAck{}, false
 	}
 	return h.store.GetRoutineErrorAck(botID, routineID)
+}
+func (h *Hub) RoutineErrorAcksBatch(botIDs []string) map[string]map[string]state.RoutineErrorAck {
+	if h == nil || h.store == nil {
+		return map[string]map[string]state.RoutineErrorAck{}
+	}
+	return h.store.RoutineErrorAcksBatch(botIDs)
 }
 func (h *Hub) AckRoutineError(botID, routineID string) (state.RoutineErrorAck, error) {
 	if _, ok := h.GetBot(botID); !ok {

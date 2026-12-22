@@ -167,3 +167,122 @@ func TestGetRoutineRun(t *testing.T) {
 	}
 	tbFailIf(t, got.ID != want.ID || got.BotID != want.BotID || got.RoutineID != want.RoutineID || got.Error != want.Error, "GetRoutineRun mismatch: got=%+v want=%+v", got, want)
 }
+func TestRoutineBatchQueriesMultiBot(t *testing.T) {
+	t.Parallel()
+	st := tbVal(NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer st.Close()
+
+	// Empty / whitespace input returns non-nil empty maps.
+	if got := st.LatestRoutineRunsBatch(nil); got == nil || len(got) != 0 {
+		t.Fatalf("LatestRoutineRunsBatch(nil) = %#v, want empty non-nil map", got)
+	}
+	if got := st.RoutineWatchStatesBatch([]string{"", "   "}); got == nil || len(got) != 0 {
+		t.Fatalf("RoutineWatchStatesBatch(blank) = %#v, want empty non-nil map", got)
+	}
+	if got := st.RoutineErrorAcksBatch([]string{}); got == nil || len(got) != 0 {
+		t.Fatalf("RoutineErrorAcksBatch(empty) = %#v, want empty non-nil map", got)
+	}
+
+	// Seed multiple bots and routines with multiple runs per routine.
+	rOps1Old, _ := st.RecordRoutineRun(RoutineRun{ID: "run_ops1_old", BotID: "ops", RoutineID: "r1", Status: "ok", StartedAt: "2026-12-20T01:00:00Z"})
+	rOps1New, _ := st.RecordRoutineRun(RoutineRun{ID: "run_ops1_new", BotID: "ops", RoutineID: "r1", Status: "error", StartedAt: "2026-12-20T02:00:00Z"})
+	_ = rOps1Old
+	rOps2, _ := st.RecordRoutineRun(RoutineRun{ID: "run_ops2", BotID: "ops", RoutineID: "r2", Status: "ok", StartedAt: "2026-12-20T03:00:00Z"})
+	rDev1, _ := st.RecordRoutineRun(RoutineRun{ID: "run_dev1", BotID: "dev", RoutineID: "r1", Status: "error", StartedAt: "2026-12-20T04:00:00Z"})
+	_, _ = st.RecordRoutineRun(RoutineRun{ID: "run_other1", BotID: "other", RoutineID: "r1", Status: "error", StartedAt: "2026-12-20T05:00:00Z"})
+
+	tbMust(t, st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: "r1", LastHash: "h1", LastExitCode: 2, LastCheckedAt: "2026-12-20T02:05:00Z"}))
+	tbMust(t, st.UpsertRoutineWatchState(RoutineWatchState{BotID: "dev", RoutineID: "r1", LastHash: "h2", LastExitCode: 0, LastCheckedAt: "2026-12-20T04:05:00Z"}))
+	tbMust(t, st.UpsertRoutineWatchState(RoutineWatchState{BotID: "other", RoutineID: "r1", LastHash: "h3", LastExitCode: 9, LastCheckedAt: "2026-12-20T05:05:00Z"}))
+
+	_, err := st.AckRoutineError("ops", "r1", rOps1New.ID, "2026-12-20T02:05:00Z")
+	tbMust(t, err)
+	_, err = st.AckRoutineError("other", "r1", "run_other1", "")
+	tbMust(t, err)
+
+	reqBots := []string{"ops", " dev ", "ops", ""}
+	runs := st.LatestRoutineRunsBatch(reqBots)
+	if len(runs) != 2 {
+		t.Fatalf("LatestRoutineRunsBatch bot count = %d, want 2 (%+v)", len(runs), runs)
+	}
+	if _, leaked := runs["other"]; leaked {
+		t.Fatalf("LatestRoutineRunsBatch leaked excluded bot 'other': %+v", runs)
+	}
+	if got := runs["ops"]["r1"]; got.ID != rOps1New.ID || got.Status != "error" {
+		t.Fatalf("runs[ops][r1] = %+v, want %s", got, rOps1New.ID)
+	}
+	if got := runs["ops"]["r2"]; got.ID != rOps2.ID {
+		t.Fatalf("runs[ops][r2] = %+v, want %s", got, rOps2.ID)
+	}
+	if got := runs["dev"]["r1"]; got.ID != rDev1.ID {
+		t.Fatalf("runs[dev][r1] = %+v, want %s", got, rDev1.ID)
+	}
+
+	watches := st.RoutineWatchStatesBatch(reqBots)
+	if len(watches) != 2 {
+		t.Fatalf("RoutineWatchStatesBatch bot count = %d, want 2 (%+v)", len(watches), watches)
+	}
+	if _, leaked := watches["other"]; leaked {
+		t.Fatalf("RoutineWatchStatesBatch leaked excluded bot 'other': %+v", watches)
+	}
+	if got := watches["ops"]["r1"]; got.LastExitCode != 2 || got.LastHash != "h1" {
+		t.Fatalf("watches[ops][r1] = %+v, want exit=2 hash=h1", got)
+	}
+	if got := watches["dev"]["r1"]; got.LastExitCode != 0 || got.LastHash != "h2" {
+		t.Fatalf("watches[dev][r1] = %+v, want exit=0 hash=h2", got)
+	}
+
+	acks := st.RoutineErrorAcksBatch(reqBots)
+	if len(acks) != 1 {
+		t.Fatalf("RoutineErrorAcksBatch bot count = %d, want 1 (%+v)", len(acks), acks)
+	}
+	if _, leaked := acks["other"]; leaked {
+		t.Fatalf("RoutineErrorAcksBatch leaked excluded bot 'other': %+v", acks)
+	}
+	if got := acks["ops"]["r1"]; got.AckedRunID != rOps1New.ID {
+		t.Fatalf("acks[ops][r1] = %+v, want ackedRunId=%s", got, rOps1New.ID)
+	}
+}
+func BenchmarkRoutineStateBatchVsLoop(b *testing.B) {
+	st := tbVal(NewStore(filepath.Join(b.TempDir(), "sessions.json")))(b)
+	defer st.Close()
+	const numBots = 5
+	const routinesPerBot = 10
+	botIDs := make([]string, numBots)
+	routineIDs := make([]string, routinesPerBot)
+	for j := 0; j < routinesPerBot; j++ {
+		routineIDs[j] = "rt_" + string(rune('a'+j))
+	}
+	for i := 0; i < numBots; i++ {
+		bid := "bot_" + string(rune('a'+i))
+		botIDs[i] = bid
+		for j, rid := range routineIDs {
+			r, _ := st.RecordRoutineRun(RoutineRun{BotID: bid, RoutineID: rid, Status: "error", StartedAt: "2026-12-20T01:00:00Z"})
+			_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: bid, RoutineID: rid, LastExitCode: 1, LastCheckedAt: "2026-12-20T01:05:00Z"})
+			if j%2 == 0 {
+				_, _ = st.AckRoutineError(bid, rid, r.ID, "2026-12-20T01:05:00Z")
+			}
+		}
+	}
+	b.Run("PerRoutineLoop_Uncached", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			st.latestRoutineRunCache.bump()
+			st.routineWatchCache.bump()
+			st.routineAckMapCache.bump()
+			for _, bid := range botIDs {
+				for _, rid := range routineIDs {
+					_, _ = st.LatestRoutineRun(bid, rid)
+					_, _ = st.GetRoutineWatchState(bid, rid)
+					_, _ = st.GetRoutineErrorAck(bid, rid)
+				}
+			}
+		}
+	})
+	b.Run("Batched3Queries", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			_ = st.LatestRoutineRunsBatch(botIDs)
+			_ = st.RoutineWatchStatesBatch(botIDs)
+			_ = st.RoutineErrorAcksBatch(botIDs)
+		}
+	})
+}

@@ -142,6 +142,71 @@ func (s *Store) LatestRoutineRun(botID, routineID string) (RoutineRun, bool) {
 		return r, true
 	}
 }
+func normalizeUniqueBotIDs(botIDs []string) ([]string, []string, []any) {
+	seen := make(map[string]struct{}, len(botIDs))
+	uniq := make([]string, 0, len(botIDs))
+	for _, id := range botIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return nil, nil, nil
+	}
+	placeholders := make([]string, len(uniq))
+	args := make([]any, len(uniq))
+	for i, id := range uniq {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	return uniq, placeholders, args
+}
+func (s *Store) LatestRoutineRunsBatch(botIDs []string) map[string]map[string]RoutineRun {
+	out := make(map[string]map[string]RoutineRun)
+	if s == nil || s.reader() == nil {
+		return out
+	}
+	_, placeholders, args := normalizeUniqueBotIDs(botIDs)
+	if len(placeholders) == 0 {
+		return out
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT `+routineRunSelectCols+`
+		FROM (
+			SELECT `+routineRunSelectCols+`,
+			       ROW_NUMBER() OVER (PARTITION BY bot_id, routine_id ORDER BY started_at DESC, rowid DESC) AS rn
+			FROM routine_runs
+			WHERE bot_id IN (`+strings.Join(placeholders, ",")+`)
+		)
+		WHERE rn = 1
+	`,
+		args...,
+	)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, scanErr := scanRoutineRunRow(rows)
+		if scanErr != nil {
+			continue
+		}
+		byRoutine := out[r.BotID]
+		if byRoutine == nil {
+			byRoutine = make(map[string]RoutineRun)
+			out[r.BotID] = byRoutine
+		}
+		byRoutine[r.RoutineID] = r
+	}
+	return out
+}
 func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []string) int {
 	if s == nil || s.reader() == nil || len(routineIDs) == 0 {
 		return 0
@@ -309,6 +374,41 @@ func (s *Store) GetRoutineErrorAck(botID, routineID string) (RoutineErrorAck, bo
 	ack, ok := acks[rid]
 	return ack, ok
 }
+func (s *Store) RoutineErrorAcksBatch(botIDs []string) map[string]map[string]RoutineErrorAck {
+	out := make(map[string]map[string]RoutineErrorAck)
+	if s == nil || s.reader() == nil {
+		return out
+	}
+	_, placeholders, args := normalizeUniqueBotIDs(botIDs)
+	if len(placeholders) == 0 {
+		return out
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+		FROM routine_error_acks
+		WHERE bot_id IN (`+strings.Join(placeholders, ",")+`)
+	`,
+		args...,
+	)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ack RoutineErrorAck
+		if scanErr := rows.Scan(&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost); scanErr != nil {
+			continue
+		}
+		byRoutine := out[ack.BotID]
+		if byRoutine == nil {
+			byRoutine = make(map[string]RoutineErrorAck)
+			out[ack.BotID] = byRoutine
+		}
+		byRoutine[ack.RoutineID] = ack
+	}
+	return out
+}
 func (s *Store) ListRoutineErrorAcks(botID string) (map[string]RoutineErrorAck, error) {
 	if s == nil || s.reader() == nil {
 		return make(map[string]RoutineErrorAck), nil
@@ -454,6 +554,41 @@ func (s *Store) GetRoutineWatchState(botID, routineID string) (RoutineWatchState
 		s.routineWatchCache.put(key, ver, optVal[RoutineWatchState]{val: st, ok: true}, 256)
 		return st, true
 	}
+}
+func (s *Store) RoutineWatchStatesBatch(botIDs []string) map[string]map[string]RoutineWatchState {
+	out := make(map[string]map[string]RoutineWatchState)
+	if s == nil || s.reader() == nil {
+		return out
+	}
+	_, placeholders, args := normalizeUniqueBotIDs(botIDs)
+	if len(placeholders) == 0 {
+		return out
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at
+		FROM routine_watch_state
+		WHERE bot_id IN (`+strings.Join(placeholders, ",")+`)
+	`,
+		args...,
+	)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st RoutineWatchState
+		if scanErr := rows.Scan(&st.BotID, &st.RoutineID, &st.LastHash, &st.LastExitCode, &st.LastCheckedAt, &st.LastTriggeredAt); scanErr != nil {
+			continue
+		}
+		byRoutine := out[st.BotID]
+		if byRoutine == nil {
+			byRoutine = make(map[string]RoutineWatchState)
+			out[st.BotID] = byRoutine
+		}
+		byRoutine[st.RoutineID] = st
+	}
+	return out
 }
 func (s *Store) UpsertRoutineWatchState(st RoutineWatchState) error {
 	if s == nil || s.db == nil {

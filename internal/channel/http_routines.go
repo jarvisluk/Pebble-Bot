@@ -64,14 +64,20 @@ type routineDTO struct {
 	WatchState       *state.RoutineWatchState `json:"watchState,omitempty"`
 }
 
+type routineDTOBatch struct {
+	latestRuns  map[string]map[string]state.RoutineRun
+	watchStates map[string]map[string]state.RoutineWatchState
+	errorAcks   map[string]map[string]state.RoutineErrorAck
+}
+
 func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt map[string]scheduler.RoutineRuntimeStatus) routineDTO {
 	botName := ""
 	if b, ok := s.hub.GetBot(botID); ok {
 		botName = cmp.Or(strings.TrimSpace(b.Name), b.ID)
 	}
-	return s.buildRoutineDTOWithBotName(botID, botName, sc, rt)
+	return s.buildRoutineDTOWithBotName(botID, botName, sc, rt, nil)
 }
-func (s *HTTPServer) buildRoutineDTOWithBotName(botID, botName string, sc config.ScheduleConfig, rt map[string]scheduler.RoutineRuntimeStatus) routineDTO {
+func (s *HTTPServer) buildRoutineDTOWithBotName(botID, botName string, sc config.ScheduleConfig, rt map[string]scheduler.RoutineRuntimeStatus, batch *routineDTOBatch) routineDTO {
 	rid := sc.EffectiveID()
 	dto := routineDTO{ID: rid, BotID: botID, BotName: botName, Name: sc.Name, EveryMinutes: sc.EveryMinutes, DailyAt: sc.DailyAt, Cron: sc.Cron, RunAt: sc.RunAt, Timezone: sc.Timezone, WebhookTrigger: sc.WebhookTrigger, WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "", WebhookURL: sc.WebhookURL, WatchCommand: sc.WatchCommand, WatchTimeoutSec: sc.WatchTimeoutSec, Prompt: sc.Prompt, Harness: sc.Harness, Model: sc.Model, PermissionMode: sc.PermissionMode, MainDelivery: sc.EffectiveMainDelivery(), TargetDevice: strings.TrimSpace(sc.TargetDevice), FailoverPolicy: sc.EffectiveFailoverPolicy(), OnError: sc.EffectiveOnError(), EnvRefs: config.CloneEnvRefs(sc.EnvRefs), RequiresBins: config.CloneStringSlice(sc.RequiresBins), SetupCommand: strings.TrimSpace(sc.SetupCommand), WorkloadKey: strings.TrimSpace(sc.WorkloadKey), Enabled: sc.IsEnabled()}
 	if dto.WorkloadKey != "" && s.hub != nil {
@@ -85,19 +91,35 @@ func (s *HTTPServer) buildRoutineDTOWithBotName(botID, botName string, sc config
 	}
 	if st, ok := rt[rid]; ok {
 		dto.Running, dto.NextRunAt, dto.LastRun = st.Running, st.NextRunAt, st.LastRun
+	} else if batch != nil && batch.latestRuns != nil {
+		if last, ok := batch.latestRuns[botID][rid]; ok {
+			copyLast := last
+			dto.LastRun = &copyLast
+		}
 	} else if last, ok := s.hub.LatestRoutineRun(botID, rid); ok {
 		copyLast := last
 		dto.LastRun = &copyLast
 	}
 	if strings.TrimSpace(sc.WatchCommand) != "" {
-		if ws, ok := s.hub.GetRoutineWatchState(botID, rid); ok {
+		if batch != nil && batch.watchStates != nil {
+			if ws, ok := batch.watchStates[botID][rid]; ok {
+				copyWS := ws
+				dto.WatchState = &copyWS
+			}
+		} else if ws, ok := s.hub.GetRoutineWatchState(botID, rid); ok {
 			copyWS := ws
 			dto.WatchState = &copyWS
 		}
 	}
 	runErr, watchErr := dto.LastRun != nil && dto.LastRun.Status == "error", dto.WatchState != nil && dto.WatchState.LastExitCode != 0
 	if runErr || watchErr {
-		ack, hasAck := s.hub.GetRoutineErrorAck(botID, rid)
+		var ack state.RoutineErrorAck
+		var hasAck bool
+		if batch != nil && batch.errorAcks != nil {
+			ack, hasAck = batch.errorAcks[botID][rid]
+		} else {
+			ack, hasAck = s.hub.GetRoutineErrorAck(botID, rid)
+		}
 		runUnacked, watchUnacked := runErr && (!hasAck || ack.AckedRunID == "" || ack.AckedRunID != dto.LastRun.ID), watchErr && (!hasAck || !state.IsWatchErrorAcked(ack, dto.WatchState.LastCheckedAt))
 		if runUnacked || watchUnacked {
 			dto.HasActiveError = true
@@ -127,6 +149,9 @@ func (s *HTTPServer) handleListAllRoutines(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	bots, out := s.hub.Bots(), make([]routineDTO, 0)
+	visibleBots := make([]config.BotConfig, 0, len(bots))
+	botIDs := make([]string, 0, len(bots))
+	hasWatchCmd := false
 	for _, bot := range bots {
 		if filterBotID != "" && bot.ID != filterBotID {
 			continue
@@ -137,10 +162,34 @@ func (s *HTTPServer) handleListAllRoutines(w http.ResponseWriter, r *http.Reques
 		if len(bot.Schedules) == 0 {
 			continue
 		}
+		visibleBots = append(visibleBots, bot)
+		botIDs = append(botIDs, bot.ID)
+		if !hasWatchCmd {
+			for _, sc := range bot.Schedules {
+				if strings.TrimSpace(sc.WatchCommand) != "" {
+					hasWatchCmd = true
+					break
+				}
+			}
+		}
+	}
+	var batch *routineDTOBatch
+	if len(botIDs) > 0 && s.hub != nil {
+		batch = &routineDTOBatch{
+			latestRuns: s.hub.LatestRoutineRunsBatch(botIDs),
+			errorAcks:  s.hub.RoutineErrorAcksBatch(botIDs),
+		}
+		if hasWatchCmd {
+			batch.watchStates = s.hub.RoutineWatchStatesBatch(botIDs)
+		} else {
+			batch.watchStates = map[string]map[string]state.RoutineWatchState{}
+		}
+	}
+	for _, bot := range visibleBots {
 		botName := cmp.Or(strings.TrimSpace(bot.Name), bot.ID)
 		rt := s.routineStatusMap(bot.ID)
 		for _, sc := range bot.Schedules {
-			dto := s.buildRoutineDTOWithBotName(bot.ID, botName, sc, rt)
+			dto := s.buildRoutineDTOWithBotName(bot.ID, botName, sc, rt, batch)
 			if !matchesRoutineStatusFilter(dto, filterStatus) {
 				continue
 			}
@@ -191,7 +240,7 @@ func (s *HTTPServer) handleListRoutines(w http.ResponseWriter, r *http.Request) 
 	}
 	rt, out := s.routineStatusMap(botID), make([]routineDTO, 0, len(list))
 	for _, sc := range list {
-		out = append(out, s.buildRoutineDTOWithBotName(botID, botName, sc, rt))
+		out = append(out, s.buildRoutineDTOWithBotName(botID, botName, sc, rt, nil))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"routines": out})
 }
