@@ -48,7 +48,7 @@ struct SettingsMCPServersSection: View {
                                         .foregroundStyle(p.text2)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(p.surface2, in: Capsule())
+                                        .background(p.s2, in: Capsule())
                                 }
                                 if srv.toolCount > 0 {
                                     Text(hub.t("mcpServersToolsCount", ["count": "\(srv.toolCount)"]))
