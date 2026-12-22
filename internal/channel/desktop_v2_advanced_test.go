@@ -970,6 +970,9 @@ func TestDesktopV2ControlTypeTextReleaseAllRefreshStreamAndPeerProxy(t *testing.
 			var m V2InputAckMsg
 			return json.Unmarshal(b, &m) == nil && m.Type == "input_ack" && m.ID == 105 && m.OK
 		})
+		for deadline := time.Now().Add(2 * time.Second); refreshStreamCalls.Load() != beforeRef+1 && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+		}
 		if refreshStreamCalls.Load() != beforeRef+1 {
 			t.Fatalf("expected refreshStream called once, got delta %d", refreshStreamCalls.Load()-beforeRef)
 		}

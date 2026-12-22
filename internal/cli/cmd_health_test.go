@@ -125,7 +125,13 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 		<-startErr
 	}()
 	baseURL, ready := fmt.Sprintf("http://127.0.0.1:%d", port), false
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		select {
+		case err := <-startErr:
+			startErr <- err
+			t.Fatalf("HTTPServer failed to start on %s: %v", baseURL, err)
+		default:
+		}
 		if resp, gerr := http.Get(baseURL + "/healthz"); gerr == nil {
 			if _ = resp.Body.Close(); resp.StatusCode == http.StatusOK {
 				ready = true
