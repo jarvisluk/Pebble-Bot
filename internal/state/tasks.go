@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -88,11 +89,44 @@ type BotTaskEvent struct {
 }
 type TaskListFilter struct {
 	Kind, Status, RippleID string
+	Statuses               []string
 	Limit                  int
 }
 type taskListCacheKey struct {
-	botID, kind, status, rippleID string
-	limit                         int
+	botID, kind, status, statusesKey, rippleID string
+	limit                                      int
+}
+
+func normalizeFilterStatuses(single string, many []string) ([]string, string) {
+	st := strings.TrimSpace(single)
+	if len(many) == 0 {
+		if st == "" {
+			return nil, ""
+		}
+		return []string{st}, st
+	}
+	seen := make(map[string]struct{}, len(many)+1)
+	out := make([]string, 0, len(many)+1)
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; ok {
+			return
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	add(st)
+	for _, s := range many {
+		add(s)
+	}
+	if len(out) == 0 {
+		return nil, ""
+	}
+	slices.Sort(out)
+	return out, strings.Join(out, "\x00")
 }
 type taskListCacheEntry struct {
 	ver   uint64
@@ -520,8 +554,14 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 	limit := filter.Limit
 	zzIf(limit <= 0, func() { limit = 50 })
 	limit = min(limit, 200)
-	b, k, st, rid := strings.TrimSpace(botID), strings.TrimSpace(filter.Kind), strings.TrimSpace(filter.Status), strings.TrimSpace(filter.RippleID)
-	ver, key := s.taskVer.Load()+1, taskListCacheKey{botID: b, kind: k, status: st, rippleID: rid, limit: limit}
+	b, k, rid := strings.TrimSpace(botID), strings.TrimSpace(filter.Kind), strings.TrimSpace(filter.RippleID)
+	statuses, statusesKey := normalizeFilterStatuses(filter.Status, filter.Statuses)
+	st := ""
+	if len(statuses) == 1 {
+		st = statuses[0]
+		statusesKey = ""
+	}
+	ver, key := s.taskVer.Load()+1, taskListCacheKey{botID: b, kind: k, status: st, statusesKey: statusesKey, rippleID: rid, limit: limit}
 	s.taskCacheMu.RLock()
 	ent, ok := s.taskListCache[key]
 	s.taskCacheMu.RUnlock()
@@ -532,7 +572,16 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 	var args []any
 	zzIf(b != "", func() { where, args = append(where, "bot_id = ?"), append(args, b) })
 	zzIf(k != "", func() { where, args = append(where, "kind = ?"), append(args, k) })
-	zzIf(st != "", func() { where, args = append(where, "status = ?"), append(args, st) })
+	if len(statuses) == 1 {
+		where, args = append(where, "status = ?"), append(args, statuses[0])
+	} else if len(statuses) > 1 {
+		placeholders := strings.Repeat("?,", len(statuses))
+		placeholders = placeholders[:len(placeholders)-1]
+		where = append(where, "status IN ("+placeholders+")")
+		for _, sv := range statuses {
+			args = append(args, sv)
+		}
+	}
 	zzIf(rid != "", func() { where, args = append(where, "ripple_id = ?"), append(args, rid) })
 	clause := ""
 	zzIf(len(where) > 0, func() { clause = "WHERE " + strings.Join(where, " AND ") })

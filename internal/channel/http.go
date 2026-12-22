@@ -200,6 +200,8 @@ type HTTPServer struct {
 	startedAt                                           time.Time
 	healthNowFn                                         func() time.Time
 	healthHarnessesFn                                   func(context.Context) []hub.HarnessInfo
+	healthCacheTTL                                      time.Duration
+	healthCache                                         healthReportCacheState
 	botMsgHTTPMu                                        sync.RWMutex
 	botMsgHTTPCache                                     map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry
 	directMeshLinkMu                                    sync.Mutex
@@ -335,7 +337,7 @@ func (s *HTTPServer) notifyTokenChanged(token string) {
 }
 func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
-	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC(), loginLimiter: newIPRateLimiter(10, 6*time.Second), meshJoinLimiter: newIPRateLimiter(10, 6*time.Second)}
+	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC(), healthCacheTTL: defaultHealthCacheTTL, loginLimiter: newIPRateLimiter(10, 6*time.Second), meshJoinLimiter: newIPRateLimiter(10, 6*time.Second)}
 	s.rebuildAuthTokenIndexLocked()
 	if h != nil {
 		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {

@@ -6,16 +6,44 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
 
 const defaultHealthStuckSec, minHealthStuckSec, healthQueueWarnLimit, minWatchStaleThreshold, healthSeverityError, healthSeverityWarn = 900, 60, 8, 5 * time.Minute, "error", "warn"
+const defaultHealthCacheTTL = 3 * time.Second
+
+type healthCacheKey struct {
+	stuckSec       int
+	checkHarnesses bool
+	principalKind  principalKind
+	principalBotID string
+}
+
+type healthCacheEntry struct {
+	body     []byte
+	cachedAt time.Time
+}
+
+type healthReportCacheState struct {
+	mu      sync.Mutex
+	entries map[healthCacheKey]healthCacheEntry
+	sf      singleflightGroup[healthCacheKey, []byte]
+}
+
+type healthHTTPError struct {
+	status int
+	msg    string
+}
+
+func (e *healthHTTPError) Error() string { return e.msg }
 
 type HealthIssue struct {
 	Severity string `json:"severity"`
@@ -98,18 +126,115 @@ func parseHealthCheckHarnesses(raw string) bool {
 	}
 	return true
 }
+func parseHealthFresh(raw string) bool {
+	v := strings.TrimSpace(raw)
+	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+}
+func (s *HTTPServer) getCachedHealthBody(key healthCacheKey, ttl time.Duration, now time.Time) ([]byte, bool) {
+	if ttl <= 0 {
+		return nil, false
+	}
+	s.healthCache.mu.Lock()
+	defer s.healthCache.mu.Unlock()
+	ent, ok := s.healthCache.entries[key]
+	if !ok || ent.cachedAt.IsZero() || now.Sub(ent.cachedAt) >= ttl {
+		return nil, false
+	}
+	return ent.body, true
+}
+func (s *HTTPServer) storeCachedHealthBody(key healthCacheKey, ttl time.Duration, body []byte) {
+	if ttl <= 0 || len(body) == 0 {
+		return
+	}
+	now := time.Now()
+	s.healthCache.mu.Lock()
+	if s.healthCache.entries == nil {
+		s.healthCache.entries = make(map[healthCacheKey]healthCacheEntry, 8)
+	} else if len(s.healthCache.entries) >= 64 {
+		for k, ent := range s.healthCache.entries {
+			if now.Sub(ent.cachedAt) >= ttl {
+				delete(s.healthCache.entries, k)
+			}
+		}
+		if len(s.healthCache.entries) >= 64 {
+			clear(s.healthCache.entries)
+		}
+	}
+	s.healthCache.entries[key] = healthCacheEntry{body: body, cachedAt: now}
+	s.healthCache.mu.Unlock()
+}
+func writeHealthJSONBytes(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
 func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
 	q := r.URL.Query()
-	stuckSec, checkHarnesses := parseHealthStuckSec(q.Get("stuckSec")), parseHealthCheckHarnesses(q.Get("checkHarnesses"))
-	stuckThreshold, now, principal := time.Duration(stuckSec)*time.Second, s.healthNow(), authPrincipalFromRequest(r)
-	statuses, err := s.hub.Status("")
+	stuckSec, checkHarnesses, fresh := parseHealthStuckSec(q.Get("stuckSec")), parseHealthCheckHarnesses(q.Get("checkHarnesses")), parseHealthFresh(q.Get("fresh"))
+	principal := authPrincipalFromRequest(r)
+	ttl := s.healthCacheTTL
+	key := healthCacheKey{
+		stuckSec:       stuckSec,
+		checkHarnesses: checkHarnesses,
+		principalKind:  principal.Kind,
+		principalBotID: principal.BotID,
+	}
+	if !fresh && ttl > 0 {
+		if body, ok := s.getCachedHealthBody(key, ttl, time.Now()); ok {
+			writeHealthJSONBytes(w, body)
+			return
+		}
+	}
+	compute := func(ctx context.Context) ([]byte, error) {
+		report, herr := s.computeHealthReport(ctx, stuckSec, checkHarnesses, principal)
+		if herr != nil {
+			return nil, herr
+		}
+		body, err := json.Marshal(report)
+		if err != nil {
+			return nil, &healthHTTPError{status: http.StatusInternalServerError, msg: err.Error()}
+		}
+		return body, nil
+	}
+	var (
+		body []byte
+		err  error
+	)
+	if fresh || ttl <= 0 {
+		body, err = compute(r.Context())
+		if err == nil && ttl > 0 {
+			s.storeCachedHealthBody(key, ttl, body)
+		}
+	} else {
+		body, err, _ = s.healthCache.sf.Do(r.Context(), key, func() ([]byte, error) {
+			sfCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+			defer cancel()
+			res, cerr := compute(sfCtx)
+			if cerr == nil {
+				s.storeCachedHealthBody(key, ttl, res)
+			}
+			return res, cerr
+		})
+	}
 	if err != nil {
+		if he, ok := err.(*healthHTTPError); ok {
+			writeJSON(w, he.status, map[string]any{"error": he.msg})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	writeHealthJSONBytes(w, body)
+}
+func (s *HTTPServer) computeHealthReport(ctx context.Context, stuckSec int, checkHarnesses bool, principal authPrincipal) (HealthReport, error) {
+	stuckThreshold, now := time.Duration(stuckSec)*time.Second, s.healthNow()
+	statuses, err := s.hub.Status("")
+	if err != nil {
+		return HealthReport{}, &healthHTTPError{status: http.StatusInternalServerError, msg: err.Error()}
 	}
 	report, usedSet := HealthReport{CheckedAt: now.Format(time.RFC3339), StuckSec: stuckSec, Summary: HealthSummary{Bots: len(statuses)}, Issues: []HealthIssue{}}, make(map[string]struct{}, len(statuses))
 	veto := s.hub.ElectionVetoReason()
@@ -131,7 +256,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 			usedHarnesses = append(usedHarnesses, hk)
 		}
 		sort.Strings(usedHarnesses)
-		hctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		harnesses := s.listHealthHarnesses(hctx)
 		cancel()
 		byID := make(map[string]hub.HarnessInfo, len(harnesses))
@@ -203,56 +328,54 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	seenTasks, taskStatuses := make(map[string]struct{}), []string{state.TaskStatusPausedQuota, state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover}
-	for _, taskStatus := range taskStatuses {
-		tasks, err := s.hub.ListTasks("", state.TaskListFilter{Status: taskStatus, Limit: 200})
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
+	tasks, err := s.hub.ListTasks("", state.TaskListFilter{Statuses: taskStatuses, Limit: 200})
+	if err != nil {
+		return HealthReport{}, &healthHTTPError{status: http.StatusInternalServerError, msg: err.Error()}
+	}
+	for _, task := range tasks {
+		if _, dup := seenTasks[task.ID]; dup {
+			continue
 		}
-		for _, task := range tasks {
-			if _, dup := seenTasks[task.ID]; dup {
-				continue
+		seenTasks[task.ID] = struct{}{}
+		report.Summary.ActiveTasks++
+		isPrivate, title := s.isBotPrivateForPrincipal(task.BotID, principal), ""
+		if !isPrivate {
+			title = sanitizeHealthSingleLine(task.Title, 80)
+		}
+		switch task.Status {
+		case state.TaskStatusPausedQuota:
+			msg := "task paused due to quota"
+			if title != "" {
+				msg = fmt.Sprintf("task %q paused due to quota", title)
 			}
-			seenTasks[task.ID] = struct{}{}
-			report.Summary.ActiveTasks++
-			isPrivate, title := s.isBotPrivateForPrincipal(task.BotID, principal), ""
+			detail := ""
 			if !isPrivate {
-				title = sanitizeHealthSingleLine(task.Title, 80)
+				detail = sanitizeHealthSingleLine(task.Error, 200)
 			}
-			switch task.Status {
-			case state.TaskStatusPausedQuota:
-				msg := "task paused due to quota"
+			report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_paused_quota", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
+		case state.TaskStatusRunning:
+			if started, rawTS, ok := healthTaskRunningSince(task); ok && now.Sub(started) > stuckThreshold {
+				msg := fmt.Sprintf("task running longer than %ds", stuckSec)
 				if title != "" {
-					msg = fmt.Sprintf("task %q paused due to quota", title)
+					msg = fmt.Sprintf("task %q running longer than %ds", title, stuckSec)
 				}
 				detail := ""
-				if !isPrivate {
-					detail = sanitizeHealthSingleLine(task.Error, 200)
+				zzSet(!isPrivate && rawTS != "", &detail, "startedAt="+rawTS)
+				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_stalled", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
+			}
+		case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
+			if waitingSince, rawTS, ok := s.healthTaskWaitingSince(task, pendingApprovalSince, pendingQuestionSince, pendingSecretSince); ok && now.Sub(waitingSince) > stuckThreshold {
+				msg := fmt.Sprintf("task %s longer than %ds", task.Status, stuckSec)
+				if title != "" {
+					msg = fmt.Sprintf("task %q %s longer than %ds", title, task.Status, stuckSec)
 				}
-				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_paused_quota", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
-			case state.TaskStatusRunning:
-				if started, rawTS, ok := healthTaskRunningSince(task); ok && now.Sub(started) > stuckThreshold {
-					msg := fmt.Sprintf("task running longer than %ds", stuckSec)
-					if title != "" {
-						msg = fmt.Sprintf("task %q running longer than %ds", title, stuckSec)
-					}
-					detail := ""
-					zzSet(!isPrivate && rawTS != "", &detail, "startedAt="+rawTS)
-					report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_stalled", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
-				}
-			case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
-				if waitingSince, rawTS, ok := s.healthTaskWaitingSince(task, pendingApprovalSince, pendingQuestionSince, pendingSecretSince); ok && now.Sub(waitingSince) > stuckThreshold {
-					msg := fmt.Sprintf("task %s longer than %ds", task.Status, stuckSec)
-					if title != "" {
-						msg = fmt.Sprintf("task %q %s longer than %ds", title, task.Status, stuckSec)
-					}
-					detail := ""
-					zzSet(!isPrivate && rawTS != "", &detail, "waitingSince="+rawTS)
-					report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityWarn, Kind: "task", Code: "task_waiting_stale", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
-				}
+				detail := ""
+				zzSet(!isPrivate && rawTS != "", &detail, "waitingSince="+rawTS)
+				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityWarn, Kind: "task", Code: "task_waiting_stale", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
 			}
 		}
 	}
+	watchCtx := hub.WithExecPlanePeersSnapshot(ctx)
 	for _, bot := range s.hub.Bots() {
 		if len(bot.Schedules) == 0 {
 			continue
@@ -285,7 +408,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			report.Summary.WatchRoutines++
-			if !s.shouldCheckLocalWatchHealth(r.Context(), bot, sc, veto) {
+			if !s.shouldCheckLocalWatchHealth(watchCtx, bot, sc, veto) {
 				continue
 			}
 			ws, hasWS := s.hub.GetRoutineWatchState(bot.ID, rid)
@@ -369,7 +492,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		StaleSessions:      browserDiag.StaleSessions,
 		OrphanTempProfiles: browserDiag.OrphanTempProfiles,
 	}
-	writeJSON(w, http.StatusOK, report)
+	return report, nil
 }
 
 func (s *HTTPServer) shouldCheckLocalWatchHealth(ctx context.Context, bot config.BotConfig, sc config.ScheduleConfig, veto string) bool {

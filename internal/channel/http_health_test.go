@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -153,6 +154,7 @@ func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
 	}
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(context.Background())
+	srv.healthCacheTTL = 0
 	srv.healthNowFn = func() time.Time { return time.Now().UTC() }
 	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
 	if rec.Code != http.StatusOK {
@@ -226,6 +228,7 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(context.Background())
 	srv.SetScheduler(&stubHealthScheduler{status: map[string]map[string]scheduler.RoutineRuntimeStatus{"mercury": {"watch-self-running": {Running: true}}}})
+	srv.healthCacheTTL = 0
 	srv.startedAt = now.Add(-10 * time.Minute)
 	srv.healthNowFn = func() time.Time { return now }
 	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
@@ -331,6 +334,7 @@ func TestHealthEndpointFlagsMemoryDreamError(t *testing.T) {
 	tbMust(t, tbDrop1(store.RecordRoutineRun(state.RoutineRun{BotID: "_system", RoutineID: "memory_dream", RoutineName: "Memory Dream", Trigger: "schedule", Status: "error", Error: "secret-bot: background model timeout", StartedAt: now.Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat), FinishedAt: now.Add(-1 * time.Minute).Format(state.FixedWidthUTCFormat)})))
 	srv := NewHTTPServer(h, cfg.HTTP)
 	defer srv.Shutdown(context.Background())
+	srv.healthCacheTTL = 0
 	srv.startedAt = now.Add(-10 * time.Minute)
 	srv.healthNowFn = func() time.Time { return now }
 	admRec, admReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
@@ -384,6 +388,7 @@ func TestHealthEndpointReportsDrainActivityAndSafeToRestart(t *testing.T) {
 	defer h.Close()
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(context.Background())
+	srv.healthCacheTTL = 0
 
 	rec, idleReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
 	tbFailIf(t, rec.Code != http.StatusOK || idleReport.Drain == nil || !idleReport.Drain.SafeToRestart || idleReport.Drain.ActiveTurns != 0, "expected idle drain safeToRestart=true, got %+v", idleReport.Drain)
@@ -460,6 +465,7 @@ func TestHealthEndpointUnsafeToRestartDuringRoutineEvenWithRunnerd(t *testing.T)
 	defer h.Close()
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(context.Background())
+	srv.healthCacheTTL = 0
 
 	_ = tbVal(h.SpawnTask(context.Background(), hub.TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Worker", Prompt: "worker-run"}))(t)
 	<-workerStarted
@@ -691,6 +697,7 @@ func TestHealthEndpointSkipsNonLocalAndVetoedWatchProbes(t *testing.T) {
 	tbMust(t, store.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "mercury", RoutineID: "watch-local", LastExitCode: 0, LastCheckedAt: staleAt}))
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(context.Background())
+	srv.healthCacheTTL = 0
 	srv.startedAt = now.Add(-1 * time.Hour)
 	srv.healthNowFn = func() time.Time { return now }
 
@@ -706,4 +713,124 @@ func TestHealthEndpointSkipsNonLocalAndVetoedWatchProbes(t *testing.T) {
 	tbFailIf(t, rec.Code != http.StatusOK, "status=%d body=%s", rec.Code, rec.Body.String())
 	tbFailIf(t, report.Summary.WatchRoutines != 2, "expected 2 watchRoutines, got %+v", report.Summary)
 	tbFailIf(t, report.Summary.Errors != 0 || report.Summary.Warnings != 1 || len(report.Issues) != 1 || report.Issues[0].Code != "scheduler_election_vetoed", "expected only scheduler_election_vetoed warning, got %+v", report.Issues)
+}
+
+func TestHealthEndpointCacheSingleflightAndFresh(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-secret-tok"},
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"},
+			{ID: "secret", Name: "Secret", Workspace: filepath.Join(tmp, "secret"), Harness: "opencode", PrivateSessions: true},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	tbMust(t, tbDrop1(store.CreateBotTask(state.BotTask{
+		ID: "tsk_priv_cache", BotID: "secret", Title: "Confidential Cache Test", Prompt: "p",
+		Status: state.TaskStatusPausedQuota, Error: "priv-err-secret",
+		CreatedAt: now.Add(-time.Minute).Format(state.FixedWidthUTCFormat),
+	})))
+
+	srv := NewHTTPServer(h, cfg.HTTP)
+	defer srv.Shutdown(context.Background())
+	srv.startedAt = now.Add(-10 * time.Minute)
+	srv.healthNowFn = func() time.Time { return now }
+	var harnessCalls atomic.Int32
+	started := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	srv.healthHarnessesFn = func(context.Context) []hub.HarnessInfo {
+		if harnessCalls.Add(1) == 1 {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-gate
+		}
+		return []hub.HarnessInfo{{ID: "opencode", Installed: true, AuthStatus: "ready"}}
+	}
+
+	// 1. Concurrent cold callers coalesce into a single probe via singleflight.
+	const callers = 8
+	var wg sync.WaitGroup
+	errs := make(chan string, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+			req.Host = "127.0.0.1:3789"
+			req.Header.Set("Authorization", "Bearer master-secret-tok")
+			rec := httptest.NewRecorder()
+			srv.srv.Handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				errs <- rec.Body.String()
+			}
+		}()
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(gate)
+		t.Fatal("timed out waiting for first health harness probe")
+	}
+	close(gate)
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent /api/health failed: %s", e)
+	}
+	tbFailIf(t, harnessCalls.Load() != 1, "expected 1 coalesced harness probe, got %d", harnessCalls.Load())
+
+	// 2. Repeated call within TTL hits cache.
+	rec, report := doHealthGET(t, srv, "/api/health", "Bearer master-secret-tok")
+	tbFailIf(t, rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Confidential Cache Test"), "unexpected cached admin report: %d %+v", rec.Code, report)
+	tbFailIf(t, harnessCalls.Load() != 1, "expected cache hit with 1 total probe, got %d", harnessCalls.Load())
+
+	// 3. Scoped bot token uses a distinct cache key and does not receive admin's unredacted body.
+	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	defer h.RevokeScopedToken(opsTok)
+	opsRec, _ := doHealthGET(t, srv, "/api/health", "Bearer "+opsTok)
+	tbFailIf(t, opsRec.Code != http.StatusOK, "scoped token status=%d body=%s", opsRec.Code, opsRec.Body.String())
+	tbFailIf(t, strings.Contains(opsRec.Body.String(), "Confidential Cache Test") || strings.Contains(opsRec.Body.String(), "priv-err-secret"), "scoped token leaked cached private detail: %s", opsRec.Body.String())
+	tbFailIf(t, harnessCalls.Load() != 2, "expected distinct cache entry for scoped token (2 probes), got %d", harnessCalls.Load())
+
+	// 4. ?fresh=1 forces refresh and bypasses cache.
+	freshRec, _ := doHealthGET(t, srv, "/api/health?fresh=1", "Bearer master-secret-tok")
+	tbFailIf(t, freshRec.Code != http.StatusOK, "fresh=1 status=%d body=%s", freshRec.Code, freshRec.Body.String())
+	tbFailIf(t, harnessCalls.Load() != 3, "expected fresh=1 to force probe (3 probes), got %d", harnessCalls.Load())
+}
+
+func TestHealthEndpointMultiStatusListTasksAggregation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	now := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	for _, tk := range []state.BotTask{
+		{ID: "t_run", BotID: "ops", Title: "r", Prompt: "p", Status: state.TaskStatusRunning, CreatedAt: now},
+		{ID: "t_quota", BotID: "ops", Title: "q", Prompt: "p", Status: state.TaskStatusPausedQuota, CreatedAt: now},
+		{ID: "t_wait", BotID: "ops", Title: "w", Prompt: "p", Status: state.TaskStatusWaitingSecret, CreatedAt: now},
+		{ID: "t_done", BotID: "ops", Title: "d", Prompt: "p", Status: state.TaskStatusCompleted, CreatedAt: now},
+	} {
+		tbMust(t, tbDrop1(store.CreateBotTask(tk)))
+	}
+	got, err := store.ListBotTasks("", state.TaskListFilter{
+		Statuses: []string{state.TaskStatusRunning, state.TaskStatusPausedQuota, state.TaskStatusWaitingSecret, state.TaskStatusRunning},
+		Limit:    50,
+	})
+	tbMust(t, err)
+	tbFailIf(t, len(got) != 3, "expected 3 active tasks from IN query, got %d: %+v", len(got), got)
+	for _, tk := range got {
+		tbFailIf(t, tk.Status == state.TaskStatusCompleted, "completed task should not be returned: %+v", tk)
+	}
 }

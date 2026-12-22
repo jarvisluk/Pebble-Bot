@@ -54,8 +54,50 @@ func FindBrowserExecutable() (string, error) {
 // distinct-bundle-ID binaries (chrome-headless-shell, Google Chrome for Testing,
 // Chromium, Chrome Canary/Beta/Dev) and refuses to fall back to system Google Chrome.app
 // so headless automation never hijacks the com.google.Chrome LaunchServices singleton.
+const browserExeCacheTTL = 60 * time.Second
+
+type browserExeCacheKey struct {
+	headed bool
+	pebble string
+	chrome string
+	agent  string
+}
+
+type browserExeCacheEntry struct {
+	path     string
+	err      error
+	cachedAt time.Time
+}
+
+var (
+	browserExeCacheMu sync.Mutex
+	browserExeCache   = map[browserExeCacheKey]browserExeCacheEntry{}
+)
+
 func FindBrowserExecutableForMode(headed bool) (string, error) {
-	return findBrowserExecutableWith(defaultBrowserSearchEnv(), headed)
+	key := browserExeCacheKey{
+		headed: headed,
+		pebble: strings.TrimSpace(os.Getenv("PEBBLE_BROWSER_EXECUTABLE_PATH")),
+		chrome: strings.TrimSpace(os.Getenv("CHROME_PATH")),
+		agent:  strings.TrimSpace(os.Getenv("AGENT_BROWSER_EXECUTABLE_PATH")),
+	}
+	now := time.Now()
+	browserExeCacheMu.Lock()
+	if ent, ok := browserExeCache[key]; ok && now.Sub(ent.cachedAt) < browserExeCacheTTL {
+		browserExeCacheMu.Unlock()
+		return ent.path, ent.err
+	}
+	browserExeCacheMu.Unlock()
+
+	p, err := findBrowserExecutableWith(defaultBrowserSearchEnv(), headed)
+
+	browserExeCacheMu.Lock()
+	if len(browserExeCache) >= 16 {
+		clear(browserExeCache)
+	}
+	browserExeCache[key] = browserExeCacheEntry{path: p, err: err, cachedAt: time.Now()}
+	browserExeCacheMu.Unlock()
+	return p, err
 }
 
 var darwinDailyBrowserBundles = []string{

@@ -1877,6 +1877,18 @@ func (h *Hub) mergeRemoteLiveTasks(tasks []state.BotTask, botID string, filter s
 		if filter.Status != "" && t.Status != filter.Status {
 			continue
 		}
+		if len(filter.Statuses) > 0 {
+			matched := false
+			for _, st := range filter.Statuses {
+				if t.Status == strings.TrimSpace(st) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
 		if filter.RippleID != "" && t.RippleID != filter.RippleID {
 			continue
 		}

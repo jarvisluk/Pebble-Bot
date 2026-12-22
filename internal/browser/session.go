@@ -291,6 +291,47 @@ type SessionDiagnostics struct {
 	SessionNames       []string `json:"sessionNames,omitempty"`
 }
 
+const tempProfileScanCacheTTL = 60 * time.Second
+
+type tempProfileScanCacheEntry struct {
+	dirs     []string
+	cachedAt time.Time
+}
+
+var (
+	tempProfileScanCacheMu sync.Mutex
+	tempProfileScanCache   = map[string]tempProfileScanCacheEntry{}
+)
+
+func listTempProfileDirsCached(tempRoot string, now time.Time) []string {
+	cleanRoot := filepath.Clean(tempRoot)
+	tempProfileScanCacheMu.Lock()
+	if ent, ok := tempProfileScanCache[cleanRoot]; ok && now.Sub(ent.cachedAt) < tempProfileScanCacheTTL {
+		dirs := ent.dirs
+		tempProfileScanCacheMu.Unlock()
+		return dirs
+	}
+	tempProfileScanCacheMu.Unlock()
+
+	var dirs []string
+	if entries, err := os.ReadDir(cleanRoot); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || !strings.HasPrefix(e.Name(), tempProfileDirPrefix) {
+				continue
+			}
+			dirs = append(dirs, filepath.Clean(filepath.Join(cleanRoot, e.Name())))
+		}
+	}
+
+	tempProfileScanCacheMu.Lock()
+	if len(tempProfileScanCache) >= 8 {
+		clear(tempProfileScanCache)
+	}
+	tempProfileScanCache[cleanRoot] = tempProfileScanCacheEntry{dirs: dirs, cachedAt: now}
+	tempProfileScanCacheMu.Unlock()
+	return dirs
+}
+
 // InspectSessions inspects saved sessions and orphan temp profiles in a strictly read-only manner
 // (never kills processes or deletes files).
 func InspectSessions(stateDir string, maxIdle time.Duration) SessionDiagnostics {
@@ -298,10 +339,14 @@ func InspectSessions(stateDir string, maxIdle time.Duration) SessionDiagnostics 
 	if strings.TrimSpace(stateDir) == "" {
 		tempRoot = os.TempDir()
 	}
-	return inspectSessionsAt(stateDir, maxIdle, time.Now(), tempRoot)
+	return inspectSessionsWithCache(stateDir, maxIdle, time.Now(), tempRoot, tempRoot != "")
 }
 
 func inspectSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, tempRoot string) SessionDiagnostics {
+	return inspectSessionsWithCache(stateDir, maxIdle, now, tempRoot, false)
+}
+
+func inspectSessionsWithCache(stateDir string, maxIdle time.Duration, now time.Time, tempRoot string, cacheTempScan bool) SessionDiagnostics {
 	dir := sessionStoreDir(stateDir)
 	diag := SessionDiagnostics{StateDir: dir}
 	referencedProfileDirs := make(map[string]struct{})
@@ -351,7 +396,13 @@ func inspectSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, te
 	slices.Sort(diag.SessionNames)
 
 	if strings.TrimSpace(tempRoot) != "" {
-		if entries, err := os.ReadDir(tempRoot); err == nil {
+		if cacheTempScan {
+			for _, full := range listTempProfileDirsCached(tempRoot, now) {
+				if _, ref := referencedProfileDirs[full]; !ref {
+					diag.OrphanTempProfiles++
+				}
+			}
+		} else if entries, err := os.ReadDir(tempRoot); err == nil {
 			for _, e := range entries {
 				if !e.IsDir() || !strings.HasPrefix(e.Name(), tempProfileDirPrefix) {
 					continue

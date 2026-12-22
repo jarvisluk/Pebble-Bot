@@ -367,8 +367,39 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	clusterFP, manifestEpoch := h.ClusterManifestInfo()
 	return execplane.PeerCapability{PeerID: "local", Name: name, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, HasDesktop: !isClientOnly && (h.localDeskPool != nil || hasDesktopAllow), HasShell: !isClientOnly, HasAgent: !isClientOnly && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, InstalledBins: installedBins, ClusterFingerprint: clusterFP, ManifestEpoch: manifestEpoch}
 }
+type execPlanePeersCtxKey struct{}
+
+type execPlanePeersSnapshot struct {
+	once  sync.Once
+	peers []execplane.PeerCapability
+}
+
+// WithExecPlanePeersSnapshot returns a derived context that caches a single lazy
+// buildExecPlanePeers(ctx, "") snapshot for the lifetime of the request/operation.
+func WithExecPlanePeersSnapshot(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Value(execPlanePeersCtxKey{}).(*execPlanePeersSnapshot); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, execPlanePeersCtxKey{}, &execPlanePeersSnapshot{})
+}
+
 func (h *Hub) buildExecPlanePeers(ctx context.Context, requestedHarness string) []execplane.PeerCapability {
-	peers, seen, want := []execplane.PeerCapability{h.inspectLocalPeerCapability(ctx)}, map[string]bool{"local": true}, strings.TrimSpace(requestedHarness)
+	want := strings.TrimSpace(requestedHarness)
+	if want == "" && ctx != nil {
+		if snap, ok := ctx.Value(execPlanePeersCtxKey{}).(*execPlanePeersSnapshot); ok && snap != nil {
+			snap.once.Do(func() {
+				snap.peers = h.buildExecPlanePeersUncached(ctx, "")
+			})
+			return snap.peers
+		}
+	}
+	return h.buildExecPlanePeersUncached(ctx, want)
+}
+func (h *Hub) buildExecPlanePeersUncached(ctx context.Context, want string) []execplane.PeerCapability {
+	peers, seen := []execplane.PeerCapability{h.inspectLocalPeerCapability(ctx)}, map[string]bool{"local": true}
 	if h.nodes != nil {
 		for _, info := range h.nodes.List() {
 			cap := info.ToPeerCapability()
