@@ -328,4 +328,14 @@ func TestFederationCallRoutingOfflineFallbackTimeoutAndLoopGuard(t *testing.T) {
 	if _, ok := cc.Get(); ok {
 		t.Fatalf("expected cache expiry after TTL")
 	}
+
+	// CatalogCache.SetError negative-caches failed probes for a short TTL window.
+	cc.SetError(2 * time.Second)
+	if entries, ok := cc.Get(); !ok || len(entries) != 0 {
+		t.Fatalf("expected empty negative-cache hit, got ok=%v len=%d", ok, len(entries))
+	}
+	now = now.Add(3 * time.Second)
+	if _, ok := cc.Get(); ok {
+		t.Fatalf("expected negative-cache expiry after error TTL")
+	}
 }

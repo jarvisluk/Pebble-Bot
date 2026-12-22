@@ -17,7 +17,8 @@ import (
 
 const (
 	localNodeIDDefault     = "local"
-	defaultCatalogCacheTTL = 15 * time.Second
+	defaultCatalogCacheTTL      = 15 * time.Second
+	defaultCatalogErrorCacheTTL = 5 * time.Second
 	defaultMaxMCPHopCount  = 4
 	pebbleMCPCallNonceEnv  = "PEBBLE_MCP_CALL_NONCE"
 	pebbleMCPHopCountEnv   = "PEBBLE_MCP_HOP_COUNT"
@@ -68,11 +69,12 @@ type RemoteMCPProvider interface {
 
 // CatalogCache caches mcp.catalog responses for a lightweight TTL window.
 type CatalogCache struct {
-	ttl     time.Duration
-	mu      sync.Mutex
-	entries []RemoteMCPToolEntry
-	fetched time.Time
-	nowFn   func() time.Time
+	ttl       time.Duration
+	mu        sync.Mutex
+	entries   []RemoteMCPToolEntry
+	fetched   time.Time
+	expiresAt time.Time
+	nowFn     func() time.Time
 }
 
 func NewCatalogCache(ttl time.Duration) *CatalogCache {
@@ -88,7 +90,15 @@ func (c *CatalogCache) Get() ([]RemoteMCPToolEntry, bool) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.fetched.IsZero() || c.nowFn().Sub(c.fetched) > c.ttl {
+	if c.fetched.IsZero() {
+		return nil, false
+	}
+	now := c.nowFn()
+	if !c.expiresAt.IsZero() {
+		if now.After(c.expiresAt) {
+			return nil, false
+		}
+	} else if now.Sub(c.fetched) > c.ttl {
 		return nil, false
 	}
 	return slices.Clone(c.entries), true
@@ -100,7 +110,26 @@ func (c *CatalogCache) Set(entries []RemoteMCPToolEntry) {
 	}
 	c.mu.Lock()
 	c.entries = slices.Clone(entries)
-	c.fetched = c.nowFn()
+	now := c.nowFn()
+	c.fetched = now
+	c.expiresAt = now.Add(c.ttl)
+	c.mu.Unlock()
+}
+
+// SetError briefly caches an empty catalog after a failed remote probe so
+// repeated discover_tools / tools/list calls do not stall against an unreachable Hub.
+func (c *CatalogCache) SetError(ttl time.Duration) {
+	if c == nil {
+		return
+	}
+	if ttl <= 0 {
+		ttl = defaultCatalogErrorCacheTTL
+	}
+	c.mu.Lock()
+	c.entries = nil
+	now := c.nowFn()
+	c.fetched = now
+	c.expiresAt = now.Add(ttl)
 	c.mu.Unlock()
 }
 
@@ -110,6 +139,7 @@ func (c *CatalogCache) Invalidate() {
 	}
 	c.mu.Lock()
 	c.fetched = time.Time{}
+	c.expiresAt = time.Time{}
 	c.entries = nil
 	c.mu.Unlock()
 }
@@ -466,6 +496,8 @@ func (s *Server) listFederatedTools(ctx context.Context) []federatedToolRoute {
 		} else if r, err := s.remoteMCP.ListRemoteTools(ctx); err == nil {
 			remote = r
 			s.catalogCache.Set(r)
+		} else {
+			s.catalogCache.SetError(defaultCatalogErrorCacheTTL)
 		}
 	}
 	if len(local) == 0 && len(remote) == 0 {

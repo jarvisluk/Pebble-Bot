@@ -23,6 +23,25 @@ const defaultCRUDHTTPTimeout, defaultDialTimeout, defaultDialKeepAlive, defaultT
 
 var dialRetryBackoffs = []time.Duration{150 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond, 1000 * time.Millisecond, 1500 * time.Millisecond, 2000 * time.Millisecond}
 
+type noDialRetryCtxKey struct{}
+
+// WithNoDialRetry returns a derived context that skips DoJSON's multi-second
+// dial-refused retry loop (useful for best-effort probes like MCP catalog discovery).
+func WithNoDialRetry(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, noDialRetryCtxKey{}, true)
+}
+
+func noDialRetryFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(noDialRetryCtxKey{}).(bool)
+	return v
+}
+
 func isDialConnectError(err error) bool {
 	if err == nil {
 		return false
@@ -645,7 +664,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	}
 	tok, authSlice := c.tokenAndAuthSliceForRequest(method, path)
 	code, b, err := doOnce(authSlice)
-	if err != nil && c.shouldRetryDialOnRestart() && isDialConnectError(err) {
+	if err != nil && !noDialRetryFromContext(ctx) && c.shouldRetryDialOnRestart() && isDialConnectError(err) {
 		for _, delay := range dialRetryBackoffs {
 			if ctx.Err() != nil {
 				break
