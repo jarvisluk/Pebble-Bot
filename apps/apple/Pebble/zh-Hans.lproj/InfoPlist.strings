@@ -1,5 +1,6 @@
 "NSLocalNetworkUsageDescription" = "连接同一局域网内的 Pebble 主电脑";
 "NSCameraUsageDescription" = "扫描主电脑远程访问二维码以配对连接";
+"NSFaceIDUsageDescription" = "使用面容 ID 验证身份，以在 Pebble Vault 中查看敏感凭据";
 "NSAppleEventsUsageDescription" = "Pebble 需要自动化权限，以便在开启「允许主电脑操控本机」后控制本机应用。";
 "NSDesktopFolderUsageDescription" = "Pebble 需要访问桌面文件夹，以便在开启「允许主电脑操控本机」后读写文件。";
 "NSDocumentsFolderUsageDescription" = "Pebble 需要访问文稿文件夹，以便在开启「允许主电脑操控本机」后读写文件。";

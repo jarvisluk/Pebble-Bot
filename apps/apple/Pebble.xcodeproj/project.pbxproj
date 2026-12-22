@@ -554,6 +554,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Pebble;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the pairing QR code from your Pebble host to connect.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Authenticate with Face ID to reveal secrets in Pebble Vault.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Pebble host on the local network.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -590,6 +591,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Pebble;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the pairing QR code from your Pebble host to connect.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Authenticate with Face ID to reveal secrets in Pebble Vault.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Pebble host on the local network.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
