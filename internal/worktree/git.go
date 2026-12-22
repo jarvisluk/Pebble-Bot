@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 const EmptyGitTreeSHA, DiffTimeout, DefaultTimeout, CleanupTimeout, SetupTimeout, IsolationCurrent, IsolationWorktree, IsolationTempDir = "4b825dc642cb6eb9a060e54bf8d69288fbee4904", 30 * time.Second, 30 * time.Second, 15 * time.Second, 120 * time.Second, "current", "worktree", "temp_dir"
@@ -357,6 +359,7 @@ func RunGitRaw(ctx context.Context, dir string, extraEnv []string, maxBytes int,
 	}
 	return data, false, nil
 }
+
 const (
 	gitRootCacheTTL        = 10 * time.Second
 	maxGitRootCacheEntries = 256
@@ -862,6 +865,7 @@ func RunSetupCmd(ctx context.Context, wtPath, setupCmd string) error {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(setupCtx, "cmd", "/C", setupCmd)
+		procutil.HideWindowNoConsole(cmd)
 	} else {
 		cmd = exec.CommandContext(setupCtx, "sh", "-c", setupCmd)
 	}

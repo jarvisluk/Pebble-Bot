@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 const maxLocalShellOutputBytes = 512 * 1024
@@ -148,6 +150,7 @@ func (e *LocalExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellR
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(runCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", cmdText)
+		procutil.HideWindowNoConsole(cmd)
 	} else {
 		cmd = exec.CommandContext(runCtx, "/bin/sh", "-c", cmdText)
 	}

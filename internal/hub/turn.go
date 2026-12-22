@@ -27,6 +27,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 var (
@@ -131,9 +133,9 @@ type botLane struct {
 	cancelMu                                                                                                                         sync.Mutex
 	cancel                                                                                                                           context.CancelCauseFunc
 	activePauseGroup                                                                                                                 *harness.TurnTimeoutPauseGroup
-	projCtxMu                                                                                                                                              sync.Mutex
-	projCtxKey, projCtxDigest, lastProjSessID, lastProjHarness, lastProjTarget, lastProjDigest, sessionProjTarget, sessionProjSessID                       string
-	lastAgentsSessID, lastAgentsHarness, lastAgentsDigest                                                                                                  string
+	projCtxMu                                                                                                                        sync.Mutex
+	projCtxKey, projCtxDigest, lastProjSessID, lastProjHarness, lastProjTarget, lastProjDigest, sessionProjTarget, sessionProjSessID string
+	lastAgentsSessID, lastAgentsHarness, lastAgentsDigest                                                                            string
 }
 
 func workspaceInstructionsDigest(workspace string) string {
@@ -913,6 +915,7 @@ func isUnexpectedColdReason(r state.ColdReason) bool {
 		return false
 	}
 }
+
 const (
 	workspaceGitStatusTimeout       = 2 * time.Second
 	workspaceModifiedMaxFiles       = 30
@@ -1040,6 +1043,7 @@ func gitChangedWorkspaceFilesUncached(ctx context.Context, workspace string) (en
 	gitCtx, cancel := context.WithTimeout(ctx, workspaceGitStatusTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(gitCtx, "git", "-C", workspace, "-c", "status.relativePaths=true", "status", "--short", "--untracked-files=normal", "--", ".")
+	procutil.HideWindowNoConsole(cmd)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
 	if err != nil || len(out) == 0 {
@@ -1606,6 +1610,7 @@ func formatToolCounts(order []string, counts map[string]int) []string {
 	}
 	return out
 }
+
 type sessionErrorKind int
 
 const (

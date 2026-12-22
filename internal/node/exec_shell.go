@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
@@ -45,6 +47,7 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 	var c *exec.Cmd
 	if runtime.GOOS == "windows" {
 		c = exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", args.Command)
+		procutil.HideWindowNoConsole(c)
 	} else {
 		shell := os.Getenv("SHELL")
 		if shell == "" {

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 const (
@@ -734,6 +736,7 @@ func (m *BootstrapManager) EnsureReady(ctx context.Context, req BootstrapRequest
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(runCtx, "cmd", "/C", effective)
+		procutil.HideWindowNoConsole(cmd)
 	} else {
 		cmd = exec.CommandContext(runCtx, "sh", "-c", effective)
 	}

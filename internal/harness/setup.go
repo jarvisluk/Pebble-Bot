@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 type SetupTask struct {
@@ -49,6 +51,7 @@ func defaultOpenBrowser(u string) error {
 			return errors.New("unsupported browser URL scheme")
 		}
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+		procutil.HideWindowNoConsole(cmd)
 	default:
 		return errors.New("unsupported OS for opening browser")
 	}

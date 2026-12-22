@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 type ClaudeHarness struct {
@@ -136,16 +138,16 @@ func (u *claudeUsage) cacheWrite1h() int {
 }
 
 type claudeEvent struct {
-	Type            string   `json:"type"`
-	Subtype         string   `json:"subtype"`
-	SessionID       string   `json:"session_id"`
-	Model           string   `json:"model"`
+	Type            string          `json:"type"`
+	Subtype         string          `json:"subtype"`
+	SessionID       string          `json:"session_id"`
+	Model           string          `json:"model"`
 	ParentToolUseID string          `json:"parent_tool_use_id"`
 	IsSidechain     bool            `json:"isSidechain"`
 	RateLimitInfo   json.RawMessage `json:"rate_limit_info"`
-	SlashCommands   []string `json:"slash_commands"`
-	Skills          []string `json:"skills"`
-	RequestID       string   `json:"request_id"`
+	SlashCommands   []string        `json:"slash_commands"`
+	Skills          []string        `json:"skills"`
+	RequestID       string          `json:"request_id"`
 	Request         *struct {
 		Subtype               string         `json:"subtype"`
 		ToolName              string         `json:"tool_name"`
@@ -267,7 +269,9 @@ func (h *ClaudeHarness) supportsAutoCompactFlag(bin string) bool {
 	var out []byte
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
-		out, err = exec.CommandContext(ctx, bin, "--help").CombinedOutput()
+		probeCmd := exec.CommandContext(ctx, bin, "--help")
+		procutil.HideWindowNoConsole(probeCmd)
+		out, err = probeCmd.CombinedOutput()
 		if !isTextFileBusy(err) || attempt == 4 {
 			break
 		}
@@ -360,6 +364,7 @@ func claudeCLIPermMode(mode string) string {
 		return "bypassPermissions"
 	}
 }
+
 var claudeAllowedEffort = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 
 func resolveClaudeModelOptions(bot config.BotConfig) (string, string, bool) {

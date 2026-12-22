@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 const emptyGitTreeSHA, taskDiffTimeout, defaultGitTimeout, taskCleanupTimeout = "4b825dc642cb6eb9a060e54bf8d69288fbee4904", 30 * time.Second, 30 * time.Second, 15 * time.Second
@@ -433,6 +435,7 @@ func runWorktreeSetupCmd(ctx context.Context, wtPath, setupCmd string) error {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(setupCtx, "cmd", "/C", setupCmd)
+		procutil.HideWindowNoConsole(cmd)
 	} else {
 		cmd = exec.CommandContext(setupCtx, "sh", "-c", setupCmd)
 	}

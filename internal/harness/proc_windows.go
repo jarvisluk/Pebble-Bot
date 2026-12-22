@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 const (
@@ -24,7 +26,11 @@ func configureProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP, HideWindow: true}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
+	procutil.HideWindowNoConsole(cmd)
 }
 func runTaskkill(pid int, force bool) error {
 	if pid <= 0 {
@@ -38,7 +44,7 @@ func runTaskkill(pid int, force bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), winTaskkillTimeout)
 	defer cancel()
 	tk := exec.CommandContext(ctx, "taskkill", args...)
-	tk.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	procutil.HideWindowNoConsole(tk)
 	return tk.Run()
 }
 func isProcessAlive(pid int) bool {

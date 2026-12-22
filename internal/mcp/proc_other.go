@@ -2,9 +2,15 @@
 
 package mcp
 
-import "os/exec"
+import (
+	"os/exec"
 
-func configureUpstreamProcessGroup(*exec.Cmd) {}
+	"github.com/jarvisluk/pebble-kit/procutil"
+)
+
+func configureUpstreamProcessGroup(cmd *exec.Cmd) {
+	procutil.HideWindowNoConsole(cmd)
+}
 
 func killUpstreamProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {

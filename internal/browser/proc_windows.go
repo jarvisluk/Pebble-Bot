@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 const (
@@ -16,6 +18,7 @@ const (
 
 func setDetachedProcAttr(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000200 | 0x00000008}
+	procutil.HideWindow(cmd)
 }
 
 func processAlive(pid int) bool {

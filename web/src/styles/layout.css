@@ -21,9 +21,9 @@ html:not(.win-app) .win-caption-controls { display: none; }
 html.win-app:has(.desk-fs-shell.desk-page-fs) .win-cap-btn { color: var(--stage-text); }
 html.win-app:has(.desk-fs-shell.desk-page-fs) .win-cap-btn:hover { background: rgba(255, 255, 255, 0.12); }
 html.win-app .img-lightbox { padding-top: 40px; }
-.win-cap-restore { display: none; }
-html.win-maximized .win-cap-max { display: none; }
-html.win-maximized .win-cap-restore { display: block; }
+.win-cap-btn .win-cap-restore { display: none; }
+html.win-maximized .win-cap-btn .win-cap-max { display: none; }
+html.win-maximized .win-cap-btn .win-cap-restore { display: block; }
 html.win-app .chat-hd, html.win-app .set-hd, html.win-app .bot-info-hd, html.win-app .standalone-grid-bar, html.win-app .stage-topbar { padding-right: 146px; }
 html.win-app .hd-acts { margin-right: 0; }
 @media (min-width: 821px) { html.win-app .desk-fs-shell.chat-open .desk-chat-side .chat-hd { padding-right: 10px; } }

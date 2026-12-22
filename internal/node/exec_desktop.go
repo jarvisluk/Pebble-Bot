@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMessage) Result {
@@ -186,6 +188,7 @@ $bmp.Save($env:BOTHUB_SHOT_PATH, [System.Drawing.Imaging.ImageFormat]::Jpeg)
 $bmp.Dispose()
 `
 		c := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
+		procutil.HideWindowNoConsole(c)
 		c.Env = append(os.Environ(), "BOTHUB_SHOT_PATH="+jpgPath, "BOTHUB_SHOT_MAXW="+strconv.Itoa(maxWidth))
 		if out, err := c.CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
@@ -333,6 +336,7 @@ func OpenTarget(ctx context.Context, target, app, homeDir string) error {
 				return errors.New("target contains invalid quote character")
 			}
 			c = exec.CommandContext(ctx, "rundll32.exe", "url.dll,FileProtocolHandler", target)
+			procutil.HideWindowNoConsole(c)
 		}
 	case "linux":
 		if app != "" {

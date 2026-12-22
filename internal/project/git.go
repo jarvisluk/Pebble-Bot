@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 type gitAuthConfig struct {
@@ -149,6 +151,7 @@ func mergeGitEnv(extraEnv []string) []string {
 func runGit(ctx context.Context, dir string, extraEnv, secrets []string, args ...string) (string, error) {
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	cmd := exec.CommandContext(ctx, "git", buildSafeGitArgs(dir, args...)...)
+	procutil.HideWindowNoConsole(cmd)
 	cmd.Env = mergeGitEnv(extraEnv)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -197,6 +200,7 @@ func runGitRaw(ctx context.Context, dir string, extraEnv []string, maxBytes int,
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "git", buildSafeGitArgs(dir, args...)...)
+	procutil.HideWindowNoConsole(cmd)
 	cmd.Env = mergeGitEnv(extraEnv)
 	out := &boundedGitWriter{limit: maxBytes, onExceed: cancel}
 	var stderr bytes.Buffer

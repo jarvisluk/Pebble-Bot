@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 func resolveSocketAddress(_ string) (network string, addr string) { return "tcp", "127.0.0.1:0" }
@@ -36,6 +38,7 @@ func spawnDetachedDaemon(binaryPath, stateDir, configPath string) error {
 		cmd.Dir = workDir
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | 0x00000008}
+	procutil.HideWindow(cmd)
 	if logFile != nil {
 		cmd.Stdout, cmd.Stderr = logFile, logFile
 	}

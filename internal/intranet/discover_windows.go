@@ -11,12 +11,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 func listOSListeningPorts(ctx context.Context) []rawListeningPort {
 	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "netstat", "-ano", "-p", "tcp")
+	procutil.HideWindowNoConsole(cmd)
 	out, err := cmd.Output()
 	if err != nil && len(out) == 0 {
 		return nil
