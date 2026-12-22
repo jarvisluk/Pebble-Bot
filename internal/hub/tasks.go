@@ -3557,7 +3557,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 	}
 	if !strings.EqualFold(role, "computer_use") {
-		mcpEnv = applyExternalMCPEnv(mcpEnv, bot.MCPAllow, bot.MCPDeny)
+		gAllow, gDeny := h.globalMCPPolicy()
+		mcpEnv = applyExternalMCPEnv(mcpEnv, mergeMCPPolicyLists(gAllow, bot.MCPAllow), mergeMCPPolicyLists(gDeny, bot.MCPDeny))
 	}
 	delete(extraEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
 	ephemeral := task.Kind != state.TaskKindWorker

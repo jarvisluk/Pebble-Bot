@@ -191,6 +191,10 @@ func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerI
 		res = s.rpcProjectSync(execCtx, req.Args)
 	case "project_checkout":
 		res = s.rpcProjectCheckout(execCtx, req.Args)
+	case ActionMCPCatalog:
+		res = s.hub.handleRPCMCPCatalog(execCtx, req.Args)
+	case ActionMCPCall:
+		res = s.hub.handleRPCMCPCall(execCtx, req.Args)
 	default:
 		res = node.Result{OK: false, Error: fmt.Sprintf("unsupported mesh project rpc action %q", req.Action)}
 	}

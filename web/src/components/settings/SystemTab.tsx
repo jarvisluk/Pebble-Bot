@@ -5,6 +5,7 @@ import { diagLogger } from '../../lib/diagnosticsLogger';
 import { translate } from '../../lib/i18n';
 import { formatMonthDayTime } from '../../lib/theme';
 import { DiagnosticsLogsModal } from './DiagnosticsLogsModal';
+import { MCPServersSection } from './MCPServersSection';
 
 interface SystemTabProps {
   lang: ResolvedLang;
@@ -391,6 +392,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
         </section>
         <p className="set-group-ft">{t('openSourceDesc')}</p>
       </div>
+      <MCPServersSection lang={lang} onToast={onToast} />
     </div>
   );
 };

@@ -29,6 +29,7 @@ type ServerOptions struct {
 	ExternalMCPAllow, ExternalMCPDeny                  []string
 	ExternalMCPEager                                   bool
 	StrictExternalAllowOnly                            bool
+	DisableRemoteMCP                                   bool
 	TextOnly                                           bool
 	LocalNodeID                                        string
 	RemoteMCP                                          RemoteMCPProvider
@@ -118,6 +119,9 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 			policy = NewDefaultAllowAggregatorPolicy(allow, deny)
 		}
 		srv.remoteMCP = opts.RemoteMCP
+		if srv.remoteMCP == nil && !opts.DisableRemoteMCP && (strings.TrimSpace(opts.HubURL) != "" || strings.TrimSpace(config.LookupEnv("PEBBLE_HUB_URL", "BOT_HUB_URL")) != "") {
+			srv.remoteMCP = NewHTTPRemoteMCPProvider(client)
+		}
 		if policy.HasRules() {
 			hostCfg := strings.TrimSpace(opts.HostMCPConfigPath)
 			if hostCfg == "" {
@@ -1037,6 +1041,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		text = maybeOffloadToolOutput(name, text, s.workspaceDir, defaultOffloadThresholdBytes)
 	}
 	return text, isErr
+}
+
+// CallToolDirect invokes a tool on this Server instance in-process (used by Hub mcp.call RPC).
+func (s *Server) CallToolDirect(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool) {
+	return s.callTool(ctx, name, rawArgs)
 }
 
 func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool) {

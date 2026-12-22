@@ -330,8 +330,8 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, action := authPrincipalFromRequest(r), strings.TrimSpace(req.Action)
-	if p.Kind == principalDevice && (strings.HasPrefix(action, "project_") || strings.HasPrefix(action, "worktree_")) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device token is not permitted to invoke project or worktree RPCs", "code": "forbidden"})
+	if p.Kind == principalDevice && (strings.HasPrefix(action, "project_") || strings.HasPrefix(action, "worktree_") || strings.HasPrefix(action, "mcp.")) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device token is not permitted to invoke project, worktree, or MCP RPCs", "code": "forbidden"})
 		return
 	}
 	isScoped := p.Kind == principalScoped

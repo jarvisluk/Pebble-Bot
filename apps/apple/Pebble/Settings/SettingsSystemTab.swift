@@ -30,6 +30,9 @@ struct SettingsSystemTab: View {
         if !hub.isConnected || hub.supports("debug.logs") {
             diagnosticsSection
         }
+        if hub.isConnected {
+            SettingsMCPServersSection()
+        }
         aboutSection
             .sheet(isPresented: $showDebugLogs) {
                 SettingsDiagnosticsSheet(onClose: { showDebugLogs = false })

@@ -179,12 +179,14 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 			mcpEnv["PEBBLE_MCP_ROLE"] = role
 		}
 		if !isComputerUse {
+			gAllow, gDeny := h.globalMCPPolicy()
 			allow := opts.MCPAllow
 			if len(allow) == 0 {
-				allow = bot.MCPAllow
+				allow = mergeMCPPolicyLists(gAllow, bot.MCPAllow)
+			} else {
+				allow = mergeMCPPolicyLists(gAllow, allow)
 			}
-			deny := append([]string(nil), bot.MCPDeny...)
-			deny = append(deny, opts.MCPDeny...)
+			deny := mergeMCPPolicyLists(gDeny, append(append([]string(nil), bot.MCPDeny...), opts.MCPDeny...))
 			mcpEnv = applyExternalMCPEnv(mcpEnv, allow, deny)
 		}
 	}

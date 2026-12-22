@@ -1,0 +1,114 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/mcp"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMCPFederationPolicyAndTogglePersistence(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bots.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"port":3789}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &Hub{
+		cfg: &config.HubConfig{
+			ConfigPath:  cfgPath,
+			ProjectRoot: dir,
+		},
+	}
+
+	if err := h.SetGlobalMCPServerEnabled("Magpie", false); err != nil {
+		t.Fatalf("SetGlobalMCPServerEnabled(false): %v", err)
+	}
+	allow, deny := h.GlobalMCPPolicy()
+	if len(allow) != 0 || len(deny) != 1 || deny[0] != "magpie" {
+		t.Fatalf("unexpected policy after disable: allow=%v deny=%v", allow, deny)
+	}
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["mcpDeny"]; !ok {
+		t.Fatalf("expected persisted mcpDeny in %s", string(raw))
+	}
+
+	if err := h.SetGlobalMCPServerEnabled("magpie", true); err != nil {
+		t.Fatalf("SetGlobalMCPServerEnabled(true): %v", err)
+	}
+	_, deny = h.GlobalMCPPolicy()
+	if len(deny) != 0 {
+		t.Fatalf("expected empty deny after re-enable, got %v", deny)
+	}
+}
+
+func TestHandleRPCMCPCallGuardrails(t *testing.T) {
+	h := &Hub{
+		cfg: &config.HubConfig{
+			MCPDeny: []string{"blocked-srv"},
+		},
+	}
+
+	// High-risk local execution server must be blocked from remote execution.
+	for _, srv := range []string{"computer-use", "computer_use", "node_repl", "shell", "terminal"} {
+		args, _ := json.Marshal(mcp.RemoteMCPCallRequest{
+			ServerID: srv,
+			ToolName: "run",
+		})
+		res := h.handleRPCMCPCall(context.Background(), args)
+		if res.OK || !strings.Contains(res.Error, "blocked from remote execution") {
+			t.Fatalf("expected %s to be blocked, got ok=%v err=%q", srv, res.OK, res.Error)
+		}
+	}
+
+	// Hop count >= 4 must be rejected to prevent recursion loops.
+	loopArgs, _ := json.Marshal(mcp.RemoteMCPCallRequest{
+		ServerID: "safe-srv",
+		ToolName: "ping",
+		HopCount: 4,
+	})
+	res := h.handleRPCMCPCall(context.Background(), loopArgs)
+	if res.OK || !strings.Contains(res.Error, "hop_count") {
+		t.Fatalf("expected hop_count rejection, got ok=%v err=%q", res.OK, res.Error)
+	}
+
+	// Explicit Deny must always win over default-allow.
+	denyArgs, _ := json.Marshal(mcp.RemoteMCPCallRequest{
+		ServerID: "blocked-srv",
+		ToolName: "list",
+	})
+	res = h.handleRPCMCPCall(context.Background(), denyArgs)
+	if res.OK || !strings.Contains(res.Error, "denied by policy") {
+		t.Fatalf("expected deny rejection, got ok=%v err=%q", res.OK, res.Error)
+	}
+}
+
+func TestMergeMCPPolicyLists(t *testing.T) {
+	got := mergeMCPPolicyLists([]string{"a", "B"}, []string{"b", "c", " "})
+	if len(got) != 3 || got[0] != "a" || got[1] != "B" || got[2] != "c" {
+		t.Fatalf("unexpected merged policy: %v", got)
+	}
+	if mergeMCPPolicyLists(nil, nil) != nil {
+		t.Fatalf("expected nil when both lists empty")
+	}
+}
+
+func TestIsRemoteHighRiskServer(t *testing.T) {
+	if !isRemoteHighRiskServer("computer-use") || !isRemoteHighRiskServer("NODE_REPL") {
+		t.Fatal("expected high-risk servers to be flagged")
+	}
+	if isRemoteHighRiskServer("magpie") || isRemoteHighRiskServer("github") {
+		t.Fatal("expected normal MCP servers not to be flagged")
+	}
+}

@@ -248,6 +248,10 @@ fun SystemSettingsTab(store: PebbleStore) {
         }
     }
 
+    if (store.isConnected) {
+        MCPServersSection(store)
+    }
+
     SectionHeader(store.t("aboutSection"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

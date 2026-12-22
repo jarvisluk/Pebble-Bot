@@ -413,6 +413,47 @@ func (s *Server) ExportLocalCatalog(ctx context.Context) []RemoteMCPToolEntry {
 	return out
 }
 
+// ExportLocalServerConfigs returns redacted server metadata discovered on the local host
+// without launching child processes. High-risk servers and secrets are never included.
+func ExportLocalServerConfigs(explicitPath, localNodeID string, allow, deny []string) []RemoteMCPToolEntry {
+	servers, _, err := LoadHostMCPServers(explicitPath)
+	if err != nil || len(servers) == 0 {
+		return nil
+	}
+	policy := NewDefaultAllowAggregatorPolicy(allow, deny)
+	if strings.TrimSpace(localNodeID) == "" {
+		localNodeID = localDefaultNodeName()
+	}
+	out := make([]RemoteMCPToolEntry, 0, len(servers))
+	for serverID, cfg := range servers {
+		if isSelfMCPServer(serverID, cfg) {
+			continue
+		}
+		srvName := cmp.Or(strings.TrimSpace(cfg.ServerName), serverID)
+		allowed := policy.AllowsServer(serverID) && policy.AllowsServer(srvName)
+		out = append(out, RemoteMCPToolEntry{
+			NodeID:              localNodeID,
+			SourceNode:          cmp.Or(strings.TrimSpace(cfg.SourceNode), localNodeID),
+			ServerID:            serverID,
+			ServerName:          srvName,
+			SourceHarness:       cfg.SourceHarness,
+			IdentityID:          cfg.IdentityID,
+			IdentityLabel:       cfg.IdentityLabel,
+			HasExplicitIdentity: cfg.HasExplicitIdentity,
+			Fingerprint:         cfg.Fingerprint,
+			ToolName:            "",
+			Online:              allowed,
+		})
+	}
+	slices.SortFunc(out, func(a, b RemoteMCPToolEntry) int {
+		if c := cmp.Compare(a.ServerName, b.ServerName); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ServerID, b.ServerID)
+	})
+	return out
+}
+
 func (s *Server) listFederatedTools(ctx context.Context) []federatedToolRoute {
 	var local []externalToolEntry
 	if s.aggregator != nil {

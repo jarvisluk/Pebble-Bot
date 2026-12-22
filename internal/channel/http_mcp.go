@@ -1,0 +1,111 @@
+package channel
+
+import (
+	"bot-hub/internal/mcp"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+)
+
+func (s *HTTPServer) handleMCPCatalog(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use worker is not permitted to query external MCP catalog", "code": "forbidden"})
+		return
+	}
+	entries := s.hub.ListFederatedMCPCatalog(r.Context())
+	if entries == nil {
+		entries = []mcp.RemoteMCPToolEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tools": entries})
+}
+
+func (s *HTTPServer) handleMCPCall(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalDevice {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device token is not permitted to invoke external MCP tools", "code": "forbidden"})
+		return
+	}
+	if p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use worker is not permitted to invoke external MCP tools", "code": "forbidden"})
+		return
+	}
+	var req mcp.RemoteMCPCallRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if strings.TrimSpace(req.ServerID) == "" || strings.TrimSpace(req.ToolName) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "serverId and toolName are required"})
+		return
+	}
+	out, isErr, err := s.hub.CallFederatedMCP(r.Context(), req)
+	if err != nil {
+		status := http.StatusBadGateway
+		msg := err.Error()
+		if errors.Is(err, r.Context().Err()) && !req.Idempotent {
+			msg = "UNKNOWN_OUTCOME: " + msg
+		}
+		writeJSON(w, status, map[string]any{"output": "", "isError": true, "error": msg})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"output": out, "isError": isErr})
+}
+
+func (s *HTTPServer) handleMCPServersList(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use worker is not permitted to list external MCP servers", "code": "forbidden"})
+		return
+	}
+	servers := s.hub.ListMCPServersSummary(r.Context())
+	if servers == nil {
+		servers = nil
+	}
+	allow, deny := s.hub.GlobalMCPPolicy()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"servers": servers,
+		"allow":   allow,
+		"deny":    deny,
+	})
+}
+
+func (s *HTTPServer) handleMCPServersPatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ServerName string   `json:"serverName"`
+		ServerID   string   `json:"serverId"`
+		Enabled    *bool    `json:"enabled"`
+		Allow      []string `json:"allow"`
+		Deny       []string `json:"deny"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if req.Enabled != nil {
+		target := strings.TrimSpace(req.ServerName)
+		if target == "" {
+			target = strings.TrimSpace(req.ServerID)
+		}
+		if target == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "serverName is required when enabled is set"})
+			return
+		}
+		if err := s.hub.SetGlobalMCPServerEnabled(target, *req.Enabled); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	} else {
+		if err := s.hub.UpdateGlobalMCPPolicy(req.Allow, req.Deny); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	allow, deny := s.hub.GlobalMCPPolicy()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"servers": s.hub.ListMCPServersSummary(r.Context()),
+		"allow":   allow,
+		"deny":    deny,
+	})
+}
