@@ -16,9 +16,21 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 		"SSO/push verification",
 		"OS prompts",
 		"payment/final confirmation",
-		"`computer_use`: `node_exec`, `node_file`, `request_takeover`, `request_secret` `delivery=\"file\"`, `send_card`",
+		"wakeup_schedule",
+		"task_diff",
+		"task_land",
+		"desktop_task(mode=\"desktop\"|\"browser\", async=true)",
+		"discover_tools",
+		"save_memory",
 	} {
 		tbFailIf(t, !strings.Contains(plat, want), "PlatformInstructionsText missing %q:\n%s", want, plat)
+	}
+	for _, trimmed := range []string{
+		"`computer_use`:",
+		"`pebble gui`",
+		"`pebble browser`",
+	} {
+		tbFailIf(t, strings.Contains(plat, trimmed), "PlatformInstructionsText should keep %q out of coordinator guide (belongs in pebble-setup refs):\n%s", trimmed, plat)
 	}
 
 	root := t.TempDir()

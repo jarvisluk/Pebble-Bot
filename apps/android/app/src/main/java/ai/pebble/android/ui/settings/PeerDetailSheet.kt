@@ -10,7 +10,7 @@ internal fun PeerDetailSheet(store: PebbleStore, peer: MeshPeerItem, autoIndex: 
         else -> ""
     }
     val activeUpdate = isActiveUpdateState(peer.updateState); val osArch = listOfNotNull(peer.os?.takeIf { it.isNotBlank() }, peer.arch?.takeIf { it.isNotBlank() }).joinToString("/"); val ver = peer.version?.trim()?.takeIf { it.isNotEmpty() }?.let { "v$it" }.orEmpty(); val statePart = if (activeUpdate) store.t("devicesUpdatingState") else compatText; val rttPart = peer.rttMs?.takeIf { it > 0 }?.let { "$it ms" }.orEmpty(); val summaryLine = listOf(osArch, ver, statePart, rttPart).filter { it.isNotBlank() }.joinToString(" · "); val canOpenDesktop = !peer.desktopTarget.isNullOrBlank() &&
-        (peer.isSelf || (peer.online && peer.compatStatus != "incompatible"))
+        (peer.isSelf || peer.online)
     val peerVer = peer.version?.trim().orEmpty(); val canPullUpdate = !peer.isSelf &&
         peer.online &&
         selfCanUpdate &&

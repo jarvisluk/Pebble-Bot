@@ -1,7 +1,7 @@
 package tunnel
 
 import (
-	"github.com/jarvisluk/pebble-kit/mesh"
+	"bot-hub/internal/protocol"
 	"bytes"
 	"cmp"
 	"context"
@@ -13,8 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/compat"
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 type MeshBootstrapPeer struct {
@@ -26,15 +30,20 @@ type MeshBootstrapPeer struct {
 	Online       bool   `json:"online"`
 }
 type MeshBootstrapResult struct {
-	MeshID        string              `json:"meshId"`
-	RemoteHostID  string              `json:"remoteHostId"`
-	InviterPeerID string              `json:"inviterPeerId"`
-	InviterName   string              `json:"inviterName"`
-	MeshLink      string              `json:"meshLink"`
-	FallbackLinks []string            `json:"fallbackLinks,omitempty"`
-	Token         string              `json:"token,omitempty"`
-	Role          string              `json:"role"`
-	Peers         []MeshBootstrapPeer `json:"peers,omitempty"`
+	MeshID            string              `json:"meshId"`
+	RemoteHostID      string              `json:"remoteHostId"`
+	InviterPeerID     string              `json:"inviterPeerId"`
+	InviterName       string              `json:"inviterName"`
+	MeshLink          string              `json:"meshLink"`
+	FallbackLinks     []string            `json:"fallbackLinks,omitempty"`
+	Token             string              `json:"token,omitempty"`
+	Role              string              `json:"role"`
+	ServerVersion     string              `json:"serverVersion,omitempty"`
+	ServerApp         string              `json:"serverApp,omitempty"`
+	ProtocolVersion   int                 `json:"protocolVersion,omitempty"`
+	MinClientProtocol int                 `json:"minClientProtocol,omitempty"`
+	Compat            *compat.Report      `json:"compat,omitempty"`
+	Peers             []MeshBootstrapPeer `json:"peers,omitempty"`
 }
 type MeshJoinClientOptions struct {
 	Identity                 *mesh.Identity
@@ -114,6 +123,8 @@ func doJoinJSON(ctx context.Context, cli *http.Client, method, endpoint, bearerT
 	}
 	zzIf(body != nil, func() { req.Header.Set("Content-Type", "application/json") })
 	zzIf(bearerToken != "", func() { req.Header.Set("Authorization", "Bearer "+bearerToken) })
+	req.Header.Set(compat.HeaderApp, compat.AppPebble)
+	req.Header.Set(compat.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

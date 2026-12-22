@@ -1034,10 +1034,14 @@ struct TerminalListResponse: Decodable { var terminals: [TerminalSession]? }
 struct HandbackTerminalResponse: Decodable { var terminalId: String; var botId: String; var taskId: String?; var lineCount: Int; var truncated: Bool?; var wokeBot: Bool }
 struct PendingChatInsert: Equatable { var seq: Int; var text: String; var botId: String? = nil }
 struct UpdateConfig: Codable, Equatable {
-    var autoCheck: Bool; var autoFollowPeers: Bool? = nil
+    var autoCheck: Bool; var autoApply: Bool? = nil; var autoFollowPeers: Bool? = nil
     var interval: String; var channel: String; var proxy: String?
 }
-struct UpdateReleaseInfo: Codable, Equatable { var version: String; var tag: String; var name: String?; var url: String; var notes: String?; var publishedAt: String?; var prerelease: Bool? }
+struct UpdateCompatInfo: Codable, Equatable { var minClientVersion: String?; var minHubVersion: String?; var hardGate: Bool? }
+struct UpdateReleaseInfo: Codable, Equatable {
+    var version: String; var tag: String; var name: String?; var url: String; var notes: String?; var publishedAt: String?; var prerelease: Bool?
+    var build: Int64? = nil; var minClientVersion: String? = nil; var compat: UpdateCompatInfo? = nil; var rolloutPercent: Int? = nil; var yanked: Bool? = nil
+}
 struct UpdateDrainStatus: Codable, Equatable {
     var activeTurns: Int; var queuedTurns: Int; var activeTasks: Int; var pendingInputs: Int; var startedAt: String?; var idleSeconds: Int?
     var total: Int { activeTurns + queuedTurns + activeTasks }
@@ -1046,6 +1050,7 @@ struct UpdateStatus: Codable, Equatable {
     var currentVersion: String; var state: String; var hasUpdate: Bool; var latest: UpdateReleaseInfo?; var checkedAt: String?; var error: String?; var errorCode: String?; var config: UpdateConfig; var selfUpdateSupported: Bool?; var selfUpdateReason: String?; var installKind: String?; var targetVersion: String?
     var sourcePeer: String? = nil
     var localSource: Bool?; var progress: Int?; var drain: UpdateDrainStatus?
+    var rolledBackFrom: String? = nil; var rollbackReason: String? = nil
     var isApplying: Bool { state == "downloading" || state == "verifying" || state == "waiting_idle" || state == "draining" || state == "restarting" }
 }
 struct CacheWindowProfile: Codable, Identifiable, Hashable {

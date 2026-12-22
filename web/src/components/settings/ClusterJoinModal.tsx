@@ -69,7 +69,7 @@ export const ClusterJoinModal: React.FC<ClusterJoinModalProps> = ({ open, lang, 
 
             {err && <div className="msg-err">{err}</div>}
           </div>
-          <div className="dlg-f"><button type="button" className="btn" disabled={busy} onClick={() => { setErr(''); setStep('connect'); }}>{t('clusterJoinBackBtn')}</button><button type="button" className="btn" disabled={busy} onClick={onClose}>{t('cancel')}</button><button type="submit" id="clusterJoinConfirmBtn" className="btn go" disabled={busy || isCompatBlocked}>{joining ? t('clusterJoinJoining') : t('clusterJoinConfirmBtn')}</button></div>
+          <div className="dlg-f"><button type="button" className="btn" disabled={busy} onClick={() => { setErr(''); setStep('connect'); }}>{t('clusterJoinBackBtn')}</button><button type="button" className="btn" disabled={busy} onClick={onClose}>{t('cancel')}</button><button type="submit" id="clusterJoinConfirmBtn" className="btn go" disabled={busy}>{joining ? t('clusterJoinJoining') : t('clusterJoinConfirmBtn')}</button></div>
         </form>
       )}
     </div>,

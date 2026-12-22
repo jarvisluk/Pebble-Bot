@@ -50,11 +50,15 @@ struct SettingsSystemTab: View {
         let latest = st?.latest
         let checkedStr = formattedCheckedAt(st?.checkedAt)
         let autoCheck = st?.config.autoCheck ?? true
+        let autoApply = st?.config.autoApply ?? false
         let autoFollowPeers = st?.config.autoFollowPeers ?? true
         let interval = st?.config.interval ?? "6h"
         let channel = st?.config.channel ?? "stable"
         let showDev = hub.resolvedUIMode.showDeveloperSettings
         let showPeerFollow = hub.nodes.count > 1 || hub.resolvedUIMode.enabled("devicesNet") || showDev
+        let minClientVer = (latest?.compat?.minClientVersion ?? latest?.minClientVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isClientOutdated = !minClientVer.isEmpty && isSemVerNewer(minClientVer, than: platformCurrentShortVersion)
+        let isHardCompatGate = isClientOutdated && (latest?.compat?.hardGate == true)
 
         Section {
             ViewThatFits(in: .horizontal) {
@@ -68,6 +72,24 @@ struct SettingsSystemTab: View {
                     updateStatusAction(st: st, isApplying: isApplying, checking: checking)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let rbFrom = st?.rolledBackFrom, !rbFrom.isEmpty {
+                Label(
+                    hub.t("updateRolledBack", ["from": rbFrom, "to": st?.currentVersion ?? ""]),
+                    systemImage: "arrow.uturn.backward.circle"
+                )
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.busyInk)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if isClientOutdated {
+                Label(
+                    hub.t(isHardCompatGate ? "updateCompatHard" : "updateCompatSoft", ["version": minClientVer]),
+                    systemImage: isHardCompatGate ? "exclamationmark.triangle.fill" : "info.circle"
+                )
+                .font(AppFont.font(.caption))
+                .foregroundStyle(isHardCompatGate ? p.danger : p.busyInk)
+                .fixedSize(horizontal: false, vertical: true)
             }
             if !isApplying && hasUpdate && canSelfUpdate {
                 Button {
@@ -125,6 +147,21 @@ struct SettingsSystemTab: View {
                     )
                 )
                 .tint(p.sageInk)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(
+                        hub.t("updateAutoApply"),
+                        isOn: Binding(
+                            get: { autoApply },
+                            set: { next in Task { await hub.saveUpdateConfig(autoApply: next) } }
+                        )
+                    )
+                    .tint(p.sageInk)
+                    Text(hub.t("updateAutoApplyDesc"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if showPeerFollow {
                     Toggle(
@@ -279,6 +316,9 @@ struct SettingsSystemTab: View {
         case "apply_failed": return hub.t("updateErrApply")
         case "local_update_forbidden": return hub.t("updateErrLocalForbidden")
         case "invalid_local_artifact": return hub.t("updateErrInvalidLocal")
+        case "signature_invalid": return hub.t("updateErrSignature")
+        case "downgrade_blocked": return hub.t("updateErrDowngrade")
+        case "release_yanked": return hub.t("updateErrYanked")
         default:
             let msg = st?.error ?? ""
             return msg.isEmpty ? hub.t("updateErrGeneric") : msg

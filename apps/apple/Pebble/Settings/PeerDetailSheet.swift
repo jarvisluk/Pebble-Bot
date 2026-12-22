@@ -10,7 +10,7 @@ struct PeerDetailSheet: View {
         }
         if peer.compatStatus == "outdated" { return hub.t("devicesCompatOutdated") }; return ""
     }
-    private var isActiveUpdateState: Bool { switch peer.updateState { case "downloading", "verifying", "waiting_idle", "draining", "restarting": return true; default: return false } }; private var versionSummary: String { let osArch = [peer.os ?? "", peer.arch ?? ""].filter { !$0.isEmpty }.joined(separator: "/"); let ver = (peer.version?.isEmpty == false) ? "v\(peer.version!)" : ""; let state = isActiveUpdateState ? hub.t("devicesUpdatingState") : compatText; return [osArch, ver, state].filter { !$0.isEmpty }.joined(separator: " · ") }; private var canOpenDesktop: Bool { guard let target = peer.desktopTarget, !target.isEmpty else { return false }; return peer.isSelf || (peer.online && peer.compatStatus != "incompatible") }
+    private var isActiveUpdateState: Bool { switch peer.updateState { case "downloading", "verifying", "waiting_idle", "draining", "restarting": return true; default: return false } }; private var versionSummary: String { let osArch = [peer.os ?? "", peer.arch ?? ""].filter { !$0.isEmpty }.joined(separator: "/"); let ver = (peer.version?.isEmpty == false) ? "v\(peer.version!)" : ""; let state = isActiveUpdateState ? hub.t("devicesUpdatingState") : compatText; return [osArch, ver, state].filter { !$0.isEmpty }.joined(separator: " · ") }; private var canOpenDesktop: Bool { guard let target = peer.desktopTarget, !target.isEmpty else { return false }; return peer.isSelf || peer.online }
     var body: some View {
         HubSheetScaffold(title: peer.name, onClose: onClose) {
             Form {

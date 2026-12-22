@@ -27,6 +27,7 @@ fun SystemSettingsTab(store: PebbleStore) {
         val latest = st?.latest
         val checkedText = formatCheckedAt(st?.checkedAt)
         val autoCheck = st?.config?.autoCheck ?: true
+        val autoApply = st?.config?.autoApply ?: false
         val autoFollowPeers = st?.config?.autoFollowPeers ?: true
         val interval = st?.config?.interval ?: "6h"
         val channel = st?.config?.channel ?: "stable"
@@ -100,6 +101,27 @@ fun SystemSettingsTab(store: PebbleStore) {
                         Text(text = store.t("updateApplyBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
                     }
                 }
+                if (hasUpdate && latest != null) {
+                    val minClient = (latest.compat?.minClientVersion ?: latest.minClientVersion).orEmpty().trim()
+                    if (minClient.isNotEmpty()) {
+                        val isHard = latest.compat?.hardGate == true
+                        CardDivider()
+                        Text(
+                            text = store.t(if (isHard) "updateCompatHard" else "updateCompatSoft", mapOf("version" to minClient)),
+                            color = if (isHard) p.danger else p.text2,
+                            fontSize = PebbleFont.caption,
+                        )
+                    }
+                }
+                val rolledBackFrom = st?.rolledBackFrom.orEmpty().trim()
+                if (rolledBackFrom.isNotEmpty()) {
+                    CardDivider()
+                    Text(
+                        text = store.t("updateRolledBack", mapOf("version" to rolledBackFrom)),
+                        color = p.danger,
+                        fontSize = PebbleFont.caption,
+                    )
+                }
                 if (hasUpdate && latest != null && latest.url.isNotBlank()) {
                     CardDivider()
                     Row(
@@ -151,6 +173,14 @@ fun SystemSettingsTab(store: PebbleStore) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(store.t("updateAutoCheck"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
                         PebbleSwitch(checked = autoCheck, onCheckedChange = { next -> scope.launch { store.saveUpdateConfig(autoCheck = next) } })
+                    }
+                    CardDivider()
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(store.t("updateAutoApply"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                            PebbleSwitch(checked = autoApply, onCheckedChange = { next -> scope.launch { store.saveUpdateConfig(autoApply = next) } })
+                        }
+                        Text(store.t("updateAutoApplyDesc"), color = p.text2, fontSize = PebbleFont.caption)
                     }
                     if (showPeerFollow) {
                         CardDivider()
@@ -353,6 +383,9 @@ private fun updateErrorText(store: PebbleStore, st: UpdateStatus?): String = whe
     "bundle_incompatible" -> store.t("updateErrBundleIncompatible")
     "peer_unavailable" -> store.t("updateErrPeerUnavailable")
     "checksum_mismatch" -> store.t("updateErrChecksum")
+    "signature_invalid" -> store.t("updateErrSignature")
+    "downgrade_blocked" -> store.t("updateErrDowngrade")
+    "release_yanked" -> store.t("updateErrYanked")
     "verify_failed" -> store.t("updateErrVerify")
     "drain_timeout" -> store.t("updateErrDrainTimeout")
     "apply_failed" -> store.t("updateErrApply")

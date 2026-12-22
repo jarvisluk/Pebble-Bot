@@ -36,6 +36,8 @@ func runUpdateCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		return runUpdateStatusCmd(ctx, rest, cwd, stdout, stderr)
 	case "auto":
 		return runUpdateAutoCmd(ctx, rest, cwd, stdout, stderr)
+	case "auto-apply":
+		return runUpdateAutoApplyCmd(ctx, rest, cwd, stdout, stderr)
 	case "peer":
 		return runUpdatePeerCmd(ctx, rest, cwd, stdout, stderr)
 	case "channel":
@@ -45,7 +47,7 @@ func runUpdateCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 	case "__apply-app":
 		return runUpdateApplyAppHelperCmd(rest, stderr)
 	default:
-		return fmt.Errorf("unknown update action %q (expected check|apply|cancel|status|auto|peer|channel|proxy)", action)
+		return fmt.Errorf("unknown update action %q (expected check|apply|cancel|status|auto|auto-apply|peer|channel|proxy)", action)
 	}
 }
 func resolveUpdateStateDir(co connOpts, cwd string) string {
@@ -243,6 +245,64 @@ func runUpdateAutoCmd(ctx context.Context, args []string, cwd string, stdout, st
 	}
 	stateWord := zzPick(st.Config.AutoCheck, "on", "off")
 	_, err := fmt.Fprintf(stdout, "autoCheck: %s (interval: %s)\n", stateWord, st.Config.Interval)
+	return err
+}
+func runUpdateAutoApplyCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
+	var co connOpts
+	fs := newSubFlagSet("update auto-apply", stderr, &co)
+	jsonOut := fs.Bool("json", false, "output result as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := requireAdminUpdateClient(resolveClient(co, cwd), "auto-apply"); err != nil {
+		return err
+	}
+	pos := fs.Args()
+	if len(pos) > 1 {
+		return errors.New("usage: pebble update auto-apply [on|off]")
+	}
+	var st update.Status
+	if len(pos) == 1 {
+		var val bool
+		switch strings.ToLower(strings.TrimSpace(pos[0])) {
+		case "on", "true":
+			val = true
+		case "off", "false":
+			val = false
+		default:
+			return fmt.Errorf("invalid argument %q (expected on|off)", pos[0])
+		}
+		patch := update.ConfigPatch{AutoApply: &val}
+		synced, ok, authErr := syncUpdateConfigToRunningHub(ctx, co, cwd, patch)
+		if authErr != nil {
+			return authErr
+		}
+		if ok {
+			st = *synced
+		} else {
+			var err error
+			if st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch); err != nil {
+				return err
+			}
+		}
+	} else {
+		live, ok, authErr := fetchRunningHubUpdateStatus(ctx, co, cwd)
+		if authErr != nil {
+			return authErr
+		}
+		if ok {
+			st = *live
+		} else {
+			st = newCLIUpdateManager(co, cwd).Status()
+		}
+	}
+	if *jsonOut {
+		b, _ := json.MarshalIndent(st.Config, "", "  ")
+		_, err := fmt.Fprintln(stdout, string(b))
+		return err
+	}
+	word := zzPick(st.Config.AutoApply, "on", "off")
+	_, err := fmt.Fprintf(stdout, "autoApply: %s\n", word)
 	return err
 }
 func runUpdatePeerCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
@@ -469,10 +529,18 @@ func runUpdateStatusCmd(ctx context.Context, args []string, cwd string, stdout, 
 			fmt.Fprintf(stdout, "Target: v%s (progress: %d%%)\n", st.TargetVersion, st.Progress)
 		}
 	}
+	if st.Config.AutoApply {
+		fmt.Fprintln(stdout, "Auto-apply when idle: on")
+	} else {
+		fmt.Fprintln(stdout, "Auto-apply when idle: off")
+	}
 	if st.Config.AutoFollowPeers {
 		fmt.Fprintln(stdout, "Peer auto-update: on")
 	} else {
 		fmt.Fprintln(stdout, "Peer auto-update: off")
+	}
+	if st.RolledBackFrom != "" {
+		fmt.Fprintf(stdout, "Rolled back from: v%s (%s)\n", st.RolledBackFrom, st.RollbackReason)
 	}
 	if st.Drain != nil {
 		if st.State == update.StateWaitingIdle {

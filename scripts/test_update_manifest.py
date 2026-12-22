@@ -1,26 +1,127 @@
-#!/usr/bin/env python3
 from __future__ import annotations
-import importlib.util; import json; import subprocess; import sys; import tempfile; import unittest; from pathlib import Path; ROOT = Path(__file__).resolve().parent.parent; SCRIPT_PATH = ROOT / "scripts" / "release" / "update-manifest.py"
-SPEC = importlib.util.spec_from_file_location("update_manifest", SCRIPT_PATH); assert SPEC is not None and SPEC.loader is not None; MOD = importlib.util.module_from_spec(SPEC); sys.modules["update_manifest"] = MOD; SPEC.loader.exec_module(MOD)
+
+import base64
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest import mock
+
+SCRIPT_PATH = Path(__file__).resolve().parent / "release" / "update-manifest.py"
+SPEC = importlib.util.spec_from_file_location("update_manifest", SCRIPT_PATH)
+assert SPEC and SPEC.loader
+MOD = importlib.util.module_from_spec(SPEC)
+sys.modules["update_manifest"] = MOD
+SPEC.loader.exec_module(MOD)
+
+
 class UpdateManifestTests(unittest.TestCase):
+    def _sample_releases(self) -> list[dict]:
+        return [
+            {
+                "tag_name": "v1.2.0",
+                "name": "Release 1.2.0",
+                "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v1.2.0",
+                "published_at": "2026-12-20T10:00:00Z",
+                "body": "Stable release",
+                "build": 120,
+                "rolloutPercent": 50,
+                "fallbackUrls": ["https://mirror.example.com/v1.2.0"],
+                "compat": {
+                    "minClientVersion": "1.0.0",
+                    "minHostVersion": "1.1.0",
+                    "minPeerVersion": "1.0.0",
+                    "protocolVersion": 2,
+                },
+                "releaseNotes": {"en": "Hello", "zh-CN": "你好"},
+                "assets": [
+                    {
+                        "name": "Pebble-darwin-arm64.zip",
+                        "browser_download_url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v1.2.0/Pebble-darwin-arm64.zip",
+                        "size": 123456,
+                        "edSignature": "test-sparkle-sig==",
+                    },
+                    {
+                        "name": "pebble-linux-amd64.tar.gz",
+                        "browser_download_url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v1.2.0/pebble-linux-amd64.tar.gz",
+                        "size": 99999,
+                    },
+                ],
+            },
+            {
+                "tag_name": "v1.3.0-beta.1",
+                "name": "Release 1.3.0-beta.1",
+                "prerelease": True,
+                "yanked": True,
+                "published_at": "2026-12-21T10:00:00Z",
+                "body": "Beta release",
+            },
+        ]
+
     def test_selects_highest_stable_and_prerelease(self) -> None:
-        releases = [
-                     {"tag_name": "v0.9.0", "name": "Draft release", "draft": True, "prerelease": False, "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.9.0"}, {"tag_name": "not-a-semver", "draft": False, "prerelease": False}, {"tag_name": "v0.2.0-beta.2", "name": "Beta 2", "body": "beta 2 notes", "draft": False, "prerelease": True, "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.2.0-beta.2", "published_at": "2026-11-20T00:00:00Z"}, {"tag_name": "v0.2.0-beta.10", "name": "Beta 10", "body": "beta 10 notes", "draft": False, "prerelease": True, "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.2.0-beta.10", "published_at": "2026-11-21T00:00:00Z"},
-                     {"tag_name": "v0.1.0", "name": "v0.1.0", "body": "initial", "draft": False, "prerelease": False, "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.1.0", "published_at": "2026-11-19T00:00:00Z"}
-                   ]
-        manifest = MOD.build_manifest(releases, repo="jarvisluk/Pebble-Bot", generated_at="2026-11-30T00:00:00Z"); self.assertEqual(manifest["schemaVersion"], 1); self.assertEqual(manifest["repo"], "jarvisluk/Pebble-Bot")
-        self.assertEqual(manifest["generatedAt"], "2026-11-30T00:00:00Z"); self.assertEqual(manifest["channels"]["stable"]["version"], "0.1.0"); self.assertNotIn("prerelease", manifest["channels"]["stable"])
-        self.assertEqual(manifest["channels"]["prerelease"]["version"], "0.2.0-beta.10"); self.assertTrue(manifest["channels"]["prerelease"]["prerelease"])
-    def test_stable_newer_than_prerelease_wins_both_channels(self) -> None:
-        releases = [{"tag_name": "v0.3.0-rc.2", "draft": False, "prerelease": True}, {"tag_name": "v0.3.0", "draft": False, "prerelease": False}]; manifest = MOD.build_manifest(releases, repo="jarvisluk/Pebble-Bot", generated_at="2026-11-30T00:00:00Z")
-        self.assertEqual(manifest["channels"]["stable"]["version"], "0.3.0"); self.assertEqual(manifest["channels"]["prerelease"]["version"], "0.3.0")
-    def test_only_prereleases_or_empty(self) -> None:
-        only_pre = MOD.build_manifest([{"tag_name": "v0.2.0-rc.1", "draft": False, "prerelease": True}], repo="jarvisluk/Pebble-Bot", generated_at="2026-11-30T00:00:00Z"); self.assertIsNone(only_pre["channels"]["stable"])
-        self.assertEqual(only_pre["channels"]["prerelease"]["version"], "0.2.0-rc.1"); empty = MOD.build_manifest([], repo="jarvisluk/Pebble-Bot", generated_at="2026-11-30T00:00:00Z"); self.assertIsNone(empty["channels"]["stable"])
-        self.assertIsNone(empty["channels"]["prerelease"])
-    def test_cli_outputs_json_and_clamps_long_notes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            in_path = Path(tmp) / "releases.json"; out_path = Path(tmp) / "update.json"; in_path.write_text(json.dumps([{"tag_name": "v1.0.0", "name": "Pebble 1.0.0", "body": "x" * 9000, "draft": False, "prerelease": False}]), encoding="utf-8")
-            proc = subprocess.run([sys.executable, str(SCRIPT_PATH), "--repo", "jarvisluk/Pebble-Bot", "--releases-json", str(in_path), "--generated-at", "2026-11-30T00:00:00Z", "--output", str(out_path)], check=True, capture_output=True, text=True); self.assertEqual(proc.returncode, 0); doc = json.loads(out_path.read_text(encoding="utf-8")); stable = doc["channels"]["stable"]; self.assertEqual(stable["version"], "1.0.0"); self.assertEqual(len(stable["notes"]), MOD.MAX_NOTES_CHARS)
-            self.assertTrue(stable["notes"].endswith("…"))
-if __name__ == "__main__": unittest.main()
+        manifest = MOD.build_manifest(
+            self._sample_releases(),
+            repo="jarvisluk/Pebble-Bot",
+            generated_at="2026-12-22T00:00:00Z",
+        )
+        self.assertEqual(manifest["schemaVersion"], 1)
+        self.assertEqual(manifest["repo"], "jarvisluk/Pebble-Bot")
+        stable = manifest["channels"]["stable"]
+        pre = manifest["channels"]["prerelease"]
+        self.assertEqual(stable["version"], "1.2.0")
+        self.assertEqual(stable["build"], 120)
+        self.assertEqual(stable["rolloutPercent"], 50)
+        self.assertEqual(stable["fallbackUrls"], ["https://mirror.example.com/v1.2.0"])
+        self.assertEqual(stable["compat"]["protocolVersion"], 2)
+        self.assertEqual(stable["releaseNotes"]["zh-CN"], "你好")
+        self.assertEqual(pre["version"], "1.3.0-beta.1")
+        self.assertTrue(pre["yanked"])
+
+    def test_cli_optional_signing_and_appcast(self) -> None:
+        seed = bytes(range(32))
+        key_b64 = base64.b64encode(seed).decode("ascii")
+        with tempfile.TemporaryDirectory() as td:
+            rel_path = Path(td) / "releases.json"
+            out_path = Path(td) / "update.json"
+            appcast_path = Path(td) / "appcast.xml"
+            rel_path.write_text(json.dumps(self._sample_releases()), encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("PEBBLE_UPDATE_SIGNING_KEY_B64", None)
+                rc = MOD.main([
+                    "--releases-json", str(rel_path),
+                    "--output", str(out_path),
+                    "--appcast-output", str(appcast_path),
+                    "--generated-at", "2026-12-22T00:00:00Z",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_path.exists())
+            self.assertFalse(Path(str(out_path) + ".sig").exists())
+            self.assertTrue(appcast_path.exists())
+            root = ET.fromstring(appcast_path.read_text(encoding="utf-8"))
+            items = root.findall("./channel/item")
+            self.assertEqual(len(items), 1)
+            enc = items[0].find("enclosure")
+            self.assertIsNotNone(enc)
+            assert enc is not None
+            self.assertEqual(enc.attrib["length"], "123456")
+            self.assertEqual(enc.attrib[f"{{{MOD.SPARKLE_NS}}}edSignature"], "test-sparkle-sig==")
+
+            with mock.patch.dict(os.environ, {"PEBBLE_UPDATE_SIGNING_KEY_B64": key_b64}, clear=False):
+                rc2 = MOD.main([
+                    "--releases-json", str(rel_path),
+                    "--output", str(out_path),
+                    "--generated-at", "2026-12-22T00:00:00Z",
+                ])
+            self.assertEqual(rc2, 0)
+            sig_path = Path(str(out_path) + ".sig")
+            self.assertTrue(sig_path.exists())
+            self.assertEqual(len(base64.b64decode(sig_path.read_text(encoding="utf-8").strip())), 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

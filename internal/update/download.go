@@ -167,17 +167,22 @@ func (c *Checker) releaseDownloadURL(repo, tag, assetName string) string {
 	base := c.effectiveDownloadWebBase()
 	return fmt.Sprintf("%s/%s/releases/download/%s/%s", base, repo, url.PathEscape(tag), url.PathEscape(assetName))
 }
-func (c *Checker) fetchReleaseAssetBytes(ctx context.Context, client *http.Client, repo, tag, assetName string, maxBytes int64) ([]byte, error) {
-	directURL := c.releaseDownloadURL(repo, tag, assetName)
-	raw, statusCode, err := c.streamURLToBytes(ctx, client, directURL, "", "", maxBytes)
-	if err == nil {
-		return raw, nil
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+func (c *Checker) fetchReleaseAssetBytes(ctx context.Context, client *http.Client, repo, tag, assetName string, maxBytes int64, fallbackURLs ...string) ([]byte, error) {
+	candidates := c.candidateDownloadURLs(repo, tag, assetName, fallbackURLs)
+	var lastErr error
+	var lastStatus int
+	for _, targetURL := range candidates {
+		raw, statusCode, err := c.streamURLToBytes(ctx, client, targetURL, "", "", maxBytes)
+		if err == nil {
+			return raw, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lastErr, lastStatus = err, statusCode
 	}
 	apiBase := c.explicitAPIBase()
-	if apiBase = cmp.Or(apiBase, DefaultAPIBase); statusCode == http.StatusNotFound || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+	if apiBase = cmp.Or(apiBase, DefaultAPIBase); lastStatus == http.StatusNotFound || lastStatus == http.StatusUnauthorized || lastStatus == http.StatusForbidden {
 		if tok := c.effectiveToken(ctx, apiBase); tok != "" {
 			assetAPIURL, aerr := c.lookupGitHubAPIAssetURL(ctx, client, apiBase, repo, tag, assetName, tok)
 			if aerr != nil && ErrorCodeOf(aerr) == ErrCodeInvalidResponse {
@@ -192,10 +197,10 @@ func (c *Checker) fetchReleaseAssetBytes(ctx context.Context, client *http.Clien
 			}
 		}
 	}
-	if statusCode == http.StatusNotFound {
+	if lastStatus == http.StatusNotFound {
 		return nil, &CheckError{Code: ErrCodeAssetNotFound, Message: fmt.Sprintf("release asset %q not found for %s", assetName, tag)}
 	}
-	return nil, err
+	return nil, lastErr
 }
 
 func (c *Checker) streamURLToBytes(ctx context.Context, client *http.Client, targetURL, authHeader, acceptHeader string, maxBytes int64) ([]byte, int, error) {
@@ -252,17 +257,22 @@ func (c *Checker) streamURLToBytes(ctx context.Context, client *http.Client, tar
 // downloadAndExtractBinaryTarGz streams a .tar.gz release asset directly from
 // HTTP through SHA-256 hashing, gzip decompression, and tar extraction into
 // destDir/.pebble-update-* in a single pass with zero intermediate archive disk I/O.
-func (c *Checker) downloadAndExtractBinaryTarGz(ctx context.Context, client *http.Client, repo, tag, assetName, destDir string, maxBytes int64, onProgress func(pct int)) (stagedPath, actualSHA string, err error) {
-	directURL := c.releaseDownloadURL(repo, tag, assetName)
-	stagedPath, actualSHA, statusCode, err := c.streamTarGzBinaryToDir(ctx, client, directURL, "", "", destDir, maxBytes, onProgress)
-	if err == nil {
-		return stagedPath, actualSHA, nil
-	}
-	if ctx.Err() != nil {
-		return "", "", ctx.Err()
+func (c *Checker) downloadAndExtractBinaryTarGz(ctx context.Context, client *http.Client, repo, tag, assetName, destDir string, maxBytes int64, onProgress func(pct int), fallbackURLs ...string) (stagedPath, actualSHA string, err error) {
+	candidates := c.candidateDownloadURLs(repo, tag, assetName, fallbackURLs)
+	var lastStatus int
+	var lastErr error
+	for _, targetURL := range candidates {
+		stagedPath, actualSHA, statusCode, dlErr := c.streamTarGzBinaryToDir(ctx, client, targetURL, "", "", destDir, maxBytes, onProgress)
+		if dlErr == nil {
+			return stagedPath, actualSHA, nil
+		}
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		lastStatus, lastErr = statusCode, dlErr
 	}
 	apiBase := c.explicitAPIBase()
-	if apiBase = cmp.Or(apiBase, DefaultAPIBase); statusCode == http.StatusNotFound || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+	if apiBase = cmp.Or(apiBase, DefaultAPIBase); lastStatus == http.StatusNotFound || lastStatus == http.StatusUnauthorized || lastStatus == http.StatusForbidden {
 		if tok := c.effectiveToken(ctx, apiBase); tok != "" {
 			assetAPIURL, aerr := c.lookupGitHubAPIAssetURL(ctx, client, apiBase, repo, tag, assetName, tok)
 			if aerr != nil && ErrorCodeOf(aerr) == ErrCodeInvalidResponse {
@@ -277,10 +287,10 @@ func (c *Checker) downloadAndExtractBinaryTarGz(ctx context.Context, client *htt
 			}
 		}
 	}
-	if statusCode == http.StatusNotFound {
+	if lastStatus == http.StatusNotFound {
 		return "", "", &CheckError{Code: ErrCodeAssetNotFound, Message: fmt.Sprintf("release asset %q not found for %s", assetName, tag)}
 	}
-	return "", "", err
+	return "", "", lastErr
 }
 
 type progressCountingReader struct {
@@ -436,17 +446,22 @@ func (c *Checker) streamTarGzBinaryToDir(ctx context.Context, client *http.Clien
 	zzIf(onProgress != nil, func() { onProgress(100) })
 	return stagedPath, hex.EncodeToString(hasher.Sum(nil)), resp.StatusCode, nil
 }
-func (c *Checker) downloadReleaseAssetToFile(ctx context.Context, client *http.Client, repo, tag, assetName, destPath string, maxBytes int64, onProgress func(pct int)) (string, error) {
-	directURL := c.releaseDownloadURL(repo, tag, assetName)
-	sha, statusCode, err := c.streamURLToFile(ctx, client, directURL, "", "", destPath, maxBytes, onProgress)
-	if err == nil {
-		return sha, nil
-	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+func (c *Checker) downloadReleaseAssetToFile(ctx context.Context, client *http.Client, repo, tag, assetName, destPath string, maxBytes int64, onProgress func(pct int), fallbackURLs ...string) (string, error) {
+	candidates := c.candidateDownloadURLs(repo, tag, assetName, fallbackURLs)
+	var lastStatus int
+	var lastErr error
+	for _, targetURL := range candidates {
+		sha, statusCode, dlErr := c.streamURLToFile(ctx, client, targetURL, "", "", destPath, maxBytes, onProgress)
+		if dlErr == nil {
+			return sha, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		lastStatus, lastErr = statusCode, dlErr
 	}
 	apiBase := c.explicitAPIBase()
-	if apiBase = cmp.Or(apiBase, DefaultAPIBase); statusCode == http.StatusNotFound || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+	if apiBase = cmp.Or(apiBase, DefaultAPIBase); lastStatus == http.StatusNotFound || lastStatus == http.StatusUnauthorized || lastStatus == http.StatusForbidden {
 		if tok := c.effectiveToken(ctx, apiBase); tok != "" {
 			assetAPIURL, aerr := c.lookupGitHubAPIAssetURL(ctx, client, apiBase, repo, tag, assetName, tok)
 			if aerr != nil && ErrorCodeOf(aerr) == ErrCodeInvalidResponse {
@@ -461,10 +476,10 @@ func (c *Checker) downloadReleaseAssetToFile(ctx context.Context, client *http.C
 			}
 		}
 	}
-	if statusCode == http.StatusNotFound {
+	if lastStatus == http.StatusNotFound {
 		return "", &CheckError{Code: ErrCodeAssetNotFound, Message: fmt.Sprintf("release asset %q not found for %s", assetName, tag)}
 	}
-	return "", err
+	return "", lastErr
 }
 func isSafeAssetAPIURL(rawAssetURL, apiBase string, allowPrivate bool) bool {
 	assetU, err := url.Parse(strings.TrimSpace(rawAssetURL))

@@ -25,4 +25,5 @@ jobs:
       - name: Publish static update manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PEBBLE_MANIFEST_SIGNING_KEY: ${{ secrets.PEBBLE_MANIFEST_SIGNING_KEY }}
         run: ./scripts/release/publish-manifest.sh --repo "${{ github.repository }}"

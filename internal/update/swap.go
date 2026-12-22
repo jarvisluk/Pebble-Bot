@@ -124,6 +124,7 @@ func CleanupStaleBackup(targetPath string) {
 		return
 	}
 	_ = os.Remove(targetPath + ".prev")
+	_ = os.Remove(targetPath + ".bak")
 }
 func ApplyAppSwapHelper(opts AppSwapHelperOptions) error {
 	targetApp, stagedApp, stageDir := strings.TrimSpace(opts.TargetApp), strings.TrimSpace(opts.StagedApp), strings.TrimSpace(opts.StageDir)

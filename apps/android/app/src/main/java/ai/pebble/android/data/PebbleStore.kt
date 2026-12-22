@@ -189,9 +189,33 @@ class PebbleStore(context: Context) {
         get() = (serverInfo?.protocolVersion ?: 0) > CLIENT_PROTOCOL
     val isClientUpgradeRequired: Boolean
         get() = (serverInfo?.minClientProtocol ?: 1) > CLIENT_PROTOCOL
+    val isVersionMismatched: Boolean
+        get() {
+            val sv = serverInfo?.version?.trim().orEmpty()
+            val cv = ai.pebble.android.BuildConfig.VERSION_NAME.trim()
+            if (sv.isEmpty() || cv.isEmpty()) return false
+            val sParts = sv.split('.')
+            val cParts = cv.split('.')
+            return sParts.size >= 2 && cParts.size >= 2 && (sParts[0] != cParts[0] || sParts[1] != cParts[1])
+        }
     val showCompatBanner: Boolean
-        get() { val info = serverInfo ?: return false; if (info.protocolVersion <= CLIENT_PROTOCOL) return false; return isClientUpgradeRequired || dismissedCompatProto != info.protocolVersion }
-    fun dismissCompatBanner() { serverInfo?.protocolVersion?.let { dismissedCompatProto = it } }
+        get() {
+            val info = serverInfo ?: return false
+            if (info.protocolVersion > CLIENT_PROTOCOL) return isClientUpgradeRequired || dismissedCompatProto != info.protocolVersion
+            if (info.protocolVersion in 1 until CLIENT_PROTOCOL) return dismissedCompatProto != info.protocolVersion
+            if (isVersionMismatched) return dismissedCompatProto != -1
+            return false
+        }
+    val compatBannerText: String
+        get() = when {
+            isClientUpgradeRequired -> t("clientUpgradeRequired")
+            isClientOutdated -> t("clientUpdateHint")
+            else -> t("serverVersionMismatchHint", mapOf("client" to ai.pebble.android.BuildConfig.VERSION_NAME, "server" to (serverInfo?.version ?: "?")))
+        }
+    fun dismissCompatBanner() {
+        val proto = serverInfo?.protocolVersion
+        dismissedCompatProto = if (proto != null && proto != CLIENT_PROTOCOL) proto else -1
+    }
     val effectiveHasUpdate: Boolean
         get() { val st = updateStatus ?: return false; if (st.hasUpdate) return true; val ver = st.latest?.version.orEmpty(); return ver.isNotEmpty() && isSemVerNewer(ver, ai.pebble.android.BuildConfig.VERSION_NAME) }
     val showUpdateBanner: Boolean
@@ -523,5 +547,5 @@ suspend fun rollbackMemoryImport(snapshotId: String): MemoryImportRollbackResp =
     suspend fun createWakeup(targetKind: String, targetId: String, waitTargets: List<WakeupWaitTarget> = emptyList(), waitMode: String = "all", fireAt: String? = null, timeoutAt: String? = null, prompt: String, passSummary: Boolean = true): DeferredWakeup = createWakeupImpl(targetKind, targetId, waitTargets, waitMode, fireAt, timeoutAt, prompt, passSummary)
     suspend fun fireWakeupNow(id: String, targetKind: String? = null, targetId: String? = null): DeferredWakeup = fireWakeupNowImpl(id, targetKind, targetId)
     suspend fun cancelWakeup(id: String, targetKind: String? = null, targetId: String? = null) = cancelWakeupImpl(id, targetKind, targetId)
-    suspend fun listWorkspaceFiles(botId: String, path: String = "", showHidden: Boolean = false): WorkspaceListResult = listWorkspaceFilesImpl(botId, path, showHidden); suspend fun readWorkspaceFile(botId: String, path: String): WorkspaceFileContent = readWorkspaceFileImpl(botId, path); suspend fun workspaceFileImageURL(botId: String, path: String) : String = workspaceFileImageURLImpl(botId, path); suspend fun downloadWorkspaceFileToTemp(botId: String, path: String, fileName: String) : java.io.File = downloadWorkspaceFileToTempImpl(botId, path, fileName); fun insertIntoChat(text: String, botId: String? = null) = insertIntoChatImpl(text, botId); fun consumePendingChatInsert(seq: Int) = consumePendingChatInsertImpl(seq); fun consumePendingStageOpen() = consumePendingStageOpenImpl(); suspend fun refreshUpdateStatus() = refreshUpdateStatusImpl(); suspend fun checkForUpdates() = checkForUpdatesImpl(); suspend fun applyUpdate(fromPeer: String? = null) = applyUpdateImpl(fromPeer); suspend fun cancelUpdate() = cancelUpdateImpl(); suspend fun saveUpdateConfig(autoCheck: Boolean? = null, autoFollowPeers: Boolean? = null, interval: String? = null, channel: String? = null) = saveUpdateConfigImpl(autoCheck, autoFollowPeers, interval, channel)
+    suspend fun listWorkspaceFiles(botId: String, path: String = "", showHidden: Boolean = false): WorkspaceListResult = listWorkspaceFilesImpl(botId, path, showHidden); suspend fun readWorkspaceFile(botId: String, path: String): WorkspaceFileContent = readWorkspaceFileImpl(botId, path); suspend fun workspaceFileImageURL(botId: String, path: String) : String = workspaceFileImageURLImpl(botId, path); suspend fun downloadWorkspaceFileToTemp(botId: String, path: String, fileName: String) : java.io.File = downloadWorkspaceFileToTempImpl(botId, path, fileName); fun insertIntoChat(text: String, botId: String? = null) = insertIntoChatImpl(text, botId); fun consumePendingChatInsert(seq: Int) = consumePendingChatInsertImpl(seq); fun consumePendingStageOpen() = consumePendingStageOpenImpl(); suspend fun refreshUpdateStatus() = refreshUpdateStatusImpl(); suspend fun checkForUpdates() = checkForUpdatesImpl(); suspend fun applyUpdate(fromPeer: String? = null) = applyUpdateImpl(fromPeer); suspend fun cancelUpdate() = cancelUpdateImpl(); suspend fun saveUpdateConfig(autoCheck: Boolean? = null, autoApply: Boolean? = null, autoFollowPeers: Boolean? = null, interval: String? = null, channel: String? = null) = saveUpdateConfigImpl(autoCheck, autoApply, autoFollowPeers, interval, channel)
 }

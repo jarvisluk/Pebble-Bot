@@ -18,6 +18,7 @@ const StateIdle, StateChecking, StateUpToDate, StateAvailable, StateError, Defau
 
 type Config struct {
 	AutoCheck       bool   `json:"autoCheck"`
+	AutoApply       bool   `json:"autoApply"`
 	AutoFollowPeers bool   `json:"autoFollowPeers"`
 	Interval        string `json:"interval"`
 	Channel         string `json:"channel"`
@@ -25,6 +26,7 @@ type Config struct {
 }
 type ConfigPatch struct {
 	AutoCheck       *bool   `json:"autoCheck,omitempty"`
+	AutoApply       *bool   `json:"autoApply,omitempty"`
 	AutoFollowPeers *bool   `json:"autoFollowPeers,omitempty"`
 	Interval        *string `json:"interval,omitempty"`
 	Channel         *string `json:"channel,omitempty"`
@@ -47,9 +49,16 @@ type Status struct {
 	LocalSource         bool         `json:"localSource,omitempty"`
 	Progress            int          `json:"progress,omitempty"`
 	Drain               *DrainStatus `json:"drain,omitempty"`
+	RolledBackFrom      string       `json:"rolledBackFrom,omitempty"`
+	RollbackReason      string       `json:"rollbackReason,omitempty"`
 }
 type Options struct {
 	StateDir, CurrentVersion, Repo, ManifestURL, WebBase, APIBase string
+	CurrentBuild                                                  int64
+	InstallID                                                     string
+	ManifestPublicKeys                                            []string
+	RequireManifestSignature                                      bool
+	FallbackURLs                                                  []string
 	InitialDelay                                                  time.Duration
 	OnChange                                                      func(Status)
 	InstallTargetPath                                             string
@@ -62,6 +71,7 @@ type Options struct {
 }
 type persistedConfig struct {
 	AutoCheck       bool   `json:"autoCheck"`
+	AutoApply       *bool  `json:"autoApply,omitempty"`
 	AutoFollowPeers *bool  `json:"autoFollowPeers,omitempty"`
 	Interval        string `json:"interval"`
 	Channel         string `json:"channel"`
@@ -69,6 +79,7 @@ type persistedConfig struct {
 }
 type persistedState struct {
 	Config        persistedConfig `json:"config"`
+	InstallID     string          `json:"installId,omitempty"`
 	ETag          string          `json:"etag,omitempty"`
 	ETagChannel   string          `json:"etagChannel,omitempty"`
 	Latest        *ReleaseInfo    `json:"latest,omitempty"`
@@ -107,7 +118,7 @@ func ValidateConfig(cfg Config) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	return Config{AutoCheck: cfg.AutoCheck, AutoFollowPeers: cfg.AutoFollowPeers, Interval: iv, Channel: ch, Proxy: proxy}, nil
+	return Config{AutoCheck: cfg.AutoCheck, AutoApply: cfg.AutoApply, AutoFollowPeers: cfg.AutoFollowPeers, Interval: iv, Channel: ch, Proxy: proxy}, nil
 }
 
 type inflightCheck struct {
@@ -118,6 +129,9 @@ type inflightCheck struct {
 }
 type Manager struct {
 	statePath, currentVersion                 string
+	currentBuild                              int64
+	installID                                 string
+	rollbackEvent                             *RollbackEvent
 	checker                                   *Checker
 	initialDelay                              time.Duration
 	onChange                                  func(Status)
@@ -162,10 +176,15 @@ func NewManager(opts Options) *Manager {
 	}
 	envTarget := strings.TrimSpace(os.Getenv("PEBBLE_SELF_UPDATE_TARGET"))
 	ver, target := cmp.Or(strings.TrimSpace(opts.CurrentVersion), "0.1.0"), DetectInstallTarget(opts.InstallTargetPath)
+	rbEvent := RollbackGuard(opts.StateDir, ver)
 	if target.Supported && target.Kind == InstallKindBinary {
-		CleanupStaleBackup(target.Path)
+		if mp := pendingHealthMarkerPath(opts.StateDir); mp == "" {
+			CleanupStaleBackup(target.Path)
+		} else if _, err := os.Stat(mp); os.IsNotExist(err) {
+			CleanupStaleBackup(target.Path)
+		}
 	}
-	m := &Manager{statePath: statePath, currentVersion: ver, checker: &Checker{Repo: opts.Repo, ManifestURL: opts.ManifestURL, WebBase: opts.WebBase, APIBase: opts.APIBase, CurrentVersion: ver, AllowPrivateHosts: opts.AllowPrivateHosts}, initialDelay: initDelay, onChange: opts.OnChange, installTargetPath: opts.InstallTargetPath, drainHooks: opts.Drain, onRestart: opts.OnRestart, skipCodesignVerify: opts.SkipCodesignVerify, codesignPolicy: codesignPolicy{BundleID: strings.TrimSpace(opts.ExpectedBundleID), TeamID: strings.TrimSpace(opts.ExpectedTeamID), Requirement: strings.TrimSpace(opts.CodesignRequirement)}, restartGrace: restartGrace, cfg: DefaultConfig(), state: StateIdle, installTarget: target, installTargetEnv: envTarget, wakeCh: make(chan struct{}, 1)}
+	m := &Manager{statePath: statePath, currentVersion: ver, currentBuild: opts.CurrentBuild, installID: strings.TrimSpace(opts.InstallID), rollbackEvent: rbEvent, checker: &Checker{Repo: opts.Repo, ManifestURL: opts.ManifestURL, WebBase: opts.WebBase, APIBase: opts.APIBase, CurrentVersion: ver, CurrentBuild: opts.CurrentBuild, ManifestPublicKeys: opts.ManifestPublicKeys, RequireManifestSignature: opts.RequireManifestSignature, FallbackURLs: opts.FallbackURLs, AllowPrivateHosts: opts.AllowPrivateHosts}, initialDelay: initDelay, onChange: opts.OnChange, installTargetPath: opts.InstallTargetPath, drainHooks: opts.Drain, onRestart: opts.OnRestart, skipCodesignVerify: opts.SkipCodesignVerify, codesignPolicy: codesignPolicy{BundleID: strings.TrimSpace(opts.ExpectedBundleID), TeamID: strings.TrimSpace(opts.ExpectedTeamID), Requirement: strings.TrimSpace(opts.CodesignRequirement)}, restartGrace: restartGrace, cfg: DefaultConfig(), state: StateIdle, installTarget: target, installTargetEnv: envTarget, wakeCh: make(chan struct{}, 1)}
 	m.load()
 	return m
 }
@@ -182,8 +201,14 @@ func (m *Manager) load() {
 		return
 	}
 	loadedCfg := Config{AutoCheck: ps.Config.AutoCheck, AutoFollowPeers: true, Interval: ps.Config.Interval, Channel: ps.Config.Channel, Proxy: ps.Config.Proxy}
+	if ps.Config.AutoApply != nil {
+		loadedCfg.AutoApply = *ps.Config.AutoApply
+	}
 	if ps.Config.AutoFollowPeers != nil {
 		loadedCfg.AutoFollowPeers = *ps.Config.AutoFollowPeers
+	}
+	if m.installID == "" {
+		m.installID = strings.TrimSpace(ps.InstallID)
 	}
 	if norm, err := ValidateConfig(loadedCfg); err == nil {
 		m.cfg = norm
@@ -197,7 +222,7 @@ func (m *Manager) load() {
 		}
 	}
 	if m.checked = strings.TrimSpace(ps.CheckedAt); m.latest != nil {
-		m.state = zzPick(IsNewer(m.latest.Version, m.currentVersion), StateAvailable, StateUpToDate)
+		m.state = zzPick(m.hasUpdateLocked(m.latest), StateAvailable, StateUpToDate)
 	} else if m.checked != "" {
 		m.state = StateUpToDate
 	}
@@ -215,8 +240,9 @@ func (m *Manager) saveLocked() error {
 		cp := *m.latest
 		latestCopy = &cp
 	}
+	autoApply := m.cfg.AutoApply
 	autoFollow := m.cfg.AutoFollowPeers
-	ps := persistedState{Config: persistedConfig{AutoCheck: m.cfg.AutoCheck, AutoFollowPeers: &autoFollow, Interval: m.cfg.Interval, Channel: m.cfg.Channel, Proxy: m.cfg.Proxy}, ETag: m.etag, ETagChannel: m.etagCh, Latest: latestCopy, LatestChannel: m.latestCh, CheckedAt: m.checked}
+	ps := persistedState{Config: persistedConfig{AutoCheck: m.cfg.AutoCheck, AutoApply: &autoApply, AutoFollowPeers: &autoFollow, Interval: m.cfg.Interval, Channel: m.cfg.Channel, Proxy: m.cfg.Proxy}, InstallID: m.installID, ETag: m.etag, ETagChannel: m.etagCh, Latest: latestCopy, LatestChannel: m.latestCh, CheckedAt: m.checked}
 	raw, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
 		return err
@@ -251,13 +277,25 @@ func (m *Manager) saveLocked() error {
 	committed = true
 	return nil
 }
+func (m *Manager) hasUpdateLocked(info *ReleaseInfo) bool {
+	if info == nil || info.Yanked {
+		return false
+	}
+	if !IsNewer(info.Version, m.currentVersion) {
+		return false
+	}
+	if IsDowngrade(info.Build, m.currentBuild) {
+		return false
+	}
+	return IsRolloutEligible(m.installID, info.Version, info.RolloutPercent)
+}
 func (m *Manager) snapshotLocked() Status {
 	var latestCopy *ReleaseInfo
 	hasUpdate := false
 	if m.latest != nil {
 		cp := *m.latest
 		latestCopy = &cp
-		hasUpdate = IsNewer(cp.Version, m.currentVersion)
+		hasUpdate = m.hasUpdateLocked(&cp)
 	}
 	st := m.state
 	if st = cmp.Or(st, StateIdle); st == StateUpToDate && hasUpdate {
@@ -270,7 +308,11 @@ func (m *Manager) snapshotLocked() Status {
 		d := *m.drain
 		drainCopy = &d
 	}
-	return Status{CurrentVersion: m.currentVersion, State: st, HasUpdate: hasUpdate, Latest: latestCopy, CheckedAt: m.checked, Error: m.errMsg, ErrorCode: m.errCode, Config: m.cfg, SelfUpdateSupported: m.installTarget.Supported, SelfUpdateReason: m.installTarget.Reason, InstallKind: m.installTarget.Kind, TargetVersion: m.targetVer, SourcePeer: m.sourcePeer, LocalSource: m.localSource, Progress: m.progress, Drain: drainCopy}
+	rbFrom, rbReason := "", ""
+	if m.rollbackEvent != nil {
+		rbFrom, rbReason = m.rollbackEvent.FromVersion, m.rollbackEvent.Reason
+	}
+	return Status{CurrentVersion: m.currentVersion, State: st, HasUpdate: hasUpdate, Latest: latestCopy, CheckedAt: m.checked, Error: m.errMsg, ErrorCode: m.errCode, Config: m.cfg, SelfUpdateSupported: m.installTarget.Supported, SelfUpdateReason: m.installTarget.Reason, InstallKind: m.installTarget.Kind, TargetVersion: m.targetVer, SourcePeer: m.sourcePeer, LocalSource: m.localSource, Progress: m.progress, Drain: drainCopy, RolledBackFrom: rbFrom, RollbackReason: rbReason}
 }
 func (m *Manager) emit(st Status) {
 	if m.onChange != nil {
@@ -320,6 +362,9 @@ func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	next := m.cfg
 	if patch.AutoCheck != nil {
 		next.AutoCheck = *patch.AutoCheck
+	}
+	if patch.AutoApply != nil {
+		next.AutoApply = *patch.AutoApply
 	}
 	if patch.AutoFollowPeers != nil {
 		next.AutoFollowPeers = *patch.AutoFollowPeers
@@ -455,7 +500,7 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 			m.checked, m.latest, m.latestCh, m.etag, m.etagCh = now, info, ch, etag, ch
 			if !applying {
 				m.errMsg, m.errCode = "", ""
-				m.state = zzPick(info != nil && IsNewer(info.Version, m.currentVersion), StateAvailable, StateUpToDate)
+				m.state = zzPick(m.hasUpdateLocked(info), StateAvailable, StateUpToDate)
 			}
 			if changed {
 				_ = m.saveLocked()
@@ -479,7 +524,19 @@ func releaseInfoEqual(a, b *ReleaseInfo) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return *a == *b
+	return a.Version == b.Version &&
+		a.Tag == b.Tag &&
+		a.Name == b.Name &&
+		a.URL == b.URL &&
+		a.Notes == b.Notes &&
+		a.PublishedAt == b.PublishedAt &&
+		a.Prerelease == b.Prerelease &&
+		a.Build == b.Build &&
+		a.MinClientVersion == b.MinClientVersion &&
+		a.RolloutPercent == b.RolloutPercent &&
+		a.Yanked == b.Yanked &&
+		compatInfoEqual(a.Compat, b.Compat) &&
+		stringSlicesEqual(a.FallbackURLs, b.FallbackURLs)
 }
 
 func (m *Manager) Start(ctx context.Context) {
@@ -524,8 +581,19 @@ func (m *Manager) runLoop(ctx context.Context) {
 		waitFor := m.nextWaitDuration()
 		if waitFor == 0 {
 			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			_ = m.CheckNow(cctx, "", "")
+			st := m.CheckNow(cctx, "", "")
 			cancel()
+			if st.HasUpdate && st.Config.AutoApply && !IsApplyingState(st.State) && st.SelfUpdateSupported {
+				m.mu.Lock()
+				canAutoApply := m.onRestart != nil && m.drainHooks != nil && m.drainHooks.WaitIdle != nil
+				m.mu.Unlock()
+				if canAutoApply {
+					_, _ = m.StartApply(ctx, ApplyOptions{
+						IdleSeconds:     DefaultPeerIdleSeconds,
+						DrainTimeoutSec: 300,
+					})
+				}
+			}
 			waitFor = m.nextWaitDuration()
 			zzSet(waitFor == 0, &waitFor, 6*time.Hour)
 		}
