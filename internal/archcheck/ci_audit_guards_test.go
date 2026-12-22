@@ -1,6 +1,7 @@
 package archcheck
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -27,6 +28,11 @@ var (
 func checkNoUnapprovedMediaEngineDuplication(rel, src string) []string {
 	rel = filepath.ToSlash(rel)
 	if allowedMediaEngineWrapperPaths[rel] {
+		return nil
+	}
+	if !strings.Contains(src, "SCStream") &&
+		!strings.Contains(src, "VTCompressionSession") &&
+		!strings.Contains(src, "AVSampleBufferDisplayLayer") {
 		return nil
 	}
 	var violations []string
@@ -108,6 +114,11 @@ func TestNoUnapprovedMediaEngineDuplication(t *testing.T) {
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				return err
+			}
+			if !bytes.Contains(raw, []byte("SCStream")) &&
+				!bytes.Contains(raw, []byte("VTCompressionSession")) &&
+				!bytes.Contains(raw, []byte("AVSampleBufferDisplayLayer")) {
+				return nil
 			}
 			violations = append(violations, checkNoUnapprovedMediaEngineDuplication(rel, string(raw))...)
 			return nil
