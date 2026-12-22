@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,6 +27,18 @@ const localHostNameCacheTTL = 30 * time.Second
 var localHostNameMu sync.Mutex
 var localHostNameCached string
 var localHostNameExpires time.Time
+
+func hasLocalFFmpeg() bool {
+	_, err := exec.LookPath("ffmpeg")
+	return err == nil
+}
+
+func localDesktopVideoCaps(goos string, hasFFmpeg func() bool) []string {
+	if goos == "darwin" || (hasFFmpeg != nil && hasFFmpeg()) {
+		return []string{"ws_h264", "ws_hevc", "grid_thumb"}
+	}
+	return []string{"grid_thumb"}
+}
 
 func cachedOSHostName() string {
 	now := time.Now()
@@ -310,7 +323,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-	localCaps := []string{"ws_h264", "ws_hevc", "grid_thumb"}
+	localCaps := localDesktopVideoCaps(runtime.GOOS, hasLocalFFmpeg)
 	if localVirtualSupported {
 		localCaps = append(localCaps, "virtual_slots")
 	}
