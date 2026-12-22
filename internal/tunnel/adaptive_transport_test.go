@@ -275,6 +275,7 @@ func TestAdaptiveTransportDirectMeshUpgradeAndFallback(t *testing.T) {
 		t.Fatalf("direct link must preserve extra IPv6 addr, got addrs=%v", parsedGot.AllAddrs())
 	}
 
+	tr.CloseIdleConnections()
 	resp2, err := cli.Get("http://pebble.local/b")
 	if err != nil {
 		t.Fatalf("upgraded GET: %v", err)
