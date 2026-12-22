@@ -339,3 +339,123 @@ func TestFederationCallRoutingOfflineFallbackTimeoutAndLoopGuard(t *testing.T) {
 		t.Fatalf("expected negative-cache expiry after error TTL")
 	}
 }
+
+func TestLoadHostMCPServersGatewayHarnessDedupAndProxyURL(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// 4 harnesses all pointing to the same local magpie gateway with per-harness path suffix,
+	// plus a distinct service on the same port (/mcp/github) that MUST NOT merge with magpie.
+	geminiDir := filepath.Join(home, ".gemini", "config")
+	codexDir := filepath.Join(home, ".codex")
+	ocDir := filepath.Join(home, ".config", "opencode")
+	for _, d := range []string{geminiDir, codexDir, ocDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(geminiDir, "mcp_config.json"), []byte(`{
+		"mcpServers": {
+			"magpie": {"serverUrl": "http://127.0.0.1:3425/mcp/magpie/hub/agy"},
+			"github": {"serverUrl": "http://127.0.0.1:3425/mcp/github"}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{
+		"mcpServers": {
+			"magpie": {"type": "http", "url": "http://127.0.0.1:3425/mcp/magpie/hub/claude"}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(strings.Join([]string{
+		`[mcp_servers.magpie]`,
+		`url = "http://127.0.0.1:3425/mcp/magpie/hub/codex"`,
+		`[mcp_servers.remote_via_proxy]`,
+		`command = "npx"`,
+		`args = ["-y", "mcp-remote", "https://mcp.example.com:443/v1/sse/?token=secret123&profile=dev"]`,
+	}, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ocDir, "opencode.json"), []byte(`{
+		"mcp": {
+			"servers": {
+				"magpie": {"type": "remote", "url": "http://127.0.0.1:3425/mcp/magpie/hub/opencode"},
+				"remote_via_proxy": {"type": "remote", "url": "https://mcp.example.com/v1/sse?profile=dev"}
+			}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	servers, _, err := LoadHostMCPServers("")
+	if err != nil {
+		t.Fatalf("LoadHostMCPServers: %v", err)
+	}
+	if len(servers) != 3 {
+		t.Fatalf("expected 3 deduplicated servers (magpie, github, remote_via_proxy), got %d: %+v", len(servers), servers)
+	}
+	magpie, ok := servers["magpie"]
+	if !ok {
+		t.Fatalf("missing magpie in %+v", servers)
+	}
+	if magpie.SourceHarness != "gemini, claude, codex, opencode" {
+		t.Fatalf("expected merged source harnesses, got %q", magpie.SourceHarness)
+	}
+	if magpie.TargetFingerprint == "" {
+		t.Fatalf("expected non-empty TargetFingerprint for HTTP gateway magpie")
+	}
+	gh, ok := servers["github"]
+	if !ok || gh.TargetFingerprint == "" || gh.TargetFingerprint == magpie.TargetFingerprint {
+		t.Fatalf("github on same port must stay distinct from magpie: gh=%+v magpie=%+v", gh, magpie)
+	}
+	rvp, ok := servers["remote_via_proxy"]
+	if !ok || rvp.SourceHarness != "codex, opencode" || rvp.TargetFingerprint == "" {
+		t.Fatalf("expected stdio mcp-remote and direct HTTP to deduplicate: %+v", rvp)
+	}
+
+	// Cross-node federation merges HTTP gateway entries by TargetFingerprint while preferring local.
+	local := []externalToolEntry{{
+		namespacedName:    "ext__magpie__search",
+		serverID:          "magpie",
+		serverName:        "magpie",
+		sourceHarness:     magpie.SourceHarness,
+		sourceNode:        "macbook",
+		identityID:        "default",
+		identityLabel:     "default",
+		targetFingerprint: magpie.TargetFingerprint,
+		remoteName:        "search",
+		def:               map[string]any{"description": "Search"},
+	}}
+	remote := []RemoteMCPToolEntry{
+		{
+			NodeID:            "mac-mini",
+			SourceNode:        "mac-mini",
+			ServerID:          "magpie",
+			ServerName:        "magpie",
+			SourceHarness:     "gemini, claude",
+			IdentityID:        "default",
+			IdentityLabel:     "default",
+			TargetFingerprint: magpie.TargetFingerprint,
+			ToolName:          "search",
+			Online:            true,
+		},
+		{
+			NodeID:            "predator",
+			SourceNode:        "predator",
+			ServerID:          "magpie",
+			ServerName:        "magpie",
+			SourceHarness:     "gemini, opencode",
+			IdentityID:        "default",
+			IdentityLabel:     "default",
+			TargetFingerprint: magpie.TargetFingerprint,
+			ToolName:          "search",
+			Online:            true,
+		},
+	}
+	routes := resolveFederatedTools(local, remote, "macbook")
+	if len(routes) != 1 || !routes[0].isLocal || !slices.Equal(routes[0].availableNodes, []string{"macbook", "mac-mini", "predator"}) {
+		t.Fatalf("expected 1 merged magpie route across 3 nodes preferring local, got %+v", routes)
+	}
+}

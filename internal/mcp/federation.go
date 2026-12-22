@@ -39,6 +39,7 @@ type RemoteMCPToolEntry struct {
 	IdentityLabel       string         `json:"identityLabel,omitempty"`
 	HasExplicitIdentity bool           `json:"hasExplicitIdentity,omitempty"`
 	Fingerprint         string         `json:"fingerprint"`
+	TargetFingerprint   string         `json:"targetFingerprint,omitempty"`
 	SchemaHash          string         `json:"schemaHash,omitempty"`
 	ToolName            string         `json:"toolName"`
 	Description         string         `json:"description,omitempty"`
@@ -186,6 +187,7 @@ type federatedToolRoute struct {
 	identityLabel       string
 	hasExplicitIdentity bool
 	fingerprint         string
+	targetFingerprint   string
 	schemaHash          string
 	remoteName          string
 	online              bool
@@ -206,6 +208,7 @@ type federatedCandidate struct {
 	identityLabel       string
 	hasExplicitIdentity bool
 	fingerprint         string
+	targetFingerprint   string
 	schemaHash          string
 	remoteName          string
 	description         string
@@ -213,11 +216,15 @@ type federatedCandidate struct {
 	online              bool
 }
 
-// dedupKey merges across nodes ONLY when HasExplicitIdentity is true and Fingerprint matches.
-// Empty-env / Keychain-backed MCP servers stay separated per node to prevent false merging.
+// dedupKey merges across nodes when HasExplicitIdentity+Fingerprint matches OR
+// when a deterministic HTTP/proxy TargetFingerprint matches.
+// Empty-env / Keychain-backed stdio MCP servers have neither and stay separated per node.
 func (c federatedCandidate) dedupKey() string {
 	if c.hasExplicitIdentity && strings.TrimSpace(c.fingerprint) != "" {
 		return "fp:" + strings.TrimSpace(c.fingerprint) + "::" + strings.TrimSpace(c.remoteName)
+	}
+	if strings.TrimSpace(c.targetFingerprint) != "" {
+		return "target:" + strings.TrimSpace(c.targetFingerprint) + "::" + strings.TrimSpace(c.remoteName)
 	}
 	return "node:" + strings.ToLower(strings.TrimSpace(c.nodeID)) + "::" + strings.ToLower(strings.TrimSpace(c.serverID)) + "::" + strings.TrimSpace(c.remoteName)
 }
@@ -269,6 +276,7 @@ func resolveFederatedTools(localEntries []externalToolEntry, remoteEntries []Rem
 			identityLabel:       e.identityLabel,
 			hasExplicitIdentity: e.hasExplicitIdentity,
 			fingerprint:         e.fingerprint,
+			targetFingerprint:   e.targetFingerprint,
 			schemaHash:          sh,
 			remoteName:          e.remoteName,
 			description:         formatExternalDescription(nid, e.serverName, desc),
@@ -304,6 +312,7 @@ func resolveFederatedTools(localEntries []externalToolEntry, remoteEntries []Rem
 			identityLabel:       idLabel,
 			hasExplicitIdentity: r.HasExplicitIdentity,
 			fingerprint:         strings.TrimSpace(r.Fingerprint),
+			targetFingerprint:   strings.TrimSpace(r.TargetFingerprint),
 			schemaHash:          sh,
 			remoteName:          strings.TrimSpace(r.ToolName),
 			description:         formatExternalDescription(srcNode, srvName, r.Description),
@@ -391,6 +400,7 @@ func resolveFederatedTools(localEntries []externalToolEntry, remoteEntries []Rem
 			identityLabel:       primary.identityLabel,
 			hasExplicitIdentity: primary.hasExplicitIdentity,
 			fingerprint:         primary.fingerprint,
+			targetFingerprint:   primary.targetFingerprint,
 			schemaHash:          primary.schemaHash,
 			remoteName:          primary.remoteName,
 			online:              primary.online,
@@ -433,6 +443,7 @@ func (s *Server) ExportLocalCatalog(ctx context.Context) []RemoteMCPToolEntry {
 			IdentityLabel:       e.identityLabel,
 			HasExplicitIdentity: e.hasExplicitIdentity,
 			Fingerprint:         e.fingerprint,
+			TargetFingerprint:   e.targetFingerprint,
 			SchemaHash:          sh,
 			ToolName:            e.remoteName,
 			Description:         desc,
@@ -471,6 +482,7 @@ func ExportLocalServerConfigs(explicitPath, localNodeID string, allow, deny []st
 			IdentityLabel:       cfg.IdentityLabel,
 			HasExplicitIdentity: cfg.HasExplicitIdentity,
 			Fingerprint:         cfg.Fingerprint,
+			TargetFingerprint:   cfg.TargetFingerprint,
 			ToolName:            "",
 			Online:              allowed,
 		})
@@ -600,7 +612,9 @@ func (s *Server) callFederatedTool(ctx context.Context, target, targetNodeID, ta
 				remoteEntries, _ = s.remoteMCP.ListRemoteTools(ctx)
 			}
 			for _, re := range remoteEntries {
-				if re.Fingerprint == matched.fingerprint && re.ToolName == matched.remoteName && strings.EqualFold(re.NodeID, targetNodeID) {
+				sameUpstream := (matched.fingerprint != "" && re.Fingerprint == matched.fingerprint) ||
+					(matched.targetFingerprint != "" && re.TargetFingerprint == matched.targetFingerprint)
+				if sameUpstream && re.ToolName == matched.remoteName && strings.EqualFold(re.NodeID, targetNodeID) {
 					if !re.Online {
 						var fallbacks []string
 						for _, on := range matched.onlineNodes {

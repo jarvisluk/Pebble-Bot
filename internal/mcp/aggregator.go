@@ -62,6 +62,7 @@ type HostMCPServerConfig struct {
 	IdentityLabel       string            `json:"identityLabel,omitempty"`
 	HasExplicitIdentity bool              `json:"hasExplicitIdentity,omitempty"`
 	Fingerprint         string            `json:"fingerprint,omitempty"`
+	TargetFingerprint   string            `json:"targetFingerprint,omitempty"`
 }
 
 func (c HostMCPServerConfig) isStdio() bool {
@@ -518,18 +519,155 @@ func looksLikeSecretValue(v string) bool {
 	return false
 }
 
+func isKnownHarnessPathSlug(seg, sourceHarness string) bool {
+	s := strings.ToLower(strings.TrimSpace(seg))
+	if s == "" {
+		return false
+	}
+	if sh := strings.ToLower(strings.TrimSpace(sourceHarness)); sh != "" && s == sh {
+		return true
+	}
+	switch s {
+	case "agy", "gemini", "claude", "codex", "opencode", "pi", "grok", "dsh", "codebuddy", "qoder", "trae", "pebble", "cursor", "windsurf", "vscode", "cline":
+		return true
+	}
+	return false
+}
+
+func isSecretQueryParam(k string) bool {
+	lk := strings.ToLower(strings.TrimSpace(k))
+	switch lk {
+	case "token", "access_token", "api_key", "apikey", "key", "secret", "sig", "signature", "auth", "authorization", "password", "pass":
+		return true
+	}
+	return strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "apikey") || strings.Contains(lk, "api_key")
+}
+
+func normalizeMCPHTTPURL(rawURL, sourceHarness string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return strings.ToLower(trimmed)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	port := strings.TrimSpace(u.Port())
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	hostPort := host
+	if port != "" {
+		if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+			hostPort = "[" + host + "]:" + port
+		} else {
+			hostPort = host + ":" + port
+		}
+	}
+	cleanPath := strings.TrimRight(u.Path, "/")
+	if cleanPath != "" {
+		segs := strings.Split(strings.TrimPrefix(cleanPath, "/"), "/")
+		if len(segs) >= 2 && isKnownHarnessPathSlug(segs[len(segs)-1], sourceHarness) {
+			cleanPath = "/" + strings.Join(segs[:len(segs)-1], "/")
+		}
+	}
+	var queryPart string
+	if rawQ := u.Query(); len(rawQ) > 0 {
+		filtered := url.Values{}
+		for k, vals := range rawQ {
+			if isSecretQueryParam(k) {
+				continue
+			}
+			cp := slices.Clone(vals)
+			slices.Sort(cp)
+			filtered[k] = cp
+		}
+		if enc := filtered.Encode(); enc != "" {
+			queryPart = "?" + enc
+		}
+	}
+	return scheme + "://" + hostPort + cleanPath + queryPart
+}
+
+func extractStdioRemoteProxyURL(cfg HostMCPServerConfig) string {
+	if !cfg.isStdio() || len(cfg.Args) == 0 {
+		return ""
+	}
+	isProxy := false
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(cfg.Command)))
+	if strings.Contains(base, "mcp-remote") || strings.Contains(base, "mcp-proxy") || strings.Contains(base, "supergateway") {
+		isProxy = true
+	}
+	for _, a := range cfg.Args {
+		la := strings.ToLower(strings.TrimSpace(a))
+		if strings.Contains(la, "mcp-remote") || strings.Contains(la, "mcp-proxy") || strings.Contains(la, "supergateway") {
+			isProxy = true
+			continue
+		}
+		if isProxy && (strings.HasPrefix(la, "http://") || strings.HasPrefix(la, "https://")) {
+			return strings.TrimSpace(a)
+		}
+	}
+	return ""
+}
+
 func normalizeTransportTarget(cfg HostMCPServerConfig) string {
 	if cfg.isHTTP() {
-		if u, err := url.Parse(strings.TrimSpace(cfg.URL)); err == nil && u.Host != "" {
-			return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
-		}
-		return strings.ToLower(strings.TrimSpace(cfg.URL))
+		return normalizeMCPHTTPURL(cfg.URL, cfg.SourceHarness)
+	}
+	if proxyURL := extractStdioRemoteProxyURL(cfg); proxyURL != "" {
+		return normalizeMCPHTTPURL(proxyURL, cfg.SourceHarness)
 	}
 	base := strings.ToLower(filepath.Base(strings.TrimSpace(cfg.Command)))
 	if len(cfg.Args) == 0 {
 		return base
 	}
 	return base + " " + strings.Join(cfg.Args, " ")
+}
+
+// computeMCPTargetFingerprint computes a redacted, deterministic cross-host
+// upstream fingerprint for HTTP MCP servers and stdio remote-URL wrappers.
+// Bare stdio servers without explicit identity return "" so Keychain-backed
+// local CLIs remain separated per node.
+func computeMCPTargetFingerprint(serverName string, cfg HostMCPServerConfig) string {
+	if !cfg.isHTTP() && extractStdioRemoteProxyURL(cfg) == "" {
+		return ""
+	}
+	target := normalizeTransportTarget(cfg)
+	if target == "" {
+		return ""
+	}
+	idID := strings.ToLower(strings.TrimSpace(cfg.IdentityID))
+	if idID == "" {
+		idID = "default"
+	}
+	seed := "pebble-mcp-target-v1|" + strings.ToLower(strings.TrimSpace(serverName)) + "|" + target + "|" + idID
+	sum := sha256.Sum256([]byte(seed))
+	return hex.EncodeToString(sum[:8])
+}
+
+func mergeHarnessLabels(existing, added string) string {
+	var parts []string
+	seen := make(map[string]struct{}, 4)
+	add := func(raw string) {
+		for _, tok := range strings.Split(raw, ",") {
+			t := strings.TrimSpace(tok)
+			if t == "" {
+				continue
+			}
+			low := strings.ToLower(t)
+			if _, ok := seen[low]; ok {
+				continue
+			}
+			seen[low] = struct{}{}
+			parts = append(parts, t)
+		}
+	}
+	add(existing)
+	add(added)
+	return strings.Join(parts, ", ")
 }
 
 func computeMCPIdentity(serverName string, cfg HostMCPServerConfig) (identityID, identityLabel, fingerprint string, hasExplicit bool) {
@@ -618,6 +756,7 @@ func decorateHostMCPConfig(name string, cfg HostMCPServerConfig, harness, nodeNa
 	cfg.IdentityLabel = idLabel
 	cfg.Fingerprint = fp
 	cfg.HasExplicitIdentity = hasExp
+	cfg.TargetFingerprint = computeMCPTargetFingerprint(cfg.ServerName, cfg)
 	return cfg
 }
 
@@ -663,7 +802,11 @@ func LoadHostMCPServers(explicitPath string) (map[string]HostMCPServerConfig, st
 		}
 		for name, cfg := range parsed {
 			if cfg.HasExplicitIdentity && cfg.Fingerprint != "" {
-				if _, exists := seenExplicitFP[cfg.Fingerprint]; exists {
+				if prevID, exists := seenExplicitFP[cfg.Fingerprint]; exists {
+					if prev, ok := merged[prevID]; ok {
+						prev.SourceHarness = mergeHarnessLabels(prev.SourceHarness, cfg.SourceHarness)
+						merged[prevID] = prev
+					}
 					continue
 				}
 				seenExplicitFP[cfg.Fingerprint] = name
@@ -672,10 +815,14 @@ func LoadHostMCPServers(explicitPath string) (map[string]HostMCPServerConfig, st
 			if existing, exists := merged[serverID]; exists {
 				// Same server name with same explicit identity is deduplicated (higher priority source wins).
 				if existing.HasExplicitIdentity && cfg.HasExplicitIdentity && existing.Fingerprint == cfg.Fingerprint {
+					existing.SourceHarness = mergeHarnessLabels(existing.SourceHarness, cfg.SourceHarness)
+					merged[serverID] = existing
 					continue
 				}
 				// Same server name with no explicit identity from lower priority source: skip duplicate definition from same host.
 				if !existing.HasExplicitIdentity && !cfg.HasExplicitIdentity && normalizeTransportTarget(existing) == normalizeTransportTarget(cfg) {
+					existing.SourceHarness = mergeHarnessLabels(existing.SourceHarness, cfg.SourceHarness)
+					merged[serverID] = existing
 					continue
 				}
 				// Distinct identity or distinct transport: keep BOTH as independently addressable entries.
@@ -1163,6 +1310,7 @@ type externalToolEntry struct {
 	identityLabel       string
 	hasExplicitIdentity bool
 	fingerprint         string
+	targetFingerprint   string
 	schemaHash          string
 	remoteName          string
 	def                 map[string]any
@@ -1202,6 +1350,9 @@ func NewAggregator(servers map[string]HostMCPServerConfig, policy AggregatorPoli
 			cfg.IdentityLabel = idLabel
 			cfg.Fingerprint = fp
 			cfg.HasExplicitIdentity = hasExp
+		}
+		if cfg.TargetFingerprint == "" {
+			cfg.TargetFingerprint = computeMCPTargetFingerprint(cfg.ServerName, cfg)
 		}
 		filtered[name] = cfg
 	}
@@ -1402,6 +1553,7 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 					identityLabel:       srvCfg.IdentityLabel,
 					hasExplicitIdentity: srvCfg.HasExplicitIdentity,
 					fingerprint:         srvCfg.Fingerprint,
+					targetFingerprint:   srvCfg.TargetFingerprint,
 					schemaHash:          computeSchemaHash(schema),
 					remoteName:          remoteName,
 					def:                 def,

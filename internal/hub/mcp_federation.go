@@ -225,6 +225,25 @@ func (h *Hub) cachedLocalMCPCatalog(ctx context.Context, allow, deny []string) [
 	return cloneMCPCatalogEntries(entries)
 }
 
+// peekCachedLocalMCPCatalog returns already-cached local MCP catalog entries
+// without triggering cold stdio server spawns on Settings page load.
+func (h *Hub) peekCachedLocalMCPCatalog(allow, deny []string) []mcp.RemoteMCPToolEntry {
+	c := h.mcpCatalogCache()
+	if c == nil {
+		return nil
+	}
+	policyKey := mcpPolicyCacheKey(allow, deny)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.local.policyKey != policyKey || c.local.fetchedAt.IsZero() {
+		return nil
+	}
+	if time.Since(c.local.fetchedAt) >= mcpCatalogCacheStaleTTL {
+		return nil
+	}
+	return cloneMCPCatalogEntries(c.local.entries)
+}
+
 func (h *Hub) cachedRemoteMCPCatalog(ctx context.Context, nodeID string, summaryOnly bool) []mcp.RemoteMCPToolEntry {
 	c := h.mcpCatalogCache()
 	key := "remote:" + strings.ToLower(strings.TrimSpace(nodeID))
@@ -636,8 +655,10 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 	policy := mcp.NewDefaultAllowAggregatorPolicy(allow, deny)
 	selfID := h.localMCPNodeID()
 
-	// Collect local discovered configs without forcing every stdio server to spawn on Settings page load.
+	// Collect local discovered configs without forcing every stdio server to spawn on Settings page load,
+	// plus any already-warm local catalog entries so local tool counts stay accurate.
 	localCfgs := mcp.ExportLocalServerConfigs("", selfID, allow, deny)
+	localCachedTools := h.peekCachedLocalMCPCatalog(allow, deny)
 	// Also inspect remote online nodes' advertised catalog entries (tools grouped into servers).
 	remoteIDs := h.onlineRemoteNodeIDs()
 	var remoteTools []mcp.RemoteMCPToolEntry
@@ -658,20 +679,56 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 	}
 
 	type group struct {
-		sum      MCPServerSummary
-		nodeSet  map[string]struct{}
-		toolSet  map[string]struct{}
+		sum          MCPServerSummary
+		nodeSet      map[string]struct{}
+		toolSet      map[string]struct{}
+		harnessSet   map[string]struct{}
+		harnessOrder []string
 	}
 	groups := make(map[string]*group)
+	targetGroupByNameID := make(map[string]string)
 	var order []string
-	groupKey := func(e mcp.RemoteMCPToolEntry) string {
-		if e.HasExplicitIdentity && strings.TrimSpace(e.Fingerprint) != "" {
-			return "fp:" + strings.TrimSpace(e.Fingerprint)
+	addHarnesses := func(g *group, raw string) {
+		for _, tok := range strings.Split(raw, ",") {
+			t := strings.TrimSpace(tok)
+			if t == "" {
+				continue
+			}
+			low := strings.ToLower(t)
+			if _, ok := g.harnessSet[low]; ok {
+				continue
+			}
+			g.harnessSet[low] = struct{}{}
+			g.harnessOrder = append(g.harnessOrder, t)
 		}
-		return "node:" + strings.ToLower(e.NodeID) + "::" + strings.ToLower(e.ServerID)
+	}
+	groupKey := func(e mcp.RemoteMCPToolEntry) (string, string) {
+		srvName := cmp.Or(strings.TrimSpace(e.ServerName), strings.TrimSpace(e.ServerID))
+		idID := strings.ToLower(cmp.Or(strings.TrimSpace(e.IdentityID), "default"))
+		highRisk := isRemoteHighRiskServer(srvName) || isRemoteHighRiskServer(e.ServerID)
+		nameIDKey := strings.ToLower(srvName) + "::" + idID
+		if e.HasExplicitIdentity && strings.TrimSpace(e.Fingerprint) != "" {
+			return "fp:" + strings.TrimSpace(e.Fingerprint), ""
+		}
+		if !highRisk && strings.TrimSpace(e.TargetFingerprint) != "" {
+			return "target:" + strings.TrimSpace(e.TargetFingerprint), nameIDKey
+		}
+		// Rolling-upgrade fallback: fold legacy remote entries that lack TargetFingerprint
+		// into an already-discovered target group with the same (serverName, default identity).
+		if !highRisk && !e.HasExplicitIdentity {
+			if existingKey, ok := targetGroupByNameID[nameIDKey]; ok {
+				return existingKey, ""
+			}
+		}
+		return "node:" + strings.ToLower(e.NodeID) + "::" + strings.ToLower(e.ServerID), ""
 	}
 	addEntry := func(e mcp.RemoteMCPToolEntry, isLocal bool) {
-		k := groupKey(e)
+		k, nameIDKey := groupKey(e)
+		if nameIDKey != "" {
+			if _, exists := targetGroupByNameID[nameIDKey]; !exists {
+				targetGroupByNameID[nameIDKey] = k
+			}
+		}
 		g, ok := groups[k]
 		if !ok {
 			srvName := cmp.Or(strings.TrimSpace(e.ServerName), strings.TrimSpace(e.ServerID))
@@ -687,14 +744,15 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 					IdentityID:          cmp.Or(e.IdentityID, "default"),
 					IdentityLabel:       cmp.Or(e.IdentityLabel, "default"),
 					HasExplicitIdentity: e.HasExplicitIdentity,
-					Fingerprint:         e.Fingerprint,
+					Fingerprint:         cmp.Or(e.Fingerprint, e.TargetFingerprint),
 					Status:              "online",
 					Allowed:             allowed,
 					Denied:              !allowed,
 					RemoteBlocked:       isRemoteHighRiskServer(srvName) || isRemoteHighRiskServer(e.ServerID),
 				},
-				nodeSet: map[string]struct{}{},
-				toolSet: map[string]struct{}{},
+				nodeSet:    map[string]struct{}{},
+				toolSet:    map[string]struct{}{},
+				harnessSet: map[string]struct{}{},
 			}
 			if !allowed {
 				g.sum.Status = "disabled"
@@ -705,6 +763,7 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 			g.sum.NodeID = e.NodeID
 			g.sum.SourceNode = cmp.Or(strings.TrimSpace(e.SourceNode), e.NodeID)
 		}
+		addHarnesses(g, e.SourceHarness)
 		if e.NodeID != "" {
 			g.nodeSet[e.NodeID] = struct{}{}
 		}
@@ -716,6 +775,9 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 	for _, e := range localCfgs {
 		addEntry(e, true)
 	}
+	for _, e := range localCachedTools {
+		addEntry(e, true)
+	}
 	for _, e := range remoteTools {
 		addEntry(e, false)
 	}
@@ -724,6 +786,9 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 	for _, k := range order {
 		g := groups[k]
 		g.sum.ToolCount = len(g.toolSet)
+		if len(g.harnessOrder) > 0 {
+			g.sum.SourceHarness = strings.Join(g.harnessOrder, ", ")
+		}
 		nodes := make([]string, 0, len(g.nodeSet))
 		for n := range g.nodeSet {
 			nodes = append(nodes, n)

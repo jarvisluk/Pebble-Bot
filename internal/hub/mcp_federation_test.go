@@ -180,3 +180,133 @@ func TestLocalCatalogServerReuseAndCleanup(t *testing.T) {
 		t.Fatal("expected hubMCPCatalogCaches entry removed on closeMCPCatalogCache")
 	}
 }
+
+func TestListMCPServersSummaryDedupesGatewayAcrossHarnessesAndNodes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	geminiDir := filepath.Join(home, ".gemini", "config")
+	codexDir := filepath.Join(home, ".codex")
+	ocDir := filepath.Join(home, ".config", "opencode")
+	for _, d := range []string{geminiDir, codexDir, ocDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(geminiDir, "mcp_config.json"), []byte(`{
+		"mcpServers": {
+			"magpie": {"serverUrl": "http://127.0.0.1:3425/mcp/magpie/hub/agy"}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{
+		"mcpServers": {
+			"magpie": {"type": "http", "url": "http://127.0.0.1:3425/mcp/magpie/hub/claude"}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(strings.Join([]string{
+		`[mcp_servers.magpie]`,
+		`url = "http://127.0.0.1:3425/mcp/magpie/hub/codex"`,
+		`[mcp_servers.node_repl]`,
+		`command = "/usr/local/bin/node_repl"`,
+		`[mcp_servers.node_repl.env]`,
+		`ACCOUNT = "codex-acct"`,
+	}, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ocDir, "opencode.json"), []byte(`{
+		"mcp": {
+			"node_repl": {"type": "local", "command": ["/usr/local/bin/node_repl"], "environment": {"ACCOUNT": "oc-acct"}},
+			"servers": {
+				"magpie": {"type": "remote", "url": "http://127.0.0.1:3425/mcp/magpie/hub/opencode"}
+			}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &Hub{
+		cfg: &config.HubConfig{},
+	}
+	defer h.closeMCPCatalogCache()
+
+	// Warm local catalog cache with 2 tools for magpie so local toolCount is populated without spawning.
+	localCfgs := mcp.ExportLocalServerConfigs("", h.localMCPNodeID(), nil, nil)
+	var magpieTargetFP string
+	for _, cfg := range localCfgs {
+		if cfg.ServerName == "magpie" {
+			magpieTargetFP = cfg.TargetFingerprint
+		}
+	}
+	if magpieTargetFP == "" {
+		t.Fatalf("expected non-empty TargetFingerprint for local magpie, got %+v", localCfgs)
+	}
+
+	c := h.mcpCatalogCache()
+	c.mu.Lock()
+	c.local = mcpCatalogCacheEntry{
+		policyKey: mcpPolicyCacheKey(nil, nil),
+		fetchedAt: time.Now(),
+		entries: []mcp.RemoteMCPToolEntry{
+			{
+				NodeID:            h.localMCPNodeID(),
+				SourceNode:        h.localMCPNodeID(),
+				ServerID:          "magpie",
+				ServerName:        "magpie",
+				SourceHarness:     "gemini",
+				IdentityID:        "default",
+				IdentityLabel:     "default",
+				TargetFingerprint: magpieTargetFP,
+				ToolName:          "tool_a",
+				Online:            true,
+			},
+			{
+				NodeID:            h.localMCPNodeID(),
+				SourceNode:        h.localMCPNodeID(),
+				ServerID:          "magpie",
+				ServerName:        "magpie",
+				SourceHarness:     "gemini",
+				IdentityID:        "default",
+				IdentityLabel:     "default",
+				TargetFingerprint: magpieTargetFP,
+				ToolName:          "tool_b",
+				Online:            true,
+			},
+		},
+	}
+	c.mu.Unlock()
+
+	got := h.ListMCPServersSummary(context.Background())
+	// Expect 1 merged magpie + 2 distinct local-only node_repl identities = 3 rows.
+	if len(got) != 3 {
+		t.Fatalf("expected 3 summary rows (1 magpie + 2 node_repl), got %d: %+v", len(got), got)
+	}
+	var magpieRow *MCPServerSummary
+	nodeReplCount := 0
+	for i := range got {
+		if got[i].ServerName == "magpie" {
+			magpieRow = &got[i]
+		}
+		if got[i].ServerName == "node_repl" {
+			nodeReplCount++
+			if !got[i].RemoteBlocked {
+				t.Fatalf("expected node_repl to be marked RemoteBlocked/Local only: %+v", got[i])
+			}
+		}
+	}
+	if magpieRow == nil {
+		t.Fatalf("missing magpie row in %+v", got)
+	}
+	if magpieRow.ToolCount != 2 {
+		t.Fatalf("expected local cached toolCount=2 for magpie, got %d", magpieRow.ToolCount)
+	}
+	if magpieRow.SourceHarness != "gemini, claude, codex, opencode" {
+		t.Fatalf("expected merged harnesses on magpie row, got %q", magpieRow.SourceHarness)
+	}
+	if nodeReplCount != 2 {
+		t.Fatalf("expected 2 distinct node_repl rows for different identities, got %d", nodeReplCount)
+	}
+}
