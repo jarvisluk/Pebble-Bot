@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.24] - 2026-12-22
+
+### Features
+- **desktop**: single-layer floating Pebble pill and 4-row control panel (`455648b4`)
+- **memory**: add portable Memory Import V1 across Go, Web, Apple, and Android (`68bda688`)
+- **mcp**: aggregate 5 host MCP sources with default-allow, provenance, federation & approval unpacking (`420441d3`)
+- **showcase**: publish bilingual App Store screenshots and 4-tab site gallery (`7842538c`)
+- **live-activity**: switch running indicator to 0Hz SF Symbol tool state (`81aeacc1`)
+
+### Bug Fixes
+- **harness**: redact encoded secret variants and unblock SSEListener stop in XTC-09 (`ba18a94d`)
+- **hub**: suppress leaked internal control tag fragments from routine receipts (`4788c06a`)
+- **hub**: set GIT_OPTIONAL_LOCKS=0 in cleanGitEnv to avoid index.lock race with concurrent agent git commands (`e76385e9`)
+- **desktop**: fix telemetry & v1 decodeMs, wire mode reset, drop 4 dead routes (`250e5b34`)
+- **cache**: hydrate chat history synchronously on cold open and flush on background (`77d91bfa`)
+- **macos**: avoid NSWindow.m:1086 fullscreen exit freeze and safely exit fullscreen on dismiss (`d10b3c52`)
+- **desktop**: purge legacy auto-bundled bot-host so macOS native CGEvent drag runs and omit hover buttonsSet (`0c9fe544`)
+- **tunnel**: demote degraded wan_p2p direct mesh on consecutive timeouts with backoff cooldown and recovery probe (`d9ac8f73`)
+- **web**: prevent streamDrip rAF churn/hidden-tab stall and isolate 8-case roundtrip E2E (`69ac766f`)
+
+### Performance
+- **native/desktop**: sync optimized PebbleStageChromeLayout for iOS, macOS, and Android (`2d0c1ee1`)
+- **web/desktop**: sync throttled DesktopHealthDock with rAF gaze and timer cleanup (`ccfc5796`)
+- **desktop**: avoid blocking wan-direct connect on LAN upgrade and shorten stale handshake timeout (`894f4132`)
+- **sync**: add exponential failure backoff to runAutoSyncLoop to stop hammering degraded peers (`6b1dc2fd`)
+- **eventlog**: run independent reconcile, git snapshot, and maintenance tests in parallel (`7b61f972`)
+- **web**: optimize live timeline prefix reuse, bound markdown cache, and add chat stress E2E/benchmarks (`d557e5d3`)
+- **apple**: add chat stress benchmark and optimize streaming hot paths (`3f2db1f4`)
+- **hub**: pre-size live turn buffers and add multi-turn SSE/cross-host stress suite (`654dd9ea`)
+- **android**: stress-test and optimize multi-turn chat streaming hot paths (`a4b1a820`)
+
+### Documentation
+- **rules**: require full-segment end-to-end speedtest and perf patrol coverage (`b549549a`)
+
+### Maintenance
+- **eventlog**: ensure high-byte eMidLow in HLC tie test to eliminate random hash inversion flake (`a6cb3eb7`)
+- **web**: use median trials for dedupeAndNameFiles benchmark in webPerfR21 (`f5dd88bc`)
+- **web**: relax brittle >=100x CI wall-clock speedup floors in webPerfR21 to >=20x (`f6e8f9b3`)
+
 ## [v0.3.21] - 2026-12-21
 
 ### Features
