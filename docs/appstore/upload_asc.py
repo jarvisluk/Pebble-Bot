@@ -266,7 +266,7 @@ def main():
     ver_id = ver["id"]
     if not args.screenshots_only and args.set_version and ver["attributes"]["versionString"] != args.set_version:
         client.req("PATCH", f"/v1/appStoreVersions/{ver_id}", {
-            "data": {"type": "appStoreVersions", "id": ver_id, "attributes": {"versionString": args.set_version, "copyright": meta["copyright"]}}
+            "data": {"type": "appStoreVersions", "id": ver_id, "attributes": {"versionString": args.set_version, "copyright": meta["copyright"], "releaseType": "AFTER_APPROVAL"}}
         })
         print(f"OK: Version string updated to {args.set_version}")
 
@@ -410,7 +410,7 @@ def main():
                 mver = pr.get("version")
                 if mver:
                     client.req("PATCH", f"/v1/appStoreVersions/{ver_id}", {
-                        "data": {"type": "appStoreVersions", "id": ver_id, "attributes": {"versionString": mver}}
+                        "data": {"type": "appStoreVersions", "id": ver_id, "attributes": {"versionString": mver, "releaseType": "AFTER_APPROVAL"}}
                     })
                 client.req("PATCH", f"/v1/appStoreVersions/{ver_id}/relationships/build", {
                     "data": {"type": "builds", "id": bid}
