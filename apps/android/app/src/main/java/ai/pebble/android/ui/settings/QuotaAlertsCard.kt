@@ -74,7 +74,26 @@ private suspend fun PebbleStore.loadQuotaAlertsConfig(): QuotaAlertsConfigDto =
     api.call("/api/harnesses/quota/alerts/config")
 
 private suspend fun PebbleStore.saveQuotaAlertsConfig(cfg: QuotaAlertsConfigDto): QuotaAlertsConfigDto =
-    api.call("/api/harnesses/quota/alerts/config", method = "PUT", body = cfg)
+    api.call(
+        "/api/harnesses/quota/alerts/config",
+        method = "PUT",
+        body = mapOf(
+            "enabled" to cfg.enabled,
+            "warnPercent" to cfg.warnPercent,
+            "criticalPercent" to cfg.criticalPercent,
+            "hysteresisPercent" to cfg.hysteresisPercent,
+            "burnFastPercentPerHour" to cfg.burnFastPercentPerHour,
+            "dailyCap" to cfg.dailyCap,
+            "resetNotify" to cfg.resetNotify,
+            "resetSoonMinutes" to cfg.resetSoonMinutes,
+            "resetSoonOnlyWhenLow" to cfg.resetSoonOnlyWhenLow,
+            "criticalBypassDnd" to cfg.criticalBypassDnd,
+            "quietHoursEnabled" to cfg.quietHoursEnabled,
+            "quietHoursStart" to cfg.quietHoursStart,
+            "quietHoursEnd" to cfg.quietHoursEnd,
+            "accountAliases" to cfg.accountAliases,
+        ),
+    )
 
 private suspend fun PebbleStore.sendTestQuotaAlert() {
     api.call<Map<String, Boolean>>("/api/harnesses/quota/alerts/test", method = "POST")
@@ -84,7 +103,17 @@ private suspend fun PebbleStore.loadPushCategories(): PushCategoriesDto =
     api.call("/api/push/categories")
 
 private suspend fun PebbleStore.savePushCategories(cats: PushCategoriesDto): PushCategoriesDto =
-    api.call("/api/push/categories", method = "PUT", body = cats)
+    api.call(
+        "/api/push/categories",
+        method = "PUT",
+        body = mapOf(
+            "bot" to cats.bot,
+            "approvalsAndTakeover" to cats.approvalsAndTakeover,
+            "projectSync" to cats.projectSync,
+            "quota" to cats.quota,
+            "systemAndMesh" to cats.systemAndMesh,
+        ),
+    )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
