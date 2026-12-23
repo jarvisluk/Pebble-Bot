@@ -1919,6 +1919,53 @@ func isStaleLiveTurnEvent(
     let inSession = incomingSessionId ?? ""
     return curSession.isEmpty || inSession.isEmpty || curSession == inSession
 }
+func liveTurnHasOutput(_ live: LiveTurn?) -> Bool {
+    guard let live else { return false }
+    if !fastTrimWhitespace(live.text ?? "").isEmpty { return true }
+    if !fastTrimWhitespace(live.interimText ?? "").isEmpty { return true }
+    if (live.toolCount ?? 0) > 0 { return true }
+    if !(live.tools ?? []).isEmpty { return true }
+    if !(live.steps ?? []).isEmpty { return true }
+    if !(live.segments ?? []).isEmpty { return true }
+    return false
+}
+func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> Set<String> {
+    guard !messages.isEmpty else { return [] }
+    var readIds: Set<String> = []
+    let liveHasOutput = liveTurnHasOutput(liveTurn)
+    let liveSession = fastTrimWhitespace(liveTurn?.sessionId ?? "")
+    let liveTurnNum = liveTurn?.turn ?? 0
+    var seenReplySessions: Set<String> = []
+    var seenReplyAnySession = false
+    for idx in stride(from: messages.count - 1, through: 0, by: -1) {
+        let m = messages[idx]
+        if m.role == "assistant" || m.role == "agent_reply" {
+            let sid = fastTrimWhitespace(m.sessionId ?? "")
+            if !sid.isEmpty { seenReplySessions.insert(sid) } else { seenReplyAnySession = true }
+            continue
+        }
+        guard m.role == "user", !m.id.isEmpty else { continue }
+        if !fastTrimWhitespace(m.botReadAt ?? "").isEmpty {
+            readIds.insert(m.id)
+            continue
+        }
+        let sid = fastTrimWhitespace(m.sessionId ?? "")
+        let hasLaterReply = seenReplyAnySession || (sid.isEmpty ? !seenReplySessions.isEmpty : seenReplySessions.contains(sid))
+        if hasLaterReply {
+            readIds.insert(m.id)
+            continue
+        }
+        if m.steered != true && liveHasOutput {
+            let sessionMatches = liveSession.isEmpty || sid.isEmpty || liveSession == sid
+            let mTurn = m.turn ?? 0
+            let turnMatches = liveTurnNum <= 0 || mTurn <= 0 || mTurn == liveTurnNum
+            if sessionMatches && turnMatches {
+                readIds.insert(m.id)
+            }
+        }
+    }
+    return readIds
+}
 func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, collabMessageAt: ((Int) -> ChatMessage?)? = nil, live: LiveTurn?, isBusy: Bool, queuedCount: Int, isCompacting: Bool) -> Int {
     guard !isCompacting else { return count }; let queued = max(0, queuedCount)
     if let live, let liveTurnNum = live.turn, liveTurnNum > 0 {

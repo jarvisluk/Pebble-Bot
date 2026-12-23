@@ -267,6 +267,9 @@ func (h *Hub) markLaneMessagesBotRead(ids []string) {
 	}
 	for _, msg := range updated {
 		h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: msg})
+		if strings.EqualFold(strings.TrimSpace(msg.OriginHost), strings.TrimSpace(h.HostID())) {
+			h.notifyLocalSyncChange("messages", msg.ID)
+		}
 	}
 }
 func (h *Hub) markLaneInitialRead(lane *botLane) {

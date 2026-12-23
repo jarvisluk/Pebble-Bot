@@ -19,7 +19,7 @@ import type {
 import { translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { botColor, parseIsoMs } from '../../lib/theme';
-import { findLiveTurnInsertIndex, shouldDisplayAgentReplyEntry } from '../../lib/chatTimeline';
+import { computeReadUserMessageIds, findLiveTurnInsertIndex, shouldDisplayAgentReplyEntry } from '../../lib/chatTimeline';
 import {
   MAIN_MIN_VIRTUALIZE_COUNT,
   SIDEBAR_MIN_VIRTUALIZE_COUNT,
@@ -732,6 +732,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
     return null;
   }, [botBusy, timelineItems]);
+  const readUserMsgIds = useMemo(() => {
+    const msgsOnly = timelineItems.filter((e): e is { kind: 'msg'; msg: ChatMessage; key: string; idx: number } => e.kind === 'msg').map((e) => e.msg);
+    return computeReadUserMessageIds(msgsOnly, activeBot?.compacting ? null : liveTurn);
+  }, [timelineItems, activeBot?.compacting, liveTurn]);
 
   const liveSessionId = liveTurn?.sessionId;
   const liveTurnNum = liveTurn?.turn;
@@ -965,6 +969,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       lang={lang}
                       isReplyOpen={m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false}
                       hasStageTask={hasStageTask}
+                      inferredRead={m.role === 'user' ? readUserMsgIds.has(m.id) : false}
                       onToggleReply={handleToggleReply}
                       onPreviewImage={onPreviewImage}
                       onReplyMessage={onReplyMessage}

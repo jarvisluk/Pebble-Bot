@@ -701,3 +701,85 @@ func TestTaskSteerAvoidsPrematureRead(t *testing.T) {
 		return cur != nil && cur.Status == state.TaskStatusCompleted
 	})
 }
+
+func TestCheckpointLiveTurnForSteerMarksInitialUserReadBeforeAgentReply(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	th := &steerTestHarness{
+		kind:          "steer-checkpoint-read",
+		supportsSteer: true,
+		customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			close(started)
+			<-release
+			return &harness.TurnResult{Text: "final"}, nil
+		},
+	}
+	h, store := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+	rec := tbVal(h.SendAsyncWithReceipt("alpha", "first prompt", SendOptions{Source: "web"}))(t)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn start")
+	}
+
+	h.lanesMu.RLock()
+	lane := h.lanes["alpha"]
+	h.lanesMu.RUnlock()
+	tbFailIf(t, lane == nil, "missing lane for alpha")
+
+	// Simulate buffered thought/tool activity before an agent_reply checkpoint is emitted.
+	lane.liveMu.Lock()
+	lane.live.InterimKind = "thought"
+	lane.live.InterimText = "thinking before steer"
+	lane.live.Tools = []string{"run_command"}
+	sessID, turnNum := lane.live.SessionID, lane.live.Turn
+	lane.liveMu.Unlock()
+
+	ok := h.checkpointLiveTurnForSteer(lane, "alpha", sessID, turnNum, h.now())
+	tbFailIf(t, !ok, "expected checkpointLiveTurnForSteer to emit agent_reply")
+
+	got, found, err := store.GetMessageByUID(rec.MessageID)
+	tbFailIf(t, err != nil || !found || got.BotReadAt == "", "expected initial user message marked read before agent_reply, got found=%v err=%v msg=%+v", found, err, got)
+
+	close(release)
+}
+
+func TestMarkLaneMessagesBotReadNotifiesLocalSync(t *testing.T) {
+	th := &steerTestHarness{
+		kind:          "steer-sync-read",
+		supportsSteer: false,
+		customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnThought != nil {
+				opts.OnThought("thinking")
+			}
+			return &harness.TurnResult{Text: "done"}, nil
+		},
+	}
+	h, store := newQueueSteerTestHub(t, th, config.RunningSendModeQueue)
+	var notifiedMu sync.Mutex
+	var notified []string
+	h.SetOnLocalSyncChange(func(kind, msgID string) {
+		notifiedMu.Lock()
+		notified = append(notified, kind+":"+msgID)
+		notifiedMu.Unlock()
+	})
+
+	rec := tbVal(h.SendAsyncWithReceipt("alpha", "sync read receipt", SendOptions{Source: "web"}))(t)
+	waitCondition(t, 3*time.Second, "user message marked read and synced", func() bool {
+		m, ok, _ := store.GetMessageByUID(rec.MessageID)
+		if !ok || m.BotReadAt == "" {
+			return false
+		}
+		notifiedMu.Lock()
+		defer notifiedMu.Unlock()
+		cnt := 0
+		want := "messages:" + rec.MessageID
+		for _, item := range notified {
+			if item == want {
+				cnt++
+			}
+		}
+		// Once on insert, once on bot_read_at update.
+		return cnt >= 2
+	})
+}

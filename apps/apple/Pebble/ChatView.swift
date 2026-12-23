@@ -381,6 +381,7 @@ struct ChatView: View {
         }
     }
     private func threadScrollBody(beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
+        let readUserMsgIds = computeReadUserMessageIds(messages: list, liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId])
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)") { code in
             Task {
@@ -405,12 +406,12 @@ struct ChatView: View {
                         if #unavailable(iOS 18.0, macOS 15.0), !scrollCtl.isPinnedToBottom, let firstId = beforeRows.first?.id ?? afterRows.first?.id { expandEarlierRowsLegacy(totalCount: totalRowCount, anchorId: firstId, proxy: proxy) }
                     }
                 }
-                ForEach(beforeRows) { row in timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId).id(row.id) }
+                ForEach(beforeRows) { row in timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, readUserMsgIds: readUserMsgIds).id(row.id) }
                 if hasLiveTurnSection {
                     liveTurnSection
                         .id("live-turn-section")
                 }
-                ForEach(afterRows) { row in timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId).id(row.id) }
+                ForEach(afterRows) { row in timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, readUserMsgIds: readUserMsgIds).id(row.id) }
                 ForEach(standaloneLiveTasks) { tk in
                     HStack {
                         SubBotTimelineCard(botId: botId, task: tk, inSidebar: inDesktopSidebar)
@@ -547,13 +548,13 @@ struct ChatView: View {
                 } else if !list.isEmpty { performInitialBottomScroll() }
             }
     }
-    @ViewBuilder private func timelineRowView(_ row: CachedTimelineRow, pal: (accent: Color, text: Color, soft: Color), suppressedTaskIds: Set<String>, latestTurnMsgId: String?) -> some View {
+    @ViewBuilder private func timelineRowView(_ row: CachedTimelineRow, pal: (accent: Color, text: Color, soft: Color), suppressedTaskIds: Set<String>, latestTurnMsgId: String?, readUserMsgIds: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if row.stampVisible { Text(row.stampText).font(AppFont.font(.caption)).foregroundStyle(p.mute).frame(maxWidth: .infinity).padding(.top, 6).padding(.bottom, 2) }
             Group {
                 switch row.entry {
                 case let .collab(_, peerId, items, _): CollabPillRow(botId: botId, peerId: peerId, items: items)
-                case let .message(m): MessageBubble(msg: m, soft: pal.soft, botId: botId, botName: name, accentColor: pal.accent, inSidebar: inDesktopSidebar, hasLaterTurn: m.id != latestTurnMsgId, isBotBusy: hasLiveTurnSection, suppressedTaskFooterIds: suppressedTaskIds, onPreviewMedia: { previewMedia = $0 }, onReply: { target, quote in replyingTo = makeMessageReplyTarget(msg: target, botName: name, hub: hub, quote: quote) }, onSelectText: { target in selectTextMessage = target }, onJumpToMessage: { targetId in jumpToMessageById(targetId) })
+                case let .message(m): MessageBubble(msg: m, soft: pal.soft, botId: botId, botName: name, accentColor: pal.accent, inSidebar: inDesktopSidebar, hasLaterTurn: m.id != latestTurnMsgId, isBotBusy: hasLiveTurnSection, inferredRead: m.role == "user" && readUserMsgIds.contains(m.id), suppressedTaskFooterIds: suppressedTaskIds, onPreviewMedia: { previewMedia = $0 }, onReply: { target, quote in replyingTo = makeMessageReplyTarget(msg: target, botName: name, hub: hub, quote: quote) }, onSelectText: { target in selectTextMessage = target }, onJumpToMessage: { targetId in jumpToMessageById(targetId) })
                 }
             }.padding(.top, row.switchedSide ? 6 : 0)
             .background {

@@ -346,3 +346,55 @@ export function findSubBotLiveInsertIndex(items: Array<{ kind: string; }>): numb
   }
   return k + 1;
 }
+export function liveTurnHasOutput(liveTurn?: { text?: string; interimText?: string; toolCount?: number; tools?: string[]; steps?: unknown[]; segments?: unknown[]; } | null): boolean {
+  if (!liveTurn) return false;
+  if (liveTurn.text && liveTurn.text.trim().length > 0) return true;
+  if (liveTurn.interimText && liveTurn.interimText.trim().length > 0) return true;
+  if ((liveTurn.toolCount ?? 0) > 0) return true;
+  if (liveTurn.tools && liveTurn.tools.length > 0) return true;
+  if (liveTurn.steps && liveTurn.steps.length > 0) return true;
+  if (liveTurn.segments && liveTurn.segments.length > 0) return true;
+  return false;
+}
+export function computeReadUserMessageIds(
+  messages: ChatMessage[],
+  liveTurn?: { sessionId?: string; turn?: number; text?: string; interimText?: string; toolCount?: number; tools?: string[]; steps?: unknown[]; segments?: unknown[]; } | null
+): Set<string> {
+  const readIds = new Set<string>();
+  const len = messages.length;
+  if (len === 0) return readIds;
+  const liveHasOutput = liveTurnHasOutput(liveTurn);
+  const liveSession = (liveTurn?.sessionId || '').trim();
+  const liveTurnNum = liveTurn?.turn ?? 0;
+  const seenReplySessions = new Set<string>();
+  let seenReplyAnySession = false;
+  for (let i = len - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m.role === 'assistant' || m.role === 'agent_reply') {
+      const sid = (m.sessionId || '').trim();
+      if (sid) seenReplySessions.add(sid);
+      else seenReplyAnySession = true;
+      continue;
+    }
+    if (m.role !== 'user' || !m.id) continue;
+    if (m.botReadAt && m.botReadAt.trim().length > 0) {
+      readIds.add(m.id);
+      continue;
+    }
+    const sid = (m.sessionId || '').trim();
+    const hasLaterReply = seenReplyAnySession || (sid ? seenReplySessions.has(sid) : seenReplySessions.size > 0);
+    if (hasLaterReply) {
+      readIds.add(m.id);
+      continue;
+    }
+    if (!m.steered && liveHasOutput) {
+      const sessionMatches = !liveSession || !sid || liveSession === sid;
+      const mTurn = m.turn ?? 0;
+      const turnMatches = liveTurnNum <= 0 || mTurn <= 0 || mTurn === liveTurnNum;
+      if (sessionMatches && turnMatches) {
+        readIds.add(m.id);
+      }
+    }
+  }
+  return readIds;
+}

@@ -155,6 +155,54 @@ internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats:
     }
     return out
 }
+internal fun liveTurnHasOutput(liveTurn: ai.pebble.android.data.LiveTurn?): Boolean {
+    if (liveTurn == null) return false
+    if (!liveTurn.text.isNullOrBlank()) return true
+    if (!liveTurn.interimText.isNullOrBlank()) return true
+    if ((liveTurn.toolCount ?: 0) > 0) return true
+    if (!liveTurn.tools.isNullOrEmpty()) return true
+    if (!liveTurn.steps.isNullOrEmpty()) return true
+    if (!liveTurn.segments.isNullOrEmpty()) return true
+    return false
+}
+internal fun computeReadUserMessageIds(
+    entries: List<TimelineEntry>,
+    liveTurn: ai.pebble.android.data.LiveTurn?,
+): Set<String> {
+    if (entries.isEmpty()) return emptySet()
+    val readIds = HashSet<String>()
+    val liveHasOutput = liveTurnHasOutput(liveTurn)
+    val liveSession = liveTurn?.sessionId?.trim().orEmpty()
+    val liveTurnNum = liveTurn?.turn ?: 0
+    val seenReplySessions = HashSet<String>()
+    var seenReplyAnySession = false
+    for (i in entries.lastIndex downTo 0) {
+        val m = (entries[i] as? TimelineEntry.Message)?.msg ?: continue
+        if (m.role == "assistant" || m.role == "agent_reply") {
+            val sid = m.sessionId?.trim().orEmpty()
+            if (sid.isNotEmpty()) seenReplySessions.add(sid) else seenReplyAnySession = true
+            continue
+        }
+        if (m.role != "user" || m.id.isEmpty()) continue
+        if (!m.botReadAt.isNullOrBlank()) {
+            readIds.add(m.id)
+            continue
+        }
+        val sid = m.sessionId?.trim().orEmpty()
+        val hasLaterReply = seenReplyAnySession || if (sid.isEmpty()) seenReplySessions.isNotEmpty() else sid in seenReplySessions
+        if (hasLaterReply) {
+            readIds.add(m.id)
+            continue
+        }
+        if (m.steered != true && liveHasOutput) {
+            val sessionMatches = liveSession.isEmpty() || sid.isEmpty() || liveSession == sid
+            val mTurn = m.turn ?: 0
+            val turnMatches = liveTurnNum <= 0 || mTurn <= 0 || mTurn == liveTurnNum
+            if (sessionMatches && turnMatches) readIds.add(m.id)
+        }
+    }
+    return readIds
+}
 internal fun isLiveTurnAlreadyPersisted(liveTurn: ai.pebble.android.data.LiveTurn?, entries: List<TimelineEntry>): Boolean {
     if (liveTurn == null) return false
     val turn = liveTurn.turn ?: return false
@@ -205,6 +253,10 @@ private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry
             e is TimelineEntry.Message && (e.msg.role == "user" || e.msg.role == "assistant")
         }
     }
+    val liveForRead = if (isCompacting) null else store.liveTurns[botId]
+    val readUserMsgIds = remember(timelineEntries, liveForRead) {
+        computeReadUserMessageIds(timelineEntries, liveForRead)
+    }
     val liveInsertIdx = remember(timelineEntries, hasInlineLive, liveAnchor) {
         if (hasInlineLive) {
             findLiveTurnInsertIndex(entries = timelineEntries, sessionId = liveAnchor!!.sessionId, turn = liveAnchor!!.turn, queuedCount = 0, liveStartedAtMs = liveAnchor!!.startedAt)
@@ -252,7 +304,7 @@ Icon(
 }
 }
                     }
-                    is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > idx, isBotBusy = isBotBusy, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
+                    is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > idx, isBotBusy = isBotBusy, inferredRead = entry.msg.role == "user" && entry.msg.id in readUserMsgIds, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
                 }
             }
         }
@@ -289,7 +341,7 @@ Icon(
 }
 }
                         }
-                        is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > (liveInsertIdx + idx), isBotBusy = isBotBusy, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
+                        is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > (liveInsertIdx + idx), isBotBusy = isBotBusy, inferredRead = entry.msg.role == "user" && entry.msg.id in readUserMsgIds, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
                     }
                 }
             }

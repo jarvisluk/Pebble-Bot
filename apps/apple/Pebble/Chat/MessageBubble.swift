@@ -73,7 +73,7 @@ private struct ChatBubbleSurface<Content: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
         return hub.bot(for: botId)?.displayName ?? botId
@@ -112,7 +112,7 @@ struct MessageBubble: View {
                         }.environment(\.messageActionCallbacks, actions)
                     }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)
                 }
-                let isRead = !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty; let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
+                let isRead = inferredRead || !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty; let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
                 HStack(spacing: 3) {
                     if isRead { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true) }
                     Text(hub.t(readLabelKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)

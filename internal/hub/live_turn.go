@@ -378,6 +378,9 @@ func (h *Hub) checkpointLiveTurnForBoundary(lane *botLane, botID, sessionID stri
 	}
 	lane.liveMu.Unlock()
 	if emitAgentReply && hasContent {
+		// Ensure any pending initial user message in this turn is marked read before
+		// emitting the checkpoint agent_reply so DB/SSE order never shows Sent under a reply.
+		h.markLaneInitialRead(lane)
 		durMs := max(int64(0), nowMs-snap.StartedAt)
 		h.appendMessage(state.ChatMessage{
 			BotID:      botID,

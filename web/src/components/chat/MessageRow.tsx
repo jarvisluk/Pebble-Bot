@@ -17,6 +17,7 @@ interface MessageRowProps {
   lang: ResolvedLang;
   isReplyOpen: boolean;
   hasStageTask: boolean;
+  inferredRead?: boolean;
   onToggleReply: (id: string) => void;
   onPreviewImage: (media: MessageMedia) => void;
   onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
@@ -44,7 +45,7 @@ interface MessageRowProps {
   modelNames?: Record<string, Record<string, string>>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
 }
-const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, hasStageTask, onToggleReply, onPreviewImage, onReplyMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
+const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
   const showUsageMetrics = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.usageMetrics ?? resolvedUiMode.categories.usageCost);
   const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost);
   const [expandedToolIdx, setExpandedToolIdx] = useState<number | null>(null);
@@ -83,7 +84,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           {via}
           <UserImageThumbs media={m.media} lang={lang} align="end" onPreviewImage={onPreviewImage} />
           {showBubble && (<div className="msg-bubble-row is-me">{onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}<div className="bubble">{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)} {hasText ? (hasUserImages ? (<UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null} {userFiles.length > 0 && (<MessageAttachments media={userFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} />)}</div></div>)}
-          <div className={`msg-steer-status${m.botReadAt ? ' is-read' : ''}`}>{m.botReadAt && (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 13l4.5 4.5L19 8" /></svg>)}<span>{m.botReadAt ? t('queueSteerRead') : m.steered ? t('queueSteerUnread') : t('msgBotUnread')}</span></div>
+          {(() => { const isRead = Boolean((m.botReadAt && m.botReadAt.trim()) || inferredRead); return (<div className={`msg-steer-status${isRead ? ' is-read' : ''}`}>{isRead && (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 13l4.5 4.5L19 8" /></svg>)}<span>{isRead ? t('queueSteerRead') : m.steered ? t('queueSteerUnread') : t('msgBotUnread')}</span></div>); })()}
         </div>
       </>
     );
