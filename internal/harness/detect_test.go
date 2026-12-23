@@ -372,10 +372,18 @@ func TestDetectHarnessAuthCached_InvalidateDropsStaleInflight(t *testing.T) {
 	}
 
 	InvalidateAuthCache()
-	// Start probe #1 (will block on releaseStale).
-	st, _ := DetectHarnessAuthCached(context.Background(), "claude")
-	tbFailIf(t, st != "unknown", "expected unknown while probe #1 blocked, got %q", st)
-	<-staleEntered
+	// Start probe #1 in a goroutine (InvalidateAuthCache sets authSyncAll=true, so a synchronous
+	// caller waits on call.done until probe #1 finishes).
+	probe1Done := make(chan struct{})
+	go func() {
+		defer close(probe1Done)
+		_, _ = DetectHarnessAuthCached(context.Background(), "claude")
+	}()
+	select {
+	case <-staleEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for probe #1 to start")
+	}
 
 	authCacheMu.Lock()
 	staleCall := authInflight["claude"]
@@ -386,7 +394,7 @@ func TestDetectHarnessAuthCached_InvalidateDropsStaleInflight(t *testing.T) {
 	InvalidateAuthCache()
 
 	// Next call must start probe #2 and return "ready", not wait on/reuse stale probe #1.
-	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
+	st, _ := DetectHarnessAuthCached(context.Background(), "claude")
 	tbFailIf(t, st != "ready", "expected ready from fresh probe #2, got %q", st)
 	tbGotEq(t, calls.Load(), 2, "expected 2 probes after invalidation during inflight, got %d")
 
@@ -396,6 +404,11 @@ func TestDetectHarnessAuthCached_InvalidateDropsStaleInflight(t *testing.T) {
 	case <-staleCall.done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for stale probe #1 to finish")
+	}
+	select {
+	case <-probe1Done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for probe #1 caller to return")
 	}
 	authCacheMu.Lock()
 	ent := authCache["claude"]
