@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.28] - 2026-12-23
+
+### Features
+- **chat**: add target host selector to code block Run button (`24a8d557`)
+- **harness**: add Claude Opus 5.6, Sonnet 5.6, and GPT-6 Astra model pricing (`0932afd6`)
+- **settings**: add push category toggles and quota burn-rate/daily cap UI across web, apple, android (`b7d6893a`)
+- **push**: add category toggles, quota burn-rate & daily cap, and system alerts (`dd2208cf`)
+- **quota**: add V1 per-account quota alert and reset notifications (`97efb86f`)
+- **push**: notify on project repo sync divergence with fingerprint dedup (`88431b7c`)
+- **prompt**: use positive routing guidance in PEBBLE.md and MCP tool descriptions (`333cf5b5`)
+- **compat**: cross-version pairing, sync R/W split, desktophost join sync feedback & matrix tests (`ba8af218`)
+- **update**: add signed manifest verification, anti-downgrade, rollback guard, idle AutoApply, and client updates (`dfd390eb`)
+
+### Bug Fixes
+- **cachewindow**: unify log-scale midpoints, confidence, and CJK cold-reset seed tokens (`be81634b`)
+- **ui**: native remote desktop controls across Apple/Android/Web and flatten macOS menu bar (`8c121d82`)
+- **cachewindow**: align HitProbability sigmoid scale with log-time fitLogisticMidpoint (`3882a4b3`)
+- **ios**: eliminate keyboard animation lag and redundant scroll/focus ticks (`d51a9569`)
+- **chat**: sync bot_read_at and infer Read on active output/replies across Apple, Web, and Android (`d621df2d`)
+- **windows**: reduce firewall popups with fixed regress bin, RT_VERSION syso, install scripts, and default port 4433 (`fbb8fccb`)
+- **windows**: forward PEBBLE_WEBVIEW2_* options into Wails v3 and harden parallels_regress (`9336c46a`)
+- **mcp**: deduplicate host MCP servers by normalized upstream target across harnesses and nodes (`882a7957`)
+- **sync**: include connected trusted same-mesh peers in liveSyncPeerHosts (`d3b6f86e`)
+- **desktop**: fix menu clipping, agy icon, auto-run badge, and Windows IME focus (`a3da23aa`)
+- **desktop**: gate ws_h264/ws_hevc caps on local ffmpeg availability off macOS (`11d7c5a9`)
+- **windows**: hide subprocess consoles via pebble-kit/procutil and fix maximize/restore icon overlap (`702db725`)
+- **apple**: serialize quota alerts and push categories DTOs as JSON dict for callAPI (`bc674d36`)
+- **a11y**: raise macOS platformControlSize to .regular, fix small hit targets, and add nativecheck guard (`a1100706`)
+- **settings**: smooth Message Detail slider drag and single detent haptic on iOS/Android (`09bfe260`)
+- **hub**: inherit default harness and model when creating bots without overrides (`c0b4344c`)
+- **cache**: enforce log-space TTL monotonicity, exclude manual resets from compaction, detect workspace instruction edits (`dd700036`)
+
+### Performance
+- **desktop**: reuse hub.Status snapshot and cache local desktop Status with singleflight (`7b994a67`)
+- **health**: cache /api/health with singleflight, reuse peer snapshot, cache browser probes, and batch task query (`956c60e2`)
+
+### Documentation
+- **site**: point Pebble Bot Hub iOS download link to live App Store (`cbd17bbc`)
+- **site**: sync version to 0.3.28 and update shipped capabilities (`994d525b`)
+- **prompt**: sync /new, federated host MCP, signed auto-update, and quota/push settings (`3bea8128`)
+- **site**: polish device downloads, drop Pro labels & footer docs, add Pebble Desktop hero section (`bf92aa8d`)
+- **site**: tighten hero and section copy across EN and ZH (`0985a435`)
+- **site**: apply V6 copy (private mesh, persistent bots, agent orchestration) (`ae625683`)
+
+### Maintenance
+- **release**: fix build inversion to 421 and add weekly App Store auto-submit (`f80fce5d`)
+- **appstore**: default releaseType to AFTER_APPROVAL in upload_asc.py (`537037fb`)
+- **e2e**: require non-Tailscale control path alongside Tailscale runs (`54da38c9`)
+- **update**: skip binary downgrade StartApply assertion on Windows (`464bbd2f`)
+- **deps**: bump pebble-kit to 31e5821 and sync ffmpeg_missing i18n/protocol across Web, Apple, Android (`d9cc2137`)
+- **windows**: unify win-caption CSS classes, enforce repo-wide HideWindow AST guard, and add WebView2 CDP/SSE probe (`5f1929b9`)
+- **sync**: sync tooling from pebble-kit (`8e5a3631`)
+- **update**: sync update-manifest.py from pebble-kit (`ad10b912`)
+- **ci**: close idle conn before upgraded GET and widen settings sync bench wait (`93970518`)
+- **license**: adopt MIT-NC + No Claude license and block Claude crawlers (`9d36dfc4`)
+- **i18ncheck**: guard InfoPlist.strings usage description and placeholder parity (`bcbe65e9`)
+
 ## [v0.3.24] - 2026-12-22
 
 ### Features
