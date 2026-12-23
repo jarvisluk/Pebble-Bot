@@ -71,7 +71,18 @@ struct MarkdownImageView: View {
     @ViewBuilder private func fallbackChip(link: URL?) -> some View { let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt]); if let link { Link(destination: link) { Text(label).font(AppFont.font(.secondary)).foregroundStyle(p.accent).padding(.horizontal, 10).padding(.vertical, 5).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous)) } } else { Text(label).font(AppFont.font(.secondary)).foregroundStyle(p.text2).padding(.horizontal, 10).padding(.vertical, 5).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)) } }
 }
 struct RunCodeBlockHandler: Equatable {
-    let id: String; let run: (String) -> Void; static func == (lhs: RunCodeBlockHandler, rhs: RunCodeBlockHandler) -> Bool { lhs.id == rhs.id }; func callAsFunction(_ code: String) { run(code) }
+    let id: String
+    let targets: [TerminalTarget]
+    let run: (String, String?) -> Void
+    init(id: String, targets: [TerminalTarget] = [], run: @escaping (String, String?) -> Void) {
+        self.id = id
+        self.targets = targets
+        self.run = run
+    }
+    static func == (lhs: RunCodeBlockHandler, rhs: RunCodeBlockHandler) -> Bool {
+        lhs.id == rhs.id && lhs.targets == rhs.targets
+    }
+    func callAsFunction(_ code: String, target: String? = nil) { run(code, target) }
 }
 private struct RunCodeBlockActionKey: EnvironmentKey { static let defaultValue: RunCodeBlockHandler? = nil }
 extension EnvironmentValues {
@@ -142,12 +153,45 @@ struct CodeCard: View {
                 Text(lang.isEmpty ? "code" : lang).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 Spacer()
                 if let runCodeBlock, isRunnableShellLang(lang) {
-                    Button {
-                        runFeedbackSeq += 1
-                        runCodeBlock(code)
-                    } label: { Text(L.t("terminalRun")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).padding(.horizontal, 8).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .padding(.vertical, platformIsTouch ? -8 : -4).sensoryFeedback(.impact(flexibility: .soft), trigger: runFeedbackSeq)
+                    if runCodeBlock.targets.count > 1 {
+                        Menu {
+                            Section(L.t("terminalTargetLabel")) {
+                                ForEach(runCodeBlock.targets) { item in
+                                    Button {
+                                        runFeedbackSeq += 1
+                                        runCodeBlock(code, target: item.id)
+                                    } label: {
+                                        Text(item.local == true ? "\(item.name) · \(L.t("terminalTargetLocal"))" : item.name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(L.t("terminalRun"))
+                                Image(systemName: "chevron.down")
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .accessibilityHidden(true)
+                            }
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.text2)
+                            .padding(.horizontal, 8)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .hubBorderlessMenu()
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .padding(.vertical, platformIsTouch ? -8 : -4)
+                        .accessibilityLabel(L.t("terminalTargetLabel"))
+                        .sensoryFeedback(.impact(flexibility: .soft), trigger: runFeedbackSeq)
+                    } else {
+                        Button {
+                            runFeedbackSeq += 1
+                            runCodeBlock(code, target: runCodeBlock.targets.first?.id)
+                        } label: { Text(L.t("terminalRun")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).padding(.horizontal, 8).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, platformIsTouch ? -8 : -4).sensoryFeedback(.impact(flexibility: .soft), trigger: runFeedbackSeq)
+                    }
                 }
                 Button {
                     copyToClipboard(code)

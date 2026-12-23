@@ -683,10 +683,10 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                             }
                                         }
                                     }
-                                    val taskRunCodeBlockHandler: ((String) -> Unit)? = remember(store, router, stageBotKey, resolvedBotId, activeTaskId, canUseTerminal, scope) {
+                                    val taskRunCodeBlockHandler: ai.pebble.android.ui.chat.RunCodeBlockHandler? = remember(store, router, stageBotKey, resolvedBotId, activeTaskId, canUseTerminal, scope, store.terminalTargets) {
                                         if (canUseTerminal) {
-                                            { code -> val bid = resolvedBotId.orEmpty()
-                                                if (bid.isNotBlank()) { scope.launch { try { val term = store.api.runTerminalCommand(bid, code, taskId = activeTaskId.ifBlank { null }); store.terminalsById[term.id] = term; router.openStage(botId = stageBotKey, tab = StageStateOps.terminalTab(term, store.t("stageTerminalTab")), replaceNew = false) } catch (e: Exception) { store.showToast(errText(e, store.t("terminalCreateFailed"))) } } }
+                                            ai.pebble.android.ui.chat.RunCodeBlockHandler(targets = store.terminalTargets) { code, target -> val bid = resolvedBotId.orEmpty()
+                                                if (bid.isNotBlank()) { scope.launch { try { val term = store.api.runTerminalCommand(bid, code, taskId = activeTaskId.ifBlank { null }, target = target); store.terminalsById[term.id] = term; router.openStage(botId = stageBotKey, tab = StageStateOps.terminalTab(term, store.t("stageTerminalTab")), replaceNew = false) } catch (e: Exception) { store.showToast(errText(e, store.t("terminalCreateFailed"))) } } }
                                             }
                                         } else { null }
                                     }

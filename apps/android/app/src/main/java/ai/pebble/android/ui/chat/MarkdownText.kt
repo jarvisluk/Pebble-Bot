@@ -22,7 +22,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import ai.pebble.android.data.TerminalTarget
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -492,7 +495,13 @@ private fun MarkdownImageView(alt: String, url: String) {
         )
     }
 }
-val LocalRunCodeBlock = compositionLocalOf<((String) -> Unit)?> { null }
+data class RunCodeBlockHandler(
+    val targets: List<TerminalTarget> = emptyList(),
+    val onRun: (code: String, target: String?) -> Unit,
+) {
+    operator fun invoke(code: String, target: String? = null) = onRun(code, target)
+}
+val LocalRunCodeBlock = compositionLocalOf<RunCodeBlockHandler?> { null }
 internal fun isRunnableShellLang(lang: String): Boolean {
     val n = lang.length
     var s = 0
@@ -555,23 +564,76 @@ fun CodeCard(
             )
             val haptic = LocalHapticFeedback.current
             if (onRun != null && isRunnableShellLang(lang)) {
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRun(code)
+                val targets = onRun.targets
+                if (targets.size > 1) {
+                    var menuExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    menuExpanded = true
+                                }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = L.t("terminalRun"),
+                                color = p.text2,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = L.t("terminalRun"),
-                        color = p.text2,
-                        fontSize = PebbleFont.secondary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = L.t("terminalTargetLabel"),
+                                        color = p.mute,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                },
+                                enabled = false,
+                                onClick = {},
+                            )
+                            targets.forEach { item ->
+                                val label = if (item.local) "${item.displayName} · ${L.t("terminalTargetLocal")}" else item.displayName
+                                DropdownMenuItem(
+                                    text = { Text(text = label, fontSize = PebbleFont.secondary) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRun(code, item.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRun(code, targets.firstOrNull()?.id)
+                            }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = L.t("terminalRun"),
+                            color = p.text2,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
             Box(

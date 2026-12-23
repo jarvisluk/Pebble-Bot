@@ -132,6 +132,7 @@ struct ChatView: View {
                 async let ripplesFetch: [Ripple]? = try? await hub.fetchBotRipples(botId)
                 async let wakeupsFetch: [DeferredWakeup]? = try? await hub.fetchWakeups(targetKind: "bot", targetId: botId)
                 async let cmdsFetch: [SlashCommandItem]? = try? await hub.fetchCommands(botId)
+                if hub.supports("stage.terminal") { Task { await hub.refreshTerminalTargets() } }
                 _ = await (tasksFetch, ripplesFetch, wakeupsFetch)
                 if let list = await cmdsFetch, !Task.isCancelled, commands != list { commands = list }
             }.hubDropAttachments(isTargeted: $chatDropTargeted) { urls in let seq = (pendingDrop?.seq ?? 0) + 1; pendingDrop = (seq, urls) }
@@ -383,10 +384,10 @@ struct ChatView: View {
     private func threadScrollBody(beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
         let readUserMsgIds = computeReadUserMessageIds(messages: list, liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId])
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
-        let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)") { code in
+        let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)", targets: hub.terminalTargets) { code, target in
             Task {
                 do {
-                    let term = try await hub.runScriptInTerminal(botId: botId, command: code); let tab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab"))
+                    let term = try await hub.runScriptInTerminal(botId: botId, command: code, target: target); let tab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab"))
                     router.openStage(botId: botId, tab: tab, replaceNew: false)
                 } catch { hub.showToast(errText(error, hub.t("terminalCreateFailed"))) }
             }

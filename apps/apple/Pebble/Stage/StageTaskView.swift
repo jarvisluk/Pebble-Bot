@@ -288,10 +288,10 @@ struct StageTaskView: View {
                             case let .assistant(aid, text, media, createdAt):
                                 VStack(alignment: .leading, spacing: 8) {
                                     if !text.isEmpty {
-                                        MarkdownText(text: text).environment(\.markdownMessageContext, MarkdownMessageContext(role: "assistant", taskId: taskId)).frame(maxWidth: .infinity, alignment: .leading).environment(\.runCodeBlock, hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "task:\(botId):\(taskId)") { code in
+                                        MarkdownText(text: text).environment(\.markdownMessageContext, MarkdownMessageContext(role: "assistant", taskId: taskId)).frame(maxWidth: .infinity, alignment: .leading).environment(\.runCodeBlock, hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "task:\(botId):\(taskId)", targets: hub.terminalTargets) { code, target in
                                                 Task {
                                                     do {
-                                                        let term = try await hub.runScriptInTerminal(botId: botId, command: code, taskId: taskId)
+                                                        let term = try await hub.runScriptInTerminal(botId: botId, command: code, taskId: taskId, target: target)
                                                         let tab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab"))
                                                         router.openStage(botId: botId, tab: tab, replaceNew: false)
                                                     } catch { hub.showToast(errText(error, hub.t("terminalCreateFailed"))) }
