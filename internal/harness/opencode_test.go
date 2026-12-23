@@ -500,6 +500,7 @@ func TestOpenCodeModelsCLIAndMissingBinary(t *testing.T) {
 	tbFailIf(t, len(modelsMissing) != 0, "expected empty models when opencode binary is missing, got %#v", modelsMissing)
 }
 func TestOpenCodeModelsPrefersStandaloneAndFallsBack(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	logFile := filepath.Join(tmp, "invocations.log")
 	v2Bin := filepath.Join(tmp, "opencode-v2")
@@ -511,8 +512,8 @@ func TestOpenCodeModelsPrefersStandaloneAndFallsBack(t *testing.T) {
 		"fi\n" +
 		"exit 1\n"
 	tbMust(t, os.WriteFile(v2Bin, []byte(v2Script), 0o755))
-	t.Setenv("OPENCODE_BIN", v2Bin)
 	h2 := NewOpenCodeHarness("")
+	h2.binary = v2Bin
 	defer h2.Close()
 	models2 := tbVal(h2.Models(context.Background()))(t, "v2 Models failed: %v")
 	tbFailIf(t, len(models2) != 1 || models2[0] != "openai/gpt-5", "unexpected v2 models: %#v", models2)
@@ -533,8 +534,8 @@ func TestOpenCodeModelsPrefersStandaloneAndFallsBack(t *testing.T) {
 		"fi\n" +
 		"exit 1\n"
 	tbMust(t, os.WriteFile(v1Bin, []byte(v1Script), 0o755))
-	t.Setenv("OPENCODE_BIN", v1Bin)
 	h1 := NewOpenCodeHarness("")
+	h1.binary = v1Bin
 	defer h1.Close()
 	models1 := tbVal(h1.Models(context.Background()))(t, "v1 Models fallback failed: %v")
 	tbFailIf(t, len(models1) != 1 || models1[0] != "anthropic/claude-sonnet-4", "unexpected v1 models: %#v", models1)
@@ -678,6 +679,7 @@ func TestOpenCodeSSEReconnectRecoversCompletedTurn(t *testing.T) {
 				<-prompted
 				_, _ = w.Write([]byte("data: {\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"ses_drop\",\"text\":\"partial before drop\"}}\n\n"))
 				tbIf(flusher != nil, func() { flusher.Flush() })
+				doneFlag.Store(true)
 				<-dropSSE
 				return
 			}
@@ -703,11 +705,7 @@ func TestOpenCodeSSEReconnectRecoversCompletedTurn(t *testing.T) {
 	defer srv.Close()
 	h := NewOpenCodeHarness(srv.URL)
 	defer h.Close()
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		doneFlag.Store(true)
-		close(dropSSE)
-	}()
+	close(dropSSE)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	res := tbVal(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "oc-drop", Workspace: t.TempDir()}, Prompt: "drop sse"}))(t, "expected status re-check on SSE drop to recover turn, got err: %v")
@@ -804,15 +802,27 @@ func TestOpenCodeEnsureDoesNotBlockCloseAndEscalatesSIGKILL(t *testing.T) {
 		}
 	})
 	t.Run("SIGKILL escalation when child ignores SIGTERM", func(t *testing.T) {
-		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; sleep 30`)
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; echo READY; sleep 30`)
 		configureProcessGroup(cmd)
+		stdout := tbVal(cmd.StdoutPipe())(t)
 		tbMust(t, cmd.Start())
 		exited := make(chan struct{})
 		go func() {
 			_ = cmd.Wait()
 			close(exited)
 		}()
-		time.Sleep(100 * time.Millisecond)
+		ready := make(chan struct{})
+		go func() {
+			buf := make([]byte, 16)
+			_, _ = stdout.Read(buf)
+			close(ready)
+		}()
+		select {
+		case <-ready:
+		case <-time.After(2 * time.Second):
+			_ = killProcessGroup(cmd)
+			t.Fatal("child did not install TERM trap")
+		}
 		start := time.Now()
 		terminateProcessGroup(cmd, exited, 80*time.Millisecond)
 		tbLazyF(t, time.Since(start) > 2*time.Second, "terminateProcessGroup took too long: %v", func() []any { return []any{time.Since(start)} })
@@ -1156,10 +1166,7 @@ func TestOpenCodeResyncIdleRequiresActivityAndFetchesFinalMessage(t *testing.T) 
 		defer srv.Close()
 		h := NewOpenCodeHarness(srv.URL)
 		defer h.Close()
-		go func() {
-			time.Sleep(80 * time.Millisecond)
-			close(dropSSE)
-		}()
+		close(dropSSE)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		res := tbVal(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "oc-early-idle", Workspace: t.TempDir()}, Prompt: "hi"}))(t, "RunTurn failed: %v")
@@ -1203,10 +1210,7 @@ func TestOpenCodeResyncIdleRequiresActivityAndFetchesFinalMessage(t *testing.T) 
 		defer srv.Close()
 		h := NewOpenCodeHarness(srv.URL)
 		defer h.Close()
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			close(dropSSE)
-		}()
+		close(dropSSE)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		res := tbVal(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "oc-fetch", Workspace: t.TempDir()}, Prompt: "drop mid turn"}))(t, "RunTurn failed: %v")
@@ -1249,10 +1253,7 @@ func TestOpenCodeResyncIdleRequiresActivityAndFetchesFinalMessage(t *testing.T) 
 		defer srv.Close()
 		h := NewOpenCodeHarness(srv.URL)
 		defer h.Close()
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			close(dropSSE)
-		}()
+		close(dropSSE)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		tbFailNowIf(t, tbDrop1(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "oc-empty", Workspace: t.TempDir()}, Prompt: "drop with no text"})) == nil, "expected error when SSE dropped with no recovered final output, got nil")
@@ -1297,7 +1298,7 @@ func TestOpenCodeAgentSwitchErrorAndFormRepliedNestedID(t *testing.T) {
 	})
 	t.Run("form.replied with nested form.id cancels active form handler", func(t *testing.T) {
 		t.Parallel()
-		prompted, formCancelled := make(chan struct{}, 1), make(chan struct{}, 1)
+		prompted, formStarted, formCancelled := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/api/info":
@@ -1310,7 +1311,12 @@ func TestOpenCodeAgentSwitchErrorAndFormRepliedNestedID(t *testing.T) {
 				<-prompted
 				_, _ = w.Write([]byte("data: {\"type\":\"form.created\",\"data\":{\"sessionID\":\"ses_frm\",\"form\":{\"id\":\"frm_nested_1\",\"title\":\"Confirm\",\"fields\":[{\"key\":\"ok\",\"title\":\"Proceed?\",\"type\":\"confirm\"}]}}}\n\n"))
 				tbIf(flusher != nil, func() { flusher.Flush() })
-				time.Sleep(40 * time.Millisecond)
+				select {
+				case <-formStarted:
+				case <-r.Context().Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
 				_, _ = w.Write([]byte("data: {\"type\":\"form.replied\",\"data\":{\"sessionID\":\"ses_frm\",\"form\":{\"id\":\"frm_nested_1\"}}}\n\n"))
 				_, _ = w.Write([]byte("data: {\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"ses_frm\",\"text\":\"done\"}}\n\n"))
 				_, _ = w.Write([]byte("data: {\"type\":\"session.execution.succeeded\",\"data\":{\"sessionID\":\"ses_frm\"}}\n\n"))
@@ -1333,6 +1339,10 @@ func TestOpenCodeAgentSwitchErrorAndFormRepliedNestedID(t *testing.T) {
 		res, err := h.RunTurn(ctx, RunOptions{
 			Bot: config.BotConfig{ID: "oc-frm", Workspace: t.TempDir()}, Prompt: "ask form",
 			OnQuestion: func(qctx context.Context, req QuestionRequest) (QuestionResponse, error) {
+				select {
+				case formStarted <- struct{}{}:
+				default:
+				}
 				<-qctx.Done()
 				select {
 				case formCancelled <- struct{}{}:

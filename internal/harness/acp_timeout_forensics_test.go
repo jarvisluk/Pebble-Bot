@@ -18,7 +18,7 @@ func TestAgyACPEphemeralSilentReplySettleFallback(t *testing.T) {
 		t.Skip("shell test uses POSIX sh")
 	}
 	origGrace := acpSilentSettleGrace
-	acpSilentSettleGrace = 120 * time.Millisecond
+	acpSilentSettleGrace = 50 * time.Millisecond
 	t.Cleanup(func() { acpSilentSettleGrace = origGrace })
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "ws")
@@ -82,7 +82,7 @@ func TestACPSilentSettleDoesNotTriggerWithOpenToolCall(t *testing.T) {
 		t.Skip("shell test uses POSIX sh")
 	}
 	origGrace := acpSilentSettleGrace
-	acpSilentSettleGrace = 80 * time.Millisecond
+	acpSilentSettleGrace = 40 * time.Millisecond
 	t.Cleanup(func() { acpSilentSettleGrace = origGrace })
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "ws")
@@ -101,7 +101,7 @@ while IFS= read -r line; do
     *'"method":"session/prompt"'*)
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-open-1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-open","title":"slow_probe","status":"in_progress"}}}\n'
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-open-1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m-1","content":{"type":"text","text":"NO_REPLY"}}}}\n'
-      sleep 0.25
+      sleep 0.12
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-open-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-open","title":"slow_probe","status":"completed"}}}\n'
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-open-1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m-2","content":{"type":"text","text":"Actual alert"}}}}\n'
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"

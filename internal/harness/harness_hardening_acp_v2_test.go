@@ -67,6 +67,7 @@ func TestReadOnlyMCPToolAllowedInPlanAndUnattendedAsk(t *testing.T) {
 	}
 }
 func TestACPV2NegotiationAndStateDrivenPromptLifecycle(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix shell fake acp server")
 	}
@@ -116,6 +117,7 @@ done
 	tbFailIf(t, !strings.Contains(logStr, "CLOSE "), "expected v2 baseline session/close to be invoked on cleanup, got:\n%s", logStr)
 }
 func TestACPV2FallbackToV1OnUnsupportedProtocolError(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix shell fake acp server")
 	}

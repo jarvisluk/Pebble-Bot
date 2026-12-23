@@ -327,6 +327,61 @@ func resizeBilinear(src image.Image, dstW, dstH int) *image.RGBA {
 	zzSet(dstW <= 0, &dstW, 1)
 	zzSet(dstH <= 0, &dstH, 1)
 	dst, xRatio, yRatio := image.NewRGBA(image.Rect(0, 0, dstW, dstH)), float64(sw)/float64(dstW), float64(sh)/float64(dstH)
+	if rgba, ok := src.(*image.RGBA); ok {
+		sp, dp, sStride, dStride := rgba.Pix, dst.Pix, rgba.Stride, dst.Stride
+		for y := 0; y < dstH; y++ {
+			sy := max((float64(y)+0.5)*yRatio-0.5, 0)
+			y0 := int(sy)
+			y1, fy := min(y0+1, sh-1), sy-float64(y0)
+			row0, row1, dRow := y0*sStride, y1*sStride, y*dStride
+			ify := 1 - fy
+			for x := 0; x < dstW; x++ {
+				sx := max((float64(x)+0.5)*xRatio-0.5, 0)
+				x0 := int(sx)
+				x1, fx := min(x0+1, sw-1), sx-float64(x0)
+				ifx := 1 - fx
+				w00, w10, w01, w11 := ifx*ify, fx*ify, ifx*fy, fx*fy
+				i00, i10, i01, i11 := row0+x0*4, row0+x1*4, row1+x0*4, row1+x1*4
+				di := dRow + x*4
+				dp[di+0] = uint8(float64(sp[i00+0])*w00 + float64(sp[i10+0])*w10 + float64(sp[i01+0])*w01 + float64(sp[i11+0])*w11 + 0.5)
+				dp[di+1] = uint8(float64(sp[i00+1])*w00 + float64(sp[i10+1])*w10 + float64(sp[i01+1])*w01 + float64(sp[i11+1])*w11 + 0.5)
+				dp[di+2] = uint8(float64(sp[i00+2])*w00 + float64(sp[i10+2])*w10 + float64(sp[i01+2])*w01 + float64(sp[i11+2])*w11 + 0.5)
+				dp[di+3] = uint8(float64(sp[i00+3])*w00 + float64(sp[i10+3])*w10 + float64(sp[i01+3])*w01 + float64(sp[i11+3])*w11 + 0.5)
+			}
+		}
+		return dst
+	}
+	if ycc, ok := src.(*image.YCbCr); ok {
+		dp, dStride := dst.Pix, dst.Stride
+		for y := 0; y < dstH; y++ {
+			sy := max((float64(y)+0.5)*yRatio-0.5, 0)
+			y0 := int(sy)
+			y1, fy := min(y0+1, sh-1), sy-float64(y0)
+			dRow, ify := y*dStride, 1-fy
+			for x := 0; x < dstW; x++ {
+				sx := max((float64(x)+0.5)*xRatio-0.5, 0)
+				x0 := int(sx)
+				x1, fx := min(x0+1, sw-1), sx-float64(x0)
+				ifx := 1 - fx
+				w00, w10, w01, w11 := ifx*ify, fx*ify, ifx*fy, fx*fy
+				px0, px1, py0, py1 := sb.Min.X+x0, sb.Min.X+x1, sb.Min.Y+y0, sb.Min.Y+y1
+				yi00, ci00 := ycc.YOffset(px0, py0), ycc.COffset(px0, py0)
+				yi10, ci10 := ycc.YOffset(px1, py0), ycc.COffset(px1, py0)
+				yi01, ci01 := ycc.YOffset(px0, py1), ycc.COffset(px0, py1)
+				yi11, ci11 := ycc.YOffset(px1, py1), ycc.COffset(px1, py1)
+				r00, g00, b00 := color.YCbCrToRGB(ycc.Y[yi00], ycc.Cb[ci00], ycc.Cr[ci00])
+				r10, g10, b10 := color.YCbCrToRGB(ycc.Y[yi10], ycc.Cb[ci10], ycc.Cr[ci10])
+				r01, g01, b01 := color.YCbCrToRGB(ycc.Y[yi01], ycc.Cb[ci01], ycc.Cr[ci01])
+				r11, g11, b11 := color.YCbCrToRGB(ycc.Y[yi11], ycc.Cb[ci11], ycc.Cr[ci11])
+				di := dRow + x*4
+				dp[di+0] = uint8(float64(r00)*w00 + float64(r10)*w10 + float64(r01)*w01 + float64(r11)*w11 + 0.5)
+				dp[di+1] = uint8(float64(g00)*w00 + float64(g10)*w10 + float64(g01)*w01 + float64(g11)*w11 + 0.5)
+				dp[di+2] = uint8(float64(b00)*w00 + float64(b10)*w10 + float64(b01)*w01 + float64(b11)*w11 + 0.5)
+				dp[di+3] = 255
+			}
+		}
+		return dst
+	}
 	for y := 0; y < dstH; y++ {
 		sy := (float64(y)+0.5)*yRatio - 0.5
 		sy = max(sy, 0)

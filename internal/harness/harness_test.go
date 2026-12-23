@@ -6,11 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-var shellTestSem = make(chan struct{}, 4)
+var shellTestSem = make(chan struct{}, min(12, max(4, runtime.GOMAXPROCS(0))))
 
 func acquireShellSlot(t *testing.T) {
 	t.Helper()

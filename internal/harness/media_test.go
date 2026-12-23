@@ -4,7 +4,6 @@ import (
 	"bot-hub/internal/config"
 	"bytes"
 	"image"
-	"image/color"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -26,10 +25,13 @@ func TestMediaCapabilitiesAllRegisteredHarnesses(t *testing.T) {
 }
 func TestPrepareImageBytesResizesAndStripsEXIF(t *testing.T) {
 	t.Parallel()
-	dir, img := t.TempDir(), image.NewRGBA(image.Rect(0, 0, 2400, 1200))
-	for y := 0; y < 1200; y++ {
-		for x := 0; x < 2400; x++ {
-			img.SetRGBA(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 120, A: 255})
+	dir, img := t.TempDir(), image.NewRGBA(image.Rect(0, 0, 640, 320))
+	for y := 0; y < 320; y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+640*4]
+		gy := uint8(y % 256)
+		for x := 0; x < 640; x++ {
+			i := x * 4
+			row[i], row[i+1], row[i+2], row[i+3] = uint8(x%256), gy, 120, 255
 		}
 	}
 	var jpgBuf bytes.Buffer
@@ -42,24 +44,24 @@ func TestPrepareImageBytesResizesAndStripsEXIF(t *testing.T) {
 	tbFailNowIf(t, !jpegHasEXIF(withEXIF), "expected test JPEG to contain EXIF segment")
 	imgPath := filepath.Join(dir, "huge.jpg")
 	tbMustf(t, os.WriteFile(imgPath, withEXIF, 0o644), "WriteFile: %v")
-	derived, mt := tbVal2(PrepareImageBytesForModel(imgPath, "image/jpeg", 800, 512<<10))(t, "PrepareImageBytesForModel: %v")
+	derived, mt := tbVal2(PrepareImageBytesForModel(imgPath, "image/jpeg", 320, 512<<10))(t, "PrepareImageBytesForModel: %v")
 	tbFailIf(t, mt != "image/jpeg", "mime = %q, want image/jpeg", mt)
 	tbFailNowIf(t, jpegHasEXIF(derived), "expected EXIF segment to be stripped in derived image")
 	cfg, _ := tbVal2(image.DecodeConfig(bytes.NewReader(derived)))(t, "DecodeConfig: %v")
-	tbFailIf(t, cfg.Width > 800 || cfg.Height > 800, "derived dimensions = %dx%d, want <= 800", cfg.Width, cfg.Height)
+	tbFailIf(t, cfg.Width > 320 || cfg.Height > 320, "derived dimensions = %dx%d, want <= 320", cfg.Width, cfg.Height)
 	tbFailIf(t, int64(len(derived)) > 512<<10, "derived size = %d, want <= 512 KiB", len(derived))
 }
 func TestRenderThumbnailJPEG(t *testing.T) {
 	t.Parallel()
-	dir, img := t.TempDir(), image.NewRGBA(image.Rect(0, 0, 1000, 500))
+	dir, img := t.TempDir(), image.NewRGBA(image.Rect(0, 0, 400, 200))
 	p := filepath.Join(dir, "sample.png")
 	var buf bytes.Buffer
 	tbMustf(t, png.Encode(&buf, img), "png.Encode: %v")
 	tbMustf(t, os.WriteFile(p, buf.Bytes(), 0o644), "WriteFile: %v")
-	thumb, mt := tbVal2(RenderThumbnailJPEG(p, "image/png", 320))(t, "RenderThumbnailJPEG: %v")
+	thumb, mt := tbVal2(RenderThumbnailJPEG(p, "image/png", 160))(t, "RenderThumbnailJPEG: %v")
 	tbFailIf(t, mt != "image/jpeg", "mime = %q, want image/jpeg", mt)
 	cfg, _ := tbVal2(image.DecodeConfig(bytes.NewReader(thumb)))(t, "DecodeConfig: %v")
-	tbFailIf(t, cfg.Width != 320 || cfg.Height != 160, "thumb dims = %dx%d, want 320x160", cfg.Width, cfg.Height)
+	tbFailIf(t, cfg.Width != 160 || cfg.Height != 80, "thumb dims = %dx%d, want 160x80", cfg.Width, cfg.Height)
 }
 func TestAppendAttachmentContextWithCapsStructured(t *testing.T) {
 	t.Parallel()

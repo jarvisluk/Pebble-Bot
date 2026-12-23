@@ -380,6 +380,7 @@ done
 }
 
 func TestPiPreservesUpstreamErrorWhenInterruptedDuringRetry(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	readyFile, script := filepath.Join(dir, "retry-started"), filepath.Join(dir, "fake-pi-retry.sh")
 	sh := fmt.Sprintf(
@@ -1017,6 +1018,7 @@ done
 
 
 func TestPiFirstResponseTimeoutAndBypass(t *testing.T) {
+	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
 
