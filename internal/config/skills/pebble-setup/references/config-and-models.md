@@ -8,6 +8,7 @@
 2. **Minimum Scope**: For "your model", update only `bot.model`. Touch hub defaults (`defaults.*`) only when requested.
 3. **Preview & Rollback (Admin CLI)**: Run `--dry-run` before changing global defaults or a bot's `harness`. Use `--force` only for explicit custom/unlisted model IDs. Note old/new value and rollback command.
 4. **Propose via Card**: For admin settings (including push category toggles and quota burn-rate/daily cap alerts), choices, or confirmations, propose via `send_card(kind="settings"|"choice"|"confirm")` after checking `pebble settings models`.
+5. **Config Snapshots & Rollback**: Inspect sanitized Git config history via `pebble settings snapshots [--limit N]`, record a manual snapshot via `pebble settings snapshot [--note "..."]`, inspect changes via `pebble settings diff <rev>`, and restore via `pebble settings rollback <rev> [--dry-run] [--bot <id>]` (also available in Settings UI).
 
 ## Model & Harness Timing
 

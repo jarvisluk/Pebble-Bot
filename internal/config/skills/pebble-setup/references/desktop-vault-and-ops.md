@@ -19,7 +19,7 @@
 
 ## Self-Update (`pebble update`, Admin-Only)
 
-- Apply via `pebble update apply --from <staging-path> --when-idle 30s` (with signed manifest verification, anti-downgrade checks, rollback guard, and optional idle `autoApply`) so the running binary updates safely at an idle boundary.
+- Apply host runtime updates via `pebble update apply --from <staging-path> --when-idle 30s` (host-only scope with signed manifest verification, anti-downgrade checks, rollback guard, and optional idle `autoApply`; client apps update via their respective platform channels) so the running binary updates safely at an idle boundary.
 - Use `pebble health --only-issues` and `pebble mesh` / `pebble ssh` for fleet checks and node connectivity.
 
 ## External Memory Boundary
