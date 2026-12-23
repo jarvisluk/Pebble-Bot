@@ -1513,7 +1513,8 @@ func (h *Hub) estimateSeedTokens(bot config.BotConfig, sc *config.SessionContext
 	if h.store != nil {
 		base = h.store.EmpiricalColdStartBaseTokens(bot.ID, bot.Harness)
 	}
-	if base < 3000 {
+	usedEmpiricalBase := base >= 3000
+	if !usedEmpiricalBase {
 		base = harnessColdStartTokens(bot.Harness)
 		if bot.Workspace != "" {
 			if raw, err := os.ReadFile(filepath.Join(bot.Workspace, "AGENTS.md")); err == nil && len(raw) > 0 {
@@ -1533,8 +1534,10 @@ func (h *Hub) estimateSeedTokens(bot config.BotConfig, sc *config.SessionContext
 	trimmedMem := strings.TrimSpace(memorySnapshot)
 	memChars = utf8.RuneCountInString(trimmedMem)
 	estTokens += estimateTextTokens(trimmedMem)
-	if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
-		estTokens += estimateTextTokens(projCtx)
+	if !usedEmpiricalBase {
+		if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
+			estTokens += estimateTextTokens(projCtx)
+		}
 	}
 	estTokens += estimateTextTokens(currentPrompt)
 	if len(pendingReceipts) > 0 {

@@ -781,3 +781,169 @@ func TestContextStatsManualResetAndNonCompactionRotationsExcluded(t *testing.T) 
 		t.Fatalf("unexpected CacheMissAttribution: got %+v, want nil or all zeros", *stats.CacheMissAttribution)
 	}
 }
+
+func TestEmpiricalColdStartBaseTokensScopingReasonsAndAdaptation(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	base := time.Now().UTC().Add(-2 * time.Hour)
+	ts := func(mins int) string { return base.Add(time.Duration(mins) * time.Minute).Format(time.RFC3339Nano) }
+
+	// 1. Harness scoping + fallback: bot "pebble" has claude rows at 28000, while another bot has agy at 18500.
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "pebble", OldSessionID: "s1", NewSessionID: "s2", Harness: "claude",
+		Reason: "cache_expired", ActualFirstTurnContextTokens: 28000,
+		CreatedAt: ts(1), CompletedAt: ts(2),
+	})))
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "other-bot", OldSessionID: "o1", NewSessionID: "o2", Harness: "AGY",
+		Reason: "cache_expired", ActualFirstTurnContextTokens: 18500,
+		CreatedAt: ts(3), CompletedAt: ts(4),
+	})))
+	// Querying ("pebble", "agy") must NOT mix in pebble's claude 28000 row; it falls back to LOWER(harness) = 'agy'.
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("pebble", "agy"), 18500, "harness fallback = %d, want 18500")
+	// Querying ("pebble", "codex") has neither bot+harness nor harness rows -> 0 (must not fall back to bot-only claude row).
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("pebble", "codex"), 0, "unknown harness = %d, want 0")
+	// Querying ("pebble", "") falls back to bot_id = 'pebble'.
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("pebble", ""), 28000, "empty harness bot fallback = %d, want 28000")
+
+	// 2. Include same-session fresh-runtime cold starts (model_switched, harness_switched, cross_host_superseded, instructions_updated)
+	//    and backfilled manual resets (without completed_at), while excluding in-place compactions.
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "switch-bot", OldSessionID: "same", NewSessionID: "same", Harness: "agy",
+		Reason: "model_switched", ActualFirstTurnContextTokens: 17000,
+		CreatedAt: ts(10), CompletedAt: ts(11),
+	})))
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "switch-bot", OldSessionID: "same", NewSessionID: "same", Harness: "agy",
+		Reason: "cross_host_superseded", ActualFirstTurnContextTokens: 19000,
+		CreatedAt: ts(12), CompletedAt: ts(13),
+	})))
+	// Two samples -> average (17000 + 19000) / 2 = 18000.
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("switch-bot", "agy"), 18000, "2-sample average = %d, want 18000")
+
+	// In-place compactions (auto_compact, pebble_compact, manual_compact) and same-session cache_expired must be ignored.
+	for i, reason := range []string{"auto_compact", "pebble_compact", "manual_compact"} {
+		tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+			BotID: "switch-bot", OldSessionID: "c_old", NewSessionID: "c_new", Harness: "agy",
+			Reason: reason, ActualFirstTurnContextTokens: 55000,
+			CreatedAt: ts(20 + i), CompletedAt: ts(21 + i),
+		})))
+	}
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "switch-bot", OldSessionID: "same", NewSessionID: "same", Harness: "agy",
+		Reason: "cache_expired", ActualFirstTurnContextTokens: 60000,
+		CreatedAt: ts(25), CompletedAt: ts(26),
+	})))
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("switch-bot", "agy"), 18000, "compactions excluded = %d, want 18000")
+
+	// Backfilled manual reset (completed_at == "") is accepted.
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "manual-only", OldSessionID: "m1", NewSessionID: "m2", Harness: "agy",
+		Reason: "manual", ActualFirstTurnContextTokens: 16200,
+		CreatedAt: ts(30), CompletedAt: "",
+	})))
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("manual-only", "agy"), 16200, "manual reset = %d, want 16200")
+
+	// 3. Rapid adaptation after prompt slimming: 4 old 32000 rows + 2 new 18000 rows -> median of latest 3 = 18000.
+	for i := 0; i < 4; i++ {
+		tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+			BotID: "slim-bot", OldSessionID: "old", NewSessionID: "new", Harness: "agy",
+			Reason: "cache_expired", ActualFirstTurnContextTokens: 32000,
+			CreatedAt: ts(40 + i*2), CompletedAt: ts(41 + i*2),
+		})))
+	}
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("slim-bot", "agy"), 32000, "before slimming = %d, want 32000")
+	for i := 0; i < 2; i++ {
+		tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+			BotID: "slim-bot", OldSessionID: "old2", NewSessionID: "new2", Harness: "agy",
+			Reason: "cache_expired", ActualFirstTurnContextTokens: 18000,
+			CreatedAt: ts(60 + i*2), CompletedAt: ts(61 + i*2),
+		})))
+	}
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("slim-bot", "agy"), 18000, "after 2 slimmed cold starts = %d, want 18000")
+
+	// Single-sample spike among latest 3 is rejected by median.
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "slim-bot", OldSessionID: "old3", NewSessionID: "new3", Harness: "agy",
+		Reason: "instructions_updated", ActualFirstTurnContextTokens: 45000,
+		CreatedAt: ts(70), CompletedAt: ts(71),
+	})))
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("slim-bot", "agy"), 18000, "spike rejected by 3-sample median = %d, want 18000")
+}
+
+func TestContextStatsMissedColdTurnsUsesEmpiricalRotatableFloor(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	now := time.Now().UTC()
+	agyKey := "agy::google::gemini-4-neon-medium"
+	tbMust(t, store.UpsertCacheWindowProfile(CacheWindowProfile{
+		ProfileKey:      agyKey,
+		Harness:         "agy",
+		Provider:        "google",
+		Model:           "gemini-4-neon-medium",
+		Status:          "probed",
+		LowerBoundSec:   300,
+		UpperBoundSec:   600,
+		EstimatedTTLSec: 450,
+	}))
+
+	// Bot "forge" has empirical cold-start base = 18400 -> rotatable floor = ceil(18400 * 1.6) = 29440.
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "forge", OldSessionID: "f1", NewSessionID: "f2", Harness: "agy",
+		Reason: "cache_expired", ActualFirstTurnContextTokens: 18400,
+		CreatedAt: now.Add(-20 * time.Minute).Format(time.RFC3339Nano),
+		CompletedAt: now.Add(-19 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	// 1. Unrotatable cold miss at 28271 (< 29440): counted in CacheEvalCount, excluded from MissedColdTurns/Tokens.
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: agyKey, BotID: "forge", SessionID: "f2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		Source: "passive", IdleSec: 900, Hit: false, ContextTokens: 28271,
+		CreatedAt: now.Add(-10 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	// 2. Warm hit to verify CacheHitCount stays intact.
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: agyKey, BotID: "forge", SessionID: "f2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		Source: "passive", IdleSec: 60, Hit: true, ContextTokens: 29000,
+		CreatedAt: now.Add(-9 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	forgeBefore := tbVal(store.GetContextStats("forge", 7, 10))(t)
+	tbFailIf(t, forgeBefore.CacheEvalCount != 2 || forgeBefore.CacheHitCount != 1,
+		"expected CacheEvalCount=2 CacheHitCount=1, got %+v", forgeBefore)
+	tbFailIf(t, forgeBefore.MissedColdTurns != 0 || forgeBefore.MissedColdTokens != 0,
+		"expected unrotatable cold miss (28271 < 29440) excluded, got turns=%d tokens=%d", forgeBefore.MissedColdTurns, forgeBefore.MissedColdTokens)
+
+	// 3. Genuinely bloated cold miss at 59800 (>= 29440): counted in MissedColdTurns/Tokens.
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: agyKey, BotID: "forge", SessionID: "f2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		Source: "passive", IdleSec: 1200, Hit: false, ContextTokens: 59800,
+		CreatedAt: now.Add(-5 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	forgeAfter := tbVal(store.GetContextStats("forge", 7, 10))(t)
+	tbFailIf(t, forgeAfter.CacheEvalCount != 3 || forgeAfter.CacheHitCount != 1,
+		"expected CacheEvalCount=3 CacheHitCount=1, got %+v", forgeAfter)
+	tbFailIf(t, forgeAfter.MissedColdTurns != 1 || forgeAfter.MissedColdTokens != 59800,
+		"expected 1 bloated cold miss of 59800 tokens, got turns=%d tokens=%d", forgeAfter.MissedColdTurns, forgeAfter.MissedColdTokens)
+
+	// 4. Bot with no empirical cold-start history on a separate harness preserves the 24000 default floor.
+	codexKey := "codex::openai::gpt-5.4"
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: codexKey, BotID: "fresh-bot", SessionID: "c1", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
+		Source: "passive", IdleSec: 900, Hit: false, ContextTokens: 23999,
+		CreatedAt: now.Add(-4 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: codexKey, BotID: "fresh-bot", SessionID: "c1", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
+		Source: "passive", IdleSec: 900, Hit: false, ContextTokens: 24000,
+		CreatedAt: now.Add(-3 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	freshStats := tbVal(store.GetContextStats("fresh-bot", 7, 10))(t)
+	tbFailIf(t, freshStats.CacheEvalCount != 2 || freshStats.MissedColdTurns != 1 || freshStats.MissedColdTokens != 24000,
+		"expected default 24000 floor for bot without empirical history, got %+v", freshStats)
+}

@@ -307,7 +307,10 @@ const contextRotationSelectCols = `
   actual_first_turn_context_tokens, saved_tokens, warm_hit, recalled_after, divider_msg_uid,
   created_at, completed_at
 `
-const defaultMissedColdMinContextTokens = 24000
+const (
+	defaultMissedColdMinContextTokens = 24000
+	missedColdRotatableMultiplier     = 1.6
+)
 
 func NewContextRotationID() string { return formatTimedRandID("rot_") }
 func encodeWarmHit(v *bool) int {
@@ -567,19 +570,25 @@ func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID stri
 	return msg, true, nil
 }
 func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
-	query := func(where, arg string) []int {
+	if s == nil || s.db == nil {
+		return 0
+	}
+	query := func(where string, args ...any) []int {
 		rows, err := s.reader().Query(
 			`
 			SELECT actual_first_turn_context_tokens, seed_chars, memory_snapshot_chars
 			FROM context_rotations
-			WHERE completed_at != '' AND actual_first_turn_context_tokens > 0
-			  AND reason != 'auto_compact'
-			  AND (old_session_id = '' OR new_session_id = '' OR old_session_id != new_session_id)
+			WHERE actual_first_turn_context_tokens > 0
+			  AND reason NOT IN ('auto_compact', 'pebble_compact', 'manual_compact')
+			  AND (
+				(completed_at != '' AND (old_session_id = '' OR new_session_id = '' OR old_session_id != new_session_id OR reason IN ('model_switched', 'harness_switched', 'cross_host_superseded', 'instructions_updated')))
+				OR reason = 'manual'
+			  )
 			  AND `+where+`
 			ORDER BY created_at DESC
-			LIMIT 7
+			LIMIT 3
 		`,
-			arg,
+			args...,
 		)
 		if err != nil {
 			return nil
@@ -597,19 +606,29 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 		}
 		return vals
 	}
+	b := strings.TrimSpace(botID)
+	h := strings.ToLower(strings.TrimSpace(harnessKind))
 	var samples []int
-	if b := strings.TrimSpace(botID); b != "" {
-		samples = query(`bot_id = ?`, b)
-	}
-	if len(samples) == 0 {
-		if h := strings.ToLower(strings.TrimSpace(harnessKind)); h != "" {
+	switch {
+	case b != "" && h != "":
+		samples = query(`bot_id = ? AND LOWER(harness) = ?`, b, h)
+		if len(samples) == 0 {
 			samples = query(`LOWER(harness) = ?`, h)
 		}
+	case h != "":
+		samples = query(`LOWER(harness) = ?`, h)
+	case b != "":
+		samples = query(`bot_id = ?`, b)
+	default:
+		return 0
 	}
 	if len(samples) == 0 {
 		return 0
 	}
 	sort.Ints(samples)
+	if len(samples) == 2 {
+		return (samples[0] + samples[1]) / 2
+	}
 	return samples[len(samples)/2]
 }
 func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSummary, error) {
@@ -626,17 +645,71 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		`
 		SELECT
 			COUNT(*),
-			COALESCE(SUM(CASE WHEN o.hit != 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN o.hit = 0 AND o.context_tokens >= ? AND (p.lower_bound_sec IS NULL OR p.lower_bound_sec <= 0 OR o.idle_sec >= p.lower_bound_sec) THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN o.hit = 0 AND o.context_tokens >= ? AND (p.lower_bound_sec IS NULL OR p.lower_bound_sec <= 0 OR o.idle_sec >= p.lower_bound_sec) THEN o.context_tokens ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN o.hit != 0 THEN 1 ELSE 0 END), 0)
 		FROM cache_window_observations o
-		LEFT JOIN cache_window_profiles p ON p.profile_key = o.profile_key
 		WHERE `+obsWhere,
-		append([]any{defaultMissedColdMinContextTokens, defaultMissedColdMinContextTokens}, obsArgs...)...,
+		obsArgs...,
 	).Scan(
-		&summary.CacheEvalCount, &summary.CacheHitCount, &summary.MissedColdTurns, &summary.MissedColdTokens,
+		&summary.CacheEvalCount, &summary.CacheHitCount,
 	); err != nil {
 		return nil, err
+	}
+	type missedColdCandidate struct {
+		botID         string
+		harness       string
+		contextTokens int
+	}
+	var missedCandidates []missedColdCandidate
+	missRows, err := s.reader().Query(
+		`
+		SELECT o.bot_id, o.harness, o.context_tokens
+		FROM cache_window_observations o
+		LEFT JOIN cache_window_profiles p ON p.profile_key = o.profile_key
+		WHERE `+obsWhere+`
+		  AND o.hit = 0
+		  AND o.context_tokens >= ?
+		  AND (p.lower_bound_sec IS NULL OR p.lower_bound_sec <= 0 OR o.idle_sec >= p.lower_bound_sec)
+	`,
+		append(append([]any(nil), obsArgs...), defaultMissedColdMinContextTokens)...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for missRows.Next() {
+		var c missedColdCandidate
+		if err := missRows.Scan(&c.botID, &c.harness, &c.contextTokens); err != nil {
+			_ = missRows.Close()
+			return nil, err
+		}
+		missedCandidates = append(missedCandidates, c)
+	}
+	if err := missRows.Err(); err != nil {
+		_ = missRows.Close()
+		return nil, err
+	}
+	_ = missRows.Close()
+	if len(missedCandidates) > 0 {
+		type botHarnessKey struct {
+			botID   string
+			harness string
+		}
+		baseCache := make(map[botHarnessKey]int, 4)
+		for _, c := range missedCandidates {
+			k := botHarnessKey{
+				botID:   strings.TrimSpace(c.botID),
+				harness: strings.ToLower(strings.TrimSpace(c.harness)),
+			}
+			empiricalBase, ok := baseCache[k]
+			if !ok {
+				empiricalBase = s.EmpiricalColdStartBaseTokens(k.botID, k.harness)
+				baseCache[k] = empiricalBase
+			}
+			minMissedTokens := max(defaultMissedColdMinContextTokens, int(math.Ceil(float64(empiricalBase)*missedColdRotatableMultiplier)))
+			if c.contextTokens >= minMissedTokens {
+				summary.MissedColdTurns++
+				summary.MissedColdTokens += c.contextTokens
+			}
+		}
 	}
 	if summary.CacheEvalCount > 0 {
 		summary.TotalCacheHitRate = math.Round(float64(summary.CacheHitCount)/float64(summary.CacheEvalCount)*10000) / 10000

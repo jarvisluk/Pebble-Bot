@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"bytes"
 	"cmp"
@@ -1168,4 +1169,55 @@ func TestPassiveObservationImplicitShortMissFloor(t *testing.T) {
 	obsC, err := hClaude.store.ListCacheWindowObservations(claudeTarget.Key(), 0)
 	tbMustf(t, err, "ListCacheWindowObservations claude: %v")
 	tbFailIf(t, len(obsC) != 1 || obsC[0].Hit || obsC[0].IdleSec != 68, "expected explicit target 68s miss to be recorded, got %+v", obsC)
+}
+
+func TestEstimateSeedTokensProjectContextEmpiricalVsFallback(t *testing.T) {
+	t.Parallel()
+	mock := &cacheTestHarness{kind: "agy"}
+	h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{
+		{ID: "pebble", Name: "Pebble", Harness: "agy", Model: "gemini-4-neon-medium"},
+	}, &config.SessionContextConfig{})
+	h.lanesMu.Lock()
+	h.cfg.Node = &config.NodeConfig{
+		ID:   "acer",
+		Name: "Acer",
+		Workspaces: []config.NodeWorkspaceConfig{
+			{ID: "ws-pebble", ProjectID: "pebble", Path: "/home/acer/codespace/pebble"},
+			{ID: "ws-kit", ProjectID: "pebble-kit", Path: "/home/acer/codespace/pebble-kit"},
+		},
+	}
+	h.cfg.Projects = []project.ProjectConfig{
+		{ID: "pebble", Name: "Pebble Bot Hub", DefaultBranch: "main"},
+		{ID: "pebble-kit", Name: "Pebble Kit", DefaultBranch: "main"},
+	}
+	h.lanesMu.Unlock()
+
+	bot := config.BotConfig{ID: "pebble", Harness: "agy"}
+	sc := &config.SessionContextConfig{}
+	projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID))
+	tbFailNowIf(t, projCtx == "", "expected non-empty BuildBotProjectsContext for test setup")
+	projTokens := estimateTextTokens(projCtx)
+	if projTokens <= 0 {
+		t.Fatalf("expected positive project context tokens, got %d", projTokens)
+	}
+
+	// 1. Static fallback path (no empirical cold-start history): includes BuildBotProjectsContext.
+	estFallback, _, _, _ := h.estimateSeedTokens(bot, sc, "", "", "", "", nil, nil)
+	wantFallback := harnessColdStartTokens("agy") + projTokens
+	tbFailIf(t, estFallback != wantFallback, "static fallback estimateSeedTokens = %d, want %d (base=%d + proj=%d)", estFallback, wantFallback, harnessColdStartTokens("agy"), projTokens)
+
+	// 2. Empirical base path (base >= 3000): already includes project context, so must NOT double-count projCtx.
+	now := time.Now().UTC()
+	tbMust(t, tbDrop1(h.store.InsertContextRotation(state.ContextRotationRecord{
+		BotID: "pebble", OldSessionID: "s1", NewSessionID: "s2", Harness: "agy",
+		Reason: "cache_expired", ActualFirstTurnContextTokens: 18400,
+		CreatedAt:   now.Add(-5 * time.Minute).Format(time.RFC3339Nano),
+		CompletedAt: now.Add(-4 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	mem := strings.Repeat("m", 360) // 100 tokens
+	prompt := strings.Repeat("p", 180) // 50 tokens
+	estEmpirical, _, _, memChars := h.estimateSeedTokens(bot, sc, mem, "", prompt, "", nil, nil)
+	wantEmpirical := 18400 + estimateTextTokens(mem) + estimateTextTokens(prompt)
+	tbFailIf(t, memChars != 360 || estEmpirical != wantEmpirical,
+		"empirical estimateSeedTokens = (%d, mem=%d), want (%d, 360) without double-counting projTokens=%d", estEmpirical, memChars, wantEmpirical, projTokens)
 }
