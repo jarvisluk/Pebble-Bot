@@ -672,8 +672,11 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: ./scripts/release/package-ios.sh --skip-tunnel --version "$RELEASE_VERSION"
-      # Note: Signed Universal iOS/iPadOS Archive & TestFlight upload runs on
-      # Xcode Cloud ("Pebble TestFlight Release" workflow, triggered on v* tags).
+      # Release topology:
+      # - v* tag -> signed Universal iOS/iPadOS Archive & TestFlight upload via
+      #   Xcode Cloud ("Pebble TestFlight Release" workflow).
+      # - Weekly Thursday cron -> App Store auto-submit (AFTER_APPROVAL) via
+      #   .github/workflows/app-store-weekly-submit.yml.
 
       - uses: actions/upload-artifact@v7
         with:

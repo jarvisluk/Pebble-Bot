@@ -131,6 +131,188 @@ def auto_discover_credentials():
     return key_id, issuer_id, key_path
 
 
+BLOCKING_REVIEW_STATES = {
+    "WAITING_FOR_REVIEW",
+    "IN_REVIEW",
+    "PENDING_DEVELOPER_RELEASE",
+    "PROCESSING_FOR_APP_STORE",
+    "PENDING_APPLE_RELEASE",
+    "IN_BETA_REVIEW",
+}
+
+EDITABLE_VERSION_STATES = {
+    "PREPARE_FOR_SUBMISSION",
+    "DEVELOPER_REJECTED",
+    "REJECTED",
+    "METADATA_REJECTED",
+    "INVALID_BINARY",
+    "WAITING_FOR_EXPORT_COMPLIANCE",
+}
+
+
+def _semver_key(raw: str):
+    parts = (raw or "0.0.0").split("-")[0].split(".")
+    nums = []
+    for p in parts[:3]:
+        nums.append(int(p) if p.isdigit() else 0)
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+def submit_if_idle(client: ASCClient, aid: str, meta: dict, dry_run: bool = False):
+    """Submit the latest valid iOS TestFlight build if newer than live and no review is active."""
+    vers_resp = client.req(
+        "GET",
+        f"/v1/apps/{aid}/appStoreVersions?filter[platform]=IOS&include=build&limit=50",
+    )
+    builds_by_id = {
+        x["id"]: x["attributes"]
+        for x in vers_resp.get("included", [])
+        if x["type"] == "builds"
+    }
+    versions = vers_resp.get("data", [])
+
+    for v in versions:
+        st = v["attributes"].get("appStoreState")
+        if st in BLOCKING_REVIEW_STATES:
+            print(f"SKIP: App Store version {v['attributes'].get('versionString')} is already in state {st}.")
+            return
+
+    live_ver = next(
+        (v for v in versions if v["attributes"].get("appStoreState") == "READY_FOR_SALE"),
+        None,
+    )
+    live_mver = live_ver["attributes"].get("versionString") if live_ver else None
+    live_build_num = None
+    if live_ver:
+        live_bid = ((live_ver.get("relationships", {}).get("build") or {}).get("data") or {}).get("id")
+        live_build_num = builds_by_id.get(live_bid, {}).get("version") if live_bid else None
+
+    builds_resp = client.req(
+        "GET",
+        f"/v1/builds?filter[app]={aid}&sort=-uploadedDate&limit=20&include=preReleaseVersion",
+    )
+    pre_map = {
+        x["id"]: x["attributes"]
+        for x in builds_resp.get("included", [])
+        if x["type"] == "preReleaseVersions"
+    }
+    candidate = None
+    for b in builds_resp.get("data", []):
+        ba = b["attributes"]
+        pr_id = ((b.get("relationships", {}).get("preReleaseVersion") or {}).get("data") or {}).get("id")
+        pr = pre_map.get(pr_id, {})
+        if pr.get("platform") == "IOS" and ba.get("processingState") == "VALID" and not ba.get("expired"):
+            candidate = (b["id"], ba, pr.get("version") or "")
+            break
+
+    if not candidate:
+        print("SKIP: No valid, non-expired iOS TestFlight build found.")
+        return
+
+    cand_bid, cand_attrs, cand_mver = candidate
+    cand_bnum = cand_attrs.get("version")
+    if not cand_mver:
+        print(f"SKIP: Latest valid build ({cand_bnum}) has no marketing version.")
+        return
+
+    if live_mver and _semver_key(cand_mver) <= _semver_key(live_mver):
+        print(
+            f"SKIP: Latest valid TestFlight build {cand_mver} ({cand_bnum}) is not newer than "
+            f"live READY_FOR_SALE {live_mver} ({live_build_num})."
+        )
+        return
+
+    target_ver = next(
+        (
+            v
+            for v in versions
+            if v["attributes"].get("appStoreState") in EDITABLE_VERSION_STATES
+            and v["attributes"].get("versionString") == cand_mver
+        ),
+        None,
+    )
+    if target_ver is None:
+        target_ver = next(
+            (v for v in versions if v["attributes"].get("appStoreState") in EDITABLE_VERSION_STATES),
+            None,
+        )
+
+    action_desc = (
+        f"reuse editable version {target_ver['id']} ({target_ver['attributes'].get('versionString')} -> {cand_mver})"
+        if target_ver
+        else f"create new IOS appStoreVersion {cand_mver}"
+    )
+    if dry_run:
+        print(
+            f"DRY-RUN: Would {action_desc}, set releaseType=AFTER_APPROVAL, "
+            f"attach build {cand_mver} ({cand_bnum}, id={cand_bid}), and submit for review. "
+            f"(live={live_mver} build={live_build_num})"
+        )
+        return
+
+    if cand_attrs.get("usesNonExemptEncryption") is None:
+        client.req("PATCH", f"/v1/builds/{cand_bid}", {
+            "data": {"type": "builds", "id": cand_bid, "attributes": {"usesNonExemptEncryption": False}}
+        })
+
+    if target_ver is None:
+        attrs = {"platform": "IOS", "versionString": cand_mver, "releaseType": "AFTER_APPROVAL"}
+        if meta.get("copyright"):
+            attrs["copyright"] = meta["copyright"]
+        created = client.req("POST", "/v1/appStoreVersions", {
+            "data": {
+                "type": "appStoreVersions",
+                "attributes": attrs,
+                "relationships": {"app": {"data": {"type": "apps", "id": aid}}},
+            }
+        })
+        ver_id = created["data"]["id"]
+        print(f"OK: Created AppStoreVersion {cand_mver} ({ver_id}) with releaseType=AFTER_APPROVAL")
+    else:
+        ver_id = target_ver["id"]
+        client.req("PATCH", f"/v1/appStoreVersions/{ver_id}", {
+            "data": {
+                "type": "appStoreVersions",
+                "id": ver_id,
+                "attributes": {"versionString": cand_mver, "releaseType": "AFTER_APPROVAL"},
+            }
+        })
+        print(f"OK: Updated editable AppStoreVersion {ver_id} -> {cand_mver} (AFTER_APPROVAL)")
+
+    client.req("PATCH", f"/v1/appStoreVersions/{ver_id}/relationships/build", {
+        "data": {"type": "builds", "id": cand_bid}
+    })
+    print(f"OK: Attached Build {cand_mver} ({cand_bnum}) to AppStoreVersion {ver_id}")
+
+    sub = client.req("POST", "/v1/reviewSubmissions", {
+        "data": {
+            "type": "reviewSubmissions",
+            "attributes": {"platform": "IOS"},
+            "relationships": {"app": {"data": {"type": "apps", "id": aid}}},
+        }
+    })
+    sub_id = sub["data"]["id"]
+    client.req("POST", "/v1/reviewSubmissionItems", {
+        "data": {
+            "type": "reviewSubmissionItems",
+            "relationships": {
+                "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub_id}},
+                "appStoreVersion": {"data": {"type": "appStoreVersions", "id": ver_id}},
+            },
+        }
+    })
+    client.req("PATCH", f"/v1/reviewSubmissions/{sub_id}", {
+        "data": {
+            "type": "reviewSubmissions",
+            "id": sub_id,
+            "attributes": {"submitted": True},
+        }
+    })
+    print(f"OK: Submitted AppStoreVersion {cand_mver} (build {cand_bnum}) for review (submission={sub_id})")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--metadata", default=str(Path(__file__).parent / "metadata.json"))
@@ -138,6 +320,8 @@ def main():
     parser.add_argument("--screenshots-only", action="store_true")
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--attach-latest-build", action="store_true")
+    parser.add_argument("--submit-if-idle", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--set-version", default="")
     args = parser.parse_args()
 
@@ -149,6 +333,10 @@ def main():
     aid = meta["appId"]
     client = ASCClient(make_jwt(key_id, issuer_id, key_path))
     print(f"Authenticated with ASC key {key_id} for appId={aid}")
+
+    if args.submit_if_idle:
+        submit_if_idle(client, aid, meta, dry_run=args.dry_run)
+        return
 
     if args.check_only:
         vers = client.req("GET", f"/v1/apps/{aid}/appStoreVersions?include=appStoreVersionLocalizations,build")
