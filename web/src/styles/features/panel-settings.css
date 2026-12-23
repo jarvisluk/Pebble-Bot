@@ -235,3 +235,16 @@
 .brow-stack-clear { background: transparent; border: 0; padding: 0 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--mute); cursor: pointer; }
 @media (hover: hover) { .brow-stack-clear:hover { color: var(--text); } }
 @media (max-width: 900px) { .brow-stack-fields { grid-template-columns: 1fr; } }
+
+.cfgsnap-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.cfgsnap-rev { font-family: var(--mono); font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); background: var(--s2); padding: 2px 7px; border-radius: 999px; flex: none; }
+.cfgsnap-subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfgsnap-dlg { max-width: 680px; width: 100%; }
+.cfgsnap-dlg-bd { display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow-y: auto; }
+.cfgsnap-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cfgsnap-diff { margin: 0; padding: 10px 12px; border-radius: var(--r-row); background: var(--s1); font-family: var(--mono); font-size: var(--fs-xs); line-height: 1.5; overflow-x: auto; white-space: pre; }
+.cfgsnap-diff-meta { color: var(--mute); }
+.cfgsnap-diff-hunk { color: var(--accent); font-weight: 600; }
+.cfgsnap-diff-add { color: var(--sage-ink); }
+.cfgsnap-diff-del { color: var(--danger); }
+.cfgsnap-diff-ctx { color: var(--text-2); }

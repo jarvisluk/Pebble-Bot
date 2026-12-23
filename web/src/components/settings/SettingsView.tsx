@@ -420,6 +420,9 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               onSaveUpdateConfig={onSaveUpdateConfig}
               onReopenUnbox={onReopenUnbox}
               onToast={onToast}
+              onConfirm={onConfirm}
+              onReloadSettings={onReloadSettings}
+              onReloadBots={onReloadBots}
             />
           )}
 

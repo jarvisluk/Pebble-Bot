@@ -32,6 +32,7 @@ struct SettingsSystemTab: View {
         }
         if hub.isConnected {
             SettingsMCPServersSection()
+            SettingsConfigSnapshotsSection()
         }
         aboutSection
             .sheet(isPresented: $showDebugLogs) {

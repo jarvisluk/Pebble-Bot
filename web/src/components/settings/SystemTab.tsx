@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import type { NodeInfo, ResolvedLang, ResolvedUIMode, ServerInfo, UpdateStatus } from '../../types';
+import type { ConfirmOptions, NodeInfo, ResolvedLang, ResolvedUIMode, ServerInfo, UpdateStatus } from '../../types';
 import { CLIENT_PROTOCOL, safeHttpsUrl } from '../../lib/api';
 import { diagLogger } from '../../lib/diagnosticsLogger';
 import { translate } from '../../lib/i18n';
 import { formatMonthDayTime } from '../../lib/theme';
+import { ConfigSnapshotsSection } from './ConfigSnapshotsSection';
 import { DiagnosticsLogsModal } from './DiagnosticsLogsModal';
 import { MCPServersSection } from './MCPServersSection';
 
@@ -28,6 +29,9 @@ interface SystemTabProps {
   }) => Promise<void>;
   onReopenUnbox: () => void;
   onToast: (msg: string) => void;
+  onConfirm: (opts: ConfirmOptions) => void;
+  onReloadSettings?: (fresh?: boolean) => Promise<unknown>;
+  onReloadBots?: () => Promise<void>;
 }
 
 export const SystemTab: React.FC<SystemTabProps> = ({
@@ -45,6 +49,9 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   onSaveUpdateConfig,
   onReopenUnbox,
   onToast,
+  onConfirm,
+  onReloadSettings,
+  onReloadBots,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -438,6 +445,13 @@ export const SystemTab: React.FC<SystemTabProps> = ({
         <p className="set-group-ft">{t('openSourceDesc')}</p>
       </div>
       <MCPServersSection lang={lang} onToast={onToast} />
+      <ConfigSnapshotsSection
+        lang={lang}
+        onToast={onToast}
+        onConfirm={onConfirm}
+        onReloadSettings={onReloadSettings}
+        onReloadBots={onReloadBots}
+      />
     </div>
   );
 };

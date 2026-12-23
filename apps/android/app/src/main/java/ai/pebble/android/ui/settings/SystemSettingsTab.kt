@@ -281,6 +281,7 @@ fun SystemSettingsTab(store: PebbleStore) {
 
     if (store.isConnected) {
         MCPServersSection(store)
+        ConfigSnapshotsSection(store)
     }
 
     SectionHeader(store.t("aboutSection"))
