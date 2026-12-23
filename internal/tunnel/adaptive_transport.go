@@ -543,7 +543,7 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		if t.probingLink == directLink {
 			t.probingLink = ""
 		}
-		if t.closed {
+		if t.closed || (t.lastFailLink == directLink && t.now().Before(t.lastFailUntil)) {
 			t.mu.Unlock()
 			if closeFn != nil {
 				_ = closeFn()

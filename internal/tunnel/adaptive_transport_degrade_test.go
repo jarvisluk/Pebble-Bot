@@ -213,3 +213,75 @@ func TestAdaptiveTransportDirectDegradeCooldownAndRecoveryProbe(t *testing.T) {
 		t.Fatalf("expected direct traffic after recovery, got body=%q directHits=%d", string(b6), directHits.Load())
 	}
 }
+
+func TestAdaptiveTransportStaleProbeRespectsActiveCooldown(t *testing.T) {
+	id, err := mesh.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity: %v", err)
+	}
+	advertised := FormatMeshLinkWithOptions(id.PeerID, "203.0.113.9:51234", mesh.PeerLinkOptions{})
+	directLink := sanitizeDirectMeshLink(advertised)
+	if directLink == "" {
+		t.Fatalf("expected valid sanitized directLink")
+	}
+
+	now := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+	probeStarted := make(chan struct{}, 1)
+	probeClosed := make(chan struct{}, 1)
+	releaseProbe := make(chan struct{})
+	var closedCount atomic.Int32
+
+	tr := &AdaptiveTransport{
+		ctx:                 context.Background(),
+		allowDirect:         true,
+		disableH2C:          true,
+		upgradeTimeout:      2 * time.Second,
+		directFailThreshold: 1,
+		directDemotedLinks:  make(map[string]bool),
+		nowFn:               func() time.Time { return now },
+		directConnect: func(_ context.Context, _ string) (func(context.Context) (net.Conn, error), func() error, error) {
+			select {
+			case probeStarted <- struct{}{}:
+			default:
+			}
+			<-releaseProbe
+			return func(context.Context) (net.Conn, error) { return nil, errors.New("unused") }, func() error {
+				closedCount.Add(1)
+				select {
+				case probeClosed <- struct{}{}:
+				default:
+				}
+				return nil
+			}, nil
+		},
+		h1Tr: &http.Transport{},
+		h2Tr: &http.Transport{},
+	}
+
+	tr.maybeUpgradeDirectMesh(advertised)
+	waitSignal(t, probeStarted, "direct mesh probe start")
+
+	// Demote the link into a 30s cooldown while the probe is still in flight.
+	tr.mu.Lock()
+	tr.lastFailLink = directLink
+	tr.lastFailUntil = now.Add(30 * time.Second)
+	tr.directDemotedLinks[directLink] = true
+	tr.mu.Unlock()
+
+	close(releaseProbe)
+	waitSignal(t, probeClosed, "rejected stale probe close")
+
+	if tr.directUpgraded.Load() {
+		t.Fatalf("stale in-flight probe bypassed active demotion cooldown and upgraded direct link")
+	}
+	tr.mu.Lock()
+	gotUntil := tr.lastFailUntil
+	gotDemoted := tr.directDemotedLinks[directLink]
+	tr.mu.Unlock()
+	if !gotDemoted || !now.Before(gotUntil) {
+		t.Fatalf("expected active demotion cooldown to be preserved, got demoted=%v until=%v", gotDemoted, gotUntil)
+	}
+	if got := closedCount.Load(); got != 1 {
+		t.Fatalf("expected rejected probe connection to be closed once, got %d", got)
+	}
+}
