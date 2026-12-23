@@ -8,11 +8,11 @@ enum KeyboardDockGeometry {
 #if canImport(UIKit)
 @MainActor @Observable
 final class KeyboardAvoidanceMonitor {
-    static let shared = KeyboardAvoidanceMonitor(); private(set) var isDockedFullWidth = false
+    static let shared = KeyboardAvoidanceMonitor(); private(set) var isDockedFullWidth = true
     @ObservationIgnored
     private var tokens: [NSObjectProtocol] = []
-    private init() { let nc = NotificationCenter.default; tokens.append(nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in let userInfo = note.userInfo; MainActor.assumeIsolated { self?.handleFrameChange(userInfo: userInfo, isDidChange: false) } }); tokens.append(nc.addObserver(forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: .main) { [weak self] note in let userInfo = note.userInfo; MainActor.assumeIsolated { self?.handleFrameChange(userInfo: userInfo, isDidChange: true) } }); tokens.append(nc.addObserver(forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.setDocked(false, duration: 0) } }) }
-    private func handleFrameChange(userInfo: [AnyHashable: Any]?, isDidChange: Bool) { guard let endFrame = userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let window = activeWindow() else { if isDidChange { setDocked(false, duration: 0) }; return }; let localEnd = window.convert(endFrame, from: window.screen.coordinateSpace); let docked = KeyboardDockGeometry.isDockedFullWidth(keyboardFrameInWindow: localEnd, windowBounds: window.bounds); let duration = isDidChange ? 0 : ((userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0); setDocked(docked, duration: duration) }; private func setDocked(_ next: Bool, duration: Double) { guard isDockedFullWidth != next else { return }; if duration > 0 { withAnimation(.easeOut(duration: duration)) { isDockedFullWidth = next } } else { isDockedFullWidth = next } }; private func activeWindow() -> UIWindow? { let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }; if let active = scenes.first(where: { $0.activationState == .foregroundActive }) { if let key = active.windows.first(where: \.isKeyWindow) { return key }; if let visible = active.windows.first(where: { !$0.isHidden }) { return visible } }; for scene in scenes { if let key = scene.windows.first(where: \.isKeyWindow) { return key } }; return scenes.first?.windows.first }
+    private init() { let nc = NotificationCenter.default; tokens.append(nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in let userInfo = note.userInfo; MainActor.assumeIsolated { self?.handleFrameChange(userInfo: userInfo, isDidChange: false) } }); tokens.append(nc.addObserver(forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: .main) { [weak self] note in let userInfo = note.userInfo; MainActor.assumeIsolated { self?.handleFrameChange(userInfo: userInfo, isDidChange: true) } }); tokens.append(nc.addObserver(forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.setDocked(true) } }) }
+    private func handleFrameChange(userInfo: [AnyHashable: Any]?, isDidChange: Bool) { guard let endFrame = userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let window = activeWindow() else { if isDidChange { setDocked(true) }; return }; let localEnd = window.convert(endFrame, from: window.screen.coordinateSpace); let docked = endFrame.height <= 0 || localEnd.minY >= window.bounds.maxY - 1 ? true : KeyboardDockGeometry.isDockedFullWidth(keyboardFrameInWindow: localEnd, windowBounds: window.bounds); setDocked(docked) }; private func setDocked(_ next: Bool) { guard isDockedFullWidth != next else { return }; isDockedFullWidth = next }; private func activeWindow() -> UIWindow? { let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }; if let active = scenes.first(where: { $0.activationState == .foregroundActive }) { if let key = active.windows.first(where: \.isKeyWindow) { return key }; if let visible = active.windows.first(where: { !$0.isHidden }) { return visible } }; for scene in scenes { if let key = scene.windows.first(where: \.isKeyWindow) { return key } }; return scenes.first?.windows.first }
 }
 private struct UndockedKeyboardIgnoreModifier: ViewModifier {
     private let monitor = KeyboardAvoidanceMonitor.shared; func body(content: Content) -> some View { content.ignoresSafeArea(monitor.isDockedFullWidth ? [] : .keyboard, edges: .bottom) }
@@ -21,7 +21,11 @@ private struct UndockedKeyboardIgnoreModifier: ViewModifier {
 extension View {
     @ViewBuilder func hubIgnoreUndockedKeyboard() -> some View {
         #if os(iOS)
-        self.modifier(UndockedKeyboardIgnoreModifier())
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            self.modifier(UndockedKeyboardIgnoreModifier())
+        } else {
+            self
+        }
         #else
         self
         #endif

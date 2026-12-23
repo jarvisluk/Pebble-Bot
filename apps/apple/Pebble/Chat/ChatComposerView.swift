@@ -296,7 +296,7 @@ struct ChatComposerView: View {
                     if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
                 }
             ).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            .onTapGesture { focusRequestSeq += 1 }.onChange(of: input) { _, v in
+            .onChange(of: input) { _, v in
                     acDismissed = false
                     if v.utf8.count > 8000 && v.count > 8000 { input = String(v.prefix(8000)) }
                     mentionTask?.cancel()
