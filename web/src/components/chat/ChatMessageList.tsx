@@ -19,7 +19,7 @@ import type {
 import { translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { botColor, parseIsoMs } from '../../lib/theme';
-import { computeReadUserMessageIds, findLiveTurnInsertIndex, shouldDisplayAgentReplyEntry } from '../../lib/chatTimeline';
+import { computeReadUserMessageIds, findLiveTurnInsertIndex, liveTurnHasOutput, shouldDisplayAgentReplyEntry } from '../../lib/chatTimeline';
 import {
   MAIN_MIN_VIRTUALIZE_COUNT,
   SIDEBAR_MIN_VIRTUALIZE_COUNT,
@@ -583,12 +583,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           }
         }
       }
-      const hasVisibleOutput = Boolean(
-        liveTurn.interimText.trim() ||
-          liveTurn.text.trim() ||
-          liveTurn.segments.length > 0 ||
-          liveTurn.steps.length > 0
-      );
+      const hasVisibleOutput = liveTurnHasOutput(liveTurn);
       prevLiveRef.current = {
         botId,
         turnId: liveKey,
@@ -662,11 +657,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
   }, [activeBot?.id, messages, liveTurn]);
 
+  const hasLiveTurn = Boolean(liveTurn);
   const syncSeamlessFinalId = useMemo(() => {
     const prev = prevLiveRef.current;
     const botId = activeBot?.id || '';
     if (!prev || prev.botId !== botId || !prev.hasVisibleOutput || activeBot?.compacting) return undefined;
-    if (liveTurn && prev.turnId === liveKey) return undefined;
+    if (hasLiveTurn && prev.turnId === liveKey) return undefined;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
       if (m.role === 'system' || m.role === 'context_rotation') break;
@@ -687,7 +683,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       }
     }
     return undefined;
-  }, [activeBot?.id, activeBot?.compacting, liveTurn, liveKey, messages]);
+  }, [activeBot?.id, activeBot?.compacting, hasLiveTurn, liveKey, messages]);
 
   const taskById = useMemo(() => {
     const map = new Map<string, BotTask>();
@@ -732,10 +728,23 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
     return null;
   }, [botBusy, timelineItems]);
+  const msgsOnly = useMemo(() => {
+    const out: ChatMessage[] = [];
+    for (let i = 0; i < timelineItems.length; i += 1) {
+      const entry = timelineItems[i];
+      if (entry.kind === 'msg') out.push(entry.msg);
+    }
+    return out;
+  }, [timelineItems]);
+  const liveHasOutputForRead = !activeBot?.compacting && liveTurnHasOutput(liveTurn);
+  const liveSessionForRead = liveHasOutputForRead ? (liveTurn?.sessionId || '').trim() : '';
+  const liveTurnNumForRead = liveHasOutputForRead ? (liveTurn?.turn ?? 0) : 0;
   const readUserMsgIds = useMemo(() => {
-    const msgsOnly = timelineItems.filter((e): e is { kind: 'msg'; msg: ChatMessage; key: string; idx: number } => e.kind === 'msg').map((e) => e.msg);
-    return computeReadUserMessageIds(msgsOnly, activeBot?.compacting ? null : liveTurn);
-  }, [timelineItems, activeBot?.compacting, liveTurn]);
+    const liveReadArg = liveHasOutputForRead
+      ? { sessionId: liveSessionForRead, turn: liveTurnNumForRead, toolCount: 1 }
+      : null;
+    return computeReadUserMessageIds(msgsOnly, liveReadArg);
+  }, [msgsOnly, liveHasOutputForRead, liveSessionForRead, liveTurnNumForRead]);
 
   const liveSessionId = liveTurn?.sessionId;
   const liveTurnNum = liveTurn?.turn;

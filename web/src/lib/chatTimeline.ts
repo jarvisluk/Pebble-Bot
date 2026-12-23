@@ -346,10 +346,19 @@ export function findSubBotLiveInsertIndex(items: Array<{ kind: string; }>): numb
   }
   return k + 1;
 }
+function hasNonWhitespace(s?: string): boolean {
+  if (!s) return false;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c > 32) return true;
+    if (c !== 32 && c !== 10 && c !== 13 && c !== 9 && c !== 11 && c !== 12) return true;
+  }
+  return false;
+}
 export function liveTurnHasOutput(liveTurn?: { text?: string; interimText?: string; toolCount?: number; tools?: string[]; steps?: unknown[]; segments?: unknown[]; } | null): boolean {
   if (!liveTurn) return false;
-  if (liveTurn.text && liveTurn.text.trim().length > 0) return true;
-  if (liveTurn.interimText && liveTurn.interimText.trim().length > 0) return true;
+  if (hasNonWhitespace(liveTurn.text)) return true;
+  if (hasNonWhitespace(liveTurn.interimText)) return true;
   if ((liveTurn.toolCount ?? 0) > 0) return true;
   if (liveTurn.tools && liveTurn.tools.length > 0) return true;
   if (liveTurn.steps && liveTurn.steps.length > 0) return true;
