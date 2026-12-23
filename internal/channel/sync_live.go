@@ -32,14 +32,14 @@ const (
 	liveSyncPeerBaseCooldown    = 2 * time.Second
 	liveSyncPeerMaxCooldown     = 15 * time.Second
 	liveSyncFailureThreshold    = 2
-	liveSyncMaxQueuedEvents     = 128
+	liveSyncMaxQueuedEvents     = 512
 )
 
 var liveSyncDroppedChunks atomic.Uint64
 
 // LiveSyncDroppedChunks returns the cumulative count of turn_chunk/task_chunk
 // (or overflow) events evicted when the live-sync queue reached
-// liveSyncMaxQueuedEvents (128).
+// liveSyncMaxQueuedEvents (512).
 func LiveSyncDroppedChunks() uint64 {
 	return liveSyncDroppedChunks.Load()
 }

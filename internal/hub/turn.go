@@ -265,11 +265,20 @@ func (h *Hub) markLaneMessagesBotRead(ids []string) {
 	if err != nil || len(updated) == 0 {
 		return
 	}
+	localHost := strings.TrimSpace(h.HostID())
+	var notifyID string
+	var notifyCount int
 	for _, msg := range updated {
 		h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: msg})
-		if strings.EqualFold(strings.TrimSpace(msg.OriginHost), strings.TrimSpace(h.HostID())) {
-			h.notifyLocalSyncChange("messages", msg.ID)
+		if strings.EqualFold(strings.TrimSpace(msg.OriginHost), localHost) {
+			notifyID = msg.ID
+			notifyCount++
 		}
+	}
+	if notifyCount == 1 {
+		h.notifyLocalSyncChange("messages", notifyID)
+	} else if notifyCount > 1 {
+		h.notifyLocalSyncChange("messages", "")
 	}
 }
 func (h *Hub) markLaneInitialRead(lane *botLane) {
@@ -1796,12 +1805,15 @@ func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn in
 	}
 }
 func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
+	var notifyID string
+	var notifyCount int
 	if res.UpdatedMessage != nil {
 		updated := *res.UpdatedMessage
 		h.InvalidateBotStatusCache(updated.BotID)
 		h.enqueueEventLogMessage(updated, false)
 		h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
-		h.notifyLocalSyncChange("messages", updated.ID)
+		notifyID = updated.ID
+		notifyCount++
 	}
 	localHost := strings.TrimSpace(h.HostID())
 	for _, saved := range res.AppendedMessages {
@@ -1812,8 +1824,14 @@ func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
 		h.enqueueEventLogMessage(saved, true)
 		h.broadcast(Event{Type: "message", BotID: saved.BotID, Payload: saved})
 		if strings.EqualFold(strings.TrimSpace(saved.OriginHost), localHost) {
-			h.notifyLocalSyncChange("messages", saved.ID)
+			notifyID = saved.ID
+			notifyCount++
 		}
+	}
+	if notifyCount == 1 {
+		h.notifyLocalSyncChange("messages", notifyID)
+	} else if notifyCount > 1 {
+		h.notifyLocalSyncChange("messages", "")
 	}
 }
 func marshalTurnOutboxPayload(botID, sessionID, harnessKind string, turnNum int, coldReason state.ColdReason) string {

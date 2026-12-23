@@ -186,15 +186,22 @@ func TestMobileSyncBenchmarksAndGates(t *testing.T) {
 		s4Samples[i] = time.Since(t0)
 	}
 	s4Dropped := LiveSyncDroppedChunks()
-	expectedDropped := uint64(mobileSyncFixtures.F4.BurstChunks - liveSyncMaxQueuedEvents)
+	expectedDropped := uint64(0)
+	if mobileSyncFixtures.F4.BurstChunks > liveSyncMaxQueuedEvents {
+		expectedDropped = uint64(mobileSyncFixtures.F4.BurstChunks - liveSyncMaxQueuedEvents)
+	}
 	s4p50, s4p95, s4p99 := mobileSyncPercentiles(s4Samples)
 	t.Logf("SCENARIO=S4_burst_256 queued=%d max=%d dropped_chunks=%d expected_dropped=%d drop_rate=%.2f%% p50=%.4fms p95=%.4fms p99=%.4fms",
 		len(s4Queue), liveSyncMaxQueuedEvents, s4Dropped, expectedDropped,
 		float64(s4Dropped)/float64(mobileSyncFixtures.F4.BurstChunks)*100.0,
 		float64(s4p50.Microseconds())/1000.0, float64(s4p95.Microseconds())/1000.0, float64(s4p99.Microseconds())/1000.0)
-	if s4Dropped != expectedDropped || len(s4Queue) != liveSyncMaxQueuedEvents {
+	expectedLen := mobileSyncFixtures.F4.BurstChunks
+	if expectedLen > liveSyncMaxQueuedEvents {
+		expectedLen = liveSyncMaxQueuedEvents
+	}
+	if s4Dropped != expectedDropped || len(s4Queue) != expectedLen {
 		t.Fatalf("P2 GATE FAIL: S4 expected dropped=%d queued=%d, got dropped=%d queued=%d",
-			expectedDropped, liveSyncMaxQueuedEvents, s4Dropped, len(s4Queue))
+			expectedDropped, expectedLen, s4Dropped, len(s4Queue))
 	}
 
 	// --- S5: Dual-Hub bot_read_at convergence & idempotency (no double notifyLocalSyncChange) ---
