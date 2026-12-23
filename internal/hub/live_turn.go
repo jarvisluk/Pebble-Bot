@@ -934,7 +934,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	}
 	lt.syncThoughtLocked()
 	lt.syncProseLocked()
-	if lt.textBuf.Len() > 0 {
+	if lt.textBuf.Len() > 0 && lt.textBuf.Len() != len(lt.Text) {
 		lt.Text = lt.textBuf.String()
 	}
 	if chunkLen == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
@@ -1110,6 +1110,7 @@ type taskLiveStreamer struct {
 	needNewline                   bool
 	toolOrder                     []string
 	toolCounts                    map[string]int
+	toolIndex                     map[string]int
 	toolTotal                     int
 	formattedTools                []string
 	fallbackSeq                   int64
@@ -1123,7 +1124,7 @@ func (h *Hub) newTaskLiveStreamer(task *state.BotTask, deviceID string) *taskLiv
 		run = h.lookupTaskRun(task.ID)
 		run.clearLiveState()
 	}
-	s := &taskLiveStreamer{hub: h, run: run, deviceID: deviceID, startedAt: h.now().UnixMilli(), toolCounts: make(map[string]int), writerWake: make(chan struct{}, 1), writerDone: make(chan struct{})}
+	s := &taskLiveStreamer{hub: h, run: run, deviceID: deviceID, startedAt: h.now().UnixMilli(), toolCounts: make(map[string]int), toolIndex: make(map[string]int), writerWake: make(chan struct{}, 1), writerDone: make(chan struct{})}
 	if task != nil {
 		s.taskID, s.botID, s.kind = task.ID, task.BotID, task.Kind
 	}
@@ -1159,13 +1160,30 @@ func coalesceTaskStreamOps(ops []taskStreamOp) []taskStreamOp {
 		return ops
 	}
 	out := make([]taskStreamOp, 0, len(ops))
-	for _, op := range ops {
-		if !op.isTool && len(out) > 0 && !out[len(out)-1].isTool {
-			out[len(out)-1].chunk += op.chunk
-			out[len(out)-1].createdAt = op.createdAt
+	for i := 0; i < len(ops); {
+		if ops[i].isTool {
+			out = append(out, ops[i])
+			i++
 			continue
 		}
-		out = append(out, op)
+		j := i + 1
+		totalLen := len(ops[i].chunk)
+		for j < len(ops) && !ops[j].isTool {
+			totalLen += len(ops[j].chunk)
+			j++
+		}
+		if j == i+1 {
+			out = append(out, ops[i])
+			i = j
+			continue
+		}
+		var sb strings.Builder
+		sb.Grow(totalLen)
+		for k := i; k < j; k++ {
+			sb.WriteString(ops[k].chunk)
+		}
+		out = append(out, taskStreamOp{chunk: sb.String(), createdAt: ops[j-1].createdAt})
+		i = j
 	}
 	return out
 }
@@ -1231,9 +1249,9 @@ func (s *taskLiveStreamer) AppendText(chunk string) {
 		} else {
 			s.liveTextBuf.WriteString(chunk)
 		}
-	}
-	if s.run != nil {
-		s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
+		if s.run != nil {
+			s.run.setLiveText(s.liveTextBuf.String())
+		}
 	}
 	s.pending = append(s.pending, chunk...)
 	now := time.Now()
@@ -1283,12 +1301,24 @@ func (s *taskLiveStreamer) RecordTool(toolName string) {
 		return
 	}
 	s.flushLocked()
-	if s.toolCounts[toolName] == 0 {
-		s.toolOrder = append(s.toolOrder, toolName)
+	if s.toolIndex == nil {
+		s.toolIndex = make(map[string]int, len(s.toolOrder)+1)
+		for i, name := range s.toolOrder {
+			s.toolIndex[name] = i
+		}
 	}
-	s.toolCounts[toolName]++
+	if idx, seen := s.toolIndex[toolName]; !seen {
+		s.toolIndex[toolName] = len(s.toolOrder)
+		s.toolOrder = append(s.toolOrder, toolName)
+		s.toolCounts[toolName] = 1
+		s.formattedTools = append(s.formattedTools, toolName)
+	} else {
+		cnt := s.toolCounts[toolName] + 1
+		s.toolCounts[toolName] = cnt
+		s.formattedTools[idx] = toolName + "×" + strconv.Itoa(cnt)
+	}
 	s.toolTotal++
-	if s.formattedTools = formatToolCounts(s.toolOrder, s.toolCounts); s.liveTextBuf.Len() > 0 {
+	if s.liveTextBuf.Len() > 0 {
 		s.needNewline = true
 	}
 	if s.run != nil {

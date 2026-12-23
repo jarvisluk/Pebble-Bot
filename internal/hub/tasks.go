@@ -334,6 +334,14 @@ func (r *activeTaskRun) setLiveState(text string, tools []string) {
 	}
 	r.mu.Unlock()
 }
+func (r *activeTaskRun) setLiveText(text string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.liveText = text
+	r.mu.Unlock()
+}
 func (r *activeTaskRun) clearLiveState() {
 	if r == nil {
 		return
