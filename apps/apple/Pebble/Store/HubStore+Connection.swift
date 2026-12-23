@@ -419,7 +419,7 @@ extension HubStore {
                     } catch {
                         let legacyCandidates = Self.legacyMeshFallbackCandidates(from: raceCandidates)
                         guard Self.isNoValidTunnelCandidatesError(error), !legacyCandidates.isEmpty else {
-                            ClientDiagnosticsLogger.shared.log(
+                            await ClientDiagnosticsLogger.shared.log(
                                 (error as? HubError)?.unauthorized == true ? "error" : "warn",
                                 category: "conn",
                                 "tunnel race failed: \(errText(error, L.t("connFailed")))",
@@ -430,7 +430,7 @@ extension HubStore {
                             )
                             throw error
                         }
-                        ClientDiagnosticsLogger.shared.log("warn", category: "conn", "tunnel race retrying legacy mesh candidates", fields: ["count": "\(legacyCandidates.count)"])
+                        await ClientDiagnosticsLogger.shared.log("warn", category: "conn", "tunnel race retrying legacy mesh candidates", fields: ["count": "\(legacyCandidates.count)"])
                         r = try await Tunnel.startRace(
                             candidates: legacyCandidates,
                             defaultToken: profile.token,
