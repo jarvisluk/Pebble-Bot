@@ -1940,6 +1940,8 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               id="deskStatusBtn"
               className="d-status-btn d-drawer-status"
               title={t('deskToggleDetails')}
+              aria-expanded={detailsOpen}
+              aria-controls="deskDetails"
               onClick={() => setDetailsOpen((v) => !v)}
             >
               <span id="deskStatusDot" className={dotClass} />
@@ -2242,32 +2244,30 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               </select>
             </div>
 
-            <div className="d-more-row">
+            <label className="d-more-row d-switch-row">
               <span className="d-more-lbl">{t('deskViewOnly')}</span>
-              <button
-                type="button"
+              <input
+                type="checkbox"
+                role="switch"
                 id="deskViewOnlyBtn"
-                className={`d-key-chip${viewOnly || isSelfControlTarget ? ' on' : ''}`}
-                aria-pressed={viewOnly || isSelfControlTarget}
+                className="d-native-switch"
+                checked={viewOnly || isSelfControlTarget}
                 disabled={isSelfControlTarget}
-                onClick={() => setViewOnly((v) => !v)}
-              >
-                {viewOnly || isSelfControlTarget ? 'ON' : 'OFF'}
-              </button>
-            </div>
+                onChange={(e) => setViewOnly(e.target.checked)}
+              />
+            </label>
 
-            <div className="d-more-row">
+            <label className="d-more-row d-switch-row">
               <span className="d-more-lbl">{t('deskStatsHud')}</span>
-              <button
-                type="button"
+              <input
+                type="checkbox"
+                role="switch"
                 id="deskStatsHudMenuBtn"
-                className={`d-key-chip${statsHudOpen ? ' on' : ''}`}
-                aria-pressed={statsHudOpen}
-                onClick={() => setStatsHudOpen((v) => !v)}
-              >
-                {statsHudOpen ? 'ON' : 'OFF'}
-              </button>
-            </div>
+                className="d-native-switch"
+                checked={statsHudOpen}
+                onChange={(e) => setStatsHudOpen(e.target.checked)}
+              />
+            </label>
 
             <div className="d-more-row">
               <label className="d-more-lbl" htmlFor="deskKeyMapSel">
@@ -2291,47 +2291,41 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               </select>
             </div>
 
-            <div className="d-more-row">
+            <label className="d-more-row d-switch-row">
               <span className="d-more-lbl">{t('deskCaptureSystemShortcuts')}</span>
-              <button
-                type="button"
+              <input
+                type="checkbox"
+                role="switch"
                 id="deskCaptureShortcutsBtn"
-                className={`d-key-chip${captureShortcuts ? ' on' : ''}`}
-                aria-pressed={captureShortcuts}
-                onClick={() => {
-                  setCaptureShortcuts((prev) => {
-                    const next = !prev;
-                    try {
-                      window.localStorage.setItem('pebble.desktop.captureShortcuts', next ? '1' : '0');
-                    } catch {}
-                    return next;
-                  });
+                className="d-native-switch"
+                checked={captureShortcuts}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setCaptureShortcuts(next);
+                  try {
+                    window.localStorage.setItem('pebble.desktop.captureShortcuts', next ? '1' : '0');
+                  } catch {}
                 }}
-              >
-                {captureShortcuts ? 'ON' : 'OFF'}
-              </button>
-            </div>
+              />
+            </label>
 
-            <div className="d-more-row">
+            <label className="d-more-row d-switch-row">
               <span className="d-more-lbl">{t('deskAutoClipboard')}</span>
-              <button
-                type="button"
+              <input
+                type="checkbox"
+                role="switch"
                 id="deskAutoClipboardBtn"
-                className={`d-key-chip${autoClipboardSync ? ' on' : ''}`}
-                aria-pressed={autoClipboardSync}
-                onClick={() => {
-                  setAutoClipboardSync((prev) => {
-                    const next = !prev;
-                    try {
-                      window.localStorage.setItem('pebble.desktop.autoClipboardSync', next ? '1' : '0');
-                    } catch {}
-                    return next;
-                  });
+                className="d-native-switch"
+                checked={autoClipboardSync}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAutoClipboardSync(next);
+                  try {
+                    window.localStorage.setItem('pebble.desktop.autoClipboardSync', next ? '1' : '0');
+                  } catch {}
                 }}
-              >
-                {autoClipboardSync ? 'ON' : 'OFF'}
-              </button>
-            </div>
+              />
+            </label>
 
             <div className="d-more-row">
               <span className="d-more-lbl">{t('deskGestureMode')}</span>
@@ -2358,31 +2352,29 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
             {control.connected && !inputReadOnly && (
               <>
                 <div className="d-more-sep" />
-                <div className="d-more-row">
+                <label className="d-more-row d-switch-row">
                   <span className="d-more-lbl">{t('deskPrivacyCurtain')}</span>
-                  <button
-                    type="button"
+                  <input
+                    type="checkbox"
+                    role="switch"
                     id="deskCurtainBtn"
-                    className={`d-key-chip${control.curtainActive ? ' on' : ''}`}
-                    aria-pressed={control.curtainActive}
-                    onClick={() => control.sendCurtain(!control.curtainActive)}
-                  >
-                    {control.curtainActive ? 'ON' : 'OFF'}
-                  </button>
-                </div>
+                    className="d-native-switch"
+                    checked={control.curtainActive}
+                    onChange={(e) => control.sendCurtain(e.target.checked)}
+                  />
+                </label>
 
-                <div className="d-more-row">
+                <label className="d-more-row d-switch-row">
                   <span className="d-more-lbl">{t('deskLockOnDisconnect')}</span>
-                  <button
-                    type="button"
+                  <input
+                    type="checkbox"
+                    role="switch"
                     id="deskLockOnDisconnectBtn"
-                    className={`d-key-chip${control.lockOnDisconnect ? ' on' : ''}`}
-                    aria-pressed={control.lockOnDisconnect}
-                    onClick={() => control.sendSessionOptions({ lockOnDisconnect: !control.lockOnDisconnect })}
-                  >
-                    {control.lockOnDisconnect ? 'ON' : 'OFF'}
-                  </button>
-                </div>
+                    className="d-native-switch"
+                    checked={control.lockOnDisconnect}
+                    onChange={(e) => control.sendSessionOptions({ lockOnDisconnect: e.target.checked })}
+                  />
+                </label>
               </>
             )}
 

@@ -162,23 +162,22 @@ private enum MacMenuBarAvatarCache {
             DispatchQueue.main.async { NotificationCenter.default.post(name: .hubNewBot, object: nil) }
         })
         if hub.isConnected && snap.desktopTargets.count > 1 {
-            let parent = NSMenuItem(title: hub.t("remoteDesktop"), action: nil, keyEquivalent: ""); applyAlwaysVisibleImage(symbolImage("display"), to: parent); let sub = NSMenu(); sub.autoenablesItems = false
+            menu.addItem(.separator())
+            menu.addItem(NSMenuItem.sectionHeader(title: hub.t("remoteDesktop")))
             for target in snap.desktopTargets {
                 let label = target.isSelfControl
                     ? "\(target.name) (\(hub.t("deskSelfControlTag")))"
                     : target.name
-                sub.addItem(makeActionItem(title: label, image: symbolImage(target.hasTakeover ? "exclamationmark.circle.fill" : "display")) { [weak self] in
+                menu.addItem(makeActionItem(title: label, image: symbolImage(target.hasTakeover ? "exclamationmark.circle.fill" : "display")) { [weak self] in
                     hub.prewarmDesktopSession(target: target.id)
                     self?.bringMainWindowFront()
                     router.openStandaloneDesktop(target: target.id)
                 })
             }
-            sub.addItem(.separator())
-            sub.addItem(makeActionItem(title: hub.t("stageAllScreens"), image: symbolImage("square.grid.2x2")) { [weak self] in
+            menu.addItem(makeActionItem(title: hub.t("stageAllScreens"), image: symbolImage("square.grid.2x2")) { [weak self] in
                 self?.bringMainWindowFront()
                 router.openStandaloneDesktopGrid()
             })
-            parent.submenu = sub; menu.addItem(parent)
         } else {
             let singleTarget = snap.desktopTargets.first?.id
             menu.addItem(makeActionItem(title: hub.t("remoteDesktop"), image: symbolImage("display"), enabled: hub.isConnected) { [weak self] in

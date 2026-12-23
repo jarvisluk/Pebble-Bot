@@ -367,7 +367,7 @@ fun PebbleStageChromeLayout(
                 ModalBottomSheet(
                     onDismissRequest = { onDrawerOpenChange(false) },
                     sheetState = sheetState,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     containerColor = colors.surface,
                     contentColor = colors.ink,
                     dragHandle = {
@@ -400,19 +400,27 @@ fun PebbleStageChromeLayout(
                     .navigationBarsPadding()
                     .padding(12.dp),
             ) {
-                val panelShape = RoundedCornerShape(18.dp)
-                Column(
+                val panelShape = RoundedCornerShape(24.dp)
+                androidx.compose.material3.Surface(
+                    shape = panelShape,
+                    color = colors.surface,
+                    contentColor = colors.ink,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 6.dp,
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, colors.border),
                     modifier = Modifier
-                        .width(296.dp)
-                        .heightIn(max = maxHeight - 24.dp)
-                        .clip(panelShape)
-                        .background(colors.surface)
-                        .border(0.75.dp, colors.border, panelShape)
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .width(312.dp)
+                        .heightIn(max = maxHeight - 24.dp),
                 ) {
-                    drawerContent(false)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        drawerContent(false)
+                    }
                 }
             }
         }
@@ -515,7 +523,7 @@ fun PebbleStageCompactTopPill(
         // Status dot + optional FPS label
         Row(
             modifier = Modifier
-                .heightIn(min = 38.dp)
+                .heightIn(min = 48.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

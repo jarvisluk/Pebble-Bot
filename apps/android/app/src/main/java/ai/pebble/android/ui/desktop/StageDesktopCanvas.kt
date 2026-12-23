@@ -40,11 +40,19 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1888,13 +1896,14 @@ internal fun StageDesktopCanvas(
                     var topTargetMenuOpen by remember { mutableStateOf(false) }
                     val isNarrowBar = with(density) { boxW.toDp() } < 540.dp
                     val stageAccent = p.sageInk
+                    val m3Colors = MaterialTheme.colorScheme
                     val chromeColors = PebbleStageChromeColors(
-                        surface = pillBg.copy(alpha = 0.92f),
-                        border = pillText.copy(alpha = 0.14f),
-                        ink = pillText,
+                        surface = m3Colors.surfaceContainerLow,
+                        border = m3Colors.outlineVariant,
+                        ink = m3Colors.onSurface,
                         accent = stageAccent,
                         warn = p.busy,
-                        danger = p.danger,
+                        danger = m3Colors.error,
                     )
                     val canSwitchTarget = allTargets.size > 1 || standalone
                     val currentTargetLabel = remember(target, allTargets) {
@@ -2539,117 +2548,38 @@ internal fun StageDesktopCanvas(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        if (canSwitchTarget) {
-                                            TextButton(
-                                                onClick = { topTargetMenuOpen = true },
-                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(7.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (sessionState == DesktopSessionState.Streaming) p.sageInk else p.busy),
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = currentTargetLabel,
-                                                    color = pillText,
-                                                    fontSize = PebbleFont.secondary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Icon(
-                                                    painter = painterResource(PebbleIcons.ExpandMore),
-                                                    contentDescription = null,
-                                                    tint = pillMute,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                            DropdownMenu(
-                                                expanded = topTargetMenuOpen,
-                                                onDismissRequest = { topTargetMenuOpen = false },
-                                                containerColor = p.card,
-                                            ) {
-                                                allTargets.forEach { tr ->
-                                                    val lbl = store.desktopTargetDisplayName(tr)
-                                                    DropdownMenuItem(
-                                                        text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
-                                                        trailingIcon = {
-                                                            if (target == tr.id) {
-                                                                Icon(
-                                                                    painter = painterResource(PebbleIcons.Check),
-                                                                    contentDescription = null,
-                                                                    tint = p.text,
-                                                                    modifier = Modifier.size(16.dp),
-                                                                )
-                                                            }
-                                                        },
-                                                        onClick = {
-                                                            topTargetMenuOpen = false
-                                                            onSelectTarget(tr.id)
-                                                        },
-                                                    )
-                                                }
-                                                if (standalone) {
-                                                    HorizontalDivider(color = p.s2)
-                                                    DropdownMenuItem(
-                                                        text = { Text(store.t("stageAllScreens"), color = p.text, fontSize = PebbleFont.body) },
-                                                        leadingIcon = {
-                                                            Icon(
-                                                                painter = painterResource(PebbleIcons.Devices),
-                                                                contentDescription = null,
-                                                                tint = p.text2,
-                                                                modifier = Modifier.size(18.dp),
-                                                            )
-                                                        },
-                                                        onClick = {
-                                                            topTargetMenuOpen = false
-                                                            isDrawerOpen = false
-                                                            onOpenAllScreens()
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(7.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (sessionState == DesktopSessionState.Streaming) p.sageInk else p.busy),
-                                                )
-                                                Text(
-                                                    text = currentTargetLabel,
-                                                    color = pillText,
-                                                    fontSize = PebbleFont.secondary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (sessionState == DesktopSessionState.Streaming) p.sageInk else p.busy),
+                                        )
+                                        Text(
+                                            text = currentTargetLabel,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
                                     }
-                                    PebbleStageBarIconButton(
-                                        active = showDiagnostics,
-                                        accentColor = stageAccent,
+                                    IconButton(
                                         onClick = { showDiagnostics = !showDiagnostics },
                                     ) {
                                         Text(
                                             text = "${streamFpsProvider()}f",
-                                            color = if (showDiagnostics) stageAccent else pillMute,
-                                            fontSize = PebbleFont.caption,
+                                            color = if (showDiagnostics) stageAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                     }
-                                    PebbleStageBarIconButton(
-                                        active = false,
-                                        accentColor = stageAccent,
+                                    IconButton(
                                         onClick = {
                                             if (sessionState == DesktopSessionState.Streaming) {
                                                 onRefreshStream()
@@ -2661,19 +2591,17 @@ internal fun StageDesktopCanvas(
                                         Icon(
                                             painter = painterResource(PebbleIcons.Refresh),
                                             contentDescription = store.t("refresh"),
-                                            tint = pillMute,
-                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    PebbleStageBarIconButton(
-                                        active = false,
-                                        accentColor = stageAccent,
+                                    IconButton(
                                         onClick = { isDrawerOpen = false },
                                     ) {
                                         Icon(
                                             painter = painterResource(PebbleIcons.Close),
                                             contentDescription = store.t("close"),
-                                            tint = pillMute,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -2681,28 +2609,48 @@ internal fun StageDesktopCanvas(
 
                                 if (showDiagnostics) {
                                     Surface(
-                                        color = pillText.copy(alpha = 0.06f),
-                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = "$activeCodecLabel · ${streamFpsProvider()} FPS · ${controlRttMsProvider() ?: 0} ms · ${streamBitrateKbpsProvider()} kbps",
-                                                color = pillMute,
-                                                fontSize = PebbleFont.caption,
-                                                maxLines = 1,
+                                        Text(
+                                            text = "$activeCodecLabel · ${streamFpsProvider()} FPS · ${controlRttMsProvider() ?: 0} ms · ${streamBitrateKbpsProvider()} kbps",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+
+                                // Inline Target Selector (zero two-level DropdownMenu)
+                                if (canSwitchTarget) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        allTargets.forEach { tr ->
+                                            FilterChip(
+                                                selected = target == tr.id,
+                                                onClick = { onSelectTarget(tr.id) },
+                                                label = { Text(store.desktopTargetDisplayName(tr), maxLines = 1) },
+                                            )
+                                        }
+                                        if (standalone) {
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = {
+                                                    isDrawerOpen = false
+                                                    onOpenAllScreens()
+                                                },
+                                                label = { Text(store.t("stageAllScreens"), maxLines = 1) },
                                             )
                                         }
                                     }
                                 }
 
-                                // 2x2 Quick Action Tiles
+                                // 2x2 Quick Action Tiles (adaptive M3 colors)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2717,7 +2665,7 @@ internal fun StageDesktopCanvas(
                                         Icon(
                                             painter = painterResource(PebbleIcons.PanTool),
                                             contentDescription = null,
-                                            tint = if (inputMode == DesktopInputMode.TRACKPAD) stageAccent else pillText,
+                                            tint = if (inputMode == DesktopInputMode.TRACKPAD) stageAccent else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -2734,7 +2682,7 @@ internal fun StageDesktopCanvas(
                                         Icon(
                                             painter = painterResource(PebbleIcons.Keyboard),
                                             contentDescription = null,
-                                            tint = if (showText) stageAccent else pillText,
+                                            tint = if (showText) stageAccent else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -2754,7 +2702,7 @@ internal fun StageDesktopCanvas(
                                         Icon(
                                             imageVector = if (audioEnabled) DesktopAudioIcons.VolumeUp else DesktopAudioIcons.VolumeOff,
                                             contentDescription = null,
-                                            tint = if (audioEnabled) stageAccent else pillText,
+                                            tint = if (audioEnabled) stageAccent else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -2768,57 +2716,130 @@ internal fun StageDesktopCanvas(
                                         Icon(
                                             painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
                                             contentDescription = null,
-                                            tint = if (!streaming) stageAccent else pillText,
+                                            tint = if (!streaming) stageAccent else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
                                 }
 
-                                // Displays selector
+                                // Inline Display Selector (zero DropdownMenu)
                                 if (displays.size > 1) {
-                                    Box {
-                                        PebbleStageDrawerRow(
-                                            title = stringResource(R.string.desk_displays),
-                                            colors = chromeColors,
-                                            onClick = { displayMenuOpen = true },
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(PebbleIcons.DesktopWindows),
-                                                contentDescription = null,
-                                                tint = pillText,
-                                                modifier = Modifier.size(18.dp),
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        displays.forEachIndexed { idx, disp ->
+                                            SegmentedButton(
+                                                selected = disp.id == activeDisplayId,
+                                                onClick = { onSwitchDisplay(disp.id) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, displays.size),
+                                                icon = {},
+                                                label = { Text("${idx + 1}", maxLines = 1) },
                                             )
                                         }
-                                        displayDropdown()
                                     }
                                 }
 
-                                // Settings / More
-                                Box {
-                                    PebbleStageDrawerRow(
-                                        title = store.t("settings"),
-                                        colors = chromeColors,
-                                        onClick = { settingsMenuOpen = true },
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(PebbleIcons.Tune),
-                                            contentDescription = null,
-                                            tint = pillText,
-                                            modifier = Modifier.size(18.dp),
+                                // Inline Key Remap Selector (zero DropdownMenu)
+                                val remapEntries = remember { DesktopKeyRemapMode.entries }
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    remapEntries.forEachIndexed { idx, mode ->
+                                        val labelRes = when (mode) {
+                                            DesktopKeyRemapMode.AUTO -> R.string.desk_key_remap_auto
+                                            DesktopKeyRemapMode.SWAP_CMD_CTRL -> R.string.desk_key_remap_swap
+                                            DesktopKeyRemapMode.RAW -> R.string.desk_key_remap_raw
+                                        }
+                                        SegmentedButton(
+                                            selected = keyRemapMode == mode,
+                                            onClick = { if (keyRemapMode != mode) onCycleKeyRemapMode() },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, remapEntries.size),
+                                            icon = {},
+                                            label = { Text(stringResource(labelRes), maxLines = 1) },
                                         )
                                     }
-                                    settingsDropdown()
                                 }
 
-                                // Footer: 2-tap safe Exit / Close (edge dock is adjusted by dragging the floating Pebble pill)
-                                PebbleStageDrawerRow(
-                                    title = if (exitArmed) {
-                                        store.t("confirm")
-                                    } else {
-                                        store.t(if (standalone) "closeDesktop" else "deskExitFullscreen")
-                                    },
-                                    colors = chromeColors,
-                                    destructive = true,
+                                // Native M3 Switch Group (replaces nested settingsDropdown)
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        ListItem(
+                                            headlineContent = { Text(stringResource(R.string.desk_capture_shortcuts)) },
+                                            trailingContent = {
+                                                Switch(
+                                                    checked = captureShortcuts,
+                                                    onCheckedChange = { onToggleCaptureShortcuts() },
+                                                )
+                                            },
+                                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        )
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        ListItem(
+                                            headlineContent = { Text(stringResource(R.string.desk_clipboard_auto_sync)) },
+                                            trailingContent = {
+                                                Switch(
+                                                    checked = autoSyncClipboard,
+                                                    onCheckedChange = { onToggleAutoSyncClipboard() },
+                                                )
+                                            },
+                                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        )
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        ListItem(
+                                            headlineContent = { Text(stringResource(R.string.desk_privacy_curtain)) },
+                                            trailingContent = {
+                                                Switch(
+                                                    checked = curtainEnabled,
+                                                    onCheckedChange = { onToggleCurtain() },
+                                                )
+                                            },
+                                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        )
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        ListItem(
+                                            headlineContent = { Text(stringResource(R.string.desk_lock_on_disconnect)) },
+                                            trailingContent = {
+                                                Switch(
+                                                    checked = lockOnDisconnect,
+                                                    onCheckedChange = { onToggleLockOnDisconnect() },
+                                                )
+                                            },
+                                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        )
+                                    }
+                                }
+
+                                // Quick Utility Actions (Files / Screenshot / Wake & Unlock)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            isDrawerOpen = false
+                                            onOpenFileTransfer()
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp),
+                                    ) {
+                                        Text(stringResource(R.string.desk_files_title), maxLines = 1)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            isDrawerOpen = false
+                                            onTakeScreenshot()
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp),
+                                    ) {
+                                        Text(stringResource(R.string.desk_screenshot), maxLines = 1)
+                                    }
+                                }
+
+                                // Native M3 Destructive Exit / Close Button
+                                Button(
                                     onClick = {
                                         if (exitArmed) {
                                             exitArmed = false
@@ -2828,12 +2849,32 @@ internal fun StageDesktopCanvas(
                                             exitArmed = true
                                         }
                                     },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (exitArmed) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.errorContainer
+                                        },
+                                        contentColor = if (exitArmed) {
+                                            MaterialTheme.colorScheme.onError
+                                        } else {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        },
+                                    ),
                                 ) {
-                                    Icon(
-                                        painter = painterResource(if (standalone) PebbleIcons.Close else PebbleIcons.CloseFullscreen),
-                                        contentDescription = null,
-                                        tint = p.danger,
-                                        modifier = Modifier.size(18.dp),
+                                    Text(
+                                        text = if (exitArmed) {
+                                            store.t("confirm")
+                                        } else {
+                                            store.t(if (standalone) "closeDesktop" else "deskExitFullscreen")
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
                                     )
                                 }
                             },

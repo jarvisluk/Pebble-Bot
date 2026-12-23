@@ -321,7 +321,7 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
     private var lastPointerSentAt: TimeInterval = 0
     private var pendingPointerPoint: (x: Double, y: Double, normalized: Bool)?
     private var pendingMovePayload: [String: Any]?
-    private var pendingMoveTimer: DispatchWorkItem?
+    private var pendingMoveTimer: DispatchSourceTimer?
     private var highPriorityQueue: [[String: Any]] = []
     private var highHead: Int = 0
     private var normalPriorityQueue: [[String: Any]] = []
@@ -408,7 +408,7 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
                 } else {
                     pendingPointerPoint = coords
                     pendingMovePayload = payload
-                    scheduleMoveFlushLocked()
+                    scheduleMoveFlushLocked(now: now)
                 }
                 lock.unlock()
                 return
@@ -455,17 +455,21 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func scheduleMoveFlushLocked() {
+    private func scheduleMoveFlushLocked(now: TimeInterval) {
         guard pendingMoveTimer == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
+        let remaining = max(0.001, pointerMinInterval - (now - lastPointerSentAt))
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: sendQueue)
+        timer.schedule(deadline: .now() + remaining, leeway: .microseconds(250))
+        timer.setEventHandler { [weak self] in
             guard let self else { return }
             self.lock.lock()
+            self.pendingMoveTimer?.cancel()
             self.pendingMoveTimer = nil
             self.flushPendingMoveLocked(now: ProcessInfo.processInfo.systemUptime)
             self.lock.unlock()
         }
-        pendingMoveTimer = work
-        sendQueue.asyncAfter(deadline: .now() + .milliseconds(16), execute: work)
+        pendingMoveTimer = timer
+        timer.resume()
     }
 
     private func flushPendingMoveLocked(now: TimeInterval) {

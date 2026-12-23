@@ -342,7 +342,6 @@ public struct PebbleStageChromeLayout<
                 nativeCompactSheetView
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
-                    .presentationBackground(.ultraThinMaterial)
             }
             #endif
         }
@@ -431,30 +430,21 @@ public struct PebbleStageChromeLayout<
     }
 
     private func wideSidePanelView(maxHeight: CGFloat) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 12) {
-                drawerContent(false)
-            }
-            .padding(14)
-        }
-        .frame(width: 296)
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
-        .pebbleStageGlassPanel(cornerRadius: 18)
-        .padding(.vertical, 12)
-        .padding(edgeSide == .trailing ? .trailing : .leading, 12)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return drawerContent(false)
+            .frame(width: 320)
+            .frame(maxHeight: maxHeight)
+            .background(.regularMaterial, in: shape)
+            .clipShape(shape)
+            .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.24), radius: 18, y: 6)
+            .padding(.vertical, 12)
+            .padding(edgeSide == .trailing ? .trailing : .leading, 12)
     }
 
     private var nativeCompactSheetView: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 12) {
-                drawerContent(true)
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 18)
-            .padding(.bottom, 18)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        drawerContent(true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private func openDrawer() {
@@ -662,7 +652,7 @@ public struct PebbleStageDrawerTile: View {
         subtitle: String? = nil,
         active: Bool = false,
         accentColor: Color = Color(red: 0.478, green: 0.667, blue: 0.596),
-        inkColor: Color = Color(red: 0.953, green: 0.945, blue: 0.933),
+        inkColor: Color = .primary,
         action: @escaping () -> Void
     ) {
         self.systemName = systemName
@@ -708,11 +698,11 @@ public struct PebbleStageDrawerTile: View {
             .frame(maxWidth: .infinity, minHeight: Self.standardHeight, maxHeight: Self.standardHeight, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(active ? accentColor.opacity(0.18) : Color.white.opacity(0.06))
+                    .fill(active ? accentColor.opacity(0.18) : Color.primary.opacity(0.06))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(active ? accentColor.opacity(0.45) : Color.white.opacity(0.10), lineWidth: 0.75)
+                    .stroke(active ? accentColor.opacity(0.45) : Color.primary.opacity(0.12), lineWidth: 0.75)
             )
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
@@ -738,7 +728,7 @@ public struct PebbleStageDrawerRow: View {
         active: Bool = false,
         destructive: Bool = false,
         accentColor: Color = Color(red: 0.478, green: 0.667, blue: 0.596),
-        inkColor: Color = Color(red: 0.953, green: 0.945, blue: 0.933),
+        inkColor: Color = .primary,
         action: @escaping () -> Void
     ) {
         self.systemName = systemName
@@ -784,7 +774,7 @@ public struct PebbleStageDrawerRow: View {
                     .fill(
                         destructive
                             ? Color(red: 0.88, green: 0.34, blue: 0.32).opacity(0.12)
-                            : (active ? accentColor.opacity(0.14) : Color.white.opacity(0.05))
+                            : (active ? accentColor.opacity(0.14) : Color.primary.opacity(0.05))
                     )
             )
             .overlay(
@@ -792,7 +782,7 @@ public struct PebbleStageDrawerRow: View {
                     .stroke(
                         destructive
                             ? Color(red: 0.88, green: 0.34, blue: 0.32).opacity(0.28)
-                            : Color.white.opacity(0.08),
+                            : Color.primary.opacity(0.10),
                         lineWidth: 0.75
                     )
             )
