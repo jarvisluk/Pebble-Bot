@@ -408,3 +408,32 @@ func TestHitProbabilityLogScaleMatchesFitLogisticMidpoint(t *testing.T) {
 		}
 	})
 }
+
+func TestGeometricMidpointAndEffectiveTTLFallback(t *testing.T) {
+	t.Parallel()
+	tbGotEq(t, geometricMidpoint(1000, 9000), 3000, "geometricMidpoint(1000, 9000) = %d, want 3000")
+	tbGotEq(t, geometricMidpoint(998, 93655), 9668, "geometricMidpoint(998, 93655) = %d, want 9668")
+	tbGotEq(t, geometricMidpoint(100, 100), 100, "geometricMidpoint(100, 100) = %d, want 100")
+	tbGotEq(t, geometricMidpoint(0, 300), 300, "geometricMidpoint(0, 300) = %d, want 300")
+	tbGotEq(t, geometricMidpoint(0, 0), 0, "geometricMidpoint(0, 0) = %d, want 0")
+
+	// When EstimatedTTLSec <= 0 on a wide bracket, EffectiveTTL uses geometric midpoint (9668), not linear (47326).
+	prof := Profile{Status: StatusLearning, LowerBoundSec: 998, UpperBoundSec: 93655, EstimatedTTLSec: 0}
+	tbGotEq(t, EffectiveTTL(prof, 300), 9668, "EffectiveTTL(wide unestimated) = %d, want 9668")
+}
+
+func TestComputeConfidenceLogScale(t *testing.T) {
+	t.Parallel()
+	items := []weightedObs{{idleSec: 240, weight: 2.0, hit: true}, {idleSec: 360, weight: 2.0, hit: false}}
+	// Narrow bracket [240, 360] -> relGap = ln(1.5) ≈ 0.4055, tightness ≈ 0.5522.
+	narrow := computeConfidence(items, 4.0, 240, 360, 300, true)
+	tbFailIf(t, narrow < 0.50 || narrow > 0.56, "narrow confidence = %.4f, want in [0.50, 0.56]", narrow)
+
+	// Same 1.5x ratio at 1h scale [2400, 3600] -> identical log-scale confidence.
+	narrow1h := computeConfidence(items, 4.0, 2400, 3600, 3000, true)
+	tbFailIf(t, math.Abs(narrow1h-narrow) > 1e-6, "log-scale confidence not scale-invariant: %.6f vs %.6f", narrow1h, narrow)
+
+	// Wide overnight bracket [998, 93655] -> lower than narrow, but not crushed to linear floor (~0.18).
+	wide := computeConfidence(items, 4.0, 998, 93655, 3600, false)
+	tbFailIf(t, !(wide < narrow && wide > 0.22), "wide confidence = %.4f, want in (0.22, %.4f)", wide, narrow)
+}

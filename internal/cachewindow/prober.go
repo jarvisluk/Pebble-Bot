@@ -139,7 +139,7 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 	emit := func(phase string, step, lo, hi int, latest *Observation, status, msg string) {
 		est := 0
 		if lo > 0 && hi > lo {
-			est = (lo + hi) / 2
+			est = geometricMidpoint(lo, hi)
 		} else if lo > 0 {
 			est = lo
 		}
@@ -410,7 +410,12 @@ func filterAnchors(anchors []int, minExclusive int) []int {
 	return out
 }
 func alignMidpoint(lo, hi, step int) int {
-	raw := (lo + hi) / 2
+	var raw int
+	if lo > 0 && hi > lo {
+		raw = geometricMidpoint(lo, hi)
+	} else {
+		raw = (lo + hi) / 2
+	}
 	if step <= 1 {
 		return raw
 	}

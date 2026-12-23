@@ -1463,6 +1463,9 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 	}
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
+func estimateColdResetSeedTokens(seedBlock, memSnapshot, prompt string) int {
+	return estimateTextTokens(seedBlock) + estimateTextTokens(strings.TrimSpace(memSnapshot)) + estimateTextTokens(prompt)
+}
 func estimateTextTokens(s string) int {
 	if s == "" {
 		return 0
@@ -2406,9 +2409,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					TotalBefore: totalBefore,
 					MaxChars:    coldSC.EffectiveSeedMaxChars(),
 				})
+				trimmedMem := strings.TrimSpace(memSnapshot)
 				seedChars := utf8.RuneCountInString(seedBlock)
-				memChars := utf8.RuneCountInString(strings.TrimSpace(memSnapshot))
-				estSeed := (seedChars + memChars + utf8.RuneCountInString(prompt)) / 4
+				memChars := utf8.RuneCountInString(trimmedMem)
+				estSeed := estimateColdResetSeedTokens(seedBlock, trimmedMem, prompt)
 				coldResetRotRec = state.ContextRotationRecord{
 					ID:                  state.NewContextRotationID(),
 					BotID:               bot.ID,

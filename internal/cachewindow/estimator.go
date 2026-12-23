@@ -612,11 +612,7 @@ func computeConfidence(items []weightedObs, totalWeight float64, lowerBound, upp
 	sampleScore := 1.0 - math.Exp(-totalWeight/6.0)
 	var conf float64
 	if lowerBound > 0 && upperBound > lowerBound {
-		denom := float64(estimatedTTL)
-		if denom < 1 {
-			denom = float64(lowerBound+upperBound) / 2.0
-		}
-		relGap := float64(upperBound-lowerBound) / denom
+		relGap := math.Log(math.Max(float64(upperBound), 1.0)) - math.Log(math.Max(float64(lowerBound), 1.0))
 		tightness := 1.0 / (1.0 + 2.0*relGap)
 		if conf = 0.35*sampleScore + 0.65*tightness; totalWeight < 2.0 {
 			conf *= 0.5 + 0.25*totalWeight
@@ -691,7 +687,7 @@ func effectiveTTLForProfile(p Profile, fallbackTTLSec int) int {
 		if p.EstimatedTTLSec > 0 {
 			eff = p.EstimatedTTLSec
 		} else {
-			eff = (p.LowerBoundSec + p.UpperBoundSec) / 2
+			eff = geometricMidpoint(p.LowerBoundSec, p.UpperBoundSec)
 		}
 	default:
 		eff = p.EstimatedTTLSec
@@ -777,6 +773,25 @@ func DecideRotation(in RotationInput) RotationDecision {
 		}
 	}
 	return decision(false, "cache_likely_warm")
+}
+func geometricMidpoint(lo, hi int) int {
+	if lo <= 0 && hi <= 0 {
+		return 0
+	}
+	if lo <= 0 {
+		return hi
+	}
+	if hi <= lo {
+		return lo
+	}
+	mid := int(math.Round(math.Exp(0.5 * (math.Log(float64(lo)) + math.Log(float64(hi))))))
+	if mid < lo {
+		return lo
+	}
+	if mid > hi {
+		return hi
+	}
+	return mid
 }
 func sigmoid(x float64) float64 {
 	if x >= 0 {
