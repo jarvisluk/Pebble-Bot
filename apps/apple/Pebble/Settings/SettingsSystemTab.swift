@@ -203,6 +203,8 @@ struct SettingsSystemTab: View {
                         ]
                     )
                 }
+            } footer: {
+                Text(hub.t("updateScopeNote"))
             }
         }
     }

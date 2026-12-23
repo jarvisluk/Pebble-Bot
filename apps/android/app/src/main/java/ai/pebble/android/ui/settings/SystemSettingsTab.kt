@@ -232,6 +232,7 @@ fun SystemSettingsTab(store: PebbleStore) {
                     }
                 }
             }
+            SectionFooter(store.t("updateScopeNote"))
         }
     }
 

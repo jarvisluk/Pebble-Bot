@@ -162,7 +162,7 @@ final class HubStore {
     func dismissCompatBanner() {
         if let proto = serverInfo?.protocolVersion, proto != ClientProtocol.current { dismissedCompatProto = proto } else { dismissedCompatProto = -1 }
     }
-    var effectiveHasUpdate: Bool { guard let st = updateStatus else { return false }; if st.hasUpdate { return true }; if let ver = st.latest?.version, !ver.isEmpty { return isSemVerNewer(ver, than: platformCurrentShortVersion) }; return false }
+    var effectiveHasUpdate: Bool { guard let st = updateStatus else { return false }; if st.hasUpdate { return true }; if let ver = st.latest?.version, !ver.isEmpty, !st.currentVersion.isEmpty { return isSemVerNewer(ver, than: st.currentVersion) }; return false }
     var showUpdateBanner: Bool {
         guard !isClientUpgradeRequired,
               effectiveHasUpdate,

@@ -217,7 +217,7 @@ class PebbleStore(context: Context) {
         dismissedCompatProto = if (proto != null && proto != CLIENT_PROTOCOL) proto else -1
     }
     val effectiveHasUpdate: Boolean
-        get() { val st = updateStatus ?: return false; if (st.hasUpdate) return true; val ver = st.latest?.version.orEmpty(); return ver.isNotEmpty() && isSemVerNewer(ver, ai.pebble.android.BuildConfig.VERSION_NAME) }
+        get() { val st = updateStatus ?: return false; if (st.hasUpdate) return true; val ver = st.latest?.version.orEmpty(); val cur = st.currentVersion.trim(); return ver.isNotEmpty() && cur.isNotEmpty() && isSemVerNewer(ver, cur) }
     val showUpdateBanner: Boolean
         get() { if (isClientUpgradeRequired || !effectiveHasUpdate) return false; val ver = updateStatus?.latest?.version.orEmpty(); return ver.isNotEmpty() && dismissedUpdateVersion != ver }
     fun dismissUpdateBanner() { val ver = updateStatus?.latest?.version.orEmpty(); if (ver.isEmpty()) return; dismissedUpdateVersion = ver; if (!isEphemeralSession) { prefs.edit().putString("pebble.dismissedUpdate", ver).apply() } }

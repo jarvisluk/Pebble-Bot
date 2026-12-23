@@ -250,6 +250,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
           </div>
 
           {updateStatus && (
+            <>
             <section className="set-card set-card-rows">
               <div className="set-row">
                 <label htmlFor="sUpdateAuto" className="set-row-lbl">{t('updateAutoCheck')}</label>
@@ -324,6 +325,8 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                 </div>
               )}
             </section>
+            <p className="set-group-ft">{t('updateScopeNote')}</p>
+            </>
           )}
         </>
       )}
