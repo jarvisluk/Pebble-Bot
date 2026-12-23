@@ -1682,4 +1682,49 @@ func TestOpenCodeModelsEmptyRetryAndNoCachePoisoning(t *testing.T) {
 	tbFailIf(t, len(readyModels) != 1 || readyModels[0] != "openai/gpt-5", "expected models on subsequent call, got %v", readyModels)
 }
 
+func TestOpenCodeEventLoopUnfilteredFallbackOn400(t *testing.T) {
+	t.Parallel()
+	for _, et := range ocEventTypes {
+		tbFailIf(t, et == "todo.updated" || et == "session.todo.updated", "ocEventTypes must omit unsupported OpenCode v2.4.0 event type %q", et)
+	}
+	var filteredCalls, unfilteredCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/event" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if len(r.URL.Query()["types"]) > 0 {
+			filteredCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"_tag":"InvalidRequestError","kind":"Query","message":"unsupported event type"}`))
+			return
+		}
+		unfilteredCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = w.Write([]byte("data: {\"type\":\"server.connected\",\"data\":{}}\n\n"))
+		tbIf(flusher != nil, func() { flusher.Flush() })
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	h := NewOpenCodeHarness(srv.URL)
+	defer h.Close()
+	ocSrv := &ocServer{baseURL: srv.URL, password: "pw", down: make(chan struct{}), resyncCh: make(chan struct{}), subs: make(map[string]*ocSub)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	go h.eventLoop(ctx, ocSrv, ready)
+
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("eventLoop did not fall back to unfiltered /api/event after HTTP 400 (filtered=%d unfiltered=%d)", filteredCalls.Load(), unfilteredCalls.Load())
+	}
+	tbFailIf(t, filteredCalls.Load() != 1, "expected 1 filtered attempt before fallback, got %d", filteredCalls.Load())
+	tbFailIf(t, unfilteredCalls.Load() < 1, "expected unfiltered /api/event fallback attempt")
+}
+
+
 

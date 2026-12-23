@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -110,7 +111,8 @@ type ocEvent struct {
 	Data json.RawMessage `json:"data"`
 }
 
-var ocEventTypes = []string{"session.text.delta", "session.text.ended", "session.reasoning.delta", "session.tool.input.started", "session.tool.success", "session.tool.failed", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled", "todo.updated", "session.todo.updated"}
+// OpenCode v2.4.0 validates /api/event?types=... strictly and rejects todo.updated/session.todo.updated with HTTP 400.
+var ocEventTypes = []string{"session.text.delta", "session.text.ended", "session.reasoning.delta", "session.tool.input.started", "session.tool.success", "session.tool.failed", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"}
 
 func NewOpenCodeHarness(externalURL string) *OpenCodeHarness {
 	return NewOpenCodeHarnessWithDB(externalURL, "")
@@ -1263,10 +1265,16 @@ func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready ch
 	for _, t := range ocEventTypes {
 		q.Add("types", t)
 	}
+	encodedQuery := q.Encode()
+	useFilter := encodedQuery != ""
 	var once sync.Once
 	connectedOnce := false
 	for ctx.Err() == nil {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.baseURL+"/api/event?"+q.Encode(), nil)
+		evURL := srv.baseURL + "/api/event"
+		if useFilter {
+			evURL += "?" + encodedQuery
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, evURL, nil)
 		req.SetBasicAuth(serverUser(), srv.password)
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil && resp.StatusCode == http.StatusOK {
@@ -1291,6 +1299,20 @@ func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready ch
 					continue
 				}
 				srv.dispatch(evt)
+			}
+		} else if err == nil && resp != nil {
+			status := resp.StatusCode
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			snippet := strings.TrimSpace(string(b))
+			resp.Body.Close()
+			resp = nil
+			if useFilter && status == http.StatusBadRequest {
+				log.Printf("[opencode] /api/event rejected types filter (HTTP %d: %s); retrying unfiltered", status, snippet)
+				useFilter = false
+				continue
+			}
+			if !connectedOnce {
+				log.Printf("[opencode] /api/event returned HTTP %d: %s", status, snippet)
 			}
 		}
 		if resp != nil {
