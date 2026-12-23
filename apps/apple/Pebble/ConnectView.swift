@@ -51,14 +51,25 @@ struct ConnectView: View {
                 }
             }
             if platformSupportsQRScanner {
-                prewarmQRScannerCamera()
-                if startScan { scanning = true }
+                if startScan {
+                    prewarmQRScannerCamera()
+                    scanning = true
+                } else {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(200))
+                        prewarmQRScannerCamera()
+                    }
+                }
             }
             if suppressLANDiscovery {
                 lanBrowser.stop()
                 lanBrowser.peers = []
             } else {
-                lanBrowser.start()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !suppressLANDiscovery, hub.connState != .connected, !Task.isCancelled else { return }
+                    lanBrowser.start()
+                }
             }
         }
         .onDisappear {

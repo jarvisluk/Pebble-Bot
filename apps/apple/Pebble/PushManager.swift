@@ -77,7 +77,10 @@ final class PushManager {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        MainActor.assumeIsolated { ClientDiagnosticsLogger.shared.startSession() }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            ClientDiagnosticsLogger.shared.startSession()
+        }
         return true
     }
     func applicationWillTerminate(_ application: UIApplication) {

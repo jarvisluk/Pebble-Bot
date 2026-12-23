@@ -1244,9 +1244,12 @@ struct RootView: View {
             }
         }
         .onAppear {
-            ClientDiagnosticsLogger.shared.startSession()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                ClientDiagnosticsLogger.shared.startSession()
+                H264StreamController.prewarmMediaPipeline()
+            }
             router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
-            H264StreamController.prewarmMediaPipeline()
             hub.setAppActive(phase == .active)
             #if os(iOS)
             PendingInterruptDarwinObserver.shared.start()

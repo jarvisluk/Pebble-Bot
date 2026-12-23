@@ -244,7 +244,49 @@ class PebbleStore(context: Context) {
     }
     var onOpenExternalUrl: ((String) -> Unit)? = null; internal var activeChat: String? = null; internal val activeChatOwners = LinkedHashMap<Any, String>(); internal var connSeq = 0; internal var inForeground = false; internal val botSteps = mutableMapOf<String, Int>(); internal val activeBusyBots = mutableSetOf<String>(); internal val cloneActivity = CloneActivityTracker(); internal val activeTakeoverIds = mutableSetOf<String>(); internal val activeApprovalIds = mutableSetOf<String>(); internal val pendingNotificationInterrupts = LinkedHashSet<String>(); internal var initialConnectJob: Job? = null; internal val modelLoadJobs = mutableMapOf<String, Deferred<List<String>>>(); internal val messageLoadSeq = mutableMapOf<String, Int>(); internal val taskLoadSeq = mutableMapOf<String, Int>(); internal val rippleLoadSeq = mutableMapOf<String, Int>(); internal val commandsCache = mutableMapOf<String, Pair<Long, List<SlashCommandItem>>>(); internal val commandLoadJobs = mutableMapOf<String, Deferred<List<SlashCommandItem>>>(); internal val taskLoadJobs = mutableMapOf<String, Deferred<List<BotTask>>>(); internal val tasksFetchedAtMs = mutableMapOf<String, Long>(); internal val rippleLoadJobs = mutableMapOf<String, Deferred<List<Ripple>>>(); internal val ripplesFetchedAtMs = mutableMapOf<String, Long>(); internal var activeCacheScope: String? = null; internal val hydratedMessageBots = mutableSetOf<String>(); internal val syncedMessageBots = mutableSetOf<String>()
     internal val messageEtags = mutableMapOf<String, String>(); internal var bootstrapEtag = ""; internal var projectsEtag = ""; internal var messageUpdateSeq = 0; internal val messageUpdatedVer = mutableMapOf<String, Int>(); internal var sseGen = 0; internal var resyncInFlight = false; internal var resyncPending = false; internal var resumeInFlight = false; internal var resumePending = false; internal var lastSilentFailoverAtMs = 0L; internal val messageRetryJobs = mutableMapOf<String, Job>(); internal var lastSyncMergedRefreshMs = 0L; internal var syncMergedRefreshJob: Job? = null; internal val persistCacheJobs = mutableMapOf<String, Job>(); internal var persistBotSnapshotJob: Job? = null; private var lastNetworkTransport: String = ""; private var networkSwitchJob: Job? = null
-    init { L.lang = resolvedLang; val savedJson = secureStore.read("servers"); if (!savedJson.isNullOrBlank()) { servers = runCatching { HubJson.decodeFromString<List<ServerProfile>>(savedJson) }.getOrDefault(emptyList()) }; val target = servers.firstOrNull { it.id == activeServerId } ?: servers.firstOrNull(); activeServerId = target?.id; registerNetworkSwitchMonitor(); if (tsBound) { scope.launch { runCatching { PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); refreshMobileTailscale(includePeers = true) } } }; if (target != null) { prehydrateCachedScope("profile:${target.id}"); connState = ConnState.CONNECTING; initialConnectJob = scope.launch { connectProfile(target) } } }
+    init {
+        L.lang = resolvedLang
+        val savedActiveId = activeServerId
+        if (savedActiveId != null) {
+            // Avoid flashing the Connect gate while AndroidKeyStore decrypts server profiles off the main thread.
+            prehydrateCachedScope("profile:$savedActiveId")
+            connState = ConnState.CONNECTING
+        }
+        initialConnectJob = scope.launch {
+            val loadedServers = withContext(Dispatchers.IO) {
+                val savedJson = secureStore.read("servers")
+                if (!savedJson.isNullOrBlank()) {
+                    runCatching { HubJson.decodeFromString<List<ServerProfile>>(savedJson) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+            }
+            if (servers.isEmpty() && loadedServers.isNotEmpty()) {
+                servers = loadedServers
+            }
+            val currentList = servers
+            val target = currentList.firstOrNull { it.id == activeServerId } ?: currentList.firstOrNull()
+            if (target == null) {
+                if (activeServerId != null && ephemeralServer == null && connState == ConnState.CONNECTING) {
+                    activeServerId = null
+                    connState = ConnState.IDLE
+                }
+                return@launch
+            }
+            if (activeServerId != target.id) {
+                activeServerId = target.id
+                prehydrateCachedScope("profile:${target.id}")
+            }
+            if (connState != ConnState.CONNECTED) {
+                connState = ConnState.CONNECTING
+            }
+            if (tsBound) {
+                scope.launch { runCatching { PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); refreshMobileTailscale(includePeers = true) } }
+            }
+            connectProfile(target)
+        }
+        scope.launch(Dispatchers.Default) { registerNetworkSwitchMonitor() }
+    }
     private fun classifyNetworkTransport(caps: NetworkCapabilities?): String = when {
         caps == null -> "none"
         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"

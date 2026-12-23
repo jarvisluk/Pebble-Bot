@@ -4,7 +4,14 @@ class PebbleApplication : Application(), SingletonImageLoader.Factory {
     val store: PebbleStore by lazy { PebbleStore(this) }
     override fun onCreate() {
         super.onCreate()
-        ClientDiagnosticsLogger.init(this)
+        // Defer diagnostics logger initialization off Application.onCreate critical path.
+        Thread {
+            runCatching { ClientDiagnosticsLogger.init(applicationContext) }
+        }.apply {
+            name = "pebble-diag-init"
+            isDaemon = true
+            start()
+        }
     }
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context).components { add(OkHttpNetworkFetcherFactory(callFactory = { SharedHttp.apiClient })) }
             .build()

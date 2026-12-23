@@ -802,7 +802,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
             )
             if (seq != connSeq) return
             if (!winner.usesTunnel) {
-                PebbleTunnel.stop()
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { PebbleTunnel.stop() } }
                 recordLanRouteWinner(profile, winner.norm.cleanAddress)
             }
             onPhase?.invoke(PairingPhase.LOADING_WORKSPACE)
@@ -1037,7 +1037,7 @@ private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddre
             }
         }
         if (fetchedPair == null) {
-            if (norm.isTailscale) { if (mobileTailscale?.state != "running") { val st = PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); mobileTailscale = st; if (st.state == "needs_login" && !st.authUrl.isNullOrBlank()) { onOpenExternalUrl?.invoke(st.authUrl) } }; val r = PebbleTunnel.start(norm.cleanAddress, tok); if (seq != connSeq) return; url = r.url; if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token } else if (norm.isTailcat || norm.isMesh) { val r = PebbleTunnel.start(norm.cleanAddress, tok); if (seq != connSeq) return; url = r.url; if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token } else { PebbleTunnel.stop() }
+            if (norm.isTailscale) { if (mobileTailscale?.state != "running") { val st = PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); mobileTailscale = st; if (st.state == "needs_login" && !st.authUrl.isNullOrBlank()) { onOpenExternalUrl?.invoke(st.authUrl) } }; val r = PebbleTunnel.start(norm.cleanAddress, tok); if (seq != connSeq) return; url = r.url; if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token } else if (norm.isTailcat || norm.isMesh) { val r = PebbleTunnel.start(norm.cleanAddress, tok); if (seq != connSeq) return; url = r.url; if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token } else { scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { PebbleTunnel.stop() } } }
             if (seq != connSeq) return
             onPhase?.invoke(PairingPhase.LOADING_WORKSPACE)
             val client = ApiClient(url, tok)
@@ -1067,9 +1067,8 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
             syncLiveTurnsFromBots(list); resetModelsCache()
         }
         Snapshot.withMutableSnapshot { usingStandby = isStandby; connState = ConnState.CONNECTED; connError = "" }
-        scope.launch { hydrateChatCache(nextScope, list, seq) }; persistBotSnapshotImmediate()
-        ClientDiagnosticsLogger.attach(this); ClientDiagnosticsLogger.log("info", "conn", "connected to hub", mapOf("standby" to isStandby.toString())); if (connectStartedAtMs != null) { val connectMs = (SystemClock.elapsedRealtime() - connectStartedAtMs).coerceAtLeast(0L); val transport = when { norm.isTailcat -> "tailcat"; norm.isTailscale -> "tailscale"; norm.isMesh -> "mesh"; else -> "direct" }; ClientDiagnosticsLogger.log(if (connectMs >= 1500L) "warn" else "info", "perf", "hub_connect_perf (${connectMs}ms)", mapOf("connectMs" to connectMs.toString(), "transport" to transport, "standby" to isStandby.toString())) }; ClientDiagnosticsLogger.recordColdStartIfNeeded("hub_connected"); syncBackgroundService(); drainPendingNotificationInterrupts(); val previewsIncluded = data.botPreviewsIncluded == true; applyBotPreviews(list)
-        // Start live SSE immediately on connect so incoming messages never wait behind secondary hydration.
+        // Start live SSE and apply active chat messages immediately before diagnostics, notifications, or disk snapshot persist.
+        val previewsIncluded = data.botPreviewsIncluded == true
         startStream(url, tok)
         if (boot != null) {
             val activeHandled = applyBootstrapSecondary(boot, validIds, seq)
@@ -1096,6 +1095,9 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
             scope.launch { coroutineScope { val tailcatDef = async { runCatching { client.call<TailcatStatus>("/api/tailcat") }.getOrNull() }; val hostTsDef = async { runCatching { client.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull() }; val updateDef = async { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull() }; val tc = tailcatDef.await(); val hts = hostTsDef.await(); val upd = updateDef.await(); if (seq == connSeq) { Snapshot.withMutableSnapshot { if (tc != null) tailcat = tc; if (hts != null) hostTailscale = hts; if (upd != null) updateStatus = upd } } } }
             scope.launch { if (seq == connSeq) refreshLANJoinRequests() }
         }
+        applyBotPreviews(list)
+        scope.launch { hydrateChatCache(nextScope, list, seq) }; persistBotSnapshotImmediate()
+        ClientDiagnosticsLogger.attach(this); ClientDiagnosticsLogger.log("info", "conn", "connected to hub", mapOf("standby" to isStandby.toString())); if (connectStartedAtMs != null) { val connectMs = (SystemClock.elapsedRealtime() - connectStartedAtMs).coerceAtLeast(0L); val transport = when { norm.isTailcat -> "tailcat"; norm.isTailscale -> "tailscale"; norm.isMesh -> "mesh"; else -> "direct" }; ClientDiagnosticsLogger.log(if (connectMs >= 1500L) "warn" else "info", "perf", "hub_connect_perf (${connectMs}ms)", mapOf("connectMs" to connectMs.toString(), "transport" to transport, "standby" to isStandby.toString())) }; ClientDiagnosticsLogger.recordColdStartIfNeeded("hub_connected"); syncBackgroundService(); drainPendingNotificationInterrupts()
 }
 internal suspend fun PebbleStore.resumeImpl() {
     val cur = activeServer ?: return; if (baseURL.isEmpty()) return
@@ -1131,7 +1133,7 @@ internal suspend fun PebbleStore.resumeImpl() {
                             is ApiClient.BootstrapFetchResult.NotModified -> {
                                 if (seq != connSeq) return
                                 if (res.etag.isNotEmpty()) bootstrapEtag = res.etag
-                                sseGen += 1; startStream(url, tok)
+                                if (!online) { sseGen += 1; startStream(url, tok) }
                                 continue
                             }
                             is ApiClient.BootstrapFetchResult.Modified -> {
@@ -1158,7 +1160,7 @@ internal suspend fun PebbleStore.resumeImpl() {
                 saveMeshEntryHints(boot?.meshEntryLinks, boot?.directMeshLink, activeCur)
                 serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
                 botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
-                syncLiveTurnsFromBots(botList); syncBackgroundService(); sseGen += 1; invalidateSyncedMessages(); startStream(url, tok)
+                syncLiveTurnsFromBots(botList); syncBackgroundService(); if (!online) { sseGen += 1; invalidateSyncedMessages(); startStream(url, tok) }
                 if (boot != null) {
                     val activeHandled = applyBootstrapSecondary(boot, validIds, seq)
                     if (!activeHandled) {

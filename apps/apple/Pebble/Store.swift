@@ -207,7 +207,10 @@ final class HubStore {
         PlatformAppearance.shared.apply(themePref: themePref)
         L.lang = lang
         #if os(iOS)
-        if !ephemeralPrefs { PebbleSharedStore.setPreferredLang(lang) }
+        if !ephemeralPrefs {
+            let initialLang = lang
+            Task.detached(priority: .utility) { PebbleSharedStore.setPreferredLang(initialLang) }
+        }
         #endif
         if managedMode && !ephemeralPrefs { let env = ProcessInfo.processInfo.environment; let customDataDir = !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty; if !customDataDir, let savedScope = d.string(forKey: "pebble.mac.lastCacheScope"), !savedScope.isEmpty { prehydrateCachedScope(savedScope) }; if !customDataDir, let savedMode = d.string(forKey: "pebble.mac.lastMode"), !savedMode.isEmpty { connState = .connecting } }
         if autoConnect { if let data = SecureStore.read("servers"), let list = try? SharedJSONCodec.decode([ServerProfile].self, from: data) { servers = list }; let savedActive = UserDefaults.standard.string(forKey: "bothub.active"); let target = servers.first { $0.id == savedActive } ?? servers.first; activeServerId = target?.id; if tsBound { Task { _ = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); await refreshMobileTailscale(includePeers: true) } }; if let target { if !ephemeralPrefs { prehydrateCachedScope("profile:\(target.id)") }; connState = .connecting; Task { await connectProfile(target) } } }

@@ -479,7 +479,7 @@ extension HubStore {
                 )
                 guard seq == connSeq else { return }
                 if !winner.usesTunnel {
-                    await Tunnel.stop()
+                    Task.detached(priority: .utility) { await Tunnel.stop() }
                 }
                 if !ephemeralPrefs, !routeKey.isEmpty {
                     PebbleLANRouteCache.shared.record(
@@ -704,7 +704,7 @@ extension HubStore {
             }
             #endif
             if fetchedPair == nil {
-                if norm.isTailscale { if mobileTailscale?.state != "running" { let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, let u = validatedExternalWebURL(auth) { openExternalURL(u) } }; let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else if norm.isMesh || norm.isTailcat { let r: (url: String, token: String); do { r = try await Tunnel.start(link: norm.cleanAddress, token: tok) } catch { guard let legacyLink = Self.legacyMeshFallbackLink(norm.cleanAddress) else { throw error }; r = try await Tunnel.start(link: legacyLink, token: tok) }; guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { await Tunnel.stop() }
+                if norm.isTailscale { if mobileTailscale?.state != "running" { let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, let u = validatedExternalWebURL(auth) { openExternalURL(u) } }; let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else if norm.isMesh || norm.isTailcat { let r: (url: String, token: String); do { r = try await Tunnel.start(link: norm.cleanAddress, token: tok) } catch { guard let legacyLink = Self.legacyMeshFallbackLink(norm.cleanAddress) else { throw error }; r = try await Tunnel.start(link: legacyLink, token: tok) }; guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { Task.detached(priority: .utility) { await Tunnel.stop() } }
                 guard seq == connSeq else { return }
                 let client = APIClient(base: url, token: tok)
                 let bootTimeout: TimeInterval = hasFallback
@@ -728,10 +728,8 @@ extension HubStore {
         if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
         sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
         if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
-        routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); usingStandby = isStandby; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self)
-        ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); if let connectStartedAt { let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); let transport = norm.isTailcat ? "tailcat" : (norm.isTailscale ? "tailscale" : (norm.isMesh ? "mesh" : "direct")); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": transport, "standby": isStandby ? "true" : "false"]) }; ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "hub_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
-        applyBotPreviews(from: list)
-        // Start live SSE immediately on connect so incoming messages never wait behind secondary hydration.
+        routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); usingStandby = isStandby; connState = .connected; connError = ""
+        // Start live SSE and apply active chat messages immediately before diagnostics, push registration, or disk snapshot persist.
         startStream(url, tok)
         if let boot {
             let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
@@ -740,6 +738,9 @@ extension HubStore {
             if let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
             refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
         }
+        applyBotPreviews(from: list)
+        ClientDiagnosticsLogger.shared.attach(hub: self)
+        ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); if let connectStartedAt { let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); let transport = norm.isTailcat ? "tailcat" : (norm.isTailscale ? "tailscale" : (norm.isMesh ? "mesh" : "direct")); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": transport, "standby": isStandby ? "true" : "false"]) }; ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "hub_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
         if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true) }
         persistBotSnapshotImmediate()
         scheduleBackgroundChatCacheHydration(scope: nextScope, bots: list, seq: seq)
@@ -826,7 +827,7 @@ extension HubStore {
                         case .notModified(let respEtag):
                             guard seq == connSeq else { return }
                             if !respEtag.isEmpty { bootstrapEtag = respEtag }
-                            sseGen += 1; startStream(baseURL, authToken)
+                            if !online || stream.isStale(threshold: 10) { sseGen += 1; startStream(baseURL, authToken) }
                             continue
                         case .modified(let b, let respEtag):
                             if !respEtag.isEmpty { bootstrapEtag = respEtag }
@@ -849,7 +850,7 @@ extension HubStore {
                     }
                     saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
                 }
-                serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken)
+                serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); if !online || stream.isStale(threshold: 10) { sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken) }
                 if let boot {
                     let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
                     if !activeHandled, let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
@@ -936,8 +937,8 @@ extension HubStore {
             if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
             routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache()
             if !ephemeralPrefs, let nextScope, !nextScope.isEmpty { let env = ProcessInfo.processInfo.environment; if (env["PEBBLE_DATA_DIR"] ?? "").isEmpty && (env["BOT_HUB_DATA_DIR"] ?? "").isEmpty { UserDefaults.standard.set(nextScope, forKey: "pebble.mac.lastCacheScope") } }
-            managedStatusText = ""; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self); ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to managed endpoint", fields: ["remote": isRemote ? "true" : "false"]); let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": isRemote ? "managed_remote" : "managed_local", "remote": isRemote ? "true" : "false"]); ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "managed_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
-            applyBotPreviews(from: list)
+            managedStatusText = ""; connState = .connected; connError = ""
+            startStream(cleanURL, token)
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
                 if !activeHandled, let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
@@ -945,8 +946,9 @@ extension HubStore {
                 if let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
                 refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
             }
+            applyBotPreviews(from: list)
+            ClientDiagnosticsLogger.shared.attach(hub: self); ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to managed endpoint", fields: ["remote": isRemote ? "true" : "false"]); let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": isRemote ? "managed_remote" : "managed_local", "remote": isRemote ? "true" : "false"]); ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "managed_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
             if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: cleanURL, token: token) }
-            startStream(cleanURL, token)
             persistBotSnapshotImmediate()
             scheduleBackgroundChatCacheHydration(scope: nextScope, bots: list, seq: seq)
         } catch { guard seq == connSeq else { return }; handleConnectError(error) }
