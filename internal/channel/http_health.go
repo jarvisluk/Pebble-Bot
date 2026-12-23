@@ -163,6 +163,7 @@ func (s *HTTPServer) storeCachedHealthBody(key healthCacheKey, ttl time.Duration
 	s.healthCache.entries[key] = healthCacheEntry{body: body, cachedAt: now}
 	s.healthCache.mu.Unlock()
 }
+func (s *HTTPServer) SetHealthCacheTTL(ttl time.Duration) { s.healthCacheTTL = ttl }
 func writeHealthJSONBytes(w http.ResponseWriter, body []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

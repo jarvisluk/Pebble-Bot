@@ -119,6 +119,7 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
 	httpSrv, startErr := channel.NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", Port: port, APIToken: "master-only-secret"}), make(chan error, 1)
+	httpSrv.SetHealthCacheTTL(0)
 	go func() { startErr <- httpSrv.Start() }()
 	defer func() {
 		_ = httpSrv.Shutdown(context.Background())
