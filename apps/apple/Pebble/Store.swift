@@ -120,6 +120,8 @@ final class HubStore {
     @ObservationIgnored var sseGen: Int = 0
     @ObservationIgnored var resyncInFlight = false
     @ObservationIgnored var resyncPending = false
+    @ObservationIgnored var resumeInFlight = false
+    @ObservationIgnored var resumePending = false
     @ObservationIgnored var persistCacheTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var persistBotSnapshotTask: Task<Void, Never>? = nil
     @ObservationIgnored var chatCacheHydrationTask: Task<Void, Never>? = nil

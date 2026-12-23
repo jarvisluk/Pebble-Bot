@@ -1009,8 +1009,8 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
             list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
             syncLiveTurnsFromBots(list); resetModelsCache()
         }
-        hydrateChatCache(nextScope, list, seq); if (seq != connSeq) return; persistBotSnapshotImmediate()
         Snapshot.withMutableSnapshot { usingStandby = isStandby; connState = ConnState.CONNECTED; connError = "" }
+        scope.launch { hydrateChatCache(nextScope, list, seq) }; persistBotSnapshotImmediate()
         ClientDiagnosticsLogger.attach(this); ClientDiagnosticsLogger.log("info", "conn", "connected to hub", mapOf("standby" to isStandby.toString())); if (connectStartedAtMs != null) { val connectMs = (SystemClock.elapsedRealtime() - connectStartedAtMs).coerceAtLeast(0L); val transport = when { norm.isTailcat -> "tailcat"; norm.isTailscale -> "tailscale"; norm.isMesh -> "mesh"; else -> "direct" }; ClientDiagnosticsLogger.log(if (connectMs >= 1500L) "warn" else "info", "perf", "hub_connect_perf (${connectMs}ms)", mapOf("connectMs" to connectMs.toString(), "transport" to transport, "standby" to isStandby.toString())) }; ClientDiagnosticsLogger.recordColdStartIfNeeded("hub_connected"); syncBackgroundService(); drainPendingNotificationInterrupts(); val previewsIncluded = data.botPreviewsIncluded == true; applyBotPreviews(list)
         if (boot != null) {
             val activeHandled = applyBootstrapSecondary(boot, validIds, seq)
@@ -1040,77 +1040,90 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
         startStream(url, tok)
 }
 internal suspend fun PebbleStore.resumeImpl() {
-    val cur = activeServer ?: return; if (baseURL.isEmpty()) return; val url = baseURL; val tok = authToken; val seq = connSeq
+    val cur = activeServer ?: return; if (baseURL.isEmpty()) return
+    if (resumeInFlight) { resumePending = true; return }
+    resumeInFlight = true
     try {
-        val client = ApiClient(url, tok)
-        val cachedBootEtag = if (bots.isNotEmpty()) bootstrapEtag else ""
-        val (d, boot) = if (cachedBootEtag.isNotEmpty()) {
-            val activeBot = activeChat?.takeIf { it.isNotBlank() }
-            val msgEtag = if (activeBot != null) messageEtags[activeBot].orEmpty() else ""
-            val afterId = if (activeBot != null && msgEtag.isNotEmpty() && activeBot in hydratedMessageBots) {
-                msgs[activeBot].orEmpty().lastOrNull { it.id.isNotEmpty() && !isSyntheticLocalMessage(it) }?.id.orEmpty()
-            } else ""
+        do {
+            resumePending = false
+            val activeCur = activeServer ?: break
+            val url = baseURL; val tok = authToken; val seq = connSeq
+            if (url.isEmpty()) break
             try {
-                when (val res = client.fetchBootstrapConditional(activeBot = activeBot, messagesLimit = 200, activeBotEtag = msgEtag, activeBotAfterId = afterId, ifNoneMatch = cachedBootEtag, fastTimeout = true)) {
-                    is ApiClient.BootstrapFetchResult.NotModified -> {
-                        if (seq != connSeq) return
-                        if (res.etag.isNotEmpty()) bootstrapEtag = res.etag
-                        sseGen += 1; startStream(url, tok)
-                        return
+                val client = ApiClient(url, tok)
+                val cachedBootEtag = if (bots.isNotEmpty()) bootstrapEtag else ""
+                val (d, boot) = if (cachedBootEtag.isNotEmpty()) {
+                    val activeBot = activeChat?.takeIf { it.isNotBlank() }
+                    val msgEtag = if (activeBot != null) messageEtags[activeBot].orEmpty() else ""
+                    val afterId = if (activeBot != null && msgEtag.isNotEmpty() && activeBot in hydratedMessageBots) {
+                        msgs[activeBot].orEmpty().lastOrNull { it.id.isNotEmpty() && !isSyntheticLocalMessage(it) }?.id.orEmpty()
+                    } else ""
+                    try {
+                        when (val res = client.fetchBootstrapConditional(activeBot = activeBot, messagesLimit = 200, activeBotEtag = msgEtag, activeBotAfterId = afterId, ifNoneMatch = cachedBootEtag, fastTimeout = true)) {
+                            is ApiClient.BootstrapFetchResult.NotModified -> {
+                                if (seq != connSeq) return
+                                if (res.etag.isNotEmpty()) bootstrapEtag = res.etag
+                                sseGen += 1; startStream(url, tok)
+                                continue
+                            }
+                            is ApiClient.BootstrapFetchResult.Modified -> {
+                                if (res.etag.isNotEmpty()) bootstrapEtag = res.etag
+                                val b = res.bootstrap
+                                BotsResp(bots = b.bots, server = b.server, botPreviewsIncluded = b.botPreviewsIncluded) to b
+                            }
+                        }
+                    } catch (e: HubException) {
+                        if (!e.isUnsupportedCapability) throw e
+                        bootstrapEtag = ""
+                        projectsEtag = ""
+                        client.call<BotsResp>("/api/bots", fastTimeout = true) to null
                     }
-                    is ApiClient.BootstrapFetchResult.Modified -> {
-                        if (res.etag.isNotEmpty()) bootstrapEtag = res.etag
-                        val b = res.bootstrap
-                        BotsResp(bots = b.bots, server = b.server, botPreviewsIncluded = b.botPreviewsIncluded) to b
+                } else {
+                    fetchBootstrapOrBots(client, activeCacheScope, fastTimeout = true)
+                }
+                if (seq != connSeq) return
+                val learnedDirect = boot?.directMeshLink.orEmpty().trim()
+                if (learnedDirect.isNotEmpty()) {
+                    val addr = normalizeAddress(if (usingStandby) activeCur.standbyAddress.orEmpty().ifBlank { activeCur.address } else activeCur.address).cleanAddress
+                    saveDirectMeshHintForProfile(learnedDirect, activeCur, addr, true)
+                }
+                saveMeshEntryHints(boot?.meshEntryLinks, boot?.directMeshLink, activeCur)
+                serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
+                botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
+                syncLiveTurnsFromBots(botList); syncBackgroundService(); sseGen += 1; invalidateSyncedMessages(); startStream(url, tok)
+                if (boot != null) {
+                    val activeHandled = applyBootstrapSecondary(boot, validIds, seq)
+                    if (!activeHandled) {
+                        activeChat?.let { bid -> loadMessages(bid, force = true); if (seq != connSeq) return }
                     }
-                }
-            } catch (e: HubException) {
-                if (!e.isUnsupportedCapability) throw e
-                bootstrapEtag = ""
-    projectsEtag = ""
-                client.call<BotsResp>("/api/bots", fastTimeout = true) to null
-            }
-        } else {
-            fetchBootstrapOrBots(client, activeCacheScope, fastTimeout = true)
-        }
-        if (seq != connSeq) return
-        val learnedDirect = boot?.directMeshLink.orEmpty().trim()
-        if (learnedDirect.isNotEmpty()) {
-            val addr = normalizeAddress(if (usingStandby) cur.standbyAddress.orEmpty().ifBlank { cur.address } else cur.address).cleanAddress
-            saveDirectMeshHintForProfile(learnedDirect, cur, addr, true)
-        }
-        saveMeshEntryHints(boot?.meshEntryLinks, boot?.directMeshLink, cur)
-        serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
-        botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
-        syncLiveTurnsFromBots(botList); syncBackgroundService(); sseGen += 1; invalidateSyncedMessages(); startStream(url, tok)
-        if (boot != null) {
-            val activeHandled = applyBootstrapSecondary(boot, validIds, seq)
-            if (!activeHandled) {
-                activeChat?.let { bid -> loadMessages(bid, force = true); if (seq != connSeq) return }
-            }
-        } else {
-            activeChat?.let { bid -> loadMessages(bid, force = true); if (seq != connSeq) return }
-            for (b in botList) {
-                scope.launch {
-                    runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
-                        .getOrNull()?.tasks?.let { t -> if (seq == connSeq) { tasks[b.id] = t; t.forEach { hydrateTaskLiveState(it) }; cloneActivity.syncTasksForBot(b.id, t); syncBackgroundService() } }
-                }
-                if (!previewsIncluded && b.id != activeChat) {
-                    scope.launch {
-                        runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10") }
-                            .getOrNull()?.messages?.let { pickLastPreviewMessage(it) }?.let { m -> if (seq == connSeq) last[b.id] = m }
+                } else {
+                    activeChat?.let { bid -> scope.launch { if (seq == connSeq) runCatching { loadMessages(bid, force = true) } } }
+                    for (b in botList) {
+                        scope.launch {
+                            runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
+                                .getOrNull()?.tasks?.let { t -> if (seq == connSeq) { tasks[b.id] = t; t.forEach { hydrateTaskLiveState(it) }; cloneActivity.syncTasksForBot(b.id, t); syncBackgroundService() } }
+                        }
+                        if (!previewsIncluded && b.id != activeChat) {
+                            scope.launch {
+                                runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10") }
+                                    .getOrNull()?.messages?.let { pickLastPreviewMessage(it) }?.let { m -> if (seq == connSeq) last[b.id] = m }
+                            }
+                        }
                     }
+                    scope.launch { runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let { s -> if (seq == connSeq) { Snapshot.withMutableSnapshot { applySettingsFromServer(s) } } } }
+                    scope.launch { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
+                    scope.launch { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
+                    scope.launch { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
+                    scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
+                    scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
+                    scope.launch { runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t -> if (seq == connSeq) { desktopTargets = t.targets.orEmpty(); t.activeTarget?.let { activeDesktopTarget = it } } } }
                 }
-            }
-            scope.launch { runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let { s -> if (seq == connSeq) { Snapshot.withMutableSnapshot { applySettingsFromServer(s) } } } }
-            scope.launch { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
-            scope.launch { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
-            scope.launch { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
-            scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
-            scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
-            scope.launch { runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t -> if (seq == connSeq) { desktopTargets = t.targets.orEmpty(); t.activeTarget?.let { activeDesktopTarget = it } } } }
-        }
-    } catch (_: Throwable) { if (seq == connSeq) { connectProfile(cur, silent = true) } }
+            } catch (_: Throwable) { if (seq == connSeq) { connectProfile(activeCur, silent = true) }; break }
+        } while (resumePending && baseURL.isNotEmpty() && activeServer != null)
+    } finally {
+        resumeInFlight = false
+        resumePending = false
+    }
 }
 internal fun PebbleStore.requestResyncSnapshot(url: String, tok: String, seq: Int) { if (url.isEmpty() || seq != connSeq) return; sseGen += 1; invalidateSyncedMessages(clearEtags = true); scope.launch { if (seq == connSeq) { resyncSnapshotImpl(url, tok, seq) } } }
 internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, seq: Int) { if (url.isEmpty() || seq != connSeq) return; if (resyncInFlight) { resyncPending = true; return }; resyncInFlight = true; try { do { resyncPending = false; if (url.isEmpty() || seq != connSeq) break; resyncSnapshotPass(url, tok, seq) } while (resyncPending && seq == connSeq && url.isNotEmpty()) } finally { resyncInFlight = false; resyncPending = false } }

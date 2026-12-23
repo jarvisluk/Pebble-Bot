@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +36,7 @@ type tunnelRaceSpec struct {
 
 var cgnatIPv4Prefix = netip.MustParsePrefix("100.64.0.0/10")
 
-func isPrivateLANHostPort(rawAddr string) bool {
+func isTruePrivateLANHostPort(rawAddr string) bool {
 	s := strings.TrimSpace(rawAddr)
 	if s == "" {
 		return false
@@ -53,7 +54,45 @@ func isPrivateLANHostPort(rawAddr string) bool {
 		return false
 	}
 	ip = ip.Unmap()
-	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback() || cgnatIPv4Prefix.Contains(ip)
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback()
+}
+
+func isPrivateLANHostPort(rawAddr string) bool {
+	if isTruePrivateLANHostPort(rawAddr) {
+		return true
+	}
+	s := strings.TrimSpace(rawAddr)
+	if s == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		host = strings.Trim(s, "[]")
+	}
+	ip, perr := netip.ParseAddr(strings.ToLower(strings.TrimSpace(host)))
+	if perr != nil {
+		return false
+	}
+	return cgnatIPv4Prefix.Contains(ip.Unmap())
+}
+
+func addrPriorityRank(rawAddr string) int {
+	if isTruePrivateLANHostPort(rawAddr) {
+		return 0
+	}
+	if isPrivateLANHostPort(rawAddr) {
+		return 1
+	}
+	return 2
+}
+
+func hasTruePrivateLANAddr(addrs []string) bool {
+	for _, a := range addrs {
+		if isTruePrivateLANHostPort(a) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasPrivateLANAddr(addrs []string) bool {
@@ -255,6 +294,11 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 			if len(publicAddrs) > 0 || mp.tailcatAddr != "" || mp.relay != "" {
 				mp.directAddrs = publicAddrs
 			}
+		}
+		if len(mp.directAddrs) > 1 {
+			slices.SortStableFunc(mp.directAddrs, func(a, b string) int {
+				return cmp.Compare(addrPriorityRank(a), addrPriorityRank(b))
+			})
 		}
 		primary := ""
 		var extras []string
@@ -599,7 +643,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 	if len(directPeers) > 0 {
 		var lanDirectPeers, wanDirectPeers []*raceMeshPeer
 		for _, mp := range directPeers {
-			if hasPrivateLANAddr(mp.directAddrs) {
+			if hasTruePrivateLANAddr(mp.directAddrs) {
 				lanDirectPeers = append(lanDirectPeers, mp)
 			} else {
 				wanDirectPeers = append(wanDirectPeers, mp)
@@ -691,9 +735,10 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 				peersByID[strings.ToLower(mp.peerID.String())] = mp
 			}
 			go func() {
-				// Give cached direct IPs an 80ms head-start; if they fail or stall (stale DHCP IP),
-				// run mDNS LAN discovery in parallel rather than waiting for full timeout.
-				headStart := time.NewTimer(80 * time.Millisecond)
+				// Give cached direct IPs a brief 25ms head-start (typical LAN RTT is 2–10ms);
+				// if they fail or stall (stale DHCP IP), run mDNS LAN discovery in parallel
+				// rather than waiting for full timeout.
+				headStart := time.NewTimer(25 * time.Millisecond)
 				select {
 				case <-headStart.C:
 				case <-directDone:
@@ -712,38 +757,73 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					resCh <- raceDialOutcome{err: cmp.Or(berr, raceCtx.Err(), errors.New("mdns no matching lan peer"))}
 					return
 				}
-				var lastErr error
+				type matchedLAN struct {
+					mp    *raceMeshPeer
+					addrs []string
+				}
+				var matches []matchedLAN
 				for _, lp := range lanPeers {
 					mp, ok := peersByID[strings.ToLower(strings.TrimSpace(lp.PeerID))]
 					if !ok || len(lp.Addrs) == 0 {
 						continue
 					}
-					sharedTr.Node().AddPeer(mp.peerID, lp.Addrs...)
-					dctx, dcancel := context.WithTimeout(raceCtx, directTimeout)
-					_, derr := sharedTr.Node().DialPeerDirect(dctx, mp.peerID)
-					dcancel()
-					if derr != nil {
-						lastErr = derr
-						continue
+					addrs := slices.Clone(lp.Addrs)
+					if len(addrs) > 1 {
+						slices.SortStableFunc(addrs, func(a, b string) int {
+							return cmp.Compare(addrPriorityRank(a), addrPriorityRank(b))
+						})
 					}
-					recoveredLink := tunnel.FormatMeshLinkWithOptions(mp.peerID, lp.Addrs[0], mesh.PeerLinkOptions{
-						Relay:       mp.relay,
-						TailcatAddr: mp.tailcatAddr,
-						ExtraAddrs:  lp.Addrs[1:],
-					})
-					cand := raceDialOutcome{
-						dial:           sharedTr.DialFunc(recoveredLink),
-						closeClient:    sharedTr.Close,
-						token:          mp.token,
-						matchedLink:    recoveredLink,
-						usesSharedMesh: true,
-					}
-					if perr := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); perr != nil {
-						lastErr = perr
-						continue
-					}
-					resCh <- cand
+					matches = append(matches, matchedLAN{mp: mp, addrs: addrs})
+				}
+				if len(matches) == 0 {
+					resCh <- raceDialOutcome{err: errors.New("mdns no matching lan peer")}
 					return
+				}
+				// Race all matching LAN peers concurrently so a slow/dead first peer never blocks discovery.
+				mdnsCtx, mdnsCancel := context.WithCancel(raceCtx)
+				defer mdnsCancel()
+				candCh := make(chan raceDialOutcome, len(matches))
+				for _, m := range matches {
+					match := m
+					go func() {
+						sharedTr.Node().AddPeer(match.mp.peerID, match.addrs...)
+						dctx, dcancel := context.WithTimeout(mdnsCtx, directTimeout)
+						_, derr := sharedTr.Node().DialPeerDirect(dctx, match.mp.peerID)
+						dcancel()
+						if derr != nil {
+							candCh <- raceDialOutcome{err: derr}
+							return
+						}
+						recoveredLink := tunnel.FormatMeshLinkWithOptions(match.mp.peerID, match.addrs[0], mesh.PeerLinkOptions{
+							Relay:       match.mp.relay,
+							TailcatAddr: match.mp.tailcatAddr,
+							ExtraAddrs:  match.addrs[1:],
+						})
+						cand := raceDialOutcome{
+							dial:           sharedTr.DialFunc(recoveredLink),
+							closeClient:    sharedTr.Close,
+							token:          match.mp.token,
+							matchedLink:    recoveredLink,
+							usesSharedMesh: true,
+						}
+						if perr := probeRaceOutcome(mdnsCtx, cand, probePath, probeTimeout); perr != nil {
+							candCh <- raceDialOutcome{err: perr}
+							return
+						}
+						candCh <- cand
+					}()
+				}
+				var lastErr error
+				for range len(matches) {
+					out := <-candCh
+					if out.err == nil && out.dial != nil {
+						mdnsCancel()
+						resCh <- out
+						return
+					}
+					if out.err != nil {
+						lastErr = out.err
+					}
 				}
 				resCh <- raceDialOutcome{err: cmp.Or(lastErr, errors.New("mdns lan recovery failed"))}
 			}()

@@ -286,6 +286,8 @@ class LanDiscoveryBrowser(private val context: Context) {
     private val legacyResolveLock = Any()
     private val legacyResolveQueue = ArrayDeque<NsdServiceInfo>()
     private var legacyResolveBusy = false
+    private var legacyResolveSeq = 0
+    private var legacyResolveTimeoutRunnable: Runnable? = null
     private var pruneRunnable: Runnable? = null
 
     fun start() {
@@ -296,10 +298,12 @@ class LanDiscoveryBrowser(private val context: Context) {
         livePeerIds.clear()
         serviceKeyToPeer.clear()
         seenServices.clear()
-        groups = emptyList()
 
-        // 0ms instant hydration from last-known LAN peers cache.
-        hydrateFromCache()
+        // 0ms instant hydration from last-known LAN peers cache before clearing visible groups.
+        val hadHydrated = hydrateFromCache()
+        if (!hadHydrated) {
+            groups = emptyList()
+        }
 
         multicastLock.acquire()
         val listener = object : NsdManager.DiscoveryListener {
@@ -355,18 +359,21 @@ class LanDiscoveryBrowser(private val context: Context) {
             }
         }
         activeServiceCallbacks.clear()
+        legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        legacyResolveTimeoutRunnable = null
         synchronized(legacyResolveLock) {
             legacyResolveQueue.clear()
             legacyResolveBusy = false
+            legacyResolveSeq += 1
         }
         multicastLock.release()
         scanning = false
     }
 
-    private fun hydrateFromCache() {
-        val raw = cachePrefs.getString(CACHE_KEY, null) ?: return
-        val payload = runCatching { HubJson.decodeFromString<CachedLanDiscoveryPayload>(raw) }.getOrNull() ?: return
-        if (System.currentTimeMillis() - payload.savedAtMs > CACHE_TTL_MS) return
+    private fun hydrateFromCache(): Boolean {
+        val raw = cachePrefs.getString(CACHE_KEY, null) ?: return false
+        val payload = runCatching { HubJson.decodeFromString<CachedLanDiscoveryPayload>(raw) }.getOrNull() ?: return false
+        if (System.currentTimeMillis() - payload.savedAtMs > CACHE_TTL_MS) return false
         val localIPs = localInterfaceIPAddresses()
         var loaded = false
         for (peer in payload.peers) {
@@ -380,6 +387,7 @@ class LanDiscoveryBrowser(private val context: Context) {
         if (loaded) {
             groups = groupLanPeersByMesh(discoveredByPeer.values.toList())
         }
+        return loaded
     }
 
     private fun persistCache() {
@@ -427,25 +435,39 @@ class LanDiscoveryBrowser(private val context: Context) {
     }
 
     private fun runLegacyResolve(nsd: NsdManager, info: NsdServiceInfo, serviceKey: String) {
+        val mySeq = synchronized(legacyResolveLock) {
+            legacyResolveSeq += 1
+            legacyResolveSeq
+        }
+        legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        val timeout = Runnable {
+            val stale = synchronized(legacyResolveLock) { legacyResolveSeq != mySeq }
+            if (!stale) drainNextLegacyResolve(nsd, expectedSeq = mySeq)
+        }
+        legacyResolveTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, LEGACY_RESOLVE_TIMEOUT_MS)
         @Suppress("DEPRECATION")
         runCatching {
             nsd.resolveService(
                 info,
                 object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                        drainNextLegacyResolve(nsd)
+                        drainNextLegacyResolve(nsd, expectedSeq = mySeq)
                     }
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                         ingestResolved(serviceInfo, serviceKey)
-                        drainNextLegacyResolve(nsd)
+                        drainNextLegacyResolve(nsd, expectedSeq = mySeq)
                     }
                 },
             )
-        }.onFailure { drainNextLegacyResolve(nsd) }
+        }.onFailure { drainNextLegacyResolve(nsd, expectedSeq = mySeq) }
     }
 
-    private fun drainNextLegacyResolve(nsd: NsdManager) {
+    private fun drainNextLegacyResolve(nsd: NsdManager, expectedSeq: Int = -1) {
         val next = synchronized(legacyResolveLock) {
+            if (expectedSeq >= 0 && legacyResolveSeq != expectedSeq) return
+            legacyResolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            legacyResolveTimeoutRunnable = null
             if (legacyResolveQueue.isEmpty()) {
                 legacyResolveBusy = false
                 null
@@ -515,6 +537,7 @@ class LanDiscoveryBrowser(private val context: Context) {
         private const val CACHE_KEY = "pebble.lanDiscovery.cache.v1"
         private const val CACHE_TTL_MS = 24L * 3600L * 1000L
         private const val CACHE_PRUNE_DELAY_MS = 3500L
+        private const val LEGACY_RESOLVE_TIMEOUT_MS = 2500L
 
         /**
          * 0ms cold-start snapshot of recently discovered LAN peers persisted by LanDiscoveryBrowser.

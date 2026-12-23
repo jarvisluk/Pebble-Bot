@@ -738,57 +738,64 @@ extension HubStore {
     }
     func resume() async {
         guard !baseURL.isEmpty, (managedMode || activeServer != nil) else { return }
-        let seq = connSeq
-        do {
-            let client = APIClient(base: baseURL, token: authToken)
-            let isLoopbackTunnel = baseURL.hasPrefix("http://127.0.0.1:") || baseURL.hasPrefix("http://localhost:")
-            let timeout: TimeInterval = managedMode ? 10 : ((isLoopbackTunnel && !online) ? 5.5 : 6.0)
-            let d: BotsResp
-            let boot: BootstrapResp?
-            if !bots.isEmpty, !bootstrapEtag.isEmpty {
-                let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
-                let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
-                let msgEtag = (activeBot != nil && !hasSyncGap) ? (messageEtags[activeBot!] ?? "") : ""
-                let afterId = activeBot.map { bid in
-                    resolveMessageDeltaAfterId(etag: msgEtag, isHydrated: hydratedMessageBots.contains(bid), hasSyncGap: hasSyncGap, messages: msgs[bid] ?? [])
-                } ?? ""
-                do {
-                    switch try await client.fetchBootstrapConditional(activeBot: activeBot, messagesLimit: 200, activeBotEtag: msgEtag, activeBotAfterId: afterId, ifNoneMatch: bootstrapEtag, timeout: timeout) {
-                    case .notModified(let respEtag):
-                        guard seq == connSeq else { return }
-                        if !respEtag.isEmpty { bootstrapEtag = respEtag }
-                        sseGen += 1; startStream(baseURL, authToken)
-                        return
-                    case .modified(let b, let respEtag):
-                        if !respEtag.isEmpty { bootstrapEtag = respEtag }
-                        d = BotsResp(bots: b.bots, server: b.server, botPreviewsIncluded: b.botPreviewsIncluded)
-                        boot = b
+        if resumeInFlight { resumePending = true; return }
+        resumeInFlight = true
+        defer { resumeInFlight = false; resumePending = false }
+        repeat {
+            resumePending = false
+            guard !baseURL.isEmpty, (managedMode || activeServer != nil) else { break }
+            let seq = connSeq
+            do {
+                let client = APIClient(base: baseURL, token: authToken)
+                let isLoopbackTunnel = baseURL.hasPrefix("http://127.0.0.1:") || baseURL.hasPrefix("http://localhost:")
+                let timeout: TimeInterval = managedMode ? 10 : ((isLoopbackTunnel && !online) ? 5.5 : 6.0)
+                let d: BotsResp
+                let boot: BootstrapResp?
+                if !bots.isEmpty, !bootstrapEtag.isEmpty {
+                    let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
+                    let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
+                    let msgEtag = (activeBot != nil && !hasSyncGap) ? (messageEtags[activeBot!] ?? "") : ""
+                    let afterId = activeBot.map { bid in
+                        resolveMessageDeltaAfterId(etag: msgEtag, isHydrated: hydratedMessageBots.contains(bid), hasSyncGap: hasSyncGap, messages: msgs[bid] ?? [])
+                    } ?? ""
+                    do {
+                        switch try await client.fetchBootstrapConditional(activeBot: activeBot, messagesLimit: 200, activeBotEtag: msgEtag, activeBotAfterId: afterId, ifNoneMatch: bootstrapEtag, timeout: timeout) {
+                        case .notModified(let respEtag):
+                            guard seq == connSeq else { return }
+                            if !respEtag.isEmpty { bootstrapEtag = respEtag }
+                            sseGen += 1; startStream(baseURL, authToken)
+                            continue
+                        case .modified(let b, let respEtag):
+                            if !respEtag.isEmpty { bootstrapEtag = respEtag }
+                            d = BotsResp(bots: b.bots, server: b.server, botPreviewsIncluded: b.botPreviewsIncluded)
+                            boot = b
+                        }
+                    } catch let e as HubError where e.isUnsupportedCapability {
+                        bootstrapEtag = ""
+                        d = try await client.call("/api/bots", timeout: timeout)
+                        boot = nil
                     }
-                } catch let e as HubError where e.isUnsupportedCapability {
-                    bootstrapEtag = ""
-                    d = try await client.call("/api/bots", timeout: timeout)
-                    boot = nil
+                } else {
+                    (d, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope, timeout: timeout)
                 }
-            } else {
-                (d, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope, timeout: timeout)
-            }
-            guard seq == connSeq else { return }
-            if let profile = activeServer {
-                if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
-                    let addr = normalizeAddress(usingStandby ? (profile.standbyAddress ?? profile.address) : profile.address).cleanAddress
-                    saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: addr, isPrimaryOrStandby: true)
+                guard seq == connSeq else { return }
+                if let profile = activeServer {
+                    if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
+                        let addr = normalizeAddress(usingStandby ? (profile.standbyAddress ?? profile.address) : profile.address).cleanAddress
+                        saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: addr, isPrimaryOrStandby: true)
+                    }
+                    saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
                 }
-                saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
-            }
-            serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken)
-            if let boot {
-                let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
-                if !activeHandled, let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
-            } else {
-                if let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
-                refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: d.botPreviewsIncluded == true)
-            }
-        } catch { guard seq == connSeq else { return }; await reconnect(silent: true) }
+                serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken)
+                if let boot {
+                    let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
+                    if !activeHandled, let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
+                } else {
+                    refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: d.botPreviewsIncluded == true)
+                    if let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
+                }
+            } catch { guard seq == connSeq else { return }; await reconnect(silent: true); break }
+        } while resumePending && !baseURL.isEmpty && (managedMode || activeServer != nil)
     }
     func resyncSnapshot() async {
         guard !baseURL.isEmpty, connState == .connected else { return }; if resyncInFlight { resyncPending = true; return }; resyncInFlight = true; defer { resyncInFlight = false; resyncPending = false }
