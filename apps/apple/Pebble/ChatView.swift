@@ -606,6 +606,7 @@ struct ChatView: View {
     }
     private func emitScrollEdge(_ edge: Edge, animated: Bool, force: Bool = false) { scrollCtl.scrollToEdge(edge, animated: animated, force: force) }
     private func requestScrollToBottom(animated: Bool, force: Bool, settleAfterAnimation: Bool = false) {
+        SyncPerfSignposts.event(SyncPerfSignposts.scrollToBottom)
         guard ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: force) else { return }
         scrollCtl.cancelAutoScroll()
         scrollCtl.scrollBottomTask = Task { @MainActor in
