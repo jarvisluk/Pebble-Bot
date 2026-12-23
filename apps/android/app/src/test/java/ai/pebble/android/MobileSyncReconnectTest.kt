@@ -20,9 +20,9 @@ class MobileSyncReconnectTest {
 
     @Test
     fun messageLoadRetryPolicyMatchesIosBackoff() {
-        assertEquals(1_000L, MessageLoadRetryPolicy.delayMs(0))
-        assertEquals(2_000L, MessageLoadRetryPolicy.delayMs(1))
-        assertEquals(4_000L, MessageLoadRetryPolicy.delayMs(2))
+        assertEquals(250L, MessageLoadRetryPolicy.delayMs(0))
+        assertEquals(750L, MessageLoadRetryPolicy.delayMs(1))
+        assertEquals(2_000L, MessageLoadRetryPolicy.delayMs(2))
         assertNull(MessageLoadRetryPolicy.delayMs(3))
         assertNull(MessageLoadRetryPolicy.delayMs(-1))
     }

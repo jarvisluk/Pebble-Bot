@@ -132,10 +132,18 @@ struct SSECursorTracker {
 }
 enum MessageLoadRetryPolicy {
     static let maxRetries = 3
-    static let delaysNanoseconds: [UInt64] = [1_000_000_000, 2_000_000_000, 4_000_000_000]
+    static let delaysNanoseconds: [UInt64] = [250_000_000, 750_000_000, 2_000_000_000]
     static func delayNanoseconds(forAttempt attempt: Int) -> UInt64? {
         guard attempt >= 0, attempt < maxRetries, attempt < delaysNanoseconds.count else { return nil }
         return delaysNanoseconds[attempt]
+    }
+}
+enum EventStreamReconnectPolicy {
+    static let initialDelaySeconds: TimeInterval = 0.25
+    static let backoffMultiplier: Double = 1.8
+    static let maxDelaySeconds: TimeInterval = 12.0
+    static func nextDelay(after current: TimeInterval) -> TimeInterval {
+        min(max(current, initialDelaySeconds) * backoffMultiplier, maxDelaySeconds)
     }
 }
 enum ConnectionBannerPolicy {

@@ -1069,6 +1069,8 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
         Snapshot.withMutableSnapshot { usingStandby = isStandby; connState = ConnState.CONNECTED; connError = "" }
         scope.launch { hydrateChatCache(nextScope, list, seq) }; persistBotSnapshotImmediate()
         ClientDiagnosticsLogger.attach(this); ClientDiagnosticsLogger.log("info", "conn", "connected to hub", mapOf("standby" to isStandby.toString())); if (connectStartedAtMs != null) { val connectMs = (SystemClock.elapsedRealtime() - connectStartedAtMs).coerceAtLeast(0L); val transport = when { norm.isTailcat -> "tailcat"; norm.isTailscale -> "tailscale"; norm.isMesh -> "mesh"; else -> "direct" }; ClientDiagnosticsLogger.log(if (connectMs >= 1500L) "warn" else "info", "perf", "hub_connect_perf (${connectMs}ms)", mapOf("connectMs" to connectMs.toString(), "transport" to transport, "standby" to isStandby.toString())) }; ClientDiagnosticsLogger.recordColdStartIfNeeded("hub_connected"); syncBackgroundService(); drainPendingNotificationInterrupts(); val previewsIncluded = data.botPreviewsIncluded == true; applyBotPreviews(list)
+        // Start live SSE immediately on connect so incoming messages never wait behind secondary hydration.
+        startStream(url, tok)
         if (boot != null) {
             val activeHandled = applyBootstrapSecondary(boot, validIds, seq)
             if (!activeHandled) {
@@ -1094,7 +1096,6 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
             scope.launch { coroutineScope { val tailcatDef = async { runCatching { client.call<TailcatStatus>("/api/tailcat") }.getOrNull() }; val hostTsDef = async { runCatching { client.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull() }; val updateDef = async { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull() }; val tc = tailcatDef.await(); val hts = hostTsDef.await(); val upd = updateDef.await(); if (seq == connSeq) { Snapshot.withMutableSnapshot { if (tc != null) tailcat = tc; if (hts != null) hostTailscale = hts; if (upd != null) updateStatus = upd } } } }
             scope.launch { if (seq == connSeq) refreshLANJoinRequests() }
         }
-        startStream(url, tok)
 }
 internal suspend fun PebbleStore.resumeImpl() {
     val cur = activeServer ?: return; if (baseURL.isEmpty()) return
@@ -1108,6 +1109,16 @@ internal suspend fun PebbleStore.resumeImpl() {
             if (url.isEmpty()) break
             try {
                 val client = ApiClient(url, tok)
+                // Prioritize the active chat's lightweight delta fetch in parallel with full bootstrap so new messages
+                // arriving while backgrounded never wait behind manifest/secondary hydration.
+                activeChat?.takeIf { it.isNotBlank() }?.let { bid ->
+                    scope.launch { if (seq == connSeq) runCatching { loadMessagesWithRetry(bid, force = true) } }
+                }
+                if (!online) {
+                    sseGen += 1
+                    startStream(url, tok)
+                }
+                val isLanHttp = isPrivateLANHTTPAddress(url)
                 val cachedBootEtag = if (bots.isNotEmpty()) bootstrapEtag else ""
                 val (d, boot) = if (cachedBootEtag.isNotEmpty()) {
                     val activeBot = activeChat?.takeIf { it.isNotBlank() }
@@ -1116,7 +1127,7 @@ internal suspend fun PebbleStore.resumeImpl() {
                         msgs[activeBot].orEmpty().lastOrNull { it.id.isNotEmpty() && !isSyntheticLocalMessage(it) }?.id.orEmpty()
                     } else ""
                     try {
-                        when (val res = client.fetchBootstrapConditional(activeBot = activeBot, messagesLimit = 200, activeBotEtag = msgEtag, activeBotAfterId = afterId, ifNoneMatch = cachedBootEtag, fastTimeout = true)) {
+                        when (val res = client.fetchBootstrapConditional(activeBot = activeBot, messagesLimit = 200, activeBotEtag = msgEtag, activeBotAfterId = afterId, ifNoneMatch = cachedBootEtag, fastTimeout = !isLanHttp, lanProbeTimeout = isLanHttp)) {
                             is ApiClient.BootstrapFetchResult.NotModified -> {
                                 if (seq != connSeq) return
                                 if (res.etag.isNotEmpty()) bootstrapEtag = res.etag

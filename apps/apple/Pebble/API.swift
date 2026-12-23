@@ -356,7 +356,7 @@ final class EventStream {
     func start(base: String, token: String, onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor () -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
         stop(); let seedCursor = initialCursor(for: base)
         task = Task.detached { [weak self] in
-            var delay = 1.0; var openedCount = 0; var consecutiveFailures = 0; var cursor = seedCursor; let decoder = JSONDecoder()
+            var delay = EventStreamReconnectPolicy.initialDelaySeconds; var openedCount = 0; var consecutiveFailures = 0; var cursor = seedCursor; let decoder = JSONDecoder()
             let idleTimeoutSec: TimeInterval = 38
             while !Task.isCancelled {
                 var unauthorized = false
@@ -432,7 +432,7 @@ final class EventStream {
                         return (localCursor, localOpened, false)
                     }
                     let watchdog = Task { while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000_000); if Task.isCancelled { return }; if let age = self?.secondsSinceLastActivity(), age >= idleTimeoutSec { readerTask.cancel(); return } } }
-                    defer { watchdog.cancel(); readerTask.cancel() }; self?.touchActivity(); let (nextCursor, nextOpened, got401) = try await readerTask.value; cursor = nextCursor; if nextOpened > openedCount { delay = 1; consecutiveFailures = 0 }; openedCount = nextOpened
+                    defer { watchdog.cancel(); readerTask.cancel() }; self?.touchActivity(); let (nextCursor, nextOpened, got401) = try await readerTask.value; cursor = nextCursor; if nextOpened > openedCount { delay = EventStreamReconnectPolicy.initialDelaySeconds; consecutiveFailures = 0 }; openedCount = nextOpened
                     unauthorized = got401
                 } catch { if Task.isCancelled { return } }
                 if Task.isCancelled { return }
@@ -442,7 +442,7 @@ final class EventStream {
                 if Task.isCancelled { return }
                 await onConsecutiveFailure?(consecutiveFailures)
                 if Task.isCancelled { return }
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)); delay = min(delay * 1.8, 12)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)); delay = EventStreamReconnectPolicy.nextDelay(after: delay)
             }
         }
     }

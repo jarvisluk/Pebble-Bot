@@ -731,6 +731,8 @@ extension HubStore {
         routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); usingStandby = isStandby; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self)
         ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); if let connectStartedAt { let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); let transport = norm.isTailcat ? "tailcat" : (norm.isTailscale ? "tailscale" : (norm.isMesh ? "mesh" : "direct")); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": transport, "standby": isStandby ? "true" : "false"]) }; ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "hub_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
         applyBotPreviews(from: list)
+        // Start live SSE immediately on connect so incoming messages never wait behind secondary hydration.
+        startStream(url, tok)
         if let boot {
             let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
             if !activeHandled, let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
@@ -739,7 +741,6 @@ extension HubStore {
             refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
         }
         if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true) }
-        startStream(url, tok)
         persistBotSnapshotImmediate()
         scheduleBackgroundChatCacheHydration(scope: nextScope, bots: list, seq: seq)
     }
@@ -799,7 +800,18 @@ extension HubStore {
             do {
                 let client = APIClient(base: baseURL, token: authToken)
                 let isLoopbackTunnel = baseURL.hasPrefix("http://127.0.0.1:") || baseURL.hasPrefix("http://localhost:")
-                let timeout: TimeInterval = managedMode ? 10 : ((isLoopbackTunnel && !online) ? 5.5 : 6.0)
+                let isLanHTTP = isPrivateLANHTTPAddress(baseURL)
+                let timeout: TimeInterval = managedMode ? 10 : (isLanHTTP ? 1.8 : ((isLoopbackTunnel && !online) ? 3.5 : 4.0))
+                // Prioritize the active chat's lightweight delta fetch in parallel with full bootstrap so new messages
+                // arriving while backgrounded never wait behind manifest/secondary hydration.
+                let resumeActiveBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
+                if let resumeActiveBot {
+                    scheduleMessageLoadWithRetry(resumeActiveBot, force: true)
+                }
+                if !online || stream.isStale(threshold: 10) {
+                    sseGen += 1
+                    startStream(baseURL, authToken)
+                }
                 let d: BotsResp
                 let boot: BootstrapResp?
                 if !bots.isEmpty, !bootstrapEtag.isEmpty {

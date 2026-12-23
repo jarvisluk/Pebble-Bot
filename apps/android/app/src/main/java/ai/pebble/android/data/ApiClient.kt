@@ -851,7 +851,7 @@ class EventStream {
                 flushPendingChunks()
             }
             try {
-                var delayMs = 1000L
+                var delayMs = EventStreamReconnectPolicy.INITIAL_DELAY_MS
                 var openedCount = 0
                 var consecutiveFailures = 0
                 while (isActive && streamGen == myGen) {
@@ -869,7 +869,7 @@ class EventStream {
                                 source = source,
                                 cursor = cursor,
                                 isStillActive = { isActive && streamGen == myGen },
-                                onReady = { sawReady = true; consecutiveFailures = 0; delayMs = 1000L; openedCount += 1; if (streamGen == myGen) { withContext(Dispatchers.Main) { onStatus(true); if (openedCount > 1 && lastEventId.isEmpty()) { onResyncNeeded() } } } },
+                                onReady = { sawReady = true; consecutiveFailures = 0; delayMs = EventStreamReconnectPolicy.INITIAL_DELAY_MS; openedCount += 1; if (streamGen == myGen) { withContext(Dispatchers.Main) { onStatus(true); if (openedCount > 1 && lastEventId.isEmpty()) { onResyncNeeded() } } } },
                                 onResyncNeeded = { if (streamGen == myGen) { withContext(Dispatchers.Main) { onResyncNeeded() } } },
                                 onEvent = { ev, obj -> if (streamGen == myGen) { eventQueue.send(ev to obj) } },
                             )
@@ -882,7 +882,7 @@ class EventStream {
                         onStatus(false)
                         onConsecutiveFailure(failureCount)
                     }
-                    delay(delayMs); delayMs = min((delayMs * 1.8).toLong(), 12_000L)
+                    delay(delayMs); delayMs = EventStreamReconnectPolicy.nextDelayMs(delayMs)
                 }
             } finally { eventQueue.close(); dispatchJob.cancel() }
         }

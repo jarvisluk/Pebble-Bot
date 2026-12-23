@@ -36,8 +36,15 @@ internal fun combineDeltaMessages(existing: List<ChatMessage>, delta: List<ChatM
 }
 internal object MessageLoadRetryPolicy {
     const val MAX_RETRIES = 3
-    val DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L)
+    val DELAYS_MS = longArrayOf(250L, 750L, 2_000L)
     fun delayMs(attempt: Int): Long? = if (attempt in 0 until MAX_RETRIES && attempt < DELAYS_MS.size) DELAYS_MS[attempt] else null
+}
+internal object EventStreamReconnectPolicy {
+    const val INITIAL_DELAY_MS = 250L
+    const val BACKOFF_MULTIPLIER = 1.8
+    const val MAX_DELAY_MS = 12_000L
+    fun nextDelayMs(currentMs: Long): Long =
+        kotlin.math.min((currentMs.coerceAtLeast(INITIAL_DELAY_MS) * BACKOFF_MULTIPLIER).toLong(), MAX_DELAY_MS)
 }
 internal fun PebbleStore.cancelMessageRetry(botId: String) {
     messageRetryJobs.remove(botId)?.cancel()
