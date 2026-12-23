@@ -1732,9 +1732,11 @@ public struct PebbleDesktopHealthDock: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(surfaceColor)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(minHeight: interactiveTargetMinSize)
                 .background(tierColor, in: Capsule())
+                .contentShape(Capsule())
                 .buttonStyle(PebbleInstantButtonStyle())
             } else {
                 Button("Inspect") {
@@ -1745,7 +1747,9 @@ public struct PebbleDesktopHealthDock: View {
                 .foregroundStyle(inkColor)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
+                .frame(minHeight: interactiveTargetMinSize)
                 .background(inkColor.opacity(0.14), in: Capsule())
+                .contentShape(Capsule())
                 .buttonStyle(PebbleInstantButtonStyle())
             }
             Button {
@@ -1755,7 +1759,7 @@ public struct PebbleDesktopHealthDock: View {
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(inkColor.opacity(0.66))
-                    .frame(minWidth: 28, minHeight: 28)
+                    .frame(minWidth: interactiveTargetMinSize, minHeight: interactiveTargetMinSize)
                     .contentShape(Circle())
             }
             .buttonStyle(PebbleInstantButtonStyle())
@@ -1767,6 +1771,14 @@ public struct PebbleDesktopHealthDock: View {
         .padding(.vertical, 7)
         .background(surfaceColor.opacity(0.95), in: Capsule())
         .shadow(color: .black.opacity(0.38), radius: 14, y: 4)
+    }
+
+    private var interactiveTargetMinSize: CGFloat {
+        #if os(macOS)
+        return 28
+        #else
+        return 44
+        #endif
     }
 
     private var diagnosticsPopover: some View {
@@ -1805,7 +1817,7 @@ public struct PebbleDesktopHealthDock: View {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(inkColor.opacity(0.68))
-                        .frame(width: 28, height: 28)
+                        .frame(minWidth: interactiveTargetMinSize, minHeight: interactiveTargetMinSize)
                         .contentShape(Circle())
                 }
                 .buttonStyle(PebbleInstantButtonStyle())
@@ -1865,7 +1877,7 @@ public struct PebbleDesktopHealthDock: View {
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(inkColor)
-                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .frame(maxWidth: .infinity, minHeight: max(30, interactiveTargetMinSize))
                         .background(inkColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .buttonStyle(PebbleInstantButtonStyle())
                     }
@@ -1876,7 +1888,7 @@ public struct PebbleDesktopHealthDock: View {
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(surfaceColor)
-                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .frame(maxWidth: .infinity, minHeight: max(30, interactiveTargetMinSize))
                         .background(tierColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .buttonStyle(PebbleInstantButtonStyle())
                     }

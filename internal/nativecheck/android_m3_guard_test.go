@@ -15,6 +15,7 @@ var (
 	reAndroidLocalMinSize    = regexp.MustCompile(`\bLocalMinimumInteractiveComponentSize\b`)
 	reAndroidClickChain      = regexp.MustCompile(`\.(?:clickable|combinedClickable|selectable)\b`)
 	reAndroidDPDim           = regexp.MustCompile(`\.(?:size|width|height)\s*\(\s*([0-9]+(?:\.[0-9]+)?)\.dp`)
+	reAndroidHeightInMin     = regexp.MustCompile(`\.heightIn\s*\(\s*min\s*=\s*([0-9]+(?:\.[0-9]+)?)\.dp`)
 	reAndroidHexColor        = regexp.MustCompile(`\bColor\s*\(\s*0x[0-9a-fA-F]{6,8}\s*\)`)
 	reAndroidAccentWhite     = regexp.MustCompile(`if\s*\([^)]*accent[^)]*\)\s*Color\.White\b`)
 	reAndroidFABOrIconBtn    = regexp.MustCompile(`\b(?:FilledIconButton|OutlinedIconButton|FilledTonalIconButton|IconButton|SmallFloatingActionButton|FloatingActionButton)\s*\(`)
@@ -77,6 +78,12 @@ func checkAndroidNoTinyClickableBox(rel, src string) []string {
 		for _, m := range reAndroidDPDim.FindAllStringSubmatch(chain, -1) {
 			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v < 48 {
 				violations = append(violations, fmt.Sprintf("%s:%d: clickable/selectable modifier constrained below 48.dp (%.0f.dp); wrap inner visual in 48.dp hit target", rel, i+1, v))
+				break
+			}
+		}
+		for _, m := range reAndroidHeightInMin.FindAllStringSubmatch(chain, -1) {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v < 48 {
+				violations = append(violations, fmt.Sprintf("%s:%d: clickable/selectable modifier heightIn(min = %.0f.dp) below 48.dp; raise minimum touch target to >= 48.dp", rel, i+1, v))
 				break
 			}
 		}

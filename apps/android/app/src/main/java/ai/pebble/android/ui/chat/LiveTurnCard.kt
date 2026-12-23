@@ -618,7 +618,7 @@ internal fun LiveTurnCard(
         ) {
             val headerModifier = if (canToggle) {
                 Modifier
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = 48.dp)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.expandedReplyKeys[resolvedExpandKey] = !expanded

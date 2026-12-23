@@ -205,7 +205,7 @@ struct SettingsConfigSnapshotsSection: View {
     }
 
     private func snapshotActions(_ item: ConfigSnapshotEntry, isRolling: Bool) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 10) {
             Button(hub.t("cfgSnapDiffBtn")) {
                 openDiff(item)
             }
