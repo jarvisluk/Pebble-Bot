@@ -24,18 +24,84 @@ type ProjectDivergedEvent struct {
 	DetectedAt    string   `json:"detectedAt"`
 }
 
+// isIgnoredDivergenceBranch reports automated bot branches that should not
+// trigger user-facing divergence push notifications.
+func isIgnoredDivergenceBranch(branch string) bool {
+	b := strings.TrimSpace(branch)
+	return b == "update-manifest" || strings.HasPrefix(b, "release-pr/")
+}
+
+func isBranchOnUpstream(upstream *project.UpstreamMirrorState, branch string) bool {
+	if upstream == nil {
+		return false
+	}
+	for _, ref := range upstream.Branches {
+		if strings.TrimSpace(ref.Name) == branch {
+			return true
+		}
+	}
+	return false
+}
+
+func isBranchMergedIntoBaseline(comp project.BranchComparison, hasComp bool) bool {
+	if !hasComp || len(comp.Nodes) == 0 {
+		return false
+	}
+	sawBehind := false
+	for _, n := range comp.Nodes {
+		if n.Ahead > 0 {
+			return false
+		}
+		if n.Behind > 0 {
+			sawBehind = true
+		}
+	}
+	return sawBehind
+}
+
 // buildProjectDivergenceSnapshot computes a deterministic state fingerprint for
-// all currently diverged branches of a project mirror. When no branches are
-// diverged, it returns an empty fingerprint.
+// all alertable diverged branches of a project mirror. Automated bot branches
+// (update-manifest, release-pr/*), branches already merged into baseline
+// (ahead == 0 with behind > 0), and non-default branches absent from a
+// populated upstream mirror are excluded. The fingerprint hashes only projectID
+// and sorted branch names so volatile BaselineSHA and per-node tip SHAs do not
+// defeat the 24h push deduplication window.
 func buildProjectDivergenceSnapshot(st *project.MirrorStatus) (branches []string, divergedPeers []string, fingerprint string) {
 	if st == nil || !st.Exists || len(st.DivergedBranches) == 0 {
 		return nil, nil, ""
 	}
+	defaultBranch := strings.TrimSpace(st.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	hasUpstream := st.Upstream != nil && len(st.Upstream.Branches) > 0
+
+	compByBranch := make(map[string]project.BranchComparison, len(st.Comparisons))
+	for _, c := range st.Comparisons {
+		if b := strings.TrimSpace(c.Branch); b != "" {
+			compByBranch[b] = c
+		}
+	}
+
 	branchSet := make(map[string]struct{}, len(st.DivergedBranches))
 	for _, raw := range st.DivergedBranches {
-		if b := strings.TrimSpace(raw); b != "" {
-			branchSet[b] = struct{}{}
+		b := strings.TrimSpace(raw)
+		if b == "" {
+			continue
 		}
+		if isIgnoredDivergenceBranch(b) {
+			continue
+		}
+		comp, hasComp := compByBranch[b]
+		if b != defaultBranch {
+			if hasUpstream && !isBranchOnUpstream(st.Upstream, b) {
+				continue
+			}
+			if isBranchMergedIntoBaseline(comp, hasComp) {
+				continue
+			}
+		}
+		branchSet[b] = struct{}{}
 	}
 	if len(branchSet) == 0 {
 		return nil, nil, ""
@@ -45,13 +111,6 @@ func buildProjectDivergenceSnapshot(st *project.MirrorStatus) (branches []string
 		branches = append(branches, b)
 	}
 	slices.Sort(branches)
-
-	compByBranch := make(map[string]project.BranchComparison, len(st.Comparisons))
-	for _, c := range st.Comparisons {
-		if b := strings.TrimSpace(c.Branch); b != "" {
-			compByBranch[b] = c
-		}
-	}
 
 	peerSet := make(map[string]struct{})
 	hasher := sha256.New()
@@ -65,30 +124,10 @@ func buildProjectDivergenceSnapshot(st *project.MirrorStatus) (branches []string
 		if !ok {
 			continue
 		}
-		_, _ = hasher.Write([]byte(strings.TrimSpace(comp.BaselineName)))
-		_, _ = hasher.Write([]byte{':'})
-		_, _ = hasher.Write([]byte(strings.TrimSpace(comp.BaselineSHA)))
-		_, _ = hasher.Write([]byte{0})
-
 		for _, p := range comp.DivergedPeers {
 			if clean := strings.TrimSpace(p); clean != "" {
 				peerSet[clean] = struct{}{}
 			}
-		}
-
-		nodeTips := make([]string, 0, len(comp.Nodes))
-		for _, n := range comp.Nodes {
-			nid := strings.TrimSpace(n.NodeID)
-			sha := strings.TrimSpace(n.SHA)
-			if nid == "" && sha == "" {
-				continue
-			}
-			nodeTips = append(nodeTips, nid+"="+sha)
-		}
-		slices.Sort(nodeTips)
-		for _, tip := range nodeTips {
-			_, _ = hasher.Write([]byte(tip))
-			_, _ = hasher.Write([]byte{0})
 		}
 	}
 

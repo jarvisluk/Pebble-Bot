@@ -86,11 +86,74 @@ func TestBuildProjectDivergenceSnapshotDeterministic(t *testing.T) {
 		t.Fatalf("unexpected sorted peers: pA=%v pB=%v", pA, pB)
 	}
 
-	// Mutating one node tip SHA must produce a different fingerprint.
+	// Mutating BaselineSHA or node tip SHAs must NOT change the fingerprint,
+	// so the 24h push deduplication window suppresses repeated alerts.
+	stB.Comparisons[0].BaselineSHA = "9999xxxx"
 	stB.Comparisons[0].Nodes[0].SHA = "6666ffff"
 	_, _, fpC := buildProjectDivergenceSnapshot(stB)
-	if fpC == "" || fpC == fpA {
-		t.Fatalf("expected changed SHA to produce a new fingerprint, got fpA=%q fpC=%q", fpA, fpC)
+	if fpC == "" || fpC != fpA {
+		t.Fatalf("expected volatile SHA change to keep fingerprint stable, got fpA=%q fpC=%q", fpA, fpC)
+	}
+}
+
+func TestBuildProjectDivergenceSnapshotFiltersNoiseBranches(t *testing.T) {
+	t.Parallel()
+
+	st := &project.MirrorStatus{
+		ProjectID:     "proj-1",
+		Exists:        true,
+		DefaultBranch: "main",
+		Upstream: &project.UpstreamMirrorState{
+			Branches: []project.RefInfo{
+				{Name: "main", SHA: "up-main"},
+				{Name: "feat/active-upstream", SHA: "up-active"},
+				{Name: "feat/merged-ancestor", SHA: "up-merged"},
+			},
+		},
+		DivergedBranches: []string{
+			"update-manifest",
+			"release-pr/main",
+			"feat/deleted-on-origin",
+			"feat/merged-ancestor",
+		},
+		Comparisons: []project.BranchComparison{
+			{Branch: "update-manifest", Diverged: true, Nodes: []project.BranchNodeComparison{{NodeID: "mac", SHA: "aaa", Ahead: 1, Behind: 2}}},
+			{Branch: "release-pr/main", Diverged: true, Nodes: []project.BranchNodeComparison{{NodeID: "mac", SHA: "bbb", Ahead: 1, Behind: 2}}},
+			{Branch: "feat/deleted-on-origin", Diverged: true, Nodes: []project.BranchNodeComparison{{NodeID: "mac", SHA: "ccc", Ahead: 1, Behind: 2}}},
+			{Branch: "feat/merged-ancestor", Diverged: true, Nodes: []project.BranchNodeComparison{{NodeID: "mac", SHA: "ddd", Ahead: 0, Behind: 64}}},
+		},
+	}
+
+	branches, _, fp := buildProjectDivergenceSnapshot(st)
+	if len(branches) != 0 || fp != "" {
+		t.Fatalf("expected all noisy branches to be filtered out, got branches=%v fp=%q", branches, fp)
+	}
+
+	// Real main divergence and active unmerged upstream branch must still alert.
+	st.DivergedBranches = append(st.DivergedBranches, "main", "feat/active-upstream")
+	st.Comparisons = append(st.Comparisons,
+		project.BranchComparison{
+			Branch:        "main",
+			Diverged:      true,
+			DivergedPeers: []string{"predator"},
+			Nodes:         []project.BranchNodeComparison{{NodeID: "predator", SHA: "eee", Ahead: 1, Behind: 2}},
+		},
+		project.BranchComparison{
+			Branch:        "feat/active-upstream",
+			Diverged:      true,
+			DivergedPeers: []string{"macbook"},
+			Nodes:         []project.BranchNodeComparison{{NodeID: "macbook", SHA: "fff", Ahead: 1, Behind: 3}},
+		},
+	)
+	branches, peers, fp := buildProjectDivergenceSnapshot(st)
+	if !slices.Equal(branches, []string{"feat/active-upstream", "main"}) {
+		t.Fatalf("expected [feat/active-upstream main], got %v", branches)
+	}
+	if !slices.Equal(peers, []string{"macbook", "predator"}) {
+		t.Fatalf("expected [macbook predator], got %v", peers)
+	}
+	if fp == "" {
+		t.Fatal("expected non-empty fingerprint for real divergence")
 	}
 }
 
@@ -152,7 +215,8 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 	default:
 	}
 
-	// 3. New commit on diverged branch updates fingerprint and emits again.
+	// 3. Volatile BaselineSHA / node tip SHA change on the same diverged branch
+	// keeps the same fingerprint and is suppressed.
 	divergedV2 := &project.MirrorStatus{
 		ProjectID:        "proj-1",
 		Exists:           true,
@@ -161,7 +225,7 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 			{
 				Branch:        "main",
 				BaselineName:  "upstream",
-				BaselineSHA:   "aaa111",
+				BaselineSHA:   "aaa999",
 				Diverged:      true,
 				DivergedPeers: []string{"predator"},
 				Nodes: []project.BranchNodeComparison{
@@ -170,8 +234,41 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 			},
 		},
 	}
-	if !h.evaluateProjectDivergence(proj, divergedV2) {
-		t.Fatal("expected updated divergence SHA to emit new event")
+	if h.evaluateProjectDivergence(proj, divergedV2) {
+		t.Fatal("expected volatile SHA change on same diverged branch to be suppressed")
+	}
+	select {
+	case evt := <-ch:
+		t.Fatalf("unexpected event for volatile SHA change: %+v", evt)
+	default:
+	}
+
+	// 4. Newly diverged branch changes the set of diverged branches and emits.
+	divergedV3 := &project.MirrorStatus{
+		ProjectID:        "proj-1",
+		Exists:           true,
+		DivergedBranches: []string{"main", "dev"},
+		Comparisons: []project.BranchComparison{
+			{
+				Branch:        "main",
+				BaselineName:  "upstream",
+				BaselineSHA:   "aaa999",
+				Diverged:      true,
+				DivergedPeers: []string{"predator"},
+				Nodes:         []project.BranchNodeComparison{{NodeID: "predator", SHA: "ccc333"}},
+			},
+			{
+				Branch:        "dev",
+				BaselineName:  "upstream",
+				BaselineSHA:   "ddd111",
+				Diverged:      true,
+				DivergedPeers: []string{"macbook"},
+				Nodes:         []project.BranchNodeComparison{{NodeID: "macbook", SHA: "eee222"}},
+			},
+		},
+	}
+	if !h.evaluateProjectDivergence(proj, divergedV3) {
+		t.Fatal("expected new diverged branch to emit new event")
 	}
 	select {
 	case evt := <-ch:
@@ -179,7 +276,7 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 			t.Fatalf("expected project_diverged, got %q", evt.Type)
 		}
 	default:
-		t.Fatal("expected event for updated divergence")
+		t.Fatal("expected event for new diverged branch")
 	}
 
 	// 4. Resolved divergence clears cached state without emitting.
