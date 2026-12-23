@@ -75,10 +75,11 @@ func (c HostMCPServerConfig) isHTTP() bool {
 
 // AggregatorPolicy enforces allow/deny filtering for aggregated external MCP
 // servers and tools. Deny rules always win over Allow rules.
-// When DefaultAllow is false (NewAggregatorPolicy), an empty Allow list denies
-// all external tools (strict least-privilege mode). When DefaultAllow is true
-// (NewDefaultAllowAggregatorPolicy), an empty Allow list allows discovered
-// non-self external MCP servers unless blocked by Deny.
+// The canonical default is NewDefaultAllowAggregatorPolicy (DefaultAllow: true
+// when allow is empty, allowing discovered non-self external MCP servers unless
+// blocked by Deny). Note that passing any non-empty allow list flips
+// DefaultAllow to false (allowlist mode). For strict least-privilege mode where
+// an empty Allow list denies all external tools, use NewStrictDenyAggregatorPolicy.
 type AggregatorPolicy struct {
 	Allow        []string
 	Deny         []string
@@ -228,7 +229,11 @@ func normalizePolicyPatterns(in []string) []string {
 	return out
 }
 
-func NewAggregatorPolicy(allow, deny []string) AggregatorPolicy {
+// NewStrictDenyAggregatorPolicy creates a strict least-privilege policy where
+// an empty allow list denies all external MCP servers and tools.
+// Prefer NewDefaultAllowAggregatorPolicy as the canonical default unless
+// explicit strict allow-only mode (e.g., PEBBLE_MCP_EXTERNAL_STRICT=1) is required.
+func NewStrictDenyAggregatorPolicy(allow, deny []string) AggregatorPolicy {
 	normAllow := normalizePolicyPatterns(allow)
 	normDeny := normalizePolicyPatterns(deny)
 	return AggregatorPolicy{
@@ -239,8 +244,11 @@ func NewAggregatorPolicy(allow, deny []string) AggregatorPolicy {
 	}
 }
 
-// NewDefaultAllowAggregatorPolicy creates a policy where discovered external MCP
-// servers are allowed by default when allow is empty, while deny rules always win.
+// NewDefaultAllowAggregatorPolicy is the canonical default policy constructor:
+// discovered non-self external MCP servers are allowed by default when allow is
+// empty, while deny rules always win.
+// Warning: passing any non-empty allow list flips DefaultAllow to false
+// (strict allowlist mode).
 func NewDefaultAllowAggregatorPolicy(allow, deny []string) AggregatorPolicy {
 	normAllow := normalizePolicyPatterns(allow)
 	normDeny := normalizePolicyPatterns(deny)

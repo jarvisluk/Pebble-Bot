@@ -28,7 +28,10 @@ type ServerOptions struct {
 	HostMCPConfigPath                                  string
 	ExternalMCPAllow, ExternalMCPDeny                  []string
 	ExternalMCPEager                                   bool
-	StrictExternalAllowOnly                            bool
+	// StrictExternalAllowOnly switches external MCP aggregation to strict
+	// allow-only mode (NewStrictDenyAggregatorPolicy). Defaults to false
+	// (default-allow via NewDefaultAllowAggregatorPolicy).
+	StrictExternalAllowOnly bool
 	DisableRemoteMCP                                   bool
 	TextOnly                                           bool
 	LocalNodeID                                        string
@@ -114,7 +117,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		strictOnly := opts.StrictExternalAllowOnly || config.LookupEnv(pebbleMCPExternalStrictEnv, "") == "1"
 		var policy AggregatorPolicy
 		if strictOnly {
-			policy = NewAggregatorPolicy(allow, deny)
+			policy = NewStrictDenyAggregatorPolicy(allow, deny)
 		} else {
 			policy = NewDefaultAllowAggregatorPolicy(allow, deny)
 		}

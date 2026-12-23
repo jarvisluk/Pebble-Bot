@@ -69,7 +69,7 @@ func TestAggregatorParallelEnsureListedAndSingleflight(t *testing.T) {
 		allow = append(allow, name+":*")
 	}
 
-	agg := NewAggregator(servers, NewAggregatorPolicy(allow, nil))
+	agg := NewAggregator(servers, NewStrictDenyAggregatorPolicy(allow, nil))
 	defer agg.Close()
 
 	// Concurrent cold-start callers should coalesce into a single parallel fan-out.

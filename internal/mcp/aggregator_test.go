@@ -14,12 +14,12 @@ import (
 )
 
 func TestAggregatorPolicyLeastPrivilegeAndDenyWins(t *testing.T) {
-	empty := NewAggregatorPolicy(nil, nil)
+	empty := NewStrictDenyAggregatorPolicy(nil, nil)
 	if empty.HasRules() || empty.AllowsServer("github") || empty.AllowsTool("github", "list_issues") {
 		t.Fatalf("empty allowlist must deny all external servers and tools by default")
 	}
 
-	p := NewAggregatorPolicy([]string{"github:*", "linear__get_issue", "pebble:*", "bot-hub:*"}, []string{"github__delete_repo"})
+	p := NewStrictDenyAggregatorPolicy([]string{"github:*", "linear__get_issue", "pebble:*", "bot-hub:*"}, []string{"github__delete_repo"})
 	if !p.AllowsServer("github") {
 		t.Fatalf("expected github server allowed")
 	}
@@ -272,7 +272,7 @@ func TestAggregatorHTTPUpstreamJSONAndSSE(t *testing.T) {
 
 	agg := NewAggregator(map[string]HostMCPServerConfig{
 		"http-demo": {URL: ts.URL, Headers: map[string]string{"X-Demo": "1"}},
-	}, NewAggregatorPolicy([]string{"http-demo:*"}, nil))
+	}, NewStrictDenyAggregatorPolicy([]string{"http-demo:*"}, nil))
 	if agg == nil {
 		t.Fatalf("expected non-nil aggregator")
 	}

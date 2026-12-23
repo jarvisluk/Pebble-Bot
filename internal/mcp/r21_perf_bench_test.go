@@ -40,7 +40,7 @@ func BenchmarkR21AggregatorPolicyAllowsTool(b *testing.B) {
 		allow = append(allow, fmt.Sprintf("server-%02d:tool_%02d", i, i))
 	}
 	allow = append(allow, "github-prod:create_issue")
-	policy := NewAggregatorPolicy(allow, deny)
+	policy := NewStrictDenyAggregatorPolicy(allow, deny)
 	if !policy.AllowsTool("github-prod", "create_issue") {
 		b.Fatal("expected github-prod:create_issue to be allowed")
 	}
@@ -112,7 +112,7 @@ func TestR21_SearchRuleDocs_InvalidationAndRace(t *testing.T) {
 func TestR21_AggregatorPolicyAllowsTool_Parity(t *testing.T) {
 	allow := []string{"*", "github-prod:create_issue", "slack__post_message", "ext__jira__search"}
 	deny := []string{"restricted:*", "github-prod:delete_repo", "slack__delete_message", "ext__jira__delete"}
-	compiled := NewAggregatorPolicy(allow, deny)
+	compiled := NewStrictDenyAggregatorPolicy(allow, deny)
 	uncompiled := AggregatorPolicy{Allow: compiled.Allow, Deny: compiled.Deny}
 
 	cases := [][2]string{

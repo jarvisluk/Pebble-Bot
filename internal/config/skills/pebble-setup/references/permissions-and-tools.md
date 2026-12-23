@@ -20,6 +20,7 @@ Schemas are served via `tools/list`:
 - Secrets & Vault: `request_secret`, `list_vault_items`
 - Scheduling & Discovery: `wakeup_schedule`, `wakeup_list`, `wakeup_cancel`, `doc_search`, `discover_tools`, `call_tool`
 - Federated Host MCP: `discover_tools` and `call_tool` aggregate local and online cross-node host MCP servers (default-allow with provenance and approval unpacking) alongside deferred Pebble tools.
+  - **Policy semantics**: Default-allow applies only when the normalized allow list is empty (`len(normAllow) == 0`); passing any non-empty allow rule flips `DefaultAllow` to `false` (allowlist mode). Set `PEBBLE_MCP_EXTERNAL_STRICT=1` to force strict deny-by-default mode (`NewStrictDenyAggregatorPolicy`) even when allow is empty. Deny rules always win. Policy patterns support exact server/tool names, `server:*` / `server__*`, and `*` — arbitrary sub-prefix globs (e.g., `foo*`) are not supported.
 
 Full toolset is available via `PEBBLE_MCP_TOOLSET=full`.
 
