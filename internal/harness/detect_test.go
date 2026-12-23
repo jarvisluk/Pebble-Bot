@@ -340,6 +340,69 @@ func TestDetectHarnessAuthCachedColdBootNonBlockingAndFreshSync(t *testing.T) {
 	tbGotEq(t, calls.Load(), 2, "expected 2 probes total after fresh refresh, got %d")
 }
 
+func TestDetectHarnessAuthCached_InvalidateDropsStaleInflight(t *testing.T) {
+	origLookPath, origAuthCheck, origColdWait := lookPathFunc, runAuthCheckFunc, authColdWaitTimeout
+	t.Cleanup(func() {
+		lookPathFunc, runAuthCheckFunc, authColdWaitTimeout = origLookPath, origAuthCheck, origColdWait
+		InvalidateAuthCache()
+	})
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_BIN", "")
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "claude" {
+			return "/usr/local/bin/claude", nil
+		}
+		return "", errors.New("not found")
+	}
+	authColdWaitTimeout = 20 * time.Millisecond
+
+	var calls atomic.Int32
+	staleEntered := make(chan struct{})
+	releaseStale := make(chan struct{})
+	runAuthCheckFunc = func(ctx context.Context, bin string, args ...string) (int, string, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(staleEntered)
+			<-releaseStale
+			return 1, `{"loggedIn":false}`, errors.New("exit 1")
+		}
+		return 0, `{"loggedIn":true}`, nil
+	}
+
+	InvalidateAuthCache()
+	// Start probe #1 (will block on releaseStale).
+	st, _ := DetectHarnessAuthCached(context.Background(), "claude")
+	tbFailIf(t, st != "unknown", "expected unknown while probe #1 blocked, got %q", st)
+	<-staleEntered
+
+	authCacheMu.Lock()
+	staleCall := authInflight["claude"]
+	authCacheMu.Unlock()
+	tbFailIf(t, staleCall == nil, "expected inflight probe #1")
+
+	// Invalidate while probe #1 is still in flight.
+	InvalidateAuthCache()
+
+	// Next call must start probe #2 and return "ready", not wait on/reuse stale probe #1.
+	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
+	tbFailIf(t, st != "ready", "expected ready from fresh probe #2, got %q", st)
+	tbGotEq(t, calls.Load(), 2, "expected 2 probes after invalidation during inflight, got %d")
+
+	// Release stale probe #1, wait for its goroutine to finish, and verify it does NOT poison "ready".
+	close(releaseStale)
+	select {
+	case <-staleCall.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stale probe #1 to finish")
+	}
+	authCacheMu.Lock()
+	ent := authCache["claude"]
+	authCacheMu.Unlock()
+	tbFailIf(t, ent.status != "ready", "stale inflight probe poisoned authCache: got %q, want ready", ent.status)
+}
+
 func TestDetectCacheStatsHitsMissesInvalidationsAndConcurrency(t *testing.T) {
 	origLookPath, origExtraDirs := lookPathFunc, extraBinDirsFunc
 	t.Cleanup(func() {

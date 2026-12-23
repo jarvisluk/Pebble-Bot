@@ -371,10 +371,12 @@ type authInflightCall struct {
 	done           chan struct{}
 	status, detail string
 	sync           bool
+	gen            uint64
 }
 
 var authCacheMu sync.Mutex
 var authCache, authInflight = make(map[string]authCacheEntry), make(map[string]*authInflightCall)
+var authCacheGen uint64
 var authSyncAll bool
 var authSyncDone = make(map[string]bool)
 var authColdWaitTimeout = 50 * time.Millisecond
@@ -383,7 +385,9 @@ const authCacheTTL, authUnknownCacheTTL = 5 * time.Minute, 15 * time.Second
 
 func InvalidateAuthCache() {
 	authCacheMu.Lock()
+	authCacheGen++
 	clear(authCache)
+	clear(authInflight)
 	authSyncAll = true
 	clear(authSyncDone)
 	authCacheMu.Unlock()
@@ -396,7 +400,7 @@ func isTransientAuthCheckErr(ctx context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 func startAuthProbeLocked(kind string, syncProbe bool, timeout time.Duration) *authInflightCall {
-	call := &authInflightCall{done: make(chan struct{}), sync: syncProbe}
+	call := &authInflightCall{done: make(chan struct{}), sync: syncProbe, gen: authCacheGen}
 	authInflight[kind] = call
 	go func() {
 		bgCtx, bgCancel := context.WithTimeout(context.Background(), timeout)
@@ -407,8 +411,10 @@ func startAuthProbeLocked(kind string, syncProbe bool, timeout time.Duration) *a
 		if authInflight[kind] == call {
 			delete(authInflight, kind)
 		}
-		ttl := zzPick(st == "unknown", authUnknownCacheTTL, authCacheTTL)
-		authCache[kind] = authCacheEntry{status: st, detail: det, fetched: time.Now(), ttl: ttl}
+		if call.gen == authCacheGen {
+			ttl := zzPick(st == "unknown", authUnknownCacheTTL, authCacheTTL)
+			authCache[kind] = authCacheEntry{status: st, detail: det, fetched: time.Now(), ttl: ttl}
+		}
 		close(call.done)
 		authCacheMu.Unlock()
 	}()
