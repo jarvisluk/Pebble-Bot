@@ -100,6 +100,7 @@ func (s *Store) ListCacheWindowProfiles() ([]CacheWindowProfile, error) {
 	copy(out, snap.list)
 	return out, nil
 }
+
 const cacheWindowProfileUpsertSQL = `
 	INSERT INTO cache_window_profiles(
 		profile_key, harness, provider, model, status,
@@ -205,8 +206,8 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 			res sql.Result
 			err error
 		)
-		if s.stmtInsertCacheWindowObs != nil {
-			res, err = s.stmtInsertCacheWindowObs.Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
+		if s.getLazyStmt(lazyStmtInsertCacheWindowObs) != nil {
+			res, err = s.getLazyStmt(lazyStmtInsertCacheWindowObs).Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
 		} else {
 			res, err = s.db.Exec(
 				`
@@ -227,14 +228,15 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 		return obs, nil
 	}
 
+	_ = s.getLazyStmt(lazyStmtInsertCacheWindowObs)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return obs, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var res sql.Result
-	if s.stmtInsertCacheWindowObs != nil {
-		res, err = tx.Stmt(s.stmtInsertCacheWindowObs).Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
+	if st := s.getCachedLazyStmt(lazyStmtInsertCacheWindowObs); st != nil {
+		res, err = tx.Stmt(st).Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
 	} else {
 		res, err = tx.Exec(
 			`

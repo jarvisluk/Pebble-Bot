@@ -34,8 +34,8 @@ func (s *Store) GetBotHostAffinity(botID string) (BotHostAffinity, bool, error) 
 	}
 	var rec BotHostAffinity
 	var row *sql.Row
-	if s.stmtGetBotHostAffinity != nil {
-		row = s.stmtGetBotHostAffinity.QueryRow(botID)
+	if s.getLazyStmt(lazyStmtGetBotHostAffinity) != nil {
+		row = s.getLazyStmt(lazyStmtGetBotHostAffinity).QueryRow(botID)
 	} else {
 		row = s.reader().QueryRow(`
 			SELECT bot_id, host_id, last_run_at, source, updated_at

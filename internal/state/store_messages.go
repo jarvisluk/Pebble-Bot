@@ -225,8 +225,8 @@ func (s *Store) appendPreparedMessageTx(tx *sql.Tx, p preparedMessageInsert) (Ch
 	msg := p.msg
 	var res sql.Result
 	var err error
-	if s.stmtInsertMessage != nil {
-		ins := tx.Stmt(s.stmtInsertMessage)
+	if st := s.getCachedLazyStmt(lazyStmtInsertMessage); st != nil {
+		ins := tx.Stmt(st)
 		res, err = ins.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
 		_ = ins.Close()
 	} else {
@@ -240,8 +240,8 @@ func (s *Store) appendPreparedMessageTx(tx *sql.Tx, p preparedMessageInsert) (Ch
 	}
 	rowID, _ := res.LastInsertId()
 	if p.summary != "" {
-		if s.stmtTouchSession != nil {
-			touch := tx.Stmt(s.stmtTouchSession)
+		if st := s.getCachedLazyStmt(lazyStmtTouchSession); st != nil {
+			touch := tx.Stmt(st)
 			_, _ = touch.Exec(p.summary, msg.CreatedAt, msg.CreatedAt, msg.SessionID)
 			_ = touch.Close()
 		} else {
@@ -265,8 +265,8 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	p := s.prepareMessageInsert(msg)
 	msg = p.msg
 	var rowID int64
-	if p.summary == "" && s.stmtInsertMessage != nil {
-		res, err := s.stmtInsertMessage.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
+	if p.summary == "" && s.getLazyStmt(lazyStmtInsertMessage) != nil {
+		res, err := s.getLazyStmt(lazyStmtInsertMessage).Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
 		if err != nil {
 			return msg, err
 		}
@@ -471,8 +471,8 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 		return ChatMessage{}, false, err
 	}
 	var res sql.Result
-	if s.stmtUpdateMessageRotation != nil {
-		res, err = s.stmtUpdateMessageRotation.Exec(string(b), msgUID)
+	if s.getLazyStmt(lazyStmtUpdateMessageRotation) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateMessageRotation).Exec(string(b), msgUID)
 	} else {
 		res, err = s.db.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), msgUID)
 	}
@@ -493,6 +493,7 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+
 const maxInteractiveMsgCacheEntries = 2048
 
 func cloneInteractiveChatMessage(msg ChatMessage) ChatMessage {
@@ -560,8 +561,8 @@ func (s *Store) clearInteractiveMsgCache(botID string) {
 
 func (s *Store) queryMessageByUID(msgUID string) (ChatMessage, bool, error) {
 	var row *sql.Row
-	if s.stmtGetMessageByUID != nil {
-		row = s.stmtGetMessageByUID.QueryRow(msgUID)
+	if s.getLazyStmt(lazyStmtGetMessageByUID) != nil {
+		row = s.getLazyStmt(lazyStmtGetMessageByUID).QueryRow(msgUID)
 	} else {
 		row = s.reader().QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
 	}
@@ -604,8 +605,8 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 		return ChatMessage{}, false, err
 	}
 	var res sql.Result
-	if s.stmtUpdateMessageCard != nil {
-		res, err = s.stmtUpdateMessageCard.Exec(string(b), msgUID)
+	if s.getLazyStmt(lazyStmtUpdateMessageCard) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateMessageCard).Exec(string(b), msgUID)
 	} else {
 		res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
 	}
@@ -651,8 +652,8 @@ func (s *Store) UpdateMessageCardWithBase(base ChatMessage, card ChatCard) (Chat
 		return ChatMessage{}, false, err
 	}
 	var res sql.Result
-	if s.stmtUpdateMessageCard != nil {
-		res, err = s.stmtUpdateMessageCard.Exec(string(b), msgUID)
+	if s.getLazyStmt(lazyStmtUpdateMessageCard) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateMessageCard).Exec(string(b), msgUID)
 	} else {
 		res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
 	}
@@ -689,8 +690,8 @@ func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatM
 		res sql.Result
 		err error
 	)
-	if s.stmtUpdateMessageNextSteps != nil {
-		res, err = s.stmtUpdateMessageNextSteps.Exec(nextStepsJSON, msgUID)
+	if s.getLazyStmt(lazyStmtUpdateMessageNextSteps) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateMessageNextSteps).Exec(nextStepsJSON, msgUID)
 	} else {
 		res, err = s.db.Exec(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`, nextStepsJSON, msgUID)
 	}
@@ -750,8 +751,8 @@ func (s *Store) UpdateMessageNextStepsWithBase(base ChatMessage, card *NextStepC
 		res sql.Result
 		err error
 	)
-	if s.stmtUpdateMessageNextSteps != nil {
-		res, err = s.stmtUpdateMessageNextSteps.Exec(nextStepsJSON, msgUID)
+	if s.getLazyStmt(lazyStmtUpdateMessageNextSteps) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateMessageNextSteps).Exec(nextStepsJSON, msgUID)
 	} else {
 		res, err = s.db.Exec(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`, nextStepsJSON, msgUID)
 	}
@@ -852,8 +853,8 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 				return ChatMessage{}, false, err
 			}
 			var res sql.Result
-			if s.stmtUpdateMessageStage != nil {
-				res, err = s.stmtUpdateMessageStage.Exec(string(b), entry.msg.ID)
+			if s.getLazyStmt(lazyStmtUpdateMessageStage) != nil {
+				res, err = s.getLazyStmt(lazyStmtUpdateMessageStage).Exec(string(b), entry.msg.ID)
 			} else {
 				res, err = s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, string(b), entry.msg.ID)
 			}
@@ -881,8 +882,8 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 	likePattern := `%"taskId":"` + taskID + `"%`
 	var msgUID, stageJSON string
 	var row *sql.Row
-	if s.stmtFindTaskStageCard != nil {
-		row = s.stmtFindTaskStageCard.QueryRow(botID, likePattern)
+	if s.getLazyStmt(lazyStmtFindTaskStageCard) != nil {
+		row = s.getLazyStmt(lazyStmtFindTaskStageCard).QueryRow(botID, likePattern)
 	} else {
 		row = s.reader().QueryRow(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`, botID, likePattern)
 	}
@@ -920,8 +921,8 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 		return ChatMessage{}, false, err
 	}
 	var res sql.Result
-	if s.stmtUpdateMessageStage != nil {
-		res, err = s.stmtUpdateMessageStage.Exec(string(b), msgUID)
+	if s.getLazyStmt(lazyStmtUpdateMessageStage) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateMessageStage).Exec(string(b), msgUID)
 	} else {
 		res, err = s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, string(b), msgUID)
 	}
@@ -968,8 +969,8 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 			res sql.Result
 			err error
 		)
-		if s.stmtMarkMessageBotRead != nil {
-			res, err = s.stmtMarkMessageBotRead.Exec(readAt, id)
+		if s.getLazyStmt(lazyStmtMarkMessageBotRead) != nil {
+			res, err = s.getLazyStmt(lazyStmtMarkMessageBotRead).Exec(readAt, id)
 		} else {
 			res, err = s.db.Exec(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, readAt, id)
 		}
@@ -1068,8 +1069,8 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 	var beforeRowID int64
 	var beforeCreatedAt string
 	if beforeMsgUID != "" {
-		if s.stmtGetMsgRowIDAndCreatedAt != nil {
-			_ = s.stmtGetMsgRowIDAndCreatedAt.QueryRow(beforeMsgUID).Scan(&beforeRowID, &beforeCreatedAt)
+		if s.getLazyStmt(lazyStmtGetMsgRowIDAndCreatedAt) != nil {
+			_ = s.getLazyStmt(lazyStmtGetMsgRowIDAndCreatedAt).QueryRow(beforeMsgUID).Scan(&beforeRowID, &beforeCreatedAt)
 		} else {
 			_ = s.reader().QueryRow(`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, beforeMsgUID).Scan(&beforeRowID, &beforeCreatedAt)
 		}
@@ -1077,8 +1078,8 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 	var rows *sql.Rows
 	var err error
 	if beforeRowID > 0 {
-		if s.stmtRecentContextMessagesBefore != nil {
-			rows, err = s.stmtRecentContextMessagesBefore.Query(botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit)
+		if s.getLazyStmt(lazyStmtRecentContextMessagesBefore) != nil {
+			rows, err = s.getLazyStmt(lazyStmtRecentContextMessagesBefore).Query(botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit)
 		} else {
 			rows, err = s.reader().Query(
 				`
@@ -1186,6 +1187,7 @@ func cloneChatMessages(in []ChatMessage) []ChatMessage {
 	}
 	return out
 }
+
 type lastPreviewCacheEntry struct {
 	ver uint64
 	msg ChatMessage

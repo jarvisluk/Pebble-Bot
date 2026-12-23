@@ -197,8 +197,8 @@ func (s *Store) EnqueueAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 		return AgentDelivery{}, err
 	}
 	var res sql.Result
-	if s.stmtEnqueueDelivery != nil {
-		res, err = s.stmtEnqueueDelivery.Exec(
+	if s.getLazyStmt(lazyStmtEnqueueDelivery) != nil {
+		res, err = s.getLazyStmt(lazyStmtEnqueueDelivery).Exec(
 			d.TargetKind, d.TargetID, d.Source, d.BoardSeq, d.PayloadJSON, d.Status, d.DispatchSeq, d.Priority, d.Mode, d.CreatedAt, d.UpdatedAt,
 		)
 	} else {
@@ -233,8 +233,8 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 	}
 	limit = min(limit, 1000)
 	now := formatFixedUTC(time.Now())
-	if s.stmtClaimPendingDeliveries != nil {
-		rows, err := s.stmtClaimPendingDeliveries.Query(dispatchSeq, now, targetKind, targetID, limit)
+	if s.getLazyStmt(lazyStmtClaimPendingDeliveries) != nil {
+		rows, err := s.getLazyStmt(lazyStmtClaimPendingDeliveries).Query(dispatchSeq, now, targetKind, targetID, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -341,8 +341,8 @@ func (s *Store) AckDeliveriesByDispatch(targetKind, targetID string, dispatchSeq
 	now := formatFixedUTC(time.Now())
 	var res sql.Result
 	var err error
-	if s.stmtAckDeliveries != nil {
-		res, err = s.stmtAckDeliveries.Exec(now, targetKind, targetID, dispatchSeq)
+	if s.getLazyStmt(lazyStmtAckDeliveries) != nil {
+		res, err = s.getLazyStmt(lazyStmtAckDeliveries).Exec(now, targetKind, targetID, dispatchSeq)
 	} else {
 		res, err = s.db.Exec(
 			`
@@ -373,8 +373,8 @@ func (s *Store) ReleaseInFlightDeliveries(targetKind, targetID string, dispatchS
 	now := formatFixedUTC(time.Now())
 	var res sql.Result
 	var err error
-	if s.stmtReleaseDeliveries != nil {
-		res, err = s.stmtReleaseDeliveries.Exec(now, targetKind, targetID, dispatchSeq)
+	if s.getLazyStmt(lazyStmtReleaseDeliveries) != nil {
+		res, err = s.getLazyStmt(lazyStmtReleaseDeliveries).Exec(now, targetKind, targetID, dispatchSeq)
 	} else {
 		res, err = s.db.Exec(
 			`
@@ -407,8 +407,8 @@ func (s *Store) MarkDeliveriesDead(targetKind, targetID string) (int64, error) {
 		res sql.Result
 		err error
 	)
-	if s.stmtMarkDeliveriesDead != nil {
-		res, err = s.stmtMarkDeliveriesDead.Exec(now, targetKind, targetID)
+	if s.getLazyStmt(lazyStmtMarkDeliveriesDead) != nil {
+		res, err = s.getLazyStmt(lazyStmtMarkDeliveriesDead).Exec(now, targetKind, targetID)
 	} else {
 		res, err = s.db.Exec(
 			`
@@ -456,8 +456,8 @@ func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([
 	limit = min(limit, 1000)
 	var rows *sql.Rows
 	var err error
-	if s.stmtListPendingDeliveries != nil {
-		rows, err = s.stmtListPendingDeliveries.Query(targetKind, targetID, limit)
+	if s.getLazyStmt(lazyStmtListPendingDeliveries) != nil {
+		rows, err = s.getLazyStmt(lazyStmtListPendingDeliveries).Query(targetKind, targetID, limit)
 	} else {
 		rows, err = s.reader().Query(
 			`

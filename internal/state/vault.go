@@ -355,8 +355,8 @@ func (s *Store) UpsertVaultRecord(r vault.StoredRecord) error {
 	}
 	args := vaultRecordExecArgs(r)
 	var err error
-	if s.stmtUpsertVaultRecord != nil {
-		_, err = s.stmtUpsertVaultRecord.Exec(args...)
+	if s.getLazyStmt(lazyStmtUpsertVaultRecord) != nil {
+		_, err = s.getLazyStmt(lazyStmtUpsertVaultRecord).Exec(args...)
 	} else {
 		_, err = s.db.Exec(vaultUpsertSQL, args...)
 	}

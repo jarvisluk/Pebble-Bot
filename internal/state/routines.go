@@ -40,8 +40,8 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	run.Delivery = cmp.Or(run.Delivery, "receipt")
 	run.CostUSD = roundCost(run.CostUSD)
 	var err error
-	if s.stmtRecordRoutineRun != nil {
-		_, err = s.stmtRecordRoutineRun.Exec(
+	if s.getLazyStmt(lazyStmtRecordRoutineRun) != nil {
+		_, err = s.getLazyStmt(lazyStmtRecordRoutineRun).Exec(
 			run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
 		)
 	} else {
@@ -89,8 +89,8 @@ func (s *Store) GetRoutineRun(id string) (RoutineRun, bool, error) {
 		return RoutineRun{}, false, nil
 	}
 	var row *sql.Row
-	if s.stmtGetRoutineRun != nil {
-		row = s.stmtGetRoutineRun.QueryRow(id)
+	if s.getLazyStmt(lazyStmtGetRoutineRun) != nil {
+		row = s.getLazyStmt(lazyStmtGetRoutineRun).QueryRow(id)
 	} else {
 		row = s.reader().QueryRow(
 			`
@@ -119,8 +119,8 @@ func (s *Store) LatestRoutineRun(botID, routineID string) (RoutineRun, bool) {
 		return cached.val, cached.ok
 	} else {
 		var row *sql.Row
-		if s.stmtLatestRoutineRun != nil {
-			row = s.stmtLatestRoutineRun.QueryRow(botID, routineID)
+		if s.getLazyStmt(lazyStmtLatestRoutineRun) != nil {
+			row = s.getLazyStmt(lazyStmtLatestRoutineRun).QueryRow(botID, routineID)
 		} else {
 			row = s.reader().QueryRow(
 				`

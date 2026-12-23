@@ -471,8 +471,8 @@ func (s *Store) CreateDeferredWakeup(w DeferredWakeup) (DeferredWakeup, error) {
 	}
 	waitJSON := encodeWakeupWaitTargetsJSON(w.WaitTargets)
 	var err error
-	if s.stmtCreateWakeup != nil {
-		_, err = s.stmtCreateWakeup.Exec(
+	if s.getLazyStmt(lazyStmtCreateWakeup) != nil {
+		_, err = s.getLazyStmt(lazyStmtCreateWakeup).Exec(
 			w.ID, w.TargetKind, w.TargetID, waitJSON, w.WaitMode,
 			w.FireAt, w.TimeoutAt, w.Prompt, passInt, w.Status, w.TriggerReason,
 			w.Hop, w.CreatedByBotID, w.CreatedByTaskID, w.CreatedAt, w.UpdatedAt,
@@ -520,8 +520,8 @@ func (s *Store) GetDeferredWakeup(id string) (DeferredWakeup, bool, error) {
 		s.wakeupIdx.mu.RUnlock()
 	}
 	var row *sql.Row
-	if s.stmtGetWakeup != nil {
-		row = s.stmtGetWakeup.QueryRow(id)
+	if s.getLazyStmt(lazyStmtGetWakeup) != nil {
+		row = s.getLazyStmt(lazyStmtGetWakeup).QueryRow(id)
 	} else {
 		row = s.reader().QueryRow(`SELECT `+deferredWakeupSelectCols+` FROM deferred_wakeups WHERE id = ?`, id)
 	}
@@ -901,8 +901,8 @@ func (s *Store) UpdateDeferredWakeup(w DeferredWakeup) error {
 		res sql.Result
 		err error
 	)
-	if s.stmtUpdateWakeup != nil {
-		res, err = s.stmtUpdateWakeup.Exec(
+	if s.getLazyStmt(lazyStmtUpdateWakeup) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateWakeup).Exec(
 			waitJSON, w.WaitMode, w.FireAt, w.TimeoutAt,
 			w.Prompt, passInt, w.Status, w.TriggerReason, w.UpdatedAt, id,
 		)
@@ -950,8 +950,8 @@ func (s *Store) transitionPendingWakeup(id, status, triggerReason string) (Defer
 		res sql.Result
 		err error
 	)
-	if s.stmtTransitionWakeup != nil {
-		res, err = s.stmtTransitionWakeup.Exec(status, triggerReason, now, id, WakeupStatusPending)
+	if s.getLazyStmt(lazyStmtTransitionWakeup) != nil {
+		res, err = s.getLazyStmt(lazyStmtTransitionWakeup).Exec(status, triggerReason, now, id, WakeupStatusPending)
 	} else {
 		res, err = s.db.Exec(`
 			UPDATE deferred_wakeups

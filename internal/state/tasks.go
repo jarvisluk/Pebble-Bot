@@ -128,6 +128,7 @@ func normalizeFilterStatuses(single string, many []string) ([]string, string) {
 	slices.Sort(out)
 	return out, strings.Join(out, "\x00")
 }
+
 type taskListCacheEntry struct {
 	ver   uint64
 	tasks []BotTask
@@ -238,8 +239,8 @@ func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 	}
 	t.CostUSD = roundCost(t.CostUSD)
 	var err error
-	if s.stmtCreateBotTask != nil {
-		_, err = s.stmtCreateBotTask.Exec(
+	if s.getLazyStmt(lazyStmtCreateBotTask) != nil {
+		_, err = s.getLazyStmt(lazyStmtCreateBotTask).Exec(
 			t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger, t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.CreatedAt,
 			t.StartedAt, t.FinishedAt, t.InjectedAt,
 		)
@@ -269,8 +270,8 @@ func (s *Store) GetBotTask(taskID string) (BotTask, bool, error) {
 		return cloneBotTask(cached.val), true, nil
 	}
 	var row *sql.Row
-	if s.stmtGetBotTask != nil {
-		row = s.stmtGetBotTask.QueryRow(id)
+	if s.getLazyStmt(lazyStmtGetBotTask) != nil {
+		row = s.getLazyStmt(lazyStmtGetBotTask).QueryRow(id)
 	} else {
 		row = s.reader().QueryRow(`SELECT `+botTaskSelectCols+` FROM bot_tasks WHERE id = ?`, id)
 	}
@@ -295,8 +296,8 @@ func (s *Store) UpdateBotTask(t BotTask) error {
 		res sql.Result
 		err error
 	)
-	if s.stmtUpdateBotTask != nil {
-		res, err = s.stmtUpdateBotTask.Exec(
+	if s.getLazyStmt(lazyStmtUpdateBotTask) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateBotTask).Exec(
 			t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, toolsJSON, t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.ID,
 		)
 	} else {
@@ -327,8 +328,8 @@ func (s *Store) UpdateBotTaskWorktree(taskID, worktreePath, worktreeBranch, base
 		res sql.Result
 		err error
 	)
-	if s.stmtUpdateBotTaskWorktree != nil {
-		res, err = s.stmtUpdateBotTaskWorktree.Exec(worktreePath, worktreeBranch, baseRef, checkpointRef, strings.TrimSpace(taskID))
+	if s.getLazyStmt(lazyStmtUpdateBotTaskWorktree) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateBotTaskWorktree).Exec(worktreePath, worktreeBranch, baseRef, checkpointRef, strings.TrimSpace(taskID))
 	} else {
 		res, err = s.db.Exec(
 			`
@@ -356,8 +357,8 @@ func (s *Store) UpdateBotTaskCheckpoint(taskID, checkpointRef string) error {
 		res sql.Result
 		err error
 	)
-	if s.stmtUpdateBotTaskCheckpoint != nil {
-		res, err = s.stmtUpdateBotTaskCheckpoint.Exec(checkpointRef, strings.TrimSpace(taskID))
+	if s.getLazyStmt(lazyStmtUpdateBotTaskCheckpoint) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateBotTaskCheckpoint).Exec(checkpointRef, strings.TrimSpace(taskID))
 	} else {
 		res, err = s.db.Exec(
 			`
@@ -383,8 +384,8 @@ func (s *Store) UpdateBotTaskLastReadSeq(taskID string, seq int64) error {
 	}
 	var res sql.Result
 	var err error
-	if s.stmtUpdateBotTaskLastReadSeq != nil {
-		res, err = s.stmtUpdateBotTaskLastReadSeq.Exec(seq, strings.TrimSpace(taskID))
+	if s.getLazyStmt(lazyStmtUpdateBotTaskLastReadSeq) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateBotTaskLastReadSeq).Exec(seq, strings.TrimSpace(taskID))
 	} else {
 		res, err = s.db.Exec(
 			`
@@ -476,9 +477,9 @@ func (s *Store) BumpBotTaskDispatchSeq(taskID string) (int64, error) {
 	if id == "" {
 		return 0, ErrTaskNotFound
 	}
-	if s.stmtBumpBotTaskDispatchSeq != nil {
+	if s.getLazyStmt(lazyStmtBumpBotTaskDispatchSeq) != nil {
 		var next int64
-		if err := s.stmtBumpBotTaskDispatchSeq.QueryRow(id).Scan(&next); err != nil {
+		if err := s.getLazyStmt(lazyStmtBumpBotTaskDispatchSeq).QueryRow(id).Scan(&next); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return 0, ErrTaskNotFound
 			}
@@ -522,8 +523,8 @@ func (s *Store) UpdateBotTaskFenced(t BotTask, expectedDispatchSeq int64) (bool,
 		res sql.Result
 		err error
 	)
-	if s.stmtUpdateBotTaskFenced != nil {
-		res, err = s.stmtUpdateBotTaskFenced.Exec(
+	if s.getLazyStmt(lazyStmtUpdateBotTaskFenced) != nil {
+		res, err = s.getLazyStmt(lazyStmtUpdateBotTaskFenced).Exec(
 			t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, toolsJSON, t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.ID, expectedDispatchSeq,
 		)
 	} else {
@@ -634,14 +635,15 @@ func (s *Store) AppendBotTaskEventsBatch(items []BotTaskEventInput) ([]BotTaskEv
 		}
 		return []BotTaskEvent{ev}, nil
 	}
+	_ = s.getLazyStmt(lazyStmtAppendBotTaskEvent)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { zzIf(tx != nil, func() { _ = tx.Rollback() }) }()
 	var stmt *sql.Stmt
-	if s.stmtAppendBotTaskEvent != nil {
-		stmt = tx.Stmt(s.stmtAppendBotTaskEvent)
+	if st := s.getCachedLazyStmt(lazyStmtAppendBotTaskEvent); st != nil {
+		stmt = tx.Stmt(st)
 	} else {
 		var pErr error
 		stmt, pErr = tx.Prepare(`
@@ -687,8 +689,8 @@ func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any)
 	now := formatFixedUTC(time.Now())
 	var res sql.Result
 	var err error
-	if s.stmtAppendBotTaskEvent != nil {
-		res, err = s.stmtAppendBotTaskEvent.Exec(taskID, botID, eventType, payloadJSON, now)
+	if s.getLazyStmt(lazyStmtAppendBotTaskEvent) != nil {
+		res, err = s.getLazyStmt(lazyStmtAppendBotTaskEvent).Exec(taskID, botID, eventType, payloadJSON, now)
 	} else {
 		res, err = s.db.Exec(`
 		INSERT INTO bot_task_events(task_id, bot_id, event_type, payload_json, created_at)
@@ -820,10 +822,10 @@ func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit i
 	tid := strings.TrimSpace(taskID)
 	var rows *sql.Rows
 	var err error
-	if excludeChunks && s.stmtListBotTaskEventsNonChunk != nil {
-		rows, err = s.stmtListBotTaskEventsNonChunk.Query(tid, afterSeq, limit)
-	} else if !excludeChunks && s.stmtListBotTaskEvents != nil {
-		rows, err = s.stmtListBotTaskEvents.Query(tid, afterSeq, limit)
+	if excludeChunks && s.getLazyStmt(lazyStmtListBotTaskEventsNonChunk) != nil {
+		rows, err = s.getLazyStmt(lazyStmtListBotTaskEventsNonChunk).Query(tid, afterSeq, limit)
+	} else if !excludeChunks && s.getLazyStmt(lazyStmtListBotTaskEvents) != nil {
+		rows, err = s.getLazyStmt(lazyStmtListBotTaskEvents).Query(tid, afterSeq, limit)
 	} else {
 		query := `
 		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
@@ -876,8 +878,8 @@ func (s *Store) GetLatestBotTaskEventByType(taskID, eventType string) (BotTaskEv
 	var ev BotTaskEvent
 	var payloadJSON string
 	var row *sql.Row
-	if s.stmtGetLatestBotTaskEventByType != nil {
-		row = s.stmtGetLatestBotTaskEventByType.QueryRow(id, et)
+	if s.getLazyStmt(lazyStmtGetLatestBotTaskEventByType) != nil {
+		row = s.getLazyStmt(lazyStmtGetLatestBotTaskEventByType).QueryRow(id, et)
 	} else {
 		row = s.reader().QueryRow(
 			`

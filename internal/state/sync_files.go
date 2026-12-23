@@ -136,8 +136,8 @@ func (s *Store) GetSyncFile(relPath string) (SyncFileRecord, bool, error) {
 	var r SyncFileRecord
 	var del int
 	var row *sql.Row
-	if s.stmtGetSyncFile != nil {
-		row = s.stmtGetSyncFile.QueryRow(relPath)
+	if s.getLazyStmt(lazyStmtGetSyncFile) != nil {
+		row = s.getLazyStmt(lazyStmtGetSyncFile).QueryRow(relPath)
 	} else {
 		row = s.reader().QueryRow(`
 			SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
@@ -199,8 +199,8 @@ func patchSyncFilesSnapshot(snap syncFilesSnapshot, changed []SyncFileRecord) sy
 
 func (s *Store) execUpsertSyncFile(r SyncFileRecord) error {
 	del := zzPick(r.Deleted, 1, 0)
-	if s.stmtUpsertSyncFile != nil {
-		_, err := s.stmtUpsertSyncFile.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, r.VCJSON, r.UpdatedBy, r.UpdatedAt)
+	if s.getLazyStmt(lazyStmtUpsertSyncFile) != nil {
+		_, err := s.getLazyStmt(lazyStmtUpsertSyncFile).Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, r.VCJSON, r.UpdatedBy, r.UpdatedAt)
 		return err
 	}
 	_, err := s.db.Exec(
@@ -305,14 +305,15 @@ func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 		}
 		return nil
 	}
+	_ = s.getLazyStmt(lazyStmtUpsertSyncFile)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var stmt *sql.Stmt
-	if s.stmtUpsertSyncFile != nil {
-		stmt = tx.Stmt(s.stmtUpsertSyncFile)
+	if st := s.getCachedLazyStmt(lazyStmtUpsertSyncFile); st != nil {
+		stmt = tx.Stmt(st)
 	} else {
 		stmt, err = tx.Prepare(`
 			INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)

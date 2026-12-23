@@ -1867,8 +1867,8 @@ func (s *Store) GetBotLatestStage(botID string) (*StageRef, bool) {
 	} else {
 		var raw string
 		var row *sql.Row
-		if s.stmtGetBotLatestStage != nil {
-			row = s.stmtGetBotLatestStage.QueryRow(botID)
+		if s.getLazyStmt(lazyStmtGetBotLatestStage) != nil {
+			row = s.getLazyStmt(lazyStmtGetBotLatestStage).QueryRow(botID)
 		} else {
 			row = s.reader().QueryRow(`SELECT stage_json FROM bot_stage_latest WHERE bot_id = ? LIMIT 1`, botID)
 		}
@@ -1892,8 +1892,8 @@ func (s *Store) DeleteBotLatestStage(botID string) error {
 		return nil
 	}
 	var err error
-	if s.stmtDeleteBotLatestStage != nil {
-		_, err = s.stmtDeleteBotLatestStage.Exec(botID)
+	if s.getLazyStmt(lazyStmtDeleteBotLatestStage) != nil {
+		_, err = s.getLazyStmt(lazyStmtDeleteBotLatestStage).Exec(botID)
 	} else {
 		_, err = s.db.Exec(`DELETE FROM bot_stage_latest WHERE bot_id = ?`, botID)
 	}

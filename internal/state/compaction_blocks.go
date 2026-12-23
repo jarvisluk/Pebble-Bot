@@ -661,8 +661,8 @@ func (s *Store) CreateCompactionBlock(b CompactionBlock) (CompactionBlock, error
 
 	var res sql.Result
 	var err error
-	if s.stmtInsertCompactionBlock != nil {
-		res, err = s.stmtInsertCompactionBlock.Exec(
+	if s.getLazyStmt(lazyStmtInsertCompactionBlock) != nil {
+		res, err = s.getLazyStmt(lazyStmtInsertCompactionBlock).Exec(
 			b.ID, b.BotID, b.SessionID, b.Tier, b.Topic, b.Summary,
 			keyFilesJSON, openTasksJSON, b.FromMsgID, b.ToMsgID,
 			b.MsgCount, b.TokenBefore, b.TokenAfter, childIDsJSON,

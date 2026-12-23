@@ -377,8 +377,8 @@ func (s *Store) MarkRecentRotationRecalled(botID, sessionID string) error {
 	if botID == "" || sessionID == "" {
 		return nil
 	}
-	if s.stmtMarkRecentRotationRecalled != nil {
-		_, err := s.stmtMarkRecentRotationRecalled.Exec(botID, sessionID)
+	if s.getLazyStmt(lazyStmtMarkRecentRotationRecalled) != nil {
+		_, err := s.getLazyStmt(lazyStmtMarkRecentRotationRecalled).Exec(botID, sessionID)
 		return err
 	}
 	_, err := s.db.Exec(

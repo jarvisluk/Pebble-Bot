@@ -20,8 +20,8 @@ func (s *Store) Get(botID string) (SessionRecord, bool) {
 		return cached.val, cached.ok
 	} else {
 		var row *sql.Row
-		if s.stmtGetActiveSession != nil {
-			row = s.stmtGetActiveSession.QueryRow(botID)
+		if s.getLazyStmt(lazyStmtGetActiveSession) != nil {
+			row = s.getLazyStmt(lazyStmtGetActiveSession).QueryRow(botID)
 		} else {
 			row = s.reader().QueryRow(`
 				SELECT `+sessionSelectCols+`
@@ -60,8 +60,8 @@ func (s *Store) GetSessionByID(sessionID string) (SessionRecord, bool) {
 	if rec, err := scanSessionRow(row); err == nil {
 		return rec, true
 	}
-	if s.stmtGetSessionByRuntimeID != nil {
-		row = s.stmtGetSessionByRuntimeID.QueryRow(sessionID)
+	if s.getLazyStmt(lazyStmtGetSessionByRuntimeID) != nil {
+		row = s.getLazyStmt(lazyStmtGetSessionByRuntimeID).QueryRow(sessionID)
 	} else {
 		row = s.reader().QueryRow(`
 			SELECT `+sessionSelectCols+`
@@ -74,8 +74,8 @@ func (s *Store) GetSessionByID(sessionID string) (SessionRecord, bool) {
 	if rec, err := scanSessionRow(row); err == nil {
 		return rec, true
 	}
-	if s.stmtGetSessionByBindingRuntimeID != nil {
-		row = s.stmtGetSessionByBindingRuntimeID.QueryRow(HarnessBindingOwnerSession, sessionID)
+	if s.getLazyStmt(lazyStmtGetSessionByBindingRuntimeID) != nil {
+		row = s.getLazyStmt(lazyStmtGetSessionByBindingRuntimeID).QueryRow(HarnessBindingOwnerSession, sessionID)
 	} else {
 		row = s.reader().QueryRow(`
 			SELECT `+sessionSelectCols+`
@@ -347,8 +347,8 @@ func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
 		res sql.Result
 		err error
 	)
-	if s.stmtInvalidateActiveSessionModelCtx != nil {
-		res, err = s.stmtInvalidateActiveSessionModelCtx.Exec(botID)
+	if s.getLazyStmt(lazyStmtInvalidateActiveSessionModelCtx) != nil {
+		res, err = s.getLazyStmt(lazyStmtInvalidateActiveSessionModelCtx).Exec(botID)
 	} else {
 		res, err = s.db.Exec(`
 		UPDATE sessions
@@ -491,8 +491,8 @@ func (s *Store) ArchivedCount(botID string) int {
 	}
 	var n int
 	var row *sql.Row
-	if s.stmtCountArchivedSessions != nil {
-		row = s.stmtCountArchivedSessions.QueryRow(botID)
+	if s.getLazyStmt(lazyStmtCountArchivedSessions) != nil {
+		row = s.getLazyStmt(lazyStmtCountArchivedSessions).QueryRow(botID)
 	} else {
 		row = s.reader().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id = ? AND status != 'active'`, botID)
 	}
@@ -894,8 +894,8 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 		const cols = `id, bot_id, title, status, handoff_note, last_error, created_at, last_active_at, ended_at, turn_count, total_cost_usd, harness, model, owner_host, provider, last_input_tokens, last_cache_read_tokens, last_cache_write_tokens, last_context_tokens, last_context_window_tokens, last_cache_touch_at, last_cache_ttl_sec, MAX(created_at, last_active_at, ended_at)`
 		switch {
 		case afterTS == "":
-			if s.stmtExportSessionsSinceAll != nil {
-				rows, err = s.stmtExportSessionsSinceAll.Query(limit)
+			if s.getLazyStmt(lazyStmtExportSessionsSinceAll) != nil {
+				rows, err = s.getLazyStmt(lazyStmtExportSessionsSinceAll).Query(limit)
 			} else {
 				rows, err = s.reader().Query(`
 					SELECT `+cols+`
@@ -905,8 +905,8 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 				`, limit)
 			}
 		case hasID:
-			if s.stmtExportSessionsSinceTSID != nil {
-				rows, err = s.stmtExportSessionsSinceTSID.Query(afterTS, afterTS, afterID, limit)
+			if s.getLazyStmt(lazyStmtExportSessionsSinceTSID) != nil {
+				rows, err = s.getLazyStmt(lazyStmtExportSessionsSinceTSID).Query(afterTS, afterTS, afterID, limit)
 			} else {
 				rows, err = s.reader().Query(`
 					SELECT `+cols+`
@@ -918,8 +918,8 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 				`, afterTS, afterTS, afterID, limit)
 			}
 		default:
-			if s.stmtExportSessionsSinceTS != nil {
-				rows, err = s.stmtExportSessionsSinceTS.Query(afterTS, limit)
+			if s.getLazyStmt(lazyStmtExportSessionsSinceTS) != nil {
+				rows, err = s.getLazyStmt(lazyStmtExportSessionsSinceTS).Query(afterTS, limit)
 			} else {
 				rows, err = s.reader().Query(`
 					SELECT `+cols+`
