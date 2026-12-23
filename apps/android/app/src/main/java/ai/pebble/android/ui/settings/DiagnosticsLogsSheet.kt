@@ -103,7 +103,7 @@ fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
                     },
                     enabled = entries.isNotEmpty(),
                 ) { Text(store.t("debugLogsCopy"), fontSize = PebbleFont.secondary) }
-                TextButton(onClick = { scope.launch { loading = true; notice = ""; runCatching { store.clearDebugLogs() }; entries = emptyList(); loading = false } }, enabled = canSyncDebugLogs && !loading) { Text(store.t("debugLogsClear"), color = if (canSyncDebugLogs && !loading) p.danger else p.danger.copy(alpha = 0.38f), fontSize = PebbleFont.secondary) }
+                TextButton(onClick = { scope.launch { loading = true; notice = ""; if (canSyncDebugLogs) { runCatching { store.clearDebugLogs() } } else { ClientDiagnosticsLogger.clearLocal() }; entries = emptyList(); loading = false } }, enabled = !loading && (canSyncDebugLogs || entries.isNotEmpty())) { Text(store.t("debugLogsClear"), color = if (!loading && (canSyncDebugLogs || entries.isNotEmpty())) p.danger else p.danger.copy(alpha = 0.38f), fontSize = PebbleFont.secondary) }
             }
             if (notice.isNotEmpty()) { Text(notice, color = p.text2, fontSize = PebbleFont.caption) }; if (errorMsg.isNotEmpty()) { Text(errorMsg, color = p.danger, fontSize = PebbleFont.caption) }; CardDivider()
             if (loading && entries.isEmpty()) { Row(modifier = Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { CircularProgressIndicator(strokeWidth = 2.dp); Text(store.t("loading"), color = p.mute, fontSize = PebbleFont.secondary) } } else if (entries.isEmpty()) { Text(store.t("debugLogsEmpty"), color = p.mute, fontSize = PebbleFont.secondary) } else { Unit;

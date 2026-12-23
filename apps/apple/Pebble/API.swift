@@ -465,7 +465,16 @@ enum Tunnel {
             _ = try? await URLSession.shared.data(for: probe)
         }
     }
-    static func start(link: String, token: String) async throws -> (url: String, token: String) { triggerCellularProbeOnce(); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw HubError(message: err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
+    private static func tunnelError(_ message: String) -> HubError {
+        let lower = message.lowercased()
+        let is401 = lower.contains("race health probe unauthorized status 401")
+        let is403 = lower.contains("race health probe unauthorized status 403")
+        if is401 || is403 {
+            return HubError(message: message, unauthorized: true, status: is401 ? 401 : 403)
+        }
+        return HubError(message: message)
+    }
+    static func start(link: String, token: String) async throws -> (url: String, token: String) { triggerCellularProbeOnce(); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw tunnelError(err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
     static func startRace(candidates: [(link: String, token: String)], defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Bool = false, probePath: String? = nil) async throws -> (url: String, token: String, matchedLink: String) {
         triggerCellularProbeOnce()
         var payload: [String: Any] = [
@@ -489,7 +498,7 @@ enum Tunnel {
             return String(cString: r)
         }.value
         let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]
-        if let err = obj["error"] as? String, !err.isEmpty { throw HubError(message: err) }
+        if let err = obj["error"] as? String, !err.isEmpty { throw tunnelError(err) }
         guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }
         return (url, (obj["token"] as? String) ?? "", (obj["matchedLink"] as? String) ?? "")
     }

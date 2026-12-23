@@ -22,7 +22,7 @@ struct SettingsDiagnosticsSheet: View {
                         Button(hub.t("debugLogsClear"), role: .destructive) {
                             Task { await clearAll() }
                         }
-                        .buttonStyle(.bordered).controlSize(platformControlSize).disabled(loading || !canSyncLogs)
+                        .buttonStyle(.bordered).controlSize(platformControlSize).disabled(loading || (entries.isEmpty && !canSyncLogs))
                     }
                     if !notice.isEmpty { Text(notice).font(AppFont.font(.caption)).foregroundStyle(p.text2) }
                     if !errorMsg.isEmpty { Text(errorMsg).font(AppFont.font(.caption)).foregroundStyle(p.danger) }
@@ -77,7 +77,13 @@ struct SettingsDiagnosticsSheet: View {
     }
     private func uploadAndRefresh() async { uploading = true; notice = ""; errorMsg = ""; defer { uploading = false }; let n = await ClientDiagnosticsLogger.shared.flushNow(includeRecentIfEmpty: true); notice = hub.t("debugLogsUploaded", ["n": n]); await loadLogs() }
     private func clearAll() async {
-        loading = true; notice = ""; errorMsg = ""; defer { loading = false }; do { try await hub.clearDebugLogs(); entries = [] } catch { errorMsg = errText(error, hub.t("connFailed")) }
+        loading = true; notice = ""; errorMsg = ""; defer { loading = false }
+        if !hub.isConnected || !hub.supports("debug.logs") {
+            ClientDiagnosticsLogger.shared.clearLocal()
+            entries = []
+            return
+        }
+        do { try await hub.clearDebugLogs(); entries = [] } catch { errorMsg = errText(error, hub.t("connFailed")) }
     }
     private func copyLogs() {
         let lines = entries.map { e -> String in

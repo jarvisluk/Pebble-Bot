@@ -122,28 +122,37 @@ extension HubStore {
     }
     private func buildRaceCandidates(profile: ServerProfile, fallbackCandidates: [(String, String)], includeDirectHint: Bool = true) -> [(link: String, token: String)] {
         var out: [(link: String, token: String)] = []
-        var seen = Set<String>()
-        func addCandidate(_ rawAddr: String, token: String) {
+        var seen: [String: Int] = [:]
+        func addCandidate(_ rawAddr: String, token: String, isExplicitToken: Bool) {
             let norm = normalizeAddress(rawAddr)
             guard !norm.cleanAddress.isEmpty, (norm.isMesh || norm.isTailcat || norm.isTailscale) else { return }
-            if seen.insert(norm.cleanAddress).inserted {
-                let effectiveTok = token.isEmpty ? (norm.token.isEmpty ? profile.token : norm.token) : token
-                out.append((norm.cleanAddress, effectiveTok))
+            let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normToken = norm.token.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveTok = trimmedToken.isEmpty ? (normToken.isEmpty ? profile.token : normToken) : trimmedToken
+            let hasExplicit = isExplicitToken && (!trimmedToken.isEmpty || !normToken.isEmpty)
+            if let idx = seen[norm.cleanAddress] {
+                if hasExplicit && out[idx].token != effectiveTok {
+                    out[idx].token = effectiveTok
+                }
+                return
             }
+            seen[norm.cleanAddress] = out.count
+            out.append((norm.cleanAddress, effectiveTok))
         }
         let hintKey = profileDirectHintKey(profile)
         for link in meshEntryHints(for: hintKey) {
-            addCandidate(link, token: profile.token)
+            addCandidate(link, token: profile.token, isExplicitToken: false)
         }
         if includeDirectHint {
             let primaryClean = normalizeAddress(profile.address).cleanAddress
             if let d = directMeshHint(for: primaryClean) ?? directMeshHint(for: hintKey) {
-                addCandidate(d, token: profile.token)
+                addCandidate(d, token: profile.token, isExplicitToken: false)
             }
         }
-        addCandidate(profile.address, token: profile.token)
+        addCandidate(profile.address, token: profile.token, isExplicitToken: !profile.token.isEmpty)
         for item in fallbackCandidates {
-            addCandidate(item.0, token: item.1.isEmpty ? profile.token : item.1)
+            let tok = item.1.trimmingCharacters(in: .whitespacesAndNewlines)
+            addCandidate(item.0, token: tok.isEmpty ? profile.token : tok, isExplicitToken: !tok.isEmpty)
         }
         return out
     }
@@ -242,6 +251,16 @@ extension HubStore {
     func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil, silent: Bool = false) async {
         let connectStartedAt = CFAbsoluteTimeGetCurrent()
         let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
+        ClientDiagnosticsLogger.shared.log(
+            "info",
+            category: "conn",
+            "connect start: \(profile.label)",
+            fields: [
+                "silent": silent ? "true" : "false",
+                "reusedTunnel": reusedTunnel != nil ? "true" : "false",
+                "hasToken": profile.token.isEmpty ? "false" : "true",
+            ]
+        )
         let keepConnectedDuringRace = silent && connState == .connected && !bots.isEmpty && targetScope == activeCacheScope
         connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false
         if targetScope != activeCacheScope { cancelAllPersistTasks(); derivedCache.resetAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
@@ -400,8 +419,18 @@ extension HubStore {
                     } catch {
                         let legacyCandidates = Self.legacyMeshFallbackCandidates(from: raceCandidates)
                         guard Self.isNoValidTunnelCandidatesError(error), !legacyCandidates.isEmpty else {
+                            ClientDiagnosticsLogger.shared.log(
+                                (error as? HubError)?.unauthorized == true ? "error" : "warn",
+                                category: "conn",
+                                "tunnel race failed: \(errText(error, L.t("connFailed")))",
+                                fields: [
+                                    "candidates": "\(raceCandidates.count)",
+                                    "unauthorized": (error as? HubError)?.unauthorized == true ? "true" : "false",
+                                ]
+                            )
                             throw error
                         }
+                        ClientDiagnosticsLogger.shared.log("warn", category: "conn", "tunnel race retrying legacy mesh candidates", fields: ["count": "\(legacyCandidates.count)"])
                         r = try await Tunnel.startRace(
                             candidates: legacyCandidates,
                             defaultToken: profile.token,
@@ -526,11 +555,33 @@ extension HubStore {
             await finishConnectedProfile(profile: profile, norm: matchedNorm, url: r.url, tok: tok, isStandby: false, data: data, boot: boot, nextScope: nextScope, seq: seq, connectStartedAt: connectStartedAt)
             return true
         } catch {
+            ClientDiagnosticsLogger.shared.log("warn", category: "conn", "tryConnectRace failed: \(errText(error, L.t("connFailed")))", fields: ["directOnly": directOnly ? "true" : "false", "candidates": "\(candidates.count)"])
             return false
         }
     }
     #endif
-    private func handleConnectError(_ error: Error) { usingStandby = false; if let e = error as? HubError, e.unauthorized { LiveActivityManager.shared.endAll(); connState = .unauthorized; connError = e.message } else { connState = .error; connError = errText(error, L.t("connFailed")) } }
+    private func handleConnectError(_ error: Error) {
+        usingStandby = false
+        let msg = (error as? HubError)?.message ?? errText(error, L.t("connFailed"))
+        let isUnauth = (error as? HubError)?.unauthorized == true
+        ClientDiagnosticsLogger.shared.log(
+            isUnauth ? "error" : "warn",
+            category: "conn",
+            "connect failed: \(msg)",
+            fields: [
+                "unauthorized": isUnauth ? "true" : "false",
+                "state": isUnauth ? "unauthorized" : "error",
+            ]
+        )
+        if let e = error as? HubError, e.unauthorized {
+            LiveActivityManager.shared.endAll()
+            connState = .unauthorized
+            connError = e.message
+        } else {
+            connState = .error
+            connError = errText(error, L.t("connFailed"))
+        }
+    }
     private func fetchBootstrapOrBots(client: APIClient, targetScope: String?, timeout: TimeInterval = 45) async throws -> (BotsResp, BootstrapResp?) {
         let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
         let sameCachedScope = targetScope != nil && targetScope == activeCacheScope
@@ -794,7 +845,12 @@ extension HubStore {
                     refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: d.botPreviewsIncluded == true)
                     if let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
                 }
-            } catch { guard seq == connSeq else { return }; await reconnect(silent: true); break }
+            } catch {
+                guard seq == connSeq else { return }
+                ClientDiagnosticsLogger.shared.log("warn", category: "conn", "resume failed, triggering silent reconnect: \(errText(error, L.t("connFailed")))")
+                await reconnect(silent: true)
+                break
+            }
         } while resumePending && !baseURL.isEmpty && (managedMode || activeServer != nil)
     }
     func resyncSnapshot() async {
@@ -847,7 +903,7 @@ extension HubStore {
         }
         let switchingServer = activeServerId != target.id || ephemeralServer != nil; ephemeralServer = nil; activeServerId = target.id; persistServers(); if switchingServer { LiveActivityManager.shared.endAll() }; await connectProfile(target, reusedTunnel: reusedTunnel, inlineBootstrap: inlineBootstrap)
     }
-    func selectServer(_ id: String) async { guard let target = servers.first(where: { $0.id == id }) else { return }; let switchingServer = activeServerId != id || ephemeralServer != nil; ephemeralServer = nil; if switchingServer { LiveActivityManager.shared.endAll() }; activeServerId = id; persistServers(); await connectProfile(target) }
+    func selectServer(_ id: String) async { guard let target = servers.first(where: { $0.id == id }) else { return }; let switchingServer = activeServerId != id || ephemeralServer != nil; ephemeralServer = nil; if switchingServer { ClientDiagnosticsLogger.shared.log("info", category: "conn", "switching server to \(target.label)"); LiveActivityManager.shared.endAll() }; activeServerId = id; persistServers(); await connectProfile(target) }
     func removeServer(_ id: String) async {
         servers.removeAll { $0.id == id }; let cache = chatCache; Task { await cache.removeScope("profile:\(id)") }; let removingActive = activeServerId == id; if removingActive { activeServerId = servers.first?.id }; persistServers(); guard removingActive else { return }; LiveActivityManager.shared.endAll()
         if let next = servers.first { await connectProfile(next) } else {

@@ -506,6 +506,62 @@ func sanitizeRaceProbeError(err error, probeTimeout time.Duration) error {
 	return fmt.Errorf("host health probe failed: %s", msg)
 }
 
+func raceOutcomeHostLabel(matchedLink string) string {
+	clean, _ := tunnel.ExtractTokenFromLink(matchedLink)
+	clean = strings.TrimRight(strings.TrimSpace(clean), "/")
+	if clean == "" {
+		return ""
+	}
+	if tunnel.IsMeshURL(clean) {
+		trimmed, _ := extractMeshDirectTimeout(clean)
+		if parsed, err := tunnel.ParseMeshLinkFull(trimmed); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+			shortID := parsed.Peer.String()
+			if len(shortID) > 8 {
+				shortID = shortID[:8]
+			}
+			addr := strings.TrimSpace(parsed.Addr)
+			if addr != "" {
+				return fmt.Sprintf("peer:%s@%s", shortID, addr)
+			}
+			if parsed.TailcatAddr != "" {
+				return fmt.Sprintf("peer:%s(tailcat)", shortID)
+			}
+			if parsed.Relay != "" {
+				return fmt.Sprintf("peer:%s(relay)", shortID)
+			}
+			return "peer:" + shortID
+		}
+	}
+	lower := strings.ToLower(clean)
+	if strings.HasPrefix(lower, "tailscale://") {
+		if tsTarget, err := tunnel.ParseTailscaleLink(clean); err == nil && strings.TrimSpace(tsTarget) != "" {
+			return tsTarget
+		}
+	}
+	if strings.HasPrefix(lower, "tailcat://") {
+		rest := clean[len("tailcat://"):]
+		if idx := strings.IndexAny(rest, "/?#"); idx >= 0 {
+			rest = rest[:idx]
+		}
+		if len(rest) > 24 {
+			rest = rest[:24]
+		}
+		if rest != "" {
+			return "tailcat:" + rest
+		}
+	}
+	return ""
+}
+
+func isRaceProbeUnauthorizedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "race health probe unauthorized status 401") ||
+		strings.Contains(msg, "race health probe unauthorized status 403")
+}
+
 func probeRaceOutcomeOnce(ctx context.Context, out raceDialOutcome, probePath string, attemptTimeout time.Duration) error {
 	pctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
@@ -531,6 +587,9 @@ func probeRaceOutcomeOnce(ctx context.Context, out raceDialOutcome, probePath st
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		if hostLabel := raceOutcomeHostLabel(out.matchedLink); hostLabel != "" {
+			return fmt.Errorf("race health probe unauthorized status %d from %s", resp.StatusCode, hostLabel)
+		}
 		return fmt.Errorf("race health probe unauthorized status %d", resp.StatusCode)
 	}
 	if resp.StatusCode >= 500 {
@@ -930,6 +989,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 
 	var winner *raceDialOutcome
 	var lastErr error
+	var lastUnauthErr error
 	received := 0
 	for received < totalWorkers {
 		var out raceDialOutcome
@@ -974,9 +1034,15 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 		}
 		if out.err != nil {
 			lastErr = out.err
+			if isRaceProbeUnauthorizedError(out.err) {
+				lastUnauthErr = out.err
+			}
 		}
 	}
 	closeShared()
+	if lastUnauthErr != nil {
+		return raceDialOutcome{err: lastUnauthErr}
+	}
 	if lastErr == nil {
 		lastErr = errors.New("all tunnel race candidates failed")
 	}

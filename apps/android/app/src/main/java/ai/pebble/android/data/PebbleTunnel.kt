@@ -2,7 +2,17 @@ package ai.pebble.android.data
 import android.content.Context; import bothub.tunnel.BothubTunnelModule; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import kotlinx.serialization.encodeToString; import java.io.File
 data class TunnelEndpoint(val url: String, val token: String, val matchedLink: String = "")
 object PebbleTunnel {
-    suspend fun start(link: String, token: String): TunnelEndpoint = withContext(Dispatchers.IO) { val raw = BothubTunnelModule.nativeStartTunnel(link, token); val parsed = runCatching { HubJson.decodeFromString<TunnelStartResp>(raw) }.getOrNull(); val err = parsed?.error; if (!err.isNullOrBlank()) { throw HubException(err) }; val url = parsed?.url; if (url.isNullOrBlank()) { throw HubException("connFailed", isKey = true) }; TunnelEndpoint(url = url, token = parsed.token.orEmpty(), matchedLink = parsed.matchedLink.orEmpty()) }
+    internal fun tunnelError(message: String): HubException {
+        val lower = message.lowercase()
+        val is401 = lower.contains("race health probe unauthorized status 401")
+        val is403 = lower.contains("race health probe unauthorized status 403")
+        return if (is401 || is403) {
+            HubException(message, unauthorized = true, status = if (is401) 401 else 403)
+        } else {
+            HubException(message)
+        }
+    }
+    suspend fun start(link: String, token: String): TunnelEndpoint = withContext(Dispatchers.IO) { val raw = BothubTunnelModule.nativeStartTunnel(link, token); val parsed = runCatching { HubJson.decodeFromString<TunnelStartResp>(raw) }.getOrNull(); val err = parsed?.error; if (!err.isNullOrBlank()) { throw tunnelError(err) }; val url = parsed?.url; if (url.isNullOrBlank()) { throw HubException("connFailed", isKey = true) }; TunnelEndpoint(url = url, token = parsed.token.orEmpty(), matchedLink = parsed.matchedLink.orEmpty()) }
     suspend fun startRace(candidates: List<TunnelRaceCandidate>, defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Boolean = false, onCellular: Boolean = false, probePath: String = ""): TunnelEndpoint = withContext(Dispatchers.IO) {
         val spec = HubJson.encodeToString(TunnelRaceSpec(candidates = candidates, directTimeoutMs = directTimeoutMs, staggerMs = staggerMs, directOnly = directOnly, onCellular = onCellular, probePath = probePath))
         start(spec, defaultToken)

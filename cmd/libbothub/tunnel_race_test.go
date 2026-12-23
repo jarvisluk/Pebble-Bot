@@ -659,3 +659,99 @@ func TestSanitizeRaceProbeErrorNeverLeaksSyntheticHost(t *testing.T) {
 		tbFailIf(t, !strings.Contains(got, tc.want), "%s = %q, want substring %q", tc.name, got, tc.want)
 	}
 }
+
+func TestProbeRaceOutcomeUnauthorizedNamesHostAndHidesToken(t *testing.T) {
+	srvTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = srvTr.Close() }()
+	ln, err := srvTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = ln.Close() }()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	cliTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = cliTr.Close() }()
+
+	secretTok := "super-secret-token-should-not-appear"
+	linkWithFrag := srvTr.Link() + "#token=" + secretTok
+	out := raceDialOutcome{
+		dial:        cliTr.DialFunc(srvTr.Link()),
+		token:       secretTok,
+		matchedLink: linkWithFrag,
+	}
+	probeErr := probeRaceOutcomeOnce(context.Background(), out, "/api/health", 2*time.Second)
+	tbFailNowIf(t, probeErr == nil, "expected 401 probe error")
+	msg := probeErr.Error()
+	shortPeer := srvTr.PeerID().String()[:8]
+	tbFailIf(t, !isRaceProbeUnauthorizedError(probeErr), "expected unauthorized classifier true for %q", msg)
+	tbFailIf(t, !strings.Contains(msg, "status 401"), "expected status 401 in %q", msg)
+	tbFailIf(t, !strings.Contains(msg, shortPeer), "expected short peer id %q in %q", shortPeer, msg)
+	tbFailIf(t, strings.Contains(msg, secretTok), "secret token leaked in %q", msg)
+	tbFailIf(t, strings.Contains(msg, "#token="), "fragment token leaked in %q", msg)
+}
+
+func TestRaceOutcomeHostLabelFormatsAllSchemes(t *testing.T) {
+	if got := raceOutcomeHostLabel("tailscale://pebble-mac.ts.net:3789#token=abc"); got != "pebble-mac.ts.net:3789" {
+		t.Fatalf("tailscale label = %q, want pebble-mac.ts.net:3789", got)
+	}
+	if got := raceOutcomeHostLabel("tailcat://deadbeef01234567/api#token=xyz"); !strings.HasPrefix(got, "tailcat:deadbeef") {
+		t.Fatalf("tailcat label = %q, want tailcat:deadbeef prefix", got)
+	}
+	if got := raceOutcomeHostLabel(""); got != "" {
+		t.Fatalf("empty label = %q, want empty", got)
+	}
+}
+
+func TestStartTunnelRacePrefersUnauthorizedErrorOverTimeout(t *testing.T) {
+	t.Cleanup(stopTunnelInternal)
+
+	unauthTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = unauthTr.Close() }()
+	unauthLn, err := unauthTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = unauthLn.Close() }()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(unauthLn) }()
+	defer func() { _ = srv.Close() }()
+
+	deadTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	deadLink := deadTr.Link()
+	_ = deadTr.Close()
+
+	spec := tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: unauthTr.Link(), Token: "wrong-token"},
+			{Link: deadLink, Token: "other-token"},
+		},
+		DirectTimeoutMs: 400,
+		StaggerMs:       50,
+		DirectOnly:      true,
+		ProbePath:       "/api/health",
+		ProbeTimeoutMs:  800,
+	}
+	specBytes, err := json.Marshal(spec)
+	tbMust(t, err)
+
+	raw := startTunnelJSON(string(specBytes), "default-token")
+	var resp tunnelResp
+	tbMust(t, json.Unmarshal([]byte(raw), &resp))
+	tbFailIf(t, resp.URL != "", "expected error, got url=%q", resp.URL)
+	shortPeer := unauthTr.PeerID().String()[:8]
+	tbFailIf(t, !strings.Contains(resp.Error, "unauthorized status 401"), "expected 401 error, got %q", resp.Error)
+	tbFailIf(t, !strings.Contains(resp.Error, shortPeer), "expected rejecting peer %q in %q", shortPeer, resp.Error)
+}
