@@ -70,12 +70,16 @@ if (concurrency <= 1 || allTestFiles.length <= 2 || hasReporterArg) {
   // Known CPU-heavy benchmark/geometry files get extra weight during LPT
   // bin-packing so they land in separate shards.
   const heavyWeights = new Map([
-    ['src/lib/pebbleCore.test.mjs', 200_000],
-    ['src/lib/webPerfR2.test.mjs', 150_000],
-    ['src/lib/webPerfR14.test.mjs', 150_000],
-    ['src/lib/webPerfR5.test.mjs', 100_000],
-    ['src/lib/webPerfR15.test.mjs', 100_000],
-    ['src/lib/harnesses.test.mjs', 100_000],
+    ['src/lib/webPerfR21.test.mjs', 220_000],
+    ['src/lib/stageNavPerf.test.mjs', 160_000],
+    ['src/lib/webPerfR14.test.mjs', 100_000],
+    ['src/lib/tasks.test.mjs', 100_000],
+    ['src/lib/stageTabs.test.mjs', 90_000],
+    ['src/lib/webPerfR10.test.mjs', 90_000],
+    ['src/lib/streamDrip.test.mjs', 90_000],
+    ['src/lib/webPerfR2.test.mjs', 80_000],
+    ['src/lib/toolSummary.test.mjs', 70_000],
+    ['src/lib/pebbleCore.test.mjs', 60_000],
   ]);
 
   const weighted = allTestFiles
