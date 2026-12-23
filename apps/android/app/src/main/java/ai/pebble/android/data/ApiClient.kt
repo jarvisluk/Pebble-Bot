@@ -299,9 +299,17 @@ internal object CleartextHostPolicyInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response { val req = chain.request(); if (!isCleartextUrlAllowed(req.url)) { throw UnknownServiceException("CLEARTEXT communication to ${req.url.host} not permitted by network security policy") }; return chain.proceed(req) }
 }
 object SharedHttp {
-    private val sharedDispatcher = Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 }
-    private val sharedPool = ConnectionPool(16, 60, TimeUnit.SECONDS)
-    private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor); val apiClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build(); val uploadClient: OkHttpClient = apiClient.newBuilder().writeTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build(); val fastClient: OkHttpClient = apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build(); val lanProbeClient: OkHttpClient = apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build(); val longApiClient: OkHttpClient = apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build(); val framePollClient: OkHttpClient = apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build(); val sseClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build(); val wsClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build()
+    private val sharedDispatcher by lazy { Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 } }
+    private val sharedPool by lazy { ConnectionPool(16, 60, TimeUnit.SECONDS) }
+    private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor)
+    val apiClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build() }
+    val uploadClient: OkHttpClient by lazy { apiClient.newBuilder().writeTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
+    val fastClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build() }
+    val lanProbeClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build() }
+    val longApiClient: OkHttpClient by lazy { apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
+    val framePollClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build() }
+    val sseClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build() }
+    val wsClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build() }
 }
 private fun sanitizeFallbackToken(s: String): String {
     val tail = s.substringAfterLast('/').substringAfterLast('\\')

@@ -1,0 +1,70 @@
+# Baseline Profile for Pebble Android cold-launch, resume, and live-SSE hot paths.
+# Packaged by AGP into assets/dexopt/baseline.prof and consumed by ART / profileinstaller.
+
+# App entry points & store bootstrap
+HSPLai/pebble/android/PebbleApplication;-><init>()V
+HSPLai/pebble/android/PebbleApplication;->onCreate()V
+HSPLai/pebble/android/PebbleApplication;->getStore()Lai/pebble/android/data/PebbleStore;
+HSPLai/pebble/android/MainActivity;-><init>()V
+HSPLai/pebble/android/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLai/pebble/android/MainActivity;->onStart()V
+HSPLai/pebble/android/MainActivity;->onResume()V
+
+# Store, hydration, connection, and SSE sync hot paths
+Lai/pebble/android/data/PebbleStore;
+Lai/pebble/android/data/PebbleStoreKt;
+Lai/pebble/android/data/PebbleStoreConnectionKt;
+Lai/pebble/android/data/PebbleStoreBotsKt;
+Lai/pebble/android/data/PebbleStoreEventsKt;
+Lai/pebble/android/data/BotLookupIndex;
+Lai/pebble/android/data/KeyedStateMap;
+Lai/pebble/android/data/ChatHistoryCache;
+Lai/pebble/android/data/SecureStore;
+Lai/pebble/android/data/BotListLayout;
+Lai/pebble/android/data/ModelsKt;
+Lai/pebble/android/data/ServerProfile;
+Lai/pebble/android/data/BotStatus;
+Lai/pebble/android/data/ChatMessage;
+Lai/pebble/android/data/LiveTurn;
+Lai/pebble/android/data/ConnState;
+Lai/pebble/android/data/SseCursorTracker;
+Lai/pebble/android/data/SyncPerfTrace;
+
+# Networking & SSE client
+Lai/pebble/android/data/ApiClient;
+Lai/pebble/android/data/ApiClient$Companion;
+Lai/pebble/android/data/SharedHttp;
+Lai/pebble/android/data/EventStream;
+Lai/pebble/android/data/CleartextHostPolicyInterceptor;
+Lai/pebble/android/data/EndpointRacer;
+
+# First-frame UI: theme, scaffold, bot list, chat list & message rendering
+Lai/pebble/android/ui/nav/RootScaffoldKt;
+Lai/pebble/android/ui/nav/PebbleRouter;
+Lai/pebble/android/ui/theme/ThemeKt;
+Lai/pebble/android/ui/theme/PebbleDesignTokens;
+Lai/pebble/android/ui/theme/PebbleThemeCoreKt;
+Lai/pebble/android/ui/theme/PebbleIcons;
+Lai/pebble/android/ui/theme/BotAvatarKt;
+Lai/pebble/android/ui/bots/BotListScreenKt;
+Lai/pebble/android/ui/bots/BotListGroupsKt;
+Lai/pebble/android/ui/chat/ChatScreenKt;
+Lai/pebble/android/ui/chat/ChatTopBarKt;
+Lai/pebble/android/ui/chat/ChatMessageListKt;
+Lai/pebble/android/ui/chat/MessageBubbleKt;
+Lai/pebble/android/ui/chat/ChatComposerKt;
+Lai/pebble/android/ui/chat/LiveTurnCardKt;
+Lai/pebble/android/ui/chat/MarkdownTextKt;
+Lai/pebble/android/ui/chat/MarkdownInlineKt;
+Lai/pebble/android/ui/chat/MarkdownModelsKt;
+Lai/pebble/android/i18n/L;
+
+# Compose runtime, UI, foundation, material3, networking, serialization, coroutines
+HSPLandroidx/compose/runtime/**->**(**)**
+HSPLandroidx/compose/ui/**->**(**)**
+HSPLandroidx/compose/foundation/**->**(**)**
+HSPLandroidx/compose/material3/**->**(**)**
+HSPLokhttp3/**->**(**)**
+HSPLokio/**->**(**)**
+HSPLkotlinx/serialization/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**
