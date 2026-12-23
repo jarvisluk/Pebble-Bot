@@ -1,5 +1,5 @@
 export function createReleaseManager({ getLang, t }) {
-  const REPO_SLUG = 'jarvisluk/Pebble-Bot'; const FALLBACK_VERSION = '0.3.24'; const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases/latest`; const IOS_TESTFLIGHT_URL = 'https://testflight.apple.com/join/kdArxvms'; const RELEASE_CACHE_KEY = 'pebble-site-latest-release'; const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000; let detectedPlatform = { os: 'unknown', arch: 'arm64', cardKey: null };
+  const REPO_SLUG = 'jarvisluk/Pebble-Bot'; const FALLBACK_VERSION = '0.3.28'; const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases/latest`; const IOS_TESTFLIGHT_URL = 'https://testflight.apple.com/join/kdArxvms'; const RELEASE_CACHE_KEY = 'pebble-site-latest-release'; const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000; let detectedPlatform = { os: 'unknown', arch: 'arm64', cardKey: null };
   let latestRelease = {
     version: FALLBACK_VERSION,
     tag: `v${FALLBACK_VERSION}`,

@@ -4,6 +4,7 @@
 
 ## Metadata
 - **Project Name**: Pebble Bot (Pebble)
+- **Version**: 0.3.28 (build 366)
 - **Author**: Jarvis Luk (https://github.com/jarvisluk)
 - **License**: MIT-NC + No Claude (https://github.com/jarvisluk/Pebble-Bot/blob/main/LICENSE)
 - **Repository**: https://github.com/jarvisluk/Pebble-Bot
@@ -39,9 +40,10 @@ Pebble coordinates 10 open- and closed-source coding harnesses side by side with
 
 Pebble eliminates external VPN or Tailnet dependencies and OS-level TUN drivers by embedding a pure-Go userland QUIC mesh:
 - **Authentication & Encryption**: Ed25519 PeerID mutual TLS 1.3 with post-quantum key exchange (`X25519MLKEM768` + `ML-DSA-65` attestation) and live `ClusterManifest` revocation.
-- **Discovery & Pairing**: Automatic LAN discovery via mDNS and short-lived QR code / Short Authentication String (SAS) invite pairing (`pebble mesh init` / `pebble mesh join`).
+- **Discovery & Pairing**: Automatic LAN discovery via mDNS, short-lived QR code / Short Authentication String (SAS) invite pairing (`pebble mesh init` / `pebble mesh join`), and cross-version compatibility (`minPeerVersion`/`minNodeVersion`/`minClientVersion` `>= 0.2.0`) with a degraded read/write sync split (older peers can safely pull updates over `GET`/`HEAD` while blocking stale `POST`/`PUT` writes to prevent zero-value overwrites).
 - **Offline Sync & Failover**: Hybrid Logical Clocks (HLC) with Negentropy set reconciliation merge offline edits cleanly (`internal/eventlog`), while `LeaseEpoch` failover (`internal/durable`) automatically keeps bots running if a primary Mac sleeps.
 - **Zero-Proxy Execution (`internal/execplane`)**: CLI OAuth sessions and API keys remain strictly on the Agent Host where you signed in. Remote GPU or Linux peers execute shell and build workloads via `split_remote_shell` and workspace-pinned `StreamSSH` (`pebble ssh <peer>`) with zero exposed port 22.
+- **Signed Auto-Update (`internal/update`)**: Ed25519-signed update manifest verification with SHA-256 checks, anti-downgrade & yanked-release blocking, health-verified rollback guard, optional idle `autoApply` (`pebble update apply --when-idle`), and native client update support across macOS, Android, and Web.
 
 ---
 
@@ -54,7 +56,7 @@ Pebble Vault is a local-first, passwordless auto-unlocking, post-quantum hardene
   - Cross-peer keyring distribution wrapped with hybrid `X25519 + ML-KEM-1024` (NIST FIPS 203 Category 5) and signed with `Ed25519 + ML-DSA-65`.
   - Passwordless auto-unlock via macOS Keychain, Android Keystore, or `0600` local root key on headless Linux daemons.
 - **Zero-Plaintext-in-LLM-Context Invariant**: Secrets are injected into child process environments or `0600` TTL temp files with `RedactWriter` stdout/stderr scrubbing, collapsing into redacted receipts so plaintext never enters chat history or LLM context.
-- **External Agent & MCP Access**: Standalone host agents (Claude Code, Codex, OpenCode, Cursor, scripts) connect via `pebble mcp --vault` (stdio MCP server) or `pebble vault exec|ssh|sudo|checkout` using a dedicated least-privilege token (`~/.pebble/agent-vault.token`).
+- **External Agent & Federated MCP Access**: Standalone host agents (Claude Code, Codex, OpenCode, Cursor, scripts) connect via `pebble mcp --vault` (stdio MCP server) or `pebble vault exec|ssh|sudo|checkout` using a dedicated least-privilege token (`~/.pebble/agent-vault.token`). Built-in `discover_tools` and `call_tool` also federate local and online cross-node host MCP servers with normalized upstream-target deduplication across harnesses and nodes.
 
 ---
 
@@ -64,6 +66,7 @@ Pebble Vault is a local-first, passwordless auto-unlocking, post-quantum hardene
 - **Mid-Turn Soft Steer & Dashed Queue**: Redirect a running bot mid-turn with soft steering, or queue follow-up prompts into a dashed queue bubble alongside native slash commands and live context-cache telemetry.
 - **Fullscreen Split Stage & All Screens**: Expand any conversation into a split-screen Stage pairing chat with Ripples, Remote Desktop v2, and workspace files, or monitor every connected machine at once in a 16:9 All Screens wall.
 - **File-First Markdown Memory & Dream**: Plain Markdown files in `workspaces/` are the source of truth, indexed with SQLite FTS5 + local GGUF or Mesh embeddings, with automated daily Dream consolidation.
+- **Quota Alerts, Push Categories & Project Sync Alerts**: Per-account quota alerts (low-quota, reset-soon, fast burn-rate `%/h` threshold, and daily alert cap) with 5 granular push notification category toggles (Bot replies & routines, Approvals & remote takeover, Repo sync divergence & failures, Quota & rate limits, Mesh & system alerts) across Web, Apple, and Android, plus 24-hour fingerprint-deduplicated Git project repo sync divergence alerts.
 
 ---
 
