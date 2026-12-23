@@ -51,6 +51,18 @@ enum MarkdownPerfTests {
         for _ in 0..<10 { _ = MarkdownText.buildInlineAttributed(longPara, palette: pal, baseColor: pal.text, colorTag: 1, useCache: false) }
         let inlineElapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
         expect(inlineElapsedMs < 1000.0, "10x 21KB h-word paragraph inline parse completed in \(String(format: "%.1f", inlineElapsedMs))ms (< 1000ms)")
+        let unclosedHtml = String(repeating: "<b>", count: 800) + " tail"
+        let tHtml0 = CFAbsoluteTimeGetCurrent()
+        let unclosedHtmlAttr = MarkdownText.buildInlineAttributed(unclosedHtml, palette: pal, baseColor: pal.text, colorTag: 1, useCache: false)
+        let unclosedHtmlMs = (CFAbsoluteTimeGetCurrent() - tHtml0) * 1000.0
+        expect(String(unclosedHtmlAttr.characters) == unclosedHtml, "unclosed HTML inline tags preserved verbatim")
+        expect(unclosedHtmlMs < 200.0, "800x unclosed <b> inline parse completed in \(String(format: "%.1f", unclosedHtmlMs))ms (< 200ms)")
+        let unclosedDetails = String(repeating: "<details><summary>s</summary>\nbody\n", count: 400)
+        let tDet0 = CFAbsoluteTimeGetCurrent()
+        let unclosedDetailsBlocks = MarkdownText.parse(unclosedDetails, useCache: false)
+        let unclosedDetailsMs = (CFAbsoluteTimeGetCurrent() - tDet0) * 1000.0
+        expect(!unclosedDetailsBlocks.isEmpty, "unclosed details parses without dropping content")
+        expect(unclosedDetailsMs < 200.0, "400x unclosed <details> block parse completed in \(String(format: "%.1f", unclosedDetailsMs))ms (< 200ms)")
         let tsSamples = ["2026-12-14T13:09:53Z", "2026-12-14T13:09:53.456Z", "2026-12-14T21:09:53+08:00", "2026-12-14T08:09:53.123-05:00"]; let expectedBase: Int64 = 1797253793000
         expectEqual(parseFastRFC3339EpochMs(tsSamples[0]), expectedBase, "parses Z timestamp")
         expectEqual(parseFastRFC3339EpochMs(tsSamples[1]), expectedBase + 456, "parses fractional Z timestamp")

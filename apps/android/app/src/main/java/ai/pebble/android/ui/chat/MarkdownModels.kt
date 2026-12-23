@@ -330,6 +330,7 @@ object MarkdownParser {
             return if (nl < 0) n else nl
         }
         var pos = 0
+        var noDetailsClose = false
         while (pos < n) {
             val lineEnd = nextLineEnd(pos)
             val nextPos = if (lineEnd < n) lineEnd + 1 else n
@@ -402,7 +403,7 @@ object MarkdownParser {
                 pos = cur
                 continue
             }
-            if (c0 == '<') {
+            if (c0 == '<' && !noDetailsClose) {
                 val openEnd = matchDetailsOpenEnd(cleaned, ts, te)
                 if (openEnd >= 0) {
                     var closeLineEnd = -1
@@ -418,7 +419,9 @@ object MarkdownParser {
                         }
                         scan = sNext
                     }
-                    if (closeLineEnd >= 0) {
+                    if (closeLineEnd < 0) {
+                        noDetailsClose = true
+                    } else {
                         flushPara(); flushList()
                         val isOpen = hasDetailsOpenAttr(cleaned, ts, openEnd)
                         val afterOpen = if (openEnd < te) cleaned.substring(openEnd, te) else ""

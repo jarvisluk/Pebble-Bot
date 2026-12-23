@@ -156,16 +156,16 @@ private fun findCharRun(src: String, from: Int, limit: Int, ch: Char, count: Int
     }
     return -1
 }
-private fun findSingleChar(src: String, from: Int, limit: Int, target: Char): Int {
+private fun findSingleCharOrLineStop(src: String, from: Int, limit: Int, target: Char): Int {
     var i = from
     while (i < limit) {
         val c = src[i]
         if (c == '\\' && i + 1 < limit) { i += 2; continue }
-        if (c == '\n') return -1
+        if (c == '\n') return -(i + 2)
         if (c == target) return i
         i += 1
     }
-    return -1
+    return -(limit + 1)
 }
 private fun findMatchingParen(src: String, openIdx: Int, limit: Int): Int {
     var depth = 0; var i = openIdx
@@ -287,6 +287,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var i = start
     val plainBuf = StringBuilder()
     var unclosedMask = 0
+    var unclosedHtmlMask = 0
+    var noCloseBracketBefore = -1
     val codeBg = p.text.copy(alpha = if (p.dark) 0.08f else 0.06f)
     val mathPadSpan = SpanStyle(background = p.s1)
     var cachedCodeSpan: SpanStyle? = null
@@ -359,48 +361,78 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             val c1 = cleaned[i + 1]
             val c1Lower = if (c1 in 'A'..'Z') (c1.code + 32).toChar() else c1
             if (c1Lower in 'a'..'z') {
-                val gtIdx = cleaned.indexOf('>', i + 2)
+                val gtLimit = minOf(end, i + 514)
+                var gtIdx = -1
+                var g = i + 2
+                while (g < gtLimit) {
+                    if (cleaned[g] == '>') { gtIdx = g; break }
+                    g += 1
+                }
                 if (gtIdx in 0 until end) {
                     if (c1Lower == 'b' && (cleaned[i + 2] == 'r' || cleaned[i + 2] == 'R')) {
                         if (matchBrTagEnd(cleaned, i, gtIdx)) { plainBuf.append('\n'); i = gtIdx + 1; continue }
                     }
                     if (c1Lower == 'a' && isInlineRegexWs(cleaned[i + 2])) {
-                        val href = extractSafeAnchorHref(cleaned, i, gtIdx)
-                        if (href != null) {
-                            val closeLt = findClosingInlineTag(cleaned, gtIdx + 1, end, "a")
-                            if (closeLt >= 0) {
-                                flushPlain()
-                                if (isSafeUrl(href)) {
-                                    withLink(LinkAnnotation.Url(url = href, styles = mediumLinkStyles())) {
-                                        appendInlineMarkdown(cleaned, gtIdx + 1, closeLt, p, p.accent, depth + 1)
+                        val aBit = 1 shl 0
+                        if ((unclosedHtmlMask and aBit) == 0) {
+                            val href = extractSafeAnchorHref(cleaned, i, gtIdx)
+                            if (href != null) {
+                                val closeLt = findClosingInlineTag(cleaned, gtIdx + 1, end, "a")
+                                if (closeLt >= 0) {
+                                    flushPlain()
+                                    if (isSafeUrl(href)) {
+                                        withLink(LinkAnnotation.Url(url = href, styles = mediumLinkStyles())) {
+                                            appendInlineMarkdown(cleaned, gtIdx + 1, closeLt, p, p.accent, depth + 1)
+                                        }
+                                    } else {
+                                        appendInlineMarkdown(cleaned, gtIdx + 1, closeLt, p, baseColor, depth + 1)
                                     }
+                                    i = closeLt + 4
+                                    continue
                                 } else {
-                                    appendInlineMarkdown(cleaned, gtIdx + 1, closeLt, p, baseColor, depth + 1)
+                                    unclosedHtmlMask = unclosedHtmlMask or aBit
                                 }
-                                i = closeLt + 4
-                                continue
                             }
                         }
                     }
                     if (c1Lower == 's' || c1Lower == 'u' || c1Lower == 'd' || c1Lower == 'b' || c1Lower == 'i' || c1Lower == 'e' || c1Lower == 'c' || c1Lower == 'k' || c1Lower == 'm') {
                         val tag = matchSafeInlineTagName(cleaned, i + 1, gtIdx)
                         if (tag != null) {
-                            val closeLt = findClosingInlineTag(cleaned, gtIdx + 1, end, tag)
-                            if (closeLt >= 0) {
-                                val inner = cleaned.substring(gtIdx + 1, closeLt)
-                                flushPlain()
-                                when (tag) {
-                                    "code", "kbd" -> withStyle(codeSpan()) { append('\u2009'); append(inner); append('\u2009') }
-                                    "sup" -> appendStyledString(inner, SUP_SPAN)
-                                    "sub" -> appendStyledString(inner, SUB_SPAN)
-                                    "mark" -> appendStyledString(inner, SpanStyle(background = p.s2))
-                                    "b", "strong" -> appendStyledString(inner, BOLD_SPAN)
-                                    "i", "em" -> appendStyledString(inner, ITALIC_SPAN)
-                                    "s", "del" -> appendStyledString(inner, strikeSpan())
-                                    "u" -> appendStyledString(inner, UNDERLINE_SPAN)
+                            val tagBit = when (tag) {
+                                "b" -> 1 shl 1
+                                "strong" -> 1 shl 2
+                                "i" -> 1 shl 3
+                                "em" -> 1 shl 4
+                                "s" -> 1 shl 5
+                                "del" -> 1 shl 6
+                                "u" -> 1 shl 7
+                                "code" -> 1 shl 8
+                                "kbd" -> 1 shl 9
+                                "sup" -> 1 shl 10
+                                "sub" -> 1 shl 11
+                                "mark" -> 1 shl 12
+                                else -> 0
+                            }
+                            if (tagBit == 0 || (unclosedHtmlMask and tagBit) == 0) {
+                                val closeLt = findClosingInlineTag(cleaned, gtIdx + 1, end, tag)
+                                if (closeLt >= 0) {
+                                    val inner = cleaned.substring(gtIdx + 1, closeLt)
+                                    flushPlain()
+                                    when (tag) {
+                                        "code", "kbd" -> withStyle(codeSpan()) { append('\u2009'); append(inner); append('\u2009') }
+                                        "sup" -> appendStyledString(inner, SUP_SPAN)
+                                        "sub" -> appendStyledString(inner, SUB_SPAN)
+                                        "mark" -> appendStyledString(inner, SpanStyle(background = p.s2))
+                                        "b", "strong" -> appendStyledString(inner, BOLD_SPAN)
+                                        "i", "em" -> appendStyledString(inner, ITALIC_SPAN)
+                                        "s", "del" -> appendStyledString(inner, strikeSpan())
+                                        "u" -> appendStyledString(inner, UNDERLINE_SPAN)
+                                    }
+                                    i = closeLt + tag.length + 3
+                                    continue
+                                } else if (tagBit != 0) {
+                                    unclosedHtmlMask = unclosedHtmlMask or tagBit
                                 }
-                                i = closeLt + tag.length + 3
-                                continue
                             }
                         }
                     }
@@ -417,31 +449,47 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             }
         }
         if (ch == '!' && i + 1 < end && cleaned[i + 1] == '[') {
-            val closeB = findSingleChar(cleaned, i + 2, end, ']')
-            if (closeB >= 0 && closeB + 1 < end && cleaned[closeB + 1] == '(') {
-                val closeP = findMatchingParen(cleaned, closeB + 1, end)
-                if (closeP >= 0) {
-                    val alt = cleaned.substring(i + 2, closeB).trim()
-                    val urlStr = firstNonWhitespaceToken(cleaned, closeB + 2, closeP)
-                    flushPlain()
-                    val label = if (alt.isEmpty()) L.t("mdImageFallback") else L.t("mdImageFallbackAlt", mapOf("alt" to alt))
-                    if (isSafeUrl(urlStr)) {
-                        withLink(LinkAnnotation.Url(url = urlStr, styles = linkStyles())) { append(label) }
-                    } else {
-                        withStyle(SpanStyle(color = p.text2, background = p.s1)) { append(label) }
+            val afterB = i + 2
+            if (noCloseBracketBefore < 0 || afterB >= noCloseBracketBefore) {
+                val closeB = findSingleCharOrLineStop(cleaned, afterB, end, ']')
+                if (closeB >= 0) {
+                    if (closeB + 1 < end && cleaned[closeB + 1] == '(') {
+                        val closeP = findMatchingParen(cleaned, closeB + 1, end)
+                        if (closeP >= 0) {
+                            val alt = cleaned.substring(afterB, closeB).trim()
+                            val urlStr = firstNonWhitespaceToken(cleaned, closeB + 2, closeP)
+                            flushPlain()
+                            val label = if (alt.isEmpty()) L.t("mdImageFallback") else L.t("mdImageFallbackAlt", mapOf("alt" to alt))
+                            if (isSafeUrl(urlStr)) {
+                                withLink(LinkAnnotation.Url(url = urlStr, styles = linkStyles())) { append(label) }
+                            } else {
+                                withStyle(SpanStyle(color = p.text2, background = p.s1)) { append(label) }
+                            }
+                            i = closeP + 1
+                            continue
+                        }
                     }
-                    i = closeP + 1
-                    continue
+                } else {
+                    noCloseBracketBefore = -(closeB + 1)
                 }
             }
         }
         if (ch == '[' && i + 1 < end && cleaned[i + 1] == '^') {
-            val closeB = cleaned.indexOf(']', i + 2)
-            if (closeB > i + 2 && closeB < end && (closeB + 1 >= cleaned.length || cleaned[closeB + 1] != ':')) {
+            val idStart = i + 2
+            val idLimit = minOf(end, idStart + 126)
+            var closeB = -1
+            var j = idStart
+            while (j < idLimit) {
+                val jc = cleaned[j]
+                if (jc == '\n') break
+                if (jc == ']') { closeB = j; break }
+                j += 1
+            }
+            if (closeB > idStart && closeB < end && (closeB + 1 >= cleaned.length || cleaned[closeB + 1] != ':')) {
                 flushPlain()
                 withStyle(SpanStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, color = p.text2, baselineShift = BaselineShift(0.35f))) {
                     append('[')
-                    append(cleaned, i + 2, closeB)
+                    append(cleaned, idStart, closeB)
                     append(']')
                 }
                 i = closeB + 1
@@ -449,19 +497,26 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             }
         }
         if (ch == '[') {
-            val closeB = findSingleChar(cleaned, i + 1, end, ']')
-            if (closeB >= 0 && closeB + 1 < end && cleaned[closeB + 1] == '(') {
-                val closeP = findMatchingParen(cleaned, closeB + 1, end)
-                if (closeP >= 0) {
-                    val urlStr = WorkspaceLinkResolver.parseLinkTarget(cleaned.substring(closeB + 2, closeP))
-                    if (isSafeUrl(urlStr)) {
-                        flushPlain()
-                        withLink(LinkAnnotation.Url(url = urlStr, styles = mediumLinkStyles())) {
-                            appendInlineMarkdown(cleaned, i + 1, closeB, p, p.accent, depth + 1)
+            val afterB = i + 1
+            if (noCloseBracketBefore < 0 || afterB >= noCloseBracketBefore) {
+                val closeB = findSingleCharOrLineStop(cleaned, afterB, end, ']')
+                if (closeB >= 0) {
+                    if (closeB + 1 < end && cleaned[closeB + 1] == '(') {
+                        val closeP = findMatchingParen(cleaned, closeB + 1, end)
+                        if (closeP >= 0) {
+                            val urlStr = WorkspaceLinkResolver.parseLinkTarget(cleaned.substring(closeB + 2, closeP))
+                            if (isSafeUrl(urlStr)) {
+                                flushPlain()
+                                withLink(LinkAnnotation.Url(url = urlStr, styles = mediumLinkStyles())) {
+                                    appendInlineMarkdown(cleaned, afterB, closeB, p, p.accent, depth + 1)
+                                }
+                                i = closeP + 1
+                                continue
+                            }
                         }
-                        i = closeP + 1
-                        continue
                     }
+                } else {
+                    noCloseBracketBefore = -(closeB + 1)
                 }
             }
         }

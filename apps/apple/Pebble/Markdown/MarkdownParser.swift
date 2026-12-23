@@ -323,6 +323,7 @@ extension MarkdownText {
         var out: [Block] = []
         let lines = fastSplitLines(normalized)
         var i = 0
+        var noDetailsClose = false
         var paraStart: String.Index? = nil
         var paraEnd: String.Index = normalized.startIndex
         var list: [ListItem] = []
@@ -380,13 +381,15 @@ extension MarkdownText {
                     out.append(.math(exprLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)))
                     continue
                 }
-                if firstByte == 0x3C /* < */ {
+                if firstByte == 0x3C /* < */, !noDetailsClose {
                     if let openMatch = mdMatchDetailsOpen(t) {
                         var endLineIdx: Int? = nil
                         for k in i..<lines.count {
                             if mdHasDetailsClose(lines[k]) { endLineIdx = k; break }
                         }
-                        if let endIdx = endLineIdx {
+                        if endLineIdx == nil {
+                            noDetailsClose = true
+                        } else if let endIdx = endLineIdx {
                             flushPara(); flushList()
                             let isOpen = openMatch.isOpen
                             var collected: [Substring] = []

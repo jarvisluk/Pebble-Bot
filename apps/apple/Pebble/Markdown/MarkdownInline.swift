@@ -69,6 +69,22 @@ private let bareURLTrailingPunct: Set<Character> = Set(".,;:!?。，；：！？
 
 private enum SafeInlineTagKind {
     case sup, sub, u, s, del, b, strong, i, em, code, kbd, mark
+    var exhaustedBit: UInt16 {
+        switch self {
+        case .b: return 1 << 1
+        case .strong: return 1 << 2
+        case .i: return 1 << 3
+        case .em: return 1 << 4
+        case .s: return 1 << 5
+        case .del: return 1 << 6
+        case .u: return 1 << 7
+        case .code: return 1 << 8
+        case .kbd: return 1 << 9
+        case .sup: return 1 << 10
+        case .sub: return 1 << 11
+        case .mark: return 1 << 12
+        }
+    }
     var tagBytes: [UInt8] {
         switch self {
         case .sup: return [115, 117, 112]
@@ -443,6 +459,8 @@ extension MarkdownText {
         // Bitmask of delimiter kinds already proven to have no closing match in the remainder of `src`:
         // bit 0: ***, bit 1: ___, bit 2: **, bit 3: __, bit 4: ~~, bit 5: *, bit 6: _, bit 7: single `
         var exhaustedDelims: UInt8 = 0
+        // Bitmask of safe HTML inline tags already proven to have no closing match in the remainder of `src`.
+        var exhaustedHtmlTags: UInt16 = 0
         // Index up to which no closing ']' exists on the current line (avoids O(N^2) rescan on unclosed '[' runs).
         var noCloseBracketBefore: String.Index? = nil
         @inline(__always)
@@ -551,56 +569,65 @@ extension MarkdownText {
                         while tagEnd < gtIdx && isASCIILetterByte(u[tagEnd]) { tagEnd = u.index(after: tagEnd) }
                         if u.distance(from: i1, to: tagEnd) == 1 && asciiLowerByte(u[i1]) == 97 /* a */,
                            tagEnd < gtIdx, isWhitespaceAt(src, u, tagEnd),
-                           let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gtIdx), tagBytes: [97]),
-                           let anchorHref = extractSafeAnchorHrefUTF8(src, u, from: u[tagEnd] < 0x80 ? u.index(after: tagEnd) : src.index(after: tagEnd), gtIdx: gtIdx) {
-                            let anchorInner = String(src[u.index(after: gtIdx)..<closeStart])
-                            flushPlain()
-                            if let url = resolvedLinkURL(anchorHref) {
-                                var linkAttr = buildInlineAttributed(anchorInner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache)
-                                for run in linkAttr.runs {
-                                    linkAttr[run.range].link = url
-                                    linkAttr[run.range].foregroundColor = palette.accent
-                                    linkAttr[run.range].underlineStyle = .single
+                           (exhaustedHtmlTags & 1) == 0 {
+                            if let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gtIdx), tagBytes: [97]) {
+                                if let anchorHref = extractSafeAnchorHrefUTF8(src, u, from: u[tagEnd] < 0x80 ? u.index(after: tagEnd) : src.index(after: tagEnd), gtIdx: gtIdx) {
+                                    let anchorInner = String(src[u.index(after: gtIdx)..<closeStart])
+                                    flushPlain()
+                                    if let url = resolvedLinkURL(anchorHref) {
+                                        var linkAttr = buildInlineAttributed(anchorInner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache)
+                                        for run in linkAttr.runs {
+                                            linkAttr[run.range].link = url
+                                            linkAttr[run.range].foregroundColor = palette.accent
+                                            linkAttr[run.range].underlineStyle = .single
+                                        }
+                                        result.append(linkAttr)
+                                    } else {
+                                        result.append(buildInlineAttributed(anchorInner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache))
+                                    }
+                                    i = closeEnd
+                                    continue
                                 }
-                                result.append(linkAttr)
                             } else {
-                                result.append(buildInlineAttributed(anchorInner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache))
+                                exhaustedHtmlTags |= 1
                             }
-                            i = closeEnd
-                            continue
                         } else if tagEnd == gtIdx,
                                   let tagKind = classifySafeInlineTagUTF8(u, start: i1, end: tagEnd),
-                                  let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gtIdx), tagBytes: tagKind.tagBytes) {
-                            let inner = String(src[u.index(after: gtIdx)..<closeStart])
-                            flushPlain()
-                            switch tagKind {
-                            case .code, .kbd:
-                                var tagAttr = AttributedString(inner)
-                                tagAttr.font = AppFont.font(.secondary, design: .monospaced)
-                                tagAttr.inlinePresentationIntent = .code
-                                tagAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06)
-                                tagAttr.foregroundColor = baseColor
-                                result.append(tagAttr)
-                            case .sup, .sub:
-                                var scriptAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
-                                let scale = max(1.0, mathBaseSize / AppFont.body)
-                                let offset: CGFloat = (tagKind == .sup ? 5 : -3) * scale
-                                for run in scriptAttr.runs {
-                                    scriptAttr[run.range].font = AppFont.font(.caption)
-                                    scriptAttr[run.range].baselineOffset = offset
+                                  (exhaustedHtmlTags & tagKind.exhaustedBit) == 0 {
+                            if let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gtIdx), tagBytes: tagKind.tagBytes) {
+                                let inner = String(src[u.index(after: gtIdx)..<closeStart])
+                                flushPlain()
+                                switch tagKind {
+                                case .code, .kbd:
+                                    var tagAttr = AttributedString(inner)
+                                    tagAttr.font = AppFont.font(.secondary, design: .monospaced)
+                                    tagAttr.inlinePresentationIntent = .code
+                                    tagAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06)
+                                    tagAttr.foregroundColor = baseColor
+                                    result.append(tagAttr)
+                                case .sup, .sub:
+                                    var scriptAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
+                                    let scale = max(1.0, mathBaseSize / AppFont.body)
+                                    let offset: CGFloat = (tagKind == .sup ? 5 : -3) * scale
+                                    for run in scriptAttr.runs {
+                                        scriptAttr[run.range].font = AppFont.font(.caption)
+                                        scriptAttr[run.range].baselineOffset = offset
+                                    }
+                                    result.append(scriptAttr)
+                                case .mark:
+                                    var markAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
+                                    for run in markAttr.runs { markAttr[run.range].backgroundColor = palette.s2 }
+                                    result.append(markAttr)
+                                case .b, .strong: appendStyled(inner, bold: true)
+                                case .i, .em: appendStyled(inner, italic: true)
+                                case .s, .del: appendStyled(inner, strike: true)
+                                case .u: appendStyled(inner, underline: true)
                                 }
-                                result.append(scriptAttr)
-                            case .mark:
-                                var markAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
-                                for run in markAttr.runs { markAttr[run.range].backgroundColor = palette.s2 }
-                                result.append(markAttr)
-                            case .b, .strong: appendStyled(inner, bold: true)
-                            case .i, .em: appendStyled(inner, italic: true)
-                            case .s, .del: appendStyled(inner, strike: true)
-                            case .u: appendStyled(inner, underline: true)
+                                i = closeEnd
+                                continue
+                            } else {
+                                exhaustedHtmlTags |= tagKind.exhaustedBit
                             }
-                            i = closeEnd
-                            continue
                         }
                     }
                 }
