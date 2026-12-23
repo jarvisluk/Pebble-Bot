@@ -1372,6 +1372,67 @@ enum SSEEventDecoder {
             return decodeSystemEvents(event: event, rawData: rawData, decoder: decoder)
         }
     }
+
+    /// Coalesces consecutive high-frequency SSE events (`turn_chunk`, `task_chunk`, `bot_status`)
+    /// within a single parsed chunk before hopping to `@MainActor`, preserving causal order for
+    /// all intervening events and OR-ing `needsResync` flags.
+    static func coalesceDecodedEvents(_ items: [(event: DecodedSSEEvent, needsResync: Bool)]) -> [(event: DecodedSSEEvent, needsResync: Bool)] {
+        guard items.count > 1 else { return items }
+        var out: [(event: DecodedSSEEvent, needsResync: Bool)] = []
+        out.reserveCapacity(items.count)
+        for item in items {
+            switch item.event {
+            case let .turnChunk(curPayload, curSegs):
+                if curSegs == nil,
+                   (curPayload.interimText ?? "").isEmpty,
+                   ((curPayload.interimKind ?? "").isEmpty || curPayload.interimKind == "prose"),
+                   let curBot = curPayload.botId, !curBot.isEmpty,
+                   let curTurn = curPayload.turnId, !curTurn.isEmpty,
+                   let lastIdx = out.indices.last,
+                   case let .turnChunk(prevPayload, prevSegs) = out[lastIdx].event,
+                   prevSegs == nil,
+                   (prevPayload.interimText ?? "").isEmpty,
+                   ((prevPayload.interimKind ?? "").isEmpty || prevPayload.interimKind == "prose"),
+                   prevPayload.botId == curBot,
+                   prevPayload.turnId == curTurn,
+                   (prevPayload.segmentSeq ?? 0) == (curPayload.segmentSeq ?? 0) {
+                    var merged = prevPayload
+                    if let ch = curPayload.chunk, !ch.isEmpty {
+                        merged.chunk = (merged.chunk ?? "") + ch
+                    }
+                    if (merged.startedAt ?? 0) <= 0, let s = curPayload.startedAt, s > 0 { merged.startedAt = s }
+                    if (merged.sessionId ?? "").isEmpty, let sid = curPayload.sessionId, !sid.isEmpty { merged.sessionId = sid }
+                    if (merged.turn ?? 0) <= 0, let t = curPayload.turn, t > 0 { merged.turn = t }
+                    if let k = curPayload.interimKind, !k.isEmpty { merged.interimKind = k }
+                    if let o = curPayload.interimOrder, o > (merged.interimOrder ?? 0) { merged.interimOrder = o }
+                    out[lastIdx] = (event: .turnChunk(merged, rawSegmentsData: nil), needsResync: out[lastIdx].needsResync || item.needsResync)
+                    continue
+                }
+            case let .taskChunk(curTaskId, curChunk):
+                if !curTaskId.isEmpty,
+                   let lastIdx = out.indices.last,
+                   case let .taskChunk(prevTaskId, prevChunk) = out[lastIdx].event,
+                   prevTaskId == curTaskId {
+                    out[lastIdx] = (event: .taskChunk(taskId: curTaskId, chunk: prevChunk + curChunk), needsResync: out[lastIdx].needsResync || item.needsResync)
+                    continue
+                }
+            case let .botStatus(curStatus):
+                if !curStatus.id.isEmpty,
+                   let lastIdx = out.indices.last,
+                   case let .botStatus(prevStatus) = out[lastIdx].event,
+                   prevStatus.id == curStatus.id,
+                   prevStatus.busy == curStatus.busy,
+                   prevStatus.compacting == curStatus.compacting {
+                    out[lastIdx] = (event: .botStatus(curStatus), needsResync: out[lastIdx].needsResync || item.needsResync)
+                    continue
+                }
+            default:
+                break
+            }
+            out.append(item)
+        }
+        return out
+    }
 }
 
 enum SharedJSONCodec {

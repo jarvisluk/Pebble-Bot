@@ -171,7 +171,7 @@ actor ChatHistoryCache {
         let fp = SnapshotWriteFingerprint(bots: cleanBots, last: cleanLast)
         if lastWrittenSnapshot[scope] == fp { return }
         let dir = scopeDir(for: scope)
-        let url = snapshotURL(scope: scope)
+        let url = dir.appendingPathComponent(botSnapshotFileName, isDirectory: false)
         let snap = CachedBotSnapshot(version: 1, scope: scope, updatedAt: Date().timeIntervalSince1970, bots: cleanBots, last: cleanLast)
         do {
             try ensureDirectory(dir)
@@ -294,7 +294,7 @@ actor ChatHistoryCache {
         }
         let dir = scopeDir(for: scope)
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        var validNames = Set(validBotIds.map { "\(sha256Hex($0)).json" })
+        var validNames = Set(validBotIds.map { "\(cachedBotIdHash($0)).json" })
         validNames.insert(botSnapshotFileName)
         for file in files { if !validNames.contains(file.lastPathComponent) { try? FileManager.default.removeItem(at: file) } }
     }

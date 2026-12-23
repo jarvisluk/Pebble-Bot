@@ -131,9 +131,10 @@ private fun LivePulseDot(color: Color, reducedMotion: Boolean) {
 }
 
 private const val MAX_FOOTER_TOOL_CHARS = 48
+private val MULTI_SPACE_REGEX = Regex("\\s+")
 
 private fun compactToolLabel(raw: String, maxLen: Int = MAX_FOOTER_TOOL_CHARS): String {
-    val clean = raw.trim().replace(Regex("\\s+"), " ")
+    val clean = raw.trim().replace(MULTI_SPACE_REGEX, " ")
     if (clean.length <= maxLen) return clean
     return clean.take(maxLen - 1).trimEnd() + "\u2026"
 }

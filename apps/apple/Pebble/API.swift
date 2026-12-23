@@ -413,18 +413,61 @@ final class EventStream {
                                     }
                                 }
                                 if cursorDirty { self?.persistCursor(localCursor, for: base) }
-                                for action in pending {
-                                    if Task.isCancelled { break }
-                                    switch action {
-                                    case .ready:
-                                        localOpened += 1
-                                        await onStatus(true)
-                                        if localOpened > 1 && lastEventId.isEmpty { await onResyncNeeded?() }
-                                    case let .event(decoded, needsResync):
-                                        await onEvent(decoded)
-                                        if needsResync { await onResyncNeeded?() }
-                                    case .resyncOnly:
-                                        await onResyncNeeded?()
+                                if !pending.isEmpty {
+                                    // Coalesce adjacent high-frequency event runs and dispatch the entire
+                                    // TCP chunk in a single @MainActor hop instead of N separate hops.
+                                    let actions: [ParsedDispatch]
+                                    if pending.count > 1 {
+                                        var compacted: [ParsedDispatch] = []
+                                        compacted.reserveCapacity(pending.count)
+                                        var eventRun: [(event: DecodedSSEEvent, needsResync: Bool)] = []
+                                        func flushEventRun() {
+                                            guard !eventRun.isEmpty else { return }
+                                            if eventRun.count > 1 {
+                                                for item in SSEEventDecoder.coalesceDecodedEvents(eventRun) {
+                                                    compacted.append(.event(item.event, needsResync: item.needsResync))
+                                                }
+                                            } else {
+                                                let item = eventRun[0]
+                                                compacted.append(.event(item.event, needsResync: item.needsResync))
+                                            }
+                                            eventRun.removeAll(keepingCapacity: true)
+                                        }
+                                        for action in pending {
+                                            if case let .event(decoded, needsResync) = action {
+                                                eventRun.append((event: decoded, needsResync: needsResync))
+                                            } else {
+                                                flushEventRun()
+                                                compacted.append(action)
+                                            }
+                                        }
+                                        flushEventRun()
+                                        actions = compacted
+                                    } else {
+                                        actions = pending
+                                    }
+                                    if !Task.isCancelled {
+                                        let startOpened = localOpened
+                                        let hadEmptyLastEventId = lastEventId.isEmpty
+                                        let openedAfterChunk = await MainActor.run { () -> Int in
+                                            var curOpened = startOpened
+                                            for action in actions {
+                                                if Task.isCancelled { break }
+                                                switch action {
+                                                case .ready:
+                                                    curOpened += 1
+                                                    onStatus(true)
+                                                    if curOpened > 1 && hadEmptyLastEventId { onResyncNeeded?() }
+                                                case let .event(decoded, needsResync):
+                                                    onEvent(decoded)
+                                                    if needsResync { onResyncNeeded?() }
+                                                case .resyncOnly:
+                                                    onResyncNeeded?()
+                                                }
+                                            }
+                                            return curOpened
+                                        }
+                                        localOpened = openedAfterChunk
                                     }
                                 }
                             }
