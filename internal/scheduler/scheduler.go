@@ -823,6 +823,15 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		s.hub.BroadcastRoutineRun(run)
 		return &run, pfErr
 	}
+	if hErr := s.hub.ValidateRoutineHarnessReady(ctx, harnessUsed); hErr != nil {
+		now := s.currentTime()
+		run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: harnessUsed, Model: modelUsed, Error: hErr.Error(), StartedAt: now.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: now.UTC().Format(state.FixedWidthUTCFormat)}
+		saved, recErr := s.hub.RecordRoutineRun(run)
+		zzSet(recErr == nil, &run, saved)
+		s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+		s.hub.BroadcastRoutineRun(run)
+		return &run, hErr
+	}
 	watchOut, watchErr := s.prepareWatchProbe(ctx, bot, sched, trigger)
 	if watchErr != nil {
 		return nil, watchErr

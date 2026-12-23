@@ -152,3 +152,57 @@ func TestPendingInitialMeshSyncSuppressesStarterBotAndReplacesOnRemoteBundle(t *
 		t.Fatalf("expected pending_initial_mesh_sync to be cleared after applying remote bundle")
 	}
 }
+
+func TestPassiveBootstrapDoesNotOverwriteExistingClusterBotConfig(t *testing.T) {
+	// Existing high-priority cluster node with explicit agy config + real timestamp.
+	predator, _ := newTestHubWithEventLog(t, []config.BotConfig{
+		{ID: "pebble", Name: "Pebble", Harness: "agy", Model: "gemini-4-neon-medium"},
+	}, "pebble")
+	predator.SyncPortableMetaSnapshotForBot("pebble")
+
+	predMeta, err := predator.store.LoadPortableMeta()
+	if err != nil {
+		t.Fatalf("LoadPortableMeta(predator): %v", err)
+	}
+	if predMeta.Bots["pebble"].UpdatedAt == "" {
+		t.Fatalf("expected explicit SyncPortableMetaSnapshotForBot to stamp UpdatedAt")
+	}
+
+	// Fresh or reset lower-priority node boots later with stale/default opencode config
+	// and an empty sync_portable_meta_v1.
+	freshNode, _ := newTestHubWithEventLog(t, []config.BotConfig{
+		{ID: "pebble", Name: "Pebble", Harness: "opencode"},
+	}, "pebble")
+	freshNode.SyncPortableMetaSnapshot()
+
+	freshMeta, err := freshNode.store.LoadPortableMeta()
+	if err != nil {
+		t.Fatalf("LoadPortableMeta(freshNode): %v", err)
+	}
+	if got := freshMeta.Bots["pebble"].UpdatedAt; got != "" {
+		t.Fatalf("expected passive bootstrap UpdatedAt to be empty, got %q", got)
+	}
+
+	// 1. Fresh node pushes its bundle to predator: predator must NOT be overwritten to opencode.
+	freshBundle := freshNode.ExportPortableBundle("luzr9000p-83fd")
+	res, snap, err := predator.ApplyPortableBundleWithOptions(freshBundle, config.PortableApplyOptions{})
+	if err != nil {
+		t.Fatalf("ApplyPortableBundle(fresh -> predator): %v", err)
+	}
+	if res.Changed {
+		t.Fatalf("expected predator to reject untimestamped fresh node bundle, got changed=%+v", res)
+	}
+	if snap.Bots[0].Harness != "agy" || snap.Bots[0].Model != "gemini-4-neon-medium" {
+		t.Fatalf("predator bot overwritten by fresh node: harness=%q model=%q", snap.Bots[0].Harness, snap.Bots[0].Model)
+	}
+
+	// 2. Predator pushes its bundle to freshNode: freshNode must accept agy.
+	predBundle := predator.ExportPortableBundle("predator-a0c1")
+	res2, snap2, err := freshNode.ApplyPortableBundleWithOptions(predBundle, config.PortableApplyOptions{})
+	if err != nil {
+		t.Fatalf("ApplyPortableBundle(predator -> fresh): %v", err)
+	}
+	if !res2.Changed || snap2.Bots[0].Harness != "agy" || snap2.Bots[0].Model != "gemini-4-neon-medium" {
+		t.Fatalf("expected freshNode to adopt predator agy config, got changed=%v harness=%q model=%q", res2.Changed, snap2.Bots[0].Harness, snap2.Bots[0].Model)
+	}
+}

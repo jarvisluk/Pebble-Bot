@@ -992,8 +992,12 @@ func ExportPortableBotsSubset(bots []BotConfig, sourceHost string, opts Portable
 	}
 	for _, b := range bots {
 		scheds := SanitizePortableSchedules(b.Schedules)
-		meta := opts.BotMeta[b.ID]
-		updatedAt, updatedBy := cmp.Or(strings.TrimSpace(meta.UpdatedAt), nowStr), cmp.Or(strings.TrimSpace(meta.UpdatedBy), host)
+		meta, hasMeta := opts.BotMeta[b.ID]
+		updatedAt := strings.TrimSpace(meta.UpdatedAt)
+		if !hasMeta && updatedAt == "" {
+			updatedAt = nowStr
+		}
+		updatedBy := cmp.Or(strings.TrimSpace(meta.UpdatedBy), host)
 		var delScheds []string
 		if len(meta.DeletedSchedules) > 0 || len(meta.DeletedScheduleAt) > 0 {
 			activeScheds := make(map[string]bool, len(scheds))
@@ -1095,8 +1099,12 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 			activeBots[b.ID] = true
 		}
 		scheds := SanitizePortableSchedules(b.Schedules)
-		meta := opts.BotMeta[b.ID]
-		updatedAt, updatedBy := cmp.Or(strings.TrimSpace(meta.UpdatedAt), nowStr), cmp.Or(strings.TrimSpace(meta.UpdatedBy), host)
+		meta, hasMeta := opts.BotMeta[b.ID]
+		updatedAt := strings.TrimSpace(meta.UpdatedAt)
+		if !hasMeta && updatedAt == "" {
+			updatedAt = nowStr
+		}
+		updatedBy := cmp.Or(strings.TrimSpace(meta.UpdatedBy), host)
 		var delScheds []string
 		if len(meta.DeletedSchedules) > 0 || len(meta.DeletedScheduleAt) > 0 {
 			activeScheds := make(map[string]bool, len(scheds))

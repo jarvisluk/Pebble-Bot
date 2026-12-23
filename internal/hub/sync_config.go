@@ -459,7 +459,11 @@ func reconcilePortableMetaInStoreWithDigestsScoped(store *state.Store, botDigest
 					continue
 				}
 				if !sExisted || prevS.Deleted || prevS.Digest != sd.digest {
-					prev.Schedules[sd.id] = state.PortableScheduleMeta{UpdatedAt: nowStr, UpdatedBy: hostID, Deleted: false, Digest: sd.digest}
+					schedTS := nowStr
+					if !sExisted && !existed && !scope.allowSchedule(bd.id, sd.id) && !scope.allowBot(bd.id) {
+						schedTS = ""
+					}
+					prev.Schedules[sd.id] = state.PortableScheduleMeta{UpdatedAt: schedTS, UpdatedBy: hostID, Deleted: false, Digest: sd.digest}
 					if sExisted {
 						schedChanged = true
 					}
@@ -473,7 +477,11 @@ func reconcilePortableMetaInStoreWithDigestsScoped(store *state.Store, botDigest
 				}
 			}
 			if !existed || prev.Deleted || prev.Digest != bd.digest || schedChanged {
-				prev.Deleted, prev.DeletedAt, prev.Digest, prev.UpdatedAt, prev.UpdatedBy = false, "", bd.digest, nowStr, hostID
+				botTS := nowStr
+				if !existed && !scope.allowBot(bd.id) {
+					botTS = ""
+				}
+				prev.Deleted, prev.DeletedAt, prev.Digest, prev.UpdatedAt, prev.UpdatedBy = false, "", bd.digest, botTS, hostID
 			}
 			meta.Bots[bd.id] = prev
 		}

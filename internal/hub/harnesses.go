@@ -277,6 +277,11 @@ func SetHarnessDetectorForTest(fn func(string) (bool, string)) func() {
 	detectHarnessFunc = fn
 	return func() { detectHarnessFunc = prev }
 }
+func SetHarnessAuthDetectorForTest(fn func(context.Context, string) (string, string)) func() {
+	prev := detectHarnessAuthFunc
+	detectHarnessAuthFunc = fn
+	return func() { detectHarnessAuthFunc = prev }
+}
 func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 	kind = strings.TrimSpace(kind)
 	if err := h.ValidateHarnessInstalled(kind); err != nil {
@@ -294,6 +299,23 @@ func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 		return fmt.Errorf("harness %q requires login", kind)
 	}
 	return nil
+}
+func (h *Hub) ValidateRoutineHarnessReady(ctx context.Context, kind string) error {
+	kind = strings.TrimSpace(kind)
+	r, err := h.registry.Get(kind)
+	if err != nil {
+		return err
+	}
+	if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
+		if installed, _ := bd.DetectBinary(); !installed {
+			return fmt.Errorf("harness %q is not installed", kind)
+		}
+		return nil
+	}
+	if !isBuiltinHarnessRunner(r) {
+		return nil
+	}
+	return h.ValidateHarnessReady(ctx, kind)
 }
 func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) error {
 	model = strings.TrimSpace(model)
