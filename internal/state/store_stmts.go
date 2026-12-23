@@ -563,14 +563,16 @@ func (s *Store) getLazyStmt(slot lazyStmtSlot) *sql.Stmt {
 	if st := s.lazyStmts[slot].Load(); st != nil {
 		return st
 	}
-	s.stmtMu.Lock()
-	defer s.stmtMu.Unlock()
+	// Enforce strict closeMu -> stmtMu lock order (matching Store.Close) so
+	// concurrent lazy preparation and Close() cannot AB-BA deadlock or close
+	// the underlying DB mid-Prepare.
 	s.closeMu.Lock()
-	closed := s.closed
-	s.closeMu.Unlock()
-	if closed {
+	defer s.closeMu.Unlock()
+	if s.closed {
 		return nil
 	}
+	s.stmtMu.Lock()
+	defer s.stmtMu.Unlock()
 	if st := s.lazyStmts[slot].Load(); st != nil {
 		return st
 	}
