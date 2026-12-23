@@ -554,10 +554,11 @@ public final class ClientDiagnosticsLogger {
                 }
                 try? fm.removeItem(at: crashURL)
             }
-            if (wasActive || crashRecord != nil), let prevURL {
+            if let prevURL {
                 prevTail = Self.readJSONLTail(from: prevURL, limit: 40)
             }
-            guard wasActive || crashRecord != nil else { return }
+            let isUnclean = wasActive || crashRecord != nil
+            guard !prevTail.isEmpty || isUnclean else { return }
             let capturedCrash = crashRecord
             let capturedTail = prevTail
             Task { @MainActor [weak self] in
@@ -566,8 +567,9 @@ public final class ClientDiagnosticsLogger {
                     var f = entry.fields ?? [:]
                     f["prevSession"] = "true"
                     entry.fields = f
-                    self.appendToMemory(entry, enqueuePending: true)
+                    self.appendToMemory(entry, enqueuePending: isUnclean)
                 }
+                guard isUnclean else { return }
                 if let crash = capturedCrash {
                     var fields: [String: String] = ["kind": "ns_exception", "name": crash.name]
                     if !crash.reason.isEmpty { fields["reason"] = String(crash.reason.prefix(240)) }
