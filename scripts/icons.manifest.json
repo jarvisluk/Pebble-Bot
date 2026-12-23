@@ -84,8 +84,8 @@
       "sha256": "12163f525e90dedb32f3016f0c9c968da627ce724af90f89f43c730e2a8ccbd7"
     },
     "cmd/bot-hub-desktop/assets/app_icon.ico": {
-      "bytes": 30997,
-      "sha256": "4c62279bc2e53b1c40b2dc6be58fbb858c752a3041fba034776b5cb8463ba18a"
+      "bytes": 31327,
+      "sha256": "ddfb9d57ef1936cc254510e5e4c27309bfab6af8a798ad733a199acc04e7a21f"
     },
     "cmd/bot-hub-desktop/assets/app_icon.png": {
       "bytes": 22699,
@@ -109,20 +109,20 @@
       "width": 44
     },
     "cmd/bot-hub-desktop/rsrc_windows_amd64.syso": {
-      "bytes": 32288,
-      "sha256": "cf9c2eca10b2b647ac90ffec59a92213f738ae07dcaf8b474f01bbb45316cb37"
+      "bytes": 32624,
+      "sha256": "56bda80d8499feb651acbf35c277c12c35818e809e49c20ac57c0b0555469f4b"
     },
     "cmd/bot-hub-desktop/rsrc_windows_arm64.syso": {
-      "bytes": 32288,
-      "sha256": "05c2ee356a338a4bb1bf9656ca047033a31f5ae40312a94c07aa3239a7f6d3ba"
+      "bytes": 32624,
+      "sha256": "3957ebb6287728f8c421e121ec7da5d239234bd503f9fdd7aa047a8959d7bfa1"
     },
     "cmd/pebble/rsrc_windows_amd64.syso": {
       "bytes": 780,
-      "sha256": "3a751b21d79597819ca7890218f87bb8f330a7ee2f74ea49343bbf356d3b570e"
+      "sha256": "1b216676f8c10504f1659a1dad355a7c79cda33dab5247265d0d855a60d9db6a"
     },
     "cmd/pebble/rsrc_windows_arm64.syso": {
       "bytes": 780,
-      "sha256": "068752dd7b616ef0a0976fbfca6ffc6f88d60d3bd86092a682170dddc89b3755"
+      "sha256": "37e86395f0ae8a1e2867ea8ab5833d8bbd57178ca6b35a89f3925381186b488f"
     },
     "site/apple-touch-icon.png": {
       "bytes": 12384,
@@ -186,8 +186,8 @@
       "width": 48
     },
     "site/favicon.ico": {
-      "bytes": 7825,
-      "sha256": "ad5ec9eeb30476cdbf3a83f41c0199b413114d3bc33003bcd54a413cc137d761"
+      "bytes": 7827,
+      "sha256": "f5de5173b1c8c148c8d857c5131818d917b14d3facc31a05076ec88dc3351611"
     },
     "site/favicon.png": {
       "bytes": 2805,
@@ -208,8 +208,8 @@
       "width": 180
     },
     "web/public/favicon.ico": {
-      "bytes": 7825,
-      "sha256": "ad5ec9eeb30476cdbf3a83f41c0199b413114d3bc33003bcd54a413cc137d761"
+      "bytes": 7827,
+      "sha256": "f5de5173b1c8c148c8d857c5131818d917b14d3facc31a05076ec88dc3351611"
     },
     "web/public/favicon.png": {
       "bytes": 2805,
