@@ -319,3 +319,92 @@ func TestRecomputeProfileForTargetLogSpaceAndOvernightMissMonotonicity(t *testin
 		tbFailIf(t, p.EstimatedTTLSec < 285 || p.EstimatedTTLSec > 315, "narrow bracket EstimatedTTLSec = %d, want in [285, 315]", p.EstimatedTTLSec)
 	})
 }
+
+func TestHitProbabilityLogScaleMatchesFitLogisticMidpoint(t *testing.T) {
+	t.Parallel()
+
+	t.Run("26h overnight miss does not flatten 28m46s/1h hit probability below threshold", func(t *testing.T) {
+		// Exact screenshot scenario: agy / google / gemini-4-neon-medium,
+		// 93.2K -> ~41K, Idle 28m46s (1726s) / TTL 1h (3600s), overnight miss ~26h (93655s).
+		prof := Profile{
+			Status:          StatusLearning,
+			LowerBoundSec:   998,
+			UpperBoundSec:   93655,
+			EstimatedTTLSec: 3600,
+			Confidence:      0.25,
+		}
+		idleSec := 28*60 + 46
+		prob := HitProbability(prof, idleSec, 300)
+		tbFailIf(t, prob <= uncertainRotateProb, "HitProbability(1726s) = %.4f, want > %.2f (previously mispredicted ~0.52 in linear scale)", prob, uncertainRotateProb)
+		tbFailIf(t, prob < 0.62 || prob > 0.70, "HitProbability(1726s) = %.4f, want ~0.656 in log-time scale", prob)
+
+		// Verify exact midpoint property in log space.
+		pMid := HitProbability(prof, 3600, 300)
+		tbFailIf(t, math.Abs(pMid-0.5) > 1e-6, "HitProbability(3600s) = %.6f, want 0.5", pMid)
+
+		// Verify DecideRotation does not prematurely trigger cost_optimal_uncertain_zone.
+		target := NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+		dec := DecideRotation(RotationInput{
+			Target:               target,
+			Profile:              prof,
+			IdleSec:              idleSec,
+			CurrentContextTokens: 93200,
+			EstSeedTokens:        41000,
+			MinRotateTokens:      24000,
+			FallbackTTLSec:       300,
+			AutoRotateEnabled:    true,
+		})
+		tbFailIf(t, dec.ShouldRotate, "expected keep at 28m46s / 1h with ~26h upper bound, got %+v", dec)
+		tbFailIf(t, dec.Reason != "cache_likely_warm", "got reason %q, want cache_likely_warm", dec.Reason)
+	})
+
+	t.Run("week-wide overnight upper bound stays well above threshold", func(t *testing.T) {
+		prof := Profile{
+			Status:          StatusLearning,
+			LowerBoundSec:   998,
+			UpperBoundSec:   7 * 24 * 3600,
+			EstimatedTTLSec: 3600,
+		}
+		prob := HitProbability(prof, 1726, 300)
+		tbFailIf(t, prob <= uncertainRotateProb, "week-wide HitProbability(1726s) = %.4f, want > %.2f", prob, uncertainRotateProb)
+	})
+
+	t.Run("zero EstimatedTTLSec falls back to geometric midpoint", func(t *testing.T) {
+		prof := Profile{
+			Status:          StatusLearning,
+			LowerBoundSec:   1000,
+			UpperBoundSec:   9000,
+			EstimatedTTLSec: 0,
+		}
+		geoMid := int(math.Round(math.Sqrt(1000.0 * 9000.0))) // 3000s, not linear 5000s
+		pGeo := HitProbability(prof, geoMid, 300)
+		tbFailIf(t, math.Abs(pGeo-0.5) > 1e-3, "HitProbability(geometric midpoint %ds) = %.6f, want ~0.5", geoMid, pGeo)
+	})
+
+	t.Run("equal bounds fall back safely without NaN or Inf", func(t *testing.T) {
+		prof := Profile{
+			Status:          StatusProbed,
+			LowerBoundSec:   3600,
+			UpperBoundSec:   3600,
+			EstimatedTTLSec: 3600,
+		}
+		prob := HitProbability(prof, 1726, 300)
+		tbFailIf(t, math.IsNaN(prob) || math.IsInf(prob, 0) || prob < 0 || prob > 1, "invalid prob for equal bounds: %v", prob)
+	})
+
+	t.Run("strict monotonicity across idle range with wide bounds", func(t *testing.T) {
+		prof := Profile{
+			Status:          StatusLearning,
+			LowerBoundSec:   998,
+			UpperBoundSec:   93655,
+			EstimatedTTLSec: 3600,
+		}
+		prev := HitProbability(prof, 0, 300)
+		tbFailIf(t, prev != 1.0, "HitProbability(0) = %.4f, want 1.0", prev)
+		for _, idle := range []int{1, 60, 600, 1726, 3600, 7200, 43200, 93655, 200000} {
+			cur := HitProbability(prof, idle, 300)
+			tbFailIf(t, !(cur < prev && cur > 0), "not strictly decreasing at %ds: prev=%.6f cur=%.6f", idle, prev, cur)
+			prev = cur
+		}
+	})
+}

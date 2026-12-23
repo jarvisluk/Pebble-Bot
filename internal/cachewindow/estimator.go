@@ -643,28 +643,36 @@ func HitProbability(p Profile, idleSec int, fallbackTTLSec int) float64 {
 	}
 	fallback := fallbackTTLSec
 	zzSet(fallback <= 0, &fallback, DefaultFallbackTTLSec)
-	var t50, k float64
 	switch {
 	case p.LowerBoundSec > 0 && p.UpperBoundSec > p.LowerBoundSec:
+		// Match fitLogisticMidpoint's log-time logistic parameterization so wide
+		// overnight upper bounds do not flatten the sigmoid in linear seconds.
+		lo := math.Log(math.Max(float64(p.LowerBoundSec), 1.0))
+		hi := math.Log(math.Max(float64(p.UpperBoundSec), 1.0))
+		span := hi - lo
+		minSpan := 30.0 / math.Max(float64(p.UpperBoundSec), 30.0)
+		effSpan := math.Max(span, minSpan)
+		k := 4.0 / effSpan
+		var t50Log float64
 		if p.EstimatedTTLSec > 0 {
-			t50 = float64(p.EstimatedTTLSec)
+			t50Log = math.Log(float64(p.EstimatedTTLSec))
 		} else {
-			t50 = float64(p.LowerBoundSec+p.UpperBoundSec) / 2.0
+			t50Log = (lo + hi) / 2.0
 		}
-		span := float64(p.UpperBoundSec - p.LowerBoundSec)
-		k = 4.0 / math.Max(span, 30.0)
+		return sigmoid(-k * (math.Log(math.Max(float64(idleSec), 1.0)) - t50Log))
 	case p.LowerBoundSec > 0 && p.UpperBoundSec == 0:
 		eff := p.EstimatedTTLSec
 		zzSet(eff < p.LowerBoundSec, &eff, p.LowerBoundSec)
 		zzSet(fallback > eff, &eff, fallback)
-		t50 = float64(eff)
+		t50 := float64(eff)
 		zzSet(t50 <= float64(p.LowerBoundSec), &t50, float64(p.LowerBoundSec)*1.25)
-		k = 4.0 / math.Max(t50*0.5, 60.0)
+		k := 4.0 / math.Max(t50*0.5, 60.0)
+		return sigmoid(-k * (float64(idleSec) - t50))
 	default:
-		t50 = float64(fallback)
-		k = 4.0 / math.Max(t50*0.5, 60.0)
+		t50 := float64(fallback)
+		k := 4.0 / math.Max(t50*0.5, 60.0)
+		return sigmoid(-k * (float64(idleSec) - t50))
 	}
-	return sigmoid(-k * (float64(idleSec) - t50))
 }
 func EffectiveTTL(p Profile, fallbackTTLSec int) int {
 	return effectiveTTLForProfile(p, fallbackTTLSec)
