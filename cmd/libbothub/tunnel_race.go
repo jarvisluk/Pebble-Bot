@@ -504,7 +504,14 @@ func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string
 	attemptTimeout := probeTimeout
 	if probeTimeout >= 300*time.Millisecond {
 		maxAttempts = 2
-		attemptTimeout = probeTimeout / 2
+		// Give the first cold dial a 2/3 share when probeTimeout >= 1.2s so
+		// Wi-Fi/mesh handshakes in the 750ms–1000ms band are not prematurely
+		// aborted at 750ms and forced to restart from scratch.
+		if probeTimeout >= 1200*time.Millisecond {
+			attemptTimeout = (probeTimeout * 2) / 3
+		} else {
+			attemptTimeout = probeTimeout / 2
+		}
 	}
 	deadline := time.Now().Add(probeTimeout)
 	var lastErr error

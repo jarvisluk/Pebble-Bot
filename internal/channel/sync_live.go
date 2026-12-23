@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"bot-hub/internal/cluster"
@@ -33,6 +34,19 @@ const (
 	liveSyncFailureThreshold    = 2
 	liveSyncMaxQueuedEvents     = 128
 )
+
+var liveSyncDroppedChunks atomic.Uint64
+
+// LiveSyncDroppedChunks returns the cumulative count of turn_chunk/task_chunk
+// (or overflow) events evicted when the live-sync queue reached
+// liveSyncMaxQueuedEvents (128).
+func LiveSyncDroppedChunks() uint64 {
+	return liveSyncDroppedChunks.Load()
+}
+
+func resetLiveSyncDroppedChunks() {
+	liveSyncDroppedChunks.Store(0)
+}
 
 type liveSyncEvent struct {
 	Type    string          `json:"type"`
@@ -132,8 +146,10 @@ func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent 
 		}
 		if dropIdx >= 0 {
 			dst = append(dst[:dropIdx], dst[dropIdx+1:]...)
+			liveSyncDroppedChunks.Add(1)
 		} else {
 			dst = dst[1:]
+			liveSyncDroppedChunks.Add(1)
 		}
 	}
 	return append(dst, ev)
