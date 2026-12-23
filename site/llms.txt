@@ -7,6 +7,7 @@
 - **Full LLM Reference**: https://jarvisluk.github.io/Pebble-Bot/llms-full.txt
 - **Source Code (MIT-NC + No Claude)**: https://github.com/jarvisluk/Pebble-Bot
 - **Releases**: https://github.com/jarvisluk/Pebble-Bot/releases
+- **iOS & iPadOS App Store (174 regions, excl. CN)**: https://apps.apple.com/app/id6847233705
 - **iOS & iPadOS TestFlight**: https://testflight.apple.com/join/kdArxvms
 - **Sister Project (Pebble Remote Desktop)**: https://jarvisluk.github.io/pebble-remote-desktop/
 

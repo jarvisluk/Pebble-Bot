@@ -11,6 +11,7 @@
 - **Website (EN)**: https://jarvisluk.github.io/Pebble-Bot/
 - **Website (ZH)**: https://jarvisluk.github.io/Pebble-Bot/zh/
 - **Latest Releases**: https://github.com/jarvisluk/Pebble-Bot/releases/latest
+- **iOS / iPadOS App Store (174 regions, excl. CN)**: https://apps.apple.com/app/id6847233705
 - **iOS / iPadOS Beta**: https://testflight.apple.com/join/kdArxvms
 - **Tech Stack**: Go (hub, QUIC mesh, CLI, vault, MCP), SwiftUI (macOS/iOS/iPadOS), Kotlin + Jetpack Compose Material 3 (Android), Vite + React + TypeScript (zero-CDN embedded Web UI)
 
@@ -80,7 +81,7 @@ Pebble Vault is a local-first, passwordless auto-unlocking, post-quantum hardene
 ## 6. Native Clients & Quick Start
 
 - **macOS**: Native SwiftUI app (`.dmg`, arm64) with `NSStatusItem` menu bar launcher, Liquid Glass toolbars, Split Stage, and 4K60 ScreenCaptureKit capture.
-- **iOS & iPadOS**: Native SwiftUI client via TestFlight with unified multi-bot Dynamic Island & Lock Screen Live Activities, APNs badges, and trackpad Remote Desktop v2.
+- **iOS & iPadOS**: Native SwiftUI client on the App Store (174 regions, excl. Mainland China) and TestFlight with unified multi-bot Dynamic Island & Lock Screen Live Activities, APNs badges, and trackpad Remote Desktop v2.
 - **Android**: Native Kotlin & Jetpack Compose Material 3 `.apk` with ongoing tool-trail notifications and hardware-decoded Remote Desktop v2.
 - **Linux / Windows / Web**: Single Go binary with embedded zero-CDN Vite/React Web UI, headless daemon, interactive terminal chat, and `pebble ssh`.
 

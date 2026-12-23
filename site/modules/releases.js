@@ -1,5 +1,5 @@
 export function createReleaseManager({ getLang, t }) {
-  const REPO_SLUG = 'jarvisluk/Pebble-Bot'; const FALLBACK_VERSION = '0.3.28'; const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases/latest`; const IOS_TESTFLIGHT_URL = 'https://testflight.apple.com/join/kdArxvms'; const RELEASE_CACHE_KEY = 'pebble-site-latest-release'; const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000; let detectedPlatform = { os: 'unknown', arch: 'arm64', cardKey: null };
+  const REPO_SLUG = 'jarvisluk/Pebble-Bot'; const FALLBACK_VERSION = '0.3.28'; const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases/latest`; const IOS_APPSTORE_URL = 'https://apps.apple.com/app/id6847233705'; const RELEASE_CACHE_KEY = 'pebble-site-latest-release'; const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000; let detectedPlatform = { os: 'unknown', arch: 'arm64', cardKey: null };
   let latestRelease = {
     version: FALLBACK_VERSION,
     tag: `v${FALLBACK_VERSION}`,
@@ -116,10 +116,10 @@ export function createReleaseManager({ getLang, t }) {
     }
     if (os === 'ios') {
       return {
-        url: IOS_TESTFLIGHT_URL,
+        url: IOS_APPSTORE_URL,
         filename: '',
-        label: { en: 'Join TestFlight Beta (iOS)', zh: '加入 TestFlight 公测（iOS）' },
-        ext: 'TestFlight · iOS & iPadOS',
+        label: { en: 'Download on the App Store (iOS)', zh: '前往 App Store 下载（iOS）' },
+        ext: 'App Store · iOS & iPadOS',
         isExternal: true,
       };
     }
