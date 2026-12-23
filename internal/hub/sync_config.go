@@ -737,6 +737,7 @@ func (h *Hub) botHasNoUserActivity(botID string) bool {
 
 func (h *Hub) SyncPortableMetaSnapshot() {
 	h.syncPortableMetaSnapshotWithScope(portableResurrectScope{})
+	h.ScheduleConfigSnapshot("bootstrap", h.HostID(), "initial portable config snapshot")
 }
 
 func (h *Hub) SyncPortableMetaSnapshotForBot(botID string) {
@@ -1321,6 +1322,10 @@ func (h *Hub) ensurePortableMetaWarmOutsideLock(hostID string, now time.Time) {
 }
 
 func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts config.PortableApplyOptions) (res config.PortableApplyResult, cfgSnap *config.HubConfig, err error) {
+	return h.applyPortableBundleInternal(bundle, opts, false)
+}
+
+func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts config.PortableApplyOptions, skipAutoSnapshot bool) (res config.PortableApplyResult, cfgSnap *config.HubConfig, err error) {
 	if h == nil || h.cfg == nil {
 		return res, nil, errors.New("hub unavailable")
 	}
@@ -1980,6 +1985,13 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 		if len(schedulesChangedBots) > 0 || len(res.Added) > 0 || len(removed) > 0 || memChanged || bgModelChanged {
 			h.notifySchedulesChanged()
+		}
+		if !skipAutoSnapshot {
+			actor := strings.TrimSpace(bundle.SourceHost)
+			if actor == "" {
+				actor = "peer"
+			}
+			h.ScheduleConfigSnapshot("sync", actor, summarizePortableApplyResult(res))
 		}
 	}
 	return res, cfgSnap, nil

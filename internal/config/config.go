@@ -1623,7 +1623,20 @@ type HubConfig struct {
 	Push                            PushConfig              `json:"push,omitempty"`
 	Memory                          *MemoryConfig           `json:"memory,omitempty"`
 	SessionContext                  *SessionContextConfig   `json:"sessionContext,omitempty"`
+	ConfigHistory                   *ConfigHistoryConfig    `json:"configHistory,omitempty"`
 	Bots                            []BotConfig             `json:"bots"`
+}
+
+// ConfigHistoryConfig configures local Git-backed automatic snapshots of
+// sanitized portable configuration. It is strictly local to each node and
+// never exported in PortableBundle.
+type ConfigHistoryConfig struct {
+	Enabled *bool  `json:"enabled,omitempty"`
+	RepoDir string `json:"repoDir,omitempty"`
+}
+
+func (c *ConfigHistoryConfig) IsEnabled() bool {
+	return c == nil || c.Enabled == nil || *c.Enabled
 }
 
 func (b BotConfig) EffectiveBrowserMode() string {

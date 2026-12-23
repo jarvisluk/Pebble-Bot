@@ -12,7 +12,7 @@ import (
 
 func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble settings <get|models|set> [flags]")
+		return errors.New("usage: pebble settings <get|models|set|snapshots|snapshot|diff|rollback> [flags]")
 	}
 	action, rest := args[0], args[1:]
 	var co connOpts
@@ -233,7 +233,62 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 			return err
 		}
 		return writeJSONOut(stdout, body)
+	case "snapshots":
+		fs := newSubFlagSet("settings snapshots", stderr, &co)
+		limit := fs.Int("limit", 30, "maximum number of config snapshots to list")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		c := resolveClient(co, cwd)
+		body, err := c.ListConfigSnapshots(ctx, *limit)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
+	case "snapshot":
+		fs := newSubFlagSet("settings snapshot", stderr, &co)
+		note := fs.String("note", "", "optional snapshot note for commit message")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		c := resolveClient(co, cwd)
+		body, err := c.CreateConfigSnapshot(ctx, *note)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
+	case "diff":
+		fs := newSubFlagSet("settings diff", stderr, &co)
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("usage: pebble settings diff <rev>")
+		}
+		c := resolveClient(co, cwd)
+		body, err := c.DiffConfigSnapshot(ctx, fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
+	case "rollback":
+		fs := newSubFlagSet("settings rollback", stderr, &co)
+		dryRun := fs.Bool("dry-run", false, "preview rollback diff without applying changes")
+		var botIDs multiStringFlag
+		fs.Var(&botIDs, "bot", "limit rollback to specific bot ID(s) (repeatable)")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("usage: pebble settings rollback <rev> [--dry-run] [--bot <id>]")
+		}
+		c := resolveClient(co, cwd)
+		body, err := c.RollbackConfigSnapshot(ctx, fs.Arg(0), *dryRun, botIDs)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
 	default:
-		return fmt.Errorf("unknown settings action %q (expected get|models|set)", action)
+		return fmt.Errorf("unknown settings action %q (expected get|models|set|snapshots|snapshot|diff|rollback)", action)
 	}
 }

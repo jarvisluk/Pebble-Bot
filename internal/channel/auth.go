@@ -968,7 +968,10 @@ func isBotCompactionOrRotateRoute(method, cp string) (string, bool) {
 	return "", false
 }
 func isGlobalSettingsRoute(method, cp string) bool {
-	return cp == "/api/settings" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPatch)
+	if cp == "/api/settings" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPatch) {
+		return true
+	}
+	return (cp == "/api/config/snapshots" || strings.HasPrefix(cp, "/api/config/snapshots/")) && (method == http.MethodGet || method == http.MethodPost)
 }
 func scopedTokenDenialReason(p authPrincipal, method, reqPath string) string {
 	cp := cleanAPIPath(reqPath)

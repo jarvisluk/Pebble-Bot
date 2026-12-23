@@ -473,6 +473,8 @@ type Hub struct {
 	meshReadyHooks                                               []func(*mesh.Node)
 	meshErr                                                      string
 	cfgPersist                                                   *configPersistFlusher
+	configSnapMu                                                 sync.Mutex
+	configSnap                                                   *configSnapshotManager
 	portableMetaMu                                               sync.RWMutex
 	portableMetaCached                                           state.PortableMetaState
 	portableBotMetaCached                                        map[string]config.PortableBotMeta
@@ -611,6 +613,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h.startBotTrashGCLoop()
 	h.startProjectSyncLoops()
 	h.startQuotaAlertsLoop()
+	h.initConfigSnapshots()
 	return h
 }
 func (h *Hub) repoMutex(repoRoot string) *sync.Mutex {
@@ -772,6 +775,7 @@ func (h *Hub) Close() {
 	if h.cfgPersist != nil {
 		_ = h.cfgPersist.closeAndFlush()
 	}
+	h.closeConfigSnapshots()
 	h.desktopTargetMu.Lock()
 	if h.activeDesktopTimer != nil {
 		h.activeDesktopTimer.Stop()
@@ -1044,6 +1048,9 @@ func (h *Hub) notifyLocalSyncChange(kind, msgID string) {
 	}
 	if kind == "portable" && msgID != "settings" {
 		h.markPortableEntitiesDirty()
+	}
+	if kind == "portable" && msgID != "rollback" {
+		h.ScheduleConfigSnapshot("local", h.HostID(), cmp.Or(strings.TrimSpace(msgID), "portable-change"))
 	}
 	h.syncHookMu.RLock()
 	fn := h.onLocalSyncChange

@@ -114,6 +114,50 @@ func (c *Client) UpdateSettings(ctx context.Context, payload map[string]any, val
 	apiPath := AppendValidateDryRunQuery("/api/settings", validate, dryRun)
 	return c.DoJSON(ctx, http.MethodPatch, apiPath, payload)
 }
+func (c *Client) ListConfigSnapshots(ctx context.Context, limit int) ([]byte, error) {
+	if err := c.Check(CapSettingsRead, "settings snapshots"); err != nil {
+		return nil, err
+	}
+	qb := newQueryPathBuilder("/api/config/snapshots")
+	if limit > 0 {
+		qb.AddInt("limit", limit)
+	}
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
+}
+func (c *Client) CreateConfigSnapshot(ctx context.Context, note string) ([]byte, error) {
+	if err := c.Check(CapSettingsMutate, "settings snapshot"); err != nil {
+		return nil, err
+	}
+	payload := map[string]any{}
+	if n := strings.TrimSpace(note); n != "" {
+		payload["note"] = n
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/config/snapshots", payload)
+}
+func (c *Client) DiffConfigSnapshot(ctx context.Context, rev string) ([]byte, error) {
+	if err := c.Check(CapSettingsRead, "settings diff"); err != nil {
+		return nil, err
+	}
+	rev = strings.TrimSpace(rev)
+	if rev == "" {
+		return nil, errors.New("snapshot rev is required")
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/config/snapshots/"+url.PathEscape(rev)+"/diff", nil)
+}
+func (c *Client) RollbackConfigSnapshot(ctx context.Context, rev string, dryRun bool, botIDs []string) ([]byte, error) {
+	if err := c.Check(CapSettingsMutate, "settings rollback"); err != nil {
+		return nil, err
+	}
+	rev = strings.TrimSpace(rev)
+	if rev == "" {
+		return nil, errors.New("snapshot rev is required")
+	}
+	payload := map[string]any{"dryRun": dryRun}
+	if len(botIDs) > 0 {
+		payload["botIds"] = botIDs
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/config/snapshots/"+url.PathEscape(rev)+"/rollback", payload)
+}
 func (c *Client) ListRoutines(ctx context.Context, botID string) ([]byte, error) {
 	if err := c.Check(CapRoutineRead, "routine list"); err != nil {
 		return nil, err
