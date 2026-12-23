@@ -606,10 +606,12 @@ struct ChatView: View {
     }
     private func emitScrollEdge(_ edge: Edge, animated: Bool, force: Bool = false) { scrollCtl.scrollToEdge(edge, animated: animated, force: force) }
     private func requestScrollToBottom(animated: Bool, force: Bool, settleAfterAnimation: Bool = false) {
-        SyncPerfSignposts.event(SyncPerfSignposts.scrollToBottom)
         guard ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: force) else { return }
+        if !force && !animated && !settleAfterAnimation && scrollCtl.scrollBottomTask != nil { return }
+        SyncPerfSignposts.event(SyncPerfSignposts.scrollToBottom)
         scrollCtl.cancelAutoScroll()
         scrollCtl.scrollBottomTask = Task { @MainActor in
+            defer { scrollCtl.scrollBottomTask = nil }
             await Task.yield(); guard !Task.isCancelled, ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: force) else { return }
             emitScrollEdge(.bottom, animated: animated, force: force)
             if animated && settleAfterAnimation {
@@ -628,6 +630,7 @@ struct ChatView: View {
         let targetBot = botId
         let sidebar = inDesktopSidebar
         scrollCtl.scrollBottomTask = Task { @MainActor in
+            defer { scrollCtl.scrollBottomTask = nil }
             await Task.yield(); guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false, force: sidebar)
         }
@@ -640,6 +643,7 @@ struct ChatView: View {
         scrollCtl.cancelAutoScroll()
         let targetBot = botId
         scrollCtl.scrollBottomTask = Task { @MainActor in
+            defer { scrollCtl.scrollBottomTask = nil }
             await Task.yield(); guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false)
         }
