@@ -31,6 +31,7 @@ type lineProc struct {
 	stderr                  *tailWriter
 	stderrRedactor          *secretstore.RedactWriter
 	redactSecrets           []string
+	redactExpanded          []string
 	wmu, killMu             sync.Mutex
 	stopped, killed, reaped bool
 	waitErr                 error
@@ -123,6 +124,7 @@ func startLineProcWithLimitAndSecrets(cmd *exec.Cmd, maxLineBytes int, secrets [
 		maxLineBytes = maxLineProcBytes
 	}
 	normSecrets := NormalizeRedactSecrets(secrets)
+	expandedSecrets := expandRedactSecrets(normSecrets)
 	var (
 		p      *lineProc
 		stdout io.ReadCloser
@@ -145,7 +147,7 @@ func startLineProcWithLimitAndSecrets(cmd *exec.Cmd, maxLineBytes int, secrets [
 		} else {
 			cur.Stderr = tw
 		}
-		p = &lineProc{cmd: cur, stdin: stdin, lines: make(chan []byte, 1024), done: make(chan struct{}), stop: make(chan struct{}), stderr: tw, stderrRedactor: stderrRedactor, redactSecrets: normSecrets}
+		p = &lineProc{cmd: cur, stdin: stdin, lines: make(chan []byte, 1024), done: make(chan struct{}), stop: make(chan struct{}), stderr: tw, stderrRedactor: stderrRedactor, redactSecrets: normSecrets, redactExpanded: expandedSecrets}
 		configureProcessGroup(cur)
 		if err = cur.Start(); err == nil {
 			break
@@ -178,8 +180,8 @@ func startLineProcWithLimitAndSecrets(cmd *exec.Cmd, maxLineBytes int, secrets [
 				goto finish
 			}
 			if len(bytes.TrimSpace(line)) > 0 {
-				if len(p.redactSecrets) > 0 {
-					line = redactLineBytes(line, p.redactSecrets)
+				if len(p.redactExpanded) > 0 {
+					line = redactBytesWithExpanded(line, p.redactExpanded)
 				}
 				select {
 				case <-p.stop:

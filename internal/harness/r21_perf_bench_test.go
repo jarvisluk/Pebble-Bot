@@ -59,6 +59,28 @@ func BenchmarkR21RedactLineBytes_Clean(b *testing.B) {
 	}
 }
 
+func BenchmarkR21RedactLineBytesExpanded_Clean(b *testing.B) {
+	expanded := expandRedactSecrets(makeR21Secrets(16))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got := redactBytesWithExpanded(r21CleanBytes, expanded); len(got) == 0 {
+			b.Fatal("empty result")
+		}
+	}
+}
+
+func BenchmarkR21RedactStringExpanded_Clean(b *testing.B) {
+	expanded := expandRedactSecrets(makeR21Secrets(16))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got := redactStringWithExpanded(r21CleanLine, expanded); len(got) == 0 {
+			b.Fatal("empty result")
+		}
+	}
+}
+
 func TestR21_RedactParityAndNoLeak(t *testing.T) {
 	secrets := append(makeR21Secrets(16), "x", "ab", "123")
 	if got := RedactString(r21CleanLine, secrets); got != r21CleanLine {

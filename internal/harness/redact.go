@@ -20,32 +20,33 @@ const (
 )
 
 func lowerPercentEscapes(s string) string {
-	var b strings.Builder
-	changed := false
+	hasUpper := false
 	for i := 0; i < len(s); i++ {
 		if s[i] == '%' && i+2 < len(s) {
 			c1, c2 := s[i+1], s[i+2]
-			l1, l2 := c1, c2
-			if c1 >= 'A' && c1 <= 'F' {
-				l1 = c1 + ('a' - 'A')
-				changed = true
+			if (c1 >= 'A' && c1 <= 'F') || (c2 >= 'A' && c2 <= 'F') {
+				hasUpper = true
+				break
 			}
-			if c2 >= 'A' && c2 <= 'F' {
-				l2 = c2 + ('a' - 'A')
-				changed = true
-			}
-			b.WriteByte('%')
-			b.WriteByte(l1)
-			b.WriteByte(l2)
 			i += 2
-			continue
 		}
-		b.WriteByte(s[i])
 	}
-	if !changed {
+	if !hasUpper {
 		return s
 	}
-	return b.String()
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		if b[i] == '%' && i+2 < len(b) {
+			if b[i+1] >= 'A' && b[i+1] <= 'F' {
+				b[i+1] += 'a' - 'A'
+			}
+			if b[i+2] >= 'A' && b[i+2] <= 'F' {
+				b[i+2] += 'a' - 'A'
+			}
+			i += 2
+		}
+	}
+	return string(b)
 }
 
 func appendUniqueVariant(out *[]string, seen map[string]struct{}, v string) {
@@ -59,7 +60,20 @@ func appendUniqueVariant(out *[]string, seen map[string]struct{}, v string) {
 	*out = append(*out, v)
 }
 
+func needsJSONEscape(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return true
+		}
+	}
+	return false
+}
+
 func jsonEscapeInner(s string) string {
+	if !needsJSONEscape(s) {
+		return s
+	}
 	b, err := json.Marshal(s)
 	if err != nil || len(b) < 2 {
 		return s
@@ -260,14 +274,8 @@ func containsAnySecretBytes(data []byte, secrets []string) bool {
 	return false
 }
 
-// RedactBytes redacts all occurrences of secrets (and encoded variants) in data
-// using secretstore.RedactWriter.
-func RedactBytes(data []byte, secrets []string) []byte {
-	if len(data) == 0 || len(secrets) == 0 {
-		return data
-	}
-	expanded := expandRedactSecrets(secrets)
-	if len(expanded) == 0 || !containsAnySecretBytes(data, expanded) {
+func redactBytesWithExpanded(data []byte, expanded []string) []byte {
+	if len(data) == 0 || len(expanded) == 0 || !containsAnySecretBytes(data, expanded) {
 		return data
 	}
 	var buf bytes.Buffer
@@ -277,14 +285,8 @@ func RedactBytes(data []byte, secrets []string) []byte {
 	return buf.Bytes()
 }
 
-// RedactString redacts all occurrences of secrets (and encoded variants) in s
-// using secretstore.RedactWriter.
-func RedactString(s string, secrets []string) string {
-	if s == "" || len(secrets) == 0 {
-		return s
-	}
-	expanded := expandRedactSecrets(secrets)
-	if len(expanded) == 0 || !containsAnySecretString(s, expanded) {
+func redactStringWithExpanded(s string, expanded []string) string {
+	if s == "" || len(expanded) == 0 || !containsAnySecretString(s, expanded) {
 		return s
 	}
 	var buf bytes.Buffer
@@ -294,18 +296,43 @@ func RedactString(s string, secrets []string) string {
 	return buf.String()
 }
 
+func redactErrorWithExpanded(err error, expanded []string) error {
+	if err == nil {
+		return nil
+	}
+	raw := err.Error()
+	redacted := redactStringWithExpanded(raw, expanded)
+	if redacted == raw {
+		return err
+	}
+	return errors.New(redacted)
+}
+
+// RedactBytes redacts all occurrences of secrets (and encoded variants) in data
+// using secretstore.RedactWriter.
+func RedactBytes(data []byte, secrets []string) []byte {
+	if len(data) == 0 || len(secrets) == 0 {
+		return data
+	}
+	return redactBytesWithExpanded(data, expandRedactSecrets(secrets))
+}
+
+// RedactString redacts all occurrences of secrets (and encoded variants) in s
+// using secretstore.RedactWriter.
+func RedactString(s string, secrets []string) string {
+	if s == "" || len(secrets) == 0 {
+		return s
+	}
+	return redactStringWithExpanded(s, expandRedactSecrets(secrets))
+}
+
 // RedactError returns an error whose message has all secret values redacted.
 // If the error is nil or contains no secret values, it is returned unchanged.
 func RedactError(err error, secrets []string) error {
 	if err == nil {
 		return nil
 	}
-	raw := err.Error()
-	redacted := RedactString(raw, secrets)
-	if redacted == raw {
-		return err
-	}
-	return errors.New(redacted)
+	return redactErrorWithExpanded(err, expandRedactSecrets(secrets))
 }
 
 type callbackChunkWriter struct {
@@ -381,10 +408,10 @@ func WrapRunOptionsWithRedaction(opts RunOptions) (RunOptions, func(*TurnResult,
 			thoughtMu.Unlock()
 		}
 		if res != nil && res.Text != "" {
-			res.Text = RedactString(res.Text, secrets)
+			res.Text = redactStringWithExpanded(res.Text, expanded)
 		}
 		if err != nil {
-			err = RedactError(err, secrets)
+			err = redactErrorWithExpanded(err, expanded)
 		}
 		return res, err
 	}
