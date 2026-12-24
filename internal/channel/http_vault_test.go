@@ -4,6 +4,8 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/vault"
 	"bytes"
@@ -17,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func newVaultTestServer(t *testing.T) (*hub.Hub, *HTTPServer, http.Handler, string) {
@@ -521,5 +525,191 @@ func TestVaultConfigAndExportRequireHostOwnerAuth(t *testing.T) {
 	wExpOK := doReq(http.MethodPost, "/api/vault/export", `{"format":"cxf"}`)
 	if wExpOK.Code != http.StatusOK {
 		t.Fatalf("expected 200 on approved export, got %d %s", wExpOK.Code, wExpOK.Body.String())
+	}
+}
+
+func TestVaultCheckoutComputerUseDevicePinning(t *testing.T) {
+	t.Parallel()
+	const remoteHost = "luks-macbook-pro-local-4693"
+	const secretPassword = "vault_zero_plaintext_pw_99"
+
+	h, s, mux, _ := newVaultTestServer(t)
+	selfHost := s.selfHostID()
+	tbFailNowIf(t, selfHost == "", "expected non-empty selfHostID")
+
+	// Connect a mock WS node for remoteHost to capture file_write calls.
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		h.Nodes().ServeWSWithAuth(r.Context(), conn, node.NodeAuth{})
+	}))
+	defer wsSrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(wsSrv.URL, "http"), nil)
+	tbMustf(t, err, "dial ws: %v")
+	defer conn.CloseNow()
+
+	helloFrame, _ := json.Marshal(node.WSFrame{
+		Type: node.FrameHello,
+		Payload: mustMarshalChannelJSON(node.WSHelloPayload{
+			ID:           remoteHost,
+			OS:           "darwin",
+			Permissions:  []string{node.PermExec, node.PermFiles, node.PermDesktop},
+			Capabilities: []string{protocol.CapNodeWS, protocol.CapNodeExecEnv, protocol.CapNodeVirtualSlots},
+		}),
+	})
+	tbMustf(t, conn.Write(ctx, websocket.MessageText, helloFrame), "write hello: %v")
+	_, _, err = conn.Read(ctx)
+	tbMustf(t, err, "read hello_ack: %v")
+
+	writtenCh := make(chan node.SecretWriteArgs, 16)
+	go func() {
+		for {
+			_, data, rerr := conn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			var f node.WSFrame
+			if json.Unmarshal(data, &f) != nil || f.Type != node.FrameRPCCall {
+				continue
+			}
+			var cmd node.Command
+			_ = json.Unmarshal(f.Payload, &cmd)
+			outStr := "ok"
+			if cmd.Action == "secret_write" {
+				var args node.SecretWriteArgs
+				_ = json.Unmarshal(cmd.Args, &args)
+				writtenCh <- args
+				files := make(map[string]string, len(args.Values))
+				for k := range args.Values {
+					files[k] = "/remote/secrets/" + args.SecretID + "/" + k
+				}
+				rawOut, _ := json.Marshal(node.SecretWriteResult{
+					Files:     files,
+					ExpiresAt: time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+				})
+				outStr = string(rawOut)
+			}
+			resFrame, _ := json.Marshal(node.WSFrame{
+				Type:    node.FrameRPCResult,
+				Payload: mustMarshalChannelJSON(node.Result{CallID: cmd.CallID, NodeID: remoteHost, OK: true, Output: outStr}),
+			})
+			_ = conn.Write(ctx, websocket.MessageText, resFrame)
+		}
+	}()
+
+	doReq := func(method, path, tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	// Create an auto-approve website_login item in the vault.
+	wCreate := doReq(http.MethodPost, "/api/vault/items", "admin-tok", `{
+		"kind":"website_login",
+		"title":"Portal",
+		"url":"https://portal.example.com/login",
+		"username":"alice",
+		"password":"`+secretPassword+`"
+	}`)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("create vault item failed: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+	var created struct {
+		Item vault.ItemSummary `json:"item"`
+	}
+	tbMustf(t, json.Unmarshal(wCreate.Body.Bytes(), &created), "decode item: %v")
+
+	cuHostTok := h.IssueScopedToken(hub.ScopedTokenClaims{
+		BotID:    "ops",
+		TaskID:   "tsk_cu_vault",
+		DeviceID: "host:" + remoteHost,
+		Role:     "computer_use",
+	})
+	defer h.RevokeScopedToken(cuHostTok)
+
+	// 1. computer_use can list vault items.
+	wList := doReq(http.MethodGet, "/api/vault/items?q=Portal", cuHostTok, "")
+	tbFailIf(t, wList.Code != http.StatusOK || !strings.Contains(wList.Body.String(), created.Item.ID), "expected list_vault_items 200, got %d %s", wList.Code, wList.Body.String())
+
+	// 2. Omitted nodeId auto-binds to remoteHost and writes ephemeral files remotely with zero plaintext in HTTP response.
+	for _, tc := range []struct {
+		name   string
+		nodeID string
+	}{
+		{name: "omitted_nodeId", nodeID: ""},
+		{name: "default_nodeId", nodeID: "_default"},
+		{name: "bare_host_nodeId", nodeID: remoteHost},
+		{name: "prefixed_host_nodeId", nodeID: "host:" + remoteHost},
+	} {
+		payload := `{"itemId":"` + created.Item.ID + `"}`
+		if tc.nodeID != "" {
+			payload = `{"itemId":"` + created.Item.ID + `","nodeId":"` + tc.nodeID + `"}`
+		}
+		wOut := doReq(http.MethodPost, "/api/vault/checkout", cuHostTok, payload)
+		tbFailIf(t, wOut.Code != http.StatusOK, "%s: checkout status=%d body=%s", tc.name, wOut.Code, wOut.Body.String())
+		tbFailIf(t, strings.Contains(wOut.Body.String(), secretPassword), "%s: plaintext password leaked in checkout response!", tc.name)
+		var res hub.VaultCheckoutResult
+		tbMustf(t, json.Unmarshal(wOut.Body.Bytes(), &res), "%s: decode checkout: %v", tc.name)
+		tbFailIf(t, res.NodeID != remoteHost || len(res.Files) == 0, "%s: expected remote checkout on %q with files, got %+v", tc.name, remoteHost, res)
+		// Verify remote secret_write RPC received the password on remoteHost.
+		select {
+		case sw := <-writtenCh:
+			tbFailIf(t, sw.Values["password"] != secretPassword, "%s: expected remote secret_write with password on %q, got %+v", tc.name, remoteHost, sw.Values)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: timed out waiting for remote secret_write", tc.name)
+		}
+	}
+
+	// 3. computer_use bound to remoteHost cannot check out to another node, local, or selfHost.
+	for _, badNode := range []string{"other-node", "host:other-host", "local", "host:" + selfHost, selfHost, "host:" + remoteHost + ":virtual:desk-1"} {
+		wDenied := doReq(http.MethodPost, "/api/vault/checkout", cuHostTok, `{"itemId":"`+created.Item.ID+`","nodeId":"`+badNode+`"}`)
+		tbFailIf(t, wDenied.Code != http.StatusForbidden, "checkout with bad nodeId=%q got %d %s, want 403", badNode, wDenied.Code, wDenied.Body.String())
+	}
+
+	// 4. computer_use bound to host:<remoteHost>:virtual:desk-1 allows omitted/matching slot and rejects mismatched slot.
+	cuSlotTok := h.IssueScopedToken(hub.ScopedTokenClaims{
+		BotID:    "ops",
+		TaskID:   "tsk_cu_vault_slot",
+		DeviceID: "host:" + remoteHost + ":virtual:desk-1",
+		Role:     "computer_use",
+	})
+	defer h.RevokeScopedToken(cuSlotTok)
+	wSlotBad := doReq(http.MethodPost, "/api/vault/checkout", cuSlotTok, `{"itemId":"`+created.Item.ID+`","nodeId":"host:`+remoteHost+`:virtual:desk-2"}`)
+	tbFailIf(t, wSlotBad.Code != http.StatusForbidden, "checkout with mismatched slot got %d %s, want 403", wSlotBad.Code, wSlotBad.Body.String())
+	wSlotOK := doReq(http.MethodPost, "/api/vault/checkout", cuSlotTok, `{"itemId":"`+created.Item.ID+`"}`)
+	tbFailIf(t, wSlotOK.Code != http.StatusOK, "checkout with virtual slot omitted nodeId got %d %s, want 200", wSlotOK.Code, wSlotOK.Body.String())
+	var slotRes hub.VaultCheckoutResult
+	tbMustf(t, json.Unmarshal(wSlotOK.Body.Bytes(), &slotRes), "decode slot checkout: %v")
+	tbFailIf(t, slotRes.NodeID != remoteHost, "expected slot checkout on %q, got %+v", remoteHost, slotRes)
+	select {
+	case sw := <-writtenCh:
+		tbFailIf(t, sw.Values["password"] != secretPassword, "expected remote slot secret_write with password, got %+v", sw.Values)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for remote slot secret_write")
+	}
+
+	// 5. Local computer_use worker (bound to local or host:<selfHost>) cannot target remote nodes, but can check out locally.
+	for _, localDev := range []string{"local", "host:" + selfHost} {
+		cuLocalTok := h.IssueScopedToken(hub.ScopedTokenClaims{
+			BotID:    "ops",
+			TaskID:   "tsk_cu_vault_local",
+			DeviceID: localDev,
+			Role:     "computer_use",
+		})
+		wRemoteDenied := doReq(http.MethodPost, "/api/vault/checkout", cuLocalTok, `{"itemId":"`+created.Item.ID+`","nodeId":"host:`+remoteHost+`"}`)
+		tbFailIf(t, wRemoteDenied.Code != http.StatusForbidden, "local(%s) checkout to remote got %d %s, want 403", localDev, wRemoteDenied.Code, wRemoteDenied.Body.String())
+		wLocalOK := doReq(http.MethodPost, "/api/vault/checkout", cuLocalTok, `{"itemId":"`+created.Item.ID+`"}`)
+		tbFailIf(t, wLocalOK.Code != http.StatusOK, "local(%s) checkout got %d %s, want 200", localDev, wLocalOK.Code, wLocalOK.Body.String())
+		var localRes hub.VaultCheckoutResult
+		tbMustf(t, json.Unmarshal(wLocalOK.Body.Bytes(), &localRes), "decode local checkout: %v")
+		tbFailIf(t, localRes.NodeID != "local" || len(localRes.Files) == 0, "local(%s) expected local checkout, got %+v", localDev, localRes)
+		h.RevokeScopedToken(cuLocalTok)
 	}
 }

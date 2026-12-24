@@ -289,7 +289,18 @@ func (s *HTTPServer) handleNodeDisconnect(w http.ResponseWriter, r *http.Request
 func (s *HTTPServer) resolveTargetNodeInfo(nodeID string) (node.NodeInfo, bool) {
 	if id := strings.TrimSpace(nodeID); id != "" {
 		lookup, spec := id, desktop.ParseTarget(id)
-		zzIf(spec.Kind == desktop.TargetKindNode && strings.TrimSpace(spec.NodeID) != "", func() { lookup = strings.TrimSpace(spec.NodeID) })
+		switch spec.Kind {
+		case desktop.TargetKindNode:
+			if nid := strings.TrimSpace(spec.NodeID); nid != "" {
+				lookup = nid
+			}
+		case desktop.TargetKindHost:
+			if !spec.IsLocalFor(s.selfHostID()) {
+				if hid := strings.TrimSpace(spec.HostID); hid != "" {
+					lookup = hid
+				}
+			}
+		}
 		if info, ok := s.nodes().ResolveConnected(lookup); ok {
 			return info, true
 		}
@@ -312,11 +323,16 @@ func (s *HTTPServer) resolveTargetNodeInfo(nodeID string) (node.NodeInfo, bool) 
 	return node.NodeInfo{}, false
 }
 func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
-	nodeID := r.PathValue("id")
-	zzIf(nodeID == "_default", func() { nodeID = "" })
+	rawNodeID := strings.TrimSpace(r.PathValue("id"))
+	zzIf(rawNodeID == "_default", func() { rawNodeID = "" })
+	nodeID := rawNodeID
 	if nodeID != "" {
 		if info, ok := s.resolveTargetNodeInfo(nodeID); ok && info.Connected {
 			nodeID = info.ID
+		} else if spec := desktop.ParseTarget(nodeID); spec.Kind == desktop.TargetKindHost && !spec.IsLocalFor(s.selfHostID()) && strings.TrimSpace(spec.HostID) != "" {
+			nodeID = strings.TrimSpace(spec.HostID)
+		} else if spec.Kind == desktop.TargetKindNode && strings.TrimSpace(spec.NodeID) != "" {
+			nodeID = strings.TrimSpace(spec.NodeID)
 		}
 	}
 	var req struct {
@@ -348,16 +364,18 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "action not permitted for computer_use worker"})
 				return
 			}
-			allowedNode, allowedSlot := allowedComputerUseNodeAndSlot(p.DeviceID, s.selfHostID())
+			allowedNode, allowedSlot, matched := matchComputerUseNodeTarget(p.DeviceID, rawNodeID, s.selfHostID())
 			if allowedNode == "" {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use worker is not authorized for remote nodes"})
 				return
 			}
-			if nodeID == "" {
-				nodeID = allowedNode
-			} else if nodeID != allowedNode {
+			if !matched {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use worker is bound to a different device"})
 				return
+			}
+			nodeID = allowedNode
+			if info, ok := s.resolveTargetNodeInfo(allowedNode); ok && info.Connected {
+				nodeID = info.ID
 			}
 			enforcedSlot = allowedSlot
 		} else {

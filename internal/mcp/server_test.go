@@ -311,6 +311,14 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true,"note":"resumed"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/assistant/cards":
 			_, _ = w.Write([]byte(`{"card":{"id":"card_cu","title":"Confirm submit","status":"pending"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/vault/items":
+			_, _ = w.Write([]byte(`{"items":[{"id":"vlt_1","title":"GitHub","kind":"website_login"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/vault/checkout":
+			_, _ = w.Write([]byte(`{"status":"checked_out","secretId":"sec_1","files":{"password":"/tmp/sec_1/password"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/vault/passkey/assert":
+			_, _ = w.Write([]byte(`{"itemId":"vlt_pk1","rpId":"github.com","credentialId":"cred_1","signature":"sigB64"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/vault/otp":
+			_, _ = w.Write([]byte(`{"itemId":"vlt_1","otpType":"totp","code":"123456","remainingSec":20,"period":30}`))
 		default:
 			unexpectedHit.Add(1)
 			http.NotFound(w, r)
@@ -327,7 +335,16 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
 	blockedCalls := []string{`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"hi"}}}`, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"message_bot","arguments":{"botId":"ops","message":"hi"}}}`, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task_spawn","arguments":{"prompt":"p"}}}`, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"task_status","arguments":{"taskId":"tsk_1"}}}`, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"task_read","arguments":{"taskId":"tsk_1"}}}`, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"task_send","arguments":{"taskId":"tsk_1","message":"m"}}}`, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"task_cancel","arguments":{"taskId":"tsk_1"}}}`, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"task_approve","arguments":{"approvalId":"apr_1","decision":"allow_once"}}}`, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"open_stage","arguments":{"kind":"desktop"}}}`, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"recall_session","arguments":{"tail":5}}}`, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"search_history","arguments":{"query":"x"}}}`, `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"x"}}}`, `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"read_memory","arguments":{"id":"mem_1"}}}`, `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"save_memory","arguments":{"text":"x"}}}`, `{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"forget_memory","arguments":{"id":"mem_1"}}}`, `{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"nested"}}}`}
-	allowedCalls, cuInputs := []string{`{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"node_exec","arguments":{"command":"echo ok"}}}`, `{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"node_file","arguments":{"op":"read","path":"~/a.txt"}}}`, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"request_takeover","arguments":{"reason":"scan qr"}}}`, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"send_card","arguments":{"title":"Confirm submit"}}}`}, append([]string{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`}, blockedCalls...)
+	allowedCalls, cuInputs := []string{
+		`{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"node_exec","arguments":{"command":"echo ok"}}}`,
+		`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"node_file","arguments":{"op":"read","path":"~/a.txt"}}}`,
+		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"request_takeover","arguments":{"reason":"scan qr"}}}`,
+		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"send_card","arguments":{"title":"Confirm submit"}}}`,
+		`{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"list_vault_items","arguments":{"query":"github"}}}`,
+		`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"use_vault_item","arguments":{"itemId":"vlt_1"}}}`,
+		`{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"use_vault_passkey","arguments":{"rpId":"github.com","origin":"https://github.com","challenge":"Y2hhbGxlbmdl"}}}`,
+		`{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"get_vault_otp","arguments":{"domain":"github.com"}}}`,
+	}, append([]string{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`}, blockedCalls...)
 	cuInputs = append(cuInputs, allowedCalls...)
 	cuInputs = append(cuInputs, "")
 	var cuOut bytes.Buffer
