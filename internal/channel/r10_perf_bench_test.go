@@ -201,17 +201,29 @@ func BenchmarkR10_EncodeVideoPacketV2Into(b *testing.B) {
 	}
 }
 
+type r10DiscardResponseWriter struct {
+	hdr http.Header
+}
+
+func (w *r10DiscardResponseWriter) Header() http.Header         { return w.hdr }
+func (w *r10DiscardResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w *r10DiscardResponseWriter) WriteHeader(int)             {}
+
 func BenchmarkR10_SSEWriteBurst(b *testing.B) {
 	frame := []byte("id: 100\nevent: delta\ndata: {\"botId\":\"b1\",\"text\":\"hello\"}\n\n")
+	w := &r10DiscardResponseWriter{hdr: make(http.Header)}
+	rc := http.NewResponseController(w)
+	g := &sseDeadlineGuard{rc: rc}
+	// Warm up once so unsupported SetWriteDeadline is memoized before timing.
+	if err := writeSSEBytes(w, g, frame); err != nil {
+		b.Fatal(err)
+	}
 	b.ReportAllocs()
 	b.SetBytes(int64(len(frame) * 64))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rec := httptest.NewRecorder()
-		rc := http.NewResponseController(rec)
-		g := &sseDeadlineGuard{rc: rc}
 		for j := 0; j < 64; j++ {
-			if err := writeSSEBytes(rec, g, frame); err != nil {
+			if err := writeSSEBytes(w, g, frame); err != nil {
 				b.Fatal(err)
 			}
 		}

@@ -789,9 +789,11 @@ async function startProbe(cdp, {
       longTasks: [],
       textProgressFrames: 0,
       lastLiveTextLen: -1,
+      lastRawLiveLen: -1,
       maxSingleFrameCharGain: 0,
       maxLiveTextLen: 0,
       proseRegressions: 0,
+      domTextContractions: 0,
       duplicateFrames: 0,
       blankAfterLiveFrames: 0,
       sawLiveProse: false,
@@ -869,6 +871,13 @@ async function startProbe(cdp, {
       const liveBodies = Array.from(document.querySelectorAll('.live-tl-prose-bubble .live-prose-body'));
       const liveText = liveBodies.map((el) => (el.textContent || '').trim()).join('\\n');
       const liveLen = liveText.length;
+      const rawBubbles = Array.from(document.querySelectorAll('.live-tl-prose-bubble[data-displayed-chars]'));
+      const rawLiveLen = rawBubbles.length > 0
+        ? rawBubbles.reduce((acc, el) => {
+            const n = Number(el.getAttribute('data-displayed-chars'));
+            return acc + (Number.isFinite(n) && n >= 0 ? n : 0);
+          }, 0)
+        : liveLen;
 
       const persistedEls = Array.from(document.querySelectorAll('.msg.bot[data-msg-role="assistant"]'));
       const persistedTexts = persistedEls.map((el) => (el.textContent || '').trim());
@@ -882,6 +891,7 @@ async function startProbe(cdp, {
 
       if (liveLen > 0) {
         s.sawLiveProse = true;
+        const activeBubbleBody = document.querySelector('.live-tl-prose-bubble.is-active .live-prose-body');
         if (s.lastLiveTextLen >= 0) {
           if (liveLen > s.lastLiveTextLen) {
             s.textProgressFrames += 1;
@@ -889,15 +899,23 @@ async function startProbe(cdp, {
             frameCharGain = gain;
             if (gain > s.maxSingleFrameCharGain) s.maxSingleFrameCharGain = gain;
           } else if (liveLen < s.lastLiveTextLen) {
-            // Only flag regression if we didn't split to a new live bubble
-            const activeBubble = document.querySelector('.live-tl-prose-bubble.is-active .live-prose-body');
-            if (activeBubble && liveLen < s.lastLiveTextLen - 2) {
-              s.proseRegressions += 1;
+            // DOM textContent contraction (e.g. Markdown syntax closing strips markers)
+            if (activeBubbleBody && liveLen < s.lastLiveTextLen - 2) {
+              s.domTextContractions += 1;
             }
           }
         }
+        if (s.lastRawLiveLen >= 0 && rawLiveLen < s.lastRawLiveLen - 2 && activeBubbleBody) {
+          // True drip cursor regression on an active live bubble
+          s.proseRegressions += 1;
+        }
         s.lastLiveTextLen = liveLen;
+        s.lastRawLiveLen = rawLiveLen;
         if (liveLen > s.maxLiveTextLen) s.maxLiveTextLen = liveLen;
+      } else {
+        // Reset baseline on live turn unmount / cross-turn transition
+        s.lastLiveTextLen = -1;
+        s.lastRawLiveLen = -1;
       }
 
       if (echoMarker) {
@@ -1091,6 +1109,7 @@ async function stopProbe(cdp, {
     maxSingleFrameCharGain: raw.maxSingleFrameCharGain,
     maxLiveTextLen: raw.maxLiveTextLen,
     proseRegressions: raw.proseRegressions,
+    domTextContractions: raw.domTextContractions || 0,
     duplicateFrames: raw.duplicateFrames,
     blankAfterLiveFrames: raw.blankAfterLiveFrames,
     maxHeightJumpPx: round2(raw.maxHeightJumpPx),
@@ -1619,6 +1638,9 @@ async function runCaseTC07(cdp, baseUrl, opts) {
   }
   if ((metrics.blankAfterLiveFrames || 0) > 0) {
     failures.push(`blankAfterLiveFrames ${metrics.blankAfterLiveFrames} !== 0`);
+  }
+  if (!opts.perfOnly && (metrics.proseRegressions || 0) > 0) {
+    failures.push(`proseRegressions ${metrics.proseRegressions} > 0`);
   }
 
   await saveScreenshot(cdp, opts, 'tc07-10turn-stress');

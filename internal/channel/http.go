@@ -773,6 +773,7 @@ type sseDeadlineGuard struct {
 	mu                   sync.Mutex
 	rc                   *http.ResponseController
 	aborted              atomic.Bool
+	unsupported          atomic.Bool
 	lastDeadlineUnixNano atomic.Int64
 }
 
@@ -783,6 +784,9 @@ func (g *sseDeadlineGuard) setWriteDeadline(t time.Time) bool {
 	if g.aborted.Load() {
 		return false
 	}
+	if g.unsupported.Load() {
+		return true
+	}
 	tNano := t.UnixNano()
 	if last := g.lastDeadlineUnixNano.Load(); last != 0 && tNano-last < int64(sseWriteTimeout/2) {
 		return true
@@ -792,8 +796,14 @@ func (g *sseDeadlineGuard) setWriteDeadline(t time.Time) bool {
 	if g.aborted.Load() {
 		return false
 	}
+	if g.unsupported.Load() {
+		return true
+	}
 	if g.rc != nil {
-		_ = g.rc.SetWriteDeadline(t)
+		if err := g.rc.SetWriteDeadline(t); errors.Is(err, http.ErrNotSupported) {
+			g.unsupported.Store(true)
+			return true
+		}
 	}
 	g.lastDeadlineUnixNano.Store(tNano)
 	return true
@@ -808,8 +818,10 @@ func (g *sseDeadlineGuard) abort() {
 		return
 	}
 	g.aborted.Store(true)
-	if g.rc != nil {
-		_ = g.rc.SetWriteDeadline(time.Now())
+	if g.rc != nil && !g.unsupported.Load() {
+		if err := g.rc.SetWriteDeadline(time.Now()); errors.Is(err, http.ErrNotSupported) {
+			g.unsupported.Store(true)
+		}
 	}
 }
 func (s *HTTPServer) registerSSE(rc *http.ResponseController) (<-chan struct{}, *sseDeadlineGuard, func()) {
