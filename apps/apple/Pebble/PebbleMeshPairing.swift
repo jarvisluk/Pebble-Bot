@@ -134,7 +134,9 @@ public enum PebblePairingDirection: String, Codable, Hashable, Sendable {
     ) -> PebblePairingDirection {
         let lm = localMeshID.trimmingCharacters(in: .whitespacesAndNewlines)
         let tm = targetMeshID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !lm.isEmpty && !tm.isEmpty && lm.caseInsensitiveCompare(tm) == .orderedSame {
+        let localTrusted = PebblePairingPreflight.isTrustedMeshID(lm)
+        let targetTrusted = PebblePairingPreflight.isTrustedMeshID(tm)
+        if localTrusted && targetTrusted && lm.caseInsensitiveCompare(tm) == .orderedSame {
             return .sameMesh
         }
         let lSize = max(1, localMeshSize)
@@ -142,10 +144,372 @@ public enum PebblePairingDirection: String, Codable, Hashable, Sendable {
         if lSize <= 1 {
             return .joinTarget
         }
+        // Fail-closed: never auto-derive pullTarget when either meshId is empty or untrusted.
+        if !localTrusted || !targetTrusted {
+            return .choose
+        }
         if tSize <= 1 {
             return .pullTarget
         }
         return .choose
+    }
+}
+
+// MARK: - Pairing Preflight Hard Gate
+
+/// Canonical machine-readable error codes matching `pebble-kit/mesh/pairing_preflight.go`.
+public enum PebblePairingPreflightErrorCode: String, Codable, Hashable, Sendable {
+    case standalonePullUnsupported = "standalone_pull_unsupported"
+    case untrustedMeshID = "untrusted_mesh_id"
+    case nonEmptyMeshSwitchBlocked = "non_empty_mesh_switch_blocked"
+    case selfPairingBlocked = "self_pairing_blocked"
+    case alreadySameMesh = "already_same_mesh"
+}
+
+/// Structured error returned by `PebblePairingPreflight.validatePullEnroll(...)`.
+public struct PebblePairingPreflightError: Error, LocalizedError, Hashable, Sendable {
+    public var code: PebblePairingPreflightErrorCode
+    public var message: String
+    public var localMeshId: String
+    public var targetMeshId: String
+    public var targetPeerCount: Int
+    public var requireConfirmation: Bool
+
+    public init(
+        code: PebblePairingPreflightErrorCode,
+        message: String,
+        localMeshId: String = "",
+        targetMeshId: String = "",
+        targetPeerCount: Int = 0,
+        requireConfirmation: Bool = false
+    ) {
+        self.code = code
+        self.message = message
+        self.localMeshId = localMeshId
+        self.targetMeshId = targetMeshId
+        self.targetPeerCount = max(0, targetPeerCount)
+        self.requireConfirmation = requireConfirmation
+    }
+
+    public var errorDescription: String? { message }
+}
+
+/// Node identity, topology, and Pebble Mesh capability context for pairing preflight checks.
+public struct PebblePairingNodeContext: Codable, Hashable, Sendable {
+    public var peerId: String
+    public var meshId: String
+    public var meshName: String
+    public var meshSize: Int
+    public var peerCount: Int
+    public var pebbleLinked: Bool?
+    public var hostUrl: String
+    public var addrs: [String]
+
+    public init(
+        peerId: String = "",
+        meshId: String = "",
+        meshName: String = "",
+        meshSize: Int = 1,
+        peerCount: Int = 0,
+        pebbleLinked: Bool? = nil,
+        hostUrl: String = "",
+        addrs: [String] = []
+    ) {
+        self.peerId = peerId
+        self.meshId = meshId
+        self.meshName = meshName
+        self.meshSize = meshSize
+        self.peerCount = peerCount
+        self.pebbleLinked = pebbleLinked
+        self.hostUrl = hostUrl
+        self.addrs = addrs
+    }
+
+    public var effectivePeerCount: Int {
+        if peerCount > 0 { return peerCount }
+        if meshSize > 1 { return meshSize - 1 }
+        return 0
+    }
+
+    public var effectiveMeshSize: Int {
+        max(1, max(meshSize, peerCount > 0 ? peerCount + 1 : 1))
+    }
+
+    public var isNonEmptyMesh: Bool {
+        peerCount > 0 || meshSize > 1
+    }
+
+    public var isStandaloneHost: Bool {
+        pebbleLinked == false
+    }
+
+    public var isPebbleLinked: Bool {
+        pebbleLinked == true
+    }
+}
+
+/// Policy overrides for `PebblePairingPreflight.validatePullEnroll(...)`.
+public struct PebblePullPreflightOptions: Hashable, Sendable {
+    /// Must be explicitly set true (after owner confirmation) to switch a target node
+    /// that already belongs to a non-empty healthy Mesh (`peerCount > 0` or `meshSize > 1`).
+    public var allowReplaceNonEmptyMesh: Bool
+
+    /// Rejects pullEnroll when `target.pebbleLinked` is `nil` (unknown) in addition to `false`.
+    /// Note that `pebbleLinked == false` is ALWAYS hard-rejected regardless of this flag.
+    public var requireTargetPebbleLinked: Bool
+
+    /// Permits pullEnroll when `target.meshId` is empty (brand-new uninitialized node).
+    /// Malformed or placeholder meshIds are still rejected.
+    public var allowEmptyTargetMeshID: Bool
+
+    /// Permits pullEnroll when local and target already share the same trusted meshId.
+    public var allowSameMesh: Bool
+
+    public init(
+        allowReplaceNonEmptyMesh: Bool = false,
+        requireTargetPebbleLinked: Bool = false,
+        allowEmptyTargetMeshID: Bool = false,
+        allowSameMesh: Bool = false
+    ) {
+        self.allowReplaceNonEmptyMesh = allowReplaceNonEmptyMesh
+        self.requireTargetPebbleLinked = requireTargetPebbleLinked
+        self.allowEmptyTargetMeshID = allowEmptyTargetMeshID
+        self.allowSameMesh = allowSameMesh
+    }
+}
+
+/// Upstream-first pairing preflight hard gates matching `pebble-kit/mesh/pairing_preflight.go`.
+public enum PebblePairingPreflight {
+    private static let untrustedPlaceholders: Set<String> = [
+        "default", "unknown", "none", "null", "nil", "undefined", "n/a", "na", "standalone", "local"
+    ]
+
+    /// Reports whether `raw` is a non-empty, syntactically safe, non-placeholder Mesh ID.
+    public static func isTrustedMeshID(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s.utf8.count <= 128 else { return false }
+        if s == "." || s == ".." || s.contains("..") || s.contains("/") || s.contains("\\") || s.contains("\0") {
+            return false
+        }
+        for scalar in s.unicodeScalars {
+            let v = scalar.value
+            if v < 0x20 || v == 0x7F || scalar == " " || scalar == "\t" || scalar == "\r" || scalar == "\n" {
+                return false
+            }
+        }
+        if untrustedPlaceholders.contains(s.lowercased()) {
+            return false
+        }
+        let trimmedDots = s.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return !trimmedDots.isEmpty
+    }
+
+    /// Validates whether `local` may pull-enroll `target` into `local`'s Mesh.
+    public static func validatePullEnroll(
+        local: PebblePairingNodeContext,
+        target: PebblePairingNodeContext,
+        options: PebblePullPreflightOptions = .init()
+    ) -> Result<Void, PebblePairingPreflightError> {
+        let localMesh = local.meshId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetMesh = target.meshId.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if isSameNode(local, target) {
+            return .failure(PebblePairingPreflightError(
+                code: .selfPairingBlocked,
+                message: "Cannot pull-enroll a node into itself",
+                localMeshId: localMesh,
+                targetMeshId: targetMesh
+            ))
+        }
+
+        if target.isStandaloneHost {
+            return .failure(PebblePairingPreflightError(
+                code: .standalonePullUnsupported,
+                message: "Standalone host (pebbleLinked=false) cannot be pulled into a Pebble Mesh; link local Pebble first or connect directly",
+                localMeshId: localMesh,
+                targetMeshId: targetMesh,
+                targetPeerCount: target.effectivePeerCount
+            ))
+        }
+
+        if local.isStandaloneHost {
+            return .failure(PebblePairingPreflightError(
+                code: .standalonePullUnsupported,
+                message: "Standalone host (pebbleLinked=false) cannot initiate pullEnroll into a Pebble Mesh",
+                localMeshId: localMesh,
+                targetMeshId: targetMesh,
+                targetPeerCount: target.effectivePeerCount
+            ))
+        }
+
+        if options.requireTargetPebbleLinked && !target.isPebbleLinked {
+            return .failure(PebblePairingPreflightError(
+                code: .standalonePullUnsupported,
+                message: "Target host has not confirmed Pebble Mesh capability (pebbleLinked!=true)",
+                localMeshId: localMesh,
+                targetMeshId: targetMesh,
+                targetPeerCount: target.effectivePeerCount
+            ))
+        }
+
+        if !isTrustedMeshID(localMesh) {
+            return .failure(PebblePairingPreflightError(
+                code: .untrustedMeshID,
+                message: "Source meshId is missing or untrusted; refusing pullEnroll",
+                localMeshId: localMesh,
+                targetMeshId: targetMesh
+            ))
+        }
+
+        if targetMesh.isEmpty {
+            if !options.allowEmptyTargetMeshID {
+                return .failure(PebblePairingPreflightError(
+                    code: .untrustedMeshID,
+                    message: "Target meshId is missing; refusing automatic pullEnroll",
+                    localMeshId: localMesh,
+                    targetMeshId: targetMesh
+                ))
+            }
+        } else if !isTrustedMeshID(targetMesh) {
+            return .failure(PebblePairingPreflightError(
+                code: .untrustedMeshID,
+                message: "Target meshId is untrusted; refusing pullEnroll",
+                localMeshId: localMesh,
+                targetMeshId: targetMesh
+            ))
+        }
+
+        if !targetMesh.isEmpty && localMesh.caseInsensitiveCompare(targetMesh) == .orderedSame {
+            if !options.allowSameMesh {
+                return .failure(PebblePairingPreflightError(
+                    code: .alreadySameMesh,
+                    message: "Source and target are already in the same mesh",
+                    localMeshId: localMesh,
+                    targetMeshId: targetMesh,
+                    targetPeerCount: target.effectivePeerCount
+                ))
+            }
+            return .success(())
+        }
+
+        if target.isNonEmptyMesh && !options.allowReplaceNonEmptyMesh {
+            let pc = target.effectivePeerCount
+            return .failure(PebblePairingPreflightError(
+                code: .nonEmptyMeshSwitchBlocked,
+                message: "Target node already belongs to a healthy mesh with \(pc) paired peer(s); explicit confirmation is required to switch",
+                localMeshId: localMesh,
+                targetMeshId: targetMesh,
+                targetPeerCount: pc,
+                requireConfirmation: true
+            ))
+        }
+
+        return .success(())
+    }
+
+    /// Throwing convenience wrapper over `validatePullEnroll(...)`.
+    public static func checkPullEnroll(
+        local: PebblePairingNodeContext,
+        target: PebblePairingNodeContext,
+        options: PebblePullPreflightOptions = .init()
+    ) throws {
+        if case .failure(let err) = validatePullEnroll(local: local, target: target, options: options) {
+            throw err
+        }
+    }
+
+    /// Resolves automatic pairing direction with full capability & non-empty Mesh safety gates.
+    public static func resolveDirection(
+        local: PebblePairingNodeContext,
+        target: PebblePairingNodeContext
+    ) -> PebblePairingDirection {
+        if isSameNode(local, target) {
+            return .sameMesh
+        }
+        let lm = local.meshId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tm = target.meshId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localTrusted = isTrustedMeshID(lm)
+        let targetTrusted = isTrustedMeshID(tm)
+        if localTrusted && targetTrusted && lm.caseInsensitiveCompare(tm) == .orderedSame {
+            return .sameMesh
+        }
+        if local.effectiveMeshSize <= 1 {
+            return .joinTarget
+        }
+        if target.isStandaloneHost {
+            return .joinTarget
+        }
+        if local.isStandaloneHost || !localTrusted || !targetTrusted {
+            return .choose
+        }
+        if target.isNonEmptyMesh {
+            return .choose
+        }
+        return .pullTarget
+    }
+
+    private static func isSameNode(_ local: PebblePairingNodeContext, _ target: PebblePairingNodeContext) -> Bool {
+        let lp = local.peerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tp = target.peerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !lp.isEmpty && !tp.isEmpty {
+            return lp.caseInsensitiveCompare(tp) == .orderedSame
+        }
+
+        let lh = normalizeEndpoint(local.hostUrl)
+        let th = normalizeEndpoint(target.hostUrl)
+        if !lh.isEmpty && !th.isEmpty && lh == th {
+            return true
+        }
+
+        if !local.addrs.isEmpty && !target.addrs.isEmpty {
+            let localSet = Set(local.addrs.map(normalizeEndpoint).filter { !$0.isEmpty })
+            for ta in target.addrs {
+                let nta = normalizeEndpoint(ta)
+                if !nta.isEmpty && localSet.contains(nta) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func normalizeEndpoint(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let candidate = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        guard let comps = URLComponents(string: candidate),
+              let rawHost = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty else {
+            return ""
+        }
+        var host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        if host == "localhost" || host == "::1" || host == "127.0.0.1" || host.hasPrefix("127.") {
+            host = "127.0.0.1"
+        }
+        let port: Int?
+        if let p = comps.port {
+            port = p
+        } else if trimmed.contains("://") {
+            let scheme = comps.scheme?.lowercased() ?? ""
+            port = scheme == "https" ? 443 : (scheme == "http" ? 80 : nil)
+        } else {
+            port = nil
+        }
+        if let port {
+            return "\(host):\(port)"
+        }
+        return host
+    }
+}
+
+private func parseOptionalBoolQueryParam(_ raw: String?) -> Bool? {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else {
+        return nil
+    }
+    switch s {
+    case "1", "true", "yes": return true
+    case "0", "false", "no": return false
+    default: return nil
     }
 }
 
@@ -161,6 +525,8 @@ public struct PebbleParsedPairingURI: Hashable, Sendable {
     public var inviteId: String
     public var meshId: String
     public var meshSize: Int
+    public var peerCount: Int?
+    public var pebbleLinked: Bool?
 
     public init(
         rawURI: String,
@@ -170,7 +536,9 @@ public struct PebbleParsedPairingURI: Hashable, Sendable {
         hostname: String = "",
         inviteId: String = "",
         meshId: String = "",
-        meshSize: Int = 1
+        meshSize: Int = 1,
+        peerCount: Int? = nil,
+        pebbleLinked: Bool? = nil
     ) {
         self.rawURI = rawURI
         self.hostUrl = hostUrl
@@ -180,6 +548,8 @@ public struct PebbleParsedPairingURI: Hashable, Sendable {
         self.inviteId = inviteId
         self.meshId = meshId
         self.meshSize = max(1, meshSize)
+        self.peerCount = peerCount.flatMap { $0 >= 0 ? $0 : nil }
+        self.pebbleLinked = pebbleLinked
     }
 
     public static func parse(_ raw: String) -> PebbleParsedPairingURI? {
@@ -220,6 +590,9 @@ public struct PebbleParsedPairingURI: Hashable, Sendable {
         let meshId = (params["mesh"] ?? params["m"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rawSize = (params["size"] ?? params["s"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let meshSize = max(1, Int(rawSize) ?? 1)
+        let rawPeerCount = (params["pc"] ?? params["peercount"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let peerCount = Int(rawPeerCount).flatMap { $0 >= 0 ? $0 : nil }
+        let pebbleLinked = parseOptionalBoolQueryParam(params["pl"] ?? params["pebblelinked"])
 
         return PebbleParsedPairingURI(
             rawURI: trimmed,
@@ -229,7 +602,9 @@ public struct PebbleParsedPairingURI: Hashable, Sendable {
             hostname: hostname,
             inviteId: inviteId,
             meshId: meshId,
-            meshSize: meshSize
+            meshSize: meshSize,
+            peerCount: peerCount,
+            pebbleLinked: pebbleLinked
         )
     }
 
@@ -246,7 +621,9 @@ public struct PebbleParsedPairingURI: Hashable, Sendable {
         peerId: String = "",
         hostname: String = "",
         meshId: String = "",
-        meshSize: Int = 1
+        meshSize: Int = 1,
+        peerCount: Int? = nil,
+        pebbleLinked: Bool? = nil
     ) -> String? {
         let cleanHost = hostUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -281,6 +658,12 @@ public struct PebbleParsedPairingURI: Hashable, Sendable {
         if meshSize > 1 {
             items.append(URLQueryItem(name: "size", value: String(meshSize)))
         }
+        if let peerCount, peerCount > 0 {
+            items.append(URLQueryItem(name: "pc", value: String(peerCount)))
+        }
+        if let pebbleLinked {
+            items.append(URLQueryItem(name: "pl", value: pebbleLinked ? "1" : "0"))
+        }
         comps.queryItems = items
         return comps.string
     }
@@ -296,6 +679,8 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
     public var name: String
     public var meshId: String
     public var meshSize: Int
+    public var peerCount: Int?
+    public var pebbleLinked: Bool?
 
     public init(
         peerId: String,
@@ -305,7 +690,9 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
         tailcat: String = "",
         name: String = "",
         meshId: String = "",
-        meshSize: Int = 1
+        meshSize: Int = 1,
+        peerCount: Int? = nil,
+        pebbleLinked: Bool? = nil
     ) {
         self.peerId = peerId
         self.enrollToken = enrollToken
@@ -315,6 +702,8 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
         self.name = name
         self.meshId = meshId
         self.meshSize = max(1, meshSize)
+        self.peerCount = peerCount.flatMap { $0 >= 0 ? $0 : nil }
+        self.pebbleLinked = pebbleLinked
     }
 
     public static func parse(_ raw: String) -> PebbleParsedMeshInviteURI? {
@@ -335,6 +724,8 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let parsedSize = Int(q("s")).flatMap { $0 > 0 ? $0 : nil } ?? 1
+        let parsedPeerCount = Int(q("pc")).flatMap { $0 >= 0 ? $0 : nil }
+        let parsedPebbleLinked = parseOptionalBoolQueryParam(q("pl"))
         return PebbleParsedMeshInviteURI(
             peerId: peerId,
             enrollToken: q("t"),
@@ -343,7 +734,9 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
             tailcat: q("tc"),
             name: q("n"),
             meshId: q("m"),
-            meshSize: parsedSize
+            meshSize: parsedSize,
+            peerCount: parsedPeerCount,
+            pebbleLinked: parsedPebbleLinked
         )
     }
 
@@ -361,7 +754,9 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
         tailcat: String = "",
         name: String = "",
         meshId: String = "",
-        meshSize: Int = 1
+        meshSize: Int = 1,
+        peerCount: Int? = nil,
+        pebbleLinked: Bool? = nil
     ) -> String? {
         let cleanPeer = peerId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanPeer.isEmpty else { return nil }
@@ -397,6 +792,12 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
         }
         if meshSize > 1 {
             items.append(URLQueryItem(name: "s", value: String(meshSize)))
+        }
+        if let peerCount, peerCount > 0 {
+            items.append(URLQueryItem(name: "pc", value: String(peerCount)))
+        }
+        if let pebbleLinked {
+            items.append(URLQueryItem(name: "pl", value: pebbleLinked ? "1" : "0"))
         }
         comps.queryItems = items
         return comps.string
@@ -764,6 +1165,8 @@ public struct PebbleMeshInvite: Codable, Identifiable, Hashable, Sendable {
     public var hostname: String
     public var meshId: String
     public var meshSize: Int
+    public var peerCount: Int?
+    public var pebbleLinked: Bool?
     public var meshLink: String?
     public var tailcatLink: String?
     public var channels: [String]?
@@ -782,6 +1185,8 @@ public struct PebbleMeshInvite: Codable, Identifiable, Hashable, Sendable {
         hostname: String = "",
         meshId: String = "",
         meshSize: Int = 1,
+        peerCount: Int? = nil,
+        pebbleLinked: Bool? = nil,
         meshLink: String? = nil,
         tailcatLink: String? = nil,
         channels: [String]? = nil,
@@ -799,6 +1204,8 @@ public struct PebbleMeshInvite: Codable, Identifiable, Hashable, Sendable {
         self.hostname = hostname
         self.meshId = meshId
         self.meshSize = max(1, meshSize)
+        self.peerCount = peerCount
+        self.pebbleLinked = pebbleLinked
         self.meshLink = meshLink
         self.tailcatLink = tailcatLink
         self.channels = channels
@@ -819,6 +1226,8 @@ public struct PebbleMeshInvite: Codable, Identifiable, Hashable, Sendable {
         hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
         meshId = try c.decodeIfPresent(String.self, forKey: .meshId) ?? ""
         meshSize = max(1, try c.decodeIfPresent(Int.self, forKey: .meshSize) ?? 1)
+        peerCount = try c.decodeIfPresent(Int.self, forKey: .peerCount)
+        pebbleLinked = try c.decodeIfPresent(Bool.self, forKey: .pebbleLinked)
         meshLink = try c.decodeIfPresent(String.self, forKey: .meshLink)
         tailcatLink = try c.decodeIfPresent(String.self, forKey: .tailcatLink)
         channels = try c.decodeIfPresent([String].self, forKey: .channels)

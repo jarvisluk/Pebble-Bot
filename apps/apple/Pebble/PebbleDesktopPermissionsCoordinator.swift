@@ -60,6 +60,7 @@ public final class PebbleDesktopPermissionsCoordinator {
     @ObservationIgnored private let appName: String
     @ObservationIgnored private let signProfileKey: String
     @ObservationIgnored private let signChangedKey: String
+    @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let dragGuideStrings: PebblePermissionDragGuideStrings
     @ObservationIgnored private let feedbackStrings: PebbleDesktopPermissionFeedbackStrings
     @ObservationIgnored private let shouldAllowAutoReloadFn: (@MainActor () -> Bool)?
@@ -119,6 +120,7 @@ public final class PebbleDesktopPermissionsCoordinator {
     public init(
         appName: String = "Pebble",
         defaultsPrefix: String = "pebble.desktopPerms",
+        userDefaults: UserDefaults = .standard,
         dragGuideStrings: PebblePermissionDragGuideStrings? = nil,
         feedbackStrings: PebbleDesktopPermissionFeedbackStrings = .default,
         shouldAllowAutoReload: (@MainActor () -> Bool)? = nil
@@ -126,6 +128,7 @@ public final class PebbleDesktopPermissionsCoordinator {
         self.appName = appName
         self.signProfileKey = "\(defaultsPrefix).lastCodeSignProfile"
         self.signChangedKey = "\(defaultsPrefix).codeSignChangedPending"
+        self.userDefaults = userDefaults
         self.dragGuideStrings = dragGuideStrings ?? .default(appName: appName)
         self.feedbackStrings = feedbackStrings
         self.shouldAllowAutoReloadFn = shouldAllowAutoReload
@@ -133,10 +136,10 @@ public final class PebbleDesktopPermissionsCoordinator {
         #if os(macOS)
         let bundlePath = Bundle.main.bundleURL.path
         self.isTranslocatedOrDMG = bundlePath.hasPrefix("/Volumes/") || bundlePath.contains("/AppTranslocation/")
-        if UserDefaults.standard.bool(forKey: self.signChangedKey) {
+        if self.userDefaults.bool(forKey: self.signChangedKey) {
             self.signatureChangedDetected = true
         }
-        let prevProfile = UserDefaults.standard.string(forKey: self.signProfileKey) ?? ""
+        let prevProfile = self.userDefaults.string(forKey: self.signProfileKey) ?? ""
         let profileKey = self.signProfileKey
         let changedKey = self.signChangedKey
         Task.detached(priority: .utility) { [weak self] in
@@ -146,9 +149,9 @@ public final class PebbleDesktopPermissionsCoordinator {
                 guard let self else { return }
                 if !prevProfile.isEmpty && prevProfile != curProfile {
                     self.signatureChangedDetected = true
-                    UserDefaults.standard.set(true, forKey: changedKey)
+                    self.userDefaults.set(true, forKey: changedKey)
                 }
-                UserDefaults.standard.set(curProfile, forKey: profileKey)
+                self.userDefaults.set(curProfile, forKey: profileKey)
             }
         }
         #endif
@@ -373,7 +376,7 @@ public final class PebbleDesktopPermissionsCoordinator {
         }
         if allRemoteDesktopGranted && signatureChangedDetected {
             signatureChangedDetected = false
-            UserDefaults.standard.set(false, forKey: signChangedKey)
+            userDefaults.set(false, forKey: signChangedKey)
         }
 
         PebblePermissionDragGuidePanel.shared.refreshContent()
@@ -465,7 +468,7 @@ public final class PebbleDesktopPermissionsCoordinator {
             }
         }
         signatureChangedDetected = false
-        UserDefaults.standard.set(false, forKey: signChangedKey)
+        userDefaults.set(false, forKey: signChangedKey)
         feedback = feedbackStrings.resetAll
         await refresh(silent: true, force: true)
 

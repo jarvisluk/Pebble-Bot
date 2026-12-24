@@ -372,9 +372,9 @@ class LiveTurnsAndComposerTest {
         val plan = groupTimelineOverlays(
             entries = entries,
             tasks = listOf(BotTask(id = "tsk_old", botId = "b1", kind = "worker", status = "running", createdAt = "2026-12-24T11:26:00Z")),
-            approvals = listOf(PendingApproval(id = "apr_1", botId = "b1", createdAt = "2026-12-24T11:26:30Z")),
+            approvals = listOf(PendingApproval(id = "apr_1", botId = "b1", toolName = "bash", createdAt = "2026-12-24T11:26:30Z")),
             questions = listOf(PendingQuestion(id = "q_1", botId = "b1", createdAt = "2026-12-24T11:29:00Z")),
-            secrets = listOf(PendingSecretRequest(id = "sec_1", botId = "b1", createdAt = "2026-12-24T11:19:00Z")),
+            secrets = listOf(PendingSecretRequest(id = "sec_1", botId = "b1", label = "API Token", createdAt = "2026-12-24T11:19:00Z")),
         )
         assertEquals(listOf("sec_sec_1"), plan.byRowIndex[0]?.map { it.key })
         assertEquals(listOf("live_task_tsk_old", "apr_apr_1"), plan.byRowIndex[2]?.map { it.key })
