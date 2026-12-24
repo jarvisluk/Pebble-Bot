@@ -334,3 +334,68 @@ func TestResolveDaemonWorkDir(t *testing.T) {
 	}
 	tbGotEq(t, resolveDaemonWorkDir(string(filepath.Separator), ""), "", "resolveDaemonWorkDir(root) = %q, want empty")
 }
+
+func TestRunnerdPauseAndResumeTurnTimeout(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	mh := &mockHarness{
+		kind: "fake",
+		fn: func(ctx context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+			close(started)
+			select {
+			case <-release:
+				return &harness.TurnResult{Text: "survived pause"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	srv, stop := startTestServer(t, stateDir, "0.2.57", "fff999", mh)
+	defer stop()
+	meta := srv.Meta()
+	c := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta})
+
+	type runOut struct {
+		res *harness.TurnResult
+		err error
+	}
+	doneCh := make(chan runOut, 1)
+	go func() {
+		res, err := c.StartRun(context.Background(), nil, StartRunRequest{
+			RunID:       "run-pause-to",
+			OwnerKind:   "task",
+			OwnerID:     "tsk_pause_1",
+			HarnessKind: "fake",
+			Options: SerializableRunOptions{
+				Bot:        config.BotConfig{ID: "ops", Harness: "fake"},
+				Prompt:     "wait for human",
+				TimeoutSec: 1,
+			},
+		}, RunCallbacks{})
+		doneCh <- runOut{res: res, err: err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for runnerd run start")
+	}
+	tbMustf(t, c.PauseRunTimeout(context.Background(), "run-pause-to"), "PauseRunTimeout: %v")
+	// Sleep past TimeoutSec=1 while paused; run must remain alive.
+	time.Sleep(1250 * time.Millisecond)
+	select {
+	case out := <-doneCh:
+		t.Fatalf("expected run to stay alive while timeout paused, exited early: res=%+v err=%v", out.res, out.err)
+	default:
+	}
+	tbMustf(t, c.ResumeRunTimeout(context.Background(), "run-pause-to"), "ResumeRunTimeout: %v")
+	close(release)
+	select {
+	case out := <-doneCh:
+		tbFailIf(t, out.err != nil || out.res == nil || out.res.Text != "survived pause", "expected run to complete cleanly after resume, got res=%+v err=%v", out.res, out.err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for runnerd run completion")
+	}
+}

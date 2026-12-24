@@ -283,7 +283,7 @@ done
 	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	tbFailIf(t, len(lines) < 3, "expected at least 3 codex launches, got %d:\n%s", len(lines), raw)
-	if !strings.Contains(lines[0], "HOME="+stateDir+"|") || !strings.Contains(lines[0], "TOK=pbl_s_codex_secret|") || !strings.Contains(lines[0], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=no|") || !strings.Contains(lines[0], "mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") || strings.Contains(lines[0], "ARGS=app-server --stdio -c mcp_servers.pebble.command=\"/usr/local/bin/pebble\" -c mcp_servers.pebble.args=[\"mcp\", \"--bot-id\", \"cx-1\"] -c mcp_servers.pebble.tool_timeout_sec=3600 -c mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") == false || strings.Contains(strings.Split(lines[0], "|TOK=")[0], "pbl_s_codex_secret") ||
+	if !strings.Contains(lines[0], "HOME="+stateDir+"|") || !strings.Contains(lines[0], "TOK=pbl_s_codex_secret|") || !strings.Contains(lines[0], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=no|") || !strings.Contains(lines[0], "mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") || strings.Contains(lines[0], "ARGS=app-server --stdio -c mcp_servers.pebble.command=\"/usr/local/bin/pebble\" -c mcp_servers.pebble.args=[\"mcp\", \"--bot-id\", \"cx-1\"] -c mcp_servers.pebble.tool_timeout_sec=86400 -c mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") == false || strings.Contains(strings.Split(lines[0], "|TOK=")[0], "pbl_s_codex_secret") ||
 		!strings.Contains(lines[0], "[model_providers.custom]") ||
 		strings.Contains(lines[0], "[mcp_servers.user_tool]") ||
 		strings.Contains(lines[0], "[hooks]") ||

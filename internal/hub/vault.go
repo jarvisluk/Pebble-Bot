@@ -5,6 +5,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/secretstore"
 	"bot-hub/internal/vault"
+	"cmp"
 	"context"
 	"crypto/mldsa"
 	"errors"
@@ -150,6 +151,7 @@ type VaultCheckoutParams struct {
 	TimeoutSec    int    `json:"timeoutSec,omitempty"`
 	UseSSHAgent   bool   `json:"useSshAgent,omitempty"`
 	ForcePrompt   bool   `json:"forcePrompt,omitempty"`
+	Async         bool   `json:"async,omitempty"`
 }
 type VaultCheckoutOTP struct {
 	OTPType      string `json:"otpType,omitempty"`
@@ -162,6 +164,7 @@ type VaultCheckoutOTP struct {
 
 type VaultCheckoutResult struct {
 	Status             string                 `json:"status"`
+	Async              bool                   `json:"async,omitempty"`
 	SecretID           string                 `json:"secretId,omitempty"`
 	VaultItemID        string                 `json:"vaultItemId,omitempty"`
 	Vault              *SecretVaultOutcome    `json:"vault,omitempty"`
@@ -262,12 +265,34 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 	case params.Kind == vault.KindSSHKey || (len(cands) > 0 && cands[0].Kind == vault.KindSSHKey):
 		preset = SecretPresetTerminal
 	}
-	secRes, err := h.RequestSecret(ctx, botID, SecretRequestParams{TaskID: params.TaskID, Label: label, Reason: "Requested by " + actorLabel, Preset: preset, NodeID: nodeID, URL: params.URL, Fields: fields, TTLSec: params.TTLSec, TimeoutSec: params.TimeoutSec, ForcePrompt: params.ForcePrompt, CallerLabel: actorLabel})
+	var postProcess func(context.Context, SecretRequestResult) SecretRequestResult
+	if params.Async && params.UseSSHAgent && (nodeID == "" || nodeID == "local") {
+		postProcess = func(pCtx context.Context, secRes SecretRequestResult) SecretRequestResult {
+			if secRes.Status != SecretStatusSaved || secRes.VaultItemID == "" {
+				return secRes
+			}
+			rec, ok, gErr := h.store.GetVaultRecord(secRes.VaultItemID, false)
+			if gErr != nil || !ok || rec.Kind != vault.KindSSHKey {
+				return secRes
+			}
+			mat, mErr := h.materializeVaultCheckout(pCtx, svc, rec, nodeID, actorKind, actorLabel, params)
+			if mErr != nil {
+				return secRes
+			}
+			secRes.SecretID = cmp.Or(mat.SecretID, secRes.SecretID)
+			secRes.SSHAuthSock = mat.SSHAuthSock
+			if mat.ExpiresAt != "" {
+				secRes.ExpiresAt = mat.ExpiresAt
+			}
+			return secRes
+		}
+	}
+	secRes, err := h.RequestSecret(ctx, botID, SecretRequestParams{TaskID: params.TaskID, Label: label, Reason: "Requested by " + actorLabel, Preset: preset, NodeID: nodeID, URL: params.URL, Fields: fields, TTLSec: params.TTLSec, TimeoutSec: params.TimeoutSec, ForcePrompt: params.ForcePrompt, Async: params.Async, CallerLabel: actorLabel, AsyncPostProcess: postProcess})
 	if err != nil {
 		return VaultCheckoutResult{}, err
 	}
-	out := VaultCheckoutResult{Status: secRes.Status, SecretID: secRes.SecretID, VaultItemID: secRes.VaultItemID, Vault: secRes.Vault, NodeID: secRes.NodeID, File: secRes.File, Files: secRes.Files, ExpiresAt: secRes.ExpiresAt, Note: secRes.Note}
-	if params.UseSSHAgent && secRes.Status == SecretStatusSaved && secRes.VaultItemID != "" && (nodeID == "" || nodeID == "local") {
+	out := VaultCheckoutResult{Status: secRes.Status, Async: secRes.Async, SecretID: secRes.SecretID, VaultItemID: secRes.VaultItemID, Vault: secRes.Vault, NodeID: secRes.NodeID, File: secRes.File, Files: secRes.Files, SSHAuthSock: secRes.SSHAuthSock, ExpiresAt: secRes.ExpiresAt, Note: secRes.Note}
+	if !secRes.Async && params.UseSSHAgent && secRes.Status == SecretStatusSaved && secRes.VaultItemID != "" && (nodeID == "" || nodeID == "local") {
 		if rec, ok, gErr := h.store.GetVaultRecord(secRes.VaultItemID, false); gErr == nil && ok && rec.Kind == vault.KindSSHKey {
 			return h.materializeVaultCheckout(ctx, svc, rec, nodeID, actorKind, actorLabel, params)
 		}

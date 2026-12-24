@@ -37,6 +37,7 @@ type SecretRequest struct {
 	VaultSave       string             `json:"vaultSave,omitempty"`
 	VaultItemID     string             `json:"vaultItemId,omitempty"`
 	ForcePrompt     bool               `json:"forcePrompt,omitempty"`
+	Async           bool               `json:"async,omitempty"`
 }
 
 func (c *Client) RequestSecret(ctx context.Context, req SecretRequest) ([]byte, error) {

@@ -128,7 +128,9 @@ type activeTaskRun struct {
 	req                           TaskSpawnRequest
 	finishOnce, deliverOnce       sync.Once
 	activePauseGroup              *harness.TurnTimeoutPauseGroup
+	activeRunnerRunID             string
 	pendingTakeover               *desktop.TakeoverHandle
+	pendingSecret                 *taskSecretHandle
 	pendingCard                   *taskCardHandle
 	waitingCard                   *taskCardHandle
 	steer                         activeSteerHandle
@@ -143,6 +145,44 @@ type frozenTaskSysPrompt struct {
 	harness          string
 	runtimeSessionID string
 	sysPromptAppend  string
+}
+
+type taskSecretHandle struct {
+	SecretID    string
+	Item        PendingSecretRequest
+	ResultCh    <-chan SecretRequestResult
+	PostProcess func(context.Context, SecretRequestResult) SecretRequestResult
+}
+
+func newTaskSecretHandle(secretID string, item PendingSecretRequest, resultCh <-chan SecretRequestResult, postProcess func(context.Context, SecretRequestResult) SecretRequestResult) *taskSecretHandle {
+	return &taskSecretHandle{SecretID: strings.TrimSpace(secretID), Item: item, ResultCh: resultCh, PostProcess: postProcess}
+}
+func (r *activeTaskRun) setPendingSecret(h *taskSecretHandle) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.pendingSecret = h
+	r.mu.Unlock()
+}
+func (r *activeTaskRun) hasPendingSecret() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	has := r.pendingSecret != nil
+	r.mu.Unlock()
+	return has
+}
+func (r *activeTaskRun) takePendingSecret() *taskSecretHandle {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	h := r.pendingSecret
+	r.pendingSecret = nil
+	r.mu.Unlock()
+	return h
 }
 
 type taskCardResolution struct {
@@ -434,6 +474,11 @@ func (r *activeTaskRun) isCancelled() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.cancelled
+}
+func (r *activeTaskRun) isFinishing() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.finishing
 }
 func (r *activeTaskRun) markFinishing() []taskFollowUp {
 	r.mu.Lock()
@@ -2866,6 +2911,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		zzSet(deliveredRippleSeq > task.LastReadSeq, &task.LastReadSeq, deliveredRippleSeq)
 		if run.hasPendingTakeover() {
 			task.Status = state.TaskStatusWaitingTakeover
+		} else if run.hasPendingSecret() {
+			task.Status = state.TaskStatusWaitingSecret
 		} else if run.hasPendingCard() {
 			task.Status = state.TaskStatusWaitingQuestion
 		}
@@ -2891,39 +2938,33 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if res != nil && task.RippleID != "" {
 			h.maybeAutoPostRippleWorkerOutput(task, res.Text, turnStartedAt, turnStartBoardSeq)
 		}
-		if pending := run.takePendingTakeover(); pending != nil {
-			if pendingCard := run.takePendingCard(); pendingCard != nil {
-				resumePrompt, resumed := h.waitTaskTakeoverOrCardResume(taskCtx, run, &task, pending, pendingCard)
-				if !resumed {
-					if _ = run.markFinishing(); !run.isCancelled() && (h.isClosed() || h.isDetaching()) {
-						return
-					}
-					h.tasksMu.Lock()
-					latestCancel, hasLatestCancel, _ := h.store.GetBotTask(task.ID)
-					if hasLatestCancel && latestCancel.DispatchSeq != dispatchSeq {
-						h.tasksMu.Unlock()
-						return
-					}
-					if hasLatestCancel && latestCancel.Status == state.TaskStatusCancelled {
-						if h.store != nil {
-							_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
-						}
-						h.tasksMu.Unlock()
-						durableRun.finishCancelled("task cancelled")
-						h.removeRemoteBridge(task.ID)
-						run.invokeOnFinished(latestCancel)
-						return
-					}
-					h.tasksMu.Unlock()
-					durableRun.finishCancelled("task cancelled")
-					h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
-					return
+		pendingTakeover := run.takePendingTakeover()
+		pendingSecret := run.takePendingSecret()
+		pendingCard := run.takePendingCard()
+		if pendingTakeover != nil || pendingSecret != nil || pendingCard != nil {
+			var resumePrompt string
+			var resumed bool
+			switch {
+			case pendingSecret != nil && pendingTakeover == nil && pendingCard == nil:
+				resumePrompt, resumed = h.waitTaskSecretResume(taskCtx, run, &task, pendingSecret)
+			case pendingTakeover != nil && pendingSecret == nil && pendingCard == nil:
+				note, target, reason, ok := h.waitTaskTakeoverResume(taskCtx, run, &task, pendingTakeover)
+				if ok {
+					resumePrompt, resumed = buildTaskTakeoverResumePrompt(task, target, reason, note), true
 				}
-				prompt = resumePrompt
-				turnAttachments, turnFollowUp, useMailbox = nil, true, false
-				continue
+			case pendingCard != nil && pendingTakeover == nil && pendingSecret == nil:
+				cardPrompt, ok := h.waitTaskCardResume(taskCtx, run, &task, pendingCard)
+				if ok {
+					if task.Kind == state.TaskKindDesktop {
+						resumePrompt = buildDesktopFollowUpPrompt(task, cardPrompt, false)
+					} else {
+						resumePrompt = cardPrompt
+					}
+					resumed = true
+				}
+			default:
+				resumePrompt, resumed = h.waitTaskInteractiveResume(taskCtx, run, &task, pendingTakeover, pendingSecret, pendingCard)
 			}
-			note, target, reason, resumed := h.waitTaskTakeoverResume(taskCtx, run, &task, pending)
 			if !resumed {
 				if _ = run.markFinishing(); !run.isCancelled() && (h.isClosed() || h.isDetaching()) {
 					return
@@ -2949,42 +2990,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
 				return
 			}
-			prompt = buildTaskTakeoverResumePrompt(task, target, reason, note)
-			turnAttachments, turnFollowUp, useMailbox = nil, true, false
-			continue
-		}
-		if pendingCard := run.takePendingCard(); pendingCard != nil {
-			cardPrompt, resumed := h.waitTaskCardResume(taskCtx, run, &task, pendingCard)
-			if !resumed {
-				if _ = run.markFinishing(); !run.isCancelled() && (h.isClosed() || h.isDetaching()) {
-					return
-				}
-				h.tasksMu.Lock()
-				latestCancel, hasLatestCancel, _ := h.store.GetBotTask(task.ID)
-				if hasLatestCancel && latestCancel.DispatchSeq != dispatchSeq {
-					h.tasksMu.Unlock()
-					return
-				}
-				if hasLatestCancel && latestCancel.Status == state.TaskStatusCancelled {
-					if h.store != nil {
-						_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
-					}
-					h.tasksMu.Unlock()
-					durableRun.finishCancelled("task cancelled")
-					h.removeRemoteBridge(task.ID)
-					run.invokeOnFinished(latestCancel)
-					return
-				}
-				h.tasksMu.Unlock()
-				durableRun.finishCancelled("task cancelled")
-				h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
-				return
-			}
-			if task.Kind == state.TaskKindDesktop {
-				prompt = buildDesktopFollowUpPrompt(task, cardPrompt, false)
-			} else {
-				prompt = cardPrompt
-			}
+			prompt = resumePrompt
 			turnAttachments, turnFollowUp, useMailbox = nil, true, false
 			continue
 		}
@@ -3723,6 +3729,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if (h.RunnerClient() != nil && trackInFlight) || attachMode {
 			taskTimeoutSec := 0
 			zzSet(req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine), &taskTimeoutSec, req.TimeoutSec)
+			if activeRun != nil {
+				activeRun.setActiveRunnerRunID(runID)
+			}
 			res, usedRunnerd, err = h.executeViaRunnerOrLocal(
 				turnCtx,
 				runID,
@@ -3765,6 +3774,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				taskTimeoutSec,
 				progressTracker,
 			)
+			if activeRun != nil {
+				activeRun.setActiveRunnerRunID("")
+			}
 		} else {
 			res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
 				TaskID: task.ID, DispatchSeq: dispatchSeq, Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, SteerCh: taskSteerCh,
@@ -4120,7 +4132,36 @@ func (h *Hub) waitTaskCardResume(ctx context.Context, run *activeTaskRun, task *
 		}
 	}
 }
-func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pendingTakeover *desktop.TakeoverHandle, pendingCard *taskCardHandle) (string, bool) {
+func (h *Hub) waitTaskSecretResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *taskSecretHandle) (string, bool) {
+	if h == nil || pending == nil || task == nil {
+		return "", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if run != nil && run.req.ManagedDelivery {
+		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(task.BotID)
+		defer resumeLaneTimeout()
+	}
+	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		h.markRemoteBridgeIdle(task.ID)
+	}
+	select {
+	case res, ok := <-pending.ResultCh:
+		if !ok || res.Status == SecretStatusCancelled || res.Status == SecretStatusTimedOut {
+			return "", false
+		}
+		if pending.PostProcess != nil {
+			res = pending.PostProcess(ctx, res)
+		}
+		h.restoreTaskRunningState(task.ID, task.BotID, state.TaskStatusWaitingSecret)
+		return buildTaskSecretResumePrompt(*task, pending.Item, res), true
+	case <-ctx.Done():
+		h.CancelSecretsByTask(task.ID)
+		return "", false
+	}
+}
+func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pendingTakeover *desktop.TakeoverHandle, pendingSecret *taskSecretHandle, pendingCard *taskCardHandle) (string, bool) {
 	if h == nil || task == nil {
 		return "", false
 	}
@@ -4131,8 +4172,11 @@ func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskR
 		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(task.BotID)
 		defer resumeLaneTimeout()
 	}
-	curTakeover, curCard := pendingTakeover, pendingCard
+	curTakeover, curSecret, curCard := pendingTakeover, pendingSecret, pendingCard
 	for {
+		if curTakeover == nil && curSecret == nil && curCard == nil {
+			return "", false
+		}
 		if curCard != nil {
 			run.setWaitingCard(curCard)
 		}
@@ -4142,6 +4186,10 @@ func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskR
 		var takeoverCh <-chan desktop.TakeoverResult
 		if curTakeover != nil {
 			takeoverCh = curTakeover.ResultCh
+		}
+		var secretCh <-chan SecretRequestResult
+		if curSecret != nil {
+			secretCh = curSecret.ResultCh
 		}
 		var cardCh <-chan taskCardResolution
 		if curCard != nil {
@@ -4161,7 +4209,7 @@ func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskR
 			if res.Replaced {
 				next := run.takePendingTakeover()
 				if next == nil {
-					if curCard != nil {
+					if curSecret != nil || curCard != nil {
 						curTakeover = nil
 						continue
 					}
@@ -4185,12 +4233,32 @@ func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskR
 				}
 			}
 			return resumePrompt, true
+		case secRes, ok := <-secretCh:
+			if curCard != nil {
+				run.clearWaitingCard(curCard)
+			}
+			if !ok || secRes.Status == SecretStatusCancelled || secRes.Status == SecretStatusTimedOut {
+				if curTakeover != nil || curCard != nil {
+					curSecret = nil
+					continue
+				}
+				return "", false
+			}
+			if curSecret.PostProcess != nil {
+				secRes = curSecret.PostProcess(ctx, secRes)
+			}
+			if h.desktop != nil && curTakeover != nil {
+				h.desktop.CancelTakeoversByTask(task.ID)
+				h.NotifyTaskTakeoverEnded(task.ID)
+			}
+			h.restoreTaskRunningState(task.ID, task.BotID, state.TaskStatusWaitingSecret)
+			return buildTaskSecretResumePrompt(*task, curSecret.Item, secRes), true
 		case cardRes, ok := <-cardCh:
 			if curCard != nil {
 				run.clearWaitingCard(curCard)
 			}
 			if !ok {
-				if curTakeover != nil {
+				if curTakeover != nil || curSecret != nil {
 					curCard = nil
 					continue
 				}
@@ -4199,7 +4267,7 @@ func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskR
 			if cardRes.Replaced {
 				next := run.takePendingCard()
 				if next == nil {
-					if curTakeover != nil {
+					if curTakeover != nil || curSecret != nil {
 						curCard = nil
 						continue
 					}
@@ -4208,13 +4276,15 @@ func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskR
 				curCard = next
 				continue
 			}
-			if h.desktop != nil {
+			if h.desktop != nil && curTakeover != nil {
 				h.desktop.CancelTakeoversByTask(task.ID)
 			}
 			if h.store != nil {
 				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventQuestion, map[string]any{"cardId": curCard.CardID, "state": "resolved"})
 			}
-			h.NotifyTaskTakeoverEnded(task.ID)
+			if curTakeover != nil {
+				h.NotifyTaskTakeoverEnded(task.ID)
+			}
 			h.restoreTaskRunningState(task.ID, task.BotID, state.TaskStatusWaitingQuestion)
 			if task.Kind == state.TaskKindDesktop {
 				return buildDesktopFollowUpPrompt(*task, cardRes.Prompt, false), true
@@ -4224,12 +4294,18 @@ func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskR
 			if curCard != nil {
 				run.clearWaitingCard(curCard)
 			}
-			if h.desktop != nil {
+			if curSecret != nil {
+				h.CancelSecretsByTask(task.ID)
+			}
+			if h.desktop != nil && curTakeover != nil {
 				h.desktop.CancelTakeoversByTask(task.ID)
 			}
 			return "", false
 		}
 	}
+}
+func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pendingTakeover *desktop.TakeoverHandle, pendingCard *taskCardHandle) (string, bool) {
+	return h.waitTaskInteractiveResume(ctx, run, task, pendingTakeover, nil, pendingCard)
 }
 func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 	var text string
@@ -4342,7 +4418,7 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 			"# Pebble Ripple Member Guide",
 			"- You are an assigned Ripple member (`PEBBLE_RIPPLE_ID` set) operating directly in this workspace/worktree.",
 			"- Return your summary as plain text—Pebble routes it directly to @coordinator.",
-			"- For immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)`, `request_secret`, or `request_takeover` directly; after calling `send_card` or `request_takeover`, end this turn so you resume once the user responds.",
+			"- For immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)`, `request_secret`, or `request_takeover` directly; after calling `send_card`, `request_takeover`, or a pending `request_secret`, end this turn so you resume once the user responds.",
 			"- Use `pebble ripple post` when you need to coordinate mid-run or ping a teammate, and `pebble task diff` / `pebble` CLI or available `pebble` MCP tools as needed.",
 		}, "\n")
 	default:
@@ -4350,7 +4426,7 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 			"# Pebble Sub-bot Worker Guide",
 			"- You are an isolated sub-bot worker (`PEBBLE_TASK_ID` set) executing a scoped task directly in this workspace.",
 			"- Return your summary as plain text—Pebble routes it directly to @coordinator. If blocked outside your scope, report concrete evidence and next steps.",
-			"- For immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)`, `request_secret` (0600 temp file; `revoke` after use), or `request_takeover` directly; after calling `send_card` or `request_takeover`, end this turn so your task resumes once the user responds.",
+			"- For immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)`, `request_secret` (0600 temp file; `revoke` after use), or `request_takeover` directly; after calling `send_card`, `request_takeover`, or a pending `request_secret`, end this turn so your task resumes once the user responds.",
 			"- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, `send_card`, `request_secret`, `request_takeover`, etc.) when needed.",
 		}, "\n")
 	}

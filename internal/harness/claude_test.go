@@ -539,4 +539,48 @@ func TestClaudeModelsAndDisplayNames(t *testing.T) {
 	}
 }
 
+func TestClaudeInjectsMCPToolTimeoutDefault(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	envLog, fakeClaude := filepath.Join(tmp, "env.log"), filepath.Join(tmp, "claude")
+	script := `#!/bin/sh
+printf 'MCP_TOOL_TIMEOUT=%s\n' "$MCP_TOOL_TIMEOUT" >> "` + envLog + `"
+while IFS= read -r line; do
+  printf '{"type":"result","subtype":"success","session_id":"cl-to-1","result":"ok"}\n'
+done
+`
+	tbMust(t, os.WriteFile(fakeClaude, []byte(script), 0o755))
+	h := NewClaudeHarness()
+	h.binary = fakeClaude
+	defer h.Close()
+
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:        config.BotConfig{ID: "cl-to", Workspace: ws, PermissionMode: config.PermissionModeAuto},
+		Prompt:     "hi",
+		MCPCommand: []string{"pebble", "mcp", "--bot-id", "cl-to"},
+		NoPool:     true,
+	})
+	tbFailIf(t, err != nil || res.Text != "ok", "turn 1 failed: res=%+v err=%v", res, err)
+
+	res2, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:        config.BotConfig{ID: "cl-to-custom", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"MCP_TOOL_TIMEOUT": "123456"}},
+		Prompt:     "hi",
+		MCPCommand: []string{"pebble", "mcp", "--bot-id", "cl-to-custom"},
+		NoPool:     true,
+	})
+	tbFailIf(t, err != nil || res2.Text != "ok", "turn 2 failed: res=%+v err=%v", res2, err)
+
+	raw, err := os.ReadFile(envLog)
+	tbMustf(t, err, "read envLog: %v")
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 env lines, got %q", string(raw))
+	}
+	tbFailIf(t, lines[0] != "MCP_TOOL_TIMEOUT=86400000", "expected default MCP_TOOL_TIMEOUT=86400000, got %q", lines[0])
+	tbFailIf(t, lines[1] != "MCP_TOOL_TIMEOUT=123456", "expected explicit override preserved, got %q", lines[1])
+}
+
 

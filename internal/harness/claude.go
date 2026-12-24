@@ -693,6 +693,11 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 			cmd.Env = setEnvVar(cmd.Env, "MCP_CONNECTION_NONBLOCKING", "0")
 		}
 	}
+	if !textOnly && len(opts.MCPCommand) > 0 {
+		if _, ok := lookupEnvSlice(cmd.Env, "MCP_TOOL_TIMEOUT"); !ok {
+			cmd.Env = setEnvVar(cmd.Env, "MCP_TOOL_TIMEOUT", "86400000")
+		}
+	}
 	if shouldOverrideClaudeToolSearchAuto(opts, cmd.Env) {
 		cmd.Env = setEnvVar(cmd.Env, "ENABLE_TOOL_SEARCH", "true")
 	}

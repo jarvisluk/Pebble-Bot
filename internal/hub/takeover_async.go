@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 func (r *activeTaskRun) setActivePauseGroup(g *harness.TurnTimeoutPauseGroup) {
@@ -17,6 +18,23 @@ func (r *activeTaskRun) setActivePauseGroup(g *harness.TurnTimeoutPauseGroup) {
 	r.mu.Lock()
 	r.activePauseGroup = g
 	r.mu.Unlock()
+}
+func (r *activeTaskRun) setActiveRunnerRunID(runID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.activeRunnerRunID = strings.TrimSpace(runID)
+	r.mu.Unlock()
+}
+func (r *activeTaskRun) activeRunnerRunIDSnapshot() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	id := r.activeRunnerRunID
+	r.mu.Unlock()
+	return id
 }
 func (r *activeTaskRun) pauseActiveTurn() func() {
 	if r == nil {
@@ -29,6 +47,30 @@ func (r *activeTaskRun) pauseActiveTurn() func() {
 		return func() {}
 	}
 	return g.Pause()
+}
+func (h *Hub) pauseRunnerRunTimeout(runID string) func() {
+	runID = strings.TrimSpace(runID)
+	if h == nil || runID == "" {
+		return func() {}
+	}
+	rc := h.RunnerClient()
+	if rc == nil {
+		return func() {}
+	}
+	pCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := rc.PauseRunTimeout(pCtx, runID)
+	cancel()
+	if err != nil {
+		return func() {}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = rc.ResumeRunTimeout(rCtx, runID)
+			rCancel()
+		})
+	}
 }
 func (r *activeTaskRun) setPendingTakeover(h *desktop.TakeoverHandle) {
 	if r == nil {
@@ -73,11 +115,26 @@ func (h *Hub) pauseBotLaneTurnTimeout(botID string) func() {
 	}
 	lane.cancelMu.Lock()
 	g := lane.activePauseGroup
+	runID := lane.activeRunnerRunID
 	lane.cancelMu.Unlock()
-	if g == nil {
+	var resumes []func()
+	if g != nil {
+		resumes = append(resumes, g.Pause())
+	}
+	if runID != "" {
+		resumes = append(resumes, h.pauseRunnerRunTimeout(runID))
+	}
+	if len(resumes) == 0 {
 		return func() {}
 	}
-	return g.Pause()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for i := len(resumes) - 1; i >= 0; i-- {
+				resumes[i]()
+			}
+		})
+	}
 }
 func (h *Hub) isManagedDeliveryTask(taskID string) bool {
 	if h == nil {
@@ -96,7 +153,11 @@ func (h *Hub) PauseTurnTimeoutForTakeover(taskID, botID string) func() {
 	var resumes []func()
 	if tid := strings.TrimSpace(taskID); tid != "" {
 		if run := h.lookupTaskRun(tid); run != nil {
-			if resumes = append(resumes, run.pauseActiveTurn()); run.req.ManagedDelivery {
+			resumes = append(resumes, run.pauseActiveTurn())
+			if runID := run.activeRunnerRunIDSnapshot(); runID != "" {
+				resumes = append(resumes, h.pauseRunnerRunTimeout(runID))
+			}
+			if run.req.ManagedDelivery {
 				resumes = append(resumes, h.pauseBotLaneTurnTimeout(run.botID))
 			}
 		}

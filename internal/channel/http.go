@@ -1156,8 +1156,8 @@ func isLongPollApprovalAPIPath(r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
-	// POST /api/bots/{id}/secrets blocks waiting for interactive human approval (up to ~180s).
-	if r.Method == http.MethodPost && strings.HasPrefix(p, "/api/bots/") && strings.HasSuffix(p, "/secrets") {
+	// Interactive human-wait endpoints may block indefinitely until the user responds.
+	if r.Method == http.MethodPost && ((strings.HasPrefix(p, "/api/bots/") && strings.HasSuffix(p, "/secrets")) || p == "/api/vault/checkout" || p == "/api/desktop/takeover/request") {
 		return true
 	}
 	// GET /api/mesh/join-requests/{id}?wait=1|true long-polls up to 25s for host approval.

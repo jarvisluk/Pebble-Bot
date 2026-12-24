@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretDeliveryFile, SecretDeliveryRef, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested = "website_login", "terminal_secret", "otp", "api_token", "file", "secretRef", "saved", "declined", "cancelled", "timed_out", "takeover_requested"
+const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretDeliveryFile, SecretDeliveryRef, SecretStatusPending, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested = "website_login", "terminal_secret", "otp", "api_token", "file", "secretRef", "pending", "saved", "declined", "cancelled", "timed_out", "takeover_requested"
 const VaultSavePolicyAuto, VaultSavePolicyDefaultOn, VaultSavePolicyDefaultOff, VaultSavePolicyOff = "auto", "default_on", "default_off", "off"
 const VaultOutcomeSaved, VaultOutcomeReused, VaultOutcomeNotSaved, VaultOutcomeFailed = "saved", "reused", "not_saved", "failed"
 const maxSecretTimeoutSec, minSecretTimeoutSec, maxSecretFields = 3600, 10, 8
@@ -96,11 +96,13 @@ type SecretRequestParams struct {
 	ClientRequestID string             `json:"clientRequestId,omitempty"`
 	ParentSecretID  string             `json:"parentSecretId,omitempty"`
 	AllowTakeover   *bool              `json:"allowTakeover,omitempty"`
-	VaultSave       string             `json:"vaultSave,omitempty"`
-	VaultItemID     string             `json:"vaultItemId,omitempty"`
-	ForcePrompt     bool               `json:"forcePrompt,omitempty"`
-	CallerLabel     string             `json:"callerLabel,omitempty"`
-	ForceFileOnly   bool               `json:"-"`
+	VaultSave        string                                                      `json:"vaultSave,omitempty"`
+	VaultItemID      string                                                      `json:"vaultItemId,omitempty"`
+	ForcePrompt      bool                                                        `json:"forcePrompt,omitempty"`
+	Async            bool                                                        `json:"async,omitempty"`
+	CallerLabel      string                                                      `json:"callerLabel,omitempty"`
+	ForceFileOnly    bool                                                        `json:"-"`
+	AsyncPostProcess func(context.Context, SecretRequestResult) SecretRequestResult `json:"-"`
 }
 type SecretVaultOutcome struct {
 	Policy  string `json:"policy,omitempty"`
@@ -112,12 +114,14 @@ type SecretVaultOutcome struct {
 }
 type SecretRequestResult struct {
 	Status      string              `json:"status"`
+	Async       bool                `json:"async,omitempty"`
 	SecretID    string              `json:"secretId,omitempty"`
 	VaultItemID string              `json:"vaultItemId,omitempty"`
 	Vault       *SecretVaultOutcome `json:"vault,omitempty"`
 	NodeID      string              `json:"nodeId,omitempty"`
 	File        string              `json:"file,omitempty"`
 	Files       map[string]string   `json:"files,omitempty"`
+	SSHAuthSock string              `json:"sshAuthSock,omitempty"`
 	SecretRef   string              `json:"secretRef,omitempty"`
 	ExpiresAt   string              `json:"expiresAt,omitempty"`
 	Note        string              `json:"note,omitempty"`
@@ -616,8 +620,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	} else if explicitVaultID != "" {
 		return SecretRequestResult{}, fmt.Errorf("vault item %q could not be loaded on this host: %w", explicitVaultID, vErr)
 	}
+	useAsync := params.Async && botID != ExternalAgentVirtualBotID
 	timeoutSec := 0
-	if params.TimeoutSec > 0 {
+	if !useAsync && params.TimeoutSec > 0 {
 		timeoutSec = min(max(params.TimeoutSec, minSecretTimeoutSec), maxSecretTimeoutSec)
 	}
 	clientReqID := strings.TrimSpace(params.ClientRequestID)
@@ -628,6 +633,11 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		h.secretsMu.Lock()
 		for _, existing := range h.secrets {
 			if existing.item.BotID == botID && existing.item.TaskID == taskID && existing.clientRequestID == clientReqID {
+				if useAsync {
+					res := SecretRequestResult{Status: SecretStatusPending, Async: true, SecretID: existing.item.ID, NodeID: existing.item.NodeID, Note: asyncSecretPendingNote(existing.item.ID, existing.item.Label, taskID != "", "deduped identical pending request")}
+					h.secretsMu.Unlock()
+					return res, nil
+				}
 				waitCh := make(chan SecretRequestResult, 1)
 				existing.waiters = append(existing.waiters, waitCh)
 				h.secretsMu.Unlock()
@@ -651,6 +661,11 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 				existing.item.Preset == preset &&
 				existing.item.URL == normURL &&
 				nowTime.Sub(existing.createdAt) <= secretDedupeWindow {
+				if useAsync {
+					res := SecretRequestResult{Status: SecretStatusPending, Async: true, SecretID: existing.item.ID, NodeID: existing.item.NodeID, Note: asyncSecretPendingNote(existing.item.ID, existing.item.Label, taskID != "", "deduped identical pending request; pass clientRequestId or parentSecretId for distinct steps")}
+					h.secretsMu.Unlock()
+					return res, nil
+				}
 				waitCh := make(chan SecretRequestResult, 1)
 				existing.waiters = append(existing.waiters, waitCh)
 				h.secretsMu.Unlock()
@@ -681,6 +696,90 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, ParentSecretID: parentSecretID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, VaultSave: vaultSave, DefaultSaveToVault: vaultSave == VaultSavePolicyDefaultOn, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano), OriginHost: strings.TrimSpace(h.HostID())}
 	waitCh := make(chan SecretRequestResult, 1)
 	entry := &pendingSecretEntry{item: item, clientRequestID: clientReqID, updateVaultItemID: updateVaultItemID, createdAt: now, ttl: ttl, waiters: []chan SecretRequestResult{waitCh}}
+	if useAsync {
+		h.secretsMu.Lock()
+		h.secrets[id] = entry
+		items := h.listSecretsLocked("")
+		h.secretsMu.Unlock()
+		if taskID != "" {
+			evPayload := map[string]any{"secretId": id, "label": label, "preset": preset, "nodeId": nodeID, "status": "pending"}
+			if parentSecretID != "" {
+				evPayload["parentSecretId"] = parentSecretID
+			}
+			if taskAlias != "" {
+				evPayload["taskAlias"] = taskAlias
+			}
+			if taskTitle != "" {
+				evPayload["taskTitle"] = taskTitle
+			}
+			if rippleID != "" {
+				evPayload["rippleId"] = rippleID
+			}
+			h.setTaskWaitingState(taskID, botCfg.ID, state.TaskStatusWaitingSecret, state.TaskEventSecret, evPayload)
+		}
+		h.broadcastSecrets(items)
+		if preset == SecretPresetWebsiteLogin && normURL != "" {
+			go h.populateSecretProviderMatches(id, normURL)
+		}
+		if taskID != "" {
+			if run := h.lookupTaskRun(taskID); run != nil && !run.isCancelled() && !run.isFinishing() {
+				run.setPendingSecret(newTaskSecretHandle(id, item, waitCh, params.AsyncPostProcess))
+				return SecretRequestResult{Status: SecretStatusPending, Async: true, SecretID: id, NodeID: nodeID, Note: asyncSecretPendingNote(id, label, true, dedupeWarning)}, nil
+			}
+			watched := func() {
+				baseCtx := h.bgCtx
+				if baseCtx == nil {
+					baseCtx = context.Background()
+				}
+				defer h.restoreTaskRunningState(taskID, botCfg.ID, state.TaskStatusWaitingSecret)
+				select {
+				case res, ok := <-waitCh:
+					if !ok || res.Status == SecretStatusCancelled || res.Status == SecretStatusTimedOut {
+						return
+					}
+					if params.AsyncPostProcess != nil {
+						res = params.AsyncPostProcess(baseCtx, res)
+					}
+					prompt := buildMainBotSecretResumePrompt(item, res)
+					if _, err := h.SendToTaskWithOptions(baseCtx, taskID, prompt, TaskSendOptions{Source: "system:secret"}); err != nil {
+						_, _ = h.Send(baseCtx, botCfg.ID, prompt, SendOptions{Source: "system:secret"})
+					}
+				case <-baseCtx.Done():
+					h.cancelPendingSecretOnContext(id)
+				}
+			}
+			if !h.GoBackground(watched) {
+				h.cancelPendingSecretOnContext(id)
+				h.restoreTaskRunningState(taskID, botCfg.ID, state.TaskStatusWaitingSecret)
+				return SecretRequestResult{Status: SecretStatusCancelled, SecretID: id}, context.Canceled
+			}
+			return SecretRequestResult{Status: SecretStatusPending, Async: true, SecretID: id, NodeID: nodeID, Note: asyncSecretPendingNote(id, label, true, dedupeWarning)}, nil
+		}
+		watched := func() {
+			baseCtx := h.bgCtx
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			select {
+			case res, ok := <-waitCh:
+				if !ok || res.Status == SecretStatusCancelled || res.Status == SecretStatusTimedOut {
+					return
+				}
+				if params.AsyncPostProcess != nil {
+					res = params.AsyncPostProcess(baseCtx, res)
+				}
+				prompt := buildMainBotSecretResumePrompt(item, res)
+				_, _ = h.Send(baseCtx, botCfg.ID, prompt, SendOptions{Source: "system:secret"})
+			case <-baseCtx.Done():
+				h.cancelPendingSecretOnContext(id)
+			}
+		}
+		if !h.GoBackground(watched) {
+			h.cancelPendingSecretOnContext(id)
+			return SecretRequestResult{Status: SecretStatusCancelled, SecretID: id}, context.Canceled
+		}
+		return SecretRequestResult{Status: SecretStatusPending, Async: true, SecretID: id, NodeID: nodeID, Note: asyncSecretPendingNote(id, label, false, dedupeWarning)}, nil
+	}
 	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
 	defer resumeTurnTimeout()
 	resumeWaitTimeout := h.PauseTurnTimeoutForTakeover(taskID, botCfg.ID)
@@ -1166,4 +1265,84 @@ func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, cus
 	}
 	card := state.ChatCard{ID: "rcpt_" + item.ID, Kind: "secret_receipt", Badge: badge, Title: item.Label, Status: cardStatus, ResolvedActionID: status, ResolvedLabel: fallbackLbl, ResolvedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	h.appendMessage(state.ChatMessage{ID: card.ID, BotID: item.BotID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + item.BotID, Text: fmt.Sprintf("[Secret] %s: %s", item.Label, fallbackLbl), Card: &card})
+}
+
+func asyncSecretPendingNote(secretID, label string, isTask bool, extraNote string) string {
+	var msg string
+	if isTask {
+		msg = fmt.Sprintf("Secret request card shown to the user (secretId=%s, label=%q). Stop calling tools and end this turn now; this task will stay paused in waiting_secret and automatically resume with the 0600 file path (or user response) as soon as the user responds.", secretID, label)
+	} else {
+		msg = fmt.Sprintf("Secret request card shown to the user (secretId=%s, label=%q). Stop calling tools and end this turn now; you will automatically be resumed with the 0600 file path (or user response) as soon as the user responds.", secretID, label)
+	}
+	return appendSecretNote(msg, extraNote)
+}
+
+func buildMainBotSecretResumePrompt(item PendingSecretRequest, res SecretRequestResult) string {
+	lines := []string{
+		"[Secret Request Resolved]",
+		fmt.Sprintf("Label: %s", strings.TrimSpace(item.Label)),
+		fmt.Sprintf("Secret ID: %s", cmp.Or(strings.TrimSpace(res.SecretID), strings.TrimSpace(item.ID))),
+		fmt.Sprintf("Status: %s", strings.TrimSpace(res.Status)),
+	}
+	if nodeID := cmp.Or(strings.TrimSpace(res.NodeID), strings.TrimSpace(item.NodeID)); nodeID != "" {
+		lines = append(lines, fmt.Sprintf("Node: %s", nodeID))
+	}
+	if res.VaultItemID != "" {
+		lines = append(lines, fmt.Sprintf("Vault Item ID: %s", res.VaultItemID))
+	}
+	if res.SSHAuthSock != "" {
+		lines = append(lines, fmt.Sprintf("SSH_AUTH_SOCK: %s", res.SSHAuthSock))
+	}
+	if len(res.Files) > 0 {
+		keys := make([]string, 0, len(res.Files))
+		for k := range res.Files {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			lines = append(lines, fmt.Sprintf("File (%s): %s", k, res.Files[k]))
+		}
+	} else if res.File != "" {
+		lines = append(lines, fmt.Sprintf("File: %s", res.File))
+	}
+	if res.SecretRef != "" {
+		lines = append(lines, fmt.Sprintf("SecretRef: %s", res.SecretRef))
+	}
+	if res.ExpiresAt != "" {
+		lines = append(lines, fmt.Sprintf("Expires At: %s", res.ExpiresAt))
+	}
+	if note := strings.TrimSpace(res.Note); note != "" {
+		lines = append(lines, fmt.Sprintf("Note: %s", note))
+	}
+	switch res.Status {
+	case SecretStatusSaved:
+		if res.SecretRef != "" {
+			lines = append(lines, "The user submitted the requested credential as a one-time secretRef. Use it in the target configuration without printing plaintext values, and continue your task.")
+		} else {
+			lines = append(lines, fmt.Sprintf("The user submitted the requested credential. Read the 0600 file(s) directly (never print or echo secret contents in chat), continue your task, and run `pebble secret revoke %s` when finished.", cmp.Or(strings.TrimSpace(res.SecretID), strings.TrimSpace(item.ID))))
+		}
+	case SecretStatusTakeoverRequested:
+		lines = append(lines, "The user requested Remote Desktop takeover instead of entering credentials in the card. Keep the relevant browser/app window foregrounded, take a screenshot if helpful, call `request_takeover`, and end this turn.")
+	case SecretStatusDeclined:
+		lines = append(lines, "The user declined providing this credential. Do not re-prompt automatically; inform the user or proceed with an alternative if possible.")
+	default:
+		lines = append(lines, "Inspect the status above and continue or report concisely.")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func buildTaskSecretResumePrompt(task state.BotTask, item PendingSecretRequest, res SecretRequestResult) string {
+	resumeBlock := buildMainBotSecretResumePrompt(item, res)
+	if task.Kind == state.TaskKindDesktop {
+		var parts []string
+		if orig := strings.TrimSpace(task.Prompt); orig != "" {
+			parts = append(parts, orig)
+		}
+		if prevOut := strings.TrimSpace(task.Output); prevOut != "" {
+			parts = append(parts, "[Progress Before Secret Request]\n"+truncateRunes(prevOut, 2000))
+		}
+		parts = append(parts, resumeBlock)
+		return strings.Join(parts, "\n\n")
+	}
+	return resumeBlock
 }
