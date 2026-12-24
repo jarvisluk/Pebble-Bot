@@ -139,10 +139,12 @@ struct DevicesMatrixCard: View {
                     }
                 }
                 if unresolvedCount > 0 {
-                    HStack(spacing: 8) {
-                        Circle().fill(p.danger).frame(width: dotSize, height: dotSize)
-                        Text(hub.t("devicesConflictBanner", ["n": "\(unresolvedCount)"])).font(AppFont.font(.secondary)).foregroundStyle(p.text)
-                        Spacer()
+                    HubAdaptiveBannerRow {
+                        HStack(spacing: 8) {
+                            Circle().fill(p.danger).frame(width: dotSize, height: dotSize)
+                            Text(hub.t("devicesConflictBanner", ["n": "\(unresolvedCount)"])).font(AppFont.font(.secondary)).foregroundStyle(p.text).lineLimit(3)
+                        }
+                    } actions: {
                         Button(hub.t("devicesViewConflict")) { showConflictsSheet = true }.buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                     }

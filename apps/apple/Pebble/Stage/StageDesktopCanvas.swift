@@ -324,16 +324,10 @@ struct StageDesktopCanvas: View {
                         }.buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                         .tint(p.stageText)
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 10) {
-                                tempLabel.lineLimit(1)
-                                Spacer(minLength: 4)
-                                switchBtn
-                            }
-                            VStack(alignment: .leading, spacing: 8) {
-                                tempLabel.lineLimit(3)
-                                switchBtn
-                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        HubAdaptiveBannerRow(spacing: 10) {
+                            tempLabel.lineLimit(3)
+                        } actions: {
+                            switchBtn
                         }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark).padding(.horizontal, 12).padding(.top, 8)
                     }
                     if let to = activeTakeover {
@@ -354,7 +348,7 @@ struct StageDesktopCanvas: View {
                                 } label: {
                                     HStack(alignment: .center, spacing: 6) {
                                         Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busy).accessibilityHidden(true)
-                                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(1).layoutPriority(1)
                                         if !isExpanded, !reason.isEmpty { Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.stageMute).accessibilityHidden(true); Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.stageMute).lineLimit(1).truncationMode(.tail) }
                                         if !reason.isEmpty { Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.stageMute).rotationEffect(.degrees(isExpanded ? 180 : 0)).accessibilityHidden(true) }
                                     }.frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
@@ -362,6 +356,7 @@ struct StageDesktopCanvas: View {
                                 .buttonStyle(.plain)
                                 .help(reason.isEmpty ? title : reason)
                                 resumeBtn
+                                    .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             if isExpanded, !reason.isEmpty { Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.stageText).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.leading, 22) }
@@ -534,14 +529,14 @@ struct StageDesktopCanvas: View {
         let icon = Image(systemName: "hand.raised.slash").font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.stageText).accessibilityHidden(true); let copy = VStack(alignment: .leading, spacing: 2) { Text(hub.t("deskAccessibilityDenied")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(2); if !platformSupportsAppRelaunch { Text(hub.t("deskRestartToApplyPerm")).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(2) } }
         let openSettingsBtn = Button(hub.t("deskPermOpenSettings")) { feedbackCount += 1; platformOpenDesktopPrivacySettings(permission: "accessibility", hub: hub, target: target) }.buttonStyle(.borderedProminent)
         .controlSize(platformControlSize)
-        .tint(p.stageText).hubProminentForeground(activeForeground: p.stage)
+        .tint(p.stageText).hubProminentForeground(activeForeground: p.stage).lineLimit(1)
         let relaunchBtn = Button(hub.t("deskRestartToApplyPerm")) { feedbackCount += 1; platformRelaunchPebbleApp() }.buttonStyle(.bordered)
         .controlSize(platformControlSize)
-        .tint(p.stageText)
+        .tint(p.stageText).lineLimit(1)
         let dismissBtn = Button { feedbackCount += 1; accessibilityBannerDismissed = true } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)) }.buttonStyle(.bordered)
         .controlSize(platformControlSize)
         .tint(p.stageMute).accessibilityLabel(hub.t("close")).help(hub.t("close"))
-        return ViewThatFits(in: .horizontal) { HStack(spacing: 10) { icon; copy; Spacer(minLength: 4); openSettingsBtn; if platformSupportsAppRelaunch { relaunchBtn }; dismissBtn }; VStack(alignment: .leading, spacing: 8) { HStack(spacing: 10) { icon; copy; Spacer(minLength: 4); dismissBtn }; FlowLayout(spacing: 8) { openSettingsBtn; if platformSupportsAppRelaunch { relaunchBtn } } } }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark)
+        return ViewThatFits(in: .horizontal) { HStack(spacing: 10) { icon; copy; Spacer(minLength: 4); HStack(spacing: 8) { openSettingsBtn; if platformSupportsAppRelaunch { relaunchBtn }; dismissBtn }.fixedSize(horizontal: true, vertical: false) }; VStack(alignment: .leading, spacing: 8) { HStack(spacing: 10) { icon; copy; Spacer(minLength: 4); dismissBtn }; FlowLayout(spacing: 8) { openSettingsBtn; if platformSupportsAppRelaunch { relaunchBtn } } } }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark)
     }
     private var stageView: some View {
         GeometryReader { geo in

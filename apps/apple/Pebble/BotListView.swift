@@ -271,22 +271,16 @@ struct BotListView: View {
     }
     @ViewBuilder private var connectionBanner: some View {
         let isErr = hub.connState == .error
-        let msg = HStack(alignment: .center, spacing: 8) {
-            if !isErr {
-                ProgressView()
-                    .controlSize(platformInlineProgressControlSize)
-            }
-            Text(isErr ? (hub.connError.isEmpty ? hub.t("connFailed") : hub.connError) : connectingBannerText).font(AppFont.font(.secondary, weight: isErr ? .medium : .regular)).foregroundStyle(isErr ? p.pinkInk : p.text2).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        ViewThatFits(in: .horizontal) {
+        HubAdaptiveBannerRow {
             HStack(alignment: .center, spacing: 8) {
-                msg
-                connectionBannerButtons(isErr: isErr)
+                if !isErr {
+                    ProgressView()
+                        .controlSize(platformInlineProgressControlSize)
+                }
+                Text(isErr ? (hub.connError.isEmpty ? hub.t("connFailed") : hub.connError) : connectingBannerText).font(AppFont.font(.secondary, weight: isErr ? .medium : .regular)).foregroundStyle(isErr ? p.pinkInk : p.text2).lineLimit(3)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                msg
-                FlowLayout(spacing: 8) { connectionBannerButtons(isErr: isErr) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+        } actions: {
+            connectionBannerButtons(isErr: isErr)
         }.padding(.vertical, 2).accessibilityIdentifier("botlist.connection_banner")
     }
     @ViewBuilder private func connectionBannerButtons(isErr: Bool) -> some View {
@@ -304,19 +298,24 @@ struct BotListView: View {
         .controlSize(platformControlSize)
     }
     private var compatBanner: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(hub.compatBannerText).font(AppFont.font(.secondary)).foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : p.text2).frame(maxWidth: .infinity, alignment: .leading)
+        HubAdaptiveBannerRow {
+            Text(hub.compatBannerText).font(AppFont.font(.secondary)).foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : p.text2).lineLimit(3)
+        } actions: {
             Button(hub.t(platformClientUpdateBtnKey)) { openExternalURL(platformClientUpdateURL) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
             .controlSize(platformControlSize)
             if !hub.isClientUpgradeRequired {
                 Button(hub.t("dismiss")) { hub.dismissCompatBanner() }.buttonStyle(.bordered)
                 .controlSize(platformControlSize)
             }
-        }.padding(.vertical, 2)
+        }.padding(.vertical, 2).accessibilityIdentifier("botlist.compat_banner")
     }
     private var updateBanner: some View {
-        let latest = hub.updateStatus?.latest; let ver = (latest?.tag.isEmpty == false ? latest?.tag : nil) ?? "v\(latest?.version ?? "")"; let msg = Text(hub.t("updateBannerText", ["version": ver])).font(AppFont.font(.secondary)).foregroundStyle(p.text2)
-        return ViewThatFits(in: .horizontal) { HStack(alignment: .center, spacing: 8) { msg.frame(maxWidth: .infinity, alignment: .leading); updateBannerButtons(latest) }; VStack(alignment: .leading, spacing: 8) { msg.lineLimit(3); FlowLayout(spacing: 8) { updateBannerButtons(latest) } }.frame(maxWidth: .infinity, alignment: .leading) }.padding(.vertical, 2)
+        let latest = hub.updateStatus?.latest; let ver = (latest?.tag.isEmpty == false ? latest?.tag : nil) ?? "v\(latest?.version ?? "")"
+        return HubAdaptiveBannerRow {
+            Text(hub.t("updateBannerText", ["version": ver])).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(3)
+        } actions: {
+            updateBannerButtons(latest)
+        }.padding(.vertical, 2)
     }
     @ViewBuilder private func updateBannerButtons(_ latest: UpdateReleaseInfo?) -> some View {
         if let rawURL = latest?.url, let u = validatedExternalWebURL(rawURL) {
@@ -327,8 +326,9 @@ struct BotListView: View {
         .controlSize(platformControlSize)
     }
     private var routineErrorBanner: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(hub.t("rtBannerErrors", ["n": hub.totalRoutineErrors])).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.pinkInk).frame(maxWidth: .infinity, alignment: .leading)
+        HubAdaptiveBannerRow {
+            Text(hub.t("rtBannerErrors", ["n": hub.totalRoutineErrors])).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.pinkInk).lineLimit(3)
+        } actions: {
             Button(hub.t("updateBannerView")) { router.openSettingsTab(.routines, compact: compact) }.buttonStyle(.bordered)
             .controlSize(platformControlSize)
         }.padding(.vertical, 2).accessibilityIdentifier("botlist.routine_errors_banner")
@@ -336,9 +336,11 @@ struct BotListView: View {
     private func takeoverCard(_ to: TakeoverRequest) -> some View {
         let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"; let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return HStack(alignment: .center, spacing: 8) {
-            Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true); HStack(spacing: 4) { Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).fixedSize(horizontal: true, vertical: false); if !reason.isEmpty { Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.mute).accessibilityHidden(true); Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail) } }.frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true); HStack(spacing: 4) { Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).layoutPriority(1); if !reason.isEmpty { Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.mute).accessibilityHidden(true); Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail) } }.frame(maxWidth: .infinity, alignment: .leading)
             Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }.buttonStyle(.bordered)
                 .controlSize(platformControlSize)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }.padding(.vertical, 2)
     }
 }

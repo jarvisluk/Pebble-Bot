@@ -390,7 +390,7 @@ internal fun StageDesktopCanvas(
                     onClick = onSwitchBackLocal,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 ) {
-                    Text(store.t("switchBackLocal"), color = pillText, fontSize = PebbleFont.caption)
+                    Text(store.t("switchBackLocal"), color = pillText, fontSize = PebbleFont.caption, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -457,7 +457,7 @@ internal fun StageDesktopCanvas(
                         colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Text(store.t("doneResumeAI"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                        Text(store.t("doneResumeAI"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (takeoverExpanded && reasonText.isNotEmpty()) {

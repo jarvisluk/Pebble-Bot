@@ -23,6 +23,48 @@ extension View {
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8; func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { let maxW = proposal.width ?? .infinity; let boundedW = maxW.isFinite && maxW > 0; let itemProposal = ProposedViewSize(width: boundedW ? maxW : nil, height: nil); var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, width: CGFloat = 0; for v in subviews { let raw = v.sizeThatFits(itemProposal); let w = boundedW ? min(raw.width, maxW) : raw.width; if x > 0, x + w > maxW { x = 0; y += rowH + spacing; rowH = 0 }; x += w + spacing; rowH = max(rowH, raw.height); width = max(width, x - spacing) }; return CGSize(width: proposal.width ?? width, height: y + rowH) }; func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) { let maxW = bounds.width; let boundedW = maxW.isFinite && maxW > 0; let itemProposal = ProposedViewSize(width: boundedW ? maxW : nil, height: nil); var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0; for v in subviews { let raw = v.sizeThatFits(itemProposal); let w = boundedW ? min(raw.width, maxW) : raw.width; if x > bounds.minX, x + w > bounds.maxX { x = bounds.minX; y += rowH + spacing; rowH = 0 }; v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: raw.height)); x += w + spacing; rowH = max(rowH, raw.height) } }
 }
+struct HubAdaptiveBannerRow<Content: View, Actions: View>: View {
+    var spacing: CGFloat = 8
+    let content: Content
+    let actions: Actions
+    init(spacing: CGFloat = 8, @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions) {
+        self.spacing = spacing
+        self.content = content()
+        self.actions = actions()
+    }
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: spacing) {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: spacing) {
+                    actions
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: spacing) {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: spacing) {
+                        actions
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    FlowLayout(spacing: spacing) {
+                        actions
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
 struct HubSegmentedPicker<Selection: Hashable>: View {
     @Binding var selection: Selection; var options: [(Selection, String)]
     var body: some View {

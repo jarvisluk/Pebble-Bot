@@ -239,7 +239,7 @@ struct ChatView: View {
                 } label: {
                     HStack(alignment: .center, spacing: 6) {
                         Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true)
-                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).layoutPriority(1)
                         if !isExpanded, !reason.isEmpty {
                             Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.mute).accessibilityHidden(true)
                             Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
@@ -255,7 +255,7 @@ struct ChatView: View {
                     }
                     Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }.buttonStyle(.bordered)
                     Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }.buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(activeForeground: pal.text)
-                }.fixedSize(horizontal: true, vertical: false)
+                }.lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
             .controlSize(platformControlSize)
             if isExpanded, !reason.isEmpty {
@@ -280,16 +280,10 @@ struct ChatView: View {
         }.padding(.horizontal, 16).padding(.vertical, 6).background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
     }
     private func bannerRow<L: View, A: View>(label: L, @ViewBuilder actions: () -> A) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                label.lineLimit(2)
-                Spacer(minLength: 4)
-                actions()
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                label.lineLimit(4)
-                FlowLayout(spacing: 8) { actions() }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+        HubAdaptiveBannerRow {
+            label.lineLimit(3)
+        } actions: {
+            actions()
         }
         .controlSize(platformControlSize)
         .padding(.horizontal, 16).padding(.vertical, 8).background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))

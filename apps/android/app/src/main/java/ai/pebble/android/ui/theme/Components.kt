@@ -2,7 +2,7 @@ package ai.pebble.android.ui.theme
 import ai.pebble.android.ui.theme.PebbleFont; import android.content.ClipData; import android.content.ClipboardManager; import android.content.Context; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ColumnScope; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Switch; import androidx.compose.material3.SwitchDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBarColors; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.alpha; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.Dp; import androidx.compose.ui.unit.dp; import ai.pebble.android.i18n.L; import androidx.compose.ui.res.painterResource; data class ConfirmItem(val title: String, val message: String, val destructive: Boolean = true, val onConfirm: () -> Unit)
+import androidx.compose.material3.OutlinedTextFieldDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Switch; import androidx.compose.material3.SwitchDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBarColors; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.alpha; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.layout.Layout; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.unit.Dp; import androidx.compose.ui.unit.dp; import ai.pebble.android.i18n.L; import androidx.compose.ui.res.painterResource; data class ConfirmItem(val title: String, val message: String, val destructive: Boolean = true, val onConfirm: () -> Unit)
 @Composable fun LoadingContent(loading: Boolean, color: Color, content: @Composable () -> Unit) { Box(contentAlignment = Alignment.Center) { Box(Modifier.alpha(if (loading) 0f else 1f)) { content() }; if (loading) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = color) } } }
 fun copyToClipboard(context: Context, text: String) { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return; cm.setPrimaryClip(ClipData.newPlainText("pebble", text)) }
 fun readClipboardText(context: Context): String { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""; val clip = cm.primaryClip ?: return ""; if (clip.itemCount <= 0) return ""; return clip.getItemAt(0).coerceToText(context)?.toString().orEmpty() }
@@ -28,6 +28,59 @@ fun readClipboardText(context: Context): String { val cm = context.getSystemServ
 @Composable fun StatusIndicator(text: String, color: Color, showDot: Boolean = true, modifier: Modifier = Modifier) { Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { if (showDot) { Box(modifier = Modifier .size(6.dp) .clip(CircleShape) .background(color)) }; Text(text = text, color = color, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1) } }
 @Composable fun ContextThermalPill(text: String, hot: Boolean, modifier: Modifier = Modifier) { val p = LocalPalette.current; Surface(modifier = modifier, color = if (hot) p.sage else p.s1, shape = CircleShape) { Text(text = text, color = if (hot) p.sageInk else p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, fontFamily = MonoFont, maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)) } }
 @Composable fun StatusTextBanner(text: String, error: Boolean = true, modifier: Modifier = Modifier) { val p = LocalPalette.current; val fg = if (error) p.danger else p.sageInk; Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Icon(painter = painterResource(if (error) PebbleIcons.Warning else PebbleIcons.CheckCircle), contentDescription = null, tint = fg, modifier = Modifier.size(18.dp)); Text(text = text, color = fg, fontSize = PebbleFont.body) } }
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AdaptiveBannerRow(
+    modifier: Modifier = Modifier,
+    horizontalSpacing: Dp = 8.dp,
+    verticalSpacing: Dp = 6.dp,
+    content: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            Box(contentAlignment = Alignment.CenterStart) { content() }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(verticalSpacing),
+            ) { actions() }
+        },
+    ) { measurables, constraints ->
+        val maxW = constraints.maxWidth
+        val hGap = horizontalSpacing.roundToPx()
+        val vGap = verticalSpacing.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val actionsPlaceable = measurables[1].measure(loose)
+        val hasActions = actionsPlaceable.width > 0 && actionsPlaceable.height > 0
+        if (!hasActions) {
+            val contentPlaceable = measurables[0].measure(loose.copy(maxWidth = maxW))
+            val width = if (maxW == Constraints.Infinity) contentPlaceable.width else maxW
+            layout(width, contentPlaceable.height) { contentPlaceable.placeRelative(0, 0) }
+        } else {
+            val contentIntrinsic = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
+            val fitsSingleRow = maxW == Constraints.Infinity ||
+                (contentIntrinsic + hGap + actionsPlaceable.width <= maxW)
+            if (fitsSingleRow) {
+                val contentMaxW = if (maxW == Constraints.Infinity) Constraints.Infinity else (maxW - hGap - actionsPlaceable.width).coerceAtLeast(0)
+                val contentPlaceable = measurables[0].measure(loose.copy(maxWidth = contentMaxW))
+                val width = if (maxW == Constraints.Infinity) contentPlaceable.width + hGap + actionsPlaceable.width else maxW
+                val height = maxOf(contentPlaceable.height, actionsPlaceable.height)
+                layout(width, height) {
+                    contentPlaceable.placeRelative(0, (height - contentPlaceable.height) / 2)
+                    actionsPlaceable.placeRelative((width - actionsPlaceable.width).coerceAtLeast(0), (height - actionsPlaceable.height) / 2)
+                }
+            } else {
+                val contentPlaceable = measurables[0].measure(loose.copy(maxWidth = maxW))
+                val height = contentPlaceable.height + vGap + actionsPlaceable.height
+                layout(maxW, height) {
+                    contentPlaceable.placeRelative(0, 0)
+                    actionsPlaceable.placeRelative((maxW - actionsPlaceable.width).coerceAtLeast(0), contentPlaceable.height + vGap)
+                }
+            }
+        }
+    }
+}
 @Composable fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) { val p = LocalPalette.current; Row(modifier = modifier .fillMaxWidth() .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) { Text(text = title, color = p.mute, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); trailing?.invoke() } }
 @Composable fun SectionFooter(text: String, color: Color? = null, modifier: Modifier = Modifier) { val p = LocalPalette.current; Text(text = text, color = color ?: p.mute, fontSize = PebbleFont.caption, modifier = modifier .fillMaxWidth() .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)) }
 @Composable fun SectionCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) { val p = LocalPalette.current; Surface(modifier = modifier.fillMaxWidth(), color = p.card, shape = PebbleDimens.cardShape) { Column(modifier = Modifier.fillMaxWidth(), content = content) } }

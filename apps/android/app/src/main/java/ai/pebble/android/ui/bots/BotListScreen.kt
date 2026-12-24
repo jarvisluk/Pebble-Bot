@@ -7,7 +7,7 @@ import androidx.compose.foundation.lazy.items; import androidx.compose.foundatio
 import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold; import androidx.compose.material3.Surface; import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.pulltorefresh.PullToRefreshBox; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.nestedscroll.NestedScrollConnection; import androidx.compose.ui.input.nestedscroll.NestedScrollSource; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.IntOffset; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.zIndex; import ai.pebble.android.data.ApkSelfUpdater; import ai.pebble.android.data.BotGroup; import ai.pebble.android.data.BotManualEntry; import ai.pebble.android.data.BotSortMode; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ClientApkUpdateState; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ResolvedBotItem; import ai.pebble.android.data.ResolvedManualItem; import ai.pebble.android.data.totalRoutineErrors
-import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.ui.chat.subBotHeaderSummary; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; private val BotListPlacementSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.ui.chat.subBotHeaderSummary; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.theme.AdaptiveBannerRow; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; private val BotListPlacementSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, onSelectBot: (String) -> Unit, onDeletedBot: (String) -> Unit, onOpenSettings: () -> Unit, onOpenRoutines: () -> Unit = onOpenSettings, onOpenDesktop: (String, String?) -> Unit, onOpenStandaloneDesktop: (String) -> Unit = { onOpenDesktop(it, null) }, onOpenStandaloneDesktopGrid: () -> Unit = {}, onOpenConnect: () -> Unit = {}, onCreateBot: (() -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var query by remember { mutableStateOf("") }; var refreshing by remember { mutableStateOf(false) }; var sortMenuOpen by remember { mutableStateOf(false) }; var desktopMenuOpen by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var createGroupOpen by remember { mutableStateOf(false) }; var createGroupForBotId by remember { mutableStateOf<String?>(null) }; var renameGroupTarget by remember { mutableStateOf<BotGroup?>(null) }; var moveBotToGroupId by remember { mutableStateOf<String?>(null) }; var draggingKey by remember { mutableStateOf<String?>(null) }; var dragOffsetY by remember { mutableFloatStateOf(0f) }; var dropTargetGroupId by remember { mutableStateOf<String?>(null) }; var showDelayedConnecting by remember { mutableStateOf(false) }
@@ -78,11 +78,30 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
         if (showConnBanner) {
             item(key = "connection_notice", contentType = "banner") {
                 val isErr = store.connState == ConnState.ERROR
-                Surface(color = if (isErr) p.pink else p.s1, shape = PebbleDimens.rowShape, modifier = Modifier .fillMaxWidth() .padding(bottom = 4.dp)) { Unit;
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { if (!isErr) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.text2) }; Text(text = if (isErr) { store.connError.ifEmpty { store.t("connFailed") } } else { store.t("connectingHost") }, color = if (isErr) p.pinkInk else p.text2, fontSize = PebbleFont.secondary, fontWeight = if (isErr) FontWeight.Medium else FontWeight.Normal, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); if (!isErr) { TextButton(onClick = onOpenConnect, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(text = store.t("switchHost"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) } } }
-                        if (isErr) { FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Button(onClick = { scope.launch { store.reconnect() } }, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(text = store.t("retry"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) }; OutlinedButton(onClick = onOpenConnect, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(text = store.t("switchHost"), color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) } } }
-                    }
+                Surface(color = if (isErr) p.pink else p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    AdaptiveBannerRow(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        content = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!isErr) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.text2) }
+                                Text(text = if (isErr) { store.connError.ifEmpty { store.t("connFailed") } } else { store.t("connectingHost") }, color = if (isErr) p.pinkInk else p.text2, fontSize = PebbleFont.secondary, fontWeight = if (isErr) FontWeight.Medium else FontWeight.Normal, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        },
+                        actions = {
+                            if (isErr) {
+                                Button(onClick = { scope.launch { store.reconnect() } }, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                                    Text(text = store.t("retry"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(onClick = onOpenConnect, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                                    Text(text = store.t("switchHost"), color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else {
+                                TextButton(onClick = onOpenConnect, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(text = store.t("switchHost"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -92,47 +111,52 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
                 val apkState = store.clientApkUpdateState
                 val latestClientVer = store.latestClientUpdateVersion
                 Surface(color = if (req) p.pink else p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(text = store.compatBannerText, color = if (req) p.pinkInk else p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        when (apkState) {
-                            is ClientApkUpdateState.Downloading -> {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
-                            }
-                            is ClientApkUpdateState.ReadyToInstall -> {
-                                TextButton(onClick = { ApkSelfUpdater.launchInstall(context, apkState.apkFile) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("clientUpdateInstallBtn", mapOf("version" to apkState.version)), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                    AdaptiveBannerRow(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        content = {
+                            Text(text = store.compatBannerText, color = if (req) p.pinkInk else p.text2, fontSize = PebbleFont.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        },
+                        actions = {
+                            when (apkState) {
+                                is ClientApkUpdateState.Downloading -> {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
                                 }
-                            }
-                            is ClientApkUpdateState.PermissionRequired -> {
-                                TextButton(onClick = {
-                                    store.refreshClientApkInstallPermission(context)
-                                    if (store.clientApkUpdateState is ClientApkUpdateState.PermissionRequired) {
-                                        runCatching { context.startActivity(apkState.settingsIntent) }
-                                    } else {
-                                        ApkSelfUpdater.launchInstall(context, apkState.apkFile)
+                                is ClientApkUpdateState.ReadyToInstall -> {
+                                    TextButton(onClick = { ApkSelfUpdater.launchInstall(context, apkState.apkFile) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("clientUpdateInstallBtn", mapOf("version" to apkState.version)), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     }
-                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("clientUpdateAllowInstallBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                                 }
-                            }
-                            else -> {
-                                TextButton(onClick = {
-                                    if (latestClientVer.isNotEmpty()) {
-                                        store.downloadClientApkUpdate(context, latestClientVer)
-                                    } else {
-                                        store.onOpenExternalUrl?.invoke("https://github.com/jarvisluk/Pebble-Bot/releases/latest")
+                                is ClientApkUpdateState.PermissionRequired -> {
+                                    TextButton(onClick = {
+                                        store.refreshClientApkInstallPermission(context)
+                                        if (store.clientApkUpdateState is ClientApkUpdateState.PermissionRequired) {
+                                            runCatching { context.startActivity(apkState.settingsIntent) }
+                                        } else {
+                                            ApkSelfUpdater.launchInstall(context, apkState.apkFile)
+                                        }
+                                    }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("clientUpdateAllowInstallBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     }
-                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                                else -> {
+                                    TextButton(onClick = {
+                                        if (latestClientVer.isNotEmpty()) {
+                                            store.downloadClientApkUpdate(context, latestClientVer)
+                                        } else {
+                                            store.onOpenExternalUrl?.invoke("https://github.com/jarvisluk/Pebble-Bot/releases/latest")
+                                        }
+                                    }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
-                        }
-                        if (!req) {
-                            TextButton(onClick = { store.dismissCompatBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                            if (!req) {
+                                TextButton(onClick = { store.dismissCompatBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
                             }
-                        }
-                    }
+                        },
+                    )
                 }
             }
         }
@@ -141,64 +165,116 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
                 val apkState = store.clientApkUpdateState
                 val latestClientVer = store.latestClientUpdateVersion
                 Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        when (apkState) {
-                            is ClientApkUpdateState.Downloading -> {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
-                                Text(text = store.t("clientUpdateDownloading", mapOf("version" to apkState.version, "progress" to apkState.progress)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            }
-                            is ClientApkUpdateState.ReadyToInstall -> {
-                                Text(text = store.t("clientUpdateNewerAvailable", mapOf("version" to apkState.version)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { ApkSelfUpdater.launchInstall(context, apkState.apkFile) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("clientUpdateInstallBtn", mapOf("version" to apkState.version)), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                            is ClientApkUpdateState.PermissionRequired -> {
-                                Text(text = store.t("clientUpdatePermissionNeeded"), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    store.refreshClientApkInstallPermission(context)
-                                    if (store.clientApkUpdateState is ClientApkUpdateState.PermissionRequired) {
-                                        runCatching { context.startActivity(apkState.settingsIntent) }
-                                    } else {
-                                        ApkSelfUpdater.launchInstall(context, apkState.apkFile)
+                    AdaptiveBannerRow(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        content = {
+                            when (apkState) {
+                                is ClientApkUpdateState.Downloading -> {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
+                                        Text(text = store.t("clientUpdateDownloading", mapOf("version" to apkState.version, "progress" to apkState.progress)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     }
-                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("clientUpdateAllowInstallBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                                is ClientApkUpdateState.ReadyToInstall -> {
+                                    Text(text = store.t("clientUpdateNewerAvailable", mapOf("version" to apkState.version)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                }
+                                is ClientApkUpdateState.PermissionRequired -> {
+                                    Text(text = store.t("clientUpdatePermissionNeeded"), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                }
+                                is ClientApkUpdateState.Error -> {
+                                    Text(text = apkState.message, color = p.danger, fontSize = PebbleFont.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                }
+                                is ClientApkUpdateState.Idle -> {
+                                    Text(text = store.t("clientUpdateNewerAvailable", mapOf("version" to latestClientVer)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            is ClientApkUpdateState.Error -> {
-                                Text(text = apkState.message, color = p.danger, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { store.downloadClientApkUpdate(context, apkState.version) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("clientUpdateRetryBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                        },
+                        actions = {
+                            when (apkState) {
+                                is ClientApkUpdateState.Downloading -> Unit
+                                is ClientApkUpdateState.ReadyToInstall -> {
+                                    TextButton(onClick = { ApkSelfUpdater.launchInstall(context, apkState.apkFile) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("clientUpdateInstallBtn", mapOf("version" to apkState.version)), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
-                                TextButton(onClick = { store.dismissClientApkBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                                is ClientApkUpdateState.PermissionRequired -> {
+                                    TextButton(onClick = {
+                                        store.refreshClientApkInstallPermission(context)
+                                        if (store.clientApkUpdateState is ClientApkUpdateState.PermissionRequired) {
+                                            runCatching { context.startActivity(apkState.settingsIntent) }
+                                        } else {
+                                            ApkSelfUpdater.launchInstall(context, apkState.apkFile)
+                                        }
+                                    }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("clientUpdateAllowInstallBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                is ClientApkUpdateState.Error -> {
+                                    TextButton(onClick = { store.downloadClientApkUpdate(context, apkState.version) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("clientUpdateRetryBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    TextButton(onClick = { store.dismissClientApkBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                is ClientApkUpdateState.Idle -> {
+                                    TextButton(onClick = { store.downloadClientApkUpdate(context, latestClientVer) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    TextButton(onClick = { store.dismissClientApkBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
-                            is ClientApkUpdateState.Idle -> {
-                                Text(text = store.t("clientUpdateNewerAvailable", mapOf("version" to latestClientVer)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { store.downloadClientApkUpdate(context, latestClientVer) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                                }
-                                TextButton(onClick = { store.dismissClientApkBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                    }
+                        },
+                    )
                 }
             }
         }
         if (store.showUpdateBanner) {
             val latest = store.updateStatus?.latest; val ver = latest?.tag?.takeIf { it.isNotBlank() } ?: "v${latest?.version.orEmpty()}"
-            item(key = "update_notice", contentType = "banner") { Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier .fillMaxWidth() .padding(bottom = 4.dp)) { Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("updateBannerText", mapOf("version" to ver)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); if (!latest?.url.isNullOrBlank()) { val releaseUrl = latest.url; TextButton(onClick = { store.onOpenExternalUrl?.invoke(releaseUrl) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("updateBannerView"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }; TextButton(onClick = { store.dismissUpdateBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) } } } }
+            item(key = "update_notice", contentType = "banner") {
+                Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    AdaptiveBannerRow(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        content = { Text(text = store.t("updateBannerText", mapOf("version" to ver)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+                        actions = {
+                            if (!latest?.url.isNullOrBlank()) {
+                                val releaseUrl = latest.url
+                                TextButton(onClick = { store.onOpenExternalUrl?.invoke(releaseUrl) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("updateBannerView"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            TextButton(onClick = { store.dismissUpdateBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        },
+                    )
+                }
+            }
         }
-        val totalRoutineErrs = store.totalRoutineErrors; if (totalRoutineErrs > 0) { item(key = "routine_errors_notice", contentType = "banner") { Surface(color = p.pink, shape = PebbleDimens.rowShape, modifier = Modifier .fillMaxWidth() .padding(bottom = 4.dp) .testTag("botlist.routine_errors_banner")) { Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("rtBannerErrors", mapOf("n" to totalRoutineErrs)), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); TextButton(onClick = onOpenRoutines, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("updateBannerView"), color = p.pinkInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } } } } }; val to = if (compact) store.takeovers.firstOrNull() else null
+        val totalRoutineErrs = store.totalRoutineErrors
+        if (totalRoutineErrs > 0) {
+            item(key = "routine_errors_notice", contentType = "banner") {
+                Surface(color = p.pink, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).testTag("botlist.routine_errors_banner")) {
+                    AdaptiveBannerRow(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        content = { Text(text = store.t("rtBannerErrors", mapOf("n" to totalRoutineErrs)), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+                        actions = {
+                            TextButton(onClick = onOpenRoutines, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text(store.t("updateBannerView"), color = p.pinkInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        val to = if (compact) store.takeovers.firstOrNull() else null
         if (to != null) {
             val botLabel = to.botName.orEmpty().trim(); val titleText = if (botLabel.isEmpty()) store.t("takeoverTitle") else "${store.t("takeoverTitle")} · $botLabel"; val reasonText = to.reason.orEmpty().trim()
             item(key = "takeover_${to.id}", contentType = "banner") {
                 Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier .fillMaxWidth() .padding(bottom = 4.dp)) { Unit;
-                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(scaledIconDp(16.dp))); Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = titleText, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (reasonText.isNotEmpty()) { Text(text = "·", color = p.mute, fontSize = PebbleFont.secondary); Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) } }; TextButton(onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(to), to.botId) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("handleAction"), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) } }
+                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(scaledIconDp(16.dp))); Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = titleText, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (reasonText.isNotEmpty()) { Text(text = "·", color = p.mute, fontSize = PebbleFont.secondary); Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) } }; TextButton(onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(to), to.botId) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("handleAction"), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) } }
                 }
             }
         }
