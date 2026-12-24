@@ -843,6 +843,12 @@ public struct PebbleInstantButtonStyle: ButtonStyle {
 
 public extension View {
     /// Custom compact dark frosted HUD capsule (avoids oversized native Liquid Glass bezels).
+    ///
+    /// - Important: `Capsule` is strictly limited to single-line compact pills (e.g. zoom badge,
+    ///   floating top control pill). Never wrap vertically expandable components such as
+    ///   `PebbleConnectProgressView` in `pebbleStageGlassCapsule()` — use
+    ///   `pebbleStageGlassPanel(cornerRadius:)` instead so expanded states keep a continuous
+    ///   rounded-rectangle silhouette and clip internal transitions cleanly.
     @ViewBuilder
     func pebbleStageGlassCapsule() -> some View {
         self
@@ -862,13 +868,19 @@ public extension View {
             .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
     }
 
-    /// Dark frosted panel surface for the Scheme B1 Control Center Drawer.
+    /// Dark frosted panel surface for the Scheme B1 Control Center Drawer and vertically expandable
+    /// HUD cards (such as `PebbleConnectProgressView`).
+    ///
+    /// Clips child content to the continuous rounded shape before applying the border stroke and
+    /// outer shadow so expand/collapse transitions (e.g. `.move(edge: .top)`) remain strictly
+    /// inside the panel bounds without clipping the drop shadow.
     @ViewBuilder
     func pebbleStageGlassPanel(cornerRadius: CGFloat = 18) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         self
             .background(.ultraThinMaterial, in: shape)
             .background(Color(red: 0.08, green: 0.08, blue: 0.09).opacity(0.84), in: shape)
+            .clipShape(shape)
             .overlay(shape.stroke(Color.white.opacity(0.14), lineWidth: 0.75))
             .shadow(color: .black.opacity(0.42), radius: 18, y: 6)
     }

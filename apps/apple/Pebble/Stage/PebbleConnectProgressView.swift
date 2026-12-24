@@ -192,12 +192,6 @@ public struct PebbleConnectDiagnostics: Equatable, Sendable {
     }
 }
 
-/// Unified 3-node continuous Remote Desktop connection progress indicator for dark `--stage` canvases.
-///
-/// Replaces plain text loading states with a quiet 4pt progress track, 3 milestone nodes
-/// (handshake -> decode -> first frame), a subtle sheen while advancing, a crisp green
-/// lock state as the first frame reveals, and an optional expandable diagnostic card when
-/// stalled or toggled by the user.
 /// Localizable labels for `PebbleConnectProgressView` diagnostic card and action buttons.
 public struct PebbleConnectProgressLabels: Equatable, Sendable {
     public var details: String
@@ -239,6 +233,17 @@ public struct PebbleConnectProgressLabels: Equatable, Sendable {
     }
 }
 
+/// Unified 3-node continuous Remote Desktop connection progress indicator for dark `--stage` canvases.
+///
+/// Replaces plain text loading states with a quiet 4pt progress track, 3 milestone nodes
+/// (handshake -> decode -> first frame), a subtle sheen while advancing, a crisp green
+/// lock state as the first frame reveals, and an optional expandable diagnostic card when
+/// stalled or toggled by the user.
+///
+/// - Important: Because `PebbleConnectProgressView` expands vertically when its diagnostic card
+///   opens (with `.move(edge: .top)` transition), never wrap it in a `Capsule` container such as
+///   `pebbleStageGlassCapsule()` — `Capsule` is strictly for single-line compact pills. Always
+///   host it in a continuous rounded panel such as `pebbleStageGlassPanel(cornerRadius:)`.
 public struct PebbleConnectProgressView: View {
     public let phase: PebbleConnectPhase
     public let label: String
