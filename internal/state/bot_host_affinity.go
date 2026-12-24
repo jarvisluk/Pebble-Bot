@@ -116,7 +116,11 @@ func (s *Store) LatestBotExecutionHost(botID string) (originHost string, execute
 	if botID == "" {
 		return "", "", false
 	}
-	err := s.reader().QueryRow(`
+	var row *sql.Row
+	if st := s.getLazyStmt(lazyStmtLatestBotExecutionHost); st != nil {
+		row = st.QueryRow(botID)
+	} else {
+		row = s.reader().QueryRow(`
 		SELECT origin_host, created_at
 		FROM messages
 		WHERE bot_id = ?
@@ -127,7 +131,9 @@ func (s *Store) LatestBotExecutionHost(botID string) (originHost string, execute
 		  AND (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0 OR context_tokens > 0 OR duration_ms > 0)
 		ORDER BY created_at DESC, id DESC
 		LIMIT 1
-	`, botID).Scan(&originHost, &executedAt)
+	`, botID)
+	}
+	err := row.Scan(&originHost, &executedAt)
 	if err != nil {
 		return "", "", false
 	}

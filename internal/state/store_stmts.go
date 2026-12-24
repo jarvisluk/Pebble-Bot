@@ -75,6 +75,7 @@ const (
 	lazyStmtGetSessionByBindingRuntimeID
 	lazyStmtGetHarnessBinding
 	lazyStmtGetBotHostAffinity
+	lazyStmtLatestBotExecutionHost
 	lazyStmtGetBotLatestStage
 	lazyStmtDeleteBotLatestStage
 	lazyStmtListBotSessionAttachments
@@ -557,6 +558,18 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		SET status = 'dead', updated_at = ?
 		WHERE target_kind = ? AND target_id = ? AND status IN ('pending', 'in_flight')
 	`, isRead: false},
+	lazyStmtLatestBotExecutionHost: {query: `
+		SELECT origin_host, created_at
+		FROM messages
+		WHERE bot_id = ?
+		  AND origin_host != ''
+		  AND role IN ('assistant', 'internal')
+		  AND sender NOT LIKE 'routine:%'
+		  AND sender NOT LIKE 'task:%'
+		  AND (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0 OR context_tokens > 0 OR duration_ms > 0)
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1
+	`, isRead: true},
 }
 
 // getCachedLazyStmt returns an already-prepared statement without acquiring

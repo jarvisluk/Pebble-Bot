@@ -78,7 +78,8 @@ func (s *Store) loadSessionVecCacheFromDB(ctx context.Context, model string) (*s
 		return nil, err
 	}
 	defer rows.Close()
-	var entries []cachedSessionVec
+	entries := make([]cachedSessionVec, 0, 64)
+	var slab float32Slab
 	var rawVec sql.RawBytes
 	complete := true
 	for rows.Next() {
@@ -90,7 +91,7 @@ func (s *Store) loadSessionVecCacheFromDB(ctx context.Context, model string) (*s
 		if rows.Scan(&item.messageID, &item.sessionID, &item.botID, &item.turn, &item.excerpt, &rawVec, &item.createdAt) != nil {
 			continue
 		}
-		vec := DecodeFloat32s(rawVec)
+		vec := slab.decode(rawVec)
 		if len(vec) == 0 {
 			continue
 		}
