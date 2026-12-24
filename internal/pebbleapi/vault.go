@@ -50,9 +50,15 @@ type VaultOTPRequest struct {
 }
 
 func (c *Client) VaultStatus(ctx context.Context) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault status"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/vault/status", nil)
 }
 func (c *Client) UpdateVaultConfig(ctx context.Context, externalAgentEnabled, sshAgentSockEnabled *bool) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault config"); err != nil {
+		return nil, err
+	}
 	body := map[string]any{}
 	if externalAgentEnabled != nil {
 		body["externalAgentEnabled"] = *externalAgentEnabled
@@ -63,42 +69,75 @@ func (c *Client) UpdateVaultConfig(ctx context.Context, externalAgentEnabled, ss
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/config", body)
 }
 func (c *Client) ListVaultItems(ctx context.Context, kind, query string) ([]byte, error) {
+	if err := c.Check(CapVaultList, "list_vault_items"); err != nil {
+		return nil, err
+	}
 	qb := newQueryPathBuilder("/api/vault/items")
 	qb.Add("kind", strings.TrimSpace(kind))
 	qb.Add("q", strings.TrimSpace(query))
 	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
 func (c *Client) CreateVaultItem(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault create"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/items", body)
 }
 func (c *Client) UpdateVaultItem(ctx context.Context, id string, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault update"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodPatch, "/api/vault/items/"+url.PathEscape(strings.TrimSpace(id)), body)
 }
 func (c *Client) DeleteVaultItem(ctx context.Context, id string) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault delete"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodDelete, "/api/vault/items/"+url.PathEscape(strings.TrimSpace(id)), nil)
 }
 func (c *Client) RevealVaultItem(ctx context.Context, id string) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault reveal"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/items/"+url.PathEscape(strings.TrimSpace(id))+"/reveal", map[string]any{})
 }
 func (c *Client) CheckoutVault(ctx context.Context, req VaultCheckoutRequest) ([]byte, error) {
+	if err := c.Check(CapVaultUse, "use_vault_item"); err != nil {
+		return nil, err
+	}
 	if req.TaskID = cmp.Or(req.TaskID, c.taskID); c.Policy().IsComputerUse() {
 		req.UseSSHAgent = false
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/checkout", req)
 }
 func (c *Client) AssertVaultPasskey(ctx context.Context, req VaultPasskeyAssertRequest) ([]byte, error) {
+	if err := c.Check(CapVaultPasskey, "use_vault_passkey"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/passkey/assert", req)
 }
 func (c *Client) GetVaultOTP(ctx context.Context, req VaultOTPRequest) ([]byte, error) {
+	if err := c.Check(CapVaultOTP, "get_vault_otp"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/otp", req)
 }
 func (c *Client) ImportVault(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault import"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/import", body)
 }
 func (c *Client) ExportVault(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault export"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/export", body)
 }
 func (c *Client) InstallExternalVaultAgent(ctx context.Context, homeDir, pebbleBin string) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault install-agent"); err != nil {
+		return nil, err
+	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/install-agent", map[string]any{"homeDir": strings.TrimSpace(homeDir), "pebbleBin": strings.TrimSpace(pebbleBin)})
 }
 type cachedTokenFile struct {

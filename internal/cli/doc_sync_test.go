@@ -80,11 +80,15 @@ func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 		tbErrIf(t, !strings.Contains(setupCorpus, needle), "pebble-setup SKILL.md (+ referenced modules) is missing CLI group %q", needle)
 	}
 	toolToCap, cuTools, cuCaps := map[string]pebbleapi.Capability{
-		"node_exec":        pebbleapi.CapNodeExec,
-		"node_file":        pebbleapi.CapNodeFile,
-		"request_takeover": pebbleapi.CapDesktopTakeover,
-		"request_secret":   pebbleapi.CapSecretRequest,
-		"send_card":        pebbleapi.CapCardSend,
+		"node_exec":         pebbleapi.CapNodeExec,
+		"node_file":         pebbleapi.CapNodeFile,
+		"request_takeover":  pebbleapi.CapDesktopTakeover,
+		"request_secret":    pebbleapi.CapSecretRequest,
+		"send_card":         pebbleapi.CapCardSend,
+		"list_vault_items":  pebbleapi.CapVaultList,
+		"use_vault_item":    pebbleapi.CapVaultUse,
+		"use_vault_passkey": pebbleapi.CapVaultPasskey,
+		"get_vault_otp":     pebbleapi.CapVaultOTP,
 	}, mcp.ComputerUseToolNames(), pebbleapi.ComputerUseCapabilities()
 	tbFailIf(t, len(cuTools) != len(cuCaps), "computer_use allowlist drift: MCP tools=%v vs pebbleapi caps=%v", cuTools, cuCaps)
 	capSet := make(map[pebbleapi.Capability]bool, len(cuCaps))
