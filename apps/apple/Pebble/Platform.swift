@@ -1022,6 +1022,24 @@ extension View {
         self
         #endif
     }
+    @ViewBuilder func hubSettingsNavTitleDisplayMode(compact: Bool) -> some View {
+        #if os(iOS)
+        self.navigationBarTitleDisplayMode(compact ? .large : .inline)
+        #else
+        self
+        #endif
+    }
+    @ViewBuilder func hubCompactSearchable(enabled: Bool, text: Binding<String>, prompt: String) -> some View {
+        #if os(iOS)
+        if enabled {
+            self.searchable(text: text, placement: .navigationBarDrawer(displayMode: .automatic), prompt: prompt)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
     @ViewBuilder func hubHiddenNavBar(_ hidden: Bool) -> some View {
         #if os(iOS)
         self.toolbar(hidden ? .hidden : .automatic, for: .navigationBar)

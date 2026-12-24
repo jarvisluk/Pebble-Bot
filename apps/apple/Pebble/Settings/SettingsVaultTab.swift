@@ -7,9 +7,10 @@ private struct VaultTextExportDocument: FileDocument {
 }
 private func parseVaultEnvLines(_ text: String) -> [String: String] { var out: [String: String] = [:]; for rawLine in fastSplitLines(text) { var line = fastTrimWhitespace(String(rawLine)); if line.isEmpty || line.hasPrefix("#") { continue }; if line.hasPrefix("export ") { line = fastTrimWhitespace(String(line.dropFirst(7))) }; guard let eqIdx = line.firstIndex(of: "="), eqIdx > line.startIndex else { continue }; let key = fastTrimWhitespace(String(line[..<eqIdx])); var val = fastTrimWhitespace(String(line[line.index(after: eqIdx)...])); if val.count >= 2, (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) { val = String(val.dropFirst().dropLast()) }; if !key.isEmpty { out[key] = val } }; return out }; private func formatVaultEnvLines(_ env: [String: String]?) -> String { guard let env, !env.isEmpty else { return "" }; return env.keys.sorted().map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n") }; private func parseRecoveryCodes(_ text: String) -> [String] { var out: [String] = []; for rawLine in fastSplitLines(text) { let t = fastTrimWhitespace(String(rawLine)); if !t.isEmpty { out.append(t) } }; return out }
 struct SettingsVaultTab: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.scenePhase) private var scenePhase; @Binding var error: String; @Binding var saved: String
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.scenePhase) private var scenePhase; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-    @State private var filter: VaultFilterKind = .all; @State private var query: String = ""; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
+    @Binding var query: String
+    @State private var filter: VaultFilterKind = .all; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
     @State private var biometricToggleGate = PebbleBiometricToggleGate()
     @State private var vaultGate = PebbleVaultAccessGate()
     @State private var biometricAuthError: String = ""
@@ -55,7 +56,12 @@ struct SettingsVaultTab: View {
             } else if router.vaultSubTab == .bridge {
                 externalBridgeSection
             } else {
-                securitySection; overviewSection; itemsSection
+                overviewSection; itemsSection; securitySection
+            }
+        }
+        .onChange(of: query) { _, next in
+            if !next.isEmpty && router.vaultSubTab != .credentials {
+                router.vaultSubTab = .credentials
             }
         }
         .onAppear {
@@ -272,7 +278,9 @@ struct SettingsVaultTab: View {
                     .disabled(hub.vaultLoading)
                 }
                 HubSegmentedPicker(selection: $filter, options: [(.all, hub.t("vaultFilterAll")), (.personal_info, hub.t("vaultFilterPersonal")), (.system_key, hub.t("vaultFilterSystem")), (.ssh_key, hub.t("vaultFilterSsh")), (.website_login, hub.t("vaultFilterLogin")), (.passkey, hub.t("vaultFilterPasskey"))])
-                HubSearchBar(text: $query, placeholder: hub.t("vaultSearchPh"))
+                if !compact {
+                    HubSearchBar(text: $query, placeholder: hub.t("vaultSearchPh"))
+                }
             }.padding(.vertical, 2)
         } footer: { Text(hub.t("vaultDesc")) }
     }

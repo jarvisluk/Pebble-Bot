@@ -21,6 +21,7 @@ struct SettingsView: View {
     @State private var saveFeedbackSeq = 0
     @State private var selectedProjectId: String? = nil
     @State private var activeProjectSheet: ProjectSheetRoute? = nil
+    @State private var vaultQuery = ""
 
     private var showContextSubBar: Bool {
         hub.resolvedUIMode.showDeveloperSettings || router.contextSubTab == .diagnostics
@@ -86,41 +87,52 @@ struct SettingsView: View {
         }
     }
 
-    var body: some View {
+    @ViewBuilder
+    private var activeTabContent: some View {
+        switch tab {
+        case .general:
+            SettingsGeneralTab()
+        case .system:
+            SettingsSystemTab()
+        case .models:
+            SettingsModelsTab(error: $error, saved: $saved, confirm: $confirm)
+        case .quota:
+            SettingsQuotaTab(error: $error)
+        case .context:
+            SettingsContextTab(error: $error, saved: $saved, confirm: $confirm)
+        case .memory:
+            SettingsMemoryTab(error: $error, saved: $saved, confirm: $confirm, candidateCountOut: $memoryCandidateCount)
+        case .bots:
+            SettingsBotsTab()
+        case .projects:
+            SettingsProjectsTab(error: $error, saved: $saved, confirm: $confirm, selectedProjectId: $selectedProjectId, activeSheet: $activeProjectSheet)
+        case .routines:
+            SettingsRoutinesTab(error: $error, saved: $saved, confirm: $confirm)
+        case .vault:
+            SettingsVaultTab(error: $error, saved: $saved, confirm: $confirm, query: $vaultQuery)
+        case .remote:
+            SettingsNetworkTab(error: $error, saved: $saved, confirm: $confirm)
+        case .desktop:
+            SettingsDesktopTab(error: $error, saved: $saved)
+        }
+    }
+
+    private var settingsForm: some View {
         Form {
+            if compact && hasSubTabs {
+                Section {
+                    subTabBar
+                        .hubChromelessFormRow()
+                }
+            }
             if !error.isEmpty { Section { StatusText(text: error) } }
             if !saved.isEmpty { Section { StatusText(text: saved, error: false) } }
-            switch tab {
-            case .general:
-                SettingsGeneralTab()
-            case .system:
-                SettingsSystemTab()
-            case .models:
-                SettingsModelsTab(error: $error, saved: $saved, confirm: $confirm)
-            case .quota:
-                SettingsQuotaTab(error: $error)
-            case .context:
-                SettingsContextTab(error: $error, saved: $saved, confirm: $confirm)
-            case .memory:
-                SettingsMemoryTab(error: $error, saved: $saved, confirm: $confirm, candidateCountOut: $memoryCandidateCount)
-            case .bots:
-                SettingsBotsTab()
-            case .projects:
-                SettingsProjectsTab(error: $error, saved: $saved, confirm: $confirm, selectedProjectId: $selectedProjectId, activeSheet: $activeProjectSheet)
-            case .routines:
-                SettingsRoutinesTab(error: $error, saved: $saved, confirm: $confirm)
-            case .vault:
-                SettingsVaultTab(error: $error, saved: $saved, confirm: $confirm)
-            case .remote:
-                SettingsNetworkTab(error: $error, saved: $saved, confirm: $confirm)
-            case .desktop:
-                SettingsDesktopTab(error: $error, saved: $saved)
-            }
+            activeTabContent
         }
-        .hubSettingsForm(topScrollFade: !hasSubTabs)
+        .hubSettingsForm(topScrollFade: !hasSubTabs || compact)
         .animation(nil, value: tab)
-        .hubSafeAreaBar(isPresented: hasSubTabs, edge: .top, fadeColor: p.page) {
-            if hasSubTabs {
+        .hubSafeAreaBar(isPresented: hasSubTabs && !compact, edge: .top, fadeColor: p.page) {
+            if hasSubTabs && !compact {
                 subTabBar
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -129,7 +141,12 @@ struct SettingsView: View {
             }
         }
         .navigationTitle(hub.t(tab.titleKey))
-        .inlineNavTitle()
+        .hubSettingsNavTitleDisplayMode(compact: compact)
+        .hubCompactSearchable(enabled: compact && tab == .vault, text: $vaultQuery, prompt: hub.t("vaultSearchPh"))
+    }
+
+    var body: some View {
+        settingsForm
         .navigationDestination(item: $selectedProjectId) { id in
             ProjectDetailDestinationView(projectId: id, selectedProjectId: $selectedProjectId, activeSheet: $activeProjectSheet, error: $error, saved: $saved)
         }
@@ -229,6 +246,7 @@ struct SettingsView: View {
             saveErrorMessage = nil
             selectedProjectId = nil
             activeProjectSheet = nil
+            vaultQuery = ""
         }
         .onChange(of: router.requestLeaveSettings) { _, req in
             if req {

@@ -169,8 +169,8 @@ fun SettingsDetailScreen(store: PebbleStore, router: PebbleRouter, tab: Settings
             dismissButton = { val target = alertTargetTab; val targetBot = alertTargetBotId; val leaving = alertLeaveRequested; val sidebarOnly = alertToSidebarOnly; Row { TextButton(onClick = { clearUnsavedPrompt(); router.settingsDiscardAction?.invoke(); router.settingsDirty = false; if (target != null) { router.settingsTab = target } else if (targetBot != null) { router.openBotInfo(targetBot) } else if (leaving) { if (sidebarOnly) { router.settingsTab = null } else { router.leaveSettings() } } }) { Text(store.t("discardChanges"), color = p.danger, fontSize = PebbleFont.body) }; TextButton(onClick = { clearUnsavedPrompt() }) { Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.body) } } },
         )
     }
-    val detailScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(); val detailScrolled by remember(scrollState) { derivedStateOf { scrollState.value > 0 } }
-    LaunchedEffect(tab, detailScrolled) { if (!detailScrolled) { detailScrollBehavior.state.contentOffset = 0f } }
+    val detailScrollBehavior = if (compact) TopAppBarDefaults.enterAlwaysScrollBehavior() else TopAppBarDefaults.pinnedScrollBehavior(); val detailScrolled by remember(scrollState) { derivedStateOf { scrollState.value > 0 } }
+    LaunchedEffect(tab, detailScrolled) { if (!detailScrolled) { detailScrollBehavior.state.heightOffset = 0f; detailScrollBehavior.state.contentOffset = 0f } }
     Scaffold(
         modifier = Modifier.nestedScroll(detailScrollBehavior.nestedScrollConnection),
         containerColor = p.page,
