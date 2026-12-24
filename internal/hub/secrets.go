@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretDeliveryFile, SecretDeliveryRef, SecretStatusPending, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested = "website_login", "terminal_secret", "otp", "api_token", "file", "secretRef", "pending", "saved", "declined", "cancelled", "timed_out", "takeover_requested"
+const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretPresetPersonalInfo, SecretDeliveryFile, SecretDeliveryRef, SecretStatusPending, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested = "website_login", "terminal_secret", "otp", "api_token", "personal_info", "file", "secretRef", "pending", "saved", "declined", "cancelled", "timed_out", "takeover_requested"
 const VaultSavePolicyAuto, VaultSavePolicyDefaultOn, VaultSavePolicyDefaultOff, VaultSavePolicyOff = "auto", "default_on", "default_off", "off"
 const VaultOutcomeSaved, VaultOutcomeReused, VaultOutcomeNotSaved, VaultOutcomeFailed = "saved", "reused", "not_saved", "failed"
 const maxSecretTimeoutSec, minSecretTimeoutSec, maxSecretFields = 3600, 10, 8
@@ -169,7 +169,7 @@ func (h *Hub) ensureSecretStore() (*secretstore.Store, error) {
 func normalizeSecretPreset(raw string, hasURL bool, fields []SecretFieldSpec) string {
 	p := strings.ToLower(strings.TrimSpace(raw))
 	switch p {
-	case SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken:
+	case SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretPresetPersonalInfo:
 		return p
 	case "":
 		if len(fields) == 1 && strings.EqualFold(fields[0].Kind, "otp") {
@@ -639,6 +639,8 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 				vaultQuery, vaultKind = normURL, vault.KindWebsiteLogin
 			} else if preset == SecretPresetAPIToken {
 				vaultQuery, vaultKind = label, vault.SubkindAPIEnv
+			} else if preset == SecretPresetPersonalInfo {
+				vaultQuery, vaultKind = label, vault.KindPersonalInfo
 			} else if preset != SecretPresetOTP {
 				vaultQuery = label
 			}

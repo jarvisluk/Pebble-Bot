@@ -46,7 +46,45 @@ export interface VaultTabProps {
 
 type VaultSubTab = 'credentials' | 'bridge';
 type FilterKind = VaultFilterKind;
-type FormCategory = 'website_login' | 'passkey' | 'ssh_key' | 'os_password' | 'api_env';
+type FormCategory = 'website_login' | 'passkey' | 'ssh_key' | 'os_password' | 'api_env' | 'personal_info';
+
+interface CustomFieldDraft {
+  id: string;
+  key: string;
+  value: string;
+}
+
+const CUSTOM_FIELD_PRESET_KEYS = [
+  'vaultCustomFieldPresetFullName',
+  'vaultCustomFieldPresetPhone',
+  'vaultCustomFieldPresetEmail',
+  'vaultCustomFieldPresetIdNumber',
+  'vaultCustomFieldPresetBirthDate',
+  'vaultCustomFieldPresetAddress',
+] as const;
+
+let customFieldDraftSeq = 1;
+function newCustomFieldDraft(key = '', value = ''): CustomFieldDraft {
+  customFieldDraftSeq += 1;
+  return { id: `cf_${customFieldDraftSeq}`, key, value };
+}
+
+function customFieldsToDrafts(fields?: Record<string, string>): CustomFieldDraft[] {
+  if (!fields) return [newCustomFieldDraft()];
+  const keys = Object.keys(fields).sort();
+  if (keys.length === 0) return [newCustomFieldDraft()];
+  return keys.map((k) => newCustomFieldDraft(k, fields[k] ?? ''));
+}
+
+function draftsToCustomFields(drafts: CustomFieldDraft[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of drafts) {
+    const k = row.key.trim();
+    if (!k) continue;
+    out[k] = row.value.trim();
+  }
+  return out;
+}
 
 function parseVaultSubFromHash(hash: string): VaultSubTab | null {
   const qIdx = hash.indexOf('?');
@@ -157,6 +195,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [formPasskeyGen, setFormPasskeyGen] = useState(true);
   const [formPasskeyPriv, setFormPasskeyPriv] = useState('');
   const [formEnvText, setFormEnvText] = useState('');
+  const [formCustomFields, setFormCustomFields] = useState<CustomFieldDraft[]>(() => [newCustomFieldDraft()]);
   const [formSshGen, setFormSshGen] = useState(true);
   const [formPrivateKey, setFormPrivateKey] = useState('');
   const [formPassphrase, setFormPassphrase] = useState('');
@@ -361,9 +400,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
         ? 'ssh_key'
         : filter === 'passkey'
           ? 'passkey'
-          : filter === 'system_key'
-            ? 'api_env'
-            : 'website_login';
+          : filter === 'personal_info'
+            ? 'personal_info'
+            : filter === 'system_key'
+              ? 'api_env'
+              : 'website_login';
     setFormCategory(defaultCat);
     setFormTitle('');
     setFormUrl('');
@@ -378,6 +419,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     setFormPasskeyGen(true);
     setFormPasskeyPriv('');
     setFormEnvText('');
+    setFormCustomFields([newCustomFieldDraft()]);
     setFormSshGen(true);
     setFormPrivateKey('');
     setFormPassphrase('');
@@ -397,11 +439,13 @@ export const VaultTab: React.FC<VaultTabProps> = ({
         ? 'ssh_key'
         : item.kind === 'passkey'
           ? 'passkey'
-          : item.kind === 'website_login'
-            ? 'website_login'
-            : item.subkind === 'os_password'
-              ? 'os_password'
-              : 'api_env';
+          : item.kind === 'personal_info'
+            ? 'personal_info'
+            : item.kind === 'website_login'
+              ? 'website_login'
+              : item.subkind === 'os_password'
+                ? 'os_password'
+                : 'api_env';
     setFormCategory(cat);
     setFormTitle(item.title);
     setFormUrl(item.url || '');
@@ -416,6 +460,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     setFormPasskeyGen(false);
     setFormPasskeyPriv('');
     setFormEnvText('');
+    setFormCustomFields([newCustomFieldDraft()]);
     setFormSshGen(false);
     setFormPrivateKey('');
     setFormPassphrase('');
@@ -434,6 +479,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
       setFormRecoveryText((rev.secret.recoveryCodes || []).join('\n'));
       setFormPasskeyPriv(rev.secret.passkeyPrivateKey || '');
       setFormEnvText(formatEnvLines(rev.secret.env));
+      setFormCustomFields(customFieldsToDrafts(rev.secret.customFields));
       setFormPrivateKey(rev.secret.privateKey || '');
       setFormPassphrase(rev.secret.passphrase || '');
       setFormNote(rev.secret.note || '');
@@ -451,9 +497,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
           ? 'website_login'
           : formCategory === 'passkey'
             ? 'passkey'
-            : formCategory === 'ssh_key'
-              ? 'ssh_key'
-              : 'system_key';
+            : formCategory === 'personal_info'
+              ? 'personal_info'
+              : formCategory === 'ssh_key'
+                ? 'ssh_key'
+                : 'system_key';
       const input: VaultUpsertInput = {
         kind,
         subkind: formCategory === 'os_password' || formCategory === 'api_env' ? formCategory : undefined,
@@ -479,6 +527,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
         } else if (formPasskeyPriv.trim()) {
           input.passkeyPrivateKey = formPasskeyPriv.trim();
         }
+      } else if (formCategory === 'personal_info') {
+        input.customFields = draftsToCustomFields(formCustomFields);
       } else if (formCategory === 'os_password') {
         input.username = formUsername.trim();
         if (!editingItem || formPassword !== '') input.password = formPassword;
@@ -650,6 +700,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
 
   const renderCategoryLabel = (item: VaultItemSummary) => {
     if (item.kind === 'passkey') return t('vaultKindPasskey');
+    if (item.kind === 'personal_info') return t('vaultKindPersonalInfo');
     if (item.kind === 'ssh_key') return t('vaultKindSshKey');
     if (item.kind === 'website_login') return t('vaultKindWebsiteLogin');
     if (item.subkind === 'os_password') return t('vaultKindOsPassword');
@@ -752,6 +803,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
               {(
                 [
                   ['all', t('vaultFilterAll')],
+                  ['personal_info', t('vaultFilterPersonal')],
                   ['system_key', t('vaultFilterSystem')],
                   ['ssh_key', t('vaultFilterSsh')],
                   ['website_login', t('vaultFilterLogin')],
@@ -1018,6 +1070,29 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                             </div>
                           ) : null}
 
+                          {rev.secret.customFields && Object.keys(rev.secret.customFields).length > 0 ? (
+                            <div className="vlt-env-block">
+                              {Object.keys(rev.secret.customFields)
+                                .sort()
+                                .map((k) => {
+                                  const v = rev.secret.customFields?.[k] ?? '';
+                                  return (
+                                    <div key={k} className="vlt-secret-line">
+                                      <span className="vlt-secret-k">{k}</span>
+                                      <code className="vlt-secret-v">{v}</code>
+                                      <button
+                                        type="button"
+                                        className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:cf:${k}` ? ' copied' : ''}`}
+                                        onClick={() => void copyText(v, `${item.id}:cf:${k}`)}
+                                      >
+                                        {t('copy')}
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                            </div>
+                          ) : null}
+
                           {rev.item.sshPublicKey ? (
                             <div className="vlt-secret-line">
                               <span className="vlt-secret-k">{t('vaultPublicKey')}</span>
@@ -1161,6 +1236,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                         onChange={(e) => setFormCategory(e.target.value as FormCategory)}
                       >
                         <option value="website_login">{t('vaultKindWebsiteLogin')}</option>
+                        <option value="personal_info">{t('vaultKindPersonalInfo')}</option>
                         <option value="passkey">{t('vaultKindPasskey')}</option>
                         <option value="ssh_key">{t('vaultKindSshKey')}</option>
                         <option value="api_env">{t('vaultKindApiEnv')}</option>
@@ -1328,6 +1404,92 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                         </div>
                       ) : null}
                     </>
+                  ) : null}
+
+                  {formCategory === 'personal_info' ? (
+                    <div className="fld">
+                      <div className="vlt-cf-head">
+                        <label>{t('vaultCustomFieldsLabel')}</label>
+                        <button
+                          type="button"
+                          className="mp"
+                          onClick={() => setFormCustomFields((prev) => [...prev, newCustomFieldDraft()])}
+                        >
+                          {t('vaultCustomFieldAdd')}
+                        </button>
+                      </div>
+                      <div className="vlt-cf-presets">
+                        <span className="vlt-cf-preset-lbl">{t('vaultCustomFieldsQuickAdd')}</span>
+                        {CUSTOM_FIELD_PRESET_KEYS.map((presetKey) => {
+                          const label = t(presetKey);
+                          return (
+                            <button
+                              key={presetKey}
+                              type="button"
+                              className="mem-act"
+                              onClick={() =>
+                                setFormCustomFields((prev) => {
+                                  if (prev.some((r) => r.key.trim().toLowerCase() === label.toLowerCase())) {
+                                    return prev;
+                                  }
+                                  const emptyIdx = prev.findIndex((r) => !r.key.trim() && !r.value.trim());
+                                  if (emptyIdx >= 0) {
+                                    return prev.map((r, i) => (i === emptyIdx ? { ...r, key: label } : r));
+                                  }
+                                  return [...prev, newCustomFieldDraft(label, '')];
+                                })
+                              }
+                            >
+                              + {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {formCustomFields.length === 0 ? (
+                        <div className="vlt-cf-empty">{t('vaultCustomFieldEmptyHint')}</div>
+                      ) : (
+                        <div className="vlt-cf-list">
+                          {formCustomFields.map((row) => (
+                            <div key={row.id} className="vlt-cf-row">
+                              <input
+                                type="text"
+                                value={row.key}
+                                placeholder={t('vaultCustomFieldNamePh')}
+                                aria-label={t('vaultCustomFieldNamePh')}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setFormCustomFields((prev) =>
+                                    prev.map((r) => (r.id === row.id ? { ...r, key: val } : r))
+                                  );
+                                }}
+                              />
+                              <input
+                                type="text"
+                                value={row.value}
+                                placeholder={t('vaultCustomFieldValuePh')}
+                                aria-label={t('vaultCustomFieldValuePh')}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setFormCustomFields((prev) =>
+                                    prev.map((r) => (r.id === row.id ? { ...r, value: val } : r))
+                                  );
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="mem-act bad"
+                                onClick={() =>
+                                  setFormCustomFields((prev) => prev.filter((r) => r.id !== row.id))
+                                }
+                              >
+                                {t('vaultCustomFieldRemove')}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="vlt-meta">{t('vaultCustomFieldsHint')}</div>
+                    </div>
                   ) : null}
 
                   {formCategory === 'os_password' ? (

@@ -409,6 +409,26 @@ func (h *Hub) materializeVaultCheckout(ctx context.Context, svc *vault.Service, 
 			Username:     rec.Username,
 		}}
 		out.Note = "Passkey private keys are never written to disk; call /api/vault/passkey/assert or use_vault_passkey to sign a WebAuthn assertion."
+	case vault.KindPersonalInfo:
+		vals := make(map[string]string, len(sec.CustomFields)+1)
+		for k, v := range sec.CustomFields {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				vals[k] = v
+			}
+		}
+		if strings.TrimSpace(sec.Note) != "" {
+			if _, exists := vals["note"]; !exists {
+				vals["note"] = sec.Note
+			}
+		}
+		if len(vals) == 0 {
+			return VaultCheckoutResult{}, errors.New("personal_info vault item has no fields to check out")
+		}
+		wRes, wErr := h.writeSecretToTarget(ctx, secID, params.BotID, nodeID, SecretDeliveryFile, ttl, "", vals)
+		if wErr != nil {
+			return VaultCheckoutResult{}, wErr
+		}
+		out.Files, out.ExpiresAt = wRes.Files, wRes.ExpiresAt
 	}
 	svc.RecordUsage(rec, actorKind, actorLabel, params.CallerCwd, "checkout")
 	h.BroadcastVaultUpdated()
@@ -492,6 +512,18 @@ func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPay
 			if totpCode != "" {
 				return totpCode, nil, nil
 			}
+		case vault.KindPersonalInfo:
+			if len(sec.CustomFields) == 1 {
+				for _, v := range sec.CustomFields {
+					return v, nil, nil
+				}
+			}
+			if len(sec.CustomFields) > 0 {
+				return "", sec.CustomFields, nil
+			}
+			if strings.TrimSpace(sec.Note) != "" {
+				return sec.Note, nil, nil
+			}
 		}
 		return "", nil, errors.New("vault item has no matching secret value")
 	}
@@ -524,6 +556,18 @@ func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPay
 			if sec.CustomFields != nil {
 				if v, ok := sec.CustomFields[f.Name]; ok {
 					val = v
+				} else if f.Label != "" {
+					if v, ok := sec.CustomFields[f.Label]; ok {
+						val = v
+					}
+				}
+				if val == "" {
+					for ck, cv := range sec.CustomFields {
+						if strings.EqualFold(ck, f.Name) || (f.Label != "" && strings.EqualFold(ck, f.Label)) {
+							val = cv
+							break
+						}
+					}
 				}
 			}
 			if val == "" && sec.Env != nil {
@@ -618,6 +662,32 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 		in.Kind, in.Subkind = vault.KindSystemKey, vault.SubkindAPIEnv
 		envKey := sanitizeEnvKeyCandidate(item.Label)
 		in.Env = map[string]string{envKey: strings.TrimSpace(params.Value)}
+	} else if preset == SecretPresetPersonalInfo {
+		in.Kind = vault.KindPersonalInfo
+		fieldsMap := make(map[string]string)
+		if len(item.Fields) > 0 {
+			for _, f := range item.Fields {
+				if v := strings.TrimSpace(params.Values[f.Name]); v != "" {
+					key := strings.TrimSpace(f.Label)
+					if key == "" {
+						key = strings.TrimSpace(f.Name)
+					}
+					if key != "" {
+						fieldsMap[key] = v
+					}
+				}
+			}
+		} else if v := strings.TrimSpace(params.Value); v != "" {
+			key := strings.TrimSpace(item.Label)
+			if key == "" {
+				key = "Value"
+			}
+			fieldsMap[key] = v
+		}
+		if len(fieldsMap) == 0 {
+			return "", "", VaultOutcomeNotSaved, "missing personal info fields"
+		}
+		in.CustomFields = fieldsMap
 	} else {
 		if in.Kind = vault.KindSystemKey; len(item.Fields) > 0 {
 			envMap := make(map[string]string)

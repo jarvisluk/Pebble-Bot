@@ -30,6 +30,7 @@ func init() {
 			{"otp_counter", "INTEGER NOT NULL DEFAULT 0"},
 			{"has_recovery_codes", "INTEGER NOT NULL DEFAULT 0"},
 			{"external_source", "TEXT NOT NULL DEFAULT ''"},
+			{"custom_field_keys_json", "TEXT NOT NULL DEFAULT '[]'"},
 		},
 		indexes: []string{
 			`CREATE INDEX IF NOT EXISTS idx_vault_items_passkey_rp ON vault_items(passkey_rp_id) WHERE passkey_rp_id != '' AND deleted_at = ''`,
@@ -81,7 +82,7 @@ const vaultColumns = `
 	tags_json, auto_approve, allowed_bots_json, has_totp, has_note,
 	passkey_rp_id, passkey_rp_name, passkey_credential_id, passkey_user_handle, passkey_user_display_name,
 	passkey_algorithm, passkey_sign_count, passkey_transports_json, passkey_backup_eligible, passkey_backup_state,
-	otp_type, otp_counter, has_recovery_codes, external_source,
+	otp_type, otp_counter, has_recovery_codes, external_source, custom_field_keys_json,
 	key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
 	last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
 `
@@ -93,7 +94,7 @@ const vaultUpsertSQL = `
 		tags_json, auto_approve, allowed_bots_json, has_totp, has_note,
 		passkey_rp_id, passkey_rp_name, passkey_credential_id, passkey_user_handle, passkey_user_display_name,
 		passkey_algorithm, passkey_sign_count, passkey_transports_json, passkey_backup_eligible, passkey_backup_state,
-		otp_type, otp_counter, has_recovery_codes, external_source,
+		otp_type, otp_counter, has_recovery_codes, external_source, custom_field_keys_json,
 		key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
 		last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
 	) VALUES (
@@ -102,7 +103,7 @@ const vaultUpsertSQL = `
 		?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?,
-		?, ?, ?, ?,
+		?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?, ?
 	)
@@ -140,6 +141,7 @@ const vaultUpsertSQL = `
 		otp_counter = excluded.otp_counter,
 		has_recovery_codes = excluded.has_recovery_codes,
 		external_source = excluded.external_source,
+		custom_field_keys_json = excluded.custom_field_keys_json,
 		key_id = excluded.key_id,
 		salt_hex = excluded.salt_hex,
 		nonce_hex = excluded.nonce_hex,
@@ -166,7 +168,7 @@ func vaultRecordExecArgs(r vault.StoredRecord) []any {
 		marshalStringSlice(r.Tags), boolToInt(r.AutoApprove), marshalStringSlice(r.AllowedBots), boolToInt(r.HasTOTP), boolToInt(r.HasNote),
 		r.PasskeyRPID, r.PasskeyRPName, r.PasskeyCredentialID, r.PasskeyUserHandle, r.PasskeyUserDisplayName,
 		r.PasskeyAlgorithm, int64(r.PasskeySignCount), marshalStringSlice(r.PasskeyTransports), boolToInt(r.PasskeyBackupEligible), boolToInt(r.PasskeyBackupState),
-		r.OTPType, int64(r.OTPCounter), boolToInt(r.HasRecoveryCodes), r.ExternalSource,
+		r.OTPType, int64(r.OTPCounter), boolToInt(r.HasRecoveryCodes), r.ExternalSource, marshalStringSlice(r.CustomFieldKeys),
 		r.KeyID, r.SaltHex, r.NonceHex, r.CiphertextB64, r.OriginHost, r.OriginPeerID, r.PQSigJSON,
 		r.LastUsedAt, r.LastUsedBy, r.UsageCount, r.CreatedAt, r.UpdatedAt, r.DeletedAt,
 	}
@@ -174,20 +176,21 @@ func vaultRecordExecArgs(r vault.StoredRecord) []any {
 
 func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRecord, error) {
 	var (
-		r             vault.StoredRecord
-		hostsRaw      string
-		envKeysRaw    string
-		tagsRaw       string
-		allowedRaw    string
-		transportsRaw string
-		autoApprove   int
-		hasTOTP       int
-		hasNote       int
-		pkSignCount   int64
-		pkBackupElig  int
-		pkBackupState int
-		otpCounter    int64
-		hasRecCodes   int
+		r               vault.StoredRecord
+		hostsRaw        string
+		envKeysRaw      string
+		customFieldsRaw string
+		tagsRaw         string
+		allowedRaw      string
+		transportsRaw   string
+		autoApprove     int
+		hasTOTP         int
+		hasNote         int
+		pkSignCount     int64
+		pkBackupElig    int
+		pkBackupState   int
+		otpCounter      int64
+		hasRecCodes     int
 	)
 	if err := scanner.Scan(
 		&r.ID, &r.Kind, &r.Subkind, &r.Title, &r.Subtitle, &r.URL, &hostsRaw, &r.Username, &envKeysRaw,
@@ -195,7 +198,7 @@ func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRec
 		&tagsRaw, &autoApprove, &allowedRaw, &hasTOTP, &hasNote,
 		&r.PasskeyRPID, &r.PasskeyRPName, &r.PasskeyCredentialID, &r.PasskeyUserHandle, &r.PasskeyUserDisplayName,
 		&r.PasskeyAlgorithm, &pkSignCount, &transportsRaw, &pkBackupElig, &pkBackupState,
-		&r.OTPType, &otpCounter, &hasRecCodes, &r.ExternalSource,
+		&r.OTPType, &otpCounter, &hasRecCodes, &r.ExternalSource, &customFieldsRaw,
 		&r.KeyID, &r.SaltHex, &r.NonceHex, &r.CiphertextB64, &r.OriginHost, &r.OriginPeerID, &r.PQSigJSON,
 		&r.LastUsedAt, &r.LastUsedBy, &r.UsageCount, &r.CreatedAt, &r.UpdatedAt, &r.DeletedAt,
 	); err != nil {
@@ -203,6 +206,7 @@ func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRec
 	}
 	r.Hosts = unmarshalStringSlice(hostsRaw)
 	r.EnvKeys = unmarshalStringSlice(envKeysRaw)
+	r.CustomFieldKeys = unmarshalStringSlice(customFieldsRaw)
 	r.Tags = unmarshalStringSlice(tagsRaw)
 	r.AllowedBots = unmarshalStringSlice(allowedRaw)
 	r.PasskeyTransports = unmarshalStringSlice(transportsRaw)

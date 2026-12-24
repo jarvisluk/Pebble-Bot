@@ -1,6 +1,6 @@
 import type { VaultItemSummary } from '../types';
 
-export type VaultFilterKind = 'all' | 'system_key' | 'ssh_key' | 'website_login' | 'passkey';
+export type VaultFilterKind = 'all' | 'system_key' | 'ssh_key' | 'website_login' | 'passkey' | 'personal_info';
 
 export interface VaultSearchEntry {
   item: VaultItemSummary;
@@ -33,6 +33,11 @@ export function buildVaultSearchIndex(items: readonly VaultItemSummary[]): Vault
     if (it.envKeys && it.envKeys.length > 0) {
       for (let j = 0; j < it.envKeys.length; j += 1) {
         hay += ' ' + it.envKeys[j];
+      }
+    }
+    if (it.customFieldKeys && it.customFieldKeys.length > 0) {
+      for (let j = 0; j < it.customFieldKeys.length; j += 1) {
+        hay += ' ' + it.customFieldKeys[j];
       }
     }
     out[i] = { item: it, haystack: hay.toLowerCase() };

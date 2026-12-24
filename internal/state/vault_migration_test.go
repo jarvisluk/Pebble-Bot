@@ -61,12 +61,13 @@ func TestVaultSQLiteMigrationAndNewFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("expected legacy record intact, got ok=%v err=%v rec=%+v", ok, err, legacyRec)
 	}
 
-	// Verify all 14 new columns exist.
+	// Verify all 15 new columns exist.
 	wantCols := []string{
 		"passkey_rp_id", "passkey_rp_name", "passkey_credential_id", "passkey_user_handle",
 		"passkey_user_display_name", "passkey_algorithm", "passkey_sign_count",
 		"passkey_transports_json", "passkey_backup_eligible", "passkey_backup_state",
 		"otp_type", "otp_counter", "has_recovery_codes", "external_source",
+		"custom_field_keys_json",
 	}
 	rows, err := store.DB().Query(`PRAGMA table_info(vault_items)`)
 	if err != nil {
@@ -143,5 +144,31 @@ func TestVaultSQLiteMigrationAndNewFieldsRoundTrip(t *testing.T) {
 		!got.HasRecoveryCodes ||
 		got.ExternalSource != "cxf" {
 		t.Fatalf("round-trip mismatch: got=%+v", got)
+	}
+
+	// Round-trip a Personal Info record with CustomFieldKeys.
+	piRec := vault.StoredRecord{
+		ID:              "vlt_personal_rt",
+		Kind:            vault.KindPersonalInfo,
+		Title:           "Passport Info",
+		Subtitle:        "Birth Date, Full Name, Passport No",
+		CustomFieldKeys: []string{"Birth Date", "Full Name", "Passport No"},
+		AutoApprove:     true,
+		KeyID:           "vk_1",
+		SaltHex:         "44",
+		NonceHex:        "55",
+		CiphertextB64:   "66",
+		CreatedAt:       "2026-12-24T00:00:00.000000000Z",
+		UpdatedAt:       "2026-12-24T00:00:00.000000000Z",
+	}
+	if err := store.UpsertVaultRecord(piRec); err != nil {
+		t.Fatalf("UpsertVaultRecord personal_info: %v", err)
+	}
+	gotPI, ok, err := store.GetVaultRecord("vlt_personal_rt", false)
+	if err != nil || !ok {
+		t.Fatalf("GetVaultRecord personal_info: ok=%v err=%v", ok, err)
+	}
+	if gotPI.Kind != vault.KindPersonalInfo || len(gotPI.CustomFieldKeys) != 3 || gotPI.CustomFieldKeys[0] != "Birth Date" || gotPI.CustomFieldKeys[2] != "Passport No" {
+		t.Fatalf("personal_info round-trip mismatch: got=%+v", gotPI)
 	}
 }

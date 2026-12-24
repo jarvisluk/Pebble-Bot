@@ -18,13 +18,13 @@ func vaultToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_vault_items",
-			"description": "List available credentials stored in Pebble Vault (returns redacted metadata only with no plaintext secrets: itemId, title, kind, subkind, hosts, username, envKeys, sshHost, targetNodeId, passkeyRpId, passkeyCredentialId, otpType, hasRecoveryCodes). If no matching item is found, call request_secret to collect it from the user.",
+			"description": "List available credentials stored in Pebble Vault (returns redacted metadata only with no plaintext secrets: itemId, title, kind, subkind, hosts, username, envKeys, customFieldKeys, sshHost, targetNodeId, passkeyRpId, passkeyCredentialId, otpType, hasRecoveryCodes). If no matching item is found, call request_secret to collect it from the user.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"kind": map[string]any{
 						"type":        "string",
-						"enum":        []string{"all", "system_key", "ssh_key", "website_login", "passkey"},
+						"enum":        []string{"all", "system_key", "ssh_key", "website_login", "passkey", "personal_info"},
 						"description": "Optional credential kind filter.",
 					},
 					"query": map[string]any{
@@ -54,7 +54,7 @@ func vaultToolDefinitions() []map[string]any {
 					},
 					"kind": map[string]any{
 						"type":        "string",
-						"enum":        []string{"system_key", "ssh_key", "website_login", "passkey"},
+						"enum":        []string{"system_key", "ssh_key", "website_login", "passkey", "personal_info"},
 						"description": "Optional credential kind filter.",
 					},
 					"nodeId": map[string]any{
