@@ -614,11 +614,26 @@ suspend fun rollbackMemoryImport(snapshotId: String): MemoryImportRollbackResp =
         makeDesktopV2ControlWsUrlImpl(target, clientId)
     suspend fun sendDesktopInput(body: Map<String, Any?>) = sendDesktopInputImpl(body); suspend fun resolveTakeover(id: String) = resolveTakeoverImpl(id); suspend fun cancelTakeover(id: String) = cancelTakeoverImpl(id); suspend fun replyQuestion(id: String, answers: Map<String, Any?>, cancelled: Boolean) = replyQuestionImpl(id, answers, cancelled); suspend fun respondSecret(id: String, action: String, value: String? = null, values: Map<String, String>? = null, provider: String? = null, itemId: String? = null, saveToVault: Boolean? = null) = respondSecretImpl(id, action, value, values, provider, itemId, saveToVault); fun harnessInfo(id: String?) : HarnessInfo? = harnessInfoImpl(id); fun supportsNativeSandbox(harnessId: String?): Boolean = supportsNativeSandboxImpl(harnessId); fun supportedPermissionModes(harnessId: String?) : List<String> = supportedPermissionModesImpl(harnessId); fun clampPermissionMode(raw: String?, harnessId: String?) : String = clampPermissionModeImpl(raw, harnessId); fun permissionModeLabel(raw: String?) : String? = permissionModeLabelImpl(raw); suspend fun replyApproval(id: String, decision: String, optionId: String? = null, reason: String? = null) = replyApprovalImpl(id, decision, optionId, reason); suspend fun respondCard(cardId: String, actionId: String, selectedOption: String? = null, values: Map<String, Any?>? = null) = respondCardImpl(cardId, actionId, selectedOption, values); suspend fun selectNextStep(botId: String, messageId: String, optionId: String): Boolean = selectNextStepImpl(botId, messageId, optionId)
     fun wakeupKey(targetKind: String, targetId: String): String = "$targetKind:$targetId"
-    fun pendingWakeupsFor(targetKind: String, targetId: String): List<DeferredWakeup> {
+    fun pendingWakeupsFor(targetKind: String, targetId: String, fallback: List<DeferredWakeup>? = null): List<DeferredWakeup> {
         val key = wakeupKey(targetKind, targetId)
-        val cached = wakeups[key]
-        val raw = cached ?: if (targetKind == "bot") botById(targetId)?.pendingWakeups.orEmpty() else emptyList()
-        return raw.filter { it.status.isBlank() || it.status == "pending" }
+        val raw = wakeups[key] ?: fallback ?: if (targetKind == "bot") botById(targetId)?.pendingWakeups.orEmpty() else emptyList()
+        if (raw.isEmpty()) return emptyList()
+        for (item in raw) {
+            if (item.status.isNotBlank() && item.status != "pending") {
+                return raw.filter { it.status.isBlank() || it.status == "pending" }
+            }
+        }
+        return raw
+    }
+    fun pendingWakeupCountFor(targetKind: String, targetId: String, fallback: List<DeferredWakeup>? = null): Int {
+        val key = wakeupKey(targetKind, targetId)
+        val raw = wakeups[key] ?: fallback ?: if (targetKind == "bot") botById(targetId)?.pendingWakeups.orEmpty() else emptyList()
+        if (raw.isEmpty()) return 0
+        var count = 0
+        for (item in raw) {
+            if (item.status.isBlank() || item.status == "pending") count++
+        }
+        return count
     }
     internal fun applyWakeupsUpdate(targetKind: String, targetId: String, list: List<DeferredWakeup>) {
         if (targetKind.isBlank() || targetId.isBlank()) return

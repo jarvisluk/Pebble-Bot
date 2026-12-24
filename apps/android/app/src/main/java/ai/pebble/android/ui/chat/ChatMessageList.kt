@@ -239,13 +239,46 @@ internal fun isLiveTurnAlreadyPersisted(liveTurn: ai.pebble.android.data.LiveTur
 @Immutable private data class LiveTurnAnchor(val turnId: String, val sessionId: String?, val turn: Int?, val startedAt: Long)
 private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry) { is TimelineEntry.Collab -> "collab"; is TimelineEntry.Message -> "msg_${entry.msg.role}" }
 @Composable private fun LiveTurnSlot(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, waiting: Boolean, inSidebar: Boolean, compact: Boolean = false) { val liveTurn = store.liveTurns[botId] ?: return; LiveTurnCard(store = store, liveTurn = liveTurn, inSidebar = inSidebar, compact = compact, expandKey = liveTurn.turnId.ifEmpty { "live_$botId" }, botId = botId, avatarIndex = index, avatar = bot?.avatar, avatarColor = bot?.color, waiting = waiting) }
-@Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 112.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
+@Composable
+private fun CollabEntryPill(
+    store: PebbleStore,
+    entry: TimelineEntry.Collab,
+    onCollabClick: (String) -> Unit,
+) {
     val p = LocalPalette.current
     val botIndexById = store.botIndexMap()
+    val peerIdx = botIndexById[entry.peerId] ?: -1
+    val peerBot = if (peerIdx >= 0) store.bots.getOrNull(peerIdx) else null
+    val peerName = peerBot?.displayName ?: entry.peerId
+    val peerPal = p.bot(entry.peerId, peerIdx.coerceAtLeast(0), peerBot?.color)
+    Surface(
+        modifier = Modifier.clip(CircleShape)
+            .clickable { if (entry.peerId.isNotEmpty()) onCollabClick(entry.peerId) },
+        color = peerPal.collabBg,
+        shape = CircleShape,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BotAvatar(id = entry.peerId, size = 16.dp, index = peerIdx, avatar = peerBot?.avatar, color = peerBot?.color)
+            Text(text = "${store.t("collabWith", mapOf("peer" to peerName))} · ${store.t("collabCount", mapOf("count" to entry.items.size))}", color = peerPal.collabInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+            Icon(
+                painterResource(PebbleIcons.ChevronRight),
+                contentDescription = null,
+                tint = peerPal.collabInk.copy(alpha = 0.75f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+@Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 112.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
+    val p = LocalPalette.current
     val stageTaskIds = remember(timelineEntries) { buildSet { for (e in timelineEntries) { val m = (e as? TimelineEntry.Message)?.msg ?: continue; val st = m.stage ?: continue; if (m.role == "stage" && st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) { add(st.taskId) } } } }
     val botTasks = store.tasks[botId].orEmpty()
     val trailingLiveTasks = remember(botTasks, stageTaskIds) { botTasks.filter { tk -> tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds } }
-    val queuedItems = bot?.queuedItems.orEmpty(); val queuedCount = bot?.queued ?: 0; val queueHeld = bot?.queueHeld == true; val revealedQueue = rememberRevealedQueueState(items = queuedItems, queuedCount = queuedCount, queueHeld = queueHeld); val botWakeups = store.pendingWakeupsFor("bot", botId); val hasQueued = queuedItems.isNotEmpty() || queuedCount > 0 || queueHeld || botWakeups.isNotEmpty(); val messagesIsEmpty = isEmptyMessages && trailingLiveTasks.isEmpty() && !hasQueued; val highlightColor = p.sel
+    val queuedItems = bot?.queuedItems.orEmpty(); val queuedCount = bot?.queued ?: 0; val queueHeld = bot?.queueHeld == true; val revealedQueue = rememberRevealedQueueState(items = queuedItems, queuedCount = queuedCount, queueHeld = queueHeld); val botWakeups = store.pendingWakeupsFor("bot", botId, fallback = bot?.pendingWakeups); val hasQueued = queuedItems.isNotEmpty() || queuedCount > 0 || queueHeld || botWakeups.isNotEmpty(); val messagesIsEmpty = isEmptyMessages && trailingLiveTasks.isEmpty() && !hasQueued; val highlightColor = p.sel
     fun Modifier.searchFlash(entryId: String): Modifier =
         if (entryId != highlightEntryId) this else drawBehind { val a = highlightAlpha(); if (a > 0f) { drawRoundRect(color = highlightColor.copy(alpha = a), cornerRadius = CornerRadius(12.dp.toPx())) } }
     val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar); val isCompacting = bot?.compacting == true
@@ -297,34 +330,8 @@ private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry
             Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                 when (entry) {
-                    is TimelineEntry.Collab -> {
-                        val peerIdx = botIndexById[entry.peerId] ?: -1; val peerBot = if (peerIdx >= 0) store.bots.getOrNull(peerIdx) else null; val peerName = peerBot?.displayName ?: entry.peerId; val peerPal = p.bot(entry.peerId, peerIdx.coerceAtLeast(0), peerBot?.color)
-                        Surface(
-                            modifier = Modifier.clip(CircleShape)
-                                .clickable { if (entry.peerId.isNotEmpty()) onCollabClick(entry.peerId) },
-                            color = peerPal.collabBg,
-                            shape = CircleShape,
-                        ) {
-Row(
-    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-) {
-BotAvatar(id = entry.peerId, size = 16.dp, index = peerIdx, avatar = peerBot?.avatar, color = peerBot?.color)
-Text(text = "${store.t("collabWith", mapOf("peer" to peerName))} · ${store.t("collabCount", mapOf("count" to entry.items.size))}", color = peerPal.collabInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
-Icon(
-    painterResource( PebbleIcons.ChevronRight
-),
-    contentDescription = null,
-    tint = peerPal.collabInk.copy(alpha = 0.75f
-),
-    modifier = Modifier.size(16.dp
-)
-)
-}
-}
-                    }
-                    is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > idx, isBotBusy = isBotBusy, inferredRead = entry.msg.role == "user" && entry.msg.id in readUserMsgIds, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
+                    is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
+                    is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > idx, isBotBusy = isBotBusy, inferredRead = entry.msg.role == "user" && entry.msg.id in readUserMsgIds, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage, collabInk = pal.collabInk) }
                 }
             }
         }
@@ -334,34 +341,8 @@ Icon(
                 Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                     when (entry) {
-                        is TimelineEntry.Collab -> {
-                            val peerIdx = botIndexById[entry.peerId] ?: -1; val peerBot = if (peerIdx >= 0) store.bots.getOrNull(peerIdx) else null; val peerName = peerBot?.displayName ?: entry.peerId; val peerPal = p.bot(entry.peerId, peerIdx.coerceAtLeast(0), peerBot?.color)
-                            Surface(
-                                modifier = Modifier.clip(CircleShape)
-                                    .clickable { if (entry.peerId.isNotEmpty()) onCollabClick(entry.peerId) },
-                                color = peerPal.collabBg,
-                                shape = CircleShape,
-                            ) {
-Row(
-    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-) {
-BotAvatar(id = entry.peerId, size = 16.dp, index = peerIdx, avatar = peerBot?.avatar, color = peerBot?.color)
-Text(text = "${store.t("collabWith", mapOf("peer" to peerName))} · ${store.t("collabCount", mapOf("count" to entry.items.size))}", color = peerPal.collabInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
-Icon(
-    painterResource(PebbleIcons.ChevronRight
-),
-    contentDescription = null,
-    tint = peerPal.collabInk.copy(alpha = 0.75f
-),
-    modifier = Modifier.size(16.dp
-)
-)
-}
-}
-                        }
-                        is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > (liveInsertIdx + idx), isBotBusy = isBotBusy, inferredRead = entry.msg.role == "user" && entry.msg.id in readUserMsgIds, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
+                        is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
+                        is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > (liveInsertIdx + idx), isBotBusy = isBotBusy, inferredRead = entry.msg.role == "user" && entry.msg.id in readUserMsgIds, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage, collabInk = pal.collabInk) }
                     }
                 }
             }
