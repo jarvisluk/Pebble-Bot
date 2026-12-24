@@ -213,6 +213,46 @@ object ApkSelfUpdater {
         lastError ?: ApkUpdateResult.Error("download_failed", "APK download failed.")
     }
 
+    private const val STREAM_BUFFER_BYTES = 128 * 1024
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
+    internal fun bytesToHex(bytes: ByteArray): String {
+        val out = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            out[i * 2] = HEX_CHARS[v ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(out)
+    }
+
+    internal fun sha256OfFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(STREAM_BUFFER_BYTES)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return bytesToHex(digest.digest())
+    }
+
+    internal fun stagedApkFile(updatesDir: File, version: String): File {
+        val cleanVer = normalizeVersion(version).replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return if (cleanVer.isNotEmpty()) File(updatesDir, "$cleanVer.apk") else File(updatesDir, "pebble-update.apk")
+    }
+
+    internal fun findVerifiedStagedApk(updatesDir: File, version: String, expectedSha256: String?): Pair<File, String>? {
+        val wantSha = normalizeSha256(expectedSha256)
+        if (wantSha.isEmpty()) return null
+        val staged = stagedApkFile(updatesDir, version)
+        if (!staged.isFile || staged.length() <= 0L) return null
+        val actual = runCatching { sha256OfFile(staged) }.getOrNull() ?: return null
+        return if (actual == wantSha) staged to actual else null
+    }
+
     private fun downloadAndVerifySingleCandidate(
         context: Context,
         candidate: ApkDownloadCandidate,
@@ -222,8 +262,32 @@ object ApkSelfUpdater {
         onProgress: ((Int) -> Unit)?,
     ): ApkUpdateResult {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val cleanVer = normalizeVersion(version)
+        val wantExpectedSha = normalizeSha256(expectedSha256)
+        val targetFile = stagedApkFile(updatesDir, cleanVer)
+
+        // Fast cache hit: if <version>.apk is already staged on disk and matches expectedSha256,
+        // skip downloading completely and go straight to signature verification & install prompt.
+        findVerifiedStagedApk(updatesDir, cleanVer, wantExpectedSha)?.let { (cachedFile, cachedSha) ->
+            val installedSigs = signingCertFingerprints(context.packageManager, context.packageName)
+            val archiveSigs = archiveSigningCertFingerprints(context.packageManager, cachedFile.absolutePath)
+            if (installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() && installedSigs.intersect(archiveSigs).isNotEmpty()) {
+                onProgress?.invoke(100)
+                if (!canRequestPackageInstalls(context)) {
+                    return ApkUpdateResult.PermissionRequired(buildInstallPermissionIntent(context), cachedFile)
+                }
+                return ApkUpdateResult.ReadyToInstall(
+                    apkFile = cachedFile,
+                    sha256 = cachedSha,
+                    signerFingerprints = archiveSigs,
+                    source = "cache",
+                    version = cleanVer,
+                )
+            }
+            cachedFile.delete()
+        }
+
         val tmpFile = File(updatesDir, "pebble-update-${System.currentTimeMillis()}.apk.tmp")
-        val targetFile = File(updatesDir, "pebble-update.apk")
 
         return try {
             val downloaded = downloadFile(
@@ -232,29 +296,34 @@ object ApkSelfUpdater {
                 authToken = if (candidate.attachAuth) authToken else "",
                 allowHttp = candidate.allowHttp,
                 defaultSource = candidate.source,
-                defaultVersion = version,
+                defaultVersion = cleanVer,
+                ifNoneMatchSha = wantExpectedSha,
+                existingTarget = targetFile,
                 onProgress = onProgress,
             )
-            val wantSha = normalizeSha256(expectedSha256).ifEmpty { downloaded.headerSha256 }
+            val wantSha = wantExpectedSha.ifEmpty { downloaded.headerSha256 }
             if (wantSha.isNotEmpty() && downloaded.sha256 != wantSha) {
                 tmpFile.delete()
                 return ApkUpdateResult.Error("checksum_mismatch", "SHA-256 mismatch (got ${downloaded.sha256}).")
             }
 
+            val apkToVerify = if (downloaded.source == "cache" && targetFile.isFile) targetFile else tmpFile
             val installedSigs = signingCertFingerprints(context.packageManager, context.packageName)
-            val archiveSigs = archiveSigningCertFingerprints(context.packageManager, tmpFile.absolutePath)
+            val archiveSigs = archiveSigningCertFingerprints(context.packageManager, apkToVerify.absolutePath)
             if (installedSigs.isEmpty() || archiveSigs.isEmpty() || installedSigs.intersect(archiveSigs).isEmpty()) {
-                tmpFile.delete()
+                apkToVerify.delete()
                 return ApkUpdateResult.Error(
                     "signature_invalid",
                     "APK signing certificate does not match the installed application.",
                 )
             }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!tmpFile.renameTo(targetFile)) {
-                tmpFile.copyTo(targetFile, overwrite = true)
-                tmpFile.delete()
+            if (apkToVerify != targetFile) {
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
             }
 
             if (!canRequestPackageInstalls(context)) {
@@ -280,6 +349,8 @@ object ApkSelfUpdater {
         allowHttp: Boolean,
         defaultSource: String,
         defaultVersion: String,
+        ifNoneMatchSha: String = "",
+        existingTarget: File? = null,
         onProgress: ((Int) -> Unit)?,
     ): DownloadedApk {
         var currentUrl = startUrl
@@ -294,9 +365,21 @@ object ApkSelfUpdater {
                 if (attachAuth) {
                     setRequestProperty("Authorization", "Bearer ${authToken.trim()}")
                 }
+                if (ifNoneMatchSha.isNotEmpty()) {
+                    setRequestProperty("If-None-Match", "\"$ifNoneMatchSha\"")
+                }
             }
             try {
                 val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_NOT_MODIFIED && ifNoneMatchSha.isNotEmpty() && existingTarget != null && existingTarget.isFile) {
+                    onProgress?.invoke(100)
+                    return DownloadedApk(
+                        sha256 = ifNoneMatchSha,
+                        headerSha256 = ifNoneMatchSha,
+                        source = "cache",
+                        version = defaultVersion,
+                    )
+                }
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location") ?: error("Redirect missing Location header")
                     val resolvedUrl = URL(URL(currentUrl), loc)
@@ -322,7 +405,7 @@ object ApkSelfUpdater {
                 val total = conn.contentLengthLong
                 val digest = MessageDigest.getInstance("SHA-256")
                 var written = 0L
-                val buf = ByteArray(16 * 1024)
+                val buf = ByteArray(STREAM_BUFFER_BYTES)
                 conn.inputStream.use { input ->
                     FileOutputStream(dest).use { out ->
                         while (true) {
@@ -338,7 +421,7 @@ object ApkSelfUpdater {
                     }
                 }
                 return DownloadedApk(
-                    sha256 = digest.digest().joinToString("") { "%02x".format(it) },
+                    sha256 = bytesToHex(digest.digest()),
                     headerSha256 = headerSha256,
                     source = headerSource,
                     version = headerVersion,

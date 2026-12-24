@@ -1,7 +1,10 @@
 package ai.pebble.android.data
 
+import java.io.File
+import java.security.MessageDigest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -83,5 +86,30 @@ class ApkSelfUpdaterTest {
         )
         assertEquals(1, rejectedHttp.size)
         assertTrue(rejectedHttp[0].url.startsWith("https://github.com/"))
+    }
+
+    @Test
+    fun findVerifiedStagedApkHitsCacheOnlyWhenShaMatches() {
+        val tmpDir = createTempDir(prefix = "pebble-apk-cache-test")
+        try {
+            val payload = "fake-signed-apk-v0.5.0".toByteArray()
+            val expectedSha = ApkSelfUpdater.bytesToHex(
+                MessageDigest.getInstance("SHA-256").digest(payload),
+            )
+            val staged = ApkSelfUpdater.stagedApkFile(tmpDir, "v0.5.0")
+            assertEquals("0.5.0.apk", staged.name)
+            staged.writeBytes(payload)
+
+            val hit = ApkSelfUpdater.findVerifiedStagedApk(tmpDir, "v0.5.0", "SHA256:$expectedSha")
+            assertNotNull(hit)
+            assertEquals(staged.absolutePath, hit!!.first.absolutePath)
+            assertEquals(expectedSha, hit.second)
+
+            assertNull(ApkSelfUpdater.findVerifiedStagedApk(tmpDir, "0.5.0", "0".repeat(64)))
+            assertNull(ApkSelfUpdater.findVerifiedStagedApk(tmpDir, "0.5.0", ""))
+            assertNull(ApkSelfUpdater.findVerifiedStagedApk(tmpDir, "0.9.9", expectedSha))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }

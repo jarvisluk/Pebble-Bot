@@ -25,13 +25,6 @@ import (
 	"time"
 )
 
-var bundleCopyBufPool = sync.Pool{
-	New: func() any {
-		buf := make([]byte, 512*1024)
-		return &buf
-	},
-}
-
 func (s *HTTPServer) updateManager() *update.Manager {
 	s.updaterMu.Lock()
 	defer s.updaterMu.Unlock()
@@ -142,7 +135,11 @@ func (s *HTTPServer) handleUpdateReleaseArtifact(w http.ResponseWriter, r *http.
 
 func streamUpdateBundle(w http.ResponseWriter, r *http.Request, bundle update.SelfBundle) {
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", "no-store")
+	if bundle.Meta.SHA256 != "" {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	} else {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.Header().Set(update.HeaderBundleVersion, bundle.Meta.Version)
 	zzIf(bundle.Meta.Commit != "", func() { w.Header().Set(update.HeaderBundleCommit, bundle.Meta.Commit) })
 	w.Header().Set(update.HeaderBundleKind, bundle.Meta.Kind)
@@ -165,20 +162,8 @@ func streamUpdateBundle(w http.ResponseWriter, r *http.Request, bundle update.Se
 		return
 	}
 	defer f.Close()
-	if r.Method == http.MethodGet &&
-		bundle.Meta.Size > 0 &&
-		r.Header.Get("Range") == "" &&
-		r.Header.Get("If-Modified-Since") == "" &&
-		r.Header.Get("If-Range") == "" {
+	if bundle.Meta.Size > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(bundle.Meta.Size, 10))
-		if !bundle.ModTime.IsZero() {
-			w.Header().Set("Last-Modified", bundle.ModTime.UTC().Format(http.TimeFormat))
-		}
-		w.WriteHeader(http.StatusOK)
-		bufPtr := bundleCopyBufPool.Get().(*[]byte)
-		_, _ = io.CopyBuffer(w, io.LimitReader(f, bundle.Meta.Size), *bufPtr)
-		bundleCopyBufPool.Put(bufPtr)
-		return
 	}
 	http.ServeContent(w, r, filepath.Base(bundle.FilePath), bundle.ModTime, f)
 }
@@ -523,15 +508,19 @@ func (s *HTTPServer) notifyPeersAndNodesOfUpdate(ver string) {
 	}
 	peers := append([]config.SyncPeerConfig(nil), s.hub.Config().Sync.Peers...)
 	go func() {
+		const maxPeerFanout = 8
+		sem := make(chan struct{}, maxPeerFanout)
 		for _, p := range peers {
 			if p.ID == "" || p.ID == selfHostID {
 				continue
 			}
 			peer := p
+			sem <- struct{}{}
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer func() { <-sem }()
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
-				cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peer, 5*time.Second)
+				cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peer, 4*time.Second)
 				if err != nil {
 					return
 				}
