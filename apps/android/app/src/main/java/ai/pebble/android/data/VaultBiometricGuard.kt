@@ -67,6 +67,117 @@ class VaultBiometricToggleGuard {
 }
 
 /**
+ * Serializes entry & foreground Vault biometric unlock prompts.
+ * - Automatically prompts at most once per lock cycle so cancel/failure never loops.
+ * - Drops overlapping requests while a system BiometricPrompt is already active.
+ * - Re-arms automatically when the app moves to background (`handleAppBackgrounded` / `lock`).
+ */
+class VaultAccessGate(
+    lockEnabled: Boolean = true,
+    isSessionUnlocked: Boolean = false,
+) {
+    var isUnlocked: Boolean = !lockEnabled || isSessionUnlocked
+        private set
+    var isAuthenticating: Boolean = false
+        private set
+    var hasAttemptedVerification: Boolean = false
+        private set
+    var hasAutoPromptedCurrentLock: Boolean = false
+        private set
+    var authError: String = ""
+        private set
+
+    fun syncLockState(lockEnabled: Boolean, isSessionUnlocked: Boolean) {
+        if (!lockEnabled || isSessionUnlocked) {
+            isUnlocked = true
+            authError = ""
+            hasAutoPromptedCurrentLock = false
+        } else if (!isAuthenticating) {
+            isUnlocked = false
+        }
+    }
+
+    fun handleAppBackgrounded() {
+        if (isAuthenticating) return
+        lock()
+    }
+
+    fun lock() {
+        isUnlocked = false
+        hasAutoPromptedCurrentLock = false
+        hasAttemptedVerification = false
+        authError = ""
+    }
+
+    fun requestAutoUnlock(
+        lockEnabled: Boolean,
+        isSessionUnlocked: Boolean,
+        authenticate: (onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+        onStateChanged: () -> Unit = {},
+    ): Boolean {
+        if (!lockEnabled || isSessionUnlocked) {
+            isUnlocked = true
+            authError = ""
+            hasAutoPromptedCurrentLock = false
+            onStateChanged()
+            return false
+        }
+        if (isUnlocked || isAuthenticating || hasAutoPromptedCurrentLock) {
+            return false
+        }
+        hasAutoPromptedCurrentLock = true
+        return startUnlock(authenticate, onStateChanged)
+    }
+
+    fun requestManualUnlock(
+        lockEnabled: Boolean,
+        isSessionUnlocked: Boolean,
+        authenticate: (onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+        onStateChanged: () -> Unit = {},
+    ): Boolean {
+        if (!lockEnabled || isSessionUnlocked) {
+            isUnlocked = true
+            authError = ""
+            hasAutoPromptedCurrentLock = false
+            onStateChanged()
+            return false
+        }
+        if (isAuthenticating) {
+            return false
+        }
+        hasAutoPromptedCurrentLock = true
+        return startUnlock(authenticate, onStateChanged)
+    }
+
+    private fun startUnlock(
+        authenticate: (onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+        onStateChanged: () -> Unit,
+    ): Boolean {
+        isAuthenticating = true
+        authError = ""
+        onStateChanged()
+        authenticate(
+            {
+                isAuthenticating = false
+                hasAttemptedVerification = true
+                isUnlocked = true
+                hasAutoPromptedCurrentLock = false
+                authError = ""
+                onStateChanged()
+            },
+            { err ->
+                isAuthenticating = false
+                hasAttemptedVerification = true
+                isUnlocked = false
+                authError = err
+                onStateChanged()
+            },
+        )
+        return true
+    }
+}
+
+/**
  * Native Android BiometricPrompt helper (API 28+) with zero extra Gradle dependencies.
  * Fails closed when biometrics/device credentials are not enrolled or unavailable.
  */

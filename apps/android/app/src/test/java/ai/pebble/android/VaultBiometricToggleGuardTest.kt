@@ -1,5 +1,6 @@
 package ai.pebble.android
 
+import ai.pebble.android.data.VaultAccessGate
 import ai.pebble.android.data.VaultBiometricSessionCache
 import ai.pebble.android.data.VaultBiometricToggleGuard
 import org.junit.Assert.assertEquals
@@ -108,5 +109,93 @@ class VaultBiometricToggleGuardTest {
         VaultBiometricSessionCache.invalidate()
         assertFalse(VaultBiometricSessionCache.isUnlocked(now + 1_000L))
         VaultBiometricSessionCache.clockMs = { System.currentTimeMillis() }
+    }
+
+    @Test
+    fun accessGateAutoPromptsOnceStaysLockedOnCancelAndRearmsAfterBackground() {
+        val gate = VaultAccessGate(lockEnabled = true, isSessionUnlocked = false)
+        assertFalse(gate.isUnlocked)
+        assertFalse(gate.hasAutoPromptedCurrentLock)
+
+        var prompts = 0
+        var pendingError: ((String) -> Unit)? = null
+
+        val firstStarted = gate.requestAutoUnlock(
+            lockEnabled = true,
+            isSessionUnlocked = false,
+            authenticate = { _, onError ->
+                prompts++
+                pendingError = onError
+            },
+        )
+        assertTrue(firstStarted)
+        assertTrue(gate.isAuthenticating)
+        assertTrue(gate.hasAutoPromptedCurrentLock)
+        assertEquals(1, prompts)
+
+        // Overlapping auto-prompt while system dialog is active is dropped.
+        val overlapping = gate.requestAutoUnlock(
+            lockEnabled = true,
+            isSessionUnlocked = false,
+            authenticate = { _, _ -> prompts++ },
+        )
+        assertFalse(overlapping)
+        assertEquals(1, prompts)
+
+        // Background callback while prompt is in flight does not reset state.
+        gate.handleAppBackgrounded()
+        assertTrue(gate.isAuthenticating)
+
+        // User cancels prompt -> stays locked on retry screen without looping.
+        pendingError?.invoke("User cancelled")
+        assertFalse(gate.isAuthenticating)
+        assertFalse(gate.isUnlocked)
+        assertTrue(gate.hasAttemptedVerification)
+        assertTrue(gate.hasAutoPromptedCurrentLock)
+        assertEquals("User cancelled", gate.authError)
+
+        val repeatAfterCancel = gate.requestAutoUnlock(
+            lockEnabled = true,
+            isSessionUnlocked = false,
+            authenticate = { onSuccess, _ ->
+                prompts++
+                onSuccess()
+            },
+        )
+        assertFalse(repeatAfterCancel)
+        assertEquals(1, prompts)
+
+        // Manual retry succeeds and unlocks.
+        val manualRetry = gate.requestManualUnlock(
+            lockEnabled = true,
+            isSessionUnlocked = false,
+            authenticate = { onSuccess, _ ->
+                prompts++
+                onSuccess()
+            },
+        )
+        assertTrue(manualRetry)
+        assertTrue(gate.isUnlocked)
+        assertFalse(gate.hasAutoPromptedCurrentLock)
+        assertEquals("", gate.authError)
+        assertEquals(2, prompts)
+
+        // App moves to background -> relocks and re-arms one-shot auto prompt.
+        gate.handleAppBackgrounded()
+        assertFalse(gate.isUnlocked)
+        assertFalse(gate.hasAutoPromptedCurrentLock)
+        assertFalse(gate.hasAttemptedVerification)
+
+        val foregroundResume = gate.requestAutoUnlock(
+            lockEnabled = true,
+            isSessionUnlocked = false,
+            authenticate = { onSuccess, _ ->
+                prompts++
+                onSuccess()
+            },
+        )
+        assertTrue(foregroundResume)
+        assertTrue(gate.isUnlocked)
+        assertEquals(3, prompts)
     }
 }

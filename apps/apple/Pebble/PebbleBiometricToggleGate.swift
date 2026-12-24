@@ -84,6 +84,7 @@ public final class PebbleVaultAccessGate {
     public private(set) var isUnlocked: Bool
     public private(set) var isAuthenticating: Bool = false
     public private(set) var hasAttemptedVerification: Bool = false
+    public private(set) var hasAutoPromptedCurrentLock: Bool = false
     public var authError: String?
 
     public init(lockEnabled: Bool = true, isSessionUnlocked: Bool = false) {
@@ -96,6 +97,7 @@ public final class PebbleVaultAccessGate {
         if !lockEnabled || isSessionUnlocked {
             isUnlocked = true
             authError = nil
+            hasAutoPromptedCurrentLock = false
         } else if !isAuthenticating {
             isUnlocked = false
         }
@@ -108,9 +110,45 @@ public final class PebbleVaultAccessGate {
         lock()
     }
 
-    /// Re-locks the gate immediately (for example, when entering background or user locks).
+    /// Re-locks the gate immediately (for example, when entering background or user locks),
+    /// re-arming one-shot auto-prompting for the next foreground/entry cycle.
     public func lock() {
         isUnlocked = false
+        hasAutoPromptedCurrentLock = false
+        hasAttemptedVerification = false
+        authError = nil
+    }
+
+    /// Automatically evaluates `authenticate(reason)` once per lock cycle (for example, when
+    /// entering Vault or returning to the foreground while locked).
+    /// Skips prompting when unlocked, disabled, already authenticating, or already auto-prompted
+    /// in the current lock cycle so cancel/failure never triggers a retry loop.
+    @discardableResult
+    public func autoUnlockIfNeeded(
+        reason: String,
+        lockEnabled: Bool,
+        isSessionUnlocked: Bool,
+        cancelledMessage: String,
+        authenticate: @MainActor (String) async -> Bool
+    ) async -> Result {
+        if !lockEnabled || isSessionUnlocked {
+            isUnlocked = true
+            authError = nil
+            hasAutoPromptedCurrentLock = false
+            return .unlocked
+        }
+        guard !isUnlocked, !isAuthenticating, !hasAutoPromptedCurrentLock else {
+            return .ignored
+        }
+
+        hasAutoPromptedCurrentLock = true
+        return await unlock(
+            reason: reason,
+            lockEnabled: lockEnabled,
+            isSessionUnlocked: isSessionUnlocked,
+            cancelledMessage: cancelledMessage,
+            authenticate: authenticate
+        )
     }
 
     /// Evaluates `authenticate(reason)` before unlocking Vault contents.
@@ -125,6 +163,7 @@ public final class PebbleVaultAccessGate {
         if !lockEnabled || isSessionUnlocked {
             isUnlocked = true
             authError = nil
+            hasAutoPromptedCurrentLock = false
             return .unlocked
         }
         guard !isAuthenticating else {
@@ -132,6 +171,7 @@ public final class PebbleVaultAccessGate {
         }
 
         isAuthenticating = true
+        hasAutoPromptedCurrentLock = true
         authError = nil
         defer { isAuthenticating = false }
 
@@ -145,6 +185,7 @@ public final class PebbleVaultAccessGate {
         }
 
         isUnlocked = true
+        hasAutoPromptedCurrentLock = false
         authError = nil
         return .unlocked
     }

@@ -7,12 +7,13 @@ private struct VaultTextExportDocument: FileDocument {
 }
 private func parseVaultEnvLines(_ text: String) -> [String: String] { var out: [String: String] = [:]; for rawLine in fastSplitLines(text) { var line = fastTrimWhitespace(String(rawLine)); if line.isEmpty || line.hasPrefix("#") { continue }; if line.hasPrefix("export ") { line = fastTrimWhitespace(String(line.dropFirst(7))) }; guard let eqIdx = line.firstIndex(of: "="), eqIdx > line.startIndex else { continue }; let key = fastTrimWhitespace(String(line[..<eqIdx])); var val = fastTrimWhitespace(String(line[line.index(after: eqIdx)...])); if val.count >= 2, (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) { val = String(val.dropFirst().dropLast()) }; if !key.isEmpty { out[key] = val } }; return out }; private func formatVaultEnvLines(_ env: [String: String]?) -> String { guard let env, !env.isEmpty else { return "" }; return env.keys.sorted().map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n") }; private func parseRecoveryCodes(_ text: String) -> [String] { var out: [String] = []; for rawLine in fastSplitLines(text) { let t = fastTrimWhitespace(String(rawLine)); if !t.isEmpty { out.append(t) } }; return out }
 struct SettingsVaultTab: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Binding var error: String; @Binding var saved: String
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.scenePhase) private var scenePhase; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
     @State private var filter: VaultFilterKind = .all; @State private var query: String = ""; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
     @State private var biometricToggleGate = PebbleBiometricToggleGate()
     @State private var vaultGate = PebbleVaultAccessGate()
     @State private var biometricAuthError: String = ""
+    @State private var isAppActive: Bool = true
 
     private var isVaultAccessLocked: Bool {
         hub.vaultBiometricLockEnabled && !vaultGate.isUnlocked
@@ -67,9 +68,18 @@ struct SettingsVaultTab: View {
                   !vaultGate.isAuthenticating,
                   !biometricToggleGate.isAuthenticating,
                   !VaultBiometricGuard.isAuthenticating else { return }
+            isAppActive = false
             VaultBiometricGuard.invalidateSession()
             vaultGate.handleWillResignActive()
             revealedMap.removeAll()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: VaultBiometricGuard.didBecomeActiveNotification)) { _ in
+            isAppActive = true
+            syncVaultLockState()
+        }
+        .task(id: "\(hub.isConnected)|\(hub.vaultSupported)|\(isVaultAccessLocked)|\(scenePhase == .active)|\(isAppActive)") {
+            guard hub.isConnected, hub.vaultSupported, isVaultAccessLocked, scenePhase == .active, isAppActive else { return }
+            await autoUnlockVaultAccessIfNeeded()
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.vaultRefreshSeq)") {
             guard hub.isConnected, hub.vaultSupported else { return }
@@ -93,6 +103,19 @@ struct SettingsVaultTab: View {
         )
     }
 
+    private func autoUnlockVaultAccessIfNeeded() async {
+        let result = await vaultGate.autoUnlockIfNeeded(
+            reason: hub.t("vaultBiometricRevealReason"),
+            lockEnabled: hub.vaultBiometricLockEnabled,
+            isSessionUnlocked: VaultBiometricGuard.isSessionUnlocked,
+            cancelledMessage: hub.t("vaultBiometricRevealReason") + " (" + hub.t("cancel") + ")",
+            authenticate: { reason in
+                await VaultBiometricGuard.authenticate(reason: reason)
+            }
+        )
+        await handleVaultUnlockResult(result)
+    }
+
     private func unlockVaultAccess() async {
         let result = await vaultGate.unlock(
             reason: hub.t("vaultBiometricRevealReason"),
@@ -103,6 +126,10 @@ struct SettingsVaultTab: View {
                 await VaultBiometricGuard.authenticate(reason: reason)
             }
         )
+        await handleVaultUnlockResult(result)
+    }
+
+    private func handleVaultUnlockResult(_ result: PebbleVaultAccessGate.Result) async {
         if result == .unlocked {
             biometricAuthError = ""
             if let loadErr = await hub.refreshVault(quiet: !hub.vaultItems.isEmpty) {

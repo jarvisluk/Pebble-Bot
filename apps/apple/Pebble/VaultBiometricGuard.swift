@@ -72,10 +72,13 @@ enum VaultBiometricGuard {
 
     #if canImport(UIKit)
     static let willResignActiveNotification: Notification.Name = UIApplication.willResignActiveNotification
+    static let didBecomeActiveNotification: Notification.Name = UIApplication.didBecomeActiveNotification
     #elseif canImport(AppKit)
     static let willResignActiveNotification: Notification.Name = NSApplication.willResignActiveNotification
+    static let didBecomeActiveNotification: Notification.Name = NSApplication.didBecomeActiveNotification
     #else
     static let willResignActiveNotification: Notification.Name = Notification.Name("VaultBiometricGuard.willResignActive")
+    static let didBecomeActiveNotification: Notification.Name = Notification.Name("VaultBiometricGuard.didBecomeActive")
     #endif
 
     @MainActor
