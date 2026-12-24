@@ -138,28 +138,86 @@ type botLane struct {
 	lastAgentsSessID, lastAgentsHarness, lastAgentsDigest                                                                            string
 }
 
+type wsInstFileMeta struct {
+	exists  bool
+	size    int64
+	modNano int64
+}
+
+type wsInstCacheEntry struct {
+	agents wsInstFileMeta
+	claude wsInstFileMeta
+	digest string
+}
+
+var (
+	wsInstCacheMu sync.RWMutex
+	wsInstCache   = make(map[string]wsInstCacheEntry)
+)
+
+const maxWSInstCacheEntries = 256
+
+func statWSInstFile(path string) (wsInstFileMeta, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return wsInstFileMeta{}, true
+	}
+	return wsInstFileMeta{exists: true, size: info.Size(), modNano: info.ModTime().UnixNano()}, time.Since(info.ModTime()) > 2*time.Second
+}
+
 func workspaceInstructionsDigest(workspace string) string {
 	ws := strings.TrimSpace(workspace)
 	if ws == "" {
 		return ""
 	}
+	agentsPath := filepath.Join(ws, "AGENTS.md")
+	claudePath := filepath.Join(ws, "CLAUDE.md")
+	agentsMeta, agentsStable := statWSInstFile(agentsPath)
+	claudeMeta, claudeStable := statWSInstFile(claudePath)
+	if agentsStable && claudeStable {
+		wsInstCacheMu.RLock()
+		entry, ok := wsInstCache[ws]
+		wsInstCacheMu.RUnlock()
+		if ok && entry.agents == agentsMeta && entry.claude == claudeMeta {
+			return entry.digest
+		}
+	}
 	h := sha256.New()
 	found := false
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		raw, err := os.ReadFile(filepath.Join(ws, name))
+	for _, f := range [2]struct {
+		name string
+		path string
+		meta wsInstFileMeta
+	}{
+		{name: "AGENTS.md", path: agentsPath, meta: agentsMeta},
+		{name: "CLAUDE.md", path: claudePath, meta: claudeMeta},
+	} {
+		if !f.meta.exists {
+			continue
+		}
+		raw, err := os.ReadFile(f.path)
 		if err != nil {
 			continue
 		}
 		found = true
-		_, _ = h.Write([]byte(name))
+		_, _ = h.Write([]byte(f.name))
 		_, _ = h.Write([]byte{0})
 		_, _ = h.Write(raw)
 		_, _ = h.Write([]byte{0})
 	}
-	if !found {
-		return ""
+	digest := ""
+	if found {
+		digest = hex.EncodeToString(h.Sum(nil))
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	if agentsStable && claudeStable {
+		wsInstCacheMu.Lock()
+		if len(wsInstCache) >= maxWSInstCacheEntries {
+			clear(wsInstCache)
+		}
+		wsInstCache[ws] = wsInstCacheEntry{agents: agentsMeta, claude: claudeMeta, digest: digest}
+		wsInstCacheMu.Unlock()
+	}
+	return digest
 }
 
 func (l *botLane) clearInjectedProjectContext() {

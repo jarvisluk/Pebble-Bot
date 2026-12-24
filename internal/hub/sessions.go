@@ -163,19 +163,40 @@ func (h *Hub) ListSessions(callerBotID string, opts state.SessionListOptions) ([
 	if err != nil {
 		return nil, err
 	}
+	if len(list) == 0 {
+		return list, nil
+	}
+	botNames := make(map[string]string, len(list))
+	botBusy := make(map[string]bool, len(list))
+	lastMsgPreviews := make(map[string]string, len(list))
 	for i := range list {
 		s := &list[i]
-		if bot, ok := h.GetBot(s.BotID); ok {
-			s.BotName = cmp.Or(bot.Name, bot.ID)
-		} else {
-			s.BotName = s.BotID
+		name, ok := botNames[s.BotID]
+		if !ok {
+			if bot, found := h.GetBot(s.BotID); found {
+				name = cmp.Or(bot.Name, bot.ID)
+			} else {
+				name = s.BotID
+			}
+			botNames[s.BotID] = name
 		}
+		s.BotName = name
 		if s.Status == "active" {
-			s.Busy = h.isBotLaneBusy(s.BotID)
+			busy, bOK := botBusy[s.BotID]
+			if !bOK {
+				busy = h.isBotLaneBusy(s.BotID)
+				botBusy[s.BotID] = busy
+			}
+			s.Busy = busy
 		}
-		if msgs, mErr := h.Messages(s.BotID, 1); mErr == nil && len(msgs) > 0 {
-			s.LastMessagePreview = firstLineSummary(msgs[len(msgs)-1].Text, 140)
+		preview, pOK := lastMsgPreviews[s.BotID]
+		if !pOK {
+			if msgs, mErr := h.Messages(s.BotID, 1); mErr == nil && len(msgs) > 0 {
+				preview = firstLineSummary(msgs[len(msgs)-1].Text, 140)
+			}
+			lastMsgPreviews[s.BotID] = preview
 		}
+		s.LastMessagePreview = preview
 	}
 	return list, nil
 }
