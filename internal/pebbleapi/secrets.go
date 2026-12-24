@@ -9,12 +9,14 @@ import (
 )
 
 type SecretFieldInput struct {
-	Name        string `json:"name"`
-	Label       string `json:"label"`
-	Kind        string `json:"kind,omitempty"`
-	Secret      *bool  `json:"secret,omitempty"`
-	Placeholder string `json:"placeholder,omitempty"`
-	Required    *bool  `json:"required,omitempty"`
+	Name         string `json:"name"`
+	Label        string `json:"label"`
+	Kind         string `json:"kind,omitempty"`
+	Secret       *bool  `json:"secret,omitempty"`
+	Placeholder  string `json:"placeholder,omitempty"`
+	Value        string `json:"value,omitempty"`
+	DefaultValue string `json:"defaultValue,omitempty"`
+	Required     *bool  `json:"required,omitempty"`
 }
 type SecretRequest struct {
 	BotID           string             `json:"-"`

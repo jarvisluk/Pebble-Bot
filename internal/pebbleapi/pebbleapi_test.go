@@ -239,10 +239,22 @@ func TestRequestSecretComputerUseCoercesDeliveryToFile(t *testing.T) {
 	}))
 	defer api.Close()
 	cu := NewClient(Options{HubURL: api.URL, BotID: "ops", Token: "tok-cu", Role: RoleComputerUse})
-	raw, err := cu.RequestSecret(context.Background(), SecretRequest{Label: "Portal Login", Delivery: "secretRef"})
+	raw, err := cu.RequestSecret(context.Background(), SecretRequest{
+		Label:    "Portal Login",
+		Delivery: "secretRef",
+		Fields: []SecretFieldInput{
+			{Name: "username", Label: "Username", Kind: "username", Value: "octocat"},
+			{Name: "email", Label: "Email", Kind: "email", DefaultValue: "octo@example.com"},
+		},
+	})
 	tbMustf(t, err, "expected computer_use RequestSecret to coerce delivery=file instead of failing: %v")
 	tbFailIf(t, !strings.Contains(string(raw), `"saved"`), "unexpected response: %s", string(raw))
 	tbFailIf(t, gotBody["delivery"] != "file", "expected coerced delivery=file in payload, got %#v", gotBody)
+	gotFields, _ := gotBody["fields"].([]any)
+	tbFailIf(t, len(gotFields) != 2, "expected 2 fields in payload, got %#v", gotBody["fields"])
+	f0, _ := gotFields[0].(map[string]any)
+	f1, _ := gotFields[1].(map[string]any)
+	tbFailIf(t, f0["value"] != "octocat" || f1["defaultValue"] != "octo@example.com", "expected field value/defaultValue serialized, got %#v", gotFields)
 }
 
 func TestClientTokenFileCachingAnd401Rotation(t *testing.T) {

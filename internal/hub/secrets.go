@@ -33,20 +33,24 @@ var secretNowFunc = time.Now
 var ErrSecretNotFound, ErrSecretAlreadyResolved, ErrInteractiveSecretUnavailable = errors.New("secret request not found"), errors.New("secret request is already resolved"), errors.New("interactive_secret_unavailable")
 
 type SecretFieldSpec struct {
-	Name        string `json:"name"`
-	Label       string `json:"label"`
-	Kind        string `json:"kind,omitempty"`
-	Secret      bool   `json:"secret"`
-	Placeholder string `json:"placeholder,omitempty"`
-	Required    bool   `json:"required"`
+	Name         string `json:"name"`
+	Label        string `json:"label"`
+	Kind         string `json:"kind,omitempty"`
+	Secret       bool   `json:"secret"`
+	Placeholder  string `json:"placeholder,omitempty"`
+	Value        string `json:"value,omitempty"`
+	DefaultValue string `json:"defaultValue,omitempty"`
+	Required     bool   `json:"required"`
 }
 type SecretFieldInput struct {
-	Name        string `json:"name"`
-	Label       string `json:"label"`
-	Kind        string `json:"kind,omitempty"`
-	Secret      *bool  `json:"secret,omitempty"`
-	Placeholder string `json:"placeholder,omitempty"`
-	Required    *bool  `json:"required,omitempty"`
+	Name         string `json:"name"`
+	Label        string `json:"label"`
+	Kind         string `json:"kind,omitempty"`
+	Secret       *bool  `json:"secret,omitempty"`
+	Placeholder  string `json:"placeholder,omitempty"`
+	Value        string `json:"value,omitempty"`
+	DefaultValue string `json:"defaultValue,omitempty"`
+	Required     *bool  `json:"required,omitempty"`
 }
 type PendingSecretRequest struct {
 	ID                 string                      `json:"id"`
@@ -204,6 +208,63 @@ func defaultSecretForFieldKind(raw string) bool {
 		return true
 	}
 }
+func inferSecretFieldKindByName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "email":
+		return "email"
+	case "username", "user", "account", "login":
+		return "username"
+	default:
+		return ""
+	}
+}
+func isSecretFieldSensitive(name, kind string, isSecret bool) bool {
+	if isSecret {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "password", "otp", "token":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "password", "passwd", "passphrase", "pwd", "secret", "token", "otp", "totp", "pin", "cvv", "cvc",
+		"api_key", "apikey", "access_token", "refresh_token", "private_key", "privatekey", "client_secret":
+		return true
+	}
+	return false
+}
+func isAccountSecretFieldSpec(f SecretFieldSpec) bool {
+	if isSecretFieldSensitive(f.Name, f.Kind, f.Secret) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Kind)) {
+	case "username", "email":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Name)) {
+	case "username", "user", "account", "email", "login":
+		return true
+	}
+	return false
+}
+func applyDefaultUsernamePrefill(fields []SecretFieldSpec, username string) ([]SecretFieldSpec, bool) {
+	username = strings.TrimSpace(username)
+	if username == "" || len(fields) == 0 {
+		return fields, false
+	}
+	for i := range fields {
+		if !isAccountSecretFieldSpec(fields[i]) {
+			continue
+		}
+		if strings.TrimSpace(fields[i].Value) != "" || strings.TrimSpace(fields[i].DefaultValue) != "" {
+			return fields, false
+		}
+		cloned := append([]SecretFieldSpec(nil), fields...)
+		cloned[i].Value = username
+		return cloned, true
+	}
+	return fields, false
+}
 func normalizeSecretFieldKind(raw string, isSecret bool) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "username", "email", "password", "otp", "token", "text":
@@ -242,15 +303,24 @@ func normalizeSecretFields(inputs []SecretFieldInput) ([]SecretFieldSpec, error)
 			return nil, fmt.Errorf("duplicate field name %q", name)
 		}
 		seen[name] = true
-		label, isSecret := cmp.Or(strings.TrimSpace(in.Label), name), defaultSecretForFieldKind(in.Kind)
+		effectiveKind := strings.TrimSpace(in.Kind)
+		if effectiveKind == "" && in.Secret == nil {
+			effectiveKind = inferSecretFieldKindByName(name)
+		}
+		label, isSecret := cmp.Or(strings.TrimSpace(in.Label), name), defaultSecretForFieldKind(effectiveKind)
 		if in.Secret != nil {
 			isSecret = *in.Secret
 		}
+		kind := normalizeSecretFieldKind(effectiveKind, isSecret)
 		required := true
 		if in.Required != nil {
 			required = *in.Required
 		}
-		out = append(out, SecretFieldSpec{Name: name, Label: label, Kind: normalizeSecretFieldKind(in.Kind, isSecret), Secret: isSecret, Placeholder: strings.TrimSpace(in.Placeholder), Required: required})
+		prefill := ""
+		if !isSecretFieldSensitive(name, kind, isSecret) {
+			prefill = cmp.Or(strings.TrimSpace(in.Value), strings.TrimSpace(in.DefaultValue))
+		}
+		out = append(out, SecretFieldSpec{Name: name, Label: label, Kind: kind, Secret: isSecret, Placeholder: strings.TrimSpace(in.Placeholder), Value: prefill, Required: required})
 	}
 	return out, nil
 }
@@ -555,7 +625,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		return SecretRequestResult{}, err
 	}
 	var vaultMatches []secretstore.ProviderMatch
-	var updateVaultItemID string
+	var updateVaultItemID, vaultPrefillUser string
 	explicitVaultID := strings.TrimSpace(params.VaultItemID)
 	labelIsVaultID := false
 	if explicitVaultID == "" && isVaultItemID(label) {
@@ -600,6 +670,12 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 						}
 					}
 				}
+				for _, c := range cands {
+					if u := strings.TrimSpace(c.Username); u != "" {
+						vaultPrefillUser = u
+						break
+					}
+				}
 				if len(cands) == 1 && (params.ForcePrompt || h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID)) {
 					updateVaultItemID = cands[0].ID
 					if labelIsVaultID && strings.TrimSpace(cands[0].Title) != "" {
@@ -619,6 +695,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		}
 	} else if explicitVaultID != "" {
 		return SecretRequestResult{}, fmt.Errorf("vault item %q could not be loaded on this host: %w", explicitVaultID, vErr)
+	}
+	if vaultPrefillUser != "" && len(fields) > 0 {
+		fields, _ = applyDefaultUsernamePrefill(fields, vaultPrefillUser)
 	}
 	useAsync := params.Async && botID != ExternalAgentVirtualBotID
 	timeoutSec := 0
@@ -859,7 +938,13 @@ func (h *Hub) populateSecretProviderMatches(id, rawURL string) {
 		h.secretsMu.Unlock()
 		return
 	}
-	entry.item.ProviderMatches = append(entry.item.ProviderMatches, matches...)
+	entry.item.ProviderMatches = append(append([]secretstore.ProviderMatch(nil), entry.item.ProviderMatches...), matches...)
+	for _, m := range matches {
+		if updated, ok := applyDefaultUsernamePrefill(entry.item.Fields, m.Username); ok {
+			entry.item.Fields = updated
+			break
+		}
+	}
 	items := h.listSecretsLocked("")
 	h.secretsMu.Unlock()
 	h.broadcastSecrets(items)
@@ -994,7 +1079,10 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 		if len(item.Fields) > 0 {
 			vals := make(map[string]string, len(item.Fields))
 			for _, f := range item.Fields {
-				v := params.Values[f.Name]
+				v, present := params.Values[f.Name]
+				if !present && !isSecretFieldSensitive(f.Name, f.Kind, f.Secret) {
+					v = cmp.Or(strings.TrimSpace(f.Value), strings.TrimSpace(f.DefaultValue))
+				}
 				if f.Required && strings.TrimSpace(v) == "" {
 					return nil, fmt.Errorf("field %q is required", f.Label)
 				}

@@ -352,15 +352,78 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class QuestionOption(val value: String, val label: String? = null, val description: String? = null)
 @Immutable @Serializable data class QuestionField(val key: String, val title: String? = null, val description: String? = null, val type: String, val required: Boolean? = null, val placeholder: String? = null, @SerialName("default") val defaultValue: JsonElement? = null, val options: List<QuestionOption>? = null, val custom: Boolean? = null)
 @Immutable @Serializable data class PendingQuestion(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val deviceId: String? = null, val title: String? = null, val fields: List<QuestionField> = emptyList(), val createdAt: String? = null)
-@Immutable @Serializable data class SecretFieldSpec(val name: String, val label: String, val kind: String? = null, val secret: Boolean? = null, val placeholder: String? = null, val required: Boolean = true) {
+@Immutable @Serializable data class SecretFieldSpec(val name: String, val label: String, val kind: String? = null, val secret: Boolean? = null, val placeholder: String? = null, val value: String? = null, val defaultValue: String? = null, val required: Boolean = true) {
     val isMasked: Boolean
         get() = when (kind?.trim()?.lowercase()) {
             "username", "email", "text" -> false
             else -> secret ?: true
         }
+    val canPrefill: Boolean
+        get() {
+            if (isMasked || secret == true) return false
+            when (kind?.trim()?.lowercase()) {
+                "password", "otp", "token" -> return false
+            }
+            when (name.trim().lowercase()) {
+                "password", "passwd", "passphrase", "pwd", "secret", "token", "otp", "totp", "pin", "cvv", "cvc",
+                "api_key", "apikey", "access_token", "refresh_token", "private_key", "privatekey", "client_secret" -> return false
+            }
+            return true
+        }
+    val isAccountField: Boolean
+        get() {
+            if (!canPrefill) return false
+            val k = kind?.trim()?.lowercase()
+            if (k == "username" || k == "email") return true
+            return when (name.trim().lowercase()) {
+                "username", "user", "account", "email", "login" -> true
+                else -> false
+            }
+        }
+    val prefillValue: String?
+        get() {
+            if (!canPrefill) return null
+            value?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            defaultValue?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            return null
+        }
 }
 @Immutable @Serializable data class SecretProviderMatch(val provider: String, val itemId: String, val title: String, val username: String? = null, val vault: String? = null)
-@Immutable @Serializable data class PendingSecretRequest(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val nodeId: String? = null, val nodeName: String? = null, val label: String, val reason: String? = null, val preset: String? = null, val delivery: String = "file", val url: String? = null, val host: String? = null, val placeholder: String? = null, val multiline: Boolean? = null, val fields: List<SecretFieldSpec>? = null, val canTakeover: Boolean? = null, val providerMatches: List<SecretProviderMatch>? = null, val vaultSave: String? = null, val defaultSaveToVault: Boolean? = null, val ttlSec: Int? = null, val timeoutSec: Int? = null, val expiresAt: String? = null, val createdAt: String? = null)
+@Immutable @Serializable data class PendingSecretRequest(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val nodeId: String? = null, val nodeName: String? = null, val label: String, val reason: String? = null, val preset: String? = null, val delivery: String = "file", val url: String? = null, val host: String? = null, val placeholder: String? = null, val multiline: Boolean? = null, val fields: List<SecretFieldSpec>? = null, val canTakeover: Boolean? = null, val providerMatches: List<SecretProviderMatch>? = null, val vaultSave: String? = null, val defaultSaveToVault: Boolean? = null, val ttlSec: Int? = null, val timeoutSec: Int? = null, val expiresAt: String? = null, val createdAt: String? = null) {
+    val defaultProviderMatchUsername: String?
+        get() {
+            val matches = providerMatches.orEmpty()
+            if (matches.isEmpty()) return null
+            matches.firstOrNull {
+                it.provider.trim().equals("vault", ignoreCase = true) && !it.username.isNullOrBlank()
+            }?.username?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            return matches.firstNotNullOfOrNull { it.username?.trim()?.takeIf { u -> u.isNotEmpty() } }
+        }
+    fun initialFieldValues(): Map<String, String> {
+        val list = fields.orEmpty()
+        if (list.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (f in list) {
+            f.prefillValue?.let { out[f.name] = it }
+        }
+        val matchUser = defaultProviderMatchUsername
+        if (!matchUser.isNullOrEmpty()) {
+            val accountField = list.firstOrNull { it.isAccountField }
+            if (accountField != null && out[accountField.name].isNullOrBlank()) {
+                out[accountField.name] = matchUser
+            }
+        }
+        return out
+    }
+    fun canSubmit(singleValue: String, fieldValues: Map<String, String>): Boolean {
+        val list = fields.orEmpty()
+        return if (list.isNotEmpty()) {
+            list.all { f -> !f.required || !fieldValues[f.name].isNullOrBlank() }
+        } else {
+            singleValue.trim().isNotEmpty()
+        }
+    }
+}
 @Immutable @Serializable data class ActiveDesktopTarget(val target: String, val name: String? = null, val temporary: Boolean = false, val expiresAt: String? = null)
 @Immutable @Serializable data class SlashCommandItem(val name: String, val description: String? = null, val argumentHint: String? = null, val source: String? = null) {
     val id: String get() = "${source ?: "h"}:$name"

@@ -775,12 +775,41 @@ struct QuestionField: Codable, Hashable {
 struct PendingQuestion: Codable, Identifiable, Hashable { var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var title: String?; var fields: [QuestionField]; var createdAt: String? }
 struct QuestionsResp: Decodable { var ok: Bool?; var items: [PendingQuestion]? }
 struct SecretFieldSpec: Codable, Identifiable, Hashable {
-    var name: String; var label: String; var kind: String?; var secret: Bool?; var placeholder: String?; var required: Bool; var id: String { name }
+    var name: String; var label: String; var kind: String?; var secret: Bool?; var placeholder: String?; var value: String? = nil; var defaultValue: String? = nil; var required: Bool; var id: String { name }
     var isMasked: Bool {
         switch (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "username", "email", "text": return false
         default: return secret ?? true
         }
+    }
+    var canPrefill: Bool {
+        if isMasked || secret == true { return false }
+        switch (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "password", "otp", "token": return false
+        default: break
+        }
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "password", "passwd", "passphrase", "pwd", "secret", "token", "otp", "totp", "pin", "cvv", "cvc",
+             "api_key", "apikey", "access_token", "refresh_token", "private_key", "privatekey", "client_secret":
+            return false
+        default:
+            return true
+        }
+    }
+    var isAccountField: Bool {
+        guard canPrefill else { return false }
+        let k = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if k == "username" || k == "email" { return true }
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "username", "user", "account", "email", "login": return true
+        default: return false
+        }
+    }
+    var prefillValue: String? {
+        guard canPrefill else { return nil }
+        if let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty { return v }
+        if let dv = defaultValue?.trimmingCharacters(in: .whitespacesAndNewlines), !dv.isEmpty { return dv }
+        return nil
     }
 }
 struct SecretProviderMatch: Codable, Identifiable, Hashable {
@@ -793,6 +822,42 @@ struct PendingSecretRequest: Codable, Identifiable, Hashable {
     var vaultSave: String? = nil
     var defaultSaveToVault: Bool? = nil
     var ttlSec: Int?; var timeoutSec: Int?; var expiresAt: String?; var createdAt: String?
+    var defaultProviderMatchUsername: String? {
+        guard let matches = providerMatches, !matches.isEmpty else { return nil }
+        if let vaultMatch = matches.first(where: {
+            $0.provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "vault"
+                && !($0.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }), let user = vaultMatch.username?.trimmingCharacters(in: .whitespacesAndNewlines), !user.isEmpty {
+            return user
+        }
+        for match in matches {
+            if let user = match.username?.trimmingCharacters(in: .whitespacesAndNewlines), !user.isEmpty {
+                return user
+            }
+        }
+        return nil
+    }
+    func initialFieldValues() -> [String: String] {
+        guard let fields, !fields.isEmpty else { return [:] }
+        var out: [String: String] = [:]
+        for f in fields {
+            if let prefill = f.prefillValue { out[f.name] = prefill }
+        }
+        if let matchUser = defaultProviderMatchUsername,
+           let accountField = fields.first(where: { $0.isAccountField }),
+           (out[accountField.name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            out[accountField.name] = matchUser
+        }
+        return out
+    }
+    func canSubmit(singleValue: String, fieldValues: [String: String]) -> Bool {
+        if let fields, !fields.isEmpty {
+            return fields.allSatisfy { f in
+                !f.required || !(fieldValues[f.name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        return !singleValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 struct SecretsResp: Decodable { var ok: Bool?; var items: [PendingSecretRequest]? }
 struct PermissionOption: Codable, Identifiable, Hashable { var id: String; var kind: String; var label: String; var description: String? }

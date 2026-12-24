@@ -1015,4 +1015,121 @@ func TestHubSecretAsyncVaultCheckoutAutoApproveAndPrompt(t *testing.T) {
 	tbFailIf(t, promptRes.Status != SecretStatusPending || !promptRes.Async || promptRes.SecretID == "", "expected async pending vault checkout, got %+v", promptRes)
 	items := h.ListSecrets("ops")
 	tbFailIf(t, len(items) != 1 || items[0].ID != promptRes.SecretID || items[0].TimeoutSec != 0, "expected persistent pending vault secret with no timeout, got %+v", items)
+	tbFailIf(t, len(items[0].Fields) < 2 || items[0].Fields[0].Value != "u2" || items[0].Fields[1].Value != "", "expected CheckoutVault fallback prompt to prefill username %q and keep password blank, got %+v", "u2", items[0].Fields)
+}
+
+func TestSecretFieldPrefillPassthroughAndSensitiveStripping(t *testing.T) {
+	t.Parallel()
+	trueVal, falseVal := true, false
+
+	// 1. normalizeSecretFields passes through non-sensitive value/defaultValue and strips all sensitive fields.
+	plainFields, err := normalizeSecretFields([]SecretFieldInput{
+		{Name: "username", Label: "Username", Kind: "username", Value: "  octocat  "},
+		{Name: "email", Label: "Email", Kind: "email", DefaultValue: "alice@example.com"},
+		{Name: "host", Label: "Host", Kind: "text", Value: "prod.example.com", DefaultValue: "fallback.example.com"},
+		{Name: "account", Label: "Account", Value: "inferred-acct"},
+	})
+	tbMustf(t, err, "normalizeSecretFields plain: %v")
+	sensitiveFields, err := normalizeSecretFields([]SecretFieldInput{
+		{Name: "password", Label: "Password", Kind: "password", Value: "MUST-NOT-PREFILL"},
+		{Name: "password_plain", Label: "Password Plain", Kind: "password", Secret: &falseVal, Value: "MUST-NOT-PREFILL-2"},
+		{Name: "otp", Label: "OTP", Kind: "otp", DefaultValue: "123456"},
+		{Name: "token", Label: "Token", Kind: "token", Value: "tok_secret"},
+		{Name: "api_key", Label: "API Key", Secret: &falseVal, Value: "sk_secret"},
+		{Name: "hidden_email", Label: "Hidden Email", Kind: "email", Secret: &trueVal, Value: "hidden@example.com"},
+		{Name: "unknown_custom", Label: "Custom", Value: "unknown-secret"},
+	})
+	tbMustf(t, err, "normalizeSecretFields sensitive: %v")
+	fields := append(plainFields, sensitiveFields...)
+	byName := make(map[string]SecretFieldSpec, len(fields))
+	for _, f := range fields {
+		byName[f.Name] = f
+	}
+	tbFailIf(t, byName["username"].Value != "octocat" || byName["username"].Secret, "expected username prefilled unmasked, got %+v", byName["username"])
+	tbFailIf(t, byName["email"].Value != "alice@example.com" || byName["email"].Secret, "expected email defaultValue prefilled, got %+v", byName["email"])
+	tbFailIf(t, byName["host"].Value != "prod.example.com" || byName["host"].Secret, "expected value to take precedence over defaultValue, got %+v", byName["host"])
+	tbFailIf(t, byName["account"].Kind != "username" || byName["account"].Secret || byName["account"].Value != "inferred-acct", "expected omitted-kind account field inferred non-sensitive and prefilled, got %+v", byName["account"])
+	for _, sensitiveName := range []string{"password", "password_plain", "otp", "token", "api_key", "hidden_email", "unknown_custom"} {
+		f := byName[sensitiveName]
+		tbFailIf(t, f.Value != "" || f.DefaultValue != "", "sensitive field %q must NEVER carry prefilled value, got %+v", sensitiveName, f)
+	}
+
+	// 2. Vault match (both AutoApprove=false providerMatches and ForcePrompt=true update) prefills username without overwriting explicit caller prefill or leaking password.
+	h, _, _ := newSecretTestHub(t)
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	pw := "vault-pass-secret"
+	item, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Acme Portal",
+		URL:         "https://portal.acme.test/login",
+		Username:    "vault-user@acme.test",
+		Password:    &pw,
+		AutoApprove: &falseVal,
+	})
+	tbMustf(t, err, "UpsertItem: %v")
+
+	// 2a. AutoApprove=false -> vaultMatches present AND username field prefilled from Vault match.
+	resA, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:  "Acme Portal",
+		Preset: SecretPresetWebsiteLogin,
+		URL:    "https://portal.acme.test/login",
+		Async:  true,
+		Fields: []SecretFieldInput{
+			{Name: "email", Label: "Email", Kind: "email"},
+			{Name: "password", Label: "Password", Kind: "password"},
+		},
+	})
+	tbMustf(t, err, "RequestSecret vault match: %v")
+	pendingA := waitPendingSecretForTest(t, h, "ops", "Acme Portal")
+	tbFailIf(t, len(pendingA.Fields) != 2, "expected 2 fields, got %+v", pendingA.Fields)
+	tbFailIf(t, pendingA.Fields[0].Value != "vault-user@acme.test", "expected email prefilled from Vault match, got %+v", pendingA.Fields[0])
+	tbFailIf(t, pendingA.Fields[1].Value != "", "expected password field blank, got %+v", pendingA.Fields[1])
+	tbFailIf(t, len(pendingA.ProviderMatches) != 1 || pendingA.ProviderMatches[0].Username != "vault-user@acme.test", "expected providerMatches populated, got %+v", pendingA.ProviderMatches)
+
+	// Submit omitting prefilled non-sensitive email key (e.g. older client) still succeeds via non-sensitive fallback, while password is required.
+	if _, err := h.RespondSecret(context.Background(), resA.SecretID, SecretRespondParams{Action: "submit", Values: map[string]string{}}); err == nil {
+		t.Fatal("expected missing required password to fail")
+	}
+	_, err = h.RespondSecret(context.Background(), resA.SecretID, SecretRespondParams{Action: "submit", Values: map[string]string{"password": "new-typed-password"}, SaveToVault: &falseVal})
+	tbMustf(t, err, "RespondSecret with prefilled email fallback: %v")
+
+	// 2b. ForcePrompt=true on explicit VaultItemID still prefills known Vault username, and explicit caller value wins over Vault username.
+	resB, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:       "Acme Retry",
+		VaultItemID: item.ID,
+		ForcePrompt: true,
+		Preset:      SecretPresetWebsiteLogin,
+		URL:         "https://portal.acme.test/login",
+		Async:       true,
+		Fields: []SecretFieldInput{
+			{Name: "username", Label: "Username", Kind: "username"},
+			{Name: "password", Label: "Password", Kind: "password"},
+		},
+	})
+	tbMustf(t, err, "RequestSecret ForcePrompt: %v")
+	pendingB := waitPendingSecretForTest(t, h, "ops", "Acme Retry")
+	tbFailIf(t, pendingB.Fields[0].Value != "vault-user@acme.test" || pendingB.Fields[1].Value != "", "expected ForcePrompt to prefill Vault username only, got %+v", pendingB.Fields)
+	_, err = h.RespondSecret(context.Background(), resB.SecretID, SecretRespondParams{Action: "decline"})
+	tbMustf(t, err, "decline B: %v")
+
+	resC, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:           "Acme Explicit Override",
+		ClientRequestID: "explicit-override",
+		VaultItemID:     item.ID,
+		ForcePrompt:     true,
+		Preset:          SecretPresetWebsiteLogin,
+		URL:             "https://portal.acme.test/login",
+		Async:           true,
+		Fields: []SecretFieldInput{
+			{Name: "username", Label: "Username", Kind: "username", Value: "explicit@acme.test"},
+			{Name: "password", Label: "Password", Kind: "password", Value: "blocked-secret"},
+		},
+	})
+	tbMustf(t, err, "RequestSecret explicit override: %v")
+	pendingC := waitPendingSecretForTest(t, h, "ops", "Acme Explicit Override")
+	tbFailIf(t, pendingC.Fields[0].Value != "explicit@acme.test", "expected explicit caller value preserved over Vault username, got %+v", pendingC.Fields[0])
+	tbFailIf(t, pendingC.Fields[1].Value != "", "expected password prefill stripped, got %+v", pendingC.Fields[1])
+	_, err = h.RespondSecret(context.Background(), resC.SecretID, SecretRespondParams{Action: "decline"})
+	tbMustf(t, err, "decline C: %v")
 }

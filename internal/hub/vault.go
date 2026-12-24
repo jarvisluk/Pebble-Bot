@@ -261,7 +261,14 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 	case params.URL != "" || params.Kind == vault.KindWebsiteLogin || (len(cands) > 0 && cands[0].Kind == vault.KindWebsiteLogin):
 		preset = SecretPresetWebsiteLogin
 		tBool, fBool := true, false
-		fields = []SecretFieldInput{{Name: "username", Label: "Username", Kind: "username", Secret: &fBool, Required: &tBool}, {Name: "password", Label: "Password", Kind: "password", Secret: &tBool, Required: &tBool}}
+		prefillUser := ""
+		for _, c := range cands {
+			if u := strings.TrimSpace(c.Username); u != "" {
+				prefillUser = u
+				break
+			}
+		}
+		fields = []SecretFieldInput{{Name: "username", Label: "Username", Kind: "username", Secret: &fBool, Value: prefillUser, Required: &tBool}, {Name: "password", Label: "Password", Kind: "password", Secret: &tBool, Required: &tBool}}
 	case params.Kind == vault.KindSSHKey || (len(cands) > 0 && cands[0].Kind == vault.KindSSHKey):
 		preset = SecretPresetTerminal
 	}

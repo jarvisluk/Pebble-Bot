@@ -49,6 +49,12 @@ func TestRequestSecretSchemaExposesVaultItemIDAndForcePrompt(t *testing.T) {
 	if !strings.Contains(secretDesc, "username/email/text") || !strings.Contains(secretDesc, "password/otp/token") {
 		t.Fatalf("expected fields.items.properties.secret description to document kind defaults, got %q", secretDesc)
 	}
+	if p, ok := itemProps["value"].(map[string]any); !ok || p["type"] != "string" {
+		t.Fatalf("expected fields.items.properties.value string property, got %#v", itemProps["value"])
+	}
+	if p, ok := itemProps["defaultValue"].(map[string]any); !ok || p["type"] != "string" {
+		t.Fatalf("expected fields.items.properties.defaultValue string property, got %#v", itemProps["defaultValue"])
+	}
 }
 
 func TestMCPRequestSecretAndVaultCheckoutForceAsyncAndIgnoreTimeoutSec(t *testing.T) {
@@ -68,7 +74,7 @@ func TestMCPRequestSecretAndVaultCheckoutForceAsyncAndIgnoreTimeoutSec(t *testin
 
 	botSrv := NewServer(api.URL, "lark")
 	calls := strings.Join([]string{
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_secret","arguments":{"label":"X Login","timeoutSec":180}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_secret","arguments":{"label":"X Login","timeoutSec":180,"fields":[{"name":"username","label":"Username","kind":"username","value":"alice"},{"name":"email","label":"Email","kind":"email","defaultValue":"alice@example.com"},{"name":"password","label":"Password","kind":"password"}]}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"use_vault_item","arguments":{"itemId":"vlt_1234","timeoutSec":180}}}`,
 	}, "\n") + "\n"
 	var out bytes.Buffer
@@ -90,6 +96,15 @@ func TestMCPRequestSecretAndVaultCheckoutForceAsyncAndIgnoreTimeoutSec(t *testin
 	}
 	if ts, exists := secBody["timeoutSec"]; exists && ts != float64(0) {
 		t.Fatalf("expected request_secret MCP call to strip timeoutSec, got %#v", secBody)
+	}
+	rawFields, _ := secBody["fields"].([]any)
+	if len(rawFields) != 3 {
+		t.Fatalf("expected 3 forwarded fields, got %#v", secBody["fields"])
+	}
+	f0, _ := rawFields[0].(map[string]any)
+	f1, _ := rawFields[1].(map[string]any)
+	if f0["value"] != "alice" || f1["defaultValue"] != "alice@example.com" {
+		t.Fatalf("expected field value/defaultValue forwarded intact, got f0=%#v f1=%#v", f0, f1)
 	}
 	if vaultBotBody == nil || vaultBotBody["async"] != true {
 		t.Fatalf("expected bot use_vault_item MCP call to set async=true, got %#v", vaultBotBody)
