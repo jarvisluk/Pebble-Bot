@@ -2,11 +2,31 @@ import Foundation
 extension HubStore {
     private static let directMeshHintsKey = "pebble.directMeshHints.v1"
     private static let meshEntryHintsKey = "pebble.meshEntryHints.v1"
-    private func meshEntryHints(for key: String) -> [String] {
+    static let meshHintTTL: TimeInterval = 24 * 3600
+    private func meshEntryHints(for key: String, now: TimeInterval = Date().timeIntervalSince1970) -> [String] {
         guard !ephemeralPrefs, !key.isEmpty else { return [] }
-        let map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]
-        let raw = map?[key] ?? []
-        return raw.filter { PebbleMeshURL.isAnyMesh($0) }
+        guard var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey),
+              let entry = map[key] else { return [] }
+        if let timed = entry as? [String: Any] {
+            if let savedAt = (timed["savedAt"] as? NSNumber)?.doubleValue,
+               (now - savedAt) > Self.meshHintTTL {
+                map.removeValue(forKey: key)
+                UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+                return []
+            }
+            let raw = timed["links"] as? [String] ?? []
+            return raw.filter { PebbleMeshURL.isAnyMesh($0) }
+        }
+        if let legacy = entry as? [String] {
+            return legacy.filter { PebbleMeshURL.isAnyMesh($0) }
+        }
+        return []
+    }
+    private func clearMeshEntryHints(for key: String) {
+        guard !ephemeralPrefs, !key.isEmpty else { return }
+        guard var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey),
+              map.removeValue(forKey: key) != nil else { return }
+        UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
     }
     func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile, verifiedCanonicalMesh: Bool = false) {
         guard !ephemeralPrefs else { return }
@@ -27,10 +47,14 @@ extension HubStore {
             cleaned.append(PebbleMeshURL.canonicalize(direct))
         }
         if !cleaned.isEmpty {
-            var map = (UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]) ?? [:]
-            if map[key] != cleaned {
+            let now = Date().timeIntervalSince1970
+            var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) ?? [:]
+            let existing = map[key] as? [String: Any]
+            let existingLinks = existing?["links"] as? [String]
+            let existingSavedAt = (existing?["savedAt"] as? NSNumber)?.doubleValue ?? 0
+            if existingLinks != cleaned || (now - existingSavedAt) >= 30 {
                 if map.count >= 16 { map.removeAll(keepingCapacity: true) }
-                map[key] = cleaned
+                map[key] = ["links": cleaned, "savedAt": now]
                 UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
             }
         }
@@ -65,11 +89,13 @@ extension HubStore {
         let updatedProfile = servers[i]
         let newHintKey = profileDirectHintKey(updatedProfile)
         if !newHintKey.isEmpty, newHintKey != oldHintKey {
-            if let map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]],
-               let oldHints = map[oldHintKey], !oldHints.isEmpty {
-                var nextMap = map
-                if nextMap[newHintKey] == nil { nextMap[newHintKey] = oldHints }
-                UserDefaults.standard.set(nextMap, forKey: Self.meshEntryHintsKey)
+            let oldHints = meshEntryHints(for: oldHintKey)
+            if !oldHints.isEmpty {
+                var nextMap = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) ?? [:]
+                if nextMap[newHintKey] == nil {
+                    nextMap[newHintKey] = ["links": oldHints, "savedAt": Date().timeIntervalSince1970]
+                    UserDefaults.standard.set(nextMap, forKey: Self.meshEntryHintsKey)
+                }
             }
             if let direct = directMeshHint(for: oldHintKey) {
                 saveDirectMeshHint(direct, for: newHintKey)
@@ -83,13 +109,17 @@ extension HubStore {
         let canon = PebbleMeshURL.canonicalize(clean)
         let key = profileDirectHintKey(profile)
         guard !key.isEmpty else { return }
-        var map = (UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]) ?? [:]
-        var cur = map[key] ?? []
+        let now = Date().timeIntervalSince1970
+        var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) ?? [:]
+        var cur = meshEntryHints(for: key, now: now)
         cur.removeAll { PebbleMeshURL.canonicalize($0) == canon }
         cur.insert(canon, at: 0)
         if cur.count > 8 { cur = Array(cur.prefix(8)) }
-        if map[key] == cur { return }
-        map[key] = cur
+        let existing = map[key] as? [String: Any]
+        let existingLinks = existing?["links"] as? [String]
+        let existingSavedAt = (existing?["savedAt"] as? NSNumber)?.doubleValue ?? 0
+        if existingLinks == cur && (now - existingSavedAt) < 30 { return }
+        map[key] = ["links": cur, "savedAt": now]
         UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
     }
     private func hasDualPathMeshLink(_ cleanAddress: String) -> Bool {
@@ -167,26 +197,43 @@ extension HubStore {
         }
         return out
     }
-    private func directMeshHint(for address: String) -> String? {
+    private func directMeshHint(for address: String, now: TimeInterval = Date().timeIntervalSince1970) -> String? {
         guard !ephemeralPrefs, !address.isEmpty else { return nil }
-        let map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String]
-        guard let v = map?[address], PebbleMeshURL.isAnyMesh(v) else { return nil }
-        return v
+        guard var map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey),
+              let entry = map[address] else { return nil }
+        if let timed = entry as? [String: Any] {
+            if let savedAt = (timed["savedAt"] as? NSNumber)?.doubleValue,
+               (now - savedAt) > Self.meshHintTTL {
+                map.removeValue(forKey: address)
+                UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
+                return nil
+            }
+            guard let v = timed["link"] as? String, PebbleMeshURL.isAnyMesh(v) else { return nil }
+            return v
+        }
+        if let legacy = entry as? String, PebbleMeshURL.isAnyMesh(legacy) {
+            return legacy
+        }
+        return nil
     }
     private func saveDirectMeshHint(_ directLink: String?, for address: String) {
         guard !ephemeralPrefs, !address.isEmpty else { return }
         let clean = (directLink ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard PebbleMeshURL.isAnyMesh(clean) else { return }
         let canon = PebbleMeshURL.canonicalize(clean)
-        var map = (UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String]) ?? [:]
-        if map[address] == canon { return }
+        let now = Date().timeIntervalSince1970
+        var map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) ?? [:]
+        let existing = map[address] as? [String: Any]
+        let existingLink = existing?["link"] as? String
+        let existingSavedAt = (existing?["savedAt"] as? NSNumber)?.doubleValue ?? 0
+        if existingLink == canon && (now - existingSavedAt) < 30 { return }
         if map.count >= 16 { map.removeAll(keepingCapacity: true) }
-        map[address] = canon
+        map[address] = ["link": canon, "savedAt": now]
         UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
     }
     private func clearDirectMeshHint(for address: String) {
         guard !ephemeralPrefs, !address.isEmpty else { return }
-        guard var map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String],
+        guard var map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey),
               map.removeValue(forKey: address) != nil else { return }
         UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
     }
@@ -533,6 +580,7 @@ extension HubStore {
                 clearDirectMeshHint(for: primaryNorm.cleanAddress)
                 if !routeKey.isEmpty {
                     clearDirectMeshHint(for: routeKey)
+                    clearMeshEntryHints(for: routeKey)
                 }
                 if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
                 if allowTransientRetry && Self.isRetryableTransientTunnelError(error) {
