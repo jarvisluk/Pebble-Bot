@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -652,7 +653,12 @@ func (s *HTTPServer) handleUploadAttachment(w http.ResponseWriter, r *http.Reque
 	r.Body = http.MaxBytesReader(w, r.Body, 52<<20)
 	mr, err := r.MultipartReader()
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload"})
+		status, code, msg := classifyAttachmentHTTPStatus(err)
+		if status == http.StatusBadRequest {
+			code, msg = "upload_invalid_multipart", "invalid multipart upload"
+		}
+		log.Printf("[attach-upload] multipart init failed bot=%s contentLen=%d transport=%s status=%d code=%s err=%v", botID, r.ContentLength, requestTransportLabel(r), status, code, err)
+		writeJSON(w, status, map[string]any{"error": msg, "code": code})
 		return
 	}
 	for {
@@ -661,7 +667,12 @@ func (s *HTTPServer) handleUploadAttachment(w http.ResponseWriter, r *http.Reque
 			break
 		}
 		if perr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload"})
+			status, code, msg := classifyAttachmentHTTPStatus(perr)
+			if status == http.StatusBadRequest {
+				code, msg = "upload_invalid_multipart", "invalid multipart upload"
+			}
+			log.Printf("[attach-upload] multipart next-part failed bot=%s contentLen=%d transport=%s status=%d code=%s err=%v", botID, r.ContentLength, requestTransportLabel(r), status, code, perr)
+			writeJSON(w, status, map[string]any{"error": msg, "code": code})
 			return
 		}
 		if part.FormName() != "file" {
@@ -671,11 +682,13 @@ func (s *HTTPServer) handleUploadAttachment(w http.ResponseWriter, r *http.Reque
 		filename := part.FileName()
 		att, serr := s.hub.SaveInboundAttachmentStream(r.Context(), botID, filename, part)
 		if _ = part.Close(); serr != nil {
+			status, code, _ := classifyAttachmentHTTPStatus(serr)
+			log.Printf("[attach-upload] save stream failed bot=%s filename=%q contentLen=%d transport=%s status=%d code=%s err=%v", botID, filename, r.ContentLength, requestTransportLabel(r), status, code, serr)
 			writeAttachmentErr(w, serr)
 			return
 		}
 		writeJSON(w, http.StatusOK, att)
 		return
 	}
-	writeJSON(w, http.StatusBadRequest, map[string]any{"error": "file field is required"})
+	writeJSON(w, http.StatusBadRequest, map[string]any{"error": "file field is required", "code": "upload_missing_file"})
 }

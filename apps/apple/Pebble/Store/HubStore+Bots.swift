@@ -263,7 +263,43 @@ extension HubStore {
         let resp: ChatHistorySearchResp = try await callAPI("/api/bots/\(enc(botId))/history?query=\(enc(query))&limit=\(ChatSearchLogic.limit)&maxChars=\(ChatSearchLogic.maxChars)"); return resp.hits ?? []
     }
     func uploadAttachment(_ botId: String, data: Data, filename: String, mimeType: String, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> InboundAttachmentResponse {
-        try await performAPI { try await $0.uploadAttachmentSmart(botId: botId, data: data, filename: filename, mimeType: mimeType, onProgress: onProgress) }
+        do {
+            return try await performAPI { try await $0.uploadAttachmentSmart(botId: botId, data: data, filename: filename, mimeType: mimeType, onProgress: onProgress) }
+        } catch {
+            if !isCancellationError(error) && isRetryableUploadError(error) && !managedMode && activeServer != nil {
+                ClientDiagnosticsLogger.shared.log(
+                    "warn",
+                    category: "api",
+                    "attachment upload failed over active tunnel, triggering silent reconnect and retry",
+                    fields: ["botId": botId, "bytes": "\(data.count)", "error": error.localizedDescription]
+                )
+                await reconnect(silent: true)
+                if isConnected && !baseURL.isEmpty {
+                    do {
+                        return try await performAPI { try await $0.uploadAttachmentSmart(botId: botId, data: data, filename: filename, mimeType: mimeType, onProgress: onProgress) }
+                    } catch let retryErr {
+                        if !isCancellationError(retryErr) {
+                            ClientDiagnosticsLogger.shared.log(
+                                "warn",
+                                category: "api",
+                                "attachment upload failed after reconnect",
+                                fields: ["botId": botId, "bytes": "\(data.count)", "error": retryErr.localizedDescription]
+                            )
+                        }
+                        throw retryErr
+                    }
+                }
+            }
+            if !isCancellationError(error) {
+                ClientDiagnosticsLogger.shared.log(
+                    "warn",
+                    category: "api",
+                    "attachment upload failed",
+                    fields: ["botId": botId, "bytes": "\(data.count)", "error": error.localizedDescription]
+                )
+            }
+            throw error
+        }
     }
     func deleteStagedAttachment(_ botId: String, attachmentId: String) async {
         _ = try? await performAPI { await $0.deleteStagedAttachment(botId: botId, attachmentId: attachmentId); return true }

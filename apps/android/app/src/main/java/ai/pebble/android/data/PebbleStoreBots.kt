@@ -94,8 +94,26 @@ internal suspend fun PebbleStore.fetchMentionsImpl(botId: String, query: String)
 internal fun historySearchPath(botId: String, query: String, limit: Int = 50, maxChars: Int = 160): String =
     "/api/bots/${encodeURIComponent(botId)}/history?query=${encodeURIComponent(query)}&limit=$limit&maxChars=$maxChars"
 internal suspend fun PebbleStore.searchHistoryImpl(botId: String, query: String): List<HistoryHit> { if (baseURL.isEmpty() || query.isBlank()) return emptyList(); return api.call<HistorySearchResp>(historySearchPath(botId, query.trim())).hits.orEmpty() }
-internal suspend fun PebbleStore.uploadAttachmentImpl(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse =
-    api.uploadAttachmentSmart(botId, bytes, filename, mimeType, onProgress)
+internal suspend fun PebbleStore.uploadAttachmentImpl(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse {
+    return try {
+        api.uploadAttachmentSmart(botId, bytes, filename, mimeType, onProgress)
+    } catch (e: Throwable) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        if (isRetryableUploadError(e) && activeServer != null) {
+            ClientDiagnosticsLogger.log(
+                level = "warn",
+                category = "api",
+                message = "attachment upload failed over active tunnel, triggering silent reconnect and retry",
+                fields = mapOf("botId" to botId, "bytes" to bytes.size.toString(), "error" to (e.message ?: e::class.java.simpleName)),
+            )
+            reconnect(silent = true)
+            if (isConnected && baseURL.isNotEmpty()) {
+                return api.uploadAttachmentSmart(botId, bytes, filename, mimeType, onProgress)
+            }
+        }
+        throw e
+    }
+}
 internal suspend fun PebbleStore.deleteStagedAttachmentImpl(botId: String, attachmentId: String) = api.deleteStagedAttachment(botId, attachmentId)
 internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null): String? {
     if (!isConnected || baseURL.isEmpty()) { throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed")) }; val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true); if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds; if (!mode.isNullOrBlank()) body["mode"] = mode; if (replyTo != null && replyTo.messageId.isNotBlank()) { body["replyTo"] = replyTo.toBodyMap() }; val d = api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/message", method = "POST", body = body, longTimeout = true); val trimmed = text.trim()

@@ -13,27 +13,70 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
-const stagedAttachmentTTL, chunkedUploadTTL, defaultUploadChunkBytes, attachmentGCInterval, runAttachmentStaleTTL = 24 * time.Hour, 6 * time.Hour, 4 << 20, 30 * time.Minute, 72 * time.Hour
+const stagedAttachmentTTL, chunkedUploadTTL, completedUploadRetainTTL, defaultUploadChunkBytes, attachmentGCInterval, runAttachmentStaleTTL = 24 * time.Hour, 6 * time.Hour, 10 * time.Minute, 1 << 20, 30 * time.Minute, 72 * time.Hour
 
-var ErrAttachmentNotFound, ErrAttachmentCommitted, ErrAttachmentTooLarge, ErrUploadNotFound, ErrUploadOffsetInvalid, ErrUploadHashMismatch = errors.New("attachment not found"), errors.New("attachment already committed"), errors.New("attachment exceeds size limit"), errors.New("chunked upload session not found"), errors.New("chunked upload offset mismatch"), errors.New("chunked upload sha256 mismatch")
+var (
+	ErrAttachmentNotFound = errors.New("attachment not found")
+	ErrAttachmentCommitted = errors.New("attachment already committed")
+	ErrAttachmentTooLarge = errors.New("attachment exceeds size limit")
+	ErrUploadNotFound = errors.New("chunked upload session not found")
+	ErrUploadOffsetInvalid = errors.New("chunked upload offset mismatch")
+	ErrUploadHashMismatch = errors.New("chunked upload sha256 mismatch")
+	ErrUploadInterrupted = errors.New("upload stream interrupted before completion")
+	ErrUploadTimeout = errors.New("upload timed out")
+	ErrUploadEmpty = errors.New("attachment is empty")
+)
+
+func classifyUploadReadErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) || errors.Is(err, ErrAttachmentTooLarge) {
+		return fmt.Errorf("%w: %v", ErrAttachmentTooLarge, err)
+	}
+	if errors.Is(err, ErrUploadTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return fmt.Errorf("%w: %v", ErrUploadTimeout, err)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("%w: %v", ErrUploadTimeout, err)
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "no recent network activity") {
+		return fmt.Errorf("%w: %v", ErrUploadTimeout, err)
+	}
+	if errors.Is(err, ErrUploadInterrupted) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || errors.Is(err, http.ErrBodyReadAfterClose) {
+		return fmt.Errorf("%w: %v", ErrUploadInterrupted, err)
+	}
+	if strings.Contains(lower, "unexpected eof") || strings.Contains(lower, "connection reset") || strings.Contains(lower, "broken pipe") || strings.Contains(lower, "stream reset") || strings.Contains(lower, "stream canceled") || strings.Contains(lower, "stream closed") || strings.Contains(lower, "canceled by remote") || strings.Contains(lower, "use of closed network connection") {
+		return fmt.Errorf("%w: %v", ErrUploadInterrupted, err)
+	}
+	return err
+}
 
 type ChunkedUploadSession struct {
-	ID                   string    `json:"uploadId"`
-	BotID                string    `json:"botId"`
-	Filename             string    `json:"filename"`
-	ExpectedSize         int64     `json:"expectedSize,omitempty"`
-	ExpectedSHA          string    `json:"sha256,omitempty"`
-	ChunkSize            int64     `json:"chunkSize"`
-	ReceivedBytes        int64     `json:"receivedBytes"`
-	TempPath             string    `json:"-"`
-	CreatedAt, UpdatedAt time.Time `json:"-"`
+	ID                   string             `json:"uploadId"`
+	BotID                string             `json:"botId"`
+	Filename             string             `json:"filename"`
+	ExpectedSize         int64              `json:"expectedSize,omitempty"`
+	ExpectedSHA          string             `json:"sha256,omitempty"`
+	ChunkSize            int64              `json:"chunkSize"`
+	ReceivedBytes        int64              `json:"receivedBytes"`
+	TempPath             string             `json:"-"`
+	CreatedAt, UpdatedAt time.Time          `json:"-"`
+	mu                   *sync.Mutex        `json:"-"`
+	completed            *InboundAttachment `json:"-"`
+	completedAt          time.Time          `json:"-"`
 }
 type AttachmentHashCheckResult struct {
 	Hit        bool               `json:"hit"`
@@ -89,7 +132,7 @@ func (h *Hub) SaveInboundAttachmentStream(ctx context.Context, botID, filename s
 		return InboundAttachment{}, ErrBotNotFound
 	}
 	if r == nil {
-		return InboundAttachment{}, fmt.Errorf("attachment is empty")
+		return InboundAttachment{}, ErrUploadEmpty
 	}
 	if err := os.MkdirAll(h.mediaDir, 0o755); err != nil {
 		return InboundAttachment{}, fmt.Errorf("create media dir: %w", err)
@@ -113,7 +156,7 @@ func (h *Hub) SaveInboundAttachmentStream(ctx context.Context, botID, filename s
 	var total int64
 	for {
 		if ctx != nil && ctx.Err() != nil {
-			return InboundAttachment{}, ctx.Err()
+			return InboundAttachment{}, classifyUploadReadErr(ctx.Err())
 		}
 		n, rerr := r.Read(buf)
 		if n > 0 {
@@ -136,11 +179,11 @@ func (h *Hub) SaveInboundAttachmentStream(ctx context.Context, botID, filename s
 			break
 		}
 		if rerr != nil {
-			return InboundAttachment{}, fmt.Errorf("read upload stream: %w", rerr)
+			return InboundAttachment{}, classifyUploadReadErr(fmt.Errorf("read upload stream: %w", rerr))
 		}
 	}
 	if total == 0 {
-		return InboundAttachment{}, fmt.Errorf("attachment is empty")
+		return InboundAttachment{}, ErrUploadEmpty
 	}
 	if err := tmpFile.Close(); err != nil {
 		tmpFile = nil
@@ -386,71 +429,124 @@ func (h *Hub) InitChunkedUpload(botID, filename string, expectedSize int64, expe
 	}
 	_ = f.Close()
 	now := time.Now().UTC()
-	sess := ChunkedUploadSession{ID: uploadID, BotID: botID, Filename: sanitizeUploadFilename(filename), ExpectedSize: expectedSize, ExpectedSHA: strings.ToLower(strings.TrimSpace(expectedSHA)), ChunkSize: defaultUploadChunkBytes, ReceivedBytes: 0, TempPath: tmpPath, CreatedAt: now, UpdatedAt: now}
+	sess := ChunkedUploadSession{ID: uploadID, BotID: botID, Filename: sanitizeUploadFilename(filename), ExpectedSize: expectedSize, ExpectedSHA: strings.ToLower(strings.TrimSpace(expectedSHA)), ChunkSize: defaultUploadChunkBytes, ReceivedBytes: 0, TempPath: tmpPath, CreatedAt: now, UpdatedAt: now, mu: &sync.Mutex{}}
 	h.chunkUploadsMu.Lock()
 	zzIf(h.chunkUploads == nil, func() { h.chunkUploads = make(map[string]*ChunkedUploadSession) })
 	h.chunkUploads[uploadID] = &sess
 	h.chunkUploadsMu.Unlock()
 	return sess, nil
 }
-func (h *Hub) AppendUploadChunk(botID, uploadID string, offset int64, r io.Reader) (ChunkedUploadSession, error) {
+func (h *Hub) lookupChunkUploadSession(botID, uploadID string) (*ChunkedUploadSession, *sync.Mutex, bool) {
 	h.chunkUploadsMu.Lock()
+	defer h.chunkUploadsMu.Unlock()
 	sess, ok := h.chunkUploads[uploadID]
-	if !ok || sess.BotID != botID {
+	if !ok || sess == nil || sess.BotID != botID {
+		return nil, nil, false
+	}
+	if sess.mu == nil {
+		sess.mu = &sync.Mutex{}
+	}
+	return sess, sess.mu, true
+}
+func (h *Hub) AppendUploadChunk(botID, uploadID string, offset int64, r io.Reader) (ChunkedUploadSession, error) {
+	return h.AppendUploadChunkWithLength(botID, uploadID, offset, -1, r)
+}
+func (h *Hub) AppendUploadChunkWithLength(botID, uploadID string, offset, expectedLen int64, r io.Reader) (ChunkedUploadSession, error) {
+	sess, sessMu, ok := h.lookupChunkUploadSession(botID, uploadID)
+	if !ok {
+		return ChunkedUploadSession{}, ErrUploadNotFound
+	}
+	sessMu.Lock()
+	defer sessMu.Unlock()
+
+	h.chunkUploadsMu.Lock()
+	curSess, stillOK := h.chunkUploads[uploadID]
+	if !stillOK || curSess != sess || curSess.BotID != botID {
 		h.chunkUploadsMu.Unlock()
 		return ChunkedUploadSession{}, ErrUploadNotFound
 	}
-	if offset != sess.ReceivedBytes {
-		cur := *sess
+	if curSess.completed != nil {
+		cur := *curSess
+		h.chunkUploadsMu.Unlock()
+		return cur, ErrAttachmentCommitted
+	}
+	if offset != curSess.ReceivedBytes {
+		cur := *curSess
 		h.chunkUploadsMu.Unlock()
 		return cur, fmt.Errorf("%w: got offset %d, expected %d", ErrUploadOffsetInvalid, offset, cur.ReceivedBytes)
 	}
-	tmpPath, maxRemain := sess.TempPath, int64(maxOutboundFileBytes)-sess.ReceivedBytes
+	tmpPath, maxRemain := curSess.TempPath, int64(maxOutboundFileBytes)-curSess.ReceivedBytes
+	cur := *curSess
 	h.chunkUploadsMu.Unlock()
+
 	if maxRemain <= 0 {
-		return ChunkedUploadSession{}, ErrAttachmentTooLarge
+		return cur, ErrAttachmentTooLarge
 	}
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY, 0o600)
 	if err != nil {
-		return ChunkedUploadSession{}, fmt.Errorf("open chunk file: %w", err)
+		return cur, fmt.Errorf("open chunk file: %w", err)
 	}
-	n, err := io.Copy(f, io.LimitReader(r, maxRemain+1))
+	if err := f.Truncate(offset); err != nil {
+		_ = f.Close()
+		return cur, fmt.Errorf("truncate chunk file: %w", err)
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		_ = f.Close()
+		return cur, fmt.Errorf("seek chunk file: %w", err)
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(r, maxRemain+1))
 	closeErr := f.Close()
-	if err != nil {
-		return ChunkedUploadSession{}, fmt.Errorf("write chunk: %w", err)
+	if copyErr != nil {
+		_ = os.Truncate(tmpPath, offset)
+		return cur, classifyUploadReadErr(fmt.Errorf("write chunk: %w", copyErr))
 	}
 	if closeErr != nil {
-		return ChunkedUploadSession{}, fmt.Errorf("close chunk: %w", closeErr)
+		_ = os.Truncate(tmpPath, offset)
+		return cur, fmt.Errorf("close chunk: %w", closeErr)
 	}
 	if n > maxRemain {
 		_ = os.Truncate(tmpPath, offset)
-		return ChunkedUploadSession{}, ErrAttachmentTooLarge
+		return cur, ErrAttachmentTooLarge
+	}
+	if expectedLen >= 0 && n != expectedLen {
+		_ = os.Truncate(tmpPath, offset)
+		return cur, fmt.Errorf("%w: chunk truncated (received %d of %d bytes)", ErrUploadInterrupted, n, expectedLen)
 	}
 	h.chunkUploadsMu.Lock()
-	if sess, ok = h.chunkUploads[uploadID]; !ok {
+	if curSess, stillOK = h.chunkUploads[uploadID]; !stillOK || curSess != sess {
 		h.chunkUploadsMu.Unlock()
 		return ChunkedUploadSession{}, ErrUploadNotFound
 	}
-	sess.ReceivedBytes += n
-	sess.UpdatedAt = time.Now().UTC()
-	out := *sess
+	curSess.ReceivedBytes += n
+	curSess.UpdatedAt = time.Now().UTC()
+	out := *curSess
 	h.chunkUploadsMu.Unlock()
 	return out, nil
 }
 func (h *Hub) CompleteChunkedUpload(ctx context.Context, botID, uploadID string) (InboundAttachment, error) {
+	sess, sessMu, ok := h.lookupChunkUploadSession(botID, uploadID)
+	if !ok {
+		return InboundAttachment{}, ErrUploadNotFound
+	}
+	sessMu.Lock()
+	defer sessMu.Unlock()
+
 	h.chunkUploadsMu.Lock()
-	sess, ok := h.chunkUploads[uploadID]
-	if !ok || sess.BotID != botID {
+	curSess, stillOK := h.chunkUploads[uploadID]
+	if !stillOK || curSess != sess || curSess.BotID != botID {
 		h.chunkUploadsMu.Unlock()
 		return InboundAttachment{}, ErrUploadNotFound
 	}
-	snap := *sess
-	delete(h.chunkUploads, uploadID)
+	if curSess.completed != nil {
+		done := *curSess.completed
+		h.chunkUploadsMu.Unlock()
+		return done, nil
+	}
+	snap := *curSess
 	h.chunkUploadsMu.Unlock()
-	cleanup := true
-	defer func() { zzIf(cleanup, func() { _ = os.Remove(snap.TempPath) }) }()
+
 	if snap.ReceivedBytes == 0 {
-		return InboundAttachment{}, fmt.Errorf("attachment is empty")
+		return InboundAttachment{}, ErrUploadEmpty
 	}
 	if snap.ExpectedSize > 0 && snap.ReceivedBytes != snap.ExpectedSize {
 		return InboundAttachment{}, fmt.Errorf("upload size mismatch: got %d, want %d", snap.ReceivedBytes, snap.ExpectedSize)
@@ -483,6 +579,12 @@ func (h *Hub) CompleteChunkedUpload(ctx context.Context, botID, uploadID string)
 	_ = f.Close()
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	if snap.ExpectedSHA != "" && !strings.EqualFold(snap.ExpectedSHA, shaHex) {
+		h.chunkUploadsMu.Lock()
+		if curSess, stillOK := h.chunkUploads[uploadID]; stillOK && curSess == sess {
+			delete(h.chunkUploads, uploadID)
+		}
+		h.chunkUploadsMu.Unlock()
+		_ = os.Remove(snap.TempPath)
 		return InboundAttachment{}, ErrUploadHashMismatch
 	}
 	if err := os.MkdirAll(h.mediaDir, 0o755); err != nil {
@@ -492,20 +594,40 @@ func (h *Hub) CompleteChunkedUpload(ctx context.Context, botID, uploadID string)
 	if err != nil {
 		return InboundAttachment{}, err
 	}
-	zzIf(moved, func() { cleanup = false })
+	if !moved && snap.TempPath != "" {
+		_ = os.Remove(snap.TempPath)
+	}
+	now := time.Now().UTC()
+	h.chunkUploadsMu.Lock()
+	if curSess, stillOK := h.chunkUploads[uploadID]; stillOK && curSess == sess {
+		attCopy := att
+		curSess.completed = &attCopy
+		curSess.completedAt = now
+		curSess.UpdatedAt = now
+		curSess.TempPath = ""
+	}
+	h.chunkUploadsMu.Unlock()
 	return att, nil
 }
 func (h *Hub) AbortChunkedUpload(botID, uploadID string) error {
+	sess, sessMu, ok := h.lookupChunkUploadSession(botID, uploadID)
+	if !ok {
+		return ErrUploadNotFound
+	}
+	sessMu.Lock()
+	defer sessMu.Unlock()
 	h.chunkUploadsMu.Lock()
-	sess, ok := h.chunkUploads[uploadID]
-	if !ok || sess.BotID != botID {
+	curSess, stillOK := h.chunkUploads[uploadID]
+	if !stillOK || curSess != sess || curSess.BotID != botID {
 		h.chunkUploadsMu.Unlock()
 		return ErrUploadNotFound
 	}
-	tmpPath := sess.TempPath
+	tmpPath := curSess.TempPath
 	delete(h.chunkUploads, uploadID)
 	h.chunkUploadsMu.Unlock()
-	_ = os.Remove(tmpPath)
+	if tmpPath != "" {
+		_ = os.Remove(tmpPath)
+	}
 	return nil
 }
 func (h *Hub) RunAttachmentGC(now time.Time) int {
@@ -528,8 +650,14 @@ func (h *Hub) RunAttachmentGC(now time.Time) int {
 	h.chunkUploadsMu.Lock()
 	var expiredUploads []string
 	for id, sess := range h.chunkUploads {
-		if now.Sub(sess.UpdatedAt) > chunkedUploadTTL {
-			expiredUploads = append(expiredUploads, sess.TempPath)
+		ttl := chunkedUploadTTL
+		if sess.completed != nil {
+			ttl = completedUploadRetainTTL
+		}
+		if now.Sub(sess.UpdatedAt) > ttl {
+			if sess.TempPath != "" {
+				expiredUploads = append(expiredUploads, sess.TempPath)
+			}
 			delete(h.chunkUploads, id)
 		}
 	}

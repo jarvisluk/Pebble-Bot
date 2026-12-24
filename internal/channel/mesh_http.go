@@ -227,7 +227,7 @@ func (s *HTTPServer) attachMeshHTTPServer(mn *mesh.Node) {
 		return
 	}
 	srv := &http.Server{
-		Handler: s.srv.Handler, ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
+		Handler: s.srv.Handler, ReadHeaderTimeout: 30 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			var pid mesh.PeerID
 			if mp, ok := c.(interface{ PeerID() mesh.PeerID }); ok {
