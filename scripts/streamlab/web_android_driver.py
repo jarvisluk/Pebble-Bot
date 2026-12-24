@@ -670,6 +670,23 @@ def run_android_pass(
             except Exception as rev_exc:
                 result["reverseWarning"] = str(rev_exc)
 
+            # Force-stop and cold-launch MainActivity with DEBUG StreamLab auto-connect Intent.
+            try:
+                collector._run_text("shell", "am", "force-stop", pkg)
+                collector._run_text(
+                    "shell", "am", "start", "-W",
+                    "-n", f"{pkg}/ai.pebble.android.MainActivity",
+                    "--es", "streamlab_hub_url", f"http://127.0.0.1:{port}",
+                    "--es", "streamlab_hub_token", token,
+                    "--es", "streamlab_bot_id", DEFAULT_BOT_ID,
+                    "--ez", "streamlab_reset_state", "true",
+                )
+                result["launchedApp"] = True
+                sleep_fn(3.5)
+            except Exception as launch_exc:
+                result["launchedApp"] = False
+                result["launchWarning"] = str(launch_exc)
+
         if kind == "perf":
             collector.reset()
         else:
@@ -679,7 +696,7 @@ def run_android_pass(
 
         all_records: list[dict[str, Any]] = []
         case_results: list[dict[str, Any]] = []
-        for case_id in case_list:
+        for case_idx, case_id in enumerate(case_list):
             prompt = apple_driver._scenario_prompt_for_case(case_id)
             completed = True
             if http_call is not None and base_url:
@@ -718,6 +735,8 @@ def run_android_pass(
                     meta={"package": pkg, "serial": resolved_serial, "sshHost": resolved_ssh_host or "local"},
                 )
                 all_records.extend(recs)
+                if case_idx < len(case_list) - 1:
+                    collector.reset()
             case_results.append({"caseId": case_id, "prompt": prompt, "completed": completed})
 
         while kind == "visual_burst" and phase_idx < len(FIVE_STAGE_PHASES):
