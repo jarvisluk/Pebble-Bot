@@ -144,9 +144,15 @@ func (s *Store) bumpTaskVersion() {
 	s.rippleMembersCache.bump()
 }
 func cloneBotTask(t BotTask) BotTask {
-	zzIf(len(t.DependsOn) > 0, func() { t.DependsOn = append([]string(nil), t.DependsOn...) })
-	zzIf(len(t.Tools) > 0, func() { t.Tools = append([]string(nil), t.Tools...) })
-	zzIf(len(t.QueuedItems) > 0, func() { t.QueuedItems = append([]QueuedItem(nil), t.QueuedItems...) })
+	if len(t.DependsOn) > 0 {
+		t.DependsOn = append([]string(nil), t.DependsOn...)
+	}
+	if len(t.Tools) > 0 {
+		t.Tools = append([]string(nil), t.Tools...)
+	}
+	if len(t.QueuedItems) > 0 {
+		t.QueuedItems = append([]QueuedItem(nil), t.QueuedItems...)
+	}
 	if t.Placement != nil {
 		cp := *t.Placement
 		t.Placement = &cp
@@ -154,9 +160,59 @@ func cloneBotTask(t BotTask) BotTask {
 	return t
 }
 func cloneBotTasks(in []BotTask) []BotTask {
+	if len(in) == 0 {
+		return make([]BotTask, 0)
+	}
 	out := make([]BotTask, len(in))
-	for i, t := range in {
-		out[i] = cloneBotTask(t)
+	copy(out, in)
+	var strCount, queuedCount, placementCount int
+	for i := range out {
+		strCount += len(out[i].DependsOn) + len(out[i].Tools)
+		queuedCount += len(out[i].QueuedItems)
+		if out[i].Placement != nil {
+			placementCount++
+		}
+	}
+	if strCount == 0 && queuedCount == 0 && placementCount == 0 {
+		return out
+	}
+	var strSlab []string
+	if strCount > 0 {
+		strSlab = make([]string, strCount)
+	}
+	var queuedSlab []QueuedItem
+	if queuedCount > 0 {
+		queuedSlab = make([]QueuedItem, queuedCount)
+	}
+	var placementSlab []TaskPlacementView
+	if placementCount > 0 {
+		placementSlab = make([]TaskPlacementView, placementCount)
+	}
+	strOff, queuedOff, placementOff := 0, 0, 0
+	for i := range out {
+		if n := len(out[i].DependsOn); n > 0 {
+			cp := strSlab[strOff : strOff+n : strOff+n]
+			copy(cp, out[i].DependsOn)
+			out[i].DependsOn = cp
+			strOff += n
+		}
+		if n := len(out[i].Tools); n > 0 {
+			cp := strSlab[strOff : strOff+n : strOff+n]
+			copy(cp, out[i].Tools)
+			out[i].Tools = cp
+			strOff += n
+		}
+		if n := len(out[i].QueuedItems); n > 0 {
+			cp := queuedSlab[queuedOff : queuedOff+n : queuedOff+n]
+			copy(cp, out[i].QueuedItems)
+			out[i].QueuedItems = cp
+			queuedOff += n
+		}
+		if out[i].Placement != nil {
+			placementSlab[placementOff] = *out[i].Placement
+			out[i].Placement = &placementSlab[placementOff]
+			placementOff++
+		}
 	}
 	return out
 }
@@ -865,12 +921,25 @@ func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit i
 	}
 	return out, rows.Err()
 }
+func decodeBotTaskEventPayloadBytes(raw []byte) any {
+	if len(raw) == 0 || (len(raw) == 2 && raw[0] == '{' && raw[1] == '}') || (len(raw) == 4 && string(raw) == "null") {
+		return nil
+	}
+	var decoded any
+	if json.Unmarshal(raw, &decoded) == nil {
+		return decoded
+	}
+	return string(raw)
+}
 func decodeBotTaskEventPayload(payloadJSON string) any {
 	if payloadJSON == "" || payloadJSON == "{}" || payloadJSON == "null" {
 		return nil
 	}
 	var decoded any
-	return zzPick[any](json.Unmarshal([]byte(payloadJSON), &decoded) == nil, decoded, payloadJSON)
+	if json.Unmarshal([]byte(payloadJSON), &decoded) == nil {
+		return decoded
+	}
+	return payloadJSON
 }
 func (s *Store) GetLatestBotTaskEventByType(taskID, eventType string) (BotTaskEvent, bool, error) {
 	if s == nil || s.reader() == nil {
@@ -908,28 +977,39 @@ func (s *Store) GetLatestBotTaskEventByType(taskID, eventType string) (BotTaskEv
 	return ev, true, nil
 }
 func (s *Store) GetLatestBotTaskEventsByType(taskIDs []string, eventType string) (map[string]BotTaskEvent, error) {
-	out := make(map[string]BotTaskEvent)
 	if s == nil || s.reader() == nil || len(taskIDs) == 0 {
-		return out, nil
+		return map[string]BotTaskEvent{}, nil
 	}
 	et := strings.TrimSpace(eventType)
 	if et == "" {
-		return out, nil
+		return map[string]BotTaskEvent{}, nil
 	}
-	unique, seen := make([]string, 0, len(taskIDs)), make(map[string]struct{}, len(taskIDs))
-	for _, raw := range taskIDs {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
+	unique := make([]string, 0, len(taskIDs))
+	if len(taskIDs) <= 16 {
+		for _, raw := range taskIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" || slices.Contains(unique, id) {
+				continue
+			}
+			unique = append(unique, id)
 		}
-		if _, dup := seen[id]; dup {
-			continue
+	} else {
+		seen := make(map[string]struct{}, len(taskIDs))
+		for _, raw := range taskIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id], unique = struct{}{}, append(unique, id)
 		}
-		seen[id], unique = struct{}{}, append(unique, id)
 	}
 	if len(unique) == 0 {
-		return out, nil
+		return map[string]BotTaskEvent{}, nil
 	}
+	out := make(map[string]BotTaskEvent, min(len(unique), 16))
 	const chunkSize = 500
 	for start := 0; start < len(unique); start += chunkSize {
 		end := min(start+chunkSize, len(unique))
@@ -955,14 +1035,14 @@ func (s *Store) GetLatestBotTaskEventsByType(taskIDs []string, eventType string)
 		if err != nil {
 			return nil, err
 		}
+		var rawPayload sql.RawBytes
 		for rows.Next() {
 			var ev BotTaskEvent
-			var payloadJSON string
-			if err := rows.Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt); err != nil {
+			if err := rows.Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &rawPayload, &ev.CreatedAt); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
-			ev.Payload = decodeBotTaskEventPayload(payloadJSON)
+			ev.Payload = decodeBotTaskEventPayloadBytes(rawPayload)
 			out[ev.TaskID] = ev
 		}
 		if err := rows.Err(); err != nil {
