@@ -26,6 +26,9 @@ func isValidCompactionBlockID(id string) bool {
 }
 
 func (s *HTTPServer) handleCheckpointSession(w http.ResponseWriter, r *http.Request) {
+	if !ensureCoordinatorScoped(w, r, "checkpointing bot session") {
+		return
+	}
 	botID := strings.TrimSpace(r.PathValue("id"))
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot checkpoint another bot session"})
@@ -100,6 +103,9 @@ func (s *HTTPServer) handleListCompactionBlocks(w http.ResponseWriter, r *http.R
 }
 
 func (s *HTTPServer) handleExpandCompactedBlock(w http.ResponseWriter, r *http.Request) {
+	if !ensureCoordinatorScoped(w, r, "expanding compaction block") {
+		return
+	}
 	botID := strings.TrimSpace(r.PathValue("id"))
 	blockID := strings.TrimSpace(r.PathValue("blockId"))
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {

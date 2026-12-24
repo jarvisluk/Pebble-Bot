@@ -25,6 +25,9 @@ func (s *HTTPServer) handleBotPreflight(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *HTTPServer) handleBotBootstrap(w http.ResponseWriter, r *http.Request) {
+	if !ensureCoordinatorScoped(w, r, "bootstrapping bot runtime") {
+		return
+	}
 	botID := r.PathValue("id")
 	p := authPrincipalFromRequest(r)
 	if s.isBotPrivateForPrincipal(botID, p) {

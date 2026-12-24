@@ -6,8 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 )
+
+func rejectSubBotTask(action string) error {
+	if tid := strings.TrimSpace(os.Getenv("PEBBLE_TASK_ID")); tid != "" {
+		return fmt.Errorf("%s is forbidden inside a sub-bot task (PEBBLE_TASK_ID=%s): sub-bot tasks cannot mutate parent bot sessions, bootstrap bot runtimes, or trigger host updates", action, tid)
+	}
+	return nil
+}
 
 func runSessionCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
@@ -46,12 +54,20 @@ func runSessionCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
+		if err := rejectSubBotTask("session rotate"); err != nil {
+			return err
+		}
 		c := resolveClient(co, cwd)
 		body, err := c.RotateSession(ctx, pebbleapi.SessionRotateRequest{BotID: *botID, HandoffNote: *handoff, Defer: *deferRotate})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
+	case "reset":
+		if err := rejectSubBotTask("session reset"); err != nil {
+			return err
+		}
+		return fmt.Errorf("unknown session action %q (expected list|recall|rotate|search)", action)
 	case "search":
 		fs := newSubFlagSet("session search", stderr, &co)
 		botID, limit, before, after, sessionID, maxChars, queryFlag := fs.String("bot", "", "target bot ID (defaults to current bot; '*' for all)"), fs.Int("limit", 0, "max hits to return"), fs.String("before", "", "only include messages before this ISO-8601 timestamp"), fs.String("after", "", "only include messages at or after this ISO-8601 timestamp"), fs.String("session", "", "optional session ID filter"), fs.Int("max-chars", 0, "max characters per excerpt"), fs.String("query", "", "search query")

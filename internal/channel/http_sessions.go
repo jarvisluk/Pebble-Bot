@@ -34,6 +34,9 @@ func (s *HTTPServer) handleReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"reset": existed, "previousSession": prev.SessionID, "sessionId": prev.ID})
 }
 func (s *HTTPServer) handleRotate(w http.ResponseWriter, r *http.Request) {
+	if !ensureCoordinatorScoped(w, r, "rotating bot session") {
+		return
+	}
 	botID := r.PathValue("id")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot rotate another bot session"})

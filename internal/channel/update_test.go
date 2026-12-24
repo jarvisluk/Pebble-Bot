@@ -378,16 +378,10 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 	// Restore original staged binary for subsequent checks.
 	tbMust(t, os.WriteFile(stagedBin, stagedBody, 0o755))
 
-	// 5. Sub-task worker includes taskId attribution and Coordinator still cannot approve it.
-	resCh4 := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		resCh4 <- doApply(t.Context(), taskTok, map[string]any{"localPath": stagedBin, "idleSeconds": 10})
-	}()
-	ap4 := waitPendingUpdateApproval(t, h, "ops")
-	tbFailIf(t, ap4.TaskID != "tsk_worker_7", "expected taskId attribution on approval card, got %+v", ap4)
-	tbFailIf(t, replyApproval(opsTok, ap4.ID, "allow_once", "").Code != http.StatusForbidden, "coordinator must not approve sub-task update card")
-	tbFailIf(t, replyApproval("admin-tok", ap4.ID, "reject", "stop").Code != http.StatusOK, "human reject sub-task update failed")
-	<-resCh4
+	// 5. Sub-task worker tokens are strictly forbidden from triggering host updates (no approval card emitted).
+	subRec := doApply(t.Context(), taskTok, map[string]any{"localPath": stagedBin, "idleSeconds": 10})
+	tbFailIf(t, subRec.Code != http.StatusForbidden || !strings.Contains(subRec.Body.String(), "sub-task token"), "expected 403 sub-task token on /api/update/apply, got %d %s", subRec.Code, subRec.Body.String())
+	tbFailIf(t, len(h.ListApprovals("ops")) != 0, "sub-task token must not emit update approval card")
 
 	// 6. Chief bot also goes through human approval (never silent binary replacement).
 	resCh5 := make(chan *httptest.ResponseRecorder, 1)
