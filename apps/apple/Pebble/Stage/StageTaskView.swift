@@ -470,6 +470,14 @@ struct StageTaskView: View {
                                     queuedItemsOverride: t?.queuedItems ?? [],
                                     wakeupTargetKind: "task",
                                     wakeupTargetId: taskId,
+                                    contextTokensOverride: t?.lastContextTokens,
+                                    contextWindowTokensOverride: t?.contextWindowTokens ?? t?.lastContextWindowTokens,
+                                    onCustomCompact: {
+                                        let updated = try await hub.sendToTask(taskId, message: "/compact", mediaIds: [], mode: nil)
+                                        fallbackTask = updated
+                                        await refreshEventsIncremental()
+                                    },
+                                    allowRotate: false,
                                     onCustomSend: { text, mediaIds, mode in
                                         let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds, mode: mode)
                                         fallbackTask = updated

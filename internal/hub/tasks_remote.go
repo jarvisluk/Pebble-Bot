@@ -346,6 +346,10 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 				req.OnToolUse(toolName)
 			}
 		},
+		OnUsage: func(usedTokens, windowTokens int) {
+			bridge.markStartedOnNode()
+			h.emitTaskLiveUsage(task.ID, usedTokens, windowTokens)
+		},
 		OnSteerConsumed: func() {
 			h.markTaskSteeredRead(task, activeRun)
 		},

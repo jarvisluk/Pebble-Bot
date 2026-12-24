@@ -74,6 +74,7 @@ type BotTask struct {
 	OutputTokens            int                `json:"outputTokens,omitempty"`
 	LastContextTokens       int                `json:"lastContextTokens,omitempty"`
 	LastContextWindowTokens int                `json:"lastContextWindowTokens,omitempty"`
+	ContextWindowTokens     int                `json:"contextWindowTokens,omitempty"`
 	CreatedAt               string             `json:"createdAt"`
 	StartedAt               string             `json:"startedAt,omitempty"`
 	FinishedAt              string             `json:"finishedAt,omitempty"`

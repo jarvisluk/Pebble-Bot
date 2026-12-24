@@ -416,6 +416,11 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						stepSumIn += last.InputTokens
 						stepSumOut += last.OutputTokens
 						stepSumCached += last.CachedInputTokens
+						if opts.OnUsage != nil {
+							if ctxTok := usage.ContextTokens(); ctxTok > 0 {
+								opts.OnUsage(ctxTok, usage.ContextWindowTokens)
+							}
+						}
 					}
 					if tu.TokenUsage.Last.CostUSD > 0 {
 						stepSumCostUSD += tu.TokenUsage.Last.CostUSD

@@ -736,6 +736,15 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 			run.mu.Unlock()
 			run.signal()
 		},
+		OnUsage: func(usedTokens, windowTokens int) {
+			if usedTokens <= 0 {
+				return
+			}
+			run.mu.Lock()
+			run.appendEventLocked(Frame{Kind: FrameUsage, ContextTokens: usedTokens, ContextWindowTokens: windowTokens})
+			run.mu.Unlock()
+			run.signal()
+		},
 		OnSteerConsumed: func() {
 			chunkBatcher.Flush()
 			run.mu.Lock()

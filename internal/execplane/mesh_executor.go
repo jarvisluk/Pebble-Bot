@@ -21,7 +21,7 @@ import (
 )
 
 const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 6 * time.Millisecond, 512
-const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError = "start", "cancel", "chunk", "tool_use", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error"
+const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error"
 
 var meshTurnCBOREnc, _ = cbor.CanonicalEncOptions().EncMode()
 var meshTurnCBORDec, _ = cbor.DecOptions{MaxArrayElements: 16384, MaxMapPairs: 4096}.DecMode()
@@ -62,8 +62,10 @@ type meshTurnFrame struct {
 	ApprovalReq  *harness.PermissionRequest  `cbor:"7,keyasint,omitempty"`
 	ApprovalResp *harness.PermissionResponse `cbor:"8,keyasint,omitempty"`
 	QuestionReq  *harness.QuestionRequest    `cbor:"9,keyasint,omitempty"`
-	QuestionResp *harness.QuestionResponse   `cbor:"10,keyasint,omitempty"`
-	Result       *harness.TurnResult         `cbor:"11,keyasint,omitempty"`
+	QuestionResp        *harness.QuestionResponse   `cbor:"10,keyasint,omitempty"`
+	Result              *harness.TurnResult         `cbor:"11,keyasint,omitempty"`
+	ContextTokens       int                         `cbor:"12,keyasint,omitempty"`
+	ContextWindowTokens int                         `cbor:"13,keyasint,omitempty"`
 }
 const maxPooledMeshBufBytes = 64 << 10
 
@@ -255,7 +257,8 @@ func appendMeshCBORHead(dst *bytes.Buffer, major byte, n uint64) {
 
 func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
 	if f.Start != nil || f.ApprovalReq != nil || f.ApprovalResp != nil ||
-		f.QuestionReq != nil || f.QuestionResp != nil || f.Result != nil {
+		f.QuestionReq != nil || f.QuestionResp != nil || f.Result != nil ||
+		f.ContextTokens != 0 || f.ContextWindowTokens != 0 {
 		return false
 	}
 	count := byte(1) // Kind (key 1) is always encoded (no omitempty)
@@ -721,6 +724,12 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			chunkBatcher.Flush()
 			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameToolUse, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: toolName})
 		},
+		OnUsage: func(usedTokens, windowTokens int) {
+			if usedTokens <= 0 {
+				return
+			}
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameUsage, TaskID: taskID, DispatchSeq: start.DispatchSeq, ContextTokens: usedTokens, ContextWindowTokens: windowTokens})
+		},
 		OnStatus: func(status string) {
 			if status == "" {
 				return
@@ -944,6 +953,11 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			}
 			if req.OnToolUse != nil {
 				req.OnToolUse(f.Text)
+			}
+		case meshTurnFrameUsage:
+			markStarted()
+			if req.OnUsage != nil && f.ContextTokens > 0 {
+				req.OnUsage(f.ContextTokens, f.ContextWindowTokens)
 			}
 		case meshTurnFrameStatus:
 			markStarted()

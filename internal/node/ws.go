@@ -194,7 +194,7 @@ type AgentCancelRequest struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-const AgentEventChunk, AgentEventToolUse, AgentEventStatus, AgentEventDone, AgentEventError = "chunk", "tool_use", "status", "done", "error"
+const AgentEventChunk, AgentEventToolUse, AgentEventUsage, AgentEventStatus, AgentEventDone, AgentEventError = "chunk", "tool_use", "usage", "status", "done", "error"
 
 type AgentEvent struct {
 	TaskID        string         `json:"taskId"`
