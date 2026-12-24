@@ -67,14 +67,122 @@ func RemoteBotLiveStateFromStatus(originHost string, st BotStatus, nowMs int64) 
 }
 
 type remoteLiveBotEntry struct {
-	state     RemoteBotLiveState
-	expiresAt time.Time
+	state        RemoteBotLiveState
+	expiresAt    time.Time
+	textBuf      []byte
+	textDirty    bool
+	interimBuf   []byte
+	interimDirty bool
 }
 
 type remoteLiveTaskEntry struct {
-	originHost string
-	task       state.BotTask
-	expiresAt  time.Time
+	originHost    string
+	task          state.BotTask
+	expiresAt     time.Time
+	liveTextBuf   []byte
+	liveTextDirty bool
+}
+
+func appendCappedBytes(buf []byte, chunk string, maxBytes int) []byte {
+	if chunk == "" || maxBytes <= 0 {
+		return buf
+	}
+	if len(chunk) >= maxBytes {
+		return append(buf[:0], chunk[len(chunk)-maxBytes:]...)
+	}
+	if overflow := len(buf) + len(chunk) - maxBytes; overflow > 0 {
+		copy(buf, buf[overflow:])
+		buf = buf[:len(buf)-overflow]
+	}
+	return append(buf, chunk...)
+}
+
+func (e *remoteLiveBotEntry) snapshotState() RemoteBotLiveState {
+	cp := e.state.Clone()
+	if cp.LiveTurn != nil {
+		if e.textDirty {
+			cp.LiveTurn.Text = string(e.textBuf)
+		}
+		if e.interimDirty {
+			cp.LiveTurn.InterimText = string(e.interimBuf)
+		}
+	}
+	return cp
+}
+
+func (e *remoteLiveBotEntry) materializeText() {
+	if e.state.LiveTurn == nil {
+		e.resetLiveTextBuffers()
+		return
+	}
+	if e.textDirty {
+		e.state.LiveTurn.Text = string(e.textBuf)
+		e.textDirty = false
+	}
+	if e.interimDirty {
+		e.state.LiveTurn.InterimText = string(e.interimBuf)
+		e.interimDirty = false
+	}
+}
+
+func (e *remoteLiveBotEntry) appendLiveText(chunk string) {
+	if chunk == "" || e.state.LiveTurn == nil {
+		return
+	}
+	if len(chunk) >= liveTextMaxBytes {
+		e.textBuf = append(e.textBuf[:0], chunk[len(chunk)-liveTextMaxBytes:]...)
+		e.textDirty = true
+		return
+	}
+	if !e.textDirty && e.state.LiveTurn.Text != "" {
+		e.textBuf = append(e.textBuf[:0], e.state.LiveTurn.Text...)
+	}
+	e.textBuf = appendCappedBytes(e.textBuf, chunk, liveTextMaxBytes)
+	e.textDirty = true
+}
+
+func (e *remoteLiveBotEntry) appendInterimText(chunk string) {
+	if chunk == "" || e.state.LiveTurn == nil {
+		return
+	}
+	if len(chunk) >= liveInterimMaxBytes {
+		e.interimBuf = append(e.interimBuf[:0], chunk[len(chunk)-liveInterimMaxBytes:]...)
+		e.interimDirty = true
+		return
+	}
+	if !e.interimDirty && e.state.LiveTurn.InterimText != "" {
+		e.interimBuf = append(e.interimBuf[:0], e.state.LiveTurn.InterimText...)
+	}
+	e.interimBuf = appendCappedBytes(e.interimBuf, chunk, liveInterimMaxBytes)
+	e.interimDirty = true
+}
+
+func (e *remoteLiveBotEntry) resetLiveTextBuffers() {
+	e.textDirty = false
+	e.interimDirty = false
+	e.textBuf = e.textBuf[:0]
+	e.interimBuf = e.interimBuf[:0]
+}
+
+func (e *remoteLiveBotEntry) clearInterimBuffer() {
+	e.interimDirty = false
+	e.interimBuf = e.interimBuf[:0]
+}
+
+func (e *remoteLiveTaskEntry) appendLiveText(chunk string) {
+	if chunk == "" {
+		return
+	}
+	if len(chunk) >= liveTextMaxBytes {
+		e.liveTextBuf = append(e.liveTextBuf[:0], chunk[len(chunk)-liveTextMaxBytes:]...)
+		e.liveTextDirty = true
+		return
+	}
+	if !e.liveTextDirty && e.task.LiveText != "" {
+		e.liveTextBuf = append(e.liveTextBuf[:0], e.task.LiveText...)
+	}
+	e.liveTextBuf = appendCappedBytes(e.liveTextBuf, chunk, liveTextMaxBytes)
+	e.liveTextDirty = true
 }
 
 type remoteLiveSecretsEntry struct {
@@ -185,7 +293,7 @@ func (h *Hub) lookupRemoteBotLive(botID string) (RemoteBotLiveState, bool) {
 		h.remoteLiveMu.RUnlock()
 		return RemoteBotLiveState{}, false
 	}
-	cp := entry.state.Clone()
+	cp := entry.snapshotState()
 	h.remoteLiveMu.RUnlock()
 	return cp, true
 }
@@ -349,11 +457,14 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 		}
 		next := incoming.Clone()
 		if cur != nil && strings.EqualFold(cur.state.OriginHost, origin) && cur.state.LiveTurn != nil {
+			cur.materializeText()
 			if next.LiveTurn == nil && next.Busy && !next.Compacting {
 				next.LiveTurn = cur.state.LiveTurn.clone()
 			} else if next.LiveTurn != nil && cur.state.LiveTurn.TurnID != "" && cur.state.LiveTurn.TurnID == next.LiveTurn.TurnID {
 				mergeLiveTurnMonotonic(next.LiveTurn, cur.state.LiveTurn)
 			}
+		} else if cur != nil {
+			cur.materializeText()
 		}
 		changed := cur == nil || !remoteLiveStatesEquivalent(cur.state, next)
 		h.remoteLiveBots[botID] = &remoteLiveBotEntry{
@@ -594,17 +705,16 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 
 	switch eventType {
 	case "bot_status":
-		var st RemoteBotLiveState
-		if err := json.Unmarshal(rawPayload, &st); err != nil {
+		var decoded struct {
+			RemoteBotLiveState
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(rawPayload, &decoded); err != nil {
 			return
 		}
+		st := decoded.RemoteBotLiveState
 		if st.BotID == "" {
-			var fallback struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal(rawPayload, &fallback) == nil {
-				st.BotID = fallback.ID
-			}
+			st.BotID = decoded.ID
 		}
 		if st.BotID == "" {
 			st.BotID = botID
@@ -678,11 +788,7 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 			if entry := h.remoteLiveTasks[meta.TaskID]; entry != nil && strings.EqualFold(entry.originHost, origin) {
 				entry.expiresAt = now.Add(remoteTaskLiveTTL)
 				if eventType == "task_chunk" && meta.Chunk != "" {
-					next := entry.task.LiveText + meta.Chunk
-					if len(next) > liveTextMaxBytes {
-						next = next[len(next)-liveTextMaxBytes:]
-					}
-					entry.task.LiveText = next
+					entry.appendLiveText(meta.Chunk)
 				} else if eventType == "task_tool_use" && len(meta.Tools) > 0 {
 					entry.task.Tools = append([]string(nil), meta.Tools...)
 				}
@@ -1573,6 +1679,7 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 			StartedAt: startedAt,
 		}
 		entry.state.LiveTurn = lt
+		entry.resetLiveTextBuffers()
 	} else {
 		if lt.TurnID == "" && turnID != "" {
 			lt.TurnID = turnID
@@ -1657,12 +1764,14 @@ func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessag
 		}
 		if p.InterimText != "" {
 			lt.InterimText = p.InterimText
+			entry.clearInterimBuffer()
 		}
 	} else if p.SegmentSeq == lt.SegmentSeq && p.InterimText != "" {
 		if p.InterimKind != "" {
 			lt.InterimKind = p.InterimKind
 		}
 		lt.InterimText = p.InterimText
+		entry.clearInterimBuffer()
 	}
 	if len(p.Segments) > 0 {
 		lt.Segments = mergeLiveSegments(lt.Segments, p.Segments)
@@ -1713,11 +1822,7 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, now)
 	lt := entry.state.LiveTurn
 	if p.Chunk != "" {
-		next := lt.Text + p.Chunk
-		if len(next) > liveTextMaxBytes {
-			next = next[len(next)-liveTextMaxBytes:]
-		}
-		lt.Text = next
+		entry.appendLiveText(p.Chunk)
 	}
 	if p.SegmentSeq > lt.SegmentSeq {
 		lt.SegmentSeq = p.SegmentSeq
@@ -1726,8 +1831,10 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 		}
 		if p.InterimText != "" {
 			lt.InterimText = p.InterimText
+			entry.clearInterimBuffer()
 		} else if lt.InterimKind == "prose" && p.Chunk != "" {
 			lt.InterimText = strings.TrimLeft(p.Chunk, " \t\r\n")
+			entry.clearInterimBuffer()
 		}
 	} else if p.SegmentSeq == lt.SegmentSeq && p.SegmentSeq > 0 {
 		if p.InterimKind != "" && lt.InterimKind == "" {
@@ -1735,12 +1842,9 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 		}
 		if p.InterimText != "" {
 			lt.InterimText = p.InterimText
+			entry.clearInterimBuffer()
 		} else if lt.InterimKind == "prose" && p.Chunk != "" {
-			next := lt.InterimText + p.Chunk
-			if len(next) > liveInterimMaxBytes {
-				next = next[len(next)-liveInterimMaxBytes:]
-			}
-			lt.InterimText = next
+			entry.appendInterimText(p.Chunk)
 		}
 	} else if lt.SegmentSeq == 0 && (p.InterimText != "" || p.Chunk != "") {
 		lt.SegmentSeq = 1
@@ -1751,8 +1855,10 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 		}
 		if p.InterimText != "" {
 			lt.InterimText = p.InterimText
+			entry.clearInterimBuffer()
 		} else {
 			lt.InterimText = strings.TrimLeft(p.Chunk, " \t\r\n")
+			entry.clearInterimBuffer()
 		}
 	}
 	if len(p.Segments) > 0 {
@@ -1818,6 +1924,9 @@ func (h *Hub) lookupRemoteLiveTask(taskID string) (state.BotTask, bool) {
 		return state.BotTask{}, false
 	}
 	cp := entry.task
+	if entry.liveTextDirty {
+		cp.LiveText = string(entry.liveTextBuf)
+	}
 	if len(cp.Tools) > 0 {
 		cp.Tools = append([]string(nil), cp.Tools...)
 	}
@@ -1891,6 +2000,9 @@ func (h *Hub) mergeRemoteLiveTasks(tasks []state.BotTask, botID string, filter s
 		}
 		if filter.RippleID != "" && t.RippleID != filter.RippleID {
 			continue
+		}
+		if entry.liveTextDirty {
+			t.LiveText = string(entry.liveTextBuf)
 		}
 		if len(t.Tools) > 0 {
 			t.Tools = append([]string(nil), t.Tools...)
