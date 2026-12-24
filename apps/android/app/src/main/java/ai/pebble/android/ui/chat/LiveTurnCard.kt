@@ -131,12 +131,67 @@ private fun LivePulseDot(color: Color, reducedMotion: Boolean) {
 }
 
 private const val MAX_FOOTER_TOOL_CHARS = 48
-private val MULTI_SPACE_REGEX = Regex("\\s+")
 
-private fun compactToolLabel(raw: String, maxLen: Int = MAX_FOOTER_TOOL_CHARS): String {
-    val clean = raw.trim().replace(MULTI_SPACE_REGEX, " ")
-    if (clean.length <= maxLen) return clean
-    return clean.take(maxLen - 1).trimEnd() + "\u2026"
+internal fun compactToolLabel(raw: String, maxLen: Int = MAX_FOOTER_TOOL_CHARS): String {
+    val len = raw.length
+    var start = 0
+    while (start < len && raw[start].isWhitespace()) start += 1
+    var end = len
+    while (end > start && raw[end - 1].isWhitespace()) end -= 1
+    if (start >= end) return ""
+    val trimmedLen = end - start
+    var needsCollapse = false
+    var prevSpace = false
+    for (i in start until end) {
+        val c = raw[i]
+        if (c.isWhitespace()) {
+            if (c != ' ' || prevSpace) {
+                needsCollapse = true
+                break
+            }
+            prevSpace = true
+        } else {
+            prevSpace = false
+        }
+    }
+    if (!needsCollapse) {
+        if (trimmedLen <= maxLen) {
+            return if (start == 0 && end == len) raw else raw.substring(start, end)
+        }
+        val cutEnd = (start + maxLen - 1).coerceAtMost(end)
+        var e = cutEnd
+        while (e > start && raw[e - 1].isWhitespace()) e -= 1
+        return raw.substring(start, e) + "\u2026"
+    }
+    val sb = StringBuilder(minOf(trimmedLen, maxLen))
+    prevSpace = false
+    for (i in start until end) {
+        val c = raw[i]
+        if (c.isWhitespace()) {
+            if (!prevSpace) {
+                if (sb.length >= maxLen) {
+                    var e = maxLen - 1
+                    while (e > 0 && sb[e - 1] == ' ') e -= 1
+                    sb.setLength(e)
+                    sb.append('\u2026')
+                    return sb.toString()
+                }
+                sb.append(' ')
+                prevSpace = true
+            }
+        } else {
+            if (sb.length >= maxLen) {
+                var e = maxLen - 1
+                while (e > 0 && sb[e - 1] == ' ') e -= 1
+                sb.setLength(e)
+                sb.append('\u2026')
+                return sb.toString()
+            }
+            sb.append(c)
+            prevSpace = false
+        }
+    }
+    return sb.toString()
 }
 
 @Composable

@@ -3,8 +3,8 @@ package ai.pebble.android.data
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.time.Instant
 
@@ -39,13 +39,13 @@ internal sealed interface LiveTimelineItem {
 }
 
 internal fun JsonObject.numField(key: String, fallback: Long = 0L): Long =
-    this[key]?.jsonPrimitive?.longOrNull ?: fallback
+    (this[key] as? JsonPrimitive)?.longOrNull ?: fallback
 
 internal fun JsonObject.positiveNumField(key: String, fallback: Long): Long =
-    this[key]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L } ?: fallback
+    (this[key] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: fallback
 
 internal fun JsonObject.strField(key: String): String =
-    runCatching { this[key]?.jsonPrimitive?.content }.getOrNull().orEmpty()
+    (this[key] as? JsonPrimitive)?.content.orEmpty()
 
 internal fun JsonObject.liveTurnField(key: String): LiveTurn? {
     val obj = this[key] as? JsonObject ?: return null
@@ -434,7 +434,7 @@ internal fun reduceToolUseEvent(
             inInterimOrder = inInterimOrder,
             turnIdOverride = turnId.ifEmpty { existing.turnId },
             sessionIdOverride = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
-            turnOverride = p["turn"]?.jsonPrimitive?.longOrNull?.toInt() ?: existing.turn,
+            turnOverride = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt() ?: existing.turn,
             startedAtOverride = if (existing.startedAt > 0L) existing.startedAt else startedAt,
             stepsOverride = nextSteps,
             toolCountOverride = maxOf(existing.toolCount, payloadCount, nextSteps.size),
@@ -446,7 +446,7 @@ internal fun reduceToolUseEvent(
     return LiveTurn(
         turnId = turnId,
         sessionId = p.strField("sessionId").ifEmpty { null },
-        turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt(),
+        turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt(),
         startedAt = startedAt,
         steps = initialSteps,
         toolCount = maxOf(payloadCount, initialSteps.size),
@@ -476,7 +476,7 @@ internal fun reduceTurnChunkEvent(
     val hasInterim = inText != null || inSegSeq > 0L
     if (turnId.isEmpty() || (chunk.isEmpty() && !hasInterim)) return existing
     val inSessionId = p.strField("sessionId").ifEmpty { null }
-    val inTurn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt()
+    val inTurn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
     val startedAt = p.positiveNumField("startedAt", nowMs)
     if (existing != null && existing.turnId.isNotEmpty() && existing.turnId != turnId) {
         val sameSession = !inSessionId.isNullOrEmpty() && !existing.sessionId.isNullOrEmpty() && inSessionId == existing.sessionId
@@ -540,7 +540,7 @@ internal fun reduceTurnPlanEvent(
         existing.copy(
             turnId = turnId,
             sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
-            turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt() ?: existing.turn,
+            turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt() ?: existing.turn,
             startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
             plan = plan,
         )
@@ -548,7 +548,7 @@ internal fun reduceTurnPlanEvent(
         LiveTurn(
             turnId = turnId,
             sessionId = p.strField("sessionId").ifEmpty { null },
-            turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt(),
+            turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt(),
             startedAt = startedAt,
             plan = plan,
         )
@@ -1210,7 +1210,7 @@ internal fun reduceTurnChunkBatch(
             cur = reduceTurnChunkEvent(cur, first, nowMs)
         } else {
             val inSessionId = first.strField("sessionId").ifEmpty { null }
-            val inTurn = first["turn"]?.jsonPrimitive?.longOrNull?.toInt()
+            val inTurn = (first["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
             if (cur != null && cur.turnId.isNotEmpty() && cur.turnId != turnId) {
                 val sameSession = !inSessionId.isNullOrEmpty() && !cur.sessionId.isNullOrEmpty() && inSessionId == cur.sessionId
                 val existingTurn = cur.turn ?: 0
