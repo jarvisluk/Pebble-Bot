@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.40] - 2026-12-24
+
+### Features
+- **ios**: route in-app client updates directly to App Store (`3d3450ad`)
+- **update**: add Mesh artifact relay, Windows self-update, and event-push offers (`e7a7a742`)
+- **mobile**: wire Android Mesh APK self-updater and iOS client update UX (`e1d1d320`)
+- **preview**: add syntax highlighting, HTML sandbox preview, and rich file viewers across Go, Web, Apple, and Android (`209c9d74`)
+
+### Bug Fixes
+- **ios**: include cached Bonjour LAN mesh links in buildRaceCandidates (`bdb5cc5f`)
+- **apple**: hide duplicate Section+Picker labels and add i18n/bundle/picker guardrails (`b4a98e49`)
+- **web**: avoid invoking onPeersChange inside setStatus updater (`bcad09b0`)
+- **mesh**: use isCellularOnly for iOS tunnel race and prevent stale online peers on Android/Web (`779d6cbf`)
+- **mesh**: add /api/mesh/punch endpoint and pass onCellular on iOS (`a5d7e19d`)
+- **hub**: guard single-bot portable meta cache against stale concurrent rollback (`31cbc2e2`)
+- **browser**: use ephemeral CDP port 0 and discover bound IPv4/IPv6 endpoint (`a29c5e09`)
+- **tunnel**: auto-match DERP region with hysteresis, reuse warm tailcat client, aggregate race errors (`f2199d86`)
+- **mobile**: raise resume race timeouts and add 24h TTL with failure pruning for mesh hints (`a87ef359`)
+- **tunnel**: reset stale hints and retry silently on tailcat UDP timeout (`b4b2cd9e`)
+- **ci**: compare ICO pixels in win-syso check and align Apple rotation order test (`f7704437`)
+- **desktop**: sync pebble-kit ffmpeg_missing/health-dock fixes and localize DesktopHealthDock (`691610ad`)
+- **hub**: parity audit fixes for eventlog, dream dedup, dividers, tools, tokens, and utf-8 recovery (`00f9ad27`)
+- **state**: parity module A sync, dedup, cold-start, and tool normalization (`1cf9caec`)
+- **parity**: pure-stdlib syso sync and three-client message/rotation parity (#1, #5, #6, #12, #18, #19) (`efc76161`)
+- **android**: replace deprecated createTempDir in ApkSelfUpdaterTest (`c94ee811`)
+- **update**: align Windows install target and relay LRU tests with Windows self-update (`e19c9273`)
+- **update**: wire __apply-windows CLI helper and guard nil Sync config (`d615660d`)
+- **sync**: cap ACP tool titles, sync cards/reassignments/rotations, and order dividers (`0cf77a31`)
+- **context**: compact seed tools, dedupe agent_reply, sync rotation backfill, align CJK estimate (`d4f222a6`)
+
+### Performance
+- **android**: add block highlight cache, O(n) agent_reply scan, and cut hot-path allocations (`6f57d4ba`)
+- **apple**: fast-path CJK streaming splits, plain styled inline spans, and UTF-8 preview scan (`7c4fd19e`)
+- **web**: decouple desktopV2WireCore from entry and lazy-load SettingsView tabs + SecretRequestCard (`cdcedd99`)
+- **storage**: reuse RawBytes in eventlog row scans and index context_rotation backfill (`3e82632d`)
+- **hub**: cache pending wakeups in botStatusStats and parallelize WarmModelsCache detection (`f92aae6c`)
+- **update**: round 3 stability, concurrency & range-resume hardening (`a0fcf1b4`)
+- **update**: accelerate mesh auto-update relay cache, SHA256SUMS, and Android APK staging (`b9af1a86`)
+- **preview**: optimize syntax highlighters, virtualized large-file readers, and bounded Go reads (`5436fbb7`)
+- **android**: isolate store.bots reads and eliminate hot-path list/map allocations (`061ce957`)
+- **apple**: eliminate redundant observable writes, 60Hz prose layout animations, and v2 pong JSON parsing (`2e12ba10`)
+- **web**: split i18n, desktopTarget, StageShell, overlays, and chat modals out of entry bundle (`9a4d1598`)
+- **storage**: prepare batch SQL statements and add targeted query indexes (`5f696053`)
+- **hub**: eliminate O(N^2) remote live chunk appends and double bot_status unmarshal (`61d6d480`)
+- **web**: keep open-fence streaming syntax highlight O(delta) (`4fef304e`)
+- **context**: slim default MCP toolset/guide, filter ws noise, fix cold-reset divider & est (`7b15cc2c`)
+- **web**: sink liveTurnMap into external per-bot liveTurnStore (`53017223`)
+- **state**: add bot exec host & outbox indexes and remove getLazyStmt double lookups (`98bd1820`)
+
+### Refactoring
+- **mesh**: adopt pebble-kit ba10e71 shared Go and Apple net helpers (`3bcccb96`)
+- **ios**: adopt Candidate A pure 2-tier Live Activity layout (`1ddce868`)
+- **hub**: reuse harness.NormalizeToolDisplayName and drop no-op divider re-update (`1b4088f4`)
+- **live-activity**: adopt 3-zone tonal layout, tinted-outline sub-bots, and semantic tool chips (`69664b44`)
+
+### Maintenance
+- **sync**: sync PebbleConnectProgressView and WinWindowControlsCore from pebble-kit (`585c89ff`)
+- **deps**: sync pebble-kit 87ba41b (Apple generated mesh files and Go pin) (`ca3de8ee`)
+- **deps**: sync pebble-kit ba10e71 (Apple generated mesh files and Go pin) (`6d4bff21`)
+- **deps**: bump pebble-kit to 4dac6c8 (Linux IPv6 flags, physical egress OOB, IPv6 direct upgrade) (`579b3717`)
+- **deps**: bump pebble-kit to e068798 and sync Apple racer + Android benchmark test (`0275f525`)
+- **update**: annotate intentional singleflight timing sleep for archcheck (`02bd6a34`)
+- **sync**: sync generated pebble-kit mirrors to fc30b03 (`8ba4fee5`)
+
 ## [v0.3.32] - 2026-12-24
 
 ### Features
