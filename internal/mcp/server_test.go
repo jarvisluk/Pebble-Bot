@@ -95,7 +95,7 @@ func TestMCPStdioCoreToolsetAndHiddenCallCompat(t *testing.T) {
 	defer api.Close()
 	input := strings.Join([]string{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"message_bot","arguments":{"botId":"researcher","message":"hi"}}}`, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"node_exec","arguments":{"command":"uname"}}}`, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"task_spawn","arguments":{"prompt":"check repo"}}}`, ""}, "\n")
 	var out bytes.Buffer
-	srv := NewServer(api.URL, "assistant")
+	srv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "assistant", Toolset: ToolsetCore})
 	tbMustf(t, srv.ServeStdio(context.Background(), strings.NewReader(input), &out), "ServeStdio failed: %v")
 	byID, _ := responsesByID(t, out.String())
 	tbLazyF(t, len(byID) != 5, "expected 5 JSON-RPC responses, got %d:\n%s", func() []any { return []any{len(byID), out.String()} })
@@ -319,7 +319,7 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 	defer api.Close()
 	mainInput := strings.Join([]string{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"open Safari","mode":"browser"}}}`, ""}, "\n")
 	var mainOut bytes.Buffer
-	mainSrv := NewServerWithConfig(api.URL, "assistant", cfgPath)
+	mainSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "assistant", ConfigPath: cfgPath, Toolset: ToolsetCore})
 	tbMust(t, mainSrv.ServeStdio(context.Background(), strings.NewReader(mainInput), &mainOut))
 	mainByID, _ := responsesByID(t, mainOut.String())
 	tbLazyF(t, !strings.Contains(mainByID["1"], `"desktop_task"`) || !strings.Contains(mainByID["1"], `"browser"`), "expected desktop_task with mode=browser visible:\n%s", func() []any { return []any{mainByID["1"]} })
@@ -1050,7 +1050,7 @@ func TestMCPDesktopTaskAsyncParameterAndResponse(t *testing.T) {
 	defer api.Close()
 	input := strings.Join([]string{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"export report","mode":"desktop","nodeId":"local","async":true}}}`, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"quick check","mode":"browser","async":false}}}`, ""}, "\n")
 	var out bytes.Buffer
-	srv := NewServerWithConfig(api.URL, "assistant", cfgPath)
+	srv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "assistant", ConfigPath: cfgPath, Toolset: ToolsetCore})
 	tbMustf(t, srv.ServeStdio(context.Background(), strings.NewReader(input), &out), "ServeStdio failed: %v")
 	byID, _ := responsesByID(t, out.String())
 	tbLazyF(t, !strings.Contains(byID["1"], `"desktop_task"`) || !strings.Contains(byID["1"], `"async"`) || !strings.Contains(byID["1"], `"delivery"`), "expected desktop_task schema to expose async and delivery parameters:\n%s", func() []any { return []any{byID["1"]} })
@@ -1096,7 +1096,7 @@ func TestMCPDesktopTaskAsyncParameterAndResponse(t *testing.T) {
 	tbLazyF(t, !strings.Contains(cuOut.String(), `"isError":true`) || !strings.Contains(cuOut.String(), "computer-use worker"), "expected computer_use to reject async desktop_task, got: %s", func() []any { return []any{cuOut.String()} })
 }
 func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
-	srv := NewServer("http://127.0.0.1:1", "assistant")
+	srv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "assistant", Toolset: ToolsetCore})
 	var out bytes.Buffer
 	tbMustf(t, srv.ServeStdio(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n"), &out), "ServeStdio: %v")
 	var resp struct {
@@ -1250,5 +1250,33 @@ func TestNoProactiveRefusalToolDescriptions(t *testing.T) {
 		for _, banned := range []string{"NEVER", "Never refuse", "rather than refusing", "defensive stop clauses"} {
 			tbFailIf(t, strings.Contains(desc, banned), "tool %q description should not contain defensive phrasing %q:\n%s", toolName, banned, desc)
 		}
+	}
+}
+
+func TestMCPSlimToolsetDefaultAndDiscovery(t *testing.T) {
+	t.Setenv("PEBBLE_MCP_TOOLSET", "")
+	t.Setenv("BOT_HUB_MCP_TOOLSET", "")
+	if got := resolveToolset(""); got != ToolsetSlim {
+		t.Fatalf("resolveToolset(\"\") = %q, want %q", got, ToolsetSlim)
+	}
+	srv := NewServer("http://127.0.0.1:1", "assistant")
+	var out bytes.Buffer
+	reqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"desktop_task","deferredOnly":true}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"send_card","deferredOnly":true}}}`,
+		"",
+	}, "\n")
+	tbMustf(t, srv.ServeStdio(context.Background(), strings.NewReader(reqs), &out), "ServeStdio: %v")
+	byID, _ := responsesByID(t, out.String())
+	assertToolSetEquals(t, parseListedToolNames(t, byID["1"]), SlimToolNames())
+	if len(byID["1"]) > 6500 {
+		t.Fatalf("slim tools/list JSON = %d bytes, want <= 6500 bytes", len(byID["1"]))
+	}
+	if !strings.Contains(byID["2"], "desktop_task") || !strings.Contains(byID["2"], `\"scope\":\"deferred\"`) {
+		t.Fatalf("expected desktop_task as deferred in slim mode, got: %s", byID["2"])
+	}
+	if !strings.Contains(byID["3"], "send_card") || !strings.Contains(byID["3"], `\"scope\":\"deferred\"`) {
+		t.Fatalf("expected send_card as deferred in slim mode, got: %s", byID["3"])
 	}
 }

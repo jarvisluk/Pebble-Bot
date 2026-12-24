@@ -111,3 +111,40 @@ func TestEstimateTextTokensCJKWeighting(t *testing.T) {
 		t.Fatalf("estimateTextTokens(360 ASCII chars) = %d, want 100 (1/3.6 tok/char)", gotASCII)
 	}
 }
+
+func TestIsInternalWorkspaceNoisePath(t *testing.T) {
+	t.Parallel()
+	noise := []string{
+		".agents/rules/pebble.md",
+		".pebble/context.json",
+		"memory/daily/2026-12-24.md",
+		"state/hub.db",
+		"foo/__pycache__/bar.cpython-312.pyc",
+		"nested/cache.pyc",
+		".DS_Store",
+		"sub/.DS_Store",
+	}
+	for _, p := range noise {
+		if !isInternalWorkspaceNoisePath(p) {
+			t.Fatalf("expected %q to be filtered as internal workspace noise", p)
+		}
+	}
+	real := []string{
+		"internal/hub/turn.go",
+		"README.md",
+		"notes/2026-summary.md",
+		"src/main.py",
+	}
+	for _, p := range real {
+		if isInternalWorkspaceNoisePath(p) {
+			t.Fatalf("expected real project file %q NOT to be filtered", p)
+		}
+	}
+}
+
+func TestHarnessColdStartTokensAgySlimmed(t *testing.T) {
+	t.Parallel()
+	if got := harnessColdStartTokens("agy"); got != 10000 {
+		t.Fatalf("harnessColdStartTokens(\"agy\") = %d, want 10000", got)
+	}
+}

@@ -1060,7 +1060,25 @@ const (
 	workspaceChangedParallelWorkers = 8
 )
 
-var workspaceMtimeSkipDirs = map[string]bool{".git": true, ".claude": true, ".opencode": true, ".pebble": true, ".venv": true, ".cache": true, "venv": true, "vendor": true, "node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true}
+var workspaceMtimeSkipDirs = map[string]bool{".git": true, ".agents": true, ".claude": true, ".opencode": true, ".pebble": true, ".venv": true, ".cache": true, "memory": true, "state": true, "venv": true, "vendor": true, "node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true}
+
+func isInternalWorkspaceNoisePath(relPath string) bool {
+	p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(relPath)), "./")
+	if p == "" {
+		return true
+	}
+	base := strings.ToLower(p[strings.LastIndex(p, "/")+1:])
+	if base == ".ds_store" || strings.HasSuffix(base, ".pyc") {
+		return true
+	}
+	for _, seg := range strings.Split(p, "/") {
+		switch seg {
+		case ".agents", ".pebble", "memory", "state", "__pycache__":
+			return true
+		}
+	}
+	return false
+}
 
 type gitWorkspaceStatKey struct {
 	dirMtime   int64
@@ -1194,7 +1212,7 @@ func gitChangedWorkspaceFilesUncached(ctx context.Context, workspace string) (en
 		}
 		pathPart = strings.Trim(pathPart, `"`)
 		pathPart = filepath.ToSlash(pathPart)
-		if pathPart == "" {
+		if pathPart == "" || isInternalWorkspaceNoisePath(pathPart) {
 			continue
 		}
 		entry := pathPart
@@ -1308,6 +1326,9 @@ func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
 			}
 			info, infoErr := d.Info()
 			if infoErr != nil {
+				return nil
+			}
+			if isInternalWorkspaceNoisePath(relSlash) {
 				return nil
 			}
 			if info.ModTime().After(since) {
@@ -1623,7 +1644,7 @@ func harnessColdStartTokens(harnessKind string) int {
 	case "codex":
 		return 12000
 	case "agy":
-		return 14000
+		return 10000
 	case "codebuddy", "qoder", "grok", "trae", "copilot", "kimi", "qwen", "minimax":
 		return 12000
 	default:
@@ -2461,6 +2482,18 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					}
 					sessionDbDur += h.now().Sub(dbT0)
 				}
+				if h.store != nil && sess.ID != "" && bot.Harness != "" {
+					dbT0 := h.now()
+					_ = h.store.ClearSessionHarnessRuntimeWithReason(sess.ID, bot.Harness, state.ColdReasonNone)
+					h.InvalidateBotStatusCache(bot.ID)
+					binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
+					if refreshed, ok := h.store.GetSessionByID(sess.ID); ok {
+						sess = refreshed
+					}
+					sessionDbDur += h.now().Sub(dbT0)
+				} else {
+					sess.RuntimeSessionID, sess.LastContextTokens, sess.LastContextWindowTokens, sess.LastCacheTouchAt = "", 0, 0, ""
+				}
 				effectiveRuntimeSessionID, isModelSwitchHandoff = "", !hasUnseenDelta
 			}
 			if hasBinding && effectiveRuntimeSessionID != "" {
@@ -2555,7 +2588,17 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				trimmedMem := strings.TrimSpace(memSnapshot)
 				seedChars := utf8.RuneCountInString(seedBlock)
 				memChars := utf8.RuneCountInString(trimmedMem)
-				estSeed := estimateColdResetSeedTokens(seedBlock, trimmedMem, prompt)
+				estBase := 0
+				if h.store != nil {
+					estBase = h.store.EmpiricalColdStartBaseTokens(bot.ID, coldResetTarget.Harness)
+				}
+				if estBase < 3000 {
+					estBase = harnessColdStartTokens(coldResetTarget.Harness)
+					if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
+						estBase += estimateTextTokens(projCtx)
+					}
+				}
+				estSeed := estBase + estimateColdResetSeedTokens(seedBlock, trimmedMem, prompt)
 				coldResetRotRec = state.ContextRotationRecord{
 					ID:                  state.NewContextRotationID(),
 					BotID:               bot.ID,
@@ -2572,6 +2615,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					EstSeedTokens:       estSeed,
 					CreatedAt:           turnStart.UTC().Format(time.RFC3339Nano),
 				}
+				dividerCreatedAt := turnStart.UTC().Add(-time.Millisecond).Format(time.RFC3339Nano)
+				if userMsgID != "" {
+					if um, ok, _ := h.store.GetMessageByUID(userMsgID); ok {
+						if parsed, pOk := parseTimestamp(um.CreatedAt); pOk {
+							dividerCreatedAt = parsed.UTC().Add(-time.Millisecond).Format(time.RFC3339Nano)
+						}
+					}
+				}
 				rotCopy := coldResetRotRec
 				dividerMsg := h.appendMessage(state.ChatMessage{
 					BotID:     bot.ID,
@@ -2581,6 +2632,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					From:      "system",
 					Text:      "",
 					Rotation:  &rotCopy,
+					CreatedAt: dividerCreatedAt,
 				})
 				coldResetDividerID = dividerMsg.ID
 				coldResetRotRec.DividerMsgUID = dividerMsg.ID

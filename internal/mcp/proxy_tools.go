@@ -19,7 +19,7 @@ func proxyToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "discover_tools",
-			"description": "Search Pebble MCP tools (incl. deferred); pass includeSchema=true for inputSchema.",
+			"description": "Search Pebble MCP tools (incl. deferred: send_card, request_secret, request_takeover, open_stage, desktop_task, list_attachments, materialize_attachment, doc_search, read_memory, search_history, message_bot, wakeup_*, task_*, ripple_*, node_*, vault, external host MCPs); pass includeSchema=true for inputSchema.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
