@@ -451,12 +451,19 @@ def capture_screenshot(desktop_bin: str, win_id: str, out_path: Path) -> bool:
     return cp.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 100
 
 
-def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
+def run_live_e2e(
+    app_path: Path,
+    pebble_bin: Path,
+    out_dir: Path,
+    *,
+    telemetry_file: Path | None = None,
+    perf_only: bool = False,
+) -> int:
     if sys.platform != "darwin":
         print("ERROR: live macOS E2E requires Darwin host", file=sys.stderr)
         return 2
     desktop_bin = shutil.which("agent-desktop")
-    if not desktop_bin:
+    if not desktop_bin and not perf_only:
         print("ERROR: agent-desktop not found in PATH", file=sys.stderr)
         return 2
     if not app_path.is_dir():
@@ -467,6 +474,8 @@ def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
         return 2
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    if telemetry_file is not None:
+        telemetry_file.parent.mkdir(parents=True, exist_ok=True)
     sandbox_dir = Path(tempfile.mkdtemp(prefix="pebble-apple-roundtrip-"))
     port = allocate_free_port()
     token = "rt_" + secrets.token_hex(12)
@@ -477,6 +486,8 @@ def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
         "baseUrl": base_url,
         "port": port,
         "botId": DEFAULT_BOT_ID,
+        "perfOnly": perf_only,
+        "telemetryFile": str(telemetry_file) if telemetry_file is not None else "",
         "phases": {},
         "axLatenciesMs": [],
         "streamProgression": {},
@@ -532,7 +543,7 @@ def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
         app_abs = str(app_path.resolve())
         exec_prefix = f"{app_abs}/Contents/MacOS/"
         before_pids = list_app_pids(exec_prefix)
-        before_wids = list_window_ids(desktop_bin)
+        before_wids = list_window_ids(desktop_bin) if desktop_bin else set()
         cmd_file = sandbox_dir / "macos_cmd.json"
         ack_file = sandbox_dir / "macos_ack.json"
         cmd_file.write_text('{"seq":0,"url":""}\n', encoding="utf-8")
@@ -548,6 +559,8 @@ def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
             "--env", f"PEBBLE_REGRESSION_CMD_FILE={cmd_file}",
             "--env", f"PEBBLE_REGRESSION_ACK_FILE={ack_file}",
         ]
+        if telemetry_file is not None:
+            open_cmd.extend(["--env", f"PEBBLE_STREAMLAB_TELEMETRY_FILE={telemetry_file}"])
         subprocess.run(open_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         win_id = ""
@@ -557,38 +570,46 @@ def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
                 new_pids = list_app_pids(exec_prefix) - before_pids
                 if new_pids:
                     spawned_pid = sorted(new_pids)[0]
-            new_wids = list_window_ids(desktop_bin) - before_wids
-            if new_wids:
-                win_id = sorted(new_wids)[0]
+            if desktop_bin:
+                new_wids = list_window_ids(desktop_bin) - before_wids
+                if new_wids:
+                    win_id = sorted(new_wids)[0]
+                    break
+            elif spawned_pid is not None:
                 break
             time.sleep(0.25)
-        if not win_id:
+        if not win_id and not perf_only:
             raise RuntimeError("timed out locating spawned regression Pebble.app window")
 
         time.sleep(1.5)
         # Phase 1: pre-send idle
-        snap1, lat1 = ad_snapshot(desktop_bin, win_id)
-        report["axLatenciesMs"].append({"phase": "pre_send_idle", "ms": round(lat1, 1)})
-        capture_screenshot(desktop_bin, win_id, out_dir / "phase1_pre_send_idle.png")
-        report["phases"]["pre_send_idle"] = {"captured": (out_dir / "phase1_pre_send_idle.png").is_file(), "axLatencyMs": round(lat1, 1)}
+        if perf_only:
+            report["phases"]["pre_send_idle"] = {"captured": False, "skippedForPerfOnly": True, "axLatencyMs": 0.0}
+        else:
+            assert desktop_bin is not None
+            snap1, lat1 = ad_snapshot(desktop_bin, win_id)
+            report["axLatenciesMs"].append({"phase": "pre_send_idle", "ms": round(lat1, 1)})
+            capture_screenshot(desktop_bin, win_id, out_dir / "phase1_pre_send_idle.png")
+            report["phases"]["pre_send_idle"] = {"captured": (out_dir / "phase1_pre_send_idle.png").is_file(), "axLatencyMs": round(lat1, 1)}
 
         def send_turn_via_ax_or_api(turn_idx: int, prompt_text: str) -> str:
-            snap, _ = ad_snapshot(desktop_bin, win_id)
-            nodes = walk_ax_nodes(snap) if snap else []
-            input_node = find_node(nodes, identifier="chat.composer.input", roles=("textarea", "textfield"))
-            send_node = find_node(nodes, identifier="chat.composer.send", roles=())
-            if input_node and send_node and input_node.get("ref") and send_node.get("ref"):
-                subprocess.run([desktop_bin, "set-value", str(input_node["ref"]), prompt_text], capture_output=True, text=True, timeout=5)
-                time.sleep(0.15)
-                subprocess.run([desktop_bin, "click", str(send_node["ref"])], capture_output=True, text=True, timeout=5)
-                return "agent-desktop-ax"
+            if not perf_only and desktop_bin and win_id:
+                snap, _ = ad_snapshot(desktop_bin, win_id)
+                nodes = walk_ax_nodes(snap) if snap else []
+                input_node = find_node(nodes, identifier="chat.composer.input", roles=("textarea", "textfield"))
+                send_node = find_node(nodes, identifier="chat.composer.send", roles=())
+                if input_node and send_node and input_node.get("ref") and send_node.get("ref"):
+                    subprocess.run([desktop_bin, "set-value", str(input_node["ref"]), prompt_text], capture_output=True, text=True, timeout=5)
+                    time.sleep(0.15)
+                    subprocess.run([desktop_bin, "click", str(send_node["ref"])], capture_output=True, text=True, timeout=5)
+                    return "agent-desktop-ax"
             http_json(
                 f"{base_url}/api/bots/{DEFAULT_BOT_ID}/message",
                 token,
                 method="POST",
                 body={"message": prompt_text, "source": "mobile", "async": True},
             )
-            return "api-fallback"
+            return "api-fallback" if not perf_only else "api-perf-only"
 
         def poll_turn(turn_key: str, marker: str, mid_png: str, post_png: str) -> dict[str, Any]:
             samples: list[int] = []
@@ -605,12 +626,13 @@ def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
                 live_text = str(live.get("interimText") or live.get("text") or "")
                 if live_text:
                     samples.append(len(live_text))
-                    _, lat = ad_snapshot(desktop_bin, win_id)
-                    latencies.append(round(lat, 1))
-                    report["axLatenciesMs"].append({"phase": f"{turn_key}_mid_stream", "ms": round(lat, 1)})
-                    if not mid_captured:
-                        capture_screenshot(desktop_bin, win_id, out_dir / mid_png)
-                        mid_captured = True
+                    if not perf_only and desktop_bin and win_id:
+                        _, lat = ad_snapshot(desktop_bin, win_id)
+                        latencies.append(round(lat, 1))
+                        report["axLatenciesMs"].append({"phase": f"{turn_key}_mid_stream", "ms": round(lat, 1)})
+                        if not mid_captured:
+                            capture_screenshot(desktop_bin, win_id, out_dir / mid_png)
+                            mid_captured = True
                 for m in msgs:
                     if isinstance(m, dict) and m.get("role") == "assistant" and marker in str(m.get("text") or ""):
                         final_text = str(m.get("text") or "")
@@ -620,7 +642,8 @@ def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
                     break
                 time.sleep(0.18)
             time.sleep(0.4)
-            capture_screenshot(desktop_bin, win_id, out_dir / post_png)
+            if not perf_only and desktop_bin and win_id:
+                capture_screenshot(desktop_bin, win_id, out_dir / post_png)
             return {
                 "completed": bool(final_text),
                 "finalLen": len(final_text),
@@ -683,16 +706,29 @@ def run_live_e2e(app_path: Path, pebble_bin: Path, out_dir: Path) -> int:
         shutil.rmtree(sandbox_dir, ignore_errors=True)
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="macOS Pebble.app multi-turn chat round-trip E2E runner")
     parser.add_argument("--self-test", action="store_true", help="Run offline unit tests for config, ACP responder, and validators")
     parser.add_argument("--app", default="bin/Pebble.app", help="Path to Pebble.app bundle")
     parser.add_argument("--bin", default="bin/pebble", help="Path to pebble binary")
     parser.add_argument("--out-dir", default="/tmp/pebble-apple-roundtrip-report", help="Output directory for screenshots and report.json")
-    args = parser.parse_args()
+    parser.add_argument("--telemetry-file", default="", help="Optional JSONL telemetry path passed via PEBBLE_STREAMLAB_TELEMETRY_FILE")
+    parser.add_argument("--perf-only", action="store_true", help="Skip screenshots and full AX dumps for pure performance telemetry")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     if args.self_test:
         return run_self_test()
-    return run_live_e2e(Path(args.app), Path(args.bin), Path(args.out_dir))
+    telemetry_path = Path(args.telemetry_file) if args.telemetry_file else None
+    return run_live_e2e(
+        Path(args.app),
+        Path(args.bin),
+        Path(args.out_dir),
+        telemetry_file=telemetry_path,
+        perf_only=bool(args.perf_only),
+    )
 
 
 if __name__ == "__main__":

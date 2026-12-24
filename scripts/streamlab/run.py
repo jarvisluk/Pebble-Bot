@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
+from typing import Any
 
 STREAMLAB_DIR = Path(__file__).resolve().parent
+REPO_ROOT = STREAMLAB_DIR.parents[1]
 if str(STREAMLAB_DIR) not in sys.path:
     sys.path.insert(0, str(STREAMLAB_DIR))
 
+import apple_driver  # noqa: E402
+import contracts  # noqa: E402
 from orchestrator import (  # noqa: E402
     DEFAULT_CASES,
     DEFAULT_OUT_ROOT,
@@ -19,7 +24,9 @@ from orchestrator import (  # noqa: E402
     VALID_TARGETS,
     run_self_test,
     run_streamlab,
+    write_summary_report,
 )
+import report as report_mod  # noqa: E402
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -54,10 +61,231 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--ios-host", default="mac-mini", help="Remote macOS host for iOS simulator lookup")
     parser.add_argument("--android-host", default="predator", help="Remote host for adb devices lookup")
+    parser.add_argument("--execute", action="store_true", help="Actually execute macOS/iOS dual-pass drivers")
+    parser.add_argument("--ios-udid", default="", help="Optional explicit booted iOS/iPadOS simulator UDID")
+    parser.add_argument("--ios-app", default="", help="Optional path to iOS simulator Pebble.app bundle")
+    parser.add_argument("--macos-app", default="", help="Optional path to macOS Pebble.app bundle (default: bin/Pebble.app)")
+    parser.add_argument("--pebble-bin", default="", help="Optional path to pebble binary (default: bin/pebble)")
     parser.add_argument("--dry-run", action="store_true", help="Emit pre-flight and dual-pass plan without launching apps")
     parser.add_argument("--run-id", default="", help="Optional explicit run identifier")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     return parser.parse_args(argv)
+
+
+def _resolve_ios_udid(explicit_udid: str, preflight: dict[str, Any]) -> str:
+    if explicit_udid.strip():
+        return explicit_udid.strip()
+    ios_info = preflight.get("ios") or {}
+    booted = ((ios_info.get("details") or {}).get("booted") or [])
+    if booted and isinstance(booted[0], dict):
+        return str(booted[0].get("udid") or "").strip()
+    return ""
+
+
+def finalize_streamlab_report(
+    run_dir: Path,
+    result: dict[str, Any],
+    *,
+    apple_execution: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Aggregate pass1_perf telemetry JSONL and pass2_visual collages into perf_gate.json, timeline.html, and summary.json."""
+    perf_dir = run_dir / "pass1_perf"
+    telemetry_dir = perf_dir / "telemetry"
+    visual_dir = run_dir / "pass2_visual"
+    perf_dir.mkdir(parents=True, exist_ok=True)
+    visual_dir.mkdir(parents=True, exist_ok=True)
+
+    thresholds = contracts.GateThresholds()
+    platform_stats: dict[str, dict[str, Any]] = {}
+    perf_gate_platforms: dict[str, dict[str, Any]] = {}
+    frame_series: list[dict[str, Any]] = []
+    handoffs: list[dict[str, Any]] = []
+    platforms_table: list[dict[str, Any]] = []
+    all_gate_passed = True
+
+    if telemetry_dir.is_dir():
+        for jsonl_file in sorted(telemetry_dir.glob("*.jsonl")):
+            stem = jsonl_file.stem
+            platform_name = stem.split("_", 1)[0].lower() if "_" in stem else stem.lower()
+            stats = apple_driver.summarize_apple_telemetry(jsonl_file)
+            platform_stats[stem] = stats
+
+            frame_summary = contracts.FrameStatsSummary(
+                frameCount=int(stats["frames"]),
+                avgFps=float(stats["avgFps"]),
+                p50FrameMs=float(stats["p50FrameMs"]),
+                p95FrameMs=float(stats["p95FrameMs"]),
+                p99FrameMs=float(stats["p99FrameMs"]),
+                jankPct=float(stats["jankPct"]),
+                maxHitchMs=float(stats["maxHitchMs"]),
+                longTaskCount=int(stats["longTaskCount"]),
+                maxLongTaskMs=float(stats["maxLongTaskMs"]),
+                duplicateFrames=int(stats["duplicateFrames"]),
+                blankAfterLiveFrames=int(stats["blankAfterLiveFrames"]),
+                anchorDriftMaxPx=float(stats["anchorDriftMaxPx"]),
+            )
+            soft_trend = platform_name == "web"
+            gate = contracts.evaluate_perf_gate(frame_summary, thresholds, soft_trend=soft_trend)
+            if not gate["passed"]:
+                all_gate_passed = False
+
+            perf_gate_platforms[stem] = {
+                "platform": platform_name,
+                "telemetryFile": str(jsonl_file),
+                "stats": stats,
+                "gate": gate,
+            }
+            if stats["deltas"]:
+                frame_series.append({
+                    "platform": stem,
+                    "deltas": stats["deltas"],
+                })
+            for ho in stats["handoffIndices"]:
+                handoffs.append({
+                    "frameIndex": ho["frameIndex"],
+                    "label": f"{platform_name}:{ho['label']}",
+                })
+            platforms_table.append({
+                "platform": stem,
+                "status": "PASS" if gate["passed"] else "FAIL",
+                "effectiveFps": stats["avgFps"],
+                "p95FrameMs": stats["p95FrameMs"],
+                "p99FrameMs": stats["p99FrameMs"],
+                "jankPercent": stats["jankPct"],
+                "maxHitchMs": stats["maxHitchMs"],
+                "longTaskCount": stats["longTaskCount"],
+                "maxLongTaskMs": stats["maxLongTaskMs"],
+                "note": f"frames={stats['frames']} hitches>50ms={stats['hitchesGt50ms']} dup={stats['duplicateFrames']}",
+            })
+
+    # Add skipped/uncollected targets from preflight so the report stays comprehensive
+    represented = {p["platform"].split("_", 1)[0] for p in platforms_table}
+    for t_name, pf in (result.get("preflight") or {}).items():
+        if t_name not in represented:
+            platforms_table.append({
+                "platform": t_name,
+                "status": str(pf.get("status") or "SKIPPED"),
+                "note": str(pf.get("reason") or ""),
+            })
+
+    perf_gate_payload = {
+        "schema": contracts.SCHEMA_VERSION,
+        "runId": result.get("runId", ""),
+        "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "passed": all_gate_passed,
+        "platforms": perf_gate_platforms,
+    }
+    perf_gate_path = perf_dir / "perf_gate.json"
+    perf_gate_path.write_text(json.dumps(perf_gate_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    collages: list[dict[str, Any]] = []
+    for png in sorted(visual_dir.glob("collage_*.png")):
+        collages.append({"title": png.stem.replace("_", " "), "path": str(png)})
+
+    burst_strips: list[dict[str, Any]] = []
+    strip_dir = visual_dir / "burst_strips"
+    if strip_dir.is_dir():
+        for png in sorted(strip_dir.glob("*.png")):
+            burst_strips.append({"title": png.stem, "path": str(png)})
+
+    report_data = {
+        "runId": result.get("runId", ""),
+        "generatedAt": perf_gate_payload["generatedAt"],
+        "platforms": platforms_table,
+        "frameSeries": frame_series,
+        "handoffs": handoffs,
+        "burstStrips": burst_strips,
+        "collages": collages,
+        "scenarios": [],
+    }
+    timeline_path = report_mod.generate_timeline_html(report_data, run_dir / "timeline.html")
+
+    result["perfGatePath"] = str(perf_gate_path)
+    result["perfGatePassed"] = all_gate_passed
+    result["timelinePath"] = str(timeline_path)
+    result["platformStats"] = platform_stats
+    if apple_execution is not None:
+        result["appleExecution"] = apple_execution
+
+    exec_ok = True
+    if apple_execution:
+        for t_res in apple_execution.values():
+            for p_res in t_res.values():
+                if isinstance(p_res, dict) and not p_res.get("ok", False):
+                    exec_ok = False
+    result["ok"] = bool(result.get("ok", True) and all_gate_passed and exec_ok)
+
+    summary_path = write_summary_report(run_dir, result)
+    result["summaryPath"] = str(summary_path)
+    return result
+
+
+def execute_apple_passes(
+    result: dict[str, Any],
+    *,
+    targets: list[str],
+    cases: list[str],
+    mode: str,
+    macos_app: Path,
+    ios_app: Path | None,
+    ios_udid: str,
+    pebble_bin: Path,
+) -> dict[str, Any]:
+    """Run real macOS and/or iOS Simulator dual-pass execution and finalize reports."""
+    run_dir = Path(result["outDir"])
+    telemetry_dir = run_dir / "pass1_perf" / "telemetry"
+    visual_dir = run_dir / "pass2_visual"
+    preflight = result.get("preflight") or {}
+    apple_execution: dict[str, dict[str, Any]] = {}
+
+    if "macos" in targets and (preflight.get("macos") or {}).get("status") == "READY" or (
+        "macos" in targets and macos_app.is_dir() and pebble_bin.is_file()
+    ):
+        mac_res: dict[str, Any] = {}
+        tel_file = telemetry_dir / "macos_roundtrip.jsonl"
+        if mode in ("dual", "perf"):
+            mac_res["perf"] = apple_driver.run_macos_pass(
+                "perf",
+                macos_app,
+                pebble_bin,
+                telemetry_dir,
+                tel_file,
+            )
+        if mode in ("dual", "visual"):
+            mac_res["visual_burst"] = apple_driver.run_macos_pass(
+                "visual_burst",
+                macos_app,
+                pebble_bin,
+                visual_dir,
+            )
+        apple_execution["macos"] = mac_res
+
+    resolved_udid = _resolve_ios_udid(ios_udid, preflight)
+    if "ios" in targets and resolved_udid and pebble_bin.is_file():
+        ios_res: dict[str, Any] = {}
+        tel_file = telemetry_dir / "ios_streamlab.jsonl"
+        if mode in ("dual", "perf"):
+            ios_res["perf"] = apple_driver.run_ios_sim_pass(
+                "perf",
+                resolved_udid,
+                ios_app,
+                pebble_bin,
+                telemetry_dir,
+                tel_file,
+                cases=cases,
+            )
+        if mode in ("dual", "visual"):
+            ios_res["visual_burst"] = apple_driver.run_ios_sim_pass(
+                "visual_burst",
+                resolved_udid,
+                ios_app,
+                pebble_bin,
+                visual_dir,
+                cases=cases,
+            )
+        apple_execution["ios"] = ios_res
+
+    return finalize_streamlab_report(run_dir, result, apple_execution=apple_execution)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -78,6 +306,20 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             run_id=args.run_id or None,
         )
+        if args.execute and not args.dry_run:
+            macos_app = Path(args.macos_app) if args.macos_app else (REPO_ROOT / "bin" / "Pebble.app")
+            ios_app = Path(args.ios_app) if args.ios_app else None
+            pebble_bin = Path(args.pebble_bin) if args.pebble_bin else (REPO_ROOT / "bin" / "pebble")
+            result = execute_apple_passes(
+                result,
+                targets=[t.lower() for t in targets],
+                cases=[c.upper() for c in cases],
+                mode=args.mode,
+                macos_app=macos_app,
+                ios_app=ios_app,
+                ios_udid=args.ios_udid,
+                pebble_bin=pebble_bin,
+            )
 
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
