@@ -25,14 +25,14 @@ func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool, desc 
 }
 func TestEffectiveContextWindowTokens(t *testing.T) {
 	t.Parallel()
-	tbGotEq(t, effectiveContextWindowTokens(nil, 1000000), 400000, "default on 1M model = %d, want 400000")
+	tbGotEq(t, effectiveContextWindowTokens(nil, 1000000), 200000, "default on 1M model = %d, want 200000")
 	tbGotEq(t, effectiveContextWindowTokens(nil, 0), 200000, "default on unknown model = %d, want 200000")
 	tbGotEq(t, effectiveContextWindowTokens(nil, 200000), 200000, "default on 200K model = %d, want 200000")
 	explicit := &config.SessionContextConfig{ContextWindowTokens: 500000}
 	tbGotEq(t, effectiveContextWindowTokens(explicit, 200000), 200000, "explicit 500K capped by 200K model = %d, want 200000")
 	tbGotEq(t, effectiveContextWindowTokens(explicit, 1000000), 500000, "explicit 500K on 1M model = %d, want 500000")
-	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "gemini-3-pro", 0), 400000, "gemini-3-pro default cap = %d, want 400000")
-	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "claude-opus-4-6[1m]", 0), 400000, "claude 1m default cap = %d, want 400000")
+	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "gemini-3-pro", 0), 200000, "gemini-3-pro default cap = %d, want 200000")
+	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "claude-opus-4-6[1m]", 0), 200000, "claude 1m default cap = %d, want 200000")
 	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "claude-sonnet-4-6", 0), 200000, "claude-sonnet-4-6 window = %d, want 200000")
 	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "gpt-5.4", 0), 200000, "gpt-5.4 window = %d, want 200000")
 	tbGotEq(t, effectiveContextWindowTokensForModel(nil, "deepseek-chat", 0), 128000, "deepseek-chat window = %d, want 128000")
@@ -179,7 +179,7 @@ func TestAutoCompactBackfillsDividerOnNextNormalTurn(t *testing.T) {
 }
 func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 	t.Parallel()
-	thDefault := &cacheTestHarness{kind: "agy", nextSpecs: []cacheTestTurnSpec{{text: "ok", usage: harness.Usage{ContextUsedTokens: 310000, ContextWindowTokens: 1000000}}, {text: "compacted", usage: harness.Usage{ContextUsedTokens: 60000, ContextWindowTokens: 1000000}}}}
+	thDefault := &cacheTestHarness{kind: "agy", nextSpecs: []cacheTestTurnSpec{{text: "ok", usage: harness.Usage{ContextUsedTokens: 160000, ContextWindowTokens: 1000000}}, {text: "compacted", usage: harness.Usage{ContextUsedTokens: 40000, ContextWindowTokens: 1000000}}}}
 	hDefault, _, _ := newCacheTestHub(t, thDefault, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy", Model: "gemini-3-pro"}}, nil)
 	defer hDefault.Close()
 	tbMust(t, tbDrop1(hDefault.HandleInput(context.Background(), "coder", "hi", SendOptions{Source: "web"})))
@@ -189,17 +189,17 @@ func TestAutoCompactGuardrailsAndErrorBackoff(t *testing.T) {
 			return len(sts) == 1 && !sts[0].Busy && !sts[0].Compacting && sts[0].Queued == 0
 		}()
 	}, "default-on auto_compact for non-native harness")
-	if calls := thDefault.getCalls(); calls[1].Prompt != "/compact" || calls[0].ContextWindowTokens != 400000 || calls[0].AutoCompactThresholdPct != 75 {
+	if calls := thDefault.getCalls(); calls[1].Prompt != "/compact" || calls[0].ContextWindowTokens != 200000 || calls[0].AutoCompactThresholdPct != 75 {
 		t.Fatalf("unexpected default auto_compact calls: %+v", calls)
 	}
-	thNative := &cacheTestHarness{kind: "codex", nativeAutoCompact: true, nextSpecs: []cacheTestTurnSpec{{text: "ok", usage: harness.Usage{ContextUsedTokens: 310000, ContextWindowTokens: 1000000}}}}
+	thNative := &cacheTestHarness{kind: "codex", nativeAutoCompact: true, nextSpecs: []cacheTestTurnSpec{{text: "ok", usage: harness.Usage{ContextUsedTokens: 160000, ContextWindowTokens: 1000000}}}}
 	hNative, _, _ := newCacheTestHub(t, thNative, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "codex", Model: "gemini-3-pro"}}, nil)
 	defer hNative.Close()
 	tbMust(t, tbDrop1(hNative.HandleInput(context.Background(), "coder", "hi", SendOptions{Source: "web"})))
 	time.Sleep(40 * time.Millisecond)
 	nativeCalls := thNative.getCalls()
 	tbLazyF(t, len(nativeCalls) != 1, "native auto-compact harness must not queue fallback /compact, got %d calls", func() []any { return []any{len(nativeCalls)} })
-	tbFailIf(t, nativeCalls[0].ContextWindowTokens != 400000 || nativeCalls[0].AutoCompactThresholdPct != 75, "expected context window and threshold passed through to native harness, got %+v", nativeCalls[0])
+	tbFailIf(t, nativeCalls[0].ContextWindowTokens != 200000 || nativeCalls[0].AutoCompactThresholdPct != 75, "expected context window and threshold passed through to native harness, got %+v", nativeCalls[0])
 	thErr := &cacheTestHarness{kind: "agy", nextSpecs: []cacheTestTurnSpec{{text: "turn 1 ok", usage: harness.Usage{ContextUsedTokens: 250000, ContextWindowTokens: 300000}}, {err: errors.New("compact unsupported")}, {text: "turn 2 ok", usage: harness.Usage{ContextUsedTokens: 260000, ContextWindowTokens: 300000}}}}
 	hErr, _, _ := newCacheTestHub(t, thErr, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy"}}, &config.SessionContextConfig{ContextWindowTokens: 300000, AutoCompactThresholdPct: 75})
 	defer hErr.Close()

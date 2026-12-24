@@ -175,7 +175,7 @@ func resolveToolset(explicit string) string {
 	}
 }
 func SlimToolNames() []string {
-	return []string{"discover_tools", "call_tool", "send_message", "recall_memory", "save_memory", "recall_session"}
+	return []string{"discover_tools", "call_tool", "send_message", "recall_memory", "save_memory", "recall_session", "compact_context", "expand_compact"}
 }
 func CoreToolNames() []string {
 	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "search_history", "recall_session", "compact_context", "expand_compact", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "list_vault_items", "wakeup_schedule", "wakeup_list", "wakeup_cancel", "doc_search", "discover_tools", "call_tool"}

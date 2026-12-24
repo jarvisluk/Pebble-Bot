@@ -11,7 +11,7 @@ func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
 func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 	var nilSC *SessionContextConfig
-	tbFailIf(t, nilSC.IsAutoRotate() || nilSC.IsPreExpiryWarmCompact() || nilSC.EffectiveIdleCompactGraceSec() != 0 || nilSC.ShouldShowContextStats() || nilSC.HasExplicitContextWindow() || nilSC.EffectiveContextWindowTokens() != DefaultSessionContextWindowTokens || nilSC.EffectiveContextWindowTokens() != 400000 || nilSC.EffectiveAutoCompactThresholdPct() != DefaultSessionAutoCompactThreshold || nilSC.EffectiveRecentMessages() != DefaultSessionRecentMessages || nilSC.EffectiveMinRotateTokens() != DefaultSessionMinRotateTokens || nilSC.EffectiveSeedMaxChars() != DefaultSessionSeedMaxChars || nilSC.EffectiveFallbackTTLSec() != DefaultSessionFallbackTTLSec, "unexpected nil SessionContextConfig defaults")
+	tbFailIf(t, nilSC.IsAutoRotate() || nilSC.IsPreExpiryWarmCompact() || nilSC.EffectiveIdleCompactGraceSec() != 0 || nilSC.ShouldShowContextStats() || nilSC.HasExplicitContextWindow() || nilSC.EffectiveContextWindowTokens() != DefaultSessionContextWindowTokens || nilSC.EffectiveContextWindowTokens() != 200000 || nilSC.EffectiveSoftCompactThresholdPct() != 50 || nilSC.EffectiveAutoCompactThresholdPct() != DefaultSessionAutoCompactThreshold || nilSC.EffectiveRecentMessages() != DefaultSessionRecentMessages || nilSC.EffectiveMinRotateTokens() != DefaultSessionMinRotateTokens || nilSC.EffectiveSeedMaxChars() != DefaultSessionSeedMaxChars || nilSC.EffectiveFallbackTTLSec() != DefaultSessionFallbackTTLSec, "unexpected nil SessionContextConfig defaults")
 	tbFailIf(t, !(&SessionContextConfig{AutoRotate: boolPtr(true)}).IsAutoRotate(), "expected explicit AutoRotate=true to return IsAutoRotate()==true")
 	zeroSC := &SessionContextConfig{AutoRotate: boolPtr(false), RecentMessages: intPtr(0)}
 	tbFailIf(t, zeroSC.IsAutoRotate(), "expected IsAutoRotate() == false")
@@ -94,7 +94,7 @@ func TestSessionContextConfigLoadAndUpdateRaw(t *testing.T) {
 }
 func TestPlatformInstructionsMentionSearchHistoryAndAutoRotate(t *testing.T) {
 	text := PlatformInstructionsText()
-	for _, want := range []string{"search_history(", "recall_session", "auto-rotate defaults off", "pre-expiry warm compaction", "Prompt cache"} {
+	for _, want := range []string{"search_history(", "recall_session", "compact_context(", "after_turn", "auto-rotate defaults off", "pre-expiry warm compaction", "Prompt cache"} {
 		tbFailIf(t, !strings.Contains(text, want), "PlatformInstructionsText missing %q", want)
 	}
 }

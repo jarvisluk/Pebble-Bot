@@ -531,10 +531,11 @@ func TestThinkingLevelSwitchPreservesRuntimeSessionAndCacheOnLargeContext(t *tes
 	reg := harness.NewRegistry()
 	reg.Register(agyH)
 	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "hub.db"),
-		Bots:        []config.BotConfig{{ID: "pebble", Name: "Pebble", Workspace: ws, Harness: "agy", Model: "claude-sonnet-4-6-medium"}},
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "hub.db"),
+		SessionContext: &config.SessionContextConfig{ContextWindowTokens: 400000},
+		Bots:           []config.BotConfig{{ID: "pebble", Name: "Pebble", Workspace: ws, Harness: "agy", Model: "claude-sonnet-4-6-medium"}},
 	}
 	h := New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
@@ -674,9 +675,16 @@ func TestStatusContextWindowAfterModelSwitchTo1MModel(t *testing.T) {
 		t.Fatalf("EvaluateCompactionGate ContextWindowTokens after switch to %s = %d, want %d", geminiModel, gate.ContextWindowTokens, config.DefaultSessionContextWindowTokens)
 	}
 
-	// Resume safety check with 160K tokens on 1M model (400K cap -> 300K @ 75%) must not trip at 200K (150K @ 75%).
-	if exceedsResumeContextSafetyForModel(nil, geminiModel, 160000, 0) {
-		t.Fatalf("exceedsResumeContextSafetyForModel(%s, 160000, 0) = true, want false (400K*75%%=300K)", geminiModel)
+	// Resume safety check with default 200K cap (150K @ 75%): 140K stays safe, 160K exceeds,
+	// while an explicit 400K cap (300K @ 75%) keeps 160K safe.
+	if exceedsResumeContextSafetyForModel(nil, geminiModel, 140000, 0) {
+		t.Fatalf("exceedsResumeContextSafetyForModel(%s, 140000, 0) = true, want false (200K*75%%=150K)", geminiModel)
+	}
+	if !exceedsResumeContextSafetyForModel(nil, geminiModel, 160000, 0) {
+		t.Fatalf("exceedsResumeContextSafetyForModel(%s, 160000, 0) = false, want true (200K*75%%=150K)", geminiModel)
+	}
+	if exceedsResumeContextSafetyForModel(&config.SessionContextConfig{ContextWindowTokens: 400000}, geminiModel, 160000, 0) {
+		t.Fatalf("exceedsResumeContextSafetyForModel(400K, %s, 160000, 0) = true, want false (400K*75%%=300K)", geminiModel)
 	}
 
 	// Switching to a 200K model with LastContextWindowTokens=0 still displays 200K.

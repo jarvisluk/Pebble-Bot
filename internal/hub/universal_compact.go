@@ -244,7 +244,8 @@ func isValidCompactionBlockID(id string) bool {
 }
 
 const pebbleCompactionSystemDoctrine = `Compacted blocks (<pebble_compacted_block>) summarize archived turns.
-Whenever you need exact code, stack traces, config values, or verbatim quotes, locate them with search_history and read the source via expand_compacted_block(blockId="...", mode="file") or recall_session.`
+After finishing an independent milestone/subtask or on [Context: >=50%], proactively call compact_context(topic, summary, keyFiles, openTasks) to fold completed work (defaults to timing="after_turn" so the next turn starts slim).
+Whenever you need exact code, stack traces, config values, or verbatim quotes, locate them with search_history and read the source via expand_compact(blockId="...", mode="file") or recall_session.`
 
 const (
 	pebbleCompactOpenTag        = "<pebble_compact_summary>"
@@ -1528,7 +1529,7 @@ func FormatCompactedBlocks(blocks []state.CompactionBlock, maxRunes int) string 
 		}
 	}
 
-	const hintLine = `[Compacted history above is reversible. Use expand_compacted_block(blockId="...") or search_history to inspect exact verbatim messages/code.]`
+	const hintLine = `[Compacted history above is reversible. Use expand_compact(blockId="...") or search_history to inspect exact verbatim messages/code.]`
 	const hintRunes = len(hintLine) + 2 // hintLine is pure ASCII
 	budget := maxRunes - hintRunes
 	if budget < 200 {
@@ -1832,11 +1833,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	timing := strings.ToLower(strings.TrimSpace(in.Timing))
 	switch timing {
 	case "":
-		if in.Defer {
-			timing = "after_turn"
-		} else {
-			timing = "on_cold"
-		}
+		timing = "after_turn"
 	case "on_cold", "after_turn", "now":
 	default:
 		return nil, fmt.Errorf("invalid timing %q: must be 'on_cold', 'after_turn', or 'now'", in.Timing)

@@ -11,7 +11,7 @@ func contextToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "compact_context",
-			"description": "Checkpoint session context into a reversible block. Defaults to timing='on_cold' to preserve warm cache.",
+			"description": "Fold a completed milestone into a reversible block. Default timing='after_turn' (slim next turn); use 'on_cold' only for warm cache.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -39,8 +39,8 @@ func contextToolDefinitions() []map[string]any {
 					},
 					"timing": map[string]any{
 						"type":        "string",
-						"enum":        []string{"on_cold", "after_turn", "now"},
-						"description": "Rollover timing (default 'on_cold').",
+						"enum":        []string{"after_turn", "on_cold", "now"},
+						"description": "Default 'after_turn' (after this turn); 'on_cold' (warm cache); 'now'.",
 					},
 					"defer": map[string]any{
 						"type":        "boolean",
@@ -136,7 +136,7 @@ func (s *Server) callContextTool(ctx context.Context, name string, rawArgs json.
 		}
 		timing := strings.TrimSpace(args.Timing)
 		if name == "compact_context" && timing == "" && args.Defer == nil {
-			timing = "on_cold"
+			timing = "after_turn"
 		}
 		body, err := s.client.CheckpointSession(ctx, pebbleapi.CheckpointSessionRequest{
 			BotID:     args.BotID,

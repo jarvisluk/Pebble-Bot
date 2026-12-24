@@ -15,7 +15,7 @@ import (
 const RoutineDeliveryReceipt, RoutineDeliveryNotify, RoutineDeliveryNone, RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual, RoutineOfflineDefer, RoutineOfflineRunLocal, RoutineOnErrorNotify, RoutineOnErrorTriage, RoutineOnErrorAutoHeal, PermissionModeAuto = "receipt", "notify", "none", "auto", "primary_only", "manual", "defer", "run_local", "notify", "triage", "auto_heal", "auto"
 const PermissionModeAsk, PermissionModePlan, PeerPriorityPrimary, PeerPriorityStandard, PeerPriorityOnDemand, PeerPriorityClientOnly, MemoryCoexistenceAuto, MemoryCoexistenceIsolated, MemoryEmbedProviderCustom, MemoryEmbedProviderLocal, BackgroundModelProviderHarness, BackgroundModelProviderOpenAI = "ask", "plan", protocol.PeerPriorityPrimary, protocol.PeerPriorityStandard, protocol.PeerPriorityOnDemand, protocol.PeerPriorityClientOnly, "auto", "isolated", "custom", "local", "harness", "openai"
 const DefaultMemorySnapshotMaxChars, DefaultMemoryDreamDailyAt, DefaultMemoryDreamMinMessages, DefaultMemoryEmbedLocalModel, DefaultMemoryEmbedIdleSec, MaxMemoryEmbedIdleSec, DefaultSessionRecentMessages, MaxSessionRecentMessages, DefaultSessionMinRotateTokens, MaxSessionMinRotateTokens, DefaultSessionSeedMaxChars, MaxSessionSeedMaxChars = 12000, "03:30", 4, "embeddinggemma-300m", 300, 3600, 16, 100, 24000, 2000000, 28000, 200000
-const DefaultSessionFallbackTTLSec, MaxSessionFallbackTTLSec, DefaultSessionContextWindowTokens, MinSessionContextWindowTokens, MaxSessionContextWindowTokens, DefaultSessionAutoCompactThreshold, MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold, DefaultRoutineWatchTimeoutSec, MinRoutineWatchTimeoutSec, MaxRoutineWatchTimeoutSec, DefaultBotTimeoutSec = 300, 86400, 400000, 16000, 4000000, 75, 50, 95, 30, 1, 300, 1800
+const DefaultSessionFallbackTTLSec, MaxSessionFallbackTTLSec, DefaultSessionContextWindowTokens, MinSessionContextWindowTokens, MaxSessionContextWindowTokens, DefaultSessionAutoCompactThreshold, MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold, DefaultRoutineWatchTimeoutSec, MinRoutineWatchTimeoutSec, MaxRoutineWatchTimeoutSec, DefaultBotTimeoutSec = 300, 86400, 200000, 16000, 4000000, 75, 50, 95, 30, 1, 300, 1800
 const LegacyDefaultBotTimeoutSec = 300
 const (
 	CompactionModeAuto                    = "auto"
@@ -24,7 +24,7 @@ const (
 	DefaultSessionMinCompactGrowthTokens  = 50000
 	MinSessionMinCompactGrowthTokens      = 10000
 	MaxSessionMinCompactGrowthTokens      = 200000
-	DefaultSessionSoftCompactThresholdPct = 55
+	DefaultSessionSoftCompactThresholdPct = 50
 	MinSessionSoftCompactThresholdPct     = 35
 	MaxSessionSoftCompactThresholdPct     = 85
 	DefaultSessionIdleCompactGraceSec     = 0

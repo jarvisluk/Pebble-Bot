@@ -294,8 +294,9 @@ func TestFix5_UpdateBotInstructionsEditCancelsTimersAndSetsColdReason(t *testing
 	tbFailIf(t, prChanged != state.ColdReasonInstructionsUpdated, "expected PendingColdReason=%q, got %q", state.ColdReasonInstructionsUpdated, prChanged)
 }
 
-// Fix #6: CheckpointSession defaults to timing="on_cold" when Timing=="" and Defer==false.
-func TestFix6_CheckpointSessionDefaultsToOnCold(t *testing.T) {
+// Scheme A: CheckpointSession defaults to timing="after_turn" when Timing=="" and Defer==false,
+// while explicit Timing="on_cold" preserves active session and stages onColdHandoffNote.
+func TestFix6_CheckpointSessionDefaultsToAfterTurnAndRespectsExplicitOnCold(t *testing.T) {
 	t.Parallel()
 	th := &cacheTestHarness{kind: "claude"}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, nil)
@@ -304,15 +305,17 @@ func TestFix6_CheckpointSessionDefaultsToOnCold(t *testing.T) {
 	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
 	tbMust(t, err)
 
-	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
-		Topic:   "Default timing check",
-		Summary: "Should stage on_cold by default without rotating active session.",
+	// Explicit timing="on_cold" preserves active session and stages onColdHandoffNote.
+	onColdRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Explicit on_cold check",
+		Summary: "Should stage on_cold without rotating active session.",
+		Timing:  "on_cold",
 	})
 	tbMust(t, err)
-	tbFailIf(t, cpRes.Rotated || cpRes.Deferred || cpRes.Block.ID == "", "expected default timing='on_cold' (Rotated=false, Deferred=false), got %+v", cpRes)
+	tbFailIf(t, onColdRes.Rotated || onColdRes.Deferred || onColdRes.Block.ID == "", "expected timing='on_cold' (Rotated=false, Deferred=false), got %+v", onColdRes)
 
 	active, ok := h.store.Get("coder")
-	tbFailIf(t, !ok || active.ID != sess.ID || active.Status != "active", "active session must remain intact on default on_cold checkpoint, got %+v", active)
+	tbFailIf(t, !ok || active.ID != sess.ID || active.Status != "active", "active session must remain intact on explicit on_cold checkpoint, got %+v", active)
 
 	h.lanesMu.RLock()
 	lane := h.lanes["coder"]
@@ -320,7 +323,33 @@ func TestFix6_CheckpointSessionDefaultsToOnCold(t *testing.T) {
 	lane.rotateMu.Lock()
 	staged := lane.onColdHandoffNote
 	lane.rotateMu.Unlock()
-	tbFailIf(t, !strings.Contains(staged, "Default timing check"), "expected staged onColdHandoffNote, got %q", staged)
+	tbFailIf(t, !strings.Contains(staged, "Explicit on_cold check"), "expected staged onColdHandoffNote, got %q", staged)
+
+	// Default timing="" while busy defers rotation to end of turn (timing="after_turn").
+	lane.busy.Store(true)
+	busyRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Default busy after_turn",
+		Summary: "Should defer rotation until end of current turn.",
+	})
+	lane.busy.Store(false)
+	tbMust(t, err)
+	tbFailIf(t, !busyRes.Deferred || busyRes.Rotated || busyRes.Block.ID == "", "expected default timing='after_turn' while busy (Deferred=true, Rotated=false), got %+v", busyRes)
+	lane.rotateMu.Lock()
+	pending := lane.pendingRotate
+	pendingStatus := lane.pendingRotateStatus
+	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
+	lane.rotateMu.Unlock()
+	tbFailIf(t, !pending || pendingStatus != "compacted", "expected pendingRotate=true status='compacted', got pending=%v status=%q", pending, pendingStatus)
+
+	// Default timing="" while idle rotates immediately with status="compacted".
+	idleRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Default idle after_turn",
+		Summary: "Should rotate immediately when idle.",
+	})
+	tbMust(t, err)
+	tbFailIf(t, !idleRes.Rotated || idleRes.Deferred || idleRes.Block.ID == "", "expected default timing='after_turn' while idle (Rotated=true, Deferred=false), got %+v", idleRes)
+	prev, hasPrev := h.store.LatestArchivedSession("coder")
+	tbFailIf(t, !hasPrev || prev.ID != sess.ID || prev.Status != "compacted", "expected archived compacted session %s, got hasPrev=%v prev=%+v", sess.ID, hasPrev, prev)
 }
 
 // Fix #7: Strict static-to-volatile Turn-1 prefix ordering:
