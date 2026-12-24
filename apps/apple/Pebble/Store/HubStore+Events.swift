@@ -151,10 +151,21 @@ extension HubStore {
     func updateIncoming(_ botId: String, _ msg: ChatMessage) {
         markMessageUpdated(msg.id)
         if var list = msgs[botId], let idx = list.lastIndex(where: { $0.id == msg.id }) {
-            let merged = mergeMessageUpdate(existing: list[idx], incoming: msg); list[idx] = merged; msgs[botId] = list
-            if last[botId]?.id == msg.id { last[botId] = merged }
-        } else if let existingLast = last[botId], existingLast.id == msg.id { last[botId] = mergeMessageUpdate(existing: existingLast, incoming: msg) }
-        messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId)
+            let merged = mergeMessageUpdate(existing: list[idx], incoming: msg)
+            if merged != list[idx] {
+                list[idx] = merged; msgs[botId] = list
+                if last[botId]?.id == msg.id { last[botId] = merged }
+                messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId)
+            }
+        } else if let existingLast = last[botId], existingLast.id == msg.id {
+            let merged = mergeMessageUpdate(existing: existingLast, incoming: msg)
+            if merged != existingLast {
+                last[botId] = merged
+                messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId)
+            }
+        } else {
+            messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId)
+        }
     }
     private func upsertBot(_ st: BotStatus) {
         if let i = botIndex(for: st.id) {
@@ -515,7 +526,8 @@ extension HubStore {
             if let toolsList = payload.tools, !toolsList.isEmpty,
                !bid.isEmpty,
                var list = tasks[bid],
-               let idx = list.firstIndex(where: { $0.id == taskId }) { list[idx].tools = toolsList; tasks[bid] = list }
+               let idx = list.firstIndex(where: { $0.id == taskId }),
+               list[idx].tools != toolsList { list[idx].tools = toolsList; tasks[bid] = list }
             if let seqNum = payload.seq, seqNum > 0 {
                 let ev = BotTaskEvent(seq: seqNum, taskId: taskId, botId: bid, eventType: "tool_use", payload: JSONValue.object(["tool": .string(tool)]), createdAt: payload.createdAt); var existing = taskEvents[taskId] ?? []
                 if upsertSortedBySeq(&existing, item: ev, seq: { $0.seq }, replaceExisting: false) {

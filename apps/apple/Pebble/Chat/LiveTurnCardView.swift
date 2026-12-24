@@ -160,7 +160,6 @@ private struct LiveProseBubbleView: View {
         .padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16))
         .padding(.vertical, inSidebar ? 9 : 10)
         .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: displayedText.utf8.count)
         .task(id: "\(isStreaming)|\(reduceMotion)|\(windowVisible)") {
             if !isStreaming || reduceMotion || !windowVisible {
                 carry = 0

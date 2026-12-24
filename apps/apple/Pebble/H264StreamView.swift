@@ -1395,7 +1395,13 @@ final class H264StreamController {
             do {
                 let msg = try await ws.receive(); if Task.isCancelled { break }; alive.touch()
                 switch msg {
-                case let .string(text): openedNotified = true; await handleText(text, gen: gen, attemptId: attemptId, isV2: isV2)
+                case let .string(text):
+                    openedNotified = true
+                    if isV2, let pong = DesktopControlFastParser.parsePongFieldsFast(text) {
+                        await applyFastPong(clientTs: pong.clientTs, gen: gen, attemptId: attemptId)
+                    } else {
+                        await handleText(text, gen: gen, attemptId: attemptId, isV2: isV2)
+                    }
                 case let .data(data):
                     bytes.add(data.count)
                     if isV2 {
@@ -1566,6 +1572,18 @@ final class H264StreamController {
     private func applyV2HeaderMeta(_ hdr: DesktopV2FrameHeader) {
         var next = meta ?? H264StreamMeta(); if hdr.width > 0 { next.imageWidth = Double(hdr.width) }; if hdr.height > 0 { next.imageHeight = Double(hdr.height) }; if hdr.logicalW > 0 { next.logicalWidth = Double(hdr.logicalW) }; if hdr.logicalH > 0 { next.logicalHeight = Double(hdr.logicalH) }; next.logicalX = Double(hdr.logicalX); next.logicalY = Double(hdr.logicalY); next.codec = hdr.codec.wireName; if meta != next { meta = next }
     }
+    private func applyFastPong(clientTs: Int64?, gen: Int, attemptId: Int) {
+        guard gen == generation else { return }
+        markSocketOpened(gen: gen, attemptId: attemptId)
+        aliveTracker.touch()
+        if let ts = clientTs, ts > 0 {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let diff = max(0, min(60_000, nowMs - ts))
+            let nextRtt = Int(diff)
+            lastRTTMs = Double(diff)
+            if rttMs != nextRtt { rttMs = nextRtt }
+        }
+    }
     private func handleText(_ text: String, gen: Int, attemptId: Int, isV2: Bool) {
         guard gen == generation else { return }; let aid = activeAttemptId; markSocketOpened(gen: gen, attemptId: aid); guard let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = obj["type"] as? String else { return }
         if type == "connect_stage" {
@@ -1624,7 +1642,7 @@ final class H264StreamController {
                     ws.send(.string(ptxt)) { _ in }
                 }
             case "video_qos": var next = meta ?? H264StreamMeta(); if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }; if meta != next { meta = next }
-            case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(aid)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied"; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; callbacks.onTargetState?(aid, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(aid, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); lastRTTMs = Double(diff); rttMs = Int(diff) }; default: break
+            case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(aid)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied"; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; callbacks.onTargetState?(aid, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(aid, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); let nextRtt = Int(diff); lastRTTMs = Double(diff); if rttMs != nextRtt { rttMs = nextRtt } }; default: break
             }
             return
         }

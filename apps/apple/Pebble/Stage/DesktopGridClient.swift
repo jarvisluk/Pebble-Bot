@@ -70,7 +70,7 @@ final class DesktopGridClient {
             ws.sendPing { [weak self] err in
                 guard err == nil else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.connGen == gen, self.task === ws else { return }; self.lastAliveAt = Date(); if !self.wsOpen { self.wsOpen = true; self.connectionState = "connected" }
+                    guard let self, self.connGen == gen, self.task === ws else { return }; self.lastAliveAt = Date(); if !self.wsOpen { self.wsOpen = true }; if self.connectionState != "connected" { self.connectionState = "connected" }
                 }
             }
             let probeNs = UInt64(DesktopSessionTiming.fastProbeTimeoutMs) * 1_000_000
@@ -94,7 +94,7 @@ final class DesktopGridClient {
             onOpen: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.connGen == gen, self.task === ws else { return }
-                    self.wsOpen = true; self.lastAliveAt = Date(); self.connectionState = "connected"; self.connectTimer?.cancel(); self.connectTimer = nil
+                    self.wsOpen = true; self.lastAliveAt = Date(); if self.connectionState != "connected" { self.connectionState = "connected" }; self.connectTimer?.cancel(); self.connectTimer = nil
                 }
             }
         )
@@ -109,7 +109,7 @@ final class DesktopGridClient {
                 ws.sendPing { [weak self] err in
                     guard err == nil else { return }
                     Task { @MainActor [weak self] in
-                        guard let self, self.connGen == gen, self.task === ws else { return }; self.lastAliveAt = Date(); if !self.wsOpen { self.wsOpen = true; self.connectionState = "connected" }
+                        guard let self, self.connGen == gen, self.task === ws else { return }; self.lastAliveAt = Date(); if !self.wsOpen { self.wsOpen = true }; if self.connectionState != "connected" { self.connectionState = "connected" }
                     }
                 }
             }
@@ -321,13 +321,13 @@ final class DesktopGridClient {
                 case .string(let text):
                     let event = Self.parseTextEvent(text)
                     await MainActor.run { [weak self] in
-                        guard let self, self.connGen == gen, self.task === ws else { return }; self.wsOpen = true; self.lastAliveAt = Date(); self.connectionState = "connected"; self.connectTimer?.cancel(); self.connectTimer = nil; self.reconnectAttempt = 0; self.applyTextEvent(event)
+                        guard let self, self.connGen == gen, self.task === ws else { return }; self.lastAliveAt = Date(); if !self.wsOpen { self.wsOpen = true }; if self.connectionState != "connected" { self.connectionState = "connected" }; if self.connectTimer != nil { self.connectTimer?.cancel(); self.connectTimer = nil }; if self.reconnectAttempt != 0 { self.reconnectAttempt = 0 }; self.applyTextEvent(event)
                     }
                 case .data(let data):
                     guard data.count > 7, data[data.startIndex] == 0x10 else { continue }; let idx = Int(data[data.startIndex + 1]); guard let target = targetsBox.target(at: idx) else { continue }; let payload = data[(data.startIndex + 7)..<data.endIndex]
                     coalescer.enqueue(target: target, data: payload, gen: gen) { [weak self] decodedTarget, img, decodedGen in
                         Task { @MainActor [weak self] in
-                            guard let self, self.connGen == decodedGen, self.task === ws else { return }; self.wsOpen = true; self.lastAliveAt = Date(); self.connectionState = "connected"; self.connectTimer?.cancel(); self.connectTimer = nil; self.reconnectAttempt = 0; self.states[decodedTarget] = "live"; self.images[decodedTarget] = img
+                            guard let self, self.connGen == decodedGen, self.task === ws else { return }; self.lastAliveAt = Date(); if !self.wsOpen { self.wsOpen = true }; if self.connectionState != "connected" { self.connectionState = "connected" }; if self.connectTimer != nil { self.connectTimer?.cancel(); self.connectTimer = nil }; if self.reconnectAttempt != 0 { self.reconnectAttempt = 0 }; if self.states[decodedTarget] != "live" { self.states[decodedTarget] = "live" }; self.images[decodedTarget] = img
                         }
                     }
                 @unknown default:
@@ -369,9 +369,9 @@ final class DesktopGridClient {
         case .subscribed(let list):
             subscribedTargets = list; targetsBox.set(list)
         case .targetState(let target, let st):
-            states[target] = st
+            if states[target] != st { states[target] = st }
         case .permissionDenied:
-            for t in subscribedTargets { states[t] = "permission_denied" }
+            for t in subscribedTargets where states[t] != "permission_denied" { states[t] = "permission_denied" }
         case .pong:
             lastAliveAt = Date()
         case .none:
