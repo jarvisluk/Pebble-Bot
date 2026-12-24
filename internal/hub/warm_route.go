@@ -72,30 +72,69 @@ func (h *Hub) recordBotHostAffinityToEventLog(rec state.BotHostAffinity) {
 	_, _ = evLog.AppendLocal(ctx, botHostAffinityStreamPrefix+strings.TrimSpace(rec.BotID), botHostAffinityEventKind, raw)
 }
 
+type botHostAffinityCursorEntry struct {
+	evLog  *eventlog.Log
+	cursor eventlog.HLC
+	best   state.BotHostAffinity
+	found  bool
+}
+
+func (h *Hub) invalidateBotHostAffinityCache(botID string) {
+	if h == nil {
+		return
+	}
+	h.botHostAffinityMu.Lock()
+	if botID == "" {
+		clear(h.botHostAffinityCache)
+	} else {
+		delete(h.botHostAffinityCache, botID)
+	}
+	h.botHostAffinityMu.Unlock()
+}
+
 func (h *Hub) latestEventLogBotHostAffinity(botID string) (state.BotHostAffinity, bool) {
-	if h == nil || strings.TrimSpace(botID) == "" {
+	if h == nil {
+		return state.BotHostAffinity{}, false
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
 		return state.BotHostAffinity{}, false
 	}
 	evLog := h.EventLog()
 	if evLog == nil {
 		return state.BotHostAffinity{}, false
 	}
+	h.botHostAffinityMu.Lock()
+	entry := h.botHostAffinityCache[botID]
+	if entry.evLog != evLog {
+		entry = botHostAffinityCursorEntry{evLog: evLog}
+	}
+	cursor := entry.cursor
+	best := entry.best
+	found := entry.found
+	h.botHostAffinityMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	events, err := evLog.QueryStream(ctx, botHostAffinityStreamPrefix+strings.TrimSpace(botID), eventlog.HLC{}, 0)
-	if err != nil || len(events) == 0 {
-		return state.BotHostAffinity{}, false
+	events, err := evLog.QueryStream(ctx, botHostAffinityStreamPrefix+botID, cursor, 0)
+	if err != nil {
+		return best, found
 	}
-	var best state.BotHostAffinity
-	found := false
+	if len(events) == 0 {
+		return best, found
+	}
+	maxHLC := cursor
 	for _, ev := range events {
+		if ev.HLC.Compare(maxHLC) > 0 {
+			maxHLC = ev.HLC
+		}
 		var rec state.BotHostAffinity
 		if json.Unmarshal(ev.Payload, &rec) != nil {
 			continue
 		}
 		rec.BotID = strings.TrimSpace(rec.BotID)
 		if rec.BotID == "" {
-			rec.BotID = strings.TrimSpace(botID)
+			rec.BotID = botID
 		}
 		rec.HostID = strings.TrimSpace(rec.HostID)
 		rec.Source = strings.TrimSpace(rec.Source)
@@ -105,6 +144,19 @@ func (h *Hub) latestEventLogBotHostAffinity(botID string) (state.BotHostAffinity
 			best, found = rec, true
 		}
 	}
+	h.botHostAffinityMu.Lock()
+	if h.botHostAffinityCache == nil {
+		h.botHostAffinityCache = make(map[string]botHostAffinityCursorEntry)
+	}
+	if cur := h.botHostAffinityCache[botID]; cur.evLog != evLog || maxHLC.Compare(cur.cursor) >= 0 {
+		h.botHostAffinityCache[botID] = botHostAffinityCursorEntry{
+			evLog:  evLog,
+			cursor: maxHLC,
+			best:   best,
+			found:  found,
+		}
+	}
+	h.botHostAffinityMu.Unlock()
 	return best, found
 }
 
@@ -340,26 +392,44 @@ func (h *Hub) ResolveWarmCacheRoute(botID string) WarmCacheRoute {
 }
 
 func (h *Hub) ResolveExecutionRoute(botID string, opts ExecutionRouteOptions) WarmCacheRoute {
+	_, _, route, _ := h.resolveBotHostView(botID, opts, false)
+	return route
+}
+
+// ResolveBotHostView computes affinity, route, and schedule snapshots once for callers
+// such as GET /api/bots/{id}/host that need all three together.
+func (h *Hub) ResolveBotHostView(botID string, opts ExecutionRouteOptions) (state.BotHostAffinity, bool, WarmCacheRoute, MeshDeviceSchedule) {
+	return h.resolveBotHostView(botID, opts, true)
+}
+
+func (h *Hub) resolveBotHostView(botID string, opts ExecutionRouteOptions, includeAffinity bool) (state.BotHostAffinity, bool, WarmCacheRoute, MeshDeviceSchedule) {
 	if h == nil || h.store == nil {
-		return WarmCacheRoute{}
+		return state.BotHostAffinity{}, false, WarmCacheRoute{}, MeshDeviceSchedule{}
 	}
 	bot, exists := h.GetBot(botID)
 	if !exists {
-		return WarmCacheRoute{}
+		return state.BotHostAffinity{}, false, WarmCacheRoute{}, MeshDeviceSchedule{}
 	}
+	var (
+		affinity  state.BotHostAffinity
+		hasSticky bool
+	)
+	if includeAffinity {
+		affinity, hasSticky = h.BotExecutionHostSnapshot(botID)
+	}
+	sched := h.MeshDeviceScheduleSnapshot()
 	if h.isLocalBotActive(botID) {
-		return WarmCacheRoute{Reason: "local_active", StickyTTLSec: DefaultBotStickyHostTTLSec}
+		return affinity, hasSticky, WarmCacheRoute{Reason: "local_active", StickyTTLSec: DefaultBotStickyHostTTLSec}, sched
 	}
 	if remoteHost, ok := h.RemoteLiveBotHost(botID); ok {
-		return WarmCacheRoute{
+		return affinity, hasSticky, WarmCacheRoute{
 			TargetHostID: remoteHost,
 			Reason:       "remote_live",
 			StickyTTLSec: DefaultBotStickyHostTTLSec,
-		}
+		}, sched
 	}
 
 	selfHost := strings.TrimSpace(h.HostID())
-	sched := h.MeshDeviceScheduleSnapshot()
 	isClientOnly := h.IsLocalPeerClientOnly()
 	stickyTTLSec := DefaultBotStickyHostTTLSec
 	sess, hasSess := h.store.Get(botID)
@@ -391,34 +461,36 @@ func (h *Hub) ResolveExecutionRoute(botID string, opts ExecutionRouteOptions) Wa
 	if override := strings.TrimSpace(opts.TargetHostOverride); override != "" {
 		if strings.EqualFold(override, "auto") || strings.EqualFold(override, "reset") {
 			_, _ = h.SetBotManualExecutionHost(botID, "auto")
-			return allocateByPriority("manual_rebalance", "", 0)
+			return affinity, hasSticky, allocateByPriority("manual_rebalance", "", 0), sched
 		}
 		if strings.EqualFold(override, "local") || (selfHost != "" && strings.EqualFold(override, selfHost)) {
 			_, _ = h.SetBotManualExecutionHost(botID, selfHost)
-			return WarmCacheRoute{
+			return affinity, hasSticky, WarmCacheRoute{
 				SessionID:    sessID,
 				Reason:       "manual_local",
 				StickyTTLSec: stickyTTLSec,
 				StickyHostID: selfHost,
-			}
+			}, sched
 		}
 		_, _ = h.SetBotManualExecutionHost(botID, override)
 		if opts.IsHostOffline != nil && opts.IsHostOffline(override) {
-			return allocateByPriority("manual_offline_priority", override, 0)
+			return affinity, hasSticky, allocateByPriority("manual_offline_priority", override, 0), sched
 		}
-		return WarmCacheRoute{
+		return affinity, hasSticky, WarmCacheRoute{
 			TargetHostID:    override,
 			SessionID:       sessID,
 			Reason:          "manual_switch",
 			StickyTTLSec:    stickyTTLSec,
 			StickyHostID:    override,
 			FallbackHostIDs: priorityRemoteHostsBeforeSelf(sched, selfHost, override, isClientOnly, opts.IsHostOffline),
-		}
+		}, sched
 	}
 
-	affinity, hasSticky := h.BotExecutionHostSnapshot(botID)
+	if !includeAffinity {
+		affinity, hasSticky = h.BotExecutionHostSnapshot(botID)
+	}
 	if !hasSticky || strings.TrimSpace(affinity.HostID) == "" {
-		return allocateByPriority("device_order_priority", "", 0)
+		return affinity, hasSticky, allocateByPriority("device_order_priority", "", 0), sched
 	}
 
 	lastHost := strings.TrimSpace(affinity.HostID)
@@ -428,30 +500,30 @@ func (h *Hub) ResolveExecutionRoute(botID string, opts ExecutionRouteOptions) Wa
 	}
 	lastExecTime, ok := parseTimestamp(tsStr)
 	if !ok {
-		return allocateByPriority("device_order_priority", "", 0)
+		return affinity, hasSticky, allocateByPriority("device_order_priority", "", 0), sched
 	}
 	idleSec := int(h.now().Sub(lastExecTime).Seconds())
 	if idleSec < 0 {
 		idleSec = 0
 	}
 	if idleSec >= stickyTTLSec {
-		return allocateByPriority("sticky_expired_priority", "", idleSec)
+		return affinity, hasSticky, allocateByPriority("sticky_expired_priority", "", idleSec), sched
 	}
 
 	if selfHost != "" && strings.EqualFold(lastHost, selfHost) {
-		return WarmCacheRoute{
+		return affinity, hasSticky, WarmCacheRoute{
 			SessionID:    sessID,
 			Reason:       "sticky_local",
 			IdleSec:      idleSec,
 			StickyTTLSec: stickyTTLSec,
 			StickyHostID: selfHost,
-		}
+		}, sched
 	}
 
 	if opts.IsHostOffline != nil && opts.IsHostOffline(lastHost) {
 		r := allocateByPriority("sticky_offline_priority", lastHost, idleSec)
 		r.StickyHostID = lastHost
-		return r
+		return affinity, hasSticky, r, sched
 	}
 
 	warmTTLSec := 0
@@ -483,7 +555,7 @@ func (h *Hub) ResolveExecutionRoute(botID string, opts ExecutionRouteOptions) Wa
 		}
 	}
 
-	return WarmCacheRoute{
+	return affinity, hasSticky, WarmCacheRoute{
 		TargetHostID:    lastHost,
 		SessionID:       sessID,
 		Reason:          reason,
@@ -492,7 +564,7 @@ func (h *Hub) ResolveExecutionRoute(botID string, opts ExecutionRouteOptions) Wa
 		StickyTTLSec:    stickyTTLSec,
 		StickyHostID:    lastHost,
 		FallbackHostIDs: priorityRemoteHostsBeforeSelf(sched, selfHost, lastHost, isClientOnly, opts.IsHostOffline),
-	}
+	}, sched
 }
 
 func (h *Hub) ReadInboundAttachmentForForward(botID, mediaID string) (filename, filePath string, ok bool) {

@@ -134,6 +134,34 @@ func isEventTieBreakWinner(cand, base eventlog.Event) bool {
 	}
 	return bytes.Compare(cand.ID[:], base.ID[:]) > 0
 }
+type meshScheduleCursorCache struct {
+	evLog      *eventlog.Log
+	selfHostID string
+	cursor     eventlog.HLC
+	best       MeshDeviceSchedule
+	bestEv     eventlog.Event
+	found      bool
+}
+
+func cloneMeshDeviceSchedule(s MeshDeviceSchedule) MeshDeviceSchedule {
+	if s.DeviceOrder != nil {
+		s.DeviceOrder = append([]string(nil), s.DeviceOrder...)
+	}
+	if s.OnDemandDevices != nil {
+		s.OnDemandDevices = append([]string(nil), s.OnDemandDevices...)
+	}
+	return s
+}
+
+func (h *Hub) invalidateMeshScheduleCache() {
+	if h == nil {
+		return
+	}
+	h.meshSchedCacheMu.Lock()
+	h.meshSchedCache = meshScheduleCursorCache{}
+	h.meshSchedCacheMu.Unlock()
+}
+
 func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule, bool) {
 	if h == nil {
 		return MeshDeviceSchedule{}, false
@@ -142,16 +170,28 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 	if evLog == nil {
 		return MeshDeviceSchedule{}, false
 	}
+	h.meshSchedCacheMu.Lock()
+	cache := h.meshSchedCache
+	if cache.evLog != evLog || cache.selfHostID != selfHostID {
+		cache = meshScheduleCursorCache{evLog: evLog, selfHostID: selfHostID}
+	}
+	cursor := cache.cursor
+	best := cloneMeshDeviceSchedule(cache.best)
+	bestEv := cache.bestEv
+	found := cache.found
+	h.meshSchedCacheMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	events, err := evLog.QueryStream(ctx, meshDeviceScheduleStreamID, eventlog.HLC{}, 0)
+	events, err := evLog.QueryStream(ctx, meshDeviceScheduleStreamID, cursor, 0)
 	if err != nil || len(events) == 0 {
-		return MeshDeviceSchedule{}, false
+		return best, found
 	}
-	var best MeshDeviceSchedule
-	var bestEv eventlog.Event
-	found := false
+	maxHLC := cursor
 	for _, ev := range events {
+		if ev.HLC.Compare(maxHLC) > 0 {
+			maxHLC = ev.HLC
+		}
 		var s MeshDeviceSchedule
 		if json.Unmarshal(ev.Payload, &s) != nil {
 			continue
@@ -165,6 +205,18 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 			best, bestEv = norm, ev
 		}
 	}
+	h.meshSchedCacheMu.Lock()
+	if h.meshSchedCache.evLog != evLog || h.meshSchedCache.selfHostID != selfHostID || maxHLC.Compare(h.meshSchedCache.cursor) >= 0 {
+		h.meshSchedCache = meshScheduleCursorCache{
+			evLog:      evLog,
+			selfHostID: selfHostID,
+			cursor:     maxHLC,
+			best:       cloneMeshDeviceSchedule(best),
+			bestEv:     bestEv,
+			found:      found,
+		}
+	}
+	h.meshSchedCacheMu.Unlock()
 	return best, found
 }
 func (h *Hub) MeshDeviceScheduleSnapshot() MeshDeviceSchedule {

@@ -771,16 +771,28 @@ func (h *Hub) StartMesh() error {
 		eventlog.WithEventSyncHook(func(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 			if stats.Received > 0 {
 				needSched, needEmbed, needPush, needTrash := classifyMeshEventSyncStreams(stats)
+				if len(stats.ReceivedEvents) == 0 {
+					h.invalidateBotHostAffinityCache("")
+				} else {
+					for _, ev := range stats.ReceivedEvents {
+						if strings.HasPrefix(ev.StreamID, botHostAffinityStreamPrefix) {
+							h.invalidateBotHostAffinityCache(strings.TrimPrefix(ev.StreamID, botHostAffinityStreamPrefix))
+						}
+					}
+				}
 				if needSched {
+					h.invalidateMeshScheduleCache()
 					_ = h.MeshDeviceScheduleSnapshot()
 				}
 				if needEmbed {
+					h.invalidateMeshEmbedPolicyCache()
 					h.ReconcileMeshEmbeddingPolicy()
 				}
 				if needPush {
 					h.SyncMeshPushDevices(context.Background())
 				}
 				if needTrash {
+					h.invalidateMeshBotTrashCache()
 					h.SyncMeshBotTrash(context.Background())
 				}
 				h.notifyMeshEventSync(peer, stats)

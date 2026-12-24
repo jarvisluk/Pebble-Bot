@@ -75,6 +75,23 @@ func (h *Hub) recordMeshEmbeddingPolicyToEventLog(emb *config.MemoryEmbedConfig)
 		h.notifyLocalSyncChange("eventlog", "")
 	}
 }
+type meshEmbedPolicyCursorCache struct {
+	evLog  *eventlog.Log
+	cursor eventlog.HLC
+	best   MeshEmbeddingPolicy
+	bestEv eventlog.Event
+	found  bool
+}
+
+func (h *Hub) invalidateMeshEmbedPolicyCache() {
+	if h == nil {
+		return
+	}
+	h.meshEmbedCacheMu.Lock()
+	h.meshEmbedCache = meshEmbedPolicyCursorCache{}
+	h.meshEmbedCacheMu.Unlock()
+}
+
 func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 	if h == nil {
 		return MeshEmbeddingPolicy{}, false
@@ -83,16 +100,28 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 	if evLog == nil {
 		return MeshEmbeddingPolicy{}, false
 	}
+	h.meshEmbedCacheMu.Lock()
+	cache := h.meshEmbedCache
+	if cache.evLog != evLog {
+		cache = meshEmbedPolicyCursorCache{evLog: evLog}
+	}
+	cursor := cache.cursor
+	best := cache.best
+	bestEv := cache.bestEv
+	found := cache.found
+	h.meshEmbedCacheMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	events, err := evLog.QueryStream(ctx, meshMemoryEmbedStreamID, eventlog.HLC{}, 0)
+	events, err := evLog.QueryStream(ctx, meshMemoryEmbedStreamID, cursor, 0)
 	if err != nil || len(events) == 0 {
-		return MeshEmbeddingPolicy{}, false
+		return best, found
 	}
-	var best MeshEmbeddingPolicy
-	var bestEv eventlog.Event
-	found := false
+	maxHLC := cursor
 	for _, ev := range events {
+		if ev.HLC.Compare(maxHLC) > 0 {
+			maxHLC = ev.HLC
+		}
 		var p MeshEmbeddingPolicy
 		if json.Unmarshal(ev.Payload, &p) != nil {
 			continue
@@ -110,6 +139,17 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 			best, bestEv = norm, ev
 		}
 	}
+	h.meshEmbedCacheMu.Lock()
+	if h.meshEmbedCache.evLog != evLog || maxHLC.Compare(h.meshEmbedCache.cursor) >= 0 {
+		h.meshEmbedCache = meshEmbedPolicyCursorCache{
+			evLog:  evLog,
+			cursor: maxHLC,
+			best:   best,
+			bestEv: bestEv,
+			found:  found,
+		}
+	}
+	h.meshEmbedCacheMu.Unlock()
 	return best, found
 }
 func (h *Hub) ReconcileMeshEmbeddingPolicy() bool {

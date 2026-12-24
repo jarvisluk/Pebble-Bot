@@ -435,9 +435,7 @@ func (s *HTTPServer) handleGetBotHost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": hub.ErrBotNotFound.Error()})
 		return
 	}
-	affinity, hasSticky := s.hub.BotExecutionHostSnapshot(botID)
-	route := s.hub.ResolveExecutionRoute(botID, hub.ExecutionRouteOptions{IsHostOffline: s.isPeerKnownOffline})
-	sched := s.hub.MeshDeviceScheduleSnapshot()
+	affinity, hasSticky, route, sched := s.hub.ResolveBotHostView(botID, hub.ExecutionRouteOptions{IsHostOffline: s.isPeerKnownOffline})
 	effectiveHost := route.TargetHostID
 	if effectiveHost == "" {
 		effectiveHost = s.selfHostID()

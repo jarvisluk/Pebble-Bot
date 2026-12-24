@@ -115,6 +115,16 @@ func (h *Hub) recordMeshBotTrashClearedToEventLog(botID, action string) {
 	}
 }
 
+func (h *Hub) invalidateMeshBotTrashCache() {
+	if h == nil {
+		return
+	}
+	h.meshBotTrashSyncMu.Lock()
+	h.meshBotTrashSyncCursor = eventlog.HLC{}
+	h.meshBotTrashSyncLog = nil
+	h.meshBotTrashSyncMu.Unlock()
+}
+
 func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 	if h == nil || h.store == nil {
 		return
@@ -128,12 +138,17 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 	}
 	h.meshBotTrashSyncMu.Lock()
 	defer h.meshBotTrashSyncMu.Unlock()
+	if h.meshBotTrashSyncLog != evLog {
+		h.meshBotTrashSyncLog = evLog
+		h.meshBotTrashSyncCursor = eventlog.HLC{}
+	}
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	events, err := evLog.QueryStream(qCtx, meshBotTrashStreamID, eventlog.HLC{}, 0)
+	events, err := evLog.QueryStream(qCtx, meshBotTrashStreamID, h.meshBotTrashSyncCursor, 0)
 	if err != nil || len(events) == 0 {
 		return
 	}
+	maxHLC := h.meshBotTrashSyncCursor
 	type trashWinner struct {
 		ev      eventlog.Event
 		payload meshBotTrashEvent
@@ -141,6 +156,9 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 	}
 	winners := make(map[string]trashWinner)
 	for _, ev := range events {
+		if ev.HLC.Compare(maxHLC) > 0 {
+			maxHLC = ev.HLC
+		}
 		var p meshBotTrashEvent
 		if json.Unmarshal(ev.Payload, &p) != nil {
 			continue
@@ -215,5 +233,8 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 				}
 			}
 		}
+	}
+	if !maxHLC.IsZero() && maxHLC.Compare(h.meshBotTrashSyncCursor) > 0 {
+		h.meshBotTrashSyncCursor = maxHLC
 	}
 }

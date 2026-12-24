@@ -458,6 +458,14 @@ type Hub struct {
 	peerQuotaFetcherMu                                           sync.RWMutex
 	peerQuotaFetcher                                             func(ctx context.Context, peerID string) ([]harness.HarnessQuota, error)
 	meshBotTrashSyncMu                                           sync.Mutex
+	meshBotTrashSyncCursor                                       eventlog.HLC
+	meshBotTrashSyncLog                                          *eventlog.Log
+	botHostAffinityMu                                            sync.Mutex
+	botHostAffinityCache                                         map[string]botHostAffinityCursorEntry
+	meshSchedCacheMu                                             sync.Mutex
+	meshSchedCache                                               meshScheduleCursorCache
+	meshEmbedCacheMu                                             sync.Mutex
+	meshEmbedCache                                               meshEmbedPolicyCursorCache
 	meshSSH                                                      *mesh.SSHServer
 	meshTurnSrv                                                  *execplane.MeshTurnServer
 	meshEmbedSrv                                                 *execplane.MeshEmbedServer
