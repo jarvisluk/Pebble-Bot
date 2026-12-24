@@ -138,5 +138,59 @@ class MacOSWindowActivationTests(unittest.TestCase):
         self.assertFalse(called)
 
 
+class IOSColdLaunchWarmupTests(unittest.TestCase):
+    def test_ios_sim_pass_waits_for_cold_launch_warmup_before_first_message(self) -> None:
+        sleeps: list[float] = []
+        events: list[str] = []
+
+        class _FakeProc:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        def _fake_runner(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+            if "launch" in cmd:
+                events.append("launch")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def _fake_sleep(sec: float) -> None:
+            sleeps.append(sec)
+            events.append(f"sleep:{sec}")
+
+        def _fake_http(url: str, token: str, method: str = "GET", body=None):
+            if method == "POST":
+                events.append("post_message")
+                return {"ok": True}
+            return {"liveTurn": {"active": False, "interimText": ""}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            res = apple_driver.run_ios_sim_pass(
+                "perf",
+                "FD006E19-2762-4F7E-8A09-B1345C631024",
+                None,
+                Path(tmp) / "pebble",
+                out_dir,
+                telemetry_file=out_dir / "ios.jsonl",
+                cases=["ST-01"],
+                cmd_runner=_fake_runner,
+                popen_fn=lambda *a, **kw: _FakeProc(),
+                http_fn=_fake_http,
+                wait_ready_fn=lambda *a, **kw: True,
+                sleep_fn=_fake_sleep,
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(len(sleeps), 1)
+        self.assertAlmostEqual(sleeps[0], 3.5, places=2)
+        self.assertLess(events.index("launch"), events.index("sleep:3.5"))
+        self.assertLess(events.index("sleep:3.5"), events.index("post_message"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -237,9 +237,11 @@ private struct LiveProseBubbleView: View {
         }
         .onDisappear {
             if StreamTelemetryProbe.shared.isEnabled {
+                let targetText = targetBox.text
+                let isSilentSuppression = isNoReplyMarkerOrPrefix(targetText)
                 StreamTelemetryProbe.shared.recordHandoff(
                     liveChars: displayedText.count,
-                    blankAfterLive: displayedText.isEmpty && !targetBox.text.isEmpty,
+                    blankAfterLive: displayedText.isEmpty && !targetText.isEmpty && !isSilentSuppression,
                     duplicate: false
                 )
                 StreamTelemetryProbe.shared.flush()
