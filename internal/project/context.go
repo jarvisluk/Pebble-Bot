@@ -532,6 +532,7 @@ type localContextCacheKey struct {
 type localContextCacheEntry struct {
 	headMtime  time.Time
 	indexMtime time.Time
+	filesFP    string
 	expiresAt  time.Time
 	ctx        *ProjectContext
 }
@@ -540,6 +541,46 @@ var (
 	localCtxCacheMu sync.RWMutex
 	localCtxCache   = make(map[localContextCacheKey]localContextCacheEntry)
 )
+
+func statLocalContextFilesFingerprint(rootReal string, pctx *ProjectContext) string {
+	var b strings.Builder
+	seen := make(map[string]struct{}, 16)
+	add := func(rel string) {
+		rel = strings.TrimSpace(rel)
+		if rel == "" {
+			return
+		}
+		if _, dup := seen[rel]; dup {
+			return
+		}
+		seen[rel] = struct{}{}
+		b.WriteString(rel)
+		b.WriteByte('=')
+		if fi, err := os.Stat(filepath.Join(rootReal, filepath.FromSlash(rel))); err == nil {
+			b.WriteString(strconv.FormatInt(fi.Size(), 10))
+			b.WriteByte(':')
+			b.WriteString(strconv.FormatInt(fi.ModTime().UnixNano(), 10))
+		} else {
+			b.WriteByte('-')
+		}
+		b.WriteByte(';')
+	}
+	for _, rel := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"} {
+		add(rel)
+	}
+	if pctx != nil {
+		for _, inst := range pctx.Instructions {
+			add(inst.Path)
+			for _, alias := range inst.Aliases {
+				add(alias)
+			}
+		}
+		for _, rule := range pctx.Rules {
+			add(rule.Path)
+		}
+	}
+	return b.String()
+}
 
 func statLocalGitFingerprints(rootReal string) (headMtime, indexMtime time.Time, ok bool) {
 	headInfo, err := os.Stat(filepath.Join(rootReal, ".git", "HEAD"))
@@ -571,7 +612,7 @@ func CollectProjectContext(ctx context.Context, dir string, opts ContextOptions)
 		localCtxCacheMu.RLock()
 		ent, hit := localCtxCache[ck]
 		localCtxCacheMu.RUnlock()
-		if hit && ent.ctx != nil && time.Now().Before(ent.expiresAt) && ent.headMtime.Equal(headMtime) && ent.indexMtime.Equal(indexMtime) {
+		if hit && ent.ctx != nil && time.Now().Before(ent.expiresAt) && ent.headMtime.Equal(headMtime) && ent.indexMtime.Equal(indexMtime) && statLocalContextFilesFingerprint(src.rootReal, ent.ctx) == ent.filesFP {
 			return cloneProjectContext(ent.ctx), nil
 		}
 	}
@@ -609,6 +650,7 @@ func CollectProjectContext(ctx context.Context, dir string, opts ContextOptions)
 		localCtxCache[ck] = localContextCacheEntry{
 			headMtime:  headMtime,
 			indexMtime: indexMtime,
+			filesFP:    statLocalContextFilesFingerprint(src.rootReal, res),
 			expiresAt:  time.Now().Add(localContextCacheTTL),
 			ctx:        cloneProjectContext(res),
 		}
