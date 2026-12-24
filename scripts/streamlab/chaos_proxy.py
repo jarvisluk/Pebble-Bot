@@ -286,40 +286,48 @@ class _ChaosRequestHandler(BaseHTTPRequestHandler):
             is_data_line = line.startswith(b"data:")
             is_event_boundary = line in (b"\n", b"\r\n")
 
-            if cfg.fragment_size > 0 and len(line) > cfg.fragment_size:
-                for offset in range(0, len(line), cfg.fragment_size):
-                    if proxy._stop_event.is_set():
-                        return
-                    piece = line[offset : offset + cfg.fragment_size]
-                    self.wfile.write(piece)
+            proxy._begin_sse_line()
+            try:
+                if cfg.fragment_size > 0 and len(line) > cfg.fragment_size:
+                    for offset in range(0, len(line), cfg.fragment_size):
+                        if proxy._stop_event.is_set():
+                            return
+                        piece = line[offset : offset + cfg.fragment_size]
+                        self.wfile.write(piece)
+                        self.wfile.flush()
+                        proxy._record_fragmented_chunk()
+                        proxy._record_sse_bytes(len(piece))
+                        forwarded_bytes += len(piece)
+                        bytes_since_stall += len(piece)
+                        if cfg.fragment_delay_ms > 0.0 and offset + cfg.fragment_size < len(line):
+                            proxy._sleep_with_stats(cfg.fragment_delay_ms)
+                else:
+                    self.wfile.write(line)
                     self.wfile.flush()
-                    proxy._record_fragmented_chunk()
-                    forwarded_bytes += len(piece)
-                    bytes_since_stall += len(piece)
-                    if cfg.fragment_delay_ms > 0.0 and offset + cfg.fragment_size < len(line):
-                        proxy._sleep_with_stats(cfg.fragment_delay_ms)
-            else:
-                self.wfile.write(line)
-                self.wfile.flush()
-                forwarded_bytes += len(line)
-                bytes_since_stall += len(line)
-                if cfg.fragment_size > 0:
-                    proxy._record_fragmented_chunk()
+                    proxy._record_sse_bytes(len(line))
+                    forwarded_bytes += len(line)
+                    bytes_since_stall += len(line)
+                    if cfg.fragment_size > 0:
+                        proxy._record_fragmented_chunk()
 
-            if is_data_line or is_event_boundary:
-                if is_data_line:
-                    forwarded_events += 1
-                    events_since_stall += 1
+                if is_data_line or is_event_boundary:
+                    if is_data_line:
+                        forwarded_events += 1
+                        events_since_stall += 1
+                    if is_event_boundary:
+                        proxy._record_sse_event_forwarded()
 
-            # mobile-4g-stall: inject periodic 600ms stall during active streaming.
-            if cfg.stall_ms > 0.0 and (
-                (cfg.stall_every_events > 0 and events_since_stall >= cfg.stall_every_events)
-                or (cfg.stall_every_bytes > 0 and bytes_since_stall >= cfg.stall_every_bytes)
-            ):
-                events_since_stall = 0
-                bytes_since_stall = 0
-                proxy._record_stall()
-                proxy._sleep_with_stats(cfg.stall_ms)
+                # mobile-4g-stall: inject periodic 600ms stall during active streaming.
+                if cfg.stall_ms > 0.0 and (
+                    (cfg.stall_every_events > 0 and events_since_stall >= cfg.stall_every_events)
+                    or (cfg.stall_every_bytes > 0 and bytes_since_stall >= cfg.stall_every_bytes)
+                ):
+                    events_since_stall = 0
+                    bytes_since_stall = 0
+                    proxy._record_stall()
+                    proxy._sleep_with_stats(cfg.stall_ms)
+            finally:
+                proxy._end_sse_line()
 
             # midstream-drop: forcibly close the client TCP socket once per turn.
             if cfg.name == "midstream-drop" and (
@@ -407,6 +415,10 @@ class ChaosProxy:
         self._total_delay_ms = 0.0
         self._stalls = 0
         self._fragmented_chunks = 0
+        self._sse_events_forwarded = 0
+        self._sse_bytes_forwarded = 0
+        self._sse_in_flight = 0
+        self._last_sse_write_mono = 0.0
         self._drop_armed = self.config.name == "midstream-drop"
 
     @property
@@ -495,6 +507,10 @@ class ChaosProxy:
                 "total_delay_ms": round(self._total_delay_ms, 2),
                 "stalls": self._stalls,
                 "fragmented_chunks": self._fragmented_chunks,
+                "sse_events_forwarded": self._sse_events_forwarded,
+                "sse_bytes_forwarded": self._sse_bytes_forwarded,
+                "sse_forwarding": self._sse_in_flight > 0,
+                "last_sse_write_mono": self._last_sse_write_mono,
             }
 
     def _sample_rtt_ms(self) -> float:
@@ -527,6 +543,23 @@ class ChaosProxy:
     def _record_fragmented_chunk(self) -> None:
         with self._lock:
             self._fragmented_chunks += 1
+
+    def _begin_sse_line(self) -> None:
+        with self._lock:
+            self._sse_in_flight += 1
+
+    def _end_sse_line(self) -> None:
+        with self._lock:
+            self._sse_in_flight = max(0, self._sse_in_flight - 1)
+
+    def _record_sse_bytes(self, count: int) -> None:
+        with self._lock:
+            self._sse_bytes_forwarded += count
+            self._last_sse_write_mono = time.monotonic()
+
+    def _record_sse_event_forwarded(self) -> None:
+        with self._lock:
+            self._sse_events_forwarded += 1
 
     def _claim_drop(self) -> bool:
         with self._lock:

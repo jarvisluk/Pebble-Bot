@@ -304,6 +304,32 @@ def activate_macos_window(
     return bool(apple_mod.activate_app_window(pid, runner=_adapter, timeout=timeout))
 
 
+def wait_for_proxy_sse_drain(
+    proxy: Any,
+    *,
+    min_events: int = 0,
+    quiet_sec: float = 0.8,
+    timeout_sec: float = 35.0,
+    poll_sec: float = 0.1,
+    sleep_fn: SleepFn = time.sleep,
+) -> dict[str, Any]:
+    """Wait until ChaosProxy finishes forwarding in-flight SSE lines/chunks."""
+    deadline = time.monotonic() + timeout_sec
+    last_stats: dict[str, Any] = {}
+    while True:
+        last_stats = proxy.stats()
+        now = time.monotonic()
+        events = int(last_stats.get("sse_events_forwarded", 0))
+        forwarding = bool(last_stats.get("sse_forwarding", False))
+        last_write = float(last_stats.get("last_sse_write_mono", 0.0))
+        quiet_elapsed = (now - last_write) if last_write > 0.0 else 0.0
+        if events > min_events and not forwarding and quiet_elapsed >= quiet_sec:
+            return last_stats
+        if now >= deadline:
+            return last_stats
+        sleep_fn(poll_sec)
+
+
 def _run_macos_pass_with_chaos_proxy(
     kind: str,
     app_p: Path,
@@ -533,17 +559,24 @@ def _run_macos_pass_with_chaos_proxy(
                 "maxAxLatencyMs": max(latencies) if latencies else 0.0,
             }
 
+        sse_quiet_sec = max(0.8, (proxy.config.stall_ms / 1000.0) + 0.5) if proxy.config.stall_ms > 0.0 else 0.8
+        t1_events_before = int(proxy.stats().get("sse_events_forwarded", 0))
         t1_driver = send_turn("Round-trip Turn 1: stream response smoothly")
         t1 = poll_turn("turn1", "TURN_1_COMPLETE", "phase2_turn1_mid_stream.png", "phase3_turn1_post_commit.png")
+        t1_drain = wait_for_proxy_sse_drain(proxy, min_events=t1_events_before, quiet_sec=sse_quiet_sec, timeout_sec=35.0)
         t1["driver"] = t1_driver
+        t1["sseEventsAfterDrain"] = int(t1_drain.get("sse_events_forwarded", 0))
         report["phases"]["turn1"] = t1
 
+        t2_events_before = int(t1_drain.get("sse_events_forwarded", 0))
         t2_driver = send_turn("Round-trip Turn 2: confirm clean transition")
         t2 = poll_turn("turn2", "TURN_2_COMPLETE", "phase4_turn2_mid_stream.png", "phase5_turn2_post_commit.png")
+        t2_drain = wait_for_proxy_sse_drain(proxy, min_events=t2_events_before, quiet_sec=sse_quiet_sec, timeout_sec=35.0)
         t2["driver"] = t2_driver
+        t2["sseEventsAfterDrain"] = int(t2_drain.get("sse_events_forwarded", 0))
         report["phases"]["turn2"] = t2
 
-        time.sleep(0.35)
+        time.sleep(0.5)
         proxy_stats = proxy.stats()
         report["proxyStats"] = proxy_stats
         report["ok"] = bool(t1["completed"] and t2["completed"])
