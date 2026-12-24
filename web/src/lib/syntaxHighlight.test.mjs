@@ -122,3 +122,38 @@ test('parseCsvRows handles RFC-4180 quotes, escaped quotes, embedded commas and 
     ['1', '2'],
   ]);
 });
+
+test('syntaxHighlight and parseCsvRows handle large inputs within generous throughput budget', () => {
+  const tsLine =
+    'export async function fetchUserProfile(id: string, opts: Record<string, unknown> = {}): Promise<UserProfile> { const res = await fetch("/api/users/" + id); return res.json() as Promise<UserProfile>; } // comment 12345';
+  const tsCode = Array.from({ length: 5000 }, (_, i) =>
+    i % 200 === 0 ? `/* block comment line ${i}` : i % 200 === 2 ? 'end block */' : tsLine
+  ).join('\n');
+
+  const pyBlock =
+    '@cache\ndef compute_score(name: str, items: list[int], threshold: float = 0.75) -> int: # check 42\n    return sum(x for x in items if x > threshold) if name else 0';
+  const pyCode = Array.from({ length: 2500 }, () => pyBlock).join('\n');
+
+  const csvRow =
+    '12345,"Alice Smith, Jr.","Notes about ""project"" alpha",2026-12-24T12:00:00Z,98.76,active';
+  const csv =
+    'id,name,notes,updated,score,status\n' +
+    Array.from({ length: 10000 }, () => csvRow).join('\n');
+
+  const t0 = performance.now();
+  const tsLines = highlightLinesHtml(tsCode, 'ts');
+  const t1 = performance.now();
+  const pyLines = highlightLinesHtml(pyCode, 'python');
+  const t2 = performance.now();
+  const csvRows = parseCsvRows(csv);
+  const t3 = performance.now();
+
+  assert.equal(tsLines.length, 5000);
+  assert.equal(pyLines.length, 7500);
+  assert.equal(csvRows.length, 10001);
+  assert.equal(csvRows[1][1], 'Alice Smith, Jr.');
+  assert.equal(csvRows[1][2], 'Notes about "project" alpha');
+  assert.ok(t1 - t0 < 2000, `TS 5000-line highlight too slow: ${(t1 - t0).toFixed(1)}ms`);
+  assert.ok(t2 - t1 < 2000, `Python 7500-line highlight too slow: ${(t2 - t1).toFixed(1)}ms`);
+  assert.ok(t3 - t2 < 2000, `CSV 10000-row parse too slow: ${(t3 - t2).toFixed(1)}ms`);
+});

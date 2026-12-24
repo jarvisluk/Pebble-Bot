@@ -35,6 +35,15 @@ const PDF_EXT_RE = /\.pdf$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/i;
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|ogv)$/i;
 
+const CODE_VIRT_THRESHOLD = 400;
+const CODE_ROW_HEIGHT = 20;
+const CODE_OVERSCAN = 30;
+const WRAP_CHUNK_SIZE = 400;
+const CSV_VIRT_THRESHOLD = 300;
+const CSV_ROW_HEIGHT = 28;
+const CSV_OVERSCAN = 20;
+const FIND_DEBOUNCE_MS = 120;
+
 export function resolveEffectivePreviewKind(
   preview: WorkspaceFileContent,
   filePath: string
@@ -183,9 +192,19 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
     const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
     const [findOpen, setFindOpen] = useState(false);
     const [findQuery, setFindQuery] = useState('');
+    const [debouncedFindQuery, setDebouncedFindQuery] = useState('');
     const [findIndex, setFindIndex] = useState(0);
+    const [codeScrollTop, setCodeScrollTop] = useState(0);
+    const [codeViewportH, setCodeViewportH] = useState(600);
+    const [wrapLimit, setWrapLimit] = useState(WRAP_CHUNK_SIZE);
+    const [csvScrollTop, setCsvScrollTop] = useState(0);
+    const [csvViewportH, setCsvViewportH] = useState(600);
 
     const containerRef = useRef<HTMLDivElement>(null);
+    const codeWrapRef = useRef<HTMLDivElement>(null);
+    const csvWrapRef = useRef<HTMLDivElement>(null);
+    const codeScrollRafRef = useRef<number | null>(null);
+    const csvScrollRafRef = useRef<number | null>(null);
     const findInputRef = useRef<HTMLInputElement>(null);
     const copyTimerRef = useRef<number | null>(null);
 
@@ -196,13 +215,25 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
       setImgSize(null);
       setFindOpen(false);
       setFindQuery('');
+      setDebouncedFindQuery('');
       setFindIndex(0);
+      setCodeScrollTop(0);
+      setWrapLimit(WRAP_CHUNK_SIZE);
+      setCsvScrollTop(0);
+      if (codeWrapRef.current) codeWrapRef.current.scrollTop = 0;
+      if (csvWrapRef.current) csvWrapRef.current.scrollTop = 0;
     }, [preview.path, filePath, effectiveKind]);
 
     useEffect(() => {
       return () => {
         if (copyTimerRef.current !== null) {
           window.clearTimeout(copyTimerRef.current);
+        }
+        if (codeScrollRafRef.current !== null) {
+          window.cancelAnimationFrame(codeScrollRafRef.current);
+        }
+        if (csvScrollRafRef.current !== null) {
+          window.cancelAnimationFrame(csvScrollRafRef.current);
         }
       };
     }, []);
@@ -226,46 +257,158 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
       [isSourceMode, displayContent]
     );
 
+    const isLargeSource = sourceLines.length > CODE_VIRT_THRESHOLD;
+    const isCodeVirtualized = isSourceMode && !wordWrap && isLargeSource;
+    const isWrapChunked = isSourceMode && wordWrap && isLargeSource;
+
+    const langForHighlight = useMemo(() => {
+      if (effectiveKind === 'diff') return 'diff';
+      if (effectiveKind === 'svg') return 'xml';
+      if (effectiveKind === 'html') return 'html';
+      if (effectiveKind === 'markdown') return '';
+      return detectedLang;
+    }, [effectiveKind, detectedLang]);
+
+    // Cached strictly per (displayContent, langForHighlight) so find/wrap/line-number toggles never re-highlight.
     const highlightedLines = useMemo(() => {
       if (!isSourceMode) return [];
-      const langForHighlight =
-        effectiveKind === 'diff'
-          ? 'diff'
-          : effectiveKind === 'svg'
-            ? 'xml'
-            : effectiveKind === 'html'
-              ? 'html'
-              : effectiveKind === 'markdown'
-                ? ''
-                : detectedLang;
       return highlightLinesHtml(displayContent, langForHighlight);
-    }, [isSourceMode, effectiveKind, displayContent, detectedLang]);
+    }, [isSourceMode, displayContent, langForHighlight]);
+
+    // Debounce find-in-file queries for large files so typing remains responsive.
+    useEffect(() => {
+      if (!findOpen) {
+        setDebouncedFindQuery('');
+        return;
+      }
+      if (!isLargeSource) {
+        setDebouncedFindQuery(findQuery);
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        setDebouncedFindQuery(findQuery);
+      }, FIND_DEBOUNCE_MS);
+      return () => window.clearTimeout(timer);
+    }, [findOpen, findQuery, isLargeSource]);
+
+    // Lazy lowercase cache computed only when find bar is open.
+    const lowerSourceLines = useMemo(() => {
+      if (!findOpen || !isSourceMode) return null;
+      return sourceLines.map((line) => line.toLowerCase());
+    }, [findOpen, isSourceMode, sourceLines]);
 
     const matchLineIndices = useMemo(() => {
-      const q = findQuery.trim().toLowerCase();
-      if (!findOpen || !q || !isSourceMode) return [];
+      const q = debouncedFindQuery.trim().toLowerCase();
+      if (!findOpen || !q || !lowerSourceLines) return [];
       const hits: number[] = [];
-      for (let i = 0; i < sourceLines.length; i += 1) {
-        if (sourceLines[i].toLowerCase().includes(q)) {
+      for (let i = 0; i < lowerSourceLines.length; i += 1) {
+        if (lowerSourceLines[i].includes(q)) {
           hits.push(i);
         }
       }
       return hits;
-    }, [findOpen, findQuery, isSourceMode, sourceLines]);
+    }, [findOpen, debouncedFindQuery, lowerSourceLines]);
 
     useEffect(() => {
       setFindIndex(0);
-    }, [findQuery]);
+    }, [debouncedFindQuery]);
+
+    const activeMatchLine =
+      matchLineIndices.length > 0
+        ? matchLineIndices[((findIndex % matchLineIndices.length) + matchLineIndices.length) % matchLineIndices.length]
+        : -1;
 
     useEffect(() => {
-      if (!findOpen || matchLineIndices.length === 0) return;
-      const clamped = ((findIndex % matchLineIndices.length) + matchLineIndices.length) % matchLineIndices.length;
-      const lineIdx = matchLineIndices[clamped];
-      const el = containerRef.current?.querySelector(`[data-fp-line="${lineIdx}"]`);
+      if (!isSourceMode) return;
+      const el = codeWrapRef.current;
+      if (!el) return;
+      const measure = () => {
+        if (el.clientHeight > 0) setCodeViewportH(el.clientHeight);
+      };
+      measure();
+      if (typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, [isSourceMode, wordWrap]);
+
+    const csvRows = useMemo(() => {
+      if (effectiveKind !== 'csv' || viewMode !== 'rendered') return [];
+      const delim = isTsvFile(preview, filePath) ? '\t' : ',';
+      return parseCsvRows(rawContent, delim);
+    }, [effectiveKind, viewMode, preview, filePath, rawContent]);
+
+    const csvBodyRows = useMemo(() => (csvRows.length > 1 ? csvRows.slice(1) : []), [csvRows]);
+    const isCsvVirtualized =
+      effectiveKind === 'csv' && viewMode === 'rendered' && csvBodyRows.length > CSV_VIRT_THRESHOLD;
+
+    useEffect(() => {
+      if (!isCsvVirtualized) return;
+      const el = csvWrapRef.current;
+      if (!el) return;
+      const measure = () => {
+        if (el.clientHeight > 0) setCsvViewportH(el.clientHeight);
+      };
+      measure();
+      if (typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, [isCsvVirtualized]);
+
+    useEffect(() => {
+      if (!findOpen || activeMatchLine < 0) return;
+      if (isCodeVirtualized && codeWrapRef.current) {
+        const targetTop = Math.max(
+          0,
+          activeMatchLine * CODE_ROW_HEIGHT - Math.floor(codeViewportH / 2) + CODE_ROW_HEIGHT
+        );
+        codeWrapRef.current.scrollTop = targetTop;
+        setCodeScrollTop(targetTop);
+        return;
+      }
+      if (isWrapChunked && activeMatchLine >= wrapLimit) {
+        setWrapLimit(Math.min(sourceLines.length, activeMatchLine + WRAP_CHUNK_SIZE));
+        requestAnimationFrame(() => {
+          const el = containerRef.current?.querySelector(`[data-fp-line="${activeMatchLine}"]`);
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'nearest' });
+          }
+        });
+        return;
+      }
+      const el = containerRef.current?.querySelector(`[data-fp-line="${activeMatchLine}"]`);
       if (el && typeof el.scrollIntoView === 'function') {
         el.scrollIntoView({ block: 'nearest' });
       }
-    }, [findOpen, findIndex, matchLineIndices]);
+    }, [findOpen, activeMatchLine, isCodeVirtualized, isWrapChunked, wrapLimit, sourceLines.length, codeViewportH]);
+
+    const handleCodeScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+      const target = e.currentTarget;
+      const nextTop = target.scrollTop;
+      const nearBottom = target.scrollHeight - (nextTop + target.clientHeight) < 400;
+      if (codeScrollRafRef.current !== null) return;
+      codeScrollRafRef.current = window.requestAnimationFrame(() => {
+        codeScrollRafRef.current = null;
+        if (isCodeVirtualized) {
+          setCodeScrollTop(nextTop);
+        }
+        if (isWrapChunked && nearBottom) {
+          setWrapLimit((prev) =>
+            prev < sourceLines.length ? Math.min(sourceLines.length, prev + WRAP_CHUNK_SIZE) : prev
+          );
+        }
+      });
+    }, [isCodeVirtualized, isWrapChunked, sourceLines.length]);
+
+    const handleCsvScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+      const nextTop = e.currentTarget.scrollTop;
+      if (csvScrollRafRef.current !== null) return;
+      csvScrollRafRef.current = window.requestAnimationFrame(() => {
+        csvScrollRafRef.current = null;
+        setCsvScrollTop(nextTop);
+      });
+    }, []);
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && isSourceMode) {
@@ -305,17 +448,6 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
       if (effectiveKind !== 'svg') return '';
       return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawContent)}`;
     }, [effectiveKind, rawContent]);
-
-    const csvRows = useMemo(() => {
-      if (effectiveKind !== 'csv' || viewMode !== 'rendered') return [];
-      const delim = isTsvFile(preview, filePath) ? '\t' : ',';
-      return parseCsvRows(rawContent, delim);
-    }, [effectiveKind, viewMode, preview, filePath, rawContent]);
-
-    const activeMatchLine =
-      matchLineIndices.length > 0
-        ? matchLineIndices[((findIndex % matchLineIndices.length) + matchLineIndices.length) % matchLineIndices.length]
-        : -1;
 
     const showToolbar =
       hasModeToggle ||
@@ -647,82 +779,154 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
             />
           )}
 
-          {effectiveKind === 'csv' && viewMode === 'rendered' && (
-            <div className="fp-csv-wrap">
-              {csvRows.length === 0 ? (
-                <div className="ws-empty">{t('emptyFolder')}</div>
-              ) : (
-                <table className="fp-csv-table">
-                  <thead>
-                    <tr>
-                      {showLineNumbers && <th className="fp-csv-idx">#</th>}
-                      {csvRows[0].map((cell, ci) => (
-                        <th key={ci}>{cell}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {csvRows.slice(1).map((row, ri) => (
-                      <tr key={ri}>
-                        {showLineNumbers && <td className="fp-csv-idx">{ri + 1}</td>}
-                        {csvRows[0].map((_, ci) => (
-                          <td key={ci}>{row[ci] ?? ''}</td>
+          {effectiveKind === 'csv' && viewMode === 'rendered' && (() => {
+            const header = csvRows[0] || [];
+            const colCount = header.length + (showLineNumbers ? 1 : 0);
+            const totalCsvRows = csvBodyRows.length;
+            const csvStart = isCsvVirtualized
+              ? Math.max(0, Math.floor(csvScrollTop / CSV_ROW_HEIGHT) - CSV_OVERSCAN)
+              : 0;
+            const csvEnd = isCsvVirtualized
+              ? Math.min(
+                  totalCsvRows,
+                  Math.ceil((csvScrollTop + csvViewportH) / CSV_ROW_HEIGHT) + CSV_OVERSCAN
+                )
+              : totalCsvRows;
+            const csvTopPad = isCsvVirtualized ? csvStart * CSV_ROW_HEIGHT : 0;
+            const csvBottomPad = isCsvVirtualized ? (totalCsvRows - csvEnd) * CSV_ROW_HEIGHT : 0;
+            const visibleCsvRows = isCsvVirtualized ? csvBodyRows.slice(csvStart, csvEnd) : csvBodyRows;
+            return (
+              <div
+                ref={csvWrapRef}
+                className={`fp-csv-wrap${isCsvVirtualized ? ' is-virtual' : ''}`}
+                onScroll={isCsvVirtualized ? handleCsvScroll : undefined}
+              >
+                {csvRows.length === 0 ? (
+                  <div className="ws-empty">{t('emptyFolder')}</div>
+                ) : (
+                  <table className="fp-csv-table">
+                    <thead>
+                      <tr>
+                        {showLineNumbers && <th className="fp-csv-idx">#</th>}
+                        {header.map((cell, ci) => (
+                          <th key={ci}>{cell}</th>
                         ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
-
-          {isSourceMode && (
-            <div className={`fp-code-wrap${wordWrap ? ' is-wrap' : ''}`}>
-              <div className="fp-code-table" role="region" aria-label={preview.name}>
-                {sourceLines.map((rawLine, idx) => {
-                  const isDiff = effectiveKind === 'diff';
-                  let rowCls = 'fp-line';
-                  if (isDiff) {
-                    if (rawLine.startsWith('@@')) rowCls += ' fp-diff-hunk';
-                    else if (
-                      rawLine.startsWith('+++') ||
-                      rawLine.startsWith('---') ||
-                      rawLine.startsWith('diff ') ||
-                      rawLine.startsWith('index ')
-                    ) {
-                      rowCls += ' fp-diff-meta';
-                    } else if (rawLine.startsWith('+')) {
-                      rowCls += ' fp-diff-add';
-                    } else if (rawLine.startsWith('-')) {
-                      rowCls += ' fp-diff-del';
-                    }
-                  }
-                  const q = findOpen ? findQuery.trim() : '';
-                  const lineHtml = q
-                    ? highlightMatchesInHtml(
-                        highlightedLines[idx] ?? '',
-                        q,
-                        idx === activeMatchLine
-                      )
-                    : highlightedLines[idx] ?? '';
-                  if (idx === activeMatchLine) rowCls += ' fp-line-match';
-                  return (
-                    <div key={idx} className={rowCls} data-fp-line={idx}>
-                      {showLineNumbers && (
-                        <span className="fp-ln" aria-hidden="true">
-                          {idx + 1}
-                        </span>
+                    </thead>
+                    <tbody>
+                      {csvTopPad > 0 && (
+                        <tr className="fp-virt-spacer-row" aria-hidden="true">
+                          <td colSpan={colCount} style={{ height: csvTopPad }} />
+                        </tr>
                       )}
-                      <span
-                        className="fp-code-cell"
-                        dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
-                      />
-                    </div>
-                  );
-                })}
+                      {visibleCsvRows.map((row, offset) => {
+                        const ri = csvStart + offset;
+                        return (
+                          <tr key={ri}>
+                            {showLineNumbers && <td className="fp-csv-idx">{ri + 1}</td>}
+                            {header.map((_, ci) => (
+                              <td key={ci}>{row[ci] ?? ''}</td>
+                            ))}
+                          </tr>
+                        );
+                      })}
+                      {csvBottomPad > 0 && (
+                        <tr className="fp-virt-spacer-row" aria-hidden="true">
+                          <td colSpan={colCount} style={{ height: csvBottomPad }} />
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
+
+          {isSourceMode && (() => {
+            const totalLines = sourceLines.length;
+            const codeStart = isCodeVirtualized
+              ? Math.max(0, Math.floor(codeScrollTop / CODE_ROW_HEIGHT) - CODE_OVERSCAN)
+              : 0;
+            const codeEnd = isCodeVirtualized
+              ? Math.min(
+                  totalLines,
+                  Math.ceil((codeScrollTop + codeViewportH) / CODE_ROW_HEIGHT) + CODE_OVERSCAN
+                )
+              : isWrapChunked
+                ? Math.min(totalLines, wrapLimit)
+                : totalLines;
+            const codeTopPad = isCodeVirtualized ? codeStart * CODE_ROW_HEIGHT : 0;
+            const codeBottomPad = isCodeVirtualized ? (totalLines - codeEnd) * CODE_ROW_HEIGHT : 0;
+            const isDiff = effectiveKind === 'diff';
+            const q = findOpen ? debouncedFindQuery.trim() : '';
+            const rows: React.ReactNode[] = [];
+            for (let idx = codeStart; idx < codeEnd; idx += 1) {
+              const rawLine = sourceLines[idx];
+              let rowCls = 'fp-line';
+              if (isDiff) {
+                if (rawLine.startsWith('@@')) rowCls += ' fp-diff-hunk';
+                else if (
+                  rawLine.startsWith('+++') ||
+                  rawLine.startsWith('---') ||
+                  rawLine.startsWith('diff ') ||
+                  rawLine.startsWith('index ')
+                ) {
+                  rowCls += ' fp-diff-meta';
+                } else if (rawLine.startsWith('+')) {
+                  rowCls += ' fp-diff-add';
+                } else if (rawLine.startsWith('-')) {
+                  rowCls += ' fp-diff-del';
+                }
+              }
+              const lineHtml = q
+                ? highlightMatchesInHtml(
+                    highlightedLines[idx] ?? '',
+                    q,
+                    idx === activeMatchLine
+                  )
+                : highlightedLines[idx] ?? '';
+              if (idx === activeMatchLine) rowCls += ' fp-line-match';
+              rows.push(
+                <div key={idx} className={rowCls} data-fp-line={idx}>
+                  {showLineNumbers && (
+                    <span className="fp-ln" aria-hidden="true">
+                      {idx + 1}
+                    </span>
+                  )}
+                  <span
+                    className="fp-code-cell"
+                    dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
+                  />
+                </div>
+              );
+            }
+            return (
+              <div
+                ref={codeWrapRef}
+                className={`fp-code-wrap${wordWrap ? ' is-wrap' : ''}${isCodeVirtualized ? ' is-virtual' : ''}`}
+                onScroll={isCodeVirtualized || isWrapChunked ? handleCodeScroll : undefined}
+              >
+                <div className="fp-code-table" role="region" aria-label={preview.name}>
+                  {codeTopPad > 0 && <div aria-hidden="true" style={{ height: codeTopPad }} />}
+                  {rows}
+                  {codeBottomPad > 0 && <div aria-hidden="true" style={{ height: codeBottomPad }} />}
+                </div>
+                {isWrapChunked && codeEnd < totalLines && (
+                  <div className="fp-virt-more">
+                    <button
+                      type="button"
+                      className="fp-btn"
+                      onClick={() =>
+                        setWrapLimit((prev) => Math.min(totalLines, prev + WRAP_CHUNK_SIZE))
+                      }
+                    >
+                      {`${codeEnd} / ${totalLines}`}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
     );

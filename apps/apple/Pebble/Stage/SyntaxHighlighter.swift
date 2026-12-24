@@ -3,11 +3,92 @@ import SwiftUI
 
 enum SyntaxHighlighter {
     static let maxHighlightBytes = 200 * 1024
+    private static let maxCachedLineBytes = 4096
 
     enum LangFamily: String {
         case python, go, js, swift, kotlin, rust, java, c, shell
         case json, yaml, toml, sql, css, html, dockerfile, makefile, diff, plain
     }
+
+    // MARK: - Language & Preview Kind Inference
+
+    private static let extensionToLanguage: [String: String] = [
+        "py": "python", "pyi": "python", "pyw": "python",
+        "go": "go",
+        "ts": "typescript", "mts": "typescript", "cts": "typescript",
+        "tsx": "tsx",
+        "js": "javascript", "mjs": "javascript", "cjs": "javascript",
+        "jsx": "jsx",
+        "swift": "swift",
+        "kt": "kotlin", "kts": "kotlin",
+        "rs": "rust",
+        "java": "java",
+        "c": "c", "h": "c",
+        "cc": "cpp", "cpp": "cpp", "cxx": "cpp", "hpp": "cpp", "hh": "cpp", "hxx": "cpp",
+        "sh": "bash", "bash": "bash", "zsh": "bash", "fish": "bash", "ksh": "bash",
+        "json": "json", "jsonc": "json", "jsonl": "json",
+        "yaml": "yaml", "yml": "yaml",
+        "toml": "toml",
+        "sql": "sql",
+        "css": "css", "scss": "css", "sass": "css", "less": "css",
+        "html": "html", "htm": "html", "xhtml": "html",
+        "xml": "xml", "plist": "xml", "storyboard": "xml", "xib": "xml",
+        "svg": "svg",
+        "diff": "diff", "patch": "diff",
+        "md": "markdown", "markdown": "markdown", "mdx": "markdown",
+        "csv": "csv", "tsv": "tsv"
+    ]
+
+    private static let extensionToKind: [String: String] = [
+        "png": "image", "jpg": "image", "jpeg": "image", "gif": "image", "webp": "image",
+        "bmp": "image", "ico": "image", "heic": "image", "heif": "image", "avif": "image",
+        "svg": "svg",
+        "md": "markdown", "markdown": "markdown", "mdx": "markdown",
+        "html": "html", "htm": "html", "xhtml": "html",
+        "csv": "csv", "tsv": "csv",
+        "diff": "diff", "patch": "diff",
+        "pdf": "pdf",
+        "mp3": "audio", "m4a": "audio", "wav": "audio", "aac": "audio",
+        "ogg": "audio", "oga": "audio", "flac": "audio", "opus": "audio",
+        "mp4": "video", "m4v": "video", "mov": "video", "webm": "video", "mkv": "video", "avi": "video",
+        "py": "code", "pyi": "code", "pyw": "code", "go": "code",
+        "ts": "code", "mts": "code", "cts": "code", "tsx": "code",
+        "js": "code", "mjs": "code", "cjs": "code", "jsx": "code",
+        "swift": "code", "kt": "code", "kts": "code", "rs": "code", "java": "code",
+        "c": "code", "h": "code", "cc": "code", "cpp": "code", "cxx": "code",
+        "hpp": "code", "hh": "code", "hxx": "code",
+        "sh": "code", "bash": "code", "zsh": "code", "fish": "code",
+        "json": "code", "jsonc": "code", "yaml": "code", "yml": "code",
+        "toml": "code", "sql": "code",
+        "css": "code", "scss": "code", "sass": "code", "less": "code",
+        "xml": "code", "plist": "code", "mk": "code", "rb": "code",
+        "php": "code", "lua": "code", "r": "code"
+    ]
+
+    private static let tokenToFamily: [String: LangFamily] = [
+        "py": .python, "python": .python, "python3": .python, "pyi": .python,
+        "go": .go, "golang": .go,
+        "js": .js, "javascript": .js, "jsx": .js, "mjs": .js, "cjs": .js,
+        "ts": .js, "typescript": .js, "tsx": .js, "mts": .js, "cts": .js, "node": .js,
+        "swift": .swift,
+        "kt": .kotlin, "kotlin": .kotlin, "kts": .kotlin,
+        "rs": .rust, "rust": .rust,
+        "java": .java,
+        "c": .c, "h": .c, "cc": .c, "cpp": .c, "cxx": .c, "c++": .c,
+        "hpp": .c, "hh": .c, "hxx": .c, "objc": .c, "obj-c": .c,
+        "sh": .shell, "bash": .shell, "zsh": .shell, "shell": .shell,
+        "console": .shell, "fish": .shell, "ksh": .shell, "powershell": .shell, "pwsh": .shell,
+        "json": .json, "jsonc": .json, "jsonl": .json,
+        "yaml": .yaml, "yml": .yaml,
+        "toml": .toml, "ini": .toml, "cfg": .toml, "conf": .toml,
+        "sql": .sql, "sqlite": .sql, "postgres": .sql, "postgresql": .sql, "mysql": .sql,
+        "css": .css, "scss": .css, "sass": .css, "less": .css,
+        "html": .html, "htm": .html, "xhtml": .html, "xml": .html,
+        "svg": .html, "plist": .html, "vue": .html, "svelte": .html,
+        "dockerfile": .dockerfile, "docker": .dockerfile,
+        "makefile": .makefile, "make": .makefile, "mk": .makefile,
+        "diff": .diff, "patch": .diff
+    ]
 
     static func inferLanguage(explicit: String?, path: String = "", name: String = "", kind: String = "") -> String {
         if let explicit = explicit?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
@@ -18,37 +99,10 @@ enum SyntaxHighlighter {
         if lower == "dockerfile" || lower.hasPrefix("dockerfile.") { return "dockerfile" }
         if lower == "makefile" || lower == "gnumakefile" || lower.hasSuffix(".mk") { return "makefile" }
         let ext = (lower as NSString).pathExtension
-        switch ext {
-        case "py", "pyi", "pyw": return "python"
-        case "go": return "go"
-        case "ts", "mts", "cts": return "typescript"
-        case "tsx": return "tsx"
-        case "js", "mjs", "cjs": return "javascript"
-        case "jsx": return "jsx"
-        case "swift": return "swift"
-        case "kt", "kts": return "kotlin"
-        case "rs": return "rust"
-        case "java": return "java"
-        case "c", "h": return "c"
-        case "cc", "cpp", "cxx", "hpp", "hh", "hxx": return "cpp"
-        case "sh", "bash", "zsh", "fish", "ksh": return "bash"
-        case "json", "jsonc", "jsonl": return "json"
-        case "yaml", "yml": return "yaml"
-        case "toml": return "toml"
-        case "sql": return "sql"
-        case "css", "scss", "sass", "less": return "css"
-        case "html", "htm", "xhtml": return "html"
-        case "xml", "plist", "storyboard", "xib": return "xml"
-        case "svg": return "svg"
-        case "diff", "patch": return "diff"
-        case "md", "markdown", "mdx": return "markdown"
-        case "csv": return "csv"
-        case "tsv": return "tsv"
-        default:
-            if kind == "diff" { return "diff" }
-            if kind == "html" { return "html" }
-            if kind == "svg" { return "svg" }
-            return ""
+        if let lang = extensionToLanguage[ext] { return lang }
+        switch kind {
+        case "diff", "html", "svg": return kind
+        default: return ""
         }
     }
 
@@ -57,45 +111,20 @@ enum SyntaxHighlighter {
         if !k.isEmpty && k != "text" { return k }
         let target = name.isEmpty ? (path as NSString).lastPathComponent : name
         let lower = target.lowercased()
-        let mime = mimeType.lowercased()
         if lower == "dockerfile" || lower.hasPrefix("dockerfile.") || lower == "makefile" || lower == "gnumakefile" {
             return "code"
         }
         let ext = (lower as NSString).pathExtension
-        switch ext {
-        case "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "heif", "avif":
-            return "image"
-        case "svg":
-            return "svg"
-        case "md", "markdown", "mdx":
-            return "markdown"
-        case "html", "htm", "xhtml":
-            return "html"
-        case "csv", "tsv":
-            return "csv"
-        case "diff", "patch":
-            return "diff"
-        case "pdf":
-            return "pdf"
-        case "mp3", "m4a", "wav", "aac", "ogg", "oga", "flac", "opus":
-            return "audio"
-        case "mp4", "m4v", "mov", "webm", "mkv", "avi":
-            return "video"
-        case "py", "pyi", "pyw", "go", "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx",
-             "swift", "kt", "kts", "rs", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx",
-             "sh", "bash", "zsh", "fish", "json", "jsonc", "yaml", "yml", "toml", "sql",
-             "css", "scss", "sass", "less", "xml", "plist", "mk", "rb", "php", "lua", "r":
-            return "code"
-        default:
-            if mime.hasPrefix("image/svg") { return "svg" }
-            if mime.hasPrefix("image/") { return "image" }
-            if mime == "text/html" { return "html" }
-            if mime == "text/csv" || mime == "text/tab-separated-values" { return "csv" }
-            if mime == "application/pdf" { return "pdf" }
-            if mime.hasPrefix("audio/") { return "audio" }
-            if mime.hasPrefix("video/") { return "video" }
-            return k.isEmpty ? "text" : k
-        }
+        if let resolved = extensionToKind[ext] { return resolved }
+        let mime = mimeType.lowercased()
+        if mime.hasPrefix("image/svg") { return "svg" }
+        if mime.hasPrefix("image/") { return "image" }
+        if mime == "text/html" { return "html" }
+        if mime == "text/csv" || mime == "text/tab-separated-values" { return "csv" }
+        if mime == "application/pdf" { return "pdf" }
+        if mime.hasPrefix("audio/") { return "audio" }
+        if mime.hasPrefix("video/") { return "video" }
+        return k.isEmpty ? "text" : k
     }
 
     static func family(for lang: String) -> LangFamily {
@@ -105,28 +134,90 @@ enum SyntaxHighlighter {
             .split(whereSeparator: { $0.isWhitespace })
             .first
             .map(String.init) ?? ""
-        switch token {
-        case "py", "python", "python3", "pyi": return .python
-        case "go", "golang": return .go
-        case "js", "javascript", "jsx", "mjs", "cjs", "ts", "typescript", "tsx", "mts", "cts", "node": return .js
-        case "swift": return .swift
-        case "kt", "kotlin", "kts": return .kotlin
-        case "rs", "rust": return .rust
-        case "java": return .java
-        case "c", "h", "cc", "cpp", "cxx", "c++", "hpp", "hh", "hxx", "objc", "obj-c": return .c
-        case "sh", "bash", "zsh", "shell", "console", "fish", "ksh", "powershell", "pwsh": return .shell
-        case "json", "jsonc", "jsonl": return .json
-        case "yaml", "yml": return .yaml
-        case "toml", "ini", "cfg", "conf": return .toml
-        case "sql", "sqlite", "postgres", "postgresql", "mysql": return .sql
-        case "css", "scss", "sass", "less": return .css
-        case "html", "htm", "xhtml", "xml", "svg", "plist", "vue", "svelte": return .html
-        case "dockerfile", "docker": return .dockerfile
-        case "makefile", "make", "mk": return .makefile
-        case "diff", "patch": return .diff
-        default: return .plain
+        return tokenToFamily[token] ?? .plain
+    }
+
+    // MARK: - Cached Platform Colors & Bounded Line Cache
+
+    private struct ResolvedColors {
+        let text: PlatformColor
+        let keyword: PlatformColor
+        let string: PlatformColor
+        let number: PlatformColor
+        let comment: PlatformColor
+        let function: PlatformColor
+        let type: PlatformColor
+        let attr: PlatformColor
+        let diffDelText: PlatformColor
+        let diffAddBg: PlatformColor
+        let diffDelBg: PlatformColor
+        let diffHunkBg: PlatformColor
+
+        init(_ p: Palette) {
+            text = PlatformColor(p.text)
+            keyword = PlatformColor(p.synKeyword)
+            string = PlatformColor(p.synString)
+            number = PlatformColor(p.synNumber)
+            comment = PlatformColor(p.synComment)
+            function = PlatformColor(p.synFunc)
+            type = PlatformColor(p.synType)
+            attr = PlatformColor(p.synAttr)
+            diffDelText = PlatformColor(p.pinkInk)
+            diffAddBg = PlatformColor(p.diffAddBg)
+            diffDelBg = PlatformColor(p.diffDelBg)
+            diffHunkBg = PlatformColor(p.diffHunkBg)
+        }
+
+        static let light = ResolvedColors(.light)
+        static let dark = ResolvedColors(.dark)
+
+        static func resolved(for p: Palette) -> ResolvedColors {
+            p.dark ? .dark : .light
         }
     }
+
+    private final class LineCacheKey: NSObject {
+        let line: String
+        let language: String
+        let isDark: Bool
+        private let precomputedHash: Int
+
+        init(line: String, language: String, isDark: Bool) {
+            self.line = line
+            self.language = language
+            self.isDark = isDark
+            var h = Hasher()
+            h.combine(line)
+            h.combine(language)
+            h.combine(isDark)
+            self.precomputedHash = h.finalize()
+        }
+
+        override var hash: Int { precomputedHash }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? LineCacheKey else { return false }
+            return isDark == other.isDark && language == other.language && line == other.line
+        }
+    }
+
+    private final class AttributedBox: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let lineCache: NSCache<LineCacheKey, AttributedBox> = {
+        let cache = NSCache<LineCacheKey, AttributedBox>()
+        cache.countLimit = 4096
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearCache() {
+        lineCache.removeAllObjects()
+    }
+
+    // MARK: - Public Highlighting API
 
     static func highlight(_ source: String, language: String, palette p: Palette) -> AttributedString {
         guard !source.isEmpty else { return AttributedString("") }
@@ -137,504 +228,575 @@ enum SyntaxHighlighter {
         if fam == .plain {
             return AttributedString(source)
         }
-        var attr = AttributedString(source)
-        attr.foregroundColor = p.text
-        switch fam {
-        case .diff:
-            applyDiff(&attr, source: source, palette: p)
-        case .html:
-            applyHTML(&attr, source: source, palette: p)
-        case .json:
-            applyJSON(&attr, source: source, palette: p)
-        case .yaml, .toml:
-            applyConfig(&attr, source: source, family: fam, palette: p)
-        case .dockerfile, .makefile:
-            applyBuildFile(&attr, source: source, family: fam, palette: p)
-        case .css:
-            applyCSS(&attr, source: source, palette: p)
-        default:
-            applyCode(&attr, source: source, family: fam, palette: p)
-        }
-        return attr
+        return highlightImpl(source, family: fam, colors: .resolved(for: p))
     }
 
     static func highlightLine(_ line: String, language: String, palette p: Palette) -> AttributedString {
-        highlight(line, language: language, palette: p)
-    }
-
-    private static func setColor(_ attr: inout AttributedString, in source: String, from: String.Index, to: String.Index, color: Color) {
-        guard from < to,
-              let aStart = AttributedString.Index(from, within: attr),
-              let aEnd = AttributedString.Index(to, within: attr) else { return }
-        attr[aStart..<aEnd].foregroundColor = color
-    }
-
-    private static func setBackground(_ attr: inout AttributedString, in source: String, from: String.Index, to: String.Index, color: Color) {
-        guard from < to,
-              let aStart = AttributedString.Index(from, within: attr),
-              let aEnd = AttributedString.Index(to, within: attr) else { return }
-        attr[aStart..<aEnd].backgroundColor = color
-    }
-
-    private static func applyDiff(_ attr: inout AttributedString, source: String, palette p: Palette) {
-        var idx = source.startIndex
-        let end = source.endIndex
-        while idx < end {
-            let lineEnd = source[idx...].firstIndex(of: "\n") ?? end
-            if idx < lineEnd {
-                let first = source[idx]
-                let line = source[idx..<lineEnd]
-                if line.hasPrefix("@@") {
-                    setColor(&attr, in: source, from: idx, to: lineEnd, color: p.synFunc)
-                    setBackground(&attr, in: source, from: idx, to: lineEnd, color: p.diffHunkBg)
-                } else if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
-                    setColor(&attr, in: source, from: idx, to: lineEnd, color: p.synComment)
-                } else if first == "+" {
-                    setColor(&attr, in: source, from: idx, to: lineEnd, color: p.synString)
-                    setBackground(&attr, in: source, from: idx, to: lineEnd, color: p.diffAddBg)
-                } else if first == "-" {
-                    setColor(&attr, in: source, from: idx, to: lineEnd, color: p.pinkInk)
-                    setBackground(&attr, in: source, from: idx, to: lineEnd, color: p.diffDelBg)
-                }
+        guard !line.isEmpty else { return AttributedString("") }
+        let fam = family(for: language)
+        if fam == .plain {
+            return AttributedString(line)
+        }
+        let byteCount = line.utf8.count
+        if byteCount > maxHighlightBytes {
+            return AttributedString(line)
+        }
+        if byteCount <= maxCachedLineBytes {
+            let key = LineCacheKey(line: line, language: fam.rawValue, isDark: p.dark)
+            if let cached = lineCache.object(forKey: key) {
+                return cached.value
             }
-            if lineEnd == end { break }
-            idx = source.index(after: lineEnd)
+            let rendered = highlightImpl(line, family: fam, colors: .resolved(for: p))
+            lineCache.setObject(AttributedBox(rendered), forKey: key, cost: max(1, byteCount * 2))
+            return rendered
+        }
+        return highlightImpl(line, family: fam, colors: .resolved(for: p))
+    }
+
+    // MARK: - Single-Pass UTF-16 Tokenizer -> NSMutableAttributedString
+
+    private static func highlightImpl(_ source: String, family fam: LangFamily, colors c: ResolvedColors) -> AttributedString {
+        let out = NSMutableAttributedString(string: source, attributes: [.foregroundColor: c.text])
+        let units = Array(source.utf16)
+        guard !units.isEmpty else { return AttributedString(out) }
+        out.beginEditing()
+        units.withUnsafeBufferPointer { buf in
+            switch fam {
+            case .diff:
+                applyDiff(out, buf, colors: c)
+            case .html:
+                applyHTML(out, buf, colors: c)
+            case .json:
+                applyJSON(out, buf, colors: c)
+            case .yaml, .toml:
+                applyConfig(out, buf, family: fam, colors: c)
+            case .dockerfile, .makefile:
+                applyBuildFile(out, buf, family: fam, colors: c)
+            case .css:
+                applyCSS(out, buf, colors: c)
+            default:
+                applyCode(out, buf, family: fam, colors: c)
+            }
+        }
+        out.endEditing()
+        return AttributedString(out)
+    }
+
+    // MARK: - UTF-16 Fast Predicates
+
+    @inline(__always) private static func setFG(_ out: NSMutableAttributedString, _ start: Int, _ end: Int, _ color: PlatformColor) {
+        if start < end {
+            out.addAttribute(.foregroundColor, value: color, range: NSRange(location: start, length: end - start))
         }
     }
 
-    private static func applyHTML(_ attr: inout AttributedString, source: String, palette p: Palette) {
-        var i = source.startIndex
-        let end = source.endIndex
-        while i < end {
-            if source[i...].hasPrefix("<!--") {
-                let close = source[source.index(i, offsetBy: 4)...].range(of: "-->")?.upperBound ?? end
-                setColor(&attr, in: source, from: i, to: close, color: p.synComment)
-                i = close
-                continue
-            }
-            if source[i] == "<" {
-                let tagStart = i
-                var j = source.index(after: i)
-                if j < end && (source[j] == "/" || source[j] == "!" || source[j] == "?") {
-                    j = source.index(after: j)
-                }
-                let nameStart = j
-                while j < end && (source[j].isLetter || source[j].isNumber || source[j] == "-" || source[j] == "_" || source[j] == ":") {
-                    j = source.index(after: j)
-                }
-                if nameStart < j {
-                    setColor(&attr, in: source, from: tagStart, to: j, color: p.synKeyword)
-                }
-                while j < end && source[j] != ">" {
-                    if source[j] == "\"" || source[j] == "'" {
-                        let q = source[j]
-                        let strStart = j
-                        j = source.index(after: j)
-                        while j < end && source[j] != q {
-                            j = source.index(after: j)
-                        }
-                        if j < end { j = source.index(after: j) }
-                        setColor(&attr, in: source, from: strStart, to: j, color: p.synString)
-                    } else if source[j].isLetter || source[j] == "_" || source[j] == "@" || source[j] == ":" {
-                        let attrStart = j
-                        while j < end && (source[j].isLetter || source[j].isNumber || source[j] == "-" || source[j] == "_" || source[j] == ":" || source[j] == "." || source[j] == "@") {
-                            j = source.index(after: j)
-                        }
-                        setColor(&attr, in: source, from: attrStart, to: j, color: p.synAttr)
-                    } else {
-                        j = source.index(after: j)
-                    }
-                }
-                if j < end {
-                    let closeStart = j
-                    j = source.index(after: j)
-                    setColor(&attr, in: source, from: closeStart, to: j, color: p.synKeyword)
-                }
-                i = j
-                continue
-            }
-            i = source.index(after: i)
+    @inline(__always) private static func setColors(_ out: NSMutableAttributedString, _ start: Int, _ end: Int, fg: PlatformColor, bg: PlatformColor) {
+        if start < end {
+            out.addAttributes([.foregroundColor: fg, .backgroundColor: bg], range: NSRange(location: start, length: end - start))
         }
     }
 
-    private static func applyJSON(_ attr: inout AttributedString, source: String, palette p: Palette) {
-        var i = source.startIndex
-        let end = source.endIndex
-        while i < end {
-            let c = source[i]
-            if c == "\"" {
-                let s = i
-                i = scanString(source, from: i, quote: "\"", allowEscape: true)
-                var k = i
-                while k < end && (source[k] == " " || source[k] == "\t") { k = source.index(after: k) }
-                let isKey = k < end && source[k] == ":"
-                setColor(&attr, in: source, from: s, to: i, color: isKey ? p.synFunc : p.synString)
-            } else if c == "/" && source[i...].hasPrefix("//") {
-                let lineEnd = source[i...].firstIndex(of: "\n") ?? end
-                setColor(&attr, in: source, from: i, to: lineEnd, color: p.synComment)
-                i = lineEnd
-            } else if c.isNumber || (c == "-" && source.index(after: i) < end && source[source.index(after: i)].isNumber) {
-                let s = i
-                i = scanNumber(source, from: i)
-                setColor(&attr, in: source, from: s, to: i, color: p.synNumber)
-            } else if c.isLetter {
-                let s = i
-                while i < end && source[i].isLetter { i = source.index(after: i) }
-                let word = source[s..<i]
-                if word == "true" || word == "false" || word == "null" {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synKeyword)
-                }
-            } else {
-                i = source.index(after: i)
+    @inline(__always) private static func isDigit(_ u: UInt16) -> Bool { u >= 48 && u <= 57 }
+    @inline(__always) private static func isUpper(_ u: UInt16) -> Bool { u >= 65 && u <= 90 }
+    @inline(__always) private static func isLower(_ u: UInt16) -> Bool { u >= 97 && u <= 122 }
+    @inline(__always) private static func isLetter(_ u: UInt16) -> Bool { isUpper(u) || isLower(u) }
+    @inline(__always) private static func isIdentPart(_ u: UInt16) -> Bool { isLetter(u) || isDigit(u) || u == 95 }
+    @inline(__always) private static func isHex(_ u: UInt16) -> Bool { isDigit(u) || (u >= 65 && u <= 70) || (u >= 97 && u <= 102) }
+    @inline(__always) private static func isHSpace(_ u: UInt16) -> Bool { u == 32 || u == 9 }
+
+    @inline(__always) private static func matches(_ buf: UnsafeBufferPointer<UInt16>, at idx: Int, ascii: StaticString) -> Bool {
+        let len = ascii.utf8CodeUnitCount
+        guard idx + len <= buf.count else { return false }
+        return ascii.withUTF8Buffer { pat in
+            for k in 0..<len {
+                if buf[idx + k] != UInt16(pat[k]) { return false }
             }
+            return true
         }
     }
 
-    private static func applyConfig(_ attr: inout AttributedString, source: String, family: LangFamily, palette p: Palette) {
-        var i = source.startIndex
-        let end = source.endIndex
-        while i < end {
-            let lineEnd = source[i...].firstIndex(of: "\n") ?? end
-            var cursor = i
-            while cursor < lineEnd && (source[cursor] == " " || source[cursor] == "\t") {
-                cursor = source.index(after: cursor)
-            }
-            if cursor < lineEnd {
-                if source[cursor] == "#" {
-                    setColor(&attr, in: source, from: cursor, to: lineEnd, color: p.synComment)
-                } else if family == .toml && source[cursor] == "[" {
-                    let close = source[cursor..<lineEnd].firstIndex(of: "]").map { source.index(after: $0) } ?? lineEnd
-                    setColor(&attr, in: source, from: cursor, to: close, color: p.synType)
-                } else {
-                    if family == .yaml && source[cursor] == "-" {
-                        let next = source.index(after: cursor)
-                        if next < lineEnd && source[next] == " " {
-                            cursor = source.index(after: next)
-                        }
-                    }
-                    let keyStart = cursor
-                    let sepChar: Character = (family == .toml) ? "=" : ":"
-                    var foundSep: String.Index?
-                    var scan = cursor
-                    while scan < lineEnd {
-                        let ch = source[scan]
-                        if ch == "\"" || ch == "'" { break }
-                        if ch == sepChar {
-                            foundSep = scan
-                            break
-                        }
-                        if ch == "#" { break }
-                        scan = source.index(after: scan)
-                    }
-                    if let sep = foundSep {
-                        setColor(&attr, in: source, from: keyStart, to: sep, color: p.synFunc)
-                        let valStart = source.index(after: sep)
-                        applyConfigValue(&attr, source: source, from: valStart, to: lineEnd, palette: p)
-                    } else {
-                        applyConfigValue(&attr, source: source, from: cursor, to: lineEnd, palette: p)
-                    }
-                }
-            }
-            if lineEnd == end { break }
-            i = source.index(after: lineEnd)
-        }
-    }
-
-    private static func applyConfigValue(_ attr: inout AttributedString, source: String, from: String.Index, to: String.Index, palette p: Palette) {
+    @inline(__always) private static func findByte(_ buf: UnsafeBufferPointer<UInt16>, _ needle: UInt16, from: Int, to: Int) -> Int {
         var i = from
         while i < to {
-            let c = source[i]
-            if c == "#" {
-                setColor(&attr, in: source, from: i, to: to, color: p.synComment)
-                return
-            } else if c == "\"" || c == "'" {
-                let s = i
-                i = scanString(source, from: i, quote: c, allowEscape: c == "\"")
-                if i > to { i = to }
-                setColor(&attr, in: source, from: s, to: i, color: p.synString)
-            } else if c.isNumber {
-                let s = i
-                i = scanNumber(source, from: i)
-                if i > to { i = to }
-                setColor(&attr, in: source, from: s, to: i, color: p.synNumber)
-            } else if c.isLetter {
-                let s = i
-                while i < to && (source[i].isLetter || source[i].isNumber || source[i] == "_") {
-                    i = source.index(after: i)
+            if buf[i] == needle { return i }
+            i += 1
+        }
+        return to
+    }
+
+    private static func findASCII(_ buf: UnsafeBufferPointer<UInt16>, _ ascii: StaticString, from: Int) -> Int? {
+        let len = ascii.utf8CodeUnitCount
+        guard from + len <= buf.count else { return nil }
+        return ascii.withUTF8Buffer { pat in
+            let first = UInt16(pat[0])
+            let limit = buf.count - len
+            var i = from
+            while i <= limit {
+                if buf[i] == first {
+                    var ok = true
+                    for k in 1..<len {
+                        if buf[i + k] != UInt16(pat[k]) { ok = false; break }
+                    }
+                    if ok { return i + len }
                 }
-                let word = source[s..<i].lowercased()
-                if word == "true" || word == "false" || word == "null" || word == "none" || word == "yes" || word == "no" {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synKeyword)
+                i += 1
+            }
+            return nil
+        }
+    }
+
+    @inline(__always) private static func sliceString(_ buf: UnsafeBufferPointer<UInt16>, _ start: Int, _ end: Int) -> String {
+        guard let base = buf.baseAddress, start < end else { return "" }
+        return String(utf16CodeUnits: base + start, count: end - start)
+    }
+
+    // MARK: - Scanners
+
+    private static func applyDiff(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, colors c: ResolvedColors) {
+        let count = buf.count
+        var idx = 0
+        while idx < count {
+            let lineEnd = findByte(buf, 10 /* \n */, from: idx, to: count)
+            if idx < lineEnd {
+                let first = buf[idx]
+                if matches(buf, at: idx, ascii: "@@") {
+                    setColors(out, idx, lineEnd, fg: c.function, bg: c.diffHunkBg)
+                } else if matches(buf, at: idx, ascii: "+++") || matches(buf, at: idx, ascii: "---")
+                    || matches(buf, at: idx, ascii: "diff ") || matches(buf, at: idx, ascii: "index ") {
+                    setFG(out, idx, lineEnd, c.comment)
+                } else if first == 43 /* + */ {
+                    setColors(out, idx, lineEnd, fg: c.string, bg: c.diffAddBg)
+                } else if first == 45 /* - */ {
+                    setColors(out, idx, lineEnd, fg: c.diffDelText, bg: c.diffDelBg)
                 }
+            }
+            idx = lineEnd + 1
+        }
+    }
+
+    private static func applyHTML(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, colors c: ResolvedColors) {
+        let count = buf.count
+        var i = 0
+        while i < count {
+            if buf[i] == 60 /* < */ {
+                if matches(buf, at: i, ascii: "<!--") {
+                    let close = findASCII(buf, "-->", from: i + 4) ?? count
+                    setFG(out, i, close, c.comment)
+                    i = close
+                    continue
+                }
+                let tagStart = i
+                var j = i + 1
+                if j < count && (buf[j] == 47 || buf[j] == 33 || buf[j] == 63) { // / ! ?
+                    j += 1
+                }
+                let nameStart = j
+                while j < count && (isLetter(buf[j]) || isDigit(buf[j]) || buf[j] == 45 || buf[j] == 95 || buf[j] == 58) {
+                    j += 1
+                }
+                if nameStart < j {
+                    setFG(out, tagStart, j, c.keyword)
+                }
+                while j < count && buf[j] != 62 /* > */ {
+                    let u = buf[j]
+                    if u == 34 || u == 39 { // " '
+                        let q = u
+                        let s = j
+                        j += 1
+                        while j < count && buf[j] != q { j += 1 }
+                        if j < count { j += 1 }
+                        setFG(out, s, j, c.string)
+                    } else if isLetter(u) || u == 95 || u == 64 || u == 58 { // _ @ :
+                        let s = j
+                        while j < count && (isLetter(buf[j]) || isDigit(buf[j]) || buf[j] == 45 || buf[j] == 95 || buf[j] == 58 || buf[j] == 46 || buf[j] == 64) {
+                            j += 1
+                        }
+                        setFG(out, s, j, c.attr)
+                    } else {
+                        j += 1
+                    }
+                }
+                if j < count {
+                    setFG(out, j, j + 1, c.keyword)
+                    j += 1
+                }
+                i = j
             } else {
-                i = source.index(after: i)
+                i += 1
             }
         }
     }
 
-    private static func applyBuildFile(_ attr: inout AttributedString, source: String, family: LangFamily, palette p: Palette) {
-        let dockerKeywords: Set<String> = [
-            "FROM", "AS", "RUN", "CMD", "LABEL", "EXPOSE", "ENV", "ADD", "COPY",
-            "ENTRYPOINT", "VOLUME", "USER", "WORKDIR", "ARG", "ONBUILD", "STOPSIGNAL", "HEALTHCHECK", "SHELL"
-        ]
-        var i = source.startIndex
-        let end = source.endIndex
-        while i < end {
-            let lineEnd = source[i...].firstIndex(of: "\n") ?? end
-            var cursor = i
-            while cursor < lineEnd && (source[cursor] == " " || source[cursor] == "\t") {
-                cursor = source.index(after: cursor)
+    private static func applyJSON(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, colors c: ResolvedColors) {
+        let count = buf.count
+        var i = 0
+        while i < count {
+            let u = buf[i]
+            if u == 34 /* " */ {
+                let s = i
+                i = scanString(buf, from: i, quote: 34, allowEscape: true, limit: count)
+                var k = i
+                while k < count && isHSpace(buf[k]) { k += 1 }
+                let isKey = k < count && buf[k] == 58 /* : */
+                setFG(out, s, i, isKey ? c.function : c.string)
+            } else if u == 47 && i + 1 < count && buf[i + 1] == 47 { // //
+                let lineEnd = findByte(buf, 10, from: i, to: count)
+                setFG(out, i, lineEnd, c.comment)
+                i = lineEnd
+            } else if isDigit(u) || (u == 45 && i + 1 < count && isDigit(buf[i + 1])) {
+                let s = i
+                i = scanNumber(buf, from: i, limit: count)
+                setFG(out, s, i, c.number)
+            } else if isLetter(u) {
+                let s = i
+                while i < count && isLetter(buf[i]) { i += 1 }
+                let len = i - s
+                if (len == 4 && (matches(buf, at: s, ascii: "true") || matches(buf, at: s, ascii: "null")))
+                    || (len == 5 && matches(buf, at: s, ascii: "false")) {
+                    setFG(out, s, i, c.keyword)
+                }
+            } else {
+                i += 1
             }
+        }
+    }
+
+    private static func applyConfig(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, family: LangFamily, colors c: ResolvedColors) {
+        let count = buf.count
+        let sep: UInt16 = (family == .toml) ? 61 /* = */ : 58 /* : */
+        var i = 0
+        while i < count {
+            let lineEnd = findByte(buf, 10, from: i, to: count)
+            var cursor = i
+            while cursor < lineEnd && isHSpace(buf[cursor]) { cursor += 1 }
             if cursor < lineEnd {
-                if source[cursor] == "#" {
-                    setColor(&attr, in: source, from: cursor, to: lineEnd, color: p.synComment)
+                if buf[cursor] == 35 /* # */ {
+                    setFG(out, cursor, lineEnd, c.comment)
+                } else if family == .toml && buf[cursor] == 91 /* [ */ {
+                    let close = findByte(buf, 93 /* ] */, from: cursor, to: lineEnd)
+                    setFG(out, cursor, close < lineEnd ? close + 1 : lineEnd, c.type)
+                } else {
+                    if family == .yaml && buf[cursor] == 45 /* - */ && cursor + 1 < lineEnd && buf[cursor + 1] == 32 {
+                        cursor += 2
+                    }
+                    let keyStart = cursor
+                    var foundSep = -1
+                    var scan = cursor
+                    while scan < lineEnd {
+                        let ch = buf[scan]
+                        if ch == 34 || ch == 39 || ch == 35 { break } // " ' #
+                        if ch == sep { foundSep = scan; break }
+                        scan += 1
+                    }
+                    if foundSep >= 0 {
+                        setFG(out, keyStart, foundSep, c.function)
+                        applyConfigValue(out, buf, from: foundSep + 1, to: lineEnd, colors: c)
+                    } else {
+                        applyConfigValue(out, buf, from: cursor, to: lineEnd, colors: c)
+                    }
+                }
+            }
+            i = lineEnd + 1
+        }
+    }
+
+    private static func applyConfigValue(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, from: Int, to: Int, colors c: ResolvedColors) {
+        var i = from
+        while i < to {
+            let u = buf[i]
+            if u == 35 /* # */ {
+                setFG(out, i, to, c.comment)
+                return
+            } else if u == 34 || u == 39 {
+                let s = i
+                i = scanString(buf, from: i, quote: u, allowEscape: u == 34, limit: to)
+                setFG(out, s, i, c.string)
+            } else if isDigit(u) {
+                let s = i
+                i = scanNumber(buf, from: i, limit: to)
+                setFG(out, s, i, c.number)
+            } else if isLetter(u) {
+                let s = i
+                while i < to && isIdentPart(buf[i]) { i += 1 }
+                if configKeywords.contains(sliceString(buf, s, i).lowercased()) {
+                    setFG(out, s, i, c.keyword)
+                }
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    private static func applyBuildFile(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, family: LangFamily, colors c: ResolvedColors) {
+        let count = buf.count
+        var i = 0
+        while i < count {
+            let lineEnd = findByte(buf, 10, from: i, to: count)
+            var cursor = i
+            while cursor < lineEnd && isHSpace(buf[cursor]) { cursor += 1 }
+            if cursor < lineEnd {
+                if buf[cursor] == 35 /* # */ {
+                    setFG(out, cursor, lineEnd, c.comment)
                 } else if family == .dockerfile {
                     let s = cursor
                     var k = cursor
-                    while k < lineEnd && source[k].isLetter { k = source.index(after: k) }
-                    if dockerKeywords.contains(source[s..<k].uppercased()) {
-                        setColor(&attr, in: source, from: s, to: k, color: p.synKeyword)
+                    while k < lineEnd && isLetter(buf[k]) { k += 1 }
+                    if dockerKeywords.contains(sliceString(buf, s, k).uppercased()) {
+                        setFG(out, s, k, c.keyword)
                     }
-                    applyConfigValue(&attr, source: source, from: k, to: lineEnd, palette: p)
+                    applyConfigValue(out, buf, from: k, to: lineEnd, colors: c)
                 } else {
-                    if let colon = source[cursor..<lineEnd].firstIndex(of: ":") {
-                        setColor(&attr, in: source, from: cursor, to: colon, color: p.synFunc)
+                    let colon = findByte(buf, 58 /* : */, from: cursor, to: lineEnd)
+                    if colon < lineEnd {
+                        setFG(out, cursor, colon, c.function)
                     }
                 }
             }
-            if lineEnd == end { break }
-            i = source.index(after: lineEnd)
+            i = lineEnd + 1
         }
     }
 
-    private static func applyCSS(_ attr: inout AttributedString, source: String, palette p: Palette) {
-        var i = source.startIndex
-        let end = source.endIndex
-        while i < end {
-            let c = source[i]
-            if c == "/" && source[i...].hasPrefix("/*") {
-                let close = source[source.index(i, offsetBy: 2)...].range(of: "*/")?.upperBound ?? end
-                setColor(&attr, in: source, from: i, to: close, color: p.synComment)
+    private static func applyCSS(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, colors c: ResolvedColors) {
+        let count = buf.count
+        var i = 0
+        while i < count {
+            let u = buf[i]
+            if u == 47 && i + 1 < count && buf[i + 1] == 42 { // /*
+                let close = findASCII(buf, "*/", from: i + 2) ?? count
+                setFG(out, i, close, c.comment)
                 i = close
-            } else if c == "\"" || c == "'" {
+            } else if u == 34 || u == 39 {
                 let s = i
-                i = scanString(source, from: i, quote: c, allowEscape: true)
-                setColor(&attr, in: source, from: s, to: i, color: p.synString)
-            } else if c == "#" {
+                i = scanString(buf, from: i, quote: u, allowEscape: true, limit: count)
+                setFG(out, s, i, c.string)
+            } else if u == 35 /* # */ {
                 let s = i
-                i = source.index(after: i)
-                while i < end && source[i].isHexDigit { i = source.index(after: i) }
-                if source.distance(from: s, to: i) >= 4 {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synNumber)
-                }
-            } else if c == "@" {
+                i += 1
+                while i < count && isHex(buf[i]) { i += 1 }
+                if i - s >= 4 { setFG(out, s, i, c.number) }
+            } else if u == 64 /* @ */ {
                 let s = i
-                i = source.index(after: i)
-                while i < end && (source[i].isLetter || source[i] == "-") { i = source.index(after: i) }
-                setColor(&attr, in: source, from: s, to: i, color: p.synKeyword)
-            } else if c.isNumber {
+                i += 1
+                while i < count && (isLetter(buf[i]) || buf[i] == 45) { i += 1 }
+                setFG(out, s, i, c.keyword)
+            } else if isDigit(u) {
                 let s = i
-                i = scanNumber(source, from: i)
-                while i < end && (source[i].isLetter || source[i] == "%") { i = source.index(after: i) }
-                setColor(&attr, in: source, from: s, to: i, color: p.synNumber)
-            } else if c.isLetter || c == "-" {
+                i = scanNumber(buf, from: i, limit: count)
+                while i < count && (isLetter(buf[i]) || buf[i] == 37 /* % */) { i += 1 }
+                setFG(out, s, i, c.number)
+            } else if isLetter(u) || u == 45 /* - */ {
                 let s = i
-                while i < end && (source[i].isLetter || source[i].isNumber || source[i] == "-" || source[i] == "_") {
-                    i = source.index(after: i)
-                }
+                while i < count && (isIdentPart(buf[i]) || buf[i] == 45) { i += 1 }
                 var k = i
-                while k < end && source[k] == " " { k = source.index(after: k) }
-                if k < end && source[k] == ":" {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synFunc)
-                }
+                while k < count && buf[k] == 32 { k += 1 }
+                if k < count && buf[k] == 58 /* : */ { setFG(out, s, i, c.function) }
             } else {
-                i = source.index(after: i)
+                i += 1
             }
         }
     }
 
-    private static func applyCode(_ attr: inout AttributedString, source: String, family: LangFamily, palette p: Palette) {
-        let keywords = keywordSet(for: family)
+    private static func applyCode(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, family: LangFamily, colors c: ResolvedColors) {
+        let count = buf.count
+        let keywords = keywordSets[family] ?? []
         let usesHashComment = (family == .python || family == .shell)
         let usesSlashComment = (family != .python && family != .sql)
         let usesDashComment = (family == .sql)
-        let usesBacktickString = (family == .js || family == .go || family == .sql)
-        var i = source.startIndex
-        let end = source.endIndex
-        while i < end {
-            let c = source[i]
-            if usesSlashComment && c == "/" {
-                if source[i...].hasPrefix("//") {
-                    let lineEnd = source[i...].firstIndex(of: "\n") ?? end
-                    setColor(&attr, in: source, from: i, to: lineEnd, color: p.synComment)
+        let usesBacktick = (family == .js || family == .go || family == .sql)
+        let usesAtAttr = (family == .swift || family == .python || family == .kotlin || family == .java || family == .js)
+        let uppercaseIsType = (family != .sql && family != .shell)
+        var i = 0
+        while i < count {
+            let u = buf[i]
+            if usesSlashComment && u == 47 /* / */ && i + 1 < count {
+                let next = buf[i + 1]
+                if next == 47 { // line comment
+                    let lineEnd = findByte(buf, 10, from: i, to: count)
+                    setFG(out, i, lineEnd, c.comment)
                     i = lineEnd
                     continue
                 }
-                if source[i...].hasPrefix("/*") {
-                    let close = source[source.index(i, offsetBy: 2)...].range(of: "*/")?.upperBound ?? end
-                    setColor(&attr, in: source, from: i, to: close, color: p.synComment)
+                if next == 42 { // block comment
+                    let close = findASCII(buf, "*/", from: i + 2) ?? count
+                    setFG(out, i, close, c.comment)
                     i = close
                     continue
                 }
             }
-            if usesHashComment && c == "#" {
-                let lineEnd = source[i...].firstIndex(of: "\n") ?? end
-                setColor(&attr, in: source, from: i, to: lineEnd, color: p.synComment)
+            if usesHashComment && u == 35 /* # */ {
+                let lineEnd = findByte(buf, 10, from: i, to: count)
+                setFG(out, i, lineEnd, c.comment)
                 i = lineEnd
                 continue
             }
-            if usesDashComment && c == "-" && source[i...].hasPrefix("--") {
-                let lineEnd = source[i...].firstIndex(of: "\n") ?? end
-                setColor(&attr, in: source, from: i, to: lineEnd, color: p.synComment)
+            if usesDashComment && u == 45 && i + 1 < count && buf[i + 1] == 45 {
+                let lineEnd = findByte(buf, 10, from: i, to: count)
+                setFG(out, i, lineEnd, c.comment)
                 i = lineEnd
                 continue
             }
-            if family == .python && (source[i...].hasPrefix("\"\"\"") || source[i...].hasPrefix("'''")) {
-                let delim = String(source[i..<source.index(i, offsetBy: 3)])
-                let s = i
-                let bodyStart = source.index(i, offsetBy: 3)
-                let close = source[bodyStart...].range(of: delim)?.upperBound ?? end
-                setColor(&attr, in: source, from: s, to: close, color: p.synString)
+            if family == .python && (u == 34 || u == 39) && i + 2 < count && buf[i + 1] == u && buf[i + 2] == u {
+                let close = findASCII(buf, u == 34 ? "\"\"\"" : "'''", from: i + 3) ?? count
+                setFG(out, i, close, c.string)
                 i = close
                 continue
             }
-            if c == "\"" || c == "'" || (usesBacktickString && c == "`") {
+            if u == 34 || u == 39 || (usesBacktick && u == 96 /* ` */) {
                 let s = i
-                i = scanString(source, from: i, quote: c, allowEscape: c != "`")
-                setColor(&attr, in: source, from: s, to: i, color: p.synString)
+                i = scanString(buf, from: i, quote: u, allowEscape: u != 96, limit: count)
+                setFG(out, s, i, c.string)
                 continue
             }
-            if c == "@" && (family == .swift || family == .python || family == .kotlin || family == .java || family == .js) {
+            if usesAtAttr && u == 64 /* @ */ {
                 let s = i
-                i = source.index(after: i)
-                while i < end && (source[i].isLetter || source[i].isNumber || source[i] == "_") {
-                    i = source.index(after: i)
-                }
-                if source.distance(from: s, to: i) > 1 {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synAttr)
-                    continue
-                }
+                i += 1
+                while i < count && isIdentPart(buf[i]) { i += 1 }
+                if i - s > 1 { setFG(out, s, i, c.attr) }
                 continue
             }
-            if c == "$" && family == .shell {
+            if family == .shell && u == 36 /* $ */ {
                 let s = i
-                i = source.index(after: i)
-                if i < end && source[i] == "{" {
-                    let close = source[i...].firstIndex(of: "}").map { source.index(after: $0) } ?? end
-                    setColor(&attr, in: source, from: s, to: close, color: p.synAttr)
-                    i = close
+                i += 1
+                if i < count && buf[i] == 123 /* { */ {
+                    let close = findByte(buf, 125 /* } */, from: i, to: count)
+                    let end = close < count ? close + 1 : count
+                    setFG(out, s, end, c.attr)
+                    i = end
                 } else {
-                    while i < end && (source[i].isLetter || source[i].isNumber || source[i] == "_") {
-                        i = source.index(after: i)
-                    }
-                    if source.distance(from: s, to: i) > 1 {
-                        setColor(&attr, in: source, from: s, to: i, color: p.synAttr)
-                    }
+                    while i < count && isIdentPart(buf[i]) { i += 1 }
+                    if i - s > 1 { setFG(out, s, i, c.attr) }
                 }
                 continue
             }
-            if c.isNumber {
-                let prevIsIdent = i > source.startIndex && {
-                    let prev = source[source.index(before: i)]
-                    return prev.isLetter || prev == "_"
-                }()
+            if isDigit(u) {
+                let prevIsIdent = i > 0 && (isLetter(buf[i - 1]) || buf[i - 1] == 95)
                 let s = i
-                i = scanNumber(source, from: i)
-                if !prevIsIdent {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synNumber)
-                }
+                i = scanNumber(buf, from: i, limit: count)
+                if !prevIsIdent { setFG(out, s, i, c.number) }
                 continue
             }
-            if c.isLetter || c == "_" {
+            if isLetter(u) || u == 95 /* _ */ {
                 let s = i
-                while i < end && (source[i].isLetter || source[i].isNumber || source[i] == "_") {
-                    i = source.index(after: i)
-                }
-                let word = String(source[s..<i])
-                let lookup = (family == .sql) ? word.uppercased() : word
+                while i < count && isIdentPart(buf[i]) { i += 1 }
+                let raw = sliceString(buf, s, i)
+                let lookup = (family == .sql) ? raw.uppercased() : raw
                 if keywords.contains(lookup) {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synKeyword)
-                } else if i < end && source[i] == "(" {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synFunc)
-                } else if let first = word.first, first.isUppercase, family != .sql, family != .shell {
-                    setColor(&attr, in: source, from: s, to: i, color: p.synType)
+                    setFG(out, s, i, c.keyword)
+                } else if i < count && buf[i] == 40 /* ( */ {
+                    setFG(out, s, i, c.function)
+                } else if uppercaseIsType && isUpper(u) {
+                    setFG(out, s, i, c.type)
                 }
                 continue
             }
-            i = source.index(after: i)
+            i += 1
         }
     }
 
-    private static func scanString(_ source: String, from start: String.Index, quote: Character, allowEscape: Bool) -> String.Index {
-        let end = source.endIndex
-        var i = source.index(after: start)
-        while i < end {
-            let ch = source[i]
-            if allowEscape && ch == "\\" {
-                let next = source.index(after: i)
-                i = next < end ? source.index(after: next) : end
+    private static func scanString(_ buf: UnsafeBufferPointer<UInt16>, from start: Int, quote: UInt16, allowEscape: Bool, limit: Int) -> Int {
+        var i = start + 1
+        while i < limit {
+            let u = buf[i]
+            if allowEscape && u == 92 /* \ */ {
+                i = min(limit, i + 2)
                 continue
             }
-            if ch == quote {
-                return source.index(after: i)
-            }
-            if ch == "\n" && quote != "`" {
-                return i
-            }
-            i = source.index(after: i)
+            if u == quote { return i + 1 }
+            if u == 10 && quote != 96 { return i }
+            i += 1
         }
-        return end
+        return limit
     }
 
-    private static func scanNumber(_ source: String, from start: String.Index) -> String.Index {
-        let end = source.endIndex
+    private static func scanNumber(_ buf: UnsafeBufferPointer<UInt16>, from start: Int, limit: Int) -> Int {
         var i = start
-        if source[i] == "-" { i = source.index(after: i) }
-        if i < end && source[i] == "0" {
-            let next = source.index(after: i)
-            if next < end && (source[next] == "x" || source[next] == "X" || source[next] == "b" || source[next] == "B" || source[next] == "o" || source[next] == "O") {
-                i = source.index(after: next)
-                while i < end && (source[i].isHexDigit || source[i] == "_") { i = source.index(after: i) }
+        if buf[i] == 45 /* - */ { i += 1 }
+        if i < limit && buf[i] == 48 /* 0 */ && i + 1 < limit {
+            let next = buf[i + 1]
+            if next == 120 || next == 88 || next == 98 || next == 66 || next == 111 || next == 79 { // x X b B o O
+                i += 2
+                while i < limit && (isHex(buf[i]) || buf[i] == 95) { i += 1 }
                 return i
             }
         }
-        while i < end && (source[i].isNumber || source[i] == "." || source[i] == "_") {
-            i = source.index(after: i)
-        }
-        if i < end && (source[i] == "e" || source[i] == "E") {
-            i = source.index(after: i)
-            if i < end && (source[i] == "+" || source[i] == "-") { i = source.index(after: i) }
-            while i < end && source[i].isNumber { i = source.index(after: i) }
+        while i < limit && (isDigit(buf[i]) || buf[i] == 46 || buf[i] == 95) { i += 1 }
+        if i < limit && (buf[i] == 101 || buf[i] == 69) { // e E
+            i += 1
+            if i < limit && (buf[i] == 43 || buf[i] == 45) { i += 1 }
+            while i < limit && isDigit(buf[i]) { i += 1 }
         }
         return i
     }
 
-    private static func keywordSet(for family: LangFamily) -> Set<String> {
-        switch family {
-        case .python:
-            return ["def", "class", "return", "import", "from", "as", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "yield", "lambda", "pass", "break", "continue", "in", "is", "not", "and", "or", "True", "False", "None", "async", "await", "raise", "global", "nonlocal", "assert", "del"]
-        case .go:
-            return ["package", "import", "func", "var", "const", "type", "struct", "interface", "map", "chan", "go", "defer", "select", "case", "default", "if", "else", "for", "range", "switch", "return", "break", "continue", "fallthrough", "true", "false", "nil", "iota"]
-        case .js:
-            return ["import", "export", "from", "default", "function", "const", "let", "var", "return", "if", "else", "for", "while", "do", "switch", "case", "break", "continue", "try", "catch", "finally", "throw", "new", "class", "extends", "implements", "interface", "type", "enum", "async", "await", "yield", "typeof", "instanceof", "in", "of", "true", "false", "null", "undefined", "this", "super", "as", "readonly", "public", "private", "protected", "static"]
-        case .swift:
-            return ["import", "struct", "class", "enum", "protocol", "extension", "func", "var", "let", "return", "if", "else", "guard", "switch", "case", "default", "for", "in", "while", "repeat", "do", "try", "catch", "throw", "throws", "rethrows", "async", "await", "actor", "some", "any", "where", "as", "is", "true", "false", "nil", "self", "Self", "super", "private", "fileprivate", "internal", "public", "open", "static", "mutating", "override", "final", "weak", "unowned", "defer", "init", "deinit", "typealias"]
-        case .kotlin:
-            return ["package", "import", "fun", "val", "var", "class", "object", "interface", "data", "sealed", "enum", "override", "open", "abstract", "private", "protected", "internal", "public", "if", "else", "when", "for", "while", "do", "return", "break", "continue", "try", "catch", "finally", "throw", "in", "is", "as", "null", "true", "false", "this", "super", "suspend", "companion", "init"]
-        case .rust:
-            return ["fn", "let", "mut", "const", "static", "struct", "enum", "trait", "impl", "pub", "use", "mod", "crate", "super", "self", "Self", "if", "else", "match", "for", "in", "while", "loop", "break", "continue", "return", "async", "await", "move", "ref", "where", "as", "unsafe", "true", "false", "type", "extern", "dyn"]
-        case .java:
-            return ["package", "import", "public", "private", "protected", "class", "interface", "enum", "extends", "implements", "static", "final", "abstract", "void", "return", "if", "else", "switch", "case", "default", "for", "while", "do", "break", "continue", "try", "catch", "finally", "throw", "throws", "new", "this", "super", "null", "true", "false", "boolean", "int", "long", "double", "float", "byte", "short", "char", "var", "record", "sealed"]
-        case .c:
-            return ["include", "define", "ifdef", "ifndef", "endif", "if", "else", "switch", "case", "default", "for", "while", "do", "break", "continue", "return", "struct", "union", "enum", "typedef", "static", "extern", "const", "volatile", "inline", "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool", "true", "false", "NULL", "nullptr", "class", "template", "typename", "namespace", "using", "auto", "public", "private", "protected", "virtual", "override", "new", "delete", "sizeof"]
-        case .shell:
-            return ["if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until", "case", "esac", "function", "return", "exit", "export", "local", "readonly", "set", "unset", "source", "echo", "printf", "cd", "pwd", "ls", "mkdir", "rm", "cp", "mv", "grep", "sed", "awk", "curl", "true", "false"]
-        case .sql:
-            return ["SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "ALTER", "DROP", "INDEX", "VIEW", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "ON", "AS", "AND", "OR", "NOT", "NULL", "IS", "IN", "EXISTS", "BETWEEN", "LIKE", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "UNION", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END", "ASC", "DESC", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "DEFAULT", "CONSTRAINT", "BEGIN", "COMMIT", "ROLLBACK"]
-        default:
-            return []
-        }
-    }
+    // MARK: - Precomputed Keyword Tables
+
+    private static let configKeywords: Set<String> = ["true", "false", "null", "none", "yes", "no"]
+
+    private static let dockerKeywords: Set<String> = [
+        "FROM", "AS", "RUN", "CMD", "LABEL", "EXPOSE", "ENV", "ADD", "COPY",
+        "ENTRYPOINT", "VOLUME", "USER", "WORKDIR", "ARG", "ONBUILD", "STOPSIGNAL", "HEALTHCHECK", "SHELL"
+    ]
+
+    private static let commonControl: Set<String> = ["if", "else", "for", "while", "return", "break", "continue", "true", "false"]
+    private static let commonOOP: Set<String> = ["class", "interface", "enum", "public", "private", "protected", "static", "this", "super", "new", "null", "try", "catch", "finally", "throw", "switch", "case", "default", "do", "import"]
+
+    private static let keywordSets: [LangFamily: Set<String>] = [
+        .python: commonControl.union([
+            "def", "class", "import", "from", "as", "elif", "try", "except", "finally", "with", "yield",
+            "lambda", "pass", "in", "is", "not", "and", "or", "True", "False", "None",
+            "async", "await", "raise", "global", "nonlocal", "assert", "del"
+        ]),
+        .go: commonControl.union([
+            "package", "import", "func", "var", "const", "type", "struct", "interface", "map", "chan",
+            "go", "defer", "select", "case", "default", "range", "switch", "fallthrough", "nil", "iota"
+        ]),
+        .js: commonControl.union(commonOOP).union([
+            "export", "from", "function", "const", "let", "var", "extends", "implements", "type",
+            "async", "await", "yield", "typeof", "instanceof", "in", "of", "undefined", "as", "readonly"
+        ]),
+        .swift: commonControl.union([
+            "import", "struct", "class", "enum", "protocol", "extension", "func", "var", "let",
+            "guard", "switch", "case", "default", "in", "repeat", "do", "try", "catch", "throw",
+            "throws", "rethrows", "async", "await", "actor", "some", "any", "where", "as", "is",
+            "nil", "self", "Self", "super", "private", "fileprivate", "internal", "public", "open",
+            "static", "mutating", "override", "final", "weak", "unowned", "defer", "init", "deinit", "typealias"
+        ]),
+        .kotlin: commonControl.union(commonOOP).union([
+            "package", "fun", "val", "var", "object", "data", "sealed", "override", "open",
+            "abstract", "internal", "when", "in", "is", "as", "suspend", "companion", "init"
+        ]),
+        .rust: commonControl.union([
+            "fn", "let", "mut", "const", "static", "struct", "enum", "trait", "impl", "pub",
+            "use", "mod", "crate", "super", "self", "Self", "match", "in", "loop",
+            "async", "await", "move", "ref", "where", "as", "unsafe", "type", "extern", "dyn"
+        ]),
+        .java: commonControl.union(commonOOP).union([
+            "package", "extends", "implements", "final", "abstract", "void", "throws",
+            "boolean", "int", "long", "double", "float", "byte", "short", "char", "var", "record", "sealed"
+        ]),
+        .c: commonControl.union([
+            "include", "define", "ifdef", "ifndef", "endif", "switch", "case", "default", "do",
+            "struct", "union", "enum", "typedef", "static", "extern", "const", "volatile", "inline",
+            "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool",
+            "NULL", "nullptr", "class", "template", "typename", "namespace", "using", "auto",
+            "public", "private", "protected", "virtual", "override", "new", "delete", "sizeof"
+        ]),
+        .shell: commonControl.union([
+            "then", "elif", "fi", "in", "do", "done", "until", "case", "esac", "function",
+            "exit", "export", "local", "readonly", "set", "unset", "source", "echo", "printf",
+            "cd", "pwd", "ls", "mkdir", "rm", "cp", "mv", "grep", "sed", "awk", "curl"
+        ]),
+        .sql: [
+            "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE",
+            "CREATE", "TABLE", "ALTER", "DROP", "INDEX", "VIEW", "JOIN", "LEFT", "RIGHT",
+            "INNER", "OUTER", "FULL", "ON", "AS", "AND", "OR", "NOT", "NULL", "IS", "IN",
+            "EXISTS", "BETWEEN", "LIKE", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET",
+            "DISTINCT", "UNION", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END", "ASC", "DESC",
+            "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "DEFAULT", "CONSTRAINT", "BEGIN", "COMMIT", "ROLLBACK"
+        ]
+    ]
+
+    // MARK: - JSON, CSV & SVG Helpers
 
     static func prettyPrintJSON(_ text: String) -> String? {
         guard let data = text.data(using: .utf8),
@@ -647,6 +809,79 @@ enum SyntaxHighlighter {
     }
 
     static func parseCSV(_ text: String, delimiter: Character) -> [[String]] {
+        guard let delimByte = delimiter.asciiValue else {
+            return parseCSVFallback(text, delimiter: delimiter)
+        }
+        let bytes = Array(text.utf8)
+        let count = bytes.count
+        var rows: [[String]] = []
+        var row: [String] = []
+        var scratch: [UInt8] = []
+        var usingScratch = false
+        var fieldStart = 0
+        var inQuotes = false
+        var i = 0
+
+        @inline(__always) func flushField(end: Int) -> String {
+            if usingScratch {
+                let s = String(decoding: scratch, as: UTF8.self)
+                scratch.removeAll(keepingCapacity: true)
+                usingScratch = false
+                return s
+            }
+            return fieldStart < end ? String(decoding: bytes[fieldStart..<end], as: UTF8.self) : ""
+        }
+
+        while i < count {
+            let b = bytes[i]
+            if inQuotes {
+                if b == 34 /* " */ {
+                    if i + 1 < count && bytes[i + 1] == 34 {
+                        if !usingScratch {
+                            scratch.append(contentsOf: bytes[fieldStart..<i])
+                            usingScratch = true
+                        }
+                        scratch.append(34)
+                        i += 2
+                        continue
+                    }
+                    if !usingScratch {
+                        scratch.append(contentsOf: bytes[fieldStart..<i])
+                        usingScratch = true
+                    }
+                    inQuotes = false
+                } else if usingScratch {
+                    scratch.append(b)
+                }
+            } else {
+                if b == 34 && !usingScratch && fieldStart == i {
+                    inQuotes = true
+                    fieldStart = i + 1
+                } else if b == delimByte {
+                    row.append(flushField(end: i))
+                    fieldStart = i + 1
+                } else if b == 13 || b == 10 { // \r or \n
+                    row.append(flushField(end: i))
+                    if b == 13 && i + 1 < count && bytes[i + 1] == 10 { i += 1 }
+                    fieldStart = i + 1
+                    if !row.allSatisfy({ $0.isEmpty }) || !rows.isEmpty {
+                        rows.append(row)
+                    }
+                    row = []
+                } else if usingScratch {
+                    scratch.append(b)
+                }
+            }
+            i += 1
+        }
+        if usingScratch || fieldStart < count || !row.isEmpty {
+            row.append(flushField(end: count))
+            rows.append(row)
+        }
+        return rows
+    }
+
+    private static func parseCSVFallback(_ text: String, delimiter: Character) -> [[String]] {
         var rows: [[String]] = []
         var row: [String] = []
         var field = ""
@@ -658,45 +893,28 @@ enum SyntaxHighlighter {
             if inQuotes {
                 if c == "\"" {
                     if i + 1 < chars.count && chars[i + 1] == "\"" {
-                        field.append("\"")
-                        i += 2
-                        continue
-                    } else {
-                        inQuotes = false
+                        field.append("\""); i += 2; continue
                     }
+                    inQuotes = false
                 } else {
                     field.append(c)
                 }
+            } else if c == "\"" && field.isEmpty {
+                inQuotes = true
+            } else if c == delimiter {
+                row.append(field); field = ""
+            } else if c == "\r" || c == "\n" {
+                if c == "\r" && i + 1 < chars.count && chars[i + 1] == "\n" { i += 1 }
+                row.append(field); field = ""
+                if !row.allSatisfy({ $0.isEmpty }) || !rows.isEmpty { rows.append(row) }
+                row = []
             } else {
-                if c == "\"" && field.isEmpty {
-                    inQuotes = true
-                } else if c == delimiter {
-                    row.append(field)
-                    field = ""
-                } else if c == "\r" {
-                    if i + 1 < chars.count && chars[i + 1] == "\n" { i += 1 }
-                    row.append(field)
-                    field = ""
-                    if !row.allSatisfy({ $0.isEmpty }) || !rows.isEmpty {
-                        rows.append(row)
-                    }
-                    row = []
-                } else if c == "\n" {
-                    row.append(field)
-                    field = ""
-                    if !row.allSatisfy({ $0.isEmpty }) || !rows.isEmpty {
-                        rows.append(row)
-                    }
-                    row = []
-                } else {
-                    field.append(c)
-                }
+                field.append(c)
             }
             i += 1
         }
         if !field.isEmpty || !row.isEmpty {
-            row.append(field)
-            rows.append(row)
+            row.append(field); rows.append(row)
         }
         return rows
     }
