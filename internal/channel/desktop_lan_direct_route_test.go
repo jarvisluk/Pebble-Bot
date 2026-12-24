@@ -139,7 +139,7 @@ func TestShouldUpgradePeerToDirectLANAsync(t *testing.T) {
 		{name: "lan skips upgrade", addr: &net.UDPAddr{IP: net.ParseIP("192.168.31.86"), Port: 62959}, want: false},
 		{name: "loopback skips upgrade", addr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 62959}, want: false},
 		{name: "wan-direct ipv4 runs async", addr: &net.UDPAddr{IP: net.ParseIP("198.51.100.42"), Port: 62959}, want: true},
-		{name: "wan-direct ipv6 runs async", addr: &net.UDPAddr{IP: net.ParseIP("240e:3bd:21b:2cb0::1"), Port: 47837}, want: true},
+		{name: "wan-direct ipv6 runs async", addr: &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 47837}, want: true},
 	}
 	for _, tc := range cases {
 		if got := shouldUpgradePeerToDirectLANAsync(tc.addr); got != tc.want {
