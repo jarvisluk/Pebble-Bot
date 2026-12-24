@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.parseLoopbackHttpLink
 import ai.pebble.android.i18n.L
 import ai.pebble.android.ui.desktop.PebbleMotion
+import ai.pebble.android.ui.desktop.SyntaxHighlighter
 import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -662,8 +663,11 @@ fun CodeCard(
                 .horizontalScroll(rememberScrollState())
                 .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
         ) {
+            val highlighted = remember(code, lang, p) {
+                SyntaxHighlighter.highlight(code, lang, p)
+            }
             Text(
-                text = code,
+                text = highlighted,
                 fontFamily = MonoFont,
                 fontSize = PebbleFont.secondary,
                 lineHeight = PebbleFont.secondary * 1.4f,

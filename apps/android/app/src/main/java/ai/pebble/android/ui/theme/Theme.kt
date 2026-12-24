@@ -232,6 +232,16 @@ data class PebblePalette(
     val stageDangerInk: Color,
     val dustMoteText: Color,
     val dustMoteSurface: Color,
+    val synKeyword: Color,
+    val synString: Color,
+    val synNumber: Color,
+    val synComment: Color,
+    val synFunc: Color,
+    val synType: Color,
+    val synAttr: Color,
+    val diffAddBg: Color,
+    val diffDelBg: Color,
+    val diffHunkBg: Color,
 ) {
     fun bot(id: String, index: Int, custom: String? = null): BotAccent {
         val customHex = normalizeBotHex(custom)
@@ -300,6 +310,16 @@ data class PebblePalette(
                 stageDangerInk = PebbleDarkColors.stageDangerInk,
                 dustMoteText = colorFromHex("#e2ddd6"),
                 dustMoteSurface = colorFromHex("#6b6966"),
+                synKeyword = colorFromHex("#c792ea"),
+                synString = colorFromHex("#a5d6a7"),
+                synNumber = colorFromHex("#f78c6c"),
+                synComment = colorFromHex("#7c8594"),
+                synFunc = colorFromHex("#82aaff"),
+                synType = colorFromHex("#ffcb6b"),
+                synAttr = colorFromHex("#89ddff"),
+                diffAddBg = colorFromHex("#22c55e").copy(alpha = 0.16f),
+                diffDelBg = colorFromHex("#ef4444").copy(alpha = 0.16f),
+                diffHunkBg = colorFromHex("#3b82f6").copy(alpha = 0.16f),
             ).also { cachedDark = it }
         } else {
             cachedLight ?: PebblePalette(
@@ -341,6 +361,16 @@ data class PebblePalette(
                 stageDangerInk = colorFromHex("#ff6961"),
                 dustMoteText = colorFromHex("#242429"),
                 dustMoteSurface = colorFromHex("#b8b8c2"),
+                synKeyword = colorFromHex("#7c3aed"),
+                synString = colorFromHex("#15803d"),
+                synNumber = colorFromHex("#c2410c"),
+                synComment = colorFromHex("#6b7280"),
+                synFunc = colorFromHex("#1d4ed8"),
+                synType = colorFromHex("#b45309"),
+                synAttr = colorFromHex("#0e7490"),
+                diffAddBg = colorFromHex("#16a34a").copy(alpha = 0.14f),
+                diffDelBg = colorFromHex("#dc2626").copy(alpha = 0.14f),
+                diffHunkBg = colorFromHex("#2563eb").copy(alpha = 0.12f),
             ).also { cachedLight = it }
         }
     }

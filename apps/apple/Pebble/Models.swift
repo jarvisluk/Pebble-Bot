@@ -1000,7 +1000,7 @@ struct WorkspaceFileEntry: Decodable, Identifiable, Hashable {
     var id: String { path }
 }
 struct WorkspaceListResult: Decodable { var botId: String; var path: String; var parent: String; var entries: [WorkspaceFileEntry]; var truncated: Bool? }
-struct WorkspaceFileContent: Decodable { var botId: String; var path: String; var name: String; var size: Int64; var modTime: String; var mimeType: String; var kind: String; var content: String?; var truncated: Bool? }
+struct WorkspaceFileContent: Decodable { var botId: String; var path: String; var name: String; var size: Int64; var modTime: String; var mimeType: String; var kind: String; var language: String?; var content: String?; var truncated: Bool? }
 struct WorkspaceFileTicketResp: Decodable { var ticket: String; var path: String; var expiresIn: Int }
 enum StageKind: String, Codable, Hashable {
     case new

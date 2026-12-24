@@ -1,5 +1,5 @@
-import ImageIO; import LocalAuthentication; import Observation; import SwiftUI; import UniformTypeIdentifiers
-import VideoToolbox
+import AVKit; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
+import VideoToolbox; import WebKit
 #if canImport(UIKit)
 import UIKit; typealias PlatformImage = UIImage
 typealias PlatformColor = UIColor
@@ -3566,6 +3566,223 @@ private struct HubSplitThreadMotionModifier: ViewModifier {
         }
     }
 }
+
+// MARK: - Rich File Preview Platform Wrappers
+
+private final class PlatformPreviewWebDelegate: NSObject, WKNavigationDelegate {
+    var allowScripts: Bool = false
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" && (url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc") {
+            decisionHandler(.allow)
+            return
+        }
+        if scheme == "data" && navigationAction.navigationType == .other {
+            decisionHandler(.allow)
+            return
+        }
+        if navigationAction.navigationType == .linkActivated, (scheme == "http" || scheme == "https") {
+            openExternalURL(url)
+            decisionHandler(.cancel)
+            return
+        }
+        if scheme == "http" || scheme == "https" {
+            // Allow subresource images/styles only if not a top-level external navigation
+            if navigationAction.targetFrame?.isMainFrame == true {
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(.allow)
+            }
+            return
+        }
+        decisionHandler(.cancel)
+    }
+}
+
+private func makePlatformPreviewWebView(coordinator: PlatformPreviewWebDelegate, allowScripts: Bool) -> WKWebView {
+    let config = WKWebViewConfiguration()
+    let prefs = WKWebpagePreferences()
+    prefs.allowsContentJavaScript = allowScripts
+    config.defaultWebpagePreferences = prefs
+    config.websiteDataStore = .nonPersistent()
+    let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), configuration: config)
+    webView.navigationDelegate = coordinator
+    #if os(macOS)
+    webView.setValue(false, forKey: "drawsBackground")
+    #else
+    webView.isOpaque = false
+    webView.backgroundColor = .clear
+    webView.scrollView.backgroundColor = .clear
+    #endif
+    return webView
+}
+
+struct PlatformHTMLPreviewView: View {
+    var html: String
+    var allowScripts: Bool = false
+
+    var body: some View {
+        PlatformHTMLPreviewRepresentable(html: html, allowScripts: allowScripts)
+    }
+}
+
+#if os(macOS)
+private struct PlatformHTMLPreviewRepresentable: NSViewRepresentable {
+    var html: String
+    var allowScripts: Bool
+
+    final class Coordinator {
+        let delegate = PlatformPreviewWebDelegate()
+        var lastHTML: String = ""
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> WKWebView {
+        context.coordinator.delegate.allowScripts = allowScripts
+        let wv = makePlatformPreviewWebView(coordinator: context.coordinator.delegate, allowScripts: allowScripts)
+        context.coordinator.lastHTML = html
+        wv.loadHTMLString(html, baseURL: nil)
+        return wv
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        if context.coordinator.lastHTML != html {
+            context.coordinator.lastHTML = html
+            nsView.loadHTMLString(html, baseURL: nil)
+        }
+    }
+}
+#else
+private struct PlatformHTMLPreviewRepresentable: UIViewRepresentable {
+    var html: String
+    var allowScripts: Bool
+
+    final class Coordinator {
+        let delegate = PlatformPreviewWebDelegate()
+        var lastHTML: String = ""
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        context.coordinator.delegate.allowScripts = allowScripts
+        let wv = makePlatformPreviewWebView(coordinator: context.coordinator.delegate, allowScripts: allowScripts)
+        context.coordinator.lastHTML = html
+        wv.loadHTMLString(html, baseURL: nil)
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if context.coordinator.lastHTML != html {
+            context.coordinator.lastHTML = html
+            uiView.loadHTMLString(html, baseURL: nil)
+        }
+    }
+}
+#endif
+
+struct PlatformPDFPreviewView: View {
+    var url: URL
+
+    var body: some View {
+        PlatformPDFPreviewRepresentable(url: url)
+    }
+}
+
+#if os(macOS)
+private struct PlatformPDFPreviewRepresentable: NSViewRepresentable {
+    var url: URL
+
+    final class Coordinator {
+        var lastURL: URL?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.document = PDFDocument(url: url)
+        context.coordinator.lastURL = url
+        return view
+    }
+
+    func updateNSView(_ nsView: PDFView, context: Context) {
+        if context.coordinator.lastURL != url {
+            context.coordinator.lastURL = url
+            nsView.document = PDFDocument(url: url)
+        }
+    }
+}
+#else
+private struct PlatformPDFPreviewRepresentable: UIViewRepresentable {
+    var url: URL
+
+    final class Coordinator {
+        var lastURL: URL?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.document = PDFDocument(url: url)
+        context.coordinator.lastURL = url
+        return view
+    }
+
+    func updateUIView(_ uiView: PDFView, context: Context) {
+        if context.coordinator.lastURL != url {
+            context.coordinator.lastURL = url
+            uiView.document = PDFDocument(url: url)
+        }
+    }
+}
+#endif
+
+struct PlatformMediaPreviewView: View {
+    var url: URL
+    var isAudio: Bool = false
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayer(player: player)
+                    .frame(minHeight: isAudio ? 140 : 240, maxHeight: isAudio ? 220 : 520)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            }
+        }
+        .onAppear {
+            if player == nil {
+                player = AVPlayer(url: url)
+            }
+        }
+        .onChange(of: url) { _, next in
+            player?.pause()
+            player = AVPlayer(url: next)
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+    }
+}
+
 
 
 

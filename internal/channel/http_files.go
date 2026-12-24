@@ -174,19 +174,53 @@ func detectRawWorkspaceMIME(filePath string, head []byte) string {
 	switch ext {
 	case ".md", ".markdown", ".mdx":
 		return "text/markdown; charset=utf-8"
-	case ".ts", ".tsx", ".jsx", ".go", ".py", ".rs", ".swift", ".kt", ".java", ".sh", ".zsh", ".yaml", ".yml", ".toml", ".json", ".sql", ".css", ".html", ".xml", ".svg", ".txt", ".log", ".csv":
-		if ext == ".svg" {
-			return "image/svg+xml"
-		}
-		if ext == ".json" {
-			return "application/json"
-		}
-		if ext == ".html" {
-			return "text/html; charset=utf-8"
-		}
-		if ext == ".css" {
-			return "text/css; charset=utf-8"
-		}
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".pdf":
+		return "application/pdf"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".bmp":
+		return "image/bmp"
+	case ".ico":
+		return "image/x-icon"
+	case ".avif":
+		return "image/avif"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
+	case ".m4a":
+		return "audio/mp4"
+	case ".ogg":
+		return "audio/ogg"
+	case ".flac":
+		return "audio/flac"
+	case ".aac":
+		return "audio/aac"
+	case ".opus":
+		return "audio/opus"
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".m4v":
+		return "video/x-m4v"
+	case ".ts", ".tsx", ".jsx", ".go", ".py", ".rs", ".swift", ".kt", ".java", ".sh", ".zsh", ".yaml", ".yml", ".toml", ".sql", ".xml", ".txt", ".log", ".csv":
 		return "text/plain; charset=utf-8"
 	}
 	if mt := mime.TypeByExtension(ext); mt != "" {
@@ -240,13 +274,21 @@ func (s *HTTPServer) handleMediaTicket(w http.ResponseWriter, r *http.Request) {
 }
 func isSafeInlineImageMIME(mimeType string) bool {
 	head, _, _ := strings.Cut(mimeType, ";")
-	base := strings.TrimSpace(head)
+	base := strings.ToLower(strings.TrimSpace(head))
 	switch base {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/avif":
 		return true
 	default:
 		return false
 	}
+}
+func isSafeInlinePreviewMIME(mimeType string) bool {
+	if isSafeInlineImageMIME(mimeType) {
+		return true
+	}
+	head, _, _ := strings.Cut(mimeType, ";")
+	base := strings.ToLower(strings.TrimSpace(head))
+	return base == "application/pdf" || strings.HasPrefix(base, "audio/") || strings.HasPrefix(base, "video/")
 }
 func sanitizeASCIIName(name string) string {
 	var b strings.Builder
@@ -570,8 +612,14 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("ETag", etag)
 	dlName := path.Base(cleanRel)
-	if queryParamFast(rawQ, "download") == "1" || !isSafeInlineImageMIME(mimeType) {
-		asciiName := sanitizeASCIIName(dlName)
+	asciiName := sanitizeASCIIName(dlName)
+	download := queryParamFast(rawQ, "download") == "1"
+	if !download && isSafeInlinePreviewMIME(mimeType) {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(dlName)))
+		if !isSafeInlineImageMIME(mimeType) {
+			w.Header().Set("Content-Security-Policy", "sandbox")
+		}
+	} else {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(dlName)))
 		w.Header().Set("Content-Security-Policy", "sandbox")
 	}

@@ -137,3 +137,79 @@ func TestOpenBotStageDesktopInheritsActiveTarget(t *testing.T) {
 	outExplicit := tbVal(h.OpenBotStage("helper", StageOpenPayload{Kind: "desktop", Target: wantSelfTarget}))(t, "OpenBotStage desktop self host: %v")
 	tbFailIf(t, outExplicit.Target != wantSelfTarget, "expected self host target preserved, got %q", outExplicit.Target)
 }
+func TestReadWorkspaceFileRichClassificationAndLoadFull(t *testing.T) {
+	t.Parallel()
+	h, wsDir, _ := newWorkspaceTestHub(t)
+
+	cases := []struct {
+		rel      string
+		data     []byte
+		wantKind string
+		wantLang string
+		empty    bool
+	}{
+		{"icon.png", []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, "image", "", true},
+		{"photo.avif", []byte{0x00, 0x00, 0x00, 0x1c, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f'}, "image", "", true},
+		{"vector.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), "svg", "svg", false},
+		{"guide.markdown", []byte("# Guide\n"), "markdown", "markdown", false},
+		{"page.html", []byte("<h1>Hello</h1>"), "html", "html", false},
+		{"legacy.htm", []byte("<p>Hi</p>"), "html", "html", false},
+		{"data.csv", []byte("a,b\n1,2\n"), "csv", "csv", false},
+		{"data.tsv", []byte("a\tb\n1\t2\n"), "csv", "tsv", false},
+		{"change.diff", []byte("--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n"), "diff", "diff", false},
+		{"fix.patch", []byte("diff --git a/x b/x\n"), "diff", "diff", false},
+		{"doc.pdf", []byte("%PDF-1.4\n\x00binary"), "pdf", "", true},
+		{"track.mp3", []byte{0x49, 0x44, 0x33, 0x03, 0x00}, "audio", "", true},
+		{"clip.wav", []byte("RIFF\x00\x00\x00\x00WAVE"), "audio", "", true},
+		{"voice.opus", []byte("OggS\x00\x02"), "audio", "", true},
+		{"movie.mp4", []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, "video", "", true},
+		{"demo.webm", []byte{0x1a, 0x45, 0xdf, 0xa3}, "video", "", true},
+		{"main.py", []byte("print('hi')\n"), "code", "python", false},
+		{"main.go", []byte("package main\n"), "code", "go", false},
+		{"app.ts", []byte("export const x: number = 1;\n"), "code", "typescript", false},
+		{"comp.tsx", []byte("export const C = () => <div />;\n"), "code", "tsx", false},
+		{"index.mjs", []byte("export default 1;\n"), "code", "javascript", false},
+		{"view.jsx", []byte("export const V = () => <span />;\n"), "code", "jsx", false},
+		{"app.swift", []byte("import Foundation\n"), "code", "swift", false},
+		{"main.kt", []byte("fun main() {}\n"), "code", "kotlin", false},
+		{"lib.rs", []byte("pub fn f() {}\n"), "code", "rust", false},
+		{"cfg.json", []byte(`{"ok":true}`), "code", "json", false},
+		{"cfg.yaml", []byte("ok: true\n"), "code", "yaml", false},
+		{"cfg.toml", []byte("ok = true\n"), "code", "toml", false},
+		{"query.sql", []byte("SELECT 1;\n"), "code", "sql", false},
+		{"style.css", []byte("body { color: black; }\n"), "code", "css", false},
+		{"Dockerfile", []byte("FROM alpine:3.20\n"), "code", "dockerfile", false},
+		{"Makefile", []byte("all:\n\t@echo ok\n"), "code", "makefile", false},
+		{"CMakeLists.txt", []byte("cmake_minimum_required(VERSION 3.20)\n"), "code", "cmake", false},
+		{"Gemfile", []byte("source 'https://rubygems.org'\n"), "code", "ruby", false},
+		{"Justfile", []byte("default:\n\techo hi\n"), "code", "just", false},
+		{"run_py", []byte("#!/usr/bin/env python3\nprint('ok')\n"), "code", "python", false},
+		{"run_sh", []byte("#!/bin/bash\necho ok\n"), "code", "bash", false},
+		{"run_js", []byte("#!/usr/bin/env node\nconsole.log('ok')\n"), "code", "javascript", false},
+		{"plain.txt", []byte("just plain notes\n"), "text", "", false},
+	}
+
+	for _, tc := range cases {
+		tbMust(t, os.WriteFile(filepath.Join(wsDir, tc.rel), tc.data, 0o644))
+		res, err := h.ReadWorkspaceFile("helper", tc.rel, 0)
+		tbFailIf(t, err != nil, "ReadWorkspaceFile(%s): %v", tc.rel, err)
+		tbFailIf(t, res.Kind != tc.wantKind || res.Language != tc.wantLang, "ReadWorkspaceFile(%s): got kind=%q lang=%q, want kind=%q lang=%q", tc.rel, res.Kind, res.Language, tc.wantKind, tc.wantLang)
+		if tc.empty {
+			tbFailIf(t, res.Content != "" || res.Truncated, "ReadWorkspaceFile(%s): expected empty non-truncated content, got len=%d truncated=%v", tc.rel, len(res.Content), res.Truncated)
+		} else {
+			tbFailIf(t, res.Content != string(tc.data), "ReadWorkspaceFile(%s): content mismatch", tc.rel)
+		}
+	}
+
+	// Verify load-full-file up to 4 MB hard cap.
+	largeSize := 600 * 1024
+	largeData := strings.Repeat("x", largeSize)
+	tbMust(t, os.WriteFile(filepath.Join(wsDir, "large.txt"), []byte(largeData), 0o644))
+	defRes, err := h.ReadWorkspaceFile("helper", "large.txt", 0)
+	tbFailIf(t, err != nil, "ReadWorkspaceFile(large default): %v", err)
+	tbFailIf(t, !defRes.Truncated || len(defRes.Content) != defaultWorkspaceFileMaxBytes, "expected default truncation at %d, got len=%d truncated=%v", defaultWorkspaceFileMaxBytes, len(defRes.Content), defRes.Truncated)
+
+	fullRes, err := h.ReadWorkspaceFile("helper", "large.txt", 4*1024*1024)
+	tbFailIf(t, err != nil, "ReadWorkspaceFile(large full): %v", err)
+	tbFailIf(t, fullRes.Truncated || len(fullRes.Content) != largeSize, "expected full 600KB content without truncation, got len=%d truncated=%v", len(fullRes.Content), fullRes.Truncated)
+}
