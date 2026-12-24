@@ -136,6 +136,113 @@ enum ChatHistoryCacheTests {
             expect(false, "located loadMessagesWithRetry catch block")
         }
 
+        // Slow bootstrap concurrent SSE race: preFetchIds & fetchStartUpdateSeq captured before request
+        let simpleCombineDelta: ([ChatMessage], [ChatMessage]) -> [ChatMessage] = { existing, delta in
+            var seen = Set(existing.map(\.id).filter { !$0.isEmpty })
+            var out = existing
+            for m in delta {
+                if !m.id.isEmpty && !seen.insert(m.id).inserted { continue }
+                out.append(m)
+            }
+            return out
+        }
+        do {
+            // 1. Bootstrap starts with [M1]; in-flight SSE pushes new user message M2; slow bootstrap returns stale [M1].
+            let m1 = msg("m1", role: "assistant", text: "hello")
+            let m2 = msg("m2", role: "user", text: "just sent while bootstrap in flight")
+            let preSnapshot = BootstrapMessageFetchSnapshot(botId: "alpha", messages: [m1], updateSeq: 10)
+            let inFlightCurrent = [m1, m2]
+            let mergeResult = resolveBootstrapActiveMessagesMerge(
+                fetched: [m1],
+                isDelta: false,
+                etag: "\"etag-m1\"",
+                current: inFlightCurrent,
+                preFetchIds: preSnapshot.preFetchIds,
+                updatedIds: [],
+                combineDelta: simpleCombineDelta
+            )
+            expectEqual(mergeResult.messages.map(\.id), ["m1", "m2"], "slow bootstrap preserves in-flight SSE user message M2")
+            expectEqual(mergeResult.hasConcurrentDurableChange, true, "slow bootstrap flags concurrent durable change when M2 arrived in flight")
+            expectEqual(mergeResult.effectiveEtag, "", "slow bootstrap clears effectiveEtag when concurrent M2 arrived in flight")
+
+            // 2. Concurrent SSE message_updated on M1 (updatedIds non-empty) beats stale bootstrap copy and clears effectiveEtag.
+            let m1Stale = msg("m1", role: "assistant", text: "hello", durationMs: 10)
+            let m1Updated = msg("m1", role: "assistant", text: "hello", durationMs: 420)
+            let updateResult = resolveBootstrapActiveMessagesMerge(
+                fetched: [m1Stale],
+                isDelta: false,
+                etag: "\"etag-m1\"",
+                current: [m1Updated],
+                preFetchIds: preSnapshot.preFetchIds,
+                updatedIds: Set(["m1"]),
+                combineDelta: simpleCombineDelta
+            )
+            expectEqual(updateResult.messages.count, 1, "concurrent update keeps single M1")
+            expectEqual(updateResult.messages[0].durationMs, 420, "concurrent message_updated payload beats stale bootstrap snapshot")
+            expectEqual(updateResult.hasConcurrentDurableChange, true, "concurrent update flags durable change")
+            expectEqual(updateResult.effectiveEtag, "", "concurrent update clears effectiveEtag")
+
+            // 3. Delta bootstrap with concurrent SSE message M3 preserves M3 and clears stale delta ETag.
+            let m2Server = msg("m2_srv", role: "assistant", text: "from server delta")
+            let m3Sse = msg("m3_sse", role: "user", text: "arrived during delta bootstrap")
+            let deltaResult = resolveBootstrapActiveMessagesMerge(
+                fetched: [m2Server],
+                isDelta: true,
+                etag: "\"etag-m2\"",
+                current: [m1, m3Sse],
+                preFetchIds: preSnapshot.preFetchIds,
+                updatedIds: [],
+                combineDelta: simpleCombineDelta
+            )
+            expectEqual(deltaResult.messages.map(\.id), ["m1", "m3_sse", "m2_srv"], "delta bootstrap keeps concurrent SSE M3 alongside server delta")
+            expectEqual(deltaResult.hasConcurrentDurableChange, true, "delta bootstrap flags concurrent SSE M3")
+            expectEqual(deltaResult.effectiveEtag, "", "delta bootstrap clears effectiveEtag when concurrent M3 arrived")
+
+            // 4. activeMessagesNotModified with concurrent SSE M2 or updatedIds detects concurrent change so stale ETag is cleared.
+            expectEqual(
+                hasConcurrentDurableChangesSinceBootstrapStart(current: [m1, m2], preFetchIds: preSnapshot.preFetchIds, updatedIds: []),
+                true,
+                "notModified detects concurrent SSE message M2"
+            )
+            expectEqual(
+                hasConcurrentDurableChangesSinceBootstrapStart(current: [m1], preFetchIds: preSnapshot.preFetchIds, updatedIds: Set(["m1"])),
+                true,
+                "notModified detects concurrent message_updated"
+            )
+            expectEqual(
+                hasConcurrentDurableChangesSinceBootstrapStart(
+                    current: [m1, msg("cmd_1", role: "system", from: "command", text: "/status")],
+                    preFetchIds: preSnapshot.preFetchIds,
+                    updatedIds: []
+                ),
+                false,
+                "notModified ignores synthetic local command message"
+            )
+
+            // 5. Clean bootstrap without concurrent changes still prunes deleted pre-fetch message and keeps ETag.
+            let m0 = msg("m0", role: "user", text: "old trimmed")
+            let cleanSnap = BootstrapMessageFetchSnapshot(botId: "alpha", messages: [m0, m1], updateSeq: 10)
+            let cleanResult = resolveBootstrapActiveMessagesMerge(
+                fetched: [m1],
+                isDelta: false,
+                etag: "\"etag-clean\"",
+                current: [m0, m1],
+                preFetchIds: cleanSnap.preFetchIds,
+                updatedIds: [],
+                combineDelta: simpleCombineDelta
+            )
+            expectEqual(cleanResult.messages.map(\.id), ["m1"], "clean bootstrap prunes server-deleted pre-fetch message M0")
+            expectEqual(cleanResult.hasConcurrentDurableChange, false, "clean bootstrap reports no concurrent durable change")
+            expectEqual(cleanResult.effectiveEtag, "\"etag-clean\"", "clean bootstrap preserves server ETag")
+        }
+
+        // Source-level contract guard: HubStore+Connection must capture pre-fetch snapshot before GET /api/bootstrap
+        let connSwift = (try? String(contentsOf: appleRoot.appendingPathComponent("Pebble/Store/HubStore+Connection.swift"), encoding: .utf8)) ?? ""
+        expect(connSwift.contains("captureBootstrapMessageFetchSnapshot(for: activeBot)"), "HubStore+Connection captures pre-fetch snapshot before bootstrap")
+        expect(connSwift.contains("resolveBootstrapActiveMessagesMerge("), "applyBootstrapSecondary delegates to resolveBootstrapActiveMessagesMerge")
+        expect(connSwift.contains("collectUpdatedSince(cur, sinceVer:"), "applyBootstrapSecondary forwards updatedIds since fetchStartUpdateSeq")
+        expect(!connSwift.contains("let preIds = Set(cur.map(\\.id)"), "applyBootstrapSecondary never computes preIds from post-fetch cur")
+
         print("ChatHistoryCacheTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }

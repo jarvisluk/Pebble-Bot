@@ -78,6 +78,74 @@ internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessa
     list.append(msg)
 }
 func mergeFetchedMessages(fetched: [ChatMessage], current: [ChatMessage], preFetchIds: Set<String>, updatedIds: Set<String> = []) -> (messages: [ChatMessage], hasConcurrentDurableChange: Bool) { guard !current.isEmpty else { return (fetched, false) }; var fetchedIds = Set<String>(minimumCapacity: fetched.count); for m in fetched where !m.id.isEmpty { fetchedIds.insert(m.id) }; var currentUpdatedById: [String: ChatMessage] = [:]; if !updatedIds.isEmpty { for m in current where updatedIds.contains(m.id) { currentUpdatedById[m.id] = m } }; var hasConcurrentDurableChange = false; var result: [ChatMessage]; if !currentUpdatedById.isEmpty { result = fetched.map { m in if let newer = currentUpdatedById[m.id] { if newer != m { hasConcurrentDurableChange = true }; return newer }; return m } } else { result = fetched }; for m in current { guard !m.id.isEmpty, !fetchedIds.contains(m.id) else { continue }; let isSynthetic = isSyntheticLocalMessage(m); if !preFetchIds.contains(m.id) || isSynthetic { insertMessageOrdered(&result, m); if !isSynthetic { hasConcurrentDurableChange = true } } }; return (result, hasConcurrentDurableChange) }
+struct BootstrapMessageFetchSnapshot: Equatable, Sendable {
+    let botId: String
+    let preFetchIds: Set<String>
+    let fetchStartUpdateSeq: Int
+
+    init(botId: String, messages: [ChatMessage], updateSeq: Int) {
+        self.botId = botId
+        self.preFetchIds = Set(messages.map(\.id).filter { !$0.isEmpty })
+        self.fetchStartUpdateSeq = updateSeq
+    }
+
+    init(botId: String, preFetchIds: Set<String>, fetchStartUpdateSeq: Int) {
+        self.botId = botId
+        self.preFetchIds = preFetchIds
+        self.fetchStartUpdateSeq = fetchStartUpdateSeq
+    }
+}
+struct BootstrapActiveMessagesMergeResult: Equatable {
+    let messages: [ChatMessage]
+    let effectiveEtag: String
+    let hasConcurrentDurableChange: Bool
+}
+func hasConcurrentDurableChangesSinceBootstrapStart(
+    current: [ChatMessage],
+    preFetchIds: Set<String>,
+    updatedIds: Set<String> = []
+) -> Bool {
+    if !updatedIds.isEmpty { return true }
+    for m in current {
+        guard !m.id.isEmpty, !isSyntheticLocalMessage(m) else { continue }
+        if !preFetchIds.contains(m.id) { return true }
+    }
+    return false
+}
+func resolveBootstrapActiveMessagesMerge(
+    fetched: [ChatMessage],
+    isDelta: Bool,
+    etag: String,
+    current: [ChatMessage],
+    preFetchIds: Set<String>,
+    updatedIds: Set<String> = [],
+    combineDelta: ([ChatMessage], [ChatMessage]) -> [ChatMessage]
+) -> BootstrapActiveMessagesMergeResult {
+    let base = isDelta ? combineDelta(current, fetched) : fetched
+    let (merged, mergedHasConcurrent) = mergeFetchedMessages(
+        fetched: base,
+        current: current,
+        preFetchIds: preFetchIds,
+        updatedIds: updatedIds
+    )
+    var hasConcurrent = mergedHasConcurrent
+    if isDelta && !hasConcurrent && !current.isEmpty {
+        var deltaIds = Set<String>(minimumCapacity: fetched.count)
+        for m in fetched where !m.id.isEmpty { deltaIds.insert(m.id) }
+        for m in current {
+            guard !m.id.isEmpty, !isSyntheticLocalMessage(m) else { continue }
+            if !preFetchIds.contains(m.id) && !deltaIds.contains(m.id) {
+                hasConcurrent = true
+                break
+            }
+        }
+    }
+    return BootstrapActiveMessagesMergeResult(
+        messages: merged,
+        effectiveEtag: hasConcurrent ? "" : etag,
+        hasConcurrentDurableChange: hasConcurrent
+    )
+}
 func mergeCachedWithInMemory(cached: [ChatMessage], inMemory: [ChatMessage]) -> (messages: [ChatMessage], dirty: Bool) { if inMemory.isEmpty { return (cached, false) }; if cached.isEmpty { let dirty = inMemory.contains { !isSyntheticLocalMessage($0) }; return (inMemory, dirty) }; var liveById: [String: ChatMessage] = [:]; for m in inMemory where !m.id.isEmpty { liveById[m.id] = m }; var dirty = false; var seen = Set<String>(minimumCapacity: cached.count + inMemory.count); var out: [ChatMessage] = []; out.reserveCapacity(cached.count + inMemory.count); for m in cached { if !m.id.isEmpty { seen.insert(m.id) }; if let live = liveById[m.id] { let merged = mergeMessageUpdate(existing: m, incoming: live); if merged != m && !isSyntheticLocalMessage(merged) { dirty = true }; out.append(merged) } else { out.append(m) } }; for m in inMemory { guard !m.id.isEmpty, !seen.contains(m.id) else { continue }; seen.insert(m.id); insertMessageOrdered(&out, m); if !isSyntheticLocalMessage(m) { dirty = true } }; return (out, dirty) }
 func resolveMessageDeltaAfterId(etag: String, isHydrated: Bool, hasSyncGap: Bool, messages: [ChatMessage]) -> String {
     guard !etag.isEmpty, isHydrated, !hasSyncGap else { return "" }

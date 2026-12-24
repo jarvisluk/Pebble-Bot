@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ChatHistoryCache; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.mergeCachedWithInMemory; import ai.pebble.android.data.mergeFetchedMessages; import ai.pebble.android.data.mergeMessageUpdate; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.data.prepareMessagesForCache; import ai.pebble.android.data.sanitizeCachedBots; import ai.pebble.android.data.shouldShowConnectionGate; import kotlinx.coroutines.runBlocking; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test; import java.nio.file.Files
+import ai.pebble.android.data.BootstrapMessageFetchSnapshot; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ChatHistoryCache; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.combineDeltaMessages; import ai.pebble.android.data.hasConcurrentDurableChangesSinceBootstrapStart; import ai.pebble.android.data.mergeCachedWithInMemory; import ai.pebble.android.data.mergeFetchedMessages; import ai.pebble.android.data.mergeMessageUpdate; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.data.prepareMessagesForCache; import ai.pebble.android.data.resolveBootstrapActiveMessagesMerge; import ai.pebble.android.data.sanitizeCachedBots; import ai.pebble.android.data.shouldShowConnectionGate; import kotlinx.coroutines.runBlocking; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test; import java.nio.file.Files
 class ChatHistoryCacheTest {
     private fun msg(id: String, role: String = "assistant", from: String? = null, text: String? = "msg-$id", sessionId: String? = null, turn: Int? = null, durationMs: Double? = null): ChatMessage = ChatMessage(id = id, botId = "alpha", sessionId = sessionId, turn = turn, role = role, from = from, text = text, createdAt = "2026-12-01T00:00:00Z", durationMs = durationMs)
     @Test fun serverInfoDecodesOptionalHostId() {
@@ -189,5 +189,84 @@ class ChatHistoryCacheTest {
         val frac = parseIsoInstant("2026-12-24T12:00:00.999Z")!!.toEpochMilli()
         assertTrue(frac > whole)
         assertEquals(999L, frac - whole)
+    }
+
+    @Test fun slowBootstrapPreservesConcurrentSseMessageAndClearsStaleEtag() {
+        val m1 = msg("m1", role = "assistant", text = "hello")
+        val m2 = msg("m2", role = "user", text = "sent while bootstrap in flight")
+        val preSnapshot = BootstrapMessageFetchSnapshot.capture("alpha", listOf(m1), updateSeq = 10)
+
+        // 1. Slow bootstrap returns stale [M1] while M2 arrived via SSE in flight.
+        val merged = resolveBootstrapActiveMessagesMerge(
+            fetched = listOf(m1),
+            isDelta = false,
+            etag = "\"etag-m1\"",
+            current = listOf(m1, m2),
+            preFetchIds = preSnapshot.preFetchIds,
+            updatedIds = emptySet(),
+            combineDelta = { existing, delta -> combineDeltaMessages(existing, delta, limit = 200) },
+        )
+        assertEquals(listOf("m1", "m2"), merged.messages.map { it.id })
+        assertTrue(merged.hasConcurrentDurableChange)
+        assertEquals("", merged.effectiveEtag)
+
+        // 2. Concurrent SSE message_updated on M1 beats stale bootstrap copy and clears ETag.
+        val m1Stale = msg("m1", role = "assistant", text = "hello", durationMs = 10.0)
+        val m1Updated = msg("m1", role = "assistant", text = "hello", durationMs = 420.0)
+        val updated = resolveBootstrapActiveMessagesMerge(
+            fetched = listOf(m1Stale),
+            isDelta = false,
+            etag = "\"etag-m1\"",
+            current = listOf(m1Updated),
+            preFetchIds = preSnapshot.preFetchIds,
+            updatedIds = setOf("m1"),
+            combineDelta = { existing, delta -> combineDeltaMessages(existing, delta, limit = 200) },
+        )
+        assertEquals(1, updated.messages.size)
+        assertEquals(420.0, updated.messages[0].durationMs)
+        assertTrue(updated.hasConcurrentDurableChange)
+        assertEquals("", updated.effectiveEtag)
+
+        // 3. Delta bootstrap with concurrent SSE M3 keeps M3 and clears stale delta ETag.
+        val m2Server = msg("m2_srv", role = "assistant", text = "server delta")
+        val m3Sse = msg("m3_sse", role = "user", text = "concurrent sse")
+        val delta = resolveBootstrapActiveMessagesMerge(
+            fetched = listOf(m2Server),
+            isDelta = true,
+            etag = "\"etag-m2\"",
+            current = listOf(m1, m3Sse),
+            preFetchIds = preSnapshot.preFetchIds,
+            updatedIds = emptySet(),
+            combineDelta = { existing, d -> combineDeltaMessages(existing, d, limit = 200) },
+        )
+        assertEquals(listOf("m1", "m3_sse", "m2_srv"), delta.messages.map { it.id })
+        assertTrue(delta.hasConcurrentDurableChange)
+        assertEquals("", delta.effectiveEtag)
+
+        // 4. NotModified detects concurrent SSE or update, ignores synthetic-only.
+        assertTrue(hasConcurrentDurableChangesSinceBootstrapStart(listOf(m1, m2), preSnapshot.preFetchIds))
+        assertTrue(hasConcurrentDurableChangesSinceBootstrapStart(listOf(m1), preSnapshot.preFetchIds, setOf("m1")))
+        assertFalse(
+            hasConcurrentDurableChangesSinceBootstrapStart(
+                listOf(m1, msg("cmd_1", role = "system", from = "command", text = "/status")),
+                preSnapshot.preFetchIds,
+            ),
+        )
+
+        // 5. Clean bootstrap prunes server-deleted pre-fetch message and preserves ETag.
+        val m0 = msg("m0", role = "user", text = "old trimmed")
+        val cleanSnap = BootstrapMessageFetchSnapshot.capture("alpha", listOf(m0, m1), updateSeq = 10)
+        val clean = resolveBootstrapActiveMessagesMerge(
+            fetched = listOf(m1),
+            isDelta = false,
+            etag = "\"etag-clean\"",
+            current = listOf(m0, m1),
+            preFetchIds = cleanSnap.preFetchIds,
+            updatedIds = emptySet(),
+            combineDelta = { existing, d -> combineDeltaMessages(existing, d, limit = 200) },
+        )
+        assertEquals(listOf("m1"), clean.messages.map { it.id })
+        assertFalse(clean.hasConcurrentDurableChange)
+        assertEquals("\"etag-clean\"", clean.effectiveEtag)
     }
 }
