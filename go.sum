@@ -117,8 +117,8 @@ github.com/illarion/gonotify/v3 v3.0.2 h1:O7S6vcopHexutmpObkeWsnzMJt/r1hONIEogeV
 github.com/illarion/gonotify/v3 v3.0.2/go.mod h1:HWGPdPe817GfvY3w7cx6zkbzNZfi3QjcBm/wgVvEL1U=
 github.com/insomniacslk/dhcp v0.0.0-20260901064844-234b97448fae h1:nXGg65fXsylSUTNNWwvHuQsXev7mhIzQTnZREPTbWzs=
 github.com/insomniacslk/dhcp v0.0.0-20260901064844-234b97448fae/go.mod h1:tGfUTcnFYGYvVNCaZZhwlJySU/fQQxh9TmpsFzWXnnY=
-github.com/jarvisluk/pebble-kit v0.9.0 h1:FcOA4LtphW7K+H+1O0deWWHnOpWtNLsbpP7kA4tqdVo=
-github.com/jarvisluk/pebble-kit v0.9.0/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
+github.com/jarvisluk/pebble-kit v0.10.0 h1:pLv8Cv4tRQSMO0E7Rv8UV6vkqS7aIyMmrfHGtX1F0Sg=
+github.com/jarvisluk/pebble-kit v0.10.0/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
 github.com/jellydator/ttlcache/v3 v3.4.1 h1:bOdXmXiycyK6E6Qjyuj5vl+/vU3SCOoDs8a86NbHjAQ=
 github.com/jellydator/ttlcache/v3 v3.4.1/go.mod h1:j7LO12PNghFg5+0v9budMAT4rDK4JY969jb9vOdOBBk=
 github.com/jsimonetti/rtnetlink v1.4.2 h1:Df9w9TZ3npHTyDn0Ev9e1uzmN2odmXd0QX+J5GTEn90=
