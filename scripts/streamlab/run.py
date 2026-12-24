@@ -27,6 +27,7 @@ from orchestrator import (  # noqa: E402
     write_summary_report,
 )
 import report as report_mod  # noqa: E402
+import web_android_driver  # noqa: E402
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -61,10 +62,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--ios-host", default="mac-mini", help="Remote macOS host for iOS simulator lookup")
     parser.add_argument("--android-host", default="predator", help="Remote host for adb devices lookup")
-    parser.add_argument("--execute", action="store_true", help="Actually execute macOS/iOS dual-pass drivers")
+    parser.add_argument("--execute", action="store_true", help="Actually execute four-platform dual-pass drivers")
+    parser.add_argument("--web-dir", default="", help="Optional path to Web project dir or built dist dir")
     parser.add_argument("--ios-udid", default="", help="Optional explicit booted iOS/iPadOS simulator UDID")
     parser.add_argument("--ios-app", default="", help="Optional path to iOS simulator Pebble.app bundle")
     parser.add_argument("--macos-app", default="", help="Optional path to macOS Pebble.app bundle (default: bin/Pebble.app)")
+    parser.add_argument("--android-serial", default="", help="Optional explicit adb device serial")
+    parser.add_argument(
+        "--android-pkg",
+        default=web_android_driver.DEFAULT_ANDROID_PACKAGE,
+        help=f"Android applicationId for gfxinfo (default: {web_android_driver.DEFAULT_ANDROID_PACKAGE})",
+    )
     parser.add_argument("--pebble-bin", default="", help="Optional path to pebble binary (default: bin/pebble)")
     parser.add_argument("--dry-run", action="store_true", help="Emit pre-flight and dual-pass plan without launching apps")
     parser.add_argument("--run-id", default="", help="Optional explicit run identifier")
@@ -87,6 +95,7 @@ def finalize_streamlab_report(
     result: dict[str, Any],
     *,
     apple_execution: dict[str, dict[str, Any]] | None = None,
+    platform_execution: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Aggregate pass1_perf telemetry JSONL and pass2_visual collages into perf_gate.json, timeline.html, and summary.json."""
     perf_dir = run_dir / "pass1_perf"
@@ -158,8 +167,34 @@ def finalize_streamlab_report(
                 "note": f"frames={stats['frames']} hitches>50ms={stats['hitchesGt50ms']} dup={stats['duplicateFrames']}",
             })
 
-    # Add skipped/uncollected targets from preflight so the report stays comprehensive
+    # Add skipped/uncollected targets from execution results or preflight so the report stays comprehensive
+    merged_exec: dict[str, dict[str, Any]] = {}
+    if apple_execution:
+        merged_exec.update(apple_execution)
+    if platform_execution:
+        merged_exec.update(platform_execution)
+
     represented = {p["platform"].split("_", 1)[0] for p in platforms_table}
+    for t_name, t_res in merged_exec.items():
+        if t_name in represented or not isinstance(t_res, dict):
+            continue
+        statuses = [str(v.get("status") or "") for v in t_res.values() if isinstance(v, dict)]
+        reasons = [str(v.get("reason") or v.get("error") or "") for v in t_res.values() if isinstance(v, dict) and (v.get("reason") or v.get("error"))]
+        if any(s == "FAIL" for s in statuses):
+            st = "FAIL"
+        elif any(s == "UNAVAILABLE" for s in statuses):
+            st = "UNAVAILABLE"
+        elif any(s == "SKIPPED" for s in statuses):
+            st = "SKIPPED"
+        else:
+            st = statuses[0] if statuses else "SKIPPED"
+        platforms_table.append({
+            "platform": t_name,
+            "status": st,
+            "note": "; ".join(dict.fromkeys(reasons)),
+        })
+        represented.add(t_name)
+
     for t_name, pf in (result.get("preflight") or {}).items():
         if t_name not in represented:
             platforms_table.append({
@@ -206,13 +241,21 @@ def finalize_streamlab_report(
     result["platformStats"] = platform_stats
     if apple_execution is not None:
         result["appleExecution"] = apple_execution
+    if platform_execution is not None:
+        result["platformExecution"] = platform_execution
 
     exec_ok = True
-    if apple_execution:
-        for t_res in apple_execution.values():
-            for p_res in t_res.values():
-                if isinstance(p_res, dict) and not p_res.get("ok", False):
-                    exec_ok = False
+    for t_res in merged_exec.values():
+        if not isinstance(t_res, dict):
+            continue
+        for p_res in t_res.values():
+            if not isinstance(p_res, dict):
+                continue
+            status_val = str(p_res.get("status") or "").upper()
+            if status_val in ("SKIPPED", "UNAVAILABLE", "DRY_RUN"):
+                continue
+            if not p_res.get("ok", False):
+                exec_ok = False
     result["ok"] = bool(result.get("ok", True) and all_gate_passed and exec_ok)
 
     summary_path = write_summary_report(run_dir, result)
@@ -220,7 +263,7 @@ def finalize_streamlab_report(
     return result
 
 
-def execute_apple_passes(
+def execute_four_platform_passes(
     result: dict[str, Any],
     *,
     targets: list[str],
@@ -230,13 +273,43 @@ def execute_apple_passes(
     ios_app: Path | None,
     ios_udid: str,
     pebble_bin: Path,
+    web_dir: Path | None = None,
+    android_host: str = "predator",
+    android_serial: str = "",
+    android_pkg: str = web_android_driver.DEFAULT_ANDROID_PACKAGE,
 ) -> dict[str, Any]:
-    """Run real macOS and/or iOS Simulator dual-pass execution and finalize reports."""
+    """Run real web, macOS, iOS Simulator, and Android dual-pass execution and finalize reports."""
     run_dir = Path(result["outDir"])
     telemetry_dir = run_dir / "pass1_perf" / "telemetry"
     visual_dir = run_dir / "pass2_visual"
     preflight = result.get("preflight") or {}
+    run_id = str(result.get("runId") or "streamlab-run")
     apple_execution: dict[str, dict[str, Any]] = {}
+    platform_execution: dict[str, dict[str, Any]] = {}
+
+    if "web" in targets:
+        web_res: dict[str, Any] = {}
+        tel_file = telemetry_dir / "web_streamlab.jsonl"
+        if mode in ("dual", "perf"):
+            web_res["perf"] = web_android_driver.run_web_pass(
+                "perf",
+                telemetry_dir,
+                tel_file,
+                cases=cases,
+                web_dir=web_dir,
+                pebble_bin=pebble_bin,
+                run_id=run_id,
+            )
+        if mode in ("dual", "visual"):
+            web_res["visual_burst"] = web_android_driver.run_web_pass(
+                "visual_burst",
+                visual_dir,
+                cases=cases,
+                web_dir=web_dir,
+                pebble_bin=pebble_bin,
+                run_id=run_id,
+            )
+        platform_execution["web"] = web_res
 
     if "macos" in targets and (preflight.get("macos") or {}).get("status") == "READY" or (
         "macos" in targets and macos_app.is_dir() and pebble_bin.is_file()
@@ -259,6 +332,7 @@ def execute_apple_passes(
                 visual_dir,
             )
         apple_execution["macos"] = mac_res
+        platform_execution["macos"] = mac_res
 
     resolved_udid = _resolve_ios_udid(ios_udid, preflight)
     if "ios" in targets and resolved_udid and pebble_bin.is_file():
@@ -284,8 +358,66 @@ def execute_apple_passes(
                 cases=cases,
             )
         apple_execution["ios"] = ios_res
+        platform_execution["ios"] = ios_res
 
-    return finalize_streamlab_report(run_dir, result, apple_execution=apple_execution)
+    if "android" in targets:
+        android_res: dict[str, Any] = {}
+        tel_file = telemetry_dir / "android_streamlab.jsonl"
+        if mode in ("dual", "perf"):
+            android_res["perf"] = web_android_driver.run_android_pass(
+                "perf",
+                telemetry_dir,
+                tel_file,
+                cases=cases,
+                android_host=android_host,
+                android_serial=android_serial,
+                android_pkg=android_pkg,
+                pebble_bin=pebble_bin,
+                run_id=run_id,
+            )
+        if mode in ("dual", "visual"):
+            android_res["visual_burst"] = web_android_driver.run_android_pass(
+                "visual_burst",
+                visual_dir,
+                cases=cases,
+                android_host=android_host,
+                android_serial=android_serial,
+                android_pkg=android_pkg,
+                pebble_bin=pebble_bin,
+                run_id=run_id,
+            )
+        platform_execution["android"] = android_res
+
+    return finalize_streamlab_report(
+        run_dir,
+        result,
+        apple_execution=apple_execution,
+        platform_execution=platform_execution,
+    )
+
+
+def execute_apple_passes(
+    result: dict[str, Any],
+    *,
+    targets: list[str],
+    cases: list[str],
+    mode: str,
+    macos_app: Path,
+    ios_app: Path | None,
+    ios_udid: str,
+    pebble_bin: Path,
+) -> dict[str, Any]:
+    """Backward-compatible wrapper for macOS and iOS Simulator dual-pass execution."""
+    return execute_four_platform_passes(
+        result,
+        targets=[t for t in targets if t in ("macos", "ios")],
+        cases=cases,
+        mode=mode,
+        macos_app=macos_app,
+        ios_app=ios_app,
+        ios_udid=ios_udid,
+        pebble_bin=pebble_bin,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -310,8 +442,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.execute and not args.dry_run:
             macos_app = Path(args.macos_app) if args.macos_app else (REPO_ROOT / "bin" / "Pebble.app")
             ios_app = Path(args.ios_app) if args.ios_app else None
+            web_dir = Path(args.web_dir) if args.web_dir else None
             pebble_bin = Path(args.pebble_bin) if args.pebble_bin else (REPO_ROOT / "bin" / "pebble")
-            result = execute_apple_passes(
+            result = execute_four_platform_passes(
                 result,
                 targets=[t.lower() for t in targets],
                 cases=[c.upper() for c in cases],
@@ -320,6 +453,10 @@ def main(argv: list[str] | None = None) -> int:
                 ios_app=ios_app,
                 ios_udid=args.ios_udid,
                 pebble_bin=pebble_bin,
+                web_dir=web_dir,
+                android_host=args.android_host,
+                android_serial=args.android_serial,
+                android_pkg=args.android_pkg,
             )
 
     if args.json:
