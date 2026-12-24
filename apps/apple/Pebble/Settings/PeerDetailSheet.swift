@@ -38,7 +38,7 @@ struct PeerDetailSheet: View {
                         ) {
                             Text(peer.scheduleMode == "auto" && peer.scheduleRank > 0 ? "\(hub.t("meshScheduleAuto")) · #\(peer.scheduleRank)" : hub.t("meshScheduleAuto")).tag("auto")
                             Text(hub.t("meshScheduleOnDemand")).tag("on_demand")
-                        }.pickerStyle(.segmented).disabled(busy)
+                        }.pickerStyle(.segmented).labelsHidden().disabled(busy)
                         if peer.scheduleMode == "auto" && autoTotal > 1 {
                             HStack(spacing: 10) {
                                 Button { onMoveAutoPeer(peer.id, -1) } label: { Label(hub.t("meshMoveUp"), systemImage: "arrow.up") }.buttonStyle(.bordered)
