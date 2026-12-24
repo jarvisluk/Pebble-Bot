@@ -123,3 +123,153 @@ func TestImportMessagesBackfillsRotationJSON(t *testing.T) {
 		t.Fatalf("stale import regressed rotation_json: %+v", msgsAfterStale)
 	}
 }
+
+func TestImportMessagesReassignsUserSessionAndTurn(t *testing.T) {
+	t.Parallel()
+	peerStore := tbVal(NewStore(filepath.Join(t.TempDir(), "peer.db")))(t)
+	defer peerStore.Close()
+
+	created := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	row := SyncMessageRow{
+		MsgUID:     "msg_u1",
+		SessionID:  "s_old",
+		BotID:      "tide",
+		Turn:       12,
+		Role:       "user",
+		Sender:     "user",
+		Text:       "check status",
+		OriginHost: "predator",
+		CreatedAt:  created,
+	}
+	affected, err := peerStore.ImportMessages([]SyncMessageRow{row})
+	tbMust(t, err)
+	tbGotEq(t, affected, 1, "initial user import affected = %d, want 1")
+
+	reassigned := row
+	reassigned.SessionID = "s_new"
+	reassigned.Turn = 1
+	affected, err = peerStore.ImportMessages([]SyncMessageRow{reassigned})
+	tbMust(t, err)
+	tbGotEq(t, affected, 1, "reassigned user import affected = %d, want 1")
+
+	got, ok, err := peerStore.GetMessageByUID("msg_u1")
+	tbMust(t, err)
+	if !ok || got.SessionID != "s_new" || got.Turn != 1 {
+		t.Fatalf("got reassigned message = %+v (ok=%v), want session=s_new turn=1", got, ok)
+	}
+}
+
+func TestImportMessagesMergesResolvedCardJSON(t *testing.T) {
+	t.Parallel()
+	peerStore := tbVal(NewStore(filepath.Join(t.TempDir(), "peer.db")))(t)
+	defer peerStore.Close()
+
+	created := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	pendingCard, err := json.Marshal(ChatCard{ID: "c1", Status: ChatCardStatusPending, Title: "Approve?"})
+	tbMust(t, err)
+	resolvedCard, err := json.Marshal(ChatCard{ID: "c1", Status: ChatCardStatusConfirmed, Title: "Approve?", ResolvedAt: created})
+	tbMust(t, err)
+
+	row := SyncMessageRow{
+		MsgUID:     "msg_card_1",
+		SessionID:  "s1",
+		BotID:      "amber",
+		Turn:       1,
+		Role:       "assistant",
+		Sender:     "bot:amber",
+		CardJSON:   string(pendingCard),
+		OriginHost: "host-a",
+		CreatedAt:  created,
+	}
+	affected, err := peerStore.ImportMessages([]SyncMessageRow{row})
+	tbMust(t, err)
+	tbGotEq(t, affected, 1, "initial card import affected = %d, want 1")
+
+	resolvedRow := row
+	resolvedRow.CardJSON = string(resolvedCard)
+	affected, err = peerStore.ImportMessages([]SyncMessageRow{resolvedRow})
+	tbMust(t, err)
+	tbGotEq(t, affected, 1, "resolved card import affected = %d, want 1")
+
+	got, ok, err := peerStore.GetMessageByUID("msg_card_1")
+	tbMust(t, err)
+	if !ok || got.Card == nil || got.Card.Status != ChatCardStatusConfirmed || got.Card.ResolvedAt != created {
+		t.Fatalf("expected confirmed card after sync, got %+v (ok=%v)", got.Card, ok)
+	}
+
+	// Re-importing pending card MUST NOT regress the resolved card.
+	affected, err = peerStore.ImportMessages([]SyncMessageRow{row})
+	tbMust(t, err)
+	tbGotEq(t, affected, 0, "stale pending card import affected = %d, want 0")
+}
+
+func TestImportMessagesSyncsContextRotationsAndBackfills(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "peer.db")
+	peerStore := tbVal(NewStore(dbPath))(t)
+
+	created := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	completed := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339Nano)
+
+	initialRot := ContextRotationRecord{
+		ID:                "rot_sync_1",
+		BotID:             "compass",
+		OldSessionID:      "s1",
+		NewSessionID:      "s2",
+		Harness:           "agy",
+		Reason:            "cache_expired",
+		PrevContextTokens: 60000,
+		EstSeedTokens:     11000,
+		CreatedAt:         created,
+	}
+	initialJSON, err := json.Marshal(initialRot)
+	tbMust(t, err)
+
+	row := SyncMessageRow{
+		MsgUID:       "msg_div_sync_1",
+		SessionID:    "s2",
+		BotID:        "compass",
+		Turn:         0,
+		Role:         "context_rotation",
+		Sender:       "system",
+		Text:         "",
+		RotationJSON: string(initialJSON),
+		OriginHost:   "predator",
+		CreatedAt:    created,
+	}
+	_, err = peerStore.ImportMessages([]SyncMessageRow{row})
+	tbMust(t, err)
+
+	var count int
+	tbMust(t, peerStore.db.QueryRow(`SELECT COUNT(*) FROM context_rotations WHERE id = 'rot_sync_1'`).Scan(&count))
+	tbGotEq(t, count, 1, "context_rotations row count after initial import = %d, want 1")
+
+	backfilled := initialRot
+	backfilled.ActualFirstTurnContextTokens = 12345
+	backfilled.SavedTokens = 47655
+	backfilled.CompletedAt = completed
+	backfilledJSON, err := json.Marshal(backfilled)
+	tbMust(t, err)
+	row.RotationJSON = string(backfilledJSON)
+	_, err = peerStore.ImportMessages([]SyncMessageRow{row})
+	tbMust(t, err)
+
+	var actual int
+	var comp string
+	tbMust(t, peerStore.db.QueryRow(`SELECT actual_first_turn_context_tokens, completed_at FROM context_rotations WHERE id = 'rot_sync_1'`).Scan(&actual, &comp))
+	if actual != 12345 || comp != completed {
+		t.Fatalf("context_rotations not updated on backfill: actual=%d completed_at=%q", actual, comp)
+	}
+
+	// Simulate legacy DB where context_rotations was missing historical divider rows.
+	_, err = peerStore.db.Exec(`DELETE FROM context_rotations WHERE id = 'rot_sync_1'`)
+	tbMust(t, err)
+	tbMust(t, peerStore.Close())
+
+	reopened := tbVal(NewStore(dbPath))(t)
+	defer reopened.Close()
+	tbMust(t, reopened.db.QueryRow(`SELECT actual_first_turn_context_tokens, completed_at FROM context_rotations WHERE id = 'rot_sync_1'`).Scan(&actual, &comp))
+	if actual != 12345 || comp != completed {
+		t.Fatalf("reopen backfill failed: actual=%d completed_at=%q", actual, comp)
+	}
+}

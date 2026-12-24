@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"bot-hub/internal/state"
@@ -146,5 +147,42 @@ func TestHarnessColdStartTokensAgySlimmed(t *testing.T) {
 	t.Parallel()
 	if got := harnessColdStartTokens("agy"); got != 10000 {
 		t.Fatalf("harnessColdStartTokens(\"agy\") = %d, want 10000", got)
+	}
+}
+
+func TestBuildCrashRecoveryPromptCompactsLongTools(t *testing.T) {
+	t.Parallel()
+	huge := "run_command: python3 - <<'EOF'\n" + strings.Repeat("print('x')\n", 100) + "EOF"
+	out := buildCrashRecoveryPrompt("Finish task", []string{huge, huge, "read_file /tmp/a.go"}, "")
+	if strings.Contains(out, "print('x')\n") {
+		t.Fatalf("expected crash recovery prompt to compact multiline tool payloads, got:\n%s", out)
+	}
+	if strings.Count(out, "read_file /tmp/a.go") != 1 {
+		t.Fatalf("expected compact tool summary in crash recovery prompt, got:\n%s", out)
+	}
+}
+
+func TestDividerTimestampBeforeUserFixedWidthUTC(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(t.TempDir() + "/pebble.db"))(t)
+	defer store.Close()
+
+	u, err := store.AppendMessage(state.ChatMessage{
+		BotID: "b1", SessionID: "s2", Turn: 1, Role: "user", From: "user",
+		Text: "hello", CreatedAt: "2026-12-24T04:00:00.5Z",
+	})
+	if err != nil {
+		t.Fatalf("append user: %v", err)
+	}
+	fallback, err := time.Parse(time.RFC3339Nano, "2026-12-24T04:00:05Z")
+	if err != nil {
+		t.Fatalf("parse fallback: %v", err)
+	}
+	got := dividerTimestampBeforeUser(store, u.ID, fallback)
+	if want := "2026-12-24T04:00:00.499000000Z"; got != want {
+		t.Fatalf("dividerTimestampBeforeUser = %q, want %q", got, want)
+	}
+	if got >= state.NormalizeTimestampUTC(u.CreatedAt) {
+		t.Fatalf("expected divider timestamp %q < user timestamp %q", got, state.NormalizeTimestampUTC(u.CreatedAt))
 	}
 }

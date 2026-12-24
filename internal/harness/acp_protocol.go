@@ -1305,17 +1305,26 @@ func parseACPSessionUpdate(msg rpcMessage) (acpSessionUpdateParams, bool) {
 	}
 	return params, true
 }
+const acpToolDisplayNameMaxRunes = 120
+
+func truncateACPToolDisplayName(s string) string {
+	r := []rune(s)
+	if len(r) <= acpToolDisplayNameMaxRunes {
+		return s
+	}
+	return string(r[:acpToolDisplayNameMaxRunes-1]) + "…"
+}
 func (u acpSessionUpdate) toolDisplayName() string {
 	if s := compactWhitespaceField(u.Title); s != "" {
-		return s
+		return truncateACPToolDisplayName(s)
 	}
 	if s := compactWhitespaceField(u.Name); s != "" {
-		return s
+		return truncateACPToolDisplayName(s)
 	}
 	if s := compactWhitespaceField(u.ToolName); s != "" {
-		return s
+		return truncateACPToolDisplayName(s)
 	}
-	return compactWhitespaceField(u.Kind)
+	return truncateACPToolDisplayName(compactWhitespaceField(u.Kind))
 }
 func compactWhitespaceField(raw string) string {
 	trimmed := strings.TrimSpace(raw)

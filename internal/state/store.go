@@ -263,6 +263,7 @@ func NewStore(filePath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate legacy state: %w", err)
 	}
+	s.backfillContextRotationsFromMessages()
 	if dbPath != ":memory:" {
 		readDB, err := openSQLiteReadOnly(dbPath)
 		if err != nil {

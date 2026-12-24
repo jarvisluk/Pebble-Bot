@@ -1938,6 +1938,17 @@ func firstLineSummary(s string, max int) string {
 	}
 	return string(r[:max-1]) + "…"
 }
+func dividerTimestampBeforeUser(store *state.Store, userMsgID string, fallback time.Time) string {
+	dividerTS := fallback.UTC().Add(-time.Millisecond)
+	if store != nil && userMsgID != "" {
+		if um, ok, _ := store.GetMessageByUID(userMsgID); ok {
+			if parsed, pOk := parseTimestamp(um.CreatedAt); pOk {
+				dividerTS = parsed.UTC().Add(-time.Millisecond)
+			}
+		}
+	}
+	return dividerTS.Format(state.FixedWidthUTCFormat)
+}
 func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn int) {
 	if h.store == nil || msgID == "" || sessionID == "" {
 		return
@@ -1947,7 +1958,7 @@ func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn in
 	}
 	h.InvalidateBotStatusCache(botID)
 	if updated, ok, err := h.store.GetMessageByUID(msgID); err == nil && ok {
-		h.broadcast(Event{Type: "message_updated", BotID: botID, Payload: updated})
+		h.publishUpdatedMessage(updated)
 	}
 }
 func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
@@ -2427,7 +2438,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					}
 					rotRec := state.ContextRotationRecord{ID: state.NewContextRotationID(), BotID: bot.ID, OldSessionID: prevSess.ID, NewSessionID: newSess.ID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Reason: dec.Reason, TTLSource: dec.TTLSource, IdleSec: dec.IdleSec, EffectiveTTLSec: dec.EffectiveTTLSec, HitProb: dec.HitProb, PrevContextTokens: curCtx, SeedMessages: seedMsgs, SeedChars: seedChars, MemorySnapshotChars: memChars, EstSeedTokens: estSeedTokens, CreatedAt: turnStart.UTC().Format(time.RFC3339Nano)}
 					rotCopy := rotRec
-					dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: newSess.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy})
+					dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: newSess.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy, CreatedAt: dividerTimestampBeforeUser(h.store, userMsgID, turnStart)})
 					rotRec.DividerMsgUID = dividerMsg.ID
 					_, _ = h.store.InsertContextRotation(rotRec)
 				}
@@ -2615,14 +2626,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					EstSeedTokens:       estSeed,
 					CreatedAt:           turnStart.UTC().Format(time.RFC3339Nano),
 				}
-				dividerCreatedAt := turnStart.UTC().Add(-time.Millisecond).Format(time.RFC3339Nano)
-				if userMsgID != "" {
-					if um, ok, _ := h.store.GetMessageByUID(userMsgID); ok {
-						if parsed, pOk := parseTimestamp(um.CreatedAt); pOk {
-							dividerCreatedAt = parsed.UTC().Add(-time.Millisecond).Format(time.RFC3339Nano)
-						}
-					}
-				}
+				dividerCreatedAt := dividerTimestampBeforeUser(h.store, userMsgID, turnStart)
 				rotCopy := coldResetRotRec
 				dividerMsg := h.appendMessage(state.ChatMessage{
 					BotID:     bot.ID,

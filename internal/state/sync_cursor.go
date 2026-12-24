@@ -405,7 +405,26 @@ const importMessageUpsertSQL = `
 			context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, cold_reason, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(msg_uid) DO UPDATE SET
+			session_id                = CASE WHEN excluded.session_id != '' AND messages.session_id != excluded.session_id AND (messages.session_id = '' OR (messages.role = 'user' AND excluded.turn > 0)) THEN excluded.session_id ELSE messages.session_id END,
+			turn                      = CASE WHEN excluded.session_id != '' AND messages.session_id != excluded.session_id AND (messages.session_id = '' OR (messages.role = 'user' AND excluded.turn > 0)) THEN excluded.turn ELSE messages.turn END,
 			stage_json                = CASE WHEN messages.stage_json = '' AND excluded.stage_json != '' THEN excluded.stage_json ELSE messages.stage_json END,
+			card_json                 = CASE
+				WHEN messages.card_json = '' AND excluded.card_json != '' THEN excluded.card_json
+				WHEN messages.card_json != '' AND excluded.card_json != ''
+				  AND json_valid(excluded.card_json)
+				  AND (
+				    NOT json_valid(messages.card_json)
+				    OR (COALESCE(json_extract(messages.card_json, '$.status'), '') IN ('', 'pending')
+				        AND COALESCE(json_extract(messages.card_json, '$.resolvedAt'), '') = '')
+				  )
+				  AND (
+				    COALESCE(json_extract(excluded.card_json, '$.status'), '') NOT IN ('', 'pending')
+				    OR COALESCE(json_extract(excluded.card_json, '$.resolvedAt'), '') != ''
+				    OR COALESCE(json_extract(excluded.card_json, '$.errorText'), '') != ''
+				  )
+				  THEN excluded.card_json
+				ELSE messages.card_json
+			END,
 			next_steps_json           = CASE
 				WHEN messages.next_steps_json = '' AND excluded.next_steps_json != '' THEN excluded.next_steps_json
 				WHEN messages.next_steps_json != '' AND excluded.next_steps_json != ''
@@ -447,7 +466,21 @@ const importMessageUpsertSQL = `
 			reply_to_json             = CASE WHEN messages.reply_to_json = '' AND excluded.reply_to_json != '' THEN excluded.reply_to_json ELSE messages.reply_to_json END,
 			cold_reason               = CASE WHEN messages.cold_reason = '' AND excluded.cold_reason != '' THEN excluded.cold_reason ELSE messages.cold_reason END
 		WHERE
+			(excluded.session_id != '' AND messages.session_id != excluded.session_id AND (messages.session_id = '' OR (messages.role = 'user' AND excluded.turn > 0))) OR
 			(messages.stage_json = '' AND excluded.stage_json != '') OR
+			(messages.card_json = '' AND excluded.card_json != '') OR
+			(messages.card_json != '' AND excluded.card_json != ''
+			  AND json_valid(excluded.card_json)
+			  AND (
+			    NOT json_valid(messages.card_json)
+			    OR (COALESCE(json_extract(messages.card_json, '$.status'), '') IN ('', 'pending')
+			        AND COALESCE(json_extract(messages.card_json, '$.resolvedAt'), '') = '')
+			  )
+			  AND (
+			    COALESCE(json_extract(excluded.card_json, '$.status'), '') NOT IN ('', 'pending')
+			    OR COALESCE(json_extract(excluded.card_json, '$.resolvedAt'), '') != ''
+			    OR COALESCE(json_extract(excluded.card_json, '$.errorText'), '') != ''
+			  )) OR
 			(messages.next_steps_json = '' AND excluded.next_steps_json != '') OR
 			(messages.next_steps_json != '' AND excluded.next_steps_json != ''
 			  AND (NOT json_valid(messages.next_steps_json) OR COALESCE(json_extract(messages.next_steps_json, '$.selectedOptionId'), '') = '')
@@ -567,6 +600,11 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 		res, err := stmt.Exec(uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient, r.Text, mediaJSON, r.StageJSON, r.CardJSON, r.NextStepsJSON, toolsJSON, r.DurationMs, r.GenerationDurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ReplyToJSON, r.ClientMsgID, r.OriginHost, strings.TrimSpace(string(r.ColdReason)), normCreated)
 		if err != nil {
 			return out, err
+		}
+		if r.Role == "context_rotation" && r.RotationJSON != "" {
+			if rotErr := upsertContextRotationFromJSONTx(tx, uid, r.RotationJSON); rotErr != nil {
+				return out, rotErr
+			}
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
 			out.Affected += int(n)
