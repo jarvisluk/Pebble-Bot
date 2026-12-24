@@ -270,6 +270,7 @@ func TestReleaseArtifactEndpointAndUpdateOfferPush(t *testing.T) {
 
 	// Unauthenticated request must return 401.
 	unauthReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/update/release-artifact?version=0.5.0&os=%s&arch=%s&kind=binary", runtime.GOOS, runtime.GOARCH), nil)
+	unauthReq.Host = "127.0.0.1:3789"
 	unauthRec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(unauthRec, unauthReq)
 	tbFailIf(t, unauthRec.Code != http.StatusUnauthorized, "expected 401 for unauthenticated release-artifact, got %d", unauthRec.Code)

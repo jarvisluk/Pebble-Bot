@@ -46,6 +46,8 @@ func runUpdateCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		return runUpdateProxyCmd(ctx, rest, cwd, stdout, stderr)
 	case "__apply-app":
 		return runUpdateApplyAppHelperCmd(rest, stderr)
+	case "__apply-windows":
+		return runUpdateApplyWindowsHelperCmd(rest, stderr)
 	default:
 		return fmt.Errorf("unknown update action %q (expected check|apply|cancel|status|auto|auto-apply|peer|channel|proxy)", action)
 	}
@@ -816,4 +818,30 @@ func runUpdateApplyAppHelperCmd(args []string, stderr io.Writer) error {
 		return err
 	}
 	return update.ApplyAppSwapHelper(update.AppSwapHelperOptions{TargetApp: *target, StagedApp: *staged, StageDir: *stageDir, WaitPIDs: waitPIDs, Relaunch: *relaunch})
+}
+func runUpdateApplyWindowsHelperCmd(args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("update __apply-windows", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	target := fs.String("target", "", "target Windows .exe or app directory path")
+	staged := fs.String("staged", "", "staged Windows .exe or app directory path")
+	stageDir := fs.String("stage-dir", "", "staging parent directory to clean up")
+	stateDir := fs.String("state-dir", "", "state directory for rollback health marker")
+	prevVer := fs.String("prev-version", "", "previous version string")
+	newVer := fs.String("new-version", "", "new version string")
+	relaunch := fs.Bool("relaunch", false, "relaunch target after swap")
+	var waitPIDs intSliceFlag
+	fs.Var(&waitPIDs, "wait-pid", "PID to wait for exit before swapping (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return update.ApplyWindowsSwapHelper(update.WindowsSwapHelperOptions{
+		TargetPath:      *target,
+		StagedPath:      *staged,
+		StageDir:        *stageDir,
+		StateDir:        *stateDir,
+		PreviousVersion: *prevVer,
+		NewVersion:      *newVer,
+		WaitPIDs:        waitPIDs,
+		Relaunch:        *relaunch,
+	})
 }

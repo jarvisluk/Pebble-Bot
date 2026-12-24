@@ -423,7 +423,7 @@ func (s *HTTPServer) handleClusterUpdateOffer(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var peers []config.SyncPeerConfig
-	if s.hub != nil && s.hub.Config() != nil {
+	if s.hub != nil && s.hub.Config() != nil && s.hub.Config().Sync != nil {
 		peers = append([]config.SyncPeerConfig(nil), s.hub.Config().Sync.Peers...)
 	}
 	s.fleetObsMu.Lock()
@@ -504,7 +504,7 @@ func (s *HTTPServer) notifyPeersAndNodesOfUpdate(ver string) {
 		}()
 	}
 
-	if s.hub == nil || s.hub.Config() == nil || len(s.hub.Config().Sync.Peers) == 0 {
+	if s.hub == nil || s.hub.Config() == nil || s.hub.Config().Sync == nil || len(s.hub.Config().Sync.Peers) == 0 {
 		return
 	}
 	selfHostID := s.selfHostID()
