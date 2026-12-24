@@ -1098,7 +1098,16 @@ func (h *Hub) recoverPendingTaskWakes() {
 			hop:     r.Hop,
 		})
 	}
+	reg := h.taskWakeReg(false)
 	for botID, entries := range byBot {
+		if reg != nil {
+			reg.mu.Lock()
+			_, active := reg.pending[botID]
+			reg.mu.Unlock()
+			if active {
+				continue
+			}
+		}
 		h.flushTaskWakeEntries(botID, entries)
 	}
 }
