@@ -164,7 +164,7 @@ struct HubSheetScaffold<Content: View>: View {
     }
 }
 @MainActor final class HubChatScrollController {
-    var isPinnedToBottom = true; var hasUserScrolledAway = false; var isUserScrolling = false; var isJumpingToLatest = false; var didInitialScroll = false; var suppressAwayUntil = Date.distantPast; var syncBaselineIds: Set<String> = []; var scrollBottomTask: Task<Void, Never>? = nil; var jumpSettleTask: Task<Void, Never>? = nil; var searchScrollTask: Task<Void, Never>? = nil; var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil
+    var isPinnedToBottom = true; var hasUserScrolledAway = false; var isUserScrolling = false; var isJumpingToLatest = false; var didInitialScroll = false; var suppressAwayUntil = Date.distantPast; var lastNormalizedY: Double = 0; var pendingRestoreY: Double? = nil; var syncBaselineIds: Set<String> = []; var scrollBottomTask: Task<Void, Never>? = nil; var jumpSettleTask: Task<Void, Never>? = nil; var searchScrollTask: Task<Void, Never>? = nil; var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil
     private var lastBottomScrollAt: TimeInterval = 0
     private var lastBottomScrollAnimated = false
     private var trailingBottomScrollTask: Task<Void, Never>? = nil
@@ -258,6 +258,7 @@ struct HubScrollEdgeCommand: Equatable { var seq: Int; var edge: Edge; var anima
 struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: Double; var prevNormalizedY: Double }
 @available(iOS 18.0, macOS 15.0, *) private struct HubSmoothGeoSnapshot: Equatable {
     let prependHeightBucket: Double
+    let restoreHeightBucket: Int
     let viewportHeightBucket: Int
     let bottomInsetBucket: Int
     let overscrollBucket: Int
@@ -347,6 +348,20 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
             scrollToEdge(.bottom, animated: true, force: false, duration: max(0.18, duration))
         }
     }
+    private func applyRestoreYIfReady(contentHeight: Double) {
+        guard !geoBox.isApplyingScroll,
+              contentHeight.isFinite,
+              geoBox.hasContainer,
+              let targetY = controller?.pendingRestoreY else { return }
+        let effectiveViewport = geoBox.usableHeight > 0 ? geoBox.usableHeight : geoBox.containerHeight
+        guard contentHeight > effectiveViewport + 1 else { return }
+        controller?.pendingRestoreY = nil
+        let clampedY = max(0, min(targetY, contentHeight - effectiveViewport))
+        geoBox.isApplyingScroll = true
+        defer { geoBox.isApplyingScroll = false }
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) { scrollPosition.scrollTo(point: CGPoint(x: 0, y: clampedY)) }
+    }
     private func applyPrependIfReady(contentHeight: Double) {
         guard !geoBox.isApplyingScroll, contentHeight.isFinite, let anchor = prependAnchor, anchor.seq != geoBox.appliedPrependSeq, contentHeight > anchor.prevContentHeight + 1.0 else { return }
         geoBox.appliedPrependSeq = anchor.seq
@@ -381,16 +396,19 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                 geoBox.containerHeight = containerH
                 geoBox.usableHeight = usableH
                 geoBox.normalizedY = normalizedY
+                controller?.lastNormalizedY = normalizedY
                 geoBox.distanceToBottom = dist
                 geoBox.bottomOverscroll = overscroll
                 geoBox.hasContainer = containerH > 0
                 return HubSmoothGeoSnapshot(
                     prependHeightBucket: prependAnchor != nil ? (contentH / 2.0).rounded() : 0,
+                    restoreHeightBucket: controller?.pendingRestoreY != nil ? safeScrollBucket(contentH, step: 4.0) : 0,
                     viewportHeightBucket: safeScrollBucket(containerH, step: 4.0),
                     bottomInsetBucket: safeScrollBucket(bottomInset, step: 4.0),
                     overscrollBucket: overscroll > 2.0 ? max(1, safeScrollBucket(overscroll, step: 4.0)) : 0
                 )
             } action: { oldVal, newVal in
+                applyRestoreYIfReady(contentHeight: geoBox.contentHeight)
                 applyPrependIfReady(contentHeight: geoBox.contentHeight)
                 let viewportExpanded = ChatSearchLogic.isPassiveViewportExpand(
                     prevViewportBucket: oldVal.viewportHeightBucket,

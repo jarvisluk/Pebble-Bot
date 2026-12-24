@@ -47,6 +47,31 @@ final class HubDerivedCacheStore {
     var timelines: [String: HubTimelineSnapshot] = [:]; var readUserMsgIdsCacheByBot: [String: (key: HubReadUserMessageIdsCacheKey, value: Set<String>)] = [:]; var botListCache: (key: HubBotListCacheKey, value: ResolvedBotList)? = nil; var botIndexCache: (revision: UInt64, indexById: [String: Int])? = nil; var nodeIndexCache: (revision: UInt64, byId: [String: NodeInfo])? = nil; var desktopTargetIndexCache: (revision: UInt64, byId: [String: DesktopTarget])? = nil; var desktopTargetDescriptorsCache: (revision: UInt64, descriptors: [DesktopTargetDescriptor])? = nil; var taskIndexCacheByBot: [String: (revision: UInt64, byId: [String: BotTask])] = [:]; var rippleIndexCacheByBot: [String: (revision: UInt64, byId: [String: Ripple])] = [:]; var attentionCache: HubAttentionSnapshot? = nil; var rowPreviews: [HubBotPreviewCacheKey: String] = [:]; var activeChatOwners: [(owner: ObjectIdentifier, botId: String)] = []; var commandsByBot: [String: (fetchedAt: ContinuousClock.Instant, items: [SlashCommandItem])] = [:]; var commandTasksByBot: [String: (UUID, Task<[SlashCommandItem], Error>)] = [:]; var tasksFetchedAtByBot: [String: ContinuousClock.Instant] = [:]
     var taskFetchTasksByBot: [String: (UUID, Task<[BotTask], Error>)] = [:]; var ripplesFetchedAtByBot: [String: ContinuousClock.Instant] = [:]; var rippleFetchTasksByBot: [String: (UUID, Task<[Ripple], Error>)] = [:]; var desktopTargetsFetchedAt: ContinuousClock.Instant? = nil; var desktopTargetsTask: (UUID, Task<[DesktopTarget], Error>)? = nil
     func resetAll() { timelines.removeAll(keepingCapacity: true); readUserMsgIdsCacheByBot.removeAll(keepingCapacity: true); botListCache = nil; botIndexCache = nil; nodeIndexCache = nil; desktopTargetIndexCache = nil; desktopTargetDescriptorsCache = nil; taskIndexCacheByBot.removeAll(keepingCapacity: true); rippleIndexCacheByBot.removeAll(keepingCapacity: true); attentionCache = nil; rowPreviews.removeAll(keepingCapacity: true); commandsByBot.removeAll(keepingCapacity: true); for (_, pair) in commandTasksByBot { pair.1.cancel() }; commandTasksByBot.removeAll(keepingCapacity: true); tasksFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in taskFetchTasksByBot { pair.1.cancel() }; taskFetchTasksByBot.removeAll(keepingCapacity: true); ripplesFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in rippleFetchTasksByBot { pair.1.cancel() }; rippleFetchTasksByBot.removeAll(keepingCapacity: true); desktopTargetsFetchedAt = nil; desktopTargetsTask?.1.cancel(); desktopTargetsTask = nil }
+    func trimForBackground(keepBotIds: Set<String>) {
+        if keepBotIds.isEmpty {
+            timelines.removeAll(keepingCapacity: false)
+            readUserMsgIdsCacheByBot.removeAll(keepingCapacity: false)
+            taskIndexCacheByBot.removeAll(keepingCapacity: false)
+            rippleIndexCacheByBot.removeAll(keepingCapacity: false)
+            commandsByBot.removeAll(keepingCapacity: false)
+        } else {
+            timelines = timelines.filter { keepBotIds.contains($0.key) }
+            readUserMsgIdsCacheByBot = readUserMsgIdsCacheByBot.filter { keepBotIds.contains($0.key) }
+            taskIndexCacheByBot = taskIndexCacheByBot.filter { keepBotIds.contains($0.key) }
+            rippleIndexCacheByBot = rippleIndexCacheByBot.filter { keepBotIds.contains($0.key) }
+            commandsByBot = commandsByBot.filter { keepBotIds.contains($0.key) }
+        }
+        botListCache = nil
+        botIndexCache = nil
+        nodeIndexCache = nil
+        desktopTargetIndexCache = nil
+        desktopTargetDescriptorsCache = nil
+        attentionCache = nil
+        rowPreviews.removeAll(keepingCapacity: false)
+        tasksFetchedAtByBot.removeAll(keepingCapacity: false)
+        ripplesFetchedAtByBot.removeAll(keepingCapacity: false)
+        desktopTargetsFetchedAt = nil
+    }
     func removeBot(_ botId: String) { timelines.removeValue(forKey: botId); readUserMsgIdsCacheByBot.removeValue(forKey: botId); botListCache = nil; taskIndexCacheByBot.removeValue(forKey: botId); rippleIndexCacheByBot.removeValue(forKey: botId); commandsByBot.removeValue(forKey: botId); commandTasksByBot.removeValue(forKey: botId)?.1.cancel(); tasksFetchedAtByBot.removeValue(forKey: botId); taskFetchTasksByBot.removeValue(forKey: botId)?.1.cancel(); ripplesFetchedAtByBot.removeValue(forKey: botId); rippleFetchTasksByBot.removeValue(forKey: botId)?.1.cancel() }
     static func buildRows(from entries: [CachedTimelineEntry]) -> [CachedTimelineRow] {
         guard !entries.isEmpty else { return [] }
@@ -175,6 +200,16 @@ final class HubDerivedCacheStore {
     }
 }
 private let fastTimeCacheLock = NSLock(); private var fastShortTimeCacheBucket: Int64 = -1; private var fastShortTimeCacheLang: String = ""; private var fastShortTimeCache: [String: String] = [:]; private var fastStampCacheBucket: Int64 = -1; private var fastStampCacheLang: String = ""; private var fastStampCache: [String: String] = [:]; private let fastTimeCacheLimit = 2048
+func clearFastTimeCaches() {
+    fastTimeCacheLock.lock()
+    fastShortTimeCacheBucket = -1
+    fastShortTimeCacheLang = ""
+    fastShortTimeCache.removeAll(keepingCapacity: false)
+    fastStampCacheBucket = -1
+    fastStampCacheLang = ""
+    fastStampCache.removeAll(keepingCapacity: false)
+    fastTimeCacheLock.unlock()
+}
 func fastEpochMs(_ iso: String?) -> Int64? {
     guard let iso, !iso.isEmpty else { return nil }
     if let ms = parseFastRFC3339EpochMs(iso) { return ms }

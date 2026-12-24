@@ -177,7 +177,7 @@ extension HubStore {
     func scheduleBackgroundChatCacheHydration(scope: String?, bots list: [BotStatus], seq: Int) {
         chatCacheHydrationTask?.cancel()
         chatCacheHydrationTask = nil
-        guard canPersistChatCache, let scope, !scope.isEmpty else { return }
+        guard isMainWindowOpen, canPersistChatCache, let scope, !scope.isEmpty else { return }
         chatCacheHydrationTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
             await self.hydrateChatCache(scope: scope, bots: list, seq: seq)
