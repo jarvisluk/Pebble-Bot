@@ -636,41 +636,96 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	zzIf(limit <= 0, func() { limit = 20 })
 	limit, botID = min(limit, 200), strings.TrimSpace(botID)
 	cutoff, summary := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339), &ContextStatsSummary{Days: days, BotID: botID, HarnessEvaluations: []HarnessCacheEval{}, Diagnostics: []ContextRotationDiagnostic{}, RecentRotations: []ContextRotationRecord{}}
-	obsWhere, obsArgs := `o.source = 'passive' AND o.created_at >= ?`, []any{cutoff}
+
+	// Load cached profile bounds & TTLs once (0 SQL queries on cache hit).
+	lowerByKey := map[string]int{}
+	profileTTLByKey := map[string]int{}
+	if profSnap, err := s.loadCacheWindowProfilesSnapshot(); err == nil {
+		for _, prof := range profSnap.list {
+			pk := strings.TrimSpace(prof.ProfileKey)
+			canonKey := cachewindow.NormalizeTarget(prof.Harness, prof.Provider, prof.Model, "").Key()
+			if prof.LowerBoundSec > 0 {
+				if pk != "" && prof.LowerBoundSec > lowerByKey[pk] {
+					lowerByKey[pk] = prof.LowerBoundSec
+				}
+				if prof.LowerBoundSec > lowerByKey[canonKey] {
+					lowerByKey[canonKey] = prof.LowerBoundSec
+				}
+			}
+			if prof.EstimatedTTLSec > 0 {
+				if pk != "" && prof.EstimatedTTLSec > profileTTLByKey[pk] {
+					profileTTLByKey[pk] = prof.EstimatedTTLSec
+				}
+				if prof.EstimatedTTLSec > profileTTLByKey[canonKey] {
+					profileTTLByKey[canonKey] = prof.EstimatedTTLSec
+				}
+			}
+		}
+	}
+
+	// Single GROUP BY scan of cache_window_observations feeds both global totals and per-harness eval.
+	obsWhere, obsArgs := `source = 'passive' AND created_at >= ?`, []any{cutoff}
 	if botID != "" {
-		obsWhere += ` AND o.bot_id = ?`
+		obsWhere += ` AND bot_id = ?`
 		obsArgs = append(obsArgs, botID)
 	}
-	if err := s.reader().QueryRow(
+	obsRows, err := s.reader().Query(
 		`
-		SELECT
-			COUNT(*),
-			COALESCE(SUM(CASE WHEN o.hit != 0 THEN 1 ELSE 0 END), 0)
-		FROM cache_window_observations o
-		WHERE `+obsWhere,
+		SELECT LOWER(harness), COUNT(*), COALESCE(SUM(CASE WHEN hit != 0 THEN 1 ELSE 0 END), 0)
+		FROM cache_window_observations
+		WHERE `+obsWhere+`
+		GROUP BY LOWER(harness)
+	`,
 		obsArgs...,
-	).Scan(
-		&summary.CacheEvalCount, &summary.CacheHitCount,
-	); err != nil {
+	)
+	if err != nil {
 		return nil, err
 	}
+	obsByHarness := make(map[string]harnessEvalObsBucket, 8)
+	for obsRows.Next() {
+		var harnessName string
+		var cnt, hits int
+		if err := obsRows.Scan(&harnessName, &cnt, &hits); err != nil {
+			_ = obsRows.Close()
+			return nil, err
+		}
+		summary.CacheEvalCount += cnt
+		summary.CacheHitCount += hits
+		if k := strings.ToLower(strings.TrimSpace(harnessName)); k != "" {
+			b := obsByHarness[k]
+			b.cnt += cnt
+			b.hits += hits
+			obsByHarness[k] = b
+		}
+	}
+	if err := obsRows.Err(); err != nil {
+		_ = obsRows.Close()
+		return nil, err
+	}
+	_ = obsRows.Close()
+
 	type missedColdCandidate struct {
 		botID         string
 		harness       string
 		contextTokens int
 	}
 	var missedCandidates []missedColdCandidate
+	missWhere, missArgs := `o.source = 'passive' AND o.created_at >= ?`, []any{cutoff}
+	if botID != "" {
+		missWhere += ` AND o.bot_id = ?`
+		missArgs = append(missArgs, botID)
+	}
 	missRows, err := s.reader().Query(
 		`
 		SELECT o.bot_id, o.harness, o.context_tokens
 		FROM cache_window_observations o
 		LEFT JOIN cache_window_profiles p ON p.profile_key = o.profile_key
-		WHERE `+obsWhere+`
+		WHERE `+missWhere+`
 		  AND o.hit = 0
 		  AND o.context_tokens >= ?
 		  AND (p.lower_bound_sec IS NULL OR p.lower_bound_sec <= 0 OR o.idle_sec >= p.lower_bound_sec)
 	`,
-		append(append([]any(nil), obsArgs...), defaultMissedColdMinContextTokens)...,
+		append(missArgs, defaultMissedColdMinContextTokens)...,
 	)
 	if err != nil {
 		return nil, err
@@ -714,32 +769,119 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	if summary.CacheEvalCount > 0 {
 		summary.TotalCacheHitRate = math.Round(float64(summary.CacheHitCount)/float64(summary.CacheEvalCount)*10000) / 10000
 	}
+
+	// Single scan of context_rotations feeds aggregates, premature count, harness eval,
+	// rotatedSessions lookup, and RecentRotations.
 	whereSQL, args := `created_at >= ?`, []any{cutoff}
 	if botID != "" {
 		whereSQL += ` AND bot_id = ?`
 		args = append(args, botID)
 	}
-	var sumActualFirstTurn, sumPrevCompleted int
-	if err := s.reader().QueryRow(
+	rotRows, err := s.reader().Query(
 		`
-		SELECT
-			COUNT(*),
-			COALESCE(SUM(CASE WHEN completed_at != '' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN completed_at != '' THEN actual_first_turn_context_tokens ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN completed_at != '' THEN saved_tokens ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN completed_at != '' THEN prev_context_tokens ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN warm_hit >= 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN warm_hit = 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN recalled_after != 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN completed_at != '' AND saved_tokens <= 0 THEN 1 ELSE 0 END), 0)
+		SELECT `+contextRotationSelectCols+`
 		FROM context_rotations
-		WHERE `+whereSQL,
+		WHERE `+whereSQL+`
+		ORDER BY created_at DESC
+	`,
 		args...,
-	).Scan(
-		&summary.RotationCount, &summary.CompletedRotationCount, &sumActualFirstTurn, &summary.TotalSavedTokens, &sumPrevCompleted, &summary.WarmActionCount, &summary.WarmTooLateCount, &summary.PostRotationRecallCount, &summary.NegativeSavingsCount,
-	); err != nil {
+	)
+	if err != nil {
 		return nil, err
 	}
+	type hpmKey struct {
+		harness, provider, model string
+	}
+	resolvedLB := make(map[hpmKey]int, len(lowerByKey))
+	rotFirstBySession := map[string]int{}
+	var rotSamples []harnessEvalRotSample
+	baseByHarness := map[string][]int{}
+	rotatedSessions := map[string]bool{}
+	var sumActualFirstTurn, sumPrevCompleted int
+	for rotRows.Next() {
+		rec, err := scanContextRotationRow(rotRows)
+		if err != nil {
+			_ = rotRows.Close()
+			return nil, err
+		}
+		if len(summary.RecentRotations) < limit {
+			summary.RecentRotations = append(summary.RecentRotations, rec)
+		}
+		summary.RotationCount++
+		if rec.CompletedAt != "" {
+			summary.CompletedRotationCount++
+			sumActualFirstTurn += rec.ActualFirstTurnContextTokens
+			summary.TotalSavedTokens += rec.SavedTokens
+			sumPrevCompleted += rec.PrevContextTokens
+			if rec.SavedTokens <= 0 {
+				summary.NegativeSavingsCount++
+			}
+		}
+		if rec.WarmHit != nil {
+			summary.WarmActionCount++
+			if !*rec.WarmHit {
+				summary.WarmTooLateCount++
+			}
+		}
+		if rec.RecalledAfter {
+			summary.PostRotationRecallCount++
+		}
+		if len(lowerByKey) > 0 && rec.IdleSec > 0 && (rec.Reason == "cache_expired" || rec.Reason == "cost_optimal_uncertain_zone") {
+			k := hpmKey{harness: rec.Harness, provider: rec.Provider, model: rec.Model}
+			lb, cached := resolvedLB[k]
+			if !cached {
+				canonKey := cachewindow.NormalizeTarget(rec.Harness, rec.Provider, rec.Model, "").Key()
+				var ok bool
+				lb, ok = lowerByKey[canonKey]
+				if !ok {
+					lb = lowerByKey[cachewindow.ProfileKey(rec.Harness, rec.Provider, rec.Model)]
+				}
+				resolvedLB[k] = lb
+			}
+			if lb > rec.IdleSec {
+				summary.PrematureRotationCount++
+			}
+		}
+		if rec.CompletedAt != "" && rec.ActualFirstTurnContextTokens > 0 && rec.Reason != "auto_compact" && rec.Harness != "" {
+			if hk := strings.ToLower(strings.TrimSpace(rec.Harness)); hk != "" {
+				if rec.NewSessionID != "" {
+					if _, exists := rotFirstBySession[rec.NewSessionID]; !exists {
+						rotFirstBySession[rec.NewSessionID] = rec.ActualFirstTurnContextTokens
+					}
+				}
+				rotSamples = append(rotSamples, harnessEvalRotSample{
+					harnessName: hk,
+					newSessID:   rec.NewSessionID,
+					actual:      rec.ActualFirstTurnContextTokens,
+				})
+				varEst := (rec.SeedChars + rec.MemorySnapshotChars) / 3
+				base := rec.ActualFirstTurnContextTokens - varEst
+				if base < 1000 {
+					base = rec.ActualFirstTurnContextTokens / 2
+				}
+				if base > 0 {
+					baseByHarness[hk] = append(baseByHarness[hk], base)
+				}
+			}
+		}
+		if rec.NewSessionID != "" &&
+			(rec.OldSessionID == "" || rec.OldSessionID != rec.NewSessionID) &&
+			rec.Reason != "manual" &&
+			rec.Reason != "model_switched" &&
+			rec.Reason != "harness_switched" &&
+			rec.Reason != "cross_host_superseded" &&
+			rec.Reason != "instructions_updated" {
+			if ns := strings.TrimSpace(rec.NewSessionID); ns != "" {
+				rotatedSessions[ns] = true
+			}
+		}
+	}
+	if err := rotRows.Err(); err != nil {
+		_ = rotRows.Close()
+		return nil, err
+	}
+	_ = rotRows.Close()
+
 	if summary.CompletedRotationCount > 0 {
 		summary.AvgFirstTurnContextTokens = int(math.Round(float64(sumActualFirstTurn) / float64(summary.CompletedRotationCount)))
 	}
@@ -752,89 +894,44 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	if summary.RotationCount > 0 {
 		summary.PostRotationRecallRate = math.Round(float64(summary.PostRotationRecallCount)/float64(summary.RotationCount)*10000) / 10000
 	}
-	summary.PrematureRotationCount = s.countPrematureRotations(whereSQL, args)
-	evals, err := s.getHarnessCacheEvaluations(botID, cutoff)
+
+	// Single scan of messages LEFT JOIN sessions feeds both harness cache evaluations
+	// and itemized cost/miss attribution.
+	evalBestByTurn, costBestByTurn, costOrder, err := s.loadContextStatsTurnRows(botID, cutoff)
 	if err != nil {
 		return nil, err
 	}
-	zzIf(evals != nil, func() { summary.HarnessEvaluations = evals })
-	if err := s.aggregateContextCostsAndMisses(botID, cutoff, summary); err != nil {
-		return nil, err
+	if evals := buildHarnessCacheEvaluations(rotFirstBySession, rotSamples, baseByHarness, evalBestByTurn, obsByHarness); evals != nil {
+		summary.HarnessEvaluations = evals
 	}
+	computeContextCostsAndMisses(costBestByTurn, costOrder, profileTTLByKey, rotatedSessions, summary)
 	reconcileContextStatsHitRate(summary)
 	summary.Diagnostics = buildContextRotationDiagnostics(summary)
-	listArgs := append(append([]any(nil), args...), limit)
-	rows, err := s.reader().Query(
-		`
-		SELECT `+contextRotationSelectCols+`
-		FROM context_rotations
-		WHERE `+whereSQL+`
-		ORDER BY created_at DESC
-		LIMIT ?
-	`,
-		listArgs...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		rec, err := scanContextRotationRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		summary.RecentRotations = append(summary.RecentRotations, rec)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	return summary, nil
 }
 
-func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *ContextStatsSummary) error {
-	if s == nil || s.db == nil || summary == nil {
-		return nil
-	}
-	// Load profile estimated TTLs for fallback idle-gap attribution.
-	profileTTLByKey := map[string]int{}
-	if profRows, err := s.reader().Query(`
-		SELECT profile_key, harness, provider, model, estimated_ttl_sec
-		FROM cache_window_profiles
-		WHERE estimated_ttl_sec > 0
-	`); err == nil {
-		for profRows.Next() {
-			var pKey, h, p, m string
-			var ttl int
-			if profRows.Scan(&pKey, &h, &p, &m, &ttl) == nil && ttl > 0 {
-				if k := strings.TrimSpace(pKey); k != "" && ttl > profileTTLByKey[k] {
-					profileTTLByKey[k] = ttl
-				}
-				canonKey := cachewindow.NormalizeTarget(h, p, m, "").Key()
-				if ttl > profileTTLByKey[canonKey] {
-					profileTTLByKey[canonKey] = ttl
-				}
-			}
-		}
-		_ = profRows.Close()
-	}
+type contextTurnRow struct {
+	id              int64
+	botID           string
+	sessionID       string
+	turn            int
+	inputTokens     int
+	outputTokens    int
+	cacheRead       int64
+	cacheWrite      int64
+	contextTokens   int
+	firstStepTokens int
+	rawHitRate      float64
+	coldReason      string
+	createdAt       string
+	harnessName     string
+	provider        string
+	model           string
+	sessionTTLSec   int
+	rankBits        uint8
+}
 
-	// Track sessions created by a rotation or compaction so their first turn is attributed to compaction.
-	rotatedSessions := map[string]bool{}
-	rotWhere, rotArgs := `created_at >= ? AND new_session_id != '' AND (old_session_id = '' OR old_session_id != new_session_id) AND reason NOT IN ('manual', 'model_switched', 'harness_switched', 'cross_host_superseded', 'instructions_updated')`, []any{cutoff}
-	if botID != "" {
-		rotWhere += ` AND bot_id = ?`
-		rotArgs = append(rotArgs, botID)
-	}
-	if rotRows, err := s.reader().Query(`SELECT new_session_id FROM context_rotations WHERE `+rotWhere, rotArgs...); err == nil {
-		for rotRows.Next() {
-			var newSessID string
-			if rotRows.Scan(&newSessID) == nil && strings.TrimSpace(newSessID) != "" {
-				rotatedSessions[strings.TrimSpace(newSessID)] = true
-			}
-		}
-		_ = rotRows.Close()
-	}
-
+func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessionTurnKey]harnessEvalTurnRow, map[contextSessionTurnKey]contextTurnRow, []contextSessionTurnKey, error) {
 	msgWhere, msgArgs := `m.created_at >= ?`, []any{cutoff}
 	if botID != "" {
 		msgWhere = `m.bot_id = ? AND m.created_at >= ?`
@@ -857,6 +954,8 @@ func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *Co
 			m.cold_reason,
 			m.origin_host,
 			m.created_at,
+			m.tools_json,
+			m.duration_ms,
 			COALESCE(s.harness, ''),
 			COALESCE(s.provider, ''),
 			COALESCE(s.model, ''),
@@ -871,75 +970,98 @@ func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *Co
 		msgArgs...,
 	)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
 	defer rows.Close()
 
-	type sessionTurnKey struct {
-		sessionID string
-		turn      int
-	}
-	type turnRow struct {
-		id              int64
-		botID           string
-		sessionID       string
-		turn            int
-		inputTokens     int
-		outputTokens    int
-		cacheRead       int64
-		cacheWrite      int64
-		contextTokens   int
-		firstStepTokens int
-		rawHitRate      float64
-		coldReason      string
-		createdAt       string
-		harnessName     string
-		provider        string
-		model           string
-		sessionTTLSec   int
-		rankBits        uint8
-	}
-	bestByTurn := make(map[sessionTurnKey]turnRow, 64)
-	order := make([]sessionTurnKey, 0, 64)
+	evalBestByTurn := make(map[contextSessionTurnKey]harnessEvalTurnRow, 64)
+	costBestByTurn := make(map[contextSessionTurnKey]contextTurnRow, 64)
+	order := make([]contextSessionTurnKey, 0, 64)
 	for rows.Next() {
-		var r turnRow
-		var originHost string
+		var r contextTurnRow
+		var originHost, toolsJSON string
+		var durMs int64
 		if err := rows.Scan(
 			&r.id, &r.botID, &r.sessionID, &r.turn,
 			&r.inputTokens, &r.outputTokens, &r.cacheRead, &r.cacheWrite,
 			&r.contextTokens, &r.firstStepTokens, &r.rawHitRate, &r.coldReason,
-			&originHost, &r.createdAt,
+			&originHost, &r.createdAt, &toolsJSON, &durMs,
 			&r.harnessName, &r.provider, &r.model, &r.sessionTTLSec,
 		); err != nil {
-			return err
+			return nil, nil, nil, err
 		}
-		hasTelemetry := r.rawHitRate > 0 || r.inputTokens > 0 || r.outputTokens > 0 || r.contextTokens > 0 || r.firstStepTokens > 0 || r.cacheRead > 0 || r.cacheWrite > 0
-		var rankBits uint8
-		if hasTelemetry {
-			rankBits |= 4
-		}
-		if strings.TrimSpace(originHost) != "" {
-			rankBits |= 2
+		hasOrigin := strings.TrimSpace(originHost) != ""
+		hasEvalTelemetry := r.rawHitRate > 0 || r.contextTokens > 0 || r.firstStepTokens > 0 || r.cacheRead > 0 || r.cacheWrite > 0
+		hasCostTelemetry := hasEvalTelemetry || r.inputTokens > 0 || r.outputTokens > 0
+		var commonBits uint8
+		if hasOrigin {
+			commonBits |= 2
 		}
 		if r.rawHitRate >= 0 {
-			rankBits |= 1
+			commonBits |= 1
 		}
-		r.rankBits = rankBits
-		key := sessionTurnKey{sessionID: r.sessionID, turn: r.turn}
-		if prev, exists := bestByTurn[key]; exists {
-			if rankBits < prev.rankBits || (rankBits == prev.rankBits && r.id <= prev.id) {
-				continue
+		costBits := commonBits
+		if hasCostTelemetry {
+			costBits |= 4
+		}
+		r.rankBits = costBits
+		key := contextSessionTurnKey{sessionID: r.sessionID, turn: r.turn}
+		if prev, exists := costBestByTurn[key]; exists {
+			if costBits > prev.rankBits || (costBits == prev.rankBits && r.id > prev.id) {
+				costBestByTurn[key] = r
 			}
-			bestByTurn[key] = r
-			continue
+		} else {
+			costBestByTurn[key] = r
+			order = append(order, key)
 		}
-		bestByTurn[key] = r
-		order = append(order, key)
+		if r.harnessName != "" {
+			evalBits := commonBits
+			if hasEvalTelemetry {
+				evalBits |= 4
+			}
+			if prev, exists := evalBestByTurn[key]; exists {
+				if evalBits < prev.rankBits || (evalBits == prev.rankBits && r.id <= prev.id) {
+					continue
+				}
+			}
+			effHitRate := -1.0
+			if r.rawHitRate >= 0 && hasEvalTelemetry {
+				effHitRate = r.rawHitRate
+			}
+			tj := strings.TrimSpace(toolsJSON)
+			evalBestByTurn[key] = harnessEvalTurnRow{
+				id:              r.id,
+				harnessName:     r.harnessName,
+				sessionID:       r.sessionID,
+				turn:            r.turn,
+				ctxTokens:       r.contextTokens,
+				firstStepTokens: r.firstStepTokens,
+				hasTools:        tj != "" && tj != "[]",
+				cacheRead:       r.cacheRead,
+				cacheWrite:      r.cacheWrite,
+				effHitRate:      effHitRate,
+				coldReason:      strings.TrimSpace(r.coldReason),
+				durMs:           durMs,
+				rankBits:        evalBits,
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, nil, nil, err
 	}
+	return evalBestByTurn, costBestByTurn, order, nil
+}
 
+func computeContextCostsAndMisses(
+	bestByTurn map[contextSessionTurnKey]contextTurnRow,
+	order []contextSessionTurnKey,
+	profileTTLByKey map[string]int,
+	rotatedSessions map[string]bool,
+	summary *ContextStatsSummary,
+) {
+	if summary == nil || len(order) == 0 {
+		return
+	}
 	type botPrevState struct {
 		sessionID string
 		model     string
@@ -1044,82 +1166,10 @@ func (s *Store) aggregateContextCostsAndMisses(botID, cutoff string, summary *Co
 	if missAttr.total() > 0 {
 		summary.CacheMissAttribution = &missAttr
 	}
-	return nil
 }
 
 func hasPrevTime(a, b bool) bool {
 	return a && b
-}
-
-func (s *Store) countPrematureRotations(whereSQL string, args []any) int {
-	profRows, err := s.reader().Query(`
-		SELECT profile_key, harness, provider, model, lower_bound_sec
-		FROM cache_window_profiles
-		WHERE lower_bound_sec > 0
-	`)
-	if err != nil {
-		return 0
-	}
-	lowerByKey := map[string]int{}
-	for profRows.Next() {
-		var pKey, harness, provider, model string
-		var lb int
-		if err := profRows.Scan(&pKey, &harness, &provider, &model, &lb); err != nil || lb <= 0 {
-			continue
-		}
-		if k := strings.TrimSpace(pKey); k != "" && lb > lowerByKey[k] {
-			lowerByKey[k] = lb
-		}
-		canonKey := cachewindow.NormalizeTarget(harness, provider, model, "").Key()
-		if lb > lowerByKey[canonKey] {
-			lowerByKey[canonKey] = lb
-		}
-	}
-	_ = profRows.Close()
-	if len(lowerByKey) == 0 {
-		return 0
-	}
-	rotRows, err := s.reader().Query(
-		`
-		SELECT harness, provider, model, idle_sec
-		FROM context_rotations
-		WHERE `+whereSQL+`
-		  AND reason IN ('cache_expired', 'cost_optimal_uncertain_zone')
-		  AND idle_sec > 0
-	`,
-		args...,
-	)
-	if err != nil {
-		return 0
-	}
-	defer rotRows.Close()
-	type hpmKey struct {
-		harness, provider, model string
-	}
-	resolvedLB := make(map[hpmKey]int, len(lowerByKey))
-	count := 0
-	for rotRows.Next() {
-		var harness, provider, model string
-		var idleSec int
-		if err := rotRows.Scan(&harness, &provider, &model, &idleSec); err != nil || idleSec <= 0 {
-			continue
-		}
-		k := hpmKey{harness: harness, provider: provider, model: model}
-		lb, cached := resolvedLB[k]
-		if !cached {
-			canonKey := cachewindow.NormalizeTarget(harness, provider, model, "").Key()
-			var ok bool
-			lb, ok = lowerByKey[canonKey]
-			if !ok {
-				lb = lowerByKey[cachewindow.ProfileKey(harness, provider, model)]
-			}
-			resolvedLB[k] = lb
-		}
-		if lb > idleSec {
-			count++
-		}
-	}
-	return count
 }
 
 func reconcileContextStatsHitRate(summary *ContextStatsSummary) {

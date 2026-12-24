@@ -74,7 +74,43 @@ func healthSeverityRank(h string) int {
 		return 3
 	}
 }
-func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCacheEval, error) {
+type contextSessionTurnKey struct {
+	sessionID string
+	turn      int
+}
+
+type harnessEvalRotSample struct {
+	harnessName, newSessID string
+	actual                 int
+}
+
+type harnessEvalObsBucket struct {
+	cnt, hits int
+}
+
+type harnessEvalTurnRow struct {
+	id              int64
+	harnessName     string
+	sessionID       string
+	turn            int
+	ctxTokens       int
+	firstStepTokens int
+	hasTools        bool
+	cacheRead       int64
+	cacheWrite      int64
+	effHitRate      float64
+	coldReason      string
+	durMs           int64
+	rankBits        uint8
+}
+
+func buildHarnessCacheEvaluations(
+	rotFirstBySession map[string]int,
+	rotSamples []harnessEvalRotSample,
+	baseByHarness map[string][]int,
+	bestByTurn map[contextSessionTurnKey]harnessEvalTurnRow,
+	obsByHarness map[string]harnessEvalObsBucket,
+) []HarnessCacheEval {
 	type accum struct {
 		firstTokens                 []int
 		firstDurSum                 int64
@@ -98,158 +134,12 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		byHarness[k] = a
 		return a
 	}
-	type rotFirstSample struct {
-		harnessName, newSessID string
-		actual                 int
-	}
-	rotFirstBySession := map[string]int{}
-	var rotSamples []rotFirstSample
-	rotWhere, rotArgs := `created_at >= ? AND completed_at != '' AND actual_first_turn_context_tokens > 0 AND reason != 'auto_compact' AND harness != ''`, []any{cutoff}
-	if botID != "" {
-		rotWhere += ` AND bot_id = ?`
-		rotArgs = append(rotArgs, botID)
-	}
-	rotRows, err := s.reader().Query(`
-		SELECT LOWER(harness), new_session_id, actual_first_turn_context_tokens, seed_chars, memory_snapshot_chars
-		FROM context_rotations
-		WHERE `+rotWhere, rotArgs...)
-	if err != nil {
-		return nil, err
-	}
-	for rotRows.Next() {
-		var harnessName, newSessID string
-		var actual, seedChars, memChars int
-		if err := rotRows.Scan(&harnessName, &newSessID, &actual, &seedChars, &memChars); err != nil {
-			rotRows.Close()
-			return nil, err
-		}
-		acc := ensure(harnessName)
-		if acc == nil || actual <= 0 {
-			continue
-		}
-		if newSessID != "" {
-			rotFirstBySession[newSessID] = actual
-		}
-		rotSamples = append(rotSamples, rotFirstSample{harnessName: harnessName, newSessID: newSessID, actual: actual})
-		varEst := (seedChars + memChars) / 3
-		base := actual - varEst
-		if base < 1000 {
-			base = actual / 2
-		}
-		if base > 0 {
-			acc.baseSamples = append(acc.baseSamples, base)
+	for hName, samples := range baseByHarness {
+		if acc := ensure(hName); acc != nil && len(samples) > 0 {
+			acc.baseSamples = samples
 		}
 	}
-	if err := rotRows.Err(); err != nil {
-		rotRows.Close()
-		return nil, err
-	}
-	rotRows.Close()
-	seenFirstTurnSessions, msgWhere, msgArgs := map[string]bool{}, `m.created_at >= ? AND s.harness != ''`, []any{cutoff}
-	if botID != "" {
-		msgWhere = `m.bot_id = ? AND m.created_at >= ? AND s.harness != ''`
-		msgArgs = []any{botID, cutoff}
-	}
-	rows, err := s.reader().Query(
-		`
-		SELECT
-			m.id,
-			s.harness,
-			m.session_id,
-			m.turn,
-			m.context_tokens,
-			m.first_step_context_tokens,
-			m.tools_json,
-			m.cache_read_tokens,
-			m.cache_write_tokens,
-			m.cache_hit_rate,
-			m.cold_reason,
-			m.origin_host,
-			m.duration_ms
-		FROM messages m
-		JOIN sessions s ON s.id = m.session_id
-		WHERE `+msgWhere+`
-		  AND m.turn > 0
-		  AND m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
-	`,
-		msgArgs...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	type sessionTurnKey struct {
-		sessionID string
-		turn      int
-	}
-	type rankedMsg struct {
-		id              int64
-		harnessName     string
-		sessionID       string
-		turn            int
-		ctxTokens       int
-		firstStepTokens int
-		hasTools        bool
-		cacheRead       int64
-		cacheWrite      int64
-		effHitRate      float64
-		coldReason      string
-		durMs           int64
-		rankBits        uint8
-	}
-	bestByTurn := make(map[sessionTurnKey]rankedMsg, 64)
-	for rows.Next() {
-		var id int64
-		var harnessName, sessionID, toolsJSON, coldReason, originHost string
-		var turn, ctxTokens, firstStepTokens int
-		var cacheRead, cacheWrite, durMs int64
-		var rawHitRate float64
-		if err := rows.Scan(&id, &harnessName, &sessionID, &turn, &ctxTokens, &firstStepTokens, &toolsJSON, &cacheRead, &cacheWrite, &rawHitRate, &coldReason, &originHost, &durMs); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		hasTelemetry := rawHitRate > 0 || ctxTokens > 0 || firstStepTokens > 0 || cacheRead > 0 || cacheWrite > 0
-		var rankBits uint8
-		if hasTelemetry {
-			rankBits |= 4
-		}
-		if strings.TrimSpace(originHost) != "" {
-			rankBits |= 2
-		}
-		if rawHitRate >= 0 {
-			rankBits |= 1
-		}
-		key := sessionTurnKey{sessionID: sessionID, turn: turn}
-		if prev, exists := bestByTurn[key]; exists {
-			if rankBits < prev.rankBits || (rankBits == prev.rankBits && id <= prev.id) {
-				continue
-			}
-		}
-		effHitRate := -1.0
-		if rawHitRate >= 0 && hasTelemetry {
-			effHitRate = rawHitRate
-		}
-		tj := strings.TrimSpace(toolsJSON)
-		bestByTurn[key] = rankedMsg{
-			id:              id,
-			harnessName:     harnessName,
-			sessionID:       sessionID,
-			turn:            turn,
-			ctxTokens:       ctxTokens,
-			firstStepTokens: firstStepTokens,
-			hasTools:        tj != "" && tj != "[]",
-			cacheRead:       cacheRead,
-			cacheWrite:      cacheWrite,
-			effHitRate:      effHitRate,
-			coldReason:      strings.TrimSpace(coldReason),
-			durMs:           durMs,
-			rankBits:        rankBits,
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
+	seenFirstTurnSessions := map[string]bool{}
 	for _, m := range bestByTurn {
 		acc := ensure(m.harnessName)
 		if acc == nil {
@@ -305,42 +195,12 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			}
 		}
 	}
-	obsWhere, obsArgs := `source = 'passive' AND created_at >= ? AND harness != ''`, []any{cutoff}
-	if botID != "" {
-		obsWhere += ` AND bot_id = ?`
-		obsArgs = append(obsArgs, botID)
-	}
-	obsRows, err := s.reader().Query(
-		`
-		SELECT LOWER(harness), COUNT(*), COALESCE(SUM(CASE WHEN hit != 0 THEN 1 ELSE 0 END), 0)
-		FROM cache_window_observations
-		WHERE `+obsWhere+`
-		GROUP BY LOWER(harness)
-	`,
-		obsArgs...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	for obsRows.Next() {
-		var harnessName string
-		var cnt, hits int
-		if err := obsRows.Scan(&harnessName, &cnt, &hits); err != nil {
-			obsRows.Close()
-			return nil, err
+	for hName, b := range obsByHarness {
+		if acc := ensure(hName); acc != nil {
+			acc.passiveCount += b.cnt
+			acc.passiveHitSum += b.hits
 		}
-		acc := ensure(harnessName)
-		if acc == nil {
-			continue
-		}
-		acc.passiveCount += cnt
-		acc.passiveHitSum += hits
 	}
-	if err := obsRows.Err(); err != nil {
-		obsRows.Close()
-		return nil, err
-	}
-	obsRows.Close()
 	out := make([]HarnessCacheEval, 0, len(byHarness))
 	for harnessName, acc := range byHarness {
 		ev := HarnessCacheEval{Harness: harnessName, FirstTurnCount: len(acc.firstTokens), WarmTurnCount: acc.warmCount, PassiveEvalCount: acc.passiveCount, TotalCacheReadTokens: acc.cacheReadSum, TotalCacheWriteTokens: acc.cacheWriteSum}
@@ -388,5 +248,178 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		}
 		return out[i].Harness < out[j].Harness
 	})
-	return out, nil
+	return out
+}
+
+func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCacheEval, error) {
+	rotFirstBySession := map[string]int{}
+	var rotSamples []harnessEvalRotSample
+	baseByHarness := map[string][]int{}
+	rotWhere, rotArgs := `created_at >= ? AND completed_at != '' AND actual_first_turn_context_tokens > 0 AND reason != 'auto_compact' AND harness != ''`, []any{cutoff}
+	if botID != "" {
+		rotWhere += ` AND bot_id = ?`
+		rotArgs = append(rotArgs, botID)
+	}
+	rotRows, err := s.reader().Query(`
+		SELECT LOWER(harness), new_session_id, actual_first_turn_context_tokens, seed_chars, memory_snapshot_chars
+		FROM context_rotations
+		WHERE `+rotWhere, rotArgs...)
+	if err != nil {
+		return nil, err
+	}
+	for rotRows.Next() {
+		var harnessName, newSessID string
+		var actual, seedChars, memChars int
+		if err := rotRows.Scan(&harnessName, &newSessID, &actual, &seedChars, &memChars); err != nil {
+			rotRows.Close()
+			return nil, err
+		}
+		k := strings.ToLower(strings.TrimSpace(harnessName))
+		if k == "" || actual <= 0 {
+			continue
+		}
+		if newSessID != "" {
+			rotFirstBySession[newSessID] = actual
+		}
+		rotSamples = append(rotSamples, harnessEvalRotSample{harnessName: k, newSessID: newSessID, actual: actual})
+		varEst := (seedChars + memChars) / 3
+		base := actual - varEst
+		if base < 1000 {
+			base = actual / 2
+		}
+		if base > 0 {
+			baseByHarness[k] = append(baseByHarness[k], base)
+		}
+	}
+	if err := rotRows.Err(); err != nil {
+		rotRows.Close()
+		return nil, err
+	}
+	rotRows.Close()
+	msgWhere, msgArgs := `m.created_at >= ? AND s.harness != ''`, []any{cutoff}
+	if botID != "" {
+		msgWhere = `m.bot_id = ? AND m.created_at >= ? AND s.harness != ''`
+		msgArgs = []any{botID, cutoff}
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT
+			m.id,
+			s.harness,
+			m.session_id,
+			m.turn,
+			m.context_tokens,
+			m.first_step_context_tokens,
+			m.tools_json,
+			m.cache_read_tokens,
+			m.cache_write_tokens,
+			m.cache_hit_rate,
+			m.cold_reason,
+			m.origin_host,
+			m.duration_ms
+		FROM messages m
+		JOIN sessions s ON s.id = m.session_id
+		WHERE `+msgWhere+`
+		  AND m.turn > 0
+		  AND m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
+	`,
+		msgArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	bestByTurn := make(map[contextSessionTurnKey]harnessEvalTurnRow, 64)
+	for rows.Next() {
+		var id int64
+		var harnessName, sessionID, toolsJSON, coldReason, originHost string
+		var turn, ctxTokens, firstStepTokens int
+		var cacheRead, cacheWrite, durMs int64
+		var rawHitRate float64
+		if err := rows.Scan(&id, &harnessName, &sessionID, &turn, &ctxTokens, &firstStepTokens, &toolsJSON, &cacheRead, &cacheWrite, &rawHitRate, &coldReason, &originHost, &durMs); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		hasTelemetry := rawHitRate > 0 || ctxTokens > 0 || firstStepTokens > 0 || cacheRead > 0 || cacheWrite > 0
+		var rankBits uint8
+		if hasTelemetry {
+			rankBits |= 4
+		}
+		if strings.TrimSpace(originHost) != "" {
+			rankBits |= 2
+		}
+		if rawHitRate >= 0 {
+			rankBits |= 1
+		}
+		key := contextSessionTurnKey{sessionID: sessionID, turn: turn}
+		if prev, exists := bestByTurn[key]; exists {
+			if rankBits < prev.rankBits || (rankBits == prev.rankBits && id <= prev.id) {
+				continue
+			}
+		}
+		effHitRate := -1.0
+		if rawHitRate >= 0 && hasTelemetry {
+			effHitRate = rawHitRate
+		}
+		tj := strings.TrimSpace(toolsJSON)
+		bestByTurn[key] = harnessEvalTurnRow{
+			id:              id,
+			harnessName:     harnessName,
+			sessionID:       sessionID,
+			turn:            turn,
+			ctxTokens:       ctxTokens,
+			firstStepTokens: firstStepTokens,
+			hasTools:        tj != "" && tj != "[]",
+			cacheRead:       cacheRead,
+			cacheWrite:      cacheWrite,
+			effHitRate:      effHitRate,
+			coldReason:      strings.TrimSpace(coldReason),
+			durMs:           durMs,
+			rankBits:        rankBits,
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	obsWhere, obsArgs := `source = 'passive' AND created_at >= ? AND harness != ''`, []any{cutoff}
+	if botID != "" {
+		obsWhere += ` AND bot_id = ?`
+		obsArgs = append(obsArgs, botID)
+	}
+	obsRows, err := s.reader().Query(
+		`
+		SELECT LOWER(harness), COUNT(*), COALESCE(SUM(CASE WHEN hit != 0 THEN 1 ELSE 0 END), 0)
+		FROM cache_window_observations
+		WHERE `+obsWhere+`
+		GROUP BY LOWER(harness)
+	`,
+		obsArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	obsByHarness := make(map[string]harnessEvalObsBucket, 8)
+	for obsRows.Next() {
+		var harnessName string
+		var cnt, hits int
+		if err := obsRows.Scan(&harnessName, &cnt, &hits); err != nil {
+			obsRows.Close()
+			return nil, err
+		}
+		k := strings.ToLower(strings.TrimSpace(harnessName))
+		if k == "" {
+			continue
+		}
+		b := obsByHarness[k]
+		b.cnt += cnt
+		b.hits += hits
+		obsByHarness[k] = b
+	}
+	if err := obsRows.Err(); err != nil {
+		obsRows.Close()
+		return nil, err
+	}
+	obsRows.Close()
+	return buildHarnessCacheEvaluations(rotFirstBySession, rotSamples, baseByHarness, bestByTurn, obsByHarness), nil
 }
