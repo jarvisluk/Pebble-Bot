@@ -30,7 +30,7 @@ func verifyPebbleBinaryFast(binPath, expectedVersion string) (string, bool, erro
 		return "", false, nil
 	}
 	// Must be a Pebble main binary.
-	if bi.Path != "bot-hub/cmd/pebble" && bi.Path != "bot-hub/cmd/bot-hub" {
+	if bi.Path != "bot-hub/cmd/pebble" && bi.Path != "bot-hub/cmd/bot-hub" && bi.Path != desktopMainPath {
 		return "", false, nil
 	}
 	var binOS, binArch string

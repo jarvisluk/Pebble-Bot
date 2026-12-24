@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/channel"
 	"bot-hub/internal/cli"
 	"bot-hub/internal/desktophost"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/update"
 	webassets "bot-hub/internal/web"
 	"context"
@@ -66,6 +67,10 @@ func desktopWindowOptions(isWin bool) application.WebviewWindowOptions {
 }
 
 func main() {
+	if os.Getenv("PEBBLE_PRINT_STAMP") == "1" {
+		_, _ = os.Stdout.WriteString(protocol.EmbeddedVersionStamp + "\n")
+		return
+	}
 	log.SetFlags(log.Ltime | log.Lmsgprefix)
 	startHidden, cliArgs := parseDesktopLaunchArgs(os.Args[1:])
 	if len(cliArgs) > 0 {

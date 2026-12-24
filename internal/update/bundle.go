@@ -74,7 +74,7 @@ func CanServeSelfBundleFor(target InstallTarget, hostOS, hostArch, wantOS, wantA
 	}
 	if (wantOS == "" || wantOS == hostOS) && (wantArch == "" || wantArch == hostArch) {
 		if wantKind == "" || wantKind == target.Kind {
-			if target.Kind == InstallKindBinary || target.Kind == InstallKindMacOSApp {
+			if target.Kind == InstallKindBinary || target.Kind == InstallKindMacOSApp || target.Kind == InstallKindWindowsApp {
 				return target.Kind, true
 			}
 		} else if target.Kind == InstallKindMacOSApp && wantKind == InstallKindBinary {
@@ -96,6 +96,8 @@ func CanServeSelfBundleFor(target InstallTarget, hostOS, hostArch, wantOS, wantA
 		return InstallKindMacOSApp, true
 	case target.Kind == InstallKindMacOSApp && kindReq == InstallKindBinary:
 		return InstallKindBinary, true
+	case target.Kind == InstallKindWindowsApp && kindReq == InstallKindWindowsApp:
+		return InstallKindWindowsApp, true
 	default:
 		return "", false
 	}
@@ -115,10 +117,16 @@ func (m *Manager) PrepareSelfBundle(ctx context.Context, wantOS, wantArch, wantK
 		return SelfBundle{}, &CheckError{Code: ErrCodeBundleIncompatible, Message: fmt.Sprintf("host cannot serve self-bundle for %s/%s (%s)", strings.TrimSpace(wantOS), strings.TrimSpace(wantArch), strings.TrimSpace(wantKind))}
 	}
 	ver, commit := m.currentVersion, strings.TrimSpace(protocol.BuildCommit)
-	if serveKind == InstallKindBinary {
+	switch serveKind {
+	case InstallKindBinary:
 		return m.prepareSelfBinaryBundle(ctx, target, ver, commit)
+	case InstallKindMacOSApp:
+		return m.prepareSelfMacOSAppBundle(ctx, target, ver, commit)
+	case InstallKindWindowsApp:
+		return m.prepareSelfWindowsAppBundle(ctx, target, ver, commit)
+	default:
+		return SelfBundle{}, &CheckError{Code: ErrCodeBundleIncompatible, Message: fmt.Sprintf("host cannot serve self-bundle for %s/%s (%s)", strings.TrimSpace(wantOS), strings.TrimSpace(wantArch), strings.TrimSpace(wantKind))}
 	}
-	return m.prepareSelfMacOSAppBundle(ctx, target, ver, commit)
 }
 
 func (m *Manager) prepareSelfBinaryBundle(ctx context.Context, target InstallTarget, ver, commit string) (SelfBundle, error) {
@@ -253,6 +261,86 @@ func (m *Manager) prepareSelfMacOSAppBundle(ctx context.Context, target InstallT
 	})
 }
 
+func (m *Manager) prepareSelfWindowsAppBundle(ctx context.Context, target InstallTarget, ver, commit string) (SelfBundle, error) {
+	m.bundleMu.RLock()
+	cached, hasCached := m.bundleCache[InstallKindWindowsApp]
+	m.bundleMu.RUnlock()
+	if hasCached && cached.srcPath == target.Path && cached.ver == ver && cached.commit == commit && cached.sidecarPath != "" {
+		if binInfo, err := os.Stat(cached.sidecarPath); err == nil && binInfo.Mode().IsRegular() &&
+			binInfo.Size() == cached.srcSize && binInfo.ModTime().UnixNano() == cached.srcMTimeNano {
+			if appInfo, err := os.Stat(target.Path); err == nil && appInfo.IsDir() &&
+				appInfo.ModTime().UnixNano() == cached.appMTimeNano {
+				if st, serr := os.Stat(cached.bundle.FilePath); serr == nil && st.Size() == cached.bundle.Meta.Size {
+					return cached.bundle, nil
+				}
+			}
+		}
+	}
+
+	mainBin := findWindowsAppBinary(target.Path)
+	if mainBin == "" {
+		return SelfBundle{}, &CheckError{Code: ErrCodeBundleIncompatible, Message: "running Windows app bundle is missing Pebble.exe"}
+	}
+	binInfo, err := os.Stat(mainBin)
+	if err != nil || !binInfo.Mode().IsRegular() {
+		return SelfBundle{}, &CheckError{Code: ErrCodeBundleIncompatible, Message: "running Windows app bundle is missing Pebble.exe", Err: err}
+	}
+	appInfo, err := os.Stat(target.Path)
+	if err != nil || !appInfo.IsDir() {
+		return SelfBundle{}, &CheckError{Code: ErrCodeBundleIncompatible, Message: "running Windows app bundle not found", Err: err}
+	}
+	binSize := binInfo.Size()
+	binMTimeNano := binInfo.ModTime().UnixNano()
+	appMTimeNano := appInfo.ModTime().UnixNano()
+
+	fp, cacheDir := fmt.Sprintf("winapp|%s|%s|%d|%d|%d|%s|%s", target.Path, mainBin, binSize, binMTimeNano, appMTimeNano, ver, commit), os.TempDir()
+	if strings.TrimSpace(m.statePath) != "" {
+		cacheDir = filepath.Dir(m.statePath)
+		_ = os.MkdirAll(cacheDir, 0o755)
+	}
+	zipPath := filepath.Join(cacheDir, "self-win-app.zip")
+	metaPath := zipPath + ".meta.json"
+	metaKey := cachedSelfBundle{
+		fingerprint:  fp,
+		srcPath:      target.Path,
+		sidecarPath:  mainBin,
+		srcSize:      binSize,
+		srcMTimeNano: binMTimeNano,
+		appMTimeNano: appMTimeNano,
+		ver:          ver,
+		commit:       commit,
+	}
+
+	return m.singleflightSelfBundle(ctx, InstallKindWindowsApp, metaKey, func() (SelfBundle, error) {
+		if persisted, ok := readSelfBundleMeta(metaPath, fp); ok {
+			if st, serr := os.Stat(zipPath); serr == nil && st.Mode().IsRegular() && st.Size() == persisted.Size {
+				return SelfBundle{Meta: persisted, FilePath: zipPath, ModTime: st.ModTime()}, nil
+			}
+		}
+		tmpZip := filepath.Join(cacheDir, ".self-win-app-"+randomHexToken(6)+".zip")
+		_ = os.Remove(tmpZip)
+		buildCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		sum, zipSize, err := packageMacOSAppZipFast(buildCtx, target.Path, tmpZip)
+		if err != nil {
+			_ = os.Remove(tmpZip)
+			return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("package running Windows app bundle: %v", err), Err: err}
+		}
+		zipInfo, err := os.Stat(tmpZip)
+		if err != nil {
+			_ = os.Remove(tmpZip)
+			return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		}
+		if err := os.Rename(tmpZip, zipPath); err != nil {
+			_ = os.Remove(tmpZip)
+			return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		}
+		b := SelfBundle{Meta: BundleMeta{Version: ver, Commit: commit, Kind: InstallKindWindowsApp, Format: BundleFormatZip, SHA256: sum, OS: runtime.GOOS, Arch: runtime.GOARCH, Size: zipSize}, FilePath: zipPath, ModTime: zipInfo.ModTime()}
+		_ = writeSelfBundleMeta(metaPath, fp, b.Meta)
+		return b, nil
+	})
+}
+
 func (m *Manager) singleflightSelfBundle(ctx context.Context, serveKind string, metaKey cachedSelfBundle, build func() (SelfBundle, error)) (SelfBundle, error) {
 	fp := metaKey.fingerprint
 	for {
@@ -264,7 +352,7 @@ func (m *Manager) singleflightSelfBundle(ctx context.Context, serveKind string, 
 			m.bundleInflight = make(map[string]*inflightSelfBundle)
 		}
 		if cached, ok := m.bundleCache[serveKind]; ok && cached.fingerprint == fp {
-			if serveKind != InstallKindMacOSApp {
+			if serveKind != InstallKindMacOSApp && serveKind != InstallKindWindowsApp {
 				m.bundleMu.Unlock()
 				return cached.bundle, nil
 			}

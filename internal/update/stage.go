@@ -651,11 +651,14 @@ func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, targe
 			cleanupStagedArtifact(stageDir, stagedPath)
 			return "", "", err
 		}
-		if binPath := findWindowsAppBinary(stagedPath); binPath != "" {
-			if _, err := verifyPebbleBinary(ctx, binPath, targetVer); err != nil {
-				cleanupStagedArtifact(stageDir, stagedPath)
-				return "", "", err
-			}
+		binPath := findWindowsAppBinary(stagedPath)
+		if binPath == "" {
+			cleanupStagedArtifact(stageDir, stagedPath)
+			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: "pebble binary not found inside Windows app release archive"}
+		}
+		if _, err := verifyPebbleBinary(ctx, binPath, targetVer); err != nil {
+			cleanupStagedArtifact(stageDir, stagedPath)
+			return "", "", err
 		}
 		return stageDir, stagedPath, nil
 	default:
@@ -664,13 +667,57 @@ func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, targe
 }
 
 func findWindowsAppBinary(appDir string) string {
-	for _, rel := range []string{"pebble.exe", filepath.Join("bin", "pebble.exe"), "pebble"} {
+	for _, rel := range []string{"Pebble.exe", "pebble.exe", filepath.Join("bin", "Pebble.exe"), filepath.Join("bin", "pebble.exe"), "pebble"} {
 		cand := filepath.Join(appDir, rel)
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 			return cand
 		}
 	}
 	return ""
+}
+func stageLocalWindowsApp(ctx context.Context, srcPath, targetApp string) (stageDir, stagedApp string, err error) {
+	info, err := os.Stat(srcPath)
+	if err != nil {
+		return "", "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local Windows app artifact not found: %v", err), Err: err}
+	}
+	if samePathOrFile(srcPath, targetApp) {
+		return "", "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local Windows app artifact path must differ from the running installation; build to a separate staging path first"}
+	}
+	parentDir := filepath.Dir(targetApp)
+	if info.IsDir() {
+		if findWindowsAppBinary(srcPath) == "" {
+			return "", "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local Windows app directory is missing Pebble.exe"}
+		}
+		stageDir = filepath.Join(parentDir, ".pebble-app-update-"+randomHexToken(6))
+		if err := os.MkdirAll(stageDir, 0o755); err != nil {
+			return "", "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("cannot create staging dir in %s: %v", parentDir, err), Err: err}
+		}
+		cleanup := func() { _ = os.RemoveAll(stageDir) }
+		appName := filepath.Base(filepath.Clean(targetApp))
+		if appName == "" || appName == "." || appName == string(filepath.Separator) {
+			appName = "Pebble"
+		}
+		stagedApp = filepath.Join(stageDir, appName)
+		if cloneErr := cloneFileOrDir(srcPath, stagedApp); cloneErr != nil {
+			if err := copyDirRecursive(srcPath, stagedApp); err != nil {
+				cleanup()
+				return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("stage copy failed: %v", err), Err: err}
+			}
+		}
+		return stageDir, stagedApp, nil
+	}
+	if info.Mode().IsRegular() && isZipFile(srcPath) {
+		if stageDir, stagedApp, err = extractWindowsAppFromZip(ctx, srcPath, parentDir); err != nil {
+			cleanupStagedArtifact(stageDir, stagedApp)
+			return "", "", err
+		}
+		if findWindowsAppBinary(stagedApp) == "" {
+			cleanupStagedArtifact(stageDir, stagedApp)
+			return "", "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local Windows app archive is missing Pebble.exe"}
+		}
+		return stageDir, stagedApp, nil
+	}
+	return "", "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local artifact %s must be a Windows app directory or .zip archive", srcPath)}
 }
 func stageAndVerifyLocalArtifact(ctx context.Context, localPath string, target InstallTarget, skipCodesign bool, policy codesignPolicy) (stageDir, stagedPath, targetVer string, err error) {
 	cleaned := strings.TrimSpace(localPath)
@@ -694,6 +741,20 @@ func stageAndVerifyLocalArtifact(ctx context.Context, localPath string, target I
 		}
 		policy.TargetApp = target.Path
 		if targetVer, err = verifyStagedMacOSApp(ctx, stagedPath, "", skipCodesign, policy); err != nil {
+			cleanupStagedArtifact(stageDir, stagedPath)
+			return "", "", "", err
+		}
+		return stageDir, stagedPath, targetVer, nil
+	case InstallKindWindowsApp:
+		if stageDir, stagedPath, err = stageLocalWindowsApp(ctx, cleaned, target.Path); err != nil {
+			return "", "", "", err
+		}
+		binPath := findWindowsAppBinary(stagedPath)
+		if binPath == "" {
+			cleanupStagedArtifact(stageDir, stagedPath)
+			return "", "", "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "staged Windows app is missing Pebble.exe"}
+		}
+		if targetVer, err = verifyPebbleBinary(ctx, binPath, ""); err != nil {
 			cleanupStagedArtifact(stageDir, stagedPath)
 			return "", "", "", err
 		}

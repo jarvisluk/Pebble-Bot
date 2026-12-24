@@ -1,6 +1,7 @@
 package update
 
 import (
+	"debug/buildinfo"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +10,8 @@ import (
 )
 
 const InstallKindBinary, InstallKindMacOSApp, InstallKindWindowsApp, InstallKindAPK, ReasonDevBuild, ReasonNotWritable, ReasonUnsupportedPlatform = "binary", "macos_app", "windows_app", "apk", "dev_build", "not_writable", "unsupported_platform"
+
+const desktopMainPath = "bot-hub/cmd/bot-hub-desktop"
 
 type InstallTarget struct {
 	Supported          bool
@@ -73,6 +76,9 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 			}
 			return InstallTarget{Supported: true, Kind: InstallKindMacOSApp, Path: appPath}
 		}
+		if isDesktopMainBinary(exePath) {
+			return InstallTarget{Supported: false, Path: exePath, Reason: ReasonUnsupportedPlatform}
+		}
 	}
 	if goos == "windows" {
 		if appDir, ok := extractWindowsAppBundlePath(exePath); ok {
@@ -81,6 +87,12 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 			}
 			return InstallTarget{Supported: true, Kind: InstallKindWindowsApp, Path: appDir}
 		}
+		if isDesktopMainBinary(exePath) {
+			return InstallTarget{Supported: false, Kind: InstallKindWindowsApp, Path: exePath, Reason: ReasonUnsupportedPlatform}
+		}
+	}
+	if goos == "linux" && isDesktopMainBinary(exePath) {
+		return InstallTarget{Supported: false, Path: exePath, Reason: ReasonUnsupportedPlatform}
 	}
 	if parentDir := filepath.Dir(exePath); !isDirWritable(parentDir) {
 		return InstallTarget{Supported: false, Kind: InstallKindBinary, Path: exePath, Reason: ReasonNotWritable}
@@ -88,17 +100,77 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 	return InstallTarget{Supported: true, Kind: InstallKindBinary, Path: exePath}
 }
 
+type cachedBuildInfoPath struct {
+	size      int64
+	mtimeNano int64
+	mainPath  string
+}
+
+var (
+	buildInfoPathCacheMu sync.RWMutex
+	buildInfoPathCache   = map[string]cachedBuildInfoPath{}
+)
+
+func readExecutableMainPath(exePath string) string {
+	info, err := os.Stat(exePath)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	sz, mt := info.Size(), info.ModTime().UnixNano()
+	buildInfoPathCacheMu.RLock()
+	cached, ok := buildInfoPathCache[exePath]
+	buildInfoPathCacheMu.RUnlock()
+	if ok && cached.size == sz && cached.mtimeNano == mt {
+		return cached.mainPath
+	}
+	mainPath := ""
+	if bi, berr := buildinfo.ReadFile(exePath); berr == nil && bi != nil {
+		mainPath = bi.Path
+	}
+	buildInfoPathCacheMu.Lock()
+	if len(buildInfoPathCache) > 64 {
+		buildInfoPathCache = map[string]cachedBuildInfoPath{}
+	}
+	buildInfoPathCache[exePath] = cachedBuildInfoPath{size: sz, mtimeNano: mt, mainPath: mainPath}
+	buildInfoPathCacheMu.Unlock()
+	return mainPath
+}
+
+func isDesktopMainBinary(exePath string) bool {
+	return readExecutableMainPath(exePath) == desktopMainPath
+}
+
+func isWindowsDesktopDir(dir string) bool {
+	for _, rel := range []string{"Pebble.exe", "pebble.exe", "PebbleDesktop.exe", "pebble-desktop.exe", filepath.Join("bin", "Pebble.exe"), filepath.Join("bin", "pebble.exe")} {
+		cand := filepath.Join(dir, rel)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && isDesktopMainBinary(cand) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractWindowsAppBundlePath(exePath string) (string, bool) {
 	cleaned := filepath.Clean(exePath)
 	info, err := os.Stat(cleaned)
 	if err == nil && info.IsDir() {
-		if hasWindowsAppBundleMarker(cleaned) {
+		if hasWindowsAppBundleMarker(cleaned) || isWindowsDesktopDir(cleaned) {
 			return cleaned, true
 		}
 		return "", false
 	}
 	dir := filepath.Dir(cleaned)
 	base := strings.ToLower(filepath.Base(cleaned))
+	if isDesktopMainBinary(cleaned) {
+		parent := filepath.Dir(dir)
+		if strings.EqualFold(filepath.Base(dir), "bin") && hasWindowsAppBundleMarker(parent) {
+			return parent, true
+		}
+		if dir != parent {
+			return dir, true
+		}
+		return "", false
+	}
 	if base == "pebble.exe" || base == "bot-hub.exe" || base == "pebbledesktop.exe" {
 		if hasWindowsAppBundleMarker(dir) {
 			return dir, true
