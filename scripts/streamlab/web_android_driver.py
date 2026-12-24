@@ -75,9 +75,12 @@ def resolve_web_dist_dir(web_dir: str | Path | None = None) -> Path | None:
     candidates: list[Path] = []
     if web_dir:
         base = Path(web_dir)
-        candidates.extend([base / "dist", base])
+        candidates.extend([base / "dist", base / "internal" / "web" / "dist", base])
     else:
-        candidates.append(REPO_ROOT / "web" / "dist")
+        candidates.extend([
+            REPO_ROOT / "internal" / "web" / "dist",
+            REPO_ROOT / "web" / "dist",
+        ])
 
     for cand in candidates:
         if cand.is_dir() and (cand / "index.html").is_file():
@@ -182,9 +185,36 @@ def _default_playwright_probe(ctx: dict[str, Any]) -> dict[str, Any]:
                 requestAnimationFrame(tick);
                 """
             )
-            page.goto(url, wait_until="domcontentloaded", timeout=20_000)
-            page.wait_for_timeout(1200)
+            page.goto(url, wait_until="networkidle", timeout=20_000)
+            # Authenticate via Access Token form when Web UI does not consume ?token=.
+            try:
+                sign_in_btn = page.get_by_role("button", name="Sign In").first
+                sign_in_btn.wait_for(state="visible", timeout=4000)
+                token_inp = page.locator("input[type='password'], input[type='text']").first
+                token_inp.wait_for(state="visible", timeout=2000)
+                token_inp.fill(token)
+                sign_in_btn.click()
+                page.wait_for_timeout(1500)
+            except Exception:
+                pass
+            # Dismiss first-run onboarding modal ("Choose Your Default AI Tool") if present.
+            try:
+                skip_btn = page.get_by_role("button", name="Skip").first
+                skip_btn.wait_for(state="visible", timeout=4000)
+                skip_btn.click()
+                page.wait_for_timeout(1000)
+            except Exception:
+                pass
+            # Click roundtrip-bot in sidebar if present so live SSE stream renders in chat view.
+            try:
+                bot_btn = page.locator("text=Roundtrip Bot").first
+                bot_btn.wait_for(state="visible", timeout=4000)
+                bot_btn.click()
+                page.wait_for_timeout(800)
+            except Exception:
+                pass
 
+            http_call = ctx.get("httpFn") or apple_driver._load_apple_e2e().http_json
             phase_idx = 0
             if pass_kind == "visual_burst":
                 shot = out_dir / f"{FIVE_STAGE_PHASES[phase_idx]}.png"
@@ -193,7 +223,32 @@ def _default_playwright_probe(ctx: dict[str, Any]) -> dict[str, Any]:
                 phase_idx += 1
 
             for case_id in cases:
-                page.wait_for_timeout(600)
+                prompt = apple_driver._scenario_prompt_for_case(case_id)
+                try:
+                    http_call(
+                        f"{base_url}/api/bots/{DEFAULT_BOT_ID}/message",
+                        token,
+                        method="POST",
+                        body={"message": prompt, "source": "web", "async": True},
+                    )
+                except Exception:
+                    pass
+                page.wait_for_timeout(450)
+                if pass_kind == "visual_burst" and phase_idx < len(FIVE_STAGE_PHASES):
+                    shot = out_dir / f"{FIVE_STAGE_PHASES[phase_idx]}.png"
+                    page.screenshot(path=str(shot), full_page=False)
+                    screenshots.append(str(shot))
+                    phase_idx += 1
+                # Poll briefly until liveTurn finishes so Web renders full stream + handoff.
+                for _ in range(30):
+                    try:
+                        bot_resp = http_call(f"{base_url}/api/bots/{DEFAULT_BOT_ID}", token)
+                        live = (bot_resp.get("liveTurn") or {}) if isinstance(bot_resp, dict) else {}
+                        if not live.get("active") and not live.get("interimText"):
+                            break
+                    except Exception:
+                        break
+                    page.wait_for_timeout(200)
                 page.evaluate(
                     """(label) => {
                       const st = window.__pebbleStreamlab;
@@ -250,6 +305,8 @@ def _default_playwright_probe(ctx: dict[str, Any]) -> dict[str, Any]:
                             meta={"label": str(ho.get("label") or "handoff")},
                         )
                     )
+                kind_order = {"frame": 0, "longtask": 1, "handoff": 2}
+                records.sort(key=lambda r: (float(r.get("tsMonoMs") or 0.0), kind_order.get(str(r.get("kind")), 9)))
         finally:
             browser.close()
 
