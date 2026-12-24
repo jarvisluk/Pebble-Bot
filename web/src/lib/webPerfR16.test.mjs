@@ -194,13 +194,6 @@ function baselineUpsertTaskList(list, item) {
 }
 
 function baselineInsertMessageOrdered(list, msg) {
-  if (msg.role === 'context_rotation' && msg.sessionId && (msg.turn ?? 0) === 0) {
-    const insertAt = list.findIndex((x) => x.sessionId === msg.sessionId && x.role !== 'context_rotation');
-    if (insertAt >= 0) {
-      list.splice(insertAt, 0, msg);
-      return;
-    }
-  }
   list.push(msg);
 }
 

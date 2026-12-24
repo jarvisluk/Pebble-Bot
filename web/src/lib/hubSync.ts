@@ -98,14 +98,6 @@ export function mergeFetchedMessages(
     return true;
   };
   for (const m of preserved) {
-    if (m.role === 'context_rotation' && m.sessionId && (m.turn ?? 0) === 0) {
-      const insertAt = out.findIndex((x) => x.sessionId === m.sessionId && x.role !== 'context_rotation');
-      if (insertAt >= 0) {
-        out.splice(insertAt, 0, m);
-        outMonotonic = null;
-        continue;
-      }
-    }
     if (isSyntheticLocalMessage(m) && m.createdAt) {
       const mTs = parseIsoMs(m.createdAt);
       if (Number.isFinite(mTs)) {

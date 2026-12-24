@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type ContextRotationRecord struct {
@@ -649,21 +651,104 @@ func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID stri
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+const (
+	coldStartNoisyPromptMaxRunes = 6000
+	coldStartMediaTokenEstimate  = 1000
+)
+
+func runeASCIICounts(s string) (ascii, nonASCII int) {
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		if r < 0x80 {
+			ascii++
+		} else {
+			nonASCII++
+		}
+	}
+	return ascii, nonASCII
+}
+
+func estimateMixedTextTokens(s string) int {
+	if s == "" {
+		return 0
+	}
+	var ascii, nonASCII int
+	for _, r := range s {
+		if r < 0x80 {
+			ascii++
+		} else {
+			nonASCII++
+		}
+	}
+	return int(math.Round(float64(ascii)/3.6 + float64(nonASCII)*0.8))
+}
+
+func countMediaJSONItems(raw string) int {
+	t := strings.TrimSpace(raw)
+	if t == "" || t == "[]" {
+		return 0
+	}
+	var arr []json.RawMessage
+	if json.Unmarshal([]byte(t), &arr) != nil {
+		return 0
+	}
+	return len(arr)
+}
+
+func estimateColdStartVarTokensWithRatio(seedChars, memChars int, nonASCIIRatio float64) int {
+	total := seedChars + memChars
+	if total <= 0 {
+		return 0
+	}
+	if nonASCIIRatio <= 0 {
+		return total / 3
+	}
+	if nonASCIIRatio > 1 {
+		nonASCIIRatio = 1
+	}
+	nonASCII := float64(total) * nonASCIIRatio
+	ascii := float64(total) - nonASCII
+	return int(math.Round(ascii/3.6 + nonASCII*0.8))
+}
+
 // estimateColdStartVarTokens converts persisted seed/memory character counts
 // into an approximate token count aligned with hub.estimateTextTokens
 // (ASCII/3.6 + non-ASCII*0.8, ~1/3 tok/char for typical mixed prose).
 func estimateColdStartVarTokens(seedChars, memChars int) int {
-	return (seedChars + memChars) / 3
+	return estimateColdStartVarTokensWithRatio(seedChars, memChars, 0)
 }
 
 func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 	if s == nil || s.db == nil {
 		return 0
 	}
+	botRatioCache := make(map[string]float64)
+	botNonASCIIRatio := func(bid string) float64 {
+		if bid == "" {
+			return 0
+		}
+		if r, ok := botRatioCache[bid]; ok {
+			return r
+		}
+		var sample string
+		_ = s.reader().QueryRow(
+			`SELECT text FROM messages WHERE bot_id = ? AND role IN ('user', 'assistant') AND TRIM(text) != '' ORDER BY id DESC LIMIT 1`,
+			bid,
+		).Scan(&sample)
+		ascii, nonASCII := runeASCIICounts(sample)
+		ratio := 0.0
+		if ascii+nonASCII > 0 && nonASCII > 0 {
+			ratio = float64(nonASCII) / float64(ascii+nonASCII)
+		}
+		botRatioCache[bid] = ratio
+		return ratio
+	}
 	query := func(where string, args ...any) []int {
 		rows, err := s.reader().Query(
 			`
-			SELECT actual_first_turn_context_tokens, seed_chars, memory_snapshot_chars
+			SELECT bot_id, new_session_id, actual_first_turn_context_tokens, seed_chars, memory_snapshot_chars
 			FROM context_rotations
 			WHERE actual_first_turn_context_tokens > 0
 			  AND reason NOT IN ('auto_compact', 'pebble_compact', 'manual_compact')
@@ -673,7 +758,7 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 			  )
 			  AND `+where+`
 			ORDER BY created_at DESC
-			LIMIT 3
+			LIMIT 6
 		`,
 			args...,
 		)
@@ -681,17 +766,55 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 			return nil
 		}
 		defer rows.Close()
-		var vals []int
+		var cleanVals, noisyVals []int
 		for rows.Next() {
+			var rBotID, newSessionID string
 			var actual, seedChars, memChars int
-			if rows.Scan(&actual, &seedChars, &memChars) == nil && actual > 0 {
-				varEst := estimateColdStartVarTokens(seedChars, memChars)
-				base := actual - varEst
-				zzIf(base < 1000, func() { base = actual / 2 })
-				zzIf(base > 0, func() { vals = append(vals, base) })
+			if rows.Scan(&rBotID, &newSessionID, &actual, &seedChars, &memChars) != nil || actual <= 0 {
+				continue
+			}
+			var promptText, mediaJSON string
+			if ns := strings.TrimSpace(newSessionID); ns != "" {
+				_ = s.reader().QueryRow(
+					`SELECT text, media_json FROM messages WHERE bot_id = ? AND session_id = ? AND role = 'user' ORDER BY id ASC LIMIT 1`,
+					rBotID, ns,
+				).Scan(&promptText, &mediaJSON)
+			}
+			promptRunes := utf8.RuneCountInString(promptText)
+			mediaCount := countMediaJSONItems(mediaJSON)
+			noisy := mediaCount > 0 || promptRunes > coldStartNoisyPromptMaxRunes
+			ratio := 0.0
+			if seedChars+memChars > 0 {
+				if ascii, nonASCII := runeASCIICounts(promptText); ascii+nonASCII > 0 && nonASCII > 0 {
+					ratio = float64(nonASCII) / float64(ascii+nonASCII)
+				} else {
+					ratio = botNonASCIIRatio(rBotID)
+				}
+			}
+			varEst := estimateColdStartVarTokensWithRatio(seedChars, memChars, ratio)
+			promptEst := estimateMixedTextTokens(promptText)
+			base := actual - varEst - promptEst
+			if noisy {
+				base -= mediaCount * coldStartMediaTokenEstimate
+			}
+			zzIf(base < 1000, func() { base = actual / 2 })
+			if base > 0 {
+				if noisy {
+					if len(noisyVals) < 3 {
+						noisyVals = append(noisyVals, base)
+					}
+				} else if len(cleanVals) < 3 {
+					cleanVals = append(cleanVals, base)
+				}
+			}
+			if len(cleanVals) >= 3 {
+				break
 			}
 		}
-		return vals
+		if len(cleanVals) > 0 {
+			return cleanVals
+		}
+		return noisyVals
 	}
 	b := strings.TrimSpace(botID)
 	h := strings.ToLower(strings.TrimSpace(harnessKind))

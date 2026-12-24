@@ -335,7 +335,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						openTools[itemID] = true
 					}
 					textTracker.markBoundary()
-					name := strings.TrimSpace(pld.Item.Tool)
+					name := NormalizeToolDisplayName(pld.Item.Tool)
 					if name == "" {
 						name = "mcp"
 					}
@@ -908,7 +908,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 								opts.OnToolUse("file_change")
 							}
 						case "mcp_tool_call":
-							name := evt.Item.Tool
+							name := NormalizeToolDisplayName(evt.Item.Tool)
 							if name == "" {
 								name = "mcp"
 							}

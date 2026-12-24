@@ -1314,6 +1314,10 @@ func truncateACPToolDisplayName(s string) string {
 	}
 	return string(r[:acpToolDisplayNameMaxRunes-1]) + "…"
 }
+
+func NormalizeToolDisplayName(raw string) string {
+	return truncateACPToolDisplayName(compactWhitespaceField(raw))
+}
 func (u acpSessionUpdate) toolDisplayName() string {
 	if s := compactWhitespaceField(u.Title); s != "" {
 		return truncateACPToolDisplayName(s)

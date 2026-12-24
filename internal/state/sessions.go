@@ -307,11 +307,23 @@ func (s *Store) ClearSessionHarnessRuntimeWithReason(sessionID, harness string, 
 			return err
 		}
 	}
+	var prevLastRaw, prevCreatedRaw, prevEndedRaw string
+	_ = tx.QueryRow(`SELECT last_active_at, created_at, ended_at FROM sessions WHERE id = ?`, sessionID).Scan(&prevLastRaw, &prevCreatedRaw, &prevEndedRaw)
+	sessActiveAt := now
+	for _, raw := range []string{prevLastRaw, prevCreatedRaw, prevEndedRaw} {
+		if norm := NormalizeTimestampUTC(raw); norm != "" && norm >= sessActiveAt {
+			if parsed, pErr := time.Parse(FixedWidthUTCFormat, norm); pErr == nil {
+				sessActiveAt = formatFixedUTC(parsed.Add(time.Millisecond))
+			}
+		}
+	}
 	if _, err := tx.Exec(`
 		UPDATE sessions
-		SET runtime_session_id = '', last_context_tokens = 0, last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0
-		WHERE id = ? AND harness = ?
-	`, sessionID, harness); err != nil {
+		SET runtime_session_id = CASE WHEN harness = ? THEN '' ELSE runtime_session_id END,
+		    last_context_tokens = 0, last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0,
+		    last_active_at = ?
+		WHERE id = ?
+	`, harness, sessActiveAt, sessionID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1294,6 +1306,7 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 		nextCacheTouch := lCacheTouchRaw
 		nextCacheTTL := lCacheTTL
 		remoteHasTelemetry := rContext > 0 || rContextWindow > 0 || rCacheTouch != "" || rCacheTTL > 0 || rInput > 0 || rCacheRead > 0 || rCacheWrite > 0 || rProvider != ""
+		remoteIsPostCreationReset := remoteNewer && !remoteHasTelemetry && rLast > rCreated
 		if strings.TrimSpace(lRuntime) == "" && !localHasInFlight {
 			if rHarness != "" && (lHarness == "" || remoteNewer) {
 				nextHarness = rHarness
@@ -1301,7 +1314,7 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 			if rModel != "" && (lModel == "" || remoteNewer) {
 				nextModel = rModel
 			}
-			if (remoteNewer && remoteHasTelemetry) || (rLast == lLast && lContext == 0 && rContext > 0) {
+			if (remoteNewer && (remoteHasTelemetry || remoteIsPostCreationReset)) || (rLast == lLast && lContext == 0 && rContext > 0) {
 				nextProvider = rProvider
 				nextInput = rInput
 				nextCacheRead = rCacheRead

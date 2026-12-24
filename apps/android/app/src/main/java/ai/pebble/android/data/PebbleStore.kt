@@ -486,8 +486,9 @@ class PebbleStore(context: Context) {
         } else {
             null
         }
-        val sid = msg.sessionId; val inTs = msg.createdAt.orEmpty(); val tailTs = list.lastOrNull()?.createdAt.orEmpty()
-        val next: List<ChatMessage> = if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) { val insertAt = list.indexOfFirst { it.sessionId == sid && it.role != "context_rotation" }; if (insertAt >= 0) { ArrayList<ChatMessage>(list.size + 1).apply { addAll(list); add(insertAt, msg) } } else { ArrayList<ChatMessage>(list.size + 1).apply { addAll(list); add(msg) } } } else if (inTs.isNotEmpty() && tailTs.isNotEmpty() && inTs < tailTs) { val mutable = ArrayList<ChatMessage>(list.size + 1).apply { addAll(list) }; var idx = mutable.size; while (idx > 0) { val prevTs = mutable[idx - 1].createdAt.orEmpty(); if (prevTs.isNotEmpty() && prevTs <= inTs) break; idx -= 1 }; mutable.add(idx, msg); mutable } else { ArrayList<ChatMessage>(list.size + 1).apply { addAll(list); add(msg) } }
+        val inMs = parseIsoInstant(msg.createdAt)?.toEpochMilli()
+        val tailMs = parseIsoInstant(list.lastOrNull()?.createdAt)?.toEpochMilli()
+        val next: List<ChatMessage> = if (inMs != null && tailMs != null && inMs < tailMs) { val mutable = ArrayList<ChatMessage>(list.size + 1).apply { addAll(list) }; var idx = mutable.size; while (idx > 0) { val prevMs = parseIsoInstant(mutable[idx - 1].createdAt)?.toEpochMilli(); if (prevMs != null && prevMs <= inMs) break; idx -= 1 }; mutable.add(idx, msg); mutable } else { ArrayList<ChatMessage>(list.size + 1).apply { addAll(list); add(msg) } }
         val nextIdSet = idSet ?: HashSet<String>(16)
         nextIdSet.add(msg.id)
         msgIdCache[botId] = next to nextIdSet
@@ -495,7 +496,7 @@ class PebbleStore(context: Context) {
         msgs[botId] = next
         if (!isSyntheticLocalMessage(msg)) { messageEtags.remove(botId); scheduleBotCachePersist(botId) }
         if (msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal") {
-            val curLastTs = last[botId]?.createdAt.orEmpty(); val existingLastIsNewer = curLastTs.isNotEmpty() && inTs.isNotEmpty() && curLastTs > inTs
+            val curLastMs = parseIsoInstant(last[botId]?.createdAt)?.toEpochMilli(); val existingLastIsNewer = curLastMs != null && inMs != null && curLastMs > inMs
             if (!existingLastIsNewer) { last[botId] = msg; if (!isSyntheticLocalMessage(msg)) { scheduleBotSnapshotPersist() } }
             if (activeChat != botId) { unread[botId] = (unread[botId] ?: 0) + 1 }
             if (msg.role == "assistant") {

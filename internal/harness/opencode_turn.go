@@ -459,12 +459,12 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			timing.onToolStart(cmp.Or(strings.TrimSpace(d.ID), strings.TrimSpace(d.RequestID)))
 			steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 			markStepBoundary()
-			if name := strings.TrimSpace(d.Name); name != "" {
+			if name := NormalizeToolDisplayName(d.Name); name != "" {
 				tools = append(tools, name)
 				partial.Tools = tools
-			}
-			if opts.OnToolUse != nil {
-				opts.OnToolUse(d.Name)
+				if opts.OnToolUse != nil {
+					opts.OnToolUse(name)
+				}
 			}
 		case "session.tool.output", "session.tool.completed", "session.tool.success", "session.tool.failed":
 			sawTurnActivity = true

@@ -209,10 +209,10 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 				case "tool":
 					sawTool = true
 					textTracker.markBoundary()
-					if su.ToolName != "" && !seenToolSteps[su.StepIndex] {
+					if name := NormalizeToolDisplayName(su.ToolName); name != "" && !seenToolSteps[su.StepIndex] {
 						seenToolSteps[su.StepIndex] = true
 						timing.onToolStart("step-" + strconv.Itoa(su.StepIndex))
-						zzIf(opts.OnToolUse != nil, func() { opts.OnToolUse(su.ToolName) })
+						zzIf(opts.OnToolUse != nil, func() { opts.OnToolUse(name) })
 					}
 				}
 			case "result":

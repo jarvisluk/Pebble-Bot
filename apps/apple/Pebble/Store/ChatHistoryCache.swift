@@ -23,13 +23,37 @@ func sanitizeCachedBots(_ bots: [BotStatus]) -> [BotStatus] { bots.map { bot in 
     }
     out.reverse()
     return out
-}; func mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage) -> ChatMessage { var merged = incoming; if (incoming.text ?? "").isEmpty, let oldText = existing.text, !oldText.isEmpty { merged.text = oldText }; if (incoming.botReadAt ?? "").isEmpty, let oldRead = existing.botReadAt, !oldRead.isEmpty { merged.botReadAt = oldRead }; if incoming.nextSteps == nil, let oldNext = existing.nextSteps { merged.nextSteps = oldNext }; return merged }
+}; func mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage) -> ChatMessage {
+    var merged = incoming
+    if (incoming.botId ?? "").isEmpty, let old = existing.botId, !old.isEmpty { merged.botId = old }
+    if (incoming.sessionId ?? "").isEmpty, let old = existing.sessionId, !old.isEmpty { merged.sessionId = old }
+    if incoming.turn == nil, let old = existing.turn { merged.turn = old }
+    if (incoming.from ?? "").isEmpty, let old = existing.from, !old.isEmpty { merged.from = old }
+    if (incoming.to ?? "").isEmpty, let old = existing.to, !old.isEmpty { merged.to = old }
+    if (incoming.text ?? "").isEmpty, let oldText = existing.text, !oldText.isEmpty { merged.text = oldText }
+    if (incoming.media?.isEmpty ?? true), let old = existing.media, !old.isEmpty { merged.media = old }
+    if incoming.stage == nil, let old = existing.stage { merged.stage = old }
+    if incoming.card == nil, let old = existing.card { merged.card = old }
+    if incoming.replyTo == nil, let old = existing.replyTo { merged.replyTo = old }
+    if incoming.nextSteps == nil, let oldNext = existing.nextSteps { merged.nextSteps = oldNext }
+    if (incoming.createdAt ?? "").isEmpty, let old = existing.createdAt, !old.isEmpty { merged.createdAt = old }
+    if (incoming.tools?.isEmpty ?? true), let old = existing.tools, !old.isEmpty { merged.tools = old }
+    if incoming.durationMs == nil, let old = existing.durationMs { merged.durationMs = old }
+    if incoming.generationDurationMs == nil, let old = existing.generationDurationMs { merged.generationDurationMs = old }
+    if incoming.costUsd == nil, let old = existing.costUsd { merged.costUsd = old }
+    if incoming.outputTokens == nil, let old = existing.outputTokens { merged.outputTokens = old }
+    if incoming.contextTokens == nil, let old = existing.contextTokens { merged.contextTokens = old }
+    if incoming.cacheReadTokens == nil, let old = existing.cacheReadTokens { merged.cacheReadTokens = old }
+    if incoming.cacheWriteTokens == nil, let old = existing.cacheWriteTokens { merged.cacheWriteTokens = old }
+    if incoming.cacheHitRate == nil, let old = existing.cacheHitRate { merged.cacheHitRate = old }
+    if (incoming.coldReason ?? "").isEmpty, let old = existing.coldReason, !old.isEmpty { merged.coldReason = old }
+    if incoming.rotation == nil, let old = existing.rotation { merged.rotation = old }
+    if incoming.steered == nil, let old = existing.steered { merged.steered = old }
+    if (incoming.botReadAt ?? "").isEmpty, let oldRead = existing.botReadAt, !oldRead.isEmpty { merged.botReadAt = oldRead }
+    if (incoming.originHost ?? "").isEmpty, let old = existing.originHost, !old.isEmpty { merged.originHost = old }
+    return merged
+}
 internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessage) {
-    if msg.role == "context_rotation", let sid = msg.sessionId, !sid.isEmpty, (msg.turn ?? 0) == 0,
-       let insertAt = list.firstIndex(where: { $0.sessionId == sid && $0.role != "context_rotation" }) {
-        list.insert(msg, at: insertAt)
-        return
-    }
     if isSyntheticLocalMessage(msg), let msgMs = fastEpochMs(msg.createdAt) {
         // Reverse scan from tail: synthetic messages (commands/errors) are nearly always newest,
         // turning O(N) forward scan + N fastEpochMs calls into O(1) in the common case.

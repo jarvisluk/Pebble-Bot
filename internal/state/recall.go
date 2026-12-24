@@ -139,6 +139,19 @@ func (s *Store) sessionSnippetsBatch(sessionIDs []string, query string, maxPerSe
 				WHERE messages_fts MATCH ?
 				  AND m.session_id IN (`+placeholders+`)
 				  AND m.role NOT IN ('internal', 'context_rotation')
+				  AND NOT (
+				    m.role = 'agent_reply'
+				    AND m.session_id != ''
+				    AND m.turn > 0
+				    AND EXISTS (
+				      SELECT 1 FROM messages m2
+				      WHERE m2.bot_id = m.bot_id
+				        AND m2.session_id = m.session_id
+				        AND m2.turn = m.turn
+				        AND m2.role = 'assistant'
+				        AND TRIM(m2.text) != ''
+				    )
+				  )
 				ORDER BY m.created_at DESC, m.id DESC
 			`,
 				args...,
@@ -158,6 +171,19 @@ func (s *Store) sessionSnippetsBatch(sessionIDs []string, query string, maxPerSe
 			FROM messages m
 			WHERE m.session_id IN (`+placeholders+`)
 			  AND m.role NOT IN ('internal', 'context_rotation')
+			  AND NOT (
+			    m.role = 'agent_reply'
+			    AND m.session_id != ''
+			    AND m.turn > 0
+			    AND EXISTS (
+			      SELECT 1 FROM messages m2
+			      WHERE m2.bot_id = m.bot_id
+			        AND m2.session_id = m.session_id
+			        AND m2.turn = m.turn
+			        AND m2.role = 'assistant'
+			        AND TRIM(m2.text) != ''
+			    )
+			  )
 			  AND LOWER(m.text) LIKE ? ESCAPE '\'
 			ORDER BY m.created_at DESC, m.id DESC
 		`,
@@ -223,6 +249,19 @@ func (s *Store) sessionSnippets(sessionID, query string, max int) ([]SearchSnipp
 		FROM messages m
 		WHERE m.session_id = ?
 		  AND m.role NOT IN ('internal', 'context_rotation')
+		  AND NOT (
+		    m.role = 'agent_reply'
+		    AND m.session_id != ''
+		    AND m.turn > 0
+		    AND EXISTS (
+		      SELECT 1 FROM messages m2
+		      WHERE m2.bot_id = m.bot_id
+		        AND m2.session_id = m.session_id
+		        AND m2.turn = m.turn
+		        AND m2.role = 'assistant'
+		        AND TRIM(m2.text) != ''
+		    )
+		  )
 		  AND `+cond+`
 		ORDER BY m.created_at DESC, m.id DESC
 		LIMIT ?
@@ -237,6 +276,19 @@ func (s *Store) sessionSnippets(sessionID, query string, max int) ([]SearchSnipp
 			FROM messages m
 			WHERE m.session_id = ?
 			  AND m.role NOT IN ('internal', 'context_rotation')
+			  AND NOT (
+			    m.role = 'agent_reply'
+			    AND m.session_id != ''
+			    AND m.turn > 0
+			    AND EXISTS (
+			      SELECT 1 FROM messages m2
+			      WHERE m2.bot_id = m.bot_id
+			        AND m2.session_id = m.session_id
+			        AND m2.turn = m.turn
+			        AND m2.role = 'assistant'
+			        AND TRIM(m2.text) != ''
+			    )
+			  )
 			  AND LOWER(m.text) LIKE ? ESCAPE '\'
 			ORDER BY m.created_at DESC, m.id DESC
 			LIMIT ?
@@ -321,7 +373,7 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 	var startOffset int
 	var hasMore bool
 	if q == "" {
-		if err := s.reader().QueryRow(`SELECT COUNT(*) FROM messages WHERE session_id = ?`, sess.ID).Scan(&total); err != nil {
+		if err := s.reader().QueryRow(`SELECT COUNT(*) FROM messages WHERE session_id = ? AND NOT (messages.role = 'agent_reply' AND messages.session_id != '' AND messages.turn > 0 AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.bot_id = messages.bot_id AND m2.session_id = messages.session_id AND m2.turn = messages.turn AND m2.role = 'assistant' AND TRIM(m2.text) != ''))`, sess.ID).Scan(&total); err != nil {
 			return nil, err
 		}
 		var rows *sql.Rows
@@ -335,6 +387,7 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 					SELECT `+messageSelectCols+`
 					FROM messages
 					WHERE session_id = ?
+					  AND NOT (messages.role = 'agent_reply' AND messages.session_id != '' AND messages.turn > 0 AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.bot_id = messages.bot_id AND m2.session_id = messages.session_id AND m2.turn = messages.turn AND m2.role = 'assistant' AND TRIM(m2.text) != ''))
 					ORDER BY created_at ASC, id ASC
 					LIMIT ? OFFSET ?
 				`,
@@ -356,6 +409,7 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 				SELECT `+messageSelectCols+`
 				FROM messages
 				WHERE session_id = ?
+				  AND NOT (messages.role = 'agent_reply' AND messages.session_id != '' AND messages.turn > 0 AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.bot_id = messages.bot_id AND m2.session_id = messages.session_id AND m2.turn = messages.turn AND m2.role = 'assistant' AND TRIM(m2.text) != ''))
 				ORDER BY created_at DESC, id DESC
 				LIMIT ?
 			`,
@@ -384,6 +438,7 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 			SELECT `+messageSelectCols+`
 			FROM messages
 			WHERE session_id = ?
+			  AND NOT (messages.role = 'agent_reply' AND messages.session_id != '' AND messages.turn > 0 AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.bot_id = messages.bot_id AND m2.session_id = messages.session_id AND m2.turn = messages.turn AND m2.role = 'assistant' AND TRIM(m2.text) != ''))
 			ORDER BY created_at ASC, id ASC
 		`,
 			sess.ID,

@@ -118,11 +118,10 @@ extension HubStore {
             for i in stride(from: list.count - 1, through: 0, by: -1) where list[i].id == msg.id { return }
         }
         let inMs = fastEpochMs(msg.createdAt)
-        if msg.role == "context_rotation", let sid = msg.sessionId, !sid.isEmpty, (msg.turn ?? 0) == 0,
-           let insertAt = list.firstIndex(where: { $0.sessionId == sid && $0.role != "context_rotation" }) { list.insert(msg, at: insertAt) } else if let tail = list.last,
-                  let inMs,
-                  let tailMs = fastEpochMs(tail.createdAt),
-                  inMs < tailMs {
+        if let tail = list.last,
+           let inMs,
+           let tailMs = fastEpochMs(tail.createdAt),
+           inMs < tailMs {
             var idx = list.count
             while idx > 0 {
                 if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1

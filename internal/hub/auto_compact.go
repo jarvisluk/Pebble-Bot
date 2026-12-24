@@ -89,6 +89,84 @@ func (h *Hub) recordAutoCompactFailure(lane *botLane, sessionID, harnessKind str
 		_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sessionID, harnessKind, turnCount, now.UTC().Format(state.FixedWidthUTCFormat), 0, true, false)
 	}
 }
+// postTurnDividerTimestamp computes the CreatedAt timestamp for a post-turn
+// context_rotation divider message. If a subsequent user message was already
+// queued/appended while the compacted turn was running (so its timestamp is <= now),
+// the divider is anchored 1ms before the earliest such queued user message so it
+// renders above that next user turn instead of below it.
+func postTurnDividerTimestamp(store *state.Store, botID, sessionID string, completedTurn int, now time.Time) string {
+	nowUTC := now.UTC()
+	nowStr := nowUTC.Format(state.FixedWidthUTCFormat)
+	if store == nil || botID == "" {
+		return nowStr
+	}
+	recent, err := store.RecentContextMessages(botID, 20)
+	if err != nil || len(recent) == 0 {
+		return nowStr
+	}
+	var lastCompletedTS time.Time
+	hasLastCompleted := false
+	for _, m := range recent {
+		if sessionID != "" && m.SessionID == sessionID && (completedTurn <= 0 || m.Turn == completedTurn) {
+			if m.Role == "assistant" || m.Role == "agent_reply" {
+				if ts, ok := parseHubMsgTime(m.CreatedAt); ok && (!hasLastCompleted || ts.After(lastCompletedTS)) {
+					lastCompletedTS = ts
+					hasLastCompleted = true
+				}
+			}
+		}
+	}
+	var earliestNext time.Time
+	hasNext := false
+	for _, m := range recent {
+		if m.Role != "user" {
+			continue
+		}
+		mTime, ok := parseHubMsgTime(m.CreatedAt)
+		if !ok || mTime.After(nowUTC) {
+			continue
+		}
+		isQueuedAfter := false
+		if sessionID != "" && m.SessionID == sessionID && completedTurn > 0 && m.Turn > completedTurn {
+			isQueuedAfter = true
+		} else if (m.SessionID == "" || (m.SessionID == sessionID && m.Turn == 0)) && (!hasLastCompleted || !mTime.Before(lastCompletedTS)) {
+			isQueuedAfter = true
+		} else if hasLastCompleted && sessionID != "" && m.SessionID != sessionID && mTime.After(lastCompletedTS) {
+			isQueuedAfter = true
+		}
+		if isQueuedAfter && (!hasNext || mTime.Before(earliestNext)) {
+			earliestNext = mTime
+			hasNext = true
+		}
+	}
+	if !hasNext {
+		return nowStr
+	}
+	candidate := earliestNext.Add(-time.Millisecond)
+	if hasLastCompleted && candidate.Before(lastCompletedTS) {
+		// If queued user message shares the exact millisecond of lastCompletedTS,
+		// prefer staying strictly before earliestNext so ordering remains correct.
+		if earliestNext.After(lastCompletedTS) {
+			candidate = lastCompletedTS
+		}
+	}
+	return candidate.UTC().Format(state.FixedWidthUTCFormat)
+}
+
+func parseHubMsgTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC(), true
+	}
+	if t, err := time.Parse(state.FixedWidthUTCFormat, raw); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
 func (h *Hub) finishAutoCompact(lane *botLane, bot config.BotConfig, sess state.SessionRecord, target cachewindow.Target, model string, beforeTokens, afterTokens int, warmHit *bool) {
 	now := h.now().UTC()
 	nowStr, saved, completedAt, lowGain := now.Format(time.RFC3339Nano), 0, "", false
@@ -98,7 +176,8 @@ func (h *Hub) finishAutoCompact(lane *botLane, bot config.BotConfig, sess state.
 	}
 	rec := state.ContextRotationRecord{ID: state.NewContextRotationID(), BotID: bot.ID, OldSessionID: sess.ID, NewSessionID: sess.ID, Harness: target.Harness, Provider: target.Provider, Model: model, Reason: "auto_compact", PrevContextTokens: beforeTokens, ActualFirstTurnContextTokens: afterTokens, SavedTokens: saved, WarmHit: warmHit, CreatedAt: nowStr, CompletedAt: completedAt}
 	recCopy := rec
-	dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Role: "context_rotation", From: "system", Text: "", Rotation: &recCopy})
+	dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, sess.TurnCount, now)
+	dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Role: "context_rotation", From: "system", Text: "", Rotation: &recCopy, CreatedAt: dividerCreatedAt})
 	if rec.DividerMsgUID = dividerMsg.ID; h.store != nil {
 		if _, err := h.store.InsertContextRotation(rec); err != nil {
 			log.Printf("hub: failed to insert auto-compact rotation for bot %s session %s: %v", bot.ID, sess.ID, err)

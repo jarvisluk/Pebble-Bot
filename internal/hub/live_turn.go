@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"fmt"
 	"strconv"
@@ -973,7 +974,15 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	}
 	return &Event{Type: "turn_chunk", BotID: lane.bot.ID, Payload: payload}
 }
+func normalizeHubToolName(raw string) string {
+	return harness.NormalizeToolDisplayName(raw)
+}
+
 func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
+	tool = normalizeHubToolName(tool)
+	if tool == "" {
+		return
+	}
 	if lane == nil {
 		h.broadcast(Event{Type: "tool_use", BotID: botID, Payload: liveToolUsePayload(botID, tool, nil, nil)})
 		return

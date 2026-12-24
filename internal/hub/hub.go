@@ -1167,7 +1167,7 @@ func (h *Hub) syncTaskStageCardFromEvent(evt Event) {
 		return
 	}
 	if updated, ok, err := h.store.UpdateTaskStageCard(botID, taskID, status); err == nil && ok {
-		h.broadcastInternal(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated}, true)
+		h.publishUpdatedMessage(updated)
 	}
 }
 func (h *Hub) BroadcastLocalSSE(eventType, botID string, payload any) {
