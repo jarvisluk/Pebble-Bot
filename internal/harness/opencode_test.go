@@ -1736,5 +1736,27 @@ func TestOpenCodeEventLoopUnfilteredFallbackOn400(t *testing.T) {
 	tbFailIf(t, unfilteredCalls.Load() < 1, "expected unfiltered /api/event fallback attempt")
 }
 
+func TestOpenCodeInjectsPebbleMCPTimeout(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	tmpDir, _, cfgJSON, err := buildIsolatedOpenCodeConfig(RunOptions{
+		Bot:        config.BotConfig{ID: "oc-to", Workspace: ws},
+		MCPCommand: []string{"pebble", "mcp", "--bot-id", "oc-to"},
+	})
+	tbMustf(t, err, "buildIsolatedOpenCodeConfig: %v")
+	defer os.RemoveAll(tmpDir)
+	var doc struct {
+		MCP struct {
+			Servers map[string]map[string]any `json:"servers"`
+		} `json:"mcp"`
+	}
+	tbMustf(t, json.Unmarshal(cfgJSON, &doc), "unmarshal opencode config: %v", string(cfgJSON))
+	pebbleSrv := doc.MCP.Servers["pebble"]
+	if pebbleSrv == nil {
+		t.Fatalf("expected pebble MCP server in opencode config: %s", cfgJSON)
+	}
+	tbFailIf(t, pebbleSrv["timeout"] != float64(86400000), "expected pebble MCP timeout=86400000, got %#v", pebbleSrv["timeout"])
+}
+
 
 

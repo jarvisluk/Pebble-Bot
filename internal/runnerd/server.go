@@ -60,9 +60,62 @@ type managedRun struct {
 	subReplaced                                       chan struct{}
 	cancel                                            context.CancelCauseFunc
 	cancelReason                                      string
+	pauseGroup                                        *harness.TurnTimeoutPauseGroup
+	pauseStack                                        []func()
 	steerCh                                           chan harness.SteerRequest
 	pendingQ                                          *pendingQuestion
 	pendingP                                          *pendingPermission
+}
+
+func (r *managedRun) pauseTurnTimeout() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	g := r.pauseGroup
+	finished := r.finished
+	r.mu.Unlock()
+	if g == nil || finished {
+		return
+	}
+	resume := g.Pause()
+	r.mu.Lock()
+	if r.finished {
+		r.mu.Unlock()
+		resume()
+		return
+	}
+	r.pauseStack = append(r.pauseStack, resume)
+	r.mu.Unlock()
+}
+
+func (r *managedRun) resumeTurnTimeout() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	n := len(r.pauseStack)
+	if n == 0 {
+		r.mu.Unlock()
+		return
+	}
+	resume := r.pauseStack[n-1]
+	r.pauseStack = r.pauseStack[:n-1]
+	r.mu.Unlock()
+	resume()
+}
+
+func (r *managedRun) releaseAllTurnTimeoutPauses() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	stack := r.pauseStack
+	r.pauseStack = nil
+	r.mu.Unlock()
+	for i := len(stack) - 1; i >= 0; i-- {
+		stack[i]()
+	}
 }
 
 func (r *managedRun) signal() {
@@ -503,6 +556,12 @@ func (s *Server) handleConn(conn net.Conn) {
 	case FrameCancelRun:
 		s.cancelRun(strings.TrimSpace(req.RunID), strings.TrimSpace(req.Reason))
 		_ = fw.Write(Frame{Kind: FrameOK})
+	case FramePauseTimeout:
+		s.pauseRunTimeout(strings.TrimSpace(req.RunID))
+		_ = fw.Write(Frame{Kind: FrameOK})
+	case FrameResumeTimeout:
+		s.resumeRunTimeout(strings.TrimSpace(req.RunID))
+		_ = fw.Write(Frame{Kind: FrameOK})
 	case FrameAckRun:
 		s.ackRun(strings.TrimSpace(req.RunID))
 		_ = fw.Write(Frame{Kind: FrameOK})
@@ -566,15 +625,17 @@ func (s *Server) getOrStartRun(req StartRunRequest) (*managedRun, error) {
 func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts SerializableRunOptions) {
 	defer s.wg.Done()
 	baseCtx, cancelCause := context.WithCancelCause(context.Background())
-	turnCtx, _ := harness.WithTurnTimeoutPauseGroup(baseCtx)
+	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(baseCtx)
 	var timeoutCancel context.CancelFunc
 	if opts.TimeoutSec > 0 {
 		turnCtx, timeoutCancel = harness.NewPausableTimeout(turnCtx, time.Duration(opts.TimeoutSec)*time.Second)
 	}
 	run.mu.Lock()
 	run.cancel = cancelCause
+	run.pauseGroup = pauseGroup
 	run.mu.Unlock()
 	defer func() {
+		run.releaseAllTurnTimeoutPauses()
 		if timeoutCancel != nil {
 			timeoutCancel()
 		}
@@ -711,8 +772,33 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 		run.appendEventLocked(Frame{Kind: FrameDone, Result: res})
 	}
 	run.mu.Unlock()
+	run.releaseAllTurnTimeoutPauses()
 	run.signal()
 	s.maybeTriggerUpgradeExit()
+}
+
+func (s *Server) pauseRunTimeout(runID string) {
+	if s == nil || runID == "" {
+		return
+	}
+	s.mu.Lock()
+	run := s.runs[runID]
+	s.mu.Unlock()
+	if run != nil {
+		run.pauseTurnTimeout()
+	}
+}
+
+func (s *Server) resumeRunTimeout(runID string) {
+	if s == nil || runID == "" {
+		return
+	}
+	s.mu.Lock()
+	run := s.runs[runID]
+	s.mu.Unlock()
+	if run != nil {
+		run.resumeTurnTimeout()
+	}
 }
 func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, afterSeq int64) {
 	run.mu.Lock()

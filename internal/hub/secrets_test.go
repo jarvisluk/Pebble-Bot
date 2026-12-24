@@ -792,3 +792,344 @@ func TestNormalizeSecretFieldsDefaultsByKind(t *testing.T) {
 	}
 	cancel()
 }
+
+func TestHubSecretAsyncMainBotSurvivesCallerCancelAndWakesWithoutSecretLeak(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t, "new store: %v")
+	msgStore := tbVal(state.NewMessageStore(filepath.Join(tmp, "messages")))(t, "new message store: %v")
+	wokeCh := make(chan string, 1)
+	reg := harness.NewRegistry()
+	reg.Register(&questionTestHarness{
+		run: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			select {
+			case wokeCh <- opts.Prompt:
+			default:
+			}
+			return &harness.TurnResult{Text: "resumed ok"}, nil
+		},
+	})
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), MessagesDir: filepath.Join(tmp, "messages"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"}}}
+	h := New(cfg, store, msgStore, reg)
+	defer h.Close()
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	res, err := h.RequestSecret(reqCtx, "ops", SecretRequestParams{
+		Label:      "X (Twitter) Login",
+		Reason:     "Sign in to X",
+		Preset:     SecretPresetWebsiteLogin,
+		URL:        "https://x.com/i/flow/login",
+		TimeoutSec: 10,
+		Async:      true,
+		Fields: []SecretFieldInput{
+			{Name: "username", Label: "Username", Kind: "username"},
+			{Name: "password", Label: "Password", Kind: "password"},
+		},
+	})
+	tbMustf(t, err, "async RequestSecret failed: %v")
+	tbFailIf(t, res.Status != SecretStatusPending || !res.Async || res.SecretID == "", "expected async pending result, got %+v", res)
+
+	// Immediately cancel caller HTTP/MCP context (simulating harness 3-min MCP timeout).
+	// Pending secret card must survive untouched and must never have an expiry timer.
+	cancelReq()
+	items := h.ListSecrets("ops")
+	if len(items) != 1 || items[0].ID != res.SecretID {
+		t.Fatalf("expected pending secret to survive caller cancel, got %+v", items)
+	}
+	tbFailIf(t, items[0].TimeoutSec != 0 || items[0].ExpiresAt != "", "async secret must have no timeout, got timeoutSec=%d expiresAt=%q", items[0].TimeoutSec, items[0].ExpiresAt)
+
+	const secretVal = "x-super-secret-password-98765"
+	rem, err := h.RespondSecret(context.Background(), res.SecretID, SecretRespondParams{
+		Action: "submit",
+		Values: map[string]string{"username": "alice", "password": secretVal},
+	})
+	tbMustf(t, err, "RespondSecret failed: %v")
+	tbFailIf(t, len(rem) != 0, "expected 0 pending secrets after respond, got %d", len(rem))
+
+	var wakePrompt string
+	select {
+	case wakePrompt = <-wokeCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for main bot wakeup after async secret submit")
+	}
+	tbFailIf(t, !strings.Contains(wakePrompt, "[Secret Request Resolved]") || !strings.Contains(wakePrompt, res.SecretID) || !strings.Contains(wakePrompt, "Status: saved"), "unexpected wake prompt:\n%s", wakePrompt)
+	tbFailIf(t, strings.Contains(wakePrompt, secretVal), "plaintext secret leaked into wake prompt")
+	tbFailIf(t, !strings.Contains(wakePrompt, "File (password):"), "expected password file path in wake prompt:\n%s", wakePrompt)
+
+	msgs, _ := h.Messages("ops", 20)
+	for _, m := range msgs {
+		tbFailIf(t, strings.Contains(m.Text, secretVal), "plaintext secret leaked into chat message: %+v", m)
+	}
+}
+
+func TestHubSecretAsyncSubBotTaskSuspendResumePastTimeout(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	var turnNum int
+	turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
+	turn2PromptCh := make(chan string, 1)
+	th := &taskTestHarness{
+		kind: "secasync",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			turnNum++
+			if turnNum == 1 {
+				taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				reqCtx, cancelReq := context.WithCancel(ctx)
+				res, err := h.RequestSecret(reqCtx, opts.Bot.ID, SecretRequestParams{
+					TaskID: taskID,
+					Label:  "Portal API Key",
+					Preset: SecretPresetAPIToken,
+					Async:  true,
+				})
+				cancelReq()
+				if err != nil {
+					return nil, err
+				}
+				if res.Status != SecretStatusPending || !res.Async {
+					return nil, errors.New("expected pending async secret result")
+				}
+				close(turn1Entered)
+				<-releaseTurn1
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "Requested Portal API Key"}, nil
+			}
+			turn2PromptCh <- opts.Prompt
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "Used API key successfully"}, nil
+		},
+	}
+	h, _ = newTaskTestHub(t, th, nil)
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:      "ops",
+		Kind:       state.TaskKindWorker,
+		Title:      "API sync",
+		Prompt:     "Sync portal data",
+		Harness:    "secasync",
+		TimeoutSec: 1,
+		Delivery:   state.TaskDeliverySilent,
+	})
+	tbMustf(t, err, "SpawnTask: %v")
+
+	select {
+	case <-turn1Entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to request secret")
+	}
+	close(releaseTurn1)
+
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		cur, gErr := h.GetTask(task.ID)
+		return gErr == nil && cur != nil && cur.Status == state.TaskStatusWaitingSecret
+	}, "task parked in waiting_secret")
+
+	// Wait longer than TimeoutSec=1 to verify waiting_secret never times out.
+	time.Sleep(1250 * time.Millisecond)
+	cur, err := h.GetTask(task.ID)
+	tbMustf(t, err, "GetTask: %v")
+	tbFailIf(t, cur.Status != state.TaskStatusWaitingSecret, "expected task to stay waiting_secret past TimeoutSec=1, got %s (%q)", cur.Status, cur.Error)
+
+	items := h.ListSecrets("ops")
+	if len(items) != 1 || items[0].TaskID != task.ID {
+		t.Fatalf("expected 1 pending task secret, got %+v", items)
+	}
+	const secretToken = "tok-async-task-secret-42"
+	_, err = h.RespondSecret(context.Background(), items[0].ID, SecretRespondParams{Action: "submit", Value: secretToken})
+	tbMustf(t, err, "RespondSecret: %v")
+
+	var p2 string
+	select {
+	case p2 = <-turn2PromptCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn 2 resume after secret submit")
+	}
+	tbFailIf(t, !strings.Contains(p2, "[Secret Request Resolved]") || !strings.Contains(p2, items[0].ID), "unexpected turn 2 prompt:\n%s", p2)
+	tbFailIf(t, strings.Contains(p2, secretToken), "plaintext secret leaked into task resume prompt")
+
+	finished, err := h.WaitTask(context.Background(), task.ID)
+	tbMustf(t, err, "WaitTask: %v")
+	tbFailIf(t, finished.Status != state.TaskStatusCompleted || finished.Output != "Used API key successfully", "unexpected finished task: %+v", finished)
+}
+
+func TestHubSecretAsyncSubBotEarlyResolveBeforeTurn1Ends(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	var turnNum int
+	turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
+	th := &taskTestHarness{
+		kind: "secearly",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			turnNum++
+			if turnNum == 1 {
+				taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				if _, err := h.RequestSecret(ctx, opts.Bot.ID, SecretRequestParams{TaskID: taskID, Label: "Early Secret", Async: true}); err != nil {
+					return nil, err
+				}
+				close(turn1Entered)
+				<-releaseTurn1
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "turn 1 done"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "turn 2 done"}, nil
+		},
+	}
+	h, _ = newTaskTestHub(t, th, nil)
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Early", Prompt: "run", Harness: "secearly", Delivery: state.TaskDeliverySilent})
+	tbMustf(t, err, "SpawnTask: %v")
+
+	select {
+	case <-turn1Entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn 1")
+	}
+	items := h.ListSecrets("ops")
+	if len(items) != 1 {
+		t.Fatalf("expected 1 pending secret, got %+v", items)
+	}
+	_, err = h.RespondSecret(context.Background(), items[0].ID, SecretRespondParams{Action: "submit", Value: "early-val"})
+	tbMustf(t, err, "RespondSecret early: %v")
+	close(releaseTurn1)
+
+	finished, err := h.WaitTask(context.Background(), task.ID)
+	tbMustf(t, err, "WaitTask: %v")
+	tbFailIf(t, finished.Status != state.TaskStatusCompleted || finished.Output != "turn 2 done", "expected turn 2 done after early resolve, got %+v", finished)
+}
+
+func TestHubSecretAsyncVaultCheckoutAutoApproveAndPrompt(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	pwAuto, pwPrompt, trueVal, falseVal := "auto-pass-1", "prompt-pass-2", true, false
+	autoItem, err := svc.UpsertItem(vault.UpsertInput{Title: "Auto Login", Kind: vault.KindWebsiteLogin, URL: "https://auto.example.com", Username: "u1", Password: &pwAuto, AutoApprove: &trueVal})
+	tbMustf(t, err, "upsert auto item: %v")
+	promptItem, err := svc.UpsertItem(vault.UpsertInput{Title: "Prompt Login", Kind: vault.KindWebsiteLogin, URL: "https://prompt.example.com", Username: "u2", Password: &pwPrompt, AutoApprove: &falseVal})
+	tbMustf(t, err, "upsert prompt item: %v")
+
+	// Auto-approved vault item returns saved immediately even when Async=true.
+	autoRes, err := h.CheckoutVault(context.Background(), "bot", VaultCheckoutParams{ItemID: autoItem.ID, BotID: "ops", Async: true})
+	tbMustf(t, err, "CheckoutVault auto: %v")
+	tbFailIf(t, autoRes.Status != SecretStatusSaved || autoRes.Async || len(autoRes.Files) == 0, "expected immediate saved checkout for auto-approve item, got %+v", autoRes)
+
+	// Non-auto-approved vault item with Async=true returns pending without blocking.
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	promptRes, err := h.CheckoutVault(reqCtx, "bot", VaultCheckoutParams{ItemID: promptItem.ID, BotID: "ops", Async: true, TimeoutSec: 15})
+	cancelReq()
+	tbMustf(t, err, "CheckoutVault prompt: %v")
+	tbFailIf(t, promptRes.Status != SecretStatusPending || !promptRes.Async || promptRes.SecretID == "", "expected async pending vault checkout, got %+v", promptRes)
+	items := h.ListSecrets("ops")
+	tbFailIf(t, len(items) != 1 || items[0].ID != promptRes.SecretID || items[0].TimeoutSec != 0, "expected persistent pending vault secret with no timeout, got %+v", items)
+	tbFailIf(t, len(items[0].Fields) < 2 || items[0].Fields[0].Value != "u2" || items[0].Fields[1].Value != "", "expected CheckoutVault fallback prompt to prefill username %q and keep password blank, got %+v", "u2", items[0].Fields)
+}
+
+func TestSecretFieldPrefillPassthroughAndSensitiveStripping(t *testing.T) {
+	t.Parallel()
+	trueVal, falseVal := true, false
+
+	// 1. normalizeSecretFields passes through non-sensitive value/defaultValue and strips all sensitive fields.
+	plainFields, err := normalizeSecretFields([]SecretFieldInput{
+		{Name: "username", Label: "Username", Kind: "username", Value: "  octocat  "},
+		{Name: "email", Label: "Email", Kind: "email", DefaultValue: "alice@example.com"},
+		{Name: "host", Label: "Host", Kind: "text", Value: "prod.example.com", DefaultValue: "fallback.example.com"},
+		{Name: "account", Label: "Account", Value: "inferred-acct"},
+	})
+	tbMustf(t, err, "normalizeSecretFields plain: %v")
+	sensitiveFields, err := normalizeSecretFields([]SecretFieldInput{
+		{Name: "password", Label: "Password", Kind: "password", Value: "MUST-NOT-PREFILL"},
+		{Name: "password_plain", Label: "Password Plain", Kind: "password", Secret: &falseVal, Value: "MUST-NOT-PREFILL-2"},
+		{Name: "otp", Label: "OTP", Kind: "otp", DefaultValue: "123456"},
+		{Name: "token", Label: "Token", Kind: "token", Value: "tok_secret"},
+		{Name: "api_key", Label: "API Key", Secret: &falseVal, Value: "sk_secret"},
+		{Name: "hidden_email", Label: "Hidden Email", Kind: "email", Secret: &trueVal, Value: "hidden@example.com"},
+		{Name: "unknown_custom", Label: "Custom", Value: "unknown-secret"},
+	})
+	tbMustf(t, err, "normalizeSecretFields sensitive: %v")
+	fields := append(plainFields, sensitiveFields...)
+	byName := make(map[string]SecretFieldSpec, len(fields))
+	for _, f := range fields {
+		byName[f.Name] = f
+	}
+	tbFailIf(t, byName["username"].Value != "octocat" || byName["username"].Secret, "expected username prefilled unmasked, got %+v", byName["username"])
+	tbFailIf(t, byName["email"].Value != "alice@example.com" || byName["email"].Secret, "expected email defaultValue prefilled, got %+v", byName["email"])
+	tbFailIf(t, byName["host"].Value != "prod.example.com" || byName["host"].Secret, "expected value to take precedence over defaultValue, got %+v", byName["host"])
+	tbFailIf(t, byName["account"].Kind != "username" || byName["account"].Secret || byName["account"].Value != "inferred-acct", "expected omitted-kind account field inferred non-sensitive and prefilled, got %+v", byName["account"])
+	for _, sensitiveName := range []string{"password", "password_plain", "otp", "token", "api_key", "hidden_email", "unknown_custom"} {
+		f := byName[sensitiveName]
+		tbFailIf(t, f.Value != "" || f.DefaultValue != "", "sensitive field %q must NEVER carry prefilled value, got %+v", sensitiveName, f)
+	}
+
+	// 2. Vault match (both AutoApprove=false providerMatches and ForcePrompt=true update) prefills username without overwriting explicit caller prefill or leaking password.
+	h, _, _ := newSecretTestHub(t)
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	pw := "vault-pass-secret"
+	item, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Acme Portal",
+		URL:         "https://portal.acme.test/login",
+		Username:    "vault-user@acme.test",
+		Password:    &pw,
+		AutoApprove: &falseVal,
+	})
+	tbMustf(t, err, "UpsertItem: %v")
+
+	// 2a. AutoApprove=false -> vaultMatches present AND username field prefilled from Vault match.
+	resA, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:  "Acme Portal",
+		Preset: SecretPresetWebsiteLogin,
+		URL:    "https://portal.acme.test/login",
+		Async:  true,
+		Fields: []SecretFieldInput{
+			{Name: "email", Label: "Email", Kind: "email"},
+			{Name: "password", Label: "Password", Kind: "password"},
+		},
+	})
+	tbMustf(t, err, "RequestSecret vault match: %v")
+	pendingA := waitPendingSecretForTest(t, h, "ops", "Acme Portal")
+	tbFailIf(t, len(pendingA.Fields) != 2, "expected 2 fields, got %+v", pendingA.Fields)
+	tbFailIf(t, pendingA.Fields[0].Value != "vault-user@acme.test", "expected email prefilled from Vault match, got %+v", pendingA.Fields[0])
+	tbFailIf(t, pendingA.Fields[1].Value != "", "expected password field blank, got %+v", pendingA.Fields[1])
+	tbFailIf(t, len(pendingA.ProviderMatches) != 1 || pendingA.ProviderMatches[0].Username != "vault-user@acme.test", "expected providerMatches populated, got %+v", pendingA.ProviderMatches)
+
+	// Submit omitting prefilled non-sensitive email key (e.g. older client) still succeeds via non-sensitive fallback, while password is required.
+	if _, err := h.RespondSecret(context.Background(), resA.SecretID, SecretRespondParams{Action: "submit", Values: map[string]string{}}); err == nil {
+		t.Fatal("expected missing required password to fail")
+	}
+	_, err = h.RespondSecret(context.Background(), resA.SecretID, SecretRespondParams{Action: "submit", Values: map[string]string{"password": "new-typed-password"}, SaveToVault: &falseVal})
+	tbMustf(t, err, "RespondSecret with prefilled email fallback: %v")
+
+	// 2b. ForcePrompt=true on explicit VaultItemID still prefills known Vault username, and explicit caller value wins over Vault username.
+	resB, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:       "Acme Retry",
+		VaultItemID: item.ID,
+		ForcePrompt: true,
+		Preset:      SecretPresetWebsiteLogin,
+		URL:         "https://portal.acme.test/login",
+		Async:       true,
+		Fields: []SecretFieldInput{
+			{Name: "username", Label: "Username", Kind: "username"},
+			{Name: "password", Label: "Password", Kind: "password"},
+		},
+	})
+	tbMustf(t, err, "RequestSecret ForcePrompt: %v")
+	pendingB := waitPendingSecretForTest(t, h, "ops", "Acme Retry")
+	tbFailIf(t, pendingB.Fields[0].Value != "vault-user@acme.test" || pendingB.Fields[1].Value != "", "expected ForcePrompt to prefill Vault username only, got %+v", pendingB.Fields)
+	_, err = h.RespondSecret(context.Background(), resB.SecretID, SecretRespondParams{Action: "decline"})
+	tbMustf(t, err, "decline B: %v")
+
+	resC, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:           "Acme Explicit Override",
+		ClientRequestID: "explicit-override",
+		VaultItemID:     item.ID,
+		ForcePrompt:     true,
+		Preset:          SecretPresetWebsiteLogin,
+		URL:             "https://portal.acme.test/login",
+		Async:           true,
+		Fields: []SecretFieldInput{
+			{Name: "username", Label: "Username", Kind: "username", Value: "explicit@acme.test"},
+			{Name: "password", Label: "Password", Kind: "password", Value: "blocked-secret"},
+		},
+	})
+	tbMustf(t, err, "RequestSecret explicit override: %v")
+	pendingC := waitPendingSecretForTest(t, h, "ops", "Acme Explicit Override")
+	tbFailIf(t, pendingC.Fields[0].Value != "explicit@acme.test", "expected explicit caller value preserved over Vault username, got %+v", pendingC.Fields[0])
+	tbFailIf(t, pendingC.Fields[1].Value != "", "expected password prefill stripped, got %+v", pendingC.Fields[1])
+	_, err = h.RespondSecret(context.Background(), resC.SecretID, SecretRespondParams{Action: "decline"})
+	tbMustf(t, err, "decline C: %v")
+}

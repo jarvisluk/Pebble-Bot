@@ -547,7 +547,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		}
 	}
 	if !textOnly && len(opts.MCPCommand) > 0 {
-		srvCfg := map[string]any{"type": "local", "command": opts.MCPCommand}
+		srvCfg := map[string]any{"type": "local", "command": opts.MCPCommand, "timeout": 86400000}
 		if len(opts.MCPEnv) > 0 {
 			envCopy := make(map[string]string, len(opts.MCPEnv))
 			for k, v := range opts.MCPEnv {

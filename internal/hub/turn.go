@@ -133,6 +133,7 @@ type botLane struct {
 	cancelMu                                                                                                                         sync.Mutex
 	cancel                                                                                                                           context.CancelCauseFunc
 	activePauseGroup                                                                                                                 *harness.TurnTimeoutPauseGroup
+	activeRunnerRunID                                                                                                                string
 	projCtxMu                                                                                                                        sync.Mutex
 	projCtxKey, projCtxDigest, lastProjSessID, lastProjHarness, lastProjTarget, lastProjDigest, sessionProjTarget, sessionProjSessID string
 	lastAgentsSessID, lastAgentsHarness, lastAgentsDigest                                                                            string
@@ -2783,6 +2784,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if lane.activePauseGroup == pauseGroup {
 				lane.activePauseGroup = nil
 			}
+			lane.activeRunnerRunID = ""
 			lane.cancelMu.Unlock()
 		}
 		var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
@@ -3008,6 +3010,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					opts.OnToolUse(toolName)
 				}
 			},
+		}
+		if h.RunnerClient() != nil && (attachMode || trackInFlight) {
+			lane.cancelMu.Lock()
+			lane.activeRunnerRunID = runID
+			lane.cancelMu.Unlock()
 		}
 		res, usedRunnerd, err := h.executeViaRunnerOrLocal(turnCtx, runID, state.InFlightOwnerBot, bot.ID, attachMode, trackInFlight, bot.Harness, runner, runOpts, 0, progressTracker)
 		lane.steer.end()

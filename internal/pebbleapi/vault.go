@@ -24,6 +24,7 @@ type VaultCheckoutRequest struct {
 	TimeoutSec    int    `json:"timeoutSec,omitempty"`
 	UseSSHAgent   bool   `json:"useSshAgent,omitempty"`
 	ForcePrompt   bool   `json:"forcePrompt,omitempty"`
+	Async         bool   `json:"async,omitempty"`
 }
 
 type VaultPasskeyAssertRequest struct {

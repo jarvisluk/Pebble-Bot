@@ -391,6 +391,38 @@ func (c *Client) CancelRun(ctx context.Context, runID, reason string) error {
 	_, err = readFrame(br)
 	return err
 }
+func (c *Client) PauseRunTimeout(ctx context.Context, runID string) error {
+	if c == nil || strings.TrimSpace(runID) == "" {
+		return nil
+	}
+	conn, br, fw, ok, err := c.dialFast(ctx)
+	if !ok || err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := fw.Write(Frame{Kind: FramePauseTimeout, RunID: strings.TrimSpace(runID)}); err != nil {
+		return err
+	}
+	_, err = readFrame(br)
+	return err
+}
+func (c *Client) ResumeRunTimeout(ctx context.Context, runID string) error {
+	if c == nil || strings.TrimSpace(runID) == "" {
+		return nil
+	}
+	conn, br, fw, ok, err := c.dialFast(ctx)
+	if !ok || err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := fw.Write(Frame{Kind: FrameResumeTimeout, RunID: strings.TrimSpace(runID)}); err != nil {
+		return err
+	}
+	_, err = readFrame(br)
+	return err
+}
 func (c *Client) SteerRun(ctx context.Context, runID, prompt string, attachments []harness.Attachment) error {
 	if c == nil || strings.TrimSpace(runID) == "" {
 		return harness.ErrSteerTurnInactive

@@ -167,6 +167,10 @@ func (s *Server) handleVaultTool(ctx context.Context, name string, rawArgs json.
 				return "invalid use_vault_item arguments: " + err.Error(), true, true
 			}
 		}
+		args.TimeoutSec = 0
+		if s.client != nil && s.client.SelfBotID() != "" {
+			args.Async = true
+		}
 		if args.CallerCwd == "" {
 			if wd, err := os.Getwd(); err == nil {
 				args.CallerCwd = wd
