@@ -228,7 +228,12 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
           flushScrollContainer();
         });
       } else {
-        flushScrollContainer();
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            flushScrollContainer();
+          });
+        }
       }
     };
     vv.addEventListener('resize', onViewportResize);

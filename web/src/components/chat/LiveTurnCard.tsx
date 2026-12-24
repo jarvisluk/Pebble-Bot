@@ -31,6 +31,8 @@ const MAX_INLINE_TOOL_CHIPS = 4;
 const MAX_FOOTER_TOOL_CHARS = 48;
 const THOUGHT_COMPACT_CHARS = 220;
 const THOUGHT_COMPACT_LINES = 3;
+const NOOP_HL_SUBSCRIBE = () => () => {};
+const ZERO_HL_VERSION = () => 0;
 
 function compactToolLabel(raw: string, maxLen = MAX_FOOTER_TOOL_CHARS): string {
   const clean = raw.trim().replace(/\s+/g, ' ');
@@ -232,7 +234,12 @@ const LiveProseStableHtml: React.FC<{ html: string }> = React.memo(({ html }) =>
 const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
   ({ seq, text, isActive, lang, shimmerLabel, htmlCache }) => {
     const displayedText = useStreamDrip(text, isActive);
-    const hlVer = useSyncExternalStore(subscribeSyntaxHighlighter, getSyntaxHighlighterVersion, getSyntaxHighlighterVersion);
+    const hasFencedCode = displayedText.includes('```') || text.includes('```');
+    const hlVer = useSyncExternalStore(
+      hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE,
+      hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION,
+      hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION,
+    );
     const tailRef = useRef<HTMLDivElement | null>(null);
     const shellRef = useRef<HTMLDivElement | null>(null);
     const innerRef = useRef<HTMLDivElement | null>(null);
