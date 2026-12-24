@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.62] - 2026-12-24
+
+### Features
+- **streamlab**: add WAN chaos HTTP/SSE proxy and --network-profile support (`011e4b99`)
+- **streamlab**: add Web and Android execution drivers and 4-platform report aggregation (`67230467`)
+- **streamlab**: integrate live macOS and iOS Simulator dual-pass execution (`a0cd6eef`)
+- **mesh**: wire pebble-kit v0.8.0 pairing circuit breaker and QUIC reverse verification (`16a471ed`)
+- **e2e**: add Pebble StreamLab cross-platform streaming test framework (`9715a744`)
+- **settings**: unify notification categories under App General Notifications across Web, Apple, and Android (`a6268d50`)
+
+### Bug Fixes
+- **chat**: settle chat thread on keyboard dismiss across iOS, Android, and Web + add iOS XCUITest suite (`cb6cd255`)
+- **streamlab**: filter >10s sentinel framestats in android_gfxinfo (`0f7008fc`)
+- **streamlab**: wire Android DEBUG auto-connect intent and fail strict gate on frames=0 (`2f5118da`)
+- **streamlab**: drain ChaosProxy SSE stream before teardown on WAN profiles (`bc9980f3`)
+- **streamlab**: support internal/web/dist and live Playwright auth/onboarding flow (`254cc376`)
+- **streamlab**: wait for iOS cold-launch warmup and ignore silent NO_REPLY in blankAfterLive probe (`ef389cbf`)
+- **streamlab**: honor --macos-app in preflight and activate macOS window before Pass 1 (`d37636c3`)
+- **hub**: preserve immediate setLiveText for mid-flight GetTask hydration (`6239a1a5`)
+- **ci**: sync pebble-kit apple mesh mirrors and fix android unit test params (`a56fb6da`)
+- **chat**: anchor live cards chronologically and hide non-user subtask replies from queued tray (`bd86743e`)
+- **auth**: block sub-bot tokens from parent session, bootstrap, routine, and update mutations (`1eb1f357`)
+- **ui**: prevent banner pill buttons from wrapping on narrow screens across Apple, Android, and Web (`51b781ca`)
+- **test**: complete host env, gitconfig, benchmark, and web test isolation (`17cdf5c9`)
+- **native**: collapse vault and settings headers on compact scroll (`c22865fc`)
+- **live-turn**: hold back streaming NO_REPLY and hide empty prose bubbles across all clients (`6c5f5927`)
+- **apple**: consolidate macOS streaming TextKit/layout fixes and sync non-streaming prose across Apple and Android (`d5f5d025`)
+- **live-activity**: sync lock-screen tool updates across backend, Apple, and Android (`fdf931c8`)
+
+### Performance
+- **desktop**: upgrade pebble-kit v0.9.0 and destroy idle WebView windows in tray (`d1947ac8`)
+- **memory**: trim idle background memory across server, desktop, web, Apple, and Android (`4f017dd2`)
+- **stream**: round 2 tc-07 prose monotonicity, tc-08 history isolation, and go sse low-alloc (`117158a9`)
+- **stream**: round 1 hot-path optimizations across hub, web, apple, and android (`43faf608`)
+- **android**: structured SyntaxHighlighter cache keys, palette ref fast path, and backward recentToolsForTurn scan (`c6426c1b`)
+- **apple**: fast LUT hex encoding, single-pass LiveActivity sync, and O(1) bot lookups (`083d5a1f`)
+- **web**: lazy-load syntaxHighlight and ChatErrorCard, stabilize GeneralTab push toggle callback (`854313c0`)
+- **state**: slab-allocate cloneBotTasks and optimize GetLatestBotTaskEventsByType (`b04494e2`)
+- **hub**: add incremental eventlog cursor caches and deduplicate bot host view reads (`ee55f1c6`)
+
+### Documentation
+- **prompt**: sync slim MCP default, computer_use vault allowlist, sub-bot boundaries, and bot update approval card (`5de15bda`)
+
+### Maintenance
+- bump version to 0.3.58 (build 451) (`04cd82a0`)
+- bump version to 0.3.57 (build 450) (`0cd54ea3`)
+- bump version to 0.3.56 (build 449) (`c6fa7c45`)
+- **apple**: sync LANDiscoveryBrowser.swift from pebble-kit (`bcd727b3`)
+- **auth**: use cross-bot memory index write for sub-task coordinator self-approval test (`83055ffb`)
+
 ## [v0.3.47] - 2026-12-24
 
 ### Features
