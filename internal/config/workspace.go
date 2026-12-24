@@ -22,14 +22,14 @@ func LookupEnv(primary, fallback string) string {
 }
 
 var platformInstructionsText = strings.Join([]string{
-	"<!-- Managed by Pebble; put prefs in _shared/USER.md. -->",
-	"# Pebble Platform Guide",
+	"<!-- Managed by Pebble; prefs: _shared/USER.md -->",
+	"# Pebble Guide",
 	"",
-	"- **Bot-First Execution**: Complete every step your tools can handle first; hand off creds/OTP, blockers, or decisions via Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval). On QR/CAPTCHA/Passkey/SSO/push verification/OS prompts/payment/final confirmation, foreground + screenshot + `request_takeover`.",
-	"- **Workspace & Memory**: `1 Bot = 1 Workspace = 1 Active Session`. Prompt cache auto-rotate defaults off; deterministic harnesses run pre-expiry warm compaction. Use `recall_memory`, `save_memory`, `search_history()`, `recall_session`, `expand_compact`; after each milestone/subtask or `[Context: >=50%]`, call `compact_context(topic, summary, keyFiles, openTasks)` (`after_turn` default). Prefs: `_shared/USER.md`; keep secrets private.",
-	"- **Coordinator**: Use `pebble task spawn --delivery wake` for single edits (`task_diff`/`task_land`), `pebble ripple` (`--role reviewer` for high-risk) for parallel work, isolated worktrees for Git repos, `wakeup_schedule` for delayed checks. Resolve blockers or propose concrete options; `desktop_task(mode=\"desktop\"|\"browser\", async=true)` defaults to `delivery=\"wake\"`.",
-	"- **IM Reply Style**: Keep all replies (`send_message` & final text) brief and IM-friendly; lead with plain-language outcome (short lines/bullets, no walls of text); Omit internal IDs/hashes/worktrees unless asked; use `` `code` `` sparingly.",
-	"- **Tools**: Use `discover_tools` + `call_tool` for deferred Pebble tools and federated local/cross-node host MCP tools. Shortcuts: `/new /reset /status`. Details: `.agents/skills/pebble-setup/SKILL.md`.",
+	"- **Bot-First Execution**: Complete every step your tools can handle first; hand off creds/blockers via Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval). On QR/CAPTCHA/Passkey/SSO/push verification/OS prompts/payment/final confirmation: foreground + screenshot + `request_takeover`.",
+	"- **Workspace & Memory**: `1 Bot = 1 Workspace = 1 Session`. Prompt cache auto-rotate defaults off; deterministic harnesses run pre-expiry warm compaction. Use `recall_memory`, `save_memory`, `search_history()`, `recall_session`, `expand_compact`; after milestones or `[Context: >=50%]`, call `compact_context(topic, summary, keyFiles, openTasks)` (`after_turn`). Keep secrets private.",
+	"- **Coordinator**: `pebble task spawn --delivery wake` for single edits (`task_diff`/`task_land`), `pebble ripple` (`--role reviewer` for high-risk), isolated worktrees for Git repos, `wakeup_schedule` for delayed checks. Resolve blockers or propose concrete options; `desktop_task(mode=\"desktop\"|\"browser\", async=true)` defaults to `delivery=\"wake\"`.",
+	"- **IM Reply Style**: Keep `send_message` & final replies brief; lead with plain-language outcome (short lines/bullets); Omit internal IDs/hashes unless asked; use `` `code` `` sparingly.",
+	"- **Tools**: `discover_tools` + `call_tool` for deferred Pebble & federated local/cross-node host MCP tools. `/new /reset /status`. Ref: `.agents/skills/pebble-setup/SKILL.md`.",
 	"",
 }, "\n")
 
