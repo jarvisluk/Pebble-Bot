@@ -1231,9 +1231,9 @@ extension View {
         self
         #endif
     }
-    @ViewBuilder func hubDesktopChromeHidden(_ hidden: Bool, hideNavBar: Bool = false) -> some View {
+    @ViewBuilder func hubDesktopChromeHidden(_ hidden: Bool, hideNavBar: Bool = false, hideWindowToolbar: Bool = false) -> some View {
         #if os(macOS)
-        self.toolbar(hidden ? .hidden : .visible, for: .windowToolbar)
+        self.toolbar((hidden || hideWindowToolbar) ? .hidden : .visible, for: .windowToolbar)
         #elseif os(iOS)
         self
             .toolbar((hidden || hideNavBar) ? .hidden : .visible, for: .navigationBar).statusBarHidden(hidden).persistentSystemOverlays(hidden ? .hidden : .automatic)

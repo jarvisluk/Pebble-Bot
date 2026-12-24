@@ -10,7 +10,7 @@ struct DesktopView: View {
     var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
-    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; @State private var stageSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var streamCtrl: H264StreamController { hub.desktopStream.controller }
+    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var fileFullscreen = false; @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; @State private var stageSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var streamCtrl: H264StreamController { hub.desktopStream.controller }
     init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
     private var isPhoneLandscape: Bool {
         #if os(iOS)
@@ -36,6 +36,9 @@ struct DesktopView: View {
     private var isDesktopFullscreen: Bool {
         if standalone { return !standaloneGridMode }
         return activeTab.kind == .desktop && fsState.mode != .none
+    }
+    private var isFileFullscreen: Bool {
+        !standalone && activeTab.kind == .file && fileFullscreen
     }
     private func closeView() { guard !isClosing else { return }; isClosing = true; hubDismissKeyboard(); if let onClose { onClose() } else { dismiss(); if windowFsCtrl.currentWindowFullscreen { windowFsCtrl.setSystemFullscreen(false) } }; hub.desktopStream.stopNowDeferred() }
     private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, verticalIsCompact: isPhoneLandscape, size: stageSafeSize) }
@@ -76,6 +79,19 @@ struct DesktopView: View {
         }
         switch transition.effect { case .none: break; case .enterSystemFullscreen: windowFsCtrl.setSystemFullscreen(true); case .exitSystemFullscreen: windowFsCtrl.setSystemFullscreen(false) }
     }
+    private func setFileFullscreen(_ next: Bool, animated: Bool = true) {
+        let wasFullscreen = fileFullscreen
+        guard wasFullscreen != next else { return }
+        fileFullscreen = next
+        let updateVisibility = {
+            if !wasFullscreen && next { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !next { columnVisibility = savedColumnVisibility }
+        }
+        if animated {
+            PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion, updateVisibility)
+        } else {
+            updateVisibility()
+        }
+    }
     private var targets: [DesktopTarget] {
         var list = hub.desktopTargets
         if list.isEmpty {
@@ -111,6 +127,8 @@ struct DesktopView: View {
     private func switchBot(_ nextId: String) { guard !nextId.isEmpty, nextId != resolvedBotId else { return }; chatBotId = nextId; router.desktop?.botId = nextId; router.openBot(nextId) }
     var body: some View {
         let desktopFullscreen = isDesktopFullscreen
+        let fileFs = isFileFullscreen
+        let chromeHidden = desktopFullscreen || fileFs
         ZStack {
             GeometryReader { safeGeo in
                 Color.clear
@@ -145,12 +163,12 @@ struct DesktopView: View {
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                             } detail: {
                                 VStack(spacing: 0) {
-                                    if !desktopFullscreen && !showInlineToolbarTabs { if hideWideDetailNavBar { stageTabBarView(inToolbar: false, minBarHeight: platformStageExpandedHeaderHeight, includeTrailingActions: true) } else { stageTabBarView(inToolbar: false) } }
+                                    if !chromeHidden && !showInlineToolbarTabs { if hideWideDetailNavBar { stageTabBarView(inToolbar: false, minBarHeight: platformStageExpandedHeaderHeight, includeTrailingActions: true) } else { stageTabBarView(inToolbar: false) } }
                                     stageBody
                                         .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .safeAreaInset(edge: .top, spacing: 0) {
-                                    if !desktopFullscreen && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
+                                    if !chromeHidden && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
                                 }.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
                                     guard showInlineToolbarTabs else { return }
                                     let bucket = (nextWidth / 48).rounded() * 48
@@ -166,13 +184,14 @@ struct DesktopView: View {
                             .hubStageFullscreenEdges(desktopFullscreen)
                             .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
                             .navigationTitle("").inlineNavTitle()
-                            .hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen && !hideWideDetailNavBar)
-                            .hubDesktopChromeHidden(desktopFullscreen, hideNavBar: hideWideDetailNavBar)
+                            .hubStageNavigationBarBackground(p.page, visible: !chromeHidden && !hideWideDetailNavBar)
+                            .hubDesktopChromeHidden(desktopFullscreen, hideNavBar: hideWideDetailNavBar || fileFs, hideWindowToolbar: fileFs)
                             .hubRemoveSidebarToggle()
                             .macSeamlessWindowToolbar()
                             .toolbar { detailStageToolbar }
                             .hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in applyFullscreen(.systemFullscreenChanged(isSystemFs)) }
                             .onKeyPress(.escape) {
+                                if isFileFullscreen { setFileFullscreen(false); return .handled }
                                 guard fsState.mode == .page, !draftFocused else { return .ignored }
                                 applyFullscreen(.togglePage)
                                 return .handled
@@ -184,7 +203,7 @@ struct DesktopView: View {
                                 .environment(\.hubStageSidebarMotion, stageSplitMotion)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .safeAreaInset(edge: .top, spacing: 0) {
-                                    if !desktopFullscreen && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
+                                    if !chromeHidden && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
                                 }
                                 .hubNativeElasticSplitColumn(min: 300, ideal: 340, max: 440, collapseThreshold: 215, columnVisibility: $columnVisibility, motionState: stageSplitMotion, velocitySign: 1)
                                 .navigationTitle("").inlineNavTitle().hubRemoveSidebarToggle()
@@ -192,12 +211,12 @@ struct DesktopView: View {
                         } detail: {
                             NavigationStack {
                                 VStack(spacing: 0) {
-                                    if !desktopFullscreen && !showInlineToolbarTabs { if hideWideDetailNavBar { stageTabBarView(inToolbar: false, minBarHeight: platformStageExpandedHeaderHeight, includeTrailingActions: true) } else { stageTabBarView(inToolbar: false) } }
+                                    if !chromeHidden && !showInlineToolbarTabs { if hideWideDetailNavBar { stageTabBarView(inToolbar: false, minBarHeight: platformStageExpandedHeaderHeight, includeTrailingActions: true) } else { stageTabBarView(inToolbar: false) } }
                                     stageBody
                                         .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .safeAreaInset(edge: .top, spacing: 0) {
-                                    if !desktopFullscreen && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
+                                    if !chromeHidden && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
                                 }.hubStageFullscreenEdges(desktopFullscreen).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
                                     guard showInlineToolbarTabs else { return }
                                     if platformLiveSplitResizeActive && detailPaneWidth > 0 { return }
@@ -209,11 +228,12 @@ struct DesktopView: View {
                                     let nextCap = max(160, bucket - leadingReserve - trailingReserve)
                                     let affectsTabs = detailPaneWidth == 0 || prevCap < maxStripWidth || nextCap < maxStripWidth
                                     if affectsTabs && (detailPaneWidth == 0 || abs(bucket - detailPaneWidth) >= 48) { detailPaneWidth = bucket }
-                                }.background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen && !hideWideDetailNavBar).hubDesktopChromeHidden(desktopFullscreen, hideNavBar: hideWideDetailNavBar).hubRemoveSidebarToggle()
+                                }.background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !chromeHidden && !hideWideDetailNavBar).hubDesktopChromeHidden(desktopFullscreen, hideNavBar: hideWideDetailNavBar || fileFs, hideWindowToolbar: fileFs).hubRemoveSidebarToggle()
                                 .toolbar { detailStageToolbar }
                             }
-                        }.navigationSplitViewStyle(.balanced).hubRemoveSidebarToggle().hubStageFullscreenEdges(desktopFullscreen).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).macSeamlessWindowToolbar().hubDesktopChromeHidden(desktopFullscreen).hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in applyFullscreen(.systemFullscreenChanged(isSystemFs)) }
+                        }.navigationSplitViewStyle(.balanced).hubRemoveSidebarToggle().hubStageFullscreenEdges(desktopFullscreen).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).macSeamlessWindowToolbar().hubDesktopChromeHidden(desktopFullscreen, hideNavBar: fileFs, hideWindowToolbar: fileFs).hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in applyFullscreen(.systemFullscreenChanged(isSystemFs)) }
                         .onKeyPress(.escape) {
+                            if isFileFullscreen { setFileFullscreen(false); return .handled }
                             guard fsState.mode == .page, !draftFocused else { return .ignored }
                             applyFullscreen(.togglePage)
                             return .handled
@@ -222,12 +242,13 @@ struct DesktopView: View {
                 } else {
                     NavigationStack {
                         VStack(spacing: 0) {
-                            if !desktopFullscreen { stageTabBarView(inToolbar: false) }
+                            if !chromeHidden { stageTabBarView(inToolbar: false) }
                             stageBody
                                 .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                        }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity).hubStageFullscreenEdges(desktopFullscreen).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).macSeamlessWindowToolbar().navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen).hubDesktopChromeHidden(desktopFullscreen)
+                        }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity).hubStageFullscreenEdges(desktopFullscreen).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).macSeamlessWindowToolbar().navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !chromeHidden).hubDesktopChromeHidden(desktopFullscreen, hideNavBar: fileFs, hideWindowToolbar: fileFs)
                         .toolbar { compactStageToolbar }.hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in applyFullscreen(.systemFullscreenChanged(isSystemFs)) }
                         .onKeyPress(.escape) {
+                            if isFileFullscreen { setFileFullscreen(false); return .handled }
                             guard fsState.mode == .page, !draftFocused else { return .ignored }
                             applyFullscreen(.togglePage)
                             return .handled
@@ -254,6 +275,8 @@ struct DesktopView: View {
             applyFullscreen(.landscapeChanged(landscape && activeTab.kind == .desktop))
         }.onChange(of: isDesktopFullscreen) { _, fs in
             if fs && showChatSheet { showChatSheet = false }
+        }.onChange(of: isFileFullscreen) { _, fs in
+            if fs && showChatSheet { showChatSheet = false }
         }.onChange(of: router.desktop?.botId) { _, nextId in
             guard !standalone else { return }
             if let nextId, !nextId.isEmpty, nextId != chatBotId { chatBotId = nextId }
@@ -263,10 +286,12 @@ struct DesktopView: View {
         }.onChange(of: activeTab.id) { _, _ in
             hubDismissKeyboard()
             guard !standalone else { return }
+            if fileFullscreen { setFileFullscreen(false, animated: false) }
             if activeTab.kind != .desktop { if draftFocused { draftFocused = false }; if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset) } } else { if let t = activeTab.target, !t.isEmpty, target != t { target = t }; if isCompactLandscape { applyFullscreen(.landscapeChanged(true)) } }
         }.onChange(of: resolvedBotId) { _, nextBotId in
             hubDismissKeyboard()
             guard !standalone else { return }
+            if fileFullscreen { setFileFullscreen(false, animated: false) }
             router.ensureStageTab(botId: nextBotId, newTabTitle: hub.t("stageNewTab"))
             if activeTab.kind == .desktop, let t = activeTab.target, !t.isEmpty, target != t { target = t }
             router.clearUnreadLatestStage(botId: nextBotId)
@@ -289,6 +314,7 @@ struct DesktopView: View {
             while !Task.isCancelled { if isGrid { await hub.reportViewerFocus(clientId: viewerClientId, botId: standalone ? "" : resolvedBotId, mode: "grid", targets: hub.desktopTargets.map(\.id)) } else { let label = hub.desktopTargets.first(where: { $0.id == target })?.name ?? target; await hub.reportViewerFocus(clientId: viewerClientId, botId: standalone ? "" : resolvedBotId, mode: "single", target: target, name: label) }; try? await Task.sleep(nanoseconds: 45_000_000_000) }
         }
         .onDisappear {
+            if fileFullscreen { setFileFullscreen(false, animated: false) }
             if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset, animated: false) }
             let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) }
         }
@@ -426,6 +452,8 @@ struct DesktopView: View {
                     botId: resolvedBotId,
                     filePath: activeTab.path ?? "",
                     inWideStage: false,
+                    isFullscreen: isFileFullscreen,
+                    onToggleFullscreen: { setFileFullscreen(!isFileFullscreen) },
                     onQuotePath: { relPath in
                         hub.insertIntoChat("@\(relPath) ", botId: resolvedBotId)
                         if isWide { setChatSidebar(true) } else { showChatSheet = true }

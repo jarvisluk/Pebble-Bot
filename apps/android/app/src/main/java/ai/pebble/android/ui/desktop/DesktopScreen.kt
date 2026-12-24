@@ -43,7 +43,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     var lastClipboardFingerprint by remember { mutableStateOf("") }
     var pendingManualClipboardPull by remember { mutableStateOf(false) }
     val audioClient = remember { DesktopAudioClient() }
-    var lastKeyboardClosedMs by remember { mutableLongStateOf(0L) }; var localHintText by remember { mutableStateOf("") }; var showChatSidebarWide by remember { mutableStateOf(true) }; var showChatSidebarCompact by remember { mutableStateOf(false) }; var showHiddenFiles by remember { mutableStateOf(false) }; var filesRefreshSeq by remember { mutableIntStateOf(0) }; var retrySeq by remember { mutableIntStateOf(0) }; var switchingTerminalTabId by remember { mutableStateOf<String?>(null) }; var fsState by remember { mutableStateOf(DesktopLandscapeFullscreenState()) }; val initialLadder = remember { buildDesktopLadder(store, target) }; var currentLadder by remember { mutableStateOf(initialLadder) }; val fsm = remember { DesktopSessionFsm(initialLadder) }; var fsmSnap by remember { mutableStateOf(fsm.snapshot()) }; var readyReconnectAttemptId by remember { mutableLongStateOf(0L) }; fun syncFsm(next: DesktopSessionSnapshot) { fsmSnap = next }; val controlClient = remember { DesktopControlClient() }; val streamCtrl = remember { H264StreamController() }
+    var lastKeyboardClosedMs by remember { mutableLongStateOf(0L) }; var localHintText by remember { mutableStateOf("") }; var showChatSidebarWide by remember { mutableStateOf(true) }; var showChatSidebarCompact by remember { mutableStateOf(false) }; var showHiddenFiles by remember { mutableStateOf(false) }; var filesRefreshSeq by remember { mutableIntStateOf(0) }; var retrySeq by remember { mutableIntStateOf(0) }; var switchingTerminalTabId by remember { mutableStateOf<String?>(null) }; var fsState by remember { mutableStateOf(DesktopLandscapeFullscreenState()) }; var fileFullscreen by remember { mutableStateOf(false) }; val initialLadder = remember { buildDesktopLadder(store, target) }; var currentLadder by remember { mutableStateOf(initialLadder) }; val fsm = remember { DesktopSessionFsm(initialLadder) }; var fsmSnap by remember { mutableStateOf(fsm.snapshot()) }; var readyReconnectAttemptId by remember { mutableLongStateOf(0L) }; fun syncFsm(next: DesktopSessionSnapshot) { fsmSnap = next }; val controlClient = remember { DesktopControlClient() }; val streamCtrl = remember { H264StreamController() }
     var fallbackBitmap by remember { mutableStateOf<ImageBitmap?>(router.desktopStream.cachedFallback(target)?.first) }; var frameFps by remember { mutableIntStateOf(0) }; var frameBitrateKbps by remember { mutableIntStateOf(0) }; var streamMeta by remember { mutableStateOf<DesktopStreamMeta?>(router.desktopStream.cachedFallback(target)?.second) }; var streamConnected by remember { mutableStateOf(false) }; var streamFps by remember { mutableIntStateOf(0) }; var streamBitrateKbps by remember { mutableIntStateOf(0) }; var activeCodecLabel by remember { mutableStateOf("") }; var legacyInputError by remember { mutableStateOf("") }; var legacyInputErrorCode by remember { mutableStateOf("") }; var legacyControlHolderName by remember { mutableStateOf("") }; var desktopOwnerClientName by remember { mutableStateOf("") }; val keyboardController = LocalSoftwareKeyboardController.current; val viewerClientId = remember { "android-stage-${java.util.UUID.randomUUID().toString().take(8)}" }; var isClosing by remember { mutableStateOf(false) }; val triggerClose: () -> Unit = { if (!isClosing) { isClosing = true; keyboardController?.hide(); onClose() } }
     fun toggleInputMode() { val next = if (inputMode == DesktopInputMode.TRACKPAD) { DesktopInputMode.DIRECT_TOUCH } else { DesktopInputMode.TRACKPAD }; inputMode = next; store.prefs.edit().putString("desktop_pointer_mode", if (next == DesktopInputMode.TRACKPAD) "trackpad" else "direct").apply() }
     LaunchedEffect(controlClient.lastAckEditableSeq, viewOnly) { if (!viewOnly && controlClient.lastAckEditableSeq > 0 && controlClient.lastAckEditable && activeKind == StageKind.DESKTOP && !controlClient.selfControl && controlClient.inputEnabled && !showText && SystemClock.elapsedRealtime() - lastKeyboardClosedMs >= 1200L) { Unit; showText = true } }
@@ -56,7 +56,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     }
     LaunchedEffect(localHintText) { if (localHintText.isNotEmpty()) { delay(1800L); localHintText = "" } }
     LaunchedEffect(resolvedBotId) { val bid = resolvedBotId ?: return@LaunchedEffect; router.clearUnreadLatestStage(bid); try { store.fetchBotTasks(bid); store.fetchBotRipples(bid) } catch (e: CancellationException) { throw e } catch (_: Throwable) {} }
-    LaunchedEffect(standalone, activeTab?.id, activeTab?.target) { keyboardController?.hide(); if (standalone) return@LaunchedEffect; if (activeKind != StageKind.DESKTOP) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false }; if (fsState.isFullscreen || fsState.dismissedLandscapeAuto) { fsState = fsState.reset() } }; if (activeKind == StageKind.DESKTOP) { val tabTarget = activeTab?.target?.trim().orEmpty().ifEmpty { initialTarget.ifEmpty { "local" } }; if (target != tabTarget) { target = tabTarget } } }
+    LaunchedEffect(standalone, activeTab?.id, activeTab?.target) { keyboardController?.hide(); if (standalone) return@LaunchedEffect; if (fileFullscreen) { fileFullscreen = false }; if (activeKind != StageKind.DESKTOP) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false }; if (fsState.isFullscreen || fsState.dismissedLandscapeAuto) { fsState = fsState.reset() } }; if (activeKind == StageKind.DESKTOP) { val tabTarget = activeTab?.target?.trim().orEmpty().ifEmpty { initialTarget.ifEmpty { "local" } }; if (target != tabTarget) { target = tabTarget } } }
     val targets = remember(store.desktopTargets, target, store.serverInfo, store.clusterStatus) { val fallbackId = store.effectiveSelfDesktopTarget; val base = store.desktopTargets.ifEmpty { listOf(DesktopTarget(id = fallbackId, name = store.effectiveSelfDeviceName.ifEmpty { fallbackId }, local = true, supported = true)) }; if (target.isNotEmpty() && base.none { it.id == target }) { base + DesktopTarget(id = target, name = target, local = store.isLocalDesktopTarget(target), supported = true) } else { base } }
     val activeTakeover = remember(store.takeovers, target) { store.takeovers.firstOrNull { it.target == target } }
     val hasBoundTarget = !currentBot?.desktopTarget.isNullOrEmpty()
@@ -277,7 +277,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     val effectiveControlHolderName = controlClient.controlHolderName
         .ifEmpty { legacyControlHolderName }
         .ifEmpty { desktopOwnerClientName }
-    val deskFullscreen = activeKind == StageKind.DESKTOP && (standalone || fsState.isFullscreen); val hostView = LocalView.current
+    val deskFullscreen = activeKind == StageKind.DESKTOP && (standalone || fsState.isFullscreen); val isFileFullscreen = !standalone && activeKind == StageKind.FILE && fileFullscreen; val stageChromeHidden = deskFullscreen || isFileFullscreen; val hostView = LocalView.current
     DisposableEffect(hostView, deskFullscreen) {
         val window = hostView.context.findActivity()?.window
         if (window != null) { val controller = WindowInsetsControllerCompat(window, hostView); if (deskFullscreen) { controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; controller.hide(WindowInsetsCompat.Type.systemBars()) } else { controller.show(WindowInsetsCompat.Type.systemBars()) } }
@@ -290,9 +290,10 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     BoxWithConstraints(modifier = Modifier .fillMaxSize() .background(if (deskFullscreen) Color.Black else p.page)) { Unit;
         val isWide = isWideStageViewport(maxWidth.value, maxHeight.value); val isCompactLandscape = isCompactLandscapeViewport(maxWidth.value, maxHeight.value); val showChatSidebar = if (isWide) showChatSidebarWide else showChatSidebarCompact
         LaunchedEffect(standalone, isCompactLandscape, activeKind) { if (standalone) return@LaunchedEffect; fsState = if (activeKind != StageKind.DESKTOP) { fsState.reset() } else { fsState.onLandscapeChanged(isCompactLandscape) } }
-        LaunchedEffect(deskFullscreen) { if (deskFullscreen && showChatSidebarCompact) { showChatSidebarCompact = false } }
-        BackHandler(enabled = deskFullscreen || standalone) {
+        LaunchedEffect(stageChromeHidden) { if (stageChromeHidden && showChatSidebarCompact) { showChatSidebarCompact = false } }
+        BackHandler(enabled = deskFullscreen || isFileFullscreen || standalone) {
             when {
+                isFileFullscreen -> fileFullscreen = false
                 showText -> {
                     lastKeyboardClosedMs = SystemClock.elapsedRealtime()
                     showText = false
@@ -310,7 +311,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                 onDismiss = { showFileTransferSheet = false },
             )
         }
-        if (!standalone && !deskFullscreen && !isWide && showChatSidebarCompact) {
+        if (!standalone && !stageChromeHidden && !isWide && showChatSidebarCompact) {
             ModalBottomSheet(onDismissRequest = { showChatSidebarCompact = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.page) { Unit;
                 Box(modifier = Modifier.heightIn(min = 380.dp, max = 660.dp)) { Unit;
                     if (resolvedBotId != null) {
@@ -349,7 +350,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
             containerColor = if (deskFullscreen) Color.Black else p.page,
             contentWindowInsets = if (deskFullscreen) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
             topBar = {
-                if (!deskFullscreen && (!isWide || standalone)) {
+                if (!stageChromeHidden && (!isWide || standalone)) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = p.page, titleContentColor = p.text),
                     navigationIcon = {
@@ -371,7 +372,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
             },
         ) { innerPadding -> Row(modifier = Modifier .fillMaxSize() .padding(innerPadding) .consumeWindowInsets(innerPadding) .imePadding()) { Unit;
                 AnimatedVisibility(
-                    visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null,
+                    visible = !stageChromeHidden && isWide && showChatSidebarWide && resolvedBotId != null,
                     enter = expandHorizontally(PebbleMotion.panelTween(reducedMotion), expandFrom = Alignment.Start) + fadeIn(PebbleMotion.panelTween(reducedMotion)),
                     exit = shrinkHorizontally(PebbleMotion.panelTween(reducedMotion), shrinkTowards = Alignment.Start) + fadeOut(PebbleMotion.fastTween(reducedMotion)),
                 ) { Unit;
@@ -414,7 +415,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                 }
                 val rightPaneContent: @Composable () -> Unit = {
                     Column(modifier = Modifier .fillMaxSize() .background(if (deskFullscreen) Color.Black else p.page)) { Unit;
-                        if (!standalone && !deskFullscreen) {
+                        if (!standalone && !stageChromeHidden) {
                             if (isWide) {
                                 Row(modifier = Modifier .fillMaxWidth() .heightIn(min = 56.dp) .background(p.page) .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { Unit;
                                     AnimatedVisibility(
@@ -469,6 +470,8 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     path = activeTab?.path.orEmpty(),
                                     refreshTrigger = filesRefreshSeq,
                                     inWideStage = false,
+                                    isFullscreen = isFileFullscreen,
+                                    onToggleFullscreen = { fileFullscreen = !fileFullscreen },
                                     onQuotePath = { relPath -> store.insertIntoChat("@$relPath ", botId = resolvedBotId); if (isWide) showChatSidebarWide = true else showChatSidebarCompact = true
                                     },
                                     onCloseTab = { activeTab?.id?.let { router.closeStageTab(stageBotKey, it) } },
