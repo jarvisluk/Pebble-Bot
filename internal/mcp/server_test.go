@@ -1265,18 +1265,26 @@ func TestMCPSlimToolsetDefaultAndDiscovery(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"desktop_task","deferredOnly":true}}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"send_card","deferredOnly":true}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"compact_context","deferredOnly":true}}}`,
 		"",
 	}, "\n")
 	tbMustf(t, srv.ServeStdio(context.Background(), strings.NewReader(reqs), &out), "ServeStdio: %v")
 	byID, _ := responsesByID(t, out.String())
-	assertToolSetEquals(t, parseListedToolNames(t, byID["1"]), SlimToolNames())
-	if len(byID["1"]) > 6500 {
-		t.Fatalf("slim tools/list JSON = %d bytes, want <= 6500 bytes", len(byID["1"]))
+	listed := parseListedToolNames(t, byID["1"])
+	assertToolSetEquals(t, listed, SlimToolNames())
+	if !strings.Contains(byID["1"], `"name":"compact_context"`) || !strings.Contains(byID["1"], `"name":"expand_compact"`) {
+		t.Fatalf("slim tools/list must expose compact_context and expand_compact directly, got: %s", byID["1"])
+	}
+	if len(byID["1"]) > 8500 {
+		t.Fatalf("slim tools/list JSON = %d bytes, want <= 8500 bytes", len(byID["1"]))
 	}
 	if !strings.Contains(byID["2"], "desktop_task") || !strings.Contains(byID["2"], `\"scope\":\"deferred\"`) {
 		t.Fatalf("expected desktop_task as deferred in slim mode, got: %s", byID["2"])
 	}
 	if !strings.Contains(byID["3"], "send_card") || !strings.Contains(byID["3"], `\"scope\":\"deferred\"`) {
 		t.Fatalf("expected send_card as deferred in slim mode, got: %s", byID["3"])
+	}
+	if strings.Contains(byID["4"], `"compact_context"`) {
+		t.Fatalf("compact_context must not be deferred in slim mode, got: %s", byID["4"])
 	}
 }

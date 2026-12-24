@@ -160,7 +160,7 @@ func TestUniversalCompactPebbleRolloverSuppressesNativeAutoCompact(t *testing.T)
 	tbFailIf(t, len(calls) != 1, "expected 1 call, got %d", len(calls))
 	tbFailIf(t, calls[0].AutoCompactThresholdPct != 0, "expected AutoCompactThresholdPct suppressed (0) in pebble_rollover, got %d", calls[0].AutoCompactThresholdPct)
 	tbFailIf(t, calls[0].ExtraEnv["DISABLE_AUTO_COMPACT"] != "1", "expected DISABLE_AUTO_COMPACT=1 for claude in pebble_rollover, got %q", calls[0].ExtraEnv["DISABLE_AUTO_COMPACT"])
-	tbFailIf(t, !strings.Contains(calls[0].SystemPromptAppend, "expand_compacted_block") || !strings.Contains(calls[0].SystemPromptAppend, "search_history"), "expected compaction doctrine in SystemPromptAppend, got %q", calls[0].SystemPromptAppend)
+	tbFailIf(t, !strings.Contains(calls[0].SystemPromptAppend, "expand_compact") || !strings.Contains(calls[0].SystemPromptAppend, "compact_context") || !strings.Contains(calls[0].SystemPromptAppend, "search_history"), "expected compaction doctrine in SystemPromptAppend, got %q", calls[0].SystemPromptAppend)
 }
 
 func TestUniversalCompactSoftThresholdNudge(t *testing.T) {
@@ -194,9 +194,9 @@ func TestUniversalCompactSoftThresholdNudge(t *testing.T) {
 
 	calls := th.getCalls()
 	tbFailIf(t, len(calls) < 3, "expected at least 3 calls, got %d", len(calls))
-	tbFailIf(t, strings.Contains(calls[0].Prompt, "compact_context()"), "turn 1 should not include budget badge, got %q", calls[0].Prompt)
-	tbFailIf(t, !strings.Contains(calls[1].Prompt, "[Context: 60% (120K/200K)") || !strings.Contains(calls[1].Prompt, "compact_context()"), "turn 2 should include passive context budget badge, got %q", calls[1].Prompt)
-	tbFailIf(t, !strings.Contains(calls[2].Prompt, "[Context: 80% (160K/200K)") || !strings.Contains(calls[2].Prompt, "compact_context()"), "turn 3 (>=75%%) must also include passive context budget badge, got %q", calls[2].Prompt)
+	tbFailIf(t, strings.Contains(calls[0].Prompt, "compact_context("), "turn 1 should not include budget badge, got %q", calls[0].Prompt)
+	tbFailIf(t, !strings.Contains(calls[1].Prompt, "[Context: 60% (120K/200K)") || !strings.Contains(calls[1].Prompt, "compact_context(") || !strings.Contains(calls[1].Prompt, "after_turn"), "turn 2 should include passive context budget badge, got %q", calls[1].Prompt)
+	tbFailIf(t, !strings.Contains(calls[2].Prompt, "[Context: 80% (160K/200K)") || !strings.Contains(calls[2].Prompt, "compact_context("), "turn 3 (>=75%%) must also include passive context budget badge, got %q", calls[2].Prompt)
 }
 
 func TestUniversalCompactIdleGraceTimerFiresAndCancelsOnUserTurn(t *testing.T) {
@@ -466,7 +466,7 @@ func TestUniversalCompactRehydrationAndT1ToT2Distillation(t *testing.T) {
 	tbFailIf(t, len(calls) != 1, "expected 1 harness call, got %d", len(calls))
 	p := calls[0].Prompt
 	tbFailIf(t, !strings.Contains(p, `<pebble_compacted_block id="`+t2Block.ID+`" tier="2"`), "expected T2 block rehydrated in prompt, got:\n%s", p)
-	tbFailIf(t, !strings.Contains(p, `expand_compacted_block(blockId="...")`), "expected expansion hint in prompt, got:\n%s", p)
+	tbFailIf(t, !strings.Contains(p, `expand_compact(blockId="...")`), "expected expansion hint in prompt, got:\n%s", p)
 	tbFailIf(t, !strings.Contains(p, "milestone 6 request"), "expected allowRecentSeed for status='compacted', got:\n%s", p)
 
 	// Verify FormatCompactedBlocks enforces 8000 rune cap.

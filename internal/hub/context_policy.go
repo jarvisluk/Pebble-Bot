@@ -46,7 +46,7 @@ func modelContextWindowCatalog(model string) int {
 
 // effectiveContextWindowTokensForModel resolves the effective context window by taking min(modelWindow, budgetCap),
 // where modelWindow comes from runtime telemetry if available or modelContextWindowCatalog(model) otherwise,
-// and budgetCap comes from an explicit SessionContextConfig.ContextWindowTokens or DefaultSessionContextWindowTokens (400K).
+// and budgetCap comes from an explicit SessionContextConfig.ContextWindowTokens or DefaultSessionContextWindowTokens (200K).
 func effectiveContextWindowTokensForModel(sc *config.SessionContextConfig, model string, reportedWindow int) int {
 	modelWindow := reportedWindow
 	if modelWindow <= 0 {
@@ -146,7 +146,7 @@ func formatContextBudgetBadge(contextTokens, windowTokens int) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"[Context: %d%% (%s/%s) · Call compact_context() at a natural milestone to save a reversible checkpoint (applies on next cold start without breaking cache).]",
+		"[Context: %d%% (%s/%s) · After finishing this milestone/subtask, call compact_context(topic, summary, keyFiles, openTasks) to fold completed work (defaults to after_turn so next turn starts slim; pass timing='on_cold' to keep warm cache).]",
 		fillPct,
 		formatCompactTokenCount(contextTokens),
 		formatCompactTokenCount(windowTokens),

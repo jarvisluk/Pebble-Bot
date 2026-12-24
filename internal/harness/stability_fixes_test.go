@@ -18,37 +18,37 @@ func TestIsDefaultContextWindowConvergence(t *testing.T) {
 		ContextWindowTokens:     config.DefaultSessionContextWindowTokens,
 		AutoCompactThresholdPct: 75,
 	}
-	fp400k := computePoolEnvFingerprint(base, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
+	fpDefault := computePoolEnvFingerprint(base, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
 
-	opt200k := base
-	opt200k.ContextWindowTokens = 200000
-	fp200k := computePoolEnvFingerprint(opt200k, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
+	opt128k := base
+	opt128k.ContextWindowTokens = 128000
+	fp128k := computePoolEnvFingerprint(opt128k, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
 
-	if ok, diff := isDefaultContextWindowConvergence(fp400k, fp200k, 400000, 200000, false); !ok || len(diff) != 1 || diff[0] != "context_window" {
-		t.Fatalf("expected 400k->200k first convergence to be allowed, got ok=%v diff=%v", ok, diff)
+	if ok, diff := isDefaultContextWindowConvergence(fpDefault, fp128k, config.DefaultSessionContextWindowTokens, 128000, false); !ok || len(diff) != 1 || diff[0] != "context_window" {
+		t.Fatalf("expected 200k->128k first convergence to be allowed, got ok=%v diff=%v", ok, diff)
 	}
-	if ok, _ := isDefaultContextWindowConvergence(fp400k, fp200k, 400000, 200000, true); ok {
+	if ok, _ := isDefaultContextWindowConvergence(fpDefault, fp128k, config.DefaultSessionContextWindowTokens, 128000, true); ok {
 		t.Fatalf("already-converged process must not skip eviction again")
 	}
 
 	opt500k := base
 	opt500k.ContextWindowTokens = 500000
 	fp500k := computePoolEnvFingerprint(opt500k, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
-	if ok, _ := isDefaultContextWindowConvergence(fp400k, fp500k, 400000, 500000, false); ok {
-		t.Fatalf("400k->500k explicit upward override must evict")
+	if ok, _ := isDefaultContextWindowConvergence(fpDefault, fp500k, config.DefaultSessionContextWindowTokens, 500000, false); ok {
+		t.Fatalf("200k->500k explicit upward override must evict")
 	}
 
-	optPctChanged := opt200k
+	optPctChanged := opt128k
 	optPctChanged.AutoCompactThresholdPct = 85
 	fpPctChanged := computePoolEnvFingerprint(optPctChanged, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
-	if ok, diff := isDefaultContextWindowConvergence(fp400k, fpPctChanged, 400000, 200000, false); ok || len(diff) != 2 {
+	if ok, diff := isDefaultContextWindowConvergence(fpDefault, fpPctChanged, config.DefaultSessionContextWindowTokens, 128000, false); ok || len(diff) != 2 {
 		t.Fatalf("simultaneous compact_pct change must evict, got ok=%v diff=%v", ok, diff)
 	}
 
-	optEnvChanged := opt200k
+	optEnvChanged := opt128k
 	optEnvChanged.ExtraEnv = map[string]string{"FOO": "bar"}
 	fpEnvChanged := computePoolEnvFingerprint(optEnvChanged, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
-	if ok, _ := isDefaultContextWindowConvergence(fp400k, fpEnvChanged, 400000, 200000, false); ok {
+	if ok, _ := isDefaultContextWindowConvergence(fpDefault, fpEnvChanged, config.DefaultSessionContextWindowTokens, 128000, false); ok {
 		t.Fatalf("simultaneous env change must evict")
 	}
 }
@@ -78,46 +78,46 @@ done
 	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// Turn 1: fallback 400000
+	// Turn 1: default fallback 200000
 	r1, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:                     config.BotConfig{ID: "cl-win", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		SessionID:               "cl-win-1",
 		Prompt:                  "turn 1",
-		ContextWindowTokens:     400000,
+		ContextWindowTokens:     config.DefaultSessionContextWindowTokens,
 		AutoCompactThresholdPct: 75,
 	})
 	tbFailIf(t, err != nil || r1.Text != "ok", "turn 1 failed: res=%+v err=%v", r1, err)
 
-	// Turn 2: converges to model's real 200000 window -> must reuse warm process
+	// Turn 2: converges to model's real 128000 window -> must reuse warm process
 	r2, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:                     config.BotConfig{ID: "cl-win", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		SessionID:               "cl-win-1",
 		Prompt:                  "turn 2",
-		ContextWindowTokens:     200000,
+		ContextWindowTokens:     128000,
 		AutoCompactThresholdPct: 75,
 	})
 	tbFailIf(t, err != nil || r2.Text != "ok", "turn 2 failed: res=%+v err=%v", r2, err)
-	tbFailIf(t, !r2.PoolReused, "expected warm process reuse on 400k->200k natural convergence, got coldReason=%q detail=%q", r2.PoolColdReason, r2.PoolEvictDetail)
+	tbFailIf(t, !r2.PoolReused, "expected warm process reuse on 200k->128k natural convergence, got coldReason=%q detail=%q", r2.PoolColdReason, r2.PoolEvictDetail)
 
-	// Turn 3: stays at 200000 -> still reused
+	// Turn 3: stays at 128000 -> still reused
 	r3, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:                     config.BotConfig{ID: "cl-win", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		SessionID:               "cl-win-1",
 		Prompt:                  "turn 3",
-		ContextWindowTokens:     200000,
+		ContextWindowTokens:     128000,
 		AutoCompactThresholdPct: 75,
 	})
 	tbFailIf(t, err != nil || !r3.PoolReused, "turn 3 must stay reused: res=%+v err=%v", r3, err)
 
-	// Turn 4: explicit change to 150000 -> must evict and respawn
+	// Turn 4: explicit change to 100000 -> must evict and respawn
 	r4, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:                     config.BotConfig{ID: "cl-win", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		SessionID:               "cl-win-1",
 		Prompt:                  "turn 4",
-		ContextWindowTokens:     150000,
+		ContextWindowTokens:     100000,
 		AutoCompactThresholdPct: 75,
 	})
-	tbFailIf(t, err != nil || r4.PoolReused, "explicit window change 200k->150k must evict: res=%+v err=%v", r4, err)
+	tbFailIf(t, err != nil || r4.PoolReused, "explicit window change 128k->100k must evict: res=%+v err=%v", r4, err)
 
 	raw, _ := os.ReadFile(spawnLog)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
@@ -164,7 +164,7 @@ done
 	r1, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:                     config.BotConfig{ID: "cx-win", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		Prompt:                  "turn 1",
-		ContextWindowTokens:     400000,
+		ContextWindowTokens:     config.DefaultSessionContextWindowTokens,
 		AutoCompactThresholdPct: 75,
 	})
 	tbFailIf(t, err != nil || r1.Text != "ok", "turn 1 failed: res=%+v err=%v", r1, err)
@@ -173,20 +173,20 @@ done
 		Bot:                     config.BotConfig{ID: "cx-win", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		SessionID:               r1.SessionID,
 		Prompt:                  "turn 2",
-		ContextWindowTokens:     258400,
+		ContextWindowTokens:     128000,
 		AutoCompactThresholdPct: 75,
 	})
 	tbFailIf(t, err != nil || r2.Text != "ok", "turn 2 failed: res=%+v err=%v", r2, err)
-	tbFailIf(t, !r2.PoolReused, "expected codex warm process reuse on 400k->258400 natural convergence, got coldReason=%q detail=%q", r2.PoolColdReason, r2.PoolEvictDetail)
+	tbFailIf(t, !r2.PoolReused, "expected codex warm process reuse on 200k->128k natural convergence, got coldReason=%q detail=%q", r2.PoolColdReason, r2.PoolEvictDetail)
 
 	r3, err := h.RunTurn(context.Background(), RunOptions{
 		Bot:                     config.BotConfig{ID: "cx-win", Workspace: ws, PermissionMode: config.PermissionModeAuto},
 		SessionID:               r1.SessionID,
 		Prompt:                  "turn 3",
-		ContextWindowTokens:     150000,
+		ContextWindowTokens:     100000,
 		AutoCompactThresholdPct: 75,
 	})
-	tbFailIf(t, err != nil || r3.PoolReused, "explicit codex window change 258400->150000 must evict: res=%+v err=%v", r3, err)
+	tbFailIf(t, err != nil || r3.PoolReused, "explicit codex window change 128k->100k must evict: res=%+v err=%v", r3, err)
 
 	raw, _ := os.ReadFile(spawnLog)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")

@@ -81,7 +81,7 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 	input := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"compact_context","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"compact_context","arguments":{"topic":"Wave 1 complete","summary":"Implemented pebbleapi client and MCP tools.","keyFiles":["internal/pebbleapi/compaction.go"],"openTasks":["Run integration tests"],"timing":"after_turn"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"compact_context","arguments":{"topic":"Wave 1 complete","summary":"Implemented pebbleapi client and MCP tools.","keyFiles":["internal/pebbleapi/compaction.go"],"openTasks":["Run integration tests"],"timing":"on_cold"}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"topic":"Legacy alias","summary":"Legacy checkpoint call.","defer":false}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"context_status","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"context_status","arguments":{"botId":"planner"}}}`,
@@ -149,19 +149,19 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 	}
 
 	// Verify exact HTTP requests recorded by mock server.
-	var sawCompactDefaultOnCold, sawCompactAfterTurn, sawLegacyDeferFalse, sawDefaultModeFile, sawInlineExpand, sawListSessions bool
+	var sawCompactDefaultAfterTurn, sawCompactExplicitOnCold, sawLegacyDeferFalse, sawDefaultModeFile, sawInlineExpand, sawListSessions bool
 	mu.Lock()
 	for _, req := range captured {
 		switch {
 		case req.method == http.MethodPost && req.path == "/api/bots/ops/checkpoint":
-			if req.body["timing"] == "on_cold" && req.body["topic"] == nil && req.body["summary"] == nil {
-				sawCompactDefaultOnCold = true
+			if req.body["timing"] == "after_turn" && req.body["topic"] == nil && req.body["summary"] == nil {
+				sawCompactDefaultAfterTurn = true
 			}
-			if req.body["topic"] == "Wave 1 complete" && req.body["timing"] == "after_turn" {
+			if req.body["topic"] == "Wave 1 complete" && req.body["timing"] == "on_cold" {
 				keyFiles, _ := req.body["keyFiles"].([]any)
 				openTasks, _ := req.body["openTasks"].([]any)
 				if len(keyFiles) == 1 && keyFiles[0] == "internal/pebbleapi/compaction.go" && len(openTasks) == 1 && openTasks[0] == "Run integration tests" {
-					sawCompactAfterTurn = true
+					sawCompactExplicitOnCold = true
 				}
 			}
 			if req.body["topic"] == "Legacy alias" {
@@ -184,11 +184,11 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 	}
 	mu.Unlock()
 
-	if !sawCompactDefaultOnCold {
-		t.Fatalf("expected compact_context({}) to default timing='on_cold' with optional topic/summary")
+	if !sawCompactDefaultAfterTurn {
+		t.Fatalf("expected compact_context({}) to default timing='after_turn' with optional topic/summary")
 	}
-	if !sawCompactAfterTurn {
-		t.Fatalf("expected compact_context to forward timing='after_turn' and keyFiles/openTasks")
+	if !sawCompactExplicitOnCold {
+		t.Fatalf("expected compact_context to forward explicit timing='on_cold' and keyFiles/openTasks")
 	}
 	if !sawLegacyDeferFalse {
 		t.Fatalf("expected legacy checkpoint_session alias to respect explicit defer=false")
