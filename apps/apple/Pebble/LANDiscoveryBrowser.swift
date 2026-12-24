@@ -120,7 +120,7 @@ public enum LocalNetworkIdentity {
             if let close = value.firstIndex(of: "]") {
                 value = String(value[value.index(after: value.startIndex)..<close])
             }
-        } else if value.filter({ $0 == ":" }).count == 1, let colon = value.firstIndex(of: ":") {
+        } else if let colon = value.firstIndex(of: ":"), value.lastIndex(of: ":") == colon {
             value = String(value[..<colon])
         }
         if let pct = value.firstIndex(of: "%") {
@@ -346,6 +346,26 @@ public final class LANDiscoveryBrowser: NSObject {
 
     @ObservationIgnored public nonisolated static let defaultCacheDefaultsKey = "pebble.lanDiscoveryCache.v1"
 
+    private final class JSONCodecCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private let decoder = JSONDecoder()
+        private let encoder = JSONEncoder()
+
+        func decodePeers(from data: Data) -> [LANDiscoveredPeer]? {
+            lock.lock()
+            defer { lock.unlock() }
+            return try? decoder.decode([LANDiscoveredPeer].self, from: data)
+        }
+
+        func encodePeers(_ peers: [LANDiscoveredPeer]) -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
+            return try? encoder.encode(peers)
+        }
+    }
+
+    @ObservationIgnored private nonisolated static let codecCache = JSONCodecCache()
+
     /// Zero-wait snapshot of persisted LAN Bonjour peers from `UserDefaults` (no `NWBrowser` spin-up),
     /// safe to call at t=0ms during cold-start or foreground reconnect racing.
     public nonisolated static func cachedPeersSnapshot(
@@ -353,7 +373,7 @@ public final class LANDiscoveryBrowser: NSObject {
         userDefaults: UserDefaults = .standard
     ) -> [LANDiscoveredPeer] {
         guard let data = userDefaults.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode([LANDiscoveredPeer].self, from: data),
+              let decoded = codecCache.decodePeers(from: data),
               !decoded.isEmpty else {
             return []
         }
@@ -363,12 +383,13 @@ public final class LANDiscoveryBrowser: NSObject {
         }
     }
 
-    /// Extracts peer IDs referenced by `mesh://<peerID>@...` addresses and returns matching
-    /// reachable LAN HTTP URLs (`http://<ip>:<port>`) from `cachedPeers`, deduplicated with
-    /// private IPv4 addresses prioritized first.
-    public nonisolated static func matchingLANURLs(
+    private nonisolated static func matchCachedPeers(
         forProfileAddresses addresses: [String],
-        cachedPeers: [LANDiscoveredPeer]
+        cachedPeers: [LANDiscoveredPeer],
+        extractPeerID: (String) -> String?,
+        matchPeerID: (String, Set<String>) -> String?,
+        emitExact: (LANDiscoveredPeer, String, inout [String], inout Set<String>) -> Void,
+        emitMeshSibling: (LANDiscoveredPeer, String, inout [String], inout Set<String>) -> Void
     ) -> [String] {
         guard !cachedPeers.isEmpty else { return [] }
         var targetPeerIds = Set<String>()
@@ -378,55 +399,73 @@ public final class LANDiscoveryBrowser: NSObject {
         for raw in addresses {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            if let afterScheme = PebbleMeshURL.stripMeshPrefix(trimmed) {
-                if let atIdx = afterScheme.firstIndex(of: "@") {
-                    let pid = String(afterScheme[..<atIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if !pid.isEmpty { targetPeerIds.insert(pid) }
-                }
+            if let pid = extractPeerID(trimmed), !pid.isEmpty {
+                targetPeerIds.insert(pid)
             } else if let u = URL(string: trimmed), let host = u.host?.lowercased(), !host.isEmpty {
                 targetHosts.insert(host)
             }
         }
 
-        // First collect any meshId associated with matched peer IDs or hosts so sibling LAN mesh nodes
-        // (e.g., Mac Mini when MacBook is asleep) can also be raced immediately.
+        // Precompute normalized peer metadata once across meshId collection and emission.
+        var normalizedMeta: [(pid: String, mid: String, matchedPID: String?)] = []
+        normalizedMeta.reserveCapacity(cachedPeers.count)
         for peer in cachedPeers {
             let pid = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let host = peer.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if (!pid.isEmpty && targetPeerIds.contains(pid)) || (!host.isEmpty && targetHosts.contains(host)) {
-                if let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !mid.isEmpty {
-                    targetMeshIds.insert(mid)
-                }
+            let matchedPID = matchPeerID(pid, targetPeerIds)
+            if (matchedPID != nil || (!host.isEmpty && targetHosts.contains(host))) && !mid.isEmpty {
+                targetMeshIds.insert(mid)
             }
+            normalizedMeta.append((pid: pid, mid: mid, matchedPID: matchedPID))
         }
 
         var exactMatches: [String] = []
         var meshMatches: [String] = []
         var seen = Set<String>()
 
-        func appendURLs(from peer: LANDiscoveredPeer, to bucket: inout [String]) {
-            let candidates = [peer.urlString] + peer.alternateURLs
-            for urlStr in candidates {
-                let clean = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !clean.isEmpty else { continue }
-                let key = clean.lowercased()
-                if seen.insert(key).inserted {
-                    bucket.append(clean)
-                }
-            }
-        }
-
-        for peer in cachedPeers {
-            let pid = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            if !pid.isEmpty && targetPeerIds.contains(pid) {
-                appendURLs(from: peer, to: &exactMatches)
-            } else if !mid.isEmpty && targetMeshIds.contains(mid) {
-                appendURLs(from: peer, to: &meshMatches)
+        for (index, peer) in cachedPeers.enumerated() {
+            let meta = normalizedMeta[index]
+            if let resolvedPID = meta.matchedPID {
+                emitExact(peer, resolvedPID, &exactMatches, &seen)
+            } else if !meta.mid.isEmpty && targetMeshIds.contains(meta.mid) {
+                emitMeshSibling(peer, meta.pid, &meshMatches, &seen)
             }
         }
 
         return exactMatches + meshMatches
+    }
+
+    /// Extracts peer IDs referenced by `mesh://<peerID>@...` addresses and returns matching
+    /// reachable LAN HTTP URLs (`http://<ip>:<port>`) from `cachedPeers`, deduplicated with
+    /// private IPv4 addresses prioritized first.
+    public nonisolated static func matchingLANURLs(
+        forProfileAddresses addresses: [String],
+        cachedPeers: [LANDiscoveredPeer]
+    ) -> [String] {
+        func appendURLs(from peer: LANDiscoveredPeer, to bucket: inout [String], seen: inout Set<String>) {
+            for urlStr in [peer.urlString] + peer.alternateURLs {
+                let clean = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                if seen.insert(clean.lowercased()).inserted {
+                    bucket.append(clean)
+                }
+            }
+        }
+        return matchCachedPeers(
+            forProfileAddresses: addresses,
+            cachedPeers: cachedPeers,
+            extractPeerID: { trimmed in
+                guard let afterScheme = PebbleMeshURL.stripMeshPrefix(trimmed),
+                      let atIdx = afterScheme.firstIndex(of: "@") else { return nil }
+                return String(afterScheme[..<atIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            },
+            matchPeerID: { pid, targetPeerIds in
+                (!pid.isEmpty && targetPeerIds.contains(pid)) ? pid : nil
+            },
+            emitExact: { peer, _, bucket, seen in appendURLs(from: peer, to: &bucket, seen: &seen) },
+            emitMeshSibling: { peer, _, bucket, seen in appendURLs(from: peer, to: &bucket, seen: &seen) }
+        )
     }
 
     private nonisolated static func resolveMatchedPeerID(
@@ -479,55 +518,25 @@ public final class LANDiscoveryBrowser: NSObject {
         forProfileAddresses addresses: [String],
         cachedPeers: [LANDiscoveredPeer]
     ) -> [String] {
-        guard !cachedPeers.isEmpty else { return [] }
-        var targetPeerIds = Set<String>()
-        var targetMeshIds = Set<String>()
-        var targetHosts = Set<String>()
-
-        for raw in addresses {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if let pid = PebbleMeshURL.extractPeerID(trimmed), !pid.isEmpty {
-                targetPeerIds.insert(pid)
-            } else if let u = URL(string: trimmed), let host = u.host?.lowercased(), !host.isEmpty {
-                targetHosts.insert(host)
-            }
-        }
-
-        for peer in cachedPeers {
-            let pid = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            let host = peer.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let pidMatched = resolveMatchedPeerID(pid, targetPeerIds: targetPeerIds) != nil
-            if pidMatched || (!host.isEmpty && targetHosts.contains(host)) {
-                if let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !mid.isEmpty {
-                    targetMeshIds.insert(mid)
-                }
-            }
-        }
-
-        var exactMatches: [String] = []
-        var meshMatches: [String] = []
-        var seen = Set<String>()
-
-        func appendLink(_ link: String?, to bucket: inout [String]) {
+        func appendLink(_ link: String?, to bucket: inout [String], seen: inout Set<String>) {
             guard let clean = link?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty else { return }
-            let key = clean.lowercased()
-            if seen.insert(key).inserted {
+            if seen.insert(clean.lowercased()).inserted {
                 bucket.append(clean)
             }
         }
-
-        for peer in cachedPeers {
-            let pid = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            if let resolvedPID = resolveMatchedPeerID(pid, targetPeerIds: targetPeerIds) {
-                appendLink(canonicalLANMeshLink(for: peer, peerId: resolvedPID), to: &exactMatches)
-            } else if !mid.isEmpty && targetMeshIds.contains(mid) && !pid.isEmpty {
-                appendLink(canonicalLANMeshLink(for: peer, peerId: pid), to: &meshMatches)
+        return matchCachedPeers(
+            forProfileAddresses: addresses,
+            cachedPeers: cachedPeers,
+            extractPeerID: { PebbleMeshURL.extractPeerID($0) },
+            matchPeerID: { resolveMatchedPeerID($0, targetPeerIds: $1) },
+            emitExact: { peer, resolvedPID, bucket, seen in
+                appendLink(canonicalLANMeshLink(for: peer, peerId: resolvedPID), to: &bucket, seen: &seen)
+            },
+            emitMeshSibling: { peer, pid, bucket, seen in
+                guard !pid.isEmpty else { return }
+                appendLink(canonicalLANMeshLink(for: peer, peerId: pid), to: &bucket, seen: &seen)
             }
-        }
-
-        return exactMatches + meshMatches
+        )
     }
 
     @ObservationIgnored public nonisolated static let defaultServiceTypes = [
@@ -776,7 +785,7 @@ public final class LANDiscoveryBrowser: NSObject {
     private func loadCachedPeers() {
         guard let cacheDefaultsKey,
               let data = userDefaults.data(forKey: cacheDefaultsKey),
-              let decoded = try? JSONDecoder().decode([LANDiscoveredPeer].self, from: data) else {
+              let decoded = Self.codecCache.decodePeers(from: data) else {
             return
         }
         let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
@@ -802,7 +811,7 @@ public final class LANDiscoveryBrowser: NSObject {
                 userDefaults.removeObject(forKey: cacheDefaultsKey)
                 return
             }
-            if let data = try? JSONEncoder().encode(toSave) {
+            if let data = Self.codecCache.encodePeers(toSave) {
                 userDefaults.set(data, forKey: cacheDefaultsKey)
             }
             return
@@ -815,7 +824,7 @@ public final class LANDiscoveryBrowser: NSObject {
                 self.userDefaults.removeObject(forKey: key)
                 return
             }
-            if let data = try? JSONEncoder().encode(toSave) {
+            if let data = Self.codecCache.encodePeers(toSave) {
                 self.userDefaults.set(data, forKey: key)
             }
         }
