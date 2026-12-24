@@ -402,13 +402,34 @@ extension HubStore {
             forProfileAddresses: allKnownAddrs,
             cachedPeers: cachedLanPeers
         )
-        let raceCandidates = bonjourLANMeshLinks.isEmpty
-            ? baseRaceCandidates
-            : buildRaceCandidates(
-                profile: profile,
-                fallbackCandidates: candidates,
-                extraMeshLinks: bonjourLANMeshLinks
-            )
+        let raceCandidates: [(link: String, token: String)] = {
+            guard !bonjourLANMeshLinks.isEmpty else { return baseRaceCandidates }
+            var merged: [(link: String, token: String)] = []
+            merged.reserveCapacity(bonjourLANMeshLinks.count + baseRaceCandidates.count)
+            var seen: [String: Int] = [:]
+            seen.reserveCapacity(bonjourLANMeshLinks.count + baseRaceCandidates.count)
+            for link in bonjourLANMeshLinks {
+                let norm = normalizeAddress(link)
+                guard !norm.cleanAddress.isEmpty, (norm.isMesh || norm.isTailcat || norm.isTailscale) else { continue }
+                let trimmedTok = norm.token.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effTok = trimmedTok.isEmpty ? profile.token : trimmedTok
+                if seen[norm.cleanAddress] == nil {
+                    seen[norm.cleanAddress] = merged.count
+                    merged.append((norm.cleanAddress, effTok))
+                }
+            }
+            for item in baseRaceCandidates {
+                if let idx = seen[item.link] {
+                    if !item.token.isEmpty && merged[idx].token == profile.token && item.token != profile.token {
+                        merged[idx].token = item.token
+                    }
+                } else {
+                    seen[item.link] = merged.count
+                    merged.append(item)
+                }
+            }
+            return merged
+        }()
 
         var mixedCandidates: [PebbleEndpointRaceCandidate<RacedEndpointWinner>] = []
         var seenHTTP = Set<String>()

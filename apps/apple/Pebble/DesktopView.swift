@@ -21,12 +21,13 @@ struct DesktopView: View {
     }
     private var isWide: Bool { !compact && !isPhoneLandscape }; private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly }
     private var hasBotSwitcher: Bool {
-        !resolvedBotId.isEmpty && hub.bots.contains(where: { $0.id == resolvedBotId })
+        let rid = resolvedBotId
+        return !rid.isEmpty && hub.botIndex(for: rid) != nil
     }
     private var resolvedBotId: String {
         if standalone { return "" }
-        if !chatBotId.isEmpty, hub.bots.contains(where: { $0.id == chatBotId }) { return chatBotId }
-        if let sel = router.selected, hub.bots.contains(where: { $0.id == sel }) { return sel }
+        if !chatBotId.isEmpty, hub.botIndex(for: chatBotId) != nil { return chatBotId }
+        if let sel = router.selected, hub.botIndex(for: sel) != nil { return sel }
         return hub.bots.first?.id ?? ""
     }
     private var stageState: BotStageState { let cur = router.botStages[resolvedBotId] ?? BotStageState(); return StageStateOps.ensureNonEmpty(cur, newTabTitle: hub.t("stageNewTab")) }; private var activeTab: StageTab { stageState.activeTab ?? StageStateOps.newTab(title: hub.t("stageNewTab")) }

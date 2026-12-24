@@ -128,6 +128,39 @@ enum SyntaxHighlighter {
     }
 
     static func family(for lang: String) -> LangFamily {
+        if lang.isEmpty { return .plain }
+        if let direct = tokenToFamily[lang] { return direct }
+        let utf8 = lang.utf8
+        var start = utf8.startIndex
+        let end = utf8.endIndex
+        while start < end && (utf8[start] == 32 || utf8[start] == 9 || utf8[start] == 10 || utf8[start] == 13) {
+            start = utf8.index(after: start)
+        }
+        guard start < end else { return .plain }
+        var tokenEnd = start
+        var hasUpper = false
+        var allASCII = true
+        while tokenEnd < end {
+            let b = utf8[tokenEnd]
+            if b == 32 || b == 9 || b == 10 || b == 13 { break }
+            if b >= 65 && b <= 90 { hasUpper = true } else if b >= 128 { allASCII = false }
+            tokenEnd = utf8.index(after: tokenEnd)
+        }
+        if allASCII && !hasUpper {
+            return tokenToFamily[String(decoding: utf8[start..<tokenEnd], as: UTF8.self)] ?? .plain
+        }
+        if allASCII {
+            let len = utf8.distance(from: start, to: tokenEnd)
+            var lower = [UInt8]()
+            lower.reserveCapacity(len)
+            var p = start
+            while p < tokenEnd {
+                let b = utf8[p]
+                lower.append((b >= 65 && b <= 90) ? (b &+ 32) : b)
+                p = utf8.index(after: p)
+            }
+            return tokenToFamily[String(decoding: lower, as: UTF8.self)] ?? .plain
+        }
         let token = lang
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -345,9 +378,80 @@ enum SyntaxHighlighter {
         }
     }
 
-    @inline(__always) private static func sliceString(_ buf: UnsafeBufferPointer<UInt16>, _ start: Int, _ end: Int) -> String {
-        guard let base = buf.baseAddress, start < end else { return "" }
-        return String(utf16CodeUnits: base + start, count: end - start)
+    @inline(__always) private static func asciiLower(_ u: UInt16) -> UInt16 {
+        (u >= 65 && u <= 90) ? (u &+ 32) : u
+    }
+
+    /// Zero-allocation ASCII keyword table bucketed by length for UTF-16 token buffers.
+    private struct KeywordTable {
+        let minLen: Int
+        let maxLen: Int
+        let caseInsensitive: Bool
+        /// Flat buckets indexed by `len - minLen`; each entry is `len` ASCII bytes.
+        private let buckets: [[UInt8]]
+        private let lengths: [Int]
+
+        init(_ words: Set<String>, caseInsensitive: Bool = false) {
+            self.caseInsensitive = caseInsensitive
+            var lo = Int.max
+            var hi = 0
+            for w in words where !w.isEmpty {
+                let n = w.utf8.count
+                if n < lo { lo = n }
+                if n > hi { hi = n }
+            }
+            if lo > hi {
+                self.minLen = 0
+                self.maxLen = -1
+                self.buckets = []
+                self.lengths = []
+                return
+            }
+            self.minLen = lo
+            self.maxLen = hi
+            let bucketCount = hi - lo + 1
+            var b = Array(repeating: [UInt8](), count: bucketCount)
+            var l = Array(repeating: 0, count: bucketCount)
+            for w in words where !w.isEmpty {
+                let bytes = Array(w.utf8)
+                let idx = bytes.count - lo
+                if caseInsensitive {
+                    for byte in bytes {
+                        b[idx].append((byte >= 65 && byte <= 90) ? (byte &+ 32) : byte)
+                    }
+                } else {
+                    b[idx].append(contentsOf: bytes)
+                }
+                l[idx] = bytes.count
+            }
+            self.buckets = b
+            self.lengths = l
+        }
+
+        @inline(__always)
+        func contains(_ buf: UnsafeBufferPointer<UInt16>, start: Int, end: Int) -> Bool {
+            let len = end - start
+            guard len >= minLen && len <= maxLen else { return false }
+            let bucket = buckets[len - minLen]
+            let count = bucket.count
+            guard count > 0 else { return false }
+            let first = caseInsensitive ? asciiLower(buf[start]) : buf[start]
+            var offset = 0
+            while offset < count {
+                if UInt16(bucket[offset]) == first {
+                    var match = true
+                    var k = 1
+                    while k < len {
+                        let ch = caseInsensitive ? asciiLower(buf[start + k]) : buf[start + k]
+                        if ch != UInt16(bucket[offset + k]) { match = false; break }
+                        k += 1
+                    }
+                    if match { return true }
+                }
+                offset += len
+            }
+            return false
+        }
     }
 
     // MARK: - Scanners
@@ -518,7 +622,7 @@ enum SyntaxHighlighter {
             } else if isLetter(u) {
                 let s = i
                 while i < to && isIdentPart(buf[i]) { i += 1 }
-                if configKeywords.contains(sliceString(buf, s, i).lowercased()) {
+                if configKeywordTable.contains(buf, start: s, end: i) {
                     setFG(out, s, i, c.keyword)
                 }
             } else {
@@ -541,7 +645,7 @@ enum SyntaxHighlighter {
                     let s = cursor
                     var k = cursor
                     while k < lineEnd && isLetter(buf[k]) { k += 1 }
-                    if dockerKeywords.contains(sliceString(buf, s, k).uppercased()) {
+                    if dockerKeywordTable.contains(buf, start: s, end: k) {
                         setFG(out, s, k, c.keyword)
                     }
                     applyConfigValue(out, buf, from: k, to: lineEnd, colors: c)
@@ -598,7 +702,7 @@ enum SyntaxHighlighter {
 
     private static func applyCode(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, family: LangFamily, colors c: ResolvedColors) {
         let count = buf.count
-        let keywords = keywordSets[family] ?? []
+        let keywords = keywordTables[family]
         let usesHashComment = (family == .python || family == .shell)
         let usesSlashComment = (family != .python && family != .sql)
         let usesDashComment = (family == .sql)
@@ -678,9 +782,7 @@ enum SyntaxHighlighter {
             if isLetter(u) || u == 95 /* _ */ {
                 let s = i
                 while i < count && isIdentPart(buf[i]) { i += 1 }
-                let raw = sliceString(buf, s, i)
-                let lookup = (family == .sql) ? raw.uppercased() : raw
-                if keywords.contains(lookup) {
+                if let keywords, keywords.contains(buf, start: s, end: i) {
                     setFG(out, s, i, c.keyword)
                 } else if i < count && buf[i] == 40 /* ( */ {
                     setFG(out, s, i, c.function)
@@ -731,11 +833,13 @@ enum SyntaxHighlighter {
     // MARK: - Precomputed Keyword Tables
 
     private static let configKeywords: Set<String> = ["true", "false", "null", "none", "yes", "no"]
+    private static let configKeywordTable = KeywordTable(configKeywords, caseInsensitive: true)
 
     private static let dockerKeywords: Set<String> = [
         "FROM", "AS", "RUN", "CMD", "LABEL", "EXPOSE", "ENV", "ADD", "COPY",
         "ENTRYPOINT", "VOLUME", "USER", "WORKDIR", "ARG", "ONBUILD", "STOPSIGNAL", "HEALTHCHECK", "SHELL"
     ]
+    private static let dockerKeywordTable = KeywordTable(dockerKeywords, caseInsensitive: true)
 
     private static let commonControl: Set<String> = ["if", "else", "for", "while", "return", "break", "continue", "true", "false"]
     private static let commonOOP: Set<String> = ["class", "interface", "enum", "public", "private", "protected", "static", "this", "super", "new", "null", "try", "catch", "finally", "throw", "switch", "case", "default", "do", "import"]
@@ -795,6 +899,15 @@ enum SyntaxHighlighter {
             "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "DEFAULT", "CONSTRAINT", "BEGIN", "COMMIT", "ROLLBACK"
         ]
     ]
+
+    private static let keywordTables: [LangFamily: KeywordTable] = {
+        var out: [LangFamily: KeywordTable] = [:]
+        out.reserveCapacity(keywordSets.count)
+        for (fam, words) in keywordSets {
+            out[fam] = KeywordTable(words, caseInsensitive: fam == .sql)
+        }
+        return out
+    }()
 
     // MARK: - JSON, CSV & SVG Helpers
 
