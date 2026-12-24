@@ -583,8 +583,14 @@ func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID stri
 	return msg, true, nil
 }
 func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
+	return s.backfillPendingRotationAndDivider(botID, newSessionID, actualFirstTurnContextTokens, []string{"manual"})
+}
+func (s *Store) BackfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
+	return s.backfillPendingRotationAndDivider(botID, newSessionID, actualFirstTurnContextTokens, []string{"manual", "checkpoint_session", "pebble_compact"})
+}
+func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int, reasons []string) (ChatMessage, bool, error) {
 	botID, newSessionID = strings.TrimSpace(botID), strings.TrimSpace(newSessionID)
-	if botID == "" || newSessionID == "" || actualFirstTurnContextTokens <= 0 {
+	if botID == "" || newSessionID == "" || actualFirstTurnContextTokens <= 0 || len(reasons) == 0 {
 		return ChatMessage{}, false, nil
 	}
 	tx, err := s.db.Begin()
@@ -592,16 +598,25 @@ func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID stri
 		return ChatMessage{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	placeholders := make([]string, len(reasons))
+	queryArgs := make([]any, 0, len(reasons)+2)
+	queryArgs = append(queryArgs, botID)
+	for i, r := range reasons {
+		placeholders[i] = "?"
+		queryArgs = append(queryArgs, r)
+	}
+	queryArgs = append(queryArgs, newSessionID)
 	row := tx.QueryRow(
 		`
 		SELECT `+contextRotationSelectCols+`
 		FROM context_rotations
-		WHERE bot_id = ? AND reason = 'manual' AND new_session_id = '' AND actual_first_turn_context_tokens = 0 AND divider_msg_uid != ''
+		WHERE bot_id = ? AND reason IN (`+strings.Join(placeholders, ", ")+`)
+		  AND new_session_id = '' AND actual_first_turn_context_tokens = 0 AND completed_at = ''
 		  AND (old_session_id = '' OR old_session_id != ?)
 		ORDER BY created_at DESC
 		LIMIT 1
 	`,
-		botID, newSessionID,
+		queryArgs...,
 	)
 	rec, err := scanContextRotationRow(row)
 	if err != nil {
@@ -612,21 +627,34 @@ func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID stri
 	}
 	rec.NewSessionID = newSessionID
 	rec.ActualFirstTurnContextTokens = actualFirstTurnContextTokens
-	b, err := json.Marshal(rec)
-	if err != nil {
-		return ChatMessage{}, false, err
+	if rec.Reason != "manual" {
+		if rec.PrevContextTokens > 0 {
+			rec.SavedTokens = rec.PrevContextTokens - actualFirstTurnContextTokens
+		}
+		rec.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	if _, err := tx.Exec(
 		`
 		UPDATE context_rotations
-		SET new_session_id = ?, actual_first_turn_context_tokens = ?
+		SET new_session_id = ?, actual_first_turn_context_tokens = ?, saved_tokens = ?, completed_at = ?
 		WHERE id = ?
 	`,
-		newSessionID, actualFirstTurnContextTokens, rec.ID,
+		rec.NewSessionID, rec.ActualFirstTurnContextTokens, rec.SavedTokens, rec.CompletedAt, rec.ID,
 	); err != nil {
 		return ChatMessage{}, false, err
 	}
-	res, err := tx.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), rec.DividerMsgUID)
+	dividerUID := strings.TrimSpace(rec.DividerMsgUID)
+	if dividerUID == "" {
+		if err := tx.Commit(); err != nil {
+			return ChatMessage{}, false, err
+		}
+		return ChatMessage{}, false, nil
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	res, err := tx.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), dividerUID)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
@@ -635,12 +663,18 @@ func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID stri
 		return ChatMessage{}, false, err
 	}
 	if affected == 0 {
+		if err := tx.Commit(); err != nil {
+			return ChatMessage{}, false, err
+		}
 		return ChatMessage{}, false, nil
 	}
-	msgRow := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, rec.DividerMsgUID)
+	msgRow := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, dividerUID)
 	msg, err := scanMessageRow(msgRow)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			if cErr := tx.Commit(); cErr != nil {
+				return ChatMessage{}, false, cErr
+			}
 			return ChatMessage{}, false, nil
 		}
 		return ChatMessage{}, false, err
@@ -752,6 +786,7 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 			FROM context_rotations
 			WHERE actual_first_turn_context_tokens > 0
 			  AND reason NOT IN ('auto_compact', 'pebble_compact', 'manual_compact')
+			  AND NOT (reason = 'checkpoint_session' AND new_session_id = '')
 			  AND (
 				(completed_at != '' AND (old_session_id = '' OR new_session_id = '' OR old_session_id != new_session_id OR reason IN ('model_switched', 'harness_switched', 'cross_host_superseded', 'instructions_updated')))
 				OR reason = 'manual'
@@ -1052,7 +1087,8 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 				summary.PrematureRotationCount++
 			}
 		}
-		if rec.CompletedAt != "" && rec.ActualFirstTurnContextTokens > 0 && rec.Reason != "auto_compact" && rec.Harness != "" {
+		isUnattachedLegacyCompact := (rec.Reason == "checkpoint_session" || rec.Reason == "pebble_compact") && rec.NewSessionID == ""
+		if rec.CompletedAt != "" && rec.ActualFirstTurnContextTokens > 0 && rec.Reason != "auto_compact" && !isUnattachedLegacyCompact && rec.Harness != "" {
 			if hk := strings.ToLower(strings.TrimSpace(rec.Harness)); hk != "" {
 				if rec.NewSessionID != "" {
 					if _, exists := rotFirstBySession[rec.NewSessionID]; !exists {

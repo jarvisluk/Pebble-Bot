@@ -951,7 +951,7 @@ fun computeContextThermal(session: SessionRecord?, fallbackTtlSec: Int = 300, no
 fun localizedRotationReason(t: (String) -> String, reason: String): String {
     val clean = reason.trim().lowercase(Locale.US)
     return when (clean) {
-        "cache_expired", "ttl_expired", "cold_cache" -> t("ctxRotReason_cache_expired"); "low_hit_prob", "cost_optimal_uncertain_zone", "cost_saving" -> t("ctxRotReason_low_hit_prob"); "warm_bloat_cost" -> t("ctxReasonWarmBloat"); "warm_window_limit" -> t("ctxReasonWarmWindowLimit"); "context_limit", "context_limit_fallback", "context_full", "max_tokens" -> t("ctxRotReason_context_limit"); "auto_compact" -> t("ctxRotReason_auto_compact"); "manual" -> t("ctxRotReason_manual"); "auto" -> t("ctxRotReason_auto")
+        "cache_expired", "ttl_expired", "cold_cache" -> t("ctxRotReason_cache_expired"); "low_hit_prob", "cost_optimal_uncertain_zone", "cost_saving" -> t("ctxRotReason_low_hit_prob"); "warm_bloat_cost" -> t("ctxReasonWarmBloat"); "warm_window_limit" -> t("ctxReasonWarmWindowLimit"); "context_limit", "context_limit_fallback", "context_full", "max_tokens" -> t("ctxRotReason_context_limit"); "auto_compact" -> t("ctxRotReason_auto_compact"); "manual" -> t("ctxRotReason_manual"); "auto" -> t("ctxRotReason_auto"); "checkpoint_session" -> t("ctxRotationReason_checkpoint_session"); "pebble_compact" -> t("ctxRotationReason_pebble_compact"); "cold_turn_compact" -> t("ctxRotationReason_cold_turn_compact"); "model_switched" -> t("ctxRotationReason_model_switched"); "cross_host_superseded" -> t("ctxRotationReason_cross_host_superseded")
         "" -> t("ctxRotCleanStart")
         else -> reason.trim().replace('_', ' ')
     }

@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1358,25 +1359,21 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 		}
 		return block, nil
 	}
-	saved := beforeTokens - block.TokenAfter
-	if saved < 0 {
-		saved = 0
-	}
+	// Leave ActualFirstTurnContextTokens/SavedTokens/CompletedAt empty until the next
+	// session's first turn reports real token usage (block.TokenAfter only measures the
+	// summary snippet, not the full cold-start context).
 	rec := state.ContextRotationRecord{
-		ID:                           state.NewContextRotationID(),
-		BotID:                        bot.ID,
-		OldSessionID:                 sess.ID,
-		NewSessionID:                 "",
-		Harness:                      target.Harness,
-		Provider:                     target.Provider,
-		Model:                        model,
-		Reason:                       "pebble_compact",
-		PrevContextTokens:            beforeTokens,
-		ActualFirstTurnContextTokens: block.TokenAfter,
-		SavedTokens:                  saved,
-		WarmHit:                      warmHit,
-		CreatedAt:                    nowStr,
-		CompletedAt:                  nowStr,
+		ID:                state.NewContextRotationID(),
+		BotID:             bot.ID,
+		OldSessionID:      sess.ID,
+		NewSessionID:      "",
+		Harness:           target.Harness,
+		Provider:          target.Provider,
+		Model:             model,
+		Reason:            "pebble_compact",
+		PrevContextTokens: beforeTokens,
+		WarmHit:           warmHit,
+		CreatedAt:         nowStr,
 	}
 	recCopy := rec
 	dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, sess.TurnCount, now)
@@ -1898,7 +1895,6 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		lane.pendingHandoff = handoffNote
 		lane.pendingRotateStatus = "compacted"
 		lane.pendingRotateBeforeTokens = gate.ContextTokens
-		lane.pendingRotateAfterTokens = block.TokenAfter
 		lane.rotateMu.Unlock()
 		return &CheckpointSessionResult{
 			Block:    block,
@@ -1912,7 +1908,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	lane.sessionGen.Add(1)
 	lane.rotateMu.Lock()
 	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
-	lane.pendingRotateBeforeTokens, lane.pendingRotateAfterTokens, lane.onColdHandoffNote = 0, 0, ""
+	lane.pendingRotateBeforeTokens, lane.onColdHandoffNote = 0, ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
 	h.CancelApprovalsByBot(targetBotID)
@@ -1923,26 +1919,23 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		return nil, err
 	}
 	nowStr := h.now().UTC().Format(time.RFC3339Nano)
-	saved := gate.ContextTokens - block.TokenAfter
-	if saved < 0 {
-		saved = 0
-	}
 	if existed {
 		target := cachewindow.NormalizeTarget(bot.Harness, prev.Provider, prev.Model, bot.Model)
+		prevTokens := max(gate.ContextTokens, prev.LastContextTokens)
+		modelName := cmp.Or(strings.TrimSpace(prev.Model), strings.TrimSpace(bot.Model), target.Model)
+		// Leave ActualFirstTurnContextTokens/SavedTokens/CompletedAt empty until the next
+		// session's first turn reports real token usage.
 		rotRec := state.ContextRotationRecord{
-			ID:                           state.NewContextRotationID(),
-			BotID:                        bot.ID,
-			OldSessionID:                 prev.ID,
-			NewSessionID:                 "",
-			Harness:                      target.Harness,
-			Provider:                     target.Provider,
-			Model:                        bot.Model,
-			Reason:                       "checkpoint_session",
-			PrevContextTokens:            gate.ContextTokens,
-			ActualFirstTurnContextTokens: block.TokenAfter,
-			SavedTokens:                  saved,
-			CreatedAt:                    nowStr,
-			CompletedAt:                  nowStr,
+			ID:                state.NewContextRotationID(),
+			BotID:             bot.ID,
+			OldSessionID:      prev.ID,
+			NewSessionID:      "",
+			Harness:           target.Harness,
+			Provider:          target.Provider,
+			Model:             modelName,
+			Reason:            "checkpoint_session",
+			PrevContextTokens: prevTokens,
+			CreatedAt:         nowStr,
 		}
 		rotCopy := rotRec
 		dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, prev.ID, prev.TurnCount, h.now())

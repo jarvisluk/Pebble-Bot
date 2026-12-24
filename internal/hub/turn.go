@@ -112,7 +112,7 @@ type botLane struct {
 	pendingRotate                                                                                                                    bool
 	pendingHandoff                                                                                                                   string
 	pendingRotateStatus                                                                                                              string
-	pendingRotateBeforeTokens, pendingRotateAfterTokens                                                                              int
+	pendingRotateBeforeTokens                                                                                                        int
 	onColdHandoffNote                                                                                                                string
 	compactMu                                                                                                                        sync.Mutex
 	lastCompactSessionID, lastCompactHarness                                                                                         string
@@ -3821,9 +3821,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		lane.rotateMu.Lock()
 		doRotate, handoff, rotateStatus := lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus
-		pendingRotateBeforeTok, pendingRotateAfterTok := lane.pendingRotateBeforeTokens, lane.pendingRotateAfterTokens
+		pendingRotateBeforeTok := lane.pendingRotateBeforeTokens
 		lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
-		lane.pendingRotateBeforeTokens, lane.pendingRotateAfterTokens = 0, 0
+		lane.pendingRotateBeforeTokens = 0
 		lane.rotateMu.Unlock()
 		if rotateStatus == "" {
 			rotateStatus = "reset"
@@ -3874,9 +3874,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if isCompactTurn && !willArchive && sess.ID != "" {
 				commitIn.SetPendingColdReason = state.ColdReasonAutoCompacted
 			}
-			if !isCompactTurn && prevTurnCount == 0 && sess.ID != "" && firstStepContextTokens > 0 {
-				commitIn.CompleteRotationNewSessionID = sess.ID
-				commitIn.CompleteRotationActualTokens = firstStepContextTokens
+			if !isCompactTurn && prevTurnCount == 0 && sess.ID != "" {
+				postTok := firstStepContextTokens
+				if postTok <= 0 {
+					postTok = actualContextTokens
+				}
+				if postTok > 0 {
+					commitIn.CompleteRotationNewSessionID = sess.ID
+					commitIn.CompleteRotationActualTokens = postTok
+				}
 			}
 			if sess.ID != "" && bot.Harness != "" {
 				syncedSeq := int64(0)
@@ -4002,13 +4008,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					}
 				}
 			}
-			if !isSlashCmd && prevTurnCount == 0 && sess.ID != "" && h.store != nil {
+			if commitRes.CompletedRotation == nil && !isSlashCmd && prevTurnCount == 0 && sess.ID != "" && h.store != nil {
 				postTok := firstStepContextTokens
 				if postTok <= 0 {
 					postTok = actualContextTokens
 				}
 				if postTok > 0 {
-					if updatedMsg, ok, uErr := h.store.BackfillPendingManualRotationAndDivider(bot.ID, sess.ID, postTok); uErr == nil && ok {
+					if updatedMsg, ok, uErr := h.store.BackfillPendingRotationAndDivider(bot.ID, sess.ID, postTok); uErr == nil && ok {
 						h.publishUpdatedMessage(updatedMsg)
 					}
 				}
@@ -4071,26 +4077,20 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					if actualContextTokens > beforeTok {
 						beforeTok = actualContextTokens
 					}
-					afterTok := pendingRotateAfterTok
-					saved := beforeTok - afterTok
-					if saved < 0 {
-						saved = 0
-					}
 					nowStr := h.now().UTC().Format(time.RFC3339Nano)
+					// Leave ActualFirstTurnContextTokens/SavedTokens/CompletedAt empty until the next
+					// session's first turn reports real token usage.
 					rotRec := state.ContextRotationRecord{
-						ID:                           state.NewContextRotationID(),
-						BotID:                        bot.ID,
-						OldSessionID:                 sess.ID,
-						NewSessionID:                 "",
-						Harness:                      target.Harness,
-						Provider:                     target.Provider,
-						Model:                        modelToSave,
-						Reason:                       "checkpoint_session",
-						PrevContextTokens:            beforeTok,
-						ActualFirstTurnContextTokens: afterTok,
-						SavedTokens:                  saved,
-						CreatedAt:                    nowStr,
-						CompletedAt:                  nowStr,
+						ID:                state.NewContextRotationID(),
+						BotID:             bot.ID,
+						OldSessionID:      sess.ID,
+						NewSessionID:      "",
+						Harness:           target.Harness,
+						Provider:          target.Provider,
+						Model:             modelToSave,
+						Reason:            "checkpoint_session",
+						PrevContextTokens: beforeTok,
+						CreatedAt:         nowStr,
 					}
 					rotCopy := rotRec
 					dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, turnNum, h.now())

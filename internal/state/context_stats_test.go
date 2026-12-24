@@ -947,3 +947,75 @@ func TestContextStatsMissedColdTurnsUsesEmpiricalRotatableFloor(t *testing.T) {
 	tbFailIf(t, freshStats.CacheEvalCount != 2 || freshStats.MissedColdTurns != 1 || freshStats.MissedColdTokens != 24000,
 		"expected default 24000 floor for bot without empirical history, got %+v", freshStats)
 }
+
+func TestBackfillPendingRotationAndDividerForCheckpointAndPebbleCompact(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	base := time.Now().UTC().Add(-10 * time.Minute)
+
+	// 1. Legacy unattached bogus checkpoint_session (new_session_id = "", actual = 373) must NOT poison EmpiricalColdStartBaseTokens.
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		ID: NewContextRotationID(), BotID: "forge", OldSessionID: "ses_legacy", NewSessionID: "",
+		Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium", Reason: "checkpoint_session",
+		PrevContextTokens: 140000, ActualFirstTurnContextTokens: 373, SavedTokens: 139627,
+		CreatedAt: base.Format(time.RFC3339Nano), CompletedAt: base.Format(time.RFC3339Nano),
+	})))
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("forge", "agy"), 0, "legacy unattached checkpoint_session must not poison empirical base: got %d")
+
+	// 2. Pending checkpoint_session rotation -> stats stay unskewed before turn 1, then backfill updates both tables + divider.
+	s1 := tbVal(store.EnsureActiveSession("cp-bot", "agy", "gemini-4-neon-medium"))(t)
+	_, _, err := store.ArchiveActive("cp-bot", "compacted", "", "summary")
+	tbMust(t, err)
+	cpRot := ContextRotationRecord{
+		ID: NewContextRotationID(), BotID: "cp-bot", OldSessionID: s1.ID, NewSessionID: "",
+		Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium", Reason: "checkpoint_session",
+		PrevContextTokens: 140000,
+		CreatedAt:         base.Add(1 * time.Minute).Format(time.RFC3339Nano),
+	}
+	cpDivider := tbVal(store.AppendMessage(ChatMessage{
+		BotID: "cp-bot", SessionID: s1.ID, Turn: 4, Role: "context_rotation", From: "system",
+		Rotation: &cpRot, CreatedAt: base.Add(1 * time.Minute).Format(time.RFC3339Nano),
+	}))(t)
+	cpRot.DividerMsgUID = cpDivider.ID
+	tbMust(t, tbDrop1(store.InsertContextRotation(cpRot)))
+
+	statsBefore := tbVal(store.GetContextStats("cp-bot", 7, 10))(t)
+	tbFailIf(t, statsBefore.RotationCount != 1 || statsBefore.CompletedRotationCount != 0 || statsBefore.TotalSavedTokens != 0 || statsBefore.AvgFirstTurnContextTokens != 0,
+		"pending checkpoint_session must not count as completed before first turn: %+v", statsBefore)
+
+	s2 := tbVal(store.EnsureActiveSession("cp-bot", "agy", "gemini-4-neon-medium"))(t)
+	updated, ok, err := store.BackfillPendingRotationAndDivider("cp-bot", s2.ID, 22000)
+	tbFailIf(t, err != nil || !ok || updated.Rotation == nil, "BackfillPendingRotationAndDivider(checkpoint_session): ok=%v err=%v msg=%+v", ok, err, updated)
+	tbFailIf(t, updated.Rotation.NewSessionID != s2.ID || updated.Rotation.ActualFirstTurnContextTokens != 22000 || updated.Rotation.SavedTokens != 118000 || updated.Rotation.CompletedAt == "",
+		"unexpected backfilled checkpoint_session divider: %+v", updated.Rotation)
+
+	statsAfter := tbVal(store.GetContextStats("cp-bot", 7, 10))(t)
+	tbFailIf(t, statsAfter.CompletedRotationCount != 1 || statsAfter.TotalSavedTokens != 118000 || statsAfter.AvgFirstTurnContextTokens != 22000,
+		"unexpected stats after checkpoint_session backfill: %+v", statsAfter)
+	// Completed checkpoint_session with valid new_session_id contributes a genuine cold-start sample.
+	tbGotEq(t, store.EmpiricalColdStartBaseTokens("cp-bot", "agy"), 22000, "completed checkpoint_session empirical base = %d, want 22000")
+
+	// 3. Pending pebble_compact rotation also backfills NewSessionID, ActualFirstTurnContextTokens, SavedTokens, CompletedAt.
+	_, _, err = store.ArchiveActive("cp-bot", "compacted", "", "pebble summary")
+	tbMust(t, err)
+	pcRot := ContextRotationRecord{
+		ID: NewContextRotationID(), BotID: "cp-bot", OldSessionID: s2.ID, NewSessionID: "",
+		Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium", Reason: "pebble_compact",
+		PrevContextTokens: 135000,
+		CreatedAt:         base.Add(3 * time.Minute).Format(time.RFC3339Nano),
+	}
+	pcDivider := tbVal(store.AppendMessage(ChatMessage{
+		BotID: "cp-bot", SessionID: s2.ID, Turn: 6, Role: "context_rotation", From: "system",
+		Rotation: &pcRot, CreatedAt: base.Add(3 * time.Minute).Format(time.RFC3339Nano),
+	}))(t)
+	pcRot.DividerMsgUID = pcDivider.ID
+	tbMust(t, tbDrop1(store.InsertContextRotation(pcRot)))
+
+	s3 := tbVal(store.EnsureActiveSession("cp-bot", "agy", "gemini-4-neon-medium"))(t)
+	updatedPC, ok, err := store.BackfillPendingRotationAndDivider("cp-bot", s3.ID, 25000)
+	tbFailIf(t, err != nil || !ok || updatedPC.Rotation == nil, "BackfillPendingRotationAndDivider(pebble_compact): ok=%v err=%v", ok, err)
+	tbFailIf(t, updatedPC.Rotation.NewSessionID != s3.ID || updatedPC.Rotation.ActualFirstTurnContextTokens != 25000 || updatedPC.Rotation.SavedTokens != 110000 || updatedPC.Rotation.CompletedAt == "",
+		"unexpected backfilled pebble_compact divider: %+v", updatedPC.Rotation)
+}

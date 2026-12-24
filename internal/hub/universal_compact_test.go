@@ -1208,3 +1208,232 @@ func TestUniversalCompactLowGainHardBreaksAutoLoop(t *testing.T) {
 	lane.compactMu.Unlock()
 	tbFailIf(t, !h.autoCompactLowGainHardBlocked(lane, sess.ID, "agy"), "expected persisted binding CompactLowGain to keep auto loop blocked")
 }
+
+func TestCheckpointAndPebbleCompactBackfillActualFirstTurnContext(t *testing.T) {
+	t.Parallel()
+
+	t.Run("deferred_checkpoint_session_waits_for_next_turn_usage", func(t *testing.T) {
+		t.Parallel()
+		turnStarted := make(chan struct{})
+		releaseTurn := make(chan struct{})
+		var releaseOnce sync.Once
+		closeRelease := func() { releaseOnce.Do(func() { close(releaseTurn) }) }
+
+		callNum := 0
+		th := &ucBlockingHarness{
+			cacheTestHarness: cacheTestHarness{kind: "agy"},
+			onRun: func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+				callNum++
+				if callNum == 1 {
+					close(turnStarted)
+					<-releaseTurn
+					return &harness.TurnResult{
+						BotID:     "forge",
+						SessionID: "rt_1",
+						Provider:  "google",
+						Model:     "gemini-4-neon-medium",
+						Text:      "finished big milestone",
+						Usage:     harness.Usage{ContextUsedTokens: 140000, ContextWindowTokens: 1000000, InputTokens: 140000, OutputTokens: 500},
+					}, nil
+				}
+				return &harness.TurnResult{
+					BotID:     "forge",
+					SessionID: "rt_2",
+					Provider:  "google",
+					Model:     "gemini-4-neon-medium",
+					Text:      "started fresh session",
+					Usage: harness.Usage{
+						ContextUsedTokens:   23000,
+						ContextWindowTokens: 1000000,
+						InputTokens:         23000,
+						OutputTokens:        300,
+						FirstStep:           &harness.StepUsage{InputTokens: 21500},
+					},
+				}, nil
+			},
+		}
+		h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+			{ID: "forge", Name: "Forge", Harness: "agy", Model: "gemini-4-neon-medium"},
+		}, nil)
+		defer h.Close()
+		defer closeRelease()
+
+		doneCh := make(chan error, 1)
+		go func() {
+			_, runErr := h.HandleInput(context.Background(), "forge", "ship milestone", SendOptions{Source: "web"})
+			doneCh <- runErr
+		}()
+		select {
+		case <-turnStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for turn 1 to start")
+		}
+
+		cpRes, err := h.CheckpointSession("forge", "forge", CheckpointSessionInput{
+			Topic:   "Milestone checkpoint",
+			Summary: "Completed refactor and verified all unit tests.",
+			Timing:  "after_turn",
+		})
+		tbMust(t, err)
+		tbFailIf(t, !cpRes.Deferred || cpRes.Block.TokenAfter <= 0, "expected deferred checkpoint with summary token estimate, got %+v", cpRes)
+
+		closeRelease()
+		select {
+		case runErr := <-doneCh:
+			tbMust(t, runErr)
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for turn 1 to complete")
+		}
+
+		// Before next turn: divider must NOT claim block.TokenAfter (~80-373) as actual first-turn context or fake -140K savings.
+		msgsBefore := tbVal(h.Messages("forge", 20))(t)
+		var divBefore *state.ChatMessage
+		for i := range msgsBefore {
+			if msgsBefore[i].Role == "context_rotation" && msgsBefore[i].Rotation != nil && msgsBefore[i].Rotation.Reason == "checkpoint_session" {
+				cp := msgsBefore[i]
+				divBefore = &cp
+			}
+		}
+		tbFailIf(t, divBefore == nil || divBefore.Rotation == nil, "expected checkpoint_session divider after turn 1")
+		tbFailIf(t, divBefore.Rotation.PrevContextTokens != 140000 ||
+			divBefore.Rotation.ActualFirstTurnContextTokens != 0 ||
+			divBefore.Rotation.SavedTokens != 0 ||
+			divBefore.Rotation.CompletedAt != "" ||
+			divBefore.Rotation.NewSessionID != "",
+			"pending checkpoint_session divider must stay uncompleted until next turn, got %+v", divBefore.Rotation)
+
+		statsBefore := tbVal(h.ContextStats("forge", 30, 10))(t)
+		tbFailIf(t, statsBefore.CompletedRotationCount != 0 || statsBefore.TotalSavedTokens != 0,
+			"pending checkpoint_session must not inflate stats before next turn: %+v", statsBefore)
+
+		// Next turn runs on a fresh session -> must backfill divider via message_updated SSE and update stats.
+		subID, evCh := h.Subscribe()
+		defer h.Unsubscribe(subID)
+
+		_, err = h.HandleInput(context.Background(), "forge", "next question", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		var sseUpdated *state.ChatMessage
+		for draining := true; draining; {
+			select {
+			case ev := <-evCh:
+				if ev.Type == "message_updated" {
+					if m, ok := ev.Payload.(state.ChatMessage); ok && m.ID == divBefore.ID {
+						cp := m
+						sseUpdated = &cp
+					}
+				}
+			default:
+				draining = false
+			}
+		}
+		tbFailIf(t, sseUpdated == nil || sseUpdated.Rotation == nil, "expected message_updated SSE for checkpoint_session divider backfill")
+		tbFailIf(t, sseUpdated.Rotation.ActualFirstTurnContextTokens != 21500 ||
+			sseUpdated.Rotation.SavedTokens != 118500 ||
+			sseUpdated.Rotation.CompletedAt == "" ||
+			sseUpdated.Rotation.NewSessionID == "",
+			"unexpected SSE backfilled checkpoint_session divider: %+v", sseUpdated.Rotation)
+
+		statsAfter := tbVal(h.ContextStats("forge", 30, 10))(t)
+		tbFailIf(t, statsAfter.CompletedRotationCount != 1 || statsAfter.TotalSavedTokens != 118500 || statsAfter.AvgFirstTurnContextTokens != 21500,
+			"unexpected stats after checkpoint_session backfill: %+v", statsAfter)
+	})
+
+	t.Run("immediate_checkpoint_session_backfills_with_actual_context_fallback", func(t *testing.T) {
+		t.Parallel()
+		th := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "google", model: "gemini-4-neon-medium", text: "turn 1", usage: harness.Usage{ContextUsedTokens: 120000, ContextWindowTokens: 1000000}},
+				// No FirstStep reported on turn 2: must fall back to ContextUsedTokens (19000).
+				{provider: "google", model: "gemini-4-neon-medium", text: "turn 2", usage: harness.Usage{ContextUsedTokens: 19000, ContextWindowTokens: 1000000}},
+			},
+		}
+		h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+			{ID: "forge", Name: "Forge", Harness: "agy", Model: "gemini-4-neon-medium"},
+		}, nil)
+		defer h.Close()
+
+		_, err := h.HandleInput(context.Background(), "forge", "first", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		cpRes, err := h.CheckpointSession("forge", "forge", CheckpointSessionInput{
+			Topic:   "Immediate checkpoint",
+			Summary: "Compact summary.",
+			Timing:  "now",
+		})
+		tbMust(t, err)
+		tbFailIf(t, !cpRes.Rotated, "expected immediate rotation")
+
+		msgsBefore := tbVal(h.Messages("forge", 20))(t)
+		var divID string
+		for _, m := range msgsBefore {
+			if m.Role == "context_rotation" && m.Rotation != nil && m.Rotation.Reason == "checkpoint_session" {
+				divID = m.ID
+				tbFailIf(t, m.Rotation.PrevContextTokens != 120000 || m.Rotation.ActualFirstTurnContextTokens != 0 || m.Rotation.SavedTokens != 0 || m.Rotation.CompletedAt != "",
+					"immediate checkpoint_session must start pending, got %+v", m.Rotation)
+			}
+		}
+		tbFailIf(t, divID == "", "expected immediate checkpoint_session divider")
+
+		_, err = h.HandleInput(context.Background(), "forge", "second", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		msgsAfter := tbVal(h.Messages("forge", 20))(t)
+		var backfilled *state.ContextRotationRecord
+		for _, m := range msgsAfter {
+			if m.ID == divID {
+				backfilled = m.Rotation
+			}
+		}
+		tbFailIf(t, backfilled == nil || backfilled.ActualFirstTurnContextTokens != 19000 || backfilled.SavedTokens != 101000 || backfilled.CompletedAt == "" || backfilled.NewSessionID == "",
+			"expected immediate checkpoint_session backfilled to 19000, got %+v", backfilled)
+	})
+
+	t.Run("pebble_compact_waits_for_next_turn_usage_and_backfills", func(t *testing.T) {
+		t.Parallel()
+		compactJSON := `<pebble_compact_summary>{"topic":"Pebble compact","summary":"Short compacted summary.","key_files":["a.go"],"open_tasks":[]}</pebble_compact_summary>`
+		th := &cacheTestHarness{
+			kind: "dsh",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "openai", model: "gpt-5.4", text: "turn 1", usage: harness.Usage{ContextUsedTokens: 135000, ContextWindowTokens: 200000}},
+				{provider: "openai", model: "gpt-5.4", text: compactJSON, usage: harness.Usage{ContextUsedTokens: 135500, ContextWindowTokens: 200000}},
+				{provider: "openai", model: "gpt-5.4", text: "turn 2 fresh", usage: harness.Usage{ContextUsedTokens: 26000, ContextWindowTokens: 200000, FirstStep: &harness.StepUsage{InputTokens: 24000}}},
+			},
+		}
+		h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+			{ID: "coder", Name: "Coder", Harness: "dsh", Model: "gpt-5.4"},
+		}, nil)
+		defer h.Close()
+
+		_, err := h.HandleInput(context.Background(), "coder", "initial work", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		_, err = h.RunPebbleCompact(context.Background(), "coder", "")
+		tbMust(t, err)
+
+		msgsBefore := tbVal(h.Messages("coder", 20))(t)
+		var divID string
+		for _, m := range msgsBefore {
+			if m.Role == "context_rotation" && m.Rotation != nil && m.Rotation.Reason == "pebble_compact" {
+				divID = m.ID
+				tbFailIf(t, m.Rotation.PrevContextTokens != 135000 || m.Rotation.ActualFirstTurnContextTokens != 0 || m.Rotation.SavedTokens != 0 || m.Rotation.CompletedAt != "",
+					"pebble_compact divider must start pending instead of writing summary token estimate, got %+v", m.Rotation)
+			}
+		}
+		tbFailIf(t, divID == "", "expected pebble_compact divider")
+
+		_, err = h.HandleInput(context.Background(), "coder", "continue on fresh session", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		msgsAfter := tbVal(h.Messages("coder", 20))(t)
+		var backfilled *state.ContextRotationRecord
+		for _, m := range msgsAfter {
+			if m.ID == divID {
+				backfilled = m.Rotation
+			}
+		}
+		tbFailIf(t, backfilled == nil || backfilled.ActualFirstTurnContextTokens != 24000 || backfilled.SavedTokens != 111000 || backfilled.CompletedAt == "" || backfilled.NewSessionID == "",
+			"expected pebble_compact divider backfilled to 24000, got %+v", backfilled)
+	})
+}
