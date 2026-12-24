@@ -204,7 +204,12 @@ struct CodeCard: View {
                 .buttonStyle(.plain)
                 .padding(.vertical, platformIsTouch ? -8 : -4).sensoryFeedback(.success, trigger: copyFeedbackSeq)
             }.padding(.horizontal, 12).padding(.top, 8)
-            ScrollView(.horizontal, showsIndicators: false) { Text(code).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).padding(12) }.fixedSize(horizontal: false, vertical: true)
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(SyntaxHighlighter.highlight(code, language: lang, palette: p))
+                    .font(AppFont.font(.secondary, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(12)
+            }.fixedSize(horizontal: false, vertical: true)
         }.background(p.s2.opacity(p.dark ? 0.6 : 0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
