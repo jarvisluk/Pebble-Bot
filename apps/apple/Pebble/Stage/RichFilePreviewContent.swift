@@ -23,6 +23,23 @@ struct RichFilePreviewContent: View {
         case source
     }
 
+    private struct ContentTaskKey: Hashable {
+        var path: String
+        var byteCount: Int
+        var kind: String
+        var language: String
+        var prettyJSON: Bool
+    }
+
+    private struct FindTaskKey: Hashable {
+        var query: String
+        var enabled: Bool
+        var revision: Int
+    }
+
+    private static let asyncThresholdBytes = 64 * 1024
+    private static let asyncFindLineThreshold = 1000
+
     @State private var mode: ViewMode = .rendered
     @State private var wordWrap: Bool = false
     @State private var showLineNumbers: Bool = true
@@ -34,10 +51,26 @@ struct RichFilePreviewContent: View {
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var copyFeedback: Int = 0
 
+    // Cached derived content (updated via .task(id:), never computed eagerly in body)
+    @State private var cachedFormattedJSON: String?
+    @State private var cachedLines: [String] = []
+    @State private var cachedLinesRevision: Int = 0
+    @State private var cachedHighlightEnabled: Bool = true
+    @State private var cachedCSVHeader: [String] = []
+    @State private var cachedCSVBodyRows: [[String]] = []
+    @State private var cachedCSVColCount: Int = 0
+    @State private var cachedCSVEmpty: Bool = true
+    @State private var findMatchLines: [Int] = []
+    @State private var findMatchSet: Set<Int> = []
+
+    private var resolvedPath: String {
+        doc.path.isEmpty ? filePath : doc.path
+    }
+
     private var resolvedKind: String {
         SyntaxHighlighter.inferPreviewKind(
             kind: doc.kind,
-            path: doc.path.isEmpty ? filePath : doc.path,
+            path: resolvedPath,
             name: doc.name,
             mimeType: doc.mimeType
         )
@@ -46,7 +79,7 @@ struct RichFilePreviewContent: View {
     private var resolvedLanguage: String {
         SyntaxHighlighter.inferLanguage(
             explicit: doc.language,
-            path: doc.path.isEmpty ? filePath : doc.path,
+            path: resolvedPath,
             name: doc.name,
             kind: resolvedKind
         )
@@ -68,10 +101,7 @@ struct RichFilePreviewContent: View {
     }
 
     private var displayedText: String {
-        if isJSON && prettyJSON, let formatted = SyntaxHighlighter.prettyPrintJSON(rawText) {
-            return formatted
-        }
-        return rawText
+        (isJSON && prettyJSON) ? (cachedFormattedJSON ?? rawText) : rawText
     }
 
     private var isShowingSource: Bool {
@@ -85,33 +115,32 @@ struct RichFilePreviewContent: View {
         }
     }
 
-    private var textLines: [String] {
-        let s = displayedText
-        if s.isEmpty { return [] }
-        return s.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-    }
-
-    private var findMatchLines: [Int] {
-        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, isShowingSource else { return [] }
-        var hits: [Int] = []
-        for (idx, line) in textLines.enumerated() {
-            if line.localizedCaseInsensitiveContains(q) {
-                hits.append(idx)
-            }
-        }
-        return hits
-    }
-
     private var safeActiveMatchLine: Int? {
-        let hits = findMatchLines
-        guard !hits.isEmpty else { return nil }
-        let safeIdx = ((activeMatchIndex % hits.count) + hits.count) % hits.count
-        return hits[safeIdx]
+        guard !findMatchLines.isEmpty else { return nil }
+        let safeIdx = ((activeMatchIndex % findMatchLines.count) + findMatchLines.count) % findMatchLines.count
+        return findMatchLines[safeIdx]
     }
 
     private var modeLabelRendered: String {
         resolvedKind == "csv" ? hub.t("previewTable") : hub.t("previewRendered")
+    }
+
+    private var contentTaskKey: ContentTaskKey {
+        ContentTaskKey(
+            path: doc.path,
+            byteCount: rawText.utf8.count,
+            kind: resolvedKind,
+            language: resolvedLanguage,
+            prettyJSON: isJSON && prettyJSON
+        )
+    }
+
+    private var findTaskKey: FindTaskKey {
+        FindTaskKey(
+            query: findQuery,
+            enabled: showFindBar && isShowingSource,
+            revision: cachedLinesRevision
+        )
     }
 
     var body: some View {
@@ -138,12 +167,132 @@ struct RichFilePreviewContent: View {
             activeMatchIndex = 0
             zoomScale = 1.0
             lastZoomScale = 1.0
+            cachedFormattedJSON = nil
+            findMatchLines = []
+            findMatchSet = []
         }
         .onChange(of: findQuery) { _, _ in
             activeMatchIndex = 0
         }
+        .task(id: contentTaskKey) {
+            await rebuildCaches()
+        }
+        .task(id: findTaskKey) {
+            await updateFindMatches()
+        }
         .sensoryFeedback(.success, trigger: copyFeedback)
     }
+
+    // MARK: - Async Cache Builders
+
+    @MainActor
+    private func rebuildCaches() async {
+        let source = rawText
+        let kind = resolvedKind
+        let wantPretty = isJSON && prettyJSON
+        let isLarge = source.utf8.count > Self.asyncThresholdBytes
+
+        // 1. JSON pretty-print (cached separately so toggling raw/format is instant on repeat)
+        var effectiveText = source
+        if wantPretty {
+            if let existing = cachedFormattedJSON {
+                effectiveText = existing
+            } else if isLarge {
+                let formatted = await Task.detached(priority: .userInitiated) {
+                    SyntaxHighlighter.prettyPrintJSON(source)
+                }.value
+                guard !Task.isCancelled else { return }
+                cachedFormattedJSON = formatted
+                if let formatted { effectiveText = formatted }
+            } else {
+                let formatted = SyntaxHighlighter.prettyPrintJSON(source)
+                cachedFormattedJSON = formatted
+                if let formatted { effectiveText = formatted }
+            }
+        }
+
+        // 2. Pre-split lines for code/diff/source-capable views
+        let needsLines = kind == "code" || kind == "text" || kind == "diff" || supportsModeToggle
+        if needsLines {
+            let textToSplit = (kind == "diff") ? source : effectiveText
+            let byteCount = textToSplit.utf8.count
+            let newLines: [String]
+            if byteCount == 0 {
+                newLines = []
+            } else if isLarge {
+                newLines = await Task.detached(priority: .userInitiated) {
+                    textToSplit.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                }.value
+                guard !Task.isCancelled else { return }
+            } else {
+                newLines = textToSplit.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            }
+            cachedLines = newLines
+            cachedHighlightEnabled = byteCount <= SyntaxHighlighter.maxHighlightBytes
+            cachedLinesRevision &+= 1
+        }
+
+        // 3. Parse CSV off-main when large
+        if kind == "csv" {
+            let delimiter: Character = (resolvedLanguage == "tsv" || filePath.lowercased().hasSuffix(".tsv")) ? "\t" : ","
+            let parsed: [[String]]
+            if isLarge {
+                parsed = await Task.detached(priority: .userInitiated) {
+                    SyntaxHighlighter.parseCSV(source, delimiter: delimiter)
+                }.value
+                guard !Task.isCancelled else { return }
+            } else {
+                parsed = SyntaxHighlighter.parseCSV(source, delimiter: delimiter)
+            }
+            let header = parsed.first ?? []
+            let bodyRows = parsed.count > 1 ? Array(parsed.dropFirst().prefix(500)) : []
+            let colCount = max(header.count, bodyRows.map(\.count).max() ?? 0)
+            cachedCSVHeader = header
+            cachedCSVBodyRows = bodyRows
+            cachedCSVColCount = colCount
+            cachedCSVEmpty = parsed.isEmpty || colCount == 0
+        }
+    }
+
+    @MainActor
+    private func updateFindMatches() async {
+        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard showFindBar, isShowingSource, !q.isEmpty else {
+            if !findMatchLines.isEmpty {
+                findMatchLines = []
+                findMatchSet = []
+            }
+            return
+        }
+
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !Task.isCancelled else { return }
+
+        let lines = cachedLines
+        let hits: [Int]
+        if lines.count > Self.asyncFindLineThreshold {
+            hits = await Task.detached(priority: .userInitiated) {
+                var result: [Int] = []
+                result.reserveCapacity(64)
+                for i in lines.indices where lines[i].localizedCaseInsensitiveContains(q) {
+                    result.append(i)
+                }
+                return result
+            }.value
+            guard !Task.isCancelled else { return }
+        } else {
+            var result: [Int] = []
+            for i in lines.indices where lines[i].localizedCaseInsensitiveContains(q) {
+                result.append(i)
+            }
+            hits = result
+        }
+
+        findMatchLines = hits
+        findMatchSet = Set(hits)
+    }
+
+    // MARK: - Toolbar & Find Bar
 
     private var showsToolbar: Bool {
         supportsModeToggle || isShowingSource || resolvedKind == "image"
@@ -203,32 +352,17 @@ struct RichFilePreviewContent: View {
                     .help(prettyJSON ? hub.t("rawJson") : hub.t("formatJson"))
                 }
 
-                Button {
+                toolbarIconButton(systemImage: "magnifyingglass", labelKey: "findInFile", tint: showFindBar ? p.accent : nil) {
                     withAnimation(.easeOut(duration: 0.15)) {
                         showFindBar.toggle()
                     }
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(AppFont.font(.body, weight: .medium))
                 }
-                .buttonStyle(.bordered)
-                .tint(showFindBar ? p.accent : nil)
-                .controlSize(platformControlSize)
-                .accessibilityLabel(hub.t("findInFile"))
-                .help(hub.t("findInFile"))
 
-                Button {
+                toolbarIconButton(systemImage: "doc.on.doc", labelKey: "copyContent") {
                     copyToClipboard(displayedText)
                     copyFeedback += 1
                     onToast(hub.t("contentCopied"))
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(AppFont.font(.body, weight: .medium))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .accessibilityLabel(hub.t("copyContent"))
-                .help(hub.t("copyContent"))
 
                 Menu {
                     Toggle(hub.t("lineNumbers"), isOn: $showLineNumbers)
@@ -250,13 +384,31 @@ struct RichFilePreviewContent: View {
         }
     }
 
+    private func toolbarIconButton(
+        systemImage: String,
+        labelKey: String,
+        tint: Color? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(AppFont.font(.body, weight: .medium))
+        }
+        .buttonStyle(.bordered)
+        .tint(tint)
+        .controlSize(platformControlSize)
+        .accessibilityLabel(hub.t(labelKey))
+        .help(hub.t(labelKey))
+    }
+
     private var findBar: some View {
-        let hits = findMatchLines
+        let count = findMatchLines.count
+        let trimmed = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let matchText: String = {
-            if findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
-            if hits.isEmpty { return hub.t("findNoMatch") }
-            let idx = ((activeMatchIndex % hits.count) + hits.count) % hits.count
-            return hub.t("findMatches", ["current": "\(idx + 1)", "total": "\(hits.count)"])
+            if trimmed.isEmpty { return "" }
+            if count == 0 { return hub.t("findNoMatch") }
+            let idx = ((activeMatchIndex % count) + count) % count
+            return hub.t("findMatches", ["current": "\(idx + 1)", "total": "\(count)"])
         }()
         return HStack(spacing: 8) {
             TextField(hub.t("findInFilePh"), text: $findQuery)
@@ -264,38 +416,16 @@ struct RichFilePreviewContent: View {
                 .textFieldStyle(.roundedBorder)
                 .submitLabel(.search)
                 .onSubmit {
-                    if !hits.isEmpty { activeMatchIndex = (activeMatchIndex + 1) % hits.count }
+                    if count > 0 { activeMatchIndex = (activeMatchIndex + 1) % count }
                 }
             if !matchText.isEmpty {
                 Text(matchText)
                     .font(AppFont.font(.caption, design: .monospaced))
-                    .foregroundStyle(hits.isEmpty ? p.pinkInk : .secondary)
+                    .foregroundStyle(count == 0 ? p.pinkInk : .secondary)
                     .lineLimit(1)
             }
-            Button {
-                if !hits.isEmpty { activeMatchIndex = (activeMatchIndex - 1 + hits.count) % hits.count }
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(AppFont.font(.caption, weight: .semibold))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
-            .disabled(hits.isEmpty)
-            .accessibilityLabel(hub.t("findInFile"))
-            .help(hub.t("findInFile"))
-
-            Button {
-                if !hits.isEmpty { activeMatchIndex = (activeMatchIndex + 1) % hits.count }
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(AppFont.font(.caption, weight: .semibold))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
-            .disabled(hits.isEmpty)
-            .accessibilityLabel(hub.t("findInFile"))
-            .help(hub.t("findInFile"))
-
+            findNavButton(systemImage: "chevron.up", delta: -1, total: count)
+            findNavButton(systemImage: "chevron.down", delta: 1, total: count)
             Button {
                 withAnimation(.easeOut(duration: 0.15)) {
                     showFindBar = false
@@ -316,6 +446,22 @@ struct RichFilePreviewContent: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(p.s2).frame(height: 0.5)
         }
+    }
+
+    private func findNavButton(systemImage: String, delta: Int, total: Int) -> some View {
+        Button {
+            if total > 0 {
+                activeMatchIndex = (activeMatchIndex + delta + total) % total
+            }
+        } label: {
+            Image(systemName: systemImage)
+                .font(AppFont.font(.caption, weight: .semibold))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(platformControlSize)
+        .disabled(total == 0)
+        .accessibilityLabel(hub.t("findInFile"))
+        .help(hub.t("findInFile"))
     }
 
     private var truncatedBanner: some View {
@@ -343,6 +489,8 @@ struct RichFilePreviewContent: View {
         .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
+    // MARK: - Content Routing
+
     @ViewBuilder
     private var contentArea: some View {
         switch resolvedKind {
@@ -366,7 +514,7 @@ struct RichFilePreviewContent: View {
             if mode == .rendered {
                 ScrollView {
                     MarkdownText(text: rawText)
-                        .hubMarkdownFileLinks(botId: botId, currentFilePath: doc.path.isEmpty ? filePath : doc.path)
+                        .hubMarkdownFileLinks(botId: botId, currentFilePath: resolvedPath)
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -415,6 +563,8 @@ struct RichFilePreviewContent: View {
         }
     }
 
+    // MARK: - Image Renderer
+
     private var imageRenderer: some View {
         ScrollView([.horizontal, .vertical]) {
             Group {
@@ -437,13 +587,9 @@ struct RichFilePreviewContent: View {
                                 )
                                 .onTapGesture(count: 2) {
                                     withAnimation(.easeOut(duration: 0.18)) {
-                                        if zoomScale > 1.2 {
-                                            zoomScale = 1.0
-                                            lastZoomScale = 1.0
-                                        } else {
-                                            zoomScale = 2.5
-                                            lastZoomScale = 2.5
-                                        }
+                                        let next: CGFloat = zoomScale > 1.2 ? 1.0 : 2.5
+                                        zoomScale = next
+                                        lastZoomScale = next
                                     }
                                 }
                         case .failure:
@@ -462,39 +608,35 @@ struct RichFilePreviewContent: View {
         .refreshable { onRefresh() }
     }
 
+    // MARK: - Code & Diff Renderers (Shared Gutter & LazyVStack)
+
     private var sourceCodeRenderer: some View {
-        let lines = textLines
+        let lines = cachedLines
         let gutterDigits = max(2, String(lines.count).count)
         let activeLine = safeActiveMatchLine
-        let matchSet = Set(findMatchLines)
+        let matchSet = findMatchSet
         let lang = resolvedLanguage
-        let highlightEnabled = displayedText.utf8.count <= SyntaxHighlighter.maxHighlightBytes
+        let highlightEnabled = cachedHighlightEnabled
 
         return ScrollViewReader { proxy in
             ScrollView(wordWrap ? .vertical : [.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if !highlightEnabled && !lines.isEmpty {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
-                            codeLineRow(
-                                idx: idx,
-                                text: AttributedString(line.isEmpty ? " " : line),
-                                gutterDigits: gutterDigits,
-                                isActiveMatch: activeLine == idx,
-                                isMatch: matchSet.contains(idx)
-                            )
-                            .id(idx)
-                        }
-                    } else {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
-                            codeLineRow(
-                                idx: idx,
-                                text: line.isEmpty ? AttributedString(" ") : SyntaxHighlighter.highlightLine(line, language: lang, palette: p),
-                                gutterDigits: gutterDigits,
-                                isActiveMatch: activeLine == idx,
-                                isMatch: matchSet.contains(idx)
-                            )
-                            .id(idx)
-                        }
+                    ForEach(lines.indices, id: \.self) { idx in
+                        let line = lines[idx]
+                        let attributed: AttributedString = {
+                            if line.isEmpty { return AttributedString(" ") }
+                            return highlightEnabled
+                                ? SyntaxHighlighter.highlightLine(line, language: lang, palette: p)
+                                : AttributedString(line)
+                        }()
+                        codeLineRow(
+                            idx: idx,
+                            text: attributed,
+                            gutterDigits: gutterDigits,
+                            isActiveMatch: activeLine == idx,
+                            isMatch: matchSet.contains(idx)
+                        )
+                        .id(idx)
                     }
                 }
                 .padding(.vertical, 12)
@@ -512,16 +654,20 @@ struct RichFilePreviewContent: View {
         }
     }
 
+    private func lineNumberGutter(idx: Int, gutterDigits: Int) -> some View {
+        Text(String(idx + 1))
+            .font(AppFont.font(.caption, design: .monospaced))
+            .foregroundStyle(p.mute)
+            .monospacedDigit()
+            .frame(minWidth: CGFloat(gutterDigits) * 8 + 4, alignment: .trailing)
+            .accessibilityHidden(true)
+    }
+
     private func codeLineRow(idx: Int, text: AttributedString, gutterDigits: Int, isActiveMatch: Bool, isMatch: Bool) -> some View {
         let bg: Color = isActiveMatch ? p.busy.opacity(0.28) : (isMatch ? p.busy.opacity(0.12) : .clear)
         return HStack(alignment: .top, spacing: 10) {
             if showLineNumbers {
-                Text(String(idx + 1))
-                    .font(AppFont.font(.caption, design: .monospaced))
-                    .foregroundStyle(p.mute)
-                    .monospacedDigit()
-                    .frame(minWidth: CGFloat(gutterDigits) * 8 + 4, alignment: .trailing)
-                    .accessibilityHidden(true)
+                lineNumberGutter(idx: idx, gutterDigits: gutterDigits)
             }
             Text(text)
                 .font(AppFont.font(.secondary, design: .monospaced))
@@ -536,24 +682,20 @@ struct RichFilePreviewContent: View {
     }
 
     private var diffRenderer: some View {
-        let lines = rawText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lines = cachedLines
         let gutterDigits = max(2, String(lines.count).count)
         let activeLine = safeActiveMatchLine
-        let matchSet = Set(findMatchLines)
+        let matchSet = findMatchSet
 
         return ScrollViewReader { proxy in
             ScrollView(wordWrap ? .vertical : [.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                    ForEach(lines.indices, id: \.self) { idx in
+                        let line = lines[idx]
                         let rowStyle = diffLineStyle(line)
                         HStack(alignment: .top, spacing: 10) {
                             if showLineNumbers {
-                                Text(String(idx + 1))
-                                    .font(AppFont.font(.caption, design: .monospaced))
-                                    .foregroundStyle(p.mute)
-                                    .monospacedDigit()
-                                    .frame(minWidth: CGFloat(gutterDigits) * 8 + 4, alignment: .trailing)
-                                    .accessibilityHidden(true)
+                                lineNumberGutter(idx: idx, gutterDigits: gutterDigits)
                             }
                             Text(line.isEmpty ? " " : line)
                                 .font(AppFont.font(.secondary, design: .monospaced))
@@ -597,22 +739,23 @@ struct RichFilePreviewContent: View {
         return (p.text, .clear)
     }
 
+    // MARK: - CSV Table Renderer
+
     private var csvTableRenderer: some View {
-        let delimiter: Character = resolvedLanguage == "tsv" || filePath.lowercased().hasSuffix(".tsv") ? "\t" : ","
-        let allRows = SyntaxHighlighter.parseCSV(rawText, delimiter: delimiter)
-        let header = allRows.first ?? []
-        let bodyRows = allRows.count > 1 ? Array(allRows.dropFirst().prefix(500)) : []
-        let colCount = max(header.count, bodyRows.map(\.count).max() ?? 0)
+        let header = cachedCSVHeader
+        let bodyRows = cachedCSVBodyRows
+        let colCount = cachedCSVColCount
 
         return ScrollView([.horizontal, .vertical]) {
-            if allRows.isEmpty || colCount == 0 {
+            if cachedCSVEmpty || colCount == 0 {
                 Text(rawText)
                     .font(AppFont.font(.secondary, design: .monospaced))
                     .padding(16)
             } else {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
-                        ForEach(Array(bodyRows.enumerated()), id: \.offset) { rIdx, row in
+                        ForEach(bodyRows.indices, id: \.self) { rIdx in
+                            let row = bodyRows[rIdx]
                             HStack(spacing: 0) {
                                 ForEach(0..<colCount, id: \.self) { cIdx in
                                     let cell = cIdx < row.count ? row[cIdx] : ""
@@ -662,6 +805,8 @@ struct RichFilePreviewContent: View {
         }
         .refreshable { onRefresh() }
     }
+
+    // MARK: - Binary Fallback
 
     private func binaryFallbackView(messageKey: String) -> some View {
         ScrollView {

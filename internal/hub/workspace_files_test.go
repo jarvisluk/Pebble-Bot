@@ -213,3 +213,57 @@ func TestReadWorkspaceFileRichClassificationAndLoadFull(t *testing.T) {
 	tbFailIf(t, err != nil, "ReadWorkspaceFile(large full): %v", err)
 	tbFailIf(t, fullRes.Truncated || len(fullRes.Content) != largeSize, "expected full 600KB content without truncation, got len=%d truncated=%v", len(fullRes.Content), fullRes.Truncated)
 }
+
+func BenchmarkReadWorkspaceFile(b *testing.B) {
+	root := b.TempDir()
+	wsDir := filepath.Join(root, "ws")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	line := "export function computeItem(index: number, label: string): string { return `${index}:${label}`; }\n"
+	size4MB := 4 * 1024 * 1024
+	data4MB := strings.Repeat(line, size4MB/len(line)+1)[:size4MB]
+	if err := os.WriteFile(filepath.Join(wsDir, "large.ts"), []byte(data4MB), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	// Truncated UTF-8 tail test (slightly over 4 MB with multi-byte tail)
+	if err := os.WriteFile(filepath.Join(wsDir, "trunc.ts"), []byte(data4MB+"extra"), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "photo.png"), append([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, make([]byte, 1024*1024)...), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	h := &Hub{
+		subs:  make(map[uint64]chan Event),
+		lanes: map[string]*botLane{"helper": {bot: config.BotConfig{ID: "helper", Name: "Helper", Workspace: wsDir}}},
+	}
+	b.Run("4MB_full", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(size4MB))
+		for i := 0; i < b.N; i++ {
+			res, err := h.ReadWorkspaceFile("helper", "large.ts", hardWorkspaceFileMaxBytes)
+			if err != nil || len(res.Content) != size4MB {
+				b.Fatalf("unexpected result: err=%v len=%d", err, len(res.Content))
+			}
+		}
+	})
+	b.Run("4MB_truncated", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(size4MB))
+		for i := 0; i < b.N; i++ {
+			res, err := h.ReadWorkspaceFile("helper", "trunc.ts", hardWorkspaceFileMaxBytes)
+			if err != nil || !res.Truncated {
+				b.Fatalf("unexpected result: err=%v trunc=%v", err, res.Truncated)
+			}
+		}
+	})
+	b.Run("1MB_image", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			res, err := h.ReadWorkspaceFile("helper", "photo.png", hardWorkspaceFileMaxBytes)
+			if err != nil || res.Kind != "image" {
+				b.Fatalf("unexpected result: err=%v kind=%s", err, res.Kind)
+			}
+		}
+	})
+}

@@ -9,7 +9,78 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 
 object SyntaxHighlighter {
-    private val MAX_HIGHLIGHT_CHARS = 180_000
+    private const val MAX_HIGHLIGHT_CHARS = 180_000
+    private const val MAX_LINE_CACHE_ENTRIES = 1_024
+    private const val MAX_CACHE_LINE_CHARS = 1_000
+
+    private data class SyntaxStyles(
+        val comment: SpanStyle,
+        val string: SpanStyle,
+        val number: SpanStyle,
+        val keyword: SpanStyle,
+        val func: SpanStyle,
+        val type: SpanStyle,
+        val attr: SpanStyle,
+        val diffHunk: SpanStyle,
+        val diffMeta: SpanStyle,
+        val diffAdd: SpanStyle,
+        val diffDel: SpanStyle,
+    )
+
+    private data class CLikeConfig(
+        val keywords: Set<String>,
+        val caseInsensitiveKw: Boolean = false,
+        val lineCommentSlash: Boolean = true,
+        val lineCommentDash: Boolean = false,
+        val hashComment: Boolean = false,
+        val blockComments: Boolean = true,
+        val singleQuoteString: Boolean = false,
+        val backtickString: Boolean = false,
+        val tripleQuotes: Boolean = false,
+        val decorators: Boolean = false,
+        val shellVars: Boolean = false,
+        val preprocessor: Boolean = false,
+    )
+
+    private val lineCacheLock = Any()
+    private val lineCache = object : LinkedHashMap<String, AnnotatedString>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnnotatedString>?): Boolean {
+            return size > MAX_LINE_CACHE_ENTRIES
+        }
+    }
+
+    @Volatile
+    private var cachedStylePaletteKey: Int = 0
+    @Volatile
+    private var cachedStyles: SyntaxStyles? = null
+
+    private fun stylesFor(p: PebblePalette): SyntaxStyles {
+        val key = p.hashCode()
+        val existing = cachedStyles
+        if (existing != null && cachedStylePaletteKey == key) return existing
+        return SyntaxStyles(
+            comment = SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic),
+            string = SpanStyle(color = p.synString),
+            number = SpanStyle(color = p.synNumber),
+            keyword = SpanStyle(color = p.synKeyword, fontWeight = FontWeight.Medium),
+            func = SpanStyle(color = p.synFunc),
+            type = SpanStyle(color = p.synType),
+            attr = SpanStyle(color = p.synAttr),
+            diffHunk = SpanStyle(color = p.synFunc, background = p.diffHunkBg),
+            diffMeta = SpanStyle(color = p.text2, fontWeight = FontWeight.SemiBold),
+            diffAdd = SpanStyle(color = p.sageInk, background = p.diffAddBg),
+            diffDel = SpanStyle(color = p.danger, background = p.diffDelBg),
+        ).also {
+            cachedStylePaletteKey = key
+            cachedStyles = it
+        }
+    }
+
+    internal fun clearLineCache() {
+        synchronized(lineCacheLock) { lineCache.clear() }
+    }
+
+    internal fun lineCacheSize(): Int = synchronized(lineCacheLock) { lineCache.size }
 
     private val PYTHON_KW = setOf(
         "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
@@ -93,6 +164,7 @@ object SyntaxHighlighter {
         "from", "run", "cmd", "label", "maintainer", "expose", "env", "add", "copy", "entrypoint",
         "volume", "user", "workdir", "arg", "onbuild", "stopsignal", "healthcheck", "shell", "as",
     )
+    private val YAML_KEYWORDS = setOf("true", "false", "null", "~", "yes", "no")
     private val COMMON_TYPES = setOf(
         "String", "Int", "Long", "Double", "Float", "Boolean", "Char", "Byte", "Short", "Any",
         "Unit", "Nothing", "List", "Map", "Set", "Array", "Pair", "Result", "Error", "Exception",
@@ -105,161 +177,158 @@ object SyntaxHighlighter {
         "string", "byte", "rune", "error", "size_t", "uint8_t", "int32_t", "int64_t",
     )
 
+    private val LANG_ALIASES: Map<String, String> = mapOf(
+        "py" to "python", "python" to "python", "python3" to "python", "pyi" to "python",
+        "go" to "go", "golang" to "go",
+        "js" to "javascript", "javascript" to "javascript", "mjs" to "javascript", "cjs" to "javascript",
+        "jsx" to "jsx",
+        "ts" to "typescript", "typescript" to "typescript", "mts" to "typescript", "cts" to "typescript",
+        "tsx" to "tsx",
+        "swift" to "swift",
+        "kt" to "kotlin", "kts" to "kotlin", "kotlin" to "kotlin",
+        "rs" to "rust", "rust" to "rust",
+        "java" to "java",
+        "c" to "c", "h" to "c",
+        "cpp" to "cpp", "cc" to "cpp", "cxx" to "cpp", "hpp" to "cpp", "hxx" to "cpp", "hh" to "cpp", "c++" to "cpp",
+        "sh" to "bash", "bash" to "bash", "zsh" to "bash", "shell" to "bash", "fish" to "bash", "console" to "bash",
+        "json" to "json", "jsonc" to "json", "json5" to "json", "jsonl" to "json",
+        "yaml" to "yaml", "yml" to "yaml",
+        "toml" to "toml",
+        "sql" to "sql", "sqlite" to "sql", "postgres" to "sql", "postgresql" to "sql", "mysql" to "sql",
+        "css" to "css", "scss" to "css", "sass" to "css", "less" to "css",
+        "html" to "html", "htm" to "html",
+        "xml" to "xml", "plist" to "xml", "xsd" to "xml", "xsl" to "xml",
+        "svg" to "svg",
+        "dockerfile" to "dockerfile", "docker" to "dockerfile",
+        "makefile" to "makefile", "make" to "makefile", "mk" to "makefile",
+        "diff" to "diff", "patch" to "diff",
+        "md" to "markdown", "markdown" to "markdown",
+    )
+
+    private val SPECIAL_FILENAMES: Map<String, String> = mapOf(
+        "dockerfile" to "dockerfile",
+        "containerfile" to "dockerfile",
+        "makefile" to "makefile",
+        "gnumakefile" to "makefile",
+        ".bashrc" to "bash",
+        ".zshrc" to "bash",
+        ".profile" to "bash",
+        ".bash_profile" to "bash",
+    )
+
+    private val MIME_LANG_RULES: List<Pair<String, String>> = listOf(
+        "json" to "json",
+        "yaml" to "yaml",
+        "yml" to "yaml",
+        "svg" to "svg",
+        "html" to "html",
+        "xml" to "xml",
+        "css" to "css",
+        "javascript" to "javascript",
+        "typescript" to "typescript",
+        "python" to "python",
+        "shellscript" to "bash",
+        "x-sh" to "bash",
+        "diff" to "diff",
+        "patch" to "diff",
+    )
+
+    private val CLIKE_CONFIGS: Map<String, CLikeConfig> = mapOf(
+        "sql" to CLikeConfig(SQL_KW, caseInsensitiveKw = true, lineCommentSlash = false, lineCommentDash = true, singleQuoteString = true),
+        "python" to CLikeConfig(PYTHON_KW, lineCommentSlash = false, hashComment = true, blockComments = false, singleQuoteString = true, tripleQuotes = true, decorators = true),
+        "bash" to CLikeConfig(SHELL_KW, lineCommentSlash = false, hashComment = true, blockComments = false, singleQuoteString = true, backtickString = true, shellVars = true),
+        "go" to CLikeConfig(GO_KW, singleQuoteString = true, backtickString = true),
+        "javascript" to CLikeConfig(JS_TS_KW, singleQuoteString = true, backtickString = true, decorators = true),
+        "jsx" to CLikeConfig(JS_TS_KW, singleQuoteString = true, backtickString = true, decorators = true),
+        "typescript" to CLikeConfig(JS_TS_KW, singleQuoteString = true, backtickString = true, decorators = true),
+        "tsx" to CLikeConfig(JS_TS_KW, singleQuoteString = true, backtickString = true, decorators = true),
+        "swift" to CLikeConfig(SWIFT_KW, decorators = true),
+        "kotlin" to CLikeConfig(KOTLIN_KW, singleQuoteString = true, tripleQuotes = true, decorators = true),
+        "rust" to CLikeConfig(RUST_KW),
+        "java" to CLikeConfig(JAVA_KW, singleQuoteString = true, decorators = true),
+        "c" to CLikeConfig(C_CPP_KW, singleQuoteString = true, preprocessor = true),
+        "cpp" to CLikeConfig(C_CPP_KW, singleQuoteString = true, preprocessor = true),
+    )
+
     fun normalizeLang(rawLang: String, path: String = "", mimeType: String = ""): String {
-        val cleaned = rawLang.trim().lowercase().substringBefore(' ').substringBefore('\t')
-        val fromRaw = when (cleaned) {
-            "py", "python", "python3", "pyi" -> "python"
-            "go", "golang" -> "go"
-            "js", "javascript", "mjs", "cjs" -> "javascript"
-            "jsx" -> "jsx"
-            "ts", "typescript", "mts", "cts" -> "typescript"
-            "tsx" -> "tsx"
-            "swift" -> "swift"
-            "kt", "kts", "kotlin" -> "kotlin"
-            "rs", "rust" -> "rust"
-            "java" -> "java"
-            "c", "h" -> "c"
-            "cpp", "cc", "cxx", "hpp", "hxx", "hh", "c++" -> "cpp"
-            "sh", "bash", "zsh", "shell", "fish", "console" -> "bash"
-            "json", "jsonc", "json5", "jsonl" -> "json"
-            "yaml", "yml" -> "yaml"
-            "toml" -> "toml"
-            "sql", "sqlite", "postgres", "postgresql", "mysql" -> "sql"
-            "css", "scss", "sass", "less" -> "css"
-            "html", "htm" -> "html"
-            "xml", "plist", "xsd", "xsl" -> "xml"
-            "svg" -> "svg"
-            "dockerfile", "docker" -> "dockerfile"
-            "makefile", "make", "mk" -> "makefile"
-            "diff", "patch" -> "diff"
-            "md", "markdown" -> "markdown"
-            else -> ""
+        val trimmed = rawLang.trim()
+        if (trimmed.isNotEmpty()) {
+            val end = trimmed.indexOfFirst { it == ' ' || it == '\t' }.let { if (it < 0) trimmed.length else it }
+            val key = trimmed.substring(0, end).lowercase()
+            LANG_ALIASES[key]?.let { return it }
         }
-        if (fromRaw.isNotEmpty()) return fromRaw
-
-        val name = path.substringAfterLast('/').lowercase()
-        when (name) {
-            "dockerfile", "containerfile" -> return "dockerfile"
-            "makefile", "gnumakefile" -> return "makefile"
-            ".bashrc", ".zshrc", ".profile", ".bash_profile" -> return "bash"
+        if (path.isNotEmpty()) {
+            val name = path.substringAfterLast('/').lowercase()
+            SPECIAL_FILENAMES[name]?.let { return it }
+            if (name.startsWith("dockerfile.")) return "dockerfile"
+            val ext = name.substringAfterLast('.', "")
+            if (ext.isNotEmpty()) LANG_ALIASES[ext]?.let { return it }
         }
-        if (name.startsWith("dockerfile.")) return "dockerfile"
-
-        val ext = name.substringAfterLast('.', "")
-        val fromExt = when (ext) {
-            "py", "pyi" -> "python"
-            "go" -> "go"
-            "js", "mjs", "cjs" -> "javascript"
-            "jsx" -> "jsx"
-            "ts", "mts", "cts" -> "typescript"
-            "tsx" -> "tsx"
-            "swift" -> "swift"
-            "kt", "kts" -> "kotlin"
-            "rs" -> "rust"
-            "java" -> "java"
-            "c", "h" -> "c"
-            "cpp", "cc", "cxx", "hpp", "hxx", "hh" -> "cpp"
-            "sh", "bash", "zsh", "fish" -> "bash"
-            "json", "jsonc", "jsonl" -> "json"
-            "yaml", "yml" -> "yaml"
-            "toml" -> "toml"
-            "sql" -> "sql"
-            "css", "scss", "sass", "less" -> "css"
-            "html", "htm" -> "html"
-            "xml", "plist" -> "xml"
-            "svg" -> "svg"
-            "mk" -> "makefile"
-            "diff", "patch" -> "diff"
-            "md", "markdown" -> "markdown"
-            else -> ""
+        if (mimeType.isNotEmpty()) {
+            val mt = mimeType.lowercase()
+            for ((needle, lang) in MIME_LANG_RULES) {
+                if (needle in mt) return lang
+            }
         }
-        if (fromExt.isNotEmpty()) return fromExt
-
-        val mt = mimeType.lowercase()
-        return when {
-            "json" in mt -> "json"
-            "yaml" in mt || "yml" in mt -> "yaml"
-            "svg" in mt -> "svg"
-            "html" in mt -> "html"
-            "xml" in mt -> "xml"
-            "css" in mt -> "css"
-            "javascript" in mt -> "javascript"
-            "typescript" in mt -> "typescript"
-            "python" in mt -> "python"
-            "shellscript" in mt || "x-sh" in mt -> "bash"
-            "diff" in mt || "patch" in mt -> "diff"
-            else -> ""
-        }
+        return ""
     }
 
     fun highlight(code: String, rawLang: String, palette: PebblePalette): AnnotatedString {
-        if (code.isEmpty() || code.length > MAX_HIGHLIGHT_CHARS) {
-            return AnnotatedString(code)
-        }
-        val lang = normalizeLang(rawLang)
+        if (code.isEmpty() || code.length > MAX_HIGHLIGHT_CHARS) return AnnotatedString(code)
+        val lang = LANG_ALIASES[rawLang] ?: normalizeLang(rawLang)
         if (lang.isEmpty()) return AnnotatedString(code)
+        return highlightNormalized(code, lang, stylesFor(palette))
+    }
 
-        return when (lang) {
-            "json" -> highlightJson(code, palette)
-            "yaml" -> highlightYaml(code, palette)
-            "toml" -> highlightToml(code, palette)
-            "html", "xml", "svg" -> highlightMarkup(code, palette)
-            "css" -> highlightCss(code, palette)
-            "diff" -> highlightDiff(code, palette)
-            "dockerfile" -> highlightDockerfile(code, palette)
-            "makefile" -> highlightMakefile(code, palette)
-            "sql" -> highlightCLike(
-                code = code,
-                p = palette,
-                keywords = SQL_KW,
-                caseInsensitiveKw = true,
-                lineComments = listOf("--"),
-                hashComment = false,
-                blockComments = true,
-                singleQuoteString = true,
-                backtickString = false,
-            )
-            "python" -> highlightCLike(
-                code = code,
-                p = palette,
-                keywords = PYTHON_KW,
-                caseInsensitiveKw = false,
-                lineComments = emptyList(),
-                hashComment = true,
-                blockComments = false,
-                singleQuoteString = true,
-                backtickString = false,
-                tripleQuotes = true,
-                decorators = true,
-            )
-            "bash" -> highlightCLike(
-                code = code,
-                p = palette,
-                keywords = SHELL_KW,
-                caseInsensitiveKw = false,
-                lineComments = emptyList(),
-                hashComment = true,
-                blockComments = false,
-                singleQuoteString = true,
-                backtickString = true,
-                shellVars = true,
-            )
-            "go" -> highlightCLike(code, palette, GO_KW, backtickString = true, singleQuoteString = true)
-            "javascript", "jsx", "typescript", "tsx" -> highlightCLike(
-                code = code,
-                p = palette,
-                keywords = JS_TS_KW,
-                singleQuoteString = true,
-                backtickString = true,
-                decorators = true,
-            )
-            "swift" -> highlightCLike(code, palette, SWIFT_KW, decorators = true)
-            "kotlin" -> highlightCLike(code, palette, KOTLIN_KW, singleQuoteString = true, tripleQuotes = true, decorators = true)
-            "rust" -> highlightCLike(code, palette, RUST_KW, singleQuoteString = false)
-            "java" -> highlightCLike(code, palette, JAVA_KW, singleQuoteString = true, decorators = true)
-            "c", "cpp" -> highlightCLike(code, palette, C_CPP_KW, singleQuoteString = true, preprocessor = true)
-            else -> AnnotatedString(code)
+    fun highlightLine(line: String, rawLang: String, palette: PebblePalette): AnnotatedString {
+        if (line.isEmpty()) return AnnotatedString(line)
+        val lang = LANG_ALIASES[rawLang] ?: normalizeLang(rawLang)
+        if (lang.isEmpty()) return AnnotatedString(line)
+        val cacheable = line.length <= MAX_CACHE_LINE_CHARS
+        val cacheKey = if (cacheable) {
+            val palTag = palette.hashCode()
+            "$lang\u0000$palTag\u0000$line"
+        } else null
+        if (cacheKey != null) {
+            synchronized(lineCacheLock) {
+                lineCache[cacheKey]?.let { return it }
+            }
         }
+        val result = highlightNormalized(line, lang, stylesFor(palette))
+        if (cacheKey != null) {
+            synchronized(lineCacheLock) {
+                lineCache[cacheKey] = result
+            }
+        }
+        return result
+    }
+
+    private fun highlightNormalized(code: String, lang: String, s: SyntaxStyles): AnnotatedString =
+        when (lang) {
+            "json" -> highlightJson(code, s)
+            "yaml" -> highlightYaml(code, s)
+            "toml" -> highlightToml(code, s)
+            "html", "xml", "svg" -> highlightMarkup(code, s)
+            "css" -> highlightCss(code, s)
+            "diff" -> highlightDiff(code, s)
+            "dockerfile" -> highlightDockerfile(code, s)
+            "makefile" -> highlightMakefile(code, s)
+            else -> CLIKE_CONFIGS[lang]?.let { highlightCLike(code, s, it) } ?: AnnotatedString(code)
+        }
+
+    fun findMatchRanges(text: String, query: String, maxMatches: Int = 10_000): List<IntRange> {
+        if (query.isEmpty() || text.length < query.length) return emptyList()
+        val out = mutableListOf<IntRange>()
+        var idx = 0
+        val qLen = query.length
+        val limit = text.length - qLen
+        while (idx <= limit && out.size < maxMatches) {
+            val found = text.indexOf(query, startIndex = idx, ignoreCase = true)
+            if (found < 0) break
+            out.add(found until (found + qLen))
+            idx = found + qLen
+        }
+        return out
     }
 
     fun applySearchHighlights(
@@ -271,175 +340,206 @@ object SyntaxHighlighter {
         activeMatchText: Color,
     ): Pair<AnnotatedString, List<IntRange>> {
         if (query.isEmpty() || base.text.isEmpty()) return base to emptyList()
-        val text = base.text
-        val ranges = mutableListOf<IntRange>()
-        var idx = 0
-        val qLen = query.length
-        while (idx <= text.length - qLen) {
-            val found = text.indexOf(query, startIndex = idx, ignoreCase = true)
-            if (found < 0) break
-            ranges.add(found until (found + qLen))
-            idx = found + qLen.coerceAtLeast(1)
-        }
+        val ranges = findMatchRanges(base.text, query)
         if (ranges.isEmpty()) return base to emptyList()
         val activeIdx = currentMatchIndex.coerceIn(0, ranges.lastIndex)
+        val matchStyle = SpanStyle(background = matchBg)
+        val activeStyle = SpanStyle(background = activeMatchBg, color = activeMatchText, fontWeight = FontWeight.SemiBold)
         val out = buildAnnotatedString {
             append(base)
-            ranges.forEachIndexed { i, r ->
-                if (i == activeIdx) {
-                    addStyle(SpanStyle(background = activeMatchBg, color = activeMatchText, fontWeight = FontWeight.SemiBold), r.first, r.last + 1)
-                } else {
-                    addStyle(SpanStyle(background = matchBg), r.first, r.last + 1)
-                }
+            for (i in ranges.indices) {
+                val r = ranges[i]
+                addStyle(if (i == activeIdx) activeStyle else matchStyle, r.first, r.last + 1)
             }
         }
         return out to ranges
     }
 
-    private fun highlightCLike(
-        code: String,
-        p: PebblePalette,
-        keywords: Set<String>,
-        caseInsensitiveKw: Boolean = false,
-        lineComments: List<String> = listOf("//"),
-        hashComment: Boolean = false,
-        blockComments: Boolean = true,
-        singleQuoteString: Boolean = false,
-        backtickString: Boolean = false,
-        tripleQuotes: Boolean = false,
-        decorators: Boolean = false,
-        shellVars: Boolean = false,
-        preprocessor: Boolean = false,
-    ): AnnotatedString = buildAnnotatedString {
-        append(code)
-        val commentStyle = SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic)
-        val stringStyle = SpanStyle(color = p.synString)
-        val numberStyle = SpanStyle(color = p.synNumber)
-        val keywordStyle = SpanStyle(color = p.synKeyword, fontWeight = FontWeight.Medium)
-        val funcStyle = SpanStyle(color = p.synFunc)
-        val typeStyle = SpanStyle(color = p.synType)
-        val attrStyle = SpanStyle(color = p.synAttr)
+    // --- Index-based CharSequence helpers (zero intermediate substring allocation) ---
 
-        val n = code.length
-        var i = 0
-        while (i < n) {
-            val c = code[i]
-            var matchedLineComment = false
-            for (prefix in lineComments) {
-                if (code.startsWith(prefix, i)) {
-                    val end = code.indexOf('\n', i).let { if (it < 0) n else it }
-                    addStyle(commentStyle, i, end)
-                    i = end
-                    matchedLineComment = true
-                    break
-                }
-            }
-            if (matchedLineComment) continue
+    private fun skipSpaces(cs: CharSequence, start: Int, end: Int): Int {
+        var i = start
+        while (i < end && cs[i].isWhitespace()) i += 1
+        return i
+    }
 
-            if (hashComment && c == '#') {
-                val end = code.indexOf('\n', i).let { if (it < 0) n else it }
-                addStyle(commentStyle, i, end)
-                i = end
-                continue
-            }
+    private fun indexOfChar(cs: CharSequence, start: Int, end: Int, target: Char): Int {
+        for (i in start until end) if (cs[i] == target) return i
+        return -1
+    }
 
-            if (preprocessor && c == '#' && (i == 0 || code[i - 1] == '\n')) {
-                val end = code.indexOf('\n', i).let { if (it < 0) n else it }
-                addStyle(attrStyle, i, end)
-                i = end
-                continue
-            }
+    private fun startsWithAt(cs: CharSequence, start: Int, end: Int, prefix: String): Boolean {
+        if (start + prefix.length > end) return false
+        for (i in prefix.indices) if (cs[start + i] != prefix[i]) return false
+        return true
+    }
 
-            if (blockComments && c == '/' && i + 1 < n && code[i + 1] == '*') {
-                val end = code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
-                addStyle(commentStyle, i, end)
-                i = end
-                continue
-            }
+    private fun equalsSlice(cs: CharSequence, start: Int, end: Int, literal: String): Boolean {
+        if (end - start != literal.length) return false
+        for (i in literal.indices) if (cs[start + i] != literal[i]) return false
+        return true
+    }
 
-            if (tripleQuotes && ((c == '"' && code.startsWith("\"\"\"", i)) || (c == '\'' && code.startsWith("'''", i)))) {
-                val delim = code.substring(i, i + 3)
-                val end = code.indexOf(delim, i + 3).let { if (it < 0) n else it + 3 }
-                addStyle(stringStyle, i, end)
-                i = end
-                continue
-            }
+    private fun hasLowerCase(cs: CharSequence, start: Int, end: Int): Boolean {
+        for (i in start until end) if (cs[i].isLowerCase()) return true
+        return false
+    }
 
-            if (c == '"' || (singleQuoteString && c == '\'') || (backtickString && c == '`')) {
-                val start = i
-                val quote = c
-                i += 1
-                while (i < n) {
-                    val ch = code[i]
-                    if (ch == '\\' && quote != '`' && i + 1 < n) {
-                        i += 2
-                        continue
-                    }
-                    if (ch == quote) {
-                        i += 1
-                        break
-                    }
-                    if (quote != '`' && ch == '\n') break
-                    i += 1
-                }
-                addStyle(stringStyle, start, i)
-                continue
-            }
+    private fun hasUpperCase(cs: CharSequence, start: Int, end: Int): Boolean {
+        for (i in start until end) if (cs[i].isUpperCase()) return true
+        return false
+    }
 
-            if (shellVars && c == '$' && i + 1 < n) {
-                val start = i
-                i += 1
-                if (code[i] == '{') {
-                    val end = code.indexOf('}', i + 1).let { if (it < 0) n else it + 1 }
-                    addStyle(attrStyle, start, end)
-                    i = end
-                } else {
-                    while (i < n && (code[i].isLetterOrDigit() || code[i] == '_')) i += 1
-                    addStyle(attrStyle, start, i)
-                }
-                continue
-            }
+    private fun isIdentChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
 
-            if (decorators && c == '@' && i + 1 < n && (code[i + 1].isLetter() || code[i + 1] == '_')) {
-                val start = i
-                i += 1
-                while (i < n && (code[i].isLetterOrDigit() || code[i] == '_' || code[i] == '.')) i += 1
-                addStyle(attrStyle, start, i)
-                continue
-            }
-
-            if (c.isDigit() && (i == 0 || !code[i - 1].isLetterOrDigit() && code[i - 1] != '_')) {
-                val start = i
-                while (i < n && (code[i].isLetterOrDigit() || code[i] == '.' || code[i] == '_')) i += 1
-                addStyle(numberStyle, start, i)
-                continue
-            }
-
-            if (c.isLetter() || c == '_') {
-                val start = i
-                while (i < n && (code[i].isLetterOrDigit() || code[i] == '_')) i += 1
-                val word = code.substring(start, i)
-                val isKw = if (caseInsensitiveKw) word.lowercase() in keywords else word in keywords
-                if (isKw) {
-                    addStyle(keywordStyle, start, i)
-                } else if (word in COMMON_TYPES) {
-                    addStyle(typeStyle, start, i)
-                } else {
-                    var j = i
-                    while (j < n && (code[j] == ' ' || code[j] == '\t')) j += 1
-                    if (j < n && code[j] == '(') {
-                        addStyle(funcStyle, start, i)
-                    } else if (c.isUpperCase() && word.length > 1 && word.any { it.isLowerCase() }) {
-                        addStyle(typeStyle, start, i)
-                    }
-                }
-                continue
+    private fun isNumberSlice(cs: CharSequence, start: Int, end: Int): Boolean {
+        if (start >= end) return false
+        var i = start
+        if (cs[i] == '-' || cs[i] == '+') i += 1
+        if (i >= end) return false
+        var sawDigit = false
+        var sawDot = false
+        while (i < end) {
+            val c = cs[i]
+            when {
+                c.isDigit() -> sawDigit = true
+                c == '.' && !sawDot -> sawDot = true
+                else -> return false
             }
             i += 1
         }
+        return sawDigit
     }
 
-    private fun highlightJson(code: String, p: PebblePalette): AnnotatedString = buildAnnotatedString {
+    private fun sliceEqualsAny(cs: CharSequence, start: Int, end: Int, set: Set<String>): Boolean {
+        val len = end - start
+        if (len <= 0) return false
+        for (k in set) {
+            if (k.length == len && equalsSlice(cs, start, end, k)) return true
+        }
+        return false
+    }
+
+    // --- Tokenizers ---
+
+    private fun highlightCLike(code: String, s: SyntaxStyles, cfg: CLikeConfig): AnnotatedString =
+        buildAnnotatedString {
+            append(code)
+            val n = code.length
+            var i = 0
+            while (i < n) {
+                val c = code[i]
+                if (cfg.lineCommentSlash && c == '/' && i + 1 < n && code[i + 1] == '/') {
+                    val end = code.indexOf('\n', i + 2).let { if (it < 0) n else it }
+                    addStyle(s.comment, i, end)
+                    i = end
+                    continue
+                }
+                if (cfg.lineCommentDash && c == '-' && i + 1 < n && code[i + 1] == '-') {
+                    val end = code.indexOf('\n', i + 2).let { if (it < 0) n else it }
+                    addStyle(s.comment, i, end)
+                    i = end
+                    continue
+                }
+                if (cfg.hashComment && c == '#') {
+                    val end = code.indexOf('\n', i + 1).let { if (it < 0) n else it }
+                    addStyle(s.comment, i, end)
+                    i = end
+                    continue
+                }
+                if (cfg.preprocessor && c == '#' && (i == 0 || code[i - 1] == '\n')) {
+                    val end = code.indexOf('\n', i + 1).let { if (it < 0) n else it }
+                    addStyle(s.attr, i, end)
+                    i = end
+                    continue
+                }
+                if (cfg.blockComments && c == '/' && i + 1 < n && code[i + 1] == '*') {
+                    val end = code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
+                    addStyle(s.comment, i, end)
+                    i = end
+                    continue
+                }
+                if (cfg.tripleQuotes && (c == '"' || c == '\'') && i + 2 < n && code[i + 1] == c && code[i + 2] == c) {
+                    val delim = if (c == '"') "\"\"\"" else "'''"
+                    val end = code.indexOf(delim, i + 3).let { if (it < 0) n else it + 3 }
+                    addStyle(s.string, i, end)
+                    i = end
+                    continue
+                }
+                if (c == '"' || (cfg.singleQuoteString && c == '\'') || (cfg.backtickString && c == '`')) {
+                    val start = i
+                    i += 1
+                    while (i < n) {
+                        val ch = code[i]
+                        if (ch == '\\' && c != '`' && i + 1 < n) {
+                            i += 2
+                            continue
+                        }
+                        if (ch == c) {
+                            i += 1
+                            break
+                        }
+                        if (c != '`' && ch == '\n') break
+                        i += 1
+                    }
+                    addStyle(s.string, start, i)
+                    continue
+                }
+                if (cfg.shellVars && c == '$' && i + 1 < n) {
+                    val start = i
+                    i += 1
+                    if (code[i] == '{') {
+                        val end = code.indexOf('}', i + 1).let { if (it < 0) n else it + 1 }
+                        addStyle(s.attr, start, end)
+                        i = end
+                    } else {
+                        while (i < n && isIdentChar(code[i])) i += 1
+                        addStyle(s.attr, start, i)
+                    }
+                    continue
+                }
+                if (cfg.decorators && c == '@' && i + 1 < n && (code[i + 1].isLetter() || code[i + 1] == '_')) {
+                    val start = i
+                    i += 1
+                    while (i < n && (isIdentChar(code[i]) || code[i] == '.')) i += 1
+                    addStyle(s.attr, start, i)
+                    continue
+                }
+                if (c.isDigit() && (i == 0 || !isIdentChar(code[i - 1]))) {
+                    val start = i
+                    while (i < n && (isIdentChar(code[i]) || code[i] == '.')) i += 1
+                    addStyle(s.number, start, i)
+                    continue
+                }
+                if (c.isLetter() || c == '_') {
+                    val start = i
+                    while (i < n && isIdentChar(code[i])) i += 1
+                    val word = code.substring(start, i)
+                    val isKw = if (cfg.caseInsensitiveKw && hasUpperCase(code, start, i)) {
+                        word.lowercase() in cfg.keywords
+                    } else {
+                        word in cfg.keywords
+                    }
+                    if (isKw) {
+                        addStyle(s.keyword, start, i)
+                    } else if (word in COMMON_TYPES) {
+                        addStyle(s.type, start, i)
+                    } else {
+                        var j = i
+                        while (j < n && (code[j] == ' ' || code[j] == '\t')) j += 1
+                        if (j < n && code[j] == '(') {
+                            addStyle(s.func, start, i)
+                        } else if (c.isUpperCase() && i - start > 1 && hasLowerCase(code, start, i)) {
+                            addStyle(s.type, start, i)
+                        }
+                    }
+                    continue
+                }
+                i += 1
+            }
+        }
+
+    private fun highlightJson(code: String, s: SyntaxStyles): AnnotatedString = buildAnnotatedString {
         append(code)
         val n = code.length
         var i = 0
@@ -460,23 +560,21 @@ object SyntaxHighlighter {
                         }
                         i += 1
                     }
-                    var j = i
-                    while (j < n && code[j].isWhitespace()) j += 1
+                    val j = skipSpaces(code, i, n)
                     val isKey = j < n && code[j] == ':'
-                    addStyle(SpanStyle(color = if (isKey) p.synAttr else p.synString), start, i)
+                    addStyle(if (isKey) s.attr else s.string, start, i)
                 }
                 c == '-' || c.isDigit() -> {
                     val start = i
                     i += 1
-                    while (i < n && (code[i].isDigit() || code[i] in ".eE+-")) i += 1
-                    addStyle(SpanStyle(color = p.synNumber), start, i)
+                    while (i < n && (code[i].isDigit() || code[i] == '.' || code[i] == 'e' || code[i] == 'E' || code[i] == '+' || code[i] == '-')) i += 1
+                    addStyle(s.number, start, i)
                 }
                 c.isLetter() -> {
                     val start = i
                     while (i < n && code[i].isLetter()) i += 1
-                    val word = code.substring(start, i)
-                    if (word == "true" || word == "false" || word == "null") {
-                        addStyle(SpanStyle(color = p.synKeyword, fontWeight = FontWeight.Medium), start, i)
+                    if (equalsSlice(code, start, i, "true") || equalsSlice(code, start, i, "false") || equalsSlice(code, start, i, "null")) {
+                        addStyle(s.keyword, start, i)
                     }
                 }
                 else -> i += 1
@@ -484,72 +582,80 @@ object SyntaxHighlighter {
         }
     }
 
-    private fun highlightYaml(code: String, p: PebblePalette): AnnotatedString = buildAnnotatedString {
+    private fun highlightYaml(code: String, s: SyntaxStyles): AnnotatedString = buildAnnotatedString {
         append(code)
-        var lineStart = 0
         val n = code.length
+        var lineStart = 0
         while (lineStart < n) {
             val lineEnd = code.indexOf('\n', lineStart).let { if (it < 0) n else it }
-            val line = code.substring(lineStart, lineEnd)
-            val trimmed = line.trimStart()
-            if (trimmed.startsWith("#")) {
-                addStyle(SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic), lineStart, lineEnd)
-            } else {
-                val colonIdx = line.indexOf(':')
-                if (colonIdx > 0 && !line.trimStart().startsWith("\"")) {
-                    val keyStart = lineStart + (line.length - trimmed.length)
-                    val keyStartAdjusted = if (trimmed.startsWith("- ")) keyStart + 2 else keyStart
-                    val keyEnd = lineStart + colonIdx
-                    if (keyStartAdjusted < keyEnd) {
-                        addStyle(SpanStyle(color = p.synAttr), keyStartAdjusted, keyEnd)
+            val trimStart = skipSpaces(code, lineStart, lineEnd)
+            if (trimStart < lineEnd) {
+                val first = code[trimStart]
+                if (first == '#') {
+                    addStyle(s.comment, lineStart, lineEnd)
+                } else {
+                    val colonIdx = indexOfChar(code, trimStart, lineEnd, ':')
+                    if (colonIdx > trimStart && first != '"') {
+                        val keyStart = if (startsWithAt(code, trimStart, lineEnd, "- ")) trimStart + 2 else trimStart
+                        if (keyStart < colonIdx) addStyle(s.attr, keyStart, colonIdx)
+                        highlightConfigValue(code, colonIdx + 1, lineEnd, s, this)
+                    } else if (equalsSlice(code, trimStart, lineEnd, "---") || equalsSlice(code, trimStart, lineEnd, "...")) {
+                        addStyle(s.keyword, lineStart, lineEnd)
                     }
-                    highlightYamlValue(code, keyEnd + 1, lineEnd, p, this)
-                } else if (trimmed == "---" || trimmed == "...") {
-                    addStyle(SpanStyle(color = p.synKeyword), lineStart, lineEnd)
                 }
             }
             lineStart = lineEnd + 1
         }
     }
 
-    private fun highlightYamlValue(code: String, start: Int, end: Int, p: PebblePalette, builder: AnnotatedString.Builder) {
-        var i = start
-        while (i < end && code[i].isWhitespace()) i += 1
-        if (i >= end) return
-        val c = code[i]
-        if (c == '#') {
-            builder.addStyle(SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic), i, end)
+    private fun highlightConfigValue(
+        code: String,
+        start: Int,
+        end: Int,
+        s: SyntaxStyles,
+        builder: AnnotatedString.Builder,
+    ) {
+        val valStart = skipSpaces(code, start, end)
+        if (valStart >= end) return
+        if (code[valStart] == '#') {
+            builder.addStyle(s.comment, valStart, end)
             return
         }
-        val hashIdx = code.indexOf(" #", i)
-        val valEnd = if (hashIdx in i until end) {
-            builder.addStyle(SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic), hashIdx + 1, end)
+        val hashIdx = code.indexOf(" #", valStart)
+        val rawEnd = if (hashIdx in valStart until end) {
+            builder.addStyle(s.comment, hashIdx + 1, end)
             hashIdx
         } else end
-        val raw = code.substring(i, valEnd).trim()
+        var valEnd = rawEnd
+        while (valEnd > valStart && code[valEnd - 1].isWhitespace()) valEnd -= 1
+        if (valStart >= valEnd) return
+        val first = code[valStart]
         when {
-            raw.startsWith("\"") || raw.startsWith("'") -> builder.addStyle(SpanStyle(color = p.synString), i, valEnd)
-            raw in setOf("true", "false", "null", "~", "yes", "no") -> builder.addStyle(SpanStyle(color = p.synKeyword), i, valEnd)
-            raw.toDoubleOrNull() != null -> builder.addStyle(SpanStyle(color = p.synNumber), i, valEnd)
+            first == '"' || first == '\'' -> builder.addStyle(s.string, valStart, valEnd)
+            sliceEqualsAny(code, valStart, valEnd, YAML_KEYWORDS) -> builder.addStyle(s.keyword, valStart, valEnd)
+            isNumberSlice(code, valStart, valEnd) -> builder.addStyle(s.number, valStart, valEnd)
         }
     }
 
-    private fun highlightToml(code: String, p: PebblePalette): AnnotatedString = buildAnnotatedString {
+    private fun highlightToml(code: String, s: SyntaxStyles): AnnotatedString = buildAnnotatedString {
         append(code)
-        var lineStart = 0
         val n = code.length
+        var lineStart = 0
         while (lineStart < n) {
             val lineEnd = code.indexOf('\n', lineStart).let { if (it < 0) n else it }
-            val line = code.substring(lineStart, lineEnd)
-            val trimmed = line.trimStart()
-            when {
-                trimmed.startsWith("#") -> addStyle(SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic), lineStart, lineEnd)
-                trimmed.startsWith("[") && trimmed.trimEnd().endsWith("]") -> addStyle(SpanStyle(color = p.synType, fontWeight = FontWeight.Medium), lineStart, lineEnd)
-                else -> {
-                    val eqIdx = line.indexOf('=')
-                    if (eqIdx > 0) {
-                        addStyle(SpanStyle(color = p.synAttr), lineStart, lineStart + eqIdx)
-                        highlightYamlValue(code, lineStart + eqIdx + 1, lineEnd, p, this)
+            val trimStart = skipSpaces(code, lineStart, lineEnd)
+            var trimEnd = lineEnd
+            while (trimEnd > trimStart && code[trimEnd - 1].isWhitespace()) trimEnd -= 1
+            if (trimStart < trimEnd) {
+                when {
+                    code[trimStart] == '#' -> addStyle(s.comment, lineStart, lineEnd)
+                    code[trimStart] == '[' && code[trimEnd - 1] == ']' -> addStyle(s.type, lineStart, lineEnd)
+                    else -> {
+                        val eqIdx = indexOfChar(code, lineStart, lineEnd, '=')
+                        if (eqIdx > lineStart) {
+                            addStyle(s.attr, lineStart, eqIdx)
+                            highlightConfigValue(code, eqIdx + 1, lineEnd, s, this)
+                        }
                     }
                 }
             }
@@ -557,38 +663,36 @@ object SyntaxHighlighter {
         }
     }
 
-    private fun highlightMarkup(code: String, p: PebblePalette): AnnotatedString = buildAnnotatedString {
+    private fun highlightMarkup(code: String, s: SyntaxStyles): AnnotatedString = buildAnnotatedString {
         append(code)
         val n = code.length
         var i = 0
         while (i < n) {
-            if (code.startsWith("<!--", i)) {
-                val end = code.indexOf("-->", i + 4).let { if (it < 0) n else it + 3 }
-                addStyle(SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic), i, end)
-                i = end
-                continue
-            }
             if (code[i] == '<') {
+                if (startsWithAt(code, i, n, "<!--")) {
+                    val end = code.indexOf("-->", i + 4).let { if (it < 0) n else it + 3 }
+                    addStyle(s.comment, i, end)
+                    i = end
+                    continue
+                }
                 val tagEnd = code.indexOf('>', i + 1).let { if (it < 0) n else it + 1 }
                 var j = i + 1
                 if (j < tagEnd && (code[j] == '/' || code[j] == '?' || code[j] == '!')) j += 1
                 val nameStart = j
-                while (j < tagEnd && (code[j].isLetterOrDigit() || code[j] in "-_:")) j += 1
-                if (nameStart < j) {
-                    addStyle(SpanStyle(color = p.synKeyword), nameStart, j)
-                }
+                while (j < tagEnd && isMarkupNameChar(code[j])) j += 1
+                if (nameStart < j) addStyle(s.keyword, nameStart, j)
                 while (j < tagEnd) {
                     val ch = code[j]
                     if (ch == '"' || ch == '\'') {
-                        val s = j
+                        val qs = j
                         j += 1
                         while (j < tagEnd && code[j] != ch) j += 1
                         if (j < tagEnd) j += 1
-                        addStyle(SpanStyle(color = p.synString), s, j)
+                        addStyle(s.string, qs, j)
                     } else if (ch.isLetter() || ch == '_' || ch == ':') {
-                        val s = j
-                        while (j < tagEnd && (code[j].isLetterOrDigit() || code[j] in "-_:")) j += 1
-                        addStyle(SpanStyle(color = p.synAttr), s, j)
+                        val attrStart = j
+                        while (j < tagEnd && isMarkupNameChar(code[j])) j += 1
+                        addStyle(s.attr, attrStart, j)
                     } else {
                         j += 1
                     }
@@ -600,7 +704,9 @@ object SyntaxHighlighter {
         }
     }
 
-    private fun highlightCss(code: String, p: PebblePalette): AnnotatedString = buildAnnotatedString {
+    private fun isMarkupNameChar(c: Char): Boolean = c.isLetterOrDigit() || c == '-' || c == '_' || c == ':'
+
+    private fun highlightCss(code: String, s: SyntaxStyles): AnnotatedString = buildAnnotatedString {
         append(code)
         val n = code.length
         var i = 0
@@ -609,110 +715,111 @@ object SyntaxHighlighter {
             val c = code[i]
             if (c == '/' && i + 1 < n && code[i + 1] == '*') {
                 val end = code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
-                addStyle(SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic), i, end)
+                addStyle(s.comment, i, end)
                 i = end
                 continue
             }
             if (c == '"' || c == '\'') {
-                val s = i
-                val q = c
+                val qs = i
                 i += 1
-                while (i < n && code[i] != q) {
-                    if (code[i] == '\\' && i + 1 < n) i += 2 else i += 1
+                while (i < n && code[i] != c) {
+                    i += if (code[i] == '\\' && i + 1 < n) 2 else 1
                 }
                 if (i < n) i += 1
-                addStyle(SpanStyle(color = p.synString), s, i)
+                addStyle(s.string, qs, i)
                 continue
             }
-            if (c == '{') {
-                inBlock = true
-                i += 1
-                continue
-            }
-            if (c == '}') {
-                inBlock = false
-                i += 1
-                continue
-            }
+            if (c == '{') { inBlock = true; i += 1; continue }
+            if (c == '}') { inBlock = false; i += 1; continue }
             if (inBlock && c.isLetter()) {
-                val s = i
+                val propStart = i
                 while (i < n && (code[i].isLetterOrDigit() || code[i] == '-')) i += 1
-                var j = i
-                while (j < n && code[j].isWhitespace()) j += 1
-                if (j < n && code[j] == ':') {
-                    addStyle(SpanStyle(color = p.synAttr), s, i)
-                }
+                val j = skipSpaces(code, i, n)
+                if (j < n && code[j] == ':') addStyle(s.attr, propStart, i)
                 continue
             }
             if (!inBlock && (c.isLetter() || c == '.' || c == '#' || c == '@')) {
-                val s = i
-                while (i < n && code[i] !in "{,; \t\n") i += 1
-                addStyle(SpanStyle(color = if (c == '@') p.synKeyword else p.synFunc), s, i)
+                val selStart = i
+                while (i < n && !isCssSelectorStop(code[i])) i += 1
+                addStyle(if (c == '@') s.keyword else s.func, selStart, i)
                 continue
             }
             if (c.isDigit()) {
-                val s = i
-                while (i < n && (code[i].isLetterOrDigit() || code[i] in ".%")) i += 1
-                addStyle(SpanStyle(color = p.synNumber), s, i)
+                val numStart = i
+                while (i < n && (code[i].isLetterOrDigit() || code[i] == '.' || code[i] == '%')) i += 1
+                addStyle(s.number, numStart, i)
                 continue
             }
             i += 1
         }
     }
 
-    private fun highlightDiff(code: String, p: PebblePalette): AnnotatedString = buildAnnotatedString {
+    private fun isCssSelectorStop(c: Char): Boolean = c == '{' || c == ',' || c == ';' || c == ' ' || c == '\t' || c == '\n'
+
+    private fun highlightDiff(code: String, s: SyntaxStyles): AnnotatedString = buildAnnotatedString {
         append(code)
-        var lineStart = 0
         val n = code.length
+        var lineStart = 0
         while (lineStart < n) {
             val lineEnd = code.indexOf('\n', lineStart).let { if (it < 0) n else it }
-            val line = code.substring(lineStart, lineEnd)
-            when {
-                line.startsWith("@@") -> addStyle(SpanStyle(color = p.synFunc, background = p.diffHunkBg), lineStart, lineEnd)
-                line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ") ->
-                    addStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.SemiBold), lineStart, lineEnd)
-                line.startsWith("+") -> addStyle(SpanStyle(color = p.sageInk, background = p.diffAddBg), lineStart, lineEnd)
-                line.startsWith("-") -> addStyle(SpanStyle(color = p.danger, background = p.diffDelBg), lineStart, lineEnd)
+            if (lineStart < lineEnd) {
+                val first = code[lineStart]
+                val style = when {
+                    startsWithAt(code, lineStart, lineEnd, "@@") -> s.diffHunk
+                    startsWithAt(code, lineStart, lineEnd, "+++") ||
+                        startsWithAt(code, lineStart, lineEnd, "---") ||
+                        startsWithAt(code, lineStart, lineEnd, "diff ") ||
+                        startsWithAt(code, lineStart, lineEnd, "index ") -> s.diffMeta
+                    first == '+' -> s.diffAdd
+                    first == '-' -> s.diffDel
+                    else -> null
+                }
+                if (style != null) addStyle(style, lineStart, lineEnd)
             }
             lineStart = lineEnd + 1
         }
     }
 
-    private fun highlightDockerfile(code: String, p: PebblePalette): AnnotatedString = buildAnnotatedString {
+    private fun highlightDockerfile(code: String, s: SyntaxStyles): AnnotatedString = buildAnnotatedString {
         append(code)
-        var lineStart = 0
         val n = code.length
+        var lineStart = 0
         while (lineStart < n) {
             val lineEnd = code.indexOf('\n', lineStart).let { if (it < 0) n else it }
-            val line = code.substring(lineStart, lineEnd)
-            val trimmed = line.trimStart()
-            if (trimmed.startsWith("#")) {
-                addStyle(SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic), lineStart, lineEnd)
-            } else {
-                val lead = line.length - trimmed.length
-                val sp = trimmed.indexOfFirst { it.isWhitespace() }.let { if (it < 0) trimmed.length else it }
-                val word = trimmed.substring(0, sp)
-                if (word.lowercase() in DOCKER_KW) {
-                    addStyle(SpanStyle(color = p.synKeyword, fontWeight = FontWeight.Medium), lineStart + lead, lineStart + lead + sp)
+            val trimStart = skipSpaces(code, lineStart, lineEnd)
+            if (trimStart < lineEnd) {
+                if (code[trimStart] == '#') {
+                    addStyle(s.comment, lineStart, lineEnd)
+                } else {
+                    var wordEnd = trimStart
+                    while (wordEnd < lineEnd && !code[wordEnd].isWhitespace()) wordEnd += 1
+                    val word = if (hasUpperCase(code, trimStart, wordEnd)) {
+                        code.substring(trimStart, wordEnd).lowercase()
+                    } else {
+                        code.substring(trimStart, wordEnd)
+                    }
+                    if (word in DOCKER_KW) addStyle(s.keyword, trimStart, wordEnd)
                 }
             }
             lineStart = lineEnd + 1
         }
     }
 
-    private fun highlightMakefile(code: String, p: PebblePalette): AnnotatedString = buildAnnotatedString {
+    private fun highlightMakefile(code: String, s: SyntaxStyles): AnnotatedString = buildAnnotatedString {
         append(code)
-        var lineStart = 0
         val n = code.length
+        var lineStart = 0
         while (lineStart < n) {
             val lineEnd = code.indexOf('\n', lineStart).let { if (it < 0) n else it }
-            val line = code.substring(lineStart, lineEnd)
-            val trimmed = line.trimStart()
-            when {
-                trimmed.startsWith("#") -> addStyle(SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic), lineStart, lineEnd)
-                !line.startsWith("\t") && ':' in line && !line.contains(":=") -> {
-                    val colon = line.indexOf(':')
-                    addStyle(SpanStyle(color = p.synFunc, fontWeight = FontWeight.Medium), lineStart, lineStart + colon)
+            val trimStart = skipSpaces(code, lineStart, lineEnd)
+            if (trimStart < lineEnd) {
+                if (code[trimStart] == '#') {
+                    addStyle(s.comment, lineStart, lineEnd)
+                } else if (code[lineStart] != '\t') {
+                    val colon = indexOfChar(code, lineStart, lineEnd, ':')
+                    if (colon > lineStart && (colon + 1 >= lineEnd || code[colon + 1] != '=')) {
+                        addStyle(s.func, lineStart, colon)
+                    }
                 }
             }
             lineStart = lineEnd + 1

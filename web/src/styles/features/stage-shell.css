@@ -78,15 +78,23 @@
 .fp-csv-table th, .fp-csv-table td { padding: 6px 10px; border-bottom: 1px solid var(--s2); border-right: 1px solid var(--s2); text-align: left; vertical-align: top; white-space: pre-wrap; word-break: break-word; }
 .fp-csv-table thead th { position: sticky; top: 0; z-index: 2; background: var(--s1); font-weight: 600; color: var(--text); }
 .fp-csv-idx { width: 1%; white-space: nowrap; text-align: right; color: var(--mute); background: var(--s1); user-select: none; font-variant-numeric: tabular-nums; }
+.fp-csv-wrap.is-virtual .fp-csv-table tbody tr:not(.fp-virt-spacer-row) { height: 28px; }
+.fp-csv-wrap.is-virtual .fp-csv-table tbody td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px; vertical-align: middle; }
+.fp-virt-spacer-row td { padding: 0; border: 0; height: 0; }
 .fp-code-wrap { flex: 1; min-height: 0; overflow: auto; padding: 10px 0; }
 .fp-code-table { display: table; min-width: 100%; font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.55; color: var(--text); }
 .fp-line { display: table-row; }
 .fp-ln { display: table-cell; width: 1%; min-width: 3.2em; padding: 0 12px 0 10px; text-align: right; color: var(--mute); user-select: none; -webkit-user-select: none; font-variant-numeric: tabular-nums; vertical-align: top; }
 .fp-code-cell { display: table-cell; padding: 0 16px 0 4px; white-space: pre; word-break: normal; }
+.fp-code-wrap.is-virtual .fp-code-table { display: block; width: max-content; min-width: 100%; }
+.fp-code-wrap.is-virtual .fp-line { display: flex; align-items: center; height: 20px; line-height: 20px; }
+.fp-code-wrap.is-virtual .fp-ln { flex: none; display: inline-block; min-width: 3.8em; }
+.fp-code-wrap.is-virtual .fp-code-cell { flex: 1; display: inline-block; white-space: pre; }
 .fp-code-wrap.is-wrap .fp-code-table { display: block; width: 100%; }
 .fp-code-wrap.is-wrap .fp-line { display: flex; }
 .fp-code-wrap.is-wrap .fp-ln { flex: none; display: inline-block; }
 .fp-code-wrap.is-wrap .fp-code-cell { flex: 1; min-width: 0; display: block; white-space: pre-wrap; word-break: break-word; }
+.fp-virt-more { display: flex; justify-content: center; padding: 12px 0; }
 .fp-diff-add { background: var(--diff-add-bg); }
 .fp-diff-del { background: var(--diff-del-bg); }
 .fp-diff-hunk { background: var(--diff-hunk-bg); }

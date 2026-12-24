@@ -344,12 +344,56 @@ function isIdentPart(c: number): boolean {
   return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
 }
 
+function isAsciiAlpha(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+function isWordChar(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95;
+}
+
 function isDigit(c: number): boolean {
   return c >= 48 && c <= 57;
 }
 
+function isDigitOrUnder(c: number): boolean {
+  return (c >= 48 && c <= 57) || c === 95;
+}
+
+function isHexOrUnder(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) || c === 95;
+}
+
 function isUpper(c: number): boolean {
   return c >= 65 && c <= 90;
+}
+
+function isJsonNumChar(c: number): boolean {
+  return (c >= 48 && c <= 57) || c === 46 || c === 101 || c === 69 || c === 43 || c === 45;
+}
+
+function isKvNumChar(c: number): boolean {
+  return isJsonNumChar(c) || c === 95 || c === 58;
+}
+
+function isMarkupNameChar(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 58 || c === 45 || c === 46;
+}
+
+function isCssIdentPart(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 45;
+}
+
+function isCssUnitChar(c: number): boolean {
+  return isAsciiAlpha(c) || c === 37;
+}
+
+function hasLowerAscii(word: string): boolean {
+  for (let i = 0; i < word.length; i += 1) {
+    const c = word.charCodeAt(i);
+    if (c >= 97 && c <= 122) return true;
+  }
+  return false;
 }
 
 function highlightDiff(code: string): string {
@@ -374,11 +418,19 @@ function highlightDiff(code: string): string {
 
 function highlightJson(code: string): string {
   let out = '';
+  let plainStart = -1;
   const n = code.length;
   let i = 0;
+  const flushPlain = (end: number) => {
+    if (plainStart !== -1) {
+      out += escapeHtml(code.slice(plainStart, end));
+      plainStart = -1;
+    }
+  };
   while (i < n) {
     const c = code.charCodeAt(i);
     if (c === 34) {
+      flushPlain(i);
       let j = i + 1;
       while (j < n) {
         const ch = code.charCodeAt(j);
@@ -395,17 +447,14 @@ function highlightJson(code: string): string {
       let k = j;
       while (k < n && (code.charCodeAt(k) === 32 || code.charCodeAt(k) === 9)) k += 1;
       const token = code.slice(i, j);
-      if (k < n && code.charCodeAt(k) === 58) {
-        out += wrap('attr', token);
-      } else {
-        out += wrap('str', token);
-      }
+      out += k < n && code.charCodeAt(k) === 58 ? wrap('attr', token) : wrap('str', token);
       i = j;
       continue;
     }
     if (isDigit(c) || (c === 45 && i + 1 < n && isDigit(code.charCodeAt(i + 1)))) {
+      flushPlain(i);
       let j = i + 1;
-      while (j < n && /[0-9.eE+\-]/.test(code[j])) j += 1;
+      while (j < n && isJsonNumChar(code.charCodeAt(j))) j += 1;
       out += wrap('num', code.slice(i, j));
       i = j;
       continue;
@@ -415,43 +464,52 @@ function highlightJson(code: string): string {
       while (j < n && isIdentPart(code.charCodeAt(j))) j += 1;
       const word = code.slice(i, j);
       if (word === 'true' || word === 'false' || word === 'null') {
+        flushPlain(i);
         out += wrap('kw', word);
-      } else {
-        out += escapeHtml(word);
+      } else if (plainStart === -1) {
+        plainStart = i;
       }
       i = j;
       continue;
     }
-    out += escapeHtml(code[i]);
+    if (plainStart === -1) plainStart = i;
     i += 1;
   }
+  flushPlain(n);
   return out;
 }
 
 function highlightKvLine(line: string, isToml: boolean): string {
-  const trimmedStart = line.search(/\S/);
-  if (trimmedStart === -1) return escapeHtml(line);
-  const indent = line.slice(0, trimmedStart);
-  const rest = line.slice(trimmedStart);
-  if (rest.startsWith('#')) {
+  const len = line.length;
+  let trimmedStart = 0;
+  while (trimmedStart < len) {
+    const c = line.charCodeAt(trimmedStart);
+    if (c !== 32 && c !== 9 && c !== 13) break;
+    trimmedStart += 1;
+  }
+  if (trimmedStart === len) return escapeHtml(line);
+  const indent = trimmedStart > 0 ? line.slice(0, trimmedStart) : '';
+  const rest = trimmedStart > 0 ? line.slice(trimmedStart) : line;
+  if (rest.charCodeAt(0) === 35) {
     return escapeHtml(indent) + wrap('com', rest);
   }
-  if (isToml && rest.startsWith('[') && rest.includes(']')) {
+  if (isToml && rest.charCodeAt(0) === 91) {
     const close = rest.indexOf(']');
-    const tail = rest.slice(close + 1);
-    return escapeHtml(indent) + wrap('tag', rest.slice(0, close + 1)) + highlightKvInline(tail);
+    if (close > 0) {
+      return escapeHtml(indent) + wrap('tag', rest.slice(0, close + 1)) + highlightKvInline(rest.slice(close + 1));
+    }
   }
   const sep = isToml ? '=' : ':';
-  const listPrefix = !isToml && /^-\s+/.exec(rest);
-  if (listPrefix) {
-    return escapeHtml(indent) + wrap('op', listPrefix[0]) + highlightKvLine(rest.slice(listPrefix[0].length), isToml);
+  if (!isToml && rest.charCodeAt(0) === 45 && rest.length > 1 && (rest.charCodeAt(1) === 32 || rest.charCodeAt(1) === 9)) {
+    let p = 2;
+    while (p < rest.length && (rest.charCodeAt(p) === 32 || rest.charCodeAt(p) === 9)) p += 1;
+    return escapeHtml(indent) + wrap('op', rest.slice(0, p)) + highlightKvLine(rest.slice(p), isToml);
   }
   const sepIdx = rest.indexOf(sep);
   if (sepIdx > 0) {
     const key = rest.slice(0, sepIdx);
     if (/^[A-Za-z0-9_.\-"']+\s*$/.test(key)) {
-      const val = rest.slice(sepIdx + 1);
-      return escapeHtml(indent) + wrap('attr', key) + wrap('op', sep) + highlightKvInline(val);
+      return escapeHtml(indent) + wrap('attr', key) + wrap('op', sep) + highlightKvInline(rest.slice(sepIdx + 1));
     }
   }
   return escapeHtml(indent) + highlightKvInline(rest);
@@ -459,15 +517,24 @@ function highlightKvLine(line: string, isToml: boolean): string {
 
 function highlightKvInline(text: string): string {
   let out = '';
+  let plainStart = -1;
   const n = text.length;
   let i = 0;
+  const flushPlain = (end: number) => {
+    if (plainStart !== -1) {
+      out += escapeHtml(text.slice(plainStart, end));
+      plainStart = -1;
+    }
+  };
   while (i < n) {
     const c = text.charCodeAt(i);
     if (c === 35 && (i === 0 || text.charCodeAt(i - 1) === 32 || text.charCodeAt(i - 1) === 9)) {
+      flushPlain(i);
       out += wrap('com', text.slice(i));
-      break;
+      return out;
     }
     if (c === 34 || c === 39) {
+      flushPlain(i);
       const q = c;
       let j = i + 1;
       while (j < n) {
@@ -487,32 +554,31 @@ function highlightKvInline(text: string): string {
       continue;
     }
     if (isDigit(c) || (c === 45 && i + 1 < n && isDigit(text.charCodeAt(i + 1)))) {
+      flushPlain(i);
       let j = i + 1;
-      while (j < n && /[0-9._eE+\-:]/.test(text[j])) j += 1;
+      while (j < n && isKvNumChar(text.charCodeAt(j))) j += 1;
       out += wrap('num', text.slice(i, j));
       i = j;
       continue;
     }
     if (isIdentStart(c)) {
       let j = i + 1;
-      while (j < n && isIdentPart(codeChar(text, j))) j += 1;
+      while (j < n && isIdentPart(text.charCodeAt(j))) j += 1;
       const word = text.slice(i, j);
       if (word === 'true' || word === 'false' || word === 'null' || word === 'yes' || word === 'no') {
+        flushPlain(i);
         out += wrap('kw', word);
-      } else {
-        out += escapeHtml(word);
+      } else if (plainStart === -1) {
+        plainStart = i;
       }
       i = j;
       continue;
     }
-    out += escapeHtml(text[i]);
+    if (plainStart === -1) plainStart = i;
     i += 1;
   }
+  flushPlain(n);
   return out;
-}
-
-function codeChar(s: string, idx: number): number {
-  return s.charCodeAt(idx);
 }
 
 function highlightMarkup(code: string): string {
@@ -520,16 +586,16 @@ function highlightMarkup(code: string): string {
   const n = code.length;
   let i = 0;
   while (i < n) {
-    if (code.startsWith('<!--', i)) {
-      const end = code.indexOf('-->', i + 4);
-      const stop = end === -1 ? n : end + 3;
-      out += wrap('com', code.slice(i, stop));
-      i = stop;
-      continue;
-    }
     if (code.charCodeAt(i) === 60) {
+      if (code.startsWith('<!--', i)) {
+        const end = code.indexOf('-->', i + 4);
+        const stop = end === -1 ? n : end + 3;
+        out += wrap('com', code.slice(i, stop));
+        i = stop;
+        continue;
+      }
       const next = i + 1 < n ? code.charCodeAt(i + 1) : 0;
-      if (next === 47 || next === 33 || next === 63 || (next >= 65 && next <= 90) || (next >= 97 && next <= 122)) {
+      if (next === 47 || next === 33 || next === 63 || isAsciiAlpha(next)) {
         let j = i + 1;
         out += wrap('op', '<');
         if (j < n && (code.charCodeAt(j) === 47 || code.charCodeAt(j) === 33 || code.charCodeAt(j) === 63)) {
@@ -537,21 +603,31 @@ function highlightMarkup(code: string): string {
           j += 1;
         }
         const nameStart = j;
-        while (j < n && /[A-Za-z0-9_:\-.]/.test(code[j])) j += 1;
+        while (j < n && isMarkupNameChar(code.charCodeAt(j))) j += 1;
         if (j > nameStart) out += wrap('tag', code.slice(nameStart, j));
+        let attrPlainStart = -1;
+        const flushAttrPlain = (end: number) => {
+          if (attrPlainStart !== -1) {
+            out += escapeHtml(code.slice(attrPlainStart, end));
+            attrPlainStart = -1;
+          }
+        };
         while (j < n) {
           const ch = code.charCodeAt(j);
           if (ch === 62) {
+            flushAttrPlain(j);
             out += wrap('op', '>');
             j += 1;
             break;
           }
           if (ch === 47 && j + 1 < n && code.charCodeAt(j + 1) === 62) {
+            flushAttrPlain(j);
             out += wrap('op', '/>');
             j += 2;
             break;
           }
           if (ch === 34 || ch === 39) {
+            flushAttrPlain(j);
             let k = j + 1;
             while (k < n && code.charCodeAt(k) !== ch) k += 1;
             if (k < n) k += 1;
@@ -560,20 +636,23 @@ function highlightMarkup(code: string): string {
             continue;
           }
           if (ch === 61) {
+            flushAttrPlain(j);
             out += wrap('op', '=');
             j += 1;
             continue;
           }
-          if (/[A-Za-z0-9_:\-.]/.test(code[j])) {
+          if (isMarkupNameChar(ch)) {
+            flushAttrPlain(j);
             let k = j + 1;
-            while (k < n && /[A-Za-z0-9_:\-.]/.test(code[k])) k += 1;
+            while (k < n && isMarkupNameChar(code.charCodeAt(k))) k += 1;
             out += wrap('attr', code.slice(j, k));
             j = k;
             continue;
           }
-          out += escapeHtml(code[j]);
+          if (attrPlainStart === -1) attrPlainStart = j;
           j += 1;
         }
+        flushAttrPlain(j);
         i = j;
         continue;
       }
@@ -588,62 +667,100 @@ function highlightMarkup(code: string): string {
 
 function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
   let out = '';
+  let plainStart = -1;
   const n = code.length;
   let i = 0;
+
+  const blockOpen = spec.blockComment?.[0] ?? '';
+  const blockClose = spec.blockComment?.[1] ?? '';
+  const blockOpen0 = blockOpen.length > 0 ? blockOpen.charCodeAt(0) : -1;
+  const lc0 = spec.lineComments.length > 0 ? spec.lineComments[0] : '';
+  const lc0Code = lc0.length > 0 ? lc0.charCodeAt(0) : -1;
+  const isShell = lang === 'shell';
+  const isCss = lang === 'css';
+  const isCCpp = lang === 'c' || lang === 'cpp';
+  const isMake = lang === 'makefile';
+  const isCaseInsensitiveKw = Boolean(spec.caseInsensitiveKeywords);
+  const checkUpperType =
+    !isShell && lang !== 'sql' && lang !== 'dockerfile' && !isMake;
+
+  const flushPlain = (end: number) => {
+    if (plainStart !== -1) {
+      out += escapeHtml(code.slice(plainStart, end));
+      plainStart = -1;
+    }
+  };
 
   while (i < n) {
     const c = code.charCodeAt(i);
 
     // Block comment
-    if (spec.blockComment) {
-      const [open, close] = spec.blockComment;
-      if (c === open.charCodeAt(0) && code.startsWith(open, i)) {
-        const end = code.indexOf(close, i + open.length);
-        const stop = end === -1 ? n : end + close.length;
-        out += wrap('com', code.slice(i, stop));
-        i = stop;
-        continue;
-      }
+    if (c === blockOpen0 && code.startsWith(blockOpen, i)) {
+      flushPlain(i);
+      const end = code.indexOf(blockClose, i + blockOpen.length);
+      const stop = end === -1 ? n : end + blockClose.length;
+      out += wrap('com', code.slice(i, stop));
+      i = stop;
+      continue;
     }
 
     // Line comments
-    let matchedComment = false;
-    for (let m = 0; m < spec.lineComments.length; m += 1) {
-      const lc = spec.lineComments[m];
-      if (c === lc.charCodeAt(0) && code.startsWith(lc, i)) {
-        if (lc === '#' && lang === 'shell' && i > 0 && isIdentPart(code.charCodeAt(i - 1))) {
-          continue;
-        }
+    if (c === lc0Code && code.startsWith(lc0, i)) {
+      if (!(lc0 === '#' && isShell && i > 0 && isIdentPart(code.charCodeAt(i - 1)))) {
+        flushPlain(i);
         const nl = code.indexOf('\n', i);
         const stop = nl === -1 ? n : nl;
         out += wrap('com', code.slice(i, stop));
         i = stop;
-        matchedComment = true;
-        break;
-      }
-    }
-    if (matchedComment) continue;
-
-    // Triple-quoted strings
-    if (spec.tripleQuotes && (c === 34 || c === 39)) {
-      const q = code[i];
-      if (code.startsWith(q + q + q, i)) {
-        let j = i + 3;
-        while (j < n) {
-          if (code.charCodeAt(j) === 92 && j + 1 < n) {
-            j += 2;
-            continue;
-          }
-          if (code.startsWith(q + q + q, j)) {
-            j += 3;
-            break;
-          }
-          j += 1;
-        }
-        out += wrap('str', code.slice(i, j));
-        i = j;
         continue;
       }
+    } else if (spec.lineComments.length > 1) {
+      let matched = false;
+      for (let m = 1; m < spec.lineComments.length; m += 1) {
+        const lc = spec.lineComments[m];
+        if (c === lc.charCodeAt(0) && code.startsWith(lc, i)) {
+          flushPlain(i);
+          const nl = code.indexOf('\n', i);
+          const stop = nl === -1 ? n : nl;
+          out += wrap('com', code.slice(i, stop));
+          i = stop;
+          matched = true;
+          break;
+        }
+      }
+      if (matched) continue;
+    }
+
+    // Triple-quoted strings
+    if (
+      spec.tripleQuotes &&
+      (c === 34 || c === 39) &&
+      i + 2 < n &&
+      code.charCodeAt(i + 1) === c &&
+      code.charCodeAt(i + 2) === c
+    ) {
+      flushPlain(i);
+      let j = i + 3;
+      while (j < n) {
+        const ch = code.charCodeAt(j);
+        if (ch === 92 && j + 1 < n) {
+          j += 2;
+          continue;
+        }
+        if (
+          ch === c &&
+          j + 2 < n &&
+          code.charCodeAt(j + 1) === c &&
+          code.charCodeAt(j + 2) === c
+        ) {
+          j += 3;
+          break;
+        }
+        j += 1;
+      }
+      out += wrap('str', code.slice(i, j));
+      i = j;
+      continue;
     }
 
     // Quoted strings
@@ -652,11 +769,12 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
       (c === 39 && spec.singleQuoteString) ||
       (c === 96 && spec.backtickString)
     ) {
+      flushPlain(i);
       const q = c;
       let j = i + 1;
       while (j < n) {
         const ch = code.charCodeAt(j);
-        if (ch === 92 && j + 1 < n && !(q === 39 && lang === 'shell')) {
+        if (ch === 92 && j + 1 < n && !(q === 39 && isShell)) {
           j += 2;
           continue;
         }
@@ -664,7 +782,7 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
           j += 1;
           break;
         }
-        if (ch === 10 && q !== 96 && !spec.tripleQuotes && lang !== 'shell') {
+        if (ch === 10 && q !== 96 && !spec.tripleQuotes && !isShell) {
           break;
         }
         j += 1;
@@ -676,35 +794,43 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
 
     // Decorators / CSS at-rules / annotations
     if (spec.decorators && c === 64 && i + 1 < n && isIdentStart(code.charCodeAt(i + 1))) {
+      flushPlain(i);
       let j = i + 1;
-      while (j < n && (isIdentPart(code.charCodeAt(j)) || code.charCodeAt(j) === 46 || code.charCodeAt(j) === 45)) j += 1;
+      while (j < n) {
+        const ch = code.charCodeAt(j);
+        if (!isIdentPart(ch) && ch !== 46 && ch !== 45) break;
+        j += 1;
+      }
       out += wrap('attr', code.slice(i, j));
       i = j;
       continue;
     }
 
     // C/C++ preprocessor directives
-    if ((lang === 'c' || lang === 'cpp') && c === 35 && i + 1 < n && /[A-Za-z]/.test(code[i + 1])) {
+    if (isCCpp && c === 35 && i + 1 < n && isAsciiAlpha(code.charCodeAt(i + 1))) {
+      flushPlain(i);
       let j = i + 1;
-      while (j < n && /[A-Za-z0-9_]/.test(code[j])) j += 1;
+      while (j < n && isWordChar(code.charCodeAt(j))) j += 1;
       out += wrap('kw', code.slice(i, j));
       i = j;
       continue;
     }
 
     // CSS property name
-    if (lang === 'css' && (c === 45 || (c >= 97 && c <= 122) || (c >= 65 && c <= 90))) {
+    if (isCss && (c === 45 || isAsciiAlpha(c))) {
       let j = i + 1;
-      while (j < n && /[A-Za-z0-9_\-]/.test(code[j])) j += 1;
+      while (j < n && isCssIdentPart(code.charCodeAt(j))) j += 1;
       let k = j;
       while (k < n && (code.charCodeAt(k) === 32 || code.charCodeAt(k) === 9)) k += 1;
       const word = code.slice(i, j);
-      if (k < n && code.charCodeAt(k) === 58 && !word.startsWith(':')) {
+      if (k < n && code.charCodeAt(k) === 58 && word.charCodeAt(0) !== 58) {
+        flushPlain(i);
         out += wrap('attr', word);
       } else if (spec.keywords.has(word)) {
+        flushPlain(i);
         out += wrap('kw', word);
-      } else {
-        out += escapeHtml(word);
+      } else if (plainStart === -1) {
+        plainStart = i;
       }
       i = j;
       continue;
@@ -712,24 +838,39 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
 
     // Numbers
     if (isDigit(c)) {
+      flushPlain(i);
       let j = i + 1;
-      if (c === 48 && j < n && (code[j] === 'x' || code[j] === 'X' || code[j] === 'b' || code[j] === 'B' || code[j] === 'o' || code[j] === 'O')) {
-        j += 1;
-        while (j < n && /[0-9a-fA-F_]/.test(code[j])) j += 1;
+      if (c === 48 && j < n) {
+        const nc = code.charCodeAt(j);
+        if (nc === 120 || nc === 88 || nc === 98 || nc === 66 || nc === 111 || nc === 79) {
+          j += 1;
+          while (j < n && isHexOrUnder(code.charCodeAt(j))) j += 1;
+        } else {
+          while (j < n && isDigitOrUnder(code.charCodeAt(j))) j += 1;
+          if (j + 1 < n && code.charCodeAt(j) === 46 && isDigit(code.charCodeAt(j + 1))) {
+            j += 1;
+            while (j < n && isDigitOrUnder(code.charCodeAt(j))) j += 1;
+          }
+          if (j < n && (code.charCodeAt(j) === 101 || code.charCodeAt(j) === 69)) {
+            j += 1;
+            if (j < n && (code.charCodeAt(j) === 43 || code.charCodeAt(j) === 45)) j += 1;
+            while (j < n && isDigitOrUnder(code.charCodeAt(j))) j += 1;
+          }
+        }
       } else {
-        while (j < n && /[0-9_]/.test(code[j])) j += 1;
+        while (j < n && isDigitOrUnder(code.charCodeAt(j))) j += 1;
         if (j + 1 < n && code.charCodeAt(j) === 46 && isDigit(code.charCodeAt(j + 1))) {
           j += 1;
-          while (j < n && /[0-9_]/.test(code[j])) j += 1;
+          while (j < n && isDigitOrUnder(code.charCodeAt(j))) j += 1;
         }
-        if (j < n && (code[j] === 'e' || code[j] === 'E')) {
+        if (j < n && (code.charCodeAt(j) === 101 || code.charCodeAt(j) === 69)) {
           j += 1;
-          if (j < n && (code[j] === '+' || code[j] === '-')) j += 1;
-          while (j < n && /[0-9_]/.test(code[j])) j += 1;
+          if (j < n && (code.charCodeAt(j) === 43 || code.charCodeAt(j) === 45)) j += 1;
+          while (j < n && isDigitOrUnder(code.charCodeAt(j))) j += 1;
         }
       }
-      if (lang === 'css') {
-        while (j < n && /[a-zA-Z%]/.test(code[j])) j += 1;
+      if (isCss) {
+        while (j < n && isCssUnitChar(code.charCodeAt(j))) j += 1;
       }
       out += wrap('num', code.slice(i, j));
       i = j;
@@ -737,14 +878,15 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
     }
 
     // Makefile special dot targets (.PHONY, .DEFAULT, etc.)
-    if (lang === 'makefile' && c === 46 && i + 1 < n && isUpper(code.charCodeAt(i + 1))) {
+    if (isMake && c === 46 && i + 1 < n && isUpper(code.charCodeAt(i + 1))) {
       let j = i + 1;
       while (j < n && isIdentPart(code.charCodeAt(j))) j += 1;
       const word = code.slice(i, j);
       if (spec.keywords.has(word.slice(1).toLowerCase())) {
+        flushPlain(i);
         out += wrap('kw', word);
-      } else {
-        out += escapeHtml(word);
+      } else if (plainStart === -1) {
+        plainStart = i;
       }
       i = j;
       continue;
@@ -755,37 +897,34 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
       let j = i + 1;
       while (j < n && isIdentPart(code.charCodeAt(j))) j += 1;
       const word = code.slice(i, j);
-      const cmp = spec.caseInsensitiveKeywords ? word.toLowerCase() : word;
-      if (lang === 'sql' || lang === 'dockerfile' ? spec.keywords.has(cmp) : spec.keywords.has(word)) {
+      const cmp = isCaseInsensitiveKw ? word.toLowerCase() : word;
+      if (isCaseInsensitiveKw ? spec.keywords.has(cmp) : spec.keywords.has(word)) {
+        flushPlain(i);
         out += wrap('kw', word);
-      } else if (spec.types.has(cmp) || spec.types.has(word)) {
+      } else if (spec.types.has(cmp) || (isCaseInsensitiveKw && spec.types.has(word))) {
+        flushPlain(i);
         out += wrap('type', word);
       } else {
         let k = j;
         while (k < n && (code.charCodeAt(k) === 32 || code.charCodeAt(k) === 9)) k += 1;
-        if (k < n && code.charCodeAt(k) === 40 && lang !== 'shell') {
+        if (k < n && code.charCodeAt(k) === 40 && !isShell) {
+          flushPlain(i);
           out += wrap('fn', word);
-        } else if (
-          word.length > 1 &&
-          isUpper(word.charCodeAt(0)) &&
-          /[a-z]/.test(word) &&
-          lang !== 'shell' &&
-          lang !== 'sql' &&
-          lang !== 'dockerfile' &&
-          lang !== 'makefile'
-        ) {
+        } else if (checkUpperType && word.length > 1 && isUpper(c) && hasLowerAscii(word)) {
+          flushPlain(i);
           out += wrap('type', word);
-        } else {
-          out += escapeHtml(word);
+        } else if (plainStart === -1) {
+          plainStart = i;
         }
       }
       i = j;
       continue;
     }
 
-    out += escapeHtml(code[i]);
+    if (plainStart === -1) plainStart = i;
     i += 1;
   }
+  flushPlain(n);
   return out;
 }
 
@@ -816,24 +955,45 @@ export function highlightCodeHtml(code: string, lang?: string): string {
 export function highlightLinesHtml(code: string, lang?: string): string[] {
   const highlighted = highlightCodeHtml(code, lang);
   if (!highlighted) return [''];
+  if (highlighted.indexOf('<span') === -1) return highlighted.split('\n');
   const rawLines = highlighted.split('\n');
-  const openTagRe = /<span class="tok-[a-z]+">|<\/span>/g;
   const openStack: string[] = [];
   const out = new Array<string>(rawLines.length);
+  const closeTag = '</span>';
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
-    const prefix = openStack.join('');
-    openTagRe.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = openTagRe.exec(line)) !== null) {
-      if (m[0] === '</span>') {
+    if (openStack.length === 0 && line.indexOf('<') === -1) {
+      out[i] = line;
+      continue;
+    }
+    const prefix =
+      openStack.length === 0
+        ? ''
+        : openStack.length === 1
+          ? openStack[0]
+          : openStack.join('');
+    let pos = line.indexOf('<', 0);
+    while (pos !== -1) {
+      const c1 = line.charCodeAt(pos + 1);
+      if (c1 === 47 && line.startsWith(closeTag, pos)) {
         openStack.pop();
+        pos = line.indexOf('<', pos + 7);
+      } else if (c1 === 115 && line.startsWith('<span class="tok-', pos)) {
+        const gt = line.indexOf('>', pos + 17);
+        if (gt === -1) break;
+        openStack.push(line.slice(pos, gt + 1));
+        pos = line.indexOf('<', gt + 1);
       } else {
-        openStack.push(m[0]);
+        pos = line.indexOf('<', pos + 1);
       }
     }
-    const suffix = '</span>'.repeat(openStack.length);
-    out[i] = prefix + line + suffix;
+    const suffix =
+      openStack.length === 0
+        ? ''
+        : openStack.length === 1
+          ? closeTag
+          : closeTag.repeat(openStack.length);
+    out[i] = prefix || suffix ? prefix + line + suffix : line;
   }
   return out;
 }
@@ -845,43 +1005,63 @@ export function parseCsvRows(text: string, delimiter = ','): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
+  let segStart = 0;
   let inQuotes = false;
   const n = text.length;
-  for (let i = 0; i < n; i += 1) {
-    const ch = text[i];
+  const delimCode = delimiter.charCodeAt(0);
+  let i = 0;
+  while (i < n) {
     if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < n && text[i + 1] === '"') {
-          field += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
+      const nextQuote = text.indexOf('"', i);
+      if (nextQuote === -1) {
+        field += text.slice(segStart);
+        segStart = n;
+        break;
       }
-    } else if (ch === '"') {
+      if (nextQuote + 1 < n && text.charCodeAt(nextQuote + 1) === 34) {
+        field += text.slice(segStart, nextQuote + 1);
+        i = nextQuote + 2;
+        segStart = i;
+      } else {
+        field += text.slice(segStart, nextQuote);
+        inQuotes = false;
+        i = nextQuote + 1;
+        segStart = i;
+      }
+      continue;
+    }
+    const ch = text.charCodeAt(i);
+    if (ch === delimCode) {
+      row.push(field.length === 0 ? text.slice(segStart, i) : field + text.slice(segStart, i));
+      field = '';
+      i += 1;
+      segStart = i;
+    } else if (ch === 34) {
+      if (i > segStart) field += text.slice(segStart, i);
       inQuotes = true;
-    } else if (ch === delimiter) {
-      row.push(field);
-      field = '';
-    } else if (ch === '\r') {
-      if (i + 1 < n && text[i + 1] === '\n') i += 1;
-      row.push(field);
+      i += 1;
+      segStart = i;
+    } else if (ch === 10) {
+      row.push(field.length === 0 ? text.slice(segStart, i) : field + text.slice(segStart, i));
       rows.push(row);
       row = [];
       field = '';
-    } else if (ch === '\n') {
-      row.push(field);
+      i += 1;
+      segStart = i;
+    } else if (ch === 13) {
+      row.push(field.length === 0 ? text.slice(segStart, i) : field + text.slice(segStart, i));
       rows.push(row);
       row = [];
       field = '';
+      i += i + 1 < n && text.charCodeAt(i + 1) === 10 ? 2 : 1;
+      segStart = i;
     } else {
-      field += ch;
+      i += 1;
     }
   }
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
+  const tail = field.length === 0 ? text.slice(segStart) : field + text.slice(segStart);
+  if (tail.length > 0 || row.length > 0) {
+    row.push(tail);
     rows.push(row);
   }
   return rows;
