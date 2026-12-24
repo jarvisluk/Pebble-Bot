@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 export interface WinWindowControlsProps {
   onDarkStage?: boolean;
   labels?: {
+    groupLabel?: string;
     minimize?: string;
     maximize?: string;
     restore?: string;
@@ -67,6 +68,7 @@ export function WinWindowControls({ onDarkStage = false, labels }: WinWindowCont
     return () => obs.disconnect();
   }, []);
 
+  const groupLabel = labels?.groupLabel ?? 'Window controls';
   const minLabel = labels?.minimize ?? 'Minimize';
   const maxLabel = maximized ? (labels?.restore ?? 'Restore') : (labels?.maximize ?? 'Maximize');
   const closeLabel = labels?.close ?? 'Close';
@@ -75,7 +77,7 @@ export function WinWindowControls({ onDarkStage = false, labels }: WinWindowCont
     <div
       className={`win-caption-controls${onDarkStage ? ' on-dark-stage' : ''}`}
       role="group"
-      aria-label="Window controls"
+      aria-label={groupLabel}
     >
       <button
         type="button"

@@ -198,6 +198,47 @@ public struct PebbleConnectDiagnostics: Equatable, Sendable {
 /// (handshake -> decode -> first frame), a subtle sheen while advancing, a crisp green
 /// lock state as the first frame reveals, and an optional expandable diagnostic card when
 /// stalled or toggled by the user.
+/// Localizable labels for `PebbleConnectProgressView` diagnostic card and action buttons.
+public struct PebbleConnectProgressLabels: Equatable, Sendable {
+    public var details: String
+    public var showDetailsAccessibility: String
+    public var hideDetailsAccessibility: String
+    public var route: String
+    public var tier: String
+    public var stream: String
+    public var elapsed: String
+    public var retry: String
+    public var compat: String
+    public var copyLog: String
+    public var copied: String
+
+    public init(
+        details: String = "Details",
+        showDetailsAccessibility: String = "Show connection details",
+        hideDetailsAccessibility: String = "Hide connection details",
+        route: String = "Route",
+        tier: String = "Tier",
+        stream: String = "Stream",
+        elapsed: String = "Elapsed",
+        retry: String = "Retry",
+        compat: String = "Compat",
+        copyLog: String = "Copy Log",
+        copied: String = "Copied"
+    ) {
+        self.details = details
+        self.showDetailsAccessibility = showDetailsAccessibility
+        self.hideDetailsAccessibility = hideDetailsAccessibility
+        self.route = route
+        self.tier = tier
+        self.stream = stream
+        self.elapsed = elapsed
+        self.retry = retry
+        self.compat = compat
+        self.copyLog = copyLog
+        self.copied = copied
+    }
+}
+
 public struct PebbleConnectProgressView: View {
     public let phase: PebbleConnectPhase
     public let label: String
@@ -209,6 +250,7 @@ public struct PebbleConnectProgressView: View {
     public let onRetry: (() -> Void)?
     public let onCompatMode: (() -> Void)?
     public let onCopyDiagnostics: (() -> Void)?
+    public let labels: PebbleConnectProgressLabels
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sheenOffset: CGFloat = -1.0
@@ -225,7 +267,8 @@ public struct PebbleConnectProgressView: View {
         diagnostics: PebbleConnectDiagnostics? = nil,
         onRetry: (() -> Void)? = nil,
         onCompatMode: (() -> Void)? = nil,
-        onCopyDiagnostics: (() -> Void)? = nil
+        onCopyDiagnostics: (() -> Void)? = nil,
+        labels: PebbleConnectProgressLabels = PebbleConnectProgressLabels()
     ) {
         self.phase = phase
         self.label = label
@@ -237,6 +280,7 @@ public struct PebbleConnectProgressView: View {
         self.onRetry = onRetry
         self.onCompatMode = onCompatMode
         self.onCopyDiagnostics = onCopyDiagnostics
+        self.labels = labels
     }
 
     private var fillColor: Color {
@@ -345,7 +389,7 @@ public struct PebbleConnectProgressView: View {
                             }
                         } label: {
                             HStack(spacing: 3) {
-                                Text("Details")
+                                Text(labels.details)
                                     .font(.caption2.weight(.medium))
                                 Image(systemName: isDetailsExpanded ? "chevron.up" : "chevron.down")
                                     .font(.caption2.weight(.semibold))
@@ -356,8 +400,8 @@ public struct PebbleConnectProgressView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
-                        .accessibilityLabel(isDetailsExpanded ? "Hide connection details" : "Show connection details")
-                        .help(isDetailsExpanded ? "Hide connection details" : "Show connection details")
+                        .accessibilityLabel(isDetailsExpanded ? labels.hideDetailsAccessibility : labels.showDetailsAccessibility)
+                        .help(isDetailsExpanded ? labels.hideDetailsAccessibility : labels.showDetailsAccessibility)
                     }
                 }
             }
@@ -398,13 +442,13 @@ public struct PebbleConnectProgressView: View {
 
             // Telemetry chips
             PebbleConnectFlowLayout(spacing: 6) {
-                telemetryChip(title: "Route", value: diag.routeDisplay)
-                telemetryChip(title: "Tier", value: diag.tierDisplay)
+                telemetryChip(title: labels.route, value: diag.routeDisplay)
+                telemetryChip(title: labels.tier, value: diag.tierDisplay)
                 telemetryChip(
-                    title: "Stream",
+                    title: labels.stream,
                     value: "Cfg \(diag.codecConfigReady ? "OK" : "–") · Pkts \(diag.binaryPackets) · KF \(diag.keyFrames)"
                 )
-                telemetryChip(title: "Elapsed", value: diag.formattedElapsed)
+                telemetryChip(title: labels.elapsed, value: diag.formattedElapsed)
             }
 
             // Last 5 timestamped milestone steps
@@ -445,7 +489,7 @@ public struct PebbleConnectProgressView: View {
             if onRetry != nil || onCompatMode != nil || onCopyDiagnostics != nil {
                 PebbleConnectFlowLayout(spacing: 8) {
                     if let onRetry {
-                        Button("Retry") {
+                        Button(labels.retry) {
                             onRetry()
                         }
                         .buttonStyle(.borderedProminent)
@@ -454,7 +498,7 @@ public struct PebbleConnectProgressView: View {
                         .foregroundStyle(Color.black)
                     }
                     if let onCompatMode {
-                        Button("Compat") {
+                        Button(labels.compat) {
                             onCompatMode()
                         }
                         .buttonStyle(.bordered)
@@ -462,7 +506,7 @@ public struct PebbleConnectProgressView: View {
                         .tint(inkColor)
                     }
                     if let onCopyDiagnostics {
-                        Button(copiedFeedback ? "Copied" : "Copy Log") {
+                        Button(copiedFeedback ? labels.copied : labels.copyLog) {
                             onCopyDiagnostics()
                             copiedFeedback = true
                             Task {
