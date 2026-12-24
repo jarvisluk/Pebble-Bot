@@ -254,7 +254,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           (entry.msg.role === 'agent_reply' && !shouldDisplayAgentReplyEntry(timelineItems, i)) ||
           (entry.msg.role === 'context_rotation' &&
             !showContextStats &&
-            entry.msg.rotation?.reason !== 'auto_compact'))
+            entry.msg.rotation?.reason !== 'auto_compact' &&
+            entry.msg.rotation?.reason !== 'manual'))
       ) {
         continue;
       }
@@ -711,7 +712,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const hasVisibleMessages = useMemo(
     () =>
       trailingLiveTasks.length > 0 ||
-      messages.some((m) => m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact'),
+      messages.some((m) => m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact' || m.rotation?.reason === 'manual'),
     [messages, showContextStats, trailingLiveTasks.length]
   );
   const effectiveQueuedCount = queuedCount || activeBot?.queued || 0;

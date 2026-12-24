@@ -481,12 +481,14 @@ version-check:
 
 version-sync:
 	python3 scripts/version.py sync
+	python3 scripts/sync_icons.py --refresh-syso
 
 version-plan:
 	python3 scripts/version.py plan --auto-release-threshold "$(AUTO_RELEASE_THRESHOLD)"
 
 bump:
 	python3 scripts/version.py bump "$(or $(BUMP),patch)" $(BUMP_ARGS)
+	python3 scripts/sync_icons.py --refresh-syso
 
 release-prepare:
 	@if [ -z "$(BUMP)" ]; then \

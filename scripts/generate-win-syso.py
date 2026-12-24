@@ -10,8 +10,6 @@ import re
 import struct
 from pathlib import Path
 
-from PIL import Image
-
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 RT_ICON = 3
 RT_GROUP_ICON = 14
@@ -31,6 +29,8 @@ IMAGE_SYM_CLASS_STATIC = 3
 
 
 def encode_png_frames(src_png: Path) -> list[tuple[int, bytes]]:
+    from PIL import Image
+
     img = Image.open(src_png).convert("RGBA")
     frames: list[tuple[int, bytes]] = []
     for size in ICON_SIZES:
@@ -38,6 +38,31 @@ def encode_png_frames(src_png: Path) -> list[tuple[int, bytes]]:
         buf = io.BytesIO()
         resized.save(buf, format="PNG", optimize=True)
         frames.append((size, buf.getvalue()))
+    return frames
+
+
+def decode_ico_frames(ico_path: Path) -> list[tuple[int, bytes]]:
+    """Parse PNG frames out of an existing multi-size .ico file using pure stdlib."""
+    data = ico_path.read_bytes()
+    if len(data) < 6:
+        raise ValueError(f"Invalid ICO header: {ico_path}")
+    reserved, ico_type, count = struct.unpack_from("<HHH", data, 0)
+    if reserved != 0 or ico_type != 1 or count == 0:
+        raise ValueError(f"Unsupported ICO header ({reserved}, {ico_type}, {count}): {ico_path}")
+    frames: list[tuple[int, bytes]] = []
+    for idx in range(count):
+        entry_off = 6 + idx * 16
+        if entry_off + 16 > len(data):
+            raise ValueError(f"Truncated ICO directory entry {idx}: {ico_path}")
+        width, height, _colors, _reserved2, _planes, _bpp, byte_len, offset = struct.unpack_from(
+            "<BBBBHHII", data, entry_off
+        )
+        size = 256 if width == 0 else width
+        if height not in (0, width):
+            raise ValueError(f"Non-square ICO frame {idx} ({width}x{height}): {ico_path}")
+        if offset + byte_len > len(data):
+            raise ValueError(f"Truncated ICO frame {idx} payload: {ico_path}")
+        frames.append((size, data[offset : offset + byte_len]))
     return frames
 
 
@@ -287,18 +312,38 @@ def build_coff_syso(machine: int, reloc_type: int, rsrc_data: bytes, reloc_rvas:
 def main() -> None:
     import sys
 
-    check_only = "--check" in sys.argv[1:]
+    args = sys.argv[1:]
+    check_only = "--check" in args
+    syso_only = "--syso-only" in args
     root = Path(os.getcwd())
     desktop_dir = root / "cmd" / "bot-hub-desktop"
     assets_dir = desktop_dir / "assets"
     src_png = assets_dir / "app_icon.png"
-    if not src_png.is_file():
-        raise SystemExit(f"Missing {src_png}; run `swift scripts/generate-icons.swift` first.")
-
-    frames = encode_png_frames(src_png)
     ico_path = assets_dir / "app_icon.ico"
-    ico_bytes = build_ico(frames)
 
+    if syso_only:
+        if ico_path.is_file():
+            frames = decode_ico_frames(ico_path)
+        else:
+            if not src_png.is_file():
+                raise SystemExit(f"Missing {src_png}; run `swift scripts/generate-icons.swift` first.")
+            frames = encode_png_frames(src_png)
+    elif check_only:
+        try:
+            if not src_png.is_file():
+                raise SystemExit(f"Missing {src_png}; run `swift scripts/generate-icons.swift` first.")
+            frames = encode_png_frames(src_png)
+        except ModuleNotFoundError as exc:
+            if exc.name == "PIL" and ico_path.is_file():
+                frames = decode_ico_frames(ico_path)
+            else:
+                raise
+    else:
+        if not src_png.is_file():
+            raise SystemExit(f"Missing {src_png}; run `swift scripts/generate-icons.swift` first.")
+        frames = encode_png_frames(src_png)
+
+    ico_bytes = build_ico(frames)
     favicon_frames = [(size, png) for size, png in frames if size <= 64]
     favicon_ico_bytes = build_ico(favicon_frames)
     web_favicon_ico = root / "web" / "public" / "favicon.ico"
@@ -343,15 +388,22 @@ def main() -> None:
     cli_amd64_bytes = build_coff_syso(IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB, cli_rsrc_data, cli_reloc_rvas)
     cli_arm64_bytes = build_coff_syso(IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB, cli_rsrc_data, cli_reloc_rvas)
 
-    targets = [
-        (ico_path, ico_bytes),
-        (web_favicon_ico, favicon_ico_bytes),
-        (site_favicon_ico, favicon_ico_bytes),
+    syso_targets = [
         (amd64_path, amd64_bytes),
         (arm64_path, arm64_bytes),
         (cli_amd64_path, cli_amd64_bytes),
         (cli_arm64_path, cli_arm64_bytes),
     ]
+    targets = (
+        syso_targets
+        if syso_only
+        else [
+            (ico_path, ico_bytes),
+            (web_favicon_ico, favicon_ico_bytes),
+            (site_favicon_ico, favicon_ico_bytes),
+            *syso_targets,
+        ]
+    )
 
     if check_only:
         drifted = [
@@ -360,28 +412,28 @@ def main() -> None:
             if not path.is_file() or path.read_bytes() != expected
         ]
         if drifted:
+            hint = (
+                "python3 scripts/generate-win-syso.py --syso-only"
+                if syso_only
+                else "python3 scripts/generate-win-syso.py"
+            )
             raise SystemExit(
                 "Windows icon/syso drift detected: "
                 + ", ".join(drifted)
-                + " (run `python3 scripts/generate-win-syso.py` to regenerate)"
+                + f" (run `{hint}` to regenerate)"
             )
-        print(f"OK: Windows .ico and .syso assets match app_icon.png and version {version_str}.{build}")
+        label = "Windows .syso assets match" if syso_only else "Windows .ico and .syso assets match"
+        print(f"OK: {label} app_icon.png and version {version_str}.{build}")
         return
 
-    web_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
-    site_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
+    if not syso_only:
+        web_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
+        site_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
     cli_dir.mkdir(parents=True, exist_ok=True)
     for path, expected in targets:
         path.write_bytes(expected)
-    print(
-        f"Generated {ico_path.relative_to(root)} ({ico_path.stat().st_size} bytes), "
-        f"{web_favicon_ico.relative_to(root)} ({web_favicon_ico.stat().st_size} bytes), "
-        f"{site_favicon_ico.relative_to(root)} ({site_favicon_ico.stat().st_size} bytes), "
-        f"{amd64_path.relative_to(root)} ({amd64_path.stat().st_size} bytes), "
-        f"{arm64_path.relative_to(root)} ({arm64_path.stat().st_size} bytes), "
-        f"{cli_amd64_path.relative_to(root)} ({cli_amd64_path.stat().st_size} bytes), "
-        f"{cli_arm64_path.relative_to(root)} ({cli_arm64_path.stat().st_size} bytes)"
-    )
+    summary = ", ".join(f"{path.relative_to(root)} ({path.stat().st_size} bytes)" for path, _ in targets)
+    print(f"Generated {summary}")
 
 
 if __name__ == "__main__":

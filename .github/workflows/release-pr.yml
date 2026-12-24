@@ -141,6 +141,11 @@ jobs:
             apps/apple/Config/Version.xcconfig
             apps/android/version.properties
             build/darwin/Info.plist
+            cmd/bot-hub-desktop/rsrc_windows_amd64.syso
+            cmd/bot-hub-desktop/rsrc_windows_arm64.syso
+            cmd/pebble/rsrc_windows_amd64.syso
+            cmd/pebble/rsrc_windows_arm64.syso
+            scripts/icons.manifest.json
           )
           if [ -f web/package-lock.json ]; then
             STAGE_PATHS+=(web/package-lock.json)
@@ -166,6 +171,7 @@ jobs:
 
           BASE_SHA="$(git rev-parse HEAD)"
           python3 scripts/version.py bump "$BUMP"
+          python3 scripts/sync_icons.py --refresh-syso
           python3 scripts/version.py changelog --version "$NEXT_VER" --write CHANGELOG.md
           python3 scripts/version.py check --expect-tag "$NEXT_TAG"
 

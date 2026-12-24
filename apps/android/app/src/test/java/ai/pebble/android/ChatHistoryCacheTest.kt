@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ChatHistoryCache; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.mergeCachedWithInMemory; import ai.pebble.android.data.mergeFetchedMessages; import ai.pebble.android.data.prepareMessagesForCache; import ai.pebble.android.data.sanitizeCachedBots; import ai.pebble.android.data.shouldShowConnectionGate; import kotlinx.coroutines.runBlocking; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test; import java.nio.file.Files
+import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ChatHistoryCache; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.mergeCachedWithInMemory; import ai.pebble.android.data.mergeFetchedMessages; import ai.pebble.android.data.mergeMessageUpdate; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.data.prepareMessagesForCache; import ai.pebble.android.data.sanitizeCachedBots; import ai.pebble.android.data.shouldShowConnectionGate; import kotlinx.coroutines.runBlocking; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test; import java.nio.file.Files
 class ChatHistoryCacheTest {
     private fun msg(id: String, role: String = "assistant", from: String? = null, text: String? = "msg-$id", sessionId: String? = null, turn: Int? = null, durationMs: Double? = null): ChatMessage = ChatMessage(id = id, botId = "alpha", sessionId = sessionId, turn = turn, role = role, from = from, text = text, createdAt = "2026-12-01T00:00:00Z", durationMs = durationMs)
     @Test fun serverInfoDecodesOptionalHostId() {
@@ -9,7 +9,7 @@ class ChatHistoryCacheTest {
         assertNull(withoutHost.hostId)
     }
     @Test fun prepareMessagesForCacheStripsSyntheticAndTrims() { val raw = listOf(msg("m1"), msg("cmd_1", role = "system", from = "command", text = "status"), msg("m2"), msg("error_2", role = "system", from = "error", text = "err"), msg("m3"), msg("m4")); val prepared = prepareMessagesForCache(raw, limit = 2); assertEquals(listOf("m3", "m4"), prepared.map { it.id }) }; @Test fun mergeFetchedMessagesPreservesConcurrentSseAndSynthetic() { val fetched = listOf(msg("m2", durationMs = 10.0), msg("m3")); val current = listOf(msg("m1"), msg("m2", durationMs = 250.0), msg("m3"), msg("m4"), msg("cmd_9", role = "system", from = "command", text = "/status")); val merged = mergeFetchedMessages(fetched = fetched, current = current, preFetchIds = setOf("m1", "m2", "m3", "cmd_9"), updatedIds = setOf("m2")); assertEquals(listOf("m2", "m3", "m4", "cmd_9"), merged.messages.map { it.id }); assertEquals(250.0, merged.messages[0].durationMs); assertTrue(merged.hasConcurrentDurableChange) }
-    @Test fun mergeCachedWithInMemoryOverlaysSseAndOrdersRotation() { val cached = listOf(msg("m1", sessionId = "s1", turn = 1), msg("m2", sessionId = "s1", turn = 1, durationMs = 0.0)); val live = listOf(msg("m2", sessionId = "s1", turn = 1, durationMs = 300.0), msg("m3", role = "user", sessionId = "s2", turn = 1), msg("rot1", role = "context_rotation", sessionId = "s2", turn = 0)); val hydrated = mergeCachedWithInMemory(cached, live); assertTrue(hydrated.dirty); assertEquals(listOf("m1", "m2", "rot1", "m3"), hydrated.messages.map { it.id }); assertEquals(300.0, hydrated.messages[1].durationMs); val clean = mergeCachedWithInMemory(cached, listOf(msg("cmd_1", role = "system", from = "command"))); assertFalse(clean.dirty) }
+    @Test fun mergeCachedWithInMemoryOverlaysSseAndOrdersRotation() { val cached = listOf(msg("m1", sessionId = "s1", turn = 1), msg("m2", sessionId = "s1", turn = 1, durationMs = 0.0)); val live = listOf(msg("m2", sessionId = "s1", turn = 1, durationMs = 300.0), msg("m3", role = "user", sessionId = "s2", turn = 1), msg("rot1", role = "context_rotation", sessionId = "s2", turn = 0)); val hydrated = mergeCachedWithInMemory(cached, live); assertTrue(hydrated.dirty); assertEquals(listOf("m1", "m2", "m3", "rot1"), hydrated.messages.map { it.id }); assertEquals(300.0, hydrated.messages[1].durationMs); val clean = mergeCachedWithInMemory(cached, listOf(msg("cmd_1", role = "system", from = "command"))); assertFalse(clean.dirty) }
     @Test fun diskCacheRoundTripPruneDeleteAndScopeIsolation() = runBlocking {
         val tmpDir = Files.createTempDirectory("pebble-chat-cache-test").toFile()
         try {
@@ -130,5 +130,64 @@ class ChatHistoryCacheTest {
         val nextFnIdx = storeBotsKt.indexOf("internal suspend fun PebbleStore.loadMessagesImpl(", catchIdx).takeIf { it >= 0 } ?: storeBotsKt.length
         val catchBlock = storeBotsKt.substring(catchIdx, nextFnIdx)
         assertFalse(catchBlock.contains("messageEtags.remove("))
+    }
+
+    @Test fun mergeMessageUpdatePreservesExistingNonNullFields() {
+        val existing = ChatMessage(
+            id = "m1",
+            botId = "alpha",
+            sessionId = "s1",
+            turn = 3,
+            role = "assistant",
+            from = "bot",
+            to = "user",
+            text = "Streamed text",
+            tools = listOf("bash", "read"),
+            createdAt = "2026-12-24T12:00:00Z",
+            durationMs = 1234.0,
+            generationDurationMs = 987.0,
+            costUsd = 0.042,
+            outputTokens = 321,
+            contextTokens = 12000,
+            cacheReadTokens = 9000,
+            cacheWriteTokens = 1000,
+            cacheHitRate = 0.75,
+            coldReason = "provider_ttl_expired",
+            steered = true,
+            botReadAt = "2026-12-24T12:00:05Z",
+            originHost = "mac-mini",
+        )
+        val partial = ChatMessage(
+            id = "m1",
+            role = "assistant",
+            text = "",
+            durationMs = 1500.0,
+        )
+        val merged = mergeMessageUpdate(existing, partial)
+        assertEquals("alpha", merged.botId)
+        assertEquals("s1", merged.sessionId)
+        assertEquals(3, merged.turn)
+        assertEquals("Streamed text", merged.text)
+        assertEquals(listOf("bash", "read"), merged.tools)
+        assertEquals("2026-12-24T12:00:00Z", merged.createdAt)
+        assertEquals(1500.0, merged.durationMs)
+        assertEquals(987.0, merged.generationDurationMs)
+        assertEquals(0.042, merged.costUsd)
+        assertEquals(321, merged.outputTokens)
+        assertEquals(12000, merged.contextTokens)
+        assertEquals(9000, merged.cacheReadTokens)
+        assertEquals(1000, merged.cacheWriteTokens)
+        assertEquals(0.75, merged.cacheHitRate)
+        assertEquals("provider_ttl_expired", merged.coldReason)
+        assertEquals(true, merged.steered)
+        assertEquals("2026-12-24T12:00:05Z", merged.botReadAt)
+        assertEquals("mac-mini", merged.originHost)
+    }
+
+    @Test fun parseIsoInstantOrdersFractionalSecondsAfterWholeSeconds() {
+        val whole = parseIsoInstant("2026-12-24T12:00:00Z")!!.toEpochMilli()
+        val frac = parseIsoInstant("2026-12-24T12:00:00.999Z")!!.toEpochMilli()
+        assertTrue(frac > whole)
+        assertEquals(999L, frac - whole)
     }
 }
