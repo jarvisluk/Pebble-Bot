@@ -1137,7 +1137,7 @@ func (h *Hub) appendTaskStageCard(task state.BotTask) {
 		return
 	}
 	sessID, turn := h.currentMessageTurnContext(task.BotID)
-	h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "stage", From: "stage", Text: ref.Title, Stage: ref})
+	h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "stage", From: "stage", Text: ref.Title, Stage: ref, CreatedAt: task.CreatedAt})
 	if lane := h.lanes[task.BotID]; lane != nil {
 		if h.checkpointLiveTurnForBoundary(lane, task.BotID, sessID, turn, h.now(), false) {
 			h.emitStatus(lane)

@@ -23,14 +23,15 @@ struct QueuedTrayView: View {
     @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var busyId: Int64? = nil; @State private var busyWakeupId: String? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3
     private func sourceLabel(for item: QueuedItem) -> String { switch item.resolvedKind { case "task": return hub.t("queueKindTask"); case "bot": let rawFrom = (item.fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let src = (item.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let botRef: String; if !rawFrom.isEmpty { botRef = rawFrom } else if src.hasPrefix("bot:") { botRef = String(src.dropFirst(4)) } else if src.hasPrefix("bot_reply:") { botRef = String(src.dropFirst(10)) } else { botRef = "" }; return botRef.isEmpty ? hub.t("queueKindBotGeneric") : hub.t("queueKindBot", ["bot": botRef]); case "routine": return hub.t("queueKindRoutine"); case "ripple": return hub.t("queueKindRipple"); case "system": return hub.t("queueKindSystem"); default: return hub.t("subBotYou") } }
     var body: some View {
-        let rawCount = items.isEmpty ? queuedCount : items.count
-        if rawCount > 0 || queueHeld || !wakeups.isEmpty {
-            let shownItems = queueHeld ? items : items.filter { reveal.revealedIds.contains($0.id) }; let showSummaryOnly = items.isEmpty && (queueHeld || (queuedCount > 0 && reveal.summaryRevealed)); let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly || !wakeups.isEmpty; let itemIds = items.map(\.id)
+        let userItems = visibleUserQueuedItems(items)
+        let effectiveCount = effectiveUserQueuedCount(items: items, rawQueuedCount: queuedCount)
+        if effectiveCount > 0 || queueHeld || !wakeups.isEmpty {
+            let shownItems = queueHeld ? userItems : userItems.filter { reveal.revealedIds.contains($0.id) }; let showSummaryOnly = userItems.isEmpty && (queueHeld || (effectiveCount > 0 && reveal.summaryRevealed)); let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly || !wakeups.isEmpty; let itemIds = userItems.map(\.id)
             Group {
                 if hasVisible {
-                    let count = shownItems.isEmpty ? queuedCount : shownItems.count
+                    let count = shownItems.isEmpty ? effectiveCount : shownItems.count
                     VStack(alignment: .leading, spacing: 6) {
-                        if (rawCount > 0 || queueHeld) && (shownItems.isEmpty || queueHeld || shownItems.count > maxCollapsed) { heldOrSummaryBar(shownItems: shownItems, count: count) }
+                        if (effectiveCount > 0 || queueHeld) && (shownItems.isEmpty || queueHeld || shownItems.count > maxCollapsed) { heldOrSummaryBar(shownItems: shownItems, count: count) }
                         if !shownItems.isEmpty {
                             let visible = expanded ? shownItems : Array(shownItems.prefix(maxCollapsed))
                             ForEach(visible) { item in
@@ -46,7 +47,7 @@ struct QueuedTrayView: View {
                         .frame(width: 0, height: 0).accessibilityHidden(true)
                 }
             }
-            .onAppear { reveal.sync(itemIds: itemIds, queuedCount: queuedCount, queueHeld: queueHeld) }.onChange(of: itemIds) { _, nextIds in reveal.sync(itemIds: nextIds, queuedCount: queuedCount, queueHeld: queueHeld) }.onChange(of: queuedCount) { _, nextCount in reveal.sync(itemIds: itemIds, queuedCount: nextCount, queueHeld: queueHeld) }.onChange(of: queueHeld) { _, nextHeld in reveal.sync(itemIds: itemIds, queuedCount: queuedCount, queueHeld: nextHeld) }
+            .onAppear { reveal.sync(itemIds: itemIds, queuedCount: effectiveCount, queueHeld: queueHeld) }.onChange(of: itemIds) { _, nextIds in reveal.sync(itemIds: nextIds, queuedCount: effectiveCount, queueHeld: queueHeld) }.onChange(of: effectiveCount) { _, nextCount in reveal.sync(itemIds: itemIds, queuedCount: nextCount, queueHeld: queueHeld) }.onChange(of: queueHeld) { _, nextHeld in reveal.sync(itemIds: itemIds, queuedCount: effectiveCount, queueHeld: nextHeld) }
             .onDisappear { reveal.reset() }
         }
     }

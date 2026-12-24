@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../types';
+import type { ChatMessage, QueuedItem } from '../types';
 import { parseIsoMs } from './theme.ts';
 interface OrderMessagesCacheEntry {
   len: number;
@@ -332,6 +332,125 @@ export function findLiveTurnInsertIndex(
     break;
   }
   return idx;
+}
+
+export function isUserQueuedItem(item: Pick<QueuedItem, 'kind' | 'source' | 'fromBotId'>): boolean {
+  const explicit = (item.kind || '').trim().toLowerCase();
+  if (explicit) return explicit === 'user';
+  if ((item.fromBotId || '').trim()) return false;
+  const src = (item.source || '').trim().toLowerCase();
+  if (
+    src.startsWith('bot:') ||
+    src.startsWith('bot_reply:') ||
+    src === 'task' ||
+    src.startsWith('task:') ||
+    src === 'ripple' ||
+    src.startsWith('ripple:') ||
+    src === 'routine' ||
+    src.startsWith('routine:') ||
+    src === 'system' ||
+    src.startsWith('system:') ||
+    src === 'card' ||
+    src.startsWith('card:') ||
+    src === 'terminal' ||
+    src.startsWith('terminal:') ||
+    src === 'webhook' ||
+    src === 'auto_compact'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function filterUserQueuedItems(items: QueuedItem[]): QueuedItem[] {
+  return items.filter(isUserQueuedItem);
+}
+
+export function effectiveUserQueuedCount(items: QueuedItem[], rawQueuedCount: number): number {
+  if (items.length === 0) return Math.max(0, Math.floor(rawQueuedCount || 0));
+  return filterUserQueuedItems(items).length;
+}
+
+export function findTimelineOverlayInsertIndex(
+  entries: Array<{ createdAt?: string; msg?: ChatMessage; items?: ChatMessage[]; }>,
+  overlayCreatedAt?: string
+): number {
+  const total = entries.length;
+  const overlayMs = overlayCreatedAt ? parseIsoMs(overlayCreatedAt) : NaN;
+  if (total === 0 || !Number.isFinite(overlayMs)) return total;
+  let sawAnyDate = false;
+  for (let idx = total - 1; idx >= 0; idx -= 1) {
+    const entry = entries[idx];
+    const ts =
+      entry.msg?.createdAt ??
+      (entry.items && entry.items.length > 0 ? entry.items[entry.items.length - 1].createdAt : undefined) ??
+      entry.createdAt;
+    const entryMs = ts ? parseIsoMs(ts) : NaN;
+    if (!Number.isFinite(entryMs)) continue;
+    sawAnyDate = true;
+    if (entryMs <= overlayMs) return idx + 1;
+  }
+  return sawAnyDate ? 0 : total;
+}
+
+export interface TimelineOverlayItem<T = unknown> {
+  key: string;
+  createdAt?: string;
+  isBlockingPrompt: boolean;
+  payload: T;
+}
+
+export interface TimelineOverlayPlan<T = unknown> {
+  byRenderIndex: Map<number, Array<TimelineOverlayItem<T>>>;
+  trailing: Array<TimelineOverlayItem<T>>;
+}
+
+export function groupTimelineOverlays<T>(
+  timelineEntries: Array<{ createdAt?: string; msg?: ChatMessage; items?: ChatMessage[]; }>,
+  renderEntries: Array<{ origIdx: number; }>,
+  minVisibleRenderIdx: number,
+  overlays: Array<TimelineOverlayItem<T>>
+): TimelineOverlayPlan<T> {
+  const byRenderIndex = new Map<number, Array<TimelineOverlayItem<T>>>();
+  const trailing: Array<TimelineOverlayItem<T>> = [];
+  const totalRender = renderEntries.length;
+  const clampedMin = Math.max(0, Math.min(minVisibleRenderIdx, totalRender));
+
+  const mapOrigToRender = (origSlot: number): number => {
+    for (let i = 0; i < totalRender; i += 1) {
+      if (renderEntries[i].origIdx >= origSlot) return i;
+    }
+    return totalRender;
+  };
+
+  for (const item of overlays) {
+    const origSlot = findTimelineOverlayInsertIndex(timelineEntries, item.createdAt);
+    let renderSlot = mapOrigToRender(origSlot);
+    if (renderSlot < clampedMin) {
+      if (item.isBlockingPrompt) {
+        renderSlot = clampedMin;
+      } else {
+        continue;
+      }
+    }
+    if (renderSlot >= totalRender) {
+      trailing.push(item);
+    } else {
+      const bucket = byRenderIndex.get(renderSlot);
+      if (bucket) bucket.push(item);
+      else byRenderIndex.set(renderSlot, [item]);
+    }
+  }
+
+  const cmp = (a: TimelineOverlayItem<T>, b: TimelineOverlayItem<T>): number => {
+    const am = a.createdAt ? parseIsoMs(a.createdAt) : NaN;
+    const bm = b.createdAt ? parseIsoMs(b.createdAt) : NaN;
+    if (Number.isFinite(am) && Number.isFinite(bm)) return am - bm;
+    return 0;
+  };
+  for (const bucket of byRenderIndex.values()) bucket.sort(cmp);
+  trailing.sort(cmp);
+  return { byRenderIndex, trailing };
 }
 export function findSubBotLiveInsertIndex(items: Array<{ kind: string; }>): number {
   let k = items.length;
