@@ -153,7 +153,7 @@ func TestFindWindowsAppBinary(t *testing.T) {
 		tbMust(t, os.MkdirAll(filepath.Dir(full), 0o755))
 		tbMust(t, os.WriteFile(full, []byte("stub"), 0o755))
 		got := findWindowsAppBinary(dir)
-		tbFailIf(t, got != full, "%s: findWindowsAppBinary = %q, want %q", tc.name, got, full)
+		tbFailIf(t, got == "" || !samePathOrFile(got, full), "%s: findWindowsAppBinary = %q, want %q", tc.name, got, full)
 	}
 
 	emptyDir := t.TempDir()
