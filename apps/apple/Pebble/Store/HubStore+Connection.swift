@@ -120,6 +120,17 @@ extension HubStore {
         guard let e = error as? HubError else { return false }
         return e.message.lowercased().contains("no valid tunnel race candidates")
     }
+    nonisolated static func isRetryableTransientTunnelError(_ error: Error) -> Bool {
+        if (error as? HubError)?.unauthorized == true { return false }
+        if error is CancellationError { return false }
+        let msg = ((error as? HubError)?.message ?? error.localizedDescription).lowercased()
+        return msg.contains("tailcat dial udp")
+            || msg.contains("context deadline exceeded")
+            || msg.contains("host health probe timed out")
+            || msg.contains("connection reset by peer")
+            || msg.contains("broken pipe")
+            || msg.contains("unexpected eof")
+    }
     private func buildRaceCandidates(profile: ServerProfile, fallbackCandidates: [(String, String)], includeDirectHint: Bool = true) -> [(link: String, token: String)] {
         var out: [(link: String, token: String)] = []
         var seen: [String: Int] = [:]
@@ -248,7 +259,7 @@ extension HubStore {
     private func appendDirectTimeout(_ meshLink: String, ms: Int) -> String {
         meshLink.contains("?") ? "\(meshLink)&directTimeoutMs=\(ms)" : "\(meshLink)?directTimeoutMs=\(ms)"
     }
-    func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil, silent: Bool = false) async {
+    func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil, silent: Bool = false, allowTransientRetry: Bool = true) async {
         let connectStartedAt = CFAbsoluteTimeGetCurrent()
         let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         ClientDiagnosticsLogger.shared.log(
@@ -519,7 +530,28 @@ extension HubStore {
                 if !ephemeralPrefs, !routeKey.isEmpty {
                     PebbleLANRouteCache.shared.invalidate(forKey: routeKey)
                 }
+                clearDirectMeshHint(for: primaryNorm.cleanAddress)
+                if !routeKey.isEmpty {
+                    clearDirectMeshHint(for: routeKey)
+                }
                 if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
+                if allowTransientRetry && Self.isRetryableTransientTunnelError(error) {
+                    ClientDiagnosticsLogger.shared.log(
+                        "warn",
+                        category: "conn",
+                        "transient tunnel error, clearing stale cache and retrying silently: \(errText(error, L.t("connFailed")))"
+                    )
+                    await Tunnel.stop()
+                    guard seq == connSeq else { return }
+                    await connectProfile(
+                        profile,
+                        reusedTunnel: nil,
+                        inlineBootstrap: nil,
+                        silent: silent,
+                        allowTransientRetry: false
+                    )
+                    return
+                }
                 // All parallel candidates already raced; report error directly without redundant serial timeouts.
                 handleConnectError(error)
                 return

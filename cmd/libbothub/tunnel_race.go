@@ -178,12 +178,16 @@ func currentLastFastPeerAddr(pid mesh.PeerID) string {
 	return lastFastPeerAddr
 }
 
-func resetLastFastPeerForTest() {
+func clearLastFastPeer() {
 	lastFastPeerMu.Lock()
 	lastFastPeerID = mesh.PeerID{}
 	lastFastPeerAddr = ""
 	lastFastPeerAt = time.Time{}
 	lastFastPeerMu.Unlock()
+}
+
+func resetLastFastPeerForTest() {
+	clearLastFastPeer()
 }
 
 func parseTunnelRaceSpec(raw string) (tunnelRaceSpec, bool, error) {
@@ -418,6 +422,9 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	stale := tunnelGen != myGen
 	tunnelMu.Unlock()
 	if outcome.err != nil {
+		if !errors.Is(outcome.err, context.Canceled) {
+			clearLastFastPeer()
+		}
 		cancel()
 		zzIf(outcome.closeClient != nil, func() { _ = outcome.closeClient() })
 		return "", "", "", outcome.err

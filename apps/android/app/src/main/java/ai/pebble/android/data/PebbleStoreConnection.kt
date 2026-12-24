@@ -658,7 +658,18 @@ internal object ForegroundFailoverPolicy {
         return true
     }
 }
-internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, silent: Boolean = false, onPhase: ((PairingPhase) -> Unit)? = null) {
+internal fun isRetryableTransientTunnelError(error: Throwable): Boolean {
+    if (error is CancellationException) return false
+    if ((error as? HubException)?.unauthorized == true) return false
+    val msg = ((error as? HubException)?.message ?: error.message ?: "").lowercase()
+    return msg.contains("tailcat dial udp") ||
+        msg.contains("context deadline exceeded") ||
+        msg.contains("host health probe timed out") ||
+        msg.contains("connection reset by peer") ||
+        msg.contains("broken pipe") ||
+        msg.contains("unexpected eof")
+}
+internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, silent: Boolean = false, onPhase: ((PairingPhase) -> Unit)? = null, allowTransientRetry: Boolean = true) {
     val connectStartedAtMs = SystemClock.elapsedRealtime()
     val targetScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     ClientDiagnosticsLogger.log(
@@ -822,6 +833,19 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
             throw ce
         } catch (raceErr: Throwable) {
             if (seq != connSeq) return
+            clearDirectMeshHint(primaryNorm.cleanAddress)
+            clearDirectMeshHint(profileDirectHintKey(profile))
+            if (allowTransientRetry && isRetryableTransientTunnelError(raceErr)) {
+                ClientDiagnosticsLogger.log(
+                    "warn",
+                    "conn",
+                    "transient tunnel error, clearing stale cache and retrying silently: ${raceErr.message.orEmpty()}",
+                )
+                runCatching { PebbleTunnel.stop() }
+                if (seq != connSeq) return
+                connectProfileImpl(profile, silent = silent, onPhase = onPhase, allowTransientRetry = false)
+                return
+            }
             handleConnectError(raceErr)
             return
         }

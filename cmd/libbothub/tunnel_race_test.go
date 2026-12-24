@@ -755,3 +755,34 @@ func TestStartTunnelRacePrefersUnauthorizedErrorOverTimeout(t *testing.T) {
 	tbFailIf(t, !strings.Contains(resp.Error, "unauthorized status 401"), "expected 401 error, got %q", resp.Error)
 	tbFailIf(t, !strings.Contains(resp.Error, shortPeer), "expected rejecting peer %q in %q", shortPeer, resp.Error)
 }
+
+func TestStartTunnelRaceClearsStaleLastFastPeerOnFailure(t *testing.T) {
+	t.Cleanup(func() {
+		stopTunnelInternal()
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	deadTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	deadPeer := deadTr.PeerID()
+	deadLink := deadTr.Link()
+	_ = deadTr.Close()
+
+	rememberLastFastPeer(deadPeer, "127.0.0.1:59999")
+	tbFailIf(t, currentLastFastPeer() != deadPeer, "expected cached lastFastPeer before failing race")
+
+	spec := tunnelRaceSpec{
+		Candidates:      []tunnelRaceCandidate{{Link: deadLink, Token: "tok"}},
+		DirectTimeoutMs: 200,
+		DirectOnly:      true,
+	}
+	specBytes, err := json.Marshal(spec)
+	tbMust(t, err)
+
+	raw := startTunnelJSON(string(specBytes), "tok")
+	var resp tunnelResp
+	tbMust(t, json.Unmarshal([]byte(raw), &resp))
+	tbFailIf(t, resp.Error == "", "expected race failure against closed peer")
+	tbFailIf(t, !currentLastFastPeer().IsZero(), "expected stale lastFastPeer to be cleared after failed race, still got %s", currentLastFastPeer())
+}

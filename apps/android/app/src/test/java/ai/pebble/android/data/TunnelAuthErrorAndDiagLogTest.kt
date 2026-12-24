@@ -41,4 +41,12 @@ class TunnelAuthErrorAndDiagLogTest {
         assertTrue(entries.last().message.contains("status 401"))
         assertEquals("true", entries.last().fields?.get("unauthorized"))
     }
+
+    @Test
+    fun retryableTransientTunnelErrorClassifiesTimeoutsWithoutRetryingAuth() {
+        assertTrue(isRetryableTransientTunnelError(HubException("tailcat dial udp 4433: context deadline exceeded")))
+        assertTrue(isRetryableTransientTunnelError(HubException("host health probe timed out after 1.5s")))
+        assertFalse(isRetryableTransientTunnelError(HubException("race health probe unauthorized status 401", unauthorized = true, status = 401)))
+        assertFalse(isRetryableTransientTunnelError(kotlinx.coroutines.CancellationException("cancelled")))
+    }
 }

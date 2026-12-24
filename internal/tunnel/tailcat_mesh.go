@@ -291,6 +291,39 @@ func (f *tailcatClientFlow) close() {
 	})
 }
 
+const (
+	tailcatFlowRetryMinBudget  = 3 * time.Second
+	tailcatFlowFirstAttemptCap = 4 * time.Second
+)
+
+type tailcatFlowDialFunc func(ctx context.Context, tcAddr tailcat.Addr, port uint16) (*tailcat.Client, tailcat.ConnPacketConn, error)
+
+func defaultTailcatFlowDial(ctx context.Context, tcAddr tailcat.Addr, port uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
+	cli := &tailcat.Client{Server: tcAddr, Logf: logf}
+	flowConn, err := cli.DialUDPPort(ctx, port)
+	if err != nil {
+		_ = cli.Close()
+		return nil, nil, err
+	}
+	return cli, flowConn, nil
+}
+
+func isRetryableTailcatDialErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "deadline exceeded") ||
+		strings.Contains(msg, "i/o timeout") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "eof")
+}
+
 type tailcatClientUnderlay struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -300,6 +333,7 @@ type tailcatClientUnderlay struct {
 	seq        atomic.Uint64
 	recvCh     chan tailcatUnderlayPacket
 	flowsSnap  atomic.Pointer[map[string]*tailcatClientFlow]
+	dialFlowFn tailcatFlowDialFunc
 	mu         sync.RWMutex
 	closed     bool
 	flows      map[string]*tailcatClientFlow
@@ -327,14 +361,52 @@ func (u *tailcatClientUnderlay) DialFlow(ctx context.Context, tcAddr tailcat.Add
 	if u.ctx.Err() != nil {
 		return mesh.UnderlayAddr{}, net.ErrClosed
 	}
-	cli := &tailcat.Client{Server: tcAddr, Logf: logf}
-	dialCtx, cancelDial := context.WithCancel(ctx)
-	stopAfter := context.AfterFunc(u.ctx, cancelDial)
-	flowConn, err := cli.DialUDPPort(dialCtx, port)
-	stopAfter()
-	cancelDial()
+	dialFn := u.dialFlowFn
+	if dialFn == nil {
+		dialFn = defaultTailcatFlowDial
+	}
+	maxAttempts := 1
+	var firstAttemptTimeout time.Duration
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem >= tailcatFlowRetryMinBudget {
+			maxAttempts = 2
+			firstAttemptTimeout = (rem * 55) / 100
+			if firstAttemptTimeout > tailcatFlowFirstAttemptCap {
+				firstAttemptTimeout = tailcatFlowFirstAttemptCap
+			}
+		}
+	}
+	var (
+		cli      *tailcat.Client
+		flowConn tailcat.ConnPacketConn
+		err      error
+	)
+	for attempt := range maxAttempts {
+		if u.ctx.Err() != nil {
+			return mesh.UnderlayAddr{}, net.ErrClosed
+		}
+		if ctx.Err() != nil {
+			return mesh.UnderlayAddr{}, fmt.Errorf("tailcat dial udp %d: %w", port, ctx.Err())
+		}
+		var dialCtx context.Context
+		var cancelDial context.CancelFunc
+		if attempt == 0 && maxAttempts > 1 && firstAttemptTimeout > 0 {
+			dialCtx, cancelDial = context.WithTimeout(ctx, firstAttemptTimeout)
+		} else {
+			dialCtx, cancelDial = context.WithCancel(ctx)
+		}
+		stopAfter := context.AfterFunc(u.ctx, cancelDial)
+		cli, flowConn, err = dialFn(dialCtx, tcAddr, port)
+		stopAfter()
+		cancelDial()
+		if err == nil {
+			break
+		}
+		if attempt+1 >= maxAttempts || u.ctx.Err() != nil || ctx.Err() != nil || !isRetryableTailcatDialErr(err) {
+			return mesh.UnderlayAddr{}, fmt.Errorf("tailcat dial udp %d: %w", port, err)
+		}
+	}
 	if err != nil {
-		_ = cli.Close()
 		return mesh.UnderlayAddr{}, fmt.Errorf("tailcat dial udp %d: %w", port, err)
 	}
 	key := fmt.Sprintf("out-%d", u.seq.Add(1))
@@ -359,6 +431,9 @@ func (u *tailcatClientUnderlay) DialFlow(ctx context.Context, tcAddr tailcat.Add
 	go func() {
 		defer u.wg.Done()
 		defer close(discoDone)
+		if cli == nil {
+			return
+		}
 		nudge := func() {
 			pctx, pcancel := context.WithTimeout(flowCtx, 4*time.Second)
 			defer pcancel()

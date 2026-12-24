@@ -320,3 +320,71 @@ func TestMeshOverTailcatUDPUnderlayE2E(t *testing.T) {
 	tbFailIf(t, err != nil, "read TCP port %d: %v", Port, err)
 	tbFailIf(t, string(tcpBody) != "tcp-ok", "TCP port %d body = %q, want tcp-ok", Port, string(tcpBody))
 }
+
+type fakeTailcatPacketConn struct {
+	net.Conn
+}
+
+func (f fakeTailcatPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, err := f.Conn.Read(p)
+	return n, f.Conn.RemoteAddr(), err
+}
+
+func (f fakeTailcatPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	return f.Conn.Write(p)
+}
+
+func TestTailcatClientUnderlayDialFlowRetriesOnFirstTimeout(t *testing.T) {
+	pk := tailcat.NewPrivateKey()
+	tcAddr := pk.Public.Addr()
+
+	u := newTailcatClientUnderlay().(*tailcatClientUnderlay)
+	defer func() { _ = u.Close() }()
+
+	parentCtx, parentCancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer parentCancel()
+	parentDL, _ := parentCtx.Deadline()
+
+	var attempts int
+	var firstDL time.Time
+	c1, c2 := net.Pipe()
+	defer func() { _ = c2.Close() }()
+
+	u.dialFlowFn = func(dctx context.Context, gotAddr tailcat.Addr, gotPort uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
+		attempts++
+		tbFailIf(t, gotAddr != tcAddr || gotPort != MeshTailcatUDPPort, "unexpected dial args: %v %d", gotAddr, gotPort)
+		if attempts == 1 {
+			firstDL, _ = dctx.Deadline()
+			return nil, nil, context.DeadlineExceeded
+		}
+		return nil, fakeTailcatPacketConn{Conn: c1}, nil
+	}
+
+	addr, err := u.DialFlow(parentCtx, tcAddr, MeshTailcatUDPPort)
+	tbFailIf(t, err != nil, "DialFlow expected retry success, got: %v", err)
+	tbFailIf(t, attempts != 2, "DialFlow attempts = %d, want 2", attempts)
+	tbFailIf(t, addr.Underlay != TailcatClientUnderlayName || addr.Key == "", "unexpected underlay addr: %+v", addr)
+	tbFailIf(t, !firstDL.Before(parentDL.Add(-2*time.Second)), "first attempt deadline %v should be bounded well below parent deadline %v", firstDL, parentDL)
+	u.Release(addr)
+}
+
+func TestTailcatClientUnderlayDialFlowSkipsRetryOnShortBudget(t *testing.T) {
+	pk := tailcat.NewPrivateKey()
+	tcAddr := pk.Public.Addr()
+
+	u := newTailcatClientUnderlay().(*tailcatClientUnderlay)
+	defer func() { _ = u.Close() }()
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+
+	var attempts int
+	u.dialFlowFn = func(_ context.Context, _ tailcat.Addr, _ uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
+		attempts++
+		return nil, nil, context.DeadlineExceeded
+	}
+
+	_, err := u.DialFlow(shortCtx, tcAddr, MeshTailcatUDPPort)
+	tbFailIf(t, err == nil, "expected error on short budget")
+	tbFailIf(t, attempts != 1, "expected 1 attempt on short budget, got %d", attempts)
+}
