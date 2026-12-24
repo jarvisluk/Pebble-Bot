@@ -169,9 +169,18 @@ func (s *HTTPServer) handleBotSecretRequest(w http.ResponseWriter, r *http.Reque
 		}
 		zzIf(p.TaskID != "" && strings.TrimSpace(req.TaskID) == "", func() { req.TaskID = p.TaskID })
 		if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
-			if isCU = true; strings.TrimSpace(req.NodeID) == "" && strings.TrimSpace(p.DeviceID) != "" {
-				allowedNode, _ := allowedComputerUseNodeAndSlot(p.DeviceID, "")
-				zzIf(allowedNode != "", func() { req.NodeID = allowedNode })
+			isCU = true
+			if strings.TrimSpace(p.DeviceID) != "" {
+				allowedNode, _ := allowedComputerUseNodeAndSlot(p.DeviceID, s.selfHostID())
+				reqNodeRaw := strings.TrimSpace(req.NodeID)
+				if reqNodeRaw == "" || reqNodeRaw == "_default" {
+					req.NodeID = allowedNode
+				} else if reqNode, _ := allowedComputerUseNodeAndSlot(reqNodeRaw, s.selfHostID()); reqNode != allowedNode {
+					writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use worker cannot request secrets for a different device"})
+					return
+				} else if reqNode != "" {
+					req.NodeID = reqNode
+				}
 			}
 		}
 	}

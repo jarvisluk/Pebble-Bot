@@ -539,7 +539,7 @@ func (h *Hub) GetBotBrowserInfo(botID string) (session string, isolated bool, bo
 	zzSet(session == "", &session, "bot-"+bot.ID)
 	if isolated = bot.EffectiveBrowserMode() == "isolated"; strings.TrimSpace(bot.DesktopTarget) != "" {
 		if spec := desktop.ParseTarget(bot.DesktopTarget); !spec.IsLocalFor(h.HostID()) {
-			boundNodeID, boundSlot = spec.NodeID, spec.VirtualSlot
+			boundNodeID, boundSlot = remoteDesktopTargetID(spec), spec.VirtualSlot
 		}
 	}
 	return session, isolated, boundNodeID, boundSlot

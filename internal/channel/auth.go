@@ -305,11 +305,11 @@ func (s *HTTPServer) authenticateRequestDetailed(r *http.Request, tunneled bool)
 						}, authDenial{}, true
 					}
 					p := authPrincipal{Kind: principalScoped, BotID: claims.BotID, TaskID: claims.TaskID, DeviceID: claims.DeviceID, Role: claims.Role, CanApprove: claims.CanApprove, CanManageBots: claims.CanManageBots, AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects)}
-					if !scopedTokenAllowsRequest(p, r.Method, r.URL.Path) {
+					if !scopedTokenAllowsRequestForHost(p, r.Method, r.URL.Path, s.selfHostID()) {
 						return authPrincipal{}, authDenial{
 							status: http.StatusForbidden,
 							code:   "scoped_forbidden",
-							reason: scopedTokenDenialReason(p, r.Method, r.URL.Path),
+							reason: scopedTokenDenialReasonForHost(p, r.Method, r.URL.Path, s.selfHostID()),
 						}, false
 					}
 					return p, authDenial{}, true
@@ -587,14 +587,43 @@ func allowedComputerUseNodeAndSlot(deviceID, selfHostID string) (string, string)
 		return "", ""
 	}
 	spec := desktop.ParseTarget(raw)
-	if spec.IsLocalFor(selfHostID) || spec.Kind != desktop.TargetKindNode {
+	if spec.IsLocalFor(selfHostID) {
 		return "", ""
 	}
-	nodeID := strings.TrimSpace(spec.NodeID)
-	if nodeID == "" || nodeID == "_default" {
+	var targetID string
+	switch spec.Kind {
+	case desktop.TargetKindNode:
+		targetID = strings.TrimSpace(spec.NodeID)
+	case desktop.TargetKindHost:
+		targetID = strings.TrimSpace(spec.HostID)
+	default:
 		return "", ""
 	}
-	return nodeID, strings.TrimSpace(spec.VirtualSlot)
+	if targetID == "" || targetID == "_default" {
+		return "", ""
+	}
+	if selfHost := strings.TrimSpace(selfHostID); selfHost != "" && strings.EqualFold(targetID, selfHost) {
+		return "", ""
+	}
+	return targetID, strings.TrimSpace(spec.VirtualSlot)
+}
+func matchComputerUseNodeTarget(deviceID, targetNode, selfHostID string) (allowedNode, allowedSlot string, matched bool) {
+	allowedNode, allowedSlot = allowedComputerUseNodeAndSlot(deviceID, selfHostID)
+	if allowedNode == "" {
+		return "", "", false
+	}
+	rawTarget := strings.TrimSpace(targetNode)
+	if rawTarget == "" || rawTarget == "_default" {
+		return allowedNode, allowedSlot, true
+	}
+	reqNode, reqSlot := allowedComputerUseNodeAndSlot(rawTarget, selfHostID)
+	if reqNode == "" || reqNode != allowedNode {
+		return allowedNode, allowedSlot, false
+	}
+	if reqSlot != "" && reqSlot != allowedSlot {
+		return allowedNode, allowedSlot, false
+	}
+	return allowedNode, allowedSlot, true
 }
 func splitBotRoute(reqPath string) (botID string, rest []string, ok bool) {
 	p := cleanAPIPath(reqPath)
@@ -978,11 +1007,14 @@ func isGlobalSettingsRoute(method, cp string) bool {
 	return (cp == "/api/config/snapshots" || strings.HasPrefix(cp, "/api/config/snapshots/")) && (method == http.MethodGet || method == http.MethodPost)
 }
 func scopedTokenDenialReason(p authPrincipal, method, reqPath string) string {
+	return scopedTokenDenialReasonForHost(p, method, reqPath, "")
+}
+func scopedTokenDenialReasonForHost(p authPrincipal, method, reqPath, selfHostID string) string {
 	cp := cleanAPIPath(reqPath)
 	role := strings.ToLower(strings.TrimSpace(p.Role))
 	if role == "computer_use" {
 		if targetNode, ok := nodeCallTargetFromPath(method, cp); ok {
-			allowedNode, _ := allowedComputerUseNodeAndSlot(p.DeviceID, "")
+			allowedNode, _ := allowedComputerUseNodeAndSlot(p.DeviceID, selfHostID)
 			if allowedNode == "" {
 				return fmt.Sprintf("computer_use token has no valid remote device binding for %s %s", method, cp)
 			}
@@ -1016,6 +1048,9 @@ func scopedTokenDenialReason(p authPrincipal, method, reqPath string) string {
 	return fmt.Sprintf("scoped token is not permitted to access %s %s; requires Chief (Primary Bot) or admin/owner privileges", method, cp)
 }
 func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
+	return scopedTokenAllowsRequestForHost(p, method, reqPath, "")
+}
+func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostID string) bool {
 	cp := cleanAPIPath(reqPath)
 	if p.IsChief && p.TaskID == "" && !strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") && !strings.EqualFold(strings.TrimSpace(p.Role), "watch_probe") {
 		return true
@@ -1047,11 +1082,8 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		if !ok {
 			return false
 		}
-		allowedNode, _ := allowedComputerUseNodeAndSlot(p.DeviceID, "")
-		if allowedNode == "" {
-			return false
-		}
-		return targetNode == allowedNode || targetNode == "_default"
+		_, _, matched := matchComputerUseNodeTarget(p.DeviceID, targetNode, selfHostID)
+		return matched
 	}
 	isWatchProbe := strings.EqualFold(strings.TrimSpace(p.Role), "watch_probe")
 	if (p.TaskID != "" || isWatchProbe) && isCoordinatorOnlyScopedRoute(method, cp) {
