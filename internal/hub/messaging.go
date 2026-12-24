@@ -43,6 +43,19 @@ func isInternalSystemWakeupSource(opts SendOptions) bool {
 	return src == "ripple" || strings.HasPrefix(src, "ripple:") || src == "task" || strings.HasPrefix(src, "task:") || src == "routine" || strings.HasPrefix(src, "routine:") || src == "system" || strings.HasPrefix(src, "system:") || src == "card" || strings.HasPrefix(src, "card:") || src == "terminal" || strings.HasPrefix(src, "terminal:")
 }
 
+func isSendMessageToolName(toolName string) bool {
+	s := strings.ToLower(strings.TrimSpace(toolName))
+	if s == "" {
+		return false
+	}
+	return s == "send_message" ||
+		strings.HasSuffix(s, " send_message") ||
+		strings.HasSuffix(s, ":send_message") ||
+		strings.HasSuffix(s, "__send_message") ||
+		strings.HasSuffix(s, "/send_message") ||
+		strings.HasSuffix(s, ".send_message")
+}
+
 func isASCIIWhitespace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
 }
@@ -761,6 +774,7 @@ func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundI
 		}
 		lane.turnMu.Unlock()
 		lane.turnSentCount.Add(1)
+		lane.turnWorkAfterSend.Store(false)
 		if lane.turnSteeredByUser.Load() {
 			lane.turnSentAfterUserSteer.Add(1)
 		}
