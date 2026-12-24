@@ -239,41 +239,41 @@ private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
 }
 extension View {
     func hubChatScrollObserver(onPinChanged: @escaping (Bool) -> Void, onContentHeightChanged: @escaping () -> Void, onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil, onUserScrollStart: (() -> Void)? = nil, onUserScrollStateChanged: ((Bool) -> Void)? = nil, onNearTop: ((Double, Double) -> Void)? = nil, isProgrammaticSettling: (() -> Bool)? = nil) -> some View { modifier(HubChatScrollObserverModifier(onPinChanged: onPinChanged, onContentHeightChanged: onContentHeightChanged, onScrollZoneChanged: onScrollZoneChanged, onUserScrollStart: onUserScrollStart, onUserScrollStateChanged: onUserScrollStateChanged, onNearTop: onNearTop, isProgrammaticSettling: isProgrammaticSettling)) }; @ViewBuilder func hubSmoothScrollToBottom(trigger: Int, edgeCommand: HubScrollEdgeCommand? = nil, controller: HubChatScrollController? = nil, prependAnchor: HubScrollPrependAnchor? = nil, reduceMotion: Bool, bottomId: String = "bottom", fallbackProxy: ScrollViewProxy) -> some View { if #available(iOS 18.0, macOS 15.0, *) { modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: bottomId, fallbackProxy: fallbackProxy)) } else { modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy)) } }
-    @ViewBuilder func hubSafeAreaBar<Bar: View>(edge: VerticalEdge, fadeColor: Color? = nil, @ViewBuilder content: () -> Bar) -> some View {
-        let edgeSet: Edge.Set = edge == .top ? .top : .bottom
-        let base = Group {
-            if #available(iOS 26.0, macOS 26.0, *) { self.scrollEdgeEffectStyle(.soft, for: edgeSet).safeAreaBar(edge: edge, spacing: 0) { content() } } else {
-                self.safeAreaInset(edge: edge, spacing: 0) {
-                    if let fadeColor { content().background(LinearGradient(stops: [.init(color: fadeColor, location: 0), .init(color: fadeColor, location: 0.78), .init(color: fadeColor.opacity(0), location: 1)], startPoint: edge == .top ? .top : .bottom, endPoint: edge == .top ? .bottom : .top) .ignoresSafeArea(edges: edgeSet)) } else { content() }
+    @ViewBuilder func hubSafeAreaBar<Bar: View>(isPresented: Bool = true, edge: VerticalEdge, fadeColor: Color? = nil, @ViewBuilder content: () -> Bar) -> some View {
+        if isPresented {
+            let edgeSet: Edge.Set = edge == .top ? .top : .bottom
+            let base = Group {
+                if #available(iOS 26.0, macOS 26.0, *) { self.scrollEdgeEffectStyle(.soft, for: edgeSet).safeAreaBar(edge: edge, spacing: 0) { content() } } else {
+                    self.safeAreaInset(edge: edge, spacing: 0) {
+                        if let fadeColor { content().background(LinearGradient(stops: [.init(color: fadeColor, location: 0), .init(color: fadeColor, location: 0.78), .init(color: fadeColor.opacity(0), location: 1)], startPoint: edge == .top ? .top : .bottom, endPoint: edge == .top ? .bottom : .top) .ignoresSafeArea(edges: edgeSet)) } else { content() }
+                    }
                 }
             }
+            if edge == .bottom { base.hubIgnoreUndockedKeyboard() } else { base }
+        } else {
+            self
         }
-        if edge == .bottom { base.hubIgnoreUndockedKeyboard() } else { base }
     }
     @ViewBuilder func hubSplitColumnSurface(inGlassColumn: Bool, fallback: Color) -> some View {
         if inGlassColumn { self } else { self.background { fallback.ignoresSafeArea() } }
     }
-    @ViewBuilder func hubFloatingComposerBar<Bar: View>(isPresented: Bool = true, fadeColor: Color?, @ViewBuilder content: () -> Bar) -> some View {
+    @ViewBuilder func hubFloatingComposerBar<Bar: View>(isPresented: Bool = true, fadeColor: Color? = nil, @ViewBuilder content: () -> Bar) -> some View {
         if isPresented {
             #if os(iOS)
             Group {
-                if #available(iOS 26.0, *) { self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() } } else {
-                    self.safeAreaInset(edge: .bottom, spacing: 0) {
-                        if let fadeColor {
-                            content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.65), location: 0.36), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
-                        } else { content() }
-                    }
+                if #available(iOS 26.0, *) {
+                    self.scrollEdgeEffectHidden(true, for: .bottom)
+                        .safeAreaInset(edge: .bottom, spacing: 0) { content() }
+                } else {
+                    self.safeAreaInset(edge: .bottom, spacing: 0) { content() }
                 }
             }.hubIgnoreUndockedKeyboard()
             #else
             if #available(macOS 26.0, *) {
-                self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() }
+                self.scrollEdgeEffectHidden(true, for: .bottom)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { content() }
             } else {
-                self.safeAreaInset(edge: .bottom, spacing: 0) {
-                    if let fadeColor {
-                        content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.45), location: 0.22), .init(color: fadeColor.opacity(0.90), location: 0.50), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
-                    } else { content() }
-                }
+                self.safeAreaInset(edge: .bottom, spacing: 0) { content() }
             }
             #endif
         } else {

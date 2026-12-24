@@ -641,6 +641,86 @@ func TestAppleMacTopScrollFadeGuard(t *testing.T) {
 		t.Fatalf("macOS top scroll-edge fade guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+func checkAppleFloatingComposerBackdropGuard(primitivesSrc, settingsSrc string) []string {
+	var out []string
+	barBlock, ok := extractSwiftFuncBlock(primitivesSrc, "func hubFloatingComposerBar")
+	if !ok {
+		out = append(out, "HubPrimitives.swift: missing hubFloatingComposerBar")
+	} else {
+		if strings.Contains(barBlock, ".safeAreaBar(") {
+			out = append(out, "HubPrimitives.swift: hubFloatingComposerBar must not use .safeAreaBar (causes full-width NSScrollPocket/BackdropView rectangular blur leak behind floating composer)")
+		}
+		if strings.Contains(barBlock, ".scrollEdgeEffectStyle(.soft, for: .bottom)") {
+			out = append(out, "HubPrimitives.swift: hubFloatingComposerBar must not apply .scrollEdgeEffectStyle(.soft, for: .bottom)")
+		}
+		if strings.Contains(barBlock, "LinearGradient(") {
+			out = append(out, "HubPrimitives.swift: hubFloatingComposerBar must not paint a full-width LinearGradient backdrop over composer/attachments")
+		}
+		if !strings.Contains(barBlock, ".safeAreaInset(edge: .bottom, spacing: 0)") {
+			out = append(out, "HubPrimitives.swift: hubFloatingComposerBar must attach via .safeAreaInset(edge: .bottom, spacing: 0)")
+		}
+		if !strings.Contains(barBlock, ".scrollEdgeEffectHidden(true, for: .bottom)") {
+			out = append(out, "HubPrimitives.swift: hubFloatingComposerBar must call .scrollEdgeEffectHidden(true, for: .bottom) on iOS/macOS 26+")
+		}
+		if !strings.Contains(barBlock, ".hubIgnoreUndockedKeyboard()") {
+			out = append(out, "HubPrimitives.swift: hubFloatingComposerBar must keep .hubIgnoreUndockedKeyboard() on iOS")
+		}
+	}
+	if !strings.Contains(primitivesSrc, "func hubSafeAreaBar<Bar: View>(isPresented: Bool = true") {
+		out = append(out, "HubPrimitives.swift: hubSafeAreaBar must support isPresented: Bool = true to avoid mounting empty safeAreaBar pockets on macOS 26+")
+	}
+	if strings.Contains(settingsSrc, ".hubSafeAreaBar(edge: .top") {
+		out = append(out, "SettingsView.swift: pass isPresented: hasSubTabs to .hubSafeAreaBar so tabs without sub-tabs do not mount an empty safeAreaBar pocket")
+	}
+	return out
+}
+func extractSwiftFuncBlock(src, signaturePrefix string) (string, bool) {
+	idx := strings.Index(src, signaturePrefix)
+	if idx < 0 {
+		return "", false
+	}
+	openIdx := strings.IndexByte(src[idx:], '{')
+	if openIdx < 0 {
+		return "", false
+	}
+	depth := 0
+	for i := idx + openIdx; i < len(src); i++ {
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[idx : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+func TestAppleFloatingComposerBackdropGuard(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	primitivesRaw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/HubPrimitives.swift"))
+	if err != nil {
+		t.Fatalf("read HubPrimitives.swift: %v", err)
+	}
+	settingsRaw, err := readFileCached(filepath.Join(root, "apps/apple/Pebble/Settings/SettingsView.swift"))
+	if err != nil {
+		t.Fatalf("read SettingsView.swift: %v", err)
+	}
+	if violations := checkAppleFloatingComposerBackdropGuard(string(primitivesRaw), string(settingsRaw)); len(violations) > 0 {
+		t.Fatalf("floating composer backdrop guard violations:\n%s", strings.Join(violations, "\n"))
+	}
+	badPrimitives := `
+    @ViewBuilder func hubSafeAreaBar<Bar: View>(edge: VerticalEdge, fadeColor: Color? = nil, @ViewBuilder content: () -> Bar) -> some View { self }
+    @ViewBuilder func hubFloatingComposerBar<Bar: View>(isPresented: Bool = true, fadeColor: Color?, @ViewBuilder content: () -> Bar) -> some View {
+        self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content().background(LinearGradient(colors: [], startPoint: .top, endPoint: .bottom)) }
+    }
+`
+	if got := checkAppleFloatingComposerBackdropGuard(badPrimitives, ".hubSafeAreaBar(edge: .top, fadeColor: p.page) { if hasSubTabs {} }"); len(got) != 8 {
+		t.Fatalf("expected 8 floating composer backdrop guard violations, got %d: %v", len(got), got)
+	}
+}
 func TestAppleChatThreadUsesEagerVStackWithScrollAnchor(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
