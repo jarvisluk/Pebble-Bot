@@ -12,7 +12,7 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 	root := filepath.Join("..", "..")
 
 	// 1. Canonical i18n shared section must label updateSection as Host Update and expose client update button keys.
-	checkI18n := func(rel, wantSection, wantTF, wantDL string) {
+	checkI18n := func(rel, wantSection, wantAppStore, wantDL string) {
 		t.Helper()
 		raw, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
@@ -27,24 +27,24 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 		if got := doc.Shared["updateSection"]; got != wantSection {
 			t.Errorf("%s: shared.updateSection = %q, want %q", rel, got, wantSection)
 		}
-		if got := doc.Shared["clientUpdateTestFlightBtn"]; got != wantTF {
-			t.Errorf("%s: shared.clientUpdateTestFlightBtn = %q, want %q", rel, got, wantTF)
+		if got := doc.Shared["clientUpdateAppStoreBtn"]; got != wantAppStore {
+			t.Errorf("%s: shared.clientUpdateAppStoreBtn = %q, want %q", rel, got, wantAppStore)
 		}
 		if got := doc.Shared["clientUpdateDownloadBtn"]; got != wantDL {
 			t.Errorf("%s: shared.clientUpdateDownloadBtn = %q, want %q", rel, got, wantDL)
 		}
 	}
-	checkI18n("i18n/en.json", "Host Update", "Update via TestFlight", "Download Update")
-	checkI18n("i18n/zh-CN.json", "主机更新", "前往 TestFlight 更新", "下载更新")
+	checkI18n("i18n/en.json", "Host Update", "Update on App Store", "Download Update")
+	checkI18n("i18n/zh-CN.json", "主机更新", "前往 App Store 更新", "下载更新")
 
-	// 2. Apple OS-specific client update link/key must live in Platform.swift with #if os(iOS) + TestFlight URL.
-	const testFlightURL = "https://testflight.apple.com/join/kdArxvms"
+	// 2. Apple OS-specific client update link/key must live in Platform.swift with #if os(iOS) + App Store URL.
+	const appStoreURL = "https://apps.apple.com/app/id6847233705"
 	platBytes, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
 	if err != nil {
 		t.Fatalf("read Platform.swift: %v", err)
 	}
 	platSrc := string(platBytes)
-	for _, needle := range []string{"#if os(iOS)", "platformClientUpdateURL", "platformClientUpdateBtnKey", "clientUpdateTestFlightBtn", testFlightURL, "clientUpdateDownloadBtn"} {
+	for _, needle := range []string{"#if os(iOS)", "platformClientUpdateURL", "platformClientUpdateBtnKey", "clientUpdateAppStoreBtn", appStoreURL, "clientUpdateDownloadBtn"} {
 		if !strings.Contains(platSrc, needle) {
 			t.Errorf("apps/apple/Pebble/Platform.swift: missing %q", needle)
 		}

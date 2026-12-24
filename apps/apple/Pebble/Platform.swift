@@ -47,28 +47,11 @@ var platformAppleDistributionChannel: AppleDistributionChannel {
     #endif
 }
 
-let platformClientUpdateURL: URL = {
-    switch platformAppleDistributionChannel {
-    case .appStore:
-        // App Store listing "Pebble Bot Hub" excludes CHN storefront; sideload falls back to GitHub Releases.
-        return URL(string: "https://testflight.apple.com/join/kdArxvms")!
-    case .testFlight:
-        return URL(string: "https://testflight.apple.com/join/kdArxvms")!
-    case .sideload:
-        return URL(string: "https://github.com/jarvisluk/Pebble-Bot/releases/latest")!
-    }
-}()
+let platformAppStoreURL = URL(string: "https://apps.apple.com/app/id6847233705")!
 
-let platformClientUpdateBtnKey: String = {
-    switch platformAppleDistributionChannel {
-    case .appStore:
-        return "clientUpdateAppStoreBtn"
-    case .testFlight:
-        return "clientUpdateTestFlightBtn"
-    case .sideload:
-        return "clientUpdateDownloadBtn"
-    }
-}()
+let platformClientUpdateURL: URL = platformAppStoreURL
+
+let platformClientUpdateBtnKey: String = "clientUpdateAppStoreBtn"
 #else
 let platformClientUpdateURL = URL(string: "https://github.com/jarvisluk/Pebble-Bot/releases/latest")!
 let platformClientUpdateBtnKey = "clientUpdateDownloadBtn"
