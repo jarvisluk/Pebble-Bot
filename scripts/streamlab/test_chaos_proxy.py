@@ -189,6 +189,10 @@ class ChaosProxyTests(unittest.TestCase):
             self.assertGreater(stats["fragmented_chunks"], 6)
             self.assertGreaterEqual(stats["total_delay_ms"], 140.0)
             self.assertEqual(stats["injected_drops"], 0)
+            self.assertEqual(stats["sse_events_forwarded"], 6)
+            self.assertGreater(stats["sse_bytes_forwarded"], 120)
+            self.assertFalse(stats["sse_forwarding"])
+            self.assertGreater(stats["last_sse_write_mono"], 0.0)
 
     def test_mobile_4g_stall_injects_periodic_600ms_stalls(self) -> None:
         with chaos_proxy.ChaosProxy(self.upstream.url, profile="mobile-4g-stall", seed=7) as proxy:
@@ -259,6 +263,39 @@ class NetworkProfileCLITests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["networkProfile"], "midstream-drop")
         self.assertEqual(res["status"], "DRY_RUN")
+
+    def test_wait_for_proxy_sse_drain_waits_until_quiet_and_not_forwarding(self) -> None:
+        now = time.monotonic()
+        seq = [
+            {"sse_events_forwarded": 1, "sse_forwarding": True, "last_sse_write_mono": now},
+            {"sse_events_forwarded": 3, "sse_forwarding": True, "last_sse_write_mono": now},
+            {"sse_events_forwarded": 5, "sse_forwarding": False, "last_sse_write_mono": now - 0.1},
+            {"sse_events_forwarded": 5, "sse_forwarding": False, "last_sse_write_mono": now - 2.0},
+        ]
+
+        class _FakeProxy:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def stats(self) -> dict:
+                idx = min(self.calls, len(seq) - 1)
+                self.calls += 1
+                return seq[idx]
+
+        proxy = _FakeProxy()
+        sleeps: list[float] = []
+        final = apple_driver.wait_for_proxy_sse_drain(
+            proxy,
+            min_events=1,
+            quiet_sec=0.8,
+            timeout_sec=10.0,
+            poll_sec=0.05,
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(final["sse_events_forwarded"], 5)
+        self.assertFalse(final["sse_forwarding"])
+        self.assertEqual(proxy.calls, 4)
+        self.assertEqual(len(sleeps), 3)
 
 
 if __name__ == "__main__":
