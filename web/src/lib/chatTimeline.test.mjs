@@ -1,4 +1,4 @@
-import test from 'node:test'; import assert from 'node:assert/strict'; import { computeReadUserMessageIds, findLiveTurnInsertIndex, findSubBotLiveInsertIndex, orderMessagesForDisplay, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant and stage bubbles', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'r1', 'a1', 'st1', 'u2', 'r2', 'a2']); });
+import test from 'node:test'; import assert from 'node:assert/strict'; import { computeReadUserMessageIds, effectiveUserQueuedCount, filterUserQueuedItems, findLiveTurnInsertIndex, findSubBotLiveInsertIndex, findTimelineOverlayInsertIndex, groupTimelineOverlays, isUserQueuedItem, orderMessagesForDisplay, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant and stage bubbles', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'r1', 'a1', 'st1', 'u2', 'r2', 'a2']); });
 test('orderMessagesForDisplay does not cross different turns or sessions', () => { const msgs = [{ id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a3', botId: 'b1', role: 'assistant', sessionId: 's2', turn: 2, text: '', createdAt: '' }, { id: 'r3', botId: 'b1', role: 'agent_reply', sessionId: 's2', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['a1', 'r2', 'r3', 'a3']); }); test('findLiveTurnInsertIndex places active live turn before same-turn outbound bubbles', () => { const entries = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(entries, 's1', 3), 1); assert.equal(findLiveTurnInsertIndex(entries, 's1', 4), 3); });
 test('findLiveTurnInsertIndex anchors active live turn above trailing queued user messages', () => {
   const singleQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 1), 1); assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 0), 2); const outboundThenTwoQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'interim', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u3', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 2', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(outboundThenTwoQueued, 's1', 3, 2), 1); const interleavedOutbound = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }, { kind: 'msg', msg: { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 2', createdAt: '' } }];
@@ -171,4 +171,53 @@ test('computeReadUserMessageIds marks user read on live thinking/tools, subseque
     null
   );
   assert.equal(historyRead.has('u1'), true);
+});
+
+test('findTimelineOverlayInsertIndex and groupTimelineOverlays anchor live cards chronologically without jumping below newer messages', () => {
+  const timeline = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'first', createdAt: '2026-12-24T11:20:00Z' } },
+    { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: 'reply', createdAt: '2026-12-24T11:25:00Z' } },
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: 'new question', createdAt: '2026-12-24T11:28:00Z' } },
+  ];
+  assert.equal(findTimelineOverlayInsertIndex(timeline, '2026-12-24T11:19:00Z'), 0);
+  assert.equal(findTimelineOverlayInsertIndex(timeline, '2026-12-24T11:26:00Z'), 2);
+  assert.equal(findTimelineOverlayInsertIndex(timeline, '2026-12-24T11:29:00Z'), 3);
+  assert.equal(findTimelineOverlayInsertIndex(timeline, undefined), 3);
+
+  const renderEntries = timeline.map((_, idx) => ({ origIdx: idx }));
+  const plan = groupTimelineOverlays(timeline, renderEntries, 0, [
+    { key: 'task_old', createdAt: '2026-12-24T11:26:00Z', isBlockingPrompt: false, payload: 'task_old' },
+    { key: 'apr_mid', createdAt: '2026-12-24T11:26:30Z', isBlockingPrompt: true, payload: 'apr_mid' },
+    { key: 'q_new', createdAt: '2026-12-24T11:29:00Z', isBlockingPrompt: true, payload: 'q_new' },
+  ]);
+  assert.deepEqual(plan.byRenderIndex.get(2)?.map((it) => it.key), ['task_old', 'apr_mid']);
+  assert.deepEqual(plan.trailing.map((it) => it.key), ['q_new']);
+
+  // Windowed history: blocking prompts older than minVisibleRenderIdx clamp to window start; old tasks stay off-window.
+  const windowed = groupTimelineOverlays(timeline, renderEntries, 1, [
+    { key: 'task_very_old', createdAt: '2026-12-24T11:10:00Z', isBlockingPrompt: false, payload: 'task_very_old' },
+    { key: 'sec_very_old', createdAt: '2026-12-24T11:11:00Z', isBlockingPrompt: true, payload: 'sec_very_old' },
+  ]);
+  assert.deepEqual(windowed.byRenderIndex.get(1)?.map((it) => it.key), ['sec_very_old']);
+  assert.equal(windowed.trailing.length, 0);
+});
+
+test('filterUserQueuedItems and effectiveUserQueuedCount hide subtask/bot/system callbacks while keeping user messages', () => {
+  const items = [
+    { id: 1, text: 'User follow-up', kind: 'user', mode: 'queue', priority: 20, source: 'web' },
+    { id: 2, text: 'Full subtask reply payload...', kind: 'bot', mode: 'queue', priority: 20, source: 'bot_reply:tsk_1', fromBotId: 'forge' },
+    { id: 3, text: 'Task done payload', kind: 'task', mode: 'queue', priority: 20, source: 'task:tsk_2' },
+    { id: 4, text: 'Legacy bot reply without kind', mode: 'queue', priority: 20, source: 'bot_reply:tsk_3' },
+    { id: 5, text: 'Ripple callback', mode: 'queue', priority: 20, source: 'ripple:r_1' },
+    { id: 6, text: 'Routine prompt', mode: 'queue', priority: 20, source: 'routine:rt_1' },
+    { id: 7, text: 'System notice', mode: 'queue', priority: 20, source: 'system:notice' },
+  ];
+  assert.equal(isUserQueuedItem(items[0]), true);
+  assert.equal(isUserQueuedItem(items[1]), false);
+  assert.equal(isUserQueuedItem(items[3]), false);
+  assert.deepEqual(filterUserQueuedItems(items).map((it) => it.id), [1]);
+  assert.equal(effectiveUserQueuedCount(items, 7), 1);
+  assert.equal(effectiveUserQueuedCount(items.slice(1), 6), 0);
+  // Legacy count-only server fallback when items list is empty
+  assert.equal(effectiveUserQueuedCount([], 2), 2);
 });

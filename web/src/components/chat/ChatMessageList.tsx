@@ -19,7 +19,16 @@ import type {
 import { translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { botColor, parseIsoMs } from '../../lib/theme';
-import { computeReadUserMessageIds, findLiveTurnInsertIndex, liveTurnHasOutput, shouldDisplayAgentReplyEntry } from '../../lib/chatTimeline';
+import {
+  computeReadUserMessageIds,
+  effectiveUserQueuedCount,
+  filterUserQueuedItems,
+  findLiveTurnInsertIndex,
+  groupTimelineOverlays,
+  liveTurnHasOutput,
+  shouldDisplayAgentReplyEntry,
+  type TimelineOverlayItem,
+} from '../../lib/chatTimeline';
 import {
   MAIN_MIN_VIRTUALIZE_COUNT,
   SIDEBAR_MIN_VIRTUALIZE_COUNT,
@@ -723,7 +732,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       messages.some((m) => m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact' || m.rotation?.reason === 'manual'),
     [messages, showContextStats, trailingLiveTasks.length]
   );
-  const effectiveQueuedCount = queuedCount || activeBot?.queued || 0;
+  const userQueuedItems = useMemo(() => filterUserQueuedItems(queuedItems), [queuedItems]);
+  const effectiveQueuedCount = effectiveUserQueuedCount(queuedItems, queuedCount || activeBot?.queued || 0);
   const hasInlineLive = Boolean(liveTurn && !activeBot?.compacting);
   const hasInlineFallbackBusy = Boolean(!hasInlineLive && !activeBot?.compacting && activeBot?.busy);
   const botBusy = Boolean(activeBot?.busy || activeBot?.compacting || liveTurn);
@@ -760,10 +770,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const liveStartedAt = liveTurn?.startedAt ?? 0;
   const liveInsertIdx = useMemo(() => {
     if (hasInlineLive) {
-      return findLiveTurnInsertIndex(timelineItems, liveSessionId, liveTurnNum, 0, liveStartedAt);
+      return findLiveTurnInsertIndex(timelineItems, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt);
     }
     return timelineItems.length;
-  }, [hasInlineLive, liveSessionId, liveTurnNum, liveStartedAt, timelineItems]);
+  }, [hasInlineLive, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, timelineItems]);
 
   const mappedLiveInsertIdx = useMemo(() => {
     for (let i = 0; i < renderEntries.length; i += 1) {
@@ -771,6 +781,75 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
     return renderEntries.length;
   }, [renderEntries, liveInsertIdx]);
+
+  type WebOverlayPayload =
+    | { kind: 'task'; task: BotTask }
+    | { kind: 'approval'; approval: PendingApproval }
+    | { kind: 'question'; question: PendingQuestion }
+    | { kind: 'secret'; secret: PendingSecretRequest };
+
+  const overlayPlan = useMemo(() => {
+    const items: Array<TimelineOverlayItem<WebOverlayPayload>> = [];
+    for (const tk of trailingLiveTasks) {
+      items.push({ key: `live-task-${tk.id}`, createdAt: tk.createdAt, isBlockingPrompt: false, payload: { kind: 'task', task: tk } });
+    }
+    for (const apr of approvals) {
+      items.push({ key: `apr-${apr.id}`, createdAt: apr.createdAt, isBlockingPrompt: true, payload: { kind: 'approval', approval: apr } });
+    }
+    for (const q of questions) {
+      items.push({ key: `q-${q.id}`, createdAt: q.createdAt, isBlockingPrompt: true, payload: { kind: 'question', question: q } });
+    }
+    for (const sec of secrets) {
+      items.push({ key: `sec-${sec.id}`, createdAt: sec.createdAt, isBlockingPrompt: true, payload: { kind: 'secret', secret: sec } });
+    }
+    return groupTimelineOverlays(timelineItems, renderEntries, virtualWindow.startIndex, items);
+  }, [timelineItems, renderEntries, virtualWindow.startIndex, trailingLiveTasks, approvals, questions, secrets]);
+
+  const renderOverlayItem = (overlay: TimelineOverlayItem<WebOverlayPayload>) => {
+    const p = overlay.payload;
+    if (p.kind === 'task') {
+      return (
+        <div key={overlay.key} className="msg bot stage-jump-row">
+          <SubBotCard
+            botId={activeBot!.id}
+            bots={bots}
+            task={p.task}
+            tasks={tasks}
+            taskToolMap={taskToolMap}
+            lang={lang}
+            onInspectTask={onInspectTask}
+            onInspectRipple={onInspectRipple}
+          />
+        </div>
+      );
+    }
+    if (p.kind === 'approval') {
+      return (
+        <Suspense key={overlay.key} fallback={null}>
+          <ApprovalCard approval={p.approval} lang={lang} onReply={onReplyApproval} />
+        </Suspense>
+      );
+    }
+    if (p.kind === 'question') {
+      return (
+        <Suspense key={overlay.key} fallback={null}>
+          <QuestionCard question={p.question} lang={lang} onReply={onReplyQuestion} />
+        </Suspense>
+      );
+    }
+    return (
+      <Suspense key={overlay.key} fallback={null}>
+        <SecretRequestCard
+          request={p.secret}
+          bots={bots}
+          lang={lang}
+          showTaskOrigin
+          onInspectTask={onInspectTask}
+          onRespond={onRespondSecret}
+        />
+      </Suspense>
+    );
+  };
 
   const waitingHuman = approvals.length > 0 || questions.length > 0 || secrets.length > 0;
 
@@ -875,8 +954,11 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           !activeBot.busy &&
           !activeBot.compacting &&
           !liveTurn &&
-          queuedItems.length === 0 &&
-          queuedCount <= 0 &&
+          userQueuedItems.length === 0 &&
+          effectiveQueuedCount <= 0 &&
+          approvals.length === 0 &&
+          questions.length === 0 &&
+          secrets.length === 0 &&
           !queueHeld &&
           !wakeups.some((w) => !w.status || w.status === 'pending') ? (
           messagesLoading ? (
@@ -906,6 +988,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             {visibleRenderEntries.map((item, localIdx) => {
               const globalIdx = virtualWindow.startIndex + localIdx;
               const entry = item.entry;
+              const anchoredOverlays = overlayPlan.byRenderIndex.get(globalIdx);
+              const overlaysBefore = anchoredOverlays && anchoredOverlays.length > 0 ? anchoredOverlays.map(renderOverlayItem) : null;
               const liveBefore =
                 liveTurnEl &&
                 (globalIdx === mappedLiveInsertIdx ||
@@ -923,6 +1007,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 return (
                   <React.Fragment key={item.key}>
                     {liveBefore}
+                    {overlaysBefore}
                     <div
                       className="chat-virt-item"
                       data-vrole={item.vrole}
@@ -969,6 +1054,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               return (
                 <React.Fragment key={item.key}>
                   {liveBefore}
+                  {overlaysBefore}
                   <div
                     className="chat-virt-item"
                     data-vrole={item.vrole}
@@ -1024,53 +1110,11 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 <span className="shimmer">{t('compactingContext')}</span>
               </div>
             )}
-            {trailingLiveTasks.map((tk) => (
-              <div key={`live-task-${tk.id}`} className="msg bot stage-jump-row">
-                <SubBotCard
-                  botId={activeBot.id}
-                  bots={bots}
-                  task={tk}
-                  tasks={tasks}
-                  taskToolMap={taskToolMap}
-                  lang={lang}
-                  onInspectTask={onInspectTask}
-                  onInspectRipple={onInspectRipple}
-                />
-              </div>
-            ))}
-            {approvals.length > 0 && (
-              <Suspense fallback={null}>
-                {approvals.map((apr) => (
-                  <ApprovalCard key={apr.id} approval={apr} lang={lang} onReply={onReplyApproval} />
-                ))}
-              </Suspense>
-            )}
-            {questions.length > 0 && (
-              <Suspense fallback={null}>
-                {questions.map((q) => (
-                  <QuestionCard key={q.id} question={q} lang={lang} onReply={onReplyQuestion} />
-                ))}
-              </Suspense>
-            )}
-            {secrets.length > 0 && (
-              <Suspense fallback={null}>
-                {secrets.map((sec) => (
-                  <SecretRequestCard
-                    key={sec.id}
-                    request={sec}
-                    bots={bots}
-                    lang={lang}
-                    showTaskOrigin
-                    onInspectTask={onInspectTask}
-                    onRespond={onRespondSecret}
-                  />
-                ))}
-              </Suspense>
-            )}
-            {(queuedItems.length > 0 || effectiveQueuedCount > 0 || wakeups.length > 0) && (
+            {overlayPlan.trailing.map(renderOverlayItem)}
+            {(userQueuedItems.length > 0 || effectiveQueuedCount > 0 || queueHeld || wakeups.length > 0) && (
               <Suspense fallback={null}>
                 <QueuedTray
-                  items={queuedItems}
+                  items={userQueuedItems}
                   queuedCount={effectiveQueuedCount}
                   queueHeld={queueHeld}
                   running={Boolean(activeBot.busy || activeBot.compacting)}

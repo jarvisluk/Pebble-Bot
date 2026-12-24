@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DeferredWakeup, QueuedItem, QueuedItemKind, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
+import { effectiveUserQueuedCount, filterUserQueuedItems } from '../../lib/chatTimeline';
 import { parseIsoMs } from '../../lib/theme';
 import { MessageReplyReference } from './MessageReplyUi';
 
@@ -153,8 +154,11 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
     };
   }, [hasTimedWakeup]);
 
+  const userItems = useMemo(() => filterUserQueuedItems(items), [items]);
+  const effectiveQueuedCount = effectiveUserQueuedCount(items, queuedCount);
+
   useEffect(() => {
-    const activeIds = new Set(items.map((item) => item.id));
+    const activeIds = new Set(userItems.map((item) => item.id));
     const timers = revealTimersRef.current;
     for (const [id, timerId] of Array.from(timers.entries())) {
       if (!activeIds.has(id) || queueHeld) {
@@ -184,7 +188,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
       setRevealedIds(nextRevealed);
     }
     if (queueHeld) return;
-    for (const item of items) {
+    for (const item of userItems) {
       if (revealedIdsRef.current.has(item.id) || timers.has(item.id)) continue;
       const timerId = window.setTimeout(() => {
         timers.delete(item.id);
@@ -196,7 +200,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
       }, QUEUE_REVEAL_DELAY_MS);
       timers.set(item.id, timerId);
     }
-  }, [items, queueHeld]);
+  }, [userItems, queueHeld]);
 
   useEffect(() => {
     return () => {
@@ -208,7 +212,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
   }, []);
 
   useEffect(() => {
-    if (queueHeld || items.length > 0 || queuedCount <= 0) {
+    if (queueHeld || userItems.length > 0 || effectiveQueuedCount <= 0) {
       setSummaryRevealed(false);
       return;
     }
@@ -216,11 +220,11 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
       setSummaryRevealed(true);
     }, QUEUE_REVEAL_DELAY_MS);
     return () => window.clearTimeout(timerId);
-  }, [queueHeld, items.length, queuedCount]);
+  }, [queueHeld, userItems.length, effectiveQueuedCount]);
 
-  const shownItems = queueHeld ? items : items.filter((item) => revealedIds.has(item.id));
-  const showSummaryOnly = items.length === 0 && (queueHeld || (queuedCount > 0 && summaryRevealed));
-  const count = shownItems.length > 0 ? shownItems.length : queuedCount;
+  const shownItems = queueHeld ? userItems : userItems.filter((item) => revealedIds.has(item.id));
+  const showSummaryOnly = userItems.length === 0 && (queueHeld || (effectiveQueuedCount > 0 && summaryRevealed));
+  const count = shownItems.length > 0 ? shownItems.length : effectiveQueuedCount;
 
   if (!queueHeld && shownItems.length === 0 && !showSummaryOnly && pendingWakeups.length === 0) {
     return null;

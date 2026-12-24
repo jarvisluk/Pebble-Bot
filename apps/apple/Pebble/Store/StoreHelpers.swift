@@ -2049,6 +2049,98 @@ func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, colla
     if isBusy && queued > 0 { var trailingUsers = 0; var scan = count; while scan > 0 { guard let m = messageAt(scan - 1), m.role == "user" else { break }; trailingUsers += 1; scan -= 1 }; if trailingUsers > 1 { return count - min(queued, trailingUsers - 1) } }
     return count
 }
+func visibleUserQueuedItems(_ items: [QueuedItem]) -> [QueuedItem] {
+    items.filter(\.isUserItem)
+}
+func effectiveUserQueuedCount(items: [QueuedItem], rawQueuedCount: Int) -> Int {
+    items.isEmpty ? max(0, rawQueuedCount) : visibleUserQueuedItems(items).count
+}
+func findTimelineOverlayInsertIndex(count: Int, entryDateAt: (Int) -> Date?, overlayCreatedAt: String?) -> Int {
+    guard count > 0, let overlayDate = parseISO(overlayCreatedAt) else { return count }
+    var sawAnyDate = false
+    for idx in stride(from: count - 1, through: 0, by: -1) {
+        guard let entryDate = entryDateAt(idx) else { continue }
+        sawAnyDate = true
+        if entryDate <= overlayDate { return idx + 1 }
+    }
+    return sawAnyDate ? 0 : count
+}
+enum TimelineAnchoredOverlay: Identifiable {
+    case task(BotTask)
+    case approval(PendingApproval)
+    case question(PendingQuestion)
+    case secret(PendingSecretRequest)
+    var id: String {
+        switch self {
+        case let .task(tk): return "live-task-\(tk.id)"
+        case let .approval(apr): return "approval-\(apr.id)"
+        case let .question(q): return "question-\(q.id)"
+        case let .secret(sec): return "secret-\(sec.id)"
+        }
+    }
+    var createdAt: String? {
+        switch self {
+        case let .task(tk): return tk.createdAt
+        case let .approval(apr): return apr.createdAt
+        case let .question(q): return q.createdAt
+        case let .secret(sec): return sec.createdAt
+        }
+    }
+    var isBlockingPrompt: Bool {
+        switch self {
+        case .task: return false
+        case .approval, .question, .secret: return true
+        }
+    }
+}
+struct TimelineOverlayPlan {
+    let byRowIndex: [Int: [TimelineAnchoredOverlay]]
+    let trailing: [TimelineAnchoredOverlay]
+}
+func groupTimelineOverlays(
+    count: Int,
+    entryDateAt: (Int) -> Date?,
+    startIdx: Int,
+    tasks: [BotTask],
+    approvals: [PendingApproval],
+    questions: [PendingQuestion],
+    secrets: [PendingSecretRequest]
+) -> TimelineOverlayPlan {
+    let clampedStart = max(0, min(startIdx, count))
+    let parsedDates: [Date?] = (0..<count).map(entryDateAt)
+    var candidates: [TimelineAnchoredOverlay] = []
+    candidates.reserveCapacity(tasks.count + approvals.count + questions.count + secrets.count)
+    for tk in tasks { candidates.append(.task(tk)) }
+    for apr in approvals { candidates.append(.approval(apr)) }
+    for q in questions { candidates.append(.question(q)) }
+    for sec in secrets { candidates.append(.secret(sec)) }
+    var byRow: [Int: [TimelineAnchoredOverlay]] = [:]
+    var trailing: [TimelineAnchoredOverlay] = []
+    for item in candidates {
+        var slot = findTimelineOverlayInsertIndex(count: count, entryDateAt: { parsedDates[$0] }, overlayCreatedAt: item.createdAt)
+        if slot < clampedStart {
+            if item.isBlockingPrompt {
+                slot = clampedStart
+            } else {
+                continue
+            }
+        }
+        if slot >= count {
+            trailing.append(item)
+        } else {
+            byRow[slot, default: []].append(item)
+        }
+    }
+    let sortOverlays: (TimelineAnchoredOverlay, TimelineAnchoredOverlay) -> Bool = { lhs, rhs in
+        switch (parseISO(lhs.createdAt), parseISO(rhs.createdAt)) {
+        case let (l?, r?) where l != r: return l < r
+        default: return false
+        }
+    }
+    for key in byRow.keys { byRow[key]?.sort(by: sortOverlays) }
+    trailing.sort(by: sortOverlays)
+    return TimelineOverlayPlan(byRowIndex: byRow, trailing: trailing)
+}
 enum LiveTimelineItem: Equatable, Identifiable {
     case thought(id: String, seq: Int, text: String, isStreaming: Bool, createdAt: Int64?)
     case prose(id: String, seq: Int, text: String, isStreaming: Bool, createdAt: Int64?)

@@ -30,6 +30,7 @@ enum LiveTimelineTests {
         runDeduplicationAndStableIdTests()
         runCollapsedVisibilityTests()
         runStreamDripPacerTests()
+        runOverlayAnchorAndUserQueueFilterTests()
         if failed > 0 {
             fputs("LiveTimelineTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)
@@ -336,5 +337,45 @@ enum LiveTimelineTests {
         )
         expect(second.displayed.hasPrefix("Hell"), "advanceCursor preserves prefix across appends")
         expect(second.displayed.count > first.displayed.count, "advanceCursor advances past prior offset")
+    }
+
+    private static func runOverlayAnchorAndUserQueueFilterTests() {
+        let dates: [Date?] = [
+            parseISO("2026-12-24T11:20:00Z"),
+            parseISO("2026-12-24T11:25:00Z"),
+            parseISO("2026-12-24T11:28:00Z"),
+        ]
+        expectEqual(
+            findTimelineOverlayInsertIndex(count: dates.count, entryDateAt: { dates[$0] }, overlayCreatedAt: "2026-12-24T11:19:00Z"),
+            0,
+            "overlay earlier than all messages anchors at index 0"
+        )
+        expectEqual(
+            findTimelineOverlayInsertIndex(count: dates.count, entryDateAt: { dates[$0] }, overlayCreatedAt: "2026-12-24T11:26:00Z"),
+            2,
+            "overlay created before new user message stays above new user message"
+        )
+        expectEqual(
+            findTimelineOverlayInsertIndex(count: dates.count, entryDateAt: { dates[$0] }, overlayCreatedAt: "2026-12-24T11:29:00Z"),
+            3,
+            "overlay created after latest message appends at tail"
+        )
+        expectEqual(
+            findTimelineOverlayInsertIndex(count: dates.count, entryDateAt: { dates[$0] }, overlayCreatedAt: nil),
+            3,
+            "overlay without timestamp defaults to tail"
+        )
+
+        let items: [QueuedItem] = [
+            QueuedItem(id: 1, text: "User follow-up", preview: nil, kind: "user", editable: true, mode: "queue", priority: 20, source: "app", fromBotId: nil, createdAt: nil, mediaCount: nil),
+            QueuedItem(id: 2, text: "Full subtask reply...", preview: nil, kind: "bot", editable: false, mode: "queue", priority: 20, source: "bot_reply:tsk_1", fromBotId: "forge", createdAt: nil, mediaCount: nil),
+            QueuedItem(id: 3, text: "Task result", preview: nil, kind: "task", editable: false, mode: "queue", priority: 20, source: "task:tsk_2", fromBotId: nil, createdAt: nil, mediaCount: nil),
+            QueuedItem(id: 4, text: "Legacy subtask reply", preview: nil, kind: nil, editable: nil, mode: "queue", priority: 20, source: "bot_reply:tsk_3", fromBotId: nil, createdAt: nil, mediaCount: nil),
+            QueuedItem(id: 5, text: "Ripple callback", preview: nil, kind: nil, editable: nil, mode: "queue", priority: 20, source: "ripple:r1", fromBotId: nil, createdAt: nil, mediaCount: nil),
+        ]
+        expectEqual(visibleUserQueuedItems(items).map(\.id), [1], "visibleUserQueuedItems keeps only user-authored queued messages")
+        expectEqual(effectiveUserQueuedCount(items: items, rawQueuedCount: 5), 1, "effectiveUserQueuedCount ignores non-user callbacks")
+        expectEqual(effectiveUserQueuedCount(items: Array(items.dropFirst()), rawQueuedCount: 4), 0, "effectiveUserQueuedCount is 0 when only subtask/system items are queued")
+        expectEqual(effectiveUserQueuedCount(items: [], rawQueuedCount: 2), 2, "effectiveUserQueuedCount falls back to raw count when items list is empty")
     }
 }
