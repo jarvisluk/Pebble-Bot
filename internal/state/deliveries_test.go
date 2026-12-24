@@ -166,3 +166,38 @@ VALUES ('bot', 'alpha', 'web', '{"text":"legacy"}', 'pending', '2026-01-01T00:00
 	list, err := st.ListPendingDeliveries(DeliveryTargetBot, "alpha", 10)
 	tbFailIf(t, err != nil || len(list) != 1 || list[0].Priority != DeliveryPriorityUser || list[0].Mode != "queue", "unexpected migrated delivery row: %+v err=%v", list, err)
 }
+
+func TestFormatQueuedDisplayTextStripsInternalTaskPrompts(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "completed",
+			raw:  "[Task completed: Disk Audit (id=tsk_1, kind=worker)]\nAll clean\n\n[Coordinator action: review this worker result... end with NO_REPLY]",
+			want: "Disk Audit",
+		},
+		{
+			name: "failed",
+			raw:  "[Task failed: Deploy Check (id=tsk_2, kind=worker)]\nError: timeout\n\n[Coordinator action: review this worker result...]",
+			want: "Failed: Deploy Check",
+		},
+		{
+			name: "cancelled",
+			raw:  "[Task cancelled: Backup Sync (id=tsk_3, kind=worker)]\nReason: user stopped\n\n[Coordinator action: this background task was cancelled...]",
+			want: "Cancelled: Backup Sync",
+		},
+		{
+			name: "coalesced",
+			raw:  "[Coalesced task completions (3)]\n\n[Task completed: Alpha (id=tsk_1, kind=worker)]\nok\n\n[Task failed: Beta (id=tsk_2, kind=worker)]\nerr\n\n[Task cancelled: Gamma (id=tsk_3, kind=worker)]\nstopped",
+			want: "Alpha · Failed: Beta · Cancelled: Gamma",
+		},
+	}
+	for _, tc := range cases {
+		if got := FormatQueuedDisplayText(QueuedKindTask, tc.raw); got != tc.want {
+			t.Errorf("%s: FormatQueuedDisplayText() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

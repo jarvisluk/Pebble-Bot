@@ -62,16 +62,18 @@ func ClassifyQueuedItem(source, fromBotID string) (string, bool) {
 		return QueuedKindUser, true
 	}
 }
-func parseBracketTaskHeader(line string) (label string, failed bool, ok bool) {
+func parseBracketTaskHeader(line string) (label string, prefix string, ok bool) {
 	line = strings.TrimSpace(line)
 	var rest string
 	switch {
 	case strings.HasPrefix(line, "[Task completed:"):
 		rest = strings.TrimSpace(strings.TrimPrefix(line, "[Task completed:"))
 	case strings.HasPrefix(line, "[Task failed:"):
-		rest, failed = strings.TrimSpace(strings.TrimPrefix(line, "[Task failed:")), true
+		rest, prefix = strings.TrimSpace(strings.TrimPrefix(line, "[Task failed:")), "Failed: "
+	case strings.HasPrefix(line, "[Task cancelled:"):
+		rest, prefix = strings.TrimSpace(strings.TrimPrefix(line, "[Task cancelled:")), "Cancelled: "
 	default:
-		return "", false, false
+		return "", "", false
 	}
 	if strings.HasSuffix(rest, "]") {
 		rest = strings.TrimSpace(strings.TrimSuffix(rest, "]"))
@@ -80,9 +82,9 @@ func parseBracketTaskHeader(line string) (label string, failed bool, ok bool) {
 		rest = strings.TrimSpace(rest[:idx])
 	}
 	if rest == "" {
-		return "", failed, false
+		return "", prefix, false
 	}
-	return rest, failed, true
+	return rest, prefix, true
 }
 func FormatQueuedDisplayText(kind, raw string) string {
 	if raw = strings.TrimSpace(raw); raw == "" {
@@ -92,21 +94,14 @@ func FormatQueuedDisplayText(kind, raw string) string {
 	case QueuedKindTask:
 		lines := strings.Split(raw, "\n")
 		first := strings.TrimSpace(lines[0])
-		if label, failed, ok := parseBracketTaskHeader(first); ok {
-			if failed {
-				return "Failed: " + label
-			}
-			return label
+		if label, prefix, ok := parseBracketTaskHeader(first); ok {
+			return prefix + label
 		}
 		if strings.HasPrefix(first, "[Coalesced task completions") {
 			var labels []string
 			for _, ln := range lines[1:] {
-				if label, failed, ok := parseBracketTaskHeader(ln); ok {
-					if failed {
-						labels = append(labels, "Failed: "+label)
-					} else {
-						labels = append(labels, label)
-					}
+				if label, prefix, ok := parseBracketTaskHeader(ln); ok {
+					labels = append(labels, prefix+label)
 				}
 			}
 			if len(labels) > 0 {

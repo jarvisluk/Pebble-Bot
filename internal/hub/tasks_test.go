@@ -238,6 +238,21 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 	afterCount := len(mainPrompts)
 	mu.Unlock()
 	tbFailIf(t, afterCount != beforeCount, "expected wake at MaxBotHopDepth to be suppressed, mainPrompts grew from %d to %d", beforeCount, afterCount)
+	deepMsgs, err := h.Messages("ops", 50)
+	tbMust(t, err)
+	foundDeepReceipt := false
+	for _, m := range deepMsgs {
+		for _, leaked := range []string{"[Coordinator action:", "NO_REPLY", "send_message", "pebble task read", "kind=worker", "[Task completed:"} {
+			tbFailIf(t, strings.Contains(m.Text, leaked), "hop-limit degraded receipt must not leak %q in timeline msg: %+v", leaked, m)
+		}
+		if m.Role == "assistant" && m.From == "task:Deep Wake" && m.Text == "result:deep-job" && m.Stage != nil && m.Stage.TaskID == hTask.ID {
+			foundDeepReceipt = true
+		}
+	}
+	tbFailIf(t, !foundDeepReceipt, "expected clean direct receipt for Deep Wake on timeline, got %+v", deepMsgs)
+	if gotH, err := h.GetTask(hTask.ID); err != nil || gotH.Delivery != state.TaskDeliveryReceipt {
+		t.Fatalf("expected hop-limit task downgraded to receipt delivery, got %+v err=%v", gotH, err)
+	}
 }
 func TestBotTaskSendFollowUpCancelAndStartupSettlement(t *testing.T) {
 	t.Parallel()
@@ -583,4 +598,174 @@ func TestBotTaskStageAnchorOnSpawnAndActiveTurn(t *testing.T) {
 			t.Fatalf("did not expect stage anchor for %s", excluded)
 		}
 	}
+}
+
+func TestDeliverTaskResultHopLimitDegradesToCleanReceipt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var mainWakeCalls atomic.Int32
+	mainStarted := make(chan string, 1)
+	mainRelease := make(chan struct{})
+	longHead := "LONG_RESULT_HEAD: 3 clusters checked, 0 alerts."
+	longTail := "LONG_RESULT_TAIL: all nodes healthy."
+	longOutput := longHead + "\n" + strings.Repeat("x", maxWakeOutputRunes+500) + "\n" + longTail
+
+	th := &taskTestHarness{
+		kind: "hoplimitreceipt",
+		fn: func(runCtx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				if strings.Contains(opts.Prompt, "hold-main-busy") {
+					select {
+					case mainStarted <- opts.Prompt:
+					default:
+					}
+					select {
+					case <-mainRelease:
+					case <-runCtx.Done():
+						return nil, runCtx.Err()
+					}
+					return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "main_s1", Text: "main finished"}, nil
+				}
+				mainWakeCalls.Add(1)
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "main_s1", Text: "unexpected wake"}, nil
+			}
+			switch opts.Prompt {
+			case "long-job":
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "t_s1", Text: longOutput}, nil
+			case "silent-noreply":
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "t_s2", Text: "NO_REPLY"}, nil
+			case "busy-job":
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "t_s3", Text: "Busy lane result: disk OK"}, nil
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "t_s0", Text: "done:" + opts.Prompt}, nil
+			}
+		},
+	}
+
+	h, store := newTaskTestHub(t, th, nil)
+	forbidden := []string{
+		"[Task completed:",
+		"[Task failed:",
+		"[Task cancelled:",
+		"[Coordinator action:",
+		"NO_REPLY",
+		"send_message",
+		"kind=worker",
+		"pebble task read",
+		"[Output truncated",
+		"[Note: this worker's raw result",
+	}
+	assertNoLeakedPrompts := func(msgs []state.ChatMessage) {
+		t.Helper()
+		for _, m := range msgs {
+			for _, bad := range forbidden {
+				tbFailIf(t, strings.Contains(m.Text, bad), "visible message leaked internal prompt token %q: %+v", bad, m)
+			}
+			tbFailIf(t, m.Role == "system" && m.From == "system", "hop-limit fallback must not append raw system prompt bubble: %+v", m)
+		}
+	}
+
+	// 1. Long completed task at MaxBotHopDepth -> clean receipt without truncation/internal directives, downgraded in DB.
+	longTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Cluster Audit", Prompt: "long-job", Delivery: state.TaskDeliveryWake, Hop: MaxBotHopDepth})
+	tbMust(t, err)
+	tbMust(t, tbDrop1(h.WaitTask(ctx, longTk.ID)))
+
+	gotLong, err := h.GetTask(longTk.ID)
+	tbFailIf(t, err != nil || gotLong.Delivery != state.TaskDeliveryReceipt, "expected delivery downgraded to receipt, got %+v err=%v", gotLong, err)
+	pending, err := store.ListPendingTaskReceipts("ops", 10)
+	tbFailIf(t, err != nil || len(pending) != 1 || pending[0].ID != longTk.ID, "expected hop-limit task in pending receipts, got %+v err=%v", pending, err)
+
+	msgs, err := h.Messages("ops", 50)
+	tbMust(t, err)
+	assertNoLeakedPrompts(msgs)
+	foundLong := false
+	for _, m := range msgs {
+		if m.Role == "assistant" && m.From == "task:Cluster Audit" && m.Stage != nil && m.Stage.TaskID == longTk.ID {
+			tbFailIf(t, !strings.Contains(m.Text, longHead) || !strings.Contains(m.Text, longTail), "expected readable full output preserved in receipt, got len=%d", len(m.Text))
+			foundLong = true
+		}
+	}
+	tbFailIf(t, !foundLong, "missing clean assistant receipt for long task: %+v", msgs)
+
+	// 2. NO_REPLY completed task at MaxBotHopDepth -> suppressed cleanly (no NO_REPLY bubble).
+	nrTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Silent Check", Prompt: "silent-noreply", Delivery: state.TaskDeliveryWake, Hop: MaxBotHopDepth})
+	tbMust(t, err)
+	tbMust(t, tbDrop1(h.WaitTask(ctx, nrTk.ID)))
+	msgs, err = h.Messages("ops", 50)
+	tbMust(t, err)
+	assertNoLeakedPrompts(msgs)
+	for _, m := range msgs {
+		tbFailIf(t, m.Role == "assistant" && m.From == "task:Silent Check", "NO_REPLY task at hop limit must not emit assistant bubble: %+v", m)
+	}
+
+	// 3. Direct unit checks for failed & cancelled tasks at MaxBotHopDepth.
+	h.deliverTaskResult(state.BotTask{
+		ID:       "tsk_hop_fail",
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Title:    "Deploy Check",
+		Status:   state.TaskStatusFailed,
+		Delivery: state.TaskDeliveryWake,
+		Error:    "upstream returned 503",
+	}, MaxBotHopDepth)
+	h.deliverTaskResult(state.BotTask{
+		ID:       "tsk_hop_cancel",
+		BotID:    "ops",
+		Kind:     state.TaskKindWorker,
+		Title:    "Backup Sync",
+		Status:   state.TaskStatusCancelled,
+		Delivery: state.TaskDeliveryWake,
+		Error:    "cancelled by user",
+	}, MaxBotHopDepth)
+
+	msgs, err = h.Messages("ops", 50)
+	tbMust(t, err)
+	assertNoLeakedPrompts(msgs)
+	foundFail, foundCancel := false, false
+	for _, m := range msgs {
+		if m.Role == "assistant" && m.From == "task:Deploy Check" && m.Text == "Task failed: upstream returned 503" && m.Stage != nil && m.Stage.TaskID == "tsk_hop_fail" {
+			foundFail = true
+		}
+		if m.Role == "assistant" && m.From == "task:Backup Sync" && m.Text == "Task cancelled: cancelled by user" && m.Stage != nil && m.Stage.TaskID == "tsk_hop_cancel" {
+			foundCancel = true
+		}
+	}
+	tbFailIf(t, !foundFail, "missing clean failed receipt at hop limit: %+v", msgs)
+	tbFailIf(t, !foundCancel, "missing clean cancelled receipt at hop limit: %+v", msgs)
+
+	// 4. Busy main bot + hop limit -> single clean receipt (no duplicate, no raw system fallback).
+	mainDone := make(chan error, 1)
+	go func() {
+		_, sendErr := h.Send(ctx, "ops", "hold-main-busy", SendOptions{Source: "web"})
+		mainDone <- sendErr
+	}()
+	select {
+	case mainPrompt := <-mainStarted:
+		tbFailIf(t, !strings.Contains(mainPrompt, "[Background task receipt") || !strings.Contains(mainPrompt, longHead), "expected downgraded hop-limit receipt injected into next main prompt, got:\n%s", mainPrompt)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for main bot lane to become busy")
+	}
+	busyTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Busy Hop Check", Prompt: "busy-job", Delivery: state.TaskDeliveryWake, Hop: MaxBotHopDepth})
+	tbMust(t, err)
+	tbMust(t, tbDrop1(h.WaitTask(ctx, busyTk.ID)))
+	close(mainRelease)
+	select {
+	case sendErr := <-mainDone:
+		tbMust(t, sendErr)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for main bot turn to finish")
+	}
+
+	msgs, err = h.Messages("ops", 50)
+	tbMust(t, err)
+	assertNoLeakedPrompts(msgs)
+	busyReceipts := 0
+	for _, m := range msgs {
+		if m.Role == "assistant" && m.From == "task:Busy Hop Check" && m.Text == "Busy lane result: disk OK" {
+			busyReceipts++
+		}
+	}
+	tbFailIf(t, busyReceipts != 1, "expected exactly 1 clean receipt when main bot busy at hop limit, got %d (msgs=%+v)", busyReceipts, msgs)
+	tbFailIf(t, mainWakeCalls.Load() != 0, "expected 0 coordinator wake calls at MaxBotHopDepth, got %d", mainWakeCalls.Load())
 }
