@@ -35,6 +35,7 @@ final class HubStore {
     var last: [String: ChatMessage] = [:] { didSet { lastRevision &+= 1 } }
     var unread: [String: Int] = [:] { didSet { if unread != oldValue { syncAppBadge() } } }
     var isAppActive = true
+    @ObservationIgnored var isMainWindowOpen = true
     @ObservationIgnored var tools: [String: String] = [:]
     var settings: SettingsData?
     var pinnedBotIds: [String] = UserDefaults.standard.stringArray(forKey: BotListLayoutState.pinnedDefaultsKey) ?? []; var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []

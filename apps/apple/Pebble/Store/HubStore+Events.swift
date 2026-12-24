@@ -20,31 +20,94 @@ extension HubStore {
         }
         syncAppBadge()
     }
-    func trimMemoryForBackground(aggressive: Bool = false) {
+    func trimMemoryForBackground(aggressive: Bool = false, windowClosed: Bool = false) {
         flushPendingCachePersists()
+        chatCacheHydrationTask?.cancel()
+        chatCacheHydrationTask = nil
         mediaCache.removeAllObjects()
         AuthMediaImageCache.removeAll()
         MarkdownText.clearCaches()
         SyntaxHighlighter.clearCache()
+        clearPlatformMarkdownCaches()
         clearBotAvatarMenuImageCache()
         clearChatErrorCache()
         clearStoreHelperCaches()
+        clearFastTimeCaches()
+        TaskStreamItemsCache.shared.clear()
         desktopStream.releaseIdleResources()
         URLCache.shared.removeAllCachedResponses()
         guard aggressive else { return }
+        groupedModelsCache.removeAll(keepingCapacity: false)
+        modelCatalogRowsCache.removeAll(keepingCapacity: false)
+        modelCatalogIndexCache.removeAll(keepingCapacity: false)
+        compactModelDisplayCache.removeAll(keepingCapacity: false)
         let busyBotIds = Set(bots.filter { $0.isBusy || $0.isCompacting }.map(\.id))
-        let keepBotId = activeChat
-        let evictIds = msgs.keys.filter { bid in
-            bid != keepBotId && !busyBotIds.contains(bid)
+        let keepBotId: String? = windowClosed ? nil : activeChat
+        if windowClosed && busyBotIds.isEmpty {
+            msgs.removeAll(keepingCapacity: false)
+            liveMessageIds.removeAll(keepingCapacity: false)
+            hydratedMessageBots.removeAll(keepingCapacity: false)
+            syncedMessageBots.removeAll(keepingCapacity: false)
+            messageEtags.removeAll(keepingCapacity: false)
+        } else {
+            let evictIds = msgs.keys.filter { bid in
+                bid != keepBotId && !busyBotIds.contains(bid)
+            }
+            for bid in evictIds {
+                msgs.removeValue(forKey: bid)
+                liveMessageIds.removeValue(forKey: bid)
+                hydratedMessageBots.remove(bid)
+                syncedMessageBots.remove(bid)
+                messageEtags.removeValue(forKey: bid)
+                derivedCache.removeBot(bid)
+            }
         }
-        for bid in evictIds {
-            msgs.removeValue(forKey: bid)
-            liveMessageIds.removeValue(forKey: bid)
-            hydratedMessageBots.remove(bid)
-            syncedMessageBots.remove(bid)
-            messageEtags.removeValue(forKey: bid)
-            derivedCache.removeBot(bid)
+        let cacheToClear = chatCache
+        Task(priority: .utility) {
+            await cacheToClear.clearInMemoryFingerprints()
+            await MainActor.run { platformReleaseMallocMemory() }
         }
+        if windowClosed {
+            derivedCache.activeChatOwners.removeAll(keepingCapacity: false)
+            activeChat = nil
+            derivedCache.trimForBackground(keepBotIds: busyBotIds)
+            var activeTaskIds = Set<String>()
+            for list in tasks.values {
+                for tk in list where tk.status == "running" || tk.status == "queued" {
+                    activeTaskIds.insert(tk.id)
+                }
+            }
+            if activeTaskIds.isEmpty {
+                taskEvents.removeAll(keepingCapacity: false)
+                taskTools.removeAll(keepingCapacity: false)
+                taskStreamText.removeAll(keepingCapacity: false)
+                taskLiveChannels.removeAll(keepingCapacity: false)
+                taskUnsequencedToolTick.removeAll(keepingCapacity: false)
+                taskFetchedMaxSeq.removeAll(keepingCapacity: false)
+            } else {
+                taskEvents = taskEvents.filter { activeTaskIds.contains($0.key) }
+                taskTools = taskTools.filter { activeTaskIds.contains($0.key) }
+                taskStreamText = taskStreamText.filter { activeTaskIds.contains($0.key) }
+                taskLiveChannels = taskLiveChannels.filter { activeTaskIds.contains($0.key) }
+                taskUnsequencedToolTick = taskUnsequencedToolTick.filter { activeTaskIds.contains($0.key) }
+                taskFetchedMaxSeq = taskFetchedMaxSeq.filter { activeTaskIds.contains($0.key) }
+            }
+            ripplePosts.removeAll(keepingCapacity: false)
+            rippleEventSeq.removeAll(keepingCapacity: false)
+            rippleFetchedMaxSeq.removeAll(keepingCapacity: false)
+            projects.removeAll(keepingCapacity: false)
+            projectStatuses.removeAll(keepingCapacity: false)
+            projectsEtag = ""
+            vaultItems.removeAll(keepingCapacity: false)
+            contextStats = nil
+            trashedBots.removeAll(keepingCapacity: false)
+            cacheWindowProfiles.removeAll(keepingCapacity: false)
+            #if os(macOS)
+            MacStatusBarController.shared.clearIdleCaches()
+            #endif
+            hubAPISession.flush {}
+        }
+        platformReleaseMallocMemory()
     }
     func setActiveChat(_ botId: String?) {
         activeChat = botId
@@ -449,6 +512,7 @@ extension HubStore {
             lastMeshInviteUsed = ev; let name = ev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
             showToast(t("meshInviteJoinedToast", ["name": name.isEmpty ? "Pebble" : name]))
         case let .projectChanged(projectId, action):
+            guard isMainWindowOpen || !projects.isEmpty else { break }
             let seq = connSeq
             Task { [weak self] in
                 guard let self, self.connSeq == seq else { return }

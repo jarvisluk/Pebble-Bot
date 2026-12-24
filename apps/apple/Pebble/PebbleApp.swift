@@ -14,6 +14,11 @@ private struct HubAppCommands: Commands {
         CommandGroup(after: .textEditing) {
             Button(hub.t("chatSearch")) { NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil) }.keyboardShortcut("f", modifiers: .command)
         }
+        #if os(macOS)
+        CommandGroup(after: .windowList) {
+            Button("Pebble") { NotificationCenter.default.post(name: .hubOpenMainWindow, object: nil) }.keyboardShortcut("0", modifiers: .command)
+        }
+        #endif
     }
 }
 @main
@@ -37,25 +42,23 @@ struct PebbleApp: App {
     #elseif os(macOS)
     private let regressionConfig: RegressionLaunchConfig?
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
-    @State private var hub: HubStore; @State private var host = DesktopHostManager.shared; @State private var router: Router
+    @State private var hub: HubStore; @State private var host = DesktopHostManager.shared; @State private var router: Router; @State private var runtime: MacAppRuntime
     init() {
         let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg
         if reg == nil { DesktopHostManager.shared.startDaemonIfNeeded() }
-        let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang; _hub = State(initialValue: HubStore(autoConnect: false, managedMode: true, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang)); let r = Router()
+        let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang
+        let store = HubStore(autoConnect: false, managedMode: true, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang)
+        let r = Router()
         if let initialRoute = reg?.initialRoute { r.pendingDeepLink = initialRoute }
+        let rt = MacAppRuntime(hub: store, host: DesktopHostManager.shared, router: r, regressionConfig: reg)
+        _hub = State(initialValue: store)
         _router = State(initialValue: r)
+        _runtime = State(initialValue: rt)
+        rt.bind(appDelegate: appDelegate)
     }
     var body: some Scene {
-        Window("Pebble", id: "main") { MacWindowRootView(appDelegate: appDelegate, regressionConfig: regressionConfig).frame(minWidth: 760, minHeight: 540).environment(hub).environment(host).environment(router).handlesExternalEvents(preferring: ["*"], allowing: ["*"]) }.defaultSize(width: 1220, height: 780)
-        .commands { HubAppCommands(hub: hub) }
-        WindowGroup("Remote Desktop", id: "remote-desktop", for: String.self) { $targetKey in
-            MacStandaloneDesktopWindowView(targetKey: targetKey ?? "local")
-                .environment(hub)
-                .environment(host)
-                .environment(router)
-        }
-        .defaultSize(width: 1280, height: 720)
-        .windowToolbarStyle(.unifiedCompact)
+        Settings { EmptyView() }
+            .commands { HubAppCommands(hub: hub) }
     }
     #endif
 }
@@ -65,6 +68,7 @@ private struct MacStandaloneDesktopWindowView: View {
     @Environment(Router.self) private var router
     @Environment(\.dismissWindow) private var dismissWindow
     let targetKey: String
+    var onCloseWindow: (() -> Void)? = nil
 
     var body: some View {
         let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref)
@@ -75,7 +79,11 @@ private struct MacStandaloneDesktopWindowView: View {
             standalone: true,
             onClose: {
                 DesktopWindowSizing.dismissRemoteDesktopWindowSafely(hostKey: targetKey) {
-                    dismissWindow(id: "remote-desktop", value: targetKey)
+                    if let onCloseWindow {
+                        onCloseWindow()
+                    } else {
+                        dismissWindow(id: "remote-desktop", value: targetKey)
+                    }
                 }
             }
         )
@@ -92,8 +100,447 @@ private struct MacStandaloneDesktopWindowView: View {
     }
 }
 
-private struct MacWindowRootView: View {
-    @Environment(HubStore.self) private var hub; @Environment(DesktopHostManager.self) private var host; @Environment(Router.self) private var router; @Environment(\.openWindow) private var openWindow; var appDelegate: MacAppDelegate; var regressionConfig: RegressionLaunchConfig? = nil; @State private var showMacUnbox = false; @State private var showMacPermsUnbox = false; @State private var pendingJoinInvite: (link: String, token: String)? = nil; private var skipMacPermsUnbox: Bool { ProcessInfo.processInfo.environment["PEBBLE_E2E_SKIP_UNBOX"] == "1" }; private var isRegressionMode: Bool { regressionConfig != nil }; private var showSetup: Bool { shouldShowMacSetup(isRegressionMode: isRegressionMode, ephemeralPrefs: hub.ephemeralPrefs, hasReceivedStatus: host.hasReceivedStatus, snapshotMode: host.snapshot.mode, lastConfiguredMode: host.lastConfiguredMode) }
+@MainActor
+private final class MacManagedWindowDelegate: NSObject, NSWindowDelegate {
+    var onWillClose: ((NSWindow) -> Void)?
+    func windowWillClose(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow else { return }
+        onWillClose?(win)
+    }
+}
+
+/// Process-lifetime macOS runtime that keeps daemon sync, SSE, notifications, menu bar badges,
+/// and deep links active while allowing the main `NSWindow` + `NSHostingController` + `AG::Graph`
+/// to be completely destroyed when closed to the menu bar (dropping idle RAM to ~20-30 MB / 0% CPU).
+@MainActor @Observable
+final class MacAppRuntime {
+    let hub: HubStore
+    let host: DesktopHostManager
+    let router: Router
+    let regressionConfig: RegressionLaunchConfig?
+    let visibility: MacWindowVisibilityMonitor
+    var showMacUnbox = false
+    var showMacPermsUnbox = false
+    @ObservationIgnored private var pendingJoinInvite: (link: String, token: String)? = nil
+    @ObservationIgnored private weak var appDelegate: MacAppDelegate?
+    @ObservationIgnored private var mainWindow: NSWindow?
+    @ObservationIgnored private var mainWindowDelegate: MacManagedWindowDelegate?
+    @ObservationIgnored private var savedMainFrame: NSRect?
+    @ObservationIgnored private var standaloneWindows: [String: (window: NSWindow, delegate: MacManagedWindowDelegate)] = [:]
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var didLaunchInitialWindow = false
+    @ObservationIgnored private var lastConnectedEndpointKey = ""
+    @ObservationIgnored private var endpointConnectTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var regressionPollTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var backgroundTrimTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var resumingFromBackground = false
+    @ObservationIgnored private var lastLANJoinCount = 0
+    @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
+
+    var skipMacPermsUnbox: Bool { ProcessInfo.processInfo.environment["PEBBLE_E2E_SKIP_UNBOX"] == "1" }
+    var isRegressionMode: Bool { regressionConfig != nil }
+    var showSetup: Bool {
+        shouldShowMacSetup(
+            isRegressionMode: isRegressionMode,
+            ephemeralPrefs: hub.ephemeralPrefs,
+            hasReceivedStatus: host.hasReceivedStatus,
+            snapshotMode: host.snapshot.mode,
+            lastConfiguredMode: host.lastConfiguredMode
+        )
+    }
+    var hasMainWindow: Bool { mainWindow != nil }
+
+    init(hub: HubStore, host: DesktopHostManager, router: Router, regressionConfig: RegressionLaunchConfig?) {
+        self.hub = hub
+        self.host = host
+        self.router = router
+        self.regressionConfig = regressionConfig
+        self.visibility = MacWindowVisibilityMonitor(isRegressionMode: regressionConfig != nil)
+    }
+
+    func bind(appDelegate: MacAppDelegate) {
+        self.appDelegate = appDelegate
+        appDelegate.onReopenWindow = { [weak self] in self?.showMainWindow() }
+        appDelegate.onOpenURLs = { [weak self] urls in
+            guard let self else { return }
+            for url in urls {
+                self.showMainWindow()
+                self.handleMacDeepLink(url)
+            }
+        }
+        appDelegate.onDidFinishLaunchingMain = { [weak self] in
+            self?.handleDidFinishLaunching()
+        }
+        startIfNeeded()
+        appDelegate.notifyDidFinishLaunchingIfNeeded()
+    }
+
+    private func startIfNeeded() {
+        guard !started else { return }
+        started = true
+        hub.isMainWindowOpen = false
+        hub.setAppActive(false)
+        visibility.onVisibilityTransition = { [weak self] prev, next in
+            self?.handleVisibilityTransition(from: prev, to: next)
+        }
+        MacMemoryPressureMonitor.shared.start { [weak self] in
+            guard let self else { return }
+            self.hub.trimMemoryForBackground(aggressive: true, windowClosed: self.mainWindow == nil)
+        }
+        hub.onManagedSwitchMode = { [weak self] in await self?.host.resetMode() }
+        hub.onManagedRetry = { [weak self] in await self?.host.retryCurrentMode() }
+        router.onPrewarmDesktop = { [weak self] target in self?.hub.prewarmDesktopSession(target: target) }
+        router.onOpenStandaloneDesktopWindow = { [weak self] targetKey in self?.openStandaloneDesktopWindow(targetKey: targetKey) }
+        router.onMacConfirmedConnect = { [weak self] link, token in
+            guard let self else { return }
+            if self.host.ready {
+                Task { await self.host.joinMesh(link: link, token: token) }
+            } else {
+                self.pendingJoinInvite = (link: link, token: token)
+            }
+        }
+        if let envBot = ProcessInfo.processInfo.environment["PEBBLE_E2E_BOT_ID"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envBot.isEmpty {
+            router.queueOpenBot(envBot)
+        }
+        PushManager.shared.onDeepLink = { [weak self] url in
+            guard let self else { return }
+            self.showMainWindow()
+            self.handleMacDeepLink(url)
+        }
+        installNotificationObservers()
+        if !isRegressionMode {
+            MacStatusBarController.shared.configure(hub: hub, host: host, router: router, openMainWindow: { [weak self] in self?.showMainWindow() })
+            host.startDaemonIfNeeded()
+            syncManagedHostState()
+        }
+        observeHostAndHubState()
+        syncEndpointConnectionIfNeeded()
+        startRegressionCommandLoopIfNeeded()
+    }
+
+    private func handleDidFinishLaunching() {
+        guard !didLaunchInitialWindow else { return }
+        didLaunchInitialWindow = true
+        if isRegressionMode || !MacLaunchAtLoginManager.shared.isWindowlessSession {
+            showMainWindow()
+        } else {
+            visibility.markWindowClosed()
+            hub.isMainWindowOpen = false
+            hub.setAppActive(false)
+            scheduleClosedWindowTrim(initialDelayMs: 600)
+        }
+    }
+
+    private func installNotificationObservers() {
+        let nc = NotificationCenter.default
+        notificationTokens.append(nc.addObserver(forName: .hubOpenMainWindow, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showMainWindow() }
+        })
+        notificationTokens.append(nc.addObserver(forName: .hubOpenUnboxPermissions, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.showSetup else { return }
+                self.showMainWindow()
+                self.showMacPermsUnbox = true
+            }
+        })
+        notificationTokens.append(nc.addObserver(forName: .hubOpenSettings, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.showMainWindow()
+                if !self.showSetup && !self.showMacUnbox && !self.showMacPermsUnbox {
+                    self.router.openSettings(compact: false)
+                }
+            }
+        })
+        notificationTokens.append(nc.addObserver(forName: .hubNewBot, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.showMainWindow()
+                if !self.showSetup && !self.showMacUnbox && !self.showMacPermsUnbox && self.hub.isConnected {
+                    self.router.sheet = .createBot
+                }
+            }
+        })
+        notificationTokens.append(nc.addObserver(forName: .hubOpenDesktop, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.mainWindow == nil else { return }
+                self.showMainWindow()
+                if !self.showSetup && !self.showMacUnbox && !self.showMacPermsUnbox && self.hub.isConnected {
+                    self.router.openQuickDesktop(hub: self.hub)
+                }
+            }
+        })
+        notificationTokens.append(nc.addObserver(forName: .hubFocusSearch, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.mainWindow == nil else { return }
+                self.showMainWindow()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
+                }
+            }
+        })
+        notificationTokens.append(nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.hub.setAppActive(self.mainWindow != nil)
+                self.resumeStreamIfStale()
+            }
+        })
+        notificationTokens.append(nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hub.setAppActive(false) }
+        })
+    }
+
+    private func observeHostAndHubState() {
+        withObservationTracking {
+            _ = host.ready
+            _ = host.hasReceivedStatus
+            _ = host.daemonError
+            _ = host.snapshot
+            _ = host.lastConfiguredMode
+            _ = hub.isConnected
+            _ = hub.settings?.onboarding?.needsSetup
+            _ = hub.settings?.onboarding?.needsLocalSetup
+            _ = hub.lanJoinRequests.count
+            _ = hub.pendingStageOpen
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.handleObservedStateChange()
+                self.observeHostAndHubState()
+            }
+        }
+    }
+
+    private func handleObservedStateChange() {
+        syncManagedHostState()
+        syncEndpointConnectionIfNeeded()
+        if showSetup {
+            showMacUnbox = false
+            showMacPermsUnbox = false
+        }
+        if host.ready && !isRegressionMode {
+            if showSetup || hub.isConnected {
+                Task(priority: .utility) { await PermissionsManager.shared.refresh() }
+            }
+            if let pending = pendingJoinInvite {
+                pendingJoinInvite = nil
+                Task { await host.joinMesh(link: pending.link, token: pending.token) }
+            }
+        }
+        let needsOnboarding = (hub.settings?.onboarding?.needsSetup == true) || (hub.settings?.onboarding?.needsLocalSetup == true)
+        if needsOnboarding && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox {
+            showMacUnbox = true
+        }
+        let joinCount = hub.lanJoinRequests.count
+        if joinCount > lastLANJoinCount && mainWindow == nil && !isRegressionMode {
+            showMainWindow()
+        }
+        lastLANJoinCount = joinCount
+        if mainWindow == nil, let ev = hub.pendingStageOpen {
+            router.handleStageOpen(ev)
+            hub.pendingStageOpen = nil
+        }
+    }
+
+    private var endpointKey: String {
+        if let reg = regressionConfig { return "regression|\(reg.url)|\(reg.token)" }
+        return "\(host.snapshot.mode)|\(host.snapshot.activeUrl)|\(host.snapshot.activeToken)"
+    }
+
+    private func syncEndpointConnectionIfNeeded() {
+        let key = endpointKey
+        guard key != lastConnectedEndpointKey else { return }
+        lastConnectedEndpointKey = key
+        endpointConnectTask?.cancel()
+        endpointConnectTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let reg = self.regressionConfig {
+                await self.hub.connectManagedEndpoint(url: reg.url, token: reg.token, isRemote: false)
+                return
+            }
+            if self.hub.ephemeralPrefs { return }
+            let snap = self.host.snapshot
+            if !snap.mode.isEmpty && !snap.activeUrl.isEmpty {
+                await self.hub.connectManagedEndpoint(url: snap.activeUrl, token: snap.activeToken, isRemote: false)
+            } else {
+                self.syncManagedHostState()
+            }
+        }
+    }
+
+    private func resumeStreamIfStale() {
+        guard hub.connState == .connected,
+              (!hub.online || hub.stream.isStale(threshold: 30)),
+              !resumingFromBackground else { return }
+        resumingFromBackground = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.resumingFromBackground = false }
+            await self.hub.resume()
+        }
+    }
+
+    func showMainWindow() {
+        backgroundTrimTask?.cancel()
+        backgroundTrimTask = nil
+        visibility.markWindowRevealing()
+        hub.isMainWindowOpen = true
+        if let sel = router.selected, !sel.isEmpty {
+            hub.prehydrateBotFromCacheSync(sel)
+        }
+        if let win = mainWindow {
+            if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+            if win.isMiniaturized { win.deminiaturize(nil) }
+            if win.alphaValue < 1 { win.alphaValue = 1 }
+            win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            hub.setAppActive(true)
+            resumeStreamIfStale()
+            return
+        }
+        let defaultRect = isRegressionMode
+            ? NSRect(x: 0, y: 0, width: 1280, height: 800)
+            : NSRect(x: 0, y: 0, width: 1220, height: 780)
+        let win = NSWindow(
+            contentRect: savedMainFrame ?? defaultRect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Pebble"
+        win.minSize = NSSize(width: 760, height: 540)
+        win.isReleasedWhenClosed = false
+        win.tabbingMode = .disallowed
+        win.collectionBehavior.insert(.fullScreenPrimary)
+        if savedMainFrame == nil || isRegressionMode { win.center() }
+        let delegate = MacManagedWindowDelegate()
+        delegate.onWillClose = { [weak self] closing in
+            self?.handleMainWindowWillClose(closing)
+        }
+        win.delegate = delegate
+        let rootContent = MacWindowRootView(runtime: self)
+            .frame(minWidth: 760, minHeight: 540)
+            .environment(hub)
+            .environment(host)
+            .environment(router)
+        let hosting = NSHostingController(rootView: rootContent)
+        win.contentViewController = hosting
+        mainWindow = win
+        mainWindowDelegate = delegate
+        visibility.attachWindow(win)
+        if !isRegressionMode {
+            MacLaunchAtLoginManager.shared.attachMainWindow(win)
+        }
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        win.alphaValue = 1
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        hub.setAppActive(true)
+        resumeStreamIfStale()
+    }
+
+    private func handleMainWindowWillClose(_ closing: NSWindow) {
+        guard mainWindow === closing else { return }
+        savedMainFrame = closing.frame
+        mainWindow = nil
+        mainWindowDelegate = nil
+        closing.delegate = nil
+        visibility.markWindowClosed()
+        hub.isMainWindowOpen = false
+        hub.setAppActive(false)
+        // Detach and deallocate NSHostingController, NSHostingView, AG::Graph, NavigationSplitView,
+        // NSTextView, CoreText, and CoreAnimation surfaces once AppKit completes close bookkeeping.
+        DispatchQueue.main.async { [weak self] in
+            closing.contentViewController = nil
+            closing.contentView = nil
+            closing.toolbar = nil
+            CATransaction.flush()
+            self?.scheduleClosedWindowTrim(initialDelayMs: 120)
+        }
+    }
+
+    private func openStandaloneDesktopWindow(targetKey: String) {
+        let key = DesktopWindowSizing.normalizeHostKey(targetKey)
+        if let existing = standaloneWindows[key]?.window {
+            if existing.isMiniaturized { existing.deminiaturize(nil) }
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Remote Desktop"
+        win.minSize = NSSize(width: 320, height: 240)
+        win.isReleasedWhenClosed = false
+        win.toolbarStyle = .unifiedCompact
+        win.collectionBehavior.insert(.fullScreenPrimary)
+        win.center()
+        let delegate = MacManagedWindowDelegate()
+        delegate.onWillClose = { [weak self] closing in
+            guard let self else { return }
+            self.standaloneWindows.removeValue(forKey: key)
+            closing.delegate = nil
+            DispatchQueue.main.async {
+                closing.contentViewController = nil
+                closing.contentView = nil
+                closing.toolbar = nil
+                platformReleaseMallocMemory()
+            }
+        }
+        win.delegate = delegate
+        let content = MacStandaloneDesktopWindowView(targetKey: key, onCloseWindow: { [weak win] in
+            win?.close()
+        })
+        .environment(hub)
+        .environment(host)
+        .environment(router)
+        win.contentViewController = NSHostingController(rootView: content)
+        standaloneWindows[key] = (win, delegate)
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func scheduleClosedWindowTrim(initialDelayMs: Int) {
+        backgroundTrimTask?.cancel()
+        backgroundTrimTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(initialDelayMs))
+            guard let self, !Task.isCancelled, self.mainWindow == nil else { return }
+            self.hub.trimMemoryForBackground(aggressive: true, windowClosed: true)
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, self.mainWindow == nil else { return }
+            platformReleaseMallocMemory()
+        }
+    }
+
+    private func handleVisibilityTransition(from prev: PebbleVisibilitySnapshot, to next: PebbleVisibilitySnapshot) {
+        hub.isMainWindowOpen = next.isMainWindowOpen
+        switch PebbleVisibilityPolicy.trimAction(from: prev, to: next) {
+        case .cancelPendingTrim:
+            backgroundTrimTask?.cancel()
+            backgroundTrimTask = nil
+        case .trimForClosedWindow:
+            if mainWindow == nil {
+                scheduleClosedWindowTrim(initialDelayMs: 120)
+            }
+        case .scheduleHiddenGraceTrim:
+            backgroundTrimTask?.cancel()
+            backgroundTrimTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                guard let self, !Task.isCancelled, !self.visibility.snapshot.isMainContentVisible else { return }
+                self.hub.trimMemoryForBackground(aggressive: true, windowClosed: self.mainWindow == nil)
+            }
+        case .none:
+            break
+        }
+    }
+
     private func syncManagedHostState() {
         if isRegressionMode || hub.ephemeralPrefs { return }
         let snap = host.snapshot
@@ -116,11 +563,18 @@ private struct MacWindowRootView: View {
             if hub.connState != .connected { hub.connState = .connecting; hub.connError = "" }
         }
     }
-    private var endpointTaskId: String {
-        if let reg = regressionConfig { return "regression|\(reg.url)|\(reg.token)" }
-        return "\(host.snapshot.mode)|\(host.snapshot.activeUrl)|\(host.snapshot.activeToken)"
+
+    private func handleMacDeepLink(_ url: URL) {
+        _ = handleAppDeepLink(
+            url,
+            hub: hub,
+            router: router,
+            compact: false,
+            canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox,
+            regressionConfig: regressionConfig
+        )
     }
-    private func handleMacDeepLink(_ url: URL) { _ = handleAppDeepLink(url, hub: hub, router: router, compact: false, canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox, regressionConfig: regressionConfig) }
+
     private func handleMacRegressionCommand(_ cmd: RegressionCommandPayload) async -> Bool {
         guard let route = DeepLinkRoute.parse(cmd.url) else { return false }
         switch route.action {
@@ -135,11 +589,37 @@ private struct MacWindowRootView: View {
         }
         return handleAppDeepLink(route, hub: hub, router: router, compact: false, canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox, regressionConfig: regressionConfig)
     }
-    @MainActor
+
+    private func startRegressionCommandLoopIfNeeded() {
+        guard let reg = regressionConfig, let cmdFile = reg.cmdFile else { return }
+        regressionPollTask?.cancel()
+        regressionPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let cmd = await Task.detached(priority: .utility) { RegressionCommandChannel.readCommand(from: cmdFile) }.value
+                guard let self else { return }
+                if let cmd, cmd.seq > self.router.lastRegressionCmdSeq {
+                    self.router.lastRegressionCmdSeq = cmd.seq
+                    var ok = await self.handleMacRegressionCommand(cmd)
+                    if ok, let shotPath = cmd.screenshotPath, !shotPath.isEmpty {
+                        let delayMs = max(200, min(cmd.settleMs ?? 1800, 8000))
+                        try? await Task.sleep(for: .milliseconds(delayMs))
+                        ok = self.captureMacRegressionScreenshot(to: shotPath)
+                    }
+                    if let ackFile = reg.ackFile {
+                        let ack = RegressionAckPayload(seq: cmd.seq, ok: ok, url: cmd.url)
+                        await Task.detached(priority: .utility) { _ = RegressionCommandChannel.writeAck(ack, to: ackFile) }.value
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
+
     private func captureMacRegressionScreenshot(to rawPath: String) -> Bool {
         guard let validPath = RegressionLaunchConfig.validateControlFilePath(rawPath) else { return false }
         let candidates = NSApp.windows.filter { $0.contentView != nil && $0.styleMask.contains(.titled) }
-        guard let win = candidates.max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) })
+        guard let win = mainWindow
+                ?? candidates.max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) })
                 ?? NSApp.windows.filter({ $0.contentView != nil }).max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) }),
               let contentView = win.contentView else { return false }
         let targetSize = NSSize(width: 1280, height: 800)
@@ -198,100 +678,48 @@ private struct MacWindowRootView: View {
             return false
         }
     }
+}
+
+private struct MacWindowRootView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    var runtime: MacAppRuntime
+
     var body: some View {
-        let effectiveDark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let effectivePalette = Palette.resolved(dark: effectiveDark)
+        let effectiveDark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref)
+        let effectivePalette = Palette.resolved(dark: effectiveDark)
+        let snap = runtime.visibility.snapshot
         Group {
-            if showSetup { MacSetupView() } else if showMacUnbox {
-                MacUnboxFlowView(onDone: { showMacUnbox = false })
-            } else if showMacPermsUnbox {
-                UnboxPermissionsView(onDone: { showMacPermsUnbox = false })
-            } else { RootView() }
-        }.environment(\.palette, effectivePalette).tint(effectivePalette.accent).font(AppFont.font(.body)).environment(\.colorScheme, effectiveDark ? .dark : .light).hubApplyTheme(hub.themePref).hubTrackWindowVisibility().macSeamlessWindowToolbar().background { if !isRegressionMode { MacBackgroundLaunchWindowSuppressor() } }
-        .deepLinkConfirmationAlerts(active: router.sheet == nil)
-        .onAppear {
-            appDelegate.onReopenWindow = { MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: { openWindow(id: "main") }) }; hub.onManagedSwitchMode = { await host.resetMode() }; hub.onManagedRetry = { await host.retryCurrentMode() }
-            router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
-            router.onMacConfirmedConnect = { link, token in
-                if host.ready {
-                    Task { await host.joinMesh(link: link, token: token) }
-                } else { pendingJoinInvite = (link: link, token: token) }
-            }
-            if let envBot = ProcessInfo.processInfo.environment["PEBBLE_E2E_BOT_ID"]?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-               !envBot.isEmpty { router.queueOpenBot(envBot) }
-            PushManager.shared.onDeepLink = { url in handleMacDeepLink(url) }
-            if !isRegressionMode {
-                MacStatusBarController.shared.configure(hub: hub, host: host, router: router, openMainWindow: { openWindow(id: "main") })
-                host.startDaemonIfNeeded()
-                syncManagedHostState()
+            if snap.isMainWindowOpen {
+                if runtime.showSetup {
+                    MacSetupView()
+                } else if runtime.showMacUnbox {
+                    MacUnboxFlowView(onDone: { runtime.showMacUnbox = false })
+                } else if runtime.showMacPermsUnbox {
+                    UnboxPermissionsView(onDone: { runtime.showMacPermsUnbox = false })
+                } else {
+                    RootView()
+                }
             } else {
-                DispatchQueue.main.async {
-                    if NSApp.activationPolicy() != .regular {
-                        NSApp.setActivationPolicy(.regular)
-                    }
-                    if let win = NSApp.windows.first(where: { $0.contentView != nil && $0.styleMask.contains(.titled) }) ?? NSApp.windows.first(where: { $0.contentView != nil }) {
-                        win.setContentSize(NSSize(width: 1280, height: 800))
-                        win.alphaValue = 1
-                        win.center()
-                        NSApp.activate(ignoringOtherApps: true)
-                        win.makeKeyAndOrderFront(nil)
-                    }
-                }
+                Color.clear
             }
         }
-        .onOpenURL { url in handleMacDeepLink(url) }.onChange(of: host.ready) { _, ready in
-            syncManagedHostState()
-            if ready && !isRegressionMode {
-                if showSetup || hub.isConnected {
-                    Task(priority: .utility) { await PermissionsManager.shared.refresh() }
-                }
-                if let pending = pendingJoinInvite {
-                    pendingJoinInvite = nil; Task { await host.joinMesh(link: pending.link, token: pending.token) }
-                }
-            }
-        }.onChange(of: hub.isConnected) { _, connected in
-            if connected && host.ready && !isRegressionMode {
-                Task(priority: .utility) { await PermissionsManager.shared.refresh() }
-            }
-        }.onChange(of: host.hasReceivedStatus) { _, _ in syncManagedHostState() }.onChange(of: host.daemonError) { _, _ in syncManagedHostState() }.onChange(of: host.snapshot) { _, _ in syncManagedHostState() }.onChange(of: showSetup) { _, isSetup in
-            if isSetup { showMacUnbox = false; showMacPermsUnbox = false }
-        }.onChange(of: hub.settings?.onboarding?.needsSetup) { _, needs in
-            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox { showMacUnbox = true }
-        }.onChange(of: hub.settings?.onboarding?.needsLocalSetup) { _, needs in
-            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox { showMacUnbox = true }
-        }.onReceive(NotificationCenter.default.publisher(for: .hubOpenUnboxPermissions)) { _ in
-            if !showSetup { showMacPermsUnbox = true }
+        .environment(\.palette, effectivePalette)
+        .tint(effectivePalette.accent)
+        .font(AppFont.font(.body))
+        .environment(\.colorScheme, effectiveDark ? .dark : .light)
+        .hubApplyTheme(hub.themePref)
+        .environment(\.hubWindowVisible, snap.isMainContentVisible)
+        .environment(\.hubAppActive, runtime.visibility.isAppActive)
+        .environment(\.hubDesktopKeepalive, snap.isMainContentVisible)
+        .environment(\.hubDesktopBackgroundPaused, false)
+        .environment(\.pebbleStageAnimationsActive, snap.isAnimationsActive)
+        .macSeamlessWindowToolbar()
+        .background {
+            if !runtime.isRegressionMode { MacBackgroundLaunchWindowSuppressor() }
+            MacWindowVisibilityAttachView(monitor: runtime.visibility)
         }
-        .task(id: endpointTaskId) {
-            if let reg = regressionConfig { await hub.connectManagedEndpoint(url: reg.url, token: reg.token, isRemote: false); return }
-            if hub.ephemeralPrefs { return }
-            let snap = host.snapshot
-            if !snap.mode.isEmpty && !snap.activeUrl.isEmpty { await hub.connectManagedEndpoint(url: snap.activeUrl, token: snap.activeToken, isRemote: false) } else { syncManagedHostState() }
-        }
-        .task(id: regressionConfig?.cmdFile ?? "") {
-            guard let reg = regressionConfig, let cmdFile = reg.cmdFile else { return }
-            while !Task.isCancelled {
-                let cmd = await Task.detached(priority: .utility) { RegressionCommandChannel.readCommand(from: cmdFile) }.value
-                if let cmd, cmd.seq > router.lastRegressionCmdSeq {
-                    router.lastRegressionCmdSeq = cmd.seq; var ok = await handleMacRegressionCommand(cmd)
-                    if ok, let shotPath = cmd.screenshotPath, !shotPath.isEmpty {
-                        let delayMs = max(200, min(cmd.settleMs ?? 1800, 8000))
-                        try? await Task.sleep(for: .milliseconds(delayMs))
-                        ok = captureMacRegressionScreenshot(to: shotPath)
-                    }
-                    if let ackFile = reg.ackFile {
-                        let ack = RegressionAckPayload(seq: cmd.seq, ok: ok, url: cmd.url); await Task.detached(priority: .utility) { _ = RegressionCommandChannel.writeAck(ack, to: ackFile) }.value
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(150))
-            }
-        }.onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in
-            if !showSetup && !showMacUnbox && !showMacPermsUnbox { router.openSettings(compact: false) }
-        }.onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
-            if !showSetup && !showMacUnbox && !showMacPermsUnbox && hub.isConnected {
-                router.sheet = .createBot
-            }
-        }
+        .deepLinkConfirmationAlerts(active: router.sheet == nil)
     }
 }
 #endif
@@ -421,6 +849,11 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 }
 struct DesktopPresentation: Identifiable, Equatable { let id = UUID(); var target: String; var botId: String? = nil; var standalone: Bool = false; var gridMode: Bool = false }
 struct ChatScrollRequest: Equatable { let seq: Int; let botId: String; let position: String }
+struct SavedChatScrollState: Equatable {
+    var normalizedY: Double
+    var pinnedToBottom: Bool
+    var visibleRowLimit: Int
+}
 enum BotInfoReturnTarget: Equatable {
     case chat
     case settings(SettingsTab?)
@@ -451,11 +884,13 @@ final class Router {
     var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var modelsHarnessScope: String = "all"; var quotaSubTab: QuotaSubTab = .buckets; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .items; var botsSubTab: BotsSubTab = .active; var vaultSubTab: VaultSubTab = .credentials; var remoteSubTab: RemoteSubTab = .mesh; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
     @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil
     var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil
+    @ObservationIgnored var savedChatScrollStates: [String: SavedChatScrollState] = [:]
     @ObservationIgnored private var chatScrollSeq = 0
     @ObservationIgnored var lastRegressionCmdSeq = 0
     var pendingConnectConfirm: PendingDeepLinkConnect? = nil; var pendingInterruptConfirm: PendingDeepLinkInterrupt? = nil
     @ObservationIgnored var onMacConfirmedConnect: ((String, String) -> Void)? = nil
     @ObservationIgnored var onPrewarmDesktop: ((String) -> Void)? = nil
+    @ObservationIgnored var onOpenStandaloneDesktopWindow: ((String) -> Void)? = nil
     @ObservationIgnored var deepLinkRouteSeq = 0
     @ObservationIgnored var settingsSaveAction: (() async -> Bool)? = nil
     @ObservationIgnored var settingsDiscardAction: (() -> Void)? = nil
@@ -933,7 +1368,7 @@ struct RootView: View {
     var regressionConfig: RegressionLaunchConfig? = nil
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
-    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; @State private var mainSplitMotion = HubStageSidebarMotionState.liveForPlatform(); @State private var hiddenTrimTask: Task<Void, Never>? = nil; private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
+    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; @State private var mainSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
     var body: some View {
         let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let palette = Palette.resolved(dark: dark)
         let resolvedScheme: ColorScheme = dark ? .dark : .light
@@ -1273,10 +1708,6 @@ struct RootView: View {
             PendingInterruptDarwinObserver.shared.start()
             PushManager.shared.onDeepLink = { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
             drainPendingIntentInterruptIfConnected()
-            #else
-            MacMemoryPressureMonitor.shared.start { [weak hub] in
-                hub?.trimMemoryForBackground(aggressive: true)
-            }
             #endif
             applyPendingDeepLinkIfReady(compact: compact)
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
@@ -1305,27 +1736,6 @@ struct RootView: View {
                     }
                 }
                 try? await Task.sleep(for: .milliseconds(150))
-            }
-        }
-        #else
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            hub.setAppActive(true)
-            if hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 30)) && !resumingFromBackground {
-                resumingFromBackground = true
-                Task {
-                    defer { resumingFromBackground = false }; await hub.resume()
-                }
-            }
-        }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in hub.setAppActive(false) }
-        .onChange(of: windowVisible) { _, vis in
-            hiddenTrimTask?.cancel()
-            hiddenTrimTask = nil
-            if !vis {
-                hiddenTrimTask = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(15))
-                    guard !Task.isCancelled else { return }
-                    hub.trimMemoryForBackground(aggressive: true)
-                }
             }
         }
         #endif

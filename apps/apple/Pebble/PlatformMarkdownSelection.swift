@@ -158,6 +158,17 @@ private struct MacPlainAttrCacheKey: Hashable {
 }
 @MainActor internal func macMarkdownAttrCacheCountForTesting() -> Int { macMarkdownAttrCache.count }
 @MainActor internal func resetMacMarkdownAttrCacheForTesting() { macMarkdownAttrCache.removeAll() }
+@MainActor internal func clearPlatformMarkdownCaches() {
+    macMarkdownAttrCache.removeAll(keepingCapacity: false)
+    macPlainAttrCache.removeAll(keepingCapacity: false)
+    macListParaCacheLock.lock()
+    macListParaCache.removeAll(keepingCapacity: false)
+    macListParaCacheLock.unlock()
+    fontTraitCacheLock.lock()
+    fontTraitCache.removeAll(keepingCapacity: false)
+    fontTraitCacheLock.unlock()
+    MacTextKitMeasurer.clearCaches()
+}
 @MainActor internal func cachedMacMarkdownRenderPair(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> (NSAttributedString, MacSelectableRenderKey) {
     if useCache && fgTag == 1 {
         let key = MacMarkdownAttrCacheKey(blocks: blocks, dark: palette.dark, lang: L.lang, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize)
@@ -371,6 +382,12 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
     private static var unwrappedCache: [MacSelectableRenderKey: CGSize] = [:]
     nonisolated(unsafe) static var liveSplitResizeActive: Bool = false
     static func resetCacheForTesting() { lastAppliedKey = nil; sizeCache.removeAll(); unwrappedCache.removeAll(); liveSplitResizeActive = false }
+    static func clearCaches() {
+        lastAppliedKey = nil
+        storage.setAttributedString(NSAttributedString())
+        sizeCache.removeAll(keepingCapacity: false)
+        unwrappedCache.removeAll(keepingCapacity: false)
+    }
     static func cacheCountsForTesting() -> (size: Int, unwrapped: Int) { (sizeCache.count, unwrappedCache.count) }
     static func cachedSize(renderKey: MacSelectableRenderKey?, proposedWidth: CGFloat?) -> CGSize? {
         guard let key = renderKey else { return nil }
@@ -697,6 +714,7 @@ private struct HubAppKitFreeSelectTextView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) { guard let tv = scroll.documentView as? NSTextView else { return }; tv.textColor = textColor; if tv.string != text { tv.string = text } }
 }
 #elseif canImport(UIKit)
+@MainActor internal func clearPlatformMarkdownCaches() {}
 private struct HubUIKitFreeSelectTextView: UIViewRepresentable {
     var text: String; var textColor: UIColor; @Binding var selectedText: String
     final class Coordinator: NSObject, UITextViewDelegate {

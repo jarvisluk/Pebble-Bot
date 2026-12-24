@@ -2979,6 +2979,7 @@ enum TaskStreamItem: Identifiable, Equatable {
     private var entries: [String: Entry] = [:]
     private let maxEntries = 32
     func resetForTesting() { entries.removeAll() }
+    func clear() { entries.removeAll(keepingCapacity: false) }
     func items(
         task: BotTask,
         events: [BotTaskEvent],

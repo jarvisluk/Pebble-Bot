@@ -207,6 +207,12 @@ actor ChatHistoryCache {
         self.decoder = JSONDecoder()
     }
     private func botCacheKey(scope: String, botId: String) -> String { "\(scope)::\(botId)" }
+    func clearInMemoryFingerprints() {
+        lastWrittenBot.removeAll(keepingCapacity: false)
+        lastWrittenSnapshot.removeAll(keepingCapacity: false)
+        scopeHashCache.removeAll(keepingCapacity: false)
+        botIdHashCache.removeAll(keepingCapacity: false)
+    }
     private func recordBotFingerprint(_ fp: BotWriteFingerprint, forKey key: String) {
         if lastWrittenBot.count >= maxInMemoryCacheFingerprints && lastWrittenBot[key] == nil,
            let victim = lastWrittenBot.keys.first {

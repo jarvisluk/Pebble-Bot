@@ -509,9 +509,27 @@ struct ChatView: View {
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
+                } else if !inDesktopSidebar,
+                          let saved = router.savedChatScrollStates[botId],
+                          !saved.pinnedToBottom,
+                          saved.normalizedY > 1,
+                          !list.isEmpty {
+                    if saved.visibleRowLimit > visibleRowLimit { visibleRowLimit = saved.visibleRowLimit }
+                    scrollCtl.didInitialScroll = true
+                    scrollCtl.isPinnedToBottom = false
+                    scrollCtl.hasUserScrolledAway = true
+                    scrollCtl.pendingRestoreY = saved.normalizedY
+                    scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
                 } else if !list.isEmpty { performInitialBottomScroll() }
             }
             .onDisappear {
+                if !inDesktopSidebar && scrollCtl.didInitialScroll {
+                    router.savedChatScrollStates[botId] = SavedChatScrollState(
+                        normalizedY: scrollCtl.lastNormalizedY,
+                        pinnedToBottom: scrollCtl.isPinnedToBottom,
+                        visibleRowLimit: visibleRowLimit
+                    )
+                }
                 scrollCtl.cancelAllTasks()
                 expandResetTask?.cancel()
                 expandResetTask = nil; isExpandingHistory = false
@@ -551,12 +569,31 @@ struct ChatView: View {
             .onChange(of: pendingPromptCount) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: bot?.isBusy) { _, _ in requestScrollToBottom(animated: false, force: false) }.onChange(of: bot?.isCompacting) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: visibleUserQueuedItems(bot?.queuedItems ?? [])) { _, _ in requestScrollToBottom(animated: true, force: false) }
             .background {
                 ChatLiveTurnObserver(botId: botId) { requestScrollToBottom(animated: false, force: false) }
-            }.onChange(of: botId) { _, _ in
+            }.onChange(of: botId) { oldBotId, nextBotId in
+                if !inDesktopSidebar && scrollCtl.didInitialScroll {
+                    router.savedChatScrollStates[oldBotId] = SavedChatScrollState(
+                        normalizedY: scrollCtl.lastNormalizedY,
+                        pinnedToBottom: scrollCtl.isPinnedToBottom,
+                        visibleRowLimit: visibleRowLimit
+                    )
+                }
                 scrollCtl.cancelAllTasks()
+                scrollCtl.pendingRestoreY = nil
                 scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
-                if let req = router.pendingChatScroll, req.botId == botId {
+                if let req = router.pendingChatScroll, req.botId == nextBotId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
+                } else if !inDesktopSidebar,
+                          let saved = router.savedChatScrollStates[nextBotId],
+                          !saved.pinnedToBottom,
+                          saved.normalizedY > 1,
+                          !list.isEmpty {
+                    if saved.visibleRowLimit > visibleRowLimit { visibleRowLimit = saved.visibleRowLimit }
+                    scrollCtl.didInitialScroll = true
+                    scrollCtl.isPinnedToBottom = false
+                    scrollCtl.hasUserScrolledAway = true
+                    scrollCtl.pendingRestoreY = saved.normalizedY
+                    scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
                 } else if !list.isEmpty { performInitialBottomScroll() }
             }
     }

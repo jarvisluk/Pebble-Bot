@@ -103,6 +103,21 @@ with open(dst_path, "w", encoding="utf-8") as f:
     f.write("#if os(macOS)\nimport AppKit\n#endif\nimport CoreGraphics\nimport Foundation\n\n" + text[s:e])
 PYEOF
 
+python3 - apps/apple/Pebble/Platform.swift "$TMP_DIR/extracted_visibility_policy.swift" << 'PYEOF'
+import sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+with open(src_path, "r", encoding="utf-8") as f:
+    text = f.read()
+start_marker = "struct PebbleVisibilitySnapshot: Equatable, Sendable {"
+end_marker = "\nfunc platformReleaseMallocMemory()"
+s = text.find(start_marker)
+e = text.find(end_marker, s if s != -1 else 0)
+if s == -1 or e == -1:
+    sys.exit(f"[apple-tests] ERROR: failed to extract PebbleVisibilityPolicy from {src_path}")
+with open(dst_path, "w", encoding="utf-8") as f:
+    f.write("import Foundation\n\n" + text[s:e] + "\n")
+PYEOF
+
 python3 - apps/apple/Pebble/Chat/MessageBubble.swift "$TMP_DIR/extracted_bubble_row_layout.swift" << 'PYEOF'
 import sys
 src_path, dst_path = sys.argv[1], sys.argv[2]
@@ -134,6 +149,7 @@ CONTRACT_TESTS=(
   "IOSComplianceContractTests|apps/apple/Tests/IOSComplianceContractTests.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift"
   "KeyboardAvoidanceTests|apps/apple/Tests/KeyboardAvoidanceTests.swift apps/apple/Pebble/KeyboardAvoidance.swift"
   "LiveActivityV2Tests|apps/apple/Tests/LiveActivityV2Tests.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Shared/PebbleActivityAttributes.swift apps/apple/Pebble/Models.swift @LAN @ISO"
+  "MacBackgroundLifecycleTests|apps/apple/Tests/MacBackgroundLifecycleTests.swift @VISIBILITY_POLICY"
   "MacMenuBarTests|apps/apple/Tests/MacMenuBarTests.swift apps/apple/Pebble/MacMenuBarPlanner.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Pebble/Models.swift @LAN"
   "MeshContractTests|apps/apple/Tests/MeshContractTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/PebbleMeshPairing.swift apps/apple/Pebble/LANDiscoveryBrowser.swift @LAN @ISO"
   "NotificationAvatarTests|apps/apple/Tests/NotificationAvatarTests.swift apps/apple/Shared/PebbleBotNotificationAvatar.swift apps/apple/Pebble/PebbleCore.swift"
@@ -165,6 +181,7 @@ stub_map = {
     "@CHAT_CACHE": os.path.join(tmp_dir, "stub_chat_cache.swift"),
     "@HUB_ERROR": os.path.join(tmp_dir, "extracted_hub_error.swift"),
     "@WINDOW_SIZING": os.path.join(tmp_dir, "extracted_desktop_window_sizing.swift"),
+    "@VISIBILITY_POLICY": os.path.join(tmp_dir, "extracted_visibility_policy.swift"),
     "@BUBBLE_ROW_LAYOUT": os.path.join(tmp_dir, "extracted_bubble_row_layout.swift"),
 }
 

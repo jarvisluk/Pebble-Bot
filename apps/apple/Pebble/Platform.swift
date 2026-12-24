@@ -1,4 +1,4 @@
-import AVKit; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
+import AVKit; import Darwin.malloc; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
 import VideoToolbox; import WebKit
 #if canImport(UIKit)
 import UIKit; typealias PlatformImage = UIImage
@@ -284,6 +284,58 @@ private struct HubAppActiveKey: EnvironmentKey { static let defaultValue = true 
 private struct HubDesktopKeepaliveKey: EnvironmentKey { static let defaultValue = true }
 private struct HubDesktopBackgroundPausedKey: EnvironmentKey { static let defaultValue = false }
 private struct HubDesktopStageOccludedKey: EnvironmentKey { static let defaultValue = false }
+struct PebbleVisibilitySnapshot: Equatable, Sendable {
+    let isMainWindowOpen: Bool
+    let isMainContentVisible: Bool
+    let isAnimationsActive: Bool
+}
+enum MacWindowBackgroundTrimAction: Equatable, Sendable {
+    case none
+    case cancelPendingTrim
+    case scheduleHiddenGraceTrim
+    case trimForClosedWindow
+}
+enum PebbleVisibilityPolicy {
+    static func resolve(
+        isWindowlessSession: Bool,
+        hasVisibleWindow: Bool,
+        isMiniaturized: Bool,
+        isOccluded: Bool,
+        isAppHidden: Bool,
+        isAppActive: Bool,
+        isRegressionMode: Bool = false
+    ) -> PebbleVisibilitySnapshot {
+        if isRegressionMode {
+            return PebbleVisibilitySnapshot(isMainWindowOpen: true, isMainContentVisible: true, isAnimationsActive: isAppActive)
+        }
+        let open = !isWindowlessSession && hasVisibleWindow
+        let visible = open && !isMiniaturized && !isOccluded && !isAppHidden
+        let animate = visible && isAppActive
+        return PebbleVisibilitySnapshot(
+            isMainWindowOpen: open,
+            isMainContentVisible: visible,
+            isAnimationsActive: animate
+        )
+    }
+    static func trimAction(from prev: PebbleVisibilitySnapshot, to next: PebbleVisibilitySnapshot) -> MacWindowBackgroundTrimAction {
+        if next.isMainContentVisible {
+            return .cancelPendingTrim
+        }
+        if prev.isMainWindowOpen && !next.isMainWindowOpen {
+            return .trimForClosedWindow
+        }
+        if prev.isMainContentVisible && !next.isMainContentVisible {
+            return .scheduleHiddenGraceTrim
+        }
+        return .none
+    }
+}
+func platformReleaseMallocMemory() {
+    #if os(macOS)
+    CATransaction.flush()
+    #endif
+    malloc_zone_pressure_relief(nil, 0)
+}
 extension EnvironmentValues {
     var hubCompact: Bool {
         get { self[HubCompactKey.self] }
@@ -785,6 +837,199 @@ private struct MacWindowVisibilityModifier: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 if appActive { appActive = false }
             }
+    }
+}
+@MainActor @Observable
+final class MacWindowVisibilityMonitor {
+    private(set) var snapshot: PebbleVisibilitySnapshot
+    private(set) var isAppActive: Bool
+    @ObservationIgnored var onVisibilityTransition: ((_ prev: PebbleVisibilitySnapshot, _ next: PebbleVisibilitySnapshot) -> Void)?
+    @ObservationIgnored private let isRegressionMode: Bool
+    @ObservationIgnored private weak var window: NSWindow?
+    @ObservationIgnored private var closingWindowID: ObjectIdentifier?
+    @ObservationIgnored private var appObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var hasOpenWindow: Bool
+    @ObservationIgnored private var revealGraceUntil: CFAbsoluteTime = 0
+
+    init(isRegressionMode: Bool = false) {
+        self.isRegressionMode = isRegressionMode
+        let windowless = !isRegressionMode && MacLaunchAtLoginManager.shared.isWindowlessSession
+        let active = NSApp?.isActive ?? true
+        self.hasOpenWindow = !windowless
+        self.isAppActive = active
+        self.snapshot = PebbleVisibilityPolicy.resolve(
+            isWindowlessSession: windowless,
+            hasVisibleWindow: !windowless,
+            isMiniaturized: false,
+            isOccluded: false,
+            isAppHidden: NSApp?.isHidden ?? false,
+            isAppActive: active,
+            isRegressionMode: isRegressionMode
+        )
+        installAppObservers()
+    }
+
+    deinit {
+        for obs in appObservers { NotificationCenter.default.removeObserver(obs) }
+        for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
+    }
+
+    func attachWindow(_ nextWindow: NSWindow) {
+        let nextID = ObjectIdentifier(nextWindow)
+        if window === nextWindow {
+            if closingWindowID != nextID {
+                recompute()
+            }
+            return
+        }
+        removeWindowObservers()
+        window = nextWindow
+        if closingWindowID != nextID {
+            closingWindowID = nil
+            let windowless = !isRegressionMode && MacLaunchAtLoginManager.shared.isWindowlessSession
+            if !windowless && nextWindow.isVisible {
+                hasOpenWindow = true
+            }
+        }
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.willCloseNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nextWindow, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let winID = ObjectIdentifier(nextWindow)
+                    if note.name == NSWindow.willCloseNotification {
+                        self.closingWindowID = winID
+                        self.revealGraceUntil = 0
+                        self.hasOpenWindow = false
+                    } else if note.name == NSWindow.didBecomeKeyNotification
+                                || note.name == NSWindow.didBecomeMainNotification
+                                || note.name == NSWindow.didDeminiaturizeNotification {
+                        if self.closingWindowID == winID {
+                            self.closingWindowID = nil
+                        }
+                        if self.isRegressionMode || !MacLaunchAtLoginManager.shared.isWindowlessSession {
+                            self.hasOpenWindow = true
+                        }
+                    } else if note.name == NSWindow.didChangeOcclusionStateNotification {
+                        if self.closingWindowID == winID { return }
+                    }
+                    self.recompute()
+                }
+            }
+            windowObservers.append(token)
+        }
+        recompute()
+    }
+
+    func markWindowRevealing() {
+        closingWindowID = nil
+        revealGraceUntil = CFAbsoluteTimeGetCurrent() + 0.6
+        hasOpenWindow = true
+        recompute()
+    }
+
+    func markWindowClosed() {
+        removeWindowObservers()
+        window = nil
+        closingWindowID = nil
+        revealGraceUntil = 0
+        hasOpenWindow = false
+        recompute()
+    }
+
+    private func installAppObservers() {
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+            .hubMacWindowRevealing
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if note.name == .hubMacWindowRevealing {
+                        self.closingWindowID = nil
+                        self.revealGraceUntil = CFAbsoluteTimeGetCurrent() + 0.6
+                        self.hasOpenWindow = true
+                    } else if note.name == NSApplication.didHideNotification {
+                        self.revealGraceUntil = 0
+                    }
+                    self.recompute()
+                }
+            }
+            appObservers.append(token)
+        }
+    }
+
+    private func removeWindowObservers() {
+        for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
+        windowObservers.removeAll()
+    }
+
+    func recompute() {
+        let windowless = !isRegressionMode && MacLaunchAtLoginManager.shared.isWindowlessSession
+        if windowless {
+            hasOpenWindow = false
+        }
+        let inRevealGrace = CFAbsoluteTimeGetCurrent() < revealGraceUntil
+        let isMini = window?.isMiniaturized ?? false
+        let rawOccluded: Bool = {
+            guard let w = window else { return false }
+            return !w.occlusionState.contains(.visible)
+        }()
+        let effectiveOccluded = inRevealGrace ? false : rawOccluded
+        if !rawOccluded && !isMini && hasOpenWindow {
+            revealGraceUntil = 0
+        }
+        let active = NSApp?.isActive ?? true
+        if isAppActive != active { isAppActive = active }
+        let next = PebbleVisibilityPolicy.resolve(
+            isWindowlessSession: windowless,
+            hasVisibleWindow: hasOpenWindow,
+            isMiniaturized: isMini,
+            isOccluded: effectiveOccluded,
+            isAppHidden: NSApp?.isHidden ?? false,
+            isAppActive: active,
+            isRegressionMode: isRegressionMode
+        )
+        let prev = snapshot
+        if next != prev {
+            snapshot = next
+            onVisibilityTransition?(prev, next)
+        }
+    }
+}
+private final class MacWindowVisibilityAttachNSView: NSView {
+    let monitor: MacWindowVisibilityMonitor
+    init(monitor: MacWindowVisibilityMonitor) {
+        self.monitor = monitor
+        super.init(frame: .zero)
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        MainActor.assumeIsolated { monitor.attachWindow(window) }
+    }
+}
+struct MacWindowVisibilityAttachView: NSViewRepresentable {
+    let monitor: MacWindowVisibilityMonitor
+    func makeNSView(context: Context) -> NSView { MacWindowVisibilityAttachNSView(monitor: monitor) }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let win = nsView.window { monitor.attachWindow(win) }
     }
 }
 private final class MacEscapeKeyMonitorView: NSView {
@@ -2135,6 +2380,7 @@ extension Notification.Name {
     static let hubOpenDesktop = Notification.Name("pebble.openDesktop")
     static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
     #if os(macOS)
+    static let hubOpenMainWindow = Notification.Name("pebble.openMainWindow")
     static let hubMacWindowRevealing = Notification.Name.pebbleMacWindowRevealing
     #endif
 }
