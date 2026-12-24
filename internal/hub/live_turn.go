@@ -1329,7 +1329,6 @@ type taskLiveStreamer struct {
 	timer                         *time.Timer
 	lastFlush                     time.Time
 	liveTextBuf                   strings.Builder
-	liveTextDirty                 bool
 	needNewline                   bool
 	noReplyFilter                 noReplyStreamFilter
 	toolOrder                     []string
@@ -1463,7 +1462,9 @@ func (s *taskLiveStreamer) appendVisibleChunkLocked(chunk string) {
 		} else {
 			s.liveTextBuf.WriteString(chunk)
 		}
-		s.liveTextDirty = true
+		if s.run != nil {
+			s.run.setLiveText(s.liveTextBuf.String())
+		}
 	}
 	s.pending = append(s.pending, chunk...)
 }
@@ -1521,10 +1522,6 @@ func (s *taskLiveStreamer) flushLocked() {
 	chunk := string(s.pending)
 	s.pending = nil
 	s.lastFlush = time.Now()
-	if s.run != nil && s.liveTextDirty {
-		s.run.setLiveText(s.liveTextBuf.String())
-		s.liveTextDirty = false
-	}
 	s.ops = append(s.ops, taskStreamOp{chunk: chunk, createdAt: s.hub.now().UnixMilli()})
 	s.signalWriter()
 }
@@ -1564,7 +1561,6 @@ func (s *taskLiveStreamer) RecordTool(toolName string) {
 	}
 	if s.run != nil {
 		s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
-		s.liveTextDirty = false
 	}
 	s.ops = append(s.ops, taskStreamOp{isTool: true, toolName: toolName, tools: append([]string(nil), s.formattedTools...), toolCount: s.toolTotal, createdAt: s.hub.now().UnixMilli()})
 	s.signalWriter()
