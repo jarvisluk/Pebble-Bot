@@ -500,7 +500,101 @@ private fun isLikelyAppend(candidate: String, previous: String): Boolean {
     return true
 }
 
-private fun splitStableMarkdownPrefix(text: String): Pair<String, String> {
+internal data class StableMarkdownSplit(
+    val prefix: String = "",
+    val tail: String = "",
+    val breakIndex: Int = -1,
+)
+
+internal class StableMarkdownSplitter {
+    private var lastText: String = ""
+    private var lastSplit: StableMarkdownSplit = StableMarkdownSplit()
+
+    fun split(text: String): StableMarkdownSplit {
+        if (text === lastText) return lastSplit
+        val len = text.length
+        if (len < 4) {
+            val res = StableMarkdownSplit(prefix = "", tail = text, breakIndex = -1)
+            lastText = text
+            lastSplit = res
+            return res
+        }
+        val prev = lastSplit
+        val prevBreak = prev.breakIndex
+        val prevPrefix = prev.prefix
+        // Fast path: if the previous frozen prefix is unchanged (common streaming append),
+        // inFence is guaranteed false at prevBreak + 2, so we only scan the active tail.
+        val canResume = prevBreak > 0 &&
+            prevPrefix.isNotEmpty() &&
+            prevBreak + 2 < len &&
+            text[prevBreak] == '\n' &&
+            text[prevBreak + 1] == '\n' &&
+            text.regionMatches(0, prevPrefix, 0, prevPrefix.length)
+
+        var lastSafeBreak = if (canResume) prevBreak else -1
+        var i = if (canResume) prevBreak + 2 else 0
+        var inFence = false
+        var fenceChar = '\u0000'
+        var fenceLen = 0
+        while (i < len) {
+            var j = i
+            var spaces = 0
+            while (j < len && spaces < 3 && text[j] == ' ') {
+                j++
+                spaces++
+            }
+            if (j < len && (text[j] == '`' || text[j] == '~')) {
+                val ch = text[j]
+                var k = j
+                while (k < len && text[k] == ch) k++
+                val count = k - j
+                if (!inFence && count >= 3) {
+                    inFence = true
+                    fenceChar = ch
+                    fenceLen = count
+                } else if (inFence && ch == fenceChar && count >= fenceLen) {
+                    var m = k
+                    while (m < len && (text[m] == ' ' || text[m] == '\t' || text[m] == '\r')) m++
+                    if (m >= len || text[m] == '\n') {
+                        inFence = false
+                        fenceChar = '\u0000'
+                        fenceLen = 0
+                    }
+                }
+            }
+            val nl = text.indexOf('\n', i)
+            if (nl < 0) break
+            if (!inFence && nl + 1 < len && text[nl + 1] == '\n') {
+                lastSafeBreak = nl
+            }
+            i = nl + 1
+        }
+        val res = if (lastSafeBreak <= 0 || lastSafeBreak + 2 >= len) {
+            StableMarkdownSplit(prefix = "", tail = text, breakIndex = -1)
+        } else if (canResume && lastSafeBreak == prevBreak) {
+            val tail = text.substring(lastSafeBreak + 2)
+            if (tail.isBlank()) {
+                StableMarkdownSplit(prefix = "", tail = text, breakIndex = -1)
+            } else {
+                // Reuse exact previous prefix String instance when no new paragraph break appeared.
+                StableMarkdownSplit(prefix = prevPrefix, tail = tail, breakIndex = lastSafeBreak)
+            }
+        } else {
+            val prefix = text.substring(0, lastSafeBreak)
+            val tail = text.substring(lastSafeBreak + 2)
+            if (prefix.isBlank() || tail.isBlank()) {
+                StableMarkdownSplit(prefix = "", tail = text, breakIndex = -1)
+            } else {
+                StableMarkdownSplit(prefix = prefix, tail = tail, breakIndex = lastSafeBreak)
+            }
+        }
+        lastText = text
+        lastSplit = res
+        return res
+    }
+}
+
+internal fun splitStableMarkdownPrefix(text: String): Pair<String, String> {
     val len = text.length
     if (len < 4) return "" to text
     var lastSafeBreak = -1
@@ -671,13 +765,14 @@ private fun ProseTimelineBubble(
         ) {
             val renderText = if (isStreaming && !reducedMotion) displayedText else text
             if (isStreaming) {
-                val (stablePrefix, activeTail) = remember(renderText) {
-                    splitStableMarkdownPrefix(renderText)
+                val splitter = remember { StableMarkdownSplitter() }
+                val split = remember(renderText, splitter) {
+                    splitter.split(renderText)
                 }
-                if (stablePrefix.isNotEmpty()) {
+                if (split.prefix.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MarkdownText(text = stablePrefix, useCache = true)
-                        MarkdownText(text = activeTail, useCache = false)
+                        MarkdownText(text = split.prefix, useCache = true)
+                        MarkdownText(text = split.tail, useCache = false)
                     }
                 } else {
                     MarkdownText(text = renderText, useCache = false)
