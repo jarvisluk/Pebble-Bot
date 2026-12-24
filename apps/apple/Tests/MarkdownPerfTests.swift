@@ -164,6 +164,36 @@ enum MarkdownPerfTests {
         streamTv.setSelectedRange(NSRange(location: 0, length: streamAttr2.length))
         expect(streamTv.applyAttributedTextIfNeeded(streamAttr1, renderKey: streamKey1, invalidateIntrinsic: false), "shrinking text applies new renderKey")
         expectEqual(streamTv.selectedRange().length, 0, "out-of-bounds selection is cleared when text shrinks")
+        // Regression test: SwiftUI narrow width probes (e.g. 68pt / 100pt) during streaming must NOT
+        // corrupt the live NSTextView's textContainer.containerSize when bounds.width is wider (508pt).
+        let probeLongText = String(repeating: "实测结论提示：仅通过单元测试构造离线对象无法捕获真实布局竞态。", count: 5)
+        let probeAttr = buildMacMarkdownAttributedString(blocks: MarkdownText.parse(probeLongText, useCache: false), palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false)
+        let probeKey = MacSelectableRenderKey(id: "probe-long", textLength: probeAttr.length)
+        let probeTv = HubSelectableNSTextView.makeTextKit1()
+        probeTv.applyAttributedTextIfNeeded(probeAttr, renderKey: probeKey, invalidateIntrinsic: false)
+        let wideSize = probeTv.measureForSwiftUI(proposedWidth: 508, cacheMeasure: false)
+        probeTv.frame = NSRect(origin: .zero, size: wideSize)
+        probeTv.layout()
+        let narrowProbeSize = probeTv.measureForSwiftUI(proposedWidth: 68, cacheMeasure: false)
+        expect(narrowProbeSize.height > wideSize.height * 3, "narrow 68pt probe still returns tall wrapped size (\(narrowProbeSize.height) vs \(wideSize.height))")
+        if let tc = probeTv.textContainer, let lm = probeTv.layoutManager {
+            expect(abs(tc.containerSize.width - probeTv.bounds.width) <= 0.5, "narrow SwiftUI probe does not corrupt live textContainer.containerSize.width (\(tc.containerSize.width) vs bounds \(probeTv.bounds.width))")
+            let usedAfterProbe = lm.usedRect(for: tc)
+            expect(usedAfterProbe.height <= probeTv.bounds.height + 2.0, "live text view usedRect does not overflow bounds after narrow probe (\(usedAfterProbe.height) vs \(probeTv.bounds.height))")
+        }
+        // Incremental growth at constant placed width (508pt) syncs and stays aligned
+        let probeLongText2 = probeLongText + "\n\n追加第二段流式输出，确保在 508pt 宽度下高度正确增长且无截断。"
+        let probeAttr2 = buildMacMarkdownAttributedString(blocks: MarkdownText.parse(probeLongText2, useCache: false), palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false)
+        let probeKey2 = MacSelectableRenderKey(id: "probe-long-2", textLength: probeAttr2.length)
+        probeTv.applyAttributedTextIfNeeded(probeAttr2, renderKey: probeKey2, invalidateIntrinsic: false)
+        let wideSize2 = probeTv.measureForSwiftUI(proposedWidth: 508, cacheMeasure: false)
+        expect(wideSize2.height > wideSize.height + 16, "growing streaming text increases measured height at 508pt (\(wideSize.height) -> \(wideSize2.height))")
+        probeTv.frame = NSRect(origin: .zero, size: wideSize2)
+        if let tc = probeTv.textContainer, let lm = probeTv.layoutManager {
+            expect(abs(tc.containerSize.width - probeTv.bounds.width) <= 0.5, "setFrameSize keeps textContainer width aligned with bounds (\(tc.containerSize.width) vs \(probeTv.bounds.width))")
+            let usedAfterGrow = lm.usedRect(for: tc)
+            expect(usedAfterGrow.height <= probeTv.bounds.height + 2.0, "growing streaming text does not clip vertically (\(usedAfterGrow.height) vs \(probeTv.bounds.height))")
+        }
         MacTextKitMeasurer.resetCacheForTesting()
         let dragLongAttr = NSAttributedString(string: String(repeating: "Sidebar drag layout stress test paragraph with **bold** and inline text. ", count: 12), attributes: [.font: NSFont.systemFont(ofSize: 14)])
         let dragKey = MacSelectableRenderKey(id: "drag-long", textLength: dragLongAttr.length)

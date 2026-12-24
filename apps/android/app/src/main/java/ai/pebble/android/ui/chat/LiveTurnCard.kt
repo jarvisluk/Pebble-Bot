@@ -669,9 +669,10 @@ private fun ProseTimelineBubble(
             modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val renderText = if (isStreaming && !reducedMotion) displayedText else text
             if (isStreaming) {
-                val (stablePrefix, activeTail) = remember(displayedText) {
-                    splitStableMarkdownPrefix(displayedText)
+                val (stablePrefix, activeTail) = remember(renderText) {
+                    splitStableMarkdownPrefix(renderText)
                 }
                 if (stablePrefix.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -679,10 +680,10 @@ private fun ProseTimelineBubble(
                         MarkdownText(text = activeTail, useCache = false)
                     }
                 } else {
-                    MarkdownText(text = displayedText, useCache = false)
+                    MarkdownText(text = renderText, useCache = false)
                 }
             } else {
-                MarkdownText(text = displayedText, useCache = true)
+                MarkdownText(text = renderText, useCache = true)
             }
             if (isStreaming && !reducedMotion) {
                 LiveProseTailDot(color = p.mute)

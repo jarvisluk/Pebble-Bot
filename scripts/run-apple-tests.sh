@@ -103,14 +103,29 @@ with open(dst_path, "w", encoding="utf-8") as f:
     f.write("#if os(macOS)\nimport AppKit\n#endif\nimport CoreGraphics\nimport Foundation\n\n" + text[s:e])
 PYEOF
 
+python3 - apps/apple/Pebble/Chat/MessageBubble.swift "$TMP_DIR/extracted_bubble_row_layout.swift" << 'PYEOF'
+import sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+with open(src_path, "r", encoding="utf-8") as f:
+    text = f.read()
+start_marker = "struct ChatBubbleRowLayout: Layout {"
+end_marker = "\nprivate struct ChatBubbleSurface"
+s = text.find(start_marker)
+e = text.find(end_marker, s if s != -1 else 0)
+if s == -1 or e == -1:
+    sys.exit(f"[apple-tests] ERROR: failed to extract ChatBubbleRowLayout from {src_path}")
+with open(dst_path, "w", encoding="utf-8") as f:
+    f.write("import SwiftUI\n\n" + text[s:e] + "\n")
+PYEOF
+
 # Each entry: NAME|src1 src2 ...
-# Tokens @LAN, @ISO, @L, @CHAT_CACHE, @HUB_ERROR, @WINDOW_SIZING expand to temp standalone stubs/extracts above.
+# Tokens @LAN, @ISO, @L, @CHAT_CACHE, @HUB_ERROR, @WINDOW_SIZING, @BUBBLE_ROW_LAYOUT expand to temp standalone stubs/extracts above.
 CONTRACT_TESTS=(
   "AttachmentPickerTests|apps/apple/Tests/AttachmentPickerTests.swift apps/apple/Pebble/AttachmentPickerLogic.swift"
   "BotListLayoutTests|apps/apple/Tests/BotListLayoutTests.swift apps/apple/Pebble/BotListLayout.swift apps/apple/Pebble/Models.swift @LAN"
   "ChatHistoryCacheTests|apps/apple/Tests/ChatHistoryCacheTests.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Models.swift @LAN @ISO @CHAT_CACHE"
   "ChatRoundtripInteractionTests|apps/apple/Tests/ChatRoundtripInteractionTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/SSEEventDecoder.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift"
-  "ChatRoundtripStressBenchTests|apps/apple/Tests/ChatRoundtripStressBenchTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/SSEEventDecoder.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift apps/apple/Pebble/Markdown.swift apps/apple/Pebble/Markdown/MarkdownParser.swift apps/apple/Pebble/Markdown/MarkdownInline.swift apps/apple/Pebble/Markdown/MarkdownMath.swift apps/apple/Pebble/Markdown/WorkspaceLinkResolver.swift apps/apple/Pebble/PlatformMarkdownSelection.swift"
+  "ChatRoundtripStressBenchTests|apps/apple/Tests/ChatRoundtripStressBenchTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/SSEEventDecoder.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift apps/apple/Pebble/Markdown.swift apps/apple/Pebble/Markdown/MarkdownParser.swift apps/apple/Pebble/Markdown/MarkdownInline.swift apps/apple/Pebble/Markdown/MarkdownMath.swift apps/apple/Pebble/Markdown/WorkspaceLinkResolver.swift apps/apple/Pebble/PlatformMarkdownSelection.swift @BUBBLE_ROW_LAYOUT"
   "ChatSearchTests|apps/apple/Tests/ChatSearchTests.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift"
   "DeepLinkRouteTests|apps/apple/Tests/DeepLinkRouteTests.swift apps/apple/Pebble/DeepLinkRoute.swift"
   "DesktopFullscreenTests|apps/apple/Tests/DesktopFullscreenTests.swift apps/apple/Pebble/Stage/StageState.swift apps/apple/Pebble/Models.swift @LAN @ISO @L"
@@ -150,6 +165,7 @@ stub_map = {
     "@CHAT_CACHE": os.path.join(tmp_dir, "stub_chat_cache.swift"),
     "@HUB_ERROR": os.path.join(tmp_dir, "extracted_hub_error.swift"),
     "@WINDOW_SIZING": os.path.join(tmp_dir, "extracted_desktop_window_sizing.swift"),
+    "@BUBBLE_ROW_LAYOUT": os.path.join(tmp_dir, "extracted_bubble_row_layout.swift"),
 }
 
 specs = []

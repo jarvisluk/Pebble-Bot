@@ -145,11 +145,12 @@ private struct LiveProseBubbleView: View {
     }
 
     var body: some View {
-        let hasVisibleText = !fastTrimWhitespace(displayedText).isEmpty
+        let renderText = (isStreaming && !reduceMotion && windowVisible) ? displayedText : text
+        let hasVisibleText = !fastTrimWhitespace(renderText).isEmpty
         Group {
             if hasVisibleText {
                 VStack(alignment: .leading, spacing: 6) {
-                    MarkdownText(text: displayedText, isStreaming: isStreaming)
+                    MarkdownText(text: renderText, isStreaming: isStreaming)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .opacity(riseOpacity)
                         .offset(y: riseOffset)

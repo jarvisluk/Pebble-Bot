@@ -320,13 +320,17 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
     doc.beginEditing()
     for (blockIdx, block) in blocks.enumerated() {
         let isLastBlock = blockIdx == blocks.count - 1
+        // Match iOS MarkdownProseSegmentView: completed earlier blocks inside a streaming prose
+        // segment are stable and should hit the inline AttributedString cache instead of re-parsing
+        // the entire prefix at 60Hz.
+        let blockUseCache = useCache || !isLastBlock
         if blockIdx > 0 { doc.append(macNewlineAttr) }
         switch block {
         case let .heading(level, t):
-            let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body; let headFont = AppFont.platformFont(role, weight: .bold); let headColor = level >= 5 ? palette.text2 : fg; let headNSColor = level >= 5 ? text2NSColor : baseNSColor; let para: NSParagraphStyle = blockIdx > 0 ? (isLastBlock ? macHeadingParaMidLast : macHeadingParaMidNormal) : (isLastBlock ? macHeadingParaFirstLast : macHeadingParaFirstNormal); let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: headColor, mathBaseSize: mathSize, colorTag: level >= 5 ? 2 : fgTag, useCache: useCache)
+            let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body; let headFont = AppFont.platformFont(role, weight: .bold); let headColor = level >= 5 ? palette.text2 : fg; let headNSColor = level >= 5 ? text2NSColor : baseNSColor; let para: NSParagraphStyle = blockIdx > 0 ? (isLastBlock ? macHeadingParaMidLast : macHeadingParaMidNormal) : (isLastBlock ? macHeadingParaFirstLast : macHeadingParaFirstNormal); let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: headColor, mathBaseSize: mathSize, colorTag: level >= 5 ? 2 : fgTag, useCache: blockUseCache)
             appendSwiftAttributedString(inlineAttr, into: doc, baseFont: headFont, baseColor: headNSColor, baseSwiftUIColor: headColor, paragraphStyle: para)
         case let .para(t):
-            let para: NSParagraphStyle = isLastBlock ? macParaStyleLast : macParaStyleNormal; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: fg, mathBaseSize: mathSize, colorTag: fgTag, useCache: useCache)
+            let para: NSParagraphStyle = isLastBlock ? macParaStyleLast : macParaStyleNormal; let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: fg, mathBaseSize: mathSize, colorTag: fgTag, useCache: blockUseCache)
             appendSwiftAttributedString(inlineAttr, into: doc, baseFont: bodyFont, baseColor: baseNSColor, baseSwiftUIColor: fg, paragraphStyle: para)
         case let .list(items):
             for (itemIdx, item) in items.enumerated() {
@@ -335,11 +339,12 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
                 let markerText: String; let markerColor: NSColor
                 if item.task { markerText = (item.checked ? "☑" : "☐") + "\t"; markerColor = item.checked ? accentNSColor : muteNSColor } else { markerText = item.marker + "\t"; markerColor = muteNSColor }
                 doc.append(NSAttributedString(string: markerText, attributes: [.font: bodyFont, .foregroundColor: markerColor, .paragraphStyle: para]))
-                let itemBaseColor = (item.task && item.checked) ? palette.text2 : fg; let itemNSColor = (item.task && item.checked) ? text2NSColor : baseNSColor; let inlineAttr = MarkdownText.buildInlineAttributed(item.text, palette: palette, baseColor: itemBaseColor, mathBaseSize: mathSize, colorTag: (item.task && item.checked) ? 2 : fgTag, useCache: useCache)
+                let itemUseCache = blockUseCache || !isLastItem
+                let itemBaseColor = (item.task && item.checked) ? palette.text2 : fg; let itemNSColor = (item.task && item.checked) ? text2NSColor : baseNSColor; let inlineAttr = MarkdownText.buildInlineAttributed(item.text, palette: palette, baseColor: itemBaseColor, mathBaseSize: mathSize, colorTag: (item.task && item.checked) ? 2 : fgTag, useCache: itemUseCache)
                 appendSwiftAttributedString(inlineAttr, into: doc, baseFont: bodyFont, baseColor: itemNSColor, baseSwiftUIColor: itemBaseColor, paragraphStyle: para, strikethroughOverride: item.task && item.checked)
             }
         case let .quote(level, t):
-            let clamped = max(1, min(level, 4)); let para = macQuoteParaStyle(clamped: clamped, isLastBlock: isLastBlock); let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: useCache)
+            let clamped = max(1, min(level, 4)); let para = macQuoteParaStyle(clamped: clamped, isLastBlock: isLastBlock); let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: blockUseCache)
             let startLoc = doc.length
             appendSwiftAttributedString(inlineAttr, into: doc, baseFont: bodyFont, baseColor: text2NSColor, baseSwiftUIColor: palette.text2, paragraphStyle: para)
             let addedLen = doc.length - startLoc
@@ -347,7 +352,7 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
         case let .footnote(id, t):
             let capFont = AppFont.platformFont(.caption); let capBold = AppFont.platformFont(.caption, weight: .semibold); let para: NSParagraphStyle = isLastBlock ? macFootnoteParaLast : macFootnoteParaNormal
             doc.append(NSAttributedString(string: "[\(id)] ", attributes: [.font: capBold, .foregroundColor: muteNSColor, .paragraphStyle: para]))
-            let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: useCache)
+            let inlineAttr = MarkdownText.buildInlineAttributed(t, palette: palette, baseColor: palette.text2, mathBaseSize: mathSize, colorTag: 2, useCache: blockUseCache)
             appendSwiftAttributedString(inlineAttr, into: doc, baseFont: capFont, baseColor: text2NSColor, baseSwiftUIColor: palette.text2, paragraphStyle: para)
         default: break
         }
@@ -482,6 +487,11 @@ internal final class HubSelectableNSTextView: NSTextView {
         hasQuoteLevelAttrs = foundQuote
         if prevRange.length > 0, prevRange.location + prevRange.length <= attributedText.length { setSelectedRange(prevRange) } else if prevRange.length > 0 { setSelectedRange(NSRange(location: 0, length: 0)) }
         appliedRenderKey = renderKey
+        if let tc = textContainer, bounds.width > 0, abs(tc.containerSize.width - bounds.width) > 0.5 {
+            tc.containerSize = NSSize(width: bounds.width, height: .greatestFiniteMagnitude)
+        }
+        needsLayout = true
+        needsDisplay = true
         if invalidateIntrinsic { invalidateIntrinsicContentSize() }
         return true
     }
@@ -491,6 +501,19 @@ internal final class HubSelectableNSTextView: NSTextView {
         guard !vis.isEmpty else { return true }
         let rectInDoc = convert(bounds, to: docView)
         return rectInDoc.intersects(vis)
+    }
+    private func syncTextContainerWidthIfNeeded() {
+        guard let tc = textContainer, bounds.width > 0 else { return }
+        if MacTextKitMeasurer.liveSplitResizeActive, !isNearScrollViewport() {
+            deferredLayoutPending = true
+            return
+        }
+        let targetWidth = bounds.width
+        if abs(tc.containerSize.width - targetWidth) > 0.5 {
+            tc.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
+            layoutManager?.ensureLayout(for: tc)
+        }
+        deferredLayoutPending = false
     }
     func flushDeferredLayoutIfNeeded() {
         guard deferredLayoutPending else { return }
@@ -511,8 +534,10 @@ internal final class HubSelectableNSTextView: NSTextView {
         }
         if let unwrapped = cachedUnwrappedSize, w >= unwrapped.width {
             let res = CGSize(width: max(1, min(w, unwrapped.width)), height: max(1, unwrapped.height))
-            lastMeasuredWidth = w
-            lastMeasuredSize = res
+            if bounds.width <= 0 || w >= bounds.width - 0.5 {
+                lastMeasuredWidth = w
+                lastMeasuredSize = res
+            }
             return res
         }
         if MacTextKitMeasurer.liveSplitResizeActive, lastMeasuredSize.width > 0, !isNearScrollViewport() {
@@ -520,13 +545,25 @@ internal final class HubSelectableNSTextView: NSTextView {
             return CGSize(width: max(1, min(w, lastMeasuredSize.width)), height: lastMeasuredSize.height)
         }
         if cacheMeasure, let hit = MacTextKitMeasurer.cachedSize(renderKey: appliedRenderKey, proposedWidth: w) {
-            lastMeasuredWidth = w
-            lastMeasuredSize = hit
+            if bounds.width <= 0 || w >= bounds.width - 0.5 {
+                lastMeasuredWidth = w
+                lastMeasuredSize = hit
+            }
             return hit
         }
-        guard let tc = textContainer, let lm = layoutManager else {
+        // Only measure in-place on our live textContainer when the proposed width matches
+        // our current placed bounds.width. Off-width SwiftUI layout probes (e.g. narrow flexibility
+        // probes or initial growth before bounds resizes) MUST use the off-screen MacTextKitMeasurer
+        // so they never corrupt our live textContainer.containerSize into a narrow column.
+        let canMeasureInPlace = bounds.width > 0 && abs(w - bounds.width) <= 0.5
+        guard canMeasureInPlace, let tc = textContainer, let lm = layoutManager else {
             guard let storage = textStorage else { return .zero }
-            return MacTextKitMeasurer.measure(storage, renderKey: appliedRenderKey, proposedWidth: w, cacheResult: cacheMeasure)
+            let result = MacTextKitMeasurer.measure(storage, renderKey: appliedRenderKey, proposedWidth: w, cacheResult: cacheMeasure)
+            if bounds.width <= 0 || w >= bounds.width - 0.5 {
+                lastMeasuredWidth = w
+                lastMeasuredSize = result
+            }
+            return result
         }
         tc.containerSize = NSSize(width: w, height: CGFloat.greatestFiniteMagnitude)
         lm.ensureLayout(for: tc)
@@ -560,23 +597,17 @@ internal final class HubSelectableNSTextView: NSTextView {
     var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { if let prev = Self.activeSelectionOwner, prev !== self, prev.selectedRange().length > 0 { prev.setSelectedRange(NSRange(location: 0, length: 0)) }; Self.activeSelectionOwner = self; super.mouseDown(with: event) }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncTextContainerWidthIfNeeded()
+    }
     override func layout() {
         super.layout()
-        guard let tc = textContainer, bounds.width > 0 else { return }
-        if MacTextKitMeasurer.liveSplitResizeActive, !isNearScrollViewport() {
-            deferredLayoutPending = true
-            return
-        }
-        let target = NSSize(width: bounds.width, height: .greatestFiniteMagnitude)
-        if let unwrapped = cachedUnwrappedSize, target.width >= unwrapped.width, tc.containerSize.width >= target.width {
-            deferredLayoutPending = false
-            return
-        }
-        if abs(tc.containerSize.width - target.width) > 0.5 {
-            tc.containerSize = target
-            layoutManager?.ensureLayout(for: tc)
-        }
-        deferredLayoutPending = false
+        syncTextContainerWidthIfNeeded()
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        syncTextContainerWidthIfNeeded()
+        super.draw(dirtyRect)
     }
     override func drawBackground(in rect: NSRect) {
         if hasInlineBackgroundAttrs {
@@ -644,7 +675,10 @@ private struct HubMacSelectableTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> HubSelectableNSTextView { let tv = HubSelectableNSTextView.makeTextKit1(); tv.delegate = context.coordinator; context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return tv }
     func updateNSView(_ tv: HubSelectableNSTextView, context: Context) { context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: true) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { nsView.measureForSwiftUI(proposedWidth: proposal.width, cacheMeasure: cacheMeasure) }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? {
+        nsView.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false)
+        return nsView.measureForSwiftUI(proposedWidth: proposal.width, cacheMeasure: cacheMeasure)
+    }
 }
 private struct HubAppKitFreeSelectTextView: NSViewRepresentable {
     var text: String; var textColor: NSColor; @Binding var selectedText: String
