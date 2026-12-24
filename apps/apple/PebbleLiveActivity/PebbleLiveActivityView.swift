@@ -716,8 +716,9 @@ private struct PebbleSubBotList: View {
     var compact: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 7 : 9.5) {
-            ForEach(model.visibleSubBots, id: \.taskId) { sub in
+        let rows = compact ? Array(model.visibleSubBots.prefix(2)) : model.visibleSubBots
+        VStack(alignment: .leading, spacing: compact ? 6 : 9.5) {
+            ForEach(rows, id: \.taskId) { sub in
                 PebbleSubBotRow(
                     item: sub,
                     hex: model.resolvedSubBotHex(sub),
@@ -725,7 +726,7 @@ private struct PebbleSubBotList: View {
                     avatarSize: compact ? 16 : 18
                 )
             }
-            if model.overflowSubBotCount > 0 {
+            if !compact, model.overflowSubBotCount > 0 {
                 Text(LiveActivityL10n.format("la.subbot.more", model.overflowSubBotCount))
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(tokens.mute)
@@ -797,16 +798,17 @@ private struct PebbleMultiBotList: View {
     var compact: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 7.5 : 10) {
-            ForEach(model.visibleMultiBots, id: \.botId) { bot in
+        let rows = compact ? Array(model.visibleMultiBots.prefix(2)) : model.visibleMultiBots
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            ForEach(rows, id: \.botId) { bot in
                 PebbleMultiBotRow(
                     item: bot,
                     tokens: tokens,
                     detail: model.rowStatusDetail(for: bot),
-                    avatarSize: compact ? 18 : 20
+                    avatarSize: compact ? 17 : 20
                 )
             }
-            if model.overflowBotCount > 0 {
+            if !compact, model.overflowBotCount > 0 {
                 Text(LiveActivityL10n.format("la.multi.more", model.overflowBotCount))
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(tokens.mute)
@@ -823,7 +825,7 @@ struct PebbleDynamicIslandBottomView: View {
     let tokens: PebbleSurfaceTokens
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 7) {
             if model.isMultiBot {
                 HStack(alignment: .center, spacing: 8) {
                     Text(model.title)
@@ -889,9 +891,9 @@ struct PebbleDynamicIslandBottomView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 6)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
+        .padding(.horizontal, 8)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
     }
 }
 
