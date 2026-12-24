@@ -62,7 +62,15 @@ struct CreateBotView: View {
                     Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Section(hub.t("agentsCreateLbl")) { TextField(hub.t("agentsCreateLbl"), text: $instructions, prompt: Text(hub.t("agentsCreatePh")), axis: .vertical).lineLimit(4...16).labelsHidden() }
+            Section(hub.t("agentsCreateLbl")) {
+                HubMultilineTextEditor(
+                    text: $instructions,
+                    placeholder: hub.t("agentsCreatePh"),
+                    accessibilityLabel: hub.t("agentsCreateLbl"),
+                    minHeight: 140,
+                    maxHeight: 260
+                )
+            }
             if hub.projectsSupported { BotAllowedProjectsSection(restrictProjects: $restrictProjects, selectedProjectIds: $allowedProjectIds, accent: p.accent) }
         }.hubForm()
         HubSheetScaffold(

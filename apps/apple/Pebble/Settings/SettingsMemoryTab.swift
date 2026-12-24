@@ -51,7 +51,13 @@ struct SettingsMemoryTab: View {
     }
     private var sharedUserSection: some View {
         Section {
-            TextField(hub.t("globalSharedMem"), text: Binding(get: { userMd }, set: { guard $0 != userMd else { return }; userMd = $0; userMdTouched = true; saved = "" }), prompt: Text(hub.t("userMdPh")), axis: .vertical).lineLimit(4...20).labelsHidden()
+            HubMultilineTextEditor(
+                text: Binding(get: { userMd }, set: { guard $0 != userMd else { return }; userMd = $0; userMdTouched = true; saved = "" }),
+                placeholder: hub.t("userMdPh"),
+                accessibilityLabel: hub.t("globalSharedMem"),
+                minHeight: 200,
+                maxHeight: 320
+            )
             HStack {
                 Text("_shared/USER.md").font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary); Spacer()
                 Button { Task { _ = await saveSharedUserMd() } } label: { HubLoadingLabel(loading: userMdSaving) { Text(hub.t("save")) } }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !userMdDirty || !busy.isEmpty || userMdSaving)

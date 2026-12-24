@@ -101,7 +101,19 @@ struct SecretRequestCardView: View {
                 .controlSize(platformControlSize)
                 .disabled(submitting)
             }
-            TextEditor(text: $singleValue).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text).scrollContentBackground(.hidden).hubSecretInputSemantics(kind: nil, allowAutofill: false).frame(minHeight: 72, maxHeight: 140).padding(8).background(inputSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).disabled(submitting)
+            HubMultilineTextEditor(
+                text: $singleValue,
+                placeholder: request.placeholder ?? hub.t("secretPlaceholder"),
+                accessibilityLabel: hub.t("secretValueLabel"),
+                monospaced: true,
+                fontRole: .caption,
+                minHeight: 88,
+                maxHeight: 160,
+                cornerRadius: 12,
+                surface: inputSurface,
+                secretSemantics: true,
+                disabled: submitting
+            )
         }
     }
     private func eyeToggleButton(shown: Bool, action: @escaping () -> Void) -> some View { Button(action: action) { Image(systemName: shown ? "eye.slash" : "eye").font(AppFont.font(.secondary)).foregroundStyle(p.mute).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t(shown ? "secretHide" : "secretShow")).help(hub.t(shown ? "secretHide" : "secretShow")) }

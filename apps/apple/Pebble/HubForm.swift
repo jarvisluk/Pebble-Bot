@@ -24,6 +24,152 @@ extension View {
     }
     func monoInput() -> some View { self.font(AppFont.font(.secondary, design: .monospaced)).autocorrectionDisabled().noAutocap() }; @ViewBuilder func hubFlushFormRow() -> some View { if #available(iOS 18.0, macOS 15.0, *) { self.containerValue(\.hubFlushRow, true) } else { self.listRowInsets(EdgeInsets()) } }; @ViewBuilder func hubChromelessFormRow() -> some View { if #available(iOS 18.0, macOS 15.0, *) { self.containerValue(\.hubChromelessRow, true) } else { self.listRowBackground(Color.clear).listRowInsets(EdgeInsets()) } }
 }
+func hubMultilineEditorHeight(
+    text: String,
+    minHeight: CGFloat,
+    maxHeight: CGFloat,
+    lineHeight: CGFloat,
+    verticalPadding: CGFloat = 22
+) -> CGFloat {
+    let lo = max(platformMinHitTarget, minHeight)
+    let hi = max(lo, maxHeight)
+    guard hi > lo, lineHeight > 0 else { return lo }
+    let maxLinesNeeded = max(1, Int(ceil((hi - verticalPadding) / lineHeight)))
+    var visualLines = 1
+    var lineBytes = 0
+    for b in text.utf8 {
+        if b == 0x0D { continue }
+        if b == 0x0A {
+            visualLines &+= 1
+            lineBytes = 0
+            if visualLines >= maxLinesNeeded { return hi }
+        } else {
+            lineBytes &+= 1
+            if lineBytes >= 56 {
+                visualLines &+= 1
+                lineBytes = 0
+                if visualLines >= maxLinesNeeded { return hi }
+            }
+        }
+    }
+    let estimated = CGFloat(visualLines) * lineHeight + verticalPadding
+    return min(hi, max(lo, estimated.rounded(.up)))
+}
+private extension View {
+    @ViewBuilder func hubConditionalNoAutocap(_ enabled: Bool) -> some View {
+        if enabled { self.noAutocap() } else { self }
+    }
+}
+struct HubMultilineTextEditor: View {
+    @Environment(\.palette) private var p
+    @Binding var text: String
+    var placeholder: String = ""
+    var accessibilityLabel: String? = nil
+    var monospaced: Bool = false
+    var fontRole: AppFont.Role? = nil
+    var minHeight: CGFloat = 100
+    var maxHeight: CGFloat = 200
+    var cornerRadius: CGFloat = 10
+    var surface: Color? = nil
+    var disableAutocorrection: Bool = false
+    var noAutocapitalization: Bool = false
+    var urlKeyboard: Bool = false
+    var secretSemantics: Bool = false
+    var disabled: Bool = false
+
+    private var resolvedRole: AppFont.Role {
+        fontRole ?? (monospaced ? .secondary : .body)
+    }
+
+    private var resolvedFont: Font {
+        AppFont.font(resolvedRole, design: monospaced ? .monospaced : .default)
+    }
+
+    private var editorHeight: CGFloat {
+        let lineHeight = AppFont.pointSize(for: resolvedRole) * 1.42
+        return hubMultilineEditorHeight(
+            text: text,
+            minHeight: minHeight,
+            maxHeight: max(minHeight, maxHeight),
+            lineHeight: lineHeight,
+            verticalPadding: 22
+        )
+    }
+
+    var body: some View {
+        let bg = surface ?? p.s1
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack(alignment: .topLeading) {
+            editorView
+                .font(resolvedFont)
+                .foregroundStyle(p.text)
+                .scrollContentBackground(.hidden)
+                .scrollIndicators(.visible)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #if os(macOS)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 6)
+                #else
+                .padding(.horizontal, 4)
+                .padding(.vertical, 0)
+                #endif
+                .disabled(disabled)
+            if text.isEmpty && !placeholder.isEmpty {
+                Text(placeholder)
+                    .font(resolvedFont)
+                    .foregroundStyle(p.mute)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    #if os(macOS)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    #else
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 8)
+                    #endif
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: editorHeight)
+        .background(bg, in: shape)
+        .overlay(shape.stroke(p.s2, lineWidth: 0.5))
+        .clipShape(shape)
+    }
+
+    @ViewBuilder
+    private var editorView: some View {
+        let base = TextEditor(text: $text)
+        if secretSemantics {
+            configuredEditor(base.hubSecretInputSemantics(kind: nil, allowAutofill: false))
+        } else if monospaced || disableAutocorrection || noAutocapitalization {
+            configuredEditor(
+                base
+                    .autocorrectionDisabled(monospaced || disableAutocorrection)
+                    .hubConditionalNoAutocap(monospaced || noAutocapitalization)
+            )
+        } else {
+            configuredEditor(base)
+        }
+    }
+
+    @ViewBuilder
+    private func configuredEditor<V: View>(_ view: V) -> some View {
+        if urlKeyboard {
+            labeledEditor(view.urlKeyboard())
+        } else {
+            labeledEditor(view)
+        }
+    }
+
+    @ViewBuilder
+    private func labeledEditor<V: View>(_ view: V) -> some View {
+        if let accessibilityLabel, !accessibilityLabel.isEmpty {
+            view.accessibilityLabel(accessibilityLabel)
+        } else {
+            view
+        }
+    }
+}
 struct HubFormField<Field: View>: View {
     @Environment(\.palette) private var p; var label: String; @ViewBuilder var field: () -> Field
     var body: some View {

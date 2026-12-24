@@ -126,10 +126,14 @@ struct MemoryImportSheet: View {
                 .font(AppFont.font(.secondary, weight: .semibold))
                 .foregroundStyle(p.text)
 
-            TextField(hub.t("memImportPastePh"), text: $raw, axis: .vertical)
-                .lineLimit(6...16)
-                .textFieldStyle(.roundedBorder)
-                .font(AppFont.font(.secondary, design: .monospaced))
+            HubMultilineTextEditor(
+                text: $raw,
+                placeholder: hub.t("memImportPastePh"),
+                accessibilityLabel: hub.t("memImportPasteLabel"),
+                monospaced: true,
+                minHeight: 160,
+                maxHeight: 260
+            )
 
             HStack(spacing: 10) {
                 Button(hub.t("memImportBackBtn")) {
