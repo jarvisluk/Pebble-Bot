@@ -344,6 +344,12 @@ enum LiveTimelineTests {
         expectEqual(isNoReplyMarker("NO_REPLY"), true, "exact NO_REPLY matches")
         expectEqual(isNoReplyMarker("  `no_reply`. "), true, "wrapped lowercase NO_REPLY matches")
         expectEqual(isNoReplyMarker("NO_REPLY is a sentinel"), false, "sentence containing NO_REPLY does not match")
+        expectEqual(isNoReplyMarkerOrPrefix("NO_REPLY"), true, "exact NO_REPLY matches prefix helper")
+        expectEqual(isNoReplyMarkerOrPrefix("NO_R"), true, "partial NO_REPLY drip matches prefix helper")
+        expectEqual(isNoReplyMarkerOrPrefix("  `n` "), true, "wrapped single-char prefix matches prefix helper")
+        expectEqual(isNoReplyMarkerOrPrefix("   "), true, "whitespace-only treated as silent")
+        expectEqual(isNoReplyMarkerOrPrefix("Normal prose"), false, "normal prose is not NO_REPLY prefix")
+        expectEqual(isNoReplyMarkerOrPrefix("NO_REPLY is a sentinel"), false, "sentence is not NO_REPLY prefix")
         expectEqual(isNoReplyMarker("No problem"), false, "normal prefix does not match")
 
         let activeNoReply = LiveTurn(

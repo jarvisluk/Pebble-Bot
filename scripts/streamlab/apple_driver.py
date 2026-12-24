@@ -409,6 +409,7 @@ def run_ios_sim_pass(
     http_fn: HttpJsonFn | None = None,
     wait_ready_fn: WaitReadyFn | None = None,
     sleep_fn: SleepFn = time.sleep,
+    cold_launch_warmup_s: float = 3.5,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Run one StreamLab pass on a booted iOS/iPadOS simulator without shutting it down."""
@@ -545,7 +546,10 @@ def run_ios_sim_pass(
         if launch_res.returncode != 0:
             raise RuntimeError(f"simctl launch failed: {launch_res.stderr or launch_res.stdout}")
 
-        sleep_fn(1.5)
+        # Allow freshly launched iOS Simulator app to finish SwiftUI/Metal cold boot
+        # and initial Hub/SSE handshake before ST-01 streaming begins.
+        if cold_launch_warmup_s > 0:
+            sleep_fn(float(cold_launch_warmup_s))
         if kind == "visual_burst":
             _capture_stage(FIVE_STAGE_PHASES[0])
             phase_idx = 1

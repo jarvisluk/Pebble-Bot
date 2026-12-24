@@ -2322,6 +2322,11 @@ func isNoReplyMarker(_ text: String) -> Bool {
     let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n`*_\"'.。!")) // i18n:allow-cjk
     return trimmed.caseInsensitiveCompare("NO_REPLY") == .orderedSame
 }
+func isNoReplyMarkerOrPrefix(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n`*_\"'.。!")) // i18n:allow-cjk
+    guard !trimmed.isEmpty else { return true }
+    return "NO_REPLY".hasPrefix(trimmed.uppercased())
+}
 func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil) -> [LiveTimelineItem] {
     let archivedSegments = live.sortedSegments
     let steps = preSortedSteps ?? live.sortedSteps
