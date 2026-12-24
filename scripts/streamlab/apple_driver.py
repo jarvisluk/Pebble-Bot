@@ -274,6 +274,31 @@ def _build_horizontal_collage(
         return {"ok": False, "reason": str(exc), "path": "", "count": len(existing)}
 
 
+def activate_macos_window(
+    pid: int | None,
+    *,
+    cmd_runner: CommandRunner | None = None,
+    timeout: float = 5.0,
+) -> bool:
+    """Best-effort frontmost activation helper delegating to apple-chat-roundtrip-e2e."""
+    if pid is None or int(pid) <= 0:
+        return False
+    apple_mod = _load_apple_e2e()
+    if cmd_runner is None:
+        return bool(apple_mod.activate_app_window(pid, timeout=timeout))
+
+    def _adapter(
+        cmd: list[str],
+        capture_output: bool = True,
+        text: bool = True,
+        timeout: float = timeout,
+        check: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        return cmd_runner(cmd, timeout)
+
+    return bool(apple_mod.activate_app_window(pid, runner=_adapter, timeout=timeout))
+
+
 def run_macos_pass(
     pass_kind: str,
     app_path: str | Path,

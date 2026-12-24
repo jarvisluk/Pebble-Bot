@@ -451,6 +451,29 @@ def capture_screenshot(desktop_bin: str, win_id: str, out_path: Path) -> bool:
     return cp.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 100
 
 
+def activate_app_window(
+    pid: int | None,
+    *,
+    runner: Any = None,
+    timeout: float = 5.0,
+) -> bool:
+    """Best-effort, non-fatal frontmost activation for a spawned macOS app PID.
+
+    Stabilizes CVDisplayLink cadence during Pass 1 perf-only telemetry capture
+    where Pebble.app is launched in background (`open -g`).
+    """
+    if pid is None or int(pid) <= 0:
+        return False
+    script = f'tell application "System Events" to set frontmost of (first process whose unix id is {int(pid)}) to true'
+    cmd = ["osascript", "-e", script]
+    run_fn = runner or subprocess.run
+    try:
+        cp = run_fn(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return getattr(cp, "returncode", 1) == 0
+    except Exception:
+        return False
+
+
 def run_live_e2e(
     app_path: Path,
     pebble_bin: Path,
@@ -582,6 +605,11 @@ def run_live_e2e(
             raise RuntimeError("timed out locating spawned regression Pebble.app window")
 
         time.sleep(1.5)
+        if spawned_pid is not None:
+            activated = activate_app_window(spawned_pid)
+            report["frontmostActivated"] = activated
+            if activated and perf_only:
+                time.sleep(0.25)
         # Phase 1: pre-send idle
         if perf_only:
             report["phases"]["pre_send_idle"] = {"captured": False, "skippedForPerfOnly": True, "axLatencyMs": 0.0}
