@@ -592,8 +592,8 @@ public struct PebbleStageCompactTopPill: View {
     @State private var isDimmed: Bool = false
     @State private var interactionTick: Int = 0
 
-    public static let restingOpacity: Double = 0.28
-    public static let alertRestingOpacity: Double = 0.82
+    public static let restingOpacity: Double = 0.45
+    public static let alertRestingOpacity: Double = 0.85
 
     public init(
         config: PebbleStageCompactTopPillConfig,
@@ -674,6 +674,12 @@ public struct PebbleStageCompactTopPill: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 bumpActivity()
+                pebbleTriggerDesktopHaptic(.selection)
+                if let onOpenMenu = config.onOpenMenu {
+                    onOpenMenu()
+                } else {
+                    onDefaultOpenMenu()
+                }
             }
 
             pillDivider

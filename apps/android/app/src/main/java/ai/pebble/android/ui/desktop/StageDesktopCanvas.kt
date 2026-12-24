@@ -306,6 +306,7 @@ internal fun StageDesktopCanvas(
     val canvasFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     var viewport by remember(target) { mutableStateOf(DesktopViewportState()) }
+    var isDrawerOpen by remember { mutableStateOf(false) }
     var virtualCursor by remember(target) { mutableStateOf(DesktopVirtualCursorState()) }
     var stickyMods by remember(target) { mutableStateOf(DesktopStickyModifiers()) }
     var dragLocked by remember(target) { mutableStateOf(false) }
@@ -961,7 +962,9 @@ internal fun StageDesktopCanvas(
                             var lastWheelAnchor: Offset? = null
                             var threeFingerActive = false
                             var threeFingerStartMid = Offset.Zero
+                            var threeFingerStartTime = 0L
                             var threeFingerDispatched = false
+                            var threeFingerMoved = false
                             var lastRemotePinchSentMs = 0L
 
                             fun flushWheel(nowMs: Long) {
@@ -1019,15 +1022,23 @@ internal fun StageDesktopCanvas(
                                         if (!threeFingerActive) {
                                             threeFingerActive = true
                                             threeFingerStartMid = mid3
+                                            threeFingerStartTime = System.currentTimeMillis()
                                             threeFingerDispatched = false
-                                        } else if (!threeFingerDispatched && currentGestureMode == DesktopGestureMode.REMOTE_GESTURES) {
+                                            threeFingerMoved = false
+                                        } else {
                                             val dxDp = (mid3.x - threeFingerStartMid.x) / maxOf(density.density, 1f)
                                             val dyDp = (mid3.y - threeFingerStartMid.y) / maxOf(density.density, 1f)
-                                            val swipe = DesktopThreeFingerGesture.classifySwipe(dxDp, dyDp)
-                                            if (swipe != null) {
-                                                threeFingerDispatched = true
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                emitGesture(swipe)
+                                            if (hypot(dxDp.toDouble(), dyDp.toDouble()) > 22.0) {
+                                                threeFingerMoved = true
+                                            }
+                                            if (!threeFingerDispatched && currentGestureMode == DesktopGestureMode.REMOTE_GESTURES) {
+                                                val swipe = DesktopThreeFingerGesture.classifySwipe(dxDp, dyDp)
+                                                if (swipe != null) {
+                                                    threeFingerDispatched = true
+                                                    threeFingerMoved = true
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    emitGesture(swipe)
+                                                }
                                             }
                                         }
                                         pressed.forEach { it.consume() }
@@ -1097,6 +1108,7 @@ internal fun StageDesktopCanvas(
                                                                 boxH = currentBoxH,
                                                                 imageW = iw,
                                                                 imageH = ih,
+                                                                bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
                                                             )
                                                         }
                                                     }
@@ -1133,6 +1145,7 @@ internal fun StageDesktopCanvas(
                                                         boxH = currentBoxH,
                                                         imageW = iw,
                                                         imageH = ih,
+                                                        bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
                                                     )
                                                 }
                                             } else if (isTwoFingerScroll) {
@@ -1158,12 +1171,20 @@ internal fun StageDesktopCanvas(
                                             if (isViewportPanning) {
                                                 val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
                                                 val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
-                                                viewport = currentViewport.applyingPan(dx, dy, currentBoxW, currentBoxH, iw, ih)
+                                                viewport = currentViewport.applyingPan(
+                                                    dx,
+                                                    dy,
+                                                    currentBoxW,
+                                                    currentBoxH,
+                                                    iw,
+                                                    ih,
+                                                    bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
+                                                )
                                                 ch.consume()
                                             } else if (isDirectDragging) {
                                                 loupePos = pos
                                                 loupeDragging = true
-                                                if (currentViewport.isZoomed) {
+                                                if (currentViewport.isTransformed) {
                                                     val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
                                                     val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
                                                     val nextVp = currentViewport.applyingEdgePan(pos, currentBoxW, currentBoxH, iw, ih)
@@ -1193,7 +1214,15 @@ internal fun StageDesktopCanvas(
                                                         isViewportPanning = true
                                                         val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
                                                         val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
-                                                        viewport = currentViewport.applyingPan(dx, dy, currentBoxW, currentBoxH, iw, ih)
+                                                        viewport = currentViewport.applyingPan(
+                                                            dx,
+                                                            dy,
+                                                            currentBoxW,
+                                                            currentBoxH,
+                                                            iw,
+                                                            ih,
+                                                            bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
+                                                        )
                                                         ch.consume()
                                                     }
                                                     DesktopSingleFingerMoveAction.MOUSE_DRAG -> {
@@ -1303,12 +1332,23 @@ internal fun StageDesktopCanvas(
                                 if (isPinchPan && (currentGestureMode == DesktopGestureMode.LOCAL_ZOOM || currentViewOnly)) {
                                     val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
                                     val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
-                                    viewport = currentViewport.snappedAfterGesture(currentBoxW, currentBoxH, iw, ih)
+                                    viewport = currentViewport.snappedAfterGesture(
+                                        currentBoxW,
+                                        currentBoxH,
+                                        iw,
+                                        ih,
+                                        bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
+                                    )
                                 }
                             }
-                            if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) {
-                                Unit
-                            } else if (threeFingerActive) {
+                            if (threeFingerActive) {
+                                if (!threeFingerDispatched && !threeFingerMoved &&
+                                    (System.currentTimeMillis() - threeFingerStartTime) <= 450L
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    isDrawerOpen = !isDrawerOpen
+                                }
+                            } else if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) {
                                 Unit
                             } else if (twoFingerActive) {
                                 if (!isPinchPan && !isTwoFingerScroll &&
@@ -1877,7 +1917,6 @@ internal fun StageDesktopCanvas(
                 run {
                     var settingsMenuOpen by remember { mutableStateOf(false) }
                     var displayMenuOpen by remember { mutableStateOf(false) }
-                    var isDrawerOpen by remember { mutableStateOf(false) }
                     var showDiagnostics by remember { mutableStateOf(false) }
                     var exitArmed by remember { mutableStateOf(false) }
                     LaunchedEffect(exitArmed) {
@@ -2499,7 +2538,7 @@ internal fun StageDesktopCanvas(
                             DesktopSessionState.DegradedPolling -> PebbleStageStatusTone.CONNECTED
                         }
                         PebbleStageChromeLayout(
-                            isZoomed = viewport.isZoomed,
+                            isZoomed = viewport.isTransformed,
                             zoomScale = viewport.scale,
                             onResetZoom = { viewport = DesktopViewportState() },
                             isDrawerOpen = isDrawerOpen,
@@ -2543,6 +2582,23 @@ internal fun StageDesktopCanvas(
                                     onRetryConnect()
                                 }
                             },
+                            compactTopPill = PebbleStageCompactTopPillConfig(
+                                fpsText = if (sessionState == DesktopSessionState.Streaming || sessionState == DesktopSessionState.DegradedPolling) {
+                                    "${streamFpsProvider()} fps"
+                                } else {
+                                    null
+                                },
+                                isKeyboardActive = showText,
+                                onBack = {
+                                    if (isFullscreen) {
+                                        onExitFullscreen()
+                                    } else {
+                                        isDrawerOpen = true
+                                    }
+                                },
+                                onToggleKeyboard = { onToggleText() },
+                                onOpenMenu = { isDrawerOpen = !isDrawerOpen },
+                            ),
                             drawerContent = { _ ->
                                 // Header: status + target switcher + close drawer
                                 Row(

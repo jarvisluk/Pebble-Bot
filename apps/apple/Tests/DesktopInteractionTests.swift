@@ -5,7 +5,7 @@ final class DesktopInteractionTests: XCTestCase {
     func testDirectMoveDragStateMachine() {
         XCTAssertEqual(
             DesktopSingleFingerGesture.classifyDirectMove(isZoomed: false, readOnly: false, longPressDragActive: false),
-            .mouseDrag
+            .viewportPan
         )
         XCTAssertEqual(
             DesktopSingleFingerGesture.classifyDirectMove(isZoomed: true, readOnly: false, longPressDragActive: false),
@@ -39,6 +39,22 @@ final class DesktopInteractionTests: XCTestCase {
             DesktopSingleFingerGesture.classifyLongPressRelease(readOnly: true, didMove: false),
             .ignore
         )
+    }
+
+    func testFreePanAt1xAndKeyboardBottomInset() {
+        let box = CGSize(width: 390, height: 844)
+        let img = CGSize(width: 1920, height: 1080)
+        var vp = DesktopViewportState()
+        vp = vp.applyingPan(delta: CGSize(width: 500, height: -900), boxSize: box, imageSize: img, bottomInset: 280)
+        XCTAssertTrue(vp.isPanned)
+        XCTAssertTrue(vp.isTransformed)
+        XCTAssertGreaterThan(vp.offset.width, 300)
+        XCTAssertLessThan(vp.offset.height, -700)
+        let pt = CGPoint(x: 195, y: 422)
+        let content = vp.viewportToContent(pt, boxSize: box)
+        let roundTrip = vp.contentToViewport(content, boxSize: box)
+        XCTAssertEqual(roundTrip.x, pt.x, accuracy: 0.01)
+        XCTAssertEqual(roundTrip.y, pt.y, accuracy: 0.01)
     }
 
     func testMultiClickSupportsTripleClickAndResets() {
@@ -140,8 +156,10 @@ final class DesktopInteractionTests: XCTestCase {
             containerSize: container,
             remoteAspect: aspect
         )
-        XCTAssertEqual(panned2x.offset.width, (fit.width * 2.0 - container.width) / 2.0, accuracy: 1e-3)
-        XCTAssertEqual(panned2x.offset.height, 0, accuracy: 1e-3)
+        let minVisX = min(72.0, container.width * 0.22)
+        let minVisY = min(72.0, container.height * 0.18)
+        XCTAssertEqual(panned2x.offset.width, (fit.width * 2.0 + container.width) / 2.0 - minVisX, accuracy: 1e-3)
+        XCTAssertEqual(panned2x.offset.height, (fit.height * 2.0 + container.height) / 2.0 - minVisY, accuracy: 1e-3)
 
         var zoomed6x = DesktopAnchoredZoomHelper.zoomed(
             state: zoomed2x,

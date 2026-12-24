@@ -458,8 +458,8 @@ fun PebbleStageCompactTopPill(
 
     val targetAlpha = when {
         !isDimmed || isDrawerOpen -> 1f
-        statusTone == PebbleStageStatusTone.ALERT || statusTone == PebbleStageStatusTone.OFFLINE -> 0.82f
-        else -> 0.28f
+        statusTone == PebbleStageStatusTone.ALERT || statusTone == PebbleStageStatusTone.OFFLINE -> 0.85f
+        else -> 0.45f
     }
     val pillAlpha by animateFloatAsState(
         targetValue = targetAlpha,
@@ -527,7 +527,11 @@ fun PebbleStageCompactTopPill(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { bumpActivity() },
+                    onClick = {
+                        bumpActivity()
+                        val customOpen = config.onOpenMenu
+                        if (customOpen != null) customOpen() else onDefaultOpenMenu()
+                    },
                 )
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
