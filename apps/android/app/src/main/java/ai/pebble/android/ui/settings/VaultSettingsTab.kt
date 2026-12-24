@@ -302,48 +302,6 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(text = store.t("vaultSecurityTitle"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold)
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(store.t("vaultBiometricLock"), color = p.text, fontSize = PebbleFont.body)
-                        Text(store.t("vaultBiometricLockDesc"), color = p.mute, fontSize = PebbleFont.caption)
-                    }
-                    PebbleSwitch(
-                        checked = store.vaultBiometricLockEnabled,
-                        onCheckedChange = { desired ->
-                            val current = store.vaultBiometricLockEnabled
-                            val reason = store.t(if (desired) "vaultBiometricEnableReason" else "vaultBiometricDisableReason")
-                            biometricToggleGuard.requestToggle(
-                                currentValue = current,
-                                targetValue = desired,
-                                authenticate = { onSuccess, onErr ->
-                                    VaultBiometricAuthHelper.authenticate(
-                                        context = context,
-                                        title = store.t("vaultBiometricLock"),
-                                        subtitle = reason,
-                                        onSuccess = onSuccess,
-                                        onError = onErr,
-                                    )
-                                },
-                                onCommit = { confirmed ->
-                                    store.setVaultBiometricLockEnabled(confirmed)
-                                    biometricAuthError = ""
-                                    if (confirmed) revealedMap.clear()
-                                },
-                                onCancelled = { errMsg ->
-                                    biometricAuthError = errMsg.ifBlank { store.t("vaultBiometricCancelled") }
-                                },
-                            )
-                        },
-                    )
-                }
-                if (biometricAuthError.isNotBlank()) {
-                    Text(text = biometricAuthError, color = p.danger, fontSize = PebbleFont.caption)
-                }
-            }
-        }
-        SectionCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Text(text = store.t("vaultTitle"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold); Spacer(Modifier.weight(1f)); Text(text = store.t("vaultCount", mapOf("n" to store.vaultItems.size)), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -503,6 +461,48 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                             }
                         }
                     }
+                }
+            }
+        }
+        SectionCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(text = store.t("vaultSecurityTitle"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(store.t("vaultBiometricLock"), color = p.text, fontSize = PebbleFont.body)
+                        Text(store.t("vaultBiometricLockDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                    }
+                    PebbleSwitch(
+                        checked = store.vaultBiometricLockEnabled,
+                        onCheckedChange = { desired ->
+                            val current = store.vaultBiometricLockEnabled
+                            val reason = store.t(if (desired) "vaultBiometricEnableReason" else "vaultBiometricDisableReason")
+                            biometricToggleGuard.requestToggle(
+                                currentValue = current,
+                                targetValue = desired,
+                                authenticate = { onSuccess, onErr ->
+                                    VaultBiometricAuthHelper.authenticate(
+                                        context = context,
+                                        title = store.t("vaultBiometricLock"),
+                                        subtitle = reason,
+                                        onSuccess = onSuccess,
+                                        onError = onErr,
+                                    )
+                                },
+                                onCommit = { confirmed ->
+                                    store.setVaultBiometricLockEnabled(confirmed)
+                                    biometricAuthError = ""
+                                    if (confirmed) revealedMap.clear()
+                                },
+                                onCancelled = { errMsg ->
+                                    biometricAuthError = errMsg.ifBlank { store.t("vaultBiometricCancelled") }
+                                },
+                            )
+                        },
+                    )
+                }
+                if (biometricAuthError.isNotBlank()) {
+                    Text(text = biometricAuthError, color = p.danger, fontSize = PebbleFont.caption)
                 }
             }
         }
