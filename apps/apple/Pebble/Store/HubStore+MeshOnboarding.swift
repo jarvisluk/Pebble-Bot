@@ -3,7 +3,7 @@ import Foundation; import CryptoKit; import Network
 import UIKit
 #endif
 
-private final class CellularPathState: @unchecked Sendable {
+final class CellularPathState: @unchecked Sendable {
     static let shared = CellularPathState()
     private let lock = NSLock()
     private let monitor = NWPathMonitor()

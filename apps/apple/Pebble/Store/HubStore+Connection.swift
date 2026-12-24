@@ -472,7 +472,7 @@ extension HubStore {
                             directTimeoutMs: directTimeoutMs,
                             staggerMs: staggerMs,
                             directOnly: false,
-                            onCellular: DesktopNetworkPathMonitor.shared.isCellular,
+                            onCellular: CellularPathState.shared.isCellularOnly,
                             probePath: "/api/health"
                         )
                     } catch {
@@ -496,7 +496,7 @@ extension HubStore {
                             directTimeoutMs: directTimeoutMs,
                             staggerMs: staggerMs,
                             directOnly: false,
-                            onCellular: DesktopNetworkPathMonitor.shared.isCellular,
+                            onCellular: CellularPathState.shared.isCellularOnly,
                             probePath: "/api/health"
                         )
                     }
@@ -620,7 +620,7 @@ extension HubStore {
         let connectStartedAt = CFAbsoluteTimeGetCurrent()
         let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         do {
-            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 900, staggerMs: 120, directOnly: directOnly, onCellular: DesktopNetworkPathMonitor.shared.isCellular, probePath: "/api/health")
+            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 900, staggerMs: 120, directOnly: directOnly, onCellular: CellularPathState.shared.isCellularOnly, probePath: "/api/health")
             guard seq == connSeq else { return true }
             let tok = r.token.isEmpty ? profile.token : r.token
             let client = APIClient(base: r.url, token: tok)
