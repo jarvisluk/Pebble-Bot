@@ -45,28 +45,39 @@ object SyntaxHighlighter {
         val preprocessor: Boolean = false,
     )
 
+    private data class HighlightCacheKey(val lang: String, val paletteTag: Int, val code: String)
+
     private val lineCacheLock = Any()
-    private val lineCache = object : LinkedHashMap<String, AnnotatedString>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnnotatedString>?): Boolean {
+    private val lineCache = object : LinkedHashMap<HighlightCacheKey, AnnotatedString>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<HighlightCacheKey, AnnotatedString>?): Boolean {
             return size > MAX_LINE_CACHE_ENTRIES
         }
     }
     private val blockCacheLock = Any()
-    private val blockCache = object : LinkedHashMap<String, AnnotatedString>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnnotatedString>?): Boolean {
+    private val blockCache = object : LinkedHashMap<HighlightCacheKey, AnnotatedString>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<HighlightCacheKey, AnnotatedString>?): Boolean {
             return size > MAX_BLOCK_CACHE_ENTRIES
         }
     }
 
     @Volatile
+    private var cachedStylePaletteRef: PebblePalette? = null
+    @Volatile
     private var cachedStylePaletteKey: Int = 0
     @Volatile
     private var cachedStyles: SyntaxStyles? = null
 
-    private fun stylesFor(p: PebblePalette): SyntaxStyles {
-        val key = p.hashCode()
+    private fun resolvePaletteKey(p: PebblePalette): Int {
+        if (cachedStylePaletteRef === p) return cachedStylePaletteKey
+        return p.hashCode()
+    }
+
+    private fun stylesFor(p: PebblePalette, key: Int = resolvePaletteKey(p)): SyntaxStyles {
         val existing = cachedStyles
-        if (existing != null && cachedStylePaletteKey == key) return existing
+        if (existing != null && (cachedStylePaletteRef === p || cachedStylePaletteKey == key)) {
+            if (cachedStylePaletteRef !== p) cachedStylePaletteRef = p
+            return existing
+        }
         return SyntaxStyles(
             comment = SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic),
             string = SpanStyle(color = p.synString),
@@ -82,6 +93,7 @@ object SyntaxHighlighter {
         ).also {
             cachedStylePaletteKey = key
             cachedStyles = it
+            cachedStylePaletteRef = p
         }
     }
 
@@ -287,16 +299,16 @@ object SyntaxHighlighter {
         if (code.isEmpty() || code.length > MAX_HIGHLIGHT_CHARS) return AnnotatedString(code)
         val lang = LANG_ALIASES[rawLang] ?: normalizeLang(rawLang)
         if (lang.isEmpty()) return AnnotatedString(code)
+        val palTag = resolvePaletteKey(palette)
         val cacheKey = if (code.length <= MAX_CACHE_BLOCK_CHARS) {
-            val palTag = palette.hashCode()
-            "$lang\u0000$palTag\u0000$code"
+            HighlightCacheKey(lang, palTag, code)
         } else null
         if (cacheKey != null) {
             synchronized(blockCacheLock) {
                 blockCache[cacheKey]?.let { return it }
             }
         }
-        val result = highlightNormalized(code, lang, stylesFor(palette))
+        val result = highlightNormalized(code, lang, stylesFor(palette, palTag))
         if (cacheKey != null) {
             synchronized(blockCacheLock) {
                 blockCache[cacheKey] = result
@@ -310,16 +322,16 @@ object SyntaxHighlighter {
         val lang = LANG_ALIASES[rawLang] ?: normalizeLang(rawLang)
         if (lang.isEmpty()) return AnnotatedString(line)
         val cacheable = line.length <= MAX_CACHE_LINE_CHARS
+        val palTag = resolvePaletteKey(palette)
         val cacheKey = if (cacheable) {
-            val palTag = palette.hashCode()
-            "$lang\u0000$palTag\u0000$line"
+            HighlightCacheKey(lang, palTag, line)
         } else null
         if (cacheKey != null) {
             synchronized(lineCacheLock) {
                 lineCache[cacheKey]?.let { return it }
             }
         }
-        val result = highlightNormalized(line, lang, stylesFor(palette))
+        val result = highlightNormalized(line, lang, stylesFor(palette, palTag))
         if (cacheKey != null) {
             synchronized(lineCacheLock) {
                 lineCache[cacheKey] = result

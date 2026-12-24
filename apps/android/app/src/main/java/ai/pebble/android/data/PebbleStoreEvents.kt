@@ -95,28 +95,57 @@ internal inline fun <T> insertBySeqOrdered(
     out.add(lo, item)
     return out
 }
-private fun recentToolsForTurn(turn: LiveTurn?, fallbackTool: String? = null): List<String> {
-    val out = ArrayList<String>(6)
-    fun append(raw: String?) {
-        val t = raw?.trim().orEmpty()
-        if (t.isEmpty()) return
-        val compact = if (t.length > 32) t.take(31) + "…" else t
-        if (out.isEmpty() || out[out.size - 1] != compact) {
-            out.add(compact)
-            if (out.size > 5) out.removeAt(0)
-        }
-    }
+internal fun recentToolsForTurn(turn: LiveTurn?, fallbackTool: String? = null): List<String> {
     val steps = turn?.steps
     if (!steps.isNullOrEmpty()) {
         var sorted = true
         for (i in 1 until steps.size) {
             if (steps[i].seq < steps[i - 1].seq) { sorted = false; break }
         }
-        val ordered = if (sorted) steps else steps.sortedBy { it.seq }
+        if (sorted) {
+            val out = ArrayList<String>(5)
+            fun prepend(raw: String?): Boolean {
+                val t = raw?.trim().orEmpty()
+                if (t.isEmpty()) return false
+                val compact = if (t.length > 32) t.take(31) + "…" else t
+                if (out.isEmpty() || out[out.size - 1] != compact) {
+                    out.add(compact)
+                    if (out.size >= 5) return true
+                }
+                return false
+            }
+            if (!prepend(fallbackTool) && !prepend(turn.lastTool)) {
+                for (i in steps.lastIndex downTo 0) {
+                    if (prepend(steps[i].tool)) break
+                }
+            }
+            if (out.size > 1) out.reverse()
+            return out
+        }
+        val out = ArrayList<String>(6)
+        fun append(raw: String?) {
+            val t = raw?.trim().orEmpty()
+            if (t.isEmpty()) return
+            val compact = if (t.length > 32) t.take(31) + "…" else t
+            if (out.isEmpty() || out[out.size - 1] != compact) {
+                out.add(compact)
+                if (out.size > 5) out.removeAt(0)
+            }
+        }
+        val ordered = steps.sortedBy { it.seq }
         for (s in ordered) append(s.tool)
+        append(turn.lastTool)
+        append(fallbackTool)
+        return out
     }
-    append(turn?.lastTool)
-    append(fallbackTool)
+    val out = ArrayList<String>(2)
+    val t1 = turn?.lastTool?.trim().orEmpty()
+    if (t1.isNotEmpty()) out.add(if (t1.length > 32) t1.take(31) + "…" else t1)
+    val t2 = fallbackTool?.trim().orEmpty()
+    if (t2.isNotEmpty()) {
+        val c2 = if (t2.length > 32) t2.take(31) + "…" else t2
+        if (out.isEmpty() || out[out.size - 1] != c2) out.add(c2)
+    }
     return out
 }
 internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredCloneTaskId: String? = null, completedSteps: Int = 0, completedSummary: String? = null, immediate: Boolean = true) {
