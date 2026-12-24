@@ -627,6 +627,13 @@ func (h *Hub) isMeshPeerRevoked(peer mesh.PeerID) bool {
 	}
 	return false
 }
+func shouldPersistMeshListenPort(explicitListenAddr string, boundPort int) bool {
+	if boundPort <= 0 || boundPort == 3789 {
+		return false
+	}
+	return strings.TrimSpace(explicitListenAddr) != "" || boundPort == mesh.DefaultListenPort
+}
+
 func (h *Hub) StartMesh() error {
 	if h == nil {
 		return errors.New("hub is nil")
@@ -751,10 +758,12 @@ func (h *Hub) StartMesh() error {
 		h.setMeshStartError(err)
 		return fmt.Errorf("start mesh node: %w", err)
 	}
-	if explicitListenAddr == "" && stateDir != "" && h.store != nil {
+	if stateDir != "" && h.store != nil {
 		if la := mn.LocalAddr(); la != nil {
-			if _, port, perr := net.SplitHostPort(la.String()); perr == nil && port != "" && port != "0" && port != "3789" {
-				_ = h.store.SetMeta("mesh_listen_port", port)
+			if _, port, perr := net.SplitHostPort(la.String()); perr == nil {
+				if pnum, nerr := strconv.Atoi(port); nerr == nil && shouldPersistMeshListenPort(explicitListenAddr, pnum) {
+					_ = h.store.SetMeta("mesh_listen_port", port)
+				}
 			}
 		}
 	}

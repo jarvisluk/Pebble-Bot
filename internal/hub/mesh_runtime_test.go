@@ -82,6 +82,15 @@ func TestHubMeshStartupShutdownAndPersistence(t *testing.T) {
 	tbFailIf(t, len(st2.ListenAddrs) == 0 || st2.ListenAddrs[0] != st1.ListenAddrs[0], "expected mesh restart to reuse persisted UDP port %v, got %v", st1.ListenAddrs, st2.ListenAddrs)
 	tbFailIf(t, st2.Security == nil || !st2.Security.PostQuantumKEX || st2.Security.PQPubKeyFingerprint != pqFP1, "expected persisted PQPubKeyFingerprint %q after restart, got %+v", pqFP1, st2.Security)
 }
+
+func TestShouldPersistMeshListenPort(t *testing.T) {
+	t.Parallel()
+	tbFailIf(t, !shouldPersistMeshListenPort("", mesh.DefaultListenPort), "default port 4433 must be persisted")
+	tbFailIf(t, shouldPersistMeshListenPort("", 54321), "ephemeral fallback port must not be persisted when listenAddr is implicit")
+	tbFailIf(t, !shouldPersistMeshListenPort("0.0.0.0:54321", 54321), "explicit listenAddr port must be persisted")
+	tbFailIf(t, shouldPersistMeshListenPort("", 0), "port 0 must never be persisted")
+	tbFailIf(t, shouldPersistMeshListenPort("0.0.0.0:3789", 3789), "HTTP port 3789 must never be persisted")
+}
 func TestHubMeshEventSyncAndRevocation(t *testing.T) {
 	t.Parallel()
 	tmp, enabled := t.TempDir(), true

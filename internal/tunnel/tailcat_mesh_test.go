@@ -334,7 +334,7 @@ func (f fakeTailcatPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	return f.Conn.Write(p)
 }
 
-func TestTailcatClientUnderlayDialFlowRetriesOnFirstTimeout(t *testing.T) {
+func TestTailcatClientUnderlayDialFlowUsesFullBudgetWithoutSplitRetry(t *testing.T) {
 	pk := tailcat.NewPrivateKey()
 	tcAddr := pk.Public.Addr()
 
@@ -346,45 +346,86 @@ func TestTailcatClientUnderlayDialFlowRetriesOnFirstTimeout(t *testing.T) {
 	parentDL, _ := parentCtx.Deadline()
 
 	var attempts int
-	var firstDL time.Time
+	var gotDL time.Time
 	c1, c2 := net.Pipe()
 	defer func() { _ = c2.Close() }()
 
-	u.dialFlowFn = func(dctx context.Context, gotAddr tailcat.Addr, gotPort uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
+	u.dialFlowFn = func(dctx context.Context, cli *tailcat.Client, gotAddr tailcat.Addr, gotPort uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
 		attempts++
+		tbFailIf(t, cli != nil, "expected cold dial on first attempt")
 		tbFailIf(t, gotAddr != tcAddr || gotPort != MeshTailcatUDPPort, "unexpected dial args: %v %d", gotAddr, gotPort)
-		if attempts == 1 {
-			firstDL, _ = dctx.Deadline()
-			return nil, nil, context.DeadlineExceeded
-		}
+		gotDL, _ = dctx.Deadline()
+		// Simulate a dial completing just past the old 4s split cap without burning 4s wall time.
 		return nil, fakeTailcatPacketConn{Conn: c1}, nil
 	}
 
 	addr, err := u.DialFlow(parentCtx, tcAddr, MeshTailcatUDPPort)
-	tbFailIf(t, err != nil, "DialFlow expected retry success, got: %v", err)
-	tbFailIf(t, attempts != 2, "DialFlow attempts = %d, want 2", attempts)
+	tbFailIf(t, err != nil, "DialFlow expected success, got: %v", err)
+	tbFailIf(t, attempts != 1, "DialFlow attempts = %d, want 1 (no 4s split retry)", attempts)
 	tbFailIf(t, addr.Underlay != TailcatClientUnderlayName || addr.Key == "", "unexpected underlay addr: %+v", addr)
-	tbFailIf(t, !firstDL.Before(parentDL.Add(-2*time.Second)), "first attempt deadline %v should be bounded well below parent deadline %v", firstDL, parentDL)
+	tbFailIf(t, gotDL.Before(parentDL.Add(-100*time.Millisecond)), "dial deadline %v should preserve full parent deadline %v", gotDL, parentDL)
 	u.Release(addr)
 }
 
-func TestTailcatClientUnderlayDialFlowSkipsRetryOnShortBudget(t *testing.T) {
+func TestTailcatClientUnderlayDialFlowReusesWarmClientAndEvictsOnError(t *testing.T) {
 	pk := tailcat.NewPrivateKey()
 	tcAddr := pk.Public.Addr()
 
 	u := newTailcatClientUnderlay().(*tailcatClientUnderlay)
 	defer func() { _ = u.Close() }()
 
-	shortCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
+	warm1 := &tailcat.Client{Server: tcAddr}
+	warm2 := &tailcat.Client{Server: tcAddr}
+	var seen []*tailcat.Client
+	var pipes []net.Conn
+	defer func() {
+		for _, p := range pipes {
+			_ = p.Close()
+		}
+	}()
 
-	var attempts int
-	u.dialFlowFn = func(_ context.Context, _ tailcat.Addr, _ uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
-		attempts++
-		return nil, nil, context.DeadlineExceeded
+	call := 0
+	u.dialFlowFn = func(_ context.Context, cli *tailcat.Client, _ tailcat.Addr, _ uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
+		call++
+		seen = append(seen, cli)
+		switch call {
+		case 1:
+			c1, c2 := net.Pipe()
+			pipes = append(pipes, c2)
+			return warm1, fakeTailcatPacketConn{Conn: c1}, nil
+		case 2:
+			c1, c2 := net.Pipe()
+			pipes = append(pipes, c2)
+			return cli, fakeTailcatPacketConn{Conn: c1}, nil
+		case 3:
+			return cli, nil, context.DeadlineExceeded
+		default:
+			c1, c2 := net.Pipe()
+			pipes = append(pipes, c2)
+			return warm2, fakeTailcatPacketConn{Conn: c1}, nil
+		}
 	}
 
-	_, err := u.DialFlow(shortCtx, tcAddr, MeshTailcatUDPPort)
-	tbFailIf(t, err == nil, "expected error on short budget")
-	tbFailIf(t, attempts != 1, "expected 1 attempt on short budget, got %d", attempts)
+	// 1st dial: cold -> stores warm1.
+	a1, err := u.DialFlow(context.Background(), tcAddr, MeshTailcatUDPPort)
+	tbFailIf(t, err != nil, "1st DialFlow failed: %v", err)
+	tbFailIf(t, seen[0] != nil, "1st dial must be cold (nil client)")
+
+	// 2nd dial: reuses warm1 even after releasing flow 1.
+	u.Release(a1)
+	a2, err := u.DialFlow(context.Background(), tcAddr, MeshTailcatUDPPort)
+	tbFailIf(t, err != nil, "2nd DialFlow failed: %v", err)
+	tbFailIf(t, seen[1] != warm1, "2nd dial should reuse warm1 client")
+	u.Release(a2)
+
+	// 3rd dial: fails with timeout -> evicts warm1.
+	_, err = u.DialFlow(context.Background(), tcAddr, MeshTailcatUDPPort)
+	tbFailIf(t, err == nil, "3rd DialFlow expected error")
+	tbFailIf(t, seen[2] != warm1, "3rd dial should attempt warm1 before eviction")
+
+	// 4th dial: must be cold again (warm1 evicted) -> stores warm2.
+	a4, err := u.DialFlow(context.Background(), tcAddr, MeshTailcatUDPPort)
+	tbFailIf(t, err != nil, "4th DialFlow failed: %v", err)
+	tbFailIf(t, seen[3] != nil, "4th dial should be cold after error eviction")
+	u.Release(a4)
 }

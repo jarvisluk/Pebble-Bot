@@ -24,11 +24,13 @@ if [ "$FORCE_RESTART" != "1" ] && [ "$DEPLOY_IDLE_WAIT_SEC" != "0" ]; then
     "DEPLOY_IDLE_WAIT_SEC=$(printf '%q' "$DEPLOY_IDLE_WAIT_SEC") FORCE_RESTART=$(printf '%q' "$FORCE_RESTART") python3 - --config '~/Library/Application Support/bot-hub/config/bots.json' --config '~/Library/Application Support/Pebble/config/bots.json'" \
     < "$ROOT/scripts/deploy-idle-check.py"
 fi
-REMOTE_OUTPUT="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_APP" "$STAGING" "$BACKUP" <<'EOF'
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:3789/healthz}"
+REMOTE_OUTPUT="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_APP" "$STAGING" "$BACKUP" "$HEALTH_URL" <<'EOF'
 set -euo pipefail
 APP_PATH="$1"
 STAGING="$2"
 BACKUP="$3"
+HEALTH_URL="$4"
 
 codesign --verify --deep --strict "$STAGING"
 APP_EXE="${APP_PATH}/Contents/MacOS/Pebble"
@@ -89,15 +91,15 @@ fi
 rm -rf "$BACKUP"
 
 READY=0
-for _ in $(seq 1 30); do
-  if pgrep -f "$APP_EXE" >/dev/null 2>&1 && pgrep -f "$SIDECAR_EXE" >/dev/null 2>&1; then
+for _ in $(seq 1 40); do
+  if pgrep -f "$APP_EXE" >/dev/null 2>&1 && pgrep -f "$SIDECAR_EXE" >/dev/null 2>&1 && curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
     READY=1
     break
   fi
   sleep 0.5
 done
 if [ "$READY" -ne 1 ]; then
-  echo "ERROR: remote Pebble did not stay running after restart" >&2
+  echo "ERROR: remote Pebble failed health check ($HEALTH_URL) after restart" >&2
   exit 1
 fi
 

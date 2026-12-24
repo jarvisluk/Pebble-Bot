@@ -9,6 +9,7 @@ import (
 	"github.com/tailscale/tailcat"
 	"log"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,8 +17,191 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"tailscale.com/tailcfg"
 	"time"
 )
+
+const (
+	derpMapFetchTimeout           = 3 * time.Second
+	derpRegionProbeTimeout        = 2 * time.Second
+	derpHysteresisMaxPersistedRTT = 250 * time.Millisecond
+	derpHysteresisMinAbsGain      = 40 * time.Millisecond
+	derpHysteresisMinPctGain      = 30 // percent faster
+)
+
+type derpMapFetcher func(ctx context.Context, derpMapURL string) (*tailcfg.DERPMap, error)
+type derpRegionProber func(ctx context.Context, reg *tailcfg.DERPRegion) (time.Duration, error)
+
+func defaultDERPMapFetcher(ctx context.Context, derpMapURL string) (*tailcfg.DERPMap, error) {
+	opts := []any{tailcat.ExpandForServer}
+	if strings.TrimSpace(derpMapURL) != "" {
+		opts = append(opts, tailcat.DERPMapURL(strings.TrimSpace(derpMapURL)))
+	}
+	return tailcat.FetchDERPMap(ctx, opts...)
+}
+
+func defaultDERPRegionProber(ctx context.Context, reg *tailcfg.DERPRegion) (time.Duration, error) {
+	if reg == nil || len(reg.Nodes) == 0 {
+		return 0, errors.New("region has no nodes")
+	}
+	node := reg.Nodes[0]
+	host := strings.TrimSpace(node.HostName)
+	if host == "" {
+		return 0, errors.New("node has empty hostname")
+	}
+	scheme := "https"
+	if node.InsecureForTests {
+		scheme = "http"
+	}
+	port := node.DERPPort
+	var target string
+	if port > 0 && ((scheme == "https" && port != 443) || (scheme == "http" && port != 80)) {
+		target = fmt.Sprintf("%s://%s/derp/latency-check", scheme, net.JoinHostPort(host, strconv.Itoa(port)))
+	} else {
+		target = fmt.Sprintf("%s://%s/derp/latency-check", scheme, host)
+	}
+	pctx, cancel := context.WithTimeout(ctx, derpRegionProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	cli := &http.Client{
+		Transport: &http.Transport{
+			DisableKeepAlives:   true,
+			TLSHandshakeTimeout: derpRegionProbeTimeout,
+		},
+	}
+	defer cli.CloseIdleConnections()
+	t0 := time.Now()
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return 0, fmt.Errorf("derp probe status %d", resp.StatusCode)
+	}
+	return time.Since(t0), nil
+}
+
+func derpRegionHost(reg *tailcfg.DERPRegion) string {
+	if reg == nil || len(reg.Nodes) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(reg.Nodes[0].HostName)
+}
+
+func shouldSwitchDERPRegion(persistedRTT, bestRTT time.Duration) bool {
+	if persistedRTT > derpHysteresisMaxPersistedRTT {
+		return true
+	}
+	if bestRTT >= persistedRTT {
+		return false
+	}
+	gain := persistedRTT - bestRTT
+	return gain >= derpHysteresisMinAbsGain && gain*100 >= persistedRTT*derpHysteresisMinPctGain
+}
+
+// selectDERPRegion picks the best region from dm using measured RTTs and hysteresis.
+// Returns (chosen, chosenRTT, switched).
+func selectDERPRegion(dm *tailcfg.DERPMap, persisted *tailcfg.DERPRegion, rtts map[tailcfg.DERPRegionID]time.Duration) (*tailcfg.DERPRegion, time.Duration, bool) {
+	if dm == nil || len(dm.Regions) == 0 {
+		if persisted != nil {
+			return persisted, 0, false
+		}
+		return nil, 0, false
+	}
+	var bestReg *tailcfg.DERPRegion
+	var bestRTT time.Duration
+	for rid, reg := range dm.Regions {
+		if reg == nil {
+			continue
+		}
+		rtt, ok := rtts[rid]
+		if !ok || rtt <= 0 {
+			continue
+		}
+		if bestReg == nil || rtt < bestRTT || (rtt == bestRTT && rid < bestReg.RegionID) {
+			bestReg = reg
+			bestRTT = rtt
+		}
+	}
+	if bestReg == nil {
+		if persisted != nil {
+			return persisted, 0, false
+		}
+		return nil, 0, false
+	}
+	if persisted == nil {
+		return bestReg, bestRTT, true
+	}
+	persistedReg, inMap := dm.Regions[persisted.RegionID]
+	persistedRTT, reachable := rtts[persisted.RegionID]
+	if !inMap || persistedReg == nil || !reachable || persistedRTT <= 0 {
+		return bestReg, bestRTT, true
+	}
+	if bestReg.RegionID == persisted.RegionID {
+		return persistedReg, persistedRTT, false
+	}
+	if shouldSwitchDERPRegion(persistedRTT, bestRTT) {
+		return bestReg, bestRTT, true
+	}
+	return persistedReg, persistedRTT, false
+}
+
+func autoSelectDERPRegion(ctx context.Context, derpMapURL string, persisted *tailcfg.DERPRegion, fetchFn derpMapFetcher, probeFn derpRegionProber) (*tailcfg.DERPRegion, time.Duration, string) {
+	if fetchFn == nil {
+		fetchFn = defaultDERPMapFetcher
+	}
+	if probeFn == nil {
+		probeFn = defaultDERPRegionProber
+	}
+	fctx, fcancel := context.WithTimeout(ctx, derpMapFetchTimeout)
+	dm, err := fetchFn(fctx, derpMapURL)
+	fcancel()
+	if err != nil || dm == nil || len(dm.Regions) == 0 {
+		if persisted != nil {
+			return persisted, 0, "fallback-persisted"
+		}
+		return nil, 0, "fetch-failed"
+	}
+	if len(dm.Regions) == 1 {
+		for _, reg := range dm.Regions {
+			return reg, 0, "sole-region"
+		}
+	}
+	rtts := make(map[tailcfg.DERPRegionID]time.Duration, len(dm.Regions))
+	var rttMu sync.Mutex
+	var wg sync.WaitGroup
+	for rid, reg := range dm.Regions {
+		if reg == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(id tailcfg.DERPRegionID, r *tailcfg.DERPRegion) {
+			defer wg.Done()
+			d, perr := probeFn(ctx, r)
+			if perr == nil && d > 0 {
+				rttMu.Lock()
+				rtts[id] = d
+				rttMu.Unlock()
+			}
+		}(rid, reg)
+	}
+	wg.Wait()
+	chosen, chosenRTT, switched := selectDERPRegion(dm, persisted, rtts)
+	if chosen == nil {
+		if persisted != nil {
+			return persisted, 0, "fallback-unreachable"
+		}
+		return nil, 0, "unreachable"
+	}
+	if switched {
+		return chosen, chosenRTT, "auto-selected"
+	}
+	return chosen, chosenRTT, "kept-persisted"
+}
 
 const Port, tailcatDialAttemptTimeout, tailcatReconnectTimeout, tailcatMinReconnectGap, tailcatRecentTrafficWindow = 3789, 8 * time.Second, 15 * time.Second, 3 * time.Second, 10 * time.Second
 
@@ -358,7 +542,17 @@ func ListenHandle(ctx context.Context, identityFile, derpMapURL string) (*Tailca
 		return nil, err
 	}
 	srv := &tailcat.Server{Key: id.Private, PresharedKey: id.Public.PresharedKey, DERPMapURL: derpMapURL, Logf: logf}
-	zzIf(len(id.Public.Region) > 0 && derpMapURL == "", func() { srv.Region = id.Public.Region[0] })
+	var persisted *tailcfg.DERPRegion
+	if len(id.Public.Region) > 0 {
+		persisted = id.Public.Region[0]
+	}
+	chosen, chosenRTT, reason := autoSelectDERPRegion(ctx, derpMapURL, persisted, defaultDERPMapFetcher, defaultDERPRegionProber)
+	if chosen != nil {
+		srv.Region = chosen
+		log.Printf("[tailcat] DERP region selected: id=%d code=%s host=%s rtt=%s reason=%s", chosen.RegionID, chosen.RegionCode, derpRegionHost(chosen), chosenRTT.Round(time.Millisecond), reason)
+	} else {
+		log.Printf("[tailcat] DERP region auto-selection yielded no region (reason=%s); delegating to tailcat default", reason)
+	}
 	lctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	ln, err := srv.Listen(lctx, "tcp", fmt.Sprintf(":%d", Port))

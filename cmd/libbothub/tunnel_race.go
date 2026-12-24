@@ -128,6 +128,7 @@ type raceDialOutcome struct {
 	matchedLink    string
 	isTailscale    bool
 	usesSharedMesh bool
+	source         string
 	err            error
 }
 
@@ -385,7 +386,7 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 		underlayTimeout = time.Duration(ms) * time.Millisecond
 	}
 	probePath := normalizeRaceProbePath(spec.ProbePath)
-	probeTimeout := 1500 * time.Millisecond
+	probeTimeout := 2500 * time.Millisecond
 	if spec.ProbeTimeoutMs > 0 {
 		ms := spec.ProbeTimeoutMs
 		if ms < 150 {
@@ -723,7 +724,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 			close(directDone)
 		}()
 
-		launchDirect := func(peer *raceMeshPeer, wg *sync.WaitGroup) {
+		launchDirect := func(peer *raceMeshPeer, source string, wg *sync.WaitGroup) {
 			go func() {
 				defer directWG.Done()
 				if wg != nil {
@@ -732,7 +733,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 				dctx, dcancel := context.WithTimeout(raceCtx, directTimeout)
 				defer dcancel()
 				if _, err := sharedTr.Node().DialPeerDirect(dctx, peer.peerID); err != nil {
-					resCh <- raceDialOutcome{err: err}
+					resCh <- raceDialOutcome{source: source, err: err}
 					return
 				}
 				cand := raceDialOutcome{
@@ -741,9 +742,10 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					token:          peer.token,
 					matchedLink:    peer.fullLink,
 					usesSharedMesh: true,
+					source:         source,
 				}
 				if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
-					resCh <- raceDialOutcome{err: err}
+					resCh <- raceDialOutcome{source: source, err: err}
 					return
 				}
 				resCh <- cand
@@ -759,7 +761,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 				close(lanDone)
 			}()
 			for _, mp := range lanDirectPeers {
-				launchDirect(mp, &lanWG)
+				launchDirect(mp, "lan", &lanWG)
 			}
 		} else {
 			close(lanDone)
@@ -768,7 +770,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 		if len(wanDirectPeers) > 0 {
 			if len(lanDirectPeers) == 0 {
 				for _, mp := range wanDirectPeers {
-					launchDirect(mp, nil)
+					launchDirect(mp, "wan", nil)
 				}
 			} else {
 				lanHeadStart := stagger
@@ -782,14 +784,14 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					case <-raceCtx.Done():
 						for range wanDirectPeers {
 							directWG.Done()
-							resCh <- raceDialOutcome{err: raceCtx.Err()}
+							resCh <- raceDialOutcome{source: "wan", err: raceCtx.Err()}
 						}
 						return
 					case <-lanDone:
 					case <-timer.C:
 					}
 					for _, mp := range wanDirectPeers {
-						launchDirect(mp, nil)
+						launchDirect(mp, "wan", nil)
 					}
 				}()
 			}
@@ -811,16 +813,16 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					headStart.Stop()
 				case <-raceCtx.Done():
 					headStart.Stop()
-					resCh <- raceDialOutcome{err: raceCtx.Err()}
+					resCh <- raceDialOutcome{source: "mdns", err: raceCtx.Err()}
 					return
 				}
 				if raceCtx.Err() != nil {
-					resCh <- raceDialOutcome{err: raceCtx.Err()}
+					resCh <- raceDialOutcome{source: "mdns", err: raceCtx.Err()}
 					return
 				}
 				lanPeers, berr := browseFn(raceCtx, 450*time.Millisecond, sharedTr.PeerID().String())
 				if berr != nil || len(lanPeers) == 0 || raceCtx.Err() != nil {
-					resCh <- raceDialOutcome{err: cmp.Or(berr, raceCtx.Err(), errors.New("mdns no matching lan peer"))}
+					resCh <- raceDialOutcome{source: "mdns", err: cmp.Or(berr, raceCtx.Err(), errors.New("mdns no matching lan peer"))}
 					return
 				}
 				type matchedLAN struct {
@@ -842,7 +844,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					matches = append(matches, matchedLAN{mp: mp, addrs: addrs})
 				}
 				if len(matches) == 0 {
-					resCh <- raceDialOutcome{err: errors.New("mdns no matching lan peer")}
+					resCh <- raceDialOutcome{source: "mdns", err: errors.New("mdns no matching lan peer")}
 					return
 				}
 				// Race all matching LAN peers concurrently so a slow/dead first peer never blocks discovery.
@@ -891,7 +893,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						lastErr = out.err
 					}
 				}
-				resCh <- raceDialOutcome{err: cmp.Or(lastErr, errors.New("mdns lan recovery failed"))}
+				resCh <- raceDialOutcome{source: "mdns", err: cmp.Or(lastErr, errors.New("mdns lan recovery failed"))}
 			}()
 		}
 	} else {
@@ -911,7 +913,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 				case <-raceCtx.Done():
 					timer.Stop()
 					for range len(underlayPeers) + len(others) {
-						resCh <- raceDialOutcome{err: raceCtx.Err()}
+						resCh <- raceDialOutcome{source: "underlay", err: raceCtx.Err()}
 					}
 					return
 				}
@@ -923,7 +925,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					dial, closeFn, err := meshConnect(uctx, peer.underlayURL)
 					ucancel()
 					if err != nil {
-						resCh <- raceDialOutcome{err: err}
+						resCh <- raceDialOutcome{source: "tailcat", err: err}
 						return
 					}
 					cand := raceDialOutcome{
@@ -931,12 +933,13 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						closeClient: closeFn,
 						token:       peer.token,
 						matchedLink: peer.fullLink,
+						source:      "tailcat",
 					}
 					if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
 						if closeFn != nil {
 							_ = closeFn()
 						}
-						resCh <- raceDialOutcome{err: err}
+						resCh <- raceDialOutcome{source: "tailcat", err: err}
 						return
 					}
 					resCh <- cand
@@ -950,7 +953,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						_, err := dialTailscaleCheck(wctx)
 						wcancel()
 						if err != nil {
-							resCh <- raceDialOutcome{err: err}
+							resCh <- raceDialOutcome{source: "tailscale", err: err}
 							return
 						}
 						tsTarget := target.tsTarget
@@ -960,9 +963,10 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 							token:       target.token,
 							matchedLink: target.link,
 							isTailscale: true,
+							source:      "tailscale",
 						}
 						if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
-							resCh <- raceDialOutcome{err: err}
+							resCh <- raceDialOutcome{source: "tailscale", err: err}
 							return
 						}
 						resCh <- cand
@@ -972,7 +976,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					dial, closeFn, err := tunnelConnect(uctx, target.link)
 					ucancel()
 					if err != nil {
-						resCh <- raceDialOutcome{err: err}
+						resCh <- raceDialOutcome{source: target.kind, err: err}
 						return
 					}
 					cand := raceDialOutcome{
@@ -980,12 +984,13 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						closeClient: closeFn,
 						token:       target.token,
 						matchedLink: target.link,
+						source:      target.kind,
 					}
 					if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
 						if closeFn != nil {
 							_ = closeFn()
 						}
-						resCh <- raceDialOutcome{err: err}
+						resCh <- raceDialOutcome{source: target.kind, err: err}
 						return
 					}
 					resCh <- cand
@@ -997,6 +1002,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 	var winner *raceDialOutcome
 	var lastErr error
 	var lastUnauthErr error
+	var errParts []string
 	received := 0
 	for received < totalWorkers {
 		var out raceDialOutcome
@@ -1044,11 +1050,20 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 			if isRaceProbeUnauthorizedError(out.err) {
 				lastUnauthErr = out.err
 			}
+			label := strings.TrimSpace(out.source)
+			if label != "" {
+				errParts = append(errParts, fmt.Sprintf("%s: %s", label, out.err.Error()))
+			} else {
+				errParts = append(errParts, out.err.Error())
+			}
 		}
 	}
 	closeShared()
 	if lastUnauthErr != nil {
 		return raceDialOutcome{err: lastUnauthErr}
+	}
+	if len(errParts) > 0 {
+		return raceDialOutcome{err: errors.New(strings.Join(errParts, "; "))}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("all tunnel race candidates failed")

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -785,4 +786,55 @@ func TestStartTunnelRaceClearsStaleLastFastPeerOnFailure(t *testing.T) {
 	tbMust(t, json.Unmarshal([]byte(raw), &resp))
 	tbFailIf(t, resp.Error == "", "expected race failure against closed peer")
 	tbFailIf(t, !currentLastFastPeer().IsZero(), "expected stale lastFastPeer to be cleared after failed race, still got %s", currentLastFastPeer())
+}
+
+func TestStartTunnelRaceAggregatesCandidateErrors(t *testing.T) {
+	origTC := tunnelConnectFn
+	origBrowse := browseLANPeersForRaceFn
+	t.Cleanup(func() {
+		tunnelConnectFn = origTC
+		browseLANPeersForRaceFn = origBrowse
+		stopTunnelInternal()
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	mdnsDone := make(chan struct{})
+	var mdnsOnce sync.Once
+	browseLANPeersForRaceFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
+		mdnsOnce.Do(func() { close(mdnsDone) })
+		return nil, errors.New("mdns browse boom")
+	}
+	tunnelConnectFn = func(uctx context.Context, _ string) (func(context.Context) (net.Conn, error), func() error, error) {
+		select {
+		case <-mdnsDone:
+		case <-uctx.Done():
+		}
+		return nil, nil, errors.New("tailcat relay timeout")
+	}
+
+	deadID, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	deadLAN := mesh.FormatPeerLink(deadID.PeerID, "192.0.2.1:4789")
+	tcLink := makeValidTailcatTestLink(t, "")
+
+	spec := tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: deadLAN, Token: "tok"},
+			{Link: tcLink, Token: "tok"},
+		},
+		DirectTimeoutMs: 150,
+		StaggerMs:       50,
+		DirectOnly:      false,
+	}
+	specBytes, err := json.Marshal(spec)
+	tbMust(t, err)
+
+	raw := startTunnelJSON(string(specBytes), "tok")
+	var resp tunnelResp
+	tbMust(t, json.Unmarshal([]byte(raw), &resp))
+	tbFailIf(t, resp.URL != "", "expected failure, got url=%q", resp.URL)
+	tbFailIf(t, !strings.Contains(resp.Error, "mdns: mdns browse boom"), "expected mdns error in aggregate, got %q", resp.Error)
+	tbFailIf(t, !strings.Contains(resp.Error, "tailcat: tailcat relay timeout"), "expected tailcat error in aggregate, got %q", resp.Error)
+	tbFailIf(t, !strings.Contains(resp.Error, "wan:"), "expected direct wan error in aggregate, got %q", resp.Error)
 }

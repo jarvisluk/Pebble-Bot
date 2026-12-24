@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"tailscale.com/tailcfg"
 	"testing"
 	"time"
 )
@@ -357,4 +358,86 @@ func TestManagedTailcatClientPreservesActiveStreamOnDialTimeout(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(m.Dial(bgCtx)) == nil, "expected slow background dial to fail under cellular stall")
 	tbLazyF(t, created.Load() != 1, "active live stream must prevent tearing down client #1; created=%d", func() []any { return []any{created.Load()} })
 	tbFailNowIf(t, firstClient.closed.Load(), "client #1 was closed while active video stream had recent inbound traffic")
+}
+
+func TestDERPRegionSelectionAndHysteresis(t *testing.T) {
+	t.Parallel()
+	r301 := &tailcfg.DERPRegion{RegionID: 301, RegionCode: "nyc", Nodes: []*tailcfg.DERPNode{{HostName: "tc301a.ipn.dev"}}}
+	r302 := &tailcfg.DERPRegion{RegionID: 302, RegionCode: "sfo", Nodes: []*tailcfg.DERPNode{{HostName: "tc302a.ipn.dev"}}}
+	r304 := &tailcfg.DERPRegion{RegionID: 304, RegionCode: "tok", Nodes: []*tailcfg.DERPNode{{HostName: "tc304a.ipn.dev"}}}
+	dm := &tailcfg.DERPMap{Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{
+		301: r301,
+		302: r302,
+		304: r304,
+	}}
+
+	// Keep persisted when gain is below 40ms even if percentage >= 30%.
+	got, gotRTT, switched := selectDERPRegion(dm, r301, map[tailcfg.DERPRegionID]time.Duration{
+		301: 80 * time.Millisecond,
+		302: 45 * time.Millisecond, // 35ms gain (<40ms)
+	})
+	tbFailIf(t, switched || got.RegionID != 301 || gotRTT != 80*time.Millisecond, "expected keep 301 (<40ms gain), got id=%d rtt=%v switched=%v", got.RegionID, gotRTT, switched)
+
+	// Keep persisted when gain >= 40ms but < 30%.
+	got, gotRTT, switched = selectDERPRegion(dm, r301, map[tailcfg.DERPRegionID]time.Duration{
+		301: 200 * time.Millisecond,
+		302: 150 * time.Millisecond, // 50ms gain, 25% (<30%)
+	})
+	tbFailIf(t, switched || got.RegionID != 301 || gotRTT != 200*time.Millisecond, "expected keep 301 (<30%% gain), got id=%d rtt=%v switched=%v", got.RegionID, gotRTT, switched)
+
+	// Switch when new region is >= 30% faster AND >= 40ms lower RTT.
+	got, gotRTT, switched = selectDERPRegion(dm, r301, map[tailcfg.DERPRegionID]time.Duration{
+		301: 180 * time.Millisecond,
+		302: 100 * time.Millisecond, // 80ms gain, 44%
+		304: 220 * time.Millisecond,
+	})
+	tbFailIf(t, !switched || got.RegionID != 302 || gotRTT != 100*time.Millisecond, "expected switch to 302, got id=%d rtt=%v switched=%v", got.RegionID, gotRTT, switched)
+
+	// Switch when persisted RTT > 250ms even if gain is small.
+	got, gotRTT, switched = selectDERPRegion(dm, r301, map[tailcfg.DERPRegionID]time.Duration{
+		301: 300 * time.Millisecond,
+		304: 280 * time.Millisecond,
+	})
+	tbFailIf(t, !switched || got.RegionID != 304 || gotRTT != 280*time.Millisecond, "expected switch to 304 (>250ms persisted), got id=%d rtt=%v switched=%v", got.RegionID, gotRTT, switched)
+
+	// Switch when persisted is missing from map.
+	missing := &tailcfg.DERPRegion{RegionID: 999, RegionCode: "old"}
+	got, _, switched = selectDERPRegion(dm, missing, map[tailcfg.DERPRegionID]time.Duration{
+		302: 60 * time.Millisecond,
+	})
+	tbFailIf(t, !switched || got.RegionID != 302, "expected switch when persisted missing, got id=%d switched=%v", got.RegionID, switched)
+
+	// Switch when persisted is unreachable.
+	got, _, switched = selectDERPRegion(dm, r301, map[tailcfg.DERPRegionID]time.Duration{
+		304: 90 * time.Millisecond,
+	})
+	tbFailIf(t, !switched || got.RegionID != 304, "expected switch when persisted unreachable, got id=%d switched=%v", got.RegionID, switched)
+
+	// autoSelectDERPRegion falls back to persisted on fetch failure.
+	got, _, reason := autoSelectDERPRegion(context.Background(), "", r301,
+		func(context.Context, string) (*tailcfg.DERPMap, error) { return nil, errors.New("offline") },
+		func(context.Context, *tailcfg.DERPRegion) (time.Duration, error) {
+			t.Fatal("prober must not be called when fetch fails")
+			return 0, nil
+		},
+	)
+	tbFailIf(t, got.RegionID != 301 || reason != "fallback-persisted", "expected fallback-persisted 301, got id=%d reason=%q", got.RegionID, reason)
+
+	// autoSelectDERPRegion probes concurrently and picks best region when cold.
+	got, gotRTT, reason = autoSelectDERPRegion(context.Background(), "", nil,
+		func(context.Context, string) (*tailcfg.DERPMap, error) { return dm, nil },
+		func(_ context.Context, reg *tailcfg.DERPRegion) (time.Duration, error) {
+			switch reg.RegionID {
+			case 301:
+				return 180 * time.Millisecond, nil
+			case 302:
+				return 40 * time.Millisecond, nil
+			case 304:
+				return 130 * time.Millisecond, nil
+			default:
+				return 0, errors.New("unknown")
+			}
+		},
+	)
+	tbFailIf(t, got.RegionID != 302 || gotRTT != 40*time.Millisecond || reason != "auto-selected", "expected auto-selected 302 @ 40ms, got id=%d rtt=%v reason=%q", got.RegionID, gotRTT, reason)
 }

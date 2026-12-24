@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/tailscale/tailcat"
 	"io"
+	"log"
 	"net"
 	"strings"
 	"sync"
@@ -274,12 +275,13 @@ func (h *TailcatHandle) DetachMesh() {
 }
 
 type tailcatClientFlow struct {
-	client    *tailcat.Client
-	conn      tailcat.ConnPacketConn
-	cancel    context.CancelFunc
-	discoDone chan struct{}
-	writeMu   sync.Mutex
-	closeOnce sync.Once
+	client                 *tailcat.Client
+	conn                   tailcat.ConnPacketConn
+	cancel                 context.CancelFunc
+	discoDone              chan struct{}
+	closeClientOnFlowClose bool
+	writeMu                sync.Mutex
+	closeOnce              sync.Once
 }
 
 func (f *tailcatClientFlow) close() {
@@ -287,56 +289,37 @@ func (f *tailcatClientFlow) close() {
 		zzIf(f.cancel != nil, func() { f.cancel() })
 		zzIf(f.conn != nil, func() { _ = f.conn.Close() })
 		zzIf(f.discoDone != nil, func() { <-f.discoDone })
-		zzIf(f.client != nil, func() { _ = f.client.Close() })
+		zzIf(f.closeClientOnFlowClose && f.client != nil, func() { _ = f.client.Close() })
 	})
 }
 
-const (
-	tailcatFlowRetryMinBudget  = 3 * time.Second
-	tailcatFlowFirstAttemptCap = 4 * time.Second
-)
+type tailcatFlowDialFunc func(ctx context.Context, cli *tailcat.Client, tcAddr tailcat.Addr, port uint16) (*tailcat.Client, tailcat.ConnPacketConn, error)
 
-type tailcatFlowDialFunc func(ctx context.Context, tcAddr tailcat.Addr, port uint16) (*tailcat.Client, tailcat.ConnPacketConn, error)
-
-func defaultTailcatFlowDial(ctx context.Context, tcAddr tailcat.Addr, port uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
-	cli := &tailcat.Client{Server: tcAddr, Logf: logf}
+func defaultTailcatFlowDial(ctx context.Context, cli *tailcat.Client, tcAddr tailcat.Addr, port uint16) (*tailcat.Client, tailcat.ConnPacketConn, error) {
+	if cli == nil {
+		cli = &tailcat.Client{Server: tcAddr, Logf: logf}
+	}
 	flowConn, err := cli.DialUDPPort(ctx, port)
 	if err != nil {
-		_ = cli.Close()
-		return nil, nil, err
+		return cli, nil, err
 	}
 	return cli, flowConn, nil
 }
 
-func isRetryableTailcatDialErr(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
-		return false
-	}
-	var netErr net.Error
-	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "deadline exceeded") ||
-		strings.Contains(msg, "i/o timeout") ||
-		strings.Contains(msg, "connection reset") ||
-		strings.Contains(msg, "broken pipe") ||
-		strings.Contains(msg, "eof")
-}
-
 type tailcatClientUnderlay struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
-	closeOnce  sync.Once
-	closedFlag atomic.Bool
-	seq        atomic.Uint64
-	recvCh     chan tailcatUnderlayPacket
-	flowsSnap  atomic.Pointer[map[string]*tailcatClientFlow]
-	dialFlowFn tailcatFlowDialFunc
-	mu         sync.RWMutex
-	closed     bool
-	flows      map[string]*tailcatClientFlow
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	closeOnce   sync.Once
+	closedFlag  atomic.Bool
+	seq         atomic.Uint64
+	recvCh      chan tailcatUnderlayPacket
+	flowsSnap   atomic.Pointer[map[string]*tailcatClientFlow]
+	dialFlowFn  tailcatFlowDialFunc
+	mu          sync.RWMutex
+	closed      bool
+	flows       map[string]*tailcatClientFlow
+	warmClients map[tailcat.Addr]*tailcat.Client
 }
 
 func (u *tailcatClientUnderlay) publishFlowsLocked() {
@@ -347,9 +330,31 @@ func (u *tailcatClientUnderlay) publishFlowsLocked() {
 	u.flowsSnap.Store(&cp)
 }
 
+func (u *tailcatClientUnderlay) evictWarmClient(tcAddr tailcat.Addr, cli *tailcat.Client) {
+	u.mu.Lock()
+	cur := u.warmClients[tcAddr]
+	var toClose *tailcat.Client
+	if cur != nil && (cli == nil || cur == cli) {
+		delete(u.warmClients, tcAddr)
+		toClose = cur
+	} else if cli != nil && cur != cli {
+		toClose = cli
+	}
+	u.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+}
+
 func newTailcatClientUnderlay() mesh.PacketUnderlay {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &tailcatClientUnderlay{ctx: ctx, cancel: cancel, recvCh: make(chan tailcatUnderlayPacket, tailcatRecvQueueSize), flows: make(map[string]*tailcatClientFlow)}
+	return &tailcatClientUnderlay{
+		ctx:         ctx,
+		cancel:      cancel,
+		recvCh:      make(chan tailcatUnderlayPacket, tailcatRecvQueueSize),
+		flows:       make(map[string]*tailcatClientFlow),
+		warmClients: make(map[tailcat.Addr]*tailcat.Client),
+	}
 }
 func (u *tailcatClientUnderlay) Name() string       { return TailcatClientUnderlayName }
 func (u *tailcatClientUnderlay) MaxPacketSize() int { return tailcat.MaxUDPPayload }
@@ -365,64 +370,53 @@ func (u *tailcatClientUnderlay) DialFlow(ctx context.Context, tcAddr tailcat.Add
 	if dialFn == nil {
 		dialFn = defaultTailcatFlowDial
 	}
-	maxAttempts := 1
-	var firstAttemptTimeout time.Duration
-	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl); rem >= tailcatFlowRetryMinBudget {
-			maxAttempts = 2
-			firstAttemptTimeout = (rem * 55) / 100
-			if firstAttemptTimeout > tailcatFlowFirstAttemptCap {
-				firstAttemptTimeout = tailcatFlowFirstAttemptCap
-			}
-		}
+	u.mu.RLock()
+	if u.closed || u.ctx.Err() != nil {
+		u.mu.RUnlock()
+		return mesh.UnderlayAddr{}, net.ErrClosed
 	}
-	var (
-		cli      *tailcat.Client
-		flowConn tailcat.ConnPacketConn
-		err      error
-	)
-	for attempt := range maxAttempts {
-		if u.ctx.Err() != nil {
-			return mesh.UnderlayAddr{}, net.ErrClosed
-		}
-		if ctx.Err() != nil {
-			return mesh.UnderlayAddr{}, fmt.Errorf("tailcat dial udp %d: %w", port, ctx.Err())
-		}
-		var dialCtx context.Context
-		var cancelDial context.CancelFunc
-		if attempt == 0 && maxAttempts > 1 && firstAttemptTimeout > 0 {
-			dialCtx, cancelDial = context.WithTimeout(ctx, firstAttemptTimeout)
-		} else {
-			dialCtx, cancelDial = context.WithCancel(ctx)
-		}
-		stopAfter := context.AfterFunc(u.ctx, cancelDial)
-		cli, flowConn, err = dialFn(dialCtx, tcAddr, port)
-		stopAfter()
-		cancelDial()
-		if err == nil {
-			break
-		}
-		if attempt+1 >= maxAttempts || u.ctx.Err() != nil || ctx.Err() != nil || !isRetryableTailcatDialErr(err) {
-			return mesh.UnderlayAddr{}, fmt.Errorf("tailcat dial udp %d: %w", port, err)
-		}
-	}
+	existing := u.warmClients[tcAddr]
+	u.mu.RUnlock()
+	reused := existing != nil
+
+	t0 := time.Now()
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	stopAfter := context.AfterFunc(u.ctx, cancelDial)
+	cli, flowConn, err := dialFn(dialCtx, existing, tcAddr, port)
+	stopAfter()
+	cancelDial()
+	dialMs := time.Since(t0).Milliseconds()
+	errText := "<none>"
 	if err != nil {
+		errText = err.Error()
+	}
+	log.Printf("[tailcat-mesh] dial port=%d dialMs=%d reused=%t err=%s", port, dialMs, reused, errText)
+	if err != nil {
+		u.evictWarmClient(tcAddr, cli)
 		return mesh.UnderlayAddr{}, fmt.Errorf("tailcat dial udp %d: %w", port, err)
 	}
 	key := fmt.Sprintf("out-%d", u.seq.Add(1))
 	addr := mesh.UnderlayAddr{Underlay: TailcatClientUnderlayName, Key: key}
 	flowCtx, flowCancel := context.WithCancel(u.ctx)
 	discoDone := make(chan struct{})
-	flow := &tailcatClientFlow{client: cli, conn: flowConn, cancel: flowCancel, discoDone: discoDone}
+	closeOnFlowClose := false
 	u.mu.Lock()
 	if u.closed || u.ctx.Err() != nil {
 		u.mu.Unlock()
 		flowCancel()
 		close(discoDone)
 		_ = flowConn.Close()
-		_ = cli.Close()
+		u.evictWarmClient(tcAddr, cli)
 		return mesh.UnderlayAddr{}, net.ErrClosed
 	}
+	if cli != nil {
+		if cur := u.warmClients[tcAddr]; cur == nil || cur == cli {
+			u.warmClients[tcAddr] = cli
+		} else {
+			closeOnFlowClose = true
+		}
+	}
+	flow := &tailcatClientFlow{client: cli, conn: flowConn, cancel: flowCancel, discoDone: discoDone, closeClientOnFlowClose: closeOnFlowClose}
 	u.flows[key] = flow
 	u.publishFlowsLocked()
 	u.mu.Unlock()
@@ -575,11 +569,21 @@ func (u *tailcatClientUnderlay) Close() error {
 			flows = append(flows, f)
 			delete(u.flows, k)
 		}
+		warm := make([]*tailcat.Client, 0, len(u.warmClients))
+		for k, c := range u.warmClients {
+			if c != nil {
+				warm = append(warm, c)
+			}
+			delete(u.warmClients, k)
+		}
 		u.flowsSnap.Store(nil)
 		u.mu.Unlock()
 		u.cancel()
 		for _, f := range flows {
 			f.close()
+		}
+		for _, c := range warm {
+			_ = c.Close()
 		}
 		u.wg.Wait()
 	})
