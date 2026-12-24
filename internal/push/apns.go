@@ -157,7 +157,35 @@ func appendLiveActivityBotItemJSON(dst []byte, b LiveActivityBotItem) ([]byte, b
 		dst = append(dst, `,"recentTools":`...)
 		dst = appendPushStringSlice(dst, b.RecentTools)
 	}
+	if b.ActiveSubBotCount != 0 {
+		dst = append(dst, `,"activeSubBotCount":`...)
+		dst = strconv.AppendInt(dst, int64(b.ActiveSubBotCount), 10)
+	}
+	if b.BlockedSubBotCount != 0 {
+		dst = append(dst, `,"blockedSubBotCount":`...)
+		dst = strconv.AppendInt(dst, int64(b.BlockedSubBotCount), 10)
+	}
 	return append(dst, '}'), true
+}
+
+func appendLiveActivitySubBotItemJSON(dst []byte, sb LiveActivitySubBotItem) []byte {
+	dst = append(dst, `{"taskId":`...)
+	dst = appendPushJSONString(dst, sb.TaskID)
+	dst = append(dst, `,"label":`...)
+	dst = appendPushJSONString(dst, sb.Label)
+	if sb.Avatar != "" {
+		dst = append(dst, `,"avatar":`...)
+		dst = appendPushJSONString(dst, sb.Avatar)
+	}
+	if sb.Color != "" {
+		dst = append(dst, `,"color":`...)
+		dst = appendPushJSONString(dst, sb.Color)
+	}
+	dst = append(dst, `,"phase":`...)
+	dst = appendPushJSONString(dst, sb.Phase)
+	dst = append(dst, `,"statusText":`...)
+	dst = appendPushJSONString(dst, sb.StatusText)
+	return append(dst, '}')
 }
 
 func appendLiveActivityContentStateJSON(dst []byte, cs *LiveActivityContentState) ([]byte, bool) {
@@ -225,6 +253,24 @@ func appendLiveActivityContentStateJSON(dst []byte, cs *LiveActivityContentState
 	if cs.TotalActiveBots != 0 {
 		dst = append(dst, `,"totalActiveBots":`...)
 		dst = strconv.AppendInt(dst, int64(cs.TotalActiveBots), 10)
+	}
+	if len(cs.SubBots) > 0 {
+		dst = append(dst, `,"subBots":[`...)
+		for i, sb := range cs.SubBots {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendLiveActivitySubBotItemJSON(dst, sb)
+		}
+		dst = append(dst, ']')
+	}
+	if cs.OverflowSubBotCount != 0 {
+		dst = append(dst, `,"overflowSubBotCount":`...)
+		dst = strconv.AppendInt(dst, int64(cs.OverflowSubBotCount), 10)
+	}
+	if cs.BlockedSubBotCount != 0 {
+		dst = append(dst, `,"blockedSubBotCount":`...)
+		dst = strconv.AppendInt(dst, int64(cs.BlockedSubBotCount), 10)
 	}
 	return append(dst, '}'), true
 }

@@ -52,6 +52,49 @@ func TestAPNsSenderHeadersJWTAnd410(t *testing.T) {
 	err = sender.Send(context.Background(), SendRequest{Platform: "ios", Env: "production", PushType: PushTypeAlert, Token: "deadbeef01234567", Payload: APNSPayload{APS: APSBody{Alert: &APSAlert{Title: "hi"}}}})
 	tbFailIf(t, !errors.Is(err, ErrInvalidToken), "expected ErrInvalidToken, got %v", err)
 }
+func TestAPNsLiveActivityContentStateJSONParity(t *testing.T) {
+	t.Parallel()
+	cs := &LiveActivityContentState{
+		Phase:           "running",
+		StatusText:      "4 sub-bots · @bench: running",
+		StepCount:       1060,
+		StartedAt:       1735040000.5,
+		Summary:         "bench summary",
+		TakeoverReason:  "none",
+		ActiveTaskCount: 4,
+		QueuedCount:     2,
+		RecentTools:     []string{"bash", "rg"},
+		BotID:           "forge",
+		BotName:         "Forge",
+		BotAvatar:       "pebble",
+		BotColor:        "#6366f1",
+		TotalActiveBots: 1,
+		Bots: []LiveActivityBotItem{{
+			BotID:              "forge",
+			BotName:            "Forge",
+			BotAvatar:          "pebble",
+			BotColor:           "#6366f1",
+			Phase:              "running",
+			StatusText:         "4 sub-bots working",
+			StartedAt:          1735040000.5,
+			Summary:            "summary",
+			RecentTools:        []string{"bash"},
+			ActiveSubBotCount:  4,
+			BlockedSubBotCount: 1,
+		}},
+		SubBots: []LiveActivitySubBotItem{
+			{TaskID: "t1", Label: "@bench", Avatar: "a1", Color: "#0ea5e9", Phase: "running", StatusText: "Running bench"},
+			{TaskID: "t2", Label: "@audit", Phase: "approval", StatusText: "Approval required"},
+		},
+		OverflowSubBotCount: 2,
+		BlockedSubBotCount:  1,
+	}
+	fastBytes, ok := appendLiveActivityContentStateJSON(nil, cs)
+	tbFailIf(t, !ok, "appendLiveActivityContentStateJSON returned ok=false")
+	stdBytes, err := json.Marshal(cs)
+	tbMust(t, err)
+	tbFailIf(t, string(fastBytes) != string(stdBytes), "fast JSON mismatch:\ngot:  %s\nwant: %s", string(fastBytes), string(stdBytes))
+}
 func TestAPNsRejectsNonP256KeysWithoutPanic(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -873,7 +873,7 @@ struct PebbleDynamicIslandBottomView: View {
                         .padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(hero.text)
-                            .font(hero.isMonospace ? .subheadline.monospaced().weight(.semibold) : .subheadline.weight(.semibold))
+                            .font(hero.isMonospace ? .subheadline.monospaced().weight(.medium) : .subheadline.weight(.medium))
                             .foregroundStyle(tokens.text)
                             .lineLimit(hero.lineLimit)
                             .truncationMode(.middle)
@@ -994,7 +994,7 @@ struct PebbleLockScreenView: View {
                         .padding(.top, 2)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(hero.text)
-                            .font(hero.isMonospace ? .callout.monospaced().weight(.semibold) : .callout.weight(.semibold))
+                            .font(hero.isMonospace ? .subheadline.monospaced().weight(.medium) : .subheadline.weight(.medium))
                             .foregroundStyle(tokens.text)
                             .lineLimit(hero.lineLimit)
                             .truncationMode(.middle)
