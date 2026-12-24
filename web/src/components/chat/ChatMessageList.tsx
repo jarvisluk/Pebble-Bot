@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   BotStatus,
   BotTask,
@@ -34,7 +34,9 @@ import {
 import { ApprovalCard } from '../ApprovalCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
-import { SecretRequestCard } from '../SecretRequestCard';
+const SecretRequestCard = lazy(() =>
+  import('../SecretRequestCard').then((m) => ({ default: m.SecretRequestCard }))
+);
 import { isSubBotLive, isSubBotRunning } from '../../lib/tasks';
 import { LiveTurnCard } from './LiveTurnCard';
 import { MessageContextMenu, type MessageContextMenuState } from './MessageReplyUi';
@@ -1036,17 +1038,21 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             {questions.map((q) => (
               <QuestionCard key={q.id} question={q} lang={lang} onReply={onReplyQuestion} />
             ))}
-            {secrets.map((sec) => (
-              <SecretRequestCard
-                key={sec.id}
-                request={sec}
-                bots={bots}
-                lang={lang}
-                showTaskOrigin
-                onInspectTask={onInspectTask}
-                onRespond={onRespondSecret}
-              />
-            ))}
+            {secrets.length > 0 && (
+              <Suspense fallback={null}>
+                {secrets.map((sec) => (
+                  <SecretRequestCard
+                    key={sec.id}
+                    request={sec}
+                    bots={bots}
+                    lang={lang}
+                    showTaskOrigin
+                    onInspectTask={onInspectTask}
+                    onRespond={onRespondSecret}
+                  />
+                ))}
+              </Suspense>
+            )}
             <QueuedTray
               items={queuedItems}
               queuedCount={effectiveQueuedCount}

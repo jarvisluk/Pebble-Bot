@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BotStatus,
   ConfirmOptions,
@@ -19,19 +19,26 @@ import { translate } from '../../lib/i18n';
 import { shallowPropsEqual } from '../../lib/reactMemo';
 import { resolveClientUIMode } from '../../lib/uiMode';
 import type { ViewDir, ViewState } from '../../lib/useViewTransition';
-import { BotsTab, type BotsSubTab } from './BotsTab';
+import type { BotsSubTab } from './BotsTab';
 import type { CacheProbeEvent } from './CacheWindowsCard';
-import { ContextTab, type ContextSubTab } from './ContextTab';
-import { DesktopTab } from './DesktopTab';
-import { GeneralTab } from './GeneralTab';
-import { MemoryTab, type MemorySubTab } from './MemoryTab';
-import { ModelsTab, type ModelsSubTab } from './ModelsTab';
-import { NetworkTab, type RemoteSubTab } from './NetworkTab';
-import { ProjectsTab } from './ProjectsTab';
-import { QuotaTab, type QuotaSubTab } from './QuotaTab';
-import { RoutinesTab } from './RoutinesTab';
-import { SystemTab } from './SystemTab';
-import { VaultTab } from './VaultTab';
+import type { ContextSubTab } from './ContextTab';
+import type { MemorySubTab } from './MemoryTab';
+import type { ModelsSubTab } from './ModelsTab';
+import type { RemoteSubTab } from './NetworkTab';
+import type { QuotaSubTab } from './QuotaTab';
+
+const BotsTab = lazy(() => import('./BotsTab').then((m) => ({ default: m.BotsTab })));
+const ContextTab = lazy(() => import('./ContextTab').then((m) => ({ default: m.ContextTab })));
+const DesktopTab = lazy(() => import('./DesktopTab').then((m) => ({ default: m.DesktopTab })));
+const GeneralTab = lazy(() => import('./GeneralTab').then((m) => ({ default: m.GeneralTab })));
+const MemoryTab = lazy(() => import('./MemoryTab').then((m) => ({ default: m.MemoryTab })));
+const ModelsTab = lazy(() => import('./ModelsTab').then((m) => ({ default: m.ModelsTab })));
+const NetworkTab = lazy(() => import('./NetworkTab').then((m) => ({ default: m.NetworkTab })));
+const ProjectsTab = lazy(() => import('./ProjectsTab').then((m) => ({ default: m.ProjectsTab })));
+const QuotaTab = lazy(() => import('./QuotaTab').then((m) => ({ default: m.QuotaTab })));
+const RoutinesTab = lazy(() => import('./RoutinesTab').then((m) => ({ default: m.RoutinesTab })));
+const SystemTab = lazy(() => import('./SystemTab').then((m) => ({ default: m.SystemTab })));
+const VaultTab = lazy(() => import('./VaultTab').then((m) => ({ default: m.VaultTab })));
 
 interface SettingsViewProps {
   hidden: boolean;
@@ -382,6 +389,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
 
       <div className="scroll">
         <div id="settingsForm" className="set-body">
+          <Suspense fallback={null}>
           {tab === 'general' && (
             <GeneralTab
               lang={lang}
@@ -608,6 +616,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               onOpenDesktopTarget={onOpenDesktopTarget}
             />
           )}
+          </Suspense>
         </div>
       </div>
     </section>

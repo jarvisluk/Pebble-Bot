@@ -135,7 +135,7 @@ function reportApiFailure(method: string, path: string, status?: number, err?: u
   const msg = err instanceof Error ? err.message : String(err ?? 'network error');
   apiErrorReporter('error', `${upperMethod} ${cleanPath} network error: ${msg.slice(0, 160)}`, { method: upperMethod, path: cleanPath });
 }
-import { isLoopbackHostname } from '../components/desktop/desktopV2WireCore.ts';
+import { isLoopbackHostname } from '../components/desktop/desktopTarget.ts';
 
 let inFlightLoopbackCookieRefresh: Promise<boolean> | null = null;
 
