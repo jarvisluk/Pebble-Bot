@@ -820,6 +820,20 @@ func (h *Hub) Close() {
 func (h *Hub) Config() *config.HubConfig { return h.cfg }
 func (h *Hub) Nodes() *node.Registry     { return h.nodes }
 func (h *Hub) Store() *state.Store       { return h.store }
+
+// ShrinkMemory releases idle SQLite page-cache memory across the state and
+// eventlog stores without interrupting active queries.
+func (h *Hub) ShrinkMemory(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	if h.store != nil {
+		h.store.ShrinkMemory(ctx)
+	}
+	if el := h.EventLog(); el != nil {
+		el.ShrinkMemory(ctx)
+	}
+}
 func (h *Hub) LocalDesktop() *desktop.Engine {
 	if h.localDeskPool == nil {
 		return nil

@@ -18,7 +18,7 @@ final class QueuedRevealController {
     func reset() { for task in itemTasks.values { task.cancel() }; itemTasks.removeAll(); summaryTask?.cancel(); summaryTask = nil; if !revealedIds.isEmpty { revealedIds.removeAll() }; if summaryRevealed { summaryRevealed = false } }
 }
 struct QueuedTrayView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false; var wakeups: [DeferredWakeup] = []
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false; var wakeups: [DeferredWakeup] = []
     var onResume: (() async throws -> Void)?; var onSteerItem: ((Int64) async throws -> Void)?; var onEditItem: ((Int64, String) async throws -> Void)?; var onDeleteItem: ((Int64) async throws -> Void)?; var onFireWakeup: ((String) async throws -> Void)? = nil; var onCancelWakeup: ((String) async throws -> Void)? = nil
     @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var busyId: Int64? = nil; @State private var busyWakeupId: String? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3
     private func sourceLabel(for item: QueuedItem) -> String { switch item.resolvedKind { case "task": return hub.t("queueKindTask"); case "bot": let rawFrom = (item.fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let src = (item.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let botRef: String; if !rawFrom.isEmpty { botRef = rawFrom } else if src.hasPrefix("bot:") { botRef = String(src.dropFirst(4)) } else if src.hasPrefix("bot_reply:") { botRef = String(src.dropFirst(10)) } else { botRef = "" }; return botRef.isEmpty ? hub.t("queueKindBotGeneric") : hub.t("queueKindBot", ["bot": botRef]); case "routine": return hub.t("queueKindRoutine"); case "ripple": return hub.t("queueKindRipple"); case "system": return hub.t("queueKindSystem"); default: return hub.t("subBotYou") } }
@@ -157,7 +157,7 @@ struct QueuedTrayView: View {
         let needsTicker = !(wakeup.fireAt ?? "").isEmpty || !(wakeup.timeoutAt ?? "").isEmpty
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                if needsTicker {
+                if needsTicker && windowVisible && appActive {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         wakeupStatusLabel(wakeup, now: ctx.date)
                     }

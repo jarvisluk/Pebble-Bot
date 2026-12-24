@@ -436,7 +436,12 @@ internal fun partitionMessageMedia(media: List<MessageMedia>?): Pair<List<Messag
     }
     if (files.isNotEmpty()) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { files.forEach { file -> FileAttachmentRow(store = store, file = file) } } }
 }
-private val authMediaCache = android.util.LruCache<String, ImageBitmap>(48)
+private const val AUTH_MEDIA_CACHE_MAX_KB = 24 * 1024
+private val authMediaCache = object : android.util.LruCache<String, ImageBitmap>(AUTH_MEDIA_CACHE_MAX_KB) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+}
+internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
 @Composable fun AuthMediaImage(store: PebbleStore, path: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
     val p = LocalPalette.current; val cacheKey = "${store.activeServer?.id.orEmpty()}|$path"; var bitmap by remember(cacheKey) { mutableStateOf(authMediaCache.get(cacheKey)) }; var failed by remember(cacheKey) { mutableStateOf(false) }
     LaunchedEffect(cacheKey) { if (bitmap != null) return@LaunchedEffect; failed = false; val decoded = withContext(Dispatchers.IO) { runCatching { val bytes = store.fetchMediaBytes(path); val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds); val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1); var sample = 1; while (maxSide / (sample * 2) >= 1600) sample *= 2; val opts = BitmapFactory.Options().apply { inSampleSize = sample }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() }.getOrNull() }; if (decoded != null) { authMediaCache.put(cacheKey, decoded); bitmap = decoded } else { failed = true } }

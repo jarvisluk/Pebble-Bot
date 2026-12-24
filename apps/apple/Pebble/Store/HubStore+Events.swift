@@ -20,6 +20,31 @@ extension HubStore {
         }
         syncAppBadge()
     }
+    func trimMemoryForBackground(aggressive: Bool = false) {
+        flushPendingCachePersists()
+        mediaCache.removeAllObjects()
+        AuthMediaImageCache.removeAll()
+        MarkdownText.clearCaches()
+        SyntaxHighlighter.clearCache()
+        clearBotAvatarMenuImageCache()
+        clearChatErrorCache()
+        clearStoreHelperCaches()
+        URLCache.shared.removeAllCachedResponses()
+        guard aggressive else { return }
+        let busyBotIds = Set(bots.filter { $0.isBusy || $0.isCompacting }.map(\.id))
+        let keepBotId = activeChat
+        let evictIds = msgs.keys.filter { bid in
+            bid != keepBotId && !busyBotIds.contains(bid)
+        }
+        for bid in evictIds {
+            msgs.removeValue(forKey: bid)
+            liveMessageIds.removeValue(forKey: bid)
+            hydratedMessageBots.remove(bid)
+            syncedMessageBots.remove(bid)
+            messageEtags.removeValue(forKey: bid)
+            derivedCache.removeBot(bid)
+        }
+    }
     func setActiveChat(_ botId: String?) {
         activeChat = botId
         if let botId, !botId.isEmpty { prehydrateBotFromCacheSync(botId) }

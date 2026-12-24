@@ -101,6 +101,7 @@ private fun isTrailingUrlPunct(ch: Char): Boolean = when (ch) {
 }
 private data class InlineCacheKey(val lang: String, val dark: Boolean, val colorValue: ULong, val src: String)
 private const val INLINE_CACHE_MAX = 512; private val inlineMarkdownCache = object : LinkedHashMap<InlineCacheKey, AnnotatedString>(INLINE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<InlineCacheKey, AnnotatedString>?): Boolean = size > INLINE_CACHE_MAX }
+internal fun clearInlineMarkdownCache() { synchronized(inlineMarkdownCache) { inlineMarkdownCache.clear() } }
 private val BOLD_SPAN = SpanStyle(fontWeight = FontWeight.Bold)
 private val ITALIC_SPAN = SpanStyle(fontStyle = FontStyle.Italic)
 private val BOLD_ITALIC_SPAN = SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)

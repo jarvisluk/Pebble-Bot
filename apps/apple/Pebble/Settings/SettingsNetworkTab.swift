@@ -272,19 +272,28 @@ struct SettingsNetworkTab: View {
 private struct MeshInviteCountdownTag: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubWindowVisible) private var windowVisible
+    @Environment(\.hubAppActive) private var appActive
     let expiresAt: Date
     let remainingUses: Int
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let remainingSec = max(0, Int(expiresAt.timeIntervalSince(context.date).rounded(.down)))
-            if remainingSec <= 0 {
-                Tag(text: hub.t("meshInviteExpired"), bg: p.s2, fg: p.danger)
-            } else {
-                let mins = remainingSec / 60
-                let secs = remainingSec % 60
-                let timeStr = String(format: "%d:%02d", mins, secs)
-                Tag(text: hub.t("meshInviteCountdown", ["time": timeStr, "left": "\(remainingUses)"]), bg: p.s2, fg: p.text2)
+        if windowVisible && appActive {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                countdownTag(at: context.date)
             }
+        } else {
+            countdownTag(at: Date())
+        }
+    }
+    @ViewBuilder private func countdownTag(at now: Date) -> some View {
+        let remainingSec = max(0, Int(expiresAt.timeIntervalSince(now).rounded(.down)))
+        if remainingSec <= 0 {
+            Tag(text: hub.t("meshInviteExpired"), bg: p.s2, fg: p.danger)
+        } else {
+            let mins = remainingSec / 60
+            let secs = remainingSec % 60
+            let timeStr = String(format: "%d:%02d", mins, secs)
+            Tag(text: hub.t("meshInviteCountdown", ["time": timeStr, "left": "\(remainingUses)"]), bg: p.s2, fg: p.text2)
         }
     }
 }

@@ -235,16 +235,34 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 		}
 	}
 
-	// 6. Update SQLite query planner statistics.
+	// 6. Update SQLite query planner statistics and shrink idle page cache.
 	if !opts.SkipOptimize {
 		if _, err := s.db.ExecContext(ctx, `PRAGMA optimize`); err != nil {
 			return rep, fmt.Errorf("pragma optimize: %w", err)
 		}
 		rep.Optimized = true
 	}
+	s.ShrinkMemory(ctx)
 
 	rep.Duration = time.Since(start)
 	return rep, nil
+}
+
+// ShrinkMemory asks SQLite to release as much cached page memory as possible
+// across both the write connection and read-only reader pool.
+func (s *Store) ShrinkMemory(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.db != nil {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA shrink_memory`)
+	}
+	if s.readDB != nil && s.readDB != s.db {
+		_, _ = s.readDB.ExecContext(ctx, `PRAGMA shrink_memory`)
+	}
 }
 
 var maintenanceLoops sync.Map

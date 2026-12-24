@@ -264,6 +264,7 @@ enum AuthMediaImageCache {
         return c
     }()
     static func image(forKey key: String) -> PlatformImage? { cache.object(forKey: key as NSString) }
+    static func removeAll() { cache.removeAllObjects() }
     static func insert(_ image: PlatformImage, forKey key: String) {
     let cost: Int
         #if canImport(UIKit)
@@ -279,6 +280,7 @@ enum AuthMediaImageCache {
 }
 private struct HubCompactKey: EnvironmentKey { static let defaultValue = false }
 private struct HubWindowVisibleKey: EnvironmentKey { static let defaultValue = true }
+private struct HubAppActiveKey: EnvironmentKey { static let defaultValue = true }
 private struct HubDesktopKeepaliveKey: EnvironmentKey { static let defaultValue = true }
 private struct HubDesktopBackgroundPausedKey: EnvironmentKey { static let defaultValue = false }
 private struct HubDesktopStageOccludedKey: EnvironmentKey { static let defaultValue = false }
@@ -290,6 +292,10 @@ extension EnvironmentValues {
     var hubWindowVisible: Bool {
         get { self[HubWindowVisibleKey.self] }
         set { self[HubWindowVisibleKey.self] = newValue }
+    }
+    var hubAppActive: Bool {
+        get { self[HubAppActiveKey.self] }
+        set { self[HubAppActiveKey.self] = newValue }
     }
     var hubDesktopKeepalive: Bool {
         get { self[HubDesktopKeepaliveKey.self] }
@@ -761,14 +767,22 @@ private struct MacWindowVisibilityBridge: NSViewRepresentable {
 }
 private struct MacWindowVisibilityModifier: ViewModifier {
     @State private var visible = true
+    @State private var appActive = NSApp?.isActive ?? true
     func body(content: Content) -> some View {
         content
             .environment(\.hubWindowVisible, visible)
+            .environment(\.hubAppActive, appActive)
             .environment(\.hubDesktopKeepalive, visible)
             .environment(\.hubDesktopBackgroundPaused, false)
             .background(MacWindowVisibilityBridge(visible: $visible))
             .onReceive(NotificationCenter.default.publisher(for: .hubMacWindowRevealing)) { _ in
                 if !visible { visible = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if !appActive { appActive = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                if appActive { appActive = false }
             }
     }
 }
@@ -837,6 +851,7 @@ private struct IOSWindowVisibilityModifier: ViewModifier {
         let bgPaused = (scenePhase == .background) && desktopKeepalive
         content
             .environment(\.hubWindowVisible, visible)
+            .environment(\.hubAppActive, scenePhase == .active)
             .environment(\.hubDesktopKeepalive, desktopKeepalive)
             .environment(\.hubDesktopBackgroundPaused, bgPaused)
             .onChange(of: scenePhase) { _, next in

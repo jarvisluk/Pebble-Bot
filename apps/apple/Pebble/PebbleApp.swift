@@ -211,7 +211,6 @@ private struct MacWindowRootView: View {
         .onAppear {
             appDelegate.onReopenWindow = { MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: { openWindow(id: "main") }) }; hub.onManagedSwitchMode = { await host.resetMode() }; hub.onManagedRetry = { await host.retryCurrentMode() }
             router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
-            H264StreamController.prewarmMediaPipeline()
             router.onMacConfirmedConnect = { link, token in
                 if host.ready {
                     Task { await host.joinMesh(link: link, token: token) }
@@ -911,11 +910,30 @@ private final class PendingInterruptDarwinObserver {
     }
 }
 #endif
+#if os(macOS)
+@MainActor
+private final class MacMemoryPressureMonitor {
+    static let shared = MacMemoryPressureMonitor()
+    private var source: DispatchSourceMemoryPressure?
+    private var handler: (@MainActor () -> Void)?
+    private init() {}
+    func start(onPressure: @escaping @MainActor () -> Void) {
+        handler = onPressure
+        guard source == nil else { return }
+        let src = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        src.setEventHandler { [weak self] in
+            Task { @MainActor in self?.handler?() }
+        }
+        src.resume()
+        source = src
+    }
+}
+#endif
 struct RootView: View {
     var regressionConfig: RegressionLaunchConfig? = nil
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
-    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; @State private var mainSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
+    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; @State private var mainSplitMotion = HubStageSidebarMotionState.liveForPlatform(); @State private var hiddenTrimTask: Task<Void, Never>? = nil; private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
     var body: some View {
         let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let palette = Palette.resolved(dark: dark)
         let resolvedScheme: ColorScheme = dark ? .dark : .light
@@ -1189,7 +1207,7 @@ struct RootView: View {
             guard !Task.isCancelled, hub.connState == .connecting else { return }
             showDelayedConnecting = true
         }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubDesktopStageOccluded, router.desktop != nil).environment(\.colorScheme, resolvedScheme)
-        .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
+        .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubAppActive, appActive).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }.onChange(of: router.preferredColumn) { _, col in
             if compact && col == .sidebar { router.scheduleCompactPopCleanup() } else if col == .detail { router.cancelCompactPopCleanup() }
@@ -1197,7 +1215,7 @@ struct RootView: View {
         #if os(iOS)
         .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
         .fullScreenCover(item: $r.desktop) { pres in
-            DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
+            DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubAppActive, appActive).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
         }
         #endif
         .onChange(of: hub.pendingStageOpen) { _, ev in
@@ -1224,6 +1242,7 @@ struct RootView: View {
             hub.setAppActive(new == .active)
             if new == .background {
                 ClientDiagnosticsLogger.shared.markCleanBackground()
+                hub.trimMemoryForBackground(aggressive: true)
             } else if new == .active {
                 ClientDiagnosticsLogger.shared.markActive()
                 let streamNeedsRecovery = hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 30))
@@ -1247,7 +1266,6 @@ struct RootView: View {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(250))
                 ClientDiagnosticsLogger.shared.startSession()
-                H264StreamController.prewarmMediaPipeline()
             }
             router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
             hub.setAppActive(phase == .active)
@@ -1255,11 +1273,18 @@ struct RootView: View {
             PendingInterruptDarwinObserver.shared.start()
             PushManager.shared.onDeepLink = { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
             drainPendingIntentInterruptIfConnected()
+            #else
+            MacMemoryPressureMonitor.shared.start { [weak hub] in
+                hub?.trimMemoryForBackground(aggressive: true)
+            }
             #endif
             applyPendingDeepLinkIfReady(compact: compact)
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
         }
         #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            hub.trimMemoryForBackground(aggressive: true)
+        }
         .onReceive(NotificationCenter.default.publisher(for: PebbleSharedStore.pendingInterruptNotification)) { _ in drainPendingIntentInterruptIfConnected() }
         .onOpenURL { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
         .task(id: regressionConfig.map { "ios-reg|\($0.url)|\($0.token)" } ?? "") {
@@ -1292,6 +1317,17 @@ struct RootView: View {
                 }
             }
         }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in hub.setAppActive(false) }
+        .onChange(of: windowVisible) { _, vis in
+            hiddenTrimTask?.cancel()
+            hiddenTrimTask = nil
+            if !vis {
+                hiddenTrimTask = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(15))
+                    guard !Task.isCancelled else { return }
+                    hub.trimMemoryForBackground(aggressive: true)
+                }
+            }
+        }
         #endif
         .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in router.openSettings(compact: compact) }.onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
             if hub.isConnected {

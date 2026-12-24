@@ -11,6 +11,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/runnerd"
+	"bot-hub/internal/runtimeenv"
 	"bot-hub/internal/scheduler"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
@@ -251,6 +252,7 @@ func writeVersion(w io.Writer, jsonOut bool) error {
 	return err
 }
 func runHostDaemon(args []string) {
+	runtimeenv.ConfigureProcessMemoryOnce(runtimeenv.ProfileServer)
 	fs := flag.NewFlagSet("host-daemon", flag.ExitOnError)
 	dirFlag := fs.String("dir", "", "override desktop host data directory")
 	_ = fs.Parse(args)
@@ -463,6 +465,7 @@ func parseMCPServerOptions(args []string, cwd string, errOut io.Writer) (mcp.Ser
 	}, nil
 }
 func runMCPWithContext(ctx context.Context, args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
+	runtimeenv.ConfigureProcessMemoryOnce(runtimeenv.ProfileLightDaemon)
 	opts, err := parseMCPServerOptions(args, cwd, stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -606,6 +609,7 @@ func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, st
 	return hub.NewWithOptions(cfg, store, msgStore, harness.NewDefaultRegistry(cfg), hubOpts), cfgPath, nil
 }
 func runRunnerDaemon(args []string, cwd string, stderr io.Writer) int {
+	runtimeenv.ConfigureProcessMemoryOnce(runtimeenv.ProfileLightDaemon)
 	fs := flag.NewFlagSet("runner-daemon", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	stateDirFlag, cfgFlag := fs.String("state-dir", "", "state directory for runner daemon socket and metadata"), fs.String("config", "", "path to bots.json config file")
@@ -703,9 +707,14 @@ func runServe(parent context.Context, h *hub.Hub, cfgPath string) (*update.Resta
 	return runServeWithDrain(parent, h, cfgPath, shutdownDrainTimeout(), nil)
 }
 func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drainTimeout time.Duration, abortDrain <-chan struct{}) (*update.RestartRequest, error) {
+	runtimeenv.ConfigureProcessMemoryOnce(runtimeenv.ProfileServer)
 	ensurePebbleInPath(h.Config().ProjectRoot)
 	serviceCtx, cancelService := context.WithCancel(context.Background())
 	defer cancelService()
+	runtimeenv.StartIdleMemoryScrubber(serviceCtx, runtimeenv.IdleMemoryScrubberOptions{
+		IsIdle:     func() bool { return h.DrainActivity().IsIdle() },
+		OnIdleTrim: h.ShrinkMemory,
+	})
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	log.Printf("[pebble] loaded config %s (%d bots)", cfgPath, len(h.Bots()))

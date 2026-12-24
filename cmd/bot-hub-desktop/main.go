@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/cli"
 	"bot-hub/internal/desktophost"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/runtimeenv"
 	"bot-hub/internal/update"
 	webassets "bot-hub/internal/web"
 	"context"
@@ -80,6 +81,7 @@ func main() {
 	if os.Getenv("PEBBLE_START_HIDDEN") == "1" {
 		startHidden = true
 	}
+	runtimeenv.ConfigureProcessMemoryOnce(runtimeenv.ProfileDesktop)
 	desktophost.ShellEnv()
 	dir, err := desktophost.DataDir()
 	zzIf(err != nil, func() { log.Fatal(err) })
@@ -97,6 +99,7 @@ type desktop struct {
 	host             *desktophost.Host
 	app              *application.App
 	win              *application.WebviewWindow
+	park             *webviewParkController
 	trayMu           sync.Mutex
 	menu             *application.Menu
 	serveWithRestart func(ctx context.Context, root string, onRestart func(update.RestartRequest)) error
@@ -155,7 +158,13 @@ func (d *desktop) execPendingRestart() error {
 	log.Printf("[update] executing restart into v%s", req.NewVersion)
 	return req.Exec()
 }
-func (d *desktop) setWindowURL(u string) { zzIf(d.win != nil, func() { d.win.SetURL(u) }) }
+func (d *desktop) setWindowURL(u string) {
+	if d.park != nil {
+		d.park.SetTargetURL(u)
+		return
+	}
+	zzIf(d.win != nil, func() { d.win.SetURL(u) })
+}
 func webview2AdditionalBrowserArgs(getenv func(string) string) []string {
 	if getenv == nil {
 		return nil
@@ -188,13 +197,18 @@ func desktopWindowsOptions(wndProc func(hwnd uintptr, msg uint32, wParam, lParam
 }
 
 func (d *desktop) run() {
-	app := application.New(application.Options{Name: "Pebble", Description: "Personal bot hub", Icon: appIcon, Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, Windows: desktopWindowsOptions(d.winWndProcInterceptor(), os.Getenv), OnShutdown: func() { d.host.Halt() }})
+	d.park = newWebviewParkController(d.startHidden, desktopHideParkDelay(os.Getenv), webviewParkOps{
+		setURL: func(u string) { zzIf(d.win != nil, func() { d.win.SetURL(u) }) },
+		execJS: func(js string) { zzIf(d.win != nil, func() { d.win.ExecJS(js) }) },
+	})
+	app := application.New(application.Options{Name: "Pebble", Description: "Personal bot hub", Icon: appIcon, Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, Windows: desktopWindowsOptions(d.winWndProcInterceptor(), os.Getenv), OnShutdown: func() { d.park.Stop(); d.host.Halt() }})
 	d.restartMu.Lock()
 	d.app = app
 	d.restartMu.Unlock()
 	isWin := runtime.GOOS == "windows"
 	winOpts := desktopWindowOptions(isWin)
 	winOpts.Hidden = d.startHidden
+	winOpts.URL = d.park.initialURL()
 	d.win = d.app.Window.NewWithOptions(winOpts)
 	d.win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(d.win.NativeWindow()) })
 	d.win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
@@ -217,8 +231,12 @@ func (d *desktop) run() {
 		d.app.Event.On("pebble:win:maximize", func(*application.CustomEvent) { d.win.ToggleMaximise() })
 		d.app.Event.On("pebble:win:close", func(*application.CustomEvent) { d.win.Close() })
 	}
-	d.win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { d.win.Hide(); e.Cancel() })
-	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.win.Show() })
+	d.win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { d.win.Hide(); d.park.OnHide(); e.Cancel() })
+	d.win.RegisterHook(events.Common.WindowHide, func(*application.WindowEvent) { d.park.OnHide() })
+	d.win.RegisterHook(events.Common.WindowMinimise, func(*application.WindowEvent) { d.park.OnHide() })
+	d.win.RegisterHook(events.Common.WindowShow, func(*application.WindowEvent) { d.park.OnShow() })
+	d.win.RegisterHook(events.Common.WindowUnMinimise, func(*application.WindowEvent) { d.park.OnShow() })
+	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.park.OnShow(); d.win.Show() })
 	tray := d.app.SystemTray.New()
 	if runtime.GOOS == "darwin" {
 		tray.SetTemplateIcon(trayMacTemplateIcon)
@@ -226,7 +244,7 @@ func (d *desktop) run() {
 		tray.SetIcon(trayColorIcon)
 	}
 	menu := d.app.NewMenu()
-	menu.Add("Open Pebble").OnClick(func(*application.Context) { d.win.Show(); d.win.Focus() })
+	menu.Add("Open Pebble").OnClick(func(*application.Context) { d.park.OnShow(); d.win.Show(); d.win.Focus() })
 	menu.Add("Open Data Folder").OnClick(func(*application.Context) { _ = d.app.Browser.OpenFile(d.dir) })
 	menu.AddSeparator()
 	autoPrefs := loadAutostartPrefs(d.dir)
