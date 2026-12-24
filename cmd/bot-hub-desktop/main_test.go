@@ -2,18 +2,22 @@ package main
 
 import (
 	"bot-hub/internal/desktophost"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/update"
 	webassets "bot-hub/internal/web"
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jarvisluk/pebble-kit/compat"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestServeSetupStatusRejectsRemoteAndSecurityHeaders(t *testing.T) {
@@ -109,4 +113,168 @@ func TestDesktopWindowsOptionsForwardWebView2Env(t *testing.T) {
 	pOpts := desktopWindowsOptions(nil, func(k string) string { return pebbleEnv[k] })
 	tbFailIf(t, len(pOpts.AdditionalBrowserArgs) != 1 || pOpts.AdditionalBrowserArgs[0] != "--remote-debugging-port=9333", "expected PEBBLE_ env precedence, got %v", pOpts.AdditionalBrowserArgs)
 	tbFailIf(t, pOpts.WebviewUserDataPath != `C:\pebble\wv2`, "expected PEBBLE_ user data dir precedence, got %q", pOpts.WebviewUserDataPath)
+}
+
+func TestDesktopStatusPayloadAndEndpointPassThroughWithoutTokenLeak(t *testing.T) {
+	dir := t.TempDir()
+	tbMustf(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755), "mkdir state: %v")
+	tbMustf(t, os.WriteFile(filepath.Join(dir, "state", "cluster-identity.json"), []byte(`{"hostId":"host-wails-1"}`), 0o600), "write cluster-identity.json: %v")
+	tbMustf(t, os.WriteFile(filepath.Join(dir, "desktop.json"), []byte(`{"mode":"local","deviceName":"DeskA"}`), 0o600), "write desktop.json: %v")
+
+	d := newDesktop(dir)
+	d.host.Load()
+	defer d.host.Halt()
+	const secretTok = "pebble-secret-active-token-never-leak"
+	d.host.SetLocalToken(secretTok)
+
+	rec := httptest.NewRecorder()
+	d.serveSetup(rec, httptest.NewRequest(http.MethodGet, "/api/desktop", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/desktop failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rawBody := rec.Body.String()
+	tbFailIf(t, strings.Contains(rawBody, secretTok), "GET /api/desktop leaked ActiveToken in body: %s", rawBody)
+
+	var st map[string]any
+	tbMustf(t, json.Unmarshal(rec.Body.Bytes(), &st), "decode /api/desktop: %v")
+	if _, hasTok := st["activeToken"]; hasTok {
+		t.Fatalf("GET /api/desktop must not include activeToken key: %+v", st)
+	}
+	tbFailIf(t, st["hostId"] != "host-wails-1", "expected hostId=host-wails-1, got %v", st["hostId"])
+	tbFailIf(t, st["daemonProtocol"] != float64(protocol.CurrentProtocol), "expected daemonProtocol=%d, got %v", protocol.CurrentProtocol, st["daemonProtocol"])
+
+	payload := desktopStatusPayload(desktophost.Snapshot{
+		Mode:               "local",
+		DataDir:            dir,
+		ActiveURL:          "http://127.0.0.1:3789",
+		ActiveToken:        secretTok,
+		HostID:             "host-wails-2",
+		DaemonProtocol:     protocol.CurrentProtocol,
+		InitialSyncWarning: "initial sync failed (HTTP 426): peer too old",
+		JoinCompat: &compat.Report{
+			Status:          compat.StatusDegraded,
+			Severity:        compat.SeverityWarning,
+			Reason:          compat.ReasonPeerVersionTooOld,
+			LocalVersion:    "0.3.43",
+			RemoteVersion:   "0.1.0",
+			RequiredVersion: "0.3.20",
+			CanPair:         true,
+		},
+	})
+	rawPayload, err := json.Marshal(payload)
+	tbMustf(t, err, "marshal desktopStatusPayload: %v")
+	tbFailIf(t, strings.Contains(string(rawPayload), secretTok), "desktopStatusPayload leaked ActiveToken: %s", string(rawPayload))
+
+	var decoded map[string]any
+	tbMustf(t, json.Unmarshal(rawPayload, &decoded), "unmarshal desktopStatusPayload: %v")
+	if _, hasTok := decoded["activeToken"]; hasTok {
+		t.Fatalf("desktopStatusPayload must not include activeToken: %+v", decoded)
+	}
+	tbFailIf(t, decoded["hostId"] != "host-wails-2", "expected hostId=host-wails-2, got %v", decoded["hostId"])
+	tbFailIf(t, decoded["daemonProtocol"] != float64(protocol.CurrentProtocol), "expected daemonProtocol=%d, got %v", protocol.CurrentProtocol, decoded["daemonProtocol"])
+	tbFailIf(t, decoded["initialSyncWarning"] != "initial sync failed (HTTP 426): peer too old", "unexpected initialSyncWarning: %v", decoded["initialSyncWarning"])
+	jc, ok := decoded["joinCompat"].(map[string]any)
+	tbFailIf(t, !ok || jc["status"] != compat.StatusDegraded || jc["reason"] != compat.ReasonPeerVersionTooOld, "unexpected joinCompat: %+v", decoded["joinCompat"])
+}
+
+func TestStartInitialTasksLocalRunsWarmupConcurrently(t *testing.T) {
+	dir := t.TempDir()
+	tbMustf(t, os.WriteFile(filepath.Join(dir, "desktop.json"), []byte(`{"mode":"local","deviceName":"DevBox","priorityTier":"primary"}`), 0o600), "write desktop.json: %v")
+
+	d := newDesktop(dir)
+	d.host.Load()
+	defer d.host.Halt()
+
+	warmupCh := make(chan struct{}, 1)
+	startCh := make(chan desktophost.Prefs, 1)
+	joinCh := make(chan desktophost.JoinMeshRequest, 1)
+	d.warmupCaches = func() { warmupCh <- struct{}{} }
+	d.startLocalFn = func(p desktophost.Prefs) { startCh <- p }
+	d.startJoinMesh = func(req desktophost.JoinMeshRequest) { joinCh <- req }
+
+	d.startInitialTasks()
+
+	select {
+	case <-warmupCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WarmupCaches in local mode")
+	}
+	select {
+	case p := <-startCh:
+		tbFailIf(t, p.Mode != "local" || p.DeviceName != "DevBox" || p.PriorityTier != "primary", "unexpected start prefs: %+v", p)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for host.Start in local mode")
+	}
+	select {
+	case req := <-joinCh:
+		t.Fatalf("unexpected StartJoinMesh in local mode: %+v", req)
+	default:
+	}
+}
+
+func TestStartInitialTasksLegacyRemoteAutoMigrates(t *testing.T) {
+	dir := t.TempDir()
+	tbMustf(t, os.WriteFile(filepath.Join(dir, "desktop.json"), []byte(`{"mode":"remote","link":"tailcat://legacy.example#token=tok123","remoteToken":"tok123","deviceName":"OldMac","priorityTier":"standard"}`), 0o600), "write desktop.json: %v")
+
+	d := newDesktop(dir)
+	d.host.Load()
+	defer d.host.Halt()
+
+	warmupCh := make(chan struct{}, 1)
+	startCh := make(chan desktophost.Prefs, 1)
+	joinCh := make(chan desktophost.JoinMeshRequest, 1)
+	d.warmupCaches = func() { warmupCh <- struct{}{} }
+	d.startLocalFn = func(p desktophost.Prefs) { startCh <- p }
+	d.startJoinMesh = func(req desktophost.JoinMeshRequest) { joinCh <- req }
+
+	d.startInitialTasks()
+
+	select {
+	case <-warmupCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WarmupCaches in legacy remote mode")
+	}
+	select {
+	case req := <-joinCh:
+		tbFailIf(t, !req.LegacyMigrate, "expected LegacyMigrate=true, got %+v", req)
+		tbFailIf(t, req.Link != "tailcat://legacy.example#token=tok123", "unexpected Link: %q", req.Link)
+		tbFailIf(t, req.Token != "tok123", "unexpected Token: %q", req.Token)
+		tbFailIf(t, req.DeviceName != "OldMac" || req.PriorityTier != "standard", "unexpected device metadata: %+v", req)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for StartJoinMesh in legacy remote mode")
+	}
+	select {
+	case p := <-startCh:
+		t.Fatalf("unexpected host.Start in legacy remote mode: %+v", p)
+	default:
+	}
+}
+
+func TestStartInitialTasksFreshRunsWarmupOnly(t *testing.T) {
+	dir := t.TempDir()
+	d := newDesktop(dir)
+	d.host.Load()
+	defer d.host.Halt()
+
+	warmupCh := make(chan struct{}, 1)
+	startCh := make(chan desktophost.Prefs, 1)
+	joinCh := make(chan desktophost.JoinMeshRequest, 1)
+	d.warmupCaches = func() { warmupCh <- struct{}{} }
+	d.startLocalFn = func(p desktophost.Prefs) { startCh <- p }
+	d.startJoinMesh = func(req desktophost.JoinMeshRequest) { joinCh <- req }
+
+	d.startInitialTasks()
+
+	select {
+	case <-warmupCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WarmupCaches on fresh start")
+	}
+	select {
+	case p := <-startCh:
+		t.Fatalf("unexpected host.Start on fresh start: %+v", p)
+	case req := <-joinCh:
+		t.Fatalf("unexpected StartJoinMesh on fresh start: %+v", req)
+	default:
+	}
 }

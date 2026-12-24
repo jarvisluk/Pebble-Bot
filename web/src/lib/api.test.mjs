@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, checkAuthStatus, createBot, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
+import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, checkAuthStatus, createBot, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
 test('APIError and isUnsupportedCapabilityError classify protocol and capability failures', () => {
   const capErr = new APIError('missing capability', 400, 'capability_unsupported', 'tasks', 3); assert.ok(capErr instanceof Error); assert.equal(capErr.status, 400); assert.equal(capErr.code, 'capability_unsupported'); assert.equal(capErr.requiredCapability, 'tasks'); assert.equal(capErr.minProtocol, 3); assert.equal(isUnsupportedCapabilityError(capErr), true); assert.equal(isUnsupportedCapabilityError(new APIError('not found', 404)), true); assert.equal(isUnsupportedCapabilityError(new APIError('method not allowed', 405)), true); assert.equal(isUnsupportedCapabilityError(new APIError('not implemented', 501)), true); assert.equal(isUnsupportedCapabilityError(new APIError('bad request', 400)), false); assert.equal(isUnsupportedCapabilityError(new APIError('unauthorized', 401)), false); assert.equal(isUnsupportedCapabilityError(new APIError('server error', 500)), false); assert.equal(isUnsupportedCapabilityError(new Error('plain error')), false); assert.equal(isUnsupportedCapabilityError(null), false);
 });
@@ -108,4 +108,203 @@ test('uploadBotAttachment falls back to chunked upload on transient failure and 
   assert.equal(progress[progress.length - 1], 100);
   assert.ok(seen.includes('POST /api/bots/alpha/attachments'));
   assert.ok(seen.includes('POST /api/bots/alpha/attachments/uploads'));
+});
+
+test('uploadBotAttachment refreshes loopback session cookie once on 401 across fetch, chunked, and XHR paths', async (t) => {
+  mockWindowHostname(t, '127.0.0.1');
+  let unauthorized = 0;
+  setUnauthorizedHandler(() => { unauthorized += 1; });
+
+  // 1. Single fetch upload: 401 -> GET / cookie refresh -> retry succeeds without calling unauthorizedHandler.
+  let refreshCalls = 0;
+  let uploadCalls = 0;
+  mockFetch(t, async (path) => {
+    if (path === '/') {
+      refreshCalls += 1;
+      return new Response('ok', { status: 200 });
+    }
+    if (path === '/api/bots/alpha/attachments') {
+      uploadCalls += 1;
+      if (uploadCalls === 1) return jsonResponse({ error: 'unauthorized' }, 401);
+      return jsonResponse({ media: { id: 'med_fetch_refreshed' } }, 200);
+    }
+    return jsonResponse({ error: 'unexpected ' + path }, 500);
+  });
+  const smallFile = new File(['hello'], 'hello.txt', { type: 'text/plain' });
+  const res1 = await uploadBotAttachment('alpha', smallFile);
+  assert.equal(res1.media.id, 'med_fetch_refreshed');
+  assert.equal(refreshCalls, 1);
+  assert.equal(uploadCalls, 2);
+  assert.equal(unauthorized, 0);
+
+  // 2. Single fetch upload: persistent 401 after refresh invokes unauthorizedHandler once.
+  let persistRefresh = 0;
+  let persistUpload = 0;
+  mockFetch(t, async (path) => {
+    if (path === '/') {
+      persistRefresh += 1;
+      return new Response('ok', { status: 200 });
+    }
+    if (path === '/api/bots/alpha/attachments') {
+      persistUpload += 1;
+      return jsonResponse({ error: 'unauthorized' }, 401);
+    }
+    return jsonResponse({ error: 'unexpected ' + path }, 500);
+  });
+  await assert.rejects(() => uploadBotAttachment('alpha', smallFile), (err) => err instanceof APIError && err.status === 401);
+  assert.equal(persistRefresh, 1);
+  assert.equal(persistUpload, 2);
+  assert.equal(unauthorized, 1);
+
+  // 3. Chunked upload: 401 on init, chunk PUT, and complete each recover via loopback refresh.
+  let chunkRefreshes = 0;
+  let initCalls = 0;
+  let putCalls = 0;
+  let completeCalls = 0;
+  mockFetch(t, async (path) => {
+    if (path === '/') {
+      chunkRefreshes += 1;
+      return new Response('ok', { status: 200 });
+    }
+    if (path.endsWith('/attachments/check')) return jsonResponse({ hit: false });
+    if (path === '/api/bots/alpha/attachments/uploads') {
+      initCalls += 1;
+      if (initCalls === 1) return jsonResponse({ error: 'unauthorized' }, 401);
+      return jsonResponse({ uploadId: 'upl_auth', chunkSize: 256 * 1024 }, 200);
+    }
+    if (path.startsWith('/api/bots/alpha/attachments/uploads/upl_auth?offset=')) {
+      putCalls += 1;
+      if (putCalls === 1) return jsonResponse({ error: 'unauthorized' }, 401);
+      return jsonResponse({ uploadId: 'upl_auth', receivedBytes: smallFile.size }, 200);
+    }
+    if (path === '/api/bots/alpha/attachments/uploads/upl_auth/complete') {
+      completeCalls += 1;
+      if (completeCalls === 1) return jsonResponse({ error: 'unauthorized' }, 401);
+      return jsonResponse({ media: { id: 'med_chunk_refreshed' } }, 200);
+    }
+    return jsonResponse({ error: 'unexpected ' + path }, 500);
+  });
+  const resChunk = await uploadBotAttachment('alpha', smallFile, { forceChunked: true, skipDedup: true, retryBaseDelayMs: 0 });
+  assert.equal(resChunk.media.id, 'med_chunk_refreshed');
+  assert.equal(chunkRefreshes, 3);
+  assert.equal(initCalls, 2);
+  assert.equal(putCalls, 2);
+  assert.equal(completeCalls, 2);
+  assert.equal(unauthorized, 1);
+
+  // 4. XHR upload: 401 on loopback refreshes cookie and retries once.
+  const hadXHR = 'XMLHttpRequest' in globalThis;
+  const origXHR = globalThis.XMLHttpRequest;
+  let xhrCalls = 0;
+  let xhrRefreshes = 0;
+  mockFetch(t, async (path) => {
+    if (path === '/') {
+      xhrRefreshes += 1;
+      return new Response('ok', { status: 200 });
+    }
+    if (path.endsWith('/attachments/check')) return jsonResponse({ hit: false });
+    return jsonResponse({ error: 'unexpected ' + path }, 500);
+  });
+  class FakeXHR {
+    constructor() {
+      this.status = 0;
+      this.responseText = '';
+      this.timeout = 0;
+      this.upload = { onprogress: null };
+      this.onload = null;
+      this.ontimeout = null;
+      this.onerror = null;
+      this.onabort = null;
+    }
+    open() {}
+    setRequestHeader() {}
+    abort() {}
+    send() {
+      xhrCalls += 1;
+      if (xhrCalls === 1) {
+        this.status = 401;
+        this.responseText = JSON.stringify({ error: 'unauthorized' });
+      } else {
+        this.status = 200;
+        this.responseText = JSON.stringify({ media: { id: 'med_xhr_refreshed' } });
+      }
+      queueMicrotask(() => this.onload?.());
+    }
+  }
+  globalThis.XMLHttpRequest = FakeXHR;
+  t.after(() => {
+    if (hadXHR) {
+      globalThis.XMLHttpRequest = origXHR;
+    } else {
+      delete globalThis.XMLHttpRequest;
+    }
+  });
+  const resXHR = await uploadBotAttachment('alpha', smallFile, { skipDedup: true, retryBaseDelayMs: 0 });
+  assert.equal(resXHR.media.id, 'med_xhr_refreshed');
+  assert.equal(xhrCalls, 2);
+  assert.equal(xhrRefreshes, 1);
+  assert.equal(unauthorized, 1);
+});
+
+test('uploadBotAttachment does not refresh session cookie on non-loopback 401', async (t) => {
+  mockWindowHostname(t, 'pebble.example.com');
+  let unauthorized = 0;
+  let refreshCalls = 0;
+  setUnauthorizedHandler(() => { unauthorized += 1; });
+  mockFetch(t, async (path) => {
+    if (path === '/') {
+      refreshCalls += 1;
+      return new Response('ok', { status: 200 });
+    }
+    return jsonResponse({ error: 'unauthorized' }, 401);
+  });
+  const file = new File(['hello'], 'hello.txt', { type: 'text/plain' });
+  await assert.rejects(() => uploadBotAttachment('alpha', file), (err) => err instanceof APIError && err.status === 401);
+  assert.equal(refreshCalls, 0);
+  assert.equal(unauthorized, 1);
+});
+
+test('formatUploadError localizes upload and tunnel error codes in en and zh-CN', () => {
+  const tEn = (k, vars) => translate('en', k, vars);
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+
+  assert.equal(formatUploadError(new APIError('timed out', 408, 'upload_timeout'), tEn), tEn('uploadErrTimeout'));
+  assert.equal(formatUploadError(new APIError('gateway timeout', 504, 'tunnel_timeout'), tZh), tZh('uploadErrTimeout'));
+  assert.equal(formatUploadError(new APIError('interrupted', 408, 'upload_interrupted'), tEn), tEn('uploadErrInterrupted'));
+  assert.equal(formatUploadError(new APIError('bad gateway', 502, 'tunnel_bad_gateway'), tZh), tZh('uploadErrGateway'));
+  assert.equal(formatUploadError(new APIError('origin unavailable', 502, 'attachment_origin_unavailable'), tEn), tEn('uploadErrGateway'));
+  assert.equal(formatUploadError(new APIError('too large', 413, 'attachment_too_large'), tZh), tZh('uploadErrTooLarge'));
+  assert.equal(formatUploadError(new APIError('hash mismatch', 409, 'upload_hash_mismatch'), tEn), tEn('uploadErrHashMismatch'));
+  assert.equal(formatUploadError(new APIError('unauthorized', 401), tZh), tZh('uploadErrUnauthorized'));
+  assert.equal(formatUploadError(new TypeError('Failed to fetch'), tEn), tEn('uploadErrInterrupted'));
+  assert.equal(formatUploadError(new Error('custom error'), tEn), 'custom error');
+  assert.equal(formatUploadError('unknown', tZh), tZh('uploadFailed'));
+});
+
+test('formatJoinCompatWarning renders bilingual compatibility messages when degraded or mismatched', () => {
+  const tEn = (k, vars) => translate('en', k, vars);
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+
+  assert.equal(formatJoinCompatWarning(null, tEn), '');
+  assert.equal(formatJoinCompatWarning({ status: 'compatible', severity: 'none' }, tEn), '');
+  assert.equal(
+    formatJoinCompatWarning({ status: 'degraded', severity: 'warning', reason: 'peer_version_too_old', remoteVersion: '0.1.0', requiredVersion: '0.3.20' }, tEn),
+    'The remote device is running an older version (v0.1.0). Update it to v0.3.20 or later for full compatibility.',
+  );
+  assert.equal(
+    formatJoinCompatWarning({ status: 'degraded', severity: 'warning', reason: 'local_version_too_old', localVersion: '0.2.0', requiredVersion: '0.3.20' }, tZh),
+    '当前设备版本较旧（v0.2.0），建议更新至 v0.3.20 及以上版本以获得完整兼容。',
+  );
+  assert.equal(
+    formatJoinCompatWarning({ status: 'degraded', severity: 'warning', reason: 'protocol_mismatch', localProtocol: 2, remoteProtocol: 1 }, tEn),
+    'Protocol versions differ (local v2, remote v1); some features may be limited.',
+  );
+  assert.equal(
+    formatJoinCompatWarning({ status: 'version_mismatch', severity: 'info', reason: 'missing_features', missingCapabilities: ['desktop.audio', 'stage.terminal'] }, tZh),
+    '对端暂不支持部分功能：desktop.audio, stage.terminal。',
+  );
+  assert.equal(
+    formatJoinCompatWarning({ status: 'version_mismatch', severity: 'info', reason: 'unknown_reason' }, tEn),
+    tEn('desktopSetupCompatGeneric'),
+  );
 });
