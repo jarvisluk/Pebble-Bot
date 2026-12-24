@@ -18,6 +18,7 @@ import type {
 } from '../../types';
 import { translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
+import { useLiveTurn, useLiveTurnMeta, type LiveTurnMeta } from '../../lib/liveTurnStore';
 import { botColor, parseIsoMs } from '../../lib/theme';
 import {
   computeReadUserMessageIds,
@@ -144,6 +145,41 @@ interface RenderEntry {
   origIdx: number;
 }
 
+interface LiveTurnSlotProps {
+  botId?: string;
+  liveTurnOverride?: LiveTurnState;
+  bots: BotStatus[];
+  waiting: boolean;
+  lang: ResolvedLang;
+  expanded: boolean;
+  onToggle: () => void;
+}
+
+const LiveTurnSlot: React.FC<LiveTurnSlotProps> = React.memo(({
+  botId,
+  liveTurnOverride,
+  bots,
+  waiting,
+  lang,
+  expanded,
+  onToggle,
+}) => {
+  const storeLiveTurn = useLiveTurn(liveTurnOverride ? undefined : botId);
+  const resolved = liveTurnOverride ?? storeLiveTurn;
+  if (!resolved) return null;
+  return (
+    <LiveTurnCard
+      liveTurn={resolved}
+      botId={botId}
+      bots={bots}
+      waiting={waiting}
+      lang={lang}
+      expanded={expanded}
+      onToggle={onToggle}
+    />
+  );
+});
+
 const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   scrollRef,
   onScroll,
@@ -238,7 +274,19 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     prevLastAssistantId?: string;
   } | null>(null);
 
-  const liveKey = liveTurn ? liveTurn.turnId || `${activeBot?.id || ''}:live` : '';
+  const storeLiveMeta = useLiveTurnMeta(liveTurn ? undefined : activeBot?.id);
+  const searchLiveTurn = useLiveTurn(searchQuery && !liveTurn ? activeBot?.id : undefined);
+  const liveMeta = useMemo<LiveTurnMeta | undefined>(() => {
+    if (!liveTurn) return storeLiveMeta;
+    return {
+      turnId: liveTurn.turnId || '',
+      sessionId: liveTurn.sessionId,
+      turn: liveTurn.turn,
+      startedAt: liveTurn.startedAt ?? 0,
+      hasOutput: liveTurnHasOutput(liveTurn),
+    };
+  }, [liveTurn, storeLiveMeta]);
+  const liveKey = liveMeta ? liveMeta.turnId || `${activeBot?.id || ''}:live` : '';
   const liveExpanded = Boolean(liveKey && expandedTurns[liveKey]);
   const handleToggleLiveTurn = useCallback(() => {
     if (!liveKey) return;
@@ -525,7 +573,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     expandedReplies,
     virtualWindow.startIndex,
     virtualWindow.endIndex,
-    searchQuery ? liveTurn?.text : '',
+    searchQuery ? (liveTurn?.text ?? searchLiveTurn?.text ?? '') : '',
   ]);
 
   useEffect(() => {
@@ -590,7 +638,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   useEffect(() => {
     const botId = activeBot?.id || '';
     const prev = prevLiveRef.current;
-    if (liveTurn && botId) {
+    if (liveMeta && botId) {
       const sameLive = Boolean(prev && prev.botId === botId && prev.turnId === liveKey);
       let latestAssistantId: string | undefined;
       if (!sameLive) {
@@ -601,12 +649,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           }
         }
       }
-      const hasVisibleOutput = liveTurnHasOutput(liveTurn);
+      const hasVisibleOutput = liveMeta.hasOutput;
       prevLiveRef.current = {
         botId,
         turnId: liveKey,
-        sessionId: liveTurn.sessionId,
-        turn: liveTurn.turn,
+        sessionId: liveMeta.sessionId,
+        turn: liveMeta.turn,
         hasVisibleOutput,
         prevCount: sameLive && prev ? prev.prevCount : messages.length,
         prevLastAssistantId: sameLive && prev ? prev.prevLastAssistantId : latestAssistantId,
@@ -614,8 +662,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       if (expandedTurns[liveKey]) {
         pendingCarryoverRef.current = {
           botId,
-          sessionId: liveTurn.sessionId,
-          turn: liveTurn.turn,
+          sessionId: liveMeta.sessionId,
+          turn: liveMeta.turn,
           prevCount: messages.length,
         };
       } else {
@@ -624,7 +672,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     } else if (prev && (!botId || prev.botId !== botId)) {
       prevLiveRef.current = null;
       pendingCarryoverRef.current = null;
-    } else if (prev && !liveTurn) {
+    } else if (prev && !liveMeta) {
       if (prev.hasVisibleOutput && !activeBot?.compacting) {
         let matchedFinal: ChatMessage | undefined;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -653,7 +701,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       }
       prevLiveRef.current = null;
     }
-  }, [activeBot?.id, activeBot?.compacting, liveTurn, liveKey, expandedTurns, messages, onLayoutSettled]);
+  }, [activeBot?.id, activeBot?.compacting, liveMeta, liveKey, expandedTurns, messages, onLayoutSettled]);
 
   useEffect(() => {
     const carry = pendingCarryoverRef.current;
@@ -665,7 +713,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         Boolean(carry.sessionId && typeof carry.turn === 'number' && carry.turn > 0) &&
         m.sessionId === carry.sessionId &&
         m.turn === carry.turn;
-      const isNewlyAppended = !liveTurn && i >= carry.prevCount;
+      const isNewlyAppended = !liveMeta && i >= carry.prevCount;
       if (matchesTurn || isNewlyAppended) {
         setExpandedReplies((prev) => (prev[m.id] ? prev : { ...prev, [m.id]: true }));
         pendingCarryoverRef.current = null;
@@ -673,9 +721,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       }
       if (i < carry.prevCount) break;
     }
-  }, [activeBot?.id, messages, liveTurn]);
+  }, [activeBot?.id, messages, liveMeta]);
 
-  const hasLiveTurn = Boolean(liveTurn);
+  const hasLiveTurn = Boolean(liveMeta);
   const syncSeamlessFinalId = useMemo(() => {
     const prev = prevLiveRef.current;
     const botId = activeBot?.id || '';
@@ -734,9 +782,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   );
   const userQueuedItems = useMemo(() => filterUserQueuedItems(queuedItems), [queuedItems]);
   const effectiveQueuedCount = effectiveUserQueuedCount(queuedItems, queuedCount || activeBot?.queued || 0);
-  const hasInlineLive = Boolean(liveTurn && !activeBot?.compacting);
+  const hasInlineLive = Boolean(liveMeta && !activeBot?.compacting);
   const hasInlineFallbackBusy = Boolean(!hasInlineLive && !activeBot?.compacting && activeBot?.busy);
-  const botBusy = Boolean(activeBot?.busy || activeBot?.compacting || liveTurn);
+  const botBusy = Boolean(activeBot?.busy || activeBot?.compacting || liveMeta);
   const latestActiveAssistantId = useMemo(() => {
     if (botBusy) return null;
     for (let i = timelineItems.length - 1; i >= 0; i -= 1) {
@@ -755,9 +803,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
     return out;
   }, [timelineItems]);
-  const liveHasOutputForRead = !activeBot?.compacting && liveTurnHasOutput(liveTurn);
-  const liveSessionForRead = liveHasOutputForRead ? (liveTurn?.sessionId || '').trim() : '';
-  const liveTurnNumForRead = liveHasOutputForRead ? (liveTurn?.turn ?? 0) : 0;
+  const liveHasOutputForRead = !activeBot?.compacting && Boolean(liveMeta?.hasOutput);
+  const liveSessionForRead = liveHasOutputForRead ? (liveMeta?.sessionId || '').trim() : '';
+  const liveTurnNumForRead = liveHasOutputForRead ? (liveMeta?.turn ?? 0) : 0;
   const readUserMsgIds = useMemo(() => {
     const liveReadArg = liveHasOutputForRead
       ? { sessionId: liveSessionForRead, turn: liveTurnNumForRead, toolCount: 1 }
@@ -765,9 +813,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return computeReadUserMessageIds(msgsOnly, liveReadArg);
   }, [msgsOnly, liveHasOutputForRead, liveSessionForRead, liveTurnNumForRead]);
 
-  const liveSessionId = liveTurn?.sessionId;
-  const liveTurnNum = liveTurn?.turn;
-  const liveStartedAt = liveTurn?.startedAt ?? 0;
+  const liveSessionId = liveMeta?.sessionId;
+  const liveTurnNum = liveMeta?.turn;
+  const liveStartedAt = liveMeta?.startedAt ?? 0;
   const liveInsertIdx = useMemo(() => {
     if (hasInlineLive) {
       return findLiveTurnInsertIndex(timelineItems, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt);
@@ -854,10 +902,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const waitingHuman = approvals.length > 0 || questions.length > 0 || secrets.length > 0;
 
   const liveTurnEl = hasInlineLive ? (
-    <LiveTurnCard
+    <LiveTurnSlot
       key={liveKey}
-      liveTurn={liveTurn!}
       botId={activeBot?.id}
+      liveTurnOverride={liveTurn}
       bots={bots}
       waiting={waitingHuman}
       lang={lang}
@@ -953,7 +1001,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         ) : !hasVisibleMessages &&
           !activeBot.busy &&
           !activeBot.compacting &&
-          !liveTurn &&
+          !liveMeta &&
           userQueuedItems.length === 0 &&
           effectiveQueuedCount <= 0 &&
           approvals.length === 0 &&

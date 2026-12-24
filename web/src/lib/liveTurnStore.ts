@@ -4,6 +4,47 @@ import type { LiveTurnMap, LiveTurnState } from './liveTurn';
 export type SidebarLiveTurnSummary = Pick<LiveTurnState, 'lastTool' | 'interimKind'>;
 export type SidebarLiveTurnsMap = Record<string, SidebarLiveTurnSummary>;
 
+export interface LiveTurnMeta {
+  turnId: string;
+  sessionId?: string;
+  turn?: number;
+  startedAt: number;
+  hasOutput: boolean;
+}
+
+function computeLiveTurnHasOutput(lt: LiveTurnState | undefined): boolean {
+  if (!lt) return false;
+  if (lt.text && /\S/.test(lt.text)) return true;
+  if (lt.interimText && /\S/.test(lt.interimText)) return true;
+  if ((lt.toolCount ?? 0) > 0) return true;
+  if (lt.steps && lt.steps.length > 0) return true;
+  if (lt.segments && lt.segments.length > 0) return true;
+  return false;
+}
+
+function sameLiveTurnMeta(a: LiveTurnMeta | undefined, b: LiveTurnMeta | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.turnId === b.turnId &&
+    a.sessionId === b.sessionId &&
+    a.turn === b.turn &&
+    a.startedAt === b.startedAt &&
+    a.hasOutput === b.hasOutput
+  );
+}
+
+function toLiveTurnMeta(lt: LiveTurnState | undefined): LiveTurnMeta | undefined {
+  if (!lt) return undefined;
+  return {
+    turnId: lt.turnId || '',
+    sessionId: lt.sessionId,
+    turn: lt.turn,
+    startedAt: lt.startedAt ?? 0,
+    hasOutput: computeLiveTurnHasOutput(lt),
+  };
+}
+
 type Listener = () => void;
 
 const EMPTY_SIDEBAR_LIVE_TURNS: SidebarLiveTurnsMap = {};
@@ -20,6 +61,8 @@ export class LiveTurnStore {
   private map: LiveTurnMap = EMPTY_LIVE_TURN_MAP;
   private sidebarSnapshot: SidebarLiveTurnsMap = EMPTY_SIDEBAR_LIVE_TURNS;
   private readonly botListeners = new Map<string, Set<Listener>>();
+  private readonly metaListeners = new Map<string, Set<Listener>>();
+  private readonly metaCache = new Map<string, LiveTurnMeta>();
   private readonly sidebarListeners = new Set<Listener>();
   private readonly globalListeners = new Set<Listener>();
 
@@ -28,6 +71,11 @@ export class LiveTurnStore {
   getLiveTurn = (botId?: string | null): LiveTurnState | undefined => {
     if (!botId) return undefined;
     return this.map[botId];
+  };
+
+  getLiveTurnMeta = (botId?: string | null): LiveTurnMeta | undefined => {
+    if (!botId) return undefined;
+    return this.metaCache.get(botId);
   };
 
   getSidebarSnapshot = (): SidebarLiveTurnsMap => this.sidebarSnapshot;
@@ -54,6 +102,25 @@ export class LiveTurnStore {
       current.delete(listener);
       if (current.size === 0) {
         this.botListeners.delete(key);
+      }
+    };
+  };
+
+  subscribeBotMeta = (botId: string | null | undefined, listener: Listener): (() => void) => {
+    const key = botId || '';
+    if (!key) return () => {};
+    let set = this.metaListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.metaListeners.set(key, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.metaListeners.get(key);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.metaListeners.delete(key);
       }
     };
   };
@@ -170,8 +237,26 @@ export class LiveTurnStore {
 
     this.map = next;
 
+    const changedMetaBots: string[] = [];
+    for (let i = 0; i < changedBots.length; i += 1) {
+      const k = changedBots[i];
+      const prevMeta = this.metaCache.get(k);
+      const nextMeta = toLiveTurnMeta(next[k]);
+      if (!sameLiveTurnMeta(prevMeta, nextMeta)) {
+        if (nextMeta) {
+          this.metaCache.set(k, nextMeta);
+        } else {
+          this.metaCache.delete(k);
+        }
+        changedMetaBots.push(k);
+      }
+    }
+
     for (let i = 0; i < changedBots.length; i += 1) {
       notifySet(this.botListeners.get(changedBots[i]));
+    }
+    for (let i = 0; i < changedMetaBots.length; i += 1) {
+      notifySet(this.metaListeners.get(changedMetaBots[i]));
     }
     if (sidebarChanged) {
       notifySet(this.sidebarListeners);
@@ -201,6 +286,23 @@ export function useLiveTurn(botId?: string | null): LiveTurnState | undefined {
     [key],
   );
   return useSyncExternalStore(subscribe, getBotSnapshot, getBotSnapshot);
+}
+
+export function getLiveTurnMeta(botId?: string | null): LiveTurnMeta | undefined {
+  return liveTurnStore.getLiveTurnMeta(botId);
+}
+
+export function useLiveTurnMeta(botId?: string | null): LiveTurnMeta | undefined {
+  const key = botId || null;
+  const subscribe = useCallback(
+    (listener: Listener) => liveTurnStore.subscribeBotMeta(key, listener),
+    [key],
+  );
+  const getBotMetaSnapshot = useCallback(
+    () => liveTurnStore.getLiveTurnMeta(key),
+    [key],
+  );
+  return useSyncExternalStore(subscribe, getBotMetaSnapshot, getBotMetaSnapshot);
 }
 
 const subscribeSidebar = (listener: Listener): (() => void) =>

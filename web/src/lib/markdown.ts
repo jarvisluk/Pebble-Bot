@@ -331,6 +331,40 @@ function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafe
   }
   return { safeSplit, scanOffset: pos, fenceChar, fenceLen, openFenceStart, openFenceBodyStart, openFenceLang, inMath, inDetails };
 }
+function isPartialTableSeparatorLine(line: string): boolean {
+  const len = line.length;
+  let hasDelim = false;
+  for (let i = 0; i < len; i += 1) {
+    const c = line.charCodeAt(i);
+    if (c === 124 || c === 45 || c === 58) hasDelim = true;
+    else if (c !== 32 && c !== 9) return false;
+  }
+  return hasDelim && parseTableAlignments(line) === null;
+}
+function renderStreamingTailBlocks(
+  tail: string, copyLabel: string, labels: Required<MarkdownLabels>
+): string {
+  const lines = tail.split('\n');
+  if (lines.length >= 2 && !tail.endsWith('\n')) {
+    const lastLine = lines[lines.length - 1];
+    const prevLine = lines[lines.length - 2];
+    if (prevLine.includes('|') && isPartialTableSeparatorLine(lastLine)) {
+      let insideExistingTable = false;
+      for (let i = lines.length - 2; i >= 0; i -= 1) {
+        const t = lines[i].trim();
+        if (!t || !t.includes('|')) break;
+        if (parseTableAlignments(lines[i]) !== null) {
+          insideExistingTable = true;
+          break;
+        }
+      }
+      if (!insideExistingTable) {
+        lines.pop();
+      }
+    }
+  }
+  return renderBlocks(lines, copyLabel, labels).join('');
+}
 export interface StreamingMarkdownParts { stableHtml: string; tailHtml: string; }
 function renderStreamingMarkdownPartsInternal(
   normalized: string, labelsKey: string, copyLabel: string, resolved: Required<MarkdownLabels>
@@ -455,7 +489,7 @@ function renderStreamingMarkdownPartsInternal(
     }
   } else {
     const tail = nextSplit > 0 ? normalized.slice(nextSplit) : normalized;
-    tailHtml = tail ? renderBlocks(tail.split('\n'), copyLabel, resolved).join('') : '';
+    tailHtml = tail ? renderStreamingTailBlocks(tail, copyLabel, resolved) : '';
   }
   const updated: StreamMdEntry = {
     labelsKey,

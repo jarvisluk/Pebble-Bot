@@ -577,12 +577,13 @@ func (h *Hub) endLiveTurn(lane *botLane) *LiveTurnStatus {
 		return nil
 	}
 	lane.liveMu.Lock()
-	evt, snap := h.takeLiveChunkEventLocked(lane), lane.live.clone()
+	evt, ok := h.takeLiveChunkEventLocked(lane)
+	snap := lane.live.clone()
 	lane.live, lane.liveChunk, lane.liveChunkDirty = nil, nil, false
 	lane.stopLiveTimerLocked()
 	lane.liveMu.Unlock()
-	if evt != nil {
-		h.broadcast(*evt)
+	if ok {
+		h.broadcast(evt)
 	}
 	return snap
 }
@@ -798,7 +799,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 	if lane == nil || chunk == "" {
 		return
 	}
-	var toBroadcast [2]*Event
+	var toBroadcast [2]Event
 	nEvents := 0
 	lane.liveMu.Lock()
 	lt := lane.live
@@ -807,7 +808,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		return
 	}
 	if lt.hasStreamedProse = true; lt.proseSealed || lt.InterimKind == "thought" {
-		if evt := h.takeLiveChunkEventLocked(lane); evt != nil {
+		if evt, ok := h.takeLiveChunkEventLocked(lane); ok {
 			toBroadcast[nEvents] = evt
 			nEvents++
 		}
@@ -929,7 +930,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		now := time.Now()
 		leadingReady := lane.liveTimer == nil && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay)
 		if len(lane.liveChunk) >= liveChunkFlushBytes || leadingReady {
-			if evt := h.takeLiveChunkEventLocked(lane); evt != nil {
+			if evt, ok := h.takeLiveChunkEventLocked(lane); ok {
 				toBroadcast[nEvents] = evt
 				nEvents++
 			}
@@ -943,14 +944,15 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 	}
 	lane.liveMu.Unlock()
 	for i := 0; i < nEvents; i++ {
-		h.broadcast(*toBroadcast[i])
+		h.broadcast(toBroadcast[i])
 	}
 }
 func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 	if lane == nil || chunk == "" {
 		return
 	}
-	var preEvt, postEvt *Event
+	var preEvt, postEvt Event
+	var hasPreEvt, hasPostEvt bool
 	lane.liveMu.Lock()
 	lt := lane.live
 	if lt == nil {
@@ -962,7 +964,7 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		return
 	}
 	if lt.InterimKind == "prose" && lt.proseSealed {
-		preEvt = h.takeLiveChunkEventLocked(lane)
+		preEvt, hasPreEvt = h.takeLiveChunkEventLocked(lane)
 		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
 		lt.activeProse, lt.activeProseFull = "", ""
 		lt.activeProseBuf.Reset()
@@ -979,7 +981,7 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.InterimOrder = lt.nextOrder
 		lt.InterimKind, lt.InterimText = "thought", ""
 	} else if lt.thoughtSealed {
-		preEvt = h.takeLiveChunkEventLocked(lane)
+		preEvt, hasPreEvt = h.takeLiveChunkEventLocked(lane)
 		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
 		lt.activeThoughtBuf.Reset()
 		lt.lastThoughtSyncLen = 0
@@ -1006,7 +1008,7 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.thoughtDirty, lane.liveChunkDirty = true, true
 		now := time.Now()
 		if lane.liveTimer == nil && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay) {
-			postEvt = h.takeLiveChunkEventLocked(lane)
+			postEvt, hasPostEvt = h.takeLiveChunkEventLocked(lane)
 		} else if lane.liveTimer == nil {
 			wait := liveChunkFlushDelay - now.Sub(lane.liveLastFlush)
 			if wait < time.Millisecond {
@@ -1016,11 +1018,11 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		}
 	}
 	lane.liveMu.Unlock()
-	if preEvt != nil {
-		h.broadcast(*preEvt)
+	if hasPreEvt {
+		h.broadcast(preEvt)
 	}
-	if postEvt != nil {
-		h.broadcast(*postEvt)
+	if hasPostEvt {
+		h.broadcast(postEvt)
 	}
 }
 type liveTurnChunkPayload struct {
@@ -1124,13 +1126,13 @@ func (h *Hub) flushLiveChunk(lane *botLane) {
 		return
 	}
 	lane.liveMu.Lock()
-	evt := h.takeLiveChunkEventLocked(lane)
+	evt, ok := h.takeLiveChunkEventLocked(lane)
 	lane.liveMu.Unlock()
-	if evt != nil {
-		h.broadcast(*evt)
+	if ok {
+		h.broadcast(evt)
 	}
 }
-func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
+func (h *Hub) takeLiveChunkEventLocked(lane *botLane) (Event, bool) {
 	chunkLen, dirty := len(lane.liveChunk), lane.liveChunkDirty
 	var chunkStr string
 	if chunkLen > 0 {
@@ -1145,7 +1147,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	lane.stopLiveTimerLocked()
 	lt := lane.live
 	if lt == nil || (chunkLen == 0 && !dirty) {
-		return nil
+		return Event{}, false
 	}
 	lt.syncThoughtLocked(false)
 	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
@@ -1153,9 +1155,21 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 		lt.syncProseLocked()
 	}
 	if chunkLen == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
-		return nil
+		return Event{}, false
 	}
 	lane.liveLastFlush = time.Now()
+	interimChanged, includeInterimText := segOrKindChanged || lt.InterimText != lt.lastSentInterimText, false
+	if lt.InterimText != "" && interimChanged {
+		zzSet(lt.InterimKind == "thought" || segOrKindChanged || chunkLen == 0, &includeInterimText, true)
+	}
+	if interimChanged {
+		lt.lastSentInterimSeq = lt.SegmentSeq
+		lt.lastSentInterimKind = lt.InterimKind
+		lt.lastSentInterimText = lt.InterimText
+	}
+	if chunkLen == 0 && !includeInterimText && len(lt.pendingSegments) == 0 {
+		return Event{}, false
+	}
 	payload := liveTurnChunkPayload{
 		BotID:        lane.bot.ID,
 		TurnID:       lt.TurnID,
@@ -1167,25 +1181,13 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 		InterimOrder: lt.InterimOrder,
 		InterimKind:  lt.InterimKind,
 	}
-	interimChanged, includeInterimText := segOrKindChanged || lt.InterimText != lt.lastSentInterimText, false
-	if lt.InterimText != "" && interimChanged {
-		zzSet(lt.InterimKind == "thought" || segOrKindChanged || chunkLen == 0, &includeInterimText, true)
-	}
 	if includeInterimText {
 		payload.InterimText = lt.InterimText
-	}
-	if interimChanged {
-		lt.lastSentInterimSeq = lt.SegmentSeq
-		lt.lastSentInterimKind = lt.InterimKind
-		lt.lastSentInterimText = lt.InterimText
 	}
 	if len(lt.pendingSegments) > 0 {
 		payload.Segments, lt.pendingSegments = lt.pendingSegments, nil
 	}
-	if chunkLen == 0 && !includeInterimText && len(payload.Segments) == 0 {
-		return nil
-	}
-	return &Event{Type: "turn_chunk", BotID: lane.bot.ID, Payload: payload}
+	return Event{Type: "turn_chunk", BotID: lane.bot.ID, Payload: payload}, true
 }
 func normalizeHubToolName(raw string) string {
 	return harness.NormalizeToolDisplayName(raw)
@@ -1201,7 +1203,7 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 		return
 	}
 	lane.liveMu.Lock()
-	preEvt := h.takeLiveChunkEventLocked(lane)
+	preEvt, hasPreEvt := h.takeLiveChunkEventLocked(lane)
 	var toolPayload any
 	if tool != "" && lane.live != nil {
 		lt := lane.live
@@ -1252,8 +1254,8 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 	}
 	toolEvt := Event{Type: "tool_use", BotID: botID, Payload: toolPayload}
 	lane.liveMu.Unlock()
-	if preEvt != nil {
-		h.broadcast(*preEvt)
+	if hasPreEvt {
+		h.broadcast(preEvt)
 	}
 	h.broadcast(toolEvt)
 }
