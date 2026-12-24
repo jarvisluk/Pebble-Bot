@@ -16,6 +16,8 @@ public struct DesktopViewportState: Equatable, Sendable {
     }
 
     public var isZoomed: Bool { scale > 1.01 }
+    public var isPanned: Bool { abs(offset.width) > 0.5 || abs(offset.height) > 0.5 }
+    public var isTransformed: Bool { isZoomed || isPanned }
     var zoomPercentText: String { "\(Int((scale * 100).rounded()))%" }
 
     public static func clampScale(_ raw: CGFloat) -> CGFloat {
@@ -26,17 +28,22 @@ public struct DesktopViewportState: Equatable, Sendable {
         _ raw: CGSize,
         scale: CGFloat,
         contentSize: CGSize,
-        containerSize: CGSize
+        containerSize: CGSize,
+        bottomInset: CGFloat = 0
     ) -> CGSize {
-        guard scale > 1.001, contentSize.width > 0, contentSize.height > 0,
+        guard contentSize.width > 0, contentSize.height > 0,
               containerSize.width > 0, containerSize.height > 0 else {
             return .zero
         }
-        let maxX = max(0, (contentSize.width * scale - containerSize.width) / 2.0)
-        let maxY = max(0, (contentSize.height * scale - containerSize.height) / 2.0)
+        let s = clampScale(scale)
+        let minVisibleX = min(72.0, containerSize.width * 0.22)
+        let minVisibleY = min(72.0, containerSize.height * 0.18)
+        let maxX = max(0, (contentSize.width * s + containerSize.width) / 2.0 - minVisibleX)
+        let maxDownY = max(0, (contentSize.height * s + containerSize.height) / 2.0 - minVisibleY)
+        let maxUpY = maxDownY + max(0, bottomInset)
         return CGSize(
             width: min(max(raw.width, -maxX), maxX),
-            height: min(max(raw.height, -maxY), maxY)
+            height: min(max(raw.height, -maxUpY), maxDownY)
         )
     }
 
@@ -67,14 +74,11 @@ public struct DesktopViewportState: Equatable, Sendable {
         newScale rawScale: CGFloat,
         anchorInContainer anchor: CGPoint,
         containerSize: CGSize,
-        contentRect: CGRect
+        contentRect: CGRect,
+        bottomInset: CGFloat = 0
     ) {
         let clamped = Self.clampScale(rawScale)
         guard abs(clamped - scale) > 0.0001 else { return }
-        if clamped <= 1.001 {
-            reset()
-            return
-        }
         let center = CGPoint(x: containerSize.width / 2.0, y: containerSize.height / 2.0)
         let relX = anchor.x - center.x - offset.width
         let relY = anchor.y - center.y - offset.height
@@ -88,21 +92,19 @@ public struct DesktopViewportState: Equatable, Sendable {
             nextOffset,
             scale: clamped,
             contentSize: contentRect.size,
-            containerSize: containerSize
+            containerSize: containerSize,
+            bottomInset: bottomInset
         )
     }
 
-    public mutating func applyPan(delta: CGSize, contentSize: CGSize, containerSize: CGSize? = nil) {
-        guard isZoomed else {
-            offset = .zero
-            return
-        }
+    public mutating func applyPan(delta: CGSize, contentSize: CGSize, containerSize: CGSize? = nil, bottomInset: CGFloat = 0) {
         let proposed = CGSize(width: offset.width + delta.width, height: offset.height + delta.height)
         offset = Self.clampedOffset(
             proposed,
             scale: scale,
             contentSize: contentSize,
-            containerSize: containerSize ?? contentSize
+            containerSize: containerSize ?? contentSize,
+            bottomInset: bottomInset
         )
     }
 
@@ -115,28 +117,28 @@ public struct DesktopViewportState: Equatable, Sendable {
         ).size
     }
 
-    func clamped(boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState {
+    func clamped(boxSize: CGSize, imageSize: CGSize? = nil, bottomInset: CGFloat = 0) -> DesktopViewportState {
         let s = DesktopAnchoredZoomHelper.clampedScale(scale)
-        if s <= 1.001 || boxSize.width <= 0 || boxSize.height <= 0 {
+        if boxSize.width <= 0 || boxSize.height <= 0 {
             return DesktopViewportState(scale: Self.minScale, offset: .zero)
         }
         let fitted = Self.fittedContentSize(boxSize: boxSize, imageSize: imageSize)
-        let maxX = max(0, (fitted.width * s - boxSize.width) / 2.0)
-        let maxY = max(0, (fitted.height * s - boxSize.height) / 2.0)
-        let cx = min(max(offset.width, -maxX), maxX)
-        let cy = min(max(offset.height, -maxY), maxY)
-        return DesktopViewportState(scale: s, offset: CGSize(width: cx, height: cy))
+        let clampedOff = Self.clampedOffset(
+            offset,
+            scale: s,
+            contentSize: fitted,
+            containerSize: boxSize,
+            bottomInset: bottomInset
+        )
+        return DesktopViewportState(scale: s, offset: clampedOff)
     }
 
-    func applyingZoom(factor: CGFloat, anchor: CGPoint, panDelta: CGSize, boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState {
+    func applyingZoom(factor: CGFloat, anchor: CGPoint, panDelta: CGSize, boxSize: CGSize, imageSize: CGSize? = nil, bottomInset: CGFloat = 0) -> DesktopViewportState {
         guard factor.isFinite, factor > 0, boxSize.width > 0, boxSize.height > 0 else {
-            return clamped(boxSize: boxSize, imageSize: imageSize)
+            return clamped(boxSize: boxSize, imageSize: imageSize, bottomInset: bottomInset)
         }
         let oldScale = max(Self.minScale, scale)
         let nextScale = DesktopAnchoredZoomHelper.clampedScale(oldScale * factor)
-        if nextScale <= 1.001 {
-            return DesktopViewportState(scale: Self.minScale, offset: .zero)
-        }
         let centerX = boxSize.width / 2.0
         let centerY = boxSize.height / 2.0
         let contentX = centerX + (anchor.x - centerX - offset.width) / oldScale
@@ -146,10 +148,10 @@ public struct DesktopViewportState: Equatable, Sendable {
         let nextOffX = newAnchorX - centerX - (contentX - centerX) * nextScale
         let nextOffY = newAnchorY - centerY - (contentY - centerY) * nextScale
         return DesktopViewportState(scale: nextScale, offset: CGSize(width: nextOffX, height: nextOffY))
-            .clamped(boxSize: boxSize, imageSize: imageSize)
+            .clamped(boxSize: boxSize, imageSize: imageSize, bottomInset: bottomInset)
     }
-    func applyingPan(delta: CGSize, boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState { guard isZoomed else { return DesktopViewportState() }; return DesktopViewportState(scale: scale, offset: CGSize(width: offset.width + delta.width, height: offset.height + delta.height)).clamped(boxSize: boxSize, imageSize: imageSize) }; func snappedAfterGesture(boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState { if scale < Self.snapThreshold { return DesktopViewportState() }; return clamped(boxSize: boxSize, imageSize: imageSize) }; func viewportToContent(_ point: CGPoint, boxSize: CGSize) -> CGPoint { guard isZoomed, boxSize.width > 0, boxSize.height > 0 else { return point }; let cx = boxSize.width / 2.0; let cy = boxSize.height / 2.0; return CGPoint(x: cx + (point.x - cx - offset.width) / scale, y: cy + (point.y - cy - offset.height) / scale) }
-    func contentToViewport(_ point: CGPoint, boxSize: CGSize) -> CGPoint { guard isZoomed, boxSize.width > 0, boxSize.height > 0 else { return point }; let cx = boxSize.width / 2.0; let cy = boxSize.height / 2.0; return CGPoint(x: cx + (point.x - cx) * scale + offset.width, y: cy + (point.y - cy) * scale + offset.height) }; func ensuringVisible(screenPoint: CGPoint, boxSize: CGSize, imageSize: CGSize? = nil, margin: CGFloat? = nil) -> DesktopViewportState { guard isZoomed, boxSize.width > 0, boxSize.height > 0 else { return self }; let pad = margin ?? min(48, min(boxSize.width, boxSize.height) * 0.12); var dx: CGFloat = 0; var dy: CGFloat = 0; if screenPoint.x < pad { dx = pad - screenPoint.x } else if screenPoint.x > boxSize.width - pad { dx = (boxSize.width - pad) - screenPoint.x }; if screenPoint.y < pad { dy = pad - screenPoint.y } else if screenPoint.y > boxSize.height - pad { dy = (boxSize.height - pad) - screenPoint.y }; if dx == 0 && dy == 0 { return self }; return applyingPan(delta: CGSize(width: dx, height: dy), boxSize: boxSize, imageSize: imageSize) }
+    func applyingPan(delta: CGSize, boxSize: CGSize, imageSize: CGSize? = nil, bottomInset: CGFloat = 0) -> DesktopViewportState { return DesktopViewportState(scale: scale, offset: CGSize(width: offset.width + delta.width, height: offset.height + delta.height)).clamped(boxSize: boxSize, imageSize: imageSize, bottomInset: bottomInset) }; func snappedAfterGesture(boxSize: CGSize, imageSize: CGSize? = nil, bottomInset: CGFloat = 0) -> DesktopViewportState { let s = scale < Self.snapThreshold ? Self.minScale : scale; return DesktopViewportState(scale: s, offset: offset).clamped(boxSize: boxSize, imageSize: imageSize, bottomInset: bottomInset) }; func viewportToContent(_ point: CGPoint, boxSize: CGSize) -> CGPoint { guard isTransformed, boxSize.width > 0, boxSize.height > 0 else { return point }; let cx = boxSize.width / 2.0; let cy = boxSize.height / 2.0; return CGPoint(x: cx + (point.x - cx - offset.width) / scale, y: cy + (point.y - cy - offset.height) / scale) }
+    func contentToViewport(_ point: CGPoint, boxSize: CGSize) -> CGPoint { guard isTransformed, boxSize.width > 0, boxSize.height > 0 else { return point }; let cx = boxSize.width / 2.0; let cy = boxSize.height / 2.0; return CGPoint(x: cx + (point.x - cx) * scale + offset.width, y: cy + (point.y - cy) * scale + offset.height) }; func ensuringVisible(screenPoint: CGPoint, boxSize: CGSize, imageSize: CGSize? = nil, margin: CGFloat? = nil) -> DesktopViewportState { guard isTransformed, boxSize.width > 0, boxSize.height > 0 else { return self }; let pad = margin ?? min(48, min(boxSize.width, boxSize.height) * 0.12); var dx: CGFloat = 0; var dy: CGFloat = 0; if screenPoint.x < pad { dx = pad - screenPoint.x } else if screenPoint.x > boxSize.width - pad { dx = (boxSize.width - pad) - screenPoint.x }; if screenPoint.y < pad { dy = pad - screenPoint.y } else if screenPoint.y > boxSize.height - pad { dy = (boxSize.height - pad) - screenPoint.y }; if dx == 0 && dy == 0 { return self }; return applyingPan(delta: CGSize(width: dx, height: dy), boxSize: boxSize, imageSize: imageSize) }
     static func actualSizeScale(boxSize: CGSize, imageSize: CGSize?) -> CGFloat {
         guard let imageSize, imageSize.width > 0, imageSize.height > 0, boxSize.width > 0, boxSize.height > 0 else { return Self.minScale }
         let fitted = fittedContentSize(boxSize: boxSize, imageSize: imageSize)
@@ -164,7 +166,7 @@ public struct DesktopViewportState: Equatable, Sendable {
         return applyingZoom(factor: clampedScale / max(Self.minScale, scale), anchor: anchor, panDelta: .zero, boxSize: boxSize, imageSize: imageSize)
     }
     func applyingEdgePan(pointer: CGPoint, boxSize: CGSize, imageSize: CGSize? = nil, edgeMargin: CGFloat = 48, maxStep: CGFloat = 18) -> DesktopViewportState {
-        guard isZoomed, boxSize.width > 0, boxSize.height > 0, edgeMargin > 0, maxStep > 0 else { return self }
+        guard isTransformed, boxSize.width > 0, boxSize.height > 0, edgeMargin > 0, maxStep > 0 else { return self }
         let margin = min(edgeMargin, min(boxSize.width, boxSize.height) * 0.25)
         guard margin > 0 else { return self }
         var dx: CGFloat = 0
@@ -204,8 +206,7 @@ enum DesktopSingleFingerGesture {
     }
     static func classifyDirectMove(isZoomed: Bool, readOnly: Bool, longPressDragActive: Bool, armDrag: Bool = false) -> DesktopSingleFingerMoveAction {
         if longPressDragActive || armDrag { return readOnly ? .ignore : .mouseDrag }
-        if isZoomed { return .viewportPan }
-        return readOnly ? .ignore : .mouseDrag
+        return .viewportPan
     }
 }
 public enum DesktopQualityPreset: String, CaseIterable, Identifiable, Sendable {

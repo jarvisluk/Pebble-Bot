@@ -543,7 +543,7 @@ struct StageDesktopCanvas: View {
             let state = coordinator.fsm.state; let isPolling = (state == .degradedPolling || coordinator.fsm.currentTier.isPolling); let previewImage = hub.desktopStream.cachedPreviewImage(for: target) ?? coordinator.fallbackImage; let hasInstantPreview = streamCtrl.showingCachedPreview || previewImage != nil; let elapsedConnectSec = coordinator.connectDiagnostics?.elapsedSec ?? 0; let showingInstantPreview = (state == .connecting || state == .waitingFirstFrame) && hasInstantPreview && elapsedConnectSec < 2.5; let showCenterOverlay = shouldShowCenterOverlay(for: state, showingInstantPreview: showingInstantPreview); let overlayHasCTA = state.hasActiveOverlayCTA; let isFrameRevealed = (state == .streaming || state == .reconnecting || state == .paused || showingInstantPreview || (state == .degradedPolling && coordinator.fallbackImage != nil))
             ZStack {
                 p.stage
-                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, inputResetSeq: controlClient.inputResetSeq, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, previewImage: previewImage, isShowingPreviewOnly: showingInstantPreview, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) })
+                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, inputResetSeq: controlClient.inputResetSeq, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, previewImage: previewImage, isShowingPreviewOnly: showingInstantPreview, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) }, keyboardBottomInset: (showText || showShortcutBar) ? 280 : 0, onThreeFingerTap: { feedbackCount += 1; platformTriggerDesktopHaptic(.selection); isDrawerOpen.toggle() })
                     .scaleEffect((isFrameRevealed || reduceMotion) ? 1.0 : 0.975)
                     .opacity(isFrameRevealed ? 1.0 : 0.0)
                     .animation(PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion), value: isFrameRevealed)
@@ -793,7 +793,7 @@ struct StageDesktopCanvas: View {
         }()
 
         PebbleStageChromeLayout(
-            isZoomed: viewport.isZoomed,
+            isZoomed: viewport.isTransformed,
             zoomScale: viewport.scale,
             onResetZoom: {
                 feedbackCount += 1
@@ -851,6 +851,39 @@ struct StageDesktopCanvas: View {
             onRefreshStream: {
                 refreshVideoStream()
             },
+            compactTopPill: PebbleStageCompactTopPillConfig(
+                fpsText: (state == .streaming || state == .degradedPolling)
+                    ? "\(isPolling ? coordinator.frameFps : Int(streamCtrl.fps)) fps"
+                    : nil,
+                isKeyboardActive: showText || showShortcutBar,
+                backLabel: hub.t("close"),
+                keyboardLabel: hub.t("aaInput"),
+                menuLabel: hub.t("deskOpenControls"),
+                onBack: {
+                    Task { @MainActor in
+                        if let onCloseStandalone {
+                            onCloseStandalone()
+                        } else {
+                            isDrawerOpen = true
+                        }
+                    }
+                },
+                onToggleKeyboard: {
+                    Task { @MainActor in
+                        if !inputReadOnly {
+                            feedbackCount += 1
+                            showText.toggle()
+                            if showText { draftFocused = true }
+                        }
+                    }
+                },
+                onOpenMenu: {
+                    Task { @MainActor in
+                        feedbackCount += 1
+                        isDrawerOpen.toggle()
+                    }
+                }
+            ),
             isKeyboardOpen: showText || showShortcutBar,
             onEdgeSideChange: { next in
                 edgeSideRaw = next.rawValue
