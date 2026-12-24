@@ -99,7 +99,9 @@ enum ChatRoundtripStressBenchTests {
         let a = runBenchA_ChunkBatchIngestion()
         let b = runBenchB_DripPacerAndIncrementalMarkdown()
         let c = MainActor.assumeIsolated {
-            runBenchC_Timeline500AndOffscreenLayout()
+            let res = runBenchC_Timeline500AndOffscreenLayout()
+            runStreamingLayoutWidthRegression()
+            return res
         }
         print(
             String(
@@ -540,5 +542,133 @@ enum ChatRoundtripStressBenchTests {
         expect(totalMs < 10000.0, "BenchC: 500-msg timeline + layout stress within budget (\(String(format: "%.2f", totalMs))ms)")
 
         return BenchCResult(totalMs: totalMs, orderMs: orderMs, insertMs: insertMs, layoutMs: layoutMs)
+    }
+
+    private struct StreamingProseProbe: View {
+        var blocks: [MarkdownText.Block]
+        var useInlineCache: Bool
+        var body: some View {
+            HubSelectableMarkdownProse(blocks: blocks, baseColor: nil, useInlineCache: useInlineCache) {
+                EmptyView()
+            }
+            .frame(width: 508, alignment: .leading)
+            .environment(\.palette, Palette.dark)
+        }
+    }
+
+    @Observable
+    @MainActor
+    final class DynamicDripModel {
+        var text: String
+        init(_ text: String) { self.text = text }
+    }
+
+    private struct DynamicDripChild: View {
+        var model: DynamicDripModel
+        var body: some View {
+            MarkdownText(text: model.text, isStreaming: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+        }
+    }
+
+    private struct DynamicDripRowProbe: View {
+        var model: DynamicDripModel
+        var body: some View {
+            ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: 0.80, maxBubbleWidth: 540) {
+                DynamicDripChild(model: model)
+            }
+            .frame(width: 700, alignment: .leading)
+            .environment(\.palette, Palette.dark)
+        }
+    }
+
+    @MainActor
+    private static func findSelectableTextView(in view: NSView) -> HubSelectableNSTextView? {
+        if let tv = view as? HubSelectableNSTextView { return tv }
+        for sub in view.subviews {
+            if let hit = findSelectableTextView(in: sub) { return hit }
+        }
+        return nil
+    }
+
+    @MainActor
+    private static func runStreamingLayoutWidthRegression() {
+        let pal = Palette.dark
+        let initialMd = "### "
+        let fullMd = """
+        ### 1. Capture and encoding pipeline
+
+        - macOS native ScreenCaptureKit + VideoToolbox zero-copy pipeline running smoothly at 108 fps with zero stalls.
+        - Windows DXGI Desktop Duplication with D3D11 hardware encoding.
+        - Linux PipeWire DMA-BUF zero-copy hardware encoding.
+        """
+        let emptyBlocks = MarkdownText.parse(initialMd, useCache: false)
+        let fullBlocks = MarkdownText.parse(fullMd, useCache: false)
+        let emptyAttr = buildMacMarkdownAttributedString(blocks: emptyBlocks, palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false)
+        let fullAttr = buildMacMarkdownAttributedString(blocks: fullBlocks, palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false)
+        let tv = HubSelectableNSTextView.makeTextKit1()
+        tv.applyAttributedTextIfNeeded(emptyAttr, renderKey: MacSelectableRenderKey(id: "reg-empty", textLength: emptyAttr.length), invalidateIntrinsic: false)
+        let s0 = tv.measureForSwiftUI(proposedWidth: 508, cacheMeasure: false)
+        tv.frame = NSRect(origin: .zero, size: s0)
+        tv.layout()
+        tv.applyAttributedTextIfNeeded(fullAttr, renderKey: MacSelectableRenderKey(id: "reg-full", textLength: fullAttr.length), invalidateIntrinsic: false)
+        let s1 = tv.measureForSwiftUI(proposedWidth: 508, cacheMeasure: false)
+        expect(s1.width >= 500 && s1.height > 60, "StreamingWidth: measureForSwiftUI expands after empty heading (\(s1.width)x\(s1.height))")
+        tv.frame = NSRect(origin: .zero, size: s1)
+        tv.layout()
+        _ = tv.measureForSwiftUI(proposedWidth: 1, cacheMeasure: false)
+        if let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: max(1, Int(ceil(s1.width))),
+            pixelsHigh: max(1, Int(ceil(s1.height))),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ), let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            tv.draw(NSRect(origin: .zero, size: s1))
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        if let tc = tv.textContainer, let lm = tv.layoutManager {
+            expect(tc.containerSize.width >= 500, "StreamingWidth: draw repairs container width after narrow probe (\(tc.containerSize.width))")
+            expect(lm.usedRect(for: tc).height <= s1.height + 2, "StreamingWidth: repaired layout height matches measured height (\(lm.usedRect(for: tc).height) vs \(s1.height))")
+        }
+
+        let host = NSHostingView(rootView: StreamingProseProbe(blocks: emptyBlocks, useInlineCache: false))
+        host.frame = NSRect(x: 0, y: 0, width: 508, height: 1000)
+        host.layoutSubtreeIfNeeded()
+        _ = host.fittingSize
+        host.rootView = StreamingProseProbe(blocks: fullBlocks, useInlineCache: false)
+        host.layoutSubtreeIfNeeded()
+        let hostedFitting = host.fittingSize
+        expect(hostedFitting.height > 40, "StreamingWidth: NSHostingView fittingSize expands for streamed markdown (\(hostedFitting.width)x\(hostedFitting.height))")
+        let hostedTV = findSelectableTextView(in: host)
+        expect(hostedTV != nil, "StreamingWidth: NSHostingView mounts HubSelectableNSTextView")
+        if let hostedTV {
+            expect(hostedTV.bounds.width > 300, "StreamingWidth: hosted text view expands past narrow initial width (\(hostedTV.bounds.width))")
+            let tcW = hostedTV.textContainer?.containerSize.width ?? 0
+            expect(tcW > 300, "StreamingWidth: hosted textContainer width matches expanded bounds (\(tcW))")
+            expect(hostedTV.bounds.height > 40, "StreamingWidth: hosted text view height fits streamed markdown (\(hostedTV.bounds.height))")
+        }
+
+        // Regression test: ChatBubbleRowLayout must not return stale cached height/width when
+        // a nested streaming child grows via internal state without re-evaluating the parent Layout.
+        let dripModel = DynamicDripModel("Hi")
+        let dripHost = NSHostingView(rootView: DynamicDripRowProbe(model: dripModel))
+        dripHost.frame = NSRect(x: 0, y: 0, width: 700, height: 1000)
+        dripHost.layoutSubtreeIfNeeded()
+        let initialRowH = dripHost.fittingSize.height
+        dripModel.text = fullMd + "\n\n" + fullMd
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        dripHost.layoutSubtreeIfNeeded()
+        let grownRowH = dripHost.fittingSize.height
+        expect(grownRowH > initialRowH + 80, "StreamingWidth: ChatBubbleRowLayout grows when nested streaming state updates (\(initialRowH) -> \(grownRowH))")
     }
 }

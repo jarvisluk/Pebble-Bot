@@ -122,17 +122,43 @@ struct HubSheetScaffold<Content: View>: View {
     var isPinnedToBottom = true; var hasUserScrolledAway = false; var isUserScrolling = false; var isJumpingToLatest = false; var didInitialScroll = false; var suppressAwayUntil = Date.distantPast; var syncBaselineIds: Set<String> = []; var scrollBottomTask: Task<Void, Never>? = nil; var jumpSettleTask: Task<Void, Never>? = nil; var searchScrollTask: Task<Void, Never>? = nil; var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil
     private var lastBottomScrollAt: TimeInterval = 0
     private var lastBottomScrollAnimated = false
+    private var trailingBottomScrollTask: Task<Void, Never>? = nil
+    private var pendingTrailingAnimated = false
     func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool = false) {
         if edge == .bottom && !force {
             let now = Date().timeIntervalSinceReferenceDate
-            if now - lastBottomScrollAt < 0.045 && (!animated || lastBottomScrollAnimated) { return }
+            let elapsed = now - lastBottomScrollAt
+            if elapsed < 0.045 && (!animated || lastBottomScrollAnimated) {
+                pendingTrailingAnimated = pendingTrailingAnimated || animated
+                if trailingBottomScrollTask == nil {
+                    let delayMs = max(1, Int(((0.045 - elapsed) * 1000.0).rounded(.up)))
+                    trailingBottomScrollTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(delayMs))
+                        guard let self, !Task.isCancelled else { return }
+                        self.trailingBottomScrollTask = nil
+                        let anim = self.pendingTrailingAnimated
+                        self.pendingTrailingAnimated = false
+                        guard self.isPinnedToBottom, !self.isUserScrolling, !self.isJumpingToLatest else { return }
+                        self.lastBottomScrollAt = Date().timeIntervalSinceReferenceDate
+                        self.lastBottomScrollAnimated = anim
+                        self.onScrollEdge?(.bottom, anim, false)
+                    }
+                }
+                return
+            }
+            trailingBottomScrollTask?.cancel()
+            trailingBottomScrollTask = nil
+            pendingTrailingAnimated = false
             lastBottomScrollAt = now; lastBottomScrollAnimated = animated
         } else if edge == .bottom {
+            trailingBottomScrollTask?.cancel()
+            trailingBottomScrollTask = nil
+            pendingTrailingAnimated = false
             lastBottomScrollAt = Date().timeIntervalSinceReferenceDate; lastBottomScrollAnimated = animated
         }
         onScrollEdge?(edge, animated, force)
     }
-    func cancelAutoScroll() { scrollBottomTask?.cancel(); scrollBottomTask = nil }; func cancelJumpToLatest() { jumpSettleTask?.cancel(); jumpSettleTask = nil; isJumpingToLatest = false }; func cancelAllTasks() { cancelAutoScroll(); searchScrollTask?.cancel(); searchScrollTask = nil; cancelJumpToLatest() }
+    func cancelAutoScroll() { scrollBottomTask?.cancel(); scrollBottomTask = nil; trailingBottomScrollTask?.cancel(); trailingBottomScrollTask = nil; pendingTrailingAnimated = false }; func cancelJumpToLatest() { jumpSettleTask?.cancel(); jumpSettleTask = nil; isJumpingToLatest = false }; func cancelAllTasks() { cancelAutoScroll(); searchScrollTask?.cancel(); searchScrollTask = nil; cancelJumpToLatest() }
 }
 private struct HubChatScrollMetrics: Equatable { let isNearBottom: Bool; let isCloseToBottom: Bool; let isNearTop: Bool; let isScrollable: Bool; let scrollZone: ChatSearchLogic.ScrollZone; let contentHeightBucket: Int; let containerWidthBucket: Int; let viewportHeightBucket: Int; let bottomInsetBucket: Int; let offsetBucket: Int; let needsBottomSnap: Bool }
 private final class HubScrollObserverState { var userScrolling = false; var lastReportedPin: Bool? = nil; var contentHeight: Double = 0; var normalizedY: Double = 0; var inAction = false }

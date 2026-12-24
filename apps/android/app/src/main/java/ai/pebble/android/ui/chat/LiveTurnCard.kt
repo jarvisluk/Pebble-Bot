@@ -593,7 +593,8 @@ private fun ProseTimelineBubble(
             modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MarkdownText(text = displayedText, useCache = !isStreaming)
+            val renderText = if (isStreaming && !reducedMotion) displayedText else text
+            MarkdownText(text = renderText, useCache = !isStreaming)
             if (isStreaming && !reducedMotion) {
                 LiveProseTailDot(color = p.mute)
             }
