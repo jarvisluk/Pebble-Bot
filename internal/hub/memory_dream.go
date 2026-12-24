@@ -243,6 +243,19 @@ func (h *Hub) collectDreamMessages(botID string, sinceRowID int64) (excerpts []s
 		SELECT id, session_id, role, text, created_at
 		FROM messages
 		WHERE bot_id = ? AND id > ? AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+		  AND NOT (
+		    messages.role = 'agent_reply'
+		    AND messages.session_id != ''
+		    AND messages.turn > 0
+		    AND EXISTS (
+		      SELECT 1 FROM messages m2
+		      WHERE m2.bot_id = messages.bot_id
+		        AND m2.session_id = messages.session_id
+		        AND m2.turn = messages.turn
+		        AND m2.role = 'assistant'
+		        AND TRIM(m2.text) != ''
+		    )
+		  )
 		ORDER BY id ASC
 		LIMIT 200
 	`,

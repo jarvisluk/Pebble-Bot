@@ -973,7 +973,27 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	}
 	return &Event{Type: "turn_chunk", BotID: lane.bot.ID, Payload: payload}
 }
+func normalizeHubToolName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	collapsed := strings.Join(strings.Fields(trimmed), " ")
+	if collapsed == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(collapsed) > 120 {
+		runes := []rune(collapsed)
+		return string(runes[:119]) + "…"
+	}
+	return collapsed
+}
+
 func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
+	tool = normalizeHubToolName(tool)
+	if tool == "" {
+		return
+	}
 	if lane == nil {
 		h.broadcast(Event{Type: "tool_use", BotID: botID, Payload: liveToolUsePayload(botID, tool, nil, nil)})
 		return

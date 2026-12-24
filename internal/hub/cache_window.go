@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const maxConcurrentCacheProbes = 2
@@ -235,8 +236,9 @@ func (h *Hub) ContextStats(botID string, days, limit int) (*state.ContextStatsSu
 	zzSet(days <= 0, &days, 30)
 	zzSet(limit <= 0, &limit, 20)
 	botID = strings.TrimSpace(botID)
-	platChars := len(config.PlatformInstructionsText())
-	platEstTokens := (platChars + 3) / 4
+	platText := config.PlatformInstructionsText()
+	platChars := utf8.RuneCountInString(platText)
+	platEstTokens := estimateTextTokens(platText)
 	if h.store == nil {
 		return &state.ContextStatsSummary{Days: days, BotID: botID, PlatformPromptChars: platChars, PlatformPromptEstTokens: platEstTokens, HarnessEvaluations: []state.HarnessCacheEval{}, RecentRotations: []state.ContextRotationRecord{}}, nil
 	}
