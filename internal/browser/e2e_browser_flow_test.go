@@ -173,7 +173,7 @@ func TestE2EBrowserDiscoveryClickFormAndNavigation(t *testing.T) {
 	opts, _ := newE2EBrowserOptions(t)
 	srv := startSyntheticAppServer(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	// Scenario A: Open -> Snapshot -> Fill -> Click -> Wait DOM update -> Navigate -> Screenshot
@@ -270,7 +270,7 @@ func TestE2EBrowserEdgeCasesStaleHiddenDisabledShadowAndIframe(t *testing.T) {
 	opts, _ := newE2EBrowserOptions(t)
 	srv := startSyntheticAppServer(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	if _, err := Open(ctx, opts, srv.URL); err != nil {

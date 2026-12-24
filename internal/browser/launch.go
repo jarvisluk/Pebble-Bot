@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -688,15 +689,58 @@ func buildBrowserLaunchArgs(exe string, port int, profileDir string, headed bool
 	return args
 }
 
-func allocateLoopbackPort() (int, error) {
-	ln, err := net.Listen("tcp", net.JoinHostPort(loopbackIP, "0"))
-	if err != nil {
-		return 0, err
+func loopbackHTTPBases(port int) []string {
+	return []string{
+		loopbackHTTPBase(port),
+		"http://[::1]:" + strconv.Itoa(port),
 	}
-	addr := ln.Addr().(*net.TCPAddr)
-	port := addr.Port
-	_ = ln.Close()
-	return port, nil
+}
+
+func parseHTTPBasePort(httpBase string) int {
+	u, err := url.Parse(strings.TrimSpace(httpBase))
+	if err != nil || u.Host == "" {
+		return 0
+	}
+	_, portStr, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		return 0
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
+const devToolsListeningPrefix = "DevTools listening on "
+
+func parseDevToolsListeningHTTPBase(line string) (string, bool) {
+	idx := strings.Index(line, devToolsListeningPrefix)
+	if idx < 0 {
+		return "", false
+	}
+	rest := strings.TrimSpace(line[idx+len(devToolsListeningPrefix):])
+	if rest == "" {
+		return "", false
+	}
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return "", false
+	}
+	rawWS := fields[0]
+	u, err := url.Parse(rawWS)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "ws" && scheme != "wss") || u.Host == "" {
+		return "", false
+	}
+	base := cdpHTTPBase(rawWS)
+	if parseHTTPBasePort(base) <= 0 {
+		return "", false
+	}
+	return base, true
 }
 
 func DiscoverRunningCDP(ctx context.Context) (string, error) {
@@ -724,16 +768,18 @@ func DiscoverRunningCDP(ctx context.Context) (string, error) {
 			continue
 		}
 		if port, err := strconv.Atoi(strings.TrimSpace(lines[0])); err == nil && port > 0 {
-			base := loopbackHTTPBase(port)
-			if _, err := FetchCDPVersion(ctx, base); err == nil {
-				return base, nil
+			for _, base := range loopbackHTTPBases(port) {
+				if _, err := FetchCDPVersion(ctx, base); err == nil {
+					return base, nil
+				}
 			}
 		}
 	}
 	for _, port := range []int{9222, 9229} {
-		base := loopbackHTTPBase(port)
-		if _, err := FetchCDPVersion(ctx, base); err == nil {
-			return base, nil
+		for _, base := range loopbackHTTPBases(port) {
+			if _, err := FetchCDPVersion(ctx, base); err == nil {
+				return base, nil
+			}
 		}
 	}
 	return "", errors.New("no running Chromium CDP endpoint found (start Chrome with --remote-debugging-port=9222, or omit --auto-connect to launch a managed --headed browser and use request_secret/request_takeover if login is needed)")
@@ -787,15 +833,150 @@ func formatBrowserLaunchError(base, stderrTail string) string {
 	return fmt.Sprintf("%s (stderr: %s)", base, stderrTail)
 }
 
+type cdpStderrCapture struct {
+	tail     boundedStderrBuffer
+	mu       sync.Mutex
+	stopped  bool
+	lineBuf  []byte
+	httpBase string
+	readyCh  chan struct{}
+}
+
+func newCDPStderrCapture(limit int) *cdpStderrCapture {
+	return &cdpStderrCapture{
+		tail:    boundedStderrBuffer{limit: limit},
+		readyCh: make(chan struct{}, 1),
+	}
+}
+
+func (c *cdpStderrCapture) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return len(p), nil
+	}
+	wantScan := c.httpBase == ""
+	c.mu.Unlock()
+
+	_, _ = c.tail.Write(p)
+	if !wantScan {
+		return len(p), nil
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped || c.httpBase != "" {
+		return len(p), nil
+	}
+	const maxLineBytes = 4096
+	for _, b := range p {
+		if b == '\n' || b == '\r' {
+			if len(c.lineBuf) > 0 {
+				if base, ok := parseDevToolsListeningHTTPBase(string(c.lineBuf)); ok {
+					c.httpBase = base
+					c.lineBuf = nil
+					select {
+					case c.readyCh <- struct{}{}:
+					default:
+					}
+					return len(p), nil
+				}
+				c.lineBuf = c.lineBuf[:0]
+			}
+			continue
+		}
+		if len(c.lineBuf) < maxLineBytes {
+			c.lineBuf = append(c.lineBuf, b)
+		}
+	}
+	return len(p), nil
+}
+
+func (c *cdpStderrCapture) DiscoveredHTTPBase() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.httpBase
+}
+
+func (c *cdpStderrCapture) String() string {
+	return c.tail.String()
+}
+
+func (c *cdpStderrCapture) Stop() {
+	c.mu.Lock()
+	c.stopped = true
+	c.lineBuf = nil
+	c.mu.Unlock()
+}
+
+type activePortSnapshot struct {
+	path    string
+	existed bool
+	modTime time.Time
+	content string
+}
+
+func snapshotDevToolsActivePort(profileDir string) activePortSnapshot {
+	if strings.TrimSpace(profileDir) == "" {
+		return activePortSnapshot{}
+	}
+	p := filepath.Join(profileDir, "DevToolsActivePort")
+	info, err := os.Stat(p)
+	if err != nil {
+		return activePortSnapshot{path: p}
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return activePortSnapshot{path: p, existed: true, modTime: info.ModTime()}
+	}
+	return activePortSnapshot{path: p, existed: true, modTime: info.ModTime(), content: string(raw)}
+}
+
+func (s activePortSnapshot) readFreshPort() int {
+	if s.path == "" {
+		return 0
+	}
+	info, err := os.Stat(s.path)
+	if err != nil {
+		return 0
+	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return 0
+	}
+	content := string(raw)
+	if s.existed && content == s.content && info.ModTime().Equal(s.modTime) {
+		return 0
+	}
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	if len(lines) == 0 {
+		return 0
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(lines[0]))
+	if err != nil || port <= 0 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
 func startProcessAndWaitCDP(ctx context.Context, exe string, args []string, httpBase string, readyTimeout time.Duration, fetchVersion func(context.Context, string) (*VersionInfo, error)) (int, *VersionInfo, error) {
+	pid, _, ver, err := startProcessAndWaitCDPWithDiscovery(ctx, exe, args, httpBase, "", readyTimeout, fetchVersion)
+	return pid, ver, err
+}
+
+func startProcessAndWaitCDPWithDiscovery(ctx context.Context, exe string, args []string, httpBase string, profileDir string, readyTimeout time.Duration, fetchVersion func(context.Context, string) (*VersionInfo, error)) (int, string, *VersionInfo, error) {
+	activePortSnap := snapshotDevToolsActivePort(profileDir)
 	cmd := exec.Command(exe, args...)
 	setDetachedProcAttr(cmd)
-	var stderrBuf boundedStderrBuffer
-	stderrBuf.limit = browserStderrTailBytes
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, &stderrBuf
+	stderrCap := newCDPStderrCapture(browserStderrTailBytes)
+	defer stderrCap.Stop()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, stderrCap
 	cmd.WaitDelay = 500 * time.Millisecond
 	if err := cmd.Start(); err != nil {
-		return 0, nil, fmt.Errorf("launch browser %s: %w", filepath.Base(exe), err)
+		return 0, "", nil, fmt.Errorf("launch browser %s: %w", filepath.Base(exe), err)
 	}
 	pid := cmd.Process.Pid
 	exitCh := make(chan error, 1)
@@ -808,18 +989,51 @@ func startProcessAndWaitCDP(ctx context.Context, exe string, args []string, http
 	deadline := time.Now().Add(readyTimeout)
 	timer := time.NewTimer(100 * time.Millisecond)
 	defer timer.Stop()
+
+	probeCandidates := func() []string {
+		var bases []string
+		add := func(b string) {
+			b = strings.TrimSpace(b)
+			if b == "" {
+				return
+			}
+			for _, existing := range bases {
+				if existing == b {
+					return
+				}
+			}
+			bases = append(bases, b)
+		}
+		if discovered := stderrCap.DiscoveredHTTPBase(); discovered != "" {
+			add(discovered)
+		}
+		if strings.TrimSpace(httpBase) != "" {
+			add(httpBase)
+		}
+		if len(bases) == 0 {
+			if activePort := activePortSnap.readFreshPort(); activePort > 0 {
+				for _, b := range loopbackHTTPBases(activePort) {
+					add(b)
+				}
+			}
+		}
+		return bases
+	}
+
 	for {
 		if ctx.Err() != nil {
 			terminateProcess(pid)
-			return 0, nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser launch canceled before CDP endpoint became ready: %v", ctx.Err()), stderrBuf.String()))
+			return 0, "", nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser launch canceled before CDP endpoint became ready: %v", ctx.Err()), stderrCap.String()))
 		}
-		if v, err := fetchVersion(ctx, httpBase); err == nil && v != nil && v.WebSocketDebuggerURL != "" {
-			return pid, v, nil
+		for _, candidate := range probeCandidates() {
+			if v, err := fetchVersion(ctx, candidate); err == nil && v != nil && v.WebSocketDebuggerURL != "" {
+				return pid, candidate, v, nil
+			}
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			terminateProcess(pid)
-			return 0, nil, errors.New(formatBrowserLaunchError("browser launched but CDP endpoint did not become ready in time", stderrBuf.String()))
+			return 0, "", nil, errors.New(formatBrowserLaunchError("browser launched but CDP endpoint did not become ready in time", stderrCap.String()))
 		}
 		waitDur := 100 * time.Millisecond
 		if remaining < waitDur {
@@ -835,12 +1049,13 @@ func startProcessAndWaitCDP(ctx context.Context, exe string, args []string, http
 		select {
 		case waitErr := <-exitCh:
 			if waitErr == nil {
-				return 0, nil, errors.New(formatBrowserLaunchError("browser exited with status 0 before CDP endpoint became ready", stderrBuf.String()))
+				return 0, "", nil, errors.New(formatBrowserLaunchError("browser exited with status 0 before CDP endpoint became ready", stderrCap.String()))
 			}
-			return 0, nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser exited before CDP endpoint became ready: %v", waitErr), stderrBuf.String()))
+			return 0, "", nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser exited before CDP endpoint became ready: %v", waitErr), stderrCap.String()))
 		case <-ctx.Done():
 			terminateProcess(pid)
-			return 0, nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser launch canceled before CDP endpoint became ready: %v", ctx.Err()), stderrBuf.String()))
+			return 0, "", nil, errors.New(formatBrowserLaunchError(fmt.Sprintf("browser launch canceled before CDP endpoint became ready: %v", ctx.Err()), stderrCap.String()))
+		case <-stderrCap.readyCh:
 		case <-timer.C:
 		}
 	}
@@ -850,10 +1065,6 @@ func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, err
 	exe, err := FindBrowserExecutableForMode(opts.Headed)
 	if err != nil {
 		return nil, err
-	}
-	port, err := allocateLoopbackPort()
-	if err != nil {
-		return nil, fmt.Errorf("allocate debug port: %w", err)
 	}
 	profileDir, tempProfile := strings.TrimSpace(opts.Profile), false
 	if profileDir == "" {
@@ -873,11 +1084,15 @@ func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, err
 			_ = os.RemoveAll(profileDir)
 		}
 	}()
-	args := buildBrowserLaunchArgs(exe, port, profileDir, opts.Headed, runtime.GOOS, os.Geteuid() == 0)
-	httpBase := loopbackHTTPBase(port)
-	pid, ver, err := startProcessAndWaitCDP(ctx, exe, args, httpBase, cdpReadyTimeout, FetchCDPVersion)
+	// Pass port 0 so Chromium atomically binds an ephemeral loopback port without a TOCTOU race.
+	args := buildBrowserLaunchArgs(exe, 0, profileDir, opts.Headed, runtime.GOOS, os.Geteuid() == 0)
+	pid, httpBase, ver, err := startProcessAndWaitCDPWithDiscovery(ctx, exe, args, "", profileDir, cdpReadyTimeout, FetchCDPVersion)
 	if err != nil {
 		return nil, err
+	}
+	port := parseHTTPBasePort(httpBase)
+	if port <= 0 {
+		port = parseHTTPBasePort(cdpHTTPBase(ver.WebSocketDebuggerURL))
 	}
 	cleanupProfile = false
 	return &SessionState{Session: opts.Session, PID: pid, Owned: true, HTTPBase: httpBase, WSURL: ver.WebSocketDebuggerURL, DebugPort: port, UserDataDir: profileDir, TempProfile: tempProfile, Headed: opts.Headed, UpdatedAt: time.Now().UnixMilli()}, nil
