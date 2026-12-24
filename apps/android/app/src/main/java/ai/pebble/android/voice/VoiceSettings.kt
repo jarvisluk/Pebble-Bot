@@ -8,6 +8,7 @@ import android.os.StatFs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 
 enum class VoiceEngineMode(val storageKey: String) {
     SYSTEM("system"),
@@ -38,7 +39,57 @@ data class VoiceSettings(
     val unfocusedLongPressEnabled: Boolean = true,
     val autoSendAfterDictate: Boolean = false,
     val polishEnabled: Boolean = false,
+    val customVocabularyRaw: String = "",
 )
+
+const val MAX_CUSTOM_VOCABULARY_TERMS = 64
+const val MAX_CUSTOM_VOCABULARY_TERM_LENGTH = 80
+
+private val CUSTOM_VOCABULARY_DELIMITERS = charArrayOf('\n', '\r', ',', '，', '、', ';', '；') // i18n:allow-cjk (CJK punctuation delimiters)
+
+fun parseCustomVocabularyTerms(raw: String): List<String> {
+    if (raw.isBlank()) return emptyList()
+    val seen = HashSet<String>()
+    val out = ArrayList<String>()
+    for (part in raw.split(*CUSTOM_VOCABULARY_DELIMITERS)) {
+        val trimmed = part.trim()
+        if (trimmed.isEmpty()) continue
+        val term = if (trimmed.length > MAX_CUSTOM_VOCABULARY_TERM_LENGTH) {
+            trimmed.substring(0, MAX_CUSTOM_VOCABULARY_TERM_LENGTH).trim()
+        } else {
+            trimmed
+        }
+        if (term.isEmpty()) continue
+        if (seen.add(term.lowercase(Locale.ROOT))) {
+            out.add(term)
+            if (out.size >= MAX_CUSTOM_VOCABULARY_TERMS) break
+        }
+    }
+    return out
+}
+
+fun VoiceSettings.customVocabularyTerms(): List<String> = parseCustomVocabularyTerms(customVocabularyRaw)
+
+fun mergeVoiceHotwords(custom: List<String>, contextual: List<String>): List<String> {
+    if (custom.isEmpty() && contextual.isEmpty()) return emptyList()
+    val seen = HashSet<String>()
+    val out = ArrayList<String>()
+    for (raw in custom + contextual) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) continue
+        val term = if (trimmed.length > MAX_CUSTOM_VOCABULARY_TERM_LENGTH) {
+            trimmed.substring(0, MAX_CUSTOM_VOCABULARY_TERM_LENGTH).trim()
+        } else {
+            trimmed
+        }
+        if (term.isEmpty()) continue
+        if (seen.add(term.lowercase(Locale.ROOT))) {
+            out.add(term)
+            if (out.size >= MAX_CUSTOM_VOCABULARY_TERMS) break
+        }
+    }
+    return out
+}
 
 data class DeviceVoiceCapabilities(
     val apiLevel: Int,
@@ -82,6 +133,7 @@ object VoiceSettingsKeys {
     const val UNFOCUSED_LONG_PRESS = "pebble.voice.unfocusedLongPressEnabled"
     const val AUTO_SEND = "pebble.voice.autoSendAfterDictate"
     const val POLISH_ENABLED = "pebble.voice.polishEnabled"
+    const val CUSTOM_VOCABULARY = "pebble.voice.customVocabulary"
 }
 
 class VoiceSettingsStore(private val prefs: SharedPreferences) {
@@ -123,6 +175,7 @@ class VoiceSettingsStore(private val prefs: SharedPreferences) {
             val unfocusedLongPress = prefs.getBoolean(VoiceSettingsKeys.UNFOCUSED_LONG_PRESS, true)
             val autoSend = prefs.getBoolean(VoiceSettingsKeys.AUTO_SEND, false)
             val polishEnabled = prefs.getBoolean(VoiceSettingsKeys.POLISH_ENABLED, false)
+            val customVocabularyRaw = prefs.getString(VoiceSettingsKeys.CUSTOM_VOCABULARY, "").orEmpty()
             return VoiceSettings(
                 engineMode = engine,
                 selectedLocalModelId = modelId,
@@ -131,6 +184,7 @@ class VoiceSettingsStore(private val prefs: SharedPreferences) {
                 unfocusedLongPressEnabled = unfocusedLongPress,
                 autoSendAfterDictate = autoSend,
                 polishEnabled = polishEnabled,
+                customVocabularyRaw = customVocabularyRaw,
             )
         }
 
@@ -143,6 +197,7 @@ class VoiceSettingsStore(private val prefs: SharedPreferences) {
                 .putBoolean(VoiceSettingsKeys.UNFOCUSED_LONG_PRESS, settings.unfocusedLongPressEnabled)
                 .putBoolean(VoiceSettingsKeys.AUTO_SEND, settings.autoSendAfterDictate)
                 .putBoolean(VoiceSettingsKeys.POLISH_ENABLED, settings.polishEnabled)
+                .putString(VoiceSettingsKeys.CUSTOM_VOCABULARY, settings.customVocabularyRaw)
                 .apply()
         }
     }

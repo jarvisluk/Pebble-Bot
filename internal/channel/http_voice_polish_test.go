@@ -40,7 +40,7 @@ func TestHTTPVoicePolishSettingsTestAndPolishEndpoints(t *testing.T) {
 			}
 		}
 		reply := "OK"
-		if strings.Contains(gotSys, "polish raw speech-to-text") {
+		if strings.Contains(gotSys, "speech-to-text transcript editor") {
 			reply = "Refactor VoicePolishModel in hub."
 		}
 		w.Header().Set("Content-Type", "application/json")

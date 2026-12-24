@@ -81,6 +81,11 @@ final class VoiceSettings {
     private static let keyUnfocusedLongPress = "pebble.voice.unfocusedLongPressEnabled"
     private static let keyAutoSend = "pebble.voice.autoSendAfterDictate"
     private static let keyPolishEnabled = "pebble.voice.polishEnabled"
+    private static let keyCustomVocabulary = "pebble.voice.customVocabulary"
+
+    static let maxVocabularyTerms = 64
+    static let maxVocabularyTermLength = 80
+    private static let vocabularyDelimiters = CharacterSet(charactersIn: "\n\r,，、;；") // i18n:allow-cjk (CJK punctuation delimiters)
 
     private let defaults: UserDefaults
 
@@ -118,6 +123,57 @@ final class VoiceSettings {
         didSet { defaults.set(polishEnabled, forKey: Self.keyPolishEnabled) }
     }
 
+    var customVocabularyRaw: String {
+        didSet { defaults.set(customVocabularyRaw, forKey: Self.keyCustomVocabulary) }
+    }
+
+    var customVocabularyTerms: [String] {
+        Self.parseVocabularyTerms(customVocabularyRaw)
+    }
+
+    static func parseVocabularyTerms(_ raw: String) -> [String] {
+        guard !raw.isEmpty else { return [] }
+        var seen: Set<String> = []
+        var out: [String] = []
+        for part in raw.components(separatedBy: vocabularyDelimiters) {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let truncated = trimmed.count > maxVocabularyTermLength
+                ? String(trimmed.prefix(maxVocabularyTermLength))
+                : trimmed
+            let key = truncated.lowercased()
+            if seen.insert(key).inserted {
+                out.append(truncated)
+                if out.count >= maxVocabularyTerms {
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    static func mergeHotwords(custom: [String], contextual: [String]) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for group in [custom, contextual] {
+            for raw in group {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let truncated = trimmed.count > maxVocabularyTermLength
+                    ? String(trimmed.prefix(maxVocabularyTermLength))
+                    : trimmed
+                let key = truncated.lowercased()
+                if seen.insert(key).inserted {
+                    out.append(truncated)
+                    if out.count >= maxVocabularyTerms {
+                        return out
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let rawEngine = defaults.string(forKey: Self.keyEngineMode) ?? VoiceEngineMode.system.rawValue
@@ -146,5 +202,6 @@ final class VoiceSettings {
         } else {
             self.polishEnabled = defaults.bool(forKey: Self.keyPolishEnabled)
         }
+        self.customVocabularyRaw = defaults.string(forKey: Self.keyCustomVocabulary) ?? ""
     }
 }

@@ -24,12 +24,14 @@ private class FakeVoiceEngine(
     var stopCalls: Int = 0
     var cancelCalls: Int = 0
     var lastLanguage: VoiceLanguage? = null
+    var lastHotwords: List<String> = emptyList()
     var listener: VoiceEngineListener? = null
     var failOnStart: Triple<String, String, Boolean>? = null
 
-    override fun start(language: VoiceLanguage, listener: VoiceEngineListener) {
+    override fun start(language: VoiceLanguage, listener: VoiceEngineListener, hotwords: List<String>) {
         startCalls += 1
         lastLanguage = language
+        lastHotwords = hotwords
         this.listener = listener
         failOnStart?.let { (code, msg, recoverable) ->
             listener.onError(code, msg, recoverable)
@@ -138,6 +140,7 @@ class VoiceInputTest {
         assertTrue(store.current.unfocusedLongPressEnabled)
         assertFalse(store.current.autoSendAfterDictate)
         assertFalse(store.current.polishEnabled)
+        assertEquals("", store.current.customVocabularyRaw)
 
         val updated = VoiceSettings(
             engineMode = VoiceEngineMode.LOCAL,
@@ -147,11 +150,92 @@ class VoiceInputTest {
             unfocusedLongPressEnabled = false,
             autoSendAfterDictate = true,
             polishEnabled = true,
+            customVocabularyRaw = "Pebble Hub, CoreML\nQwen3-ASR",
         )
         store.save(updated)
 
         val reloaded = VoiceSettingsStore(prefs)
         assertEquals(updated, reloaded.current)
+        assertEquals(listOf("Pebble Hub", "CoreML", "Qwen3-ASR"), reloaded.current.customVocabularyTerms())
+    }
+
+    @Test
+    fun parseCustomVocabularyTerms_splitsTrimsDedupsTruncatesAndCaps() {
+        val longTerm = "A".repeat(120)
+        val raw = "  Pebble Hub , CoreML，Qwen3-ASR、VoicePolishModel;pebble hub；\r\n\n   \n$longTerm,COREML"
+        val parsed = parseCustomVocabularyTerms(raw)
+        assertEquals(
+            listOf(
+                "Pebble Hub",
+                "CoreML",
+                "Qwen3-ASR",
+                "VoicePolishModel",
+                "A".repeat(MAX_CUSTOM_VOCABULARY_TERM_LENGTH),
+            ),
+            parsed,
+        )
+
+        val manyRaw = (1..80).joinToString("\n") { "Term$it" }
+        val capped = parseCustomVocabularyTerms(manyRaw)
+        assertEquals(MAX_CUSTOM_VOCABULARY_TERMS, capped.size)
+        assertEquals("Term1", capped.first())
+        assertEquals("Term64", capped.last())
+    }
+
+    @Test
+    fun mergeVoiceHotwords_placesCustomFirstDedupsAndCaps() {
+        val custom = listOf("Pebble Hub", "Qwen3-ASR", "  CoreML  ", "")
+        val contextual = listOf("pebble hub", "AlphaBot", "coreml", "BetaBot")
+        val merged = mergeVoiceHotwords(custom = custom, contextual = contextual)
+        assertEquals(listOf("Pebble Hub", "Qwen3-ASR", "CoreML", "AlphaBot", "BetaBot"), merged)
+
+        val capped = mergeVoiceHotwords(
+            custom = (1..50).map { "Custom$it" },
+            contextual = (1..30).map { "Ctx$it" },
+        )
+        assertEquals(MAX_CUSTOM_VOCABULARY_TERMS, capped.size)
+        assertEquals("Custom1", capped.first())
+        assertEquals("Custom50", capped[49])
+        assertEquals("Ctx1", capped[50])
+        assertEquals("Ctx14", capped.last())
+    }
+
+    @Test
+    fun controller_forwardsMergedHotwordsToPolishCallback() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        var receivedHotwords: List<String>? = null
+        var committedText: String? = null
+        val settings = VoiceSettings(
+            engineMode = VoiceEngineMode.SYSTEM,
+            polishEnabled = true,
+            customVocabularyRaw = "Pebble Hub, Qwen3-ASR\nCoreML",
+        )
+
+        val controller = VoiceInputController(
+            settingsProvider = { settings },
+            systemEngine = system,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> committedText = text },
+            polishTranscript = { text, _, hotwords ->
+                receivedHotwords = hotwords
+                "polished:$text"
+            },
+            hotwordsProvider = {
+                mergeVoiceHotwords(
+                    custom = settings.customVocabularyTerms(),
+                    contextual = listOf("qwen3-asr", "PebbleBot"),
+                )
+            },
+        )
+
+        controller.start()
+        system.listener?.onFinalText("hello pebble")
+
+        assertEquals(listOf("Pebble Hub", "Qwen3-ASR", "CoreML", "PebbleBot"), system.lastHotwords)
+        assertEquals(listOf("Pebble Hub", "Qwen3-ASR", "CoreML", "PebbleBot"), receivedHotwords)
+        assertEquals("polished:hello pebble", committedText)
     }
 
     @Test

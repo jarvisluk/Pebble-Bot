@@ -381,7 +381,7 @@ struct ChatComposerView: View {
                                             guard !Task.isCancelled else { return }
                                             voiceHoldActive = true
                                             voiceFeedbackSeq &+= 1
-                                            await voiceController.start(hotwords: voiceHotwords())
+                                            await voiceController.start(hotwords: mergedVoiceHotwords())
                                         }
                                     }
                                 }
@@ -551,7 +551,7 @@ struct ChatComposerView: View {
                             await commitVoiceDictation()
                         } else if !voiceController.isBusy {
                             voiceFeedbackSeq &+= 1
-                            await voiceController.start(hotwords: voiceHotwords())
+                            await voiceController.start(hotwords: mergedVoiceHotwords())
                         }
                     }
                 } label: {
@@ -575,7 +575,7 @@ struct ChatComposerView: View {
                             guard !voiceController.isBusy else { return }
                             voiceButtonHoldActive = true
                             voiceFeedbackSeq &+= 1
-                            Task { await voiceController.start(hotwords: voiceHotwords()) }
+                            Task { await voiceController.start(hotwords: mergedVoiceHotwords()) }
                         }
                 )
                 .simultaneousGesture(
@@ -886,9 +886,19 @@ struct ChatComposerView: View {
         }
         return words
     }
+    private func mergedVoiceHotwords() -> [String] {
+        VoiceSettings.mergeHotwords(
+            custom: VoiceSettings.shared.customVocabularyTerms,
+            contextual: voiceHotwords()
+        )
+    }
     @MainActor private func commitVoiceDictation() async {
         voiceController.polishHandler = { text, language, hotwords in
-            try await hub.polishVoiceTranscript(text: text, language: language, hotwords: hotwords).text
+            let effectiveHotwords = VoiceSettings.mergeHotwords(
+                custom: VoiceSettings.shared.customVocabularyTerms,
+                contextual: hotwords.isEmpty ? voiceHotwords() : hotwords
+            )
+            return try await hub.polishVoiceTranscript(text: text, language: language, hotwords: effectiveHotwords).text
         }
         guard let text = await voiceController.stopAndCommit(), !text.isEmpty else {
             return

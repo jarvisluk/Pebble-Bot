@@ -44,6 +44,7 @@ private final class MockVoiceEngine: VoiceRecognitionEngine, @unchecked Sendable
     var partialToEmit: String?
     var cancelled = false
     var started = false
+    var lastHotwords: [String] = []
 
     init(
         badge: String,
@@ -67,6 +68,7 @@ private final class MockVoiceEngine: VoiceRecognitionEngine, @unchecked Sendable
     ) async throws {
         if let startError { throw startError }
         started = true
+        lastHotwords = hotwords
         onLevel(0.6)
         if let partialToEmit {
             onPartial(partialToEmit)
@@ -129,6 +131,7 @@ struct VoiceInputTestsRunner {
         check(s1.unfocusedLongPressEnabled == true, "default unfocusedLongPressEnabled is true")
         check(s1.autoSendAfterDictate == false, "default autoSendAfterDictate is false")
         check(s1.polishEnabled == false, "default polishEnabled is false")
+        check(s1.customVocabularyRaw == "", "default customVocabularyRaw is empty")
 
         s1.engineMode = .local
         s1.selectedLocalModelId = VoiceModelCatalog.qwen06bCoreMLId
@@ -137,6 +140,7 @@ struct VoiceInputTestsRunner {
         s1.unfocusedLongPressEnabled = false
         s1.autoSendAfterDictate = true
         s1.polishEnabled = true
+        s1.customVocabularyRaw = "Pebble Hub, CoreML\nQwen3-ASR"
 
         let s2 = VoiceSettings(defaults: defaults)
         check(s2.engineMode == .local, "persisted engineMode is .local")
@@ -146,6 +150,8 @@ struct VoiceInputTestsRunner {
         check(s2.unfocusedLongPressEnabled == false, "persisted unfocusedLongPressEnabled is false")
         check(s2.autoSendAfterDictate == true, "persisted autoSendAfterDictate is true")
         check(s2.polishEnabled == true, "persisted polishEnabled is true")
+        check(s2.customVocabularyRaw == "Pebble Hub, CoreML\nQwen3-ASR", "persisted customVocabularyRaw matches")
+        check(s2.customVocabularyTerms == ["Pebble Hub", "CoreML", "Qwen3-ASR"], "computed customVocabularyTerms matches")
 
         // 2. VoiceModelCatalog device capability & disk gating
         let aneSpec = VoiceModelCatalog.spec(for: VoiceModelCatalog.qwen17bANEId)!
@@ -530,6 +536,67 @@ struct VoiceInputTestsRunner {
         } catch {
             check(false, "LocalQwenASREngine threw unexpected error: \(error)")
         }
+
+        // 16. Custom vocabulary parsing, deduplication, truncation, capping, merging, and dual-path forwarding
+        let mixedRaw = "  Pebble Hub , coreml，Qwen3-ASR、VoicePolishModel;\npebble hub；\r\n  CoreML  ,   , Alpha\rBeta"
+        let parsedMixed = VoiceSettings.parseVocabularyTerms(mixedRaw)
+        check(
+            parsedMixed == ["Pebble Hub", "coreml", "Qwen3-ASR", "VoicePolishModel", "Alpha", "Beta"],
+            "parseVocabularyTerms splits all delimiters, trims, skips empty, dedups case-insensitively keeping first casing"
+        )
+
+        let overLongTerm = String(repeating: "a", count: 95)
+        let parsedLong = VoiceSettings.parseVocabularyTerms(overLongTerm)
+        check(parsedLong.count == 1 && parsedLong[0].count == 80, "parseVocabularyTerms truncates terms to 80 chars")
+
+        let overCapRaw = (1...80).map { "Term\($0)" }.joined(separator: "\n")
+        let parsedCap = VoiceSettings.parseVocabularyTerms(overCapRaw)
+        check(parsedCap.count == 64 && parsedCap.first == "Term1" && parsedCap.last == "Term64", "parseVocabularyTerms caps at 64 terms")
+
+        let merged = VoiceSettings.mergeHotwords(
+            custom: ["Pebble Hub", "CoreML", "Qwen3-ASR"],
+            contextual: ["coreml", "MyBot", "my-workspace", "PEBBLE HUB"]
+        )
+        check(
+            merged == ["Pebble Hub", "CoreML", "Qwen3-ASR", "MyBot", "my-workspace"],
+            "mergeHotwords places custom vocabulary first and deduplicates contextual case-insensitively"
+        )
+
+        let mergedCap = VoiceSettings.mergeHotwords(
+            custom: (1...60).map { "Custom\($0)" },
+            contextual: (1...10).map { "Context\($0)" }
+        )
+        check(
+            mergedCap.count == 64 && mergedCap.first == "Custom1" && mergedCap.last == "Context4",
+            "mergeHotwords caps combined list at 64 terms"
+        )
+
+        let dualSettings = VoiceSettings(defaults: defaults)
+        dualSettings.engineMode = .system
+        dualSettings.language = .zh
+        dualSettings.polishEnabled = true
+        dualSettings.customVocabularyRaw = "Pebble Hub，Qwen3-ASR\nVoicePolishModel"
+        let dualEngine = MockVoiceEngine(badge: "DualSys", finalText: "测试 pebble hub 润色")
+        var dualPolishHotwords: [String] = []
+        let dualCtrl = VoiceInputController(
+            settings: dualSettings,
+            systemEngineFactory: { dualEngine },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) },
+            polishHandler: { text, _, hotwords in
+                dualPolishHotwords = hotwords
+                return text
+            }
+        )
+        let dualMerged = VoiceSettings.mergeHotwords(
+            custom: dualSettings.customVocabularyTerms,
+            contextual: ["MyBot", "coreml", "qwen3-asr"]
+        )
+        await dualCtrl.start(hotwords: dualMerged)
+        _ = await dualCtrl.stopAndCommit()
+        let expectedDual = ["Pebble Hub", "Qwen3-ASR", "VoicePolishModel", "MyBot", "coreml"]
+        check(dualEngine.lastHotwords == expectedDual, "dual-path forwards merged hotwords to ASR engine")
+        check(dualPolishHotwords == expectedDual, "dual-path forwards merged hotwords to polishHandler")
 
         print("Results: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

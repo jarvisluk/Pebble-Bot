@@ -22,6 +22,7 @@ class LocalOnDeviceSpeechEngine(
     private val isRecording = AtomicBoolean(false)
     private val isCancelled = AtomicBoolean(false)
     private var activeListener: VoiceEngineListener? = null
+    private var activeHotwords: List<String> = emptyList()
     private var audioRecord: AudioRecord? = null
 
     override val kind: VoiceEngineMode = VoiceEngineMode.LOCAL
@@ -30,7 +31,7 @@ class LocalOnDeviceSpeechEngine(
         get() = modelManager.isModelInstalled(selectedModelIdProvider()) && isOnnxRuntimePresent()
 
     @SuppressLint("MissingPermission")
-    override fun start(language: VoiceLanguage, listener: VoiceEngineListener) {
+    override fun start(language: VoiceLanguage, listener: VoiceEngineListener, hotwords: List<String>) {
         val modelId = selectedModelIdProvider()
         if (!modelManager.isModelInstalled(modelId)) {
             listener.onError(
@@ -51,6 +52,7 @@ class LocalOnDeviceSpeechEngine(
 
         cancelInternal(notify = false)
         activeListener = listener
+        activeHotwords = hotwords
         isCancelled.set(false)
         isRecording.set(true)
 
@@ -174,6 +176,7 @@ class LocalOnDeviceSpeechEngine(
         captureJob?.cancel()
         captureJob = null
         activeListener = null
+        activeHotwords = emptyList()
         audioRecord?.let { rec ->
             runCatching { rec.stop() }
             runCatching { rec.release() }

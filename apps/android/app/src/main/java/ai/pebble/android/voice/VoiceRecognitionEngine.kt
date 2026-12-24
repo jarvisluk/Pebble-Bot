@@ -21,7 +21,7 @@ interface VoiceEngineListener {
 interface VoiceRecognitionEngine {
     val kind: VoiceEngineMode
     val isAvailable: Boolean
-    fun start(language: VoiceLanguage, listener: VoiceEngineListener)
+    fun start(language: VoiceLanguage, listener: VoiceEngineListener, hotwords: List<String> = emptyList())
     fun stop()
     fun cancel()
     fun release()

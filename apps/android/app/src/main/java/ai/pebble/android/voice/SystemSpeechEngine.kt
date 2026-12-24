@@ -34,7 +34,7 @@ class SystemSpeechEngine(
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) }.getOrDefault(false)
 
-    override fun start(language: VoiceLanguage, listener: VoiceEngineListener) {
+    override fun start(language: VoiceLanguage, listener: VoiceEngineListener, hotwords: List<String>) {
         runOnMain {
             destroyRecognizerLocked()
             activeListener = listener
@@ -123,7 +123,7 @@ class SystemSpeechEngine(
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
 
-            val intent = buildIntent(language)
+            val intent = buildIntent(language, hotwords)
             runCatching {
                 sr.startListening(intent)
             }.onFailure { err ->
@@ -181,7 +181,7 @@ class SystemSpeechEngine(
         }
     }
 
-    private fun buildIntent(language: VoiceLanguage): Intent {
+    private fun buildIntent(language: VoiceLanguage, hotwords: List<String>): Intent {
         val langTag = language.bcp47Tag ?: Locale.getDefault().toLanguageTag()
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -190,6 +190,9 @@ class SystemSpeechEngine(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            if (hotwords.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(hotwords))
+            }
         }
     }
 

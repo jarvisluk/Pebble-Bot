@@ -163,6 +163,8 @@ struct SettingsGeneralTab: View {
 
             voicePolishControls(polishEnabled: $vs.polishEnabled)
 
+            voiceDictionaryControls(customVocabularyRaw: $vs.customVocabularyRaw, termCount: vs.customVocabularyTerms.count)
+
             VStack(alignment: .leading, spacing: 8) {
                 Text(hub.t("voiceLocalModelsTitle"))
                     .font(AppFont.font(.secondary, weight: .semibold))
@@ -228,6 +230,60 @@ struct SettingsGeneralTab: View {
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
         }
+    }
+
+    @ViewBuilder
+    private func voiceDictionaryControls(customVocabularyRaw: Binding<String>, termCount: Int) -> some View {
+        let isEmpty = customVocabularyRaw.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(hub.t("voiceDictionaryTitle"))
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.text2)
+                Tag(
+                    text: hub.t("voiceDictionaryCount", ["n": "\(termCount)"]),
+                    bg: termCount > 0 ? p.sage : p.s1,
+                    fg: termCount > 0 ? p.sageInk : p.text2
+                )
+                Spacer(minLength: 4)
+                if !customVocabularyRaw.wrappedValue.isEmpty {
+                    Button(hub.t("voiceDictionaryClearBtn")) {
+                        customVocabularyRaw.wrappedValue = ""
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                }
+            }
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: customVocabularyRaw)
+                    .font(AppFont.font(.secondary, design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 76, maxHeight: 120)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                if isEmpty {
+                    Text(hub.t("voiceDictionaryPh"))
+                        .font(AppFont.font(.secondary, design: .monospaced))
+                        .foregroundStyle(p.mute.opacity(0.75))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 14)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(p.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(p.s2, lineWidth: 1)
+            )
+
+            Text(hub.t("voiceDictionaryDesc"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder

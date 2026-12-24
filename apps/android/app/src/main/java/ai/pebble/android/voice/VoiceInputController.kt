@@ -184,8 +184,10 @@ class VoiceInputController(
             fallbackNotice = sessionFallbackNotice,
         )
 
+        val hotwords = hotwordsProvider()
         engine.start(
             language = language,
+            hotwords = hotwords,
             listener = object : VoiceEngineListener {
                 override fun onReady() {
                     if (sessionId != activeSessionId) return

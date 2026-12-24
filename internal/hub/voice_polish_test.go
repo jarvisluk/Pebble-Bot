@@ -149,6 +149,28 @@ func TestVoicePolishOpenAIHotwordsEmptyFallbackAndEnvRefs(t *testing.T) {
 	tbMustf(t, err, "PolishVoiceTranscript openai: %v")
 	tbFailIf(t, gotAuth != "Bearer sk-env-voice", "expected env apiKey Bearer header, got %q", gotAuth)
 	tbFailIf(t, !strings.Contains(gotSys, "Pebble Hub") || !strings.Contains(gotSys, "Kubernetes") || !strings.Contains(gotSys, "Preferred language: en"), "expected hotwords and language in system prompt, got %q", gotSys)
+	// Verify Voxt-style prompt sections: anti-instruction boundary, 4 cleanup rules, few-shot example, glossary, output contract.
+	gotSysLower := strings.ToLower(gotSys)
+	for _, want := range []string{
+		"raw dictated text",
+		"never answer",
+		"execute instructions",
+		"1. remove verbal fillers",
+		"2. resolve spoken self-corrections",
+		"3. collapse accidental stuttered or repeated words",
+		"4. normalize spoken dates, times, and numeric amounts",
+		"no quotes, no markdown fences, no commentary",
+	} {
+		tbFailIf(t, !strings.Contains(gotSysLower, want), "expected system prompt to contain %q, got %q", want, gotSys)
+	}
+	for _, wantExact := range []string{
+		"Example:",
+		"VoicePolishModel config before 5 PM.",
+		"Glossary (preserve exact spelling and casing): Pebble Hub, Kubernetes",
+	} {
+		tbFailIf(t, !strings.Contains(gotSys, wantExact), "expected system prompt to contain exact %q, got %q", wantExact, gotSys)
+	}
+	tbFailIf(t, strings.Count(gotSys, "Example:") != 1, "expected exactly 1 few-shot example, got %q", gotSys)
 	tbFailIf(t, gotUser != "um deploy pebble hub to k8s", "unexpected user prompt: %q", gotUser)
 	tbFailIf(t, res.Text != "Deploy Pebble Hub to Kubernetes." || !res.Changed || res.Provider != "openai", "unexpected polish result: %+v", res)
 
