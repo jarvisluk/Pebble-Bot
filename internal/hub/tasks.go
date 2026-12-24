@@ -4024,7 +4024,7 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	if replyDelivery == state.TaskReplyDeliveryWake {
 		if hop < MaxBotHopDepth && !h.IsDraining() && !h.isClosed() {
 			wakePrompt := fmt.Sprintf("[Async reply from bot:%s (task=%s)]\n%s", task.BotID, task.ID, boundWakeOutput(replyText, task.ID))
-			if msgID, err := h.SendAsync(replyBotID, wakePrompt, SendOptions{Source: "bot_reply:" + task.ID, FromBotID: task.BotID, Hop: hop + 1}); err == nil {
+			if msgID, err := h.SendAsync(replyBotID, wakePrompt, SendOptions{Source: "bot_reply:" + task.ID, FromBotID: task.BotID, Hop: hop + 1, displayText: replyText}); err == nil {
 				if msgID != "" && (task.DurationMs > 0 || task.CostUSD > 0) {
 					h.updateMessageMeta(msgID, nil, task.DurationMs, task.CostUSD, 0, 0)
 				}
@@ -4313,7 +4313,13 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 	case state.TaskStatusCompleted:
 		text = strings.TrimSpace(task.Output)
 	case state.TaskStatusFailed:
-		text = fmt.Sprintf("Task failed: %s", task.Error)
+		if errText := strings.TrimSpace(task.Error); errText != "" {
+			text = fmt.Sprintf("Task failed: %s", errText)
+		} else if out := strings.TrimSpace(task.Output); out != "" && !IsNoReplyMarker(out) {
+			text = fmt.Sprintf("Task failed: %s", out)
+		} else {
+			text = fmt.Sprintf("Task failed: %s", label)
+		}
 	case state.TaskStatusCancelled:
 		if reason := strings.TrimSpace(task.Error); reason != "" {
 			text = fmt.Sprintf("Task cancelled: %s", reason)
@@ -4353,6 +4359,20 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	case state.TaskDeliveryReceipt:
 		_ = h.appendTaskDirectReceipt(task, label)
 	case state.TaskDeliveryWake:
+		if hop >= MaxBotHopDepth {
+			log.Printf("[tasks] hop limit reached (%d) waking bot=%s from task=%s; recording receipt instead", MaxBotHopDepth, task.BotID, task.ID)
+			if task.Delivery = state.TaskDeliveryReceipt; h.store != nil {
+				_ = h.store.UpdateBotTask(task)
+			}
+			_ = h.appendTaskDirectReceipt(task, label)
+			return
+		}
+		if h.IsDraining() {
+			if task.Delivery = state.TaskDeliveryReceipt; h.store != nil {
+				_ = h.store.UpdateBotTask(task)
+			}
+			return
+		}
 		surfacedDirect := false
 		if h.isBotLaneBusy(task.BotID) && strings.TrimSpace(task.RippleID) == "" && strings.TrimSpace(task.ReplyToBotID) == "" {
 			surfacedDirect = h.appendTaskDirectReceipt(task, label)
@@ -4382,24 +4402,6 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 		}
 		if surfacedDirect {
 			summary += "\n\n[Note: this worker's raw result was already surfaced directly to the user in chat while you were busy; avoid repeating it verbatim and only add synthesis or follow-up actions if needed.]"
-		}
-		if hop >= MaxBotHopDepth {
-			log.Printf("[tasks] hop limit reached (%d) waking bot=%s from task=%s; recording receipt instead", MaxBotHopDepth, task.BotID, task.ID)
-			var sessID string
-			var turn int
-			if h.store != nil {
-				if rec, ok := h.store.Get(task.BotID); ok {
-					sessID, turn = rec.ID, rec.TurnCount
-				}
-			}
-			h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "system", From: "system", Text: summary})
-			return
-		}
-		if h.IsDraining() {
-			if task.Delivery = state.TaskDeliveryReceipt; h.store != nil {
-				_ = h.store.UpdateBotTask(task)
-			}
-			return
 		}
 		h.enqueueTaskWakeCoalesced(task, summary, hop+1)
 	}

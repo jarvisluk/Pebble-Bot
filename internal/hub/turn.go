@@ -3265,7 +3265,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				if res != nil && strings.TrimSpace(res.Text) != "" {
 					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 				}
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed (%s): %v", firstLineSummary(prompt, 80), err)})
+				errMsg := fmt.Sprintf("Execution failed: %v", err)
+				if !isInternalSystemWakeupSource(opts) {
+					summaryPrompt := prompt
+					if strings.TrimSpace(opts.displayText) != "" {
+						summaryPrompt = opts.displayText
+					}
+					errMsg = fmt.Sprintf("Execution failed (%s): %v", firstLineSummary(summaryPrompt, 80), err)
+				}
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: errMsg})
 				h.LogDiag("warn", "harness", fmt.Sprintf("Session error detected; archiving session and retrying: %v", err), map[string]string{
 					"botId":     bot.ID,
 					"sessionId": sess.ID,
