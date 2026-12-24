@@ -332,8 +332,18 @@ def _check_web(host: str) -> PreflightResult:
     )
 
 
-def _check_macos(repo_root: Path, host: str) -> PreflightResult:
-    app_path = repo_root / "bin" / "Pebble.app"
+def _check_macos(
+    repo_root: Path,
+    host: str,
+    macos_app: Path | str | None = None,
+) -> PreflightResult:
+    explicit = str(macos_app).strip() if macos_app is not None else ""
+    if explicit:
+        app_path = Path(explicit).expanduser().resolve()
+        missing_label = "macos-app"
+    else:
+        app_path = repo_root / "bin" / "Pebble.app"
+        missing_label = "bin/Pebble.app"
     ad_bundled = app_path / "Contents" / "Resources" / "bin" / "agent-desktop"
     ad_bin = str(ad_bundled) if (ad_bundled.is_file() and os.access(ad_bundled, os.X_OK)) else shutil.which("agent-desktop")
     details = {
@@ -345,14 +355,14 @@ def _check_macos(repo_root: Path, host: str) -> PreflightResult:
         return PreflightResult(target="macos", status="READY", host=host, details=details)
     missing: list[str] = []
     if not app_path.exists():
-        missing.append("bin/Pebble.app")
+        missing.append(missing_label)
     if not ad_bin:
         missing.append("agent-desktop")
     return PreflightResult(
         target="macos",
         status="UNAVAILABLE",
         host=host,
-        reason="MISSING_" + "_AND_".join(m.upper().replace("/", "_").replace(".", "_") for m in missing),
+        reason="MISSING_" + "_AND_".join(m.upper().replace("/", "_").replace(".", "_").replace("-", "_") for m in missing),
         details=details,
     )
 
@@ -447,6 +457,7 @@ def preflight_check(
     ios_host: str = "mac-mini",
     android_host: str = "predator",
     repo_root: Path = REPO_ROOT,
+    macos_app: Path | str | None = None,
     runner: CommandRunner | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Run four-platform device/toolchain pre-flight checks without disrupting running simulators."""
@@ -457,7 +468,7 @@ def preflight_check(
         if t == "web":
             res = _check_web("local")
         elif t == "macos":
-            res = _check_macos(repo_root, "local")
+            res = _check_macos(repo_root, "local", macos_app=macos_app)
         elif t == "ios":
             res = _check_ios(ios_host, cmd_runner)
         elif t == "android":
@@ -624,6 +635,7 @@ def run_streamlab(
     hub_host: str = "local",
     ios_host: str = "mac-mini",
     android_host: str = "predator",
+    macos_app: Path | str | None = None,
     dry_run: bool = False,
     run_id: str | None = None,
     runner: CommandRunner | None = None,
@@ -653,6 +665,7 @@ def run_streamlab(
         list(config.targets),
         ios_host=ios_host,
         android_host=android_host,
+        macos_app=macos_app,
         runner=runner,
     )
 

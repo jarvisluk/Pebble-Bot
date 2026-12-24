@@ -303,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
             hub_host=args.hub_host,
             ios_host=args.ios_host,
             android_host=args.android_host,
+            macos_app=args.macos_app or None,
             dry_run=args.dry_run,
             run_id=args.run_id or None,
         )
