@@ -185,7 +185,11 @@ struct APIClient {
         req.httpBody = body; let (respData, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; return try SharedJSONCodec.decode(InboundAttachmentResponse.self, from: respData)
     }
     func listWorkspaceFiles(botId: String, path: String = "", showHidden: Bool = false) async throws -> WorkspaceListResult { var comps = [String](); if !path.isEmpty { comps.append("path=\(enc(path))") }; if showHidden { comps.append("showHidden=1") }; let qs = comps.isEmpty ? "" : "?" + comps.joined(separator: "&"); return try await call("/api/bots/\(enc(botId))/files\(qs)") }
-    func readWorkspaceFile(botId: String, path: String) async throws -> WorkspaceFileContent { return try await call("/api/bots/\(enc(botId))/files/content?path=\(enc(path))") }
+    func readWorkspaceFile(botId: String, path: String, maxBytes: Int? = nil) async throws -> WorkspaceFileContent {
+        var qs = "path=\(enc(path))"
+        if let maxBytes, maxBytes > 0 { qs += "&maxBytes=\(maxBytes)" }
+        return try await call("/api/bots/\(enc(botId))/files/content?\(qs)")
+    }
     func issueWorkspaceFileTicket(botId: String, path: String) async throws -> WorkspaceFileTicketResp { return try await call("/api/bots/\(enc(botId))/files/ticket", method: "POST", body: ["path": path]) }
     func workspaceFileRawURL(botId: String, path: String, ticket: String, download: Bool = false) -> URL? { var qs = "path=\(enc(path))&ticket=\(enc(ticket))"; if download { qs += "&download=1" }; return URL(string: "\(base)/api/bots/\(enc(botId))/files/raw?\(qs)") }
     func downloadWorkspaceFileToTemp(botId: String, path: String, fileName: String) async throws -> URL {

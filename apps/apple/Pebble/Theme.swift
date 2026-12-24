@@ -135,6 +135,8 @@ struct Palette {
     var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, busyInk, danger, eye: Color
     var quotaOk, quotaOkInk, quotaWarn, quotaWarnInk, quotaLow, quotaLowInk: Color
     var stage, stagePill, stageText, stageMute, stageAccent, swipePinTint, swipeReadTint: Color
+    var synKeyword, synString, synNumber, synComment, synFunc, synType, synAttr: Color
+    var diffAddBg, diffDelBg, diffHunkBg: Color
 
     init(dark: Bool) {
         self.dark = dark
@@ -176,6 +178,16 @@ struct Palette {
         stageAccent = Color(hex: "#5a8ec8")
         swipePinTint = dark ? Color(hex: "#3a3a3c") : Color(hex: "#171717")
         swipeReadTint = Color(hex: "#2563eb")
+        synKeyword = Color(hex: dark ? "#c4b5fd" : "#7c3aed")
+        synString = Color(hex: dark ? "#86efac" : "#15803d")
+        synNumber = Color(hex: dark ? "#fcd34d" : "#b45309")
+        synComment = Color(hex: dark ? "#9ca3af" : "#6b7280")
+        synFunc = Color(hex: dark ? "#93c5fd" : "#1d4ed8")
+        synType = Color(hex: dark ? "#5eead4" : "#0f766e")
+        synAttr = Color(hex: dark ? "#f9a8d4" : "#be185d")
+        diffAddBg = Color(hex: dark ? "#14261c" : "#e6f6ec")
+        diffDelBg = Color(hex: dark ? "#2c1616" : "#feecec")
+        diffHunkBg = Color(hex: dark ? "#1b2433" : "#e8eef9")
     }
 
     static let light = Palette(dark: false)

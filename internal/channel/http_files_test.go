@@ -80,3 +80,70 @@ func TestWorkspaceFilesAndStageRoutes(t *testing.T) {
 		t.Fatalf("expected persisted stage jump card in messages, got %d: %s", msgsRec.Code, msgsRec.Body.String())
 	}
 }
+func TestWorkspaceFileRawInlineAndDownloadHeaders(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	wsDir, sharedDir := filepath.Join(tmp, "workspaces", "assistant"), filepath.Join(tmp, "workspaces", "_shared")
+	tbMust(t, os.MkdirAll(wsDir, 0o755))
+	tbMust(t, os.MkdirAll(sharedDir, 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(wsDir, "app.py"), []byte("print('ok')\n"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(wsDir, "doc.pdf"), []byte("%PDF-1.4\n"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(wsDir, "sound.mp3"), []byte("ID3\x03\x00"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(wsDir, "clip.mp4"), []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(wsDir, "pic.png"), []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(wsDir, "page.html"), []byte("<script>alert(1)</script>"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(wsDir, "icon.svg"), []byte(`<svg onload="alert(1)"></svg>`), 0o644))
+
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer store.Close()
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	tbMust(t, err)
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: sharedDir, StateFile: filepath.Join(tmp, "sessions.json"), MessagesDir: filepath.Join(tmp, "messages"), Bots: []config.BotConfig{{ID: "assistant", Name: "Pebble", Workspace: wsDir, Harness: "opencode"}}}
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", Port: 3790, APIToken: "secret-token"})
+	defer srv.Shutdown(t.Context())
+
+	doReq := func(method, reqPath, body, auth string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, reqPath, strings.NewReader(body))
+		req.Host = "127.0.0.1:3790"
+		req.Header.Set("Origin", "http://127.0.0.1:3790")
+		tbIf(auth != "", func() { req.Header.Set("Authorization", auth) })
+		tbIf(body != "", func() { req.Header.Set("Content-Type", "application/json") })
+		rec := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	codeRec := doReq(http.MethodGet, "/api/bots/assistant/files/content?path=app.py", "", "Bearer secret-token")
+	tbLazyF(t, codeRec.Code != http.StatusOK || !strings.Contains(codeRec.Body.String(), `"kind":"code"`) || !strings.Contains(codeRec.Body.String(), `"language":"python"`), "unexpected app.py content response %d: %s", func() []any { return []any{codeRec.Code, codeRec.Body.String()} })
+
+	cases := []struct {
+		file    string
+		query   string
+		wantCT  string
+		wantCD  string
+		wantCSP string
+	}{
+		{"doc.pdf", "", "application/pdf", "inline", "sandbox"},
+		{"sound.mp3", "", "audio/mpeg", "inline", "sandbox"},
+		{"clip.mp4", "", "video/mp4", "inline", "sandbox"},
+		{"pic.png", "", "image/png", "inline", ""},
+		{"doc.pdf", "&download=1", "application/pdf", "attachment", "sandbox"},
+		{"pic.png", "&download=1", "image/png", "attachment", "sandbox"},
+		{"page.html", "", "text/html", "attachment", "sandbox"},
+		{"icon.svg", "", "image/svg+xml", "attachment", "sandbox"},
+	}
+
+	for _, tc := range cases {
+		rec := doReq(http.MethodGet, "/api/bots/assistant/files/raw?path="+tc.file+tc.query, "", "Bearer secret-token")
+		tbFailIf(t, rec.Code != http.StatusOK, "raw %s%s status = %d, want 200", tc.file, tc.query, rec.Code)
+		tbFailIf(t, rec.Header().Get("X-Content-Type-Options") != "nosniff", "raw %s%s missing nosniff", tc.file, tc.query)
+		tbLazyF(t, !strings.Contains(rec.Header().Get("Content-Type"), tc.wantCT), "raw %s%s Content-Type = %q, want %q", func() []any { return []any{tc.file, tc.query, rec.Header().Get("Content-Type"), tc.wantCT} })
+		tbLazyF(t, !strings.HasPrefix(rec.Header().Get("Content-Disposition"), tc.wantCD), "raw %s%s Content-Disposition = %q, want prefix %q", func() []any { return []any{tc.file, tc.query, rec.Header().Get("Content-Disposition"), tc.wantCD} })
+		tbFailIf(t, rec.Header().Get("Content-Security-Policy") != tc.wantCSP, "raw %s%s CSP = %q, want %q", tc.file, tc.query, rec.Header().Get("Content-Security-Policy"), tc.wantCSP)
+	}
+}

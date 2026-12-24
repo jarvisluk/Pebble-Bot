@@ -22,7 +22,7 @@ import (
 
 var ErrWorkspacePathBlocked, ErrWorkspaceIsDir, ErrWorkspaceNotFound, ErrInvalidStageKind = errors.New("workspace path is outside allowed sandbox or blocked"), errors.New("path is a directory"), errors.New("workspace path not found"), errors.New("invalid stage kind")
 
-const defaultWorkspaceFileMaxBytes, hardWorkspaceFileMaxBytes, maxWorkspaceListEntries = 256 * 1024, 512 * 1024, 1000
+const defaultWorkspaceFileMaxBytes, hardWorkspaceFileMaxBytes, maxWorkspaceListEntries = 256 * 1024, 4 * 1024 * 1024, 1000
 
 type WorkspaceFileEntry struct {
 	Name      string `json:"name"`
@@ -49,6 +49,7 @@ type WorkspaceFileContent struct {
 	ModTime   string `json:"modTime"`
 	MimeType  string `json:"mimeType"`
 	Kind      string `json:"kind"`
+	Language  string `json:"language,omitempty"`
 	Content   string `json:"content,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
 }
@@ -397,24 +398,67 @@ func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*Works
 	}
 	return &WorkspaceListResult{BotID: botID, Path: cleanRel, Parent: parent, Entries: out, Truncated: truncated}, nil
 }
+func mimeBaseType(mimeType string) string {
+	return strings.TrimSpace(strings.Split(strings.ToLower(mimeType), ";")[0])
+}
 func detectWorkspaceMIME(filePath string, head []byte) string {
 	ext := strings.ToLower(filepath.Ext(filePath))
 	switch ext {
 	case ".md", ".markdown", ".mdx":
 		return "text/markdown; charset=utf-8"
-	case ".ts", ".tsx", ".jsx", ".go", ".py", ".rs", ".swift", ".kt", ".java", ".sh", ".zsh", ".yaml", ".yml", ".toml", ".json", ".sql", ".css", ".html", ".xml", ".svg", ".txt", ".log", ".csv":
-		if ext == ".svg" {
-			return "image/svg+xml"
-		}
-		if ext == ".json" {
-			return "application/json"
-		}
-		if ext == ".html" {
-			return "text/html; charset=utf-8"
-		}
-		if ext == ".css" {
-			return "text/css; charset=utf-8"
-		}
+	case ".svg":
+		return "image/svg+xml"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".json":
+		return "application/json"
+	case ".csv":
+		return "text/csv; charset=utf-8"
+	case ".tsv":
+		return "text/tab-separated-values; charset=utf-8"
+	case ".diff", ".patch":
+		return "text/x-diff; charset=utf-8"
+	case ".pdf":
+		return "application/pdf"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".bmp":
+		return "image/bmp"
+	case ".ico":
+		return "image/x-icon"
+	case ".avif":
+		return "image/avif"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
+	case ".m4a":
+		return "audio/mp4"
+	case ".ogg":
+		return "audio/ogg"
+	case ".flac":
+		return "audio/flac"
+	case ".aac":
+		return "audio/aac"
+	case ".opus":
+		return "audio/opus"
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".m4v":
+		return "video/x-m4v"
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".py", ".rs", ".swift", ".kt", ".kts", ".java", ".c", ".h", ".cpp", ".cc", ".hpp", ".cs", ".rb", ".php", ".sh", ".bash", ".zsh", ".fish", ".ps1", ".jsonc", ".yaml", ".yml", ".toml", ".xml", ".sql", ".scss", ".less", ".vue", ".svelte", ".lua", ".r", ".dart", ".zig", ".proto", ".graphql", ".tf", ".hcl", ".ini", ".conf", ".env", ".txt", ".log":
 		return "text/plain; charset=utf-8"
 	}
 	if mt := mime.TypeByExtension(ext); mt != "" {
@@ -426,17 +470,179 @@ func detectWorkspaceMIME(filePath string, head []byte) string {
 	return "application/octet-stream"
 }
 func isPreviewImageMIME(mimeType string) bool {
-	base := strings.TrimSpace(strings.Split(strings.ToLower(mimeType), ";")[0])
-	switch base {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
+	switch mimeBaseType(mimeType) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/avif":
 		return true
 	default:
 		return false
 	}
 }
+func isPDFFile(name, mimeType string) bool {
+	return mimeBaseType(mimeType) == "application/pdf" || strings.EqualFold(filepath.Ext(name), ".pdf")
+}
+func isAudioFile(name, mimeType string) bool {
+	if strings.HasPrefix(mimeBaseType(mimeType), "audio/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".opus":
+		return true
+	}
+	return false
+}
+func isVideoFile(name, mimeType string) bool {
+	if strings.HasPrefix(mimeBaseType(mimeType), "video/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".mp4", ".webm", ".mov", ".m4v":
+		return true
+	}
+	return false
+}
 func isMarkdownExt(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
 	return ext == ".md" || ext == ".markdown" || ext == ".mdx"
+}
+func isHTMLExt(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".html" || ext == ".htm"
+}
+func isDiffExt(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".diff" || ext == ".patch"
+}
+func detectCodeLanguage(name string, content []byte) string {
+	base := strings.ToLower(path.Base(name))
+	switch {
+	case base == "dockerfile" || strings.HasPrefix(base, "dockerfile."):
+		return "dockerfile"
+	case base == "makefile" || base == "gnumakefile":
+		return "makefile"
+	case base == "cmakelists.txt":
+		return "cmake"
+	case base == "gemfile" || base == "podfile":
+		return "ruby"
+	case base == "justfile":
+		return "just"
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".py":
+		return "python"
+	case ".go":
+		return "go"
+	case ".ts":
+		return "typescript"
+	case ".tsx":
+		return "tsx"
+	case ".js", ".mjs", ".cjs":
+		return "javascript"
+	case ".jsx":
+		return "jsx"
+	case ".swift":
+		return "swift"
+	case ".kt", ".kts":
+		return "kotlin"
+	case ".rs":
+		return "rust"
+	case ".java":
+		return "java"
+	case ".c", ".h":
+		return "c"
+	case ".cpp", ".cc", ".hpp":
+		return "cpp"
+	case ".cs":
+		return "csharp"
+	case ".rb":
+		return "ruby"
+	case ".php":
+		return "php"
+	case ".sh", ".bash":
+		return "bash"
+	case ".zsh":
+		return "zsh"
+	case ".fish":
+		return "fish"
+	case ".ps1":
+		return "powershell"
+	case ".json", ".jsonc":
+		return "json"
+	case ".yaml", ".yml":
+		return "yaml"
+	case ".toml":
+		return "toml"
+	case ".xml":
+		return "xml"
+	case ".sql":
+		return "sql"
+	case ".css":
+		return "css"
+	case ".scss":
+		return "scss"
+	case ".less":
+		return "less"
+	case ".vue":
+		return "vue"
+	case ".svelte":
+		return "svelte"
+	case ".lua":
+		return "lua"
+	case ".r":
+		return "r"
+	case ".dart":
+		return "dart"
+	case ".zig":
+		return "zig"
+	case ".proto":
+		return "protobuf"
+	case ".graphql":
+		return "graphql"
+	case ".tf", ".hcl":
+		return "hcl"
+	case ".ini", ".conf", ".env":
+		return "ini"
+	}
+	if bytes.HasPrefix(content, []byte("#!")) {
+		firstLine := content
+		if idx := bytes.IndexByte(content, '\n'); idx >= 0 {
+			firstLine = content[:idx]
+		}
+		line := strings.TrimSpace(strings.TrimPrefix(string(firstLine), "#!"))
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			bin := path.Base(fields[0])
+			if bin == "env" && len(fields) > 1 {
+				for _, f := range fields[1:] {
+					if !strings.HasPrefix(f, "-") {
+						bin = path.Base(f)
+						break
+					}
+				}
+			}
+			bin = strings.ToLower(bin)
+			switch {
+			case strings.HasPrefix(bin, "python"):
+				return "python"
+			case bin == "bash" || bin == "sh" || bin == "dash" || bin == "ksh":
+				return "bash"
+			case bin == "zsh":
+				return "zsh"
+			case bin == "fish":
+				return "fish"
+			case bin == "node" || bin == "nodejs" || bin == "deno" || bin == "bun":
+				return "javascript"
+			case bin == "ruby":
+				return "ruby"
+			case bin == "perl":
+				return "perl"
+			case bin == "php":
+				return "php"
+			case bin == "pwsh" || bin == "powershell":
+				return "powershell"
+			}
+		}
+	}
+	return ""
 }
 func trimIncompleteUTF8Tail(b []byte) []byte {
 	if len(b) == 0 || utf8.Valid(b) {
@@ -490,11 +696,43 @@ func (h *Hub) ReadWorkspaceFile(botID, relPath string, maxBytes int) (*Workspace
 	mimeType, name := detectWorkspaceMIME(absPath, buf), path.Base(cleanRel)
 	res := &WorkspaceFileContent{BotID: botID, Path: cleanRel, Name: name, Size: info.Size(), ModTime: info.ModTime().UTC().Format(time.RFC3339), MimeType: mimeType, Truncated: truncated}
 	if isPreviewImageMIME(mimeType) {
-		res.Kind = "image"
+		res.Kind, res.Truncated = "image", false
+		return res, nil
+	}
+	if isPDFFile(name, mimeType) {
+		res.Kind, res.Truncated = "pdf", false
+		return res, nil
+	}
+	if isAudioFile(name, mimeType) {
+		res.Kind, res.Truncated = "audio", false
+		return res, nil
+	}
+	if isVideoFile(name, mimeType) {
+		res.Kind, res.Truncated = "video", false
 		return res, nil
 	}
 	if bytes.IndexByte(buf, 0) < 0 && utf8.Valid(buf) {
-		res.Kind = zzPick(isMarkdownExt(name), "markdown", "text")
+		ext := strings.ToLower(filepath.Ext(name))
+		switch {
+		case ext == ".svg" || mimeBaseType(mimeType) == "image/svg+xml":
+			res.Kind, res.Language = "svg", "svg"
+		case isMarkdownExt(name):
+			res.Kind, res.Language = "markdown", "markdown"
+		case isHTMLExt(name):
+			res.Kind, res.Language = "html", "html"
+		case ext == ".csv":
+			res.Kind, res.Language = "csv", "csv"
+		case ext == ".tsv":
+			res.Kind, res.Language = "csv", "tsv"
+		case isDiffExt(name):
+			res.Kind, res.Language = "diff", "diff"
+		default:
+			if lang := detectCodeLanguage(name, buf); lang != "" {
+				res.Kind, res.Language = "code", lang
+			} else {
+				res.Kind = "text"
+			}
+		}
 		res.Content = string(buf)
 		return res, nil
 	}

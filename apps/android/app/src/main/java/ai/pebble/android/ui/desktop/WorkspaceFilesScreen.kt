@@ -122,7 +122,7 @@ private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: S
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) { Icon(painterResource(icon), contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = entry.name, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis); if (entry.isShared == true || !entry.isDir) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (entry.isShared == true) { TagPill(store.t("sharedBadge"), botPal.collabBg, botPal.collabInk) }; if (!entry.isDir) { Text(formatByteSize(entry.size), color = p.text2, fontSize = PebbleFont.secondary) } } } }; if (entry.isDir) { Icon(painter = painterResource( PebbleIcons.KeyboardArrowRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) } }
 }
-@Composable internal fun WorkspacePreviewPanel(store: PebbleStore, path: String, preview: WorkspaceFileContent?, imageUrl: String?, loading: Boolean, error: String, downloading: Boolean, toastMsg: String, isSplit: Boolean, onBack: () -> Unit, onRetry: () -> Unit, onQuotePath: () -> Unit, onShare: () -> Unit, inCard: Boolean = false, isFullscreen: Boolean = false, onToggleFullscreen: (() -> Unit)? = null) {
+@Composable internal fun WorkspacePreviewPanel(store: PebbleStore, path: String, preview: WorkspaceFileContent?, imageUrl: String?, loading: Boolean, error: String, downloading: Boolean, toastMsg: String, isSplit: Boolean, onBack: () -> Unit, onRetry: () -> Unit, onQuotePath: () -> Unit, onShare: () -> Unit, inCard: Boolean = false, isFullscreen: Boolean = false, onToggleFullscreen: (() -> Unit)? = null, rawUrl: String? = null, onLoadFullFile: (() -> Unit)? = null, loadingFullFile: Boolean = false, onDownloadTempFile: (suspend () -> java.io.File)? = null, onToast: (String) -> Unit = {}) {
     val p = LocalPalette.current
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) { Unit;
@@ -144,13 +144,18 @@ private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: S
             when {
                 loading -> { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = p.accent) } }; error.isNotEmpty() -> { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(24.dp)) { Icon(painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.danger, modifier = Modifier.size(44.dp)); Text(error, color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center); Button(onClick = onRetry, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("retry")) } } } }
                 preview != null -> {
-                    Column(modifier = Modifier .fillMaxSize() .verticalScroll(rememberScrollState()) .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-                        if (preview.truncated == true) { val sizeStr = remember(preview.content) { formatByteSize(utf8ByteLength(preview.content)) }; Surface(color = p.s1, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) { Text(text = store.t("fileTruncatedHint", mapOf("size" to sizeStr)), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.padding(10.dp)) } }
-                        when {
-                            preview.kind == "image" && imageUrl != null -> { SubcomposeAsyncImage(model = imageUrl, contentDescription = preview.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 480.dp).clip(RoundedCornerShape(12.dp)), loading = { Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = p.accent) } }, error = { Text(store.t("downloadFailed"), color = p.pinkInk, fontSize = PebbleFont.secondary) }) }; preview.kind == "markdown" -> { MarkdownText(text = preview.content.orEmpty()) }
-                            preview.kind == "text" -> { SelectionContainer { Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { Text(text = preview.content.orEmpty(), fontFamily = MonoFont, fontSize = PebbleFont.secondary, lineHeight = PebbleFont.secondary * 1.4f, color = p.text) } } } else -> { Unit; Column(modifier = Modifier .fillMaxWidth() .padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painterResource(PebbleIcons.FolderZip), contentDescription = null, tint = p.mute, modifier = Modifier.size(40.dp)); Text(preview.name, color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); Text(text = "${preview.mimeType} · ${formatByteSize(preview.size)}", color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont); Text(text = store.t("binaryFileHint"), color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center); Button(onClick = onShare, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("openQuickLook")) } } }
-                        }
-                    }
+                    RichFilePreviewContent(
+                        store = store,
+                        preview = preview,
+                        imageUrl = imageUrl,
+                        rawUrl = rawUrl,
+                        onShare = onShare,
+                        onLoadFullFile = onLoadFullFile,
+                        loadingFullFile = loadingFullFile,
+                        onDownloadTempFile = onDownloadTempFile,
+                        onToast = onToast,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
         }

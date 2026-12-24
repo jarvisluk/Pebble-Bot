@@ -533,8 +533,12 @@ extension HubStore {
     func listWorkspaceFiles(botId: String, path: String = "", showHidden: Bool = false) async throws -> WorkspaceListResult {
         try await performAPI { try await $0.listWorkspaceFiles(botId: botId, path: path, showHidden: showHidden) }
     }
-    func readWorkspaceFile(botId: String, path: String) async throws -> WorkspaceFileContent {
-        try await performAPI { try await $0.readWorkspaceFile(botId: botId, path: path) }
+    func readWorkspaceFile(botId: String, path: String, maxBytes: Int? = nil) async throws -> WorkspaceFileContent {
+        try await performAPI { try await $0.readWorkspaceFile(botId: botId, path: path, maxBytes: maxBytes) }
+    }
+    func workspaceFileRawURL(botId: String, path: String, download: Bool = false) async throws -> URL? {
+        let tk = try await performAPI { try await $0.issueWorkspaceFileTicket(botId: botId, path: path) }
+        return api.workspaceFileRawURL(botId: botId, path: path, ticket: tk.ticket, download: download)
     }
     func workspaceFileImageURL(botId: String, path: String) async throws -> URL? {
         let tk = try await performAPI { try await $0.issueWorkspaceFileTicket(botId: botId, path: path) }; return api.workspaceFileRawURL(botId: botId, path: path, ticket: tk.ticket, download: false)
