@@ -165,15 +165,28 @@ internal fun liveTurnHasOutput(liveTurn: ai.pebble.android.data.LiveTurn?): Bool
     if (!liveTurn.segments.isNullOrEmpty()) return true
     return false
 }
+@Immutable internal data class LiveReadState(val hasOutput: Boolean, val sessionId: String, val turn: Int)
+internal fun liveReadStateOf(liveTurn: ai.pebble.android.data.LiveTurn?): LiveReadState? {
+    if (liveTurn == null) return null
+    return LiveReadState(
+        hasOutput = liveTurnHasOutput(liveTurn),
+        sessionId = liveTurn.sessionId?.trim().orEmpty(),
+        turn = liveTurn.turn ?: 0,
+    )
+}
 internal fun computeReadUserMessageIds(
     entries: List<TimelineEntry>,
     liveTurn: ai.pebble.android.data.LiveTurn?,
+): Set<String> = computeReadUserMessageIds(entries, liveReadStateOf(liveTurn))
+internal fun computeReadUserMessageIds(
+    entries: List<TimelineEntry>,
+    liveState: LiveReadState?,
 ): Set<String> {
     if (entries.isEmpty()) return emptySet()
     val readIds = HashSet<String>()
-    val liveHasOutput = liveTurnHasOutput(liveTurn)
-    val liveSession = liveTurn?.sessionId?.trim().orEmpty()
-    val liveTurnNum = liveTurn?.turn ?: 0
+    val liveHasOutput = liveState?.hasOutput == true
+    val liveSession = liveState?.sessionId.orEmpty()
+    val liveTurnNum = liveState?.turn ?: 0
     val seenReplySessions = HashSet<String>()
     var seenReplyAnySession = false
     for (i in entries.lastIndex downTo 0) {
@@ -207,16 +220,19 @@ internal fun isLiveTurnAlreadyPersisted(liveTurn: ai.pebble.android.data.LiveTur
     if (liveTurn == null) return false
     val turn = liveTurn.turn ?: return false
     if (turn <= 0) return false
-    val liveText = liveTurn.interimText?.trim().orEmpty().ifEmpty { liveTurn.text?.trim().orEmpty() }
-    if (liveText.isEmpty()) return false
     val liveSession = liveTurn.sessionId.orEmpty()
+    var liveText: String? = null
     for (i in entries.lastIndex downTo 0) {
         val msg = (entries[i] as? TimelineEntry.Message)?.msg ?: continue
         if (msg.role == "system" || msg.role == "context_rotation") break
         if (msg.role != "assistant") continue
         if (msg.turn != turn) continue
         if (liveSession.isNotEmpty() && !msg.sessionId.isNullOrEmpty() && msg.sessionId != liveSession) continue
-        if (msg.body.trim() == liveText) return true
+        val candidate = liveText ?: (liveTurn.interimText?.trim().orEmpty().ifEmpty { liveTurn.text?.trim().orEmpty() }).also {
+            if (it.isEmpty()) return false
+            liveText = it
+        }
+        if (msg.body.trim() == candidate) return true
     }
     return false
 }
@@ -253,9 +269,13 @@ private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry
             e is TimelineEntry.Message && (e.msg.role == "user" || e.msg.role == "assistant")
         }
     }
-    val liveForRead = if (isCompacting) null else store.liveTurns[botId]
-    val readUserMsgIds = remember(timelineEntries, liveForRead) {
-        computeReadUserMessageIds(timelineEntries, liveForRead)
+    val liveReadState by remember(store, botId, isCompacting) {
+        derivedStateOf {
+            if (isCompacting) null else liveReadStateOf(store.liveTurns[botId])
+        }
+    }
+    val readUserMsgIds = remember(timelineEntries, liveReadState) {
+        computeReadUserMessageIds(timelineEntries, liveReadState)
     }
     val liveInsertIdx = remember(timelineEntries, hasInlineLive, liveAnchor) {
         if (hasInlineLive) {
