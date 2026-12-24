@@ -601,3 +601,124 @@ export async function listWakeups(opts: { targetKind?: 'bot' | 'task'; targetId?
 export async function createWakeup(req: import('../types').CreateWakeupRequest): Promise<{ wakeup: import('../types').DeferredWakeup; firedImmediately?: boolean; }> { return api<{ wakeup: import('../types').DeferredWakeup; firedImmediately?: boolean; }>('/api/wakeups', { method: 'POST', body: req }); }
 export async function fireWakeupNow(id: string): Promise<{ wakeup: import('../types').DeferredWakeup; }> { return api<{ wakeup: import('../types').DeferredWakeup; }>(`/api/wakeups/${encodeURIComponent(id)}/fire`, { method: 'POST' }); }
 export async function cancelWakeup(id: string): Promise<{ ok: boolean; id: string; }> { return api<{ ok: boolean; id: string; }>(`/api/wakeups/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
+
+export interface ContextReceipt {
+  id: number;
+  ownerKind: string;
+  ownerId: string;
+  botId: string;
+  sessionId?: string;
+  turn: number;
+  harness: string;
+  prefixHash?: string;
+  warmCacheHit: number;
+  coldReason?: string;
+  receiptJson: string;
+  createdAt: string;
+}
+
+export interface CompactionBlock {
+  id: string;
+  botId: string;
+  sessionId: string;
+  tier: number;
+  topic: string;
+  goal?: string;
+  summary: string;
+  confirmedDecisions?: string[];
+  keyFiles?: string[];
+  activeErrors?: string[];
+  openTasks?: string[];
+  fromMsgId?: string;
+  toMsgId?: string;
+  msgCount: number;
+  tokenBefore: number;
+  tokenAfter: number;
+  childBlockIds?: string[];
+  supersededBy?: string;
+  createdAt: string;
+}
+
+export interface ContextStatusResponse {
+  botId: string;
+  sessionId: string;
+  harness: string;
+  compactionMode: string;
+  contextTokens: number;
+  estimatedGrowthTokens: number;
+  contextWindowTokens: number;
+  softThresholdTokens: number;
+  hardThresholdTokens: number;
+  gateState: string;
+  activeBlocks: CompactionBlock[];
+  lastReceipt?: ContextReceipt | null;
+  queueHeld?: boolean;
+}
+
+export interface ExpandedMessageIndex {
+  index: number;
+  messageId: string;
+  role: string;
+  createdAt: string;
+  startLine: number;
+  endLine: number;
+}
+
+export interface ExpandCompactedBlockResponse {
+  block: CompactionBlock;
+  mode: string;
+  filePath?: string;
+  totalMessages: number;
+  returnedMessages: number;
+  lineIndex?: ExpandedMessageIndex[];
+  messages?: ChatMessage[];
+  truncated?: boolean;
+}
+
+export async function getBotContextStatus(botId: string): Promise<ContextStatusResponse> {
+  return api<ContextStatusResponse>(`/api/bots/${encodeURIComponent(botId)}/context-status`);
+}
+
+export async function listBotCompactionBlocks(
+  botId: string,
+  opts: { activeOnly?: boolean; limit?: number } = {},
+): Promise<CompactionBlock[]> {
+  const qs = new URLSearchParams();
+  if (typeof opts.activeOnly === 'boolean') qs.set('activeOnly', opts.activeOnly ? 'true' : 'false');
+  if (typeof opts.limit === 'number' && opts.limit > 0) qs.set('limit', String(opts.limit));
+  const q = qs.toString();
+  const data = await api<{ blocks?: CompactionBlock[] }>(
+    `/api/bots/${encodeURIComponent(botId)}/compaction-blocks${q ? `?${q}` : ''}`,
+  );
+  return Array.isArray(data.blocks) ? data.blocks : [];
+}
+
+export async function expandCompactedBlock(
+  botId: string,
+  blockId: string,
+  opts: { mode?: 'file' | 'inline'; offset?: number; limit?: number; maxChars?: number } = {},
+): Promise<ExpandCompactedBlockResponse> {
+  return api<ExpandCompactedBlockResponse>(
+    `/api/bots/${encodeURIComponent(botId)}/compaction-blocks/${encodeURIComponent(blockId)}/expand`,
+    { method: 'POST', body: opts },
+  );
+}
+
+export async function listBotContextReceipts(
+  botId: string,
+  opts: { sessionId?: string; limit?: number } = {},
+): Promise<ContextReceipt[]> {
+  const qs = new URLSearchParams();
+  if (opts.sessionId && opts.sessionId.trim()) qs.set('sessionId', opts.sessionId.trim());
+  if (typeof opts.limit === 'number' && opts.limit > 0) qs.set('limit', String(opts.limit));
+  const q = qs.toString();
+  const data = await api<{ receipts?: ContextReceipt[] }>(
+    `/api/bots/${encodeURIComponent(botId)}/context-receipts${q ? `?${q}` : ''}`,
+  );
+  return Array.isArray(data.receipts) ? data.receipts : [];
+}
+
+export async function getTaskContextReceipt(taskId: string): Promise<ContextReceipt | null> {
+  const res = await api<ContextReceipt | null>(`/api/tasks/${encodeURIComponent(taskId)}/context-receipt`);
+  return res ?? null;
+}

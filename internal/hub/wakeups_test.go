@@ -431,3 +431,119 @@ func TestWakeupListSessionsAllNonPrivateBots(t *testing.T) {
 		t.Fatalf("private bot 'secret' leaked into alpha's ListSessions: %+v", found["secret"])
 	}
 }
+
+func TestFireWakeupRetryLease(t *testing.T) {
+	t.Parallel()
+	fh := newWakeupTestHarness()
+	h, store := newWakeupTestHub(t, fh,
+		config.BotConfig{ID: "worker", Name: "Worker"},
+	)
+
+	// 1. IsDraining() must NOT claim or swallow a pending wakeup.
+	wDrain := state.DeferredWakeup{
+		ID:         "wkp_drain_guard",
+		TargetKind: state.WakeupTargetBot,
+		TargetID:   "worker",
+		Prompt:     "do not swallow",
+		Status:     state.WakeupStatusPending,
+		FireAt:     time.Now().UTC().Add(time.Hour).Format(state.FixedWidthUTCFormat),
+	}
+	if _, err := store.CreateDeferredWakeup(wDrain); err != nil {
+		t.Fatalf("CreateDeferredWakeup drain: %v", err)
+	}
+	h.drainMu.Lock()
+	h.draining = true
+	h.drainMu.Unlock()
+	_, won, err := h.fireWakeup(wDrain.ID, state.WakeupStatusFired, "timer")
+	h.drainMu.Lock()
+	h.draining = false
+	h.drainMu.Unlock()
+	if err != nil || won {
+		t.Fatalf("expected draining hub not to claim wakeup, won=%v err=%v", won, err)
+	}
+	status, attempts, _, _, _, err := store.GetWakeupAttemptInfo(wDrain.ID)
+	if err != nil || status != state.WakeupStatusPending || attempts != 0 {
+		t.Fatalf("expected untouched pending wakeup while draining, got status=%s attempts=%d err=%v", status, attempts, err)
+	}
+
+	// 2. Concurrent claim lease mutex: only one caller wins the lease.
+	now := time.Now().UTC()
+	var wg sync.WaitGroup
+	wins := make(chan bool, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, ok, _, cErr := store.ClaimWakeupForDelivery(wDrain.ID, 30*time.Second, "timer", now)
+			if cErr != nil {
+				t.Logf("ClaimWakeupForDelivery err: %v", cErr)
+			}
+			if cErr == nil && ok {
+				wins <- true
+			}
+		}()
+	}
+	wg.Wait()
+	close(wins)
+	winCount := 0
+	for range wins {
+		winCount++
+	}
+	if winCount != 1 {
+		t.Fatalf("expected exactly 1 concurrent lease winner, got %d", winCount)
+	}
+
+	// 3. Exponential backoff on delivery failures, and max attempts -> failed.
+	for attempt := 1; attempt <= state.DefaultWakeupMaxAttempts; attempt++ {
+		if attempt > 1 {
+			_, ok, _, cErr := store.ClaimWakeupForDelivery(wDrain.ID, 30*time.Second, "retry", now.Add(10*time.Minute))
+			if cErr != nil || !ok {
+				t.Fatalf("attempt %d claim failed: ok=%v err=%v", attempt, ok, cErr)
+			}
+		}
+		failed, nextRetryAt, fErr := store.MarkWakeupDeliveryFailed(wDrain.ID, "transient error", state.DefaultWakeupMaxAttempts, now)
+		if fErr != nil {
+			t.Fatalf("attempt %d MarkWakeupDeliveryFailed: %v", attempt, fErr)
+		}
+		if attempt < state.DefaultWakeupMaxAttempts {
+			if failed || nextRetryAt == "" {
+				t.Fatalf("attempt %d expected retry backoff, got failed=%v nextRetryAt=%q", attempt, failed, nextRetryAt)
+			}
+		} else {
+			if !failed {
+				t.Fatalf("attempt %d expected terminal failed state", attempt)
+			}
+		}
+	}
+	status, attempts, _, lastErr, _, err := store.GetWakeupAttemptInfo(wDrain.ID)
+	if err != nil {
+		t.Fatalf("GetWakeupAttemptInfo: %v", err)
+	}
+	if status != state.WakeupStatusFailed || attempts != state.DefaultWakeupMaxAttempts || lastErr != "transient error" {
+		t.Fatalf("unexpected final wakeup state: status=%s attempts=%d lastErr=%q", status, attempts, lastErr)
+	}
+
+	// 4. Expired 'delivering' lease is swept back to pending on startup recovery.
+	wExpired := state.DeferredWakeup{
+		ID:         "wkp_expired_lease",
+		TargetKind: state.WakeupTargetBot,
+		TargetID:   "worker",
+		Prompt:     "recover me",
+		Status:     state.WakeupStatusPending,
+		FireAt:     now.Format(state.FixedWidthUTCFormat),
+	}
+	if _, err := store.CreateDeferredWakeup(wExpired); err != nil {
+		t.Fatalf("CreateDeferredWakeup expired: %v", err)
+	}
+	if _, ok, _, err := store.ClaimWakeupForDelivery(wExpired.ID, 1*time.Second, "timer", now); err != nil || !ok {
+		t.Fatalf("ClaimWakeupForDelivery expired: ok=%v err=%v", ok, err)
+	}
+	swept, err := store.SweepExpiredWakeupLeases(now.Add(5*time.Second), state.DefaultWakeupMaxAttempts)
+	if err != nil || swept != 1 {
+		t.Fatalf("expected 1 swept expired lease, got swept=%d err=%v", swept, err)
+	}
+	status, _, leaseUntil, _, _, _ := store.GetWakeupAttemptInfo(wExpired.ID)
+	if status != state.WakeupStatusPending || leaseUntil != "" {
+		t.Fatalf("expected swept wakeup back to pending with cleared lease, got status=%s leaseUntil=%q", status, leaseUntil)
+	}
+}

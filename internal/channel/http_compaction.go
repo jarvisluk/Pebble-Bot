@@ -145,6 +145,53 @@ func (s *HTTPServer) handleExpandCompactedBlock(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *HTTPServer) handleListContextReceipts(w http.ResponseWriter, r *http.Request) {
+	botID := strings.TrimSpace(r.PathValue("id"))
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot list another bot context receipts"})
+		return
+	}
+	rawQ := r.URL.RawQuery
+	limit := 20
+	if raw := strings.TrimSpace(queryParamFast(rawQ, "limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid limit parameter"})
+			return
+		}
+		if v > 0 {
+			limit = v
+		}
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	sessionID := strings.TrimSpace(queryParamFast(rawQ, "sessionId"))
+	receipts, err := s.hub.ListBotContextReceipts(botID, sessionID, limit)
+	if err != nil {
+		writeCompactionError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"receipts": receipts})
+}
+
+func (s *HTTPServer) handleGetTaskContextReceipt(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	taskID := strings.TrimSpace(r.PathValue("taskId"))
+	if !s.ensureTaskAccessible(w, r, taskID) {
+		return
+	}
+	receipt, err := s.hub.GetTaskContextReceipt(taskID)
+	if err != nil {
+		writeCompactionError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
+}
+
 func writeCompactionError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	switch {

@@ -663,7 +663,7 @@ func isMCPRoute(method, reqPath string) bool {
 			return method == http.MethodGet
 		case 1:
 			switch rest[0] {
-			case "messages", "commands", "mentions", "files", "attachments", "sessions", "history", "routines", "routine-runs", "preflight", "context-status", "compaction-blocks":
+			case "messages", "commands", "mentions", "files", "attachments", "sessions", "history", "routines", "routine-runs", "preflight", "context-status", "compaction-blocks", "context-receipts":
 				return method == http.MethodGet
 			case "tasks", "ripples":
 				return method == http.MethodGet || method == http.MethodPost
@@ -712,7 +712,7 @@ func isMCPRoute(method, reqPath string) bool {
 		}
 		if len(parts) == 2 && isSingleSegment(parts[0]) {
 			switch parts[1] {
-			case "events", "diff":
+			case "events", "diff", "context-receipt":
 				return method == http.MethodGet
 			case "send", "cancel":
 				return method == http.MethodPost
@@ -1002,7 +1002,7 @@ func isBotCompactionOrRotateRoute(method, cp string) (string, bool) {
 		switch rest[0] {
 		case "checkpoint", "rotate":
 			return botID, method == http.MethodPost
-		case "context-status", "compaction-blocks":
+		case "context-status", "compaction-blocks", "context-receipts":
 			return botID, method == http.MethodGet
 		}
 	case 3:

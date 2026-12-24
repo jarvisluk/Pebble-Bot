@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS compaction_blocks (
   summary TEXT NOT NULL DEFAULT '',
   key_files_json TEXT NOT NULL DEFAULT '[]',
   open_tasks_json TEXT NOT NULL DEFAULT '[]',
+  goal TEXT NOT NULL DEFAULT '',
+  confirmed_decisions_json TEXT NOT NULL DEFAULT '[]',
+  active_errors_json TEXT NOT NULL DEFAULT '[]',
   from_msg_id TEXT NOT NULL DEFAULT '',
   to_msg_id TEXT NOT NULL DEFAULT '',
   msg_count INTEGER NOT NULL DEFAULT 0,
@@ -67,27 +70,64 @@ func ensureCompactionBlocksSchema(db *sql.DB) error {
 	if db == nil {
 		return errors.New("nil sqlite db")
 	}
-	_, err := db.Exec(compactionBlocksSchemaSQL)
-	return err
+	if _, err := db.Exec(compactionBlocksSchemaSQL); err != nil {
+		return err
+	}
+	// Additive migrations for existing DBs that predate structured compaction fields.
+	rows, err := db.Query(`PRAGMA table_info(compaction_blocks)`)
+	if err != nil {
+		return fmt.Errorf("migrate compaction_blocks: %w", err)
+	}
+	existing := make(map[string]bool, 24)
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctyp string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("migrate compaction_blocks: %w", err)
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("migrate compaction_blocks: %w", err)
+	}
+	_ = rows.Close()
+	for _, col := range []schemaColSpec{
+		{name: "goal", ddl: "TEXT NOT NULL DEFAULT ''"},
+		{name: "confirmed_decisions_json", ddl: "TEXT NOT NULL DEFAULT '[]'"},
+		{name: "active_errors_json", ddl: "TEXT NOT NULL DEFAULT '[]'"},
+	} {
+		if !existing[col.name] {
+			if _, err := db.Exec(`ALTER TABLE compaction_blocks ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
+				return fmt.Errorf("migrate compaction_blocks.%s: %w", col.name, err)
+			}
+		}
+	}
+	return nil
 }
 
 type CompactionBlock struct {
-	ID            string   `json:"id"`
-	BotID         string   `json:"botId"`
-	SessionID     string   `json:"sessionId"`
-	Tier          int      `json:"tier"`
-	Topic         string   `json:"topic"`
-	Summary       string   `json:"summary"`
-	KeyFiles      []string `json:"keyFiles,omitempty"`
-	OpenTasks     []string `json:"openTasks,omitempty"`
-	FromMsgID     string   `json:"fromMsgId,omitempty"`
-	ToMsgID       string   `json:"toMsgId,omitempty"`
-	MsgCount      int      `json:"msgCount"`
-	TokenBefore   int      `json:"tokenBefore"`
-	TokenAfter    int      `json:"tokenAfter"`
-	ChildBlockIDs []string `json:"childBlockIds,omitempty"`
-	SupersededBy  string   `json:"supersededBy,omitempty"`
-	CreatedAt     string   `json:"createdAt"`
+	ID                 string   `json:"id"`
+	BotID              string   `json:"botId"`
+	SessionID          string   `json:"sessionId"`
+	Tier               int      `json:"tier"`
+	Topic              string   `json:"topic"`
+	Goal               string   `json:"goal,omitempty"`
+	Summary            string   `json:"summary"`
+	ConfirmedDecisions []string `json:"confirmedDecisions,omitempty"`
+	KeyFiles           []string `json:"keyFiles,omitempty"`
+	ActiveErrors       []string `json:"activeErrors,omitempty"`
+	OpenTasks          []string `json:"openTasks,omitempty"`
+	FromMsgID          string   `json:"fromMsgId,omitempty"`
+	ToMsgID            string   `json:"toMsgId,omitempty"`
+	MsgCount           int      `json:"msgCount"`
+	TokenBefore        int      `json:"tokenBefore"`
+	TokenAfter         int      `json:"tokenAfter"`
+	ChildBlockIDs      []string `json:"childBlockIds,omitempty"`
+	SupersededBy       string   `json:"supersededBy,omitempty"`
+	CreatedAt          string   `json:"createdAt"`
 }
 
 type CompactionBlockMeta struct {
@@ -109,7 +149,9 @@ type CompactionBlockSearchHit struct {
 
 const compactionBlockSelectCols = `
 	id, bot_id, session_id, tier, topic, summary,
-	key_files_json, open_tasks_json, from_msg_id, to_msg_id,
+	key_files_json, open_tasks_json, COALESCE(goal, ''),
+	COALESCE(confirmed_decisions_json, '[]'), COALESCE(active_errors_json, '[]'),
+	from_msg_id, to_msg_id,
 	msg_count, token_before, token_after, child_block_ids_json,
 	superseded_by, created_at
 `
@@ -117,19 +159,23 @@ const compactionBlockSelectCols = `
 const compactionInsertSQL = `
 	INSERT INTO compaction_blocks (
 		id, bot_id, session_id, tier, topic, summary,
-		key_files_json, open_tasks_json, from_msg_id, to_msg_id,
+		key_files_json, open_tasks_json, goal,
+		confirmed_decisions_json, active_errors_json,
+		from_msg_id, to_msg_id,
 		msg_count, token_before, token_after, child_block_ids_json,
 		superseded_by, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 const compactionUpsertSQL = `
 	INSERT INTO compaction_blocks (
 		id, bot_id, session_id, tier, topic, summary,
-		key_files_json, open_tasks_json, from_msg_id, to_msg_id,
+		key_files_json, open_tasks_json, goal,
+		confirmed_decisions_json, active_errors_json,
+		from_msg_id, to_msg_id,
 		msg_count, token_before, token_after, child_block_ids_json,
 		superseded_by, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		bot_id = excluded.bot_id,
 		session_id = excluded.session_id,
@@ -138,6 +184,9 @@ const compactionUpsertSQL = `
 		summary = excluded.summary,
 		key_files_json = excluded.key_files_json,
 		open_tasks_json = excluded.open_tasks_json,
+		goal = excluded.goal,
+		confirmed_decisions_json = excluded.confirmed_decisions_json,
+		active_errors_json = excluded.active_errors_json,
 		from_msg_id = excluded.from_msg_id,
 		to_msg_id = excluded.to_msg_id,
 		msg_count = excluded.msg_count,
@@ -156,6 +205,9 @@ const compactionUpsertSQL = `
 	   OR compaction_blocks.summary != excluded.summary
 	   OR compaction_blocks.key_files_json != excluded.key_files_json
 	   OR compaction_blocks.open_tasks_json != excluded.open_tasks_json
+	   OR compaction_blocks.goal != excluded.goal
+	   OR compaction_blocks.confirmed_decisions_json != excluded.confirmed_decisions_json
+	   OR compaction_blocks.active_errors_json != excluded.active_errors_json
 	   OR compaction_blocks.from_msg_id != excluded.from_msg_id
 	   OR compaction_blocks.to_msg_id != excluded.to_msg_id
 	   OR compaction_blocks.msg_count != excluded.msg_count
@@ -213,8 +265,14 @@ func cloneStringSlice(src []string) []string {
 }
 
 func cloneCompactionBlock(b CompactionBlock) CompactionBlock {
+	if len(b.ConfirmedDecisions) > 0 {
+		b.ConfirmedDecisions = cloneStringSlice(b.ConfirmedDecisions)
+	}
 	if len(b.KeyFiles) > 0 {
 		b.KeyFiles = cloneStringSlice(b.KeyFiles)
+	}
+	if len(b.ActiveErrors) > 0 {
+		b.ActiveErrors = cloneStringSlice(b.ActiveErrors)
 	}
 	if len(b.OpenTasks) > 0 {
 		b.OpenTasks = cloneStringSlice(b.OpenTasks)
@@ -566,7 +624,7 @@ func (s *Store) hydrateCompactionCache() error {
 	for rows.Next() {
 		var rowID int64
 		var b CompactionBlock
-		var keyFilesJSON, openTasksJSON, childIDsJSON string
+		var keyFilesJSON, openTasksJSON, confirmedJSON, activeErrorsJSON, childIDsJSON string
 		if err := rows.Scan(
 			&rowID,
 			&b.ID,
@@ -577,6 +635,9 @@ func (s *Store) hydrateCompactionCache() error {
 			&b.Summary,
 			&keyFilesJSON,
 			&openTasksJSON,
+			&b.Goal,
+			&confirmedJSON,
+			&activeErrorsJSON,
 			&b.FromMsgID,
 			&b.ToMsgID,
 			&b.MsgCount,
@@ -590,6 +651,8 @@ func (s *Store) hydrateCompactionCache() error {
 		}
 		b.KeyFiles = decodeJSONSlice[string](keyFilesJSON)
 		b.OpenTasks = decodeJSONSlice[string](openTasksJSON)
+		b.ConfirmedDecisions = decodeJSONSlice[string](confirmedJSON)
+		b.ActiveErrors = decodeJSONSlice[string](activeErrorsJSON)
 		b.ChildBlockIDs = decodeJSONSlice[string](childIDsJSON)
 		b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
 		c.insertLocked(newCompactionBlockEntry(b, rowID))
@@ -603,7 +666,7 @@ func (s *Store) hydrateCompactionCache() error {
 
 func scanCompactionBlockRow(scanner rowScanner) (CompactionBlock, error) {
 	var b CompactionBlock
-	var keyFilesJSON, openTasksJSON, childIDsJSON string
+	var keyFilesJSON, openTasksJSON, confirmedJSON, activeErrorsJSON, childIDsJSON string
 	if err := scanner.Scan(
 		&b.ID,
 		&b.BotID,
@@ -613,6 +676,9 @@ func scanCompactionBlockRow(scanner rowScanner) (CompactionBlock, error) {
 		&b.Summary,
 		&keyFilesJSON,
 		&openTasksJSON,
+		&b.Goal,
+		&confirmedJSON,
+		&activeErrorsJSON,
 		&b.FromMsgID,
 		&b.ToMsgID,
 		&b.MsgCount,
@@ -626,6 +692,8 @@ func scanCompactionBlockRow(scanner rowScanner) (CompactionBlock, error) {
 	}
 	b.KeyFiles = decodeJSONSlice[string](keyFilesJSON)
 	b.OpenTasks = decodeJSONSlice[string](openTasksJSON)
+	b.ConfirmedDecisions = decodeJSONSlice[string](confirmedJSON)
+	b.ActiveErrors = decodeJSONSlice[string](activeErrorsJSON)
 	b.ChildBlockIDs = decodeJSONSlice[string](childIDsJSON)
 	b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
 	return b, nil
@@ -655,28 +723,22 @@ func (s *Store) CreateCompactionBlock(b CompactionBlock) (CompactionBlock, error
 		b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
 	}
 
+	b.Goal = strings.TrimSpace(b.Goal)
 	keyFilesJSON := encodeCompactionStringSliceJSON(b.KeyFiles)
 	openTasksJSON := encodeCompactionStringSliceJSON(b.OpenTasks)
+	confirmedJSON := encodeCompactionStringSliceJSON(b.ConfirmedDecisions)
+	activeErrorsJSON := encodeCompactionStringSliceJSON(b.ActiveErrors)
 	childIDsJSON := encodeCompactionStringSliceJSON(b.ChildBlockIDs)
 
-	var res sql.Result
-	var err error
-	if st := s.getLazyStmt(lazyStmtInsertCompactionBlock); st != nil {
-		res, err = st.Exec(
-			b.ID, b.BotID, b.SessionID, b.Tier, b.Topic, b.Summary,
-			keyFilesJSON, openTasksJSON, b.FromMsgID, b.ToMsgID,
-			b.MsgCount, b.TokenBefore, b.TokenAfter, childIDsJSON,
-			b.SupersededBy, b.CreatedAt,
-		)
-	} else {
-		res, err = s.db.Exec(
-			compactionInsertSQL,
-			b.ID, b.BotID, b.SessionID, b.Tier, b.Topic, b.Summary,
-			keyFilesJSON, openTasksJSON, b.FromMsgID, b.ToMsgID,
-			b.MsgCount, b.TokenBefore, b.TokenAfter, childIDsJSON,
-			b.SupersededBy, b.CreatedAt,
-		)
-	}
+	res, err := s.db.Exec(
+		compactionInsertSQL,
+		b.ID, b.BotID, b.SessionID, b.Tier, b.Topic, b.Summary,
+		keyFilesJSON, openTasksJSON, b.Goal,
+		confirmedJSON, activeErrorsJSON,
+		b.FromMsgID, b.ToMsgID,
+		b.MsgCount, b.TokenBefore, b.TokenAfter, childIDsJSON,
+		b.SupersededBy, b.CreatedAt,
+	)
 	if err != nil {
 		return CompactionBlock{}, err
 	}
@@ -738,14 +800,19 @@ func (s *Store) upsertCompactionBlockFromReplay(b CompactionBlock) (bool, error)
 		b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
 	}
 
+	b.Goal = strings.TrimSpace(b.Goal)
 	keyFilesJSON := encodeCompactionStringSliceJSON(b.KeyFiles)
 	openTasksJSON := encodeCompactionStringSliceJSON(b.OpenTasks)
+	confirmedJSON := encodeCompactionStringSliceJSON(b.ConfirmedDecisions)
+	activeErrorsJSON := encodeCompactionStringSliceJSON(b.ActiveErrors)
 	childIDsJSON := encodeCompactionStringSliceJSON(b.ChildBlockIDs)
 
 	res, err := s.db.Exec(
 		compactionUpsertSQL,
 		b.ID, b.BotID, b.SessionID, b.Tier, b.Topic, b.Summary,
-		keyFilesJSON, openTasksJSON, b.FromMsgID, b.ToMsgID,
+		keyFilesJSON, openTasksJSON, b.Goal,
+		confirmedJSON, activeErrorsJSON,
+		b.FromMsgID, b.ToMsgID,
 		b.MsgCount, b.TokenBefore, b.TokenAfter, childIDsJSON,
 		b.SupersededBy, b.CreatedAt,
 	)

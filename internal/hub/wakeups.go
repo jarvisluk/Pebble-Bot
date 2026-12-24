@@ -715,6 +715,10 @@ func (h *Hub) recoverPendingWakeups() {
 	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
 		return
 	}
+	if _, err := h.store.SweepExpiredWakeupLeases(h.now().UTC(), state.DefaultWakeupMaxAttempts); err != nil {
+		log.Printf("[wakeups] failed to sweep expired leases: %v", err)
+	}
+	h.recoverPendingTaskWakes()
 	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
 		Status: state.WakeupStatusPending,
 		Limit:  500,
@@ -786,47 +790,104 @@ func (h *Hub) recoverPendingWakeups() {
 	}
 }
 
+func (h *Hub) armWakeupRetryTimer(id, nextRetryAt, triggerReason string) {
+	if h == nil || h.isClosed() || h.IsDraining() || id == "" || nextRetryAt == "" {
+		return
+	}
+	retryAt, err := parseWakeupTime(nextRetryAt)
+	if err != nil {
+		return
+	}
+	delay := retryAt.Sub(h.now().UTC())
+	if delay < 0 {
+		delay = 0
+	}
+	h.wakeupsMu.Lock()
+	if h.wakeupTimers == nil {
+		h.wakeupTimers = make(map[string]hubTimer)
+	}
+	if old, ok := h.wakeupTimers[id]; ok && old != nil {
+		old.Stop()
+	}
+	h.wakeupTimers[id] = h.startTimer(delay, func() {
+		h.GoBackground(func() {
+			if h.isClosed() || h.IsDraining() {
+				return
+			}
+			_, _, _ = h.fireWakeup(id, state.WakeupStatusFired, triggerReason)
+		})
+	})
+	h.wakeupsMu.Unlock()
+}
+
 func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup, bool, error) {
 	if h == nil || h.store == nil {
 		return state.DeferredWakeup{}, false, errors.New("state store unavailable")
 	}
+	if h.isClosed() || h.IsDraining() {
+		return state.DeferredWakeup{}, false, nil
+	}
 	h.stopWakeupTimer(id)
-	w, won, err := h.store.MarkWakeupFired(id, status, triggerReason)
+	now := h.now().UTC()
+	w, won, _, err := h.store.ClaimWakeupForDelivery(id, state.DefaultWakeupLeaseDuration, triggerReason, now)
 	if err != nil {
 		return state.DeferredWakeup{}, false, err
 	}
 	if !won {
 		return w, false, nil
 	}
-	h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
-
-	if h.isClosed() || h.IsDraining() {
+	if status == "" {
+		status = state.WakeupStatusFired
+	}
+	if status == state.WakeupStatusExpired {
+		_ = h.store.MarkWakeupDeliverySucceeded(w.ID, status, triggerReason, h.now().UTC())
+		w.Status = status
+		h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
 		return w, true, nil
 	}
 
 	fullPrompt := h.buildWakeupDeliveryPrompt(w)
+	var sendErr error
 	switch w.TargetKind {
 	case state.WakeupTargetBot:
-		if _, _, _, sendErr := h.HandleInputAsyncWithReceipt(w.TargetID, fullPrompt, SendOptions{
+		if _, _, _, err := h.HandleInputAsyncWithReceipt(w.TargetID, fullPrompt, SendOptions{
 			Source: "system:wakeup",
 			Hop:    w.Hop + 1,
-		}); sendErr != nil {
-			log.Printf("[wakeups] failed to deliver bot wakeup id=%s bot=%s: %v", w.ID, w.TargetID, sendErr)
+		}); err != nil {
+			sendErr = err
+			log.Printf("[wakeups] failed to deliver bot wakeup id=%s bot=%s: %v", w.ID, w.TargetID, err)
 		}
 	case state.WakeupTargetTask:
 		ctx := h.bgCtx
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		if _, _, sendErr := h.SendToTaskWithReceipt(ctx, w.TargetID, fullPrompt, TaskSendOptions{
+		if _, _, err := h.SendToTaskWithReceipt(ctx, w.TargetID, fullPrompt, TaskSendOptions{
 			Source: "system:wakeup",
 			Mode:   DeliveryModeQueue,
-		}); sendErr != nil {
-			log.Printf("[wakeups] failed to deliver task wakeup id=%s task=%s: %v", w.ID, w.TargetID, sendErr)
+		}); err != nil {
+			sendErr = err
+			log.Printf("[wakeups] failed to deliver task wakeup id=%s task=%s: %v", w.ID, w.TargetID, err)
 		} else {
 			_, _ = h.wakeTaskForDeliveries(ctx, w.TargetID)
 		}
 	}
+	if sendErr != nil {
+		failed, nextRetryAt, _ := h.store.MarkWakeupDeliveryFailed(w.ID, sendErr.Error(), state.DefaultWakeupMaxAttempts, h.now().UTC())
+		if failed {
+			w.Status = state.WakeupStatusFailed
+		} else {
+			w.Status = state.WakeupStatusPending
+			if nextRetryAt != "" {
+				h.armWakeupRetryTimer(w.ID, nextRetryAt, triggerReason)
+			}
+		}
+		h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
+		return w, true, sendErr
+	}
+	_ = h.store.MarkWakeupDeliverySucceeded(w.ID, status, triggerReason, h.now().UTC())
+	w.Status = status
+	h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
 	return w, true, nil
 }
 

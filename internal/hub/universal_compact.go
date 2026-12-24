@@ -339,6 +339,8 @@ type ContextStatusResult struct {
 	HardThresholdTokens   int                     `json:"hardThresholdTokens"`
 	GateState             string                  `json:"gateState"`
 	ActiveBlocks          []state.CompactionBlock `json:"activeBlocks"`
+	LastReceipt           *state.ContextReceipt   `json:"lastReceipt,omitempty"`
+	QueueHeld             bool                    `json:"queueHeld,omitempty"`
 }
 
 // ExpandedMessageIndex describes the 1-based line range of a message inside an expanded markdown file.
@@ -1092,7 +1094,10 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 				strings.HasPrefix(lower, "confirmed:") ||
 				strings.HasPrefix(lower, "constraint:") ||
 				strings.HasPrefix(lower, "decided:") ||
-				strings.Contains(lower, "do not "):
+				strings.Contains(lower, "do not ") ||
+				strings.Contains(lower, "never ") ||
+				strings.Contains(lower, "must not ") ||
+				strings.Contains(lower, "always "):
 				if len(decisions) < 12 {
 					decisions = append(decisions, truncateRunes(line, 240))
 				}
@@ -1101,7 +1106,9 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 				strings.HasPrefix(lower, "open error:") ||
 				strings.HasPrefix(lower, "panic:") ||
 				strings.Contains(lower, "http 400") ||
-				strings.Contains(lower, "failed:"):
+				strings.Contains(lower, "failed:") ||
+				strings.Contains(line, "FAIL ") ||
+				strings.Contains(lower, "exit status "):
 				if len(activeErrors) < 12 {
 					activeErrors = append(activeErrors, truncateRunes(line, 240))
 				}
@@ -1123,6 +1130,25 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 	start := 0
 	if len(msgs) > 6 {
 		lines = append(lines, fmt.Sprintf("- Initial request: %s", truncateRunes(strings.TrimSpace(sanitizeCompactTagInjection(msgs[0].Text)), 240)))
+		midStart := 1
+		midEnd := len(msgs) - 6
+		if midEnd >= midStart {
+			span := midEnd - midStart + 1
+			anchors := 4
+			if span < anchors {
+				anchors = span
+			}
+			for a := 0; a < anchors; a++ {
+				idx := midStart
+				if anchors > 1 {
+					idx = midStart + (a*(span-1))/(anchors-1)
+				}
+				txt := strings.TrimSpace(sanitizeCompactTagInjection(msgs[idx].Text))
+				if txt != "" {
+					lines = append(lines, fmt.Sprintf("- [anchor %d/%d %s] %s", idx+1, len(msgs), msgs[idx].Role, truncateRunes(txt, 200)))
+				}
+			}
+		}
 		start = len(msgs) - 5
 	}
 	for i := start; i < len(msgs); i++ {
@@ -1302,19 +1328,22 @@ func (h *Hub) persistCompactionBlockForSession(botID string, sess state.SessionR
 	}
 	tokenAfter := estimateTextTokens(parsed.Summary) + 64
 	block := state.CompactionBlock{
-		BotID:       botID,
-		SessionID:   sess.ID,
-		Tier:        1,
-		Topic:       parsed.Topic,
-		Summary:     parsed.Summary,
-		KeyFiles:    parsed.KeyFiles,
-		OpenTasks:   parsed.OpenTasks,
-		FromMsgID:   fromMsgID,
-		ToMsgID:     toMsgID,
-		MsgCount:    msgCount,
-		TokenBefore: beforeTokens,
-		TokenAfter:  tokenAfter,
-		CreatedAt:   h.now().UTC().Format(state.FixedWidthUTCFormat),
+		BotID:              botID,
+		SessionID:          sess.ID,
+		Tier:               1,
+		Topic:              parsed.Topic,
+		Goal:               parsed.Goal,
+		Summary:            parsed.Summary,
+		ConfirmedDecisions: parsed.ConfirmedDecisions,
+		KeyFiles:           parsed.KeyFiles,
+		ActiveErrors:       parsed.ActiveErrors,
+		OpenTasks:          parsed.OpenTasks,
+		FromMsgID:          fromMsgID,
+		ToMsgID:            toMsgID,
+		MsgCount:           msgCount,
+		TokenBefore:        beforeTokens,
+		TokenAfter:         tokenAfter,
+		CreatedAt:          h.now().UTC().Format(state.FixedWidthUTCFormat),
 	}
 	created, err := h.store.CreateCompactionBlock(block)
 	if err != nil {
@@ -1663,8 +1692,39 @@ func FormatCompactedBlocks(blocks []state.CompactionBlock, maxRunes int) string 
 	if len(selected) == 0 {
 		return ""
 	}
+	omittedCount := n - len(selected)
+	var omittedStub string
+	if omittedCount > 0 {
+		var omittedIDs []string
+		for step := len(selected); step < n && len(omittedIDs) < 8; step++ {
+			var bi int
+			if isDesc {
+				bi = step
+			} else if isAsc {
+				bi = n - 1 - step
+			} else {
+				bi = order[step]
+			}
+			if id := strings.TrimSpace(blocks[bi].ID); id != "" {
+				omittedIDs = append(omittedIDs, id)
+			}
+		}
+		if len(omittedIDs) > 0 {
+			omittedStub = fmt.Sprintf(`<pebble_omitted_compacted_blocks count="%d" ids="%s">Older compacted blocks omitted for budget. Call search_history or expand_compacted_block to inspect.</pebble_omitted_compacted_blocks>`, omittedCount, strings.Join(omittedIDs, ","))
+		} else {
+			omittedStub = fmt.Sprintf(`<pebble_omitted_compacted_blocks count="%d">Older compacted blocks omitted for budget. Call search_history to inspect.</pebble_omitted_compacted_blocks>`, omittedCount)
+		}
+		if utf8.RuneCountInString(omittedStub) > 600 {
+			omittedStub = truncateRunes(omittedStub, 600)
+		}
+		totalBytes += len(omittedStub) + 2
+	}
 	var out strings.Builder
 	out.Grow(totalBytes)
+	if omittedStub != "" {
+		out.WriteString(omittedStub)
+		out.WriteString("\n\n")
+	}
 	// Emit oldest-to-newest chronologically (reverse of selected).
 	for i := len(selected) - 1; i >= 0; i-- {
 		out.WriteString(selected[i])
@@ -2004,6 +2064,16 @@ func (h *Hub) GetContextStatus(callerBotID, targetBotID string) (*ContextStatusR
 	if blocks == nil {
 		blocks = []state.CompactionBlock{}
 	}
+	var lastReceipt *state.ContextReceipt
+	if sess.ID != "" {
+		if r, rErr := h.store.GetLatestContextReceipt("session", sess.ID); rErr == nil {
+			lastReceipt = r
+		}
+	}
+	queueHeld := false
+	if lane != nil {
+		queueHeld = lane.queueHeld.Load()
+	}
 	return &ContextStatusResult{
 		BotID:                 bot.ID,
 		SessionID:             sess.ID,
@@ -2016,7 +2086,25 @@ func (h *Hub) GetContextStatus(callerBotID, targetBotID string) (*ContextStatusR
 		HardThresholdTokens:   gate.HardCompactTokens,
 		GateState:             gate.State,
 		ActiveBlocks:          blocks,
+		LastReceipt:           lastReceipt,
+		QueueHeld:             queueHeld,
 	}, nil
+}
+
+// ListBotContextReceipts returns recent ContextReceipt entries for a bot (optionally filtered by sessionID).
+func (h *Hub) ListBotContextReceipts(botID, sessionID string, limit int) ([]state.ContextReceipt, error) {
+	if h == nil || h.store == nil {
+		return []state.ContextReceipt{}, nil
+	}
+	return h.store.ListContextReceiptsByBot(botID, sessionID, limit)
+}
+
+// GetTaskContextReceipt returns the latest ContextReceipt for a task.
+func (h *Hub) GetTaskContextReceipt(taskID string) (*state.ContextReceipt, error) {
+	if h == nil || h.store == nil {
+		return nil, nil
+	}
+	return h.store.GetLatestContextReceipt("task", taskID)
 }
 
 // ListCompactionBlocks lists compaction blocks for targetBotID with privacy validation.

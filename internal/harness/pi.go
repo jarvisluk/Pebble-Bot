@@ -124,11 +124,11 @@ func effectivePiAppendSystemPrompt(opts RunOptions) string {
 		return ""
 	}
 	base := strings.TrimSpace(opts.SystemPromptAppend)
-	baseIsPath := false
 	if base == "" && opts.PlatformInstructionsPath != "" {
 		if info, err := os.Stat(opts.PlatformInstructionsPath); err == nil && !info.IsDir() {
-			base = opts.PlatformInstructionsPath
-			baseIsPath = true
+			if raw, err := os.ReadFile(opts.PlatformInstructionsPath); err == nil {
+				base = strings.TrimSpace(string(raw))
+			}
 		}
 	}
 	agentPrompt := loadPiAgentPrompt(opts.Bot, opts.Bot.Agent)
@@ -136,14 +136,6 @@ func effectivePiAppendSystemPrompt(opts RunOptions) string {
 		return base
 	}
 	if base == "" {
-		return agentPrompt
-	}
-	if baseIsPath {
-		if raw, err := os.ReadFile(base); err == nil {
-			if text := strings.TrimSpace(string(raw)); text != "" {
-				return text + "\n\n" + agentPrompt
-			}
-		}
 		return agentPrompt
 	}
 	return base + "\n\n" + agentPrompt

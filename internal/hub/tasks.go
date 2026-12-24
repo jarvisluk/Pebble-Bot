@@ -35,6 +35,7 @@ type TaskSpawnRequest struct {
 	DeviceID                                string                `json:"deviceId,omitempty"`
 	WorkspaceID                             string                `json:"workspaceId,omitempty"`
 	ProjectID                               string                `json:"projectId,omitempty"`
+	RelatedProjects                         []string              `json:"relatedProjects,omitempty"`
 	PlacementTaskKind                       string                `json:"placementTaskKind,omitempty"`
 	RequireTargetEnv                        bool                  `json:"requireTargetEnv,omitempty"`
 	AllowHarnessFallback                    bool                  `json:"allowHarnessFallback,omitempty"`
@@ -3588,14 +3589,24 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				if botCtx := strings.TrimSpace(h.buildRemoteContextSummary(origBot, isComputerUse)); botCtx != "" {
 					appendParts = append(appendParts, botCtx)
 				}
+				if contract := extractSubagentContractSection(origWorkspace, maxSubagentContractRunes); contract != "" {
+					appendParts = append(appendParts, contract)
+				}
 				if task.Isolation != state.TaskIsolationTempDir && strings.TrimSpace(bot.Workspace) != "" {
 					pctxCtx, pctxCancel := context.WithTimeout(ctx, 3*time.Second)
 					pctx, pErr := project.CollectProjectContext(pctxCtx, bot.Workspace, project.ContextOptions{})
 					pctxCancel()
-					if pErr == nil && pctx != nil {
-						if supp := strings.TrimSpace(pctx.FormatSupplementalForHarness(bot.Harness)); supp != "" {
+					if pErr != nil {
+						log.Printf("[project_ctx] collect failed task=%s bot=%s workspace=%q err=%v", task.ID, bot.ID, bot.Workspace, pErr)
+					} else if pctx != nil {
+						if supp := strings.TrimSpace(pctx.FormatForTurn("supplemental", bot.Harness)); supp != "" {
 							appendParts = append(appendParts, supp)
 						}
+					}
+				}
+				if len(req.RelatedProjects) > 0 {
+					if relBlock := h.buildRelatedProjectsRulesBlock(ctx, bot, firstNonEmptyTrimmed(task.ProjectID, req.ProjectID), req.RelatedProjects); relBlock != "" {
+						appendParts = append(appendParts, relBlock)
 					}
 				}
 			}

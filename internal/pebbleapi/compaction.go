@@ -107,3 +107,30 @@ func (c *Client) ListCompactionBlocks(ctx context.Context, botID string, activeO
 	qb.AddInt("limit", limit)
 	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
 }
+
+func (c *Client) ContextReceipts(ctx context.Context, botID, sessionID string, limit int) ([]byte, error) {
+	if err := c.Check(CapSessionRead, "context_receipts"); err != nil {
+		return nil, err
+	}
+	target := c.ResolveBotID(botID)
+	if target == "" {
+		return nil, errors.New("bot ID is required (--bot or PEBBLE_BOT_ID)")
+	}
+	qb := newQueryPathBuilder("/api/bots/" + url.PathEscape(target) + "/context-receipts")
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		qb.Add("sessionId", sid)
+	}
+	qb.AddInt("limit", limit)
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
+}
+
+func (c *Client) TaskContextReceipt(ctx context.Context, taskID string) ([]byte, error) {
+	if err := c.Check(CapSessionRead, "task_context_receipt"); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return nil, errors.New("task ID is required")
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/tasks/"+url.PathEscape(tid)+"/context-receipt", nil)
+}

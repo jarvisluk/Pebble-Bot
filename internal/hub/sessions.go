@@ -55,6 +55,47 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	}
 	return prev, existed, err
 }
+
+// ClearSession archives the active session with status='cleared' and zero handoff,
+// preserving 1 Bot = 1 Active Session so the next turn starts cleanly.
+func (h *Hub) ClearSession(botID string) (state.SessionRecord, bool, error) {
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if !ok {
+		return state.SessionRecord{}, false, fmt.Errorf("bot %q not found", botID)
+	}
+	h.cancelPreExpiryWarmTimer(lane, "session_cleared")
+	h.cancelIdleCompactTimer(lane, "session_cleared")
+	lane.sessionGen.Add(1)
+	lane.rotateMu.Lock()
+	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
+	lane.rotateMu.Unlock()
+	lane.clearInjectedProjectContext()
+	lane.cancelMu.Lock()
+	cancel := lane.cancel
+	lane.cancelMu.Unlock()
+	if cancel != nil {
+		cancel(errTurnUserStopped)
+		h.desktop.CancelTakeoversByBot(botID)
+	}
+	lane.enqueueMu.Lock()
+	h.drainQueuedLaneJobsWithErr(lane, errTurnUserStopped)
+	lane.enqueueMu.Unlock()
+	zzIf(h.cancelIsolatedByBot(botID) > 0, func() { h.desktop.CancelTakeoversByBot(botID) })
+	h.CancelApprovalsByBot(botID)
+	h.clearSessionAllow(botID)
+	prev, existed, err := h.store.ArchiveActive(botID, "cleared", "", "")
+	if err == nil {
+		h.InvalidateBotStatusCache(botID)
+		_ = h.store.DismissPendingReceipts(botID)
+	}
+	if err == nil && existed {
+		h.appendMessage(state.ChatMessage{BotID: botID, SessionID: prev.ID, Role: "system", From: "system", Text: fmt.Sprintf("Session cleared (previous: %s). No handoff carried forward.", prev.SessionID)})
+		h.emitStatus(lane)
+	}
+	return prev, existed, err
+}
 func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (*RotateResult, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]

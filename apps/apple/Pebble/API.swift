@@ -396,6 +396,29 @@ struct APIClient {
     func cancelCacheWindowProbe(profileKey: String) async throws -> CacheProbeCancelResp { try await call("/api/cache-windows/probe/cancel", method: "POST", body: ["profileKey": profileKey]) }
     func deleteCacheWindowProfile(profileKey: String) async throws -> CacheProfileDeleteResp { try await call("/api/cache-windows/profile/delete", method: "POST", body: ["profileKey": profileKey]) }
     func loadContextStats(botId: String? = nil, days: Int = 30, limit: Int = 20) async throws -> ContextStatsSummary { var items: [URLQueryItem] = [URLQueryItem(name: "days", value: "\(days)"), URLQueryItem(name: "limit", value: "\(limit)")]; if let botId = botId?.trimmingCharacters(in: .whitespacesAndNewlines), !botId.isEmpty { items.insert(URLQueryItem(name: "botId", value: botId), at: 0) }; var comps = URLComponents(); comps.queryItems = items; let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""; return try await call("/api/context-stats\(qs)") }
+    func loadContextStatus(botId: String) async throws -> ContextStatusResponse { try await call("/api/bots/\(enc(botId))/context-status") }
+    func loadCompactionBlocks(botId: String, activeOnly: Bool = true, limit: Int = 20) async throws -> CompactionBlocksResponse {
+        var comps = URLComponents()
+        comps.queryItems = [
+            URLQueryItem(name: "activeOnly", value: activeOnly ? "true" : "false"),
+            URLQueryItem(name: "limit", value: "\(max(1, limit))")
+        ]
+        let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await call("/api/bots/\(enc(botId))/compaction-blocks\(qs)")
+    }
+    func loadContextReceipts(botId: String, limit: Int = 20) async throws -> ContextReceiptsResponse {
+        var comps = URLComponents()
+        comps.queryItems = [URLQueryItem(name: "limit", value: "\(max(1, min(limit, 50)))")]
+        let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await call("/api/bots/\(enc(botId))/context-receipts\(qs)")
+    }
+    func loadTaskContextReceipt(taskId: String) async throws -> ContextReceipt? {
+        let data = try await raw("/api/tasks/\(enc(taskId))/context-receipt")
+        if data.isEmpty { return nil }
+        let trimmed = data.drop { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }
+        if trimmed.isEmpty || String(decoding: trimmed, as: UTF8.self) == "null" { return nil }
+        return try SharedJSONCodec.decode(ContextReceipt.self, from: data)
+    }
     func rawEncodable<B: Encodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try SharedJSONCodec.encode(body); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; return data }
     func callEncodable<B: Encodable, T: Decodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await rawEncodable(path, method: method, body: body, timeout: timeout); return try SharedJSONCodec.decode(T.self, from: data.isEmpty ? Self.emptyJSONObjectData : data) }
     func listProjectsConditional(ifNoneMatch: String = "") async throws -> ProjectsFetchResult {
@@ -784,4 +807,84 @@ enum SecureStore {
     }
     static func write(_ key: String, _ data: Data?) { guard let url = fileURL(key) else { return }; if let data { try? writeAtomicPrivate(data, to: url) } else { try? FileManager.default.removeItem(at: url) } }
     #endif
+}
+
+struct ContextReceipt: Codable, Equatable, Identifiable {
+    var id: Int64
+    var ownerKind: String
+    var ownerId: String
+    var botId: String
+    var sessionId: String?
+    var turn: Int
+    var harness: String
+    var prefixHash: String?
+    var warmCacheHit: Int
+    var coldReason: String?
+    var receiptJson: String
+    var createdAt: String
+}
+
+struct CompactionBlock: Codable, Equatable, Identifiable {
+    var id: String
+    var botId: String?
+    var sessionId: String?
+    var tier: Int?
+    var topic: String?
+    var goal: String?
+    var summary: String?
+    var confirmedDecisions: [String]?
+    var keyFiles: [String]?
+    var activeErrors: [String]?
+    var openTasks: [String]?
+    var fromMsgId: String?
+    var toMsgId: String?
+    var msgCount: Int?
+    var tokenBefore: Int?
+    var tokenAfter: Int?
+    var childBlockIds: [String]?
+    var supersededBy: String?
+    var createdAt: String?
+}
+
+struct ContextStatusResponse: Codable, Equatable {
+    var botId: String?
+    var sessionId: String?
+    var harness: String?
+    var compactionMode: String?
+    var contextTokens: Int?
+    var estimatedGrowthTokens: Int?
+    var contextWindowTokens: Int?
+    var softThresholdTokens: Int?
+    var hardThresholdTokens: Int?
+    var gateState: String?
+    var activeBlocks: [CompactionBlock]?
+    var lastReceipt: ContextReceipt?
+    var queueHeld: Bool?
+}
+
+struct ExpandedMessageIndex: Codable, Equatable {
+    var index: Int
+    var messageId: String
+    var role: String
+    var createdAt: String
+    var startLine: Int
+    var endLine: Int
+}
+
+struct ExpandCompactedBlockResponse: Codable, Equatable {
+    var block: CompactionBlock?
+    var mode: String?
+    var filePath: String?
+    var totalMessages: Int?
+    var returnedMessages: Int?
+    var lineIndex: [ExpandedMessageIndex]?
+    var truncated: Bool?
+}
+
+struct CompactionBlocksResponse: Codable, Equatable {
+    var blocks: [CompactionBlock]?
+}
+
+struct ContextReceiptsResponse: Codable, Equatable {
+    var receipts: [ContextReceipt]?
 }

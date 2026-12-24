@@ -104,6 +104,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_cache_touch_at        TEXT NOT NULL DEFAULT '',
   last_cache_ttl_sec         INTEGER NOT NULL DEFAULT 0,
   owner_host                 TEXT NOT NULL DEFAULT '',
+  parent_session_id          TEXT NOT NULL DEFAULT '',
+  branch_from_msg_uid        TEXT NOT NULL DEFAULT '',
   created_at              TEXT NOT NULL,
   last_active_at          TEXT NOT NULL,
   ended_at                TEXT NOT NULL DEFAULT ''
@@ -541,6 +543,10 @@ CREATE TABLE IF NOT EXISTS harness_bindings (
   injected_project_target    TEXT NOT NULL DEFAULT '',
   injected_project_digest    TEXT NOT NULL DEFAULT '',
   injected_projects_digest   TEXT NOT NULL DEFAULT '',
+  focused_project_target     TEXT NOT NULL DEFAULT '',
+  injected_agents_digest     TEXT NOT NULL DEFAULT '',
+  injected_project_mem_digest TEXT NOT NULL DEFAULT '',
+  injected_platform_digest   TEXT NOT NULL DEFAULT '',
   last_cold_reason           TEXT NOT NULL DEFAULT '',
   last_compact_turn          INTEGER NOT NULL DEFAULT 0,
   last_compact_at            TEXT NOT NULL DEFAULT '',
@@ -703,12 +709,42 @@ CREATE TABLE IF NOT EXISTS deferred_wakeups (
   hop                INTEGER NOT NULL DEFAULT 0,
   created_by_bot_id  TEXT NOT NULL DEFAULT '',
   created_by_task_id TEXT NOT NULL DEFAULT '',
+  attempt_count      INTEGER NOT NULL DEFAULT 0,
+  lease_until        TEXT NOT NULL DEFAULT '',
+  last_error         TEXT NOT NULL DEFAULT '',
+  next_retry_at      TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL,
   updated_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_target_status ON deferred_wakeups(target_kind, target_id, status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_fire ON deferred_wakeups(status, fire_at ASC);
 CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS pending_task_wakes (
+  bot_id      TEXT NOT NULL,
+  task_id     TEXT NOT NULL,
+  summary     TEXT NOT NULL DEFAULT '',
+  stage       TEXT NOT NULL DEFAULT '',
+  hop         INTEGER NOT NULL DEFAULT 0,
+  enqueued_at TEXT NOT NULL,
+  PRIMARY KEY (bot_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pending_task_wakes_bot ON pending_task_wakes(bot_id, enqueued_at ASC);
+CREATE TABLE IF NOT EXISTS context_receipts (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_kind     TEXT NOT NULL,
+  owner_id       TEXT NOT NULL,
+  bot_id         TEXT NOT NULL,
+  session_id     TEXT NOT NULL DEFAULT '',
+  turn           INTEGER NOT NULL DEFAULT 0,
+  harness        TEXT NOT NULL DEFAULT '',
+  prefix_hash    TEXT NOT NULL DEFAULT '',
+  warm_cache_hit INTEGER NOT NULL DEFAULT -1,
+  cold_reason    TEXT NOT NULL DEFAULT '',
+  receipt_json   TEXT NOT NULL DEFAULT '{}',
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_created ON context_receipts(bot_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_context_receipts_owner ON context_receipts(owner_kind, owner_id, created_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS quota_alert_state (
   account_key           TEXT NOT NULL,
   harness_id            TEXT NOT NULL,
@@ -1397,13 +1433,13 @@ var schemaMigrations = []struct {
 	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`, `CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key_status ON routine_runs(slot_key, status)`}},
 	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple_alias ON bot_tasks(ripple_id, LOWER(alias))`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`}},
 	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}},
-	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC)`}},
+	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}, {"parent_session_id", "TEXT NOT NULL DEFAULT ''"}, {"branch_from_msg_uid", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC)`}},
 	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`, `CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created_id ON cache_window_observations(profile_key, created_at DESC, id DESC)`}}, {table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
-	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != ''`}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
+	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"focused_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_agents_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_mem_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_platform_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != ''`}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
 	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_pending ON agent_deliveries(target_kind, target_id, priority ASC, id ASC) WHERE status = 'pending'`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_in_flight ON agent_deliveries(id) WHERE status = 'in_flight'`}},
 	{table: "attachments", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_attachments_sha256_created ON attachments(sha256, created_at DESC)`}},
 	{table: "inflight_runs", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_inflight_runs_session_status ON inflight_runs(session_id, status)`}},
-	{table: "deferred_wakeups", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC)`}},
+	{table: "deferred_wakeups", cols: []schemaColSpec{{"attempt_count", "INTEGER NOT NULL DEFAULT 0"}, {"lease_until", "TEXT NOT NULL DEFAULT ''"}, {"last_error", "TEXT NOT NULL DEFAULT ''"}, {"next_retry_at", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC)`}},
 	{table: "bot_task_events", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_task_events_created ON bot_task_events(created_at)`}},
 	{table: "quota_alert_state", cols: []schemaColSpec{{"burn_fast_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"reset_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"last_observed_at", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "turn_outbox", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_turn_outbox_created ON turn_outbox(created_at)`}},
