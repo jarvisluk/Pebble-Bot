@@ -4067,11 +4067,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						CreatedAt: dividerCreatedAt,
 					})
 					rotRec.DividerMsgUID = dividerMsg.ID
-					if dividerMsg.ID != "" && h.store != nil {
-						if updated, ok, err := h.store.UpdateMessageRotation(dividerMsg.ID, rotRec); err == nil && ok {
-							h.publishUpdatedMessage(updated)
-						}
-					}
 					_, _ = h.store.InsertContextRotation(rotRec)
 				}
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})

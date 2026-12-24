@@ -1390,11 +1390,6 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 		CreatedAt: dividerCreatedAt,
 	})
 	rec.DividerMsgUID = dividerMsg.ID
-	if dividerMsg.ID != "" && h.store != nil {
-		if updated, ok, err := h.store.UpdateMessageRotation(dividerMsg.ID, rec); err == nil && ok {
-			h.publishUpdatedMessage(updated)
-		}
-	}
 	if _, err := h.store.InsertContextRotation(rec); err != nil {
 		log.Printf("hub: failed to insert pebble_compact rotation for bot %s session %s: %v", bot.ID, sess.ID, err)
 	}
@@ -1965,11 +1960,6 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 			CreatedAt: dividerCreatedAt,
 		})
 		rotRec.DividerMsgUID = dividerMsg.ID
-		if dividerMsg.ID != "" && h.store != nil {
-			if updated, ok, err := h.store.UpdateMessageRotation(dividerMsg.ID, rotRec); err == nil && ok {
-				h.publishUpdatedMessage(updated)
-			}
-		}
 		_, _ = h.store.InsertContextRotation(rotRec)
 	}
 	h.InvalidateBotStatusCache(targetBotID)

@@ -179,11 +179,6 @@ func (h *Hub) finishAutoCompact(lane *botLane, bot config.BotConfig, sess state.
 	dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, sess.TurnCount, now)
 	dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Role: "context_rotation", From: "system", Text: "", Rotation: &recCopy, CreatedAt: dividerCreatedAt})
 	if rec.DividerMsgUID = dividerMsg.ID; h.store != nil {
-		if dividerMsg.ID != "" {
-			if updated, ok, err := h.store.UpdateMessageRotation(dividerMsg.ID, rec); err == nil && ok {
-				h.publishUpdatedMessage(updated)
-			}
-		}
 		if _, err := h.store.InsertContextRotation(rec); err != nil {
 			log.Printf("hub: failed to insert auto-compact rotation for bot %s session %s: %v", bot.ID, sess.ID, err)
 		}

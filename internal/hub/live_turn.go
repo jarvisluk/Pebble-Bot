@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"fmt"
 	"strconv"
@@ -974,19 +975,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	return &Event{Type: "turn_chunk", BotID: lane.bot.ID, Payload: payload}
 }
 func normalizeHubToolName(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	collapsed := strings.Join(strings.Fields(trimmed), " ")
-	if collapsed == "" {
-		return ""
-	}
-	if utf8.RuneCountInString(collapsed) > 120 {
-		runes := []rune(collapsed)
-		return string(runes[:119]) + "…"
-	}
-	return collapsed
+	return harness.NormalizeToolDisplayName(raw)
 }
 
 func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
