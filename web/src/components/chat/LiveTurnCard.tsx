@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { BotStatus, ResolvedLang } from '../../types';
 import {
   buildLinearTimeline,
@@ -8,6 +8,7 @@ import {
 } from '../../lib/liveTurn';
 import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml, renderStreamingMarkdownParts } from '../../lib/markdown';
+import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader';
 import { pebbleMoodFor } from '../../lib/pebbleAvatar';
 import { useStreamDrip } from '../../lib/streamDrip';
 import { formatClockTime, formatDurationMs } from '../../lib/theme';
@@ -229,6 +230,7 @@ const LiveProseStableHtml: React.FC<{ html: string }> = React.memo(({ html }) =>
 const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
   ({ seq, text, isActive, lang, shimmerLabel, htmlCache }) => {
     const displayedText = useStreamDrip(text, isActive);
+    const hlVer = useSyncExternalStore(subscribeSyntaxHighlighter, getSyntaxHighlighterVersion, getSyntaxHighlighterVersion);
     const tailRef = useRef<HTMLDivElement | null>(null);
     const shellRef = useRef<HTMLDivElement | null>(null);
     const innerRef = useRef<HTMLDivElement | null>(null);
@@ -248,7 +250,7 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
 
     const staticHtml = useMemo(() => {
       if (isActive) return '';
-      const key = `${lang}\u0000${seq}\u0000${text}`;
+      const key = `${hlVer}\u0000${lang}\u0000${seq}\u0000${text}`;
       const hit = htmlCache.get(key);
       if (hit !== undefined) return hit;
       const rendered = renderMarkdownHtml(text, mdLabels.copy, mdLabels.labels);
@@ -258,12 +260,12 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       }
       htmlCache.set(key, rendered);
       return rendered;
-    }, [seq, text, isActive, lang, mdLabels, htmlCache]);
+    }, [seq, text, isActive, lang, mdLabels, htmlCache, hlVer]);
 
     const streamParts = useMemo(() => {
       if (!isActive) return null;
       return renderStreamingMarkdownParts(displayedText, mdLabels.copy, mdLabels.labels);
-    }, [displayedText, isActive, mdLabels]);
+    }, [displayedText, isActive, mdLabels, hlVer]);
 
     // Decoupled height transition via ResizeObserver (avoids synchronous offsetHeight forced reflow).
     useEffect(() => {

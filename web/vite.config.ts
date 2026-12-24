@@ -145,10 +145,30 @@ function browserI18nAliasPlugin(): Plugin {
   };
 }
 
+function browserSyntaxHighlightAliasPlugin(): Plugin {
+  const loaderNodeFile = join(WEB_ROOT, 'src/lib/syntaxHighlightLoader.ts');
+  const loaderBrowserFile = join(WEB_ROOT, 'src/lib/syntaxHighlightLoader.browser.ts');
+  return {
+    name: 'pebble-browser-syntax-highlight-alias',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (options?.ssr || !importer || importer === loaderBrowserFile) {
+        return null;
+      }
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (resolved && resolved.id === loaderNodeFile) {
+        return loaderBrowserFile;
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig({
   cacheDir: process.env.VITE_CACHE_DIR || 'node_modules/.vite',
   plugins: [
     browserI18nAliasPlugin(),
+    browserSyntaxHighlightAliasPlugin(),
     ...withPersistentReactBabelCache(
       react({
         // Restrict Babel + React Compiler to JSX/TSX modules and React hook modules;

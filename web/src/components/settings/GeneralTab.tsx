@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BotStatus,
   ConfirmOptions,
@@ -79,6 +79,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [pushCats, setPushCats] = useState<PushCategoriesConfig>(DEFAULT_PUSH_CATS);
+  const pushCatsRef = useRef<PushCategoriesConfig>(pushCats);
+  pushCatsRef.current = pushCats;
   const [pushCatsLoaded, setPushCatsLoaded] = useState(false);
   const [pushCatsSaving, setPushCatsSaving] = useState(false);
 
@@ -101,7 +103,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   }, []);
 
   const persistPushCats = useCallback(async (next: PushCategoriesConfig) => {
-    const prev = pushCats;
+    const prev = pushCatsRef.current;
+    pushCatsRef.current = next;
     setPushCats(next);
     setPushCatsSaving(true);
     try {
@@ -109,15 +112,18 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         method: 'PUT',
         body: next,
       });
-      setPushCats({ ...DEFAULT_PUSH_CATS, ...saved });
+      const merged = { ...DEFAULT_PUSH_CATS, ...saved };
+      pushCatsRef.current = merged;
+      setPushCats(merged);
       onToast(t('pushCategoriesSaved'));
     } catch {
+      pushCatsRef.current = prev;
       setPushCats(prev);
       onToast(t('pushCategoriesSaveFailed'));
     } finally {
       setPushCatsSaving(false);
     }
-  }, [onToast, pushCats, t]);
+  }, [onToast, t]);
 
   return (
     <div id="sTabGeneral" className="tab-pane tab-anim">

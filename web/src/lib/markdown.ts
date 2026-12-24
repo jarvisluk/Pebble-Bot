@@ -1,5 +1,5 @@
 import { classifyMarkdownHref } from './workspaceLinks.ts';
-import { highlightCodeHtml } from './syntaxHighlight.ts';
+import { highlightCodeForMarkdown, onSyntaxHighlighterReady } from './syntaxHighlightLoader.ts';
 export function escHtml(s: unknown): string {
   const str = String(s ?? '');
   const len = str.length;
@@ -231,7 +231,7 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
     const line = lines[i]; const trimmed = line.trim();
     if (!trimmed) { flushPara(); flushList(); i++; continue; }
     const c0 = trimmed.charCodeAt(0);
-    if (c0 === 96 || c0 === 126) { const fenceMatch = BLOCK_FENCE_RE.exec(trimmed); if (fenceMatch) { flushPara(); flushList(); const fenceChar = fenceMatch[1][0]; const fenceLen = fenceMatch[1].length; const lang = fenceMatch[2].trim(); const codeLines: string[] = []; i++; while (i < lines.length) { const closeTrim = lines[i].trim(); if (isClosingFence(closeTrim, fenceChar, fenceLen)) { i++; break; } codeLines.push(lines[i]); i++; } const showRun = Boolean(runLabel) && isRunnableShellLang(lang); const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`; out.push(`<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>${highlightCodeHtml(codeLines.join('\n'), lang)}</code></pre></div>`); continue; } }
+    if (c0 === 96 || c0 === 126) { const fenceMatch = BLOCK_FENCE_RE.exec(trimmed); if (fenceMatch) { flushPara(); flushList(); const fenceChar = fenceMatch[1][0]; const fenceLen = fenceMatch[1].length; const lang = fenceMatch[2].trim(); const codeLines: string[] = []; i++; while (i < lines.length) { const closeTrim = lines[i].trim(); if (isClosingFence(closeTrim, fenceChar, fenceLen)) { i++; break; } codeLines.push(lines[i]); i++; } const showRun = Boolean(runLabel) && isRunnableShellLang(lang); const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`; out.push(`<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>${highlightCodeForMarkdown(codeLines.join('\n'), lang)}</code></pre></div>`); continue; } }
     if (c0 === 36 && trimmed.charCodeAt(1) === 36) { flushPara(); flushList(); if (trimmed.length > 4 && trimmed.endsWith('$$')) { out.push(`<div class="md-math">${renderMathHtml(trimmed.slice(2, -2).trim(), true)}</div>`); i++; continue; } const mathLines: string[] = []; const firstRest = trimmed.slice(2).trim(); if (firstRest) mathLines.push(firstRest); i++; while (i < lines.length) { const curTrim = lines[i].trim(); if (curTrim.endsWith('$$')) { const tail = curTrim.slice(0, -2).trim(); if (tail) mathLines.push(tail); i++; break; } mathLines.push(lines[i]); i++; } out.push(`<div class="md-math">${renderMathHtml(mathLines.join('\n').trim(), true)}</div>`); continue; }
     if (c0 === 60 && !noDetailsClose) {
       const detailsOpenMatch = BLOCK_DETAILS_OPEN_RE.exec(trimmed);
@@ -252,6 +252,7 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
   flushPara(); flushList(); return out;
 }
 const MD_CACHE_MAX = 512; const mdCacheByLabels = new Map<string, Map<string, string>>(); let mdCacheTotal = 0; const STREAM_MD_CACHE_MAX = 16; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
+onSyntaxHighlighterReady(() => { mdCacheByLabels.clear(); mdCacheTotal = 0; streamMdCache.length = 0; });
 function renderCodeFenceOpenHtml(lang: string, copyLabel: string, runLabel: string): string {
   const showRun = Boolean(runLabel) && isRunnableShellLang(lang);
   const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`;
@@ -411,24 +412,24 @@ function renderStreamingMarkdownPartsInternal(
         if (!openFenceHasMultiline && hasMultilineHighlightRisk(bodyRaw, scan.openFenceLang)) {
           openFenceHasMultiline = true;
         }
-        openFenceEscapedCode = highlightCodeHtml(bodyRaw, scan.openFenceLang);
+        openFenceEscapedCode = highlightCodeForMarkdown(bodyRaw, scan.openFenceLang);
       } else if (completeEnd > openFenceEscapedEnd) {
         const deltaRaw = normalized.slice(openFenceEscapedEnd, completeEnd);
         if (!openFenceHasMultiline && hasMultilineHighlightRisk(deltaRaw, scan.openFenceLang)) {
           openFenceHasMultiline = true;
         }
         if (openFenceHasMultiline) {
-          openFenceEscapedCode = highlightCodeHtml(normalized.slice(scan.openFenceBodyStart, completeEnd), scan.openFenceLang);
+          openFenceEscapedCode = highlightCodeForMarkdown(normalized.slice(scan.openFenceBodyStart, completeEnd), scan.openFenceLang);
         } else {
           const deltaLines = deltaRaw.startsWith('\n') ? deltaRaw.slice(1) : deltaRaw;
-          openFenceEscapedCode += (deltaRaw.startsWith('\n') ? '\n' : '') + highlightCodeHtml(deltaLines, scan.openFenceLang);
+          openFenceEscapedCode += (deltaRaw.startsWith('\n') ? '\n' : '') + highlightCodeForMarkdown(deltaLines, scan.openFenceLang);
         }
       }
       openFenceEscapedEnd = completeEnd;
       let codeHtml: string;
       if (scan.scanOffset === normalized.length) {
         codeHtml = openFenceHasMultiline
-          ? highlightCodeHtml(`${normalized.slice(scan.openFenceBodyStart, completeEnd)}\n`, scan.openFenceLang)
+          ? highlightCodeForMarkdown(`${normalized.slice(scan.openFenceBodyStart, completeEnd)}\n`, scan.openFenceLang)
           : `${openFenceEscapedCode}\n`;
       } else {
         const partial = normalized.slice(scan.scanOffset);
@@ -436,9 +437,9 @@ function renderStreamingMarkdownPartsInternal(
           codeHtml = openFenceEscapedCode;
         } else if (openFenceHasMultiline || hasMultilineHighlightRisk(partial, scan.openFenceLang)) {
           const bodyRaw = normalized.slice(scan.openFenceBodyStart, completeEnd);
-          codeHtml = highlightCodeHtml(`${bodyRaw}\n${partial}`, scan.openFenceLang);
+          codeHtml = highlightCodeForMarkdown(`${bodyRaw}\n${partial}`, scan.openFenceLang);
         } else {
-          codeHtml = `${openFenceEscapedCode}\n${highlightCodeHtml(partial, scan.openFenceLang)}`;
+          codeHtml = `${openFenceEscapedCode}\n${highlightCodeForMarkdown(partial, scan.openFenceLang)}`;
         }
       }
       tailHtml = `${openFencePreHtml}${codeHtml}</code></pre></div>`;
@@ -447,7 +448,7 @@ function renderStreamingMarkdownPartsInternal(
       if (scan.scanOffset < normalized.length) {
         const partial = normalized.slice(scan.openFenceBodyStart);
         if (!isClosingFence(partial.trim(), scan.fenceChar, scan.fenceLen)) {
-          codeHtml = highlightCodeHtml(partial, scan.openFenceLang);
+          codeHtml = highlightCodeForMarkdown(partial, scan.openFenceLang);
         }
       }
       tailHtml = `${openFencePreHtml}${codeHtml}</code></pre></div>`;
