@@ -349,13 +349,14 @@ extension HubStore {
         defer { silentGraceTask?.cancel() }
         if let reused = reusedTunnel, !reused.url.isEmpty, !profile.token.isEmpty {
             do {
-                let (data, boot): (BotsResp, BootstrapResp?)
+                let (data, boot, msgSnapshot): (BotsResp, BootstrapResp?, BootstrapMessageFetchSnapshot?)
                 if let inline = inlineBootstrap {
                     data = BotsResp(bots: inline.bots, server: inline.server, botPreviewsIncluded: inline.botPreviewsIncluded)
                     boot = inline
+                    msgSnapshot = nil
                 } else {
                     let client = APIClient(base: reused.url, token: profile.token)
-                    (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: targetScope, timeout: 12)
+                    (data, boot, msgSnapshot) = try await fetchBootstrapOrBots(client: client, targetScope: targetScope, timeout: 12)
                 }
                 guard seq == connSeq else { return }
                 let matchedNorm = normalizeAddress(reused.matchedLink.isEmpty ? profile.address : reused.matchedLink)
@@ -363,7 +364,7 @@ extension HubStore {
                     saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: matchedNorm.cleanAddress, isPrimaryOrStandby: true)
                 }
                 saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
-                await finishConnectedProfile(profile: profile, norm: matchedNorm, url: reused.url, tok: profile.token, isStandby: false, data: data, boot: boot, nextScope: targetScope, seq: seq, connectStartedAt: connectStartedAt)
+                await finishConnectedProfile(profile: profile, norm: matchedNorm, url: reused.url, tok: profile.token, isStandby: false, data: data, boot: boot, messageFetchSnapshot: msgSnapshot, nextScope: targetScope, seq: seq, connectStartedAt: connectStartedAt)
                 return
             } catch {
                 guard seq == connSeq else { return }
@@ -390,6 +391,7 @@ extension HubStore {
                 ? resolveMessageDeltaAfterId(etag: msgEtag, isHydrated: hydratedMessageBots.contains(bid), hasSyncGap: hasSyncGap, messages: msgs[bid] ?? [])
                 : ""
         } ?? ""
+        let raceMsgSnapshot = captureBootstrapMessageFetchSnapshot(for: activeBot)
 
         let baseRaceCandidates = buildRaceCandidates(profile: profile, fallbackCandidates: candidates)
         let allKnownAddrs = [profile.address] + candidates.map(\.0) + baseRaceCandidates.map(\.link)
@@ -610,6 +612,7 @@ extension HubStore {
                     isStandby: winner.isStandby,
                     data: winner.data,
                     boot: winner.boot,
+                    messageFetchSnapshot: raceMsgSnapshot,
                     nextScope: targetScope,
                     seq: seq,
                     connectStartedAt: connectStartedAt
@@ -665,7 +668,7 @@ extension HubStore {
             guard seq == connSeq else { return true }
             let tok = r.token.isEmpty ? profile.token : r.token
             let client = APIClient(base: r.url, token: tok)
-            let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: nextScope, timeout: directOnly ? 4 : 12)
+            let (data, boot, msgSnapshot) = try await fetchBootstrapOrBots(client: client, targetScope: nextScope, timeout: directOnly ? 4 : 12)
             guard seq == connSeq else { return true }
             let matchedNorm = normalizeAddress(r.matchedLink.isEmpty ? profile.address : r.matchedLink)
             if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
@@ -675,7 +678,7 @@ extension HubStore {
             if !r.matchedLink.isEmpty {
                 promoteMeshEntryHint(r.matchedLink, for: profile)
             }
-            await finishConnectedProfile(profile: profile, norm: matchedNorm, url: r.url, tok: tok, isStandby: false, data: data, boot: boot, nextScope: nextScope, seq: seq, connectStartedAt: connectStartedAt)
+            await finishConnectedProfile(profile: profile, norm: matchedNorm, url: r.url, tok: tok, isStandby: false, data: data, boot: boot, messageFetchSnapshot: msgSnapshot, nextScope: nextScope, seq: seq, connectStartedAt: connectStartedAt)
             return true
         } catch {
             ClientDiagnosticsLogger.shared.log("warn", category: "conn", "tryConnectRace failed: \(errText(error, L.t("connFailed")))", fields: ["directOnly": directOnly ? "true" : "false", "candidates": "\(candidates.count)"])
@@ -705,7 +708,15 @@ extension HubStore {
             connError = errText(error, L.t("connFailed"))
         }
     }
-    private func fetchBootstrapOrBots(client: APIClient, targetScope: String?, timeout: TimeInterval = 45) async throws -> (BotsResp, BootstrapResp?) {
+    private func captureBootstrapMessageFetchSnapshot(for activeBot: String?) -> BootstrapMessageFetchSnapshot? {
+        guard let activeBot, !activeBot.isEmpty else { return nil }
+        return BootstrapMessageFetchSnapshot(
+            botId: activeBot,
+            messages: msgs[activeBot] ?? [],
+            updateSeq: messageUpdateSeq
+        )
+    }
+    private func fetchBootstrapOrBots(client: APIClient, targetScope: String?, timeout: TimeInterval = 45) async throws -> (BotsResp, BootstrapResp?, BootstrapMessageFetchSnapshot?) {
         let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
         let sameCachedScope = targetScope != nil && targetScope == activeCacheScope
         let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
@@ -715,24 +726,25 @@ extension HubStore {
                 ? resolveMessageDeltaAfterId(etag: etag, isHydrated: hydratedMessageBots.contains(bid), hasSyncGap: hasSyncGap, messages: msgs[bid] ?? [])
                 : ""
         } ?? ""
+        let msgSnapshot = captureBootstrapMessageFetchSnapshot(for: activeBot)
         do {
             let res = try await client.fetchBootstrapConditional(activeBot: activeBot, messagesLimit: 200, activeBotEtag: etag, activeBotAfterId: afterId, ifNoneMatch: "", timeout: timeout)
             switch res {
             case .modified(let boot, let respEtag):
                 if !respEtag.isEmpty { bootstrapEtag = respEtag }
-                return (BotsResp(bots: boot.bots, server: boot.server, botPreviewsIncluded: boot.botPreviewsIncluded), boot)
+                return (BotsResp(bots: boot.bots, server: boot.server, botPreviewsIncluded: boot.botPreviewsIncluded), boot, msgSnapshot)
             case .notModified:
                 let d: BotsResp = try await client.call("/api/bots", timeout: timeout)
-                return (d, nil)
+                return (d, nil, nil)
             }
         } catch let e as HubError where e.isUnsupportedCapability {
             bootstrapEtag = ""
             let d: BotsResp = try await client.call("/api/bots", timeout: timeout)
-            return (d, nil)
+            return (d, nil, nil)
         }
     }
     @discardableResult
-    private func applyBootstrapSecondary(_ boot: BootstrapResp, bots list: [BotStatus], validIds: Set<String>, seq: Int) -> Bool {
+    private func applyBootstrapSecondary(_ boot: BootstrapResp, bots list: [BotStatus], validIds: Set<String>, seq: Int, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = nil) -> Bool {
         guard seq == connSeq else { return false }
         let botNameById = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.displayName) })
         if let tasksByBot = boot.tasksByBot {
@@ -767,20 +779,41 @@ extension HubStore {
         if let jr = boot.lanJoinRequests { lanJoinRequests = jr } else { Task { guard seq == self.connSeq else { return }; await self.refreshLANJoinRequests() } }
         if let activeBot = boot.activeBotId, !activeBot.isEmpty, activeBot == activeChat, validIds.contains(activeBot) {
             let etag = boot.activeMessagesEtag ?? ""
+            let cur = msgs[activeBot] ?? []
+            let matchingSnapshot = (messageFetchSnapshot?.botId == activeBot) ? messageFetchSnapshot : nil
+            let preFetchIds = matchingSnapshot?.preFetchIds ?? []
+            let updatedIds = matchingSnapshot.map { collectUpdatedSince(cur, sinceVer: $0.fetchStartUpdateSeq) } ?? []
             if boot.activeMessagesNotModified == true {
+                let hasConcurrent = hasConcurrentDurableChangesSinceBootstrapStart(
+                    current: cur,
+                    preFetchIds: preFetchIds,
+                    updatedIds: updatedIds
+                )
                 messageGapBots.remove(activeBot)
                 cancelMessageRetry(for: activeBot)
                 hydratedMessageBots.insert(activeBot)
                 if online { syncedMessageBots.insert(activeBot) }
-                if !etag.isEmpty { messageEtags[activeBot] = etag }
+                if hasConcurrent {
+                    messageEtags.removeValue(forKey: activeBot)
+                } else if !etag.isEmpty {
+                    messageEtags[activeBot] = etag
+                }
                 if messageSyncSeq[activeBot] == nil { messageSyncSeq[activeBot] = 1 }
                 return true
             } else if let activeMsgs = boot.activeMessages {
-                let cur = msgs[activeBot] ?? []
-                let base = (boot.activeMessagesDelta == true) ? combineDeltaMessages(existing: cur, delta: activeMsgs, limit: 200) : activeMsgs
-                let preIds = Set(cur.map(\.id).filter { !$0.isEmpty })
-                let (merged, hasConcurrent) = mergeFetchedMessages(fetched: base, current: cur, preFetchIds: preIds)
-                let effectiveEtag = hasConcurrent ? "" : etag
+                let mergeResult = resolveBootstrapActiveMessagesMerge(
+                    fetched: activeMsgs,
+                    isDelta: boot.activeMessagesDelta == true,
+                    etag: etag,
+                    current: cur,
+                    preFetchIds: preFetchIds,
+                    updatedIds: updatedIds,
+                    combineDelta: { existing, delta in
+                        self.combineDeltaMessages(existing: existing, delta: delta, limit: 200)
+                    }
+                )
+                let merged = mergeResult.messages
+                let effectiveEtag = mergeResult.effectiveEtag
                 if !effectiveEtag.isEmpty { messageEtags[activeBot] = effectiveEtag } else { messageEtags.removeValue(forKey: activeBot) }
                 messageGapBots.remove(activeBot)
                 cancelMessageRetry(for: activeBot)
@@ -789,7 +822,11 @@ extension HubStore {
                 if var live = liveMessageIds[activeBot], !live.isEmpty { live.formIntersection(Set(merged.map(\.id))); liveMessageIds[activeBot] = live.isEmpty ? nil : live }
                 if msgs[activeBot] != merged { msgs[activeBot] = merged }
                 prewarmRecentMarkdown(for: activeBot, limit: 16)
-                if let m = pickLastPreviewMessage(from: merged), last[activeBot] != m { last[activeBot] = m }
+                if let m = pickLastPreviewMessage(from: merged) {
+                    if last[activeBot] != m { last[activeBot] = m }
+                } else if let curLast = last[activeBot], preFetchIds.contains(curLast.id) {
+                    last.removeValue(forKey: activeBot)
+                }
                 messageSyncSeq[activeBot] = (messageSyncSeq[activeBot] ?? 0) + 1
                 persistBotCacheImmediate(botId: activeBot, messages: merged, etag: effectiveEtag)
                 return true
@@ -802,7 +839,7 @@ extension HubStore {
         let norm = normalizeAddress(rawAddress); var tok = rawToken.isEmpty ? norm.token : rawToken; var url = norm.cleanAddress
         let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         do {
-            var fetchedPair: (BotsResp, BootstrapResp?)? = nil
+            var fetchedPair: (BotsResp, BootstrapResp?, BootstrapMessageFetchSnapshot?)? = nil
             #if os(iOS)
             let profileHintKey = profileDirectHintKey(profile)
             let cachedDirect = skipDirectHint ? nil : (directMeshHint(for: norm.cleanAddress) ?? (!isStandby ? directMeshHint(for: profileHintKey) : nil))
@@ -835,17 +872,17 @@ extension HubStore {
                     : (isPrivateLANHTTPAddress(norm.cleanAddress) ? 4 : 10)
                 fetchedPair = try await fetchBootstrapOrBots(client: client, targetScope: nextScope, timeout: bootTimeout)
             }
-            guard seq == connSeq, let (data, boot) = fetchedPair else { return }
+            guard seq == connSeq, let (data, boot, msgSnapshot) = fetchedPair else { return }
             if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
                 let sbNorm = normalizeAddress(profile.standbyAddress ?? "").cleanAddress
                 saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: norm.cleanAddress, isPrimaryOrStandby: !isStandby || (!sbNorm.isEmpty && norm.cleanAddress == sbNorm))
             }
             saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
             if !isStandby, tok != profile.token || norm.cleanAddress != profile.address { if ephemeralServer?.id == profile.id { ephemeralServer?.address = norm.cleanAddress; ephemeralServer?.token = tok } else if !ephemeralPrefs, let i = servers.firstIndex(where: { $0.id == profile.id }) { servers[i].address = norm.cleanAddress; servers[i].token = tok; persistServers() } }
-            await finishConnectedProfile(profile: profile, norm: norm, url: url, tok: tok, isStandby: isStandby, data: data, boot: boot, nextScope: nextScope, seq: seq, connectStartedAt: connectStartedAt)
+            await finishConnectedProfile(profile: profile, norm: norm, url: url, tok: tok, isStandby: isStandby, data: data, boot: boot, messageFetchSnapshot: msgSnapshot, nextScope: nextScope, seq: seq, connectStartedAt: connectStartedAt)
         } catch { guard seq == connSeq else { throw error }; throw error }
     }
-    private func finishConnectedProfile(profile: ServerProfile, norm: NormalizedAddress, url: String, tok: String, isStandby: Bool, data: BotsResp, boot: BootstrapResp?, nextScope: String?, seq: Int, connectStartedAt: CFAbsoluteTime? = nil) async {
+    private func finishConnectedProfile(profile: ServerProfile, norm: NormalizedAddress, url: String, tok: String, isStandby: Bool, data: BotsResp, boot: BootstrapResp?, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = nil, nextScope: String?, seq: Int, connectStartedAt: CFAbsoluteTime? = nil) async {
         isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
         if switchingScope { pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; pinnedBotIds = []; settings = nil } else if let s = settings { reconcilePinnedBotsFromSettings(s) }
         if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
@@ -855,7 +892,7 @@ extension HubStore {
         // Start live SSE and apply active chat messages immediately before diagnostics, push registration, or disk snapshot persist.
         startStream(url, tok)
         if let boot {
-            let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
+            let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: messageFetchSnapshot)
             if !activeHandled, let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
         } else {
             if let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
@@ -938,6 +975,7 @@ extension HubStore {
                 }
                 let d: BotsResp
                 let boot: BootstrapResp?
+                let msgSnapshot: BootstrapMessageFetchSnapshot?
                 if !bots.isEmpty, !bootstrapEtag.isEmpty {
                     let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
                     let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
@@ -945,6 +983,7 @@ extension HubStore {
                     let afterId = activeBot.map { bid in
                         resolveMessageDeltaAfterId(etag: msgEtag, isHydrated: hydratedMessageBots.contains(bid), hasSyncGap: hasSyncGap, messages: msgs[bid] ?? [])
                     } ?? ""
+                    let capturedSnapshot = captureBootstrapMessageFetchSnapshot(for: activeBot)
                     do {
                         switch try await client.fetchBootstrapConditional(activeBot: activeBot, messagesLimit: 200, activeBotEtag: msgEtag, activeBotAfterId: afterId, ifNoneMatch: bootstrapEtag, timeout: timeout) {
                         case .notModified(let respEtag):
@@ -956,14 +995,16 @@ extension HubStore {
                             if !respEtag.isEmpty { bootstrapEtag = respEtag }
                             d = BotsResp(bots: b.bots, server: b.server, botPreviewsIncluded: b.botPreviewsIncluded)
                             boot = b
+                            msgSnapshot = capturedSnapshot
                         }
                     } catch let e as HubError where e.isUnsupportedCapability {
                         bootstrapEtag = ""
                         d = try await client.call("/api/bots", timeout: timeout)
                         boot = nil
+                        msgSnapshot = nil
                     }
                 } else {
-                    (d, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope, timeout: timeout)
+                    (d, boot, msgSnapshot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope, timeout: timeout)
                 }
                 guard seq == connSeq else { return }
                 if let profile = activeServer {
@@ -975,7 +1016,7 @@ extension HubStore {
                 }
                 serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); if !online || stream.isStale(threshold: 10) { sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken) }
                 if let boot {
-                    let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
+                    let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)
                     if !activeHandled, let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
                 } else {
                     refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: d.botPreviewsIncluded == true)
@@ -994,7 +1035,7 @@ extension HubStore {
         repeat {
             resyncPending = false; guard !baseURL.isEmpty, connState == .connected else { break }; let seq = connSeq
             let client = APIClient(base: baseURL, token: authToken)
-            guard let (d, boot) = try? await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope) else {
+            guard let (d, boot, msgSnapshot) = try? await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope) else {
                 if seq == connSeq, let bid = activeChat, !bid.isEmpty {
                     messageGapBots.insert(bid)
                     messageEtags.removeValue(forKey: bid)
@@ -1012,7 +1053,7 @@ extension HubStore {
             }
             serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages()
             if let boot {
-                let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
+                let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)
                 if !activeHandled, let bid = activeChat { await loadMessagesWithRetry(bid, force: true); guard seq == connSeq else { break } }
             } else {
                 if let bid = activeChat { await loadMessagesWithRetry(bid, force: true); guard seq == connSeq else { break } }
@@ -1053,7 +1094,7 @@ extension HubStore {
         if managedMode && connState == .connected && cleanURL == baseURL && managedIsRemote == isRemote { if token != authToken { let seq = connSeq; authToken = token; if !ephemeralPrefs { PushManager.shared.configureConnection(base: cleanURL, token: token) }; startStream(cleanURL, token); Task { try? await self.refreshBots(); guard seq == self.connSeq else { return }; self.refreshSecondaryState(bots: self.bots, seq: seq) } }; return }
         connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); managedMode = true; managedIsRemote = isRemote; desktopClientSameHost = nil; online = false; usingStandby = false; isTailcat = false; isTailscale = false; connState = .connecting; connError = ""; baseURL = cleanURL; authToken = token
         do {
-            let client = APIClient(base: cleanURL, token: token); let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope); guard seq == connSeq else { return }; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let nextScope: String? = ephemeralPrefs ? nil : resolveManagedCacheScope(serverInfo: data.server, baseURL: cleanURL, isRemote: isRemote); let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
+            let client = APIClient(base: cleanURL, token: token); let (data, boot, msgSnapshot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope); guard seq == connSeq else { return }; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let nextScope: String? = ephemeralPrefs ? nil : resolveManagedCacheScope(serverInfo: data.server, baseURL: cleanURL, isRemote: isRemote); let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
             if switchingScope { pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; pinnedBotIds = []; settings = nil } else if let s = settings { reconcilePinnedBotsFromSettings(s) }
             if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
             sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
@@ -1063,7 +1104,7 @@ extension HubStore {
             managedStatusText = ""; connState = .connected; connError = ""
             startStream(cleanURL, token)
             if let boot {
-                let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
+                let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)
                 if !activeHandled, let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
             } else {
                 if let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
