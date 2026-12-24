@@ -328,16 +328,12 @@ if has_match '^(apps/apple/|apps/android/|web/|i18n/|scripts/sync_i18n\.py$|inte
   static_check_pkgs+=(./internal/i18ncheck)
 fi
 
-if has_match '^(apps/apple/|apps/android/|web/|site/|scripts/.*icon|scripts/generate-win-syso\.py$|build/darwin/AppIcon\.icns$|cmd/bot-hub-desktop/assets/|cmd/bot-hub-desktop/rsrc_windows_.*\.syso$|Makefile$|\.github/workflows/ci\.yml$)'; then
+if has_match '^(version\.json$|apps/apple/|apps/android/|web/|site/|scripts/.*icon|scripts/generate-win-syso\.py$|build/darwin/AppIcon\.icns$|cmd/bot-hub-desktop/assets/|cmd/bot-hub-desktop/rsrc_windows_.*\.syso$|cmd/pebble/rsrc_windows_.*\.syso$|Makefile$|\.github/workflows/ci\.yml$)'; then
   pil_py="$(resolve_pil_python || true)"
   start_job "icons-and-syso" bash -c '
     set -euo pipefail
     make --no-print-directory check-icons
-    if [[ -n "${1:-}" ]]; then
-      "$1" scripts/generate-win-syso.py --check
-    else
-      echo "[pre-push] -> skipping generate-win-syso.py --check (Pillow/PIL not installed)"
-    fi
+    "${1:-python3}" scripts/generate-win-syso.py --check
   ' _ "$pil_py"
 fi
 

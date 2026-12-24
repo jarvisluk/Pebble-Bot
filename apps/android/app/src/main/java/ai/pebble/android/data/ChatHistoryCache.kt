@@ -34,16 +34,64 @@ internal fun prepareMessagesForCache(messages: List<ChatMessage>, limit: Int = M
     rev.reverse()
     return rev
 }
-internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage { val text = if (incoming.text.isNullOrEmpty() && !existing.text.isNullOrEmpty()) existing.text else incoming.text; val botReadAt = if (incoming.botReadAt.isNullOrBlank() && !existing.botReadAt.isNullOrBlank()) existing.botReadAt else incoming.botReadAt; return if (text != incoming.text || botReadAt != incoming.botReadAt) { incoming.copy(text = text, botReadAt = botReadAt) } else { incoming } }
+internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
+    val botId = if (incoming.botId.isNullOrEmpty() && !existing.botId.isNullOrEmpty()) existing.botId else incoming.botId
+    val sessionId = if (incoming.sessionId.isNullOrEmpty() && !existing.sessionId.isNullOrEmpty()) existing.sessionId else incoming.sessionId
+    val turn = incoming.turn ?: existing.turn
+    val from = if (incoming.from.isNullOrEmpty() && !existing.from.isNullOrEmpty()) existing.from else incoming.from
+    val to = if (incoming.to.isNullOrEmpty() && !existing.to.isNullOrEmpty()) existing.to else incoming.to
+    val text = if (incoming.text.isNullOrEmpty() && !existing.text.isNullOrEmpty()) existing.text else incoming.text
+    val media = if (incoming.media.isNullOrEmpty() && !existing.media.isNullOrEmpty()) existing.media else incoming.media
+    val stage = incoming.stage ?: existing.stage
+    val card = incoming.card ?: existing.card
+    val nextSteps = incoming.nextSteps ?: existing.nextSteps
+    val replyTo = incoming.replyTo ?: existing.replyTo
+    val createdAt = if (incoming.createdAt.isNullOrEmpty() && !existing.createdAt.isNullOrEmpty()) existing.createdAt else incoming.createdAt
+    val tools = if (incoming.tools.isNullOrEmpty() && !existing.tools.isNullOrEmpty()) existing.tools else incoming.tools
+    val durationMs = incoming.durationMs ?: existing.durationMs
+    val generationDurationMs = incoming.generationDurationMs ?: existing.generationDurationMs
+    val costUsd = incoming.costUsd ?: existing.costUsd
+    val outputTokens = incoming.outputTokens ?: existing.outputTokens
+    val contextTokens = incoming.contextTokens ?: existing.contextTokens
+    val cacheReadTokens = incoming.cacheReadTokens ?: existing.cacheReadTokens
+    val cacheWriteTokens = incoming.cacheWriteTokens ?: existing.cacheWriteTokens
+    val cacheHitRate = incoming.cacheHitRate ?: existing.cacheHitRate
+    val coldReason = if (incoming.coldReason.isNullOrEmpty() && !existing.coldReason.isNullOrEmpty()) existing.coldReason else incoming.coldReason
+    val rotation = incoming.rotation ?: existing.rotation
+    val steered = incoming.steered ?: existing.steered
+    val botReadAt = if (incoming.botReadAt.isNullOrBlank() && !existing.botReadAt.isNullOrBlank()) existing.botReadAt else incoming.botReadAt
+    val originHost = if (incoming.originHost.isNullOrEmpty() && !existing.originHost.isNullOrEmpty()) existing.originHost else incoming.originHost
+    val merged = incoming.copy(
+        botId = botId,
+        sessionId = sessionId,
+        turn = turn,
+        from = from,
+        to = to,
+        text = text,
+        media = media,
+        stage = stage,
+        card = card,
+        nextSteps = nextSteps,
+        replyTo = replyTo,
+        createdAt = createdAt,
+        tools = tools,
+        durationMs = durationMs,
+        generationDurationMs = generationDurationMs,
+        costUsd = costUsd,
+        outputTokens = outputTokens,
+        contextTokens = contextTokens,
+        cacheReadTokens = cacheReadTokens,
+        cacheWriteTokens = cacheWriteTokens,
+        cacheHitRate = cacheHitRate,
+        coldReason = coldReason,
+        rotation = rotation,
+        steered = steered,
+        botReadAt = botReadAt,
+        originHost = originHost,
+    )
+    return if (merged == incoming) incoming else merged
+}
 internal fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessage) {
-    val sid = msg.sessionId
-    if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) {
-        val insertAt = list.indexOfFirst { it.sessionId == sid && it.role != "context_rotation" }
-        if (insertAt >= 0) {
-            list.add(insertAt, msg)
-            return
-        }
-    }
     if (isSyntheticLocalMessage(msg) && list.isNotEmpty()) {
         val msgInst = parseIsoInstant(msg.createdAt)
         if (msgInst != null) {

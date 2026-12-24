@@ -2,8 +2,9 @@
 """Generate, sync, and verify Pebble icon assets across Apple, Android, Web, Site, and Desktop.
 
 Usage:
-  python3 scripts/sync_icons.py           # Regenerate icons, sync harness SVGs, update scripts/icons.manifest.json
-  python3 scripts/sync_icons.py --check   # Cross-platform CI check (pure Python stdlib, no swift/iconutil/PIL)
+  python3 scripts/sync_icons.py                # Regenerate icons, sync harness SVGs, update scripts/icons.manifest.json
+  python3 scripts/sync_icons.py --refresh-syso # Refresh Windows .syso files & manifest hashes (pure Python stdlib)
+  python3 scripts/sync_icons.py --check        # Cross-platform CI check (pure Python stdlib, no swift/iconutil/PIL)
 """
 
 from __future__ import annotations
@@ -74,6 +75,12 @@ PARITY_PAIRS = (
 WEB_HARNESS_DIR = "web/src/assets/harnesses"
 SITE_HARNESS_DIR = "site/assets/harnesses"
 MANIFEST_REL = "scripts/icons.manifest.json"
+SYSO_OUTPUTS = (
+    "cmd/bot-hub-desktop/rsrc_windows_amd64.syso",
+    "cmd/bot-hub-desktop/rsrc_windows_arm64.syso",
+    "cmd/pebble/rsrc_windows_amd64.syso",
+    "cmd/pebble/rsrc_windows_arm64.syso",
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -165,6 +172,21 @@ def run_generate(root: Path) -> None:
     manifest_path = root / MANIFEST_REL
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"Synced {len(manifest['outputs'])} icon assets and updated {MANIFEST_REL}.")
+
+
+def run_refresh_syso(root: Path) -> None:
+    subprocess.run([sys.executable, "scripts/generate-win-syso.py", "--syso-only"], cwd=root, check=True)
+    manifest_path = root / MANIFEST_REL
+    if not manifest_path.is_file():
+        raise SystemExit(f"Missing {MANIFEST_REL}; run `python3 scripts/sync_icons.py` first.")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    generators = manifest.setdefault("generators", {})
+    generators["scripts/generate-win-syso.py"] = sha256_file(root / "scripts/generate-win-syso.py")
+    outputs = manifest.setdefault("outputs", {})
+    for rel in SYSO_OUTPUTS:
+        outputs[rel] = describe_file(root, rel)
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"Refreshed {len(SYSO_OUTPUTS)} Windows .syso files and updated {MANIFEST_REL}.")
 
 
 def run_check(root: Path) -> int:
@@ -277,12 +299,16 @@ def run_check(root: Path) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate or verify Pebble icon assets.")
     parser.add_argument("--check", action="store_true", help="Verify icons and manifest without regenerating.")
+    parser.add_argument("--refresh-syso", action="store_true", help="Refresh Windows .syso files and manifest hashes using pure stdlib.")
     parser.add_argument("--root", default=None, help="Repository root directory.")
     args = parser.parse_args()
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
     if args.check:
         raise SystemExit(run_check(root))
+    if args.refresh_syso:
+        run_refresh_syso(root)
+        return
     run_generate(root)
 
 

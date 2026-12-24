@@ -152,7 +152,7 @@ export function writeCachedBotsSnapshot(bots: BotStatus[], last: Record<string, 
   }
   return durable.length <= limit ? durable : durable.slice(durable.length - limit);
 }
-function insertMessageOrdered(list: ChatMessage[], msg: ChatMessage): void { if (msg.role === 'context_rotation' && msg.sessionId && (msg.turn ?? 0) === 0) { const insertAt = list.findIndex((x) => x.sessionId === msg.sessionId && x.role !== 'context_rotation'); if (insertAt >= 0) { list.splice(insertAt, 0, msg); return; } } list.push(msg); }
+function insertMessageOrdered(list: ChatMessage[], msg: ChatMessage): void { list.push(msg); }
 export function mergeCachedWithInMemory(cached: ChatMessage[], inMemory: ChatMessage[]): { messages: ChatMessage[]; dirty: boolean; } {
   if (inMemory.length === 0) {
     return { messages: cached, dirty: false };
@@ -185,7 +185,7 @@ export function mergeCachedWithInMemory(cached: ChatMessage[], inMemory: ChatMes
       let tailSafe = true;
       for (let j = cLen; j < iLen; j += 1) {
         const m = inMemory[j];
-        if (!m.id || (m.role === 'context_rotation' && m.sessionId && (m.turn ?? 0) === 0)) {
+        if (!m.id) {
           tailSafe = false;
           break;
         }
