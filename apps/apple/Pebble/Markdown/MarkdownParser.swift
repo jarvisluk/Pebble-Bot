@@ -109,9 +109,22 @@ private final class StreamParseCacheBox: @unchecked Sendable {
         lastFullBlocks = blocks
     }
     func matchLongestPrefix(for normalized: String) -> (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block])? { lock.lock(); defer { lock.unlock() }; var bestIdx = -1; var bestLen = -1; let normBytes = normalized.utf8.count; for i in 0..<entries.count { let pBytes = entries[i].prefixUTF8Count; if pBytes > bestLen && normBytes >= pBytes && Self.hasUTF8Prefix(normalized, prefix: entries[i].prefix, prefixBytes: pBytes) { bestIdx = i; bestLen = pBytes } }; guard bestIdx >= 0 else { return nil }; let hit = entries[bestIdx]; return (bestIdx, hit.prefix, hit.prefixUTF8Count, hit.blocks) }; func promote(index: Int) { lock.lock(); defer { lock.unlock() }; guard index > 0 && index < entries.count else { return }; let item = entries.remove(at: index); entries.insert(item, at: 0) }; func store(prefix: String, blocks: [MarkdownText.Block], replacing matchedPrefix: String?) { lock.lock(); defer { lock.unlock() }; if let matchedPrefix, let idx = entries.firstIndex(where: { $0.prefix == matchedPrefix }) { entries.remove(at: idx) } else if entries.count >= limit { entries.removeLast() }; entries.insert(StreamParseEntry(prefix: prefix, prefixUTF8Count: prefix.utf8.count, blocks: blocks), at: 0) }
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        entries.removeAll(keepingCapacity: false)
+        lastFullNormalized = ""
+        lastFullUTF8Count = -1
+        lastFullBlocks = []
+    }
 }
 private let streamParseCache = StreamParseCacheBox()
 extension MarkdownText {
+    static func clearCaches() {
+        parsedCache.removeAllObjects()
+        streamParseCache.clear()
+        clearInlineCache()
+    }
     @inline(__always)
     private static func containsUTF8Byte(_ s: String, _ target: UInt8) -> Bool {
         if let hit = s.utf8.withContiguousStorageIfAvailable({ buf -> Bool in

@@ -1509,6 +1509,18 @@ func formatClockTime(_ iso: String?) -> String {
     clockTimeCacheLock.unlock()
     return computed
 }
+func clearStoreHelperCaches() {
+    plainPreviewCache.removeAllObjects()
+    isoLock.lock()
+    isoParseCache.removeAll(keepingCapacity: false)
+    isoLock.unlock()
+    byteCountLock.lock()
+    byteCountCache.removeAll(keepingCapacity: false)
+    byteCountLock.unlock()
+    clockTimeCacheLock.lock()
+    clockTimeCache.removeAll(keepingCapacity: false)
+    clockTimeCacheLock.unlock()
+}
 @inline(__always)
 private func parseToolCountSuffix(_ item: String) -> (nameEnd: String.Index, count: Int)? {
     let utf8 = item.utf8

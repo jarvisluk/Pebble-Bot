@@ -32,10 +32,11 @@ func winIsIconicWindow(hwnd uintptr) bool {
 func (d *desktop) winWndProcInterceptor() func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
 	guard := newWinIMEFocusGuard(winFocusOps{
 		targetHWND: func() uintptr {
-			if d.win == nil {
+			win := d.currentWindow()
+			if win == nil {
 				return 0
 			}
-			return uintptr(d.win.NativeWindow())
+			return uintptr(win.NativeWindow())
 		},
 		defWindowProc: func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return w32.DefWindowProc(w32.HWND(hwnd), msg, wParam, lParam)
@@ -58,10 +59,11 @@ func (d *desktop) winWndProcInterceptor() func(hwnd uintptr, msg uint32, wParam,
 			return w32.IsWindowEnabled(w32.HWND(hwnd))
 		},
 		focusWebview: func() {
-			if d.win != nil {
-				d.win.Focus()
+			if win := d.currentWindow(); win != nil {
+				win.Focus()
 			}
 		},
 	})
+	d.imeGuard = guard
 	return guard.intercept
 }

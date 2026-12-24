@@ -23,7 +23,16 @@ func saveAutostartPrefs(dataDir string, prefs autostartPrefs) error {
 	return wailskit.SaveAutostartPrefs(dataDir, prefs)
 }
 func parseDesktopLaunchArgs(args []string) (startHidden bool, cliArgs []string) {
-	return wailskit.ParseDesktopLaunchArgs(args)
+	filtered := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--start-hidden" {
+			startHidden = true
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	hidden, cli := wailskit.ParseDesktopLaunchArgs(filtered)
+	return startHidden || hidden, cli
 }
 func formatAutostartExecLine(exePath string, hidden bool) string {
 	return wailskit.FormatAutostartExecLine(exePath, hidden)

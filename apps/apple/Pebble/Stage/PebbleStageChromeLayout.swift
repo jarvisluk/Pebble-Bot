@@ -2,6 +2,121 @@
 // DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-stage-chrome.sh to update.
 
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+private struct PebbleStageAnimationsActiveKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+public extension EnvironmentValues {
+    /// Controls whether stage chrome animations (such as `PebbleHealthMascotView`'s 24fps
+    /// `TimelineView` and `PebbleDesktopHealthDock`'s background sampling) are permitted to run.
+    /// Defaults to `true`; set to `false` when the hosting window/tab is hidden, occluded, or backgrounded.
+    var pebbleStageAnimationsActive: Bool {
+        get { self[PebbleStageAnimationsActiveKey.self] }
+        set { self[PebbleStageAnimationsActiveKey.self] = newValue }
+    }
+}
+
+/// Pure policy deciding whether stage chrome animations and periodic telemetry polling should pause.
+public enum PebbleStageActivityPolicy {
+    public static func shouldPauseAnimation(
+        scenePhase: ScenePhase,
+        animationsActive: Bool,
+        isAppActive: Bool = true,
+        isWindowVisible: Bool = true
+    ) -> Bool {
+        scenePhase != .active || !animationsActive || !isAppActive || !isWindowVisible
+    }
+}
+
+#if os(macOS)
+/// Zero-cost AppKit helper observing `NSApplication` activation/hide state and host `NSWindow`
+/// occlusion/miniaturization so macOS backgrounded or occluded windows pause `TimelineView` and polling.
+private struct PebbleMacVisibilityObserver: NSViewRepresentable {
+    let onVisibilityChange: (_ isAppActive: Bool, _ isWindowVisible: Bool) -> Void
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.onVisibilityChange = onVisibilityChange
+        return view
+    }
+
+    func updateNSView(_ nsView: ObserverView, context: Context) {
+        nsView.onVisibilityChange = onVisibilityChange
+    }
+
+    static func dismantleNSView(_ nsView: ObserverView, coordinator: ()) {
+        nsView.tearDownObservers()
+    }
+
+    final class ObserverView: NSView {
+        var onVisibilityChange: ((_ isAppActive: Bool, _ isWindowVisible: Bool) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+        private var lastReportedAppActive: Bool?
+        private var lastReportedWindowVisible: Bool?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        deinit {
+            tearDownObservers()
+        }
+
+        func tearDownObservers() {
+            for token in observers {
+                NotificationCenter.default.removeObserver(token)
+            }
+            observers.removeAll()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            tearDownObservers()
+            guard let window else { return }
+
+            let center = NotificationCenter.default
+            let report: @Sendable (Notification) -> Void = { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.reportCurrentState()
+                }
+            }
+            observers = [
+                center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: report),
+                center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main, using: report),
+                center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main, using: report),
+                center.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main, using: report),
+                center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main, using: report),
+                center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main, using: report),
+                center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main, using: report),
+            ]
+            reportCurrentState()
+        }
+
+        private func reportCurrentState() {
+            let appActive: Bool
+            if let app = NSApp {
+                appActive = app.isActive && !app.isHidden
+            } else {
+                appActive = true
+            }
+            let windowVisible: Bool
+            if let window {
+                windowVisible = !window.isMiniaturized && window.occlusionState.contains(.visible)
+            } else {
+                windowVisible = true
+            }
+            if lastReportedAppActive == appActive && lastReportedWindowVisible == windowVisible {
+                return
+            }
+            lastReportedAppActive = appActive
+            lastReportedWindowVisible = windowVisible
+            onVisibilityChange?(appActive, windowVisible)
+        }
+    }
+}
+#endif
 
 /// Edge to which the B1 ultra-stealth remote desktop control sliver docks.
 public enum PebbleStageEdgeSide: String, CaseIterable, Sendable {
@@ -1332,7 +1447,7 @@ public func computePebbleHealthFrame(t: Double, mood: DesktopHealthMood) -> Pebb
     )
 }
 
-private struct PebbleHealthMascotView: View {
+internal struct PebbleHealthMascotView: View {
     let mood: DesktopHealthMood
     let accentColor: Color
     let outline: Bool
@@ -1341,13 +1456,37 @@ private struct PebbleHealthMascotView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.pebbleStageAnimationsActive) private var animationsActive
+    #if os(macOS)
+    @State private var isMacAppActive: Bool = {
+        guard let app = NSApp else { return true }
+        return app.isActive && !app.isHidden
+    }()
+    @State private var isMacWindowVisible: Bool = true
+    #endif
+
+    private var isAnimationPaused: Bool {
+        #if os(macOS)
+        return PebbleStageActivityPolicy.shouldPauseAnimation(
+            scenePhase: scenePhase,
+            animationsActive: animationsActive,
+            isAppActive: isMacAppActive,
+            isWindowVisible: isMacWindowVisible
+        )
+        #else
+        return PebbleStageActivityPolicy.shouldPauseAnimation(
+            scenePhase: scenePhase,
+            animationsActive: animationsActive
+        )
+        #endif
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             if mood == .idle || reduceMotion {
                 mascotCanvas(t: 0)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: scenePhase != .active)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: isAnimationPaused)) { context in
                     mascotCanvas(t: context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 600))
                 }
             }
@@ -1364,6 +1503,16 @@ private struct PebbleHealthMascotView: View {
             }
         }
         .frame(width: size, height: size)
+        #if os(macOS)
+        .background(
+            PebbleMacVisibilityObserver { appActive, windowVisible in
+                if isMacAppActive != appActive { isMacAppActive = appActive }
+                if isMacWindowVisible != windowVisible { isMacWindowVisible = windowVisible }
+            }
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        )
+        #endif
         .accessibilityHidden(true)
     }
 
@@ -1476,6 +1625,14 @@ public struct PebbleDesktopHealthDock: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.pebbleStageAnimationsActive) private var animationsActive
+    #if os(macOS)
+    @State private var isMacAppActive: Bool = {
+        guard let app = NSApp else { return true }
+        return app.isActive && !app.isHidden
+    }()
+    @State private var isMacWindowVisible: Bool = true
+    #endif
     @State private var metrics: PebbleDesktopHealthMetrics = PebbleDesktopHealthMetrics(connectionState: "connecting")
     @State private var healthEval: DesktopHealthEval = DesktopHealthEval(
         tier: .reconnecting, bars: 0, mood: .read, outline: true, waitDot: false, autoPop: false
@@ -1571,6 +1728,22 @@ public struct PebbleDesktopHealthDock: View {
         healthEval.autoPop && dismissedTier != healthEval.tier && !isPopoverOpen
     }
 
+    private var isSamplingActive: Bool {
+        #if os(macOS)
+        return !PebbleStageActivityPolicy.shouldPauseAnimation(
+            scenePhase: scenePhase,
+            animationsActive: animationsActive,
+            isAppActive: isMacAppActive,
+            isWindowVisible: isMacWindowVisible
+        )
+        #else
+        return !PebbleStageActivityPolicy.shouldPauseAnimation(
+            scenePhase: scenePhase,
+            animationsActive: animationsActive
+        )
+        #endif
+    }
+
     public var body: some View {
         let isTrailing = edgeSide == .trailing
         HStack(alignment: .center, spacing: 8) {
@@ -1614,8 +1787,18 @@ public struct PebbleDesktopHealthDock: View {
                 metrics = sampleBuffer.latestMetrics
             }
         }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        #if os(macOS)
+        .background(
+            PebbleMacVisibilityObserver { appActive, windowVisible in
+                if isMacAppActive != appActive { isMacAppActive = appActive }
+                if isMacWindowVisible != windowVisible { isMacWindowVisible = windowVisible }
+            }
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        )
+        #endif
+        .task(id: isSamplingActive) {
+            guard isSamplingActive else { return }
             await sampleLoop()
         }
     }

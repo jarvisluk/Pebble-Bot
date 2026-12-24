@@ -47,6 +47,9 @@ enum MarkdownPerfTests {
         for k in 0..<600 { let streamPrefix = "Streaming token burst \(k) hello here have how help https://example.com/s/\(k)"; _ = MarkdownText.parse(streamPrefix, useCache: false); _ = MarkdownText.buildInlineAttributed(streamPrefix, palette: pal, baseColor: pal.text, colorTag: 1, useCache: false) }
         expect(MarkdownText.hasCachedBlocks(histMsg), "streaming parse with useCache=false did not evict parser cache")
         expect(MarkdownText.hasCachedInline(histMsg, palette: pal, colorTag: 1), "streaming inline with useCache=false did not evict inline cache")
+        MarkdownText.clearCaches()
+        expect(!MarkdownText.hasCachedBlocks(histMsg), "clearCaches evicts parser cache")
+        expect(!MarkdownText.hasCachedInline(histMsg, palette: pal, colorTag: 1), "clearCaches evicts inline cache")
         let sentence = "Here we have high-frequency hardware helpers handling huge histories where x < y and z < w, check https://example.com/a and `code` and **bold** text. "; let longPara = String(repeating: sentence, count: 140); let t0 = CFAbsoluteTimeGetCurrent()
         for _ in 0..<10 { _ = MarkdownText.buildInlineAttributed(longPara, palette: pal, baseColor: pal.text, colorTag: 1, useCache: false) }
         let inlineElapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0

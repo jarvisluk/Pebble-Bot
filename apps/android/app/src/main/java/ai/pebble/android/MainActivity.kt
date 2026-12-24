@@ -1,7 +1,9 @@
 package ai.pebble.android
-import android.app.Application; import android.content.Intent; import android.graphics.Color; import android.os.Bundle; import android.view.KeyEvent; import androidx.activity.ComponentActivity; import androidx.activity.SystemBarStyle; import androidx.activity.compose.setContent; import androidx.activity.enableEdgeToEdge; import androidx.compose.foundation.isSystemInDarkTheme; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.key; import androidx.core.view.WindowCompat; import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.openExternalHttpUrl; import ai.pebble.android.i18n.L; import ai.pebble.android.ui.nav.DeepLinkAppearance; import ai.pebble.android.ui.nav.DeepLinkRoute; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.nav.RootScaffold; import ai.pebble.android.ui.nav.applyDeepLinkAppearance; import ai.pebble.android.ui.nav.dispatchConnectedDeepLink; import ai.pebble.android.ui.nav.isCompactViewport; import ai.pebble.android.ui.nav.routeIncomingDeepLink; import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance; import ai.pebble.android.ui.theme.PebbleTheme; import coil3.ImageLoader; import coil3.PlatformContext; import coil3.SingletonImageLoader; import coil3.network.okhttp.OkHttpNetworkFetcherFactory; import java.lang.ref.WeakReference; import java.util.Locale; import kotlinx.coroutines.launch; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import android.app.Application; import android.content.ComponentCallbacks2; import android.content.Intent; import android.graphics.Color; import android.os.Bundle; import android.view.KeyEvent; import androidx.activity.ComponentActivity; import androidx.activity.SystemBarStyle; import androidx.activity.compose.setContent; import androidx.activity.enableEdgeToEdge; import androidx.compose.foundation.isSystemInDarkTheme; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.key; import androidx.core.view.WindowCompat; import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.openExternalHttpUrl; import ai.pebble.android.i18n.L; import ai.pebble.android.ui.nav.DeepLinkAppearance; import ai.pebble.android.ui.nav.DeepLinkRoute; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.nav.RootScaffold; import ai.pebble.android.ui.nav.applyDeepLinkAppearance; import ai.pebble.android.ui.nav.dispatchConnectedDeepLink; import ai.pebble.android.ui.nav.isCompactViewport; import ai.pebble.android.ui.nav.routeIncomingDeepLink; import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance; import ai.pebble.android.ui.theme.PebbleTheme; import coil3.ImageLoader; import coil3.PlatformContext; import coil3.SingletonImageLoader; import coil3.network.okhttp.OkHttpNetworkFetcherFactory; import java.lang.ref.WeakReference; import java.util.Locale; import kotlinx.coroutines.launch; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 class PebbleApplication : Application(), SingletonImageLoader.Factory {
-    val store: PebbleStore by lazy { PebbleStore(this) }
+    private val storeLazy = lazy { PebbleStore(this) }
+    val store: PebbleStore
+        get() = storeLazy.value
     override fun onCreate() {
         super.onCreate()
         // Defer diagnostics logger initialization off Application.onCreate critical path.
@@ -11,6 +13,22 @@ class PebbleApplication : Application(), SingletonImageLoader.Factory {
             name = "pebble-diag-init"
             isDaemon = true
             start()
+        }
+    }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+            if (storeLazy.isInitialized()) {
+                store.trimMemory(aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            }
+        }
+    }
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+        if (storeLazy.isInitialized()) {
+            store.trimMemory(aggressive = true)
         }
     }
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context).components { add(OkHttpNetworkFetcherFactory(callFactory = { SharedHttp.apiClient })) }

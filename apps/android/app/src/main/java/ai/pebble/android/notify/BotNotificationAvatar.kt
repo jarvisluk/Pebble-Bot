@@ -2,6 +2,7 @@ package ai.pebble.android.notify
 import android.graphics.Bitmap; import android.graphics.Canvas; import android.graphics.Color; import android.graphics.Paint; import android.util.LruCache; import ai.pebble.android.ui.theme.botColorHex; import ai.pebble.android.ui.theme.drawStaticPebble; import ai.pebble.android.ui.theme.mixHex; import ai.pebble.android.ui.theme.resolvePebbleSeed
 internal object BotNotificationAvatar {
     private val bitmapCache = LruCache<String, Bitmap>(32)
+    fun clearCache() { bitmapCache.evictAll() }
     fun render(botId: String, avatar: String? = null, color: String? = null, index: Int = -1, sizePx: Int = 192): Bitmap? {
         val cleanId = botId.trim(); if (cleanId.isEmpty()) return null; val dim = sizePx.coerceIn(64, 512); val hex = botColorHex(cleanId, index, color); val seed = resolvePebbleSeed(cleanId, avatar); val cacheKey = "$seed|$hex|$dim"
         bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }

@@ -11,6 +11,7 @@ private let parsedChatErrorCache: NSCache<NSString, ParsedChatErrorBox> = {
     c.countLimit = 512
     return c
 }()
+func clearChatErrorCache() { parsedChatErrorCache.removeAllObjects() }
 private enum ChatErrorParser {
     static let summaryMax = 180
 

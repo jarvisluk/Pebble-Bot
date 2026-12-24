@@ -373,6 +373,28 @@ func (a *Agent) desktopPool() *desktop.EnginePool {
 	return a.desk
 }
 func (a *Agent) desktopEngine() *desktop.Engine { return a.desktopPool().Default() }
+
+// PurgeIdleCaches evicts expired desktop frame/snapshot caches if a desktop
+// engine pool has been initialized on this node agent.
+func (a *Agent) PurgeIdleCaches() {
+	if a == nil {
+		return
+	}
+	a.deskMu.Lock()
+	pool := a.desk
+	a.deskMu.Unlock()
+	if pool == nil {
+		return
+	}
+	if eng := pool.Default(); eng != nil {
+		eng.PurgeIdleCaches()
+	}
+	for _, slot := range pool.ListSlots() {
+		if eng := pool.PeekSlot(slot.Slot); eng != nil {
+			eng.PurgeIdleCaches()
+		}
+	}
+}
 func (a *Agent) setState(status string, connected bool, errMsg string) {
 	a.mu.Lock()
 	changed := a.status != status || a.connected != connected || a.errMsg != errMsg

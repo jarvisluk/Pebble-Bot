@@ -104,7 +104,12 @@ final class HubStore {
     @ObservationIgnored var messageLoadSeq: [String: Int] = [:]
     @ObservationIgnored var taskLoadSeq: [String: Int] = [:]
     @ObservationIgnored var rippleLoadSeq: [String: Int] = [:]
-    @ObservationIgnored let mediaCache = NSCache<NSString, NSData>()
+    @ObservationIgnored let mediaCache: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>()
+        c.countLimit = 48
+        c.totalCostLimit = 24 * 1024 * 1024
+        return c
+    }()
     @ObservationIgnored let chatCache = ChatHistoryCache()
     @ObservationIgnored var activeCacheScope: String? = nil
     @ObservationIgnored var hydratedMessageBots: Set<String> = []

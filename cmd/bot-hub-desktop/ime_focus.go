@@ -40,6 +40,13 @@ func newWinIMEFocusGuard(ops winFocusOps) *winIMEFocusGuard {
 	return &winIMEFocusGuard{ops: ops}
 }
 
+func (g *winIMEFocusGuard) reset() {
+	if g == nil {
+		return
+	}
+	g.pending.Store(false)
+}
+
 func (g *winIMEFocusGuard) intercept(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
 	if g == nil || hwnd == 0 || g.ops.targetHWND == nil || hwnd != g.ops.targetHWND() {
 		return 0, false

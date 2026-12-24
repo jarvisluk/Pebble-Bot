@@ -60,6 +60,11 @@ object SyntaxHighlighter {
         }
     }
 
+    fun clearCache() {
+        synchronized(lineCacheLock) { lineCache.clear() }
+        synchronized(blockCacheLock) { blockCache.clear() }
+    }
+
     @Volatile
     private var cachedStylePaletteRef: PebblePalette? = null
     @Volatile
