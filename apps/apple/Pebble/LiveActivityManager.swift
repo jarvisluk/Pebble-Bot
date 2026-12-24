@@ -241,15 +241,17 @@ final class LiveActivityManager {
                         botStartedAt[b.id] = now
                     }
                 }
-                if botSteps[b.id] == nil {
-                    botSteps[b.id] = b.liveTurn?.toolCount ?? b.liveTurn?.steps?.count ?? 0
-                }
-                if let liveTool = b.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty, botActiveMainTools[b.id] == nil {
+                let liveStepCount = b.liveTurn?.toolCount ?? b.liveTurn?.steps?.count ?? 0
+                botSteps[b.id] = max(botSteps[b.id] ?? 0, liveStepCount)
+                if let liveTool = b.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty {
                     botActiveMainTools[b.id] = liveTool
+                    botLastStatus[b.id] = L.t("callingTool", ["tool": liveTool])
                 }
-                if botRecentTools[b.id] == nil {
-                    let seeded = seedRecentTools(from: b.liveTurn)
-                    if !seeded.isEmpty { botRecentTools[b.id] = seeded }
+                let seeded = seedRecentTools(from: b.liveTurn)
+                if !seeded.isEmpty {
+                    var merged = botRecentTools[b.id] ?? []
+                    for t in seeded { merged = appendRecentTool(t, to: merged) }
+                    botRecentTools[b.id] = merged
                 }
             }
         }
@@ -273,6 +275,7 @@ final class LiveActivityManager {
         for botId in inactiveIds { clearPerBotRunState(botId) }
 
         guard activitiesEnabled else { return }
+        syncCurrentActivityTokens()
         if !collectActiveBotSnapshots().isEmpty {
             scheduleBotSync(immediate: true)
             return
@@ -583,8 +586,12 @@ final class LiveActivityManager {
                 }
                 botLastStatus.removeValue(forKey: bot.id)
             }
-            if let liveTool = bot.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty, botActiveMainTools[bot.id] == nil {
+            let liveStepCount = bot.liveTurn?.toolCount ?? bot.liveTurn?.steps?.count ?? 0
+            botSteps[bot.id] = max(botSteps[bot.id] ?? 0, liveStepCount)
+            if let liveTool = bot.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty {
                 botActiveMainTools[bot.id] = liveTool
+                botLastStatus[bot.id] = L.t("callingTool", ["tool": liveTool])
+                botRecentTools[bot.id] = appendRecentTool(liveTool, to: botRecentTools[bot.id] ?? [])
             }
             scheduleBotSync(immediate: !wasBusy)
         } else if LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: activeClones) {
@@ -757,8 +764,32 @@ final class LiveActivityManager {
         }
     }
 
+    func syncCurrentActivityTokens() {
+        reconcileExistingActivities()
+        if let act = currentLiveBotActivity(), let data = act.pushToken {
+            let hex = data.map { String(format: "%02x", $0) }.joined()
+            if !hex.isEmpty {
+                Task { await PushManager.shared.reportActivityToken(activityKey: LiveActivityStatePlanner.unifiedActivityKey, token: hex) }
+            }
+        }
+        for (target, act) in desktopActivities where isReusable(act) {
+            if let data = act.pushToken {
+                let hex = data.map { String(format: "%02x", $0) }.joined()
+                if !hex.isEmpty {
+                    Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(target)", token: hex) }
+                }
+            }
+        }
+    }
+
     private func observeActivityToken(_ activity: Activity<PebbleActivityAttributes>, key: String) {
         tokenTasks[key]?.cancel()
+        if let initialData = activity.pushToken {
+            let initialHex = initialData.map { String(format: "%02x", $0) }.joined()
+            if !initialHex.isEmpty {
+                Task { await PushManager.shared.reportActivityToken(activityKey: key, token: initialHex) }
+            }
+        }
         tokenTasks[key] = Task {
             for await data in activity.pushTokenUpdates {
                 let hex = data.map { String(format: "%02x", $0) }.joined()
@@ -775,6 +806,7 @@ final class LiveActivityManager {
     private init() {}
     func startObservingTokens() {}
     func reconcileExistingActivities() {}
+    func syncCurrentActivityTokens() {}
     func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {}
     func endAll() {}
     func handleBotStatus(_ bot: BotStatus, bots: [BotStatus] = [], latestSummary: String? = nil) {}

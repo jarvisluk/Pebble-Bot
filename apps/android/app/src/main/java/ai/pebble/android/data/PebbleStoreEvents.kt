@@ -119,7 +119,7 @@ private fun recentToolsForTurn(turn: LiveTurn?, fallbackTool: String? = null): L
     append(fallbackTool)
     return out
 }
-internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredCloneTaskId: String? = null, completedSteps: Int = 0, completedSummary: String? = null) {
+internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredCloneTaskId: String? = null, completedSteps: Int = 0, completedSummary: String? = null, immediate: Boolean = true) {
     if (botId.isBlank()) return; val botIdx = botIndexOf(botId); val bot = bots.getOrNull(botIdx); val botName = bot?.displayName ?: botId
     val plan = cloneActivity.resolveNotificationPlan(
         botId = botId,
@@ -141,7 +141,46 @@ internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredClo
         },
         translate = { key, vars -> L.t(key, vars) },
     )
-    when (plan) { is BotActivityNotificationPlan.Update -> { val turn = liveTurns[botId] ?: bot?.liveTurn; NotificationHelper.updateBotActivity(context = appContext, botId = botId, botName = botName, statusText = plan.statusText, stepCount = plan.stepCount, showInterruptAction = plan.showInterruptAction, botAvatar = bot?.avatar, botColor = bot?.color, botIndex = botIdx, recentTools = recentToolsForTurn(turn, if (plan.showInterruptAction) tools[botId] else null)) }; is BotActivityNotificationPlan.End -> { NotificationHelper.endBotActivity(context = appContext, botId = botId, botName = botName, summary = plan.summary, notify = activeChat != botId, botAvatar = bot?.avatar, botColor = bot?.color, botIndex = botIdx) }; BotActivityNotificationPlan.Cancel -> { NotificationHelper.cancelBotActivity(appContext, botId) }; BotActivityNotificationPlan.None -> Unit }
+    when (plan) {
+        is BotActivityNotificationPlan.Update -> {
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val waitMs = botNotifThrottle.checkDelayMs(botId, nowMs, immediate = immediate)
+            if (waitMs > 0L) {
+                if (!preferredCloneTaskId.isNullOrBlank()) {
+                    pendingNotifCloneTaskIds[botId] = preferredCloneTaskId
+                }
+                if (botNotifFlushJobs[botId]?.isActive != true) {
+                    val seq = connSeq
+                    botNotifFlushJobs[botId] = scope.launch {
+                        delay(waitMs)
+                        botNotifFlushJobs.remove(botId)
+                        if (seq != connSeq) return@launch
+                        botNotifThrottle.onTrailingFired(botId, android.os.SystemClock.elapsedRealtime())
+                        val nextCloneTaskId = pendingNotifCloneTaskIds.remove(botId)
+                        syncBotActivityNotification(botId, preferredCloneTaskId = nextCloneTaskId, immediate = true)
+                    }
+                }
+                return
+            }
+            botNotifFlushJobs.remove(botId)?.cancel()
+            pendingNotifCloneTaskIds.remove(botId)
+            val turn = liveTurns[botId] ?: bot?.liveTurn
+            NotificationHelper.updateBotActivity(context = appContext, botId = botId, botName = botName, statusText = plan.statusText, stepCount = plan.stepCount, showInterruptAction = plan.showInterruptAction, botAvatar = bot?.avatar, botColor = bot?.color, botIndex = botIdx, recentTools = recentToolsForTurn(turn, if (plan.showInterruptAction) tools[botId] else null))
+        }
+        is BotActivityNotificationPlan.End -> {
+            botNotifFlushJobs.remove(botId)?.cancel()
+            pendingNotifCloneTaskIds.remove(botId)
+            botNotifThrottle.clear(botId)
+            NotificationHelper.endBotActivity(context = appContext, botId = botId, botName = botName, summary = plan.summary, notify = activeChat != botId, botAvatar = bot?.avatar, botColor = bot?.color, botIndex = botIdx)
+        }
+        BotActivityNotificationPlan.Cancel -> {
+            botNotifFlushJobs.remove(botId)?.cancel()
+            pendingNotifCloneTaskIds.remove(botId)
+            botNotifThrottle.clear(botId)
+            NotificationHelper.cancelBotActivity(appContext, botId)
+        }
+        BotActivityNotificationPlan.None -> Unit
+    }
 }
 private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, tok: String, seq: Int) {
     when (type) {
@@ -168,7 +207,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             if (st.isBusy && !st.compacting) { activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true); if (st.liveTurn != null) { mergeLiveTurnFromStatus(st.id, st.liveTurn) } else if (liveTurns[st.id]?.turnId?.isNotEmpty() == true) { clearLiveTurn(st.id) }; if (!wasBusy) botSteps[st.id] = 0; syncBotActivityNotification(st.id) } else if (!st.isBusy) { if (tools.containsKey(st.id)) tools.remove(st.id); liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }; expandedReplyKeys.remove("live_${st.id}"); clearLiveTurn(st.id); activeBusyBots.remove(st.id); cloneActivity.setMainBusy(st.id, false); val steps = botSteps.remove(st.id) ?: 0; syncBotActivityNotification(st.id, completedSteps = steps) } else { if (tools.containsKey(st.id)) tools.remove(st.id); liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }; expandedReplyKeys.remove("live_${st.id}"); clearLiveTurn(st.id); activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true); syncBotActivityNotification(st.id) }
             syncBackgroundService()
         }
-        "tool_use" -> { val bid = p["botId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); if (tools[bid] != tool) tools[bid] = tool; applyToolUseEvent(bid, p); if (tool.isNotBlank()) { val steps = (botSteps[bid] ?: 0) + 1; botSteps[bid] = steps; syncBotActivityNotification(bid) } }
+        "tool_use" -> { val bid = p["botId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); if (tools[bid] != tool) tools[bid] = tool; applyToolUseEvent(bid, p); if (tool.isNotBlank()) { activeBusyBots.add(bid); cloneActivity.setMainBusy(bid, true); val steps = (botSteps[bid] ?: 0) + 1; botSteps[bid] = steps; syncBotActivityNotification(bid, immediate = false) } }
         "bot_created" -> { val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; if (botIndexOf(st.id) < 0) bots = bots + st }
         "bot_deleted" -> { val bid = p["id"]?.asDisplayString() ?: p["botId"]?.asDisplayString() ?: return; removeBotState(bid) }
         "bot_trash_updated" -> { scope.launch { if (seq == connSeq) { runCatching { loadTrashedBots() } } } }
@@ -229,7 +268,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "task_chunk" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val chunk = p["chunk"]?.asDisplayString().orEmpty(); if (chunk.isNotEmpty()) { taskStreamText[taskId] = appendCappedTail(taskStreamText[taskId].orEmpty(), chunk, MAX_LIVE_TEXT_CHARS) } }
         "turn_chunk" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnChunkEvent(bid, p) }
         "turn_plan" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnPlanEvent(bid, p) }
-        "task_tool_use" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); taskTools[taskId] = tool; taskToolSeq[taskId] = (taskToolSeq[taskId] ?: 0) + 1; appendTaskToolStep(taskId, p); val botId = cloneActivity.onTaskToolUse(taskId = taskId, botIdHint = p["botId"]?.asDisplayString(), tool = tool); if (botId != null) { syncBotActivityNotification(botId, preferredCloneTaskId = taskId); syncBackgroundService() } }
+        "task_tool_use" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); taskTools[taskId] = tool; taskToolSeq[taskId] = (taskToolSeq[taskId] ?: 0) + 1; appendTaskToolStep(taskId, p); val botId = cloneActivity.onTaskToolUse(taskId = taskId, botIdHint = p["botId"]?.asDisplayString(), tool = tool); if (botId != null) { syncBotActivityNotification(botId, preferredCloneTaskId = taskId, immediate = false); syncBackgroundService() } }
         "ripple_created", "ripple_updated" -> { val ripple = runCatching { HubJson.decodeFromJsonElement<Ripple>(p) }.getOrNull() ?: return; upsertRipple(ripple); rippleEventSeq[ripple.id] = (rippleEventSeq[ripple.id] ?: 0) + 1 }
         "ripple_post" -> { val post = runCatching { HubJson.decodeFromJsonElement<RipplePost>(p) }.getOrNull() ?: return; val cur = ripplePosts[post.rippleId]; val next = insertBySeqOrdered(cur, post, replaceOnDuplicate = false) { it.seq }; if (next !== cur) ripplePosts[post.rippleId] = next; rippleEventSeq[post.rippleId] = (rippleEventSeq[post.rippleId] ?: 0) + 1 }
         "cache_probe_updated" -> { val job = runCatching { HubJson.decodeFromJsonElement<CacheProbeJob>(p) }.getOrNull() ?: return; upsertCacheProbeJob(job); if (job.isTerminal) { scope.launch { if (seq == connSeq) { runCatching { loadCacheWindows() } } } } }

@@ -193,7 +193,11 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 		case meshPushDeviceUpsertedKind:
 			zzIf(rec.Device != nil && strings.TrimSpace(rec.Device.DeviceID) != "", func() { _ = h.store.UpsertPushDevice(*rec.Device) })
 		case meshPushActivityTokenKind:
-			zzIf(strings.TrimSpace(rec.DeviceID) != "" && strings.TrimSpace(rec.ActivityKey) != "", func() { _ = h.store.SetPushActivityToken(rec.DeviceID, rec.ActivityKey, rec.Token) })
+			if strings.TrimSpace(rec.DeviceID) != "" && strings.TrimSpace(rec.ActivityKey) != "" {
+				if err := h.store.SetPushActivityToken(rec.DeviceID, rec.ActivityKey, rec.Token); err == nil && h.push != nil {
+					h.push.OnActivityTokenRegistered(rec.DeviceID, rec.ActivityKey, rec.Token)
+				}
+			}
 		case meshPushDeviceDeletedKind:
 			zzIf(strings.TrimSpace(rec.DeviceID) != "", func() { _ = h.store.DeletePushDevice(rec.DeviceID) })
 		}

@@ -31,6 +31,7 @@ enum LiveActivityV2Tests {
         testSubBotSnapshotsSortingColorAndOverflow()
         testPlannerSingleAndMultiBotSubBotElevation()
         testContentStateSubBotCodableRoundTrip()
+        testLiveActivityTokenRelayBufferingAndReconnectReplay()
         print("LiveActivityV2Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }
@@ -288,5 +289,39 @@ enum LiveActivityV2Tests {
         } catch {
             expectTrue(false, "ContentState decode Go JSON failed: \(error)")
         }
+    }
+
+    private static func testLiveActivityTokenRelayBufferingAndReconnectReplay() {
+        var relay = LiveActivityTokenRelayState()
+
+        // 1. Token observed before hub connection is configured must be buffered, not dropped.
+        expectTrue(relay.recordToken(key: "bots", token: "act-hex-1"), "records initial activity token before connect")
+        expectEqual(relay.pendingTokensToReport().map(\.token), ["act-hex-1"], "buffered token awaits connection")
+
+        // 2. Connecting to hub A requires device registration and reports buffered token.
+        relay.onConnectionConfigured(base: "https://hub-a.local")
+        expectTrue(relay.needsRegistration(for: "https://hub-a.local"), "new hub requires push registration first")
+        expectEqual(relay.pendingTokensToReport().map(\.key), ["bots"], "pending token preserved after configureConnection")
+
+        relay.markRegistered(base: "https://hub-a.local")
+        expectTrue(!relay.needsRegistration(for: "https://hub-a.local"), "registration tracked for hub A")
+        relay.markReported(key: "bots", token: "act-hex-1")
+        expectTrue(relay.pendingTokensToReport().isEmpty, "reported token cleared from pending list")
+        expectTrue(!relay.recordToken(key: "bots", token: "act-hex-1"), "identical token is deduplicated")
+
+        // 3. Reconnecting or failing over to hub B clears reported cache and replays active token.
+        relay.onConnectionConfigured(base: "https://hub-b.local")
+        expectTrue(relay.needsRegistration(for: "https://hub-b.local"), "hub B requires fresh registration")
+        expectEqual(relay.pendingTokensToReport().map(\.token), ["act-hex-1"], "active token replayed on hub switch")
+        relay.markRegistered(base: "https://hub-b.local")
+        relay.markReported(key: "bots", token: "act-hex-1")
+
+        // 4. Clearing an ended activity token reports empty once and does not linger on later reconnects.
+        expectTrue(relay.recordToken(key: "bots", token: ""), "clearing previously reported token sends clear request")
+        expectEqual(relay.pendingTokensToReport().map(\.token), [""], "pending clear queued")
+        relay.markReported(key: "bots", token: "")
+        expectTrue(relay.pendingTokensToReport().isEmpty, "cleared token removed")
+        relay.onConnectionConfigured(base: "https://hub-c.local")
+        expectTrue(relay.pendingTokensToReport().isEmpty, "cleared token is not replayed after reconnect")
     }
 }

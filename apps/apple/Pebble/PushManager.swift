@@ -7,7 +7,7 @@ final class PushManager {
         didSet { deepLinkBuffer.registerHandler(onDeepLink) }
     }
     @ObservationIgnored var activeChatBotId: (() -> String?)?
-    @ObservationIgnored private var apiBase = ""; @ObservationIgnored private var apiToken = ""; func deliverDeepLink(_ url: URL) { deepLinkBuffer.deliver(url) }; let deviceId: String
+    @ObservationIgnored private var apiBase = ""; @ObservationIgnored private var apiToken = ""; @ObservationIgnored private var activityTokenRelay = LiveActivityTokenRelayState(); func deliverDeepLink(_ url: URL) { deepLinkBuffer.deliver(url) }; let deviceId: String
     private init() {
         let key = "bothub.push.deviceId"; if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty { deviceId = saved } else { let fresh = UUID().uuidString.lowercased(); UserDefaults.standard.set(fresh, forKey: key); deviceId = fresh }; Task { await refreshAuthorizationStatus() }
     }
@@ -21,7 +21,15 @@ final class PushManager {
         } catch { lastError = error.localizedDescription }
     }
     func configureConnection(base: String, token: String) {
-        apiBase = base; apiToken = token; Task { await refreshAuthorizationStatus(); await syncRegistration(); await fetchServerStatus() }
+        apiBase = base; apiToken = token; activityTokenRelay.onConnectionConfigured(base: base)
+        guard !base.isEmpty else { return }
+        Task {
+            await refreshAuthorizationStatus()
+            await syncRegistration()
+            LiveActivityManager.shared.syncCurrentActivityTokens()
+            await flushPendingActivityTokens()
+            await fetchServerStatus()
+        }
     }
     func setPushToken(_ tokenData: Data) {
         let hex = tokenData.map { String(format: "%02x", $0) }.joined(); guard !hex.isEmpty, hex != pushToken else { return }; pushToken = hex; lastError = ""; Task { await syncRegistration() }
@@ -30,7 +38,41 @@ final class PushManager {
         guard !token.isEmpty, token != liveActivityStartToken else { return }; liveActivityStartToken = token; Task { await syncRegistration() }
     }
     func reportActivityToken(activityKey: String, token: String) async {
-        guard !apiBase.isEmpty, !activityKey.isEmpty else { return }; let body: [String: Any] = ["deviceId": deviceId, "activityKey": activityKey, "token": token]; _ = try? await APIClient(base: apiBase, token: apiToken).raw("/api/push/activity-token", method: "POST", body: body)
+        let cleanKey = activityKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+        guard activityTokenRelay.recordToken(key: cleanKey, token: cleanToken) else { return }
+        guard !apiBase.isEmpty else { return }
+        await sendActivityToken(key: cleanKey, token: cleanToken)
+    }
+    private func flushPendingActivityTokens() async {
+        guard !apiBase.isEmpty else { return }
+        for item in activityTokenRelay.pendingTokensToReport() {
+            await sendActivityToken(key: item.key, token: item.token)
+        }
+    }
+    private func sendActivityToken(key: String, token: String) async {
+        let targetBase = apiBase
+        let targetToken = apiToken
+        guard !targetBase.isEmpty else { return }
+        if activityTokenRelay.needsRegistration(for: targetBase) && (!pushToken.isEmpty || !liveActivityStartToken.isEmpty) {
+            await syncRegistration(flushActivityTokens: false)
+        }
+        guard apiBase == targetBase, activityTokenRelay.reportedTokens[key] != token else { return }
+        let body: [String: Any] = ["deviceId": deviceId, "activityKey": key, "token": token]
+        do {
+            _ = try await APIClient(base: targetBase, token: targetToken).raw("/api/push/activity-token", method: "POST", body: body)
+            if apiBase == targetBase {
+                activityTokenRelay.markReported(key: key, token: token)
+            }
+        } catch {
+            guard apiBase == targetBase, !pushToken.isEmpty || !liveActivityStartToken.isEmpty else { return }
+            await syncRegistration(flushActivityTokens: false)
+            guard apiBase == targetBase, activityTokenRelay.reportedTokens[key] != token else { return }
+            if (try? await APIClient(base: targetBase, token: targetToken).raw("/api/push/activity-token", method: "POST", body: body)) != nil, apiBase == targetBase {
+                activityTokenRelay.markReported(key: key, token: token)
+            }
+        }
     }
     func fetchServerStatus() async {
         guard !apiBase.isEmpty else { return }; if let st: PushStatusInfo = try? await APIClient(base: apiBase, token: apiToken).call("/api/push/status") { serverStatus = st }
@@ -50,10 +92,18 @@ final class PushManager {
         return "production"
         #endif
     }
-    func syncRegistration() async {
-        guard !apiBase.isEmpty else { return }; guard !pushToken.isEmpty || !liveActivityStartToken.isEmpty else { return }; let env = Self.detectAPNsEnvironment(); let bundleId = Bundle.main.bundleIdentifier ?? "local.pebble.mobile"; let body: [String: Any] = ["deviceId": deviceId, "platform": "ios", "env": env, "bundleId": bundleId, "pushToken": pushToken, "liveActivityStartToken": liveActivityStartToken, "enabled": true]
+    func syncRegistration(flushActivityTokens: Bool = true) async {
+        let targetBase = apiBase
+        let targetToken = apiToken
+        guard !targetBase.isEmpty else { return }; guard !pushToken.isEmpty || !liveActivityStartToken.isEmpty else { return }; let env = Self.detectAPNsEnvironment(); let bundleId = Bundle.main.bundleIdentifier ?? "local.pebble.mobile"; let body: [String: Any] = ["deviceId": deviceId, "platform": "ios", "env": env, "bundleId": bundleId, "pushToken": pushToken, "liveActivityStartToken": liveActivityStartToken, "enabled": true]
         do {
-            _ = try await APIClient(base: apiBase, token: apiToken).raw("/api/push/register", method: "POST", body: body); lastError = ""
+            _ = try await APIClient(base: targetBase, token: targetToken).raw("/api/push/register", method: "POST", body: body); lastError = ""
+            if apiBase == targetBase {
+                activityTokenRelay.markRegistered(base: targetBase)
+                if flushActivityTokens {
+                    await flushPendingActivityTokens()
+                }
+            }
         } catch { lastError = error.localizedDescription }
         await fetchServerStatus()
     }
@@ -78,6 +128,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         Task { @MainActor in
+            LiveActivityManager.shared.startObservingTokens()
             try? await Task.sleep(for: .milliseconds(250))
             ClientDiagnosticsLogger.shared.startSession()
         }

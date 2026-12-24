@@ -32,3 +32,27 @@ internal class CloneActivityTracker {
         if (cloneCount > 0) { ongoingNotifiedBots.add(botId); if (inForeground) return BotActivityNotificationPlan.None; val cloneCountLabel = if (cloneCount == 1) { translate("subBotsWorkingOne", emptyMap()) } else { translate("subBotsWorkingCount", mapOf("n" to cloneCount)) }; val cloneTool = latestCloneTool(botId, preferredCloneTaskId); val statusText = if (!cloneTool.isNullOrBlank()) { "$cloneCountLabel · ${translate("callingTool", mapOf("tool" to cloneTool))}" } else { cloneCountLabel }; return BotActivityNotificationPlan.Update(statusText = statusText, stepCount = 0, showInterruptAction = false) }; val hadOngoing = ongoingNotifiedBots.remove(botId); return if (hadOngoing && !inForeground) { BotActivityNotificationPlan.End(summary = summaryProvider()) } else { BotActivityNotificationPlan.Cancel }
     }
 }
+internal class ActivityNotificationThrottle(private val minIntervalMs: Long = 1000L) {
+    private val lastPostedAtMs = HashMap<String, Long>()
+    fun checkDelayMs(botId: String, nowMs: Long, immediate: Boolean): Long {
+        if (immediate || minIntervalMs <= 0L) {
+            lastPostedAtMs[botId] = nowMs
+            return 0L
+        }
+        val prev = lastPostedAtMs[botId]
+        if (prev == null || (nowMs - prev) >= minIntervalMs) {
+            lastPostedAtMs[botId] = nowMs
+            return 0L
+        }
+        return (minIntervalMs - (nowMs - prev)).coerceAtLeast(1L)
+    }
+    fun onTrailingFired(botId: String, nowMs: Long) {
+        lastPostedAtMs[botId] = nowMs
+    }
+    fun clear(botId: String) {
+        lastPostedAtMs.remove(botId)
+    }
+    fun clearAll() {
+        lastPostedAtMs.clear()
+    }
+}

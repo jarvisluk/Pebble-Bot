@@ -374,3 +374,70 @@ enum LiveActivityStatePlanner {
         return .reuseExisting
     }
 }
+
+struct LiveActivityTokenRelayState: Equatable {
+    private(set) var latestTokens: [String: String] = [:]
+    private(set) var reportedTokens: [String: String] = [:]
+    private(set) var registeredBase: String = ""
+
+    mutating func recordToken(key: String, token: String) -> Bool {
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return false }
+        if cleanToken.isEmpty {
+            let hadReported = (reportedTokens[cleanKey]?.isEmpty == false)
+            if hadReported {
+                latestTokens[cleanKey] = ""
+                return true
+            }
+            latestTokens.removeValue(forKey: cleanKey)
+            reportedTokens.removeValue(forKey: cleanKey)
+            return false
+        }
+        latestTokens[cleanKey] = cleanToken
+        return reportedTokens[cleanKey] != cleanToken
+    }
+
+    mutating func onConnectionConfigured(base: String) {
+        let cleanBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanBase != registeredBase {
+            registeredBase = ""
+            reportedTokens.removeAll()
+        }
+        if cleanBase.isEmpty {
+            latestTokens = latestTokens.filter { !$0.value.isEmpty }
+        }
+    }
+
+    mutating func markRegistered(base: String) {
+        let cleanBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBase.isEmpty else { return }
+        registeredBase = cleanBase
+    }
+
+    func needsRegistration(for base: String) -> Bool {
+        let cleanBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !cleanBase.isEmpty && registeredBase != cleanBase
+    }
+
+    func pendingTokensToReport() -> [(key: String, token: String)] {
+        latestTokens
+            .filter { key, token in reportedTokens[key] != token }
+            .sorted { $0.key < $1.key }
+            .map { (key: $0.key, token: $0.value) }
+    }
+
+    mutating func markReported(key: String, token: String) {
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+        if cleanToken.isEmpty {
+            if latestTokens[cleanKey] == "" {
+                latestTokens.removeValue(forKey: cleanKey)
+            }
+            reportedTokens.removeValue(forKey: cleanKey)
+        } else if latestTokens[cleanKey] == cleanToken {
+            reportedTokens[cleanKey] = cleanToken
+        }
+    }
+}

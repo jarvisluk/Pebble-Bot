@@ -1341,7 +1341,7 @@ internal suspend fun PebbleStore.resumeImpl() {
                 saveMeshEntryHints(boot?.meshEntryLinks, boot?.directMeshLink, activeCur)
                 serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
                 botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
-                syncLiveTurnsFromBots(botList); syncBackgroundService(); if (!online) { sseGen += 1; invalidateSyncedMessages(); startStream(url, tok) }
+                syncLiveTurnsFromBots(botList); syncBackgroundService(); if (!inForeground) { for (bid in cloneActivity.activeBotIds()) { syncBotActivityNotification(bid, immediate = true) } }; if (!online) { sseGen += 1; invalidateSyncedMessages(); startStream(url, tok) }
                 if (boot != null) {
                     val activeHandled = applyBootstrapSecondary(boot, validIds, seq, msgSnapshot)
                     if (!activeHandled) {
@@ -1396,7 +1396,7 @@ private suspend fun PebbleStore.resyncSnapshotPass(url: String, tok: String, seq
     }
     serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
     botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
-    syncLiveTurnsFromBots(botList); syncBackgroundService(); sseGen += 1; invalidateSyncedMessages()
+    syncLiveTurnsFromBots(botList); syncBackgroundService(); if (!inForeground) { for (bid in cloneActivity.activeBotIds()) { syncBotActivityNotification(bid, immediate = true) } }; sseGen += 1; invalidateSyncedMessages()
     if (boot != null) {
         val activeHandled = applyBootstrapSecondary(boot, validIds, seq, msgSnapshot)
         if (!activeHandled) {

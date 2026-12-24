@@ -114,16 +114,83 @@ func (m *Manager) OnActivityTokenRegistered(deviceID, activityKey, token string)
 		return
 	}
 	devID, tok := strings.TrimSpace(deviceID), strings.TrimSpace(token)
+	var needsCatchUp bool
 	m.mu.Lock()
 	if tok != "" {
-		if m.botActivityAlive = true; devID != "" && m.lastStartSentAt != nil {
+		m.botActivityAlive = true
+		if devID != "" && m.lastStartSentAt != nil {
 			delete(m.lastStartSentAt, devID)
 		}
+		if devID != "" && m.sender != nil && m.store != nil && m.hasAnyBusyBotLocked() {
+			if delivered := m.deviceDeliveredSeq[devID]; delivered > 0 && m.botStateSeq > delivered {
+				needsCatchUp = true
+			}
+		}
+	} else if devID != "" && m.deviceDeliveredSeq != nil {
+		delete(m.deviceDeliveredSeq, devID)
+	}
+	m.mu.Unlock()
+	if needsCatchUp {
+		m.enqueueTimerAction(func() { m.deliverUnifiedBotActivityToDevice(devID) })
+	}
+}
+func (m *Manager) hasAnyBusyBotLocked() bool {
+	for _, run := range m.botRuns {
+		if run != nil && run.Busy {
+			return true
+		}
+	}
+	return false
+}
+func (m *Manager) effectiveToolThrottleLocked() time.Duration {
+	if m.toolThrottleDelay > 0 {
+		return m.toolThrottleDelay
+	}
+	return toolThrottleInterval
+}
+func (m *Manager) isDeviceDelivered(deviceID string, seq uint64) bool {
+	if deviceID == "" || seq == 0 {
+		return false
+	}
+	m.mu.Lock()
+	delivered := m.deviceDeliveredSeq[deviceID] >= seq
+	m.mu.Unlock()
+	return delivered
+}
+func (m *Manager) markDeviceDelivered(deviceID string, seq uint64) {
+	if deviceID == "" || seq == 0 {
+		return
+	}
+	m.mu.Lock()
+	if m.deviceDeliveredSeq == nil {
+		m.deviceDeliveredSeq = make(map[string]uint64)
+	}
+	if seq > m.deviceDeliveredSeq[deviceID] {
+		m.deviceDeliveredSeq[deviceID] = seq
 	}
 	m.mu.Unlock()
 }
-func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, LiveActivityContentState, int) {
+func (m *Manager) clearDeviceDeliveredLocked() {
+	if len(m.deviceDeliveredSeq) > 0 {
+		m.deviceDeliveredSeq = make(map[string]uint64)
+	}
+}
+func (m *Manager) nextAPNsTimestamp(nowUnix int64) int64 {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if nowUnix <= m.lastAPNsTimestamp {
+		nowUnix = m.lastAPNsTimestamp + 1
+	}
+	m.lastAPNsTimestamp = nowUnix
+	return nowUnix
+}
+func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, LiveActivityContentState, int) {
+	attrs, stateVal, activeCount, _ := m.buildUnifiedBotActivitySnapshotWithSeq()
+	return attrs, stateVal, activeCount
+}
+func (m *Manager) buildUnifiedBotActivitySnapshotWithSeq() (LiveActivityAttributes, LiveActivityContentState, int, uint64) {
+	m.mu.Lock()
+	snapSeq := m.botStateSeq
 	rawList := make([]rawActiveBot, 0, len(m.botRuns))
 	for botID, run := range m.botRuns {
 		if run == nil || !run.Busy {
@@ -155,7 +222,7 @@ func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, Liv
 	}
 	m.mu.Unlock()
 	if len(rawList) == 0 {
-		return LiveActivityAttributes{}, LiveActivityContentState{}, 0
+		return LiveActivityAttributes{}, LiveActivityContentState{}, 0, snapSeq
 	}
 	slices.SortFunc(rawList, func(a, b rawActiveBot) int {
 		if a.InApproval != b.InApproval {
@@ -268,20 +335,22 @@ func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, Liv
 		}
 	}
 	attrs, stateVal := LiveActivityAttributes{Kind: "bot", BotID: primary.BotID, BotName: primary.BotName, BotAvatar: primary.BotAvatar, BotColor: primary.BotColor}, LiveActivityContentState{Phase: aggPhase, StatusText: aggStatus, StepCount: totalSteps, StartedAt: float64(earliestStarted.UnixMilli()) / 1000.0, Summary: aggSummary, ActiveTaskCount: activeTaskCount, QueuedCount: queuedCount, RecentTools: recentTools, BotID: primary.BotID, BotName: primary.BotName, BotAvatar: primary.BotAvatar, BotColor: primary.BotColor, Bots: items, TotalActiveBots: totalActive, SubBots: subBotItems, OverflowSubBotCount: overflowSubBots, BlockedSubBotCount: blockedSubBots}
-	return attrs, stateVal, totalActive
+	return attrs, stateVal, totalActive, snapSeq
 }
 func (m *Manager) syncUnifiedBotActivity(allowStart bool, finishedBotID, finishedName string, finishedStartedAt time.Time, finishedSteps int, finishedSummary string) {
-	if attrs, stateVal, activeCount := m.buildUnifiedBotActivitySnapshot(); activeCount > 0 {
+	if attrs, stateVal, activeCount, snapSeq := m.buildUnifiedBotActivitySnapshotWithSeq(); activeCount > 0 {
 		m.mu.Lock()
 		m.cancelEndTimerLocked()
+		m.cancelToolFlushLocked()
 		m.pendingCompleted, m.pendingCompletedAttrs, m.botActivityAlive = nil, nil, true
 		m.lastBotPushAt = m.now()
 		m.mu.Unlock()
-		m.deliverUnifiedBotActivity(attrs, stateVal, allowStart)
+		m.deliverUnifiedBotActivityWithSeq(attrs, stateVal, snapSeq, allowStart)
 		return
 	}
 	m.mu.Lock()
 	m.cancelStartTimerLocked()
+	m.cancelToolFlushLocked()
 	wasAlive, idleDelay := m.botActivityAlive, m.idleEndDelay
 	m.mu.Unlock()
 	if !wasAlive && !m.hasAnyUnifiedActivityToken() {
@@ -300,6 +369,7 @@ func (m *Manager) syncUnifiedBotActivity(allowStart bool, finishedBotID, finishe
 		m.cancelEndTimerLocked()
 		m.pendingCompleted, m.pendingCompletedAttrs, m.botActivityAlive = nil, nil, false
 		m.clearStartCooldownLocked()
+		m.clearDeviceDeliveredLocked()
 		m.mu.Unlock()
 		m.sendUnifiedBotEnd(completedAttrs, completedState, false)
 		return
@@ -326,6 +396,12 @@ func (m *Manager) hasAnyUnifiedActivityToken() bool {
 	return false
 }
 func (m *Manager) deliverUnifiedBotActivity(attrs LiveActivityAttributes, stateVal LiveActivityContentState, allowStart bool) {
+	m.mu.Lock()
+	snapSeq := m.botStateSeq
+	m.mu.Unlock()
+	m.deliverUnifiedBotActivityWithSeq(attrs, stateVal, snapSeq, allowStart)
+}
+func (m *Manager) deliverUnifiedBotActivityWithSeq(attrs LiveActivityAttributes, stateVal LiveActivityContentState, snapSeq uint64, allowStart bool) {
 	parentCtx := m.parentContext()
 	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
 		return
@@ -335,7 +411,7 @@ func (m *Manager) deliverUnifiedBotActivity(attrs LiveActivityAttributes, stateV
 		return
 	}
 	now := m.now()
-	nowUnix := now.Unix()
+	apnsTS := m.nextAPNsTimestamp(now.Unix())
 	m.mu.Lock()
 	startDelay := m.startDebounceDelay
 	m.mu.Unlock()
@@ -348,9 +424,16 @@ func (m *Manager) deliverUnifiedBotActivity(attrs LiveActivityAttributes, stateV
 			continue
 		}
 		if actToken := strings.TrimSpace(d.ActivityTokens[unifiedBotActivityKey]); actToken != "" {
-			if err := m.sendSingleLiveActivity(parentCtx, d, "update", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, nowUnix, 0); errors.Is(err, ErrInvalidToken) && allowStart && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
+			if m.isDeviceDelivered(d.DeviceID, snapSeq) {
+				continue
+			}
+			if err := m.sendSingleLiveActivity(parentCtx, d, "update", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, apnsTS, 0); err == nil {
+				m.markDeviceDelivered(d.DeviceID, snapSeq)
+			} else if errors.Is(err, ErrInvalidToken) && allowStart && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
 				if m.tryMarkStartSent(d.DeviceID, now) {
-					_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", unifiedBotActivityKey, attrs, stateVal, nowUnix, 0)
+					if err2 := m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", unifiedBotActivityKey, attrs, stateVal, apnsTS, 0); err2 == nil {
+						m.markDeviceDelivered(d.DeviceID, snapSeq)
+					}
 				}
 			}
 			continue
@@ -360,7 +443,9 @@ func (m *Manager) deliverUnifiedBotActivity(attrs LiveActivityAttributes, stateV
 		}
 		if startDelay <= 0 {
 			if m.tryMarkStartSent(d.DeviceID, now) {
-				_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", unifiedBotActivityKey, attrs, stateVal, nowUnix, 0)
+				if err := m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", unifiedBotActivityKey, attrs, stateVal, apnsTS, 0); err == nil {
+					m.markDeviceDelivered(d.DeviceID, snapSeq)
+				}
 			}
 		} else {
 			needsDebouncedStart = true
@@ -372,6 +457,34 @@ func (m *Manager) deliverUnifiedBotActivity(attrs LiveActivityAttributes, stateV
 			m.scheduleStartTimerLocked(startDelay)
 		}
 		m.mu.Unlock()
+	}
+}
+func (m *Manager) deliverUnifiedBotActivityToDevice(deviceID string) {
+	parentCtx := m.parentContext()
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || strings.TrimSpace(deviceID) == "" {
+		return
+	}
+	attrs, stateVal, activeCount, snapSeq := m.buildUnifiedBotActivitySnapshotWithSeq()
+	if activeCount == 0 {
+		return
+	}
+	d, ok, err := m.store.GetPushDevice(deviceID)
+	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		return
+	}
+	actToken := strings.TrimSpace(d.ActivityTokens[unifiedBotActivityKey])
+	if actToken == "" {
+		return
+	}
+	m.mu.Lock()
+	alreadyDelivered := snapSeq > 0 && m.deviceDeliveredSeq[d.DeviceID] >= snapSeq
+	m.mu.Unlock()
+	if alreadyDelivered {
+		return
+	}
+	apnsTS := m.nextAPNsTimestamp(m.now().Unix())
+	if err := m.sendSingleLiveActivity(parentCtx, d, "update", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, apnsTS, 0); err == nil {
+		m.markDeviceDelivered(d.DeviceID, snapSeq)
 	}
 }
 func (m *Manager) tryMarkStartSent(deviceID string, now time.Time) bool {
@@ -400,7 +513,7 @@ func (m *Manager) sendUnifiedBotCompletedUpdate(attrs LiveActivityAttributes, st
 	if err != nil {
 		return
 	}
-	nowUnix := m.now().Unix()
+	apnsTS := m.nextAPNsTimestamp(m.now().Unix())
 	for _, d := range devices {
 		if parentCtx.Err() != nil {
 			return
@@ -412,7 +525,7 @@ func (m *Manager) sendUnifiedBotCompletedUpdate(attrs LiveActivityAttributes, st
 		if actToken == "" {
 			continue
 		}
-		_ = m.sendSingleLiveActivity(parentCtx, d, "update", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, nowUnix, 0)
+		_ = m.sendSingleLiveActivity(parentCtx, d, "update", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, apnsTS, 0)
 	}
 }
 func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveActivityContentState, immediateDismiss bool) {
@@ -425,6 +538,7 @@ func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveA
 		return
 	}
 	nowUnix := m.now().Unix()
+	apnsTS := m.nextAPNsTimestamp(nowUnix)
 	dismissDate := nowUnix
 	zzSet(!immediateDismiss, &dismissDate, nowUnix+dismissAfterSeconds)
 	for _, d := range devices {
@@ -438,7 +552,7 @@ func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveA
 		if actToken == "" {
 			continue
 		}
-		if _ = m.sendSingleLiveActivity(parentCtx, d, "end", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, nowUnix, dismissDate); parentCtx.Err() == nil {
+		if _ = m.sendSingleLiveActivity(parentCtx, d, "end", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, apnsTS, dismissDate); parentCtx.Err() == nil {
 			_ = m.store.ClearInvalidPushToken(d.DeviceID, "activity", unifiedBotActivityKey, actToken)
 		}
 	}
@@ -451,7 +565,7 @@ func (m *Manager) flushPendingBotActivityStart(gen uint64) {
 	}
 	m.pendingStart, m.startTimer = false, nil
 	m.mu.Unlock()
-	attrs, stateVal, activeCount := m.buildUnifiedBotActivitySnapshot()
+	attrs, stateVal, activeCount, snapSeq := m.buildUnifiedBotActivitySnapshotWithSeq()
 	if activeCount == 0 {
 		return
 	}
@@ -464,7 +578,7 @@ func (m *Manager) flushPendingBotActivityStart(gen uint64) {
 		return
 	}
 	now := m.now()
-	nowUnix := now.Unix()
+	apnsTS := m.nextAPNsTimestamp(now.Unix())
 	for _, d := range devices {
 		if parentCtx.Err() != nil {
 			return
@@ -481,8 +595,30 @@ func (m *Manager) flushPendingBotActivityStart(gen uint64) {
 		if !m.tryMarkStartSent(d.DeviceID, now) {
 			continue
 		}
-		_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", unifiedBotActivityKey, attrs, stateVal, nowUnix, 0)
+		if err := m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", unifiedBotActivityKey, attrs, stateVal, apnsTS, 0); err == nil {
+			m.markDeviceDelivered(d.DeviceID, snapSeq)
+		}
 	}
+}
+func (m *Manager) flushPendingToolUpdate(gen uint64) {
+	m.mu.Lock()
+	if !m.pendingToolFlush || (gen != 0 && gen != m.toolFlushTimerGen) {
+		m.mu.Unlock()
+		return
+	}
+	m.pendingToolFlush, m.toolFlushTimer = false, nil
+	if !m.hasAnyBusyBotLocked() {
+		m.mu.Unlock()
+		return
+	}
+	now := m.now()
+	for _, run := range m.botRuns {
+		if run != nil && run.Busy {
+			run.LastPushAt = now
+		}
+	}
+	m.mu.Unlock()
+	m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 }
 func (m *Manager) flushPendingBotActivityEnd(gen uint64) {
 	m.mu.Lock()
@@ -500,11 +636,50 @@ func (m *Manager) flushPendingBotActivityEnd(gen uint64) {
 	completedState, completedAttrs := m.pendingCompleted, m.pendingCompletedAttrs
 	m.pendingCompleted, m.pendingCompletedAttrs, m.botActivityAlive = nil, nil, false
 	m.clearStartCooldownLocked()
+	m.clearDeviceDeliveredLocked()
 	m.mu.Unlock()
 	if completedState == nil || completedAttrs == nil {
 		return
 	}
 	m.sendUnifiedBotEnd(*completedAttrs, *completedState, true)
+}
+func (m *Manager) scheduleToolFlushForRemainingLocked(now time.Time, run *botRunState) {
+	throttle := m.effectiveToolThrottleLocked()
+	var wait time.Duration
+	if rem := throttle - now.Sub(m.lastBotPushAt); rem > wait {
+		wait = rem
+	}
+	if run != nil {
+		if rem := throttle - now.Sub(run.LastPushAt); rem > wait {
+			wait = rem
+		}
+	}
+	if wait <= 0 {
+		wait = throttle
+	}
+	m.scheduleToolFlushLocked(wait)
+}
+func (m *Manager) scheduleToolFlushLocked(delay time.Duration) {
+	if m.pendingToolFlush {
+		return
+	}
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	m.pendingToolFlush = true
+	m.toolFlushTimerGen++
+	gen := m.toolFlushTimerGen
+	m.toolFlushTimer = time.AfterFunc(delay, func() {
+		m.enqueueTimerAction(func() { m.flushPendingToolUpdate(gen) })
+	})
+}
+func (m *Manager) cancelToolFlushLocked() {
+	m.pendingToolFlush = false
+	m.toolFlushTimerGen++
+	if m.toolFlushTimer != nil {
+		m.toolFlushTimer.Stop()
+		m.toolFlushTimer = nil
+	}
 }
 func (m *Manager) scheduleStartTimerLocked(delay time.Duration) {
 	m.cancelStartTimerLocked()

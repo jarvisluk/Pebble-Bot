@@ -262,6 +262,7 @@ func (m *Manager) handleApprovals(payload any) {
 			if run := m.botRuns[botID]; run == nil || !run.Busy {
 				m.botRuns[botID] = &botRunState{BotID: botID, BotName: name, StartedAt: startedAt, StepCount: steps, Queued: queued, MainBusy: taskID == "", Busy: true}
 			}
+			m.botStateSeq++
 			m.mu.Unlock()
 			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 		}
@@ -308,6 +309,9 @@ func (m *Manager) handleApprovals(payload any) {
 				restoredAny = true
 			}
 		}
+	}
+	if restoredAny {
+		m.botStateSeq++
 	}
 	m.mu.Unlock()
 	zzIf(restoredAny, func() { m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "") })
@@ -641,6 +645,7 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		return
 	}
 	nowUnix := m.now().Unix()
+	apnsTS := m.nextAPNsTimestamp(nowUnix)
 	type laJob struct {
 		device      state.PushDevice
 		sendEvent   string
@@ -671,8 +676,8 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		if parentCtx.Err() != nil {
 			return
 		}
-		if err := m.sendSingleLiveActivity(parentCtx, j.device, j.sendEvent, j.token, j.tokenField, activityKey, attrs, stateVal, nowUnix, j.dismissDate); errors.Is(err, ErrInvalidToken) && j.tokenField == "activity" && event == "start" && strings.TrimSpace(j.device.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
-			_ = m.sendSingleLiveActivity(parentCtx, j.device, "start", j.device.LiveActivityStartToken, "start", activityKey, attrs, stateVal, nowUnix, 0)
+		if err := m.sendSingleLiveActivity(parentCtx, j.device, j.sendEvent, j.token, j.tokenField, activityKey, attrs, stateVal, apnsTS, j.dismissDate); errors.Is(err, ErrInvalidToken) && j.tokenField == "activity" && event == "start" && strings.TrimSpace(j.device.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
+			_ = m.sendSingleLiveActivity(parentCtx, j.device, "start", j.device.LiveActivityStartToken, "start", activityKey, attrs, stateVal, apnsTS, 0)
 		}
 		zzIf(j.sendEvent == "end" && j.tokenField == "activity" && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(j.device.DeviceID, "activity", activityKey, j.token) })
 	}

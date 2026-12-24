@@ -136,10 +136,16 @@ type Manager struct {
 	botActivityAlive                                                 bool
 	lastBotPushAt                                                    time.Time
 	lastStartSentAt                                                  map[string]time.Time
-	startDebounceDelay, idleEndDelay                                 time.Duration
+	deviceDeliveredSeq                                               map[string]uint64
+	botStateSeq                                                      uint64
+	lastAPNsTimestamp                                                int64
+	startDebounceDelay, idleEndDelay, toolThrottleDelay              time.Duration
 	startTimer                                                       *time.Timer
 	startTimerGen                                                    uint64
 	pendingStart                                                     bool
+	toolFlushTimer                                                   *time.Timer
+	toolFlushTimerGen                                                uint64
+	pendingToolFlush                                                 bool
 	endTimer                                                         *time.Timer
 	endTimerGen                                                      uint64
 	pendingCompleted                                                 *LiveActivityContentState
@@ -197,7 +203,7 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 }
 func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]string), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
+	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]string), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), deviceDeliveredSeq: make(map[string]uint64), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, toolThrottleDelay: toolThrottleInterval, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
 	if sender != nil {
 		m.wg.Add(1)
 		go m.worker()
@@ -327,6 +333,7 @@ func (m *Manager) Close() {
 	m.stopOnce.Do(func() {
 		m.mu.Lock()
 		m.cancelStartTimerLocked()
+		m.cancelToolFlushLocked()
 		m.cancelEndTimerLocked()
 		m.mu.Unlock()
 		if m.cancel != nil {
@@ -570,6 +577,9 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 	delete(m.approvalSummary, botID)
 	delete(m.taskApprovals, botID)
 	delete(m.recentTaskDoneAt, botID)
+	if wasBusy {
+		m.botStateSeq++
+	}
 	m.mu.Unlock()
 	if wasBusy {
 		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, "")
@@ -609,6 +619,7 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		if !exists || !run.Busy {
 			run = &botRunState{BotID: botID, BotName: name, StartedAt: now, StepCount: 0, LastPushAt: now, Queued: queued, MainBusy: true, Busy: true}
 			m.botRuns[botID] = run
+			m.botStateSeq++
 			m.mu.Unlock()
 			m.syncUnifiedBotActivity(true, "", "", time.Time{}, 0, "")
 			return
@@ -623,14 +634,18 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		inApproval := m.activeApprovalBots[botID]
 		if !wasMainBusy && !inApproval {
 			run.LastPushAt = now
+			m.botStateSeq++
+			m.mu.Unlock()
+			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
+			return
+		}
+		if queuedChanged && !inApproval {
+			m.botStateSeq++
 			m.mu.Unlock()
 			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 			return
 		}
 		m.mu.Unlock()
-		if queuedChanged && !inApproval {
-			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
-		}
 		return
 	}
 	if exists && run.Busy {
@@ -639,6 +654,7 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		if clones := m.activeClones[botID]; len(clones) > 0 {
 			if wasMainBusy && !m.activeApprovalBots[botID] {
 				run.LastPushAt = now
+				m.botStateSeq++
 				m.mu.Unlock()
 				m.syncUnifiedBotActivity(true, "", "", time.Time{}, 0, "")
 				return
@@ -649,6 +665,7 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		run.Busy, run.Queued, run.RecentTools, run.ActiveCloneTaskID, run.LastCloneTool = false, 0, nil, "", ""
 		startedAt, steps, replyPreview := run.StartedAt, run.StepCount, run.LastReplyPreview
 		run.LastReplyPreview = ""
+		m.botStateSeq++
 		m.mu.Unlock()
 		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, replyPreview)
 		return
@@ -718,15 +735,20 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		if !exists || !run.Busy {
 			run = &botRunState{BotID: botID, BotName: name, StartedAt: now, StepCount: 0, LastPushAt: now, MainBusy: false, Busy: true}
 			m.botRuns[botID] = run
+			m.botStateSeq++
 			m.mu.Unlock()
 			m.syncUnifiedBotActivity(true, "", "", time.Time{}, 0, "")
 			return
 		}
+		m.botStateSeq++
 		if !run.MainBusy && newCount != prevCount && !m.activeApprovalBots[botID] {
 			run.LastPushAt = now
 			m.mu.Unlock()
 			m.syncUnifiedBotActivity(newCount > prevCount, "", "", time.Time{}, 0, "")
 			return
+		}
+		if run.MainBusy && !m.activeApprovalBots[botID] {
+			m.scheduleToolFlushForRemainingLocked(now, run)
 		}
 		m.mu.Unlock()
 		return
@@ -772,18 +794,23 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 				delete(m.taskApprovals, botID)
 			}
 		}
-		if run, exists := m.botRuns[botID]; exists && run.Busy && !run.MainBusy {
-			if run.ActiveCloneTaskID == taskID {
-				run.ActiveCloneTaskID, run.LastCloneTool = "", ""
-			}
-			if remaining == 0 {
-				run.Busy, run.Queued, run.RecentTools, run.ActiveCloneTaskID, run.LastCloneTool = false, 0, nil, "", ""
-				startedAt, steps, replyPreview = run.StartedAt, run.StepCount, cmp.Or(taskSummary, run.LastReplyPreview)
-				run.LastReplyPreview = ""
-				shouldSyncEnd = true
+		if run, exists := m.botRuns[botID]; exists && run.Busy {
+			m.botStateSeq++
+			if !run.MainBusy {
+				if run.ActiveCloneTaskID == taskID {
+					run.ActiveCloneTaskID, run.LastCloneTool = "", ""
+				}
+				if remaining == 0 {
+					run.Busy, run.Queued, run.RecentTools, run.ActiveCloneTaskID, run.LastCloneTool = false, 0, nil, "", ""
+					startedAt, steps, replyPreview = run.StartedAt, run.StepCount, cmp.Or(taskSummary, run.LastReplyPreview)
+					run.LastReplyPreview = ""
+					shouldSyncEnd = true
+				} else if !m.activeApprovalBots[botID] {
+					run.LastPushAt = now
+					shouldSyncRemaining = true
+				}
 			} else if !m.activeApprovalBots[botID] {
-				run.LastPushAt = now
-				shouldSyncRemaining = true
+				m.scheduleToolFlushForRemainingLocked(now, run)
 			}
 		}
 	}
@@ -878,15 +905,18 @@ func (m *Manager) handleTaskToolUse(botID string, payload any) {
 		run.LastTool = toolName
 	}
 	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
+	m.botStateSeq++
 	if m.activeApprovalBots[botID] {
 		m.mu.Unlock()
 		return
 	}
-	if now.Sub(m.lastBotPushAt) < toolThrottleInterval || now.Sub(run.LastPushAt) < toolThrottleInterval {
+	if throttle := m.effectiveToolThrottleLocked(); now.Sub(m.lastBotPushAt) < throttle || now.Sub(run.LastPushAt) < throttle {
+		m.scheduleToolFlushForRemainingLocked(now, run)
 		m.mu.Unlock()
 		return
 	}
 	run.LastPushAt = now
+	m.cancelToolFlushLocked()
 	m.mu.Unlock()
 	m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 }
@@ -918,15 +948,18 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	}
 	run.StepCount++
 	run.LastTool = toolName
+	m.botStateSeq++
 	if run.RecentTools = appendRecentTool(run.RecentTools, toolName); m.activeApprovalBots[botID] {
 		m.mu.Unlock()
 		return
 	}
-	if now.Sub(m.lastBotPushAt) < toolThrottleInterval || now.Sub(run.LastPushAt) < toolThrottleInterval {
+	if throttle := m.effectiveToolThrottleLocked(); now.Sub(m.lastBotPushAt) < throttle || now.Sub(run.LastPushAt) < throttle {
+		m.scheduleToolFlushForRemainingLocked(now, run)
 		m.mu.Unlock()
 		return
 	}
 	run.LastPushAt = now
+	m.cancelToolFlushLocked()
 	m.mu.Unlock()
 	m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 }

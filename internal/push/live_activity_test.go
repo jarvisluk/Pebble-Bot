@@ -254,3 +254,205 @@ func TestManagerLiveActivitySubBotRowsOverflowAndBlockedElevation(t *testing.T) 
 	// Main bot is still running go test, so main statusText stays main bot's work rather than swallowing sub-bots.
 	tbGotEq(t, cs.StatusText, "Running go test ./internal/mesh", "expected main status preserved while sub-bot awaits approval, got %q")
 }
+
+type notifyingMockSender struct {
+	mockSender
+	notifyCh chan struct{}
+}
+
+func newNotifyingMockSender() *notifyingMockSender {
+	return &notifyingMockSender{notifyCh: make(chan struct{}, 32)}
+}
+
+func (s *notifyingMockSender) Send(ctx context.Context, req SendRequest) error {
+	err := s.mockSender.Send(ctx, req)
+	select {
+	case s.notifyCh <- struct{}{}:
+	default:
+	}
+	return err
+}
+
+func waitForSenderCount(t *testing.T, sender *notifyingMockSender, want int, timeout time.Duration) []SendRequest {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		reqs := sender.list()
+		if len(reqs) >= want {
+			return reqs
+		}
+		select {
+		case <-sender.notifyCh:
+		case <-timer.C:
+			reqs = sender.list()
+			if len(reqs) >= want {
+				return reqs
+			}
+			t.Fatalf("timed out waiting for %d push requests, got %d: %+v", want, len(reqs), reqs)
+			return nil
+		}
+	}
+}
+
+func TestManagerLiveActivityToolUseTrailingFlush(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-1",
+		Platform:               "ios",
+		Env:                    "sandbox",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-tok",
+		LiveActivityStartToken: "start-tok",
+		Enabled:                true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-unified"))
+	sender := newNotifyingMockSender()
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 2 * time.Minute
+	mgr.toolThrottleDelay = 40 * time.Millisecond
+	defer mgr.Close()
+
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{
+		"id": "alpha", "name": "Alpha", "busy": true,
+	}})
+	reqs := sender.list()
+	tbFailIf(t, len(reqs) != 1, "expected initial busy update, got %d", len(reqs))
+	firstPl, _ := reqs[0].Payload.(APNSPayload)
+	tbGotEq(t, firstPl.APS.ContentState.StatusText, "Thinking…", "expected initial Thinking…, got %q")
+
+	// Rapid tool_use events within throttle window must coalesce and deliver latest tool via trailing flush.
+	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "tool": "read_file"}})
+	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "tool": "go test ./internal/push"}})
+	tbGotEq(t, len(sender.list()), 1, "expected burst within throttle window to be coalesced, got %d")
+
+	reqs = waitForSenderCount(t, sender, 2, 2*time.Second)
+	secondPl, _ := reqs[1].Payload.(APNSPayload)
+	tbFailIf(t, secondPl.APS.Event != "update" || secondPl.APS.ContentState == nil, "expected trailing update, got %+v", secondPl.APS)
+	tbGotEq(t, secondPl.APS.ContentState.StatusText, "Running go test ./internal/push", "expected trailing flush to carry latest tool, got %q")
+	tbGotEq(t, secondPl.APS.ContentState.StepCount, 2, "expected StepCount=2, got %d")
+	tbFailIf(t, secondPl.APS.Timestamp <= firstPl.APS.Timestamp, "expected strictly monotonic aps.timestamp (%d <= %d)", secondPl.APS.Timestamp, firstPl.APS.Timestamp)
+}
+
+func TestManagerLiveActivityTaskToolUseTrailingFlush(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-1",
+		Platform:               "ios",
+		Env:                    "sandbox",
+		BundleID:               "local.pebble.mobile",
+		LiveActivityStartToken: "start-tok",
+		Enabled:                true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-unified"))
+	sender := newNotifyingMockSender()
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 2 * time.Minute
+	mgr.toolThrottleDelay = 40 * time.Millisecond
+	defer mgr.Close()
+
+	mgr.processEvent(rawEvent{Type: "task_created", BotID: "dev", Payload: map[string]any{
+		"id": "t1", "botId": "dev", "alias": "auditor", "status": state.TaskStatusRunning,
+	}})
+	tbGotEq(t, len(sender.list()), 1, "expected initial sub-bot start update, got %d")
+
+	mgr.processEvent(rawEvent{Type: "task_tool_use", BotID: "dev", Payload: map[string]any{
+		"botId": "dev", "taskId": "t1", "tool": "rg LiveActivity apps/apple",
+	}})
+	tbGotEq(t, len(sender.list()), 1, "expected throttled task_tool_use to wait for trailing flush, got %d")
+
+	reqs := waitForSenderCount(t, sender, 2, 2*time.Second)
+	pl, _ := reqs[1].Payload.(APNSPayload)
+	tbFailIf(t, pl.APS.ContentState == nil, "expected content state")
+	tbGotEq(t, pl.APS.ContentState.StatusText, "@auditor: Running rg LiveActivity apps/apple", "expected trailing sub-bot tool update, got %q")
+}
+
+func TestManagerLiveActivityTokenRegisteredCatchUp(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-bg",
+		Platform:               "ios",
+		Env:                    "sandbox",
+		BundleID:               "local.pebble.mobile",
+		LiveActivityStartToken: "start-bg",
+		Enabled:                true,
+	}))
+	sender := newNotifyingMockSender()
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 2 * time.Minute
+	mgr.toolThrottleDelay = 5 * time.Second
+	defer mgr.Close()
+
+	// 1. Push-to-Start fires with initial Thinking… while device has no activity token yet.
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{
+		"id": "alpha", "name": "Alpha", "busy": true,
+	}})
+	reqs := sender.list()
+	tbFailIf(t, len(reqs) != 1 || reqs[0].Token != "start-bg", "expected push-to-start, got %+v", reqs)
+
+	// 2. Bot starts running a command before iOS reports the new activity push token.
+	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "alpha", Payload: map[string]any{
+		"botId": "alpha", "tool": "pytest tests/e2e",
+	}})
+	tbGotEq(t, len(sender.list()), 1, "no update possible before activity token exists, got %d")
+
+	// 3. iOS wakes in background and registers the new activity token -> immediate catch-up push!
+	tbMust(t, store.SetPushActivityToken("iphone-bg", unifiedBotActivityKey, "act-bg-new"))
+	mgr.OnActivityTokenRegistered("iphone-bg", unifiedBotActivityKey, "act-bg-new")
+
+	reqs = waitForSenderCount(t, sender, 2, 2*time.Second)
+	tbGotEq(t, reqs[1].Token, "act-bg-new", "expected catch-up update on newly registered token, got %q")
+	catchUpPl, _ := reqs[1].Payload.(APNSPayload)
+	tbFailIf(t, catchUpPl.APS.Event != "update" || catchUpPl.APS.ContentState == nil, "expected update payload, got %+v", catchUpPl.APS)
+	tbGotEq(t, catchUpPl.APS.ContentState.StatusText, "Running pytest tests/e2e", "expected catch-up update to deliver latest tool, got %q")
+}
+
+func TestManagerLiveActivityMonotonicTimestampWithinSameSecond(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-1",
+		Platform:               "ios",
+		Env:                    "sandbox",
+		BundleID:               "local.pebble.mobile",
+		LiveActivityStartToken: "start-tok",
+		Enabled:                true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-unified"))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
+	defer mgr.Close()
+
+	fixedClock := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return fixedClock }
+
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{"id": "alpha", "name": "Alpha", "busy": true}})
+	mgr.processEvent(rawEvent{Type: "approvals", Payload: map[string]any{"items": []map[string]any{{"id": "apr-1", "botId": "alpha", "botName": "Alpha", "toolName": "bash"}}}})
+	mgr.processEvent(rawEvent{Type: "approvals", Payload: map[string]any{"items": []map[string]any{}}})
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{"id": "alpha", "name": "Alpha", "busy": false}})
+
+	var timestamps []int64
+	for _, r := range sender.list() {
+		if r.PushType != PushTypeLiveActivity {
+			continue
+		}
+		pl, _ := r.Payload.(APNSPayload)
+		timestamps = append(timestamps, pl.APS.Timestamp)
+	}
+	tbFailIf(t, len(timestamps) < 4, "expected at least 4 Live Activity pushes, got %d", len(timestamps))
+	for i := 1; i < len(timestamps); i++ {
+		tbFailIf(t, timestamps[i] <= timestamps[i-1], "timestamps must be strictly increasing even within same wall-clock second: %v", timestamps)
+	}
+}

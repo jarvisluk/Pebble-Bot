@@ -1091,7 +1091,7 @@ internal fun PebbleStore.mergeLiveTurnFromStatus(botId: String, live: LiveTurn?)
         val switchedTurn = prevTurnId.isNotEmpty() && merged.turnId.isNotEmpty() && prevTurnId != merged.turnId
         val lt = merged.lastTool?.takeIf { it.isNotEmpty() }
         if (lt != null) {
-            if (switchedTurn || tools[botId].isNullOrEmpty()) tools[botId] = lt
+            if (tools[botId] != lt) tools[botId] = lt
         } else if (switchedTurn) {
             tools.remove(botId)
         }
@@ -1137,9 +1137,7 @@ internal fun reconcileLiveTurnsFromBots(
                 val switchedTurn = prevTurnId.isNotEmpty() && merged.turnId.isNotEmpty() && prevTurnId != merged.turnId
                 val lt = merged.lastTool?.takeIf { it.isNotEmpty() }
                 if (lt != null) {
-                    if (switchedTurn || tools[id].isNullOrEmpty()) {
-                        if (tools[id] != lt) tools[id] = lt
-                    }
+                    if (tools[id] != lt) tools[id] = lt
                 } else if (switchedTurn && tools.containsKey(id)) {
                     tools.remove(id)
                 }
