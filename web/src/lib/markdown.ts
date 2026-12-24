@@ -252,7 +252,12 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
   flushPara(); flushList(); return out;
 }
 const MD_CACHE_MAX = 512; const mdCacheByLabels = new Map<string, Map<string, string>>(); let mdCacheTotal = 0; const STREAM_MD_CACHE_MAX = 16; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
-onSyntaxHighlighterReady(() => { mdCacheByLabels.clear(); mdCacheTotal = 0; streamMdCache.length = 0; });
+export function clearMarkdownCache(): void {
+  mdCacheByLabels.clear();
+  mdCacheTotal = 0;
+  streamMdCache.length = 0;
+}
+onSyntaxHighlighterReady(() => { clearMarkdownCache(); });
 function renderCodeFenceOpenHtml(lang: string, copyLabel: string, runLabel: string): string {
   const showRun = Boolean(runLabel) && isRunnableShellLang(lang);
   const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`;

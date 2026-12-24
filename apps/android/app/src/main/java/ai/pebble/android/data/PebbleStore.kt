@@ -446,7 +446,32 @@ class PebbleStore(context: Context) {
     private fun loadStringList(key: String): List<String> { val raw = prefs.getString(key, null) ?: return emptyList(); return runCatching { HubJson.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList()) }
     private fun saveStringList(key: String, list: List<String>) { prefs.edit().putString(key, HubJson.encodeToString(list)).apply() }
     internal fun persistServers() { if (isEphemeralSession) return; secureStore.write("servers", HubJson.encodeToString(servers)); prefs.edit().putString("pebble.activeServer", activeServerId).apply() }
-    fun onForegroundChanged(foreground: Boolean) { val wasBg = !inForeground; inForeground = foreground; if (foreground) { if (wasBg && connState == ConnState.CONNECTED && baseURL.isNotEmpty() && activeServer != null) { scope.launch { resume() } }; for (bid in cloneActivity.activeBotIds()) { botNotifFlushJobs.remove(bid)?.cancel(); pendingNotifCloneTaskIds.remove(bid); botNotifThrottle.clear(bid); NotificationHelper.cancelBotActivity(appContext, bid) }; BotActivityService.stop(appContext) } else { flushPendingCachePersists(); syncBackgroundService(); if (isConnected) { for (bid in cloneActivity.activeBotIds()) { syncBotActivityNotification(bid, immediate = true) } } } }
+    fun onForegroundChanged(foreground: Boolean) { val wasBg = !inForeground; inForeground = foreground; if (foreground) { if (wasBg && connState == ConnState.CONNECTED && baseURL.isNotEmpty() && activeServer != null) { scope.launch { resume() } }; for (bid in cloneActivity.activeBotIds()) { botNotifFlushJobs.remove(bid)?.cancel(); pendingNotifCloneTaskIds.remove(bid); botNotifThrottle.clear(bid); NotificationHelper.cancelBotActivity(appContext, bid) }; BotActivityService.stop(appContext) } else { flushPendingCachePersists(); trimMemory(aggressive = false); syncBackgroundService(); if (isConnected) { for (bid in cloneActivity.activeBotIds()) { syncBotActivityNotification(bid, immediate = true) } } } }
+    fun trimMemory(aggressive: Boolean = false) {
+        flushPendingCachePersists()
+        synchronized(mediaCache) {
+            mediaCache.clear()
+            mediaCacheBytes = 0L
+        }
+        ai.pebble.android.ui.chat.clearAuthMediaCache()
+        ai.pebble.android.notify.BotNotificationAvatar.clearCache()
+        ai.pebble.android.ui.desktop.SyntaxHighlighter.clearCache()
+        ai.pebble.android.ui.chat.MarkdownParser.clearCache()
+        ai.pebble.android.ui.chat.clearInlineMarkdownCache()
+        ai.pebble.android.ui.chat.clearChatErrorCache()
+        if (!aggressive) return
+        val busyIds = bots.asSequence().filter { it.isBusy || it.compacting }.map { it.id }.toHashSet()
+        val keepId = activeChat
+        val evictIds = msgs.keys.filter { bid -> bid != keepId && bid !in busyIds }
+        for (bid in evictIds) {
+            msgs.remove(bid)
+            msgIdCache.remove(bid)
+            liveMessageIds.remove(bid)
+            hydratedMessageBots.remove(bid)
+            syncedMessageBots.remove(bid)
+            messageEtags.remove(bid)
+        }
+    }
     fun onActivityResumed() { inForeground = true; BotActivityService.stop(appContext) }
     internal fun activeActivityBotNames(): List<String> { val activeIds = cloneActivity.activeBotIds(); return bots.filter { it.isBusy || it.id in activeIds }.map { it.displayName } }
     fun prepareBackgroundServiceForPause() { val busyNames = activeActivityBotNames(); if (isConnected && busyNames.isNotEmpty()) { BotActivityService.start(appContext, busyNames) } }

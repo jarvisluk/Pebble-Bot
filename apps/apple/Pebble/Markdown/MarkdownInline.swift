@@ -104,6 +104,9 @@ private enum SafeInlineTagKind {
 }
 
 extension MarkdownText {
+    static func clearInlineCache() {
+        inlineCache.removeAllObjects()
+    }
     static func hasCachedInline(_ src: String, palette: Palette, colorTag: UInt8 = 1, mathBaseSize: CGFloat = AppFont.body) -> Bool {
         let key = InlineCacheKey(lang: L.lang, isDark: palette.dark, mathSize: Int(mathBaseSize.rounded()), colorTag: colorTag, colorDesc: "", src: src)
         return inlineCache.object(forKey: key) != nil

@@ -1241,6 +1241,12 @@ final class H264StreamController {
         attemptStartedAt = 0; activeTransport = ""; videoReadyMeta = nil; liveBitrateExactKbps = 0; totalDecodedFramesCount = 0; totalDroppedFramesCount = 0; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0; connectTrace = nil; sentInitialVideoReadyKeyframe = false
         generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if clearDisplayedImage && showingCachedPreview { showingCachedPreview = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
+    func releaseIdleResources() {
+        guard task == nil else { return }
+        if stillImage != nil { stillImage = nil }
+        if showingCachedPreview { showingCachedPreview = false }
+        decoder.stopAndFlush(generation: generation, removeDisplayedImage: true)
+    }
     private var activeRequestedFPS: Int = 0
     func setPreset(_ preset: String, fps: Int? = nil) {
         let clean = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2094,6 +2100,28 @@ final class DesktopStreamHub {
         guard cachedFallbackTarget == target, let img = cachedFallbackImage else { return nil }; return (img, cachedFallbackMeta)
     }
     func clearFallbackCache() { cachedFallbackTarget = ""; cachedFallbackImage = nil; cachedFallbackMeta = nil; cachedPreviewByTarget.removeAll(); previewImagesByTarget.removeAll(); loadedDiskPreviewTargets.removeAll() }
+    func releaseIdleResources() {
+        if leases.isEmpty && !prewarmActive && !controller.isRunning {
+            clearFallbackCache()
+            controller.releaseIdleResources()
+            return
+        }
+        let keep = activeTarget
+        if !keep.isEmpty {
+            previewImagesByTarget = previewImagesByTarget.filter { $0.key == keep }
+            cachedPreviewByTarget = cachedPreviewByTarget.filter { $0.key == keep }
+            loadedDiskPreviewTargets = loadedDiskPreviewTargets.intersection([keep])
+        } else {
+            previewImagesByTarget.removeAll()
+            cachedPreviewByTarget.removeAll()
+            loadedDiskPreviewTargets.removeAll()
+        }
+        if cachedFallbackTarget != keep {
+            cachedFallbackTarget = ""
+            cachedFallbackImage = nil
+            cachedFallbackMeta = nil
+        }
+    }
     @discardableResult private func reconcile(hub: HubStore, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, traceId: String = "", tier: String = "", callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) -> (traceId: String, startedAt: CFAbsoluteTime)? {
         guard let win = leases[.stage] ?? leases[.sidebar] else { stopVideoOnly(clearImage: false); return nil }
         if prewarmActive && controller.isAlive && activeTarget == win.target && activeCodec == win.codec && activeIsV2 == win.isV2 && activeViewOnly == win.viewOnly && activeBaseURL == hub.baseURL && activeAuthToken == hub.authToken {

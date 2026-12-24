@@ -239,7 +239,7 @@ extension HubStore {
         guard !baseURL.isEmpty else { return [] }; let d: MessagesResp = try await callAPI("/api/bots/\(enc(botId))/collab/\(enc(peerId))?limit=\(limit)"); return d.messages ?? []
     }
     func fetchMediaData(_ path: String) async throws -> Data {
-        let target = try api.resolveRequestTarget(path, requireSameOrigin: true); let key = target.url.absoluteString as NSString; if let cached = mediaCache.object(forKey: key) { return Data(referencing: cached) }; let data = try await rawAPI(path, requireSameOrigin: true); mediaCache.setObject(data as NSData, forKey: key); return data
+        let target = try api.resolveRequestTarget(path, requireSameOrigin: true); let key = target.url.absoluteString as NSString; if let cached = mediaCache.object(forKey: key) { return Data(referencing: cached) }; let data = try await rawAPI(path, requireSameOrigin: true); mediaCache.setObject(data as NSData, forKey: key, cost: data.count); return data
     }
     func fetchCommands(_ botId: String, force: Bool = false) async throws -> [SlashCommandItem] {
         guard !botId.isEmpty, !baseURL.isEmpty else { return [] }

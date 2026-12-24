@@ -48,6 +48,13 @@
 			remoteGlobalIDString = B0A000000000000000000310;
 			remoteInfo = PebbleMac;
 		};
+		B0A000000000000000000720 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B0A00000000000000000000C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B0A00000000000000000000B;
+			remoteInfo = Pebble;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -86,6 +93,7 @@
 		B0A000000000000000000601 /* PebbleMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0A000000000000000000602 /* DesktopInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DesktopInteractionTests.swift; path = Tests/DesktopInteractionTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DesktopShortcutMapperTests.swift; path = Tests/DesktopShortcutMapperTests.swift; sourceTree = "<group>"; };
+		B0A000000000000000000701 /* PebbleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -139,6 +147,11 @@
 			path = PebbleNotificationService;
 			sourceTree = "<group>";
 		};
+		B0A000000000000000000700 /* PebbleUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PebbleUITests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -183,6 +196,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B0A000000000000000000711 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -198,6 +218,7 @@
 				B0A000000000000000000200 /* PebbleLiveActivity */,
 				B0A000000000000000000410 /* PebbleNotificationService */,
 				B0A000000000000000000606 /* Tests */,
+				B0A000000000000000000700 /* PebbleUITests */,
 				B0A000000000000000000015 /* Info.plist */,
 				B0A000000000000000000302 /* Info-macOS.plist */,
 				B0A00000000000000000000A /* Frameworks */,
@@ -213,6 +234,7 @@
 				B0A000000000000000000201 /* PebbleLiveActivity.appex */,
 				B0A000000000000000000405 /* PebbleNotificationService.appex */,
 				B0A000000000000000000601 /* PebbleMacTests.xctest */,
+				B0A000000000000000000701 /* PebbleUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -343,6 +365,27 @@
 			productReference = B0A000000000000000000601 /* PebbleMacTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		B0A000000000000000000710 /* PebbleUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B0A000000000000000000715 /* Build configuration list for PBXNativeTarget "PebbleUITests" */;
+			buildPhases = (
+				B0A000000000000000000712 /* Sources */,
+				B0A000000000000000000711 /* Frameworks */,
+				B0A000000000000000000713 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B0A000000000000000000722 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				B0A000000000000000000700 /* PebbleUITests */,
+			);
+			name = PebbleUITests;
+			productName = PebbleUITests;
+			productReference = B0A000000000000000000701 /* PebbleUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -373,6 +416,7 @@
 				B0A000000000000000000210 /* PebbleLiveActivity */,
 				B0A000000000000000000411 /* PebbleNotificationService */,
 				B0A000000000000000000610 /* PebbleMacTests */,
+				B0A000000000000000000710 /* PebbleUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -407,6 +451,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B0A000000000000000000613 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B0A000000000000000000713 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -460,6 +511,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B0A000000000000000000712 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -477,6 +535,11 @@
 			isa = PBXTargetDependency;
 			target = B0A000000000000000000310 /* PebbleMac */;
 			targetProxy = B0A000000000000000000620 /* PBXContainerItemProxy */;
+		};
+		B0A000000000000000000722 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B0A00000000000000000000B /* Pebble */;
+			targetProxy = B0A000000000000000000720 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -800,6 +863,42 @@
 			};
 			name = Release;
 		};
+		B0A000000000000000000716 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).UITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Pebble;
+				USES_XCTRUNNER = YES;
+			};
+			name = Debug;
+		};
+		B0A000000000000000000717 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).UITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Pebble;
+				USES_XCTRUNNER = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -853,6 +952,15 @@
 			buildConfigurations = (
 				B0A000000000000000000616 /* Debug */,
 				B0A000000000000000000617 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B0A000000000000000000715 /* Build configuration list for PBXNativeTarget "PebbleUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B0A000000000000000000716 /* Debug */,
+				B0A000000000000000000717 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

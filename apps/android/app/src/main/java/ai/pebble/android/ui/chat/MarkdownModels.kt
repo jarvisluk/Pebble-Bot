@@ -21,6 +21,7 @@ enum class TableAlign {
 }
 object MarkdownParser {
     private const val PARSE_CACHE_MAX = 256; private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean = size > PARSE_CACHE_MAX }
+    fun clearCache() { synchronized(parseCache) { parseCache.clear() } }
     private fun isMdRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
     internal fun matchDetailsOpenEnd(s: String, start: Int, end: Int): Int {
         if (end - start < 9 || !s.regionMatches(start, "<details", 0, 8, ignoreCase = true)) return -1

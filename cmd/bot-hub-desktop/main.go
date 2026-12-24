@@ -5,10 +5,13 @@ import (
 	"bot-hub/internal/cli"
 	"bot-hub/internal/desktophost"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/runtimeenv"
 	"bot-hub/internal/update"
 	webassets "bot-hub/internal/web"
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -17,10 +20,12 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -80,6 +85,7 @@ func main() {
 	if os.Getenv("PEBBLE_START_HIDDEN") == "1" {
 		startHidden = true
 	}
+	runtimeenv.ConfigureProcessMemoryOnce(runtimeenv.ProfileDesktop)
 	desktophost.ShellEnv()
 	dir, err := desktophost.DataDir()
 	zzIf(err != nil, func() { log.Fatal(err) })
@@ -96,7 +102,12 @@ type desktop struct {
 	startHidden      bool
 	host             *desktophost.Host
 	app              *application.App
+	winMu            sync.Mutex
 	win              *application.WebviewWindow
+	destroyingWinIDs map[uint]struct{}
+	imeGuard         *winIMEFocusGuard
+	quitting         atomic.Bool
+	park             *webviewParkController
 	trayMu           sync.Mutex
 	menu             *application.Menu
 	serveWithRestart func(ctx context.Context, root string, onRestart func(update.RestartRequest)) error
@@ -106,6 +117,37 @@ type desktop struct {
 	startJoinMesh    func(desktophost.JoinMeshRequest)
 	restartMu        sync.Mutex
 	pendingRestart   *update.RestartRequest
+}
+
+func (d *desktop) currentWindow() *application.WebviewWindow {
+	d.winMu.Lock()
+	defer d.winMu.Unlock()
+	return d.win
+}
+
+func (d *desktop) setWindow(win *application.WebviewWindow) {
+	d.winMu.Lock()
+	d.win = win
+	if win != nil && d.destroyingWinIDs != nil {
+		delete(d.destroyingWinIDs, win.ID())
+	}
+	d.winMu.Unlock()
+}
+
+func (d *desktop) consumeDestroyingWindow(win *application.WebviewWindow) bool {
+	if d.quitting.Load() {
+		return true
+	}
+	if win == nil {
+		return false
+	}
+	d.winMu.Lock()
+	defer d.winMu.Unlock()
+	if _, ok := d.destroyingWinIDs[win.ID()]; ok {
+		delete(d.destroyingWinIDs, win.ID())
+		return true
+	}
+	return false
 }
 
 func newDesktop(dir string) *desktop {
@@ -137,10 +179,12 @@ func (d *desktop) requestUpdateRestart(req update.RestartRequest) {
 	d.restartMu.Unlock()
 	log.Printf("[update] restarting desktop app into v%s", req.NewVersion)
 	if quit != nil {
+		d.quitting.Store(true)
 		go quit()
 		return
 	}
 	if app != nil {
+		d.quitting.Store(true)
 		go app.Quit()
 	}
 }
@@ -155,7 +199,15 @@ func (d *desktop) execPendingRestart() error {
 	log.Printf("[update] executing restart into v%s", req.NewVersion)
 	return req.Exec()
 }
-func (d *desktop) setWindowURL(u string) { zzIf(d.win != nil, func() { d.win.SetURL(u) }) }
+func (d *desktop) setWindowURL(u string) {
+	if d.park != nil {
+		d.park.SetTargetURL(u)
+		return
+	}
+	if win := d.currentWindow(); win != nil {
+		win.SetURL(u)
+	}
+}
 func webview2AdditionalBrowserArgs(getenv func(string) string) []string {
 	if getenv == nil {
 		return nil
@@ -172,8 +224,9 @@ func webview2AdditionalBrowserArgs(getenv func(string) string) []string {
 
 func desktopWindowsOptions(wndProc func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool), getenv func(string) string) application.WindowsOptions {
 	opts := application.WindowsOptions{
-		WndProcInterceptor:    wndProc,
-		AdditionalBrowserArgs: webview2AdditionalBrowserArgs(getenv),
+		WndProcInterceptor:            wndProc,
+		DisableQuitOnLastWindowClosed: true,
+		AdditionalBrowserArgs:         webview2AdditionalBrowserArgs(getenv),
 	}
 	if getenv != nil {
 		userDataDir := strings.TrimSpace(getenv("PEBBLE_WEBVIEW2_USER_DATA_FOLDER"))
@@ -187,46 +240,226 @@ func desktopWindowsOptions(wndProc func(hwnd uintptr, msg uint32, wParam, lParam
 	return opts
 }
 
-func (d *desktop) run() {
-	app := application.New(application.Options{Name: "Pebble", Description: "Personal bot hub", Icon: appIcon, Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, Windows: desktopWindowsOptions(d.winWndProcInterceptor(), os.Getenv), OnShutdown: func() { d.host.Halt() }})
-	d.restartMu.Lock()
-	d.app = app
-	d.restartMu.Unlock()
+func desktopLinuxOptions() application.LinuxOptions {
+	return application.LinuxOptions{
+		DisableQuitOnLastWindowClosed: true,
+	}
+}
+
+func desktopSingleInstanceUniqueID(dir string) string {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return "ai.pebble.desktop"
+	}
+	clean = filepath.Clean(clean)
+	if defDir, err := desktophost.DataDir(); err == nil && filepath.Clean(defDir) == clean {
+		return "ai.pebble.desktop"
+	}
+	sum := sha256.Sum256([]byte(clean))
+	return "ai.pebble.desktop.d" + hex.EncodeToString(sum[:6])
+}
+
+func desktopSingleInstanceOptions(goos, dir string, getenv func(string) string, onSecond func(application.SecondInstanceData)) *application.SingleInstanceOptions {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv("PEBBLE_DESKTOP_SINGLE_INSTANCE"))) {
+	case "0", "false", "off", "disable", "disabled":
+		return nil
+	}
+	if goos == "linux" && strings.TrimSpace(getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
+		return nil
+	}
+	return &application.SingleInstanceOptions{
+		UniqueID:               desktopSingleInstanceUniqueID(dir),
+		OnSecondInstanceLaunch: onSecond,
+	}
+}
+
+func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 	isWin := runtime.GOOS == "windows"
-	winOpts := desktopWindowOptions(isWin)
-	winOpts.Hidden = d.startHidden
-	d.win = d.app.Window.NewWithOptions(winOpts)
-	d.win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(d.win.NativeWindow()) })
-	d.win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
-		configureMacWindow(d.win.NativeWindow())
+	win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(win.NativeWindow()) })
+	win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
+		configureMacWindow(win.NativeWindow())
 		if runtime.GOOS == "darwin" {
-			d.win.ExecJS(macShellInitJS)
+			win.ExecJS(macShellInitJS)
 		}
 	})
 	if isWin {
 		syncWinMax := func(max bool) {
-			d.win.ExecJS("document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(max) + ");")
+			win.ExecJS("document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(max) + ");")
 		}
-		d.win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
-			d.win.ExecJS(winShellInitJS + "document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(d.win.IsMaximised()) + ");")
+		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+			win.ExecJS(winShellInitJS + "document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(win.IsMaximised()) + ");")
 		})
-		d.win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) { syncWinMax(true) })
-		d.win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) { syncWinMax(false) })
-		d.win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) { syncWinMax(d.win.IsMaximised()) })
-		d.app.Event.On("pebble:win:minimize", func(*application.CustomEvent) { d.win.Minimise() })
-		d.app.Event.On("pebble:win:maximize", func(*application.CustomEvent) { d.win.ToggleMaximise() })
-		d.app.Event.On("pebble:win:close", func(*application.CustomEvent) { d.win.Close() })
+		win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) { syncWinMax(true) })
+		win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) { syncWinMax(false) })
+		win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) { syncWinMax(win.IsMaximised()) })
 	}
-	d.win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { d.win.Hide(); e.Cancel() })
-	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.win.Show() })
+	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if d.consumeDestroyingWindow(win) {
+			return
+		}
+		win.Hide()
+		d.park.OnHide()
+		e.Cancel()
+	})
+	win.RegisterHook(events.Common.WindowHide, func(*application.WindowEvent) {
+		if d.currentWindow() != win {
+			return
+		}
+		d.park.OnHide()
+	})
+	win.RegisterHook(events.Common.WindowMinimise, func(*application.WindowEvent) {
+		if d.currentWindow() != win {
+			return
+		}
+		d.park.NotifySoftHidden()
+	})
+	win.RegisterHook(events.Common.WindowShow, func(*application.WindowEvent) {
+		if d.currentWindow() == win {
+			d.park.OnShow()
+		}
+	})
+	win.RegisterHook(events.Common.WindowUnMinimise, func(*application.WindowEvent) {
+		if d.currentWindow() == win {
+			d.park.OnShow()
+		}
+	})
+}
+
+func (d *desktop) createWindow(targetURL string) {
+	if d.app == nil {
+		return
+	}
+	if d.imeGuard != nil {
+		d.imeGuard.reset()
+	}
+	winOpts := desktopWindowOptions(runtime.GOOS == "windows")
+	winOpts.Hidden = false
+	winOpts.URL = targetURL
+	win := d.app.Window.NewWithOptions(winOpts)
+	win.Show()
+	win.Focus()
+}
+
+func (d *desktop) showWindow() {
+	win := d.currentWindow()
+	if win == nil {
+		return
+	}
+	if win.IsMinimised() {
+		win.UnMinimise()
+	}
+	win.Show()
+	win.Focus()
+}
+
+func (d *desktop) destroyWindow() {
+	d.winMu.Lock()
+	win := d.win
+	if win == nil {
+		d.winMu.Unlock()
+		return
+	}
+	if d.destroyingWinIDs == nil {
+		d.destroyingWinIDs = make(map[uint]struct{})
+	}
+	d.destroyingWinIDs[win.ID()] = struct{}{}
+	d.win = nil
+	d.winMu.Unlock()
+	if d.imeGuard != nil {
+		d.imeGuard.reset()
+	}
+	win.Close()
+}
+
+func (d *desktop) openOrFocusWindow() {
+	if d.park != nil {
+		go d.park.OpenOrShow()
+		return
+	}
+	d.showWindow()
+}
+
+func (d *desktop) run() {
+	parkDelay, parkEnabled := desktopHideParkPolicy(os.Getenv)
+	d.park = newWebviewParkController(d.startHidden, parkDelay, parkEnabled, webviewParkOps{
+		createWindow:  d.createWindow,
+		showWindow:    d.showWindow,
+		destroyWindow: d.destroyWindow,
+		setURL: func(u string) {
+			if win := d.currentWindow(); win != nil {
+				win.SetURL(u)
+			}
+		},
+		execJS: func(js string) {
+			if win := d.currentWindow(); win != nil {
+				win.ExecJS(js)
+			}
+		},
+	})
+	app := application.New(application.Options{
+		Name:        "Pebble",
+		Description: "Personal bot hub",
+		Icon:        appIcon,
+		Assets:      application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true},
+		Mac:         application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
+		Windows:     desktopWindowsOptions(d.winWndProcInterceptor(), os.Getenv),
+		Linux:       desktopLinuxOptions(),
+		SingleInstance: desktopSingleInstanceOptions(runtime.GOOS, d.dir, os.Getenv, func(data application.SecondInstanceData) {
+			secondHidden, _ := parseDesktopLaunchArgs(data.Args)
+			if !secondHidden {
+				d.openOrFocusWindow()
+			}
+		}),
+		OnShutdown: func() {
+			d.quitting.Store(true)
+			d.park.Stop()
+			d.host.Halt()
+		},
+	})
+	d.restartMu.Lock()
+	d.app = app
+	d.restartMu.Unlock()
+	isWin := runtime.GOOS == "windows"
+	d.app.Window.OnCreate(func(w application.Window) {
+		win, ok := w.(*application.WebviewWindow)
+		if !ok || win == nil {
+			return
+		}
+		d.setWindow(win)
+		d.attachWindowHooks(win)
+	})
+	if isWin {
+		d.app.Event.On("pebble:win:minimize", func(*application.CustomEvent) {
+			if win := d.currentWindow(); win != nil {
+				win.Minimise()
+			}
+		})
+		d.app.Event.On("pebble:win:maximize", func(*application.CustomEvent) {
+			if win := d.currentWindow(); win != nil {
+				win.ToggleMaximise()
+			}
+		})
+		d.app.Event.On("pebble:win:close", func(*application.CustomEvent) {
+			if win := d.currentWindow(); win != nil {
+				win.Close()
+			}
+		})
+	}
+	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.openOrFocusWindow() })
 	tray := d.app.SystemTray.New()
 	if runtime.GOOS == "darwin" {
 		tray.SetTemplateIcon(trayMacTemplateIcon)
 	} else {
 		tray.SetIcon(trayColorIcon)
 	}
+	if isWin {
+		tray.OnClick(func() { d.openOrFocusWindow() })
+	}
 	menu := d.app.NewMenu()
-	menu.Add("Open Pebble").OnClick(func(*application.Context) { d.win.Show(); d.win.Focus() })
+	menu.Add("Open Pebble").OnClick(func(*application.Context) { d.openOrFocusWindow() })
 	menu.Add("Open Data Folder").OnClick(func(*application.Context) { _ = d.app.Browser.OpenFile(d.dir) })
 	menu.AddSeparator()
 	autoPrefs := loadAutostartPrefs(d.dir)
@@ -254,11 +487,15 @@ func (d *desktop) run() {
 		}
 	})
 	menu.AddSeparator()
-	menu.Add("Quit").OnClick(func(*application.Context) { d.app.Quit() })
+	menu.Add("Quit").OnClick(func(*application.Context) {
+		d.quitting.Store(true)
+		d.app.Quit()
+	})
 	d.trayMu.Lock()
 	d.menu = menu
 	d.trayMu.Unlock()
 	tray.SetMenu(menu)
+	d.park.EnsureInitialWindow()
 	d.startInitialTasks()
 	if err := d.app.Run(); err != nil {
 		log.Fatal(err)
