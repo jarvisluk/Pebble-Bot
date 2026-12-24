@@ -90,7 +90,7 @@ class ApkSelfUpdaterTest {
 
     @Test
     fun findVerifiedStagedApkHitsCacheOnlyWhenShaMatches() {
-        val tmpDir = createTempDir(prefix = "pebble-apk-cache-test")
+        val tmpDir = kotlin.io.path.createTempDirectory("pebble-apk-cache-test").toFile()
         try {
             val payload = "fake-signed-apk-v0.5.0".toByteArray()
             val expectedSha = ApkSelfUpdater.bytesToHex(
