@@ -17,6 +17,12 @@ enum PebbleBrand {
 struct PebbleSurfaceTokens {
     let dark: Bool; var text: Color { PebbleBrand.color(dark ? "#f3f1ee" : "#171717") }; var text2: Color { PebbleBrand.color(dark ? "#ccc7c1" : "#52525b") }; var mute: Color { PebbleBrand.color(dark ? "#948e88" : "#8e8e98") }; var card: Color { PebbleBrand.color(dark ? "#171717" : "#ffffff") }; var s1: Color { PebbleBrand.color(dark ? "#232323" : "#ededef") }; var s2: Color { PebbleBrand.color(dark ? "#303030" : "#e2e2e7") }; var busy: Color { PebbleBrand.color(dark ? "#ff9f0a" : "#f59e0b") }; var busyInk: Color { PebbleBrand.color(dark ? "#ff9f0a" : "#92400e") }; var danger: Color { PebbleBrand.color(dark ? "#ff453a" : "#dc2626") }; var pink: Color { PebbleBrand.color(dark ? "#2c1616" : "#feecec") }; var pinkInk: Color { PebbleBrand.color(dark ? "#ff6961" : "#dc2626") }; var sage: Color { PebbleBrand.color(dark ? "#14261c" : "#e6f6ec") }; var sageInk: Color { PebbleBrand.color(dark ? "#30d158" : "#16a34a") }
     var busySoft: Color { PebbleBrand.color(dark ? "#2b2113" : "#fef3dc") }; var eye: Color { PebbleBrand.color(PebbleBrand.eyeHex) }
+    var insetSurface: Color { dark ? Color.white.opacity(0.075) : Color.black.opacity(0.05) }
+    var chipSurface: Color { dark ? Color.white.opacity(0.085) : Color.black.opacity(0.055) }
+    var hairline: Color { dark ? Color.white.opacity(0.09) : Color.black.opacity(0.075) }
+    var approvalSurface: Color { dark ? PebbleBrand.color("#ff9f0a").opacity(0.14) : PebbleBrand.color("#f59e0b").opacity(0.11) }
+    var completedSurface: Color { dark ? PebbleBrand.color("#30d158").opacity(0.12) : PebbleBrand.color("#16a34a").opacity(0.09) }
+    var errorSurface: Color { dark ? PebbleBrand.color("#ff453a").opacity(0.14) : PebbleBrand.color("#dc2626").opacity(0.09) }
 }
 private func pebbleGlyphTransform(in rect: CGRect) -> CGAffineTransform { let side = min(rect.width, rect.height); let k = side / 100.0; return CGAffineTransform(translationX: rect.midX - side / 2.0, y: rect.midY - side / 2.0).scaledBy(x: k, y: k) }
 private struct ParametricPebbleBody: Shape {
@@ -37,11 +43,33 @@ private struct BrandPebbleEyes: Shape {
 }
 struct PebbleActivityAvatar: View {
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced; let kind: String
-    let botId: String?; let botAvatar: String?; let botColorHex: String; let phase: String; let size: CGFloat; let compact: Bool; let badgeRingColor: Color?
-    private var showBadge: Bool { badgeRingColor != nil && !compact }
+    let botId: String?; let botAvatar: String?; let botColorHex: String; let phase: String; let size: CGFloat; let compact: Bool; let badgeRingColor: Color?; var isSubBot: Bool = false
+    private var showBadge: Bool { badgeRingColor != nil && !compact && !isSubBot }
     var body: some View {
         ZStack {
-            if kind == "desktop" { BrandPebbleSilhouette().fill(PebbleBrand.color(PebbleBrand.brandHex).opacity(isLuminanceReduced ? 0.78 : 1.0)); BrandPebbleEyes(compact: compact).fill(PebbleBrand.color(PebbleBrand.eyeHex)) } else { let id = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let frame = pebbleFrame(pebbleParams(resolvePebbleSeed(id: id, avatar: botAvatar)), t: 0, busy: false); ParametricPebbleBody(frame: frame).fill(PebbleBrand.color(botColorHex).opacity(isLuminanceReduced ? 0.78 : 1.0)); ParametricPebbleEyes(frame: frame, compact: compact).fill(PebbleBrand.color(PebbleBrand.eyeHex)) }
+            if kind == "desktop" {
+                BrandPebbleSilhouette().fill(PebbleBrand.color(PebbleBrand.brandHex).opacity(isLuminanceReduced ? 0.78 : 1.0))
+                BrandPebbleEyes(compact: compact).fill(PebbleBrand.color(PebbleBrand.eyeHex))
+            } else {
+                let id = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let frame = pebbleFrame(pebbleParams(resolvePebbleSeed(id: id, avatar: botAvatar)), t: 0, busy: false)
+                let accent = PebbleBrand.color(botColorHex)
+                if isSubBot {
+                    let strokeWidth = max(1.2, size * 0.095)
+                    ParametricPebbleBody(frame: frame)
+                        .fill(accent.opacity(isLuminanceReduced ? 0.16 : 0.24))
+                        .padding(strokeWidth * 0.6)
+                    ParametricPebbleBody(frame: frame)
+                        .stroke(accent.opacity(isLuminanceReduced ? 0.72 : 0.96), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
+                        .padding(strokeWidth * 0.6)
+                    ParametricPebbleEyes(frame: frame, compact: true)
+                        .fill(accent.opacity(isLuminanceReduced ? 0.78 : 0.98))
+                        .padding(strokeWidth * 0.6)
+                } else {
+                    ParametricPebbleBody(frame: frame).fill(accent.opacity(isLuminanceReduced ? 0.78 : 1.0))
+                    ParametricPebbleEyes(frame: frame, compact: compact).fill(PebbleBrand.color(PebbleBrand.eyeHex))
+                }
+            }
         }.frame(width: size, height: size)
         .overlay(alignment: .bottomTrailing) {
             if showBadge, let ring = badgeRingColor { phaseBadge(ring: ring).offset(x: 2, y: 2) }

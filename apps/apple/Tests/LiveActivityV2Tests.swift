@@ -27,6 +27,7 @@ enum LiveActivityV2Tests {
 
     static func main() {
         testToolSemanticStateE1ClassificationAndL10n()
+        testTextCompactionAndRedundancyFiltering()
         testSubBotSnapshotsSortingColorAndOverflow()
         testPlannerSingleAndMultiBotSubBotElevation()
         testContentStateSubBotCodableRoundTrip()
@@ -120,6 +121,36 @@ enum LiveActivityV2Tests {
         for zhExpected in ["思考中", "搜索中", "读取中", "编辑中", "执行命令", "浏览网页", "分身并行", "调用扩展"] {
             expectTrue(zhText.contains("\"\(zhExpected)\""), "zh-Hans contains short label \(zhExpected)")
         }
+    }
+
+    private static func testTextCompactionAndRedundancyFiltering() {
+        // Prefix stripping (EN & ZH)
+        expectEqual(PebbleLiveActivityText.stripRunningPrefix("Running go test ./internal/push"), "go test ./internal/push", "strip EN Running prefix")
+        expectEqual(PebbleLiveActivityText.stripRunningPrefix("正在运行 git status"), "git status", "strip ZH running prefix")
+        expectEqual(PebbleLiveActivityText.stripRunningPrefix("edit_file main.swift"), "edit_file main.swift", "preserve bare tool expression")
+
+        // Redundant generic status detection
+        expectTrue(PebbleLiveActivityText.isRedundantGenericStatus("", hasSubBots: false), "empty is redundant")
+        expectTrue(PebbleLiveActivityText.isRedundantGenericStatus("Thinking…", hasSubBots: false), "Thinking is redundant")
+        expectTrue(PebbleLiveActivityText.isRedundantGenericStatus("正在思考…", hasSubBots: false), "ZH Thinking is redundant")
+        expectTrue(PebbleLiveActivityText.isRedundantGenericStatus("2 sub-bots working", hasSubBots: true), "sub-bot count redundant when sub-bot tray visible")
+        expectTrue(PebbleLiveActivityText.isRedundantGenericStatus("2 个分身工作中", hasSubBots: true), "ZH sub-bot count redundant when sub-bot tray visible")
+        expectTrue(!PebbleLiveActivityText.isRedundantGenericStatus("Running go test ./internal/push", hasSubBots: false), "concrete tool command is not redundant")
+
+        // Deep path compaction & tool chip labeling
+        expectEqual(
+            PebbleLiveActivityText.compactActionTarget("Running read_file apps/apple/PebbleLiveActivity/PebbleLiveActivityView.swift"),
+            "read_file · PebbleLiveActivityView.swift",
+            "deep path compacted to readable filename"
+        )
+        expectEqual(
+            PebbleLiveActivityText.compactActionTarget("Running go test ./internal/push"),
+            "go test ./internal/push",
+            "command with args preserved cleanly"
+        )
+        expectEqual(PebbleLiveActivityText.shortToolChipLabel("mcp__pebble__notify"), "notify", "MCP tool chip shortened")
+        expectEqual(PebbleLiveActivityText.shortToolChipLabel("/bin/zsh -lc 'ls'"), "zsh", "path-prefixed shell chip shortened")
+        expectEqual(PebbleLiveActivityText.shortToolChipLabel("default_api:read_file"), "read_file", "namespaced tool chip shortened")
     }
 
     private static func testSubBotSnapshotsSortingColorAndOverflow() {
