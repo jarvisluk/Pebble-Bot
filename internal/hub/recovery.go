@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const maxAutoRecoveries, maxInFlightRecoveryAge, inFlightProgressMinStep = 2, 30 * time.Minute, 2 * time.Second
@@ -110,7 +111,13 @@ func buildCrashRecoveryPrompt(originalPrompt string, tools []string, partialText
 	}
 	if trimmed := strings.TrimSpace(partialText); trimmed != "" {
 		excerpt := trimmed
-		zzIf(len(excerpt) > 600, func() { excerpt = "..." + excerpt[len(excerpt)-600:] })
+		if len(excerpt) > 600 {
+			cut := len(excerpt) - 600
+			for cut < len(excerpt) && !utf8.RuneStart(excerpt[cut]) {
+				cut++
+			}
+			excerpt = "..." + excerpt[cut:]
+		}
 		notes = append(notes, "Partial output before restart:\n"+excerpt)
 	}
 	if len(notes) == 0 {

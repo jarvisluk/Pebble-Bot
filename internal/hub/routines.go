@@ -775,6 +775,7 @@ func (h *Hub) AckRoutineError(botID, routineID string) (state.RoutineErrorAck, e
 	}
 	h.InvalidateBotStatusCache(botID)
 	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "routineId": routineID, "errorAck": ack}})
+	h.notifyLocalSyncChange("portable", "")
 	return ack, nil
 }
 func (h *Hub) ClearRoutineErrorAck(botID, routineID string) error {
@@ -789,6 +790,7 @@ func (h *Hub) ClearRoutineErrorAck(botID, routineID string) error {
 	}
 	h.InvalidateBotStatusCache(botID)
 	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "routineId": routineID}})
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func (h *Hub) AckAllRoutineErrors(botID string) (int, error) {

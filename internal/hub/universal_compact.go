@@ -504,12 +504,16 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 
 	if contextTokens <= 0 && h != nil && h.store != nil && sess.ID != "" {
 		if msgs, err := h.store.SessionContextMessagesAfterSeq(sess.ID, 0, ""); err == nil && len(msgs) > 0 {
-			totalChars := 0
+			est := 0
 			for i := range msgs {
-				totalChars += len(msgs[i].Text)
+				est += estimateTextTokens(msgs[i].Text)
 			}
-			if totalChars > 0 {
-				contextTokens = totalChars / 4
+			if est > 0 {
+				coldStart := harnessColdStartTokens(harnessName)
+				if windowTokens == 0 || coldStart < windowTokens/2 {
+					est += coldStart
+				}
+				contextTokens = est
 				if contextTokens < 1 {
 					contextTokens = 1
 				}
@@ -1374,6 +1378,7 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 		CompletedAt:                  nowStr,
 	}
 	recCopy := rec
+	dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, sess.TurnCount, now)
 	dividerMsg := h.appendMessage(state.ChatMessage{
 		BotID:     bot.ID,
 		SessionID: sess.ID,
@@ -1382,8 +1387,14 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 		From:      "system",
 		Text:      "",
 		Rotation:  &recCopy,
+		CreatedAt: dividerCreatedAt,
 	})
 	rec.DividerMsgUID = dividerMsg.ID
+	if dividerMsg.ID != "" && h.store != nil {
+		if updated, ok, err := h.store.UpdateMessageRotation(dividerMsg.ID, rec); err == nil && ok {
+			h.publishUpdatedMessage(updated)
+		}
+	}
 	if _, err := h.store.InsertContextRotation(rec); err != nil {
 		log.Printf("hub: failed to insert pebble_compact rotation for bot %s session %s: %v", bot.ID, sess.ID, err)
 	}
@@ -1942,6 +1953,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 			CompletedAt:                  nowStr,
 		}
 		rotCopy := rotRec
+		dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, prev.ID, prev.TurnCount, h.now())
 		dividerMsg := h.appendMessage(state.ChatMessage{
 			BotID:     bot.ID,
 			SessionID: prev.ID,
@@ -1950,8 +1962,14 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 			From:      "system",
 			Text:      "",
 			Rotation:  &rotCopy,
+			CreatedAt: dividerCreatedAt,
 		})
 		rotRec.DividerMsgUID = dividerMsg.ID
+		if dividerMsg.ID != "" && h.store != nil {
+			if updated, ok, err := h.store.UpdateMessageRotation(dividerMsg.ID, rotRec); err == nil && ok {
+				h.publishUpdatedMessage(updated)
+			}
+		}
 		_, _ = h.store.InsertContextRotation(rotRec)
 	}
 	h.InvalidateBotStatusCache(targetBotID)

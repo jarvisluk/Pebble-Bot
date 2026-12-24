@@ -327,6 +327,7 @@ func (h *Hub) markLaneMessagesBotRead(ids []string) {
 	var notifyID string
 	var notifyCount int
 	for _, msg := range updated {
+		h.enqueueEventLogMessage(msg, false)
 		h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: msg})
 		if strings.EqualFold(strings.TrimSpace(msg.OriginHost), localHost) {
 			notifyID = msg.ID
@@ -2989,17 +2990,19 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			},
 			OnQuestion: onQuestion, OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
-				if toolName != "" {
-					markFirstToken()
-					h.markLaneInitialRead(lane)
-					toolMu.Lock()
-					if toolCounts[toolName] == 0 {
-						toolOrder = append(toolOrder, toolName)
-					}
-					toolCounts[toolName]++
-					totalToolCalls++
-					toolMu.Unlock()
+				toolName = normalizeHubToolName(toolName)
+				if toolName == "" {
+					return
 				}
+				markFirstToken()
+				h.markLaneInitialRead(lane)
+				toolMu.Lock()
+				if toolCounts[toolName] == 0 {
+					toolOrder = append(toolOrder, toolName)
+				}
+				toolCounts[toolName]++
+				totalToolCalls++
+				toolMu.Unlock()
 				h.emitLiveToolStep(lane, bot.ID, toolName)
 				if opts.OnToolUse != nil {
 					opts.OnToolUse(toolName)
@@ -4052,6 +4055,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						CompletedAt:                  nowStr,
 					}
 					rotCopy := rotRec
+					dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, turnNum, h.now())
 					dividerMsg := h.appendMessage(state.ChatMessage{
 						BotID:     bot.ID,
 						SessionID: sess.ID,
@@ -4060,8 +4064,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						From:      "system",
 						Text:      "",
 						Rotation:  &rotCopy,
+						CreatedAt: dividerCreatedAt,
 					})
 					rotRec.DividerMsgUID = dividerMsg.ID
+					if dividerMsg.ID != "" && h.store != nil {
+						if updated, ok, err := h.store.UpdateMessageRotation(dividerMsg.ID, rotRec); err == nil && ok {
+							h.publishUpdatedMessage(updated)
+						}
+					}
 					_, _ = h.store.InsertContextRotation(rotRec)
 				}
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})

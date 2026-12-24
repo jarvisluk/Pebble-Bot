@@ -3749,12 +3749,14 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					},
 					OnQuestion: onQuestion, OnPermission: onPermission,
 					OnToolUse: func(toolName string) {
-						if toolName != "" {
-							markFirstToken()
-							attemptToolCalls.Add(1)
-							h.markTaskInitialRead(task, activeRun)
-							streamer.RecordTool(toolName)
+						toolName = normalizeHubToolName(toolName)
+						if toolName == "" {
+							return
 						}
+						markFirstToken()
+						attemptToolCalls.Add(1)
+						h.markTaskInitialRead(task, activeRun)
+						streamer.RecordTool(toolName)
 						if req.OnToolUse != nil {
 							req.OnToolUse(toolName)
 						}
@@ -3784,15 +3786,17 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				},
 				OnQuestion: onQuestion, OnPermission: onPermission,
 				OnToolUse: func(toolName string) {
+					toolName = normalizeHubToolName(toolName)
+					if toolName == "" {
+						return
+					}
 					if progressTracker != nil {
 						progressTracker.onTool(toolName)
 					}
-					if toolName != "" {
-						markFirstToken()
-						attemptToolCalls.Add(1)
-						h.markTaskInitialRead(task, activeRun)
-						streamer.RecordTool(toolName)
-					}
+					markFirstToken()
+					attemptToolCalls.Add(1)
+					h.markTaskInitialRead(task, activeRun)
+					streamer.RecordTool(toolName)
 					if req.OnToolUse != nil {
 						req.OnToolUse(toolName)
 					}
