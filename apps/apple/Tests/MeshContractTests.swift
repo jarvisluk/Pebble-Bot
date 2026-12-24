@@ -6,7 +6,7 @@ import UIKit; typealias PlatformImage = UIImage
 #endif
 @main
 enum MeshContractTests {
-    private static var passed = 0; private static var failed = 0; private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String, file: StaticString = #file, line: UInt = #line) { if actual == expected { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr) } }; private static func expectTrue(_ cond: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) { expectEqual(cond, true, label, file: file, line: line) }; private static func decode<T: Decodable>(_ type: T.Type, _ json: String, _ label: String) -> T? { do { let value = try JSONDecoder().decode(T.self, from: Data(json.utf8)); passed += 1; return value } catch { failed += 1; fputs("FAIL [\(label)] decode error: \(error)\n", stderr); return nil } }; static func main() { testBotWorkspaceSandboxAndHarnessCapabilities(); testSettingsNodeAndMeshStatusDecoding(); testNodePriorityTiersAndTelemetry(); testTaskPlacementAndRoutingFormatting(); testClusterStatusMeshAndPriority(); print("MeshContractTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
+    private static var passed = 0; private static var failed = 0; private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String, file: StaticString = #file, line: UInt = #line) { if actual == expected { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr) } }; private static func expectTrue(_ cond: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) { expectEqual(cond, true, label, file: file, line: line) }; private static func decode<T: Decodable>(_ type: T.Type, _ json: String, _ label: String) -> T? { do { let value = try JSONDecoder().decode(T.self, from: Data(json.utf8)); passed += 1; return value } catch { failed += 1; fputs("FAIL [\(label)] decode error: \(error)\n", stderr); return nil } }; static func main() { testBotWorkspaceSandboxAndHarnessCapabilities(); testSettingsNodeAndMeshStatusDecoding(); testNodePriorityTiersAndTelemetry(); testTaskPlacementAndRoutingFormatting(); testClusterStatusMeshAndPriority(); testPairingPreflightCircuitBreaker(); print("MeshContractTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
     private static func testBotWorkspaceSandboxAndHarnessCapabilities() {
         if let bot = decode(
             BotStatus.self,
@@ -176,5 +176,58 @@ enum MeshContractTests {
         }
         """
         if let st = decode(ClusterStatus.self, json, "ClusterStatus mesh + priority") { expectEqual(st.hosts.first?.priorityTier, "primary", "cluster host priorityTier"); expectEqual(st.nodes.first?.priorityTier, "standard", "cluster node priorityTier"); expectEqual(st.nodes.first?.rttMs, 12, "cluster node rttMs"); expectEqual(st.mesh?.peerId, "12D3KooWCluster", "cluster mesh peerId"); expectEqual(st.mesh?.eventLogCount, 7, "cluster mesh eventLogCount") }
+    }
+    private static func testPairingPreflightCircuitBreaker() {
+        let localMulti = PebblePairingNodeContext(peerId: "peer-local", meshId: "a1b2c3d4e5f6", meshName: "Main", meshSize: 3, peerCount: 2, pebbleLinked: true)
+        let standaloneHost = PebblePairingNodeContext(peerId: "peer-win", meshId: "f6e5d4c3b2a1", meshName: "WinPC", meshSize: 1, peerCount: 0, pebbleLinked: false)
+        let healthyPeer = PebblePairingNodeContext(peerId: "peer-mac", meshId: "112233445566", meshName: "Mac", meshSize: 2, peerCount: 1, pebbleLinked: true)
+        let freshPebble = PebblePairingNodeContext(peerId: "peer-new", meshId: "665544332211", meshName: "NewMac", meshSize: 1, peerCount: 0, pebbleLinked: true)
+
+        // Standalone desktop host (pebbleLinked=false) must route to joinTarget and hard-block pullEnroll.
+        expectEqual(PebblePairingPreflight.resolveDirection(local: localMulti, target: standaloneHost), .joinTarget, "standalone target resolves to joinTarget")
+        if case .failure(let err) = PebblePairingPreflight.validatePullEnroll(local: localMulti, target: standaloneHost) {
+            expectEqual(err.code, .standalonePullUnsupported, "standalone target pull error code")
+        } else {
+            expectTrue(false, "expected standalone target pullEnroll to fail")
+        }
+
+        // Empty or placeholder meshId fails closed to .choose and blocks pullEnroll.
+        expectEqual(PebblePairingDirection.resolve(localMeshID: "", localMeshSize: 3, targetMeshID: "665544332211", targetMeshSize: 1), .choose, "empty local meshId fails closed")
+        expectEqual(PebblePairingDirection.resolve(localMeshID: "a1b2c3d4e5f6", localMeshSize: 3, targetMeshID: "default", targetMeshSize: 1), .choose, "placeholder target meshId fails closed")
+
+        // Healthy non-empty target mesh blocks silent pullEnroll unless allowReplaceNonEmptyMesh=true.
+        expectEqual(PebblePairingPreflight.resolveDirection(local: localMulti, target: healthyPeer), .choose, "non-empty target resolves to choose")
+        if case .failure(let err) = PebblePairingPreflight.validatePullEnroll(local: localMulti, target: healthyPeer) {
+            expectEqual(err.code, .nonEmptyMeshSwitchBlocked, "non-empty target pull error code")
+            expectTrue(err.requireConfirmation, "non-empty target requires confirmation")
+        } else {
+            expectTrue(false, "expected non-empty target pullEnroll without confirm to fail")
+        }
+        if case .success = PebblePairingPreflight.validatePullEnroll(local: localMulti, target: healthyPeer, options: .init(allowReplaceNonEmptyMesh: true)) {
+            passed += 1
+        } else {
+            expectTrue(false, "expected non-empty target pullEnroll with confirm to succeed")
+        }
+
+        // Fresh pebble-linked single node allows pullTarget.
+        expectEqual(PebblePairingPreflight.resolveDirection(local: localMulti, target: freshPebble), .pullTarget, "fresh pebble node resolves to pullTarget")
+        if case .success = PebblePairingPreflight.validatePullEnroll(local: localMulti, target: freshPebble) {
+            passed += 1
+        } else {
+            expectTrue(false, "expected fresh pebble node pullEnroll to succeed")
+        }
+
+        // Parse pl=0 / pl=1 / pc query params from pebble://join URI.
+        if let parsedStandalone = PebbleParsedMeshInviteURI.parse("pebble://join?p=peer-win&t=tok123&m=f6e5d4c3b2a1&s=1&pl=0") {
+            expectEqual(parsedStandalone.pebbleLinked, false, "parsed pl=0")
+        } else {
+            expectTrue(false, "expected standalone invite URI to parse")
+        }
+        if let parsedLinked = PebbleParsedMeshInviteURI.parse("pebble://join?p=peer-mac&t=tok456&m=112233445566&s=3&pc=2&pl=1") {
+            expectEqual(parsedLinked.pebbleLinked, true, "parsed pl=1")
+            expectEqual(parsedLinked.peerCount, 2, "parsed pc=2")
+        } else {
+            expectTrue(false, "expected pebbleLinked invite URI to parse")
+        }
     }
 }

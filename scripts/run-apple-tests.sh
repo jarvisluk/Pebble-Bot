@@ -120,7 +120,7 @@ CONTRACT_TESTS=(
   "KeyboardAvoidanceTests|apps/apple/Tests/KeyboardAvoidanceTests.swift apps/apple/Pebble/KeyboardAvoidance.swift"
   "LiveActivityV2Tests|apps/apple/Tests/LiveActivityV2Tests.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Shared/PebbleActivityAttributes.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "MacMenuBarTests|apps/apple/Tests/MacMenuBarTests.swift apps/apple/Pebble/MacMenuBarPlanner.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Pebble/Models.swift @LAN"
-  "MeshContractTests|apps/apple/Tests/MeshContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
+  "MeshContractTests|apps/apple/Tests/MeshContractTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/PebbleMeshPairing.swift apps/apple/Pebble/LANDiscoveryBrowser.swift @LAN @ISO"
   "NotificationAvatarTests|apps/apple/Tests/NotificationAvatarTests.swift apps/apple/Shared/PebbleBotNotificationAvatar.swift apps/apple/Pebble/PebbleCore.swift"
   "PebbleCoreGoldenTests|apps/apple/Tests/PebbleCoreGoldenTests.swift apps/apple/Pebble/PebbleCore.swift"
   "QuotaAnalyticsTests|apps/apple/Tests/QuotaAnalyticsTests.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift"

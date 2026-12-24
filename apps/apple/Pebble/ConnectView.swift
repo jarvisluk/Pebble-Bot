@@ -31,9 +31,11 @@ struct ConnectView: View {
                     pendingChoice = nil
                     connect(address: choice.raw, token: token, fromScan: true)
                 }
-                Button(hub.t("meshPairPullTarget", ["target": targetName, "m": choice.localSize])) {
-                    pendingChoice = nil
-                    startPullHost(parsed: choice.parsed, fromScan: true)
+                if choice.parsed.pebbleLinked != false {
+                    Button(hub.t("meshPairPullTarget", ["target": targetName, "m": choice.localSize])) {
+                        pendingChoice = nil
+                        startPullHost(parsed: choice.parsed, fromScan: true, allowReplaceNonEmptyMesh: true)
+                    }
                 }
                 Button(hub.t("cancel"), role: .cancel) {
                     pendingChoice = nil
@@ -276,8 +278,9 @@ struct ConnectView: View {
         let norm = normalizeAddress(s); address = norm.cleanAddress
         if !norm.token.isEmpty { token = norm.token }
         if let parsed = parseMeshInviteURI(s) {
-            let ctx = hub.currentMeshPairingContext()
-            let dir = resolvePairingDirection(localMeshID: ctx.meshId, localMeshSize: ctx.meshSize, targetMeshID: parsed.meshId, targetMeshSize: parsed.meshSize)
+            let localCtx = hub.currentMeshPairingNodeContext()
+            let targetCtx = targetPairingNodeContext(from: parsed)
+            let dir = resolvePairingDirection(local: localCtx, target: targetCtx)
             switch dir {
             case .sameMesh:
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false }
@@ -293,18 +296,18 @@ struct ConnectView: View {
                 return
             case .choose:
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false }
-                pendingChoice = (raw: s, parsed: parsed, localSize: ctx.meshSize)
+                pendingChoice = (raw: s, parsed: parsed, localSize: localCtx.effectiveMeshSize)
                 return
             }
         }
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false; pairingFromScan = true; submitting = true }
         connect(address: s, token: norm.token.isEmpty ? token : norm.token, fromScan: true)
     }
-    private func startPullHost(parsed: MeshInviteParsed, fromScan: Bool = false) {
+    private func startPullHost(parsed: MeshInviteParsed, fromScan: Bool = false, allowReplaceNonEmptyMesh: Bool = false) {
         pairingTask?.cancel(); invitePending = nil; pairingFromScan = fromScan; submitting = true; err = ""; infoHint = ""
         pairingTask = Task {
             do {
-                try await hub.pullHostIntoCurrentMesh(parsed: parsed, onPending: { pending in
+                try await hub.pullHostIntoCurrentMesh(parsed: parsed, allowReplaceNonEmptyMesh: allowReplaceNonEmptyMesh, onPending: { pending in
                     Task { @MainActor in invitePending = pending }
                 })
                 submitting = false; pairingFromScan = false; pairingTask = nil; invitePending = nil

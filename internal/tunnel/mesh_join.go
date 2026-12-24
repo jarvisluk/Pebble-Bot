@@ -38,18 +38,28 @@ type MeshBootstrapResult struct {
 	FallbackLinks     []string            `json:"fallbackLinks,omitempty"`
 	Token             string              `json:"token,omitempty"`
 	Role              string              `json:"role"`
+	PebbleLinked      bool                `json:"pebbleLinked,omitempty"`
+	PeerCount         int                 `json:"peerCount,omitempty"`
 	ServerVersion     string              `json:"serverVersion,omitempty"`
 	ServerApp         string              `json:"serverApp,omitempty"`
 	ProtocolVersion   int                 `json:"protocolVersion,omitempty"`
 	MinClientProtocol int                 `json:"minClientProtocol,omitempty"`
 	Compat            *compat.Report      `json:"compat,omitempty"`
 	Peers             []MeshBootstrapPeer `json:"peers,omitempty"`
+	DialedLink        string              `json:"-"`
 }
 type MeshJoinClientOptions struct {
 	Identity                 *mesh.Identity
 	Name, Role, PriorityTier string
 	ListenAddrs              []string
 	ExplicitTok              string
+	SourceMeshID             string
+}
+type MeshVerifyClientOptions struct {
+	Identity        *mesh.Identity
+	ExpectedMeshID  string
+	ExpectedPeerID  string
+	ExtraCandidates []string
 }
 type LANJoinPending struct {
 	ID            string `json:"id"`
@@ -170,7 +180,23 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 		if len(candidates) == 0 {
 			return MeshBootstrapResult{}, errors.New("invite contains no reachable peer addresses")
 		}
-		payload := map[string]any{"enrollToken": inv.EnrollToken, "peerId": peerID, "name": strings.TrimSpace(opts.Name), "os": runtime.GOOS, "arch": runtime.GOARCH, "role": role, "priorityTier": strings.TrimSpace(opts.PriorityTier), "listenAddrs": opts.ListenAddrs}
+		payload := map[string]any{
+			"enrollToken":  inv.EnrollToken,
+			"peerId":       peerID,
+			"name":         strings.TrimSpace(opts.Name),
+			"os":           runtime.GOOS,
+			"arch":         runtime.GOARCH,
+			"role":         role,
+			"priorityTier": strings.TrimSpace(opts.PriorityTier),
+			"listenAddrs":  opts.ListenAddrs,
+			"pebbleLinked": true,
+		}
+		if mid := strings.TrimSpace(inv.MeshID); mid != "" {
+			payload["targetMeshId"] = mid
+		}
+		if srcMid := strings.TrimSpace(opts.SourceMeshID); srcMid != "" {
+			payload["sourceMeshId"] = srcMid
+		}
 		var lastErr error
 		for _, cand := range candidates {
 			dctx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -188,12 +214,13 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 			cleanup()
 			cancel()
 			if jerr != nil {
-				if lastErr = jerr; status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusBadRequest {
+				if lastErr = jerr; status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusBadRequest || status == http.StatusConflict {
 					return MeshBootstrapResult{}, jerr
 				}
 				continue
 			}
 			zzIf(resp.Bootstrap.MeshLink == "", func() { resp.Bootstrap.MeshLink = cand })
+			resp.Bootstrap.DialedLink = cand
 			return resp.Bootstrap, nil
 		}
 		zzIf(lastErr == nil, func() { lastErr = errors.New("failed to reach invite peer") })
@@ -279,4 +306,114 @@ func PollLANJoin(ctx context.Context, pending LANJoinPending, id *mesh.Identity)
 	var out LANJoinPollResult
 	_, _, err = doJoinJSON(dctx, cli, http.MethodGet, base+"/api/mesh/join-requests/"+url.PathEscape(pending.ID), "", map[string]string{"X-Pebble-Join-Nonce": pending.Nonce}, nil, &out)
 	return out, err
+}
+
+// VerifyJoinedMeshPeer performs a reverse authenticated QUIC Mesh probe against the target
+// peer's /api/mesh/status endpoint using the newly minted device token and local Mesh identity.
+// It verifies that:
+//  1. The target is reachable over QUIC Mesh and accepts the minted Bearer token (200 OK).
+//  2. The target's Mesh runtime is enabled and its meshId matches the expected trusted meshId.
+//  3. The target's peerId matches expectedPeerID (when provided).
+//  4. When local Identity is provided, the target reports our PeerID in connectedPeers and
+//     (when supported by the remote server) callerPeerRegistered=true.
+func VerifyJoinedMeshPeer(ctx context.Context, bs MeshBootstrapResult, opts MeshVerifyClientOptions) error {
+	tok := strings.TrimSpace(bs.Token)
+	if tok == "" {
+		return errors.New("joined bootstrap token is empty")
+	}
+	expectedMeshID := strings.TrimSpace(cmp.Or(opts.ExpectedMeshID, bs.MeshID))
+	if !mesh.IsTrustedMeshID(expectedMeshID) {
+		return fmt.Errorf("expected meshId %q is untrusted", expectedMeshID)
+	}
+	expectedPeerID := strings.TrimSpace(cmp.Or(opts.ExpectedPeerID, bs.InviterPeerID))
+	localPeerID := ""
+	if opts.Identity != nil && !opts.Identity.PeerID.IsZero() {
+		localPeerID = opts.Identity.PeerID.String()
+	}
+
+	rawCandidates := make([]string, 0, 2+len(bs.FallbackLinks)+len(opts.ExtraCandidates))
+	if bs.DialedLink != "" {
+		rawCandidates = append(rawCandidates, bs.DialedLink)
+	}
+	if bs.MeshLink != "" {
+		rawCandidates = append(rawCandidates, bs.MeshLink)
+	}
+	rawCandidates = append(rawCandidates, bs.FallbackLinks...)
+	rawCandidates = append(rawCandidates, opts.ExtraCandidates...)
+
+	seen := make(map[string]struct{}, len(rawCandidates))
+	candidates := make([]string, 0, len(rawCandidates))
+	for _, raw := range rawCandidates {
+		clean, _ := ExtractTokenFromLink(raw)
+		clean = strings.TrimSpace(clean)
+		if clean == "" || !mesh.IsMeshURL(clean) {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		candidates = append(candidates, clean)
+	}
+	if len(candidates) == 0 {
+		return errors.New("no QUIC mesh link available for reverse verification")
+	}
+
+	var lastErr error
+	for _, cand := range candidates {
+		dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		cli, base, cleanup, derr := dialMeshHTTPClient(dctx, cand, opts.Identity)
+		if derr != nil {
+			cancel()
+			lastErr = derr
+			continue
+		}
+		var st struct {
+			Enabled              bool     `json:"enabled"`
+			MeshID               string   `json:"meshId"`
+			PeerID               string   `json:"peerId"`
+			ConnectedPeers       []string `json:"connectedPeers"`
+			CallerPeerRegistered *bool    `json:"callerPeerRegistered"`
+		}
+		status, _, herr := doJoinJSON(dctx, cli, http.MethodGet, base+"/api/mesh/status", tok, nil, nil, &st)
+		cleanup()
+		cancel()
+		if herr != nil {
+			lastErr = herr
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				return fmt.Errorf("reverse mesh auth failed (http %d): %w", status, herr)
+			}
+			continue
+		}
+		if !st.Enabled {
+			return errors.New("remote mesh runtime is disabled")
+		}
+		gotMeshID := strings.TrimSpace(st.MeshID)
+		if !mesh.IsTrustedMeshID(gotMeshID) || !strings.EqualFold(gotMeshID, expectedMeshID) {
+			return fmt.Errorf("remote meshId mismatch: got %q, expected %q", gotMeshID, expectedMeshID)
+		}
+		if expectedPeerID != "" && strings.TrimSpace(st.PeerID) != "" && !strings.EqualFold(strings.TrimSpace(st.PeerID), expectedPeerID) {
+			return fmt.Errorf("remote peerId mismatch: got %q, expected %q", st.PeerID, expectedPeerID)
+		}
+		if localPeerID != "" {
+			if st.CallerPeerRegistered != nil && !*st.CallerPeerRegistered {
+				return fmt.Errorf("remote mesh has not registered local peer %s", localPeerID)
+			}
+			foundPeer := false
+			for _, cp := range st.ConnectedPeers {
+				if strings.EqualFold(strings.TrimSpace(cp), localPeerID) {
+					foundPeer = true
+					break
+				}
+			}
+			if !foundPeer {
+				return fmt.Errorf("remote mesh status connectedPeers does not include local peer %s", localPeerID)
+			}
+		}
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("reverse QUIC verification failed")
+	}
+	return lastErr
 }

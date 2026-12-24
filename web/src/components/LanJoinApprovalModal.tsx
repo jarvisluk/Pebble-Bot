@@ -40,10 +40,11 @@ function resolveDeadlineMs(request: LANJoinRequestView): number {
 
 function isStaleJoinRequestError(e: unknown): boolean {
   if (e instanceof APIError) {
-    if (e.status === 404 || e.status === 409) return true;
     if (e.code === 'join_request_not_found' || e.code === 'join_request_expired' || e.code === 'join_request_already_resolved') {
       return true;
     }
+    if (e.status === 404) return true;
+    if (e.status === 409) return !e.code;
   }
   if (e instanceof Error) {
     const lower = e.message.toLowerCase();

@@ -9,13 +9,18 @@ import ai.pebble.android.data.MeshJoinBootstrap
 import ai.pebble.android.data.cleanDiscoveredHostName
 import ai.pebble.android.data.resolvedDiscoveredHostName
 import ai.pebble.android.data.PairingDirection
+import ai.pebble.android.data.PairingNodeContext
 import ai.pebble.android.data.PairingPhase
+import ai.pebble.android.data.PairingPreflight
+import ai.pebble.android.data.PairingPreflightErrorCode
 import ai.pebble.android.data.ParsedMeshInvite
+import ai.pebble.android.data.PullPreflightOptions
 import ai.pebble.android.data.RaceCandidate
 import ai.pebble.android.data.buildInviteCandidateLinks
 import ai.pebble.android.data.buildInviteRaceCandidates
 import ai.pebble.android.data.hasDualPathMeshLink
 import ai.pebble.android.data.isPrivateLanHost
+import ai.pebble.android.data.isStaleJoinRequestError
 import ai.pebble.android.data.orderInviteAddrs
 import ai.pebble.android.data.pairingPhaseSubtitleKey
 import ai.pebble.android.data.resolvePairingDirection
@@ -346,5 +351,35 @@ class PairingFastPathTest {
         assertEquals(PairingDirection.JOIN_TARGET, resolvePairingDirection("mesh-a", 1, "mesh-b", 3))
         assertEquals(PairingDirection.PULL_TARGET, resolvePairingDirection("mesh-a", 2, "mesh-b", 1))
         assertEquals(PairingDirection.CHOOSE, resolvePairingDirection("mesh-a", 2, "mesh-b", 3))
+        assertEquals(PairingDirection.CHOOSE, resolvePairingDirection("", 3, "mesh-b", 1))
+        assertEquals(PairingDirection.CHOOSE, resolvePairingDirection("mesh-a", 3, "default", 1))
+    }
+
+    @Test
+    fun pairingPreflightCircuitBreakerEnforcesHardGates() {
+        val localMulti = PairingNodeContext(peerId = "peer-local", meshId = "a1b2c3d4e5f6", meshName = "Main", meshSize = 3, peerCount = 2, pebbleLinked = true)
+        val standaloneHost = PairingNodeContext(peerId = "peer-win", meshId = "f6e5d4c3b2a1", meshName = "WinPC", meshSize = 1, peerCount = 0, pebbleLinked = false)
+        val healthyPeer = PairingNodeContext(peerId = "peer-mac", meshId = "112233445566", meshName = "Mac", meshSize = 2, peerCount = 1, pebbleLinked = true)
+        val freshPebble = PairingNodeContext(peerId = "peer-new", meshId = "665544332211", meshName = "NewMac", meshSize = 1, peerCount = 0, pebbleLinked = true)
+
+        assertEquals(PairingDirection.JOIN_TARGET, resolvePairingDirection(localMulti, standaloneHost))
+        val standaloneErr = PairingPreflight.validatePullEnroll(localMulti, standaloneHost)
+        assertEquals(PairingPreflightErrorCode.STANDALONE_PULL_UNSUPPORTED, standaloneErr?.code)
+
+        assertEquals(PairingDirection.CHOOSE, resolvePairingDirection(localMulti, healthyPeer))
+        val nonEmptyErr = PairingPreflight.validatePullEnroll(localMulti, healthyPeer)
+        assertEquals(PairingPreflightErrorCode.NON_EMPTY_MESH_SWITCH_BLOCKED, nonEmptyErr?.code)
+        assertEquals(true, nonEmptyErr?.requireConfirmation)
+        assertEquals(null, PairingPreflight.validatePullEnroll(localMulti, healthyPeer, PullPreflightOptions(allowReplaceNonEmptyMesh = true)))
+
+        assertEquals(PairingDirection.PULL_TARGET, resolvePairingDirection(localMulti, freshPebble))
+        assertEquals(null, PairingPreflight.validatePullEnroll(localMulti, freshPebble))
+
+        val selfErr = PairingPreflight.validatePullEnroll(localMulti, localMulti.copy(meshId = "998877665544"))
+        assertEquals(PairingPreflightErrorCode.SELF_PAIRING_BLOCKED, selfErr?.code)
+
+        assertFalse(isStaleJoinRequestError(HubException("blocked", status = 409, code = "non_empty_mesh_switch_blocked")))
+        assertTrue(isStaleJoinRequestError(HubException("expired", status = 409, code = "join_request_expired")))
+        assertTrue(isStaleJoinRequestError(HubException("legacy conflict", status = 409, code = "")))
     }
 }

@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestMeshProfileBackupSwitchCleanAndRestoreZeroDataLoss(t *testing.T) {
@@ -210,4 +212,49 @@ func TestMeshProfileValidationAndConcurrentAccess(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestMeshProfileSwitchNonEmptyGuardAndCAS(t *testing.T) {
+	srv, _ := newMeshOnboardingTestServer(t, "guard-admin-tok")
+	origMeshID := srv.meshFingerprint()
+	stateDir := srv.meshProfileStateDir()
+	vaultFile := filepath.Join(stateDir, "vault", "keep.json")
+	tbMustf(t, os.MkdirAll(filepath.Dir(vaultFile), 0o700), "mkdir vault: %v")
+	tbMustf(t, os.WriteFile(vaultFile, []byte(`{"keep":true}`), 0o600), "write vault: %v")
+
+	// Simulate a healthy multi-node Mesh (cachedMeshPeerCount >= 2).
+	srv.fleetObsMu.Lock()
+	if srv.fleetPeerObs == nil {
+		srv.fleetPeerObs = make(map[string]cluster.PeerObservation)
+	}
+	srv.fleetPeerObs["peer-remote-node"] = cluster.PeerObservation{Online: true, LastSeenAt: time.Now()}
+	srv.fleetObsMu.Unlock()
+
+	doReq := func(path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer guard-admin-tok")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Switching away from non-empty Mesh to unbacked target without allowCreateEmpty -> 409 non_empty_mesh_switch_blocked.
+	blocked := doReq("/api/mesh/profiles/mesh-empty-new/switch", `{"meshName":"Empty New"}`)
+	tbFailIf(t, blocked.Code != http.StatusConflict || !strings.Contains(blocked.Body.String(), "non_empty_mesh_switch_blocked"),
+		"expected 409 non_empty_mesh_switch_blocked, got %d %s", blocked.Code, blocked.Body.String())
+	if raw, err := os.ReadFile(vaultFile); err != nil || string(raw) != `{"keep":true}` {
+		t.Fatalf("expected vault file preserved after blocked switch, err=%v content=%q", err, string(raw))
+	}
+
+	// 2. CAS mismatch -> 409 mesh_id_mismatch.
+	casBad := doReq("/api/mesh/profiles/mesh-empty-new/switch", `{"allowCreateEmpty":true,"expectedCurrentMeshId":"wrong-mesh-id"}`)
+	tbFailIf(t, casBad.Code != http.StatusConflict || !strings.Contains(casBad.Body.String(), "mesh_id_mismatch"),
+		"expected 409 mesh_id_mismatch, got %d %s", casBad.Code, casBad.Body.String())
+
+	// 3. Explicit allowCreateEmpty + matching expectedCurrentMeshId -> 200 OK.
+	ok := doReq("/api/mesh/profiles/mesh-empty-new/switch", `{"meshName":"Empty New","allowCreateEmpty":true,"expectedCurrentMeshId":"`+origMeshID+`"}`)
+	tbFailIf(t, ok.Code != http.StatusOK, "expected 200 with allowCreateEmpty+CAS, got %d %s", ok.Code, ok.Body.String())
 }

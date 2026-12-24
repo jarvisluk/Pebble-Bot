@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/jarvisluk/pebble-kit/compat"
 	"github.com/jarvisluk/pebble-kit/mesh"
@@ -32,20 +33,22 @@ import (
 const defaultMeshInviteTTL, maxMeshInviteTTL, maxMeshInviteUses, defaultLANJoinRequestTTL, maxPendingLANJoinRequests, lanJoinRateWindow, lanJoinMaxPerIPPerWindow = 120 * time.Second, 60 * time.Minute, 10, 90 * time.Second, 5, time.Minute, 5
 
 type meshInviteRecord struct {
-	ID          string    `json:"id"`
-	EnrollToken string    `json:"-"`
-	URI         string    `json:"uri"`
-	MeshID      string    `json:"meshId,omitempty"`
-	MeshSize    int       `json:"meshSize,omitempty"`
-	PullEnroll  bool      `json:"-"`
-	MeshLink    string    `json:"meshLink,omitempty"`
-	TailcatLink string    `json:"tailcatLink,omitempty"`
-	Channels    []string  `json:"channels,omitempty"`
-	QRURL       string    `json:"qrUrl"`
-	CreatedAt   time.Time `json:"createdAt"`
-	ExpiresAt   time.Time `json:"expiresAt"`
-	MaxUses     int       `json:"maxUses"`
-	UsedCount   int       `json:"usedCount"`
+	ID           string    `json:"id"`
+	EnrollToken  string    `json:"-"`
+	URI          string    `json:"uri"`
+	MeshID       string    `json:"meshId,omitempty"`
+	MeshSize     int       `json:"meshSize,omitempty"`
+	PeerCount    int       `json:"peerCount,omitempty"`
+	PebbleLinked bool      `json:"pebbleLinked"`
+	PullEnroll   bool      `json:"-"`
+	MeshLink     string    `json:"meshLink,omitempty"`
+	TailcatLink  string    `json:"tailcatLink,omitempty"`
+	Channels     []string  `json:"channels,omitempty"`
+	QRURL        string    `json:"qrUrl"`
+	CreatedAt    time.Time `json:"createdAt"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+	MaxUses      int       `json:"maxUses"`
+	UsedCount    int       `json:"usedCount"`
 }
 type meshInviteUsedEvent struct {
 	InviteID      string `json:"inviteId"`
@@ -68,6 +71,8 @@ type meshJoinBootstrap struct {
 	FallbackLinks      []string            `json:"fallbackLinks,omitempty"`
 	Token              string              `json:"token,omitempty"`
 	Role               string              `json:"role"`
+	PebbleLinked       bool                `json:"pebbleLinked"`
+	PeerCount          int                 `json:"peerCount,omitempty"`
 	ServerVersion      string              `json:"serverVersion,omitempty"`
 	ServerApp          string              `json:"serverApp,omitempty"`
 	ProtocolVersion    int                 `json:"protocolVersion,omitempty"`
@@ -100,11 +105,14 @@ type lanJoinRequestRecord struct {
 	SASCode           string         `json:"sasCode"`
 	Status            string         `json:"status"`
 	SourceAddr        string         `json:"sourceAddr,omitempty"`
-	Direction         string         `json:"direction,omitempty"`
-	TargetMeshID      string         `json:"targetMeshId,omitempty"`
-	TargetMeshName    string         `json:"targetMeshName,omitempty"`
-	TargetInviteURI   string         `json:"-"`
-	CreatedAt         time.Time      `json:"createdAt"`
+	Direction              string         `json:"direction,omitempty"`
+	TargetMeshID           string         `json:"targetMeshId,omitempty"`
+	TargetMeshName         string         `json:"targetMeshName,omitempty"`
+	TargetInviteURI        string         `json:"-"`
+	targetPebbleLinked     *bool
+	currentPeerCount       int
+	requireNonEmptyConfirm bool
+	CreatedAt              time.Time      `json:"createdAt"`
 	ExpiresAt         time.Time      `json:"expiresAt"`
 	nonce             string
 	includeBootstrap  bool
@@ -182,10 +190,12 @@ type lanJoinRequestView struct {
 	SASCode         string         `json:"sasCode"`
 	Status          string         `json:"status"`
 	Source          string         `json:"source,omitempty"`
-	Direction       string         `json:"direction,omitempty"`
-	TargetMeshID    string         `json:"targetMeshId,omitempty"`
-	TargetMeshName  string         `json:"targetMeshName,omitempty"`
-	CreatedAt       string         `json:"createdAt"`
+	Direction              string         `json:"direction,omitempty"`
+	TargetMeshID           string         `json:"targetMeshId,omitempty"`
+	TargetMeshName         string         `json:"targetMeshName,omitempty"`
+	CurrentPeerCount       int            `json:"currentPeerCount,omitempty"`
+	RequireNonEmptyConfirm bool           `json:"requireNonEmptyConfirm,omitempty"`
+	CreatedAt              string         `json:"createdAt"`
 	ExpiresAt       string         `json:"expiresAt"`
 }
 
@@ -202,6 +212,7 @@ type meshOnboardingState struct {
 	lanAdvClosed     bool
 	browseFn         func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
 	joinByInviteFn   func(ctx context.Context, rawLink string, opts tunnel.MeshJoinClientOptions) (tunnel.MeshBootstrapResult, error)
+	verifyPullJoinFn func(ctx context.Context, bs tunnel.MeshBootstrapResult, opts tunnel.MeshVerifyClientOptions) error
 	profileStoreOnce sync.Once
 	profileStore     *mesh.ProfileStore
 	addrsCacheMu     sync.Mutex
@@ -301,6 +312,84 @@ func (s *HTTPServer) cachedMeshPeerCount() int {
 		return 1
 	}
 	return len(seen)
+}
+
+func (s *HTTPServer) localPairingNodeContext() mesh.PairingNodeContext {
+	peerID := ""
+	hasMesh := false
+	if s != nil && s.hub != nil {
+		if mn := s.hub.MeshNode(); mn != nil {
+			peerID = mn.PeerID().String()
+			hasMesh = true
+		}
+	}
+	if peerID == "" && s != nil {
+		peerID = strings.TrimSpace(s.selfHostID())
+	}
+	meshSize := max(1, s.cachedMeshPeerCount())
+	pebbleLinked := hasMesh
+	return mesh.PairingNodeContext{
+		PeerID:       peerID,
+		MeshID:       s.meshFingerprint(),
+		MeshName:     s.localDeviceDisplayName(),
+		MeshSize:     meshSize,
+		PeerCount:    max(0, meshSize-1),
+		PebbleLinked: &pebbleLinked,
+		Addrs:        s.collectLocalAdvertisableMeshAddrs(),
+	}
+}
+
+func (s *HTTPServer) resolvePairingDirection(target mesh.PairingNodeContext) mesh.PairingDirection {
+	return mesh.ResolvePairingDirectionWithContext(s.localPairingNodeContext(), target)
+}
+
+func buildPullInitiatorContext(inv mesh.InvitePayload, fallbackPeerID, targetMeshID, targetMeshName string, bodyLinked *bool) mesh.PairingNodeContext {
+	linked := inv.PebbleLinked
+	if linked == nil {
+		linked = bodyLinked
+	}
+	meshSize := inv.MeshSize
+	if meshSize <= 0 && inv.PeerCount > 0 {
+		meshSize = inv.PeerCount + 1
+	}
+	return mesh.PairingNodeContext{
+		PeerID:       cmp.Or(strings.TrimSpace(inv.PeerID), strings.TrimSpace(fallbackPeerID)),
+		MeshID:       cmp.Or(strings.TrimSpace(targetMeshID), strings.TrimSpace(inv.MeshID)),
+		MeshName:     cmp.Or(strings.TrimSpace(targetMeshName), strings.TrimSpace(inv.Name)),
+		MeshSize:     meshSize,
+		PeerCount:    inv.PeerCount,
+		PebbleLinked: linked,
+		Addrs:        append([]string(nil), inv.Addrs...),
+	}
+}
+
+func writePairingPreflightError(w http.ResponseWriter, err error) {
+	var pe *mesh.PairingPreflightError
+	if errors.As(err, &pe) && pe != nil {
+		payload := map[string]any{
+			"error": pe.Error(),
+			"code":  pe.Code,
+		}
+		if pe.LocalMeshID != "" {
+			payload["localMeshId"] = pe.LocalMeshID
+		}
+		if pe.TargetMeshID != "" {
+			payload["targetMeshId"] = pe.TargetMeshID
+		}
+		if pe.TargetPeerCount > 0 {
+			payload["targetPeerCount"] = pe.TargetPeerCount
+		}
+		if pe.RequireConfirmation {
+			payload["requireConfirmation"] = true
+		}
+		writeJSON(w, http.StatusConflict, payload)
+		return
+	}
+	code := mesh.PairingPreflightErrorCode(err)
+	if code == "" {
+		code = "pairing_preflight_blocked"
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": code})
 }
 func (s *HTTPServer) collectLocalAdvertisableMeshAddrs() []string {
 	port := s.localMeshPort()
@@ -600,6 +689,8 @@ func (s *HTTPServer) buildMeshBootstrapPayload(role, deviceToken string) meshJoi
 		FallbackLinks:      fallbackLinks,
 		Token:              deviceToken,
 		Role:               role,
+		PebbleLinked:       true,
+		PeerCount:          max(0, s.cachedMeshPeerCount()-1),
 		ServerVersion:      protocol.AppVersion,
 		ServerApp:          compat.AppPebble,
 		ProtocolVersion:    protocol.CurrentProtocol,
@@ -839,10 +930,12 @@ func toLANJoinRequestView(rec *lanJoinRequestRecord) lanJoinRequestView {
 		SASCode:         rec.SASCode,
 		Status:          rec.Status,
 		Source:          src,
-		Direction:       rec.Direction,
-		TargetMeshID:    rec.TargetMeshID,
-		TargetMeshName:  rec.TargetMeshName,
-		CreatedAt:       rec.CreatedAt.UTC().Format(time.RFC3339),
+		Direction:              rec.Direction,
+		TargetMeshID:           rec.TargetMeshID,
+		TargetMeshName:         rec.TargetMeshName,
+		CurrentPeerCount:       rec.currentPeerCount,
+		RequireNonEmptyConfirm: rec.requireNonEmptyConfirm,
+		CreatedAt:              rec.CreatedAt.UTC().Format(time.RFC3339),
 		ExpiresAt:       rec.ExpiresAt.UTC().Format(time.RFC3339),
 	}
 }
@@ -899,7 +992,9 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 	}
 	tcAddr, tcLink := s.effectiveTailcatMeshAddr(mn)
 	meshID, meshSize := s.meshFingerprint(), max(1, s.cachedMeshPeerCount())
-	invPayload := mesh.InvitePayload{Version: 1, PeerID: mn.PeerID().String(), EnrollToken: enrollTok, Addrs: addrs, Relay: relay, Tailcat: tcAddr, Name: s.localDeviceDisplayName(), MeshID: meshID, MeshSize: meshSize}
+	peerCount := max(0, meshSize-1)
+	pebbleLinked := true
+	invPayload := mesh.InvitePayload{Version: 1, PeerID: mn.PeerID().String(), EnrollToken: enrollTok, Addrs: addrs, Relay: relay, Tailcat: tcAddr, Name: s.localDeviceDisplayName(), MeshID: meshID, MeshSize: meshSize, PeerCount: peerCount, PebbleLinked: &pebbleLinked}
 	var channels []string
 	if len(addrs) > 0 {
 		channels = append(channels, "lan")
@@ -911,7 +1006,7 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 		channels = append(channels, "relay")
 	}
 	uri, now := mesh.FormatInviteURI(invPayload), time.Now().UTC()
-	rec := &meshInviteRecord{ID: "inv_" + idTok, EnrollToken: enrollTok, URI: uri, MeshID: meshID, MeshSize: meshSize, PullEnroll: body.PullEnroll, MeshLink: invPayload.PrimaryMeshLink(), TailcatLink: tcLink, Channels: channels, QRURL: "/api/mesh/invites/inv_" + idTok + "/qr.png", CreatedAt: now, ExpiresAt: now.Add(ttl), MaxUses: maxUses, UsedCount: 0}
+	rec := &meshInviteRecord{ID: "inv_" + idTok, EnrollToken: enrollTok, URI: uri, MeshID: meshID, MeshSize: meshSize, PeerCount: peerCount, PebbleLinked: true, PullEnroll: body.PullEnroll, MeshLink: invPayload.PrimaryMeshLink(), TailcatLink: tcLink, Channels: channels, QRURL: "/api/mesh/invites/inv_" + idTok + "/qr.png", CreatedAt: now, ExpiresAt: now.Add(ttl), MaxUses: maxUses, UsedCount: 0}
 	s.meshOnboard.mu.Lock()
 	if s.meshOnboard.invites == nil {
 		s.meshOnboard.invites = make(map[string]*meshInviteRecord)
@@ -1193,6 +1288,12 @@ func (s *HTTPServer) handleMeshJoinRequestsList(w http.ResponseWriter, _ *http.R
 }
 func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Request) {
 	id, now := strings.TrimSpace(r.PathValue("id")), time.Now().UTC()
+	var approveBody struct {
+		AllowReplaceNonEmptyMesh bool `json:"allowReplaceNonEmptyMesh"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&approveBody)
+	}
 	s.meshOnboard.mu.Lock()
 	s.pruneMeshOnboardingLocked(now)
 	rec := s.meshOnboard.joinReqs[id]
@@ -1208,27 +1309,93 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 		return
 	}
 	recName, recSAS, recPeerID, recOS, recRole, recIncludeBoot := rec.Name, rec.SASCode, rec.PeerID, rec.OS, rec.Role, rec.includeBootstrap
-	recDirection, recTargetMeshName, recTargetInviteURI := rec.Direction, rec.TargetMeshName, rec.TargetInviteURI
+	recDirection, recTargetMeshID, recTargetMeshName, recTargetInviteURI, recTargetLinked := rec.Direction, rec.TargetMeshID, rec.TargetMeshName, rec.TargetInviteURI, rec.targetPebbleLinked
 	s.meshOnboard.mu.Unlock()
 
+	var parsedPullInv mesh.InvitePayload
+	var thisNodeCtx mesh.PairingNodeContext
+	if recDirection == "pull" {
+		if strings.TrimSpace(recTargetInviteURI) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targetInviteUri is required for pull approval", "code": "invalid_target_invite_uri"})
+			return
+		}
+		var parseErr error
+		parsedPullInv, parseErr = mesh.ParseInviteURI(recTargetInviteURI)
+		if parseErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid targetInviteUri: %v", parseErr), "code": "invalid_target_invite_uri"})
+			return
+		}
+		if strings.TrimSpace(recTargetMeshID) != "" && strings.TrimSpace(parsedPullInv.MeshID) != "" &&
+			!strings.EqualFold(strings.TrimSpace(recTargetMeshID), strings.TrimSpace(parsedPullInv.MeshID)) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":        "targetMeshId does not match targetInviteUri meshId",
+				"code":         "mesh_id_mismatch",
+				"targetMeshId": strings.TrimSpace(recTargetMeshID),
+			})
+			return
+		}
+		initiatorCtx := buildPullInitiatorContext(parsedPullInv, recPeerID, recTargetMeshID, recTargetMeshName, recTargetLinked)
+		thisNodeCtx = s.localPairingNodeContext()
+		if preErr := mesh.ValidatePullEnrollPreflight(initiatorCtx, thisNodeCtx, mesh.PullPreflightOptions{
+			AllowReplaceNonEmptyMesh: approveBody.AllowReplaceNonEmptyMesh,
+		}); preErr != nil {
+			writePairingPreflightError(w, preErr)
+			return
+		}
+	}
+
+	authReason := fmt.Sprintf("Approve pairing request for %s (SAS %s)", recName, recSAS)
+	if recDirection == "pull" && thisNodeCtx.IsNonEmptyMesh() {
+		authReason = fmt.Sprintf("Approve switching from current Mesh (%d paired peers) to %s (SAS %s)", thisNodeCtx.EffectivePeerCount(), cmp.Or(strings.TrimSpace(recTargetMeshName), "Pebble"), recSAS)
+	}
 	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-	if err := s.verifyHostOwnerAuth(authCtx, fmt.Sprintf("Approve pairing request for %s (SAS %s)", recName, recSAS)); err != nil {
+	if err := s.verifyHostOwnerAuth(authCtx, authReason); err != nil {
 		writeOwnerAuthError(w, err)
 		return
 	}
 
 	if recDirection == "pull" && recTargetInviteURI != "" {
+		// Ensure request is still pending before dialing target mesh.
+		s.meshOnboard.mu.Lock()
+		s.pruneMeshOnboardingLocked(time.Now().UTC())
+		rec = s.meshOnboard.joinReqs[id]
+		if rec == nil || rec.Status != "pending" {
+			st := "expired"
+			if rec != nil {
+				st = rec.Status
+			}
+			s.meshOnboard.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st, "code": joinRequestConflictCode(st)})
+			return
+		}
+		s.meshOnboard.mu.Unlock()
+
+		prevMeshID := s.meshFingerprint()
+		hadExplicitGenesis := false
+		if s.hub != nil {
+			if cfg := s.hub.Config(); cfg != nil && cfg.Mesh != nil && strings.TrimSpace(cfg.Mesh.EffectiveMeshID()) != "" {
+				hadExplicitGenesis = true
+			}
+			if st := s.hub.Store(); st != nil && strings.TrimSpace(st.GetMeta(hub.GenesisMeshIDMetaKey)) != "" {
+				hadExplicitGenesis = true
+			}
+		}
+
 		if s.meshProfileStateDir() != "" {
-			if _, bErr := s.backupCurrentMeshProfile(s.meshFingerprint(), s.localDeviceDisplayName()); bErr != nil {
+			if _, bErr := s.backupCurrentMeshProfile(prevMeshID, s.localDeviceDisplayName()); bErr != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("failed to backup current mesh profile: %v", bErr), "code": "profile_backup_failed"})
 				return
 			}
 		}
 		s.meshOnboard.mu.Lock()
 		joinFn := s.meshOnboard.joinByInviteFn
+		verifyFn := s.meshOnboard.verifyPullJoinFn
 		s.meshOnboard.mu.Unlock()
 		if joinFn == nil {
 			joinFn = tunnel.JoinMeshByInvite
+		}
+		if verifyFn == nil {
+			verifyFn = tunnel.VerifyJoinedMeshPeer
 		}
 		var joinIdentity *mesh.Identity
 		var listenAddrs []string
@@ -1246,30 +1413,42 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 			Role:         "peer",
 			PriorityTier: priorityTier,
 			ListenAddrs:  listenAddrs,
+			SourceMeshID: prevMeshID,
 		})
 		if joinErr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("failed to join target mesh: %v", joinErr), "code": "pull_join_failed"})
 			return
 		}
-		if joinBS.InviterPeerID != "" {
-			var invAddrs []string
-			if parsed, pErr := mesh.ParsePeerTargetFull(joinBS.MeshLink); pErr == nil && parsed.Addr != "" {
-				invAddrs = append(invAddrs, parsed.Addr)
-			}
-			s.registerJoinedMeshPeer(joinBS.InviterPeerID, cmp.Or(joinBS.InviterName, recTargetMeshName, "Mesh Peer"), "peer", protocol.PeerPriorityStandard, invAddrs)
+		joinedMeshID := strings.TrimSpace(joinBS.MeshID)
+		if !mesh.IsTrustedMeshID(joinedMeshID) {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("target returned untrusted meshId %q", joinedMeshID), "code": "pull_enroll_verify_failed"})
+			return
 		}
-		if s.hub != nil && strings.TrimSpace(joinBS.MeshID) != "" {
-			_, _ = s.hub.SetGenesisMeshID(joinBS.MeshID)
+		expectedTargetMeshID := cmp.Or(strings.TrimSpace(recTargetMeshID), strings.TrimSpace(parsedPullInv.MeshID))
+		if expectedTargetMeshID != "" && !strings.EqualFold(expectedTargetMeshID, joinedMeshID) {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("target returned meshId %q, expected %q", joinedMeshID, expectedTargetMeshID), "code": "pull_enroll_verify_failed"})
+			return
 		}
-		pullBoot := &meshJoinBootstrap{
-			MeshID:        joinBS.MeshID,
-			RemoteHostID:  joinBS.RemoteHostID,
-			InviterPeerID: joinBS.InviterPeerID,
-			InviterName:   joinBS.InviterName,
-			MeshLink:      joinBS.MeshLink,
-			FallbackLinks: append([]string(nil), joinBS.FallbackLinks...),
-			Role:          joinBS.Role,
+		if strings.TrimSpace(joinBS.Token) == "" {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "target returned empty session token", "code": "pull_enroll_verify_failed"})
+			return
 		}
+
+		// Reverse QUIC probe against target /api/mesh/status BEFORE adopting genesis meshId or mutating local peers.
+		if verifyErr := verifyFn(r.Context(), joinBS, tunnel.MeshVerifyClientOptions{
+			Identity:        joinIdentity,
+			ExpectedMeshID:  joinedMeshID,
+			ExpectedPeerID:  cmp.Or(strings.TrimSpace(joinBS.InviterPeerID), strings.TrimSpace(parsedPullInv.PeerID)),
+			ExtraCandidates: parsedPullInv.CandidateMeshLinks(),
+		}); verifyErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{
+				"error": fmt.Sprintf("reverse QUIC verification failed: %v", verifyErr),
+				"code":  "pull_enroll_verify_failed",
+			})
+			return
+		}
+
+		// Two-phase commit: verify request is still pending before writing SetGenesisMeshID; rollback on any commit conflict.
 		s.meshOnboard.mu.Lock()
 		s.pruneMeshOnboardingLocked(time.Now().UTC())
 		rec = s.meshOnboard.joinReqs[id]
@@ -1282,10 +1461,63 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 			writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st, "code": joinRequestConflictCode(st)})
 			return
 		}
+		s.meshOnboard.mu.Unlock()
+
+		rollbackGenesis := func() {
+			if s.hub == nil {
+				return
+			}
+			if hadExplicitGenesis && prevMeshID != "" {
+				_, _ = s.hub.SetGenesisMeshID(prevMeshID)
+			} else {
+				s.hub.ClearGenesisMeshID()
+			}
+		}
+
+		if s.hub != nil && joinedMeshID != "" {
+			if _, gErr := s.hub.SetGenesisMeshID(joinedMeshID); gErr != nil {
+				rollbackGenesis()
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("failed to adopt target meshId: %v", gErr), "code": "genesis_mesh_id_failed"})
+				return
+			}
+		}
+
+		pullBoot := &meshJoinBootstrap{
+			MeshID:        joinedMeshID,
+			RemoteHostID:  joinBS.RemoteHostID,
+			InviterPeerID: joinBS.InviterPeerID,
+			InviterName:   joinBS.InviterName,
+			MeshLink:      joinBS.MeshLink,
+			FallbackLinks: append([]string(nil), joinBS.FallbackLinks...),
+			Role:          joinBS.Role,
+			PebbleLinked:  true,
+			PeerCount:     joinBS.PeerCount,
+		}
+		s.meshOnboard.mu.Lock()
+		s.pruneMeshOnboardingLocked(time.Now().UTC())
+		rec = s.meshOnboard.joinReqs[id]
+		if rec == nil || rec.Status != "pending" {
+			st := "expired"
+			if rec != nil {
+				st = rec.Status
+			}
+			s.meshOnboard.mu.Unlock()
+			rollbackGenesis()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st, "code": joinRequestConflictCode(st)})
+			return
+		}
 		rec.Status, rec.bootstrap = "approved", pullBoot
 		rec.signalResolvedLocked()
 		view := toLANJoinRequestView(rec)
 		s.meshOnboard.mu.Unlock()
+
+		if joinBS.InviterPeerID != "" {
+			var invAddrs []string
+			if parsed, pErr := mesh.ParsePeerTargetFull(joinBS.MeshLink); pErr == nil && parsed.Addr != "" {
+				invAddrs = append(invAddrs, parsed.Addr)
+			}
+			s.registerJoinedMeshPeer(joinBS.InviterPeerID, cmp.Or(joinBS.InviterName, recTargetMeshName, "Mesh Peer"), "peer", protocol.PeerPriorityStandard, invAddrs)
+		}
 		if s.hub != nil {
 			s.hub.BroadcastEvent("mesh_join_request_resolved", "", view)
 		}
@@ -1413,6 +1645,8 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		TargetMeshID     string   `json:"targetMeshId"`
 		TargetMeshName   string   `json:"targetMeshName"`
 		TargetInviteURI  string   `json:"targetInviteUri"`
+		SourceMeshID     string   `json:"sourceMeshId"`
+		PebbleLinked     *bool    `json:"pebbleLinked"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -1507,6 +1741,47 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if matched.PullEnroll {
+			declaredTargetMeshID := strings.TrimSpace(body.TargetMeshID)
+			localMeshID := s.meshFingerprint()
+			if declaredTargetMeshID != "" {
+				if !mesh.IsTrustedMeshID(declaredTargetMeshID) {
+					s.meshOnboard.mu.Unlock()
+					writeJSON(w, http.StatusConflict, map[string]any{
+						"error":        fmt.Sprintf("declared targetMeshId %q is untrusted", declaredTargetMeshID),
+						"code":         mesh.PairingErrCodeUntrustedMeshID,
+						"localMeshId":  localMeshID,
+						"targetMeshId": declaredTargetMeshID,
+					})
+					return
+				}
+				if !strings.EqualFold(declaredTargetMeshID, localMeshID) {
+					s.meshOnboard.mu.Unlock()
+					writeJSON(w, http.StatusConflict, map[string]any{
+						"error":        fmt.Sprintf("declared targetMeshId %q does not match this mesh %q", declaredTargetMeshID, localMeshID),
+						"code":         "mesh_id_mismatch",
+						"localMeshId":  localMeshID,
+						"targetMeshId": declaredTargetMeshID,
+					})
+					return
+				}
+			}
+			localCtx := s.localPairingNodeContext()
+			joinerCtx := mesh.PairingNodeContext{
+				PeerID:       peerIDStr,
+				MeshID:       strings.TrimSpace(body.SourceMeshID),
+				MeshName:     devName,
+				PebbleLinked: body.PebbleLinked,
+				Addrs:        append([]string(nil), body.ListenAddrs...),
+			}
+			if preErr := mesh.ValidatePullEnrollPreflight(localCtx, joinerCtx, mesh.PullPreflightOptions{
+				AllowEmptyTargetMeshID:   true,
+				AllowReplaceNonEmptyMesh: true,
+			}); preErr != nil {
+				s.meshOnboard.mu.Unlock()
+				writePairingPreflightError(w, preErr)
+				return
+			}
+
 			matched.UsedCount++
 			remaining := max(matched.MaxUses-matched.UsedCount, 0)
 			exhausted := matched.UsedCount >= matched.MaxUses
@@ -1526,7 +1801,18 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			}
 			bs := s.buildMeshBootstrapPayload(role, rawTok)
 			bs.Compat = &joinCompat
-			resp := map[string]any{"ok": true, "status": "approved", "bootstrap": bs, "serverVersion": protocol.AppVersion, "serverApp": compat.AppPebble, "protocolVersion": protocol.CurrentProtocol, "compat": joinCompat}
+			resp := map[string]any{
+				"ok":              true,
+				"status":          "approved",
+				"pebbleLinked":    true,
+				"meshId":          bs.MeshID,
+				"peerCount":       bs.PeerCount,
+				"bootstrap":       bs,
+				"serverVersion":   protocol.AppVersion,
+				"serverApp":       compat.AppPebble,
+				"protocolVersion": protocol.CurrentProtocol,
+				"compat":          joinCompat,
+			}
 			if includeBootstrap {
 				bootReq := r.Clone(withAuthPrincipal(r.Context(), authPrincipal{Kind: principalDevice, TokenID: mintedDT.ID, Scopes: mintedDT.Scopes}))
 				bootReq.Method = http.MethodGet
@@ -1546,6 +1832,57 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 				h.BroadcastEvent("mesh_invite_used", "", usedEvent)
 			}()
 			return
+		}
+		direction := strings.ToLower(strings.TrimSpace(body.Direction))
+		if direction != "pull" && direction != "join" {
+			direction = ""
+		}
+		resolvedTargetMeshID := strings.TrimSpace(body.TargetMeshID)
+		resolvedTargetMeshName := strings.TrimSpace(body.TargetMeshName)
+		resolvedTargetInviteURI := strings.TrimSpace(body.TargetInviteURI)
+		var resolvedTargetLinked *bool
+		var currentPeerCount int
+		var requireNonEmptyConfirm bool
+		if direction == "pull" {
+			if resolvedTargetInviteURI == "" {
+				s.meshOnboard.mu.Unlock()
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targetInviteUri is required for pull join", "code": "invalid_target_invite_uri"})
+				return
+			}
+			parsedPullInv, parseErr := mesh.ParseInviteURI(resolvedTargetInviteURI)
+			if parseErr != nil {
+				s.meshOnboard.mu.Unlock()
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid targetInviteUri: %v", parseErr), "code": "invalid_target_invite_uri"})
+				return
+			}
+			if resolvedTargetMeshID != "" && strings.TrimSpace(parsedPullInv.MeshID) != "" &&
+				!strings.EqualFold(resolvedTargetMeshID, strings.TrimSpace(parsedPullInv.MeshID)) {
+				s.meshOnboard.mu.Unlock()
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":        "targetMeshId does not match targetInviteUri meshId",
+					"code":         "mesh_id_mismatch",
+					"targetMeshId": resolvedTargetMeshID,
+				})
+				return
+			}
+			if resolvedTargetMeshID == "" {
+				resolvedTargetMeshID = strings.TrimSpace(parsedPullInv.MeshID)
+			}
+			if resolvedTargetMeshName == "" {
+				resolvedTargetMeshName = strings.TrimSpace(parsedPullInv.Name)
+			}
+			initiatorCtx := buildPullInitiatorContext(parsedPullInv, peerIDStr, resolvedTargetMeshID, resolvedTargetMeshName, body.PebbleLinked)
+			resolvedTargetLinked = initiatorCtx.PebbleLinked
+			thisNodeCtx := s.localPairingNodeContext()
+			if preErr := mesh.ValidatePullEnrollPreflight(initiatorCtx, thisNodeCtx, mesh.PullPreflightOptions{
+				AllowReplaceNonEmptyMesh: true,
+			}); preErr != nil {
+				s.meshOnboard.mu.Unlock()
+				writePairingPreflightError(w, preErr)
+				return
+			}
+			currentPeerCount = thisNodeCtx.EffectivePeerCount()
+			requireNonEmptyConfirm = thisNodeCtx.IsNonEmptyMesh()
 		}
 		pendingCount := 0
 		for _, existing := range s.meshOnboard.joinReqs {
@@ -1567,35 +1904,34 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		usedEvent := &meshInviteUsedEvent{InviteID: matched.ID, DeviceName: devName, OS: strings.TrimSpace(body.OS), Role: role, UsedCount: matched.UsedCount, MaxUses: matched.MaxUses, RemainingUses: remaining, Exhausted: exhausted, JoinedAt: now.Format(time.RFC3339)}
 		sasPeer := cmp.Or(peerIDStr, "invite:"+matched.ID)
 		sas := mesh.ComputeSASCode(selfPeerID, sasPeer, pollNonce)
-		direction := strings.ToLower(strings.TrimSpace(body.Direction))
-		if direction != "pull" && direction != "join" {
-			direction = ""
-		}
 		rec := &lanJoinRequestRecord{
-			ID:               "ljr_" + reqTok,
-			PeerID:           peerIDStr,
-			Name:             devName,
-			OS:               strings.TrimSpace(body.OS),
-			Arch:             strings.TrimSpace(body.Arch),
-			App:              joinCompat.RemoteApp,
-			Version:          joinCompat.RemoteVersion,
-			ProtocolVersion:  joinCompat.RemoteProtocol,
-			Compat:           &joinCompat,
-			Role:             role,
-			PriorityTier:     tier,
-			ListenAddrs:      append([]string(nil), body.ListenAddrs...),
-			SASCode:          sas,
-			Status:           "pending",
-			SourceAddr:       "invite:" + extractRemoteIP(r),
-			Direction:        direction,
-			TargetMeshID:     strings.TrimSpace(body.TargetMeshID),
-			TargetMeshName:   strings.TrimSpace(body.TargetMeshName),
-			TargetInviteURI:  strings.TrimSpace(body.TargetInviteURI),
-			CreatedAt:        now,
-			ExpiresAt:        now.Add(defaultLANJoinRequestTTL),
-			nonce:            pollNonce,
-			includeBootstrap: includeBootstrap,
-			notifyCh:         make(chan struct{}),
+			ID:                     "ljr_" + reqTok,
+			PeerID:                 peerIDStr,
+			Name:                   devName,
+			OS:                     strings.TrimSpace(body.OS),
+			Arch:                   strings.TrimSpace(body.Arch),
+			App:                    joinCompat.RemoteApp,
+			Version:                joinCompat.RemoteVersion,
+			ProtocolVersion:        joinCompat.RemoteProtocol,
+			Compat:                 &joinCompat,
+			Role:                   role,
+			PriorityTier:           tier,
+			ListenAddrs:            append([]string(nil), body.ListenAddrs...),
+			SASCode:                sas,
+			Status:                 "pending",
+			SourceAddr:             "invite:" + extractRemoteIP(r),
+			Direction:              direction,
+			TargetMeshID:           resolvedTargetMeshID,
+			TargetMeshName:         resolvedTargetMeshName,
+			TargetInviteURI:        resolvedTargetInviteURI,
+			targetPebbleLinked:     resolvedTargetLinked,
+			currentPeerCount:       currentPeerCount,
+			requireNonEmptyConfirm: requireNonEmptyConfirm,
+			CreatedAt:              now,
+			ExpiresAt:              now.Add(defaultLANJoinRequestTTL),
+			nonce:                  pollNonce,
+			includeBootstrap:       includeBootstrap,
+			notifyCh:               make(chan struct{}),
 		}
 		s.meshOnboard.joinReqs[rec.ID] = rec
 		s.scheduleLANJoinRequestExpiryLocked(rec)

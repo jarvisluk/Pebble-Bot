@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/config"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -103,6 +104,13 @@ func (s *HTTPServer) switchMeshProfile(targetMeshID, targetMeshName string) (*me
 	return s.meshProfileStore().Switch(targetMeshID, targetMeshName)
 }
 
+func (s *HTTPServer) switchMeshProfileWithOptions(ctx context.Context, targetMeshID, targetMeshName string, opts mesh.SwitchOptions) (*meshProfileSwitchResult, error) {
+	if s == nil {
+		return nil, errors.New("server unavailable")
+	}
+	return s.meshProfileStore().SwitchWithOptions(ctx, targetMeshID, targetMeshName, opts)
+}
+
 func (s *HTTPServer) listMeshProfiles() ([]meshProfileMeta, error) {
 	if s == nil {
 		return nil, errors.New("server unavailable")
@@ -133,18 +141,38 @@ func (s *HTTPServer) handleMeshProfileSwitch(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body struct {
-		MeshName string `json:"meshName"`
+		MeshName              string `json:"meshName"`
+		AllowCreateEmpty      bool   `json:"allowCreateEmpty"`
+		ExpectedCurrentMeshID string `json:"expectedCurrentMeshId"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body)
 	}
-	res, err := s.switchMeshProfile(targetMeshID, body.MeshName)
+	res, err := s.switchMeshProfileWithOptions(r.Context(), targetMeshID, body.MeshName, mesh.SwitchOptions{
+		ExpectedCurrentMeshID: strings.TrimSpace(body.ExpectedCurrentMeshID),
+		AllowCreateEmpty:      body.AllowCreateEmpty,
+	})
 	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, mesh.ErrInvalidMeshID) {
-			status = http.StatusBadRequest
+		switch {
+		case errors.Is(err, mesh.ErrInvalidMeshID):
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "invalid_mesh_id"})
+		case errors.Is(err, mesh.ErrRefuseWipeToEmptyProfile):
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":               err.Error(),
+				"code":                mesh.PairingErrCodeNonEmptyMeshSwitchBlocked,
+				"requireConfirmation": true,
+				"currentMeshId":       s.meshFingerprint(),
+				"currentPeerCount":    max(0, s.cachedMeshPeerCount()-1),
+			})
+		case errors.Is(err, mesh.ErrMeshIDMismatch):
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":         err.Error(),
+				"code":          "mesh_id_mismatch",
+				"currentMeshId": s.meshFingerprint(),
+			})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

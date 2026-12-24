@@ -3,6 +3,7 @@ package channel
 import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/tunnel"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"cmp"
 	"context"
@@ -1431,6 +1432,13 @@ func (s *HTTPServer) meshStatus() hub.MeshStatus {
 	}
 	return s.hub.MeshStatus()
 }
-func (s *HTTPServer) handleMeshStatus(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.meshStatus())
+func (s *HTTPServer) handleMeshStatus(w http.ResponseWriter, r *http.Request) {
+	st := s.meshStatus()
+	if s != nil && s.hub != nil && r != nil {
+		if pm, ok := tunnel.PeerMetaFromContext(r.Context()); ok && !pm.PeerID.IsZero() {
+			registered := s.hub.IsMeshPeerTrusted(pm.PeerID)
+			st.CallerPeerRegistered = &registered
+		}
+	}
+	writeJSON(w, http.StatusOK, st)
 }
