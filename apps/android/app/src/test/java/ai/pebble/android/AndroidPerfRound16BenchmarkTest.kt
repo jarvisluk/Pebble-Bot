@@ -3,6 +3,7 @@ package ai.pebble.android
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.MeshHintsMemoryCache
+import ai.pebble.android.data.decodeTimedDirectMeshHintsMap
 import ai.pebble.android.data.SlashCommandItem
 import ai.pebble.android.data.bytesToLowerHexFast
 import ai.pebble.android.data.startsWithMeshScheme
@@ -399,9 +400,9 @@ class AndroidPerfRound16BenchmarkTest {
         repeat(10) {
             val map = cache.getDirectHints {
                 decodeCalls++
-                HubJson.decodeFromString<Map<String, String>>(rawDirectJson)
+                decodeTimedDirectMeshHintsMap(rawDirectJson)
             }
-            assertEquals("mesh://peer1@192.168.1.10:3789", map["mesh://peer1"])
+            assertEquals("mesh://peer1@192.168.1.10:3789", map["mesh://peer1"]?.link)
         }
         assertEquals("MeshHintsMemoryCache should decode JSON only once", 1, decodeCalls)
 
@@ -417,8 +418,8 @@ class AndroidPerfRound16BenchmarkTest {
         }
         val afterNs = measureNanoTime {
             repeat(iters) {
-                val m = cache.getDirectHints { HubJson.decodeFromString<Map<String, String>>(rawDirectJson) }
-                val v = m["mesh://peer1"]
+                val m = cache.getDirectHints { decodeTimedDirectMeshHintsMap(rawDirectJson) }
+                val v = m["mesh://peer1"]?.link
                 if (v != null && startsWithMeshScheme(v)) hFast += v.length
             }
         }
