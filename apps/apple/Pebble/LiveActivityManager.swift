@@ -68,30 +68,35 @@ final class LiveActivityManager {
         botQueuedCounts[bot.id] = max(0, bot.queued ?? 0)
     }
 
-    private func appendRecentTool(_ tool: String, to list: [String]) -> [String] {
+    private func appendRecentToolInPlace(_ tool: String, to list: inout [String]) {
         let trimmed = tool.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return list }
+        guard !trimmed.isEmpty else { return }
         let compact = trimmed.count > 32 ? String(trimmed.prefix(31)) + "…" : trimmed
-        if list.last == compact { return list }
-        var next = list
-        next.append(compact)
-        if next.count > Self.maxRecentTools {
-            next = Array(next.suffix(Self.maxRecentTools))
+        if list.last == compact { return }
+        list.append(compact)
+        if list.count > Self.maxRecentTools {
+            list.removeFirst(list.count - Self.maxRecentTools)
         }
+    }
+
+    private func appendRecentTool(_ tool: String, to list: [String]) -> [String] {
+        var next = list
+        appendRecentToolInPlace(tool, to: &next)
         return next
     }
 
     private func seedRecentTools(from liveTurn: LiveTurn?) -> [String] {
         var list: [String] = []
+        list.reserveCapacity(Self.maxRecentTools + 1)
         if let steps = liveTurn?.sortedSteps {
             for step in steps {
                 if let tool = step.tool, !tool.isEmpty {
-                    list = appendRecentTool(tool, to: list)
+                    appendRecentToolInPlace(tool, to: &list)
                 }
             }
         }
         if let last = liveTurn?.lastTool, !last.isEmpty {
-            list = appendRecentTool(last, to: list)
+            appendRecentToolInPlace(last, to: &list)
         }
         return list
     }
@@ -101,7 +106,7 @@ final class LiveActivityManager {
         if startTokenTask == nil, #available(iOS 17.2, *) {
             startTokenTask = Task {
                 for await tokenData in Activity<PebbleActivityAttributes>.pushToStartTokenUpdates {
-                    let hex = tokenData.map { String(format: "%02x", $0) }.joined()
+                    let hex = PebbleHex.encode(tokenData)
                     PushManager.shared.setLiveActivityStartToken(hex)
                 }
             }
@@ -222,7 +227,8 @@ final class LiveActivityManager {
     func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {
         reconcileExistingActivities()
         let validIds = Set(bots.map(\.id))
-        let busyBotIds = Set(bots.filter(\.isBusy).map(\.id))
+        var busyBotIds = Set<String>()
+        busyBotIds.reserveCapacity(bots.count)
         let now = Date().timeIntervalSince1970
         for (idx, b) in bots.enumerated() {
             recordBotMetadata(b, index: idx)
@@ -234,6 +240,7 @@ final class LiveActivityManager {
                 }
             }
             if b.isBusy {
+                busyBotIds.insert(b.id)
                 if botStartedAt[b.id] == nil {
                     if let ms = b.liveTurn?.startedAt, ms > 0 {
                         botStartedAt[b.id] = Double(ms) / 1000.0
@@ -244,13 +251,16 @@ final class LiveActivityManager {
                 let liveStepCount = b.liveTurn?.toolCount ?? b.liveTurn?.steps?.count ?? 0
                 botSteps[b.id] = max(botSteps[b.id] ?? 0, liveStepCount)
                 if let liveTool = b.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty {
-                    botActiveMainTools[b.id] = liveTool
-                    botLastStatus[b.id] = L.t("callingTool", ["tool": liveTool])
+                    if botActiveMainTools[b.id] != liveTool || botLastStatus[b.id] == nil {
+                        botActiveMainTools[b.id] = liveTool
+                        botLastStatus[b.id] = L.t("callingTool", ["tool": liveTool])
+                    }
                 }
                 let seeded = seedRecentTools(from: b.liveTurn)
                 if !seeded.isEmpty {
                     var merged = botRecentTools[b.id] ?? []
-                    for t in seeded { merged = appendRecentTool(t, to: merged) }
+                    merged.reserveCapacity(Self.maxRecentTools + 1)
+                    for t in seeded { appendRecentToolInPlace(t, to: &merged) }
                     botRecentTools[b.id] = merged
                 }
             }
@@ -589,9 +599,13 @@ final class LiveActivityManager {
             let liveStepCount = bot.liveTurn?.toolCount ?? bot.liveTurn?.steps?.count ?? 0
             botSteps[bot.id] = max(botSteps[bot.id] ?? 0, liveStepCount)
             if let liveTool = bot.liveTurn?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines), !liveTool.isEmpty {
-                botActiveMainTools[bot.id] = liveTool
-                botLastStatus[bot.id] = L.t("callingTool", ["tool": liveTool])
-                botRecentTools[bot.id] = appendRecentTool(liveTool, to: botRecentTools[bot.id] ?? [])
+                if botActiveMainTools[bot.id] != liveTool || botLastStatus[bot.id] == nil {
+                    botActiveMainTools[bot.id] = liveTool
+                    botLastStatus[bot.id] = L.t("callingTool", ["tool": liveTool])
+                }
+                var recent = botRecentTools[bot.id] ?? []
+                appendRecentToolInPlace(liveTool, to: &recent)
+                botRecentTools[bot.id] = recent
             }
             scheduleBotSync(immediate: !wasBusy)
         } else if LiveActivityCloneTracker.shouldKeepBotActivityAlive(mainBusy: false, activeCloneCount: activeClones) {
@@ -767,14 +781,14 @@ final class LiveActivityManager {
     func syncCurrentActivityTokens() {
         reconcileExistingActivities()
         if let act = currentLiveBotActivity(), let data = act.pushToken {
-            let hex = data.map { String(format: "%02x", $0) }.joined()
+            let hex = PebbleHex.encode(data)
             if !hex.isEmpty {
                 Task { await PushManager.shared.reportActivityToken(activityKey: LiveActivityStatePlanner.unifiedActivityKey, token: hex) }
             }
         }
         for (target, act) in desktopActivities where isReusable(act) {
             if let data = act.pushToken {
-                let hex = data.map { String(format: "%02x", $0) }.joined()
+                let hex = PebbleHex.encode(data)
                 if !hex.isEmpty {
                     Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(target)", token: hex) }
                 }
@@ -785,14 +799,14 @@ final class LiveActivityManager {
     private func observeActivityToken(_ activity: Activity<PebbleActivityAttributes>, key: String) {
         tokenTasks[key]?.cancel()
         if let initialData = activity.pushToken {
-            let initialHex = initialData.map { String(format: "%02x", $0) }.joined()
+            let initialHex = PebbleHex.encode(initialData)
             if !initialHex.isEmpty {
                 Task { await PushManager.shared.reportActivityToken(activityKey: key, token: initialHex) }
             }
         }
         tokenTasks[key] = Task {
             for await data in activity.pushTokenUpdates {
-                let hex = data.map { String(format: "%02x", $0) }.joined()
+                let hex = PebbleHex.encode(data)
                 await PushManager.shared.reportActivityToken(activityKey: key, token: hex)
             }
         }

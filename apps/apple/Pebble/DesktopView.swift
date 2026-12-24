@@ -423,7 +423,7 @@ struct DesktopView: View {
                         router.openStage(botId: resolvedBotId, tab: tab, replaceNew: true)
                     },
                     onOpenDesktop: { explicitTarget, label in
-                        let botTarget = hub.bots.first(where: { $0.id == resolvedBotId })?.desktopTarget
+                        let botTarget = hub.bot(for: resolvedBotId)?.desktopTarget
                         let dest = explicitTarget ?? (botTarget?.isEmpty == false ? botTarget! : nil) ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
                         target = dest
                         let tab = StageStateOps.desktopTab(target: dest, title: label ?? hub.t("stageDesktopTab"))

@@ -948,16 +948,16 @@ struct RootView: View {
                 DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).id(pres.id)
             } else {
                 let selectedBotId: String? = router.selected.flatMap { id in
-                    hub.bots.contains(where: { $0.id == id }) ? id : nil
+                    hub.botIndex(for: id) != nil ? id : nil
                 }
                 let inspectorPresented = Binding<Bool>(
                     get: {
                         guard !router.inSettings, router.botInfoBotId == nil, let id = router.selected else { return false }
-                        return hub.bots.contains(where: { $0.id == id }) && router.detailOpen
+                        return hub.botIndex(for: id) != nil && router.detailOpen
                     },
                     set: { next in
                         let hasBot = !router.inSettings && router.botInfoBotId == nil && router.selected.map { id in
-                            hub.bots.contains(where: { $0.id == id })
+                            hub.botIndex(for: id) != nil
                         } == true
                         router.detailOpen = hasBot ? next : false
                     }
@@ -965,7 +965,7 @@ struct RootView: View {
                 if compact {
                     let compactPath = Binding<[CompactNavRoute]>(
                         get: {
-                            if let infoId = router.botInfoBotId, hub.bots.contains(where: { $0.id == infoId }) {
+                            if let infoId = router.botInfoBotId, hub.botIndex(for: infoId) != nil {
                                 var stack: [CompactNavRoute] = {
                                     if case .settings = router.botInfoReturnTarget {
                                         return [.settings, .botInfo(infoId)]
@@ -1077,7 +1077,7 @@ struct RootView: View {
                     }
                 } else {
                     let activeBotInfoId: String? = router.botInfoBotId.flatMap { id in
-                        hub.bots.contains(where: { $0.id == id }) ? id : nil
+                        hub.botIndex(for: id) != nil ? id : nil
                     }
                     let showingDetailOverlay = router.inSettings || activeBotInfoId != nil
                     let workspaceVisible = windowVisible && !showingDetailOverlay && router.desktop == nil
@@ -1403,7 +1403,7 @@ private struct DeepLinkConfirmationAlertsModifier: ViewModifier {
                     executeConfirmedInterrupt(pending)
                 }
             } message: { pending in
-                let botName = hub.bots.first(where: { $0.id == pending.botId })?.displayName ?? pending.botId
+                let botName = hub.bot(for: pending.botId)?.displayName ?? pending.botId
                 Text(botName)
             }
     }
@@ -1650,7 +1650,7 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
     }
 }
 @MainActor private func openStageDeepLink(botId: String, stageKind: String?, taskId: String?, rippleId: String?, path: String?, hub: HubStore, router: Router) {
-    let latest = hub.bots.first(where: { $0.id == botId })?.latestStage
+    let latest = hub.bot(for: botId)?.latestStage
     switch stageKind {
     case "task":
         let cleanTaskId = (taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1669,7 +1669,7 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
         let cleanPath = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let tab = StageStateOps.filesTab(title: L.t("stageFilesTab"), path: cleanPath.isEmpty ? nil : cleanPath)
         router.openStage(botId: botId, tab: tab, replaceNew: false)
     case "desktop":
-        let toTarget = hub.takeovers.first(where: { $0.botId == botId })?.target ?? hub.bots.first(where: { $0.id == botId })?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 } ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
+        let toTarget = hub.takeovers.first(where: { $0.botId == botId })?.target ?? hub.bot(for: botId)?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 } ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
         router.openDesktop(toTarget, botId: botId)
     case "terminal":
         Task {
@@ -1692,7 +1692,7 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
         if let scroll { router.requestChatScroll(botId: botId, position: scroll) }
         switch panel {
         case .chat:
-            if hub.bots.contains(where: { $0.id == botId }) {
+            if hub.botIndex(for: botId) != nil {
                 router.sheet = nil
                 router.desktop = nil; router.detailOpen = false
                 router.openBot(botId)

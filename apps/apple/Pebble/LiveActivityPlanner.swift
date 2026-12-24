@@ -441,3 +441,23 @@ struct LiveActivityTokenRelayState: Equatable {
         }
     }
 }
+
+enum PebbleHex {
+    private static let digits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    static func encode(_ data: Data) -> String {
+        let count = data.count
+        guard count > 0 else { return "" }
+        return String(unsafeUninitializedCapacity: count * 2) { out in
+            digits.withUnsafeBufferPointer { lut in
+                var i = 0
+                for byte in data {
+                    out[i] = lut[Int(byte >> 4)]
+                    out[i &+ 1] = lut[Int(byte & 0x0F)]
+                    i &+= 2
+                }
+            }
+            return count * 2
+        }
+    }
+}

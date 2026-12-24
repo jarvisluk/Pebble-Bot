@@ -32,6 +32,7 @@ enum LiveActivityV2Tests {
         testPlannerSingleAndMultiBotSubBotElevation()
         testContentStateSubBotCodableRoundTrip()
         testLiveActivityTokenRelayBufferingAndReconnectReplay()
+        testPebbleHexEncoding()
         print("LiveActivityV2Tests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }
@@ -323,5 +324,14 @@ enum LiveActivityV2Tests {
         expectTrue(relay.pendingTokensToReport().isEmpty, "cleared token removed")
         relay.onConnectionConfigured(base: "https://hub-c.local")
         expectTrue(relay.pendingTokensToReport().isEmpty, "cleared token is not replayed after reconnect")
+    }
+
+    private static func testPebbleHexEncoding() {
+        expectEqual(PebbleHex.encode(Data()), "", "empty data encodes to empty string")
+        expectEqual(PebbleHex.encode(Data([0x00])), "00", "single zero byte encodes with leading zero")
+        expectEqual(PebbleHex.encode(Data([0x00, 0x0f, 0x10, 0xab, 0xff])), "000f10abff", "edge bytes encode lowercase hex")
+        let bytes = Data((0..<32).map { UInt8(($0 * 37 + 13) & 0xFF) })
+        let expected = bytes.map { String(format: "%02x", $0) }.joined()
+        expectEqual(PebbleHex.encode(bytes), expected, "32-byte token matches String(format:)")
     }
 }

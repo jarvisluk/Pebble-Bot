@@ -32,7 +32,7 @@ final class PushManager {
         }
     }
     func setPushToken(_ tokenData: Data) {
-        let hex = tokenData.map { String(format: "%02x", $0) }.joined(); guard !hex.isEmpty, hex != pushToken else { return }; pushToken = hex; lastError = ""; Task { await syncRegistration() }
+        let hex = PebbleHex.encode(tokenData); guard !hex.isEmpty, hex != pushToken else { return }; pushToken = hex; lastError = ""; Task { await syncRegistration() }
     }
     func setLiveActivityStartToken(_ token: String) {
         guard !token.isEmpty, token != liveActivityStartToken else { return }; liveActivityStartToken = token; Task { await syncRegistration() }
