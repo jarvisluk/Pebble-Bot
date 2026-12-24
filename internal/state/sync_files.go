@@ -136,8 +136,8 @@ func (s *Store) GetSyncFile(relPath string) (SyncFileRecord, bool, error) {
 	var r SyncFileRecord
 	var del int
 	var row *sql.Row
-	if s.getLazyStmt(lazyStmtGetSyncFile) != nil {
-		row = s.getLazyStmt(lazyStmtGetSyncFile).QueryRow(relPath)
+	if st := s.getLazyStmt(lazyStmtGetSyncFile); st != nil {
+		row = st.QueryRow(relPath)
 	} else {
 		row = s.reader().QueryRow(`
 			SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
@@ -199,8 +199,8 @@ func patchSyncFilesSnapshot(snap syncFilesSnapshot, changed []SyncFileRecord) sy
 
 func (s *Store) execUpsertSyncFile(r SyncFileRecord) error {
 	del := zzPick(r.Deleted, 1, 0)
-	if s.getLazyStmt(lazyStmtUpsertSyncFile) != nil {
-		_, err := s.getLazyStmt(lazyStmtUpsertSyncFile).Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, r.VCJSON, r.UpdatedBy, r.UpdatedAt)
+	if st := s.getLazyStmt(lazyStmtUpsertSyncFile); st != nil {
+		_, err := st.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, r.VCJSON, r.UpdatedBy, r.UpdatedAt)
 		return err
 	}
 	_, err := s.db.Exec(

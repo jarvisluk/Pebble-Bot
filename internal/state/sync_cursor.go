@@ -99,8 +99,8 @@ func (s *Store) GetMeta(key string) string {
 	} else {
 		var dbVal string
 		var row *sql.Row
-		if s.getLazyStmt(lazyStmtGetMeta) != nil {
-			row = s.getLazyStmt(lazyStmtGetMeta).QueryRow(key)
+		if st := s.getLazyStmt(lazyStmtGetMeta); st != nil {
+			row = st.QueryRow(key)
 		} else {
 			row = s.reader().QueryRow(`SELECT value FROM meta WHERE key = ?`, key)
 		}
@@ -198,8 +198,8 @@ func (s *Store) SetMetaBatch(pairs map[string]string) error {
 }
 func (s *Store) setMetaLocked(key, value string) error {
 	var err error
-	if s.getLazyStmt(lazyStmtSetMeta) != nil {
-		_, err = s.getLazyStmt(lazyStmtSetMeta).Exec(key, value)
+	if st := s.getLazyStmt(lazyStmtSetMeta); st != nil {
+		_, err = st.Exec(key, value)
 	} else {
 		_, err = s.db.Exec(`
 			INSERT INTO meta(key, value) VALUES (?, ?)
@@ -249,8 +249,8 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 			rows *sql.Rows
 			err  error
 		)
-		if s.getLazyStmt(lazyStmtExportMessagesSince) != nil {
-			rows, err = s.getLazyStmt(lazyStmtExportMessagesSince).Query(afterRowID, limit)
+		if st := s.getLazyStmt(lazyStmtExportMessagesSince); st != nil {
+			rows, err = st.Query(afterRowID, limit)
 		} else {
 			rows, err = s.reader().Query(`
 				SELECT `+syncMessageSelectCols+`
@@ -650,8 +650,8 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	)
 	switch {
 	case afterTS == "":
-		if s.getLazyStmt(lazyStmtExportRoutineRunsSinceAll) != nil {
-			rows, err = s.getLazyStmt(lazyStmtExportRoutineRunsSinceAll).Query(limit)
+		if st := s.getLazyStmt(lazyStmtExportRoutineRunsSinceAll); st != nil {
+			rows, err = st.Query(limit)
 		} else {
 			rows, err = s.reader().Query(`
 				SELECT `+routineRunSelectCols+`
@@ -661,8 +661,8 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 			`, limit)
 		}
 	case hasID:
-		if s.getLazyStmt(lazyStmtExportRoutineRunsSinceTSID) != nil {
-			rows, err = s.getLazyStmt(lazyStmtExportRoutineRunsSinceTSID).Query(afterTS, afterTS, afterID, limit)
+		if st := s.getLazyStmt(lazyStmtExportRoutineRunsSinceTSID); st != nil {
+			rows, err = st.Query(afterTS, afterTS, afterID, limit)
 		} else {
 			rows, err = s.reader().Query(`
 				SELECT `+routineRunSelectCols+`
@@ -673,8 +673,8 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 			`, afterTS, afterTS, afterID, limit)
 		}
 	default:
-		if s.getLazyStmt(lazyStmtExportRoutineRunsSinceTS) != nil {
-			rows, err = s.getLazyStmt(lazyStmtExportRoutineRunsSinceTS).Query(afterTS, limit)
+		if st := s.getLazyStmt(lazyStmtExportRoutineRunsSinceTS); st != nil {
+			rows, err = st.Query(afterTS, limit)
 		} else {
 			rows, err = s.reader().Query(`
 				SELECT `+routineRunSelectCols+`
@@ -813,8 +813,8 @@ func (s *Store) ExportRoutineErrorAcksSince(afterAt string, limit int) ([]Routin
 		err  error
 	)
 	if afterNorm == "" {
-		if s.getLazyStmt(lazyStmtExportRoutineErrorAcksAll) != nil {
-			rows, err = s.getLazyStmt(lazyStmtExportRoutineErrorAcksAll).Query(limit)
+		if st := s.getLazyStmt(lazyStmtExportRoutineErrorAcksAll); st != nil {
+			rows, err = st.Query(limit)
 		} else {
 			rows, err = s.reader().Query(`
 				SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
@@ -825,8 +825,8 @@ func (s *Store) ExportRoutineErrorAcksSince(afterAt string, limit int) ([]Routin
 		}
 	} else {
 		normTS := NormalizeTimestampUTC(afterNorm)
-		if s.getLazyStmt(lazyStmtExportRoutineErrorAcksAfter) != nil {
-			rows, err = s.getLazyStmt(lazyStmtExportRoutineErrorAcksAfter).Query(normTS, limit)
+		if st := s.getLazyStmt(lazyStmtExportRoutineErrorAcksAfter); st != nil {
+			rows, err = st.Query(normTS, limit)
 		} else {
 			rows, err = s.reader().Query(`
 				SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host

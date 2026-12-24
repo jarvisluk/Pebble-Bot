@@ -123,8 +123,8 @@ func (s *Store) loadPushDevicesSnapshot() (pushDevicesSnapshot, error) {
 			rows *sql.Rows
 			err  error
 		)
-		if s.getLazyStmt(lazyStmtListPushDevices) != nil {
-			rows, err = s.getLazyStmt(lazyStmtListPushDevices).Query()
+		if st := s.getLazyStmt(lazyStmtListPushDevices); st != nil {
+			rows, err = st.Query()
 		} else {
 			rows, err = s.reader().Query(`SELECT ` + pushDeviceSelectCols + ` FROM push_devices ORDER BY updated_at DESC`)
 		}

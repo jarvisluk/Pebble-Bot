@@ -157,8 +157,8 @@ func (s *Store) UpdateInFlightRunProgress(runID string, lastSeq int64, runtimeSe
 	partialText = truncateUTF8Tail(partialText, maxInFlightPartialTextBytes)
 	now := formatFixedUTC(time.Now())
 	rtSID := strings.TrimSpace(runtimeSessionID)
-	if s.getLazyStmt(lazyStmtUpdateInFlightRunProgress) != nil {
-		_, err := s.getLazyStmt(lazyStmtUpdateInFlightRunProgress).Exec(lastSeq, lastSeq, rtSID, rtSID, partialText, toolsJSON, now, runID)
+	if st := s.getLazyStmt(lazyStmtUpdateInFlightRunProgress); st != nil {
+		_, err := st.Exec(lastSeq, lastSeq, rtSID, rtSID, partialText, toolsJSON, now, runID)
 		return err
 	}
 	_, err := s.db.Exec(
@@ -184,8 +184,8 @@ func (s *Store) IncrementInFlightRunRecovery(runID string) (int, error) {
 	}
 	now := formatFixedUTC(time.Now())
 	var err error
-	if s.getLazyStmt(lazyStmtIncrementInFlightRunRecovery) != nil {
-		_, err = s.getLazyStmt(lazyStmtIncrementInFlightRunRecovery).Exec(now, runID)
+	if st := s.getLazyStmt(lazyStmtIncrementInFlightRunRecovery); st != nil {
+		_, err = st.Exec(now, runID)
 	} else {
 		_, err = s.db.Exec(
 			`
@@ -203,8 +203,8 @@ func (s *Store) IncrementInFlightRunRecovery(runID string) (int, error) {
 		return 0, err
 	}
 	var count int
-	if s.getLazyStmt(lazyStmtGetInFlightRunRecoveryCount) != nil {
-		err = s.getLazyStmt(lazyStmtGetInFlightRunRecoveryCount).QueryRow(runID).Scan(&count)
+	if st := s.getLazyStmt(lazyStmtGetInFlightRunRecoveryCount); st != nil {
+		err = st.QueryRow(runID).Scan(&count)
 	} else {
 		err = s.db.QueryRow(`SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, runID).Scan(&count)
 	}
@@ -231,8 +231,8 @@ func (s *Store) DeleteInFlightRunsByOwner(ownerKind, ownerID string) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	if s.getLazyStmt(lazyStmtDeleteInFlightRunsByOwner) != nil {
-		_, err := s.getLazyStmt(lazyStmtDeleteInFlightRunsByOwner).Exec(ownerKind, ownerID)
+	if st := s.getLazyStmt(lazyStmtDeleteInFlightRunsByOwner); st != nil {
+		_, err := st.Exec(ownerKind, ownerID)
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM inflight_runs WHERE owner_kind = ? AND owner_id = ?`, ownerKind, ownerID)

@@ -116,8 +116,8 @@ func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 	zzIf(strings.TrimSpace(r.UpdatedAt) == "", func() { r.UpdatedAt = now })
 	r.TotalCostUSD = roundCost(r.TotalCostUSD)
 	var err error
-	if s.getLazyStmt(lazyStmtCreateRipple) != nil {
-		_, err = s.getLazyStmt(lazyStmtCreateRipple).Exec(
+	if st := s.getLazyStmt(lazyStmtCreateRipple); st != nil {
+		_, err = st.Exec(
 			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
 		)
 	} else {
@@ -143,8 +143,8 @@ func (s *Store) GetRipple(rippleID string) (Ripple, bool, error) {
 		return cached.val, cached.ok, nil
 	} else {
 		var row *sql.Row
-		if s.getLazyStmt(lazyStmtGetRipple) != nil {
-			row = s.getLazyStmt(lazyStmtGetRipple).QueryRow(rid)
+		if st := s.getLazyStmt(lazyStmtGetRipple); st != nil {
+			row = st.QueryRow(rid)
 		} else {
 			row = s.reader().QueryRow(`SELECT `+rippleSelectCols+` FROM ripples WHERE id = ?`, rid)
 		}
@@ -170,8 +170,8 @@ func (s *Store) UpdateRipple(r Ripple) error {
 		res sql.Result
 		err error
 	)
-	if s.getLazyStmt(lazyStmtUpdateRipple) != nil {
-		res, err = s.getLazyStmt(lazyStmtUpdateRipple).Exec(
+	if st := s.getLazyStmt(lazyStmtUpdateRipple); st != nil {
+		res, err = st.Exec(
 			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
 		)
 	} else {
@@ -202,8 +202,8 @@ func (s *Store) IncrementRippleStats(rippleID string, deltaTurns int, deltaCost 
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	var err error
-	if s.getLazyStmt(lazyStmtIncrementRippleStats) != nil {
-		_, err = s.getLazyStmt(lazyStmtIncrementRippleStats).Exec(deltaTurns, deltaCost, now, strings.TrimSpace(rippleID))
+	if st := s.getLazyStmt(lazyStmtIncrementRippleStats); st != nil {
+		_, err = st.Exec(deltaTurns, deltaCost, now, strings.TrimSpace(rippleID))
 	} else {
 		_, err = s.db.Exec(
 			`
@@ -282,8 +282,8 @@ func (s *Store) ListRippleMembers(rippleID string) ([]BotTask, error) {
 		rows *sql.Rows
 		err  error
 	)
-	if s.getLazyStmt(lazyStmtListRippleMembers) != nil {
-		rows, err = s.getLazyStmt(lazyStmtListRippleMembers).Query(rid)
+	if st := s.getLazyStmt(lazyStmtListRippleMembers); st != nil {
+		rows, err = st.Query(rid)
 	} else {
 		rows, err = s.reader().Query(
 			`
@@ -311,8 +311,8 @@ func (s *Store) GetRippleMemberByAlias(rippleID, alias string) (BotTask, bool, e
 	}
 	rid, al := strings.TrimSpace(rippleID), strings.TrimSpace(alias)
 	var row *sql.Row
-	if s.getLazyStmt(lazyStmtGetRippleMemberByAlias) != nil {
-		row = s.getLazyStmt(lazyStmtGetRippleMemberByAlias).QueryRow(rid, al)
+	if st := s.getLazyStmt(lazyStmtGetRippleMemberByAlias); st != nil {
+		row = st.QueryRow(rid, al)
 	} else {
 		row = s.reader().QueryRow(
 			`
@@ -352,8 +352,8 @@ func (s *Store) AppendRipplePost(p RipplePost) (RipplePost, error) {
 		res sql.Result
 		err error
 	)
-	if s.getLazyStmt(lazyStmtInsertRipplePost) != nil {
-		res, err = s.getLazyStmt(lazyStmtInsertRipplePost).Exec(
+	if st := s.getLazyStmt(lazyStmtInsertRipplePost); st != nil {
+		res, err = st.Exec(
 			rid, strings.TrimSpace(p.BotID), p.AuthorKind, strings.TrimSpace(p.AuthorID), strings.TrimSpace(p.AuthorAlias), encodeStringSliceJSON(p.Mentions), p.Kind, p.Body, attJSON, p.Hop, p.CreatedAt,
 		)
 	} else {
@@ -372,8 +372,8 @@ func (s *Store) AppendRipplePost(p RipplePost) (RipplePost, error) {
 	}
 	seq, _ := res.LastInsertId()
 	p.Seq = seq
-	if s.getLazyStmt(lazyStmtTouchRippleUpdatedAt) != nil {
-		_, _ = s.getLazyStmt(lazyStmtTouchRippleUpdatedAt).Exec(p.CreatedAt, rid)
+	if st := s.getLazyStmt(lazyStmtTouchRippleUpdatedAt); st != nil {
+		_, _ = st.Exec(p.CreatedAt, rid)
 	} else {
 		_, _ = s.db.Exec(`UPDATE ripples SET updated_at = ? WHERE id = ?`, p.CreatedAt, rid)
 	}
@@ -394,10 +394,16 @@ func (s *Store) ListRipplePosts(rippleID string, filter RipplePostFilter) ([]Rip
 		rows *sql.Rows
 		err  error
 	)
-	if filter.UpToSeq <= 0 && !filter.Latest && s.getLazyStmt(lazyStmtListRipplePostsAsc) != nil {
-		rows, err = s.getLazyStmt(lazyStmtListRipplePostsAsc).Query(rid, filter.AfterSeq, limit)
-	} else if filter.UpToSeq <= 0 && filter.Latest && s.getLazyStmt(lazyStmtListRipplePostsDesc) != nil {
-		rows, err = s.getLazyStmt(lazyStmtListRipplePostsDesc).Query(rid, filter.AfterSeq, limit)
+	var st *sql.Stmt
+	if filter.UpToSeq <= 0 {
+		if !filter.Latest {
+			st = s.getLazyStmt(lazyStmtListRipplePostsAsc)
+		} else {
+			st = s.getLazyStmt(lazyStmtListRipplePostsDesc)
+		}
+	}
+	if st != nil {
+		rows, err = st.Query(rid, filter.AfterSeq, limit)
 	} else {
 		where, args := "ripple_id = ? AND seq > ?", []any{rid, filter.AfterSeq}
 		if filter.UpToSeq > 0 {
@@ -478,8 +484,8 @@ func (s *Store) CountRipplePosts(rippleID string) (int, error) {
 	} else {
 		var n int
 		var err error
-		if s.getLazyStmt(lazyStmtCountRipplePosts) != nil {
-			err = s.getLazyStmt(lazyStmtCountRipplePosts).QueryRow(rid).Scan(&n)
+		if st := s.getLazyStmt(lazyStmtCountRipplePosts); st != nil {
+			err = st.QueryRow(rid).Scan(&n)
 		} else {
 			err = s.reader().QueryRow(`SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = ?`, rid).Scan(&n)
 		}
@@ -499,8 +505,8 @@ func (s *Store) LatestRipplePost(rippleID string) (*RipplePost, error) {
 		return cloneRipplePost(cached), nil
 	} else {
 		var row *sql.Row
-		if s.getLazyStmt(lazyStmtLatestRipplePost) != nil {
-			row = s.getLazyStmt(lazyStmtLatestRipplePost).QueryRow(rid)
+		if st := s.getLazyStmt(lazyStmtLatestRipplePost); st != nil {
+			row = st.QueryRow(rid)
 		} else {
 			row = s.reader().QueryRow(
 				`

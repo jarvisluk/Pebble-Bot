@@ -153,8 +153,8 @@ func (s *Store) GetAttachment(id string) (AttachmentRecord, bool, error) {
 		return cloneAttachmentRecord(cached.val), true, nil
 	} else {
 		var row *sql.Row
-		if s.getLazyStmt(lazyStmtGetAttachment) != nil {
-			row = s.getLazyStmt(lazyStmtGetAttachment).QueryRow(cleanID)
+		if st := s.getLazyStmt(lazyStmtGetAttachment); st != nil {
+			row = st.QueryRow(cleanID)
 		} else {
 			row = s.reader().QueryRow(`SELECT `+attachmentSelectCols+` FROM attachments WHERE id = ?`, cleanID)
 		}
@@ -212,8 +212,8 @@ func (s *Store) ListBotAttachments(botID, sessionID string, limit int) ([]Attach
 	var rows *sql.Rows
 	var err error
 	if sessionID != "" {
-		if s.getLazyStmt(lazyStmtListBotSessionAttachments) != nil {
-			rows, err = s.getLazyStmt(lazyStmtListBotSessionAttachments).Query(botID, sessionID, AttachmentStatusCommitted, limit)
+		if st := s.getLazyStmt(lazyStmtListBotSessionAttachments); st != nil {
+			rows, err = st.Query(botID, sessionID, AttachmentStatusCommitted, limit)
 		} else {
 			rows, err = s.reader().Query(
 				`
@@ -227,8 +227,8 @@ func (s *Store) ListBotAttachments(botID, sessionID string, limit int) ([]Attach
 			)
 		}
 	} else {
-		if s.getLazyStmt(lazyStmtListBotAttachments) != nil {
-			rows, err = s.getLazyStmt(lazyStmtListBotAttachments).Query(botID, AttachmentStatusCommitted, limit)
+		if st := s.getLazyStmt(lazyStmtListBotAttachments); st != nil {
+			rows, err = st.Query(botID, AttachmentStatusCommitted, limit)
 		} else {
 			rows, err = s.reader().Query(
 				`
@@ -306,8 +306,8 @@ func (s *Store) UpdateAttachmentBlobHash(id, blobHash, originPeer string) error 
 	now := formatFixedUTC(time.Now().UTC())
 	peer := strings.TrimSpace(originPeer)
 	var err error
-	if s.getLazyStmt(lazyStmtUpdateAttachmentBlobHash) != nil {
-		_, err = s.getLazyStmt(lazyStmtUpdateAttachmentBlobHash).Exec(blobHash, peer, peer, now, id)
+	if st := s.getLazyStmt(lazyStmtUpdateAttachmentBlobHash); st != nil {
+		_, err = st.Exec(blobHash, peer, peer, now, id)
 	} else {
 		_, err = s.db.Exec(
 			`
@@ -333,8 +333,8 @@ func (s *Store) DeleteAttachment(id string) error {
 		return nil
 	}
 	var err error
-	if s.getLazyStmt(lazyStmtDeleteAttachment) != nil {
-		_, err = s.getLazyStmt(lazyStmtDeleteAttachment).Exec(id)
+	if st := s.getLazyStmt(lazyStmtDeleteAttachment); st != nil {
+		_, err = st.Exec(id)
 	} else {
 		_, err = s.db.Exec(`DELETE FROM attachments WHERE id = ?`, id)
 	}
@@ -383,8 +383,8 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	pattern := `%"mediaFileId":"` + storageID + `"%`
 	var count int
 	var row *sql.Row
-	if s.getLazyStmt(lazyStmtCountStorageMediaRefs) != nil {
-		row = s.getLazyStmt(lazyStmtCountStorageMediaRefs).QueryRow(AttachmentStatusDeleted, storageID, pattern)
+	if st := s.getLazyStmt(lazyStmtCountStorageMediaRefs); st != nil {
+		row = st.QueryRow(AttachmentStatusDeleted, storageID, pattern)
 	} else {
 		row = s.reader().QueryRow(
 			`
@@ -407,8 +407,8 @@ func (s *Store) CountBlobHashRefs(blobHash string) (int, error) {
 	}
 	var count int
 	var row *sql.Row
-	if s.getLazyStmt(lazyStmtCountBlobHashRefs) != nil {
-		row = s.getLazyStmt(lazyStmtCountBlobHashRefs).QueryRow(AttachmentStatusDeleted, h)
+	if st := s.getLazyStmt(lazyStmtCountBlobHashRefs); st != nil {
+		row = st.QueryRow(AttachmentStatusDeleted, h)
 	} else {
 		row = s.reader().QueryRow(
 			`

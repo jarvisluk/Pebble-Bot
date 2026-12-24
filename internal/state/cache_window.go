@@ -206,8 +206,8 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 			res sql.Result
 			err error
 		)
-		if s.getLazyStmt(lazyStmtInsertCacheWindowObs) != nil {
-			res, err = s.getLazyStmt(lazyStmtInsertCacheWindowObs).Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
+		if st := s.getLazyStmt(lazyStmtInsertCacheWindowObs); st != nil {
+			res, err = st.Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
 		} else {
 			res, err = s.db.Exec(
 				`

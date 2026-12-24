@@ -131,8 +131,8 @@ func (s *Store) GetHarnessBinding(ownerKind, ownerID, harness string) (HarnessBi
 		ok  bool
 		err error
 	)
-	if s.getLazyStmt(lazyStmtGetHarnessBinding) != nil {
-		b, err = scanHarnessBinding(s.getLazyStmt(lazyStmtGetHarnessBinding).QueryRow(ownerKind, ownerID, harness))
+	if st := s.getLazyStmt(lazyStmtGetHarnessBinding); st != nil {
+		b, err = scanHarnessBinding(st.QueryRow(ownerKind, ownerID, harness))
 		if errors.Is(err, sql.ErrNoRows) {
 			b, ok, err = HarnessBinding{}, false, nil
 		} else if err == nil {

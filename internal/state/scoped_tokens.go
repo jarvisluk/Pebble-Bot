@@ -33,8 +33,8 @@ func (s *Store) GetBotScopedToken(botID string) (BotScopedTokenRecord, bool, err
 	}
 	var rec BotScopedTokenRecord
 	var row *sql.Row
-	if s.getLazyStmt(lazyStmtGetBotScopedToken) != nil {
-		row = s.getLazyStmt(lazyStmtGetBotScopedToken).QueryRow(botID)
+	if st := s.getLazyStmt(lazyStmtGetBotScopedToken); st != nil {
+		row = st.QueryRow(botID)
 	} else {
 		row = s.reader().QueryRow(`
 		SELECT bot_id, token, token_hash, created_at, updated_at
@@ -84,8 +84,8 @@ func (s *Store) UpsertBotScopedToken(rec BotScopedTokenRecord) error {
 		rec.UpdatedAt = NormalizeTimestampUTC(rec.UpdatedAt)
 	}
 	var err error
-	if s.getLazyStmt(lazyStmtUpsertBotScopedToken) != nil {
-		_, err = s.getLazyStmt(lazyStmtUpsertBotScopedToken).Exec(rec.BotID, rec.Token, rec.TokenHash, rec.CreatedAt, rec.UpdatedAt)
+	if st := s.getLazyStmt(lazyStmtUpsertBotScopedToken); st != nil {
+		_, err = st.Exec(rec.BotID, rec.Token, rec.TokenHash, rec.CreatedAt, rec.UpdatedAt)
 	} else {
 		_, err = s.db.Exec(`
 		INSERT INTO bot_scoped_tokens(bot_id, token, token_hash, created_at, updated_at)
@@ -111,8 +111,8 @@ func (s *Store) DeleteBotScopedToken(botID string) error {
 		return nil
 	}
 	var err error
-	if s.getLazyStmt(lazyStmtDeleteBotScopedToken) != nil {
-		_, err = s.getLazyStmt(lazyStmtDeleteBotScopedToken).Exec(botID)
+	if st := s.getLazyStmt(lazyStmtDeleteBotScopedToken); st != nil {
+		_, err = st.Exec(botID)
 	} else {
 		_, err = s.db.Exec(`DELETE FROM bot_scoped_tokens WHERE bot_id = ?`, botID)
 	}
