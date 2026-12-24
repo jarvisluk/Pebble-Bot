@@ -1289,11 +1289,11 @@ func TestMCPSlimToolsetDefaultAndDiscovery(t *testing.T) {
 	byID, _ := responsesByID(t, out.String())
 	listed := parseListedToolNames(t, byID["1"])
 	assertToolSetEquals(t, listed, SlimToolNames())
-	if !strings.Contains(byID["1"], `"name":"compact_context"`) || !strings.Contains(byID["1"], `"name":"expand_compact"`) {
-		t.Fatalf("slim tools/list must expose compact_context and expand_compact directly, got: %s", byID["1"])
+	if !strings.Contains(byID["1"], `"name":"task_spawn"`) || !strings.Contains(byID["1"], `"name":"compact_context"`) || !strings.Contains(byID["1"], `"name":"expand_compact"`) {
+		t.Fatalf("slim tools/list must expose task_spawn, compact_context and expand_compact directly, got: %s", byID["1"])
 	}
-	if len(byID["1"]) > 8500 {
-		t.Fatalf("slim tools/list JSON = %d bytes, want <= 8500 bytes", len(byID["1"]))
+	if len(byID["1"]) > 10800 {
+		t.Fatalf("slim tools/list JSON = %d bytes, want <= 10800 bytes", len(byID["1"]))
 	}
 	if !strings.Contains(byID["2"], "desktop_task") || !strings.Contains(byID["2"], `\"scope\":\"deferred\"`) {
 		t.Fatalf("expected desktop_task as deferred in slim mode, got: %s", byID["2"])
