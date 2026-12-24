@@ -1379,3 +1379,46 @@ done
 	tbFailIf(t, strings.Contains(lines[2], "--effort"), "run 3 with invalid effort must omit --effort: %s", lines[2])
 }
 
+func TestWriteAgyRulesFileSyncsAndCleansSharedUserMD(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	sharedDir := filepath.Join(tmp, "_shared")
+	tbMust(t, os.MkdirAll(sharedDir, 0o755))
+	platPath := filepath.Join(sharedDir, "PEBBLE.md")
+	userPath := filepath.Join(sharedDir, "USER.md")
+	tbMust(t, os.WriteFile(platPath, []byte("# Pebble Guide\nKeep it brief.\n"), 0o644))
+	tbMust(t, os.WriteFile(userPath, []byte("Reply in short natural sentences.\n"), 0o644))
+
+	agentsDir := filepath.Join(tmp, "ws", ".agents")
+	opts := RunOptions{PlatformInstructionsPath: platPath}
+	tbMust(t, writeAgyRulesFile(agentsDir, opts))
+
+	pebbleRule := filepath.Join(agentsDir, "rules", "pebble.md")
+	userRule := filepath.Join(agentsDir, "rules", "user-prefs.md")
+	gotPebble := string(tbVal(os.ReadFile(pebbleRule))(t))
+	tbFailIf(t, !strings.Contains(gotPebble, "trigger: always_on") || !strings.Contains(gotPebble, "Keep it brief."), "unexpected pebble.md:\n%s", gotPebble)
+	gotUser := string(tbVal(os.ReadFile(userRule))(t))
+	tbFailIf(t, !strings.Contains(gotUser, "trigger: always_on") || !strings.Contains(gotUser, "Shared user preferences and reply style (_shared/USER.md)") || !strings.Contains(gotUser, "Reply in short natural sentences."), "unexpected user-prefs.md:\n%s", gotUser)
+
+	// Re-running with unchanged USER.md must not rewrite the file.
+	infoBefore := tbVal(os.Stat(userRule))(t)
+	tbMust(t, writeAgyRulesFile(agentsDir, opts))
+	infoAfter := tbVal(os.Stat(userRule))(t)
+	tbFailIf(t, !infoBefore.ModTime().Equal(infoAfter.ModTime()), "expected unchanged user-prefs.md not to be rewritten")
+
+	// Empty USER.md removes stale user-prefs.md.
+	tbMust(t, os.WriteFile(userPath, []byte("   \n\t\n"), 0o644))
+	tbMust(t, writeAgyRulesFile(agentsDir, opts))
+	if _, err := os.Stat(userRule); !os.IsNotExist(err) {
+		t.Fatalf("expected stale user-prefs.md removed when USER.md is empty, got err=%v", err)
+	}
+
+	// Missing USER.md also leaves user-prefs.md absent.
+	tbMust(t, os.WriteFile(userPath, []byte("temp prefs\n"), 0o644))
+	tbMust(t, writeAgyRulesFile(agentsDir, opts))
+	tbMust(t, os.Remove(userPath))
+	tbMust(t, writeAgyRulesFile(agentsDir, opts))
+	if _, err := os.Stat(userRule); !os.IsNotExist(err) {
+		t.Fatalf("expected stale user-prefs.md removed when USER.md is missing, got err=%v", err)
+	}
+}

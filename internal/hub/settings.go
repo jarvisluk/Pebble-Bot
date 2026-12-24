@@ -582,8 +582,40 @@ func (h *Hub) SetSharedUserMD(content string) error {
 	if trimmed != "" {
 		trimmed += "\n"
 	}
-	if err := writeFileAtomic(filepath.Join(sharedDir, "USER.md"), []byte(trimmed), 0o644); err != nil {
+	userMDPath := filepath.Join(sharedDir, "USER.md")
+	prevRaw, prevErr := os.ReadFile(userMDPath)
+	prevTrimmed := ""
+	if prevErr == nil {
+		prevTrimmed = strings.TrimRight(string(prevRaw), " \t\r\n")
+		if prevTrimmed != "" {
+			prevTrimmed += "\n"
+		}
+	}
+	changed := prevErr != nil || prevTrimmed != trimmed
+	if !changed {
+		return nil
+	}
+	if err := writeFileAtomic(userMDPath, []byte(trimmed), 0o644); err != nil {
 		return err
+	}
+	type laneEntry struct {
+		botID string
+		lane  *botLane
+	}
+	h.lanesMu.RLock()
+	lanes := make([]laneEntry, 0, len(h.lanes))
+	for botID, lane := range h.lanes {
+		lanes = append(lanes, laneEntry{botID: botID, lane: lane})
+	}
+	h.lanesMu.RUnlock()
+	for _, entry := range lanes {
+		h.cancelPreExpiryWarmTimer(entry.lane, "instructions_updated")
+		h.cancelIdleCompactTimer(entry.lane, "instructions_updated")
+		if h.store != nil {
+			if sess, ok := h.store.Get(entry.botID); ok && sess.ID != "" {
+				_ = h.store.SetPendingColdReason(entry.botID, sess.ID, state.ColdReasonInstructionsUpdated)
+			}
+		}
 	}
 	h.broadcast(Event{Type: "settings_changed"})
 	h.notifyLocalSyncChange("files", "")

@@ -794,7 +794,11 @@ func formatSeedMessageLine(m state.ChatMessage) string {
 		toolsSuffix = " [tools: " + summary + "]"
 	}
 	text := collapseLargeFencedBlocksForSeed(strings.TrimSpace(m.Text), seedFencedBlockMaxRunes)
-	text = truncateRunes(text, seedMessageMaxRunes)
+	if strings.HasPrefix(strings.TrimSpace(m.From), "routine:") {
+		text = compactRoutineTextForContext(text)
+	} else {
+		text = truncateRunes(text, seedMessageMaxRunes)
+	}
 	if ts != "" {
 		return fmt.Sprintf("- [%s] %s%s: %s", ts, speaker, toolsSuffix, text)
 	}
@@ -1723,10 +1727,38 @@ func formatRoutineReceiptsPrefix(receipts []state.RoutineRun) string {
 		} else if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
 			ts = parsed.In(time.Local).Format("01-02 15:04")
 		}
-		excerpt := truncateRunes(strings.TrimSpace(r.Output), 1500)
+		excerpt := compactRoutineTextForContext(strings.TrimSpace(r.Output))
 		lines = append(lines, fmt.Sprintf("- [%s @ %s]: %s", name, ts, excerpt))
 	}
 	return strings.Join(lines, "\n")
+}
+
+const (
+	routineContextMaxRunes      = 300
+	routineContextMaxLines      = 6
+	routineContextTruncatedNote = "\n... [routine summary truncated; full text shown in chat]"
+)
+
+func compactRoutineTextForContext(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	truncated := false
+	if len(lines) > routineContextMaxLines {
+		lines = lines[:routineContextMaxLines]
+		truncated = true
+	}
+	out := strings.Join(lines, "\n")
+	if utf8.RuneCountInString(out) > routineContextMaxRunes {
+		out = string([]rune(out)[:routineContextMaxRunes])
+		truncated = true
+	}
+	if truncated {
+		out = strings.TrimRight(out, " \t\r\n") + routineContextTruncatedNote
+	}
+	return out
 }
 func formatTaskReceiptsPrefix(tasks []state.BotTask) string {
 	var lines []string
