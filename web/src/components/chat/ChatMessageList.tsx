@@ -31,9 +31,13 @@ import {
   findIndexAtOffset,
   updatePrefixOffsetsFrom,
 } from '../../lib/chatVirtualWindow';
-import { ApprovalCard } from '../ApprovalCard';
+const ApprovalCard = lazy(() =>
+  import('../ApprovalCard').then((m) => ({ default: m.ApprovalCard }))
+);
 import { BotAvatar } from '../BotAvatar';
-import { QuestionCard } from '../QuestionCard';
+const QuestionCard = lazy(() =>
+  import('../QuestionCard').then((m) => ({ default: m.QuestionCard }))
+);
 const SecretRequestCard = lazy(() =>
   import('../SecretRequestCard').then((m) => ({ default: m.SecretRequestCard }))
 );
@@ -41,7 +45,9 @@ import { isSubBotLive, isSubBotRunning } from '../../lib/tasks';
 import { LiveTurnCard } from './LiveTurnCard';
 import { MessageContextMenu, type MessageContextMenuState } from './MessageReplyUi';
 import { CollabRow, MessageRow } from './MessageRow';
-import { QueuedTray } from './QueuedTray';
+const QueuedTray = lazy(() =>
+  import('./QueuedTray').then((m) => ({ default: m.QueuedTray }))
+);
 import { SubBotCard } from './SubBotCard';
 import { useSearchHighlight } from './useSearchHighlight';
 
@@ -1032,12 +1038,20 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 />
               </div>
             ))}
-            {approvals.map((apr) => (
-              <ApprovalCard key={apr.id} approval={apr} lang={lang} onReply={onReplyApproval} />
-            ))}
-            {questions.map((q) => (
-              <QuestionCard key={q.id} question={q} lang={lang} onReply={onReplyQuestion} />
-            ))}
+            {approvals.length > 0 && (
+              <Suspense fallback={null}>
+                {approvals.map((apr) => (
+                  <ApprovalCard key={apr.id} approval={apr} lang={lang} onReply={onReplyApproval} />
+                ))}
+              </Suspense>
+            )}
+            {questions.length > 0 && (
+              <Suspense fallback={null}>
+                {questions.map((q) => (
+                  <QuestionCard key={q.id} question={q} lang={lang} onReply={onReplyQuestion} />
+                ))}
+              </Suspense>
+            )}
             {secrets.length > 0 && (
               <Suspense fallback={null}>
                 {secrets.map((sec) => (
@@ -1053,23 +1067,27 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 ))}
               </Suspense>
             )}
-            <QueuedTray
-              items={queuedItems}
-              queuedCount={effectiveQueuedCount}
-              queueHeld={queueHeld}
-              running={Boolean(activeBot.busy || activeBot.compacting)}
-              supportsSteer={Boolean(activeBot.supportsSteer)}
-              lang={lang}
-              inDesktopSidebar={inDesktopSidebar}
-              onResume={onResumeQueue}
-              onSteerItem={onSteerQueueItem}
-              onEditItem={onEditQueueItem}
-              onDeleteItem={onDeleteQueueItem}
-              wakeups={wakeups}
-              onFireWakeup={onFireWakeup}
-              onCancelWakeup={onCancelWakeup}
-              onJumpTarget={onJumpWakeupTarget}
-            />
+            {(queuedItems.length > 0 || effectiveQueuedCount > 0 || wakeups.length > 0) && (
+              <Suspense fallback={null}>
+                <QueuedTray
+                  items={queuedItems}
+                  queuedCount={effectiveQueuedCount}
+                  queueHeld={queueHeld}
+                  running={Boolean(activeBot.busy || activeBot.compacting)}
+                  supportsSteer={Boolean(activeBot.supportsSteer)}
+                  lang={lang}
+                  inDesktopSidebar={inDesktopSidebar}
+                  onResume={onResumeQueue}
+                  onSteerItem={onSteerQueueItem}
+                  onEditItem={onEditQueueItem}
+                  onDeleteItem={onDeleteQueueItem}
+                  wakeups={wakeups}
+                  onFireWakeup={onFireWakeup}
+                  onCancelWakeup={onCancelWakeup}
+                  onJumpTarget={onJumpWakeupTarget}
+                />
+              </Suspense>
+            )}
           </>
         )}
       </div>

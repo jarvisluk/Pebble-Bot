@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useState } from 'react'; import type { BotDetail, BotStatus, BotTask, ChatMessage, ConfirmOptions, NodeInfo, ResolvedLang, SettingsData } from '../types'; import { translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo'; import { ConfirmModal, CreateBotModal, LoginModal } from './Modals';
+import React, { Suspense, lazy, useState } from 'react'; import type { BotDetail, BotStatus, BotTask, ChatMessage, ConfirmOptions, NodeInfo, ResolvedLang, SettingsData } from '../types'; import { translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo'; import { ConfirmModal, LoginModal } from './Modals';
+const CreateBotModal = lazy(() => import('./CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
 const BotDetailPanel = lazy(() => import('./BotDetailPanel').then((m) => ({ default: m.BotDetailPanel })));
 const CollabPanel = lazy(() => import('./CollabPanel').then((m) => ({ default: m.CollabPanel })));
 interface AppOverlaysProps {
@@ -9,8 +10,10 @@ const EMPTY_TASKS: BotTask[] = []; const EMPTY_MESSAGES: ChatMessage[] = []; con
 const AppOverlaysInner: React.FC<AppOverlaysProps> = ({ shadeOpen, panelOpen, panelDetail, bots, nodes, tasksMap, settings, modelsMap, modelNames = EMPTY_MODEL_NAMES, routineRefreshSeq, lang, activeBot, msgsMap, collabPeerId, createOpen, confirmOpts, loginOpen, toastMsg, closeAllOverlays, setPanelOpen, onOpenBotInfo, onOpenDesktopTarget, setTasksMap, showToast, setConfirmOpts, setBots, loadModels, selectBot, onInspectTask, setCollabPeerId, setCreateOpen, onLoginSuccess }) => {
   const [panelMounted, setPanelMounted] = useState(false);
   const [collabMounted, setCollabMounted] = useState(false);
+  const [createMounted, setCreateMounted] = useState(false);
   if (panelOpen && !panelMounted) setPanelMounted(true);
   if (collabPeerId && !collabMounted) setCollabMounted(true);
+  if (createOpen && !createMounted) setCreateMounted(true);
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   return (
     <>
@@ -20,7 +23,7 @@ const AppOverlaysInner: React.FC<AppOverlaysProps> = ({ shadeOpen, panelOpen, pa
 
     {collabMounted && (<Suspense fallback={null}><CollabPanel open={Boolean(collabPeerId)} bot={activeBot} peerId={collabPeerId} bots={bots} liveMessages={activeBot ? msgsMap[activeBot.id] || EMPTY_MESSAGES : EMPTY_MESSAGES} lang={lang} onClose={() => setCollabPeerId(null)} /></Suspense>)}
 
-    <CreateBotModal open={createOpen} bots={bots} settings={settings} models={modelsMap} modelNames={modelNames} lang={lang} onClose={() => setCreateOpen(false)} onCreated={async (st) => { setCreateOpen(false); setBots((prev) => (prev.some((b) => b.id === st.id) ? prev : [...prev, st])); showToast(t('botOnlineToast', { name: st.name })); await selectBot(st.id); }} onLoadModels={loadModels} />
+    {createMounted && (<Suspense fallback={null}><CreateBotModal open={createOpen} bots={bots} settings={settings} models={modelsMap} modelNames={modelNames} lang={lang} onClose={() => setCreateOpen(false)} onCreated={async (st) => { setCreateOpen(false); setBots((prev) => (prev.some((b) => b.id === st.id) ? prev : [...prev, st])); showToast(t('botOnlineToast', { name: st.name })); await selectBot(st.id); }} onLoadModels={loadModels} /></Suspense>)}
 
     <ConfirmModal options={confirmOpts} lang={lang} onClose={() => setConfirmOpts(null)} onToast={showToast} />
 
