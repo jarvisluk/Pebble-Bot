@@ -189,6 +189,8 @@ for line in os.environ["TESTS_SPEC"].splitlines():
         continue
     name, raw_srcs = line.split("|", 1)
     srcs = [stub_map.get(s, s) for s in raw_srcs.split()]
+    if "apps/apple/Pebble/Models.swift" in srcs and "apps/apple/Pebble/Voice/VoicePolishModels.swift" not in srcs:
+        srcs.append("apps/apple/Pebble/Voice/VoicePolishModels.swift")
     specs.append((name, srcs))
 
 def run_one(spec):
