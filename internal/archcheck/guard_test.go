@@ -1293,19 +1293,33 @@ func TestRuntimeTestEnvIsolationGuard(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	pkgs := []string{
+		"cmd/libbothub",
+		"internal/browser",
 		"internal/channel",
 		"internal/cli",
 		"internal/config",
+		"internal/desktophost",
 		"internal/execplane",
+		"internal/fetchutil",
 		"internal/harness",
 		"internal/hub",
+		"internal/intranet",
 		"internal/mcp",
+		"internal/memory",
+		"internal/node",
 		"internal/pebbleapi",
+		"internal/project",
+		"internal/scheduler",
 		"internal/state",
+		"internal/terminal",
+		"internal/tunnel",
 		"internal/update",
 	}
 	for _, pkg := range pkgs {
 		rel := filepath.Join(pkg, "test_env_test.go")
+		if pkg == "internal/tunnel" {
+			rel = filepath.Join(pkg, "tailcat_mesh_test.go")
+		}
 		raw, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("missing %s: package tests must scrub inherited live PEBBLE_* env via testenv.ScrubHostEnv()", rel)
