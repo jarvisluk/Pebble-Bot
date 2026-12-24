@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web test-chat-roundtrip test-chat-apple-e2e test-chat-cross-device e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web test-ios-ui test-chat-roundtrip test-chat-apple-e2e test-chat-cross-device e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
 
 _USER_VERSION_OVR := $(if $(filter undefined,$(origin VERSION)),,v=$(VERSION))
 _USER_COMMIT_OVR := $(if $(filter undefined,$(origin GIT_COMMIT)),,c=$(GIT_COMMIT))
@@ -428,6 +428,9 @@ check:
 
 test-web: ensure-web-deps
 	cd web && npm test
+
+test-ios-ui:
+	./scripts/run-ios-ui-tests.sh $(IOS_UI_TEST_ARGS)
 
 test-chat-roundtrip: web build
 	node scripts/chat-roundtrip-e2e.mjs $(ROUNDTRIP_ARGS)
