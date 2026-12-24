@@ -10,8 +10,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,5 +166,121 @@ func TestMeshRemoteTaskMaterializesAttachmentsOverBlobSync(t *testing.T) {
 	tbFailIf(t, len(gotAtts) != 1 || !bytes.Equal(gotContent, payload), "remote did not receive materialized bytes: atts=%+v content=%q", gotAtts, string(gotContent))
 	if len(gotRO) != 1 || !strings.HasPrefix(gotAtts[0].Path, gotRO[0]) {
 		t.Fatalf("expected remote attachment materialized under ReadOnlyPaths: path=%q ro=%+v", gotAtts[0].Path, gotRO)
+	}
+}
+
+type failingUploadReader struct {
+	data []byte
+	pos  int
+	err  error
+}
+
+func (r *failingUploadReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, r.err
+	}
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	if r.pos >= len(r.data) {
+		return n, r.err
+	}
+	return n, nil
+}
+
+func TestChunkedUploadInterruptedTruncatesAndRetriesCleanly(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "workspaces", "alpha")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, err := state.NewStore(filepath.Join(dir, "state", "hub.db"))
+	tbMust(t, err)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(&fakeCmdHarness{})
+	cfg := &config.HubConfig{ProjectRoot: dir, StateFile: filepath.Join(dir, "state", "hub.db"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Harness: "fake", Workspace: ws}}}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	payload := bytes.Repeat([]byte("vpn-resilient-attachment-chunk-"), 4096) // ~128KB
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	sess, err := h.InitChunkedUpload("alpha", "report.bin", int64(len(payload)), shaHex)
+	tbMust(t, err)
+	if sess.ChunkSize != defaultUploadChunkBytes {
+		t.Fatalf("unexpected chunk size: got %d want %d", sess.ChunkSize, defaultUploadChunkBytes)
+	}
+
+	firstHalf := len(payload) / 2
+	// Simulate VPN drop halfway through chunk 1 (writes partial bytes then returns ErrUnexpectedEOF).
+	partialReader := &failingUploadReader{data: payload[:firstHalf/2], err: io.ErrUnexpectedEOF}
+	_, err = h.AppendUploadChunk("alpha", sess.ID, 0, partialReader)
+	if !errors.Is(err, ErrUploadInterrupted) {
+		t.Fatalf("expected ErrUploadInterrupted, got %v", err)
+	}
+	// Simulate truncated chunk where Content-Length promises more bytes than received.
+	_, err = h.AppendUploadChunkWithLength("alpha", sess.ID, 0, int64(firstHalf), bytes.NewReader(payload[:firstHalf-10]))
+	if !errors.Is(err, ErrUploadInterrupted) {
+		t.Fatalf("expected ErrUploadInterrupted on truncated length, got %v", err)
+	}
+
+	// Retrying chunk 1 at offset 0 must succeed with no leftover partial garbage.
+	sess, err = h.AppendUploadChunkWithLength("alpha", sess.ID, 0, int64(firstHalf), bytes.NewReader(payload[:firstHalf]))
+	tbFailIf(t, err != nil || sess.ReceivedBytes != int64(firstHalf), "retry chunk 1 failed: sess=%+v err=%v", sess, err)
+
+	// Concurrent append at the same offset (after chunk 1) must serialize cleanly and reject duplicate.
+	var wg sync.WaitGroup
+	var okCount, conflictCount int
+	var mu sync.Mutex
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, aerr := h.AppendUploadChunkWithLength("alpha", sess.ID, int64(firstHalf), int64(len(payload)-firstHalf), bytes.NewReader(payload[firstHalf:]))
+			mu.Lock()
+			if aerr == nil {
+				okCount++
+			} else if errors.Is(aerr, ErrUploadOffsetInvalid) {
+				conflictCount++
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if okCount != 1 || conflictCount != 1 {
+		t.Fatalf("expected 1 success and 1 offset conflict, got ok=%d conflict=%d", okCount, conflictCount)
+	}
+
+	// CompleteChunkedUpload must be idempotent across retries (e.g. lost HTTP 200 response over VPN).
+	att1, err := h.CompleteChunkedUpload(context.Background(), "alpha", sess.ID)
+	tbMust(t, err)
+	att2, err := h.CompleteChunkedUpload(context.Background(), "alpha", sess.ID)
+	tbMust(t, err)
+	if att1.Media.ID == "" || att1.Media.ID != att2.Media.ID || att1.Media.Size != int64(len(payload)) {
+		t.Fatalf("expected idempotent complete result, got att1=%+v att2=%+v", att1, att2)
+	}
+}
+
+func TestSaveInboundAttachmentStreamClassifiesInterruptAndTimeout(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "workspaces", "alpha")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, err := state.NewStore(filepath.Join(dir, "state", "hub.db"))
+	tbMust(t, err)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(&fakeCmdHarness{})
+	cfg := &config.HubConfig{ProjectRoot: dir, StateFile: filepath.Join(dir, "state", "hub.db"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Harness: "fake", Workspace: ws}}}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	_, err = h.SaveInboundAttachmentStream(context.Background(), "alpha", "drop.png", &failingUploadReader{data: []byte("partial"), err: io.ErrUnexpectedEOF})
+	if !errors.Is(err, ErrUploadInterrupted) {
+		t.Fatalf("expected ErrUploadInterrupted, got %v", err)
+	}
+	_, err = h.SaveInboundAttachmentStream(context.Background(), "alpha", "slow.png", &failingUploadReader{data: []byte("partial"), err: context.DeadlineExceeded})
+	if !errors.Is(err, ErrUploadTimeout) {
+		t.Fatalf("expected ErrUploadTimeout, got %v", err)
 	}
 }

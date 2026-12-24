@@ -23,7 +23,27 @@ struct HubError: LocalizedError, Equatable {
     }
 }
 func isCancellationError(_ error: Error) -> Bool { if error is CancellationError { return true }; if let u = error as? URLError, u.code == .cancelled { return true }; let ns = error as NSError; return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled }
-func errText(_ error: Error, _ fallback: String) -> String { if let e = error as? HubError { if e.code == "control_held" { if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty { return L.t("deskControlHeldBy", ["name": owner]) }; return L.t("deskControlHeld") }; if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) { let localized = L.t(i18nKey); if localized != i18nKey { return localized } }; return e.message.isEmpty ? fallback : e.message }; if let u = error as? URLError { switch u.code { case .timedOut: return L.t("netTimeout"); case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return L.t("netUnreachable"); default: return fallback } }; return fallback }
+func isRetryableUploadError(_ error: Error) -> Bool {
+    if isCancellationError(error) { return false }
+    if let e = error as? HubError {
+        if e.unauthorized { return false }
+        if e.code == "upload_interrupted" || e.code == "upload_timeout" || e.code == "tunnel_bad_gateway" || e.code == "tunnel_timeout" { return true }
+        if e.status == 0 || e.status == 408 || e.status == 429 || (500..<600).contains(e.status) { return true }
+        return false
+    }
+    if let u = error as? URLError {
+        switch u.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet, .badServerResponse, .cannotLoadFromNetwork, .secureConnectionFailed, .resourceUnavailable, .dataNotAllowed, .internationalRoamingOff:
+            return true
+        default:
+            return false
+        }
+    }
+    let ns = error as NSError
+    if ns.domain == NSPOSIXErrorDomain { return true }
+    return false
+}
+func errText(_ error: Error, _ fallback: String) -> String { if let e = error as? HubError { if e.code == "control_held" { if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty { return L.t("deskControlHeldBy", ["name": owner]) }; return L.t("deskControlHeld") }; if e.code == "upload_timeout" || e.code == "tunnel_timeout" { return L.t("netTimeout") }; if e.code == "upload_interrupted" || e.code == "tunnel_bad_gateway" { return L.t("netUnreachable") }; if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) { let localized = L.t(i18nKey); if localized != i18nKey { return localized } }; return e.message.isEmpty ? fallback : e.message }; if let u = error as? URLError { switch u.code { case .timedOut: return L.t("netTimeout"); case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return L.t("netUnreachable"); default: return fallback } }; return fallback }
 func projectErrText(_ error: Error, fallback: String? = nil) -> String { let resolvedFallback = fallback ?? L.t("projectErrGeneric"); if let e = error as? HubError { let code = e.code.trimmingCharacters(in: .whitespacesAndNewlines); if !code.isEmpty { let key = "projectErr_\(code)"; if L.hasKey(key) { return L.t(key) } }; return e.message.isEmpty ? resolvedFallback : e.message }; return errText(error, resolvedFallback) }
 private let urlQueryAllowedChars: CharacterSet = {
     var allowed = CharacterSet.alphanumerics
@@ -101,6 +121,7 @@ func stripLinkFragment(_ raw: String) -> String {
 func maskedPairingLink(_ baseLink: String) -> String { let base = stripLinkFragment(baseLink); return base.isEmpty ? "" : "\(base)#token=••••••••" }
 func buildPairingLink(_ baseLink: String, token: String) -> String? { let base = stripLinkFragment(baseLink); let tok = token.trimmingCharacters(in: .whitespacesAndNewlines); guard !base.isEmpty, !tok.isEmpty else { return nil }; let encoded = tok.addingPercentEncoding(withAllowedCharacters: pairingTokenAllowedChars) ?? tok; return "\(base)#token=\(encoded)" }
 let hubAPISession: URLSession = { let cfg = URLSessionConfiguration.ephemeral; cfg.httpShouldSetCookies = false; cfg.httpCookieAcceptPolicy = .never; cfg.httpCookieStorage = nil; cfg.urlCache = nil; cfg.urlCredentialStorage = nil; cfg.httpMaximumConnectionsPerHost = 24; cfg.timeoutIntervalForRequest = 3600; return URLSession(configuration: cfg) }()
+let hubUploadSession: URLSession = { let cfg = URLSessionConfiguration.ephemeral; cfg.httpShouldSetCookies = false; cfg.httpCookieAcceptPolicy = .never; cfg.httpCookieStorage = nil; cfg.urlCache = nil; cfg.urlCredentialStorage = nil; cfg.httpMaximumConnectionsPerHost = 6; cfg.timeoutIntervalForRequest = 120; cfg.timeoutIntervalForResource = 600; return URLSession(configuration: cfg) }()
 let hubEventSession: URLSession = { let cfg = URLSessionConfiguration.ephemeral; cfg.httpShouldSetCookies = false; cfg.httpCookieAcceptPolicy = .never; cfg.httpCookieStorage = nil; cfg.urlCache = nil; cfg.urlCredentialStorage = nil; cfg.httpMaximumConnectionsPerHost = 4; cfg.timeoutIntervalForRequest = 50; return URLSession(configuration: cfg) }()
 let hubWebSocketSession: URLSession = { let cfg = URLSessionConfiguration.ephemeral; cfg.httpShouldSetCookies = false; cfg.httpCookieAcceptPolicy = .never; cfg.httpCookieStorage = nil; cfg.urlCache = nil; cfg.urlCredentialStorage = nil; cfg.httpMaximumConnectionsPerHost = 16; return URLSession(configuration: cfg) }()
 final class HubWebSocketTaskDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
@@ -165,24 +186,198 @@ struct APIClient {
         var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)\(afterParam)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; let decoded = try SharedJSONCodec.decode(MessagesResp.self, from: data.isEmpty ? Self.emptyJSONObjectData : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag, delta: decoded.delta == true)
     }
     func deleteStagedAttachment(botId: String, attachmentId: String) async { guard !botId.isEmpty, !attachmentId.isEmpty else { return }; let _: OkResp? = try? await call("/api/bots/\(enc(botId))/attachments/\(enc(attachmentId))", method: "DELETE", timeout: 15) }
+    private static let uploadChunkThresholdBytes = 2 * 1024 * 1024
+    private static let uploadChunkFallbackMinBytes = 256 * 1024
+    private static let uploadDefaultChunkBytes = 1 * 1024 * 1024
+    private static let uploadMaxAttempts = 4
+    private static func uploadBackoffNanos(attempt: Int) -> UInt64 {
+        let baseMs = min(5_000.0, 800.0 * Double(1 << min(max(0, attempt), 4)))
+        let jitterMs = Double.random(in: 0...(baseMs * 0.15))
+        return UInt64((baseMs + jitterMs) * 1_000_000.0)
+    }
+    private func tryCheckAttachmentHash(botId: String, sha256Hex: String, filename: String, size: Int) async -> InboundAttachmentResponse? {
+        guard !sha256Hex.isEmpty, size > 0 else { return nil }
+        let checkBody: [String: Any] = ["sha256": sha256Hex, "filename": filename, "size": size]
+        if let chk: AttachmentHashCheckResponse = try? await call("/api/bots/\(enc(botId))/attachments/check", method: "POST", body: checkBody, timeout: 15), chk.hit, let hitAtt = chk.attachment {
+            return hitAtt
+        }
+        return nil
+    }
+    private func parseUploadReceivedBytes(_ data: Data) -> Int? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        if let n = obj["receivedBytes"] as? Int { return n }
+        if let num = obj["receivedBytes"] as? NSNumber { return num.intValue }
+        return nil
+    }
     func uploadAttachmentSmart(botId: String, data: Data, filename: String, mimeType: String, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> InboundAttachmentResponse {
         let digestHex = await Task.detached(priority: .userInitiated) { sha256Hex(data) }.value
-        if !data.isEmpty { let checkBody: [String: Any] = ["sha256": digestHex, "filename": filename, "size": data.count]; if let chk: AttachmentHashCheckResponse = try? await call("/api/bots/\(enc(botId))/attachments/check", method: "POST", body: checkBody, timeout: 15), chk.hit, let hitAtt = chk.attachment { onProgress?(100); return hitAtt } }
-        try Task.checkCancellation(); let chunkThreshold = 8 * 1024 * 1024; if data.count > chunkThreshold { return try await uploadAttachmentChunked(botId: botId, data: data, filename: filename, sha256Hex: digestHex, onProgress: onProgress) }; let res = try await uploadAttachment("/api/bots/\(enc(botId))/attachments", data: data, filename: filename, mimeType: mimeType); onProgress?(100); return res
+        if let hitAtt = await tryCheckAttachmentHash(botId: botId, sha256Hex: digestHex, filename: filename, size: data.count) {
+            onProgress?(100)
+            return hitAtt
+        }
+        try Task.checkCancellation()
+        if data.count > Self.uploadChunkThresholdBytes {
+            return try await uploadAttachmentChunked(botId: botId, data: data, filename: filename, sha256Hex: digestHex, onProgress: onProgress)
+        }
+        let path = "/api/bots/\(enc(botId))/attachments"
+        var lastErr: Error?
+        for attempt in 0..<Self.uploadMaxAttempts {
+            try Task.checkCancellation()
+            do {
+                let res = try await uploadAttachment(path, data: data, filename: filename, mimeType: mimeType, forceCloseConnection: attempt > 0)
+                onProgress?(100)
+                return res
+            } catch {
+                lastErr = error
+                if attempt + 1 >= Self.uploadMaxAttempts || !isRetryableUploadError(error) { throw error }
+                if let hitAtt = await tryCheckAttachmentHash(botId: botId, sha256Hex: digestHex, filename: filename, size: data.count) {
+                    onProgress?(100)
+                    return hitAtt
+                }
+                try await Task.sleep(nanoseconds: Self.uploadBackoffNanos(attempt: attempt))
+                if data.count > Self.uploadChunkFallbackMinBytes {
+                    return try await uploadAttachmentChunked(botId: botId, data: data, filename: filename, sha256Hex: digestHex, onProgress: onProgress)
+                }
+            }
+        }
+        throw lastErr ?? HubError(message: L.t("uploadFailed"))
     }
     private func uploadAttachmentChunked(botId: String, data: Data, filename: String, sha256Hex: String, onProgress: (@Sendable (Double) -> Void)?) async throws -> InboundAttachmentResponse {
-        let base = "/api/bots/\(enc(botId))/attachments/uploads"; let initSess: ChunkedUploadSessionResponse = try await call(base, method: "POST", body: ["filename": filename, "size": data.count, "sha256": sha256Hex], timeout: 30); let uploadId = initSess.uploadId; let chunkSize = max(256 * 1024, initSess.chunkSize ?? (4 * 1024 * 1024)); var offset = 0
-        func abortRemote() async { let _: OkResp? = try? await call("\(base)/\(enc(uploadId))", method: "DELETE", timeout: 10) }
-        do {
-            while offset < data.count { try Task.checkCancellation(); let end = min(data.count, offset + chunkSize); let slice = data[offset..<end]; let target = try resolveRequestTarget("\(base)/\(enc(uploadId))?offset=\(offset)", requireSameOrigin: true); var req = URLRequest(url: target.url); req.httpMethod = "PUT"; req.timeoutInterval = 60; Self.attachClientHeaders(&req); req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type"); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; req.httpBody = slice; let (respData, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; offset = end; let pct = min(99.0, Double(offset) * 100.0 / Double(data.count)); onProgress?(pct) }
-            try Task.checkCancellation(); let done: InboundAttachmentResponse = try await call("\(base)/\(enc(uploadId))/complete", method: "POST", body: [:], timeout: 60); onProgress?(100)
-            return done
-        } catch { if Task.isCancelled { await abortRemote() }; throw error }
+        let base = "/api/bots/\(enc(botId))/attachments/uploads"
+        var sessionRestarts = 0
+        while true {
+            try Task.checkCancellation()
+            var initSessOpt: ChunkedUploadSessionResponse?
+            var initErr: Error?
+            for attempt in 0..<Self.uploadMaxAttempts {
+                try Task.checkCancellation()
+                do {
+                    let target = try resolveRequestTarget(base, requireSameOrigin: true)
+                    var req = URLRequest(url: target.url)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 30
+                    Self.attachClientHeaders(&req)
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    if attempt > 0 { req.setValue("close", forHTTPHeaderField: "Connection") }
+                    if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+                    req.httpBody = try JSONSerialization.data(withJSONObject: ["filename": filename, "size": data.count, "sha256": sha256Hex])
+                    let (respData, resp) = try await hubUploadSession.data(for: req)
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+                    if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }
+                    initSessOpt = try SharedJSONCodec.decode(ChunkedUploadSessionResponse.self, from: respData)
+                    break
+                } catch {
+                    initErr = error
+                    if attempt + 1 >= Self.uploadMaxAttempts || !isRetryableUploadError(error) { throw error }
+                    try await Task.sleep(nanoseconds: Self.uploadBackoffNanos(attempt: attempt))
+                }
+            }
+            guard let initSess = initSessOpt else { throw initErr ?? HubError(message: L.t("uploadFailed")) }
+            let uploadId = initSess.uploadId
+            let chunkSize = max(256 * 1024, initSess.chunkSize ?? Self.uploadDefaultChunkBytes)
+            var offset = 0
+            var restartSession = false
+            func abortRemote() async { let _: OkResp? = try? await call("\(base)/\(enc(uploadId))", method: "DELETE", timeout: 10) }
+            do {
+                while offset < data.count {
+                    try Task.checkCancellation()
+                    let end = min(data.count, offset + chunkSize)
+                    let slice = data[offset..<end]
+                    var chunkCommitted = false
+                    var lastChunkErr: Error?
+                    for attempt in 0..<Self.uploadMaxAttempts {
+                        try Task.checkCancellation()
+                        do {
+                            let target = try resolveRequestTarget("\(base)/\(enc(uploadId))?offset=\(offset)", requireSameOrigin: true)
+                            var req = URLRequest(url: target.url)
+                            req.httpMethod = "PUT"
+                            req.timeoutInterval = 90
+                            Self.attachClientHeaders(&req)
+                            req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                            if attempt > 0 { req.setValue("close", forHTTPHeaderField: "Connection") }
+                            if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+                            req.httpBody = Data(slice)
+                            let (respData, resp) = try await hubUploadSession.data(for: req)
+                            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                            if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+                            if code == 409, let serverOff = parseUploadReceivedBytes(respData), (0...data.count).contains(serverOff), serverOff != offset {
+                                offset = serverOff
+                                let pct = min(99.0, Double(offset) * 100.0 / Double(data.count))
+                                onProgress?(pct)
+                                chunkCommitted = true
+                                break
+                            }
+                            if code == 404 && sessionRestarts < 1 {
+                                sessionRestarts += 1
+                                restartSession = true
+                                break
+                            }
+                            if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }
+                            if let serverOff = parseUploadReceivedBytes(respData), serverOff >= end, serverOff <= data.count {
+                                offset = serverOff
+                            } else {
+                                offset = end
+                            }
+                            let pct = min(99.0, Double(offset) * 100.0 / Double(data.count))
+                            onProgress?(pct)
+                            chunkCommitted = true
+                            break
+                        } catch {
+                            lastChunkErr = error
+                            if attempt + 1 >= Self.uploadMaxAttempts || !isRetryableUploadError(error) { throw error }
+                            try await Task.sleep(nanoseconds: Self.uploadBackoffNanos(attempt: attempt))
+                        }
+                    }
+                    if restartSession { break }
+                    if !chunkCommitted { throw lastChunkErr ?? HubError(message: L.t("uploadFailed")) }
+                }
+                if restartSession { continue }
+                var completeErr: Error?
+                for attempt in 0..<Self.uploadMaxAttempts {
+                    try Task.checkCancellation()
+                    do {
+                        let target = try resolveRequestTarget("\(base)/\(enc(uploadId))/complete", requireSameOrigin: true)
+                        var req = URLRequest(url: target.url)
+                        req.httpMethod = "POST"
+                        req.timeoutInterval = 120
+                        Self.attachClientHeaders(&req)
+                        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        if attempt > 0 { req.setValue("close", forHTTPHeaderField: "Connection") }
+                        if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+                        req.httpBody = Self.emptyJSONObjectData
+                        let (respData, resp) = try await hubUploadSession.data(for: req)
+                        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+                        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }
+                        let done = try SharedJSONCodec.decode(InboundAttachmentResponse.self, from: respData)
+                        onProgress?(100)
+                        return done
+                    } catch {
+                        completeErr = error
+                        if let hitAtt = await tryCheckAttachmentHash(botId: botId, sha256Hex: sha256Hex, filename: filename, size: data.count) {
+                            onProgress?(100)
+                            return hitAtt
+                        }
+                        if attempt + 1 >= Self.uploadMaxAttempts || !isRetryableUploadError(error) { throw error }
+                        try await Task.sleep(nanoseconds: Self.uploadBackoffNanos(attempt: attempt))
+                    }
+                }
+                throw completeErr ?? HubError(message: L.t("uploadFailed"))
+            } catch {
+                if Task.isCancelled { await abortRemote() }
+                else if isRetryableUploadError(error), let hitAtt = await tryCheckAttachmentHash(botId: botId, sha256Hex: sha256Hex, filename: filename, size: data.count) {
+                    onProgress?(100)
+                    return hitAtt
+                }
+                throw error
+            }
+        }
     }
-    func uploadAttachment(_ path: String, data: Data, filename: String, mimeType: String) async throws -> InboundAttachmentResponse {
-        let target = try resolveRequestTarget(path, requireSameOrigin: true); let boundary = "Boundary-\(UUID().uuidString)"; var req = URLRequest(url: target.url); req.httpMethod = "POST"; req.timeoutInterval = 60; Self.attachClientHeaders(&req); req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type"); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let safeFilename = filename.replacingOccurrences(of: "\"", with: "_")
+    func uploadAttachment(_ path: String, data: Data, filename: String, mimeType: String, forceCloseConnection: Bool = false) async throws -> InboundAttachmentResponse {
+        let target = try resolveRequestTarget(path, requireSameOrigin: true); let boundary = "Boundary-\(UUID().uuidString)"; var req = URLRequest(url: target.url); req.httpMethod = "POST"; req.timeoutInterval = 120; Self.attachClientHeaders(&req); req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type"); if forceCloseConnection { req.setValue("close", forHTTPHeaderField: "Connection") }; if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let safeFilename = filename.replacingOccurrences(of: "\"", with: "_")
         let body = await Task.detached(priority: .userInitiated) { var buf = Data(); buf.reserveCapacity(data.count + 256); buf.append("--\(boundary)\r\n".data(using: .utf8)!); buf.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".data(using: .utf8)!); buf.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!); buf.append(data); buf.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!); return buf }.value
-        req.httpBody = body; let (respData, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; return try SharedJSONCodec.decode(InboundAttachmentResponse.self, from: respData)
+        req.httpBody = body; let (respData, resp) = try await hubUploadSession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; return try SharedJSONCodec.decode(InboundAttachmentResponse.self, from: respData)
     }
     func listWorkspaceFiles(botId: String, path: String = "", showHidden: Bool = false) async throws -> WorkspaceListResult { var comps = [String](); if !path.isEmpty { comps.append("path=\(enc(path))") }; if showHidden { comps.append("showHidden=1") }; let qs = comps.isEmpty ? "" : "?" + comps.joined(separator: "&"); return try await call("/api/bots/\(enc(botId))/files\(qs)") }
     func readWorkspaceFile(botId: String, path: String, maxBytes: Int? = nil) async throws -> WorkspaceFileContent {

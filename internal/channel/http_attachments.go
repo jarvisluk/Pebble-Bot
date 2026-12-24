@@ -2,12 +2,14 @@ package channel
 
 import (
 	"bot-hub/internal/hub"
+	"bot-hub/internal/tunnel"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -62,17 +64,63 @@ func (s *HTTPServer) tryForwardAttachmentToOrigin(w http.ResponseWriter, r *http
 	return true
 }
 
-func writeAttachmentErr(w http.ResponseWriter, err error) {
-	status := http.StatusBadRequest
-	switch {
-	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrAttachmentNotFound), errors.Is(err, hub.ErrUploadNotFound):
-		status = http.StatusNotFound
-	case errors.Is(err, hub.ErrAttachmentTooLarge):
-		status = http.StatusRequestEntityTooLarge
-	case errors.Is(err, hub.ErrAttachmentCommitted), errors.Is(err, hub.ErrUploadOffsetInvalid):
-		status = http.StatusConflict
+func classifyAttachmentHTTPStatus(err error) (int, string, string) {
+	if err == nil {
+		return http.StatusOK, "", ""
 	}
-	writeJSON(w, status, map[string]any{"error": err.Error()})
+	var maxBytesErr *http.MaxBytesError
+	switch {
+	case errors.Is(err, hub.ErrBotNotFound):
+		return http.StatusNotFound, "bot_not_found", err.Error()
+	case errors.Is(err, hub.ErrAttachmentNotFound):
+		return http.StatusNotFound, "attachment_not_found", err.Error()
+	case errors.Is(err, hub.ErrUploadNotFound):
+		return http.StatusNotFound, "upload_not_found", err.Error()
+	case errors.Is(err, hub.ErrAttachmentTooLarge), errors.As(err, &maxBytesErr):
+		return http.StatusRequestEntityTooLarge, "attachment_too_large", "attachment exceeds maximum allowed size"
+	case errors.Is(err, hub.ErrAttachmentCommitted):
+		return http.StatusConflict, "attachment_committed", err.Error()
+	case errors.Is(err, hub.ErrUploadOffsetInvalid):
+		return http.StatusConflict, "upload_offset_mismatch", err.Error()
+	case errors.Is(err, hub.ErrUploadHashMismatch):
+		return http.StatusConflict, "upload_hash_mismatch", err.Error()
+	case errors.Is(err, hub.ErrUploadTimeout), isReadTimeoutErr(err):
+		return http.StatusRequestTimeout, "upload_timeout", "upload timed out while receiving file data; please retry"
+	case errors.Is(err, hub.ErrUploadInterrupted), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, context.Canceled), errors.Is(err, net.ErrClosed), errors.Is(err, http.ErrBodyReadAfterClose):
+		return http.StatusRequestTimeout, "upload_interrupted", "upload connection interrupted before completion; please retry"
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "timeout") || strings.Contains(lower, "no recent network activity") || strings.Contains(lower, "deadline exceeded") {
+		return http.StatusRequestTimeout, "upload_timeout", "upload timed out while receiving file data; please retry"
+	}
+	if strings.Contains(lower, "unexpected eof") || strings.Contains(lower, "connection reset") || strings.Contains(lower, "broken pipe") || strings.Contains(lower, "stream reset") || strings.Contains(lower, "stream canceled") || strings.Contains(lower, "stream closed") || strings.Contains(lower, "canceled by remote") {
+		return http.StatusRequestTimeout, "upload_interrupted", "upload connection interrupted before completion; please retry"
+	}
+	return http.StatusBadRequest, "upload_invalid", err.Error()
+}
+
+func requestTransportLabel(r *http.Request) string {
+	if r == nil {
+		return "direct"
+	}
+	if pm, ok := tunnel.PeerMetaFromContext(r.Context()); ok {
+		if pm.Scheme != "" && pm.TransportClass != "" {
+			return pm.Scheme + "/" + string(pm.TransportClass)
+		}
+		if pm.Scheme != "" {
+			return pm.Scheme
+		}
+	}
+	return "direct"
+}
+
+func writeAttachmentErr(w http.ResponseWriter, err error) {
+	status, code, msg := classifyAttachmentHTTPStatus(err)
+	payload := map[string]any{"error": msg}
+	if code != "" {
+		payload["code"] = code
+	}
+	writeJSON(w, status, payload)
 }
 func (s *HTTPServer) handleListAttachments(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
@@ -183,12 +231,14 @@ func (s *HTTPServer) handleAppendUploadChunk(w http.ResponseWriter, r *http.Requ
 		offset = n
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
-	sess, err := s.hub.AppendUploadChunk(botID, uploadID, offset, r.Body)
+	sess, err := s.hub.AppendUploadChunkWithLength(botID, uploadID, offset, r.ContentLength, r.Body)
 	if err != nil {
 		if errors.Is(err, hub.ErrUploadOffsetInvalid) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "receivedBytes": sess.ReceivedBytes})
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "upload_offset_mismatch", "receivedBytes": sess.ReceivedBytes})
 			return
 		}
+		status, code, _ := classifyAttachmentHTTPStatus(err)
+		log.Printf("[attach-upload] chunk append failed bot=%s upload=%s offset=%d contentLen=%d transport=%s status=%d code=%s err=%v", botID, uploadID, offset, r.ContentLength, requestTransportLabel(r), status, code, err)
 		writeAttachmentErr(w, err)
 		return
 	}
@@ -198,6 +248,8 @@ func (s *HTTPServer) handleCompleteChunkedUpload(w http.ResponseWriter, r *http.
 	botID, uploadID := r.PathValue("id"), r.PathValue("uploadId")
 	att, err := s.hub.CompleteChunkedUpload(r.Context(), botID, uploadID)
 	if err != nil {
+		status, code, _ := classifyAttachmentHTTPStatus(err)
+		log.Printf("[attach-upload] chunk complete failed bot=%s upload=%s transport=%s status=%d code=%s err=%v", botID, uploadID, requestTransportLabel(r), status, code, err)
 		writeAttachmentErr(w, err)
 		return
 	}

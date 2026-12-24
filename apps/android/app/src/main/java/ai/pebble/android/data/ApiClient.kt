@@ -7,7 +7,16 @@ class HubException(override val message: String, val unauthorized: Boolean = fal
 }
 internal data class ParsedHubError(val message: String? = null, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "")
 internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatching { val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject; val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }; val code = obj["code"]?.asDisplayString()?.trim().orEmpty(); val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }; val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty(); val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty(); ParsedHubError(message = msg, code = code, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName) }.getOrDefault(ParsedHubError())
-fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
+fun isRetryableUploadError(error: Throwable): Boolean {
+    if (error is CancellationException) return false
+    if (error is HubException) {
+        if (error.unauthorized) return false
+        if (error.code in setOf("upload_interrupted", "upload_timeout", "tunnel_bad_gateway", "tunnel_timeout")) return true
+        return error.status == 0 || error.status == 408 || error.status == 429 || error.status in 500..599
+    }
+    return error is IOException
+}
+fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); if (error.code == "upload_timeout" || error.code == "tunnel_timeout") return L.t("netTimeout"); if (error.code == "upload_interrupted" || error.code == "tunnel_bad_gateway") return L.t("netUnreachable"); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
 private val HEX_UPPER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
 private val HEX_LOWER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
 private fun isUriComponentUnescaped(ch: Char): Boolean =
@@ -303,7 +312,7 @@ object SharedHttp {
     private val sharedPool by lazy { ConnectionPool(16, 60, TimeUnit.SECONDS) }
     private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor)
     val apiClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build() }
-    val uploadClient: OkHttpClient by lazy { apiClient.newBuilder().writeTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
+    val uploadClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(20, TimeUnit.SECONDS).writeTimeout(120, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).callTimeout(0, TimeUnit.MILLISECONDS).build() }
     val fastClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build() }
     val lanProbeClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build() }
     val longApiClient: OkHttpClient by lazy { apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
@@ -514,27 +523,205 @@ class ApiClient(val base: String, val token: String) {
             throw e
         }
     }
+    private fun uploadBackoffMs(attempt: Int): Long {
+        val exp = min(5_000L, 800L shl attempt.coerceIn(0, 4))
+        val jitter = (Math.random() * exp * 0.15).toLong()
+        return exp + jitter
+    }
+    private fun parseReceivedBytes(bytes: ByteArray): Int? = runCatching {
+        val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
+        (obj["receivedBytes"] as? JsonPrimitive)?.longOrNull?.toInt()
+    }.getOrNull()
+    private suspend fun tryCheckAttachmentHash(botId: String, sha256Hex: String, filename: String, size: Int): InboundAttachmentResponse? {
+        if (sha256Hex.isEmpty() || size <= 0) return null
+        val hit = runCatching {
+            call<AttachmentHashCheckResponse>("/api/bots/${encodeURIComponent(botId)}/attachments/check", method = "POST", body = mapOf("sha256" to sha256Hex, "filename" to filename, "size" to size))
+        }.getOrNull()
+        return if (hit?.hit == true) hit.attachment else null
+    }
     suspend fun deleteStagedAttachment(botId: String, attachmentId: String) { if (botId.isEmpty() || attachmentId.isEmpty()) return; runCatching { call<OkResp>("/api/bots/${encodeURIComponent(botId)}/attachments/${encodeURIComponent(attachmentId)}", method = "DELETE") } }
     suspend fun uploadAttachmentSmart(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse = withContext(Dispatchers.IO) {
         val sha256Hex = bytesToHexLower(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
-        if (bytes.isNotEmpty()) { val hit = runCatching { call<AttachmentHashCheckResponse>("/api/bots/${encodeURIComponent(botId)}/attachments/check", method = "POST", body = mapOf("sha256" to sha256Hex, "filename" to filename, "size" to bytes.size)) }.getOrNull(); if (hit?.hit == true && hit.attachment != null) { onProgress?.invoke(100); return@withContext hit.attachment } }
-        val chunkThreshold = 8 * 1024 * 1024; if (bytes.size > chunkThreshold) { return@withContext uploadAttachmentChunked(botId = botId, bytes = bytes, filename = filename, sha256Hex = sha256Hex, onProgress = onProgress) }; val res = uploadAttachment("/api/bots/${encodeURIComponent(botId)}/attachments", bytes, filename, mimeType); onProgress?.invoke(100)
-        res
+        tryCheckAttachmentHash(botId, sha256Hex, filename, bytes.size)?.let {
+            onProgress?.invoke(100)
+            return@withContext it
+        }
+        val chunkThreshold = 2 * 1024 * 1024
+        val chunkFallbackMinBytes = 256 * 1024
+        val maxAttempts = 4
+        if (bytes.size > chunkThreshold) {
+            return@withContext uploadAttachmentChunked(botId = botId, bytes = bytes, filename = filename, sha256Hex = sha256Hex, onProgress = onProgress)
+        }
+        val path = "/api/bots/${encodeURIComponent(botId)}/attachments"
+        var lastErr: Throwable? = null
+        for (attempt in 0 until maxAttempts) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            try {
+                val res = uploadAttachment(path, bytes, filename, mimeType, forceCloseConnection = attempt > 0)
+                onProgress?.invoke(100)
+                return@withContext res
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                lastErr = e
+                if (attempt + 1 >= maxAttempts || !isRetryableUploadError(e)) {
+                    logApiFailure("POST", path, status = (e as? HubException)?.status, error = if (e is HubException) null else e, detail = (e as? HubException)?.message)
+                    throw e
+                }
+                tryCheckAttachmentHash(botId, sha256Hex, filename, bytes.size)?.let {
+                    onProgress?.invoke(100)
+                    return@withContext it
+                }
+                delay(uploadBackoffMs(attempt))
+                if (bytes.size > chunkFallbackMinBytes) {
+                    return@withContext uploadAttachmentChunked(botId = botId, bytes = bytes, filename = filename, sha256Hex = sha256Hex, onProgress = onProgress)
+                }
+            }
+        }
+        throw lastErr ?: HubException(L.t("uploadFailed"))
     }
     private suspend fun uploadAttachmentChunked(botId: String, bytes: ByteArray, filename: String, sha256Hex: String, onProgress: ((Int) -> Unit)?): InboundAttachmentResponse {
-        val base = "/api/bots/${encodeURIComponent(botId)}/attachments/uploads"; val initSess = call<ChunkedUploadSessionResponse>(base, method = "POST", body = mapOf("filename" to filename, "size" to bytes.size, "sha256" to sha256Hex)); val uploadId = initSess.uploadId; val chunkSize = (initSess.chunkSize ?: (4 * 1024 * 1024)).coerceAtLeast(256 * 1024); var offset = 0; val uploadClient = SharedHttp.uploadClient
-        try {
-            while (offset < bytes.size) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive(); val end = minOf(bytes.size, offset + chunkSize); val target = resolveRequestTarget("$base/${encodeURIComponent(uploadId)}?offset=$offset", requireSameOrigin = true); val reqBuilder = attachClientHeaders(Request.Builder() .url(target.url) .put(bytes.toRequestBody(OCTET_STREAM_MEDIA_TYPE, offset, end - offset))); if (token.isNotEmpty() && target.attachAuth) { reqBuilder.header("Authorization", "Bearer $token") }
-                uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code) } }
-                offset = end; onProgress?.invoke(((offset.toLong() * 100L) / bytes.size.toLong()).toInt().coerceAtMost(99))
+        val base = "/api/bots/${encodeURIComponent(botId)}/attachments/uploads"
+        val uploadClient = SharedHttp.uploadClient
+        val maxAttempts = 4
+        var sessionRestarts = 0
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            var initSess: ChunkedUploadSessionResponse? = null
+            var initErr: Throwable? = null
+            for (attempt in 0 until maxAttempts) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                try {
+                    val target = resolveRequestTarget(base, requireSameOrigin = true)
+                    val jsonBody = mapToJsonObject(mapOf("filename" to filename, "size" to bytes.size, "sha256" to sha256Hex)).toString().toRequestBody(JSON_MEDIA_TYPE)
+                    val reqBuilder = attachClientHeaders(Request.Builder().url(target.url).post(jsonBody))
+                    if (attempt > 0) reqBuilder.header("Connection", "close")
+                    if (token.isNotEmpty() && target.attachAuth) reqBuilder.header("Authorization", "Bearer $token")
+                    uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp ->
+                        val code = resp.code
+                        val respBytes = resp.body?.bytes() ?: ByteArray(0)
+                        if (code == 401) throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
+                        if (code !in 200..299) {
+                            val details = parseHubErrorDetails(respBytes)
+                            throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+                        }
+                        initSess = HubJson.decodeFromString(String(respBytes, Charsets.UTF_8))
+                    }
+                    break
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    initErr = e
+                    if (attempt + 1 >= maxAttempts || !isRetryableUploadError(e)) throw e
+                    delay(uploadBackoffMs(attempt))
+                }
             }
-            val done = call<InboundAttachmentResponse>("$base/${encodeURIComponent(uploadId)}/complete", method = "POST", body = emptyMap<String, Any>()); onProgress?.invoke(100)
-            return done
-        } catch (e: kotlinx.coroutines.CancellationException) { runCatching { call<OkResp>("$base/${encodeURIComponent(uploadId)}", method = "DELETE") }; throw e }
+            val session = initSess ?: throw (initErr ?: HubException(L.t("uploadFailed")))
+            val uploadId = session.uploadId
+            val chunkSize = (session.chunkSize ?: (1 * 1024 * 1024)).coerceAtLeast(256 * 1024)
+            var offset = 0
+            var restartSession = false
+            try {
+                while (offset < bytes.size) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val end = minOf(bytes.size, offset + chunkSize)
+                    var chunkCommitted = false
+                    var lastChunkErr: Throwable? = null
+                    for (attempt in 0 until maxAttempts) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        try {
+                            val target = resolveRequestTarget("$base/${encodeURIComponent(uploadId)}?offset=$offset", requireSameOrigin = true)
+                            val reqBuilder = attachClientHeaders(Request.Builder().url(target.url).put(bytes.toRequestBody(OCTET_STREAM_MEDIA_TYPE, offset, end - offset)))
+                            if (attempt > 0) reqBuilder.header("Connection", "close")
+                            if (token.isNotEmpty() && target.attachAuth) reqBuilder.header("Authorization", "Bearer $token")
+                            uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp ->
+                                val code = resp.code
+                                val respBytes = resp.body?.bytes() ?: ByteArray(0)
+                                if (code == 401) throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
+                                if (code == 409) {
+                                    val serverOff = parseReceivedBytes(respBytes)
+                                    if (serverOff != null && serverOff in 0..bytes.size && serverOff != offset) {
+                                        offset = serverOff
+                                        onProgress?.invoke(((offset.toLong() * 100L) / bytes.size.toLong()).toInt().coerceAtMost(99))
+                                        chunkCommitted = true
+                                        return@use
+                                    }
+                                    val details = parseHubErrorDetails(respBytes)
+                                    throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+                                }
+                                if (code == 404 && sessionRestarts < 1) {
+                                    sessionRestarts += 1
+                                    restartSession = true
+                                    return@use
+                                }
+                                if (code !in 200..299) {
+                                    val details = parseHubErrorDetails(respBytes)
+                                    throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+                                }
+                                val serverOff = parseReceivedBytes(respBytes)
+                                offset = if (serverOff != null && serverOff >= end && serverOff <= bytes.size) serverOff else end
+                                onProgress?.invoke(((offset.toLong() * 100L) / bytes.size.toLong()).toInt().coerceAtMost(99))
+                                chunkCommitted = true
+                            }
+                            if (chunkCommitted || restartSession) break
+                        } catch (e: Throwable) {
+                            if (e is CancellationException) throw e
+                            lastChunkErr = e
+                            if (attempt + 1 >= maxAttempts || !isRetryableUploadError(e)) throw e
+                            delay(uploadBackoffMs(attempt))
+                        }
+                    }
+                    if (restartSession) break
+                    if (!chunkCommitted) throw (lastChunkErr ?: HubException(L.t("uploadFailed")))
+                }
+                if (restartSession) continue
+                var completeErr: Throwable? = null
+                for (attempt in 0 until maxAttempts) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    try {
+                        val target = resolveRequestTarget("$base/${encodeURIComponent(uploadId)}/complete", requireSameOrigin = true)
+                        val reqBuilder = attachClientHeaders(Request.Builder().url(target.url).post(EMPTY_JSON_BODY))
+                        if (attempt > 0) reqBuilder.header("Connection", "close")
+                        if (token.isNotEmpty() && target.attachAuth) reqBuilder.header("Authorization", "Bearer $token")
+                        val done = uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp ->
+                            val code = resp.code
+                            val respBytes = resp.body?.bytes() ?: ByteArray(0)
+                            if (code == 401) throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
+                            if (code !in 200..299) {
+                                val details = parseHubErrorDetails(respBytes)
+                                throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+                            }
+                            HubJson.decodeFromString<InboundAttachmentResponse>(String(respBytes, Charsets.UTF_8))
+                        }
+                        onProgress?.invoke(100)
+                        return done
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        completeErr = e
+                        tryCheckAttachmentHash(botId, sha256Hex, filename, bytes.size)?.let {
+                            onProgress?.invoke(100)
+                            return it
+                        }
+                        if (attempt + 1 >= maxAttempts || !isRetryableUploadError(e)) throw e
+                        delay(uploadBackoffMs(attempt))
+                    }
+                }
+                throw (completeErr ?: HubException(L.t("uploadFailed")))
+            } catch (e: CancellationException) {
+                runCatching { call<OkResp>("$base/${encodeURIComponent(uploadId)}", method = "DELETE") }
+                throw e
+            } catch (e: Throwable) {
+                if (isRetryableUploadError(e)) {
+                    tryCheckAttachmentHash(botId, sha256Hex, filename, bytes.size)?.let {
+                        onProgress?.invoke(100)
+                        return it
+                    }
+                }
+                logApiFailure("POST", "$base/complete", status = (e as? HubException)?.status, error = if (e is HubException) null else e, detail = (e as? HubException)?.message)
+                throw e
+            }
+        }
     }
-    suspend fun uploadAttachment(path: String, bytes: ByteArray, filename: String, mimeType: String): InboundAttachmentResponse = withContext(Dispatchers.IO) {
-        val target = resolveRequestTarget(path, requireSameOrigin = true); val safeName = filename.replace("\"", "_"); val fileBody = bytes.toRequestBody(mimeType.toMediaType()); val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", safeName, fileBody).build(); val builder = attachClientHeaders(Request.Builder() .url(target.url) .post(multipart)); if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
+    suspend fun uploadAttachment(path: String, bytes: ByteArray, filename: String, mimeType: String, forceCloseConnection: Boolean = false): InboundAttachmentResponse = withContext(Dispatchers.IO) {
+        val target = resolveRequestTarget(path, requireSameOrigin = true); val safeName = filename.replace("\"", "_"); val fileBody = bytes.toRequestBody(mimeType.toMediaType()); val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", safeName, fileBody).build(); val builder = attachClientHeaders(Request.Builder() .url(target.url) .post(multipart)); if (forceCloseConnection) { builder.header("Connection", "close") }; if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
         SharedHttp.uploadClient.newCall(builder.build()).awaitResponse().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch) }; HubJson.decodeFromString(String(respBytes, Charsets.UTF_8)) }
     }
     suspend fun listWorkspaceFiles(botId: String, path: String = "", showHidden: Boolean = false): WorkspaceListResult { val params = mutableListOf<String>(); if (path.isNotEmpty()) params.add("path=${encodeURIComponent(path)}"); if (showHidden) params.add("showHidden=1"); val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&"); return call("/api/bots/${encodeURIComponent(botId)}/files$qs") }

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, checkAuthStatus, createBot, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
+import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, checkAuthStatus, createBot, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
 test('APIError and isUnsupportedCapabilityError classify protocol and capability failures', () => {
   const capErr = new APIError('missing capability', 400, 'capability_unsupported', 'tasks', 3); assert.ok(capErr instanceof Error); assert.equal(capErr.status, 400); assert.equal(capErr.code, 'capability_unsupported'); assert.equal(capErr.requiredCapability, 'tasks'); assert.equal(capErr.minProtocol, 3); assert.equal(isUnsupportedCapabilityError(capErr), true); assert.equal(isUnsupportedCapabilityError(new APIError('not found', 404)), true); assert.equal(isUnsupportedCapabilityError(new APIError('method not allowed', 405)), true); assert.equal(isUnsupportedCapabilityError(new APIError('not implemented', 501)), true); assert.equal(isUnsupportedCapabilityError(new APIError('bad request', 400)), false); assert.equal(isUnsupportedCapabilityError(new APIError('unauthorized', 401)), false); assert.equal(isUnsupportedCapabilityError(new APIError('server error', 500)), false); assert.equal(isUnsupportedCapabilityError(new Error('plain error')), false); assert.equal(isUnsupportedCapabilityError(null), false);
 });
@@ -30,3 +30,82 @@ test('createBot, updateBot, previewClusterJoin, and executeClusterJoin encode pa
   const seen = []; mockFetch(t, async (path, init) => { seen.push({ path, method: init.method, body: JSON.parse(init.body) }); return jsonResponse({ ok: true }); }); await createBot({ id: 'infra', name: 'Infra', harness: 'claude', allowedProjects: ['alpha', 'beta'] }); await updateBot('bot/1', { name: 'Updated', allowedProjects: ['alpha'] }); await updateBot('bot/1', { allowedProjects: [] }); await updateBot('bot/1', { name: 'KeepScope' }); await previewClusterJoin({ peerUrl: 'https://studio.example#token=secret', peerLabel: 'Studio Mac' }); await executeClusterJoin({ peerUrl: 'https://studio.example', peerToken: 'tok-1', peerId: 'host-studio', botResolutions: { coder: { strategy: 'rename_local', newId: 'coder-mac' } }, projectResolutions: { 'repo-remote': { strategy: 'unify_remote_id' } } }); assert.deepEqual(seen, [{ path: '/api/bots', method: 'POST', body: { id: 'infra', name: 'Infra', harness: 'claude', allowedProjects: ['alpha', 'beta'] } }, { path: '/api/bots/bot%2F1', method: 'PATCH', body: { name: 'Updated', allowedProjects: ['alpha'] } }, { path: '/api/bots/bot%2F1', method: 'PATCH', body: { allowedProjects: [] } }, { path: '/api/bots/bot%2F1', method: 'PATCH', body: { name: 'KeepScope' } }, { path: '/api/cluster/join/preview', method: 'POST', body: { peerUrl: 'https://studio.example#token=secret', peerLabel: 'Studio Mac' } }, { path: '/api/cluster/join', method: 'POST', body: { peerUrl: 'https://studio.example', peerToken: 'tok-1', peerId: 'host-studio', botResolutions: { coder: { strategy: 'rename_local', newId: 'coder-mac' } }, projectResolutions: { 'repo-remote': { strategy: 'unify_remote_id' } } } }]);
 });
 test('mesh status, local node settings, and node priority patch helpers target Wave 3 endpoints', async (t) => { const calls = []; mockFetch(t, async (path, init) => { calls.push({ path, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : undefined }); return jsonResponse({ ok: true }); }); await fetchMeshStatus(); await updateLocalNodeSettings({ priorityTier: 'primary' }); await patchNodePriority('node/gpu-1', { priorityTier: 'on_demand', priorityWeight: 20 }); assert.deepEqual(calls, [{ path: '/api/mesh/status', method: 'GET', body: undefined }, { path: '/api/settings', method: 'PUT', body: { node: { priorityTier: 'primary' } } }, { path: '/api/nodes/node%2Fgpu-1', method: 'PATCH', body: { priorityTier: 'on_demand', priorityWeight: 20 } }]); });
+test('isRetryableUploadError distinguishes transient VPN/network faults from non-retryable 4xx', () => {
+  assert.equal(isRetryableUploadError(new APIError('network error', 0, 'upload_interrupted')), true);
+  assert.equal(isRetryableUploadError(new APIError('timeout', 408, 'upload_timeout')), true);
+  assert.equal(isRetryableUploadError(new APIError('bad gateway', 502, 'tunnel_bad_gateway')), true);
+  assert.equal(isRetryableUploadError(new APIError('unavailable', 503)), true);
+  assert.equal(isRetryableUploadError(new TypeError('Failed to fetch')), true);
+  assert.equal(isRetryableUploadError(new APIError('bad request', 400)), false);
+  assert.equal(isRetryableUploadError(new APIError('unauthorized', 401)), false);
+  assert.equal(isRetryableUploadError(new APIError('forbidden', 403)), false);
+  assert.equal(isRetryableUploadError(new APIError('too large', 413, 'attachment_too_large')), false);
+  assert.equal(isRetryableUploadError(new DOMException('Upload aborted', 'AbortError')), false);
+});
+test('uploadBotAttachment retries transient network/502/408 errors and does not retry 4xx', async (t) => {
+  let attempts = 0;
+  mockFetch(t, async (path) => {
+    if (path.endsWith('/attachments/check')) return jsonResponse({ hit: false });
+    attempts += 1;
+    if (attempts === 1) throw new TypeError('network connection lost');
+    if (attempts === 2) return jsonResponse({ error: 'interrupted', code: 'upload_interrupted' }, 408);
+    return jsonResponse({ media: { id: 'med_retry_ok' } }, 200);
+  });
+  const file = new File(['hello-vpn'], 'note.txt', { type: 'text/plain' });
+  const res = await uploadBotAttachment('alpha', file, { retryBaseDelayMs: 0, maxAttempts: 4 });
+  assert.equal(res.media.id, 'med_retry_ok');
+  assert.equal(attempts, 3);
+
+  let badReqAttempts = 0;
+  mockFetch(t, async () => {
+    badReqAttempts += 1;
+    return jsonResponse({ error: 'file too large', code: 'attachment_too_large' }, 413);
+  });
+  await assert.rejects(() => uploadBotAttachment('alpha', file, { retryBaseDelayMs: 0, maxAttempts: 4, skipDedup: true }), (err) => err instanceof APIError && err.status === 413 && err.code === 'attachment_too_large');
+  assert.equal(badReqAttempts, 1);
+});
+test('uploadBotAttachment falls back to chunked upload on transient failure and resyncs 409 offset', async (t) => {
+  const seen = [];
+  let put0Calls = 0;
+  let putSecondChunkCalls = 0;
+  let completeCalls = 0;
+  const payload = new Uint8Array(600 * 1024);
+  payload.fill(65);
+  const file = new File([payload], 'big-screenshot.png', { type: 'image/png' });
+  mockFetch(t, async (path, init) => {
+    seen.push(`${init?.method || 'GET'} ${path}`);
+    if (path.endsWith('/attachments/check')) return jsonResponse({ hit: false });
+    if (path === '/api/bots/alpha/attachments') {
+      return jsonResponse({ error: 'connection lost', code: 'upload_interrupted' }, 408);
+    }
+    if (path === '/api/bots/alpha/attachments/uploads') {
+      return jsonResponse({ uploadId: 'upl_1', chunkSize: 300 * 1024 }, 200);
+    }
+    if (path.includes('/attachments/uploads/upl_1?offset=0')) {
+      put0Calls += 1;
+      if (put0Calls === 1) throw new TypeError('VPN reset');
+      // Simulate server already committed chunk 0 before response dropped -> returns 409 with receivedBytes.
+      return jsonResponse({ error: 'offset mismatch', code: 'upload_offset_mismatch', receivedBytes: 300 * 1024 }, 409);
+    }
+    if (path.includes(`/attachments/uploads/upl_1?offset=${300 * 1024}`)) {
+      putSecondChunkCalls += 1;
+      if (putSecondChunkCalls === 1) return jsonResponse({ error: 'tunnel dropped', code: 'tunnel_bad_gateway' }, 502);
+      return jsonResponse({ uploadId: 'upl_1', receivedBytes: payload.length }, 200);
+    }
+    if (path === '/api/bots/alpha/attachments/uploads/upl_1/complete') {
+      completeCalls += 1;
+      if (completeCalls === 1) return jsonResponse({ error: 'gateway timeout', code: 'tunnel_timeout' }, 504);
+      return jsonResponse({ media: { id: 'med_chunk_ok', size: payload.length } }, 200);
+    }
+    return jsonResponse({ error: 'unexpected path ' + path }, 500);
+  });
+  const progress = [];
+  const res = await uploadBotAttachment('alpha', file, { retryBaseDelayMs: 0, maxAttempts: 4, onProgress: (p) => progress.push(p) });
+  assert.equal(res.media.id, 'med_chunk_ok');
+  assert.equal(put0Calls, 2);
+  assert.equal(putSecondChunkCalls, 2);
+  assert.equal(completeCalls, 2);
+  assert.equal(progress[progress.length - 1], 100);
+  assert.ok(seen.includes('POST /api/bots/alpha/attachments'));
+  assert.ok(seen.includes('POST /api/bots/alpha/attachments/uploads'));
+});

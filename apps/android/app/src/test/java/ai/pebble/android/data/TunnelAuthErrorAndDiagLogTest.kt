@@ -100,4 +100,17 @@ class TunnelAuthErrorAndDiagLogTest {
         assertEquals("pebble://mesh/peerC@10.0.0.2:4433", decodedLegacy["legacy"]?.link)
         assertEquals(nowMs, decodedLegacy["legacy"]?.savedAtMs)
     }
+
+    @Test
+    fun retryableUploadErrorClassifiesVpnInterruptsWithoutRetryingClientErrors() {
+        assertTrue(isRetryableUploadError(java.io.IOException("connection reset by peer")))
+        assertTrue(isRetryableUploadError(java.net.SocketTimeoutException("read timed out")))
+        assertTrue(isRetryableUploadError(HubException("interrupted", status = 408, code = "upload_interrupted")))
+        assertTrue(isRetryableUploadError(HubException("timeout", status = 504, code = "tunnel_timeout")))
+        assertTrue(isRetryableUploadError(HubException("bad gateway", status = 502, code = "tunnel_bad_gateway")))
+        assertFalse(isRetryableUploadError(HubException("too large", status = 413, code = "attachment_too_large")))
+        assertFalse(isRetryableUploadError(HubException("bad request", status = 400, code = "upload_invalid")))
+        assertFalse(isRetryableUploadError(HubException("unauthorized", unauthorized = true, status = 401)))
+        assertFalse(isRetryableUploadError(kotlinx.coroutines.CancellationException("cancelled")))
+    }
 }

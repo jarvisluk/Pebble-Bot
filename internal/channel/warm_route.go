@@ -23,7 +23,8 @@ const (
 	headerWarmRoutedHost      = "X-Pebble-Routed-Host"
 	warmRouteAsyncTimeout     = 5 * time.Second
 	warmRouteControlTimeout   = 4 * time.Second
-	warmRouteAttachTimeout    = 20 * time.Second
+	warmRouteAttachTimeout    = 60 * time.Second
+	warmRouteAttachMaxAttempt = 3
 	warmRouteSyncDialTimeout  = 10 * time.Minute
 	warmRouteMaxRespBodyBytes = 8 << 20
 )
@@ -61,16 +62,6 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 	if len(mediaIDs) == 0 {
 		return nil, nil
 	}
-	upCtx, cancel := context.WithTimeout(ctx, warmRouteAttachTimeout)
-	defer cancel()
-
-	cli, base, tok, cleanup, err := s.dialPeerHTTP(upCtx, peer, warmRouteAttachTimeout)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-
-	endpoint := base + "/api/bots/" + url.PathEscape(botID) + "/attachments"
 	out := make([]string, 0, len(mediaIDs))
 	for _, rawID := range mediaIDs {
 		id := strings.TrimSpace(rawID)
@@ -81,59 +72,98 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 		if !ok {
 			return nil, fmt.Errorf("local attachment %q unavailable for forwarding", id)
 		}
-		f, err := os.Open(filePath)
-		if err != nil {
-			return nil, err
-		}
-
-		pr, pw := io.Pipe()
-		mw := multipart.NewWriter(pw)
-		go func() {
-			defer f.Close()
-			part, perr := mw.CreateFormFile("file", filepath.Base(filename))
-			if perr != nil {
-				_ = pw.CloseWithError(perr)
-				return
+		var (
+			remoteID string
+			lastErr  error
+		)
+		for attempt := 0; attempt < warmRouteAttachMaxAttempt; attempt++ {
+			if attempt > 0 {
+				backoff := time.Duration(400<<uint(attempt-1)) * time.Millisecond
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(backoff):
+				}
 			}
-			if _, cerr := io.Copy(part, f); cerr != nil {
-				_ = pw.CloseWithError(cerr)
-				return
+			upCtx, cancel := context.WithTimeout(ctx, warmRouteAttachTimeout)
+			cli, base, tok, cleanup, err := s.dialPeerHTTP(upCtx, peer, warmRouteAttachTimeout)
+			if err != nil {
+				cancel()
+				lastErr = err
+				continue
 			}
-			_ = pw.CloseWithError(mw.Close())
-		}()
-
-		httpReq, err := http.NewRequestWithContext(upCtx, http.MethodPost, endpoint, pr)
-		if err != nil {
-			_ = pr.Close()
-			return nil, err
+			endpoint := base + "/api/bots/" + url.PathEscape(botID) + "/attachments"
+			f, err := os.Open(filePath)
+			if err != nil {
+				cleanup()
+				cancel()
+				return nil, err
+			}
+			pr, pw := io.Pipe()
+			mw := multipart.NewWriter(pw)
+			go func() {
+				defer f.Close()
+				part, perr := mw.CreateFormFile("file", filepath.Base(filename))
+				if perr != nil {
+					_ = pw.CloseWithError(perr)
+					return
+				}
+				if _, cerr := io.Copy(part, f); cerr != nil {
+					_ = pw.CloseWithError(cerr)
+					return
+				}
+				_ = pw.CloseWithError(mw.Close())
+			}()
+			httpReq, err := http.NewRequestWithContext(upCtx, http.MethodPost, endpoint, pr)
+			if err != nil {
+				_ = pr.Close()
+				cleanup()
+				cancel()
+				return nil, err
+			}
+			httpReq.Header.Set("Content-Type", mw.FormDataContentType())
+			httpReq.Header.Set(headerPeerForwarded, "1")
+			if tok != "" {
+				httpReq.Header.Set("Authorization", "Bearer "+tok)
+			}
+			resp, err := cli.Do(httpReq)
+			if err != nil {
+				_ = pr.Close()
+				cleanup()
+				cancel()
+				lastErr = err
+				continue
+			}
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			cleanup()
+			cancel()
+			if rerr != nil {
+				lastErr = rerr
+				continue
+			}
+			if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+				lastErr = fmt.Errorf("peer attachment upload status %d", resp.StatusCode)
+				continue
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return nil, fmt.Errorf("peer attachment upload status %d", resp.StatusCode)
+			}
+			var uploaded hub.InboundAttachment
+			if err := json.Unmarshal(raw, &uploaded); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(uploaded.Media.ID) == "" {
+				return nil, fmt.Errorf("peer attachment upload returned empty media id")
+			}
+			remoteID = strings.TrimSpace(uploaded.Media.ID)
+			lastErr = nil
+			break
 		}
-		httpReq.Header.Set("Content-Type", mw.FormDataContentType())
-		httpReq.Header.Set(headerPeerForwarded, "1")
-		if tok != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+tok)
+		if lastErr != nil {
+			return nil, lastErr
 		}
-
-		resp, err := cli.Do(httpReq)
-		if err != nil {
-			_ = pr.Close()
-			return nil, err
-		}
-		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		_ = resp.Body.Close()
-		if rerr != nil {
-			return nil, rerr
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("peer attachment upload status %d", resp.StatusCode)
-		}
-		var uploaded hub.InboundAttachment
-		if err := json.Unmarshal(raw, &uploaded); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(uploaded.Media.ID) == "" {
-			return nil, fmt.Errorf("peer attachment upload returned empty media id")
-		}
-		out = append(out, strings.TrimSpace(uploaded.Media.ID))
+		out = append(out, remoteID)
 	}
 	return out, nil
 }

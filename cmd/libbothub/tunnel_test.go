@@ -463,3 +463,38 @@ func TestHasPrivateLANAddr(t *testing.T) {
 		t.Fatal("expected empty addr slice to return false")
 	}
 }
+
+func TestTunnelProxyErrorHandlerReturnsStructuredJSON(t *testing.T) {
+	cases := []struct {
+		name       string
+		dialErr    error
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "bad_gateway", dialErr: errors.New("connection reset by peer"), wantStatus: http.StatusBadGateway, wantCode: "tunnel_bad_gateway"},
+		{name: "timeout", dialErr: context.DeadlineExceeded, wantStatus: http.StatusGatewayTimeout, wantCode: "tunnel_timeout"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, tr, _ := newTunnelProxyHandler(func(context.Context) (net.Conn, error) {
+				return nil, tc.dialErr
+			}, "tok-1")
+			defer tr.Close()
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:12345/api/bots/alpha/attachments", strings.NewReader("payload"))
+			req.Host = "127.0.0.1:12345"
+			req.Header.Set("Authorization", "Bearer tok-1")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d body=%s, want %d", rec.Code, rec.Body.String(), tc.wantStatus)
+			}
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("invalid json response: %v raw=%s", err, rec.Body.String())
+			}
+			if body["code"] != tc.wantCode || body["error"] == "" {
+				t.Fatalf("unexpected error payload: %+v want code=%s", body, tc.wantCode)
+			}
+		})
+	}
+}

@@ -177,7 +177,19 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 			if errors.Is(proxyErr, context.Canceled) || r.Context().Err() != nil {
 				return
 			}
-			w.WriteHeader(http.StatusBadGateway)
+			status := http.StatusBadGateway
+			code := "tunnel_bad_gateway"
+			msg := "tunnel connection interrupted; please retry"
+			var ne net.Error
+			if errors.Is(proxyErr, context.DeadlineExceeded) || (errors.As(proxyErr, &ne) && ne.Timeout()) || strings.Contains(strings.ToLower(proxyErr.Error()), "timeout") {
+				status = http.StatusGatewayTimeout
+				code = "tunnel_timeout"
+				msg = "tunnel connection timed out; please retry"
+			}
+			log.Printf("[libbothub] proxy error %s %s status=%d code=%s: %v", r.Method, r.URL.Path, status, code, proxyErr)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if resp == nil || resp.Request == nil || resp.StatusCode != http.StatusOK || resp.Request.Method != http.MethodPost {
@@ -408,7 +420,7 @@ func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, canc
 	}
 	localURL := "http://" + ln.Addr().String()
 	handler, tr, setToken := newTunnelProxyHandler(dial, tok)
-	srv, done := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}, make(chan struct{})
+	srv, done := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}, make(chan struct{})
 	inst := &tunnelInstance{ctx: ctx, cancel: cancel, done: done, url: localURL, token: tok, peerID: strings.TrimSpace(peerID), matchedLink: strings.TrimSpace(matchedLink), preJoinReusable: strings.TrimSpace(tok) == "" && strings.TrimSpace(peerID) != "", updateToken: setToken, isTailscale: isTailscale}
 	tunnelMu.Lock()
 	if tunnelGen != expectedGen {
