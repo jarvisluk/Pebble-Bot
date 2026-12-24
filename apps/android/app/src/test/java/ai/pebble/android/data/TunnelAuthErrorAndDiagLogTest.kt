@@ -49,4 +49,55 @@ class TunnelAuthErrorAndDiagLogTest {
         assertFalse(isRetryableTransientTunnelError(HubException("race health probe unauthorized status 401", unauthorized = true, status = 401)))
         assertFalse(isRetryableTransientTunnelError(kotlinx.coroutines.CancellationException("cancelled")))
     }
+
+    @Test
+    fun mobileResumeTimeoutConstantsMatchParityTargets() {
+        assertEquals(1500, MOBILE_DIRECT_TIMEOUT_MS)
+        assertEquals(180L, MOBILE_LAN_STAGGER_MS)
+        assertEquals(2500L, MOBILE_LAN_PROBE_TIMEOUT_MS)
+        assertEquals(24L * 3600L * 1000L, MESH_HINT_TTL_MS)
+    }
+
+    @Test
+    fun meshEntryHintsEnforce24HourTtlAndSupportLegacyArrays() {
+        val nowMs = 1_700_000_000_000L
+        val freshTs = nowMs - 3_600_000L
+        val expiredTs = nowMs - MESH_HINT_TTL_MS - 1_000L
+        val encoded = encodeTimedMeshEntryHintsMap(
+            mapOf(
+                "fresh" to TimedMeshEntryHints(links = listOf("pebble://mesh/peerA@192.168.1.10:4433"), savedAtMs = freshTs),
+                "expired" to TimedMeshEntryHints(links = listOf("pebble://mesh/peerB@192.168.1.11:4433"), savedAtMs = expiredTs),
+            ),
+        )
+        val decoded = decodeTimedMeshEntryHintsMap(encoded, nowMs = nowMs)
+        assertTrue(decoded.containsKey("fresh"))
+        assertEquals(listOf("pebble://mesh/peerA@192.168.1.10:4433"), decoded["fresh"]?.links)
+        assertFalse(decoded.containsKey("expired"))
+
+        val legacyJson = """{"legacy":["pebble://mesh/peerC@10.0.0.2:4433"]}"""
+        val decodedLegacy = decodeTimedMeshEntryHintsMap(legacyJson, nowMs = nowMs)
+        assertEquals(listOf("pebble://mesh/peerC@10.0.0.2:4433"), decodedLegacy["legacy"]?.links)
+        assertEquals(nowMs, decodedLegacy["legacy"]?.savedAtMs)
+    }
+
+    @Test
+    fun directMeshHintsEnforce24HourTtlAndSupportLegacyStrings() {
+        val nowMs = 1_700_000_000_000L
+        val freshTs = nowMs - 1_000L
+        val expiredTs = nowMs - MESH_HINT_TTL_MS - 5_000L
+        val encoded = encodeTimedDirectMeshHintsMap(
+            mapOf(
+                "fresh" to TimedDirectMeshHint(link = "pebble://mesh/peerA@192.168.1.10:4433", savedAtMs = freshTs),
+                "expired" to TimedDirectMeshHint(link = "pebble://mesh/peerB@192.168.1.11:4433", savedAtMs = expiredTs),
+            ),
+        )
+        val decoded = decodeTimedDirectMeshHintsMap(encoded, nowMs = nowMs)
+        assertEquals("pebble://mesh/peerA@192.168.1.10:4433", decoded["fresh"]?.link)
+        assertFalse(decoded.containsKey("expired"))
+
+        val legacyJson = """{"legacy":"pebble://mesh/peerC@10.0.0.2:4433"}"""
+        val decodedLegacy = decodeTimedDirectMeshHintsMap(legacyJson, nowMs = nowMs)
+        assertEquals("pebble://mesh/peerC@10.0.0.2:4433", decodedLegacy["legacy"]?.link)
+        assertEquals(nowMs, decodedLegacy["legacy"]?.savedAtMs)
+    }
 }

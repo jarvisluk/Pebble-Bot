@@ -128,15 +128,15 @@ private final class RaceTierGate: @unchecked Sendable {
 
 /// Happy Eyeballs multi-tier endpoint racer with:
 /// - Tier 0 instant cached-winner head-start (`25ms`)
-/// - Tier 1 parallel LAN direct / Bonjour / LAN QUIC race (`60ms` head-start over remote)
+/// - Tier 1 parallel LAN direct / Bonjour / LAN QUIC race (`180ms` head-start over remote)
 /// - Tier 2 remote / relay / tailcat / tailscale fallback
 /// - Zero-wait early-advance whenever all candidates in an earlier tier fail
 /// - First-winner-wins cancellation of all losing tasks
 /// - Fatal error (e.g. HTTP 401 unauthorized) fail-fast abort
 public enum PebbleEndpointRacer {
     public static let defaultCachedHeadStartMs: UInt64 = 25
-    public static let defaultLanStaggerMs: UInt64 = 60
-    public static let defaultDirectTimeoutMs: Int = 500
+    public static let defaultLanStaggerMs: UInt64 = 180
+    public static let defaultDirectTimeoutMs: Int = 1500
     public static let defaultLanProbeTimeoutSec: TimeInterval = 1.2
 
     public static func race<Value: Sendable>(
