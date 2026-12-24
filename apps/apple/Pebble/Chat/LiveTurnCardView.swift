@@ -146,20 +146,27 @@ private struct LiveProseBubbleView: View {
 
     var body: some View {
         let _ = (targetBox.text = text)
-        VStack(alignment: .leading, spacing: 6) {
-            MarkdownText(text: displayedText, isStreaming: isStreaming)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(riseOpacity)
-                .offset(y: riseOffset)
-            if isStreaming {
-                LiveProseTailDot()
-                    .frame(height: 10, alignment: .leading)
-                    .accessibilityIdentifier("chat.liveTurn.prose.streamingDot")
+        let hasVisibleText = !fastTrimWhitespace(displayedText).isEmpty
+        Group {
+            if hasVisibleText {
+                VStack(alignment: .leading, spacing: 6) {
+                    MarkdownText(text: displayedText, isStreaming: isStreaming)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .opacity(riseOpacity)
+                        .offset(y: riseOffset)
+                    if isStreaming {
+                        LiveProseTailDot()
+                            .frame(height: 10, alignment: .leading)
+                            .accessibilityIdentifier("chat.liveTurn.prose.streamingDot")
+                    }
+                }
+                .padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16))
+                .padding(.vertical, inSidebar ? 9 : 10)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            } else {
+                Color.clear.frame(width: 0, height: 0)
             }
         }
-        .padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16))
-        .padding(.vertical, inSidebar ? 9 : 10)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .task(id: "\(isStreaming)|\(reduceMotion)|\(windowVisible)") {
             if !isStreaming || reduceMotion || !windowVisible {
                 carry = 0

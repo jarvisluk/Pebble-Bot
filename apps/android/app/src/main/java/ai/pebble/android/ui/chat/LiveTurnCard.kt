@@ -569,6 +569,8 @@ private fun ProseTimelineBubble(
         }
     }
 
+    if (displayedText.isBlank()) return
+
     val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp
     val vPad = if (inSidebar) 9.dp else 10.dp
     Surface(

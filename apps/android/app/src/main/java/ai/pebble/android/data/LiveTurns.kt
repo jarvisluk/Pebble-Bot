@@ -594,6 +594,13 @@ private val RAW_TIMELINE_TIME_CMP = Comparator<RawTimelineEntry> { a, b ->
     a.seq.compareTo(b.seq)
 }
 
+private const val NO_REPLY_WRAPPER_CHARS = " \t\r\n`*_\"'.。!" // i18n:allow-cjk
+
+internal fun isNoReplyMarker(text: String): Boolean {
+    val clean = text.trim { it in NO_REPLY_WRAPPER_CHARS }
+    return clean.equals("NO_REPLY", ignoreCase = true)
+}
+
 internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {
     val rawSegments = liveTurn.segments
     val rawSteps = liveTurnStepsFromStatus(liveTurn)
@@ -603,17 +610,19 @@ internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {
     if (rawSegments != null) {
         for (i in 0 until rawSegments.size) {
             val seg = rawSegments[i]
-            if (seg.text.isNotBlank()) {
+            val segKind = seg.kind.trim().ifEmpty { "prose" }
+            if (seg.text.isNotBlank() && !(segKind == "prose" && isNoReplyMarker(seg.text))) {
                 nonBlankSegCount += 1
                 if (seg.seq > maxSegSeq) maxSegSeq = seg.seq
                 lastNonBlankSeg = seg
             }
         }
     }
-    val activeText = liveTurn.interimText?.trim().orEmpty().ifEmpty {
+    val rawActiveText = liveTurn.interimText?.trim().orEmpty().ifEmpty {
         if (nonBlankSegCount == 0) liveTurn.text?.trim().orEmpty() else ""
     }
     val activeKind = liveTurn.interimKind?.trim().orEmpty().ifEmpty { "prose" }
+    val activeText = if (activeKind == "prose" && isNoReplyMarker(rawActiveText)) "" else rawActiveText
     val activeSeq = if (liveTurn.segmentSeq > 0L) {
         liveTurn.segmentSeq
     } else {
@@ -646,9 +655,10 @@ internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {
         for (i in 0 until rawSegments.size) {
             val seg = rawSegments[i]
             if (seg.text.isBlank()) continue
+            val normKind = seg.kind.trim().ifEmpty { "prose" }
+            if (normKind == "prose" && isNoReplyMarker(seg.text)) continue
             if (skipSeq > 0L && seg.seq == skipSeq) continue
             if (skipLastSegByMatch && seg === lastNonBlankSeg) continue
-            val normKind = seg.kind.trim().ifEmpty { "prose" }
             val item = LiveTimelineItem.Segment(
                 id = if (seg.seq > 0L) "seg_${seg.seq}" else "seg_${seg.order}_${seg.createdAt}",
                 seq = seg.seq,
@@ -949,9 +959,10 @@ internal fun resolveLiveTurnTimeline(
     activeTextRaw: String?,
     fallbackText: String?,
 ): List<LiveTimelineItem> {
-    val activeText = activeTextRaw?.trim().orEmpty().ifEmpty {
+    val rawActiveText = activeTextRaw?.trim().orEmpty().ifEmpty {
         if (staticTimeline.items.none { it is LiveTimelineItem.Segment }) fallbackText?.trim().orEmpty() else ""
     }
+    val activeText = if (staticTimeline.activeKind == "prose" && isNoReplyMarker(rawActiveText)) "" else rawActiveText
     if (activeText.isEmpty()) return staticTimeline.items
     val activeItem = LiveTimelineItem.Segment(
         id = if (staticTimeline.activeSeq > 0L) "seg_${staticTimeline.activeSeq}" else "seg_active",

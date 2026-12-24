@@ -1060,3 +1060,99 @@ func TestAppendTaskDirectReceiptSuppressesLeakedControlTag(t *testing.T) {
 		t.Fatalf("expected 2 delivered receipts, got %d: %+v", len(msgs), msgs)
 	}
 }
+
+func TestLiveAppendTextHoldsBackStreamingNoReply(t *testing.T) {
+	t.Parallel()
+	th := &taskTestHarness{
+		kind: "stream-noreply",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("MCP Tool call_tool")
+			}
+			for _, chunk := range []string{" ", "`", "NO", "_RE", "PLY", "`"} {
+				if opts.OnText != nil {
+					opts.OnText(chunk)
+				}
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "`NO_REPLY`"}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "state", "hub.db")))(t), harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "state", "hub.db"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: th.kind}}}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+	subID, sub := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	var leaked []Event
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for evt := range sub {
+			if evt.Type != "turn_chunk" {
+				continue
+			}
+			raw, _ := json.Marshal(evt.Payload)
+			upper := strings.ToUpper(string(raw))
+			if strings.Contains(upper, "NO_REPLY") || strings.Contains(upper, "\"CHUNK\":\"NO") || strings.Contains(upper, "\"INTERIMTEXT\":\"NO") {
+				leaked = append(leaked, evt)
+			}
+		}
+	}()
+
+	tbMust(t, tbDrop1(h.Send(context.Background(), "alpha", "check callback", SendOptions{Source: "mobile"})))
+	h.Unsubscribe(subID)
+	<-done
+
+	tbFailIf(t, len(leaked) > 0, "streaming NO_REPLY must never leak in turn_chunk events, got %+v", leaked)
+	msgs := tbVal(h.Messages("alpha", 20))(t)
+	for _, m := range msgs {
+		tbFailIf(t, m.Role == "assistant" || strings.Contains(strings.ToUpper(m.Text), "NO_REPLY"), "NO_REPLY turn must emit no assistant or NO_REPLY message, got %+v", msgs)
+	}
+}
+
+func TestNoReplyStreamFilterUnit(t *testing.T) {
+	t.Parallel()
+	// 1. Chunked NO_REPLY variants must emit nothing while streaming and nothing on FlushNonMarker.
+	for _, chunks := range [][]string{
+		{"NO_REPLY"},
+		{"N", "O", "_", "R", "E", "P", "L", "Y"},
+		{"  ", "`", "no_reply", "`", "."},
+		{"**NO_REPLY**\n"},
+	} {
+		var f noReplyStreamFilter
+		var out strings.Builder
+		for _, c := range chunks {
+			out.WriteString(f.Filter(c))
+		}
+		tbFailIf(t, out.Len() != 0, "expected NO_REPLY chunks %v to be fully held, got %q", chunks, out.String())
+		tbFailIf(t, f.FlushNonMarker() != "", "expected FlushNonMarker to suppress NO_REPLY for %v", chunks)
+	}
+
+	// 2. False-positive prefixes must flush immediately once disambiguated.
+	for _, tc := range []struct {
+		chunks []string
+		want   string
+	}{
+		{[]string{"NO", " problem, fixing now."}, "NO problem, fixing now."},
+		{[]string{"No", "w checking mesh."}, "Now checking mesh."},
+		{[]string{"NO_REPLY", " is a sentinel."}, "NO_REPLY is a sentinel."},
+		{[]string{"`", "foo` bar"}, "`foo` bar"},
+		{[]string{"Normal ", "reply"}, "Normal reply"},
+	} {
+		var f noReplyStreamFilter
+		var out strings.Builder
+		for _, c := range tc.chunks {
+			out.WriteString(f.Filter(c))
+		}
+		tbGotEq(t, out.String(), tc.want, "disambiguated stream output")
+	}
+
+	// 3. Genuine short prefix ("No") held during streaming must flush on FlushNonMarker.
+	var f noReplyStreamFilter
+	tbGotEq(t, f.Filter("No"), "", "short prefix held while ambiguous")
+	tbGotEq(t, f.FlushNonMarker(), "No", "short non-marker flushed on close/tool")
+}
+

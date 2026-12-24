@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTimelineItem; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.LiveTurnSegment; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.ToolSummaryCategory; import ai.pebble.android.data.aggregateToolChips; import ai.pebble.android.data.buildLiveTurnTimeline; import ai.pebble.android.data.visibleLiveTimelineItems; import ai.pebble.android.data.classifyToolName; import ai.pebble.android.data.coalesceChunkBatch; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.mergeLiveTurnStatus; import ai.pebble.android.data.mergeTaskToolEvent; import ai.pebble.android.data.reconcileLiveTurnsFromBots; import ai.pebble.android.data.reduceToolUseEvent; import ai.pebble.android.data.reduceTurnChunkEvent; import ai.pebble.android.data.reduceTurnPlanEvent; import ai.pebble.android.ui.chat.TimelineEntry; import ai.pebble.android.ui.chat.buildTimelineEntries; import ai.pebble.android.ui.chat.findLiveTurnInsertIndex; import ai.pebble.android.ui.chat.insertImageTokensAtCursor; import ai.pebble.android.ui.chat.isImageFileName; import ai.pebble.android.ui.chat.isLiveTurnAlreadyPersisted; import ai.pebble.android.ui.chat.orderMessagesForDisplay; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.ui.chat.shouldDisplayAgentReply; import ai.pebble.android.ui.desktop.buildLiveTaskSteps; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.jsonObject; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
+import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTimelineItem; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.LiveTurnSegment; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.ToolSummaryCategory; import ai.pebble.android.data.aggregateToolChips; import ai.pebble.android.data.buildLiveTurnTimeline; import ai.pebble.android.data.isNoReplyMarker; import ai.pebble.android.data.visibleLiveTimelineItems; import ai.pebble.android.data.classifyToolName; import ai.pebble.android.data.coalesceChunkBatch; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.mergeLiveTurnStatus; import ai.pebble.android.data.mergeTaskToolEvent; import ai.pebble.android.data.reconcileLiveTurnsFromBots; import ai.pebble.android.data.reduceToolUseEvent; import ai.pebble.android.data.reduceTurnChunkEvent; import ai.pebble.android.data.reduceTurnPlanEvent; import ai.pebble.android.ui.chat.TimelineEntry; import ai.pebble.android.ui.chat.buildTimelineEntries; import ai.pebble.android.ui.chat.findLiveTurnInsertIndex; import ai.pebble.android.ui.chat.insertImageTokensAtCursor; import ai.pebble.android.ui.chat.isImageFileName; import ai.pebble.android.ui.chat.isLiveTurnAlreadyPersisted; import ai.pebble.android.ui.chat.orderMessagesForDisplay; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.ui.chat.shouldDisplayAgentReply; import ai.pebble.android.ui.desktop.buildLiveTaskSteps; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.jsonObject; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
 class LiveTurnsAndComposerTest {
     private fun jsonObj(raw: String): JsonObject = HubJson.parseToJsonElement(raw).jsonObject
     @Test fun mergeLiveTurnStatusIsMonotonicAndNeverRegressesNewerSseState() {
@@ -337,5 +337,25 @@ class LiveTurnsAndComposerTest {
         assertEquals(listOf("read_file", "grep"), (items[0] as LiveTimelineItem.ToolBurst).chips)
         assertEquals(listOf("edit_file"), (items[2] as LiveTimelineItem.ToolBurst).chips)
         assertEquals(listOf("bash"), (items[4] as LiveTimelineItem.ToolBurst).chips)
+    }
+    @Test fun buildLiveTurnTimelineSuppressesNoReplySentinel() {
+        assertTrue(isNoReplyMarker("NO_REPLY"))
+        assertTrue(isNoReplyMarker("  `no_reply`. "))
+        assertFalse(isNoReplyMarker("NO_REPLY is a sentinel"))
+        assertFalse(isNoReplyMarker("No problem"))
+
+        val live = LiveTurn(
+            turnId = "t-nr",
+            startedAt = 1000L,
+            steps = listOf(LiveTurnStep(seq = 1L, kind = "tool", tool = "MCP Tool call_tool", createdAt = 1001L, order = 1L)),
+            segments = listOf(LiveTurnSegment(seq = 1L, kind = "prose", text = "NO_REPLY", createdAt = 1002L, order = 2L)),
+            segmentSeq = 2L,
+            interimKind = "prose",
+            interimText = "`NO_REPLY`",
+            interimOrder = 3L,
+        )
+        val items = buildLiveTurnTimeline(live)
+        assertEquals(1, items.size)
+        assertTrue(items[0] is LiveTimelineItem.ToolBurst)
     }
 }

@@ -30,6 +30,7 @@ enum LiveTimelineTests {
         runDeduplicationAndStableIdTests()
         runCollapsedVisibilityTests()
         runStreamDripPacerTests()
+        runNoReplySuppressionTests()
         if failed > 0 {
             fputs("LiveTimelineTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)
@@ -336,5 +337,39 @@ enum LiveTimelineTests {
         )
         expect(second.displayed.hasPrefix("Hell"), "advanceCursor preserves prefix across appends")
         expect(second.displayed.count > first.displayed.count, "advanceCursor advances past prior offset")
+    }
+
+    private static func runNoReplySuppressionTests() {
+        expectEqual(isNoReplyMarker("NO_REPLY"), true, "exact NO_REPLY matches")
+        expectEqual(isNoReplyMarker("  `no_reply`. "), true, "wrapped lowercase NO_REPLY matches")
+        expectEqual(isNoReplyMarker("NO_REPLY is a sentinel"), false, "sentence containing NO_REPLY does not match")
+        expectEqual(isNoReplyMarker("No problem"), false, "normal prefix does not match")
+
+        let activeNoReply = LiveTurn(
+            turnId: "t-nr-1",
+            startedAt: 1000,
+            steps: [LiveTurnStep(seq: 1, kind: "tool", tool: "MCP Tool call_tool", createdAt: 1001, order: 1)],
+            segmentSeq: 2,
+            interimKind: "prose",
+            interimText: "NO_REPLY",
+            interimOrder: 2
+        )
+        let items1 = buildLiveTimeline(for: activeNoReply)
+        expectEqual(items1.count, 1, "active NO_REPLY prose is suppressed from timeline")
+        if case .toolBurst = items1[0] { expect(true, "only tool burst remains") } else { expect(false, "expected toolBurst") }
+
+        let fallbackNoReply = LiveTurn(turnId: "t-nr-2", startedAt: 1000, text: "`NO_REPLY`")
+        expectEqual(buildLiveTimeline(for: fallbackNoReply).isEmpty, true, "fallback NO_REPLY text is suppressed")
+
+        let archivedNoReply = LiveTurn(
+            turnId: "t-nr-3",
+            startedAt: 1000,
+            segments: [
+                LiveTurnSegment(seq: 1, kind: "prose", text: "NO_REPLY", createdAt: 1001, order: 1),
+                LiveTurnSegment(seq: 2, kind: "prose", text: "No problem, done.", createdAt: 1002, order: 2),
+            ]
+        )
+        let items3 = buildLiveTimeline(for: archivedNoReply)
+        expectEqual(items3.count, 1, "archived NO_REPLY prose is filtered while normal prose stays")
     }
 }

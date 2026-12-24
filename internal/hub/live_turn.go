@@ -69,12 +69,101 @@ type LiveTurnStatus struct {
 	steerEpoch                                                                       int
 	fenceHoldBuf                                                                     strings.Builder
 	inNextStepFence, liveLineNonEmpty                                                bool
+	noReplyFilter                                                                    noReplyStreamFilter
+}
+
+const noReplyHoldMaxBytes = 32
+
+type noReplyStreamFilter struct {
+	holdBuf strings.Builder
+	done    bool
+}
+
+func (f *noReplyStreamFilter) Reset() {
+	f.holdBuf.Reset()
+	f.done = false
+}
+
+func (f *noReplyStreamFilter) Holding() bool {
+	return !f.done && f.holdBuf.Len() > 0
+}
+
+func isNoReplyWrapperRune(r rune) bool {
+	switch r {
+	case ' ', '\t', '\r', '\n', '`', '*', '_', '"', '\'', '.', '。', '!': // i18n:allow-cjk
+		return true
+	}
+	return false
+}
+
+func couldBeNoReplyMarkerPrefix(raw string) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	if len(raw) > noReplyHoldMaxBytes {
+		return false
+	}
+	i := 0
+	for i < len(raw) {
+		r, sz := utf8.DecodeRuneInString(raw[i:])
+		if !isNoReplyWrapperRune(r) {
+			break
+		}
+		i += sz
+	}
+	rest := raw[i:]
+	if len(rest) == 0 {
+		return true
+	}
+	const target = "NO_REPLY"
+	if len(rest) <= len(target) {
+		return strings.EqualFold(target[:len(rest)], rest)
+	}
+	if !strings.EqualFold(rest[:len(target)], target) {
+		return false
+	}
+	for j := len(target); j < len(rest); {
+		r, sz := utf8.DecodeRuneInString(rest[j:])
+		if !isNoReplyWrapperRune(r) {
+			return false
+		}
+		j += sz
+	}
+	return true
+}
+
+func (f *noReplyStreamFilter) Filter(chunk string) string {
+	if chunk == "" || f.done {
+		return chunk
+	}
+	f.holdBuf.WriteString(chunk)
+	if couldBeNoReplyMarkerPrefix(f.holdBuf.String()) {
+		return ""
+	}
+	f.done = true
+	out := f.holdBuf.String()
+	f.holdBuf.Reset()
+	return out
+}
+
+func (f *noReplyStreamFilter) FlushNonMarker() string {
+	if f.done || f.holdBuf.Len() == 0 {
+		return ""
+	}
+	held := f.holdBuf.String()
+	f.holdBuf.Reset()
+	f.done = true
+	if IsNoReplyMarker(held) {
+		return ""
+	}
+	return held
 }
 
 func (l *LiveTurnStatus) resetFenceHoldbackLocked() {
 	l.fenceHoldBuf.Reset()
 	l.inNextStepFence = false
 	l.liveLineNonEmpty = false
+	l.noReplyFilter.Reset()
 }
 
 func (l *LiveTurnStatus) filterNextStepLiveChunkLocked(chunk string) string {
@@ -735,14 +824,15 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		curText := lt.textBuf.String()
 		zzSet(curText != "" && !strings.HasSuffix(curText, "\n") && !strings.HasPrefix(chunk, "\n"), &chunk, "\n"+chunk)
 	}
-	visibleChunk := lt.filterNextStepLiveChunkLocked(chunk)
+	unheldChunk := lt.noReplyFilter.Filter(chunk)
+	visibleChunk := lt.filterNextStepLiveChunkLocked(unheldChunk)
 	if !lt.activeProseFullDiverged && lt.activeProseFullBuf.Len() > 0 {
 		lt.activeProseFullDiverged = true
 	}
 	if !lt.activeProseDiverged && lt.activeProseBuf.Len() > 0 {
 		lt.activeProseDiverged = true
 	}
-	if visibleChunk != chunk || lt.inNextStepFence || lt.fenceHoldBuf.Len() > 0 {
+	if visibleChunk != chunk || lt.inNextStepFence || lt.fenceHoldBuf.Len() > 0 || lt.noReplyFilter.Holding() {
 		lt.materializeActiveProseFullLocked()
 	}
 	if lt.activeProseFullDiverged {
@@ -1225,6 +1315,7 @@ type taskLiveStreamer struct {
 	lastFlush                     time.Time
 	liveTextBuf                   strings.Builder
 	needNewline                   bool
+	noReplyFilter                 noReplyStreamFilter
 	toolOrder                     []string
 	toolCounts                    map[string]int
 	toolIndex                     map[string]int
@@ -1346,6 +1437,22 @@ func (s *taskLiveStreamer) persistAndBroadcastBatch(ops []taskStreamOp) {
 		}
 	}
 }
+func (s *taskLiveStreamer) appendVisibleChunkLocked(chunk string) {
+	if chunk == "" {
+		return
+	}
+	if rem := liveTextMaxBytes - s.liveTextBuf.Len(); rem > 0 {
+		if len(chunk) > rem {
+			s.liveTextBuf.WriteString(truncateUTF8(chunk, rem))
+		} else {
+			s.liveTextBuf.WriteString(chunk)
+		}
+		if s.run != nil {
+			s.run.setLiveText(s.liveTextBuf.String())
+		}
+	}
+	s.pending = append(s.pending, chunk...)
+}
 func (s *taskLiveStreamer) AppendText(chunk string) {
 	if s == nil || chunk == "" {
 		return
@@ -1360,17 +1467,12 @@ func (s *taskLiveStreamer) AppendText(chunk string) {
 		cur := s.liveTextBuf.String()
 		zzSet(cur != "" && !strings.HasSuffix(cur, "\n") && !strings.HasPrefix(chunk, "\n"), &chunk, "\n"+chunk)
 	}
-	if rem := liveTextMaxBytes - s.liveTextBuf.Len(); rem > 0 {
-		if len(chunk) > rem {
-			s.liveTextBuf.WriteString(truncateUTF8(chunk, rem))
-		} else {
-			s.liveTextBuf.WriteString(chunk)
-		}
-		if s.run != nil {
-			s.run.setLiveText(s.liveTextBuf.String())
-		}
+	visible := s.noReplyFilter.Filter(chunk)
+	if visible == "" {
+		s.mu.Unlock()
+		return
 	}
-	s.pending = append(s.pending, chunk...)
+	s.appendVisibleChunkLocked(visible)
 	now := time.Now()
 	leadingReady := s.timer == nil && (s.lastFlush.IsZero() || now.Sub(s.lastFlush) >= liveChunkFlushDelay)
 	if len(s.pending) >= liveChunkFlushBytes || leadingReady {
@@ -1417,6 +1519,10 @@ func (s *taskLiveStreamer) RecordTool(toolName string) {
 		s.mu.Unlock()
 		return
 	}
+	if held := s.noReplyFilter.FlushNonMarker(); held != "" {
+		s.appendVisibleChunkLocked(held)
+	}
+	s.noReplyFilter.Reset()
 	s.flushLocked()
 	if s.toolIndex == nil {
 		s.toolIndex = make(map[string]int, len(s.toolOrder)+1)
@@ -1451,6 +1557,9 @@ func (s *taskLiveStreamer) Close() []string {
 	}
 	s.mu.Lock()
 	if !s.closed {
+		if held := s.noReplyFilter.FlushNonMarker(); held != "" {
+			s.appendVisibleChunkLocked(held)
+		}
 		s.flushLocked()
 		s.closed = true
 		s.signalWriter()

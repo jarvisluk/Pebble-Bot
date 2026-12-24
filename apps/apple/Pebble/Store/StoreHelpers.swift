@@ -2226,6 +2226,10 @@ func mergeLiveTurnSegments(existing: [LiveTurnSegment], incoming: [LiveTurnSegme
     if out.count > maxSegments { out = Array(out.suffix(maxSegments)) }
     return out
 }
+func isNoReplyMarker(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n`*_\"'.。!")) // i18n:allow-cjk
+    return trimmed.caseInsensitiveCompare("NO_REPLY") == .orderedSame
+}
 func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil) -> [LiveTimelineItem] {
     let archivedSegments = live.sortedSegments
     let steps = preSortedSteps ?? live.sortedSteps
@@ -2235,8 +2239,9 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     for seg in archivedSegments {
         let trimmed = fastTrimWhitespace(seg.text)
         guard !trimmed.isEmpty else { continue }
-        archivedSeqs?.insert(seg.seq)
         let normKind = isThoughtKind(seg.kind) ? "thought" : "prose"
+        if normKind == "prose" && isNoReplyMarker(trimmed) { continue }
+        archivedSeqs?.insert(seg.seq)
         let cleanSeg = (seg.kind == normKind && trimmed.utf8.count == seg.text.utf8.count)
             ? seg
             : LiveTurnSegment(seq: seg.seq, kind: normKind, text: trimmed, createdAt: seg.createdAt, order: seg.order)
@@ -2257,18 +2262,22 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     var hasActiveStreaming = false
     if !activeText.isEmpty {
         let activeKind = isThoughtKind(live.interimKind ?? "") ? "thought" : "prose"
-        let activeSeq = live.segmentSeq ?? ((archivedSegments.last?.seq ?? 0) + 1)
-        let dupBySeq = (live.segmentSeq ?? 0) > 0 && (archivedSeqs?.contains(activeSeq) == true)
-        let dupByLast: Bool = {
-            guard let last = archivedSegments.last else { return false }
-            let lastKind = isThoughtKind(last.kind) ? "thought" : "prose"
-            return lastKind == activeKind && fastTrimWhitespace(last.text) == activeText
-        }()
-        if !dupBySeq && !dupByLast {
-            let activeOrder = (live.interimOrder ?? 0) > 0 ? live.interimOrder : nil
-            let seg = LiveTurnSegment(seq: activeSeq, kind: activeKind, text: activeText, createdAt: live.startedAt, order: activeOrder)
-            raw.append(.segment(seg: seg, isStreaming: true, isTailFallback: activeOrder == nil))
-            hasActiveStreaming = true
+        if activeKind == "prose" && isNoReplyMarker(activeText) {
+            // Suppress silent NO_REPLY sentinel on live streaming turns (defense-in-depth).
+        } else {
+            let activeSeq = live.segmentSeq ?? ((archivedSegments.last?.seq ?? 0) + 1)
+            let dupBySeq = (live.segmentSeq ?? 0) > 0 && (archivedSeqs?.contains(activeSeq) == true)
+            let dupByLast: Bool = {
+                guard let last = archivedSegments.last else { return false }
+                let lastKind = isThoughtKind(last.kind) ? "thought" : "prose"
+                return lastKind == activeKind && fastTrimWhitespace(last.text) == activeText
+            }()
+            if !dupBySeq && !dupByLast {
+                let activeOrder = (live.interimOrder ?? 0) > 0 ? live.interimOrder : nil
+                let seg = LiveTurnSegment(seq: activeSeq, kind: activeKind, text: activeText, createdAt: live.startedAt, order: activeOrder)
+                raw.append(.segment(seg: seg, isStreaming: true, isTailFallback: activeOrder == nil))
+                hasActiveStreaming = true
+            }
         }
     }
     @inline(__always) func comesBefore(_ a: RawLiveTimelineEntry, _ b: RawLiveTimelineEntry) -> Bool {

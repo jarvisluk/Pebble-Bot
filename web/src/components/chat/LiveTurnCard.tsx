@@ -322,6 +322,10 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       lastTextNode.parentNode.replaceChild(frag, lastTextNode);
     }, [streamParts?.tailHtml, displayedText, isActive, text.length]);
 
+    if (isActive ? !displayedText.trim() : !text.trim()) {
+      return null;
+    }
+
     return (
       <div
         className={`bubble live-tl-prose-bubble${isActive ? ' is-active' : ''}`}

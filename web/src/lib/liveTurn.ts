@@ -1162,6 +1162,12 @@ interface TimelinePrefixCacheEntry {
 
 const timelinePrefixCache = new WeakMap<LiveTurnSegment[], TimelinePrefixCacheEntry>();
 
+const NO_REPLY_WRAPPER_RE = /^[\s`*_"'.,。!]*no_reply[\s`*_"'.,。!]*$/i; // i18n:allow-cjk
+
+export function isNoReplyMarker(text: string): boolean {
+  return Boolean(text) && NO_REPLY_WRAPPER_RE.test(text);
+}
+
 function buildLinearTimelineFromTail(
   liveTurn: LiveTurnState,
   prefix: TimelinePrefixCacheEntry
@@ -1179,7 +1185,7 @@ function buildLinearTimelineFromTail(
       ? 'prose'
       : '';
 
-  if (!tailText || !tailKind) {
+  if (!tailText || !tailKind || (tailKind === 'prose' && isNoReplyMarker(tailText))) {
     return prefix.baseItems;
   }
 
@@ -1262,6 +1268,7 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
     const tailText = activeText || trimIfNeeded(liveTurn.text);
     if (!tailText) return [];
     const tailKind: 'prose' | 'thought' = activeText ? liveTurn.interimKind || 'prose' : 'prose';
+    if (tailKind === 'prose' && isNoReplyMarker(tailText)) return [];
     const tailSeq = liveTurn.segmentSeq > 0 ? liveTurn.segmentSeq : 1;
     return [
       {
@@ -1290,9 +1297,11 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
     const seg = liveTurn.segments[i];
     const text = trimIfNeeded(seg.text);
     if (!text) continue;
+    const normKind: 'prose' | 'thought' = seg.kind === 'thought' ? 'thought' : 'prose';
+    if (normKind === 'prose' && isNoReplyMarker(text)) continue;
     const idx = raw.length;
     raw.push({
-      kind: seg.kind === 'thought' ? 'thought' : 'prose',
+      kind: normKind,
       seq: seg.seq,
       order: posNum(seg.order) ?? 0,
       createdAt: seg.createdAt || liveTurn.startedAt || 0,
@@ -1316,7 +1325,7 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
       : '';
 
   let pendingTailEntry: RawTimelineEntry | null = null;
-  if (tailText && tailKind) {
+  if (tailText && tailKind && !(tailKind === 'prose' && isNoReplyMarker(tailText))) {
     const tailOrder = posNum(liveTurn.interimOrder) ?? 0;
     const existingIdx =
       liveTurn.segmentSeq > 0 && archivedIdxBySeq ? archivedIdxBySeq.get(liveTurn.segmentSeq) : undefined;

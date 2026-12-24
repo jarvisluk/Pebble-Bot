@@ -434,3 +434,41 @@ test('visibleLiveTimelineItems pairs trailing tool burst with latest thought whe
   );
   assert.equal(collapsed[0].kind === 'thought' ? collapsed[0].text : '', 'Checking magpie config');
 });
+
+test('buildLinearTimeline suppresses standalone NO_REPLY prose markers', () => {
+  const onlyNoReply = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-nr-1',
+    startedAt: 1000,
+    interimKind: 'prose',
+    interimText: '`NO_REPLY`',
+    segmentSeq: 1,
+    interimOrder: 1,
+  });
+  assert.deepEqual(buildLinearTimeline(onlyNoReply[BOT]), []);
+
+  const withTool = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-nr-2',
+    startedAt: 1000,
+    steps: [{ seq: 1, kind: 'tool', tool: 'MCP Tool call_tool', createdAt: 1001, order: 1 }],
+    segments: [{ seq: 1, kind: 'prose', text: 'NO_REPLY', createdAt: 1002, order: 2 }],
+    interimKind: 'prose',
+    interimText: 'NO_REPLY.',
+    segmentSeq: 2,
+    interimOrder: 3,
+  });
+  const tl = buildLinearTimeline(withTool[BOT]);
+  assert.deepEqual(
+    tl.map((item) => item.kind),
+    ['tool_burst']
+  );
+
+  const normal = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-nr-3',
+    startedAt: 1000,
+    interimKind: 'prose',
+    interimText: 'NO_REPLY is a sentinel token.',
+    segmentSeq: 1,
+    interimOrder: 1,
+  });
+  assert.equal(buildLinearTimeline(normal[BOT]).length, 1);
+});
