@@ -3,6 +3,7 @@ package memory
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -158,9 +159,9 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 	reqInputs := inputs
 	if c.maxInputRunes > 0 {
 		for i, in := range inputs {
-			if len([]rune(in)) > c.maxInputRunes {
+			if truncated := truncateEmbedInput(in, c.maxInputRunes); len(truncated) != len(in) {
 				zzIf(&reqInputs[0] == &inputs[0], func() { reqInputs = append([]string(nil), inputs...) })
-				reqInputs[i] = truncateEmbedInput(in, c.maxInputRunes)
+				reqInputs[i] = truncated
 			}
 		}
 	}
@@ -328,6 +329,44 @@ func vecNorm(v []float32) float64 {
 		return 0
 	}
 	return math.Sqrt(sum)
+}
+func cosineSimilarityBytes(a []float32, normA float64, rawB []byte) (float64, bool) {
+	n := len(a)
+	if n == 0 || normA == 0 || len(rawB) != n*4 {
+		return 0, false
+	}
+	var d0, d1, d2, d3, b0, b1, b2, b3 float64
+	i := 0
+	for ; i+3 < n; i += 4 {
+		off := i * 4
+		fa0 := float64(a[i])
+		fb0 := float64(math.Float32frombits(binary.LittleEndian.Uint32(rawB[off:])))
+		fa1 := float64(a[i+1])
+		fb1 := float64(math.Float32frombits(binary.LittleEndian.Uint32(rawB[off+4:])))
+		fa2 := float64(a[i+2])
+		fb2 := float64(math.Float32frombits(binary.LittleEndian.Uint32(rawB[off+8:])))
+		fa3 := float64(a[i+3])
+		fb3 := float64(math.Float32frombits(binary.LittleEndian.Uint32(rawB[off+12:])))
+		d0 += fa0 * fb0
+		b0 += fb0 * fb0
+		d1 += fa1 * fb1
+		b1 += fb1 * fb1
+		d2 += fa2 * fb2
+		b2 += fb2 * fb2
+		d3 += fa3 * fb3
+		b3 += fb3 * fb3
+	}
+	dot, normBSq := (d0+d1)+(d2+d3), (b0+b1)+(b2+b3)
+	for ; i < n; i++ {
+		fa := float64(a[i])
+		fb := float64(math.Float32frombits(binary.LittleEndian.Uint32(rawB[i*4:])))
+		dot += fa * fb
+		normBSq += fb * fb
+	}
+	if normBSq == 0 {
+		return 0, true
+	}
+	return dot / (normA * math.Sqrt(normBSq)), true
 }
 func cosineSimilarityWithNorms(a []float32, normA float64, b []float32, normB float64) float64 {
 	n := len(a)
@@ -550,11 +589,11 @@ func (s *Store) loadVecCacheFromDB(ctx context.Context, model string) (*vecCache
 	defer rows.Close()
 	var docs []cachedDocMeta
 	var chunks []cachedChunkVec
+	var vecBlob sql.RawBytes
 	for rows.Next() {
 		var docID, docType, scope, botID, projectID, kind, status string
 		var pinInt int
 		var createdAt, updatedAt, tagsJSON, chunkID string
-		var vecBlob []byte
 		if err := rows.Scan(&docID, &docType, &scope, &botID, &projectID, &kind, &status, &pinInt, &createdAt, &updatedAt, &tagsJSON, &chunkID, &vecBlob); err != nil {
 			continue
 		}

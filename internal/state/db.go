@@ -308,6 +308,8 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
   updated_at TEXT NOT NULL DEFAULT '',
   FOREIGN KEY(chunk_id) REFERENCES memory_chunks(chunk_id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model
+  ON memory_embeddings(model, chunk_id);
 CREATE TABLE IF NOT EXISTS memory_stats (
   doc_id           TEXT PRIMARY KEY,
   access_count     INTEGER NOT NULL DEFAULT 0,
@@ -565,6 +567,8 @@ CREATE TABLE IF NOT EXISTS session_turn_embeddings (
 );
 CREATE INDEX IF NOT EXISTS idx_session_turn_embed_bot_model
   ON session_turn_embeddings(bot_id, model, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_turn_embed_model_created
+  ON session_turn_embeddings(model, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_session_turn_embed_session
   ON session_turn_embeddings(session_id, model);
 CREATE TABLE IF NOT EXISTS agent_deliveries (
@@ -1403,6 +1407,8 @@ var schemaMigrations = []struct {
 	{table: "bot_task_events", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_task_events_created ON bot_task_events(created_at)`}},
 	{table: "quota_alert_state", cols: []schemaColSpec{{"burn_fast_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"reset_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"last_observed_at", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "turn_outbox", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_turn_outbox_created ON turn_outbox(created_at)`}},
+	{table: "memory_embeddings", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model ON memory_embeddings(model, chunk_id)`}},
+	{table: "session_turn_embeddings", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_session_turn_embed_model_created ON session_turn_embeddings(model, created_at DESC)`}},
 }
 
 func ensureSchemaMigrations(db *sql.DB) error {

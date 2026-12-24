@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"math"
 	"sort"
@@ -78,6 +79,7 @@ func (s *Store) loadSessionVecCacheFromDB(ctx context.Context, model string) (*s
 	}
 	defer rows.Close()
 	var entries []cachedSessionVec
+	var rawVec sql.RawBytes
 	complete := true
 	for rows.Next() {
 		if len(entries) >= sessionVecCacheMaxEntries {
@@ -85,7 +87,6 @@ func (s *Store) loadSessionVecCacheFromDB(ctx context.Context, model string) (*s
 			break
 		}
 		var item cachedSessionVec
-		var rawVec []byte
 		if rows.Scan(&item.messageID, &item.sessionID, &item.botID, &item.turn, &item.excerpt, &rawVec, &item.createdAt) != nil {
 			continue
 		}
@@ -524,9 +525,12 @@ func (s *Store) searchHistoryVectorSQL(ctx context.Context, model string, qVec [
 	}
 	defer rows.Close()
 	var hits []SessionVectorHit
+	if limit > 0 {
+		hits = make([]SessionVectorHit, 0, min(limit, 64))
+	}
+	var rawVec sql.RawBytes
 	for rows.Next() {
 		var hit SessionVectorHit
-		var rawVec []byte
 		if rows.Scan(&hit.MessageID, &hit.SessionID, &hit.BotID, &hit.Turn, &hit.Excerpt, &rawVec, &hit.CreatedAt) != nil {
 			continue
 		}
@@ -535,19 +539,25 @@ func (s *Store) searchHistoryVectorSQL(ctx context.Context, model string, qVec [
 				continue
 			}
 		}
-		vec := DecodeFloat32s(rawVec)
-		if len(vec) != len(qVec) {
-			continue
-		}
-		sim := cosineSimilarityWithNorms(qVec, qNorm, vec, vecNorm(vec))
-		if sim < minScore {
+		sim, ok := cosineSimilarityBytes(qVec, qNorm, rawVec)
+		if !ok || sim < minScore {
 			continue
 		}
 		hit.Score = math.Round(sim*10000) / 10000
-		hits = append(hits, hit)
+		if limit > 0 {
+			if len(hits) == limit && !sessionHitBetter(hit.Score, hit.CreatedAt, hits[limit-1]) {
+				continue
+			}
+			hits = insertTopKSessionHit(hits, limit, hit)
+		} else {
+			hits = append(hits, hit)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if limit > 0 {
+		return hits, nil
 	}
 	return sortAndCapSessionHits(hits, limit), nil
 }

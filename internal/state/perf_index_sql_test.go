@@ -178,6 +178,16 @@ func TestStorageIOIndexPlans(t *testing.T) {
 
 	planRot := explain("ContextRotationBackfill", `SELECT msg_uid, rotation_json FROM messages WHERE role = 'context_rotation' AND rotation_json != ''`)
 	tbFailIf(t, !strings.Contains(planRot, "idx_messages_context_rotation"), "ContextRotationBackfill plan did not use idx_messages_context_rotation: %s", planRot)
+
+	planMemEmbGroup := explain("MemoryEmbeddingsGroupByModel", `SELECT model, COUNT(*) FROM memory_embeddings GROUP BY model`)
+	tbFailIf(t, !strings.Contains(planMemEmbGroup, "idx_memory_embeddings_model"), "MemoryEmbeddingsGroupByModel plan did not use idx_memory_embeddings_model: %s", planMemEmbGroup)
+
+	planMemEmbByModel := explain("MemoryEmbeddingsByModel", `SELECT chunk_id, vec FROM memory_embeddings WHERE model = ?`, "bench-embed-v1")
+	tbFailIf(t, !strings.Contains(planMemEmbByModel, "idx_memory_embeddings_model"), "MemoryEmbeddingsByModel plan did not use idx_memory_embeddings_model: %s", planMemEmbByModel)
+
+	planSessEmb := explain("SessionTurnEmbeddingsByModelCreated", `SELECT msg_uid FROM session_turn_embeddings WHERE model = ? ORDER BY created_at DESC LIMIT 100`, "bench-embed-v1")
+	tbFailIf(t, !strings.Contains(planSessEmb, "idx_session_turn_embed_model_created"), "SessionTurnEmbeddingsByModelCreated plan did not use idx_session_turn_embed_model_created: %s", planSessEmb)
+	tbFailIf(t, strings.Contains(strings.ToUpper(planSessEmb), "USE TEMP B-TREE FOR ORDER BY"), "SessionTurnEmbeddingsByModelCreated used TEMP B-TREE FOR ORDER BY: %s", planSessEmb)
 }
 
 func BenchmarkLatestBotExecutionHost(b *testing.B) {

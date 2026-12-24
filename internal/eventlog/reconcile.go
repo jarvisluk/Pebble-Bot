@@ -343,8 +343,8 @@ func (l *Log) listIDsInRange(ctx context.Context, lower, upper []byte) ([][32]by
 	}
 	defer rows.Close()
 	var ids [][32]byte
+	var raw sql.RawBytes
 	for rows.Next() {
-		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
@@ -375,7 +375,7 @@ func (l *Log) ComputeRangeFingerprint(ctx context.Context, lower, upper []byte) 
 	var (
 		fp    [16]byte
 		count uint64
-		raw   []byte
+		raw   sql.RawBytes
 	)
 	for rows.Next() {
 		if err := rows.Scan(&raw); err != nil {
