@@ -511,7 +511,7 @@ export const zhCN: Record<string, string> = {
   ctxWarmBloatRotateLabel: '趁热瘦身轮转',
   ctxWindowAutoCompactDesc: '自动压缩常驻开启，优先透传执行引擎原生自动压缩；不支持时由 Pebble 自动触发 /compact 或重组上下文。',
   ctxWindowAutoCompactTitle: '上下文窗口与自动压缩',
-  ctxWindowHint: '留空自动按 400K 计算（模型硬上限更小时向下取小）；填值则固定覆盖（16K–4M）。',
+  ctxWindowHint: '留空自动按 200K 计算（模型硬上限更小时向下取小）；填值则固定覆盖（16K–4M）。',
   ctxWindowRangeErr: '上下文窗口须为 16,000 到 4,000,000 之间的整数。',
   ctxWindowTokensLabel: '上下文窗口（Token）',
   customAcpAdd: '添加自定义 ACP',
