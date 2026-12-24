@@ -1288,3 +1288,31 @@ func TestClassifyTransportClassDelegatesToPebbleKit(t *testing.T) {
 		t.Fatalf("%s must not duplicate Tailscale CGNAT IP classification; use pebble-kit/desktop/v2 SSOT", rel)
 	}
 }
+
+func TestRuntimeTestEnvIsolationGuard(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	pkgs := []string{
+		"internal/channel",
+		"internal/cli",
+		"internal/config",
+		"internal/execplane",
+		"internal/harness",
+		"internal/hub",
+		"internal/mcp",
+		"internal/pebbleapi",
+		"internal/state",
+		"internal/update",
+	}
+	for _, pkg := range pkgs {
+		rel := filepath.Join(pkg, "test_env_test.go")
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("missing %s: package tests must scrub inherited live PEBBLE_* env via testenv.ScrubHostEnv()", rel)
+		}
+		src := string(raw)
+		if !strings.Contains(src, "func TestMain(") || !strings.Contains(src, "testenv.ScrubHostEnv()") {
+			t.Fatalf("%s must call testenv.ScrubHostEnv() inside TestMain", rel)
+		}
+	}
+}
