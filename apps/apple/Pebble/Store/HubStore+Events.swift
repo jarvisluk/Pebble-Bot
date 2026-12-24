@@ -29,6 +29,7 @@ extension HubStore {
         clearBotAvatarMenuImageCache()
         clearChatErrorCache()
         clearStoreHelperCaches()
+        desktopStream.releaseIdleResources()
         URLCache.shared.removeAllCachedResponses()
         guard aggressive else { return }
         let busyBotIds = Set(bots.filter { $0.isBusy || $0.isCompacting }.map(\.id))

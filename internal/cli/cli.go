@@ -401,6 +401,9 @@ func runConnect(args []string) {
 		})
 		st := nodeAgent.Status()
 		log.Printf("[tailcat] connected: open http://%s (node=%s perms=%v)", ln.Addr().String(), st.NodeID, st.Permissions)
+		runtimeenv.StartIdleMemoryScrubber(ctx, runtimeenv.IdleMemoryScrubberOptions{
+			OnIdleTrim: func(context.Context) { nodeAgent.PurgeIdleCaches() },
+		})
 	} else {
 		log.Printf("[tailcat] connected: open http://%s", ln.Addr().String())
 	}

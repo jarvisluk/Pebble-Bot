@@ -14,6 +14,10 @@ func TestParseDesktopLaunchArgs(t *testing.T) {
 	if !hidden || len(cliArgs) != 0 {
 		t.Fatalf("got hidden=%v cliArgs=%v, want hidden=true cliArgs=[]", hidden, cliArgs)
 	}
+	hidden, cliArgs = parseDesktopLaunchArgs([]string{"--start-hidden"})
+	if !hidden || len(cliArgs) != 0 {
+		t.Fatalf("got hidden=%v cliArgs=%v, want hidden=true cliArgs=[]", hidden, cliArgs)
+	}
 	hidden, cliArgs = parseDesktopLaunchArgs([]string{"status", "--json"})
 	if hidden || !reflect.DeepEqual(cliArgs, []string{"status", "--json"}) {
 		t.Fatalf("got hidden=%v cliArgs=%v", hidden, cliArgs)

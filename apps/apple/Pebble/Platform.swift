@@ -774,6 +774,7 @@ private struct MacWindowVisibilityModifier: ViewModifier {
             .environment(\.hubAppActive, appActive)
             .environment(\.hubDesktopKeepalive, visible)
             .environment(\.hubDesktopBackgroundPaused, false)
+            .environment(\.pebbleStageAnimationsActive, visible && appActive)
             .background(MacWindowVisibilityBridge(visible: $visible))
             .onReceive(NotificationCenter.default.publisher(for: .hubMacWindowRevealing)) { _ in
                 if !visible { visible = true }
@@ -854,6 +855,7 @@ private struct IOSWindowVisibilityModifier: ViewModifier {
             .environment(\.hubAppActive, scenePhase == .active)
             .environment(\.hubDesktopKeepalive, desktopKeepalive)
             .environment(\.hubDesktopBackgroundPaused, bgPaused)
+            .environment(\.pebbleStageAnimationsActive, scenePhase == .active)
             .onChange(of: scenePhase) { _, next in
                 handleScenePhaseChange(next)
             }
