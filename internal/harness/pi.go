@@ -1651,6 +1651,11 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 						}
 						w1h := clampCacheWrite1h(u.CacheWrite, u.CacheWrite1h, u.CacheWrite1hSnake, u.Ephemeral1h, cc1h)
 						usage.RecordStepWithCacheTTL(u.Input, u.Output, u.CacheRead, u.CacheWrite, w1h)
+						if opts.OnUsage != nil {
+							if ctxTok := usage.ContextTokens(); ctxTok > 0 {
+								opts.OnUsage(ctxTok, p.contextWindow)
+							}
+						}
 					}
 					if u.Cost.Total > 0 {
 						usage.CostUSD += u.Cost.Total

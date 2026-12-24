@@ -20,7 +20,7 @@ const ProtocolVersion, maxFrameBytes, frameIOBufSize = 1, 16 << 20, 32 << 10
 var ErrRunDetached, ErrRunNotFound = errors.New("detached from runner daemon"), errors.New("runner run not found")
 
 const FrameHello, FramePing, FramePong, FrameListRuns, FrameRuns, FrameStartRun, FrameAttachRun, FrameSteerRun, FrameSteerResp, FrameCancelRun, FrameAckRun, FrameReloadHarness = "hello", "ping", "pong", "list_runs", "runs", "start_run", "attach_run", "steer_run", "steer_resp", "cancel_run", "ack_run", "reload_harness"
-const FrameCleanupSession, FrameRequestUpgradeDrain, FrameOK, FrameErr, FrameText, FrameTextBreak, FrameThought, FrameToolUse, FramePlan, FrameSteerConsumed, FrameQuestionReq, FrameQuestionResp, FramePermissionReq = "cleanup_session", "request_upgrade_drain", "ok", "err", "text", "text_break", "thought", "tool_use", "plan", "steer_consumed", "question_req", "question_resp", "permission_req"
+const FrameCleanupSession, FrameRequestUpgradeDrain, FrameOK, FrameErr, FrameText, FrameTextBreak, FrameThought, FrameToolUse, FramePlan, FrameUsage, FrameSteerConsumed, FrameQuestionReq, FrameQuestionResp, FramePermissionReq = "cleanup_session", "request_upgrade_drain", "ok", "err", "text", "text_break", "thought", "tool_use", "plan", "usage", "steer_consumed", "question_req", "question_resp", "permission_req"
 const FramePermissionResp, FrameDone, FrameRunError, FramePauseTimeout, FrameResumeTimeout, RunStatusRunning, RunStatusDone, RunStatusError = "permission_resp", "done", "run_error", "pause_timeout", "resume_timeout", "running", "done", "error"
 const ErrorCodeSessionResumeUnavailable = "session_resume_unavailable"
 
@@ -108,8 +108,10 @@ type Frame struct {
 	ToolName       string                      `json:"toolName,omitempty"`
 	Prompt         string                      `json:"prompt,omitempty"`
 	Attachments    []harness.Attachment        `json:"attachments,omitempty"`
-	Start          *StartRunRequest            `json:"start,omitempty"`
-	Plan           *harness.PlanProgress       `json:"plan,omitempty"`
+	Start               *StartRunRequest            `json:"start,omitempty"`
+	Plan                *harness.PlanProgress       `json:"plan,omitempty"`
+	ContextTokens       int                         `json:"contextTokens,omitempty"`
+	ContextWindowTokens int                         `json:"contextWindowTokens,omitempty"`
 	QuestionReq    *harness.QuestionRequest    `json:"questionReq,omitempty"`
 	QuestionResp   *harness.QuestionResponse   `json:"questionResp,omitempty"`
 	PermissionReq  *harness.PermissionRequest  `json:"permissionReq,omitempty"`
@@ -216,7 +218,7 @@ func appendFastStreamFrame(dst *bytes.Buffer, f *Frame) bool {
 	if f.Token != "" || f.Protocol != 0 || f.ReqID != "" || f.AfterSeq != 0 ||
 		f.HarnessKind != "" || f.SessionID != "" || f.Version != "" || f.Commit != "" ||
 		f.BinaryPath != "" || f.Reason != "" || f.Prompt != "" || len(f.Attachments) != 0 ||
-		f.Start != nil || f.Plan != nil || f.QuestionReq != nil || f.QuestionResp != nil ||
+		f.Start != nil || f.Plan != nil || f.ContextTokens != 0 || f.ContextWindowTokens != 0 || f.QuestionReq != nil || f.QuestionResp != nil ||
 		f.PermissionReq != nil || f.PermissionResp != nil || f.Result != nil || f.Ping != nil ||
 		len(f.Runs) != 0 || f.Error != "" || f.ErrorCode != "" || f.Canceled || f.CancelReason != "" {
 		return false

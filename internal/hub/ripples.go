@@ -1845,6 +1845,7 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 	if err == nil {
 		h.broadcast(Event{Type: "ripple_post", BotID: r.BotID, Payload: sysPost})
 	}
+	h.hydrateTaskLiveState(&member)
 	h.broadcast(Event{Type: "task_updated", BotID: member.BotID, Payload: member})
 	h.broadcastRippleUpdated(r.ID)
 	shouldResume := wasPaused
@@ -1883,6 +1884,7 @@ func (h *Hub) completeRippleMemberAfterWorktreeRemoval(taskID, rippleID string) 
 	if completed != nil {
 		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, completed.ID)
 		_, _ = h.store.AppendBotTaskEvent(completed.ID, completed.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCompleted})
+		h.hydrateTaskLiveState(completed)
 		h.broadcast(Event{Type: "task_completed", BotID: completed.BotID, Payload: *completed})
 		if strings.TrimSpace(rippleID) != "" {
 			h.broadcastRippleUpdated(rippleID)

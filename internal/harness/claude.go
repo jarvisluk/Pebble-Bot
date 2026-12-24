@@ -1217,7 +1217,13 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					if _, exists := stepUsages[key]; !exists {
 						stepOrder = append(stepOrder, key)
 					}
-					stepUsages[key] = StepUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheRead, CacheWriteTokens: u.CacheWrite, CacheWrite1hTokens: u.cacheWrite1h()}
+					su := StepUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheRead, CacheWriteTokens: u.CacheWrite, CacheWrite1hTokens: u.cacheWrite1h()}
+					stepUsages[key] = su
+					if opts.OnUsage != nil {
+						if ctxTok := su.totalInputTokens(false); ctxTok > 0 {
+							opts.OnUsage(ctxTok, 0)
+						}
+					}
 				}
 				msgID := strings.TrimSpace(evt.Message.ID)
 				alreadyStreamedText, sawAssistantText := streamedTextPending || (msgID != "" && streamedTextMsgIDs[msgID]), false

@@ -35,7 +35,8 @@ internal fun resolveComposerThinkingLabel(
 internal fun BoxScope.ChatComposer(
     store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null,
     replyTo: ai.pebble.android.data.MessageReplyTo? = null, onCancelReply: (() -> Unit)? = null,
-    wakeupTargetKind: String = "bot", wakeupTargetId: String = botId
+    wakeupTargetKind: String = "bot", wakeupTargetId: String = botId,
+    contextBotId: String = botId, onCompactNow: (suspend () -> Unit)? = null, allowRotate: Boolean = true
 ) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var wakeupSheetOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }
     LaunchedEffect(showStop) { if (showStop && !prevShowStop) { stopGuardActive = true; delay(500); stopGuardActive = false } else if (!showStop) { stopGuardActive = false }; prevShowStop = showStop }
@@ -277,7 +278,7 @@ onRemoveAttachment(att.id) },
                             }
                         }
                         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
-                            if (showContextRing && store.resolvedUIMode.chatFlag("contextCache")) { ComposerContextRing(store = store, botId = botId, bot = bot, onError = onError) }
+                            if (showContextRing && store.resolvedUIMode.chatFlag("contextCache")) { ComposerContextRing(store = store, botId = botId, bot = bot, contextBotId = contextBotId, running = running, onCompactNow = onCompactNow, allowRotate = allowRotate, onError = onError) }
                             val activeThinkingLabel = remember(compactDisplay.thinkingLevel, bot?.modelOptions, store.langRevision) { resolveComposerThinkingLabel(compactDisplay.thinkingLevel, bot?.modelOptions, store::t) }
                             TextButton(onClick = { chatSettingsOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = p.text), modifier = Modifier .weight(1f, fill = false) .heightIn(min = 40.dp) .semantics { contentDescription = store.t("chatSettings") } .testTag("chat.composer.modelTrigger")) {
                                 SubcomposeLayout { constraints ->
@@ -385,15 +386,25 @@ onRemoveAttachment(att.id) },
     }
     }
 }
-@Composable internal fun ComposerContextRing(store: PebbleStore, botId: String, bot: BotStatus?, onError: (String) -> Unit = {}) {
+@Composable internal fun ComposerContextRing(
+    store: PebbleStore,
+    botId: String,
+    bot: BotStatus?,
+    contextBotId: String = botId,
+    running: Boolean = bot?.isBusy == true,
+    onCompactNow: (suspend () -> Unit)? = null,
+    allowRotate: Boolean = true,
+    onError: (String) -> Unit = {},
+) {
     if (bot == null) return
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val fallbackWindow = store.effectiveContextWindowTokensFor(botId, bot.sessionContext); val fill = remember(bot.session, bot.sessionContext, store.settings) { computeContextFillState(session = bot.session, fallbackWindowTokens = fallbackWindow) ?: ai.pebble.android.data.ContextFillState(usedTokens = 0, windowTokens = bot.session?.contextWindowTokens?.takeIf { it > 0 } ?: fallbackWindow.takeIf { it > 0 } ?: ai.pebble.android.data.DEFAULT_CONTEXT_WINDOW_TOKENS, pct = 0, fillRatio = 0f, level = ContextFillLevel.NORMAL) }; val thermal = if (store.showContextStatsInChatFor(botId, bot.sessionContext)) { rememberContextThermal(session = bot.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, bot.sessionContext)) } else { null }; var menuOpen by remember(botId) { mutableStateOf(false) }
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val fallbackWindow = store.effectiveContextWindowTokensFor(contextBotId, bot.sessionContext); val fill = remember(bot.session, bot.sessionContext, store.settings, fallbackWindow) { computeContextFillState(session = bot.session, fallbackWindowTokens = fallbackWindow) ?: ai.pebble.android.data.ContextFillState(usedTokens = 0, windowTokens = bot.session?.contextWindowTokens?.takeIf { it > 0 } ?: fallbackWindow.takeIf { it > 0 } ?: ai.pebble.android.data.DEFAULT_CONTEXT_WINDOW_TOKENS, pct = 0, fillRatio = 0f, level = ContextFillLevel.NORMAL) }; val hasCacheTouch = !bot.session?.lastCacheTouchAt.isNullOrBlank(); val thermal = if (hasCacheTouch && store.showContextStatsInChatFor(contextBotId, bot.sessionContext)) { rememberContextThermal(session = bot.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(contextBotId, bot.sessionContext)) } else { null }; var menuOpen by remember(botId) { mutableStateOf(false) }
     val ringColor = when (fill.level) { ContextFillLevel.HIGH -> p.danger; ContextFillLevel.WARN -> p.busy; ContextFillLevel.NORMAL -> p.text2 }
     val ratio = if (fill.usedTokens > 0) fill.fillRatio.coerceAtLeast(0.04f) else 0f; val desc = "${store.t("ctxUsageLabel")} ${formatContextFillText(fill)}"
-    val isCompacting = bot?.compacting == true
+    val isCompacting = bot.compacting == true
+    val isBusy = running || bot.isBusy
     var isRotating by remember(botId) { mutableStateOf(false) }
-    val compactEnabled = fill.usedTokens > 0 && bot?.isBusy != true && !isCompacting && !isRotating
-    val rotateEnabled = fill.usedTokens > 0 && bot?.isBusy != true && !isCompacting && !isRotating
+    val compactEnabled = fill.usedTokens > 0 && !isBusy && !isCompacting && !isRotating
+    val rotateEnabled = fill.usedTokens > 0 && !isBusy && !isCompacting && !isRotating
     Box {
         IconButton(onClick = { menuOpen = true }, modifier = Modifier .semantics { contentDescription = desc } .testTag("chat.composer.contextRing")) { Canvas(modifier = Modifier.size(18.dp)) { val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round); val radius = (size.minDimension - stroke.width) / 2f; val arcSize = radius * 2f; val topLeft = Offset((size.width - arcSize) / 2f, (size.height - arcSize) / 2f); val arcDimensions = Size(arcSize, arcSize); drawArc(color = p.s2, startAngle = -90f, sweepAngle = 360f, useCenter = false, topLeft = topLeft, size = arcDimensions, style = stroke); if (ratio > 0f) { drawArc(color = ringColor, startAngle = -90f, sweepAngle = 360f * ratio, useCenter = false, topLeft = topLeft, size = arcDimensions, style = stroke) } } }
         if (menuOpen) {
@@ -411,7 +422,13 @@ onRemoveAttachment(att.id) },
                             onClick = {
                                 menuOpen = false
                                 scope.launch {
-                                    runCatching { store.sendMessage(botId, "/compact") }
+                                    runCatching {
+                                        if (onCompactNow != null) {
+                                            onCompactNow()
+                                        } else {
+                                            store.sendMessage(botId, "/compact")
+                                        }
+                                    }
                                         .onFailure { onError(it.message ?: store.t("sendFailed")) }
                                 }
                             },
@@ -440,41 +457,43 @@ onRemoveAttachment(att.id) },
                             color = p.mute,
                             fontSize = PebbleFont.caption,
                         )
-                        OutlinedButton(
-                            onClick = {
-                                if (isRotating) return@OutlinedButton
-                                isRotating = true
-                                scope.launch {
-                                    runCatching { store.rotateBot(botId) }
-                                        .onSuccess { menuOpen = false }
-                                        .onFailure { onError(it.message ?: store.t("ctxRotateFailed")) }
-                                    isRotating = false
-                                }
-                            },
-                            enabled = rotateEnabled,
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = p.text2,
-                                disabledContentColor = p.mute,
-                            ),
-                            border = BorderStroke(1.dp, p.s2),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("chat.composer.contextRing.rotateNow"),
-                        ) {
+                        if (allowRotate) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (isRotating) return@OutlinedButton
+                                    isRotating = true
+                                    scope.launch {
+                                        runCatching { store.rotateBot(botId) }
+                                            .onSuccess { menuOpen = false }
+                                            .onFailure { onError(it.message ?: store.t("ctxRotateFailed")) }
+                                        isRotating = false
+                                    }
+                                },
+                                enabled = rotateEnabled,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = p.text2,
+                                    disabledContentColor = p.mute,
+                                ),
+                                border = BorderStroke(1.dp, p.s2),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("chat.composer.contextRing.rotateNow"),
+                            ) {
+                                Text(
+                                    text = store.t(if (isRotating) "ctxRotatingStatus" else "ctxRotateNow"),
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Text(
-                                text = store.t(if (isRotating) "ctxRotatingStatus" else "ctxRotateNow"),
-                                fontSize = PebbleFont.secondary,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = store.t("ctxRotateNowHint"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
                             )
                         }
-                        Text(
-                            text = store.t("ctxRotateNowHint"),
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                        )
                     }
                 }
             }

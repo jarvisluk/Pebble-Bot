@@ -125,6 +125,9 @@ type activeTaskRun struct {
 	followUps                     []taskFollowUp
 	liveText                      string
 	liveTools                     []string
+	liveContextTokens             int
+	liveContextWindowTokens       int
+	lastUsageEmit                 time.Time
 	req                           TaskSpawnRequest
 	finishOnce, deliverOnce       sync.Once
 	activePauseGroup              *harness.TurnTimeoutPauseGroup
@@ -403,6 +406,106 @@ func (r *activeTaskRun) liveSnapshot() (string, []string) {
 	r.mu.Unlock()
 	return text, tools
 }
+func (r *activeTaskRun) updateLiveUsage(usedTokens, windowTokens int, now time.Time) (changed bool, shouldBroadcast bool) {
+	if r == nil || usedTokens <= 0 {
+		return false, false
+	}
+	r.mu.Lock()
+	changed = r.liveContextTokens != usedTokens || (windowTokens > 0 && r.liveContextWindowTokens != windowTokens)
+	if !changed {
+		r.mu.Unlock()
+		return false, false
+	}
+	r.liveContextTokens = usedTokens
+	if windowTokens > 0 {
+		r.liveContextWindowTokens = windowTokens
+	}
+	shouldBroadcast = r.lastUsageEmit.IsZero() || now.Sub(r.lastUsageEmit) >= 500*time.Millisecond
+	if shouldBroadcast {
+		r.lastUsageEmit = now
+	}
+	r.mu.Unlock()
+	return true, shouldBroadcast
+}
+func (r *activeTaskRun) clearLiveUsage() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.liveContextTokens, r.liveContextWindowTokens, r.lastUsageEmit = 0, 0, time.Time{}
+	r.mu.Unlock()
+}
+func (r *activeTaskRun) liveUsageSnapshot() (int, int) {
+	if r == nil {
+		return 0, 0
+	}
+	r.mu.Lock()
+	used, win := r.liveContextTokens, r.liveContextWindowTokens
+	r.mu.Unlock()
+	return used, win
+}
+func (h *Hub) emitTaskLiveUsage(taskID string, usedTokens, windowTokens int) {
+	if h == nil || strings.TrimSpace(taskID) == "" || usedTokens <= 0 {
+		return
+	}
+	run := h.lookupTaskRun(taskID)
+	if run == nil {
+		return
+	}
+	_, shouldBroadcast := run.updateLiveUsage(usedTokens, windowTokens, h.now())
+	if !shouldBroadcast || h.store == nil {
+		return
+	}
+	task, ok, err := h.store.GetBotTask(taskID)
+	if err != nil || !ok || state.IsTaskTerminalStatus(task.Status) {
+		return
+	}
+	h.hydrateTaskLiveState(&task)
+	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
+}
+func (h *Hub) hydrateTaskContextWindow(t *state.BotTask) {
+	if h == nil || t == nil {
+		return
+	}
+	var sc *config.SessionContextConfig
+	var botModel string
+	h.lanesMu.RLock()
+	if lane := h.lanes[t.BotID]; lane != nil {
+		sc = lane.bot.EffectiveSessionContext(h.cfg)
+		botModel = lane.bot.Model
+	} else if h.cfg != nil {
+		sc = h.cfg.SessionContext
+	}
+	h.lanesMu.RUnlock()
+	modelForWindow := strings.TrimSpace(t.Model)
+	if modelForWindow == "" {
+		modelForWindow = strings.TrimSpace(botModel)
+	}
+	t.ContextWindowTokens = effectiveContextWindowTokensForModel(sc, modelForWindow, t.LastContextWindowTokens)
+}
+func (h *Hub) hydrateTasksContextWindow(tasks []state.BotTask) {
+	if h == nil || len(tasks) == 0 {
+		return
+	}
+	h.lanesMu.RLock()
+	for i := range tasks {
+		t := &tasks[i]
+		var sc *config.SessionContextConfig
+		var botModel string
+		if lane := h.lanes[t.BotID]; lane != nil {
+			sc = lane.bot.EffectiveSessionContext(h.cfg)
+			botModel = lane.bot.Model
+		} else if h.cfg != nil {
+			sc = h.cfg.SessionContext
+		}
+		modelForWindow := strings.TrimSpace(t.Model)
+		if modelForWindow == "" {
+			modelForWindow = strings.TrimSpace(botModel)
+		}
+		t.ContextWindowTokens = effectiveContextWindowTokensForModel(sc, modelForWindow, t.LastContextWindowTokens)
+	}
+	h.lanesMu.RUnlock()
+}
 func (h *Hub) lookupTaskRun(taskID string) *activeTaskRun {
 	if taskID == "" {
 		return nil
@@ -430,6 +533,12 @@ func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
 			t.Tools = merged
 		}
 	}
+	if liveCtx, liveWin := run.liveUsageSnapshot(); liveCtx > 0 {
+		t.LastContextTokens = liveCtx
+		if liveWin > 0 {
+			t.LastContextWindowTokens = liveWin
+		}
+	}
 }
 func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 	if t == nil {
@@ -437,12 +546,12 @@ func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 	}
 	h.HydrateTaskPlacement(t)
 	h.hydrateTaskQueueState(t)
-	if state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusWaiting {
-		return
+	if !state.IsTaskTerminalStatus(t.Status) && t.Status != state.TaskStatusWaiting {
+		if run := h.lookupTaskRun(t.ID); run != nil {
+			applyTaskLiveSnapshot(t, run)
+		}
 	}
-	if run := h.lookupTaskRun(t.ID); run != nil {
-		applyTaskLiveSnapshot(t, run)
-	}
+	h.hydrateTaskContextWindow(t)
 }
 func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	if len(tasks) == 0 {
@@ -451,24 +560,25 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	h.HydrateTasksPlacement(tasks)
 	h.hydrateTasksQueueState(tasks)
 	h.tasksMu.Lock()
-	if len(h.taskRuns) == 0 {
+	if len(h.taskRuns) > 0 {
+		var runs []*activeTaskRun
+		var idxs []int
+		for i := range tasks {
+			if st := tasks[i].Status; state.IsTaskTerminalStatus(st) || st == state.TaskStatusWaiting {
+				continue
+			}
+			if r := h.taskRuns[tasks[i].ID]; r != nil {
+				runs, idxs = append(runs, r), append(idxs, i)
+			}
+		}
 		h.tasksMu.Unlock()
-		return
-	}
-	var runs []*activeTaskRun
-	var idxs []int
-	for i := range tasks {
-		if st := tasks[i].Status; state.IsTaskTerminalStatus(st) || st == state.TaskStatusWaiting {
-			continue
+		for j, r := range runs {
+			applyTaskLiveSnapshot(&tasks[idxs[j]], r)
 		}
-		if r := h.taskRuns[tasks[i].ID]; r != nil {
-			runs, idxs = append(runs, r), append(idxs, i)
-		}
+	} else {
+		h.tasksMu.Unlock()
 	}
-	h.tasksMu.Unlock()
-	for j, r := range runs {
-		applyTaskLiveSnapshot(&tasks[idxs[j]], r)
-	}
+	h.hydrateTasksContextWindow(tasks)
 }
 func (r *activeTaskRun) isCancelled() bool {
 	r.mu.Lock()
@@ -993,6 +1103,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		})
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, queuedPayload)
+	h.hydrateTaskLiveState(&task)
 	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
 	if shouldEmitTaskStageCard(task, req.ManagedDelivery) {
 		h.appendTaskStageCard(task)
@@ -1793,7 +1904,7 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 		h.evictRemoteBridge(task.ID)
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": task.Status, "harness": task.Harness, "model": task.Model, "permissionMode": task.PermissionMode})
-	h.HydrateTaskPlacement(&task)
+	h.hydrateTaskLiveState(&task)
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
@@ -2285,7 +2396,7 @@ func (h *Hub) resolveTaskHarness(task state.BotTask) string {
 	}
 	return ""
 }
-func (h *Hub) recordTaskHarnessBinding(task state.BotTask, harnessKind, provider, model, runtimeSessionID string, contextTokens, contextWindowTokens int) {
+func (h *Hub) recordTaskHarnessBinding(task state.BotTask, harnessKind, provider, model, runtimeSessionID string, contextTokens, contextWindowTokens int, allowClearContext bool) {
 	if h.store == nil || task.Kind != state.TaskKindWorker {
 		return
 	}
@@ -2314,7 +2425,7 @@ func (h *Hub) recordTaskHarnessBinding(task state.BotTask, harnessKind, provider
 	savedProvider := target.Provider
 	zzSet(savedProvider == "default", &savedProvider, "")
 	savedCtx := contextTokens
-	zzSet(savedCtx <= 0 && hasExisting && rtID != "" && rtID == strings.TrimSpace(existing.RuntimeSessionID), &savedCtx, existing.LastContextTokens)
+	zzSet(!allowClearContext && savedCtx <= 0 && hasExisting && rtID != "" && rtID == strings.TrimSpace(existing.RuntimeSessionID), &savedCtx, existing.LastContextTokens)
 	savedWin := contextWindowTokens
 	zzSet(savedWin <= 0 && hasExisting && rtID != "" && rtID == strings.TrimSpace(existing.RuntimeSessionID) && strings.EqualFold(modelToSave, existing.LastModel), &savedWin, existing.LastContextWindowTokens)
 	_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerTask, OwnerID: task.ID, Harness: harnessKind, RuntimeSessionID: rtID, LastSyncedSeq: latestSeq, LastProvider: savedProvider, LastModel: modelToSave, LastContextTokens: savedCtx, LastContextWindowTokens: savedWin, LastCacheTouchAt: existing.LastCacheTouchAt, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
@@ -2744,6 +2855,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		var turnCost float64
 		var executedProvider string
 		var turnContextTokens, turnContextWindowTokens int
+		isManualCompact := strings.EqualFold(strings.TrimSpace(prompt), "/compact")
+		run.clearLiveUsage()
 		if res != nil {
 			if res.SessionID != "" {
 				task.RuntimeSessionID = res.SessionID
@@ -2761,7 +2874,13 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			task.CostUSD = roundCost(task.CostUSD + turnCost)
 			task.InputTokens += res.Usage.InputTokens
 			task.OutputTokens += res.Usage.OutputTokens
-			if ctxTok := res.Usage.ContextTokens(); ctxTok > 0 {
+			if isManualCompact {
+				if res.Usage.ContextUsedTokens > 0 {
+					task.LastContextTokens, turnContextTokens = res.Usage.ContextUsedTokens, res.Usage.ContextUsedTokens
+				} else if err == nil {
+					task.LastContextTokens, turnContextTokens = 0, 0
+				}
+			} else if ctxTok := res.Usage.ContextTokens(); ctxTok > 0 {
 				task.LastContextTokens, turnContextTokens = ctxTok, ctxTok
 			}
 			if res.Usage.ContextWindowTokens > 0 {
@@ -2933,7 +3052,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, map[string]any{"role": "assistant", "text": res.Text, "runtimeSessionId": turnRuntimeSessionID})
 		}
 		if task.Kind == state.TaskKindWorker && h.store != nil {
-			h.recordTaskHarnessBinding(task, executedHarness, executedProvider, executedModel, turnRuntimeSessionID, turnContextTokens, turnContextWindowTokens)
+			h.recordTaskHarnessBinding(task, executedHarness, executedProvider, executedModel, turnRuntimeSessionID, turnContextTokens, turnContextWindowTokens, isManualCompact && turnContextTokens == 0)
 		}
 		if res != nil && task.RippleID != "" {
 			h.maybeAutoPostRippleWorkerOutput(task, res.Text, turnStartedAt, turnStartBoardSeq)
@@ -3078,6 +3197,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			h.markRemoteBridgeIdle(task.ID)
 		}
 		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusWaiting})
+		h.hydrateTaskLiveState(&task)
 		h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 		h.broadcastRippleUpdated(task.RippleID)
 		h.triggerBestEffortProjectPush(firstNonEmptyTrimmed(task.ProjectID, req.ProjectID), task.DeviceID, task.WorkspaceID, task.Workdir)
@@ -3107,6 +3227,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCompleted})
+	h.hydrateTaskLiveState(&task)
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
@@ -3137,6 +3258,7 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	h.CancelSecretsByTask(task.ID)
 	harness.CleanupOpenCodeTaskConfig(task.ID)
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCancelled})
+	h.hydrateTaskLiveState(task)
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: *task})
 	if task.RippleID != "" {
@@ -3181,6 +3303,7 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "code": "quota_paused"})
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusPausedQuota})
+	h.hydrateTaskLiveState(task)
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
 	h.broadcast(Event{Type: "task_paused_quota", BotID: task.BotID, Payload: map[string]any{
 		"taskId":  task.ID,
@@ -3238,6 +3361,7 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg})
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusFailed, "error": errMsg})
+	h.hydrateTaskLiveState(task)
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: *task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
@@ -3726,6 +3850,20 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			})
 		}
 		var attemptToolCalls atomic.Int64
+		h.lanesMu.RLock()
+		taskSC := bot.EffectiveSessionContext(h.cfg)
+		h.lanesMu.RUnlock()
+		taskPrevWin := task.LastContextWindowTokens
+		if taskPrevWin <= 0 && h.store != nil {
+			if b, ok, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness); ok {
+				taskPrevWin = b.LastContextWindowTokens
+			}
+		}
+		taskCtxWindow := effectiveContextWindowTokensForModel(taskSC, bot.Model, taskPrevWin)
+		taskAutoCompactPct := taskSC.EffectiveAutoCompactThresholdPct()
+		onTaskUsage := func(usedTokens, windowTokens int) {
+			h.emitTaskLiveUsage(task.ID, usedTokens, windowTokens)
+		}
 		if (h.RunnerClient() != nil && trackInFlight) || attachMode {
 			taskTimeoutSec := 0
 			zzSet(req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine), &taskTimeoutSec, req.TimeoutSec)
@@ -3742,7 +3880,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				bot.Harness,
 				runner,
 				harness.RunOptions{
-					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, SteerCh: taskSteerCh,
+					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, ContextWindowTokens: taskCtxWindow, AutoCompactThresholdPct: taskAutoCompactPct, SteerCh: taskSteerCh,
 					OnText: func(chunk string) {
 						if chunk != "" {
 							markFirstToken()
@@ -3753,6 +3891,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 							req.OnText(chunk)
 						}
 					},
+					OnUsage: onTaskUsage,
 					OnSteerConsumed: func() {
 						h.markTaskSteeredRead(task, activeRun)
 					},
@@ -3779,7 +3918,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			}
 		} else {
 			res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
-				TaskID: task.ID, DispatchSeq: dispatchSeq, Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, SteerCh: taskSteerCh,
+				TaskID: task.ID, DispatchSeq: dispatchSeq, Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, ContextWindowTokens: taskCtxWindow, AutoCompactThresholdPct: taskAutoCompactPct, SteerCh: taskSteerCh,
 				OnText: func(chunk string) {
 					if progressTracker != nil {
 						progressTracker.onText(chunk)
@@ -3793,6 +3932,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						req.OnText(chunk)
 					}
 				},
+				OnUsage: onTaskUsage,
 				OnSteerConsumed: func() {
 					h.markTaskSteeredRead(task, activeRun)
 				},

@@ -1135,6 +1135,12 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			flushChunks()
 			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventToolUse, ToolName: toolName}, false)
 		},
+		OnUsage: func(usedTokens, windowTokens int) {
+			if usedTokens <= 0 || !isCurrentTurn() {
+				return
+			}
+			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventUsage, Usage: &harness.Usage{ContextUsedTokens: usedTokens, ContextWindowTokens: windowTokens}}, false)
+		},
 		OnPermission: func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {
 			flushChunks()
 			defer harness.PauseTurnTimeout(pCtx)()

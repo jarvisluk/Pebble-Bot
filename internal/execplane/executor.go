@@ -36,8 +36,10 @@ type TurnRequest struct {
 	MCPEnv, ExtraEnv                                                                                                                                       map[string]string
 	RedactSecrets                                                                                                                                          []string
 	TimeoutSec                                                                                                                                             int
+	ContextWindowTokens, AutoCompactThresholdPct                                                                                                           int
 	OnText                                                                                                                                                 func(chunk string)
 	OnToolUse                                                                                                                                              func(toolName string)
+	OnUsage                                                                                                                                                func(usedTokens, windowTokens int)
 	OnSteerConsumed                                                                                                                                        func()
 	OnStatus                                                                                                                                               func(status string)
 	OnCheckpoint                                                                                                                                           func(checkpointRef string)
@@ -115,7 +117,7 @@ func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.
 	} else {
 		defer cancel()
 	}
-	return harness.RunTurnWithRedaction(turnCtx, runner, harness.RunOptions{Bot: req.Bot, Prompt: req.Prompt, Attachments: req.Attachments, SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox || req.Bot.WorkspaceSandbox, ReadOnlyPaths: append([]string(nil), req.ReadOnlyPaths...), PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, SystemPromptAppend: req.SystemPromptAppend, MCPCommand: req.MCPCommand, MCPEnv: req.MCPEnv, ExtraEnv: req.ExtraEnv, RedactSecrets: req.RedactSecrets, OnText: req.OnText, OnToolUse: req.OnToolUse, OnSteerConsumed: req.OnSteerConsumed, OnQuestion: req.OnQuestion, OnPermission: req.OnPermission, SteerCh: req.SteerCh})
+	return harness.RunTurnWithRedaction(turnCtx, runner, harness.RunOptions{Bot: req.Bot, Prompt: req.Prompt, Attachments: req.Attachments, SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox || req.Bot.WorkspaceSandbox, ReadOnlyPaths: append([]string(nil), req.ReadOnlyPaths...), PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, SystemPromptAppend: req.SystemPromptAppend, MCPCommand: req.MCPCommand, MCPEnv: req.MCPEnv, ExtraEnv: req.ExtraEnv, RedactSecrets: req.RedactSecrets, ContextWindowTokens: req.ContextWindowTokens, AutoCompactThresholdPct: req.AutoCompactThresholdPct, OnText: req.OnText, OnToolUse: req.OnToolUse, OnUsage: req.OnUsage, OnSteerConsumed: req.OnSteerConsumed, OnQuestion: req.OnQuestion, OnPermission: req.OnPermission, SteerCh: req.SteerCh})
 }
 func (e *LocalExecutor) CancelTurn(_ context.Context, taskID string, dispatchSeq int64, _ string) error {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
@@ -234,7 +236,7 @@ func (b *cappedBuffer) String() string {
 	return b.buf.String()
 }
 
-const RemoteEventChunk, RemoteEventToolUse, RemoteEventStatus, RemoteEventDone, RemoteEventError = "chunk", "tool_use", "status", "done", "error"
+const RemoteEventChunk, RemoteEventToolUse, RemoteEventUsage, RemoteEventStatus, RemoteEventDone, RemoteEventError = "chunk", "tool_use", "usage", "status", "done", "error"
 
 type RemoteTurnEvent struct {
 	TaskID                                         string
@@ -433,6 +435,12 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				}
 				if req.OnToolUse != nil {
 					req.OnToolUse(evt.ToolName)
+				}
+			case RemoteEventUsage:
+				if req.OnUsage != nil && evt.Usage != nil {
+					if used := evt.Usage.ContextTokens(); used > 0 {
+						req.OnUsage(used, evt.Usage.ContextWindowTokens)
+					}
 				}
 			case RemoteEventStatus:
 				if req.OnStatus != nil {

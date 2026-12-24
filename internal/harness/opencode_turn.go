@@ -510,6 +510,11 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 				w1h := clampCacheWrite1h(d.Tokens.Cache.Write, d.Tokens.Cache.Write1h, d.Tokens.Cache.Write1H, d.Tokens.Cache.Ephemeral1h)
 				usage.RecordStepWithCacheTTL(d.Tokens.Input, d.Tokens.Output, d.Tokens.Cache.Read, d.Tokens.Cache.Write, w1h)
+				if opts.OnUsage != nil {
+					if ctxTok := usage.ContextTokens(); ctxTok > 0 {
+						opts.OnUsage(ctxTok, usage.ContextWindowTokens)
+					}
+				}
 			}
 		case "permission.asked":
 			sawTurnActivity = true

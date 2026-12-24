@@ -30,6 +30,7 @@ type RunCallbacks struct {
 	OnThought    func(chunk string)
 	OnToolUse       func(toolName string)
 	OnPlan          func(plan harness.PlanProgress)
+	OnUsage         func(usedTokens, windowTokens int)
 	OnSteerConsumed func()
 	OnQuestion      func(ctx context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error)
 	OnPermission func(ctx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error)
@@ -687,6 +688,10 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 		case FramePlan:
 			if cbs.OnPlan != nil && f.Plan != nil {
 				cbs.OnPlan(*f.Plan)
+			}
+		case FrameUsage:
+			if cbs.OnUsage != nil && f.ContextTokens > 0 {
+				cbs.OnUsage(f.ContextTokens, f.ContextWindowTokens)
 			}
 		case FrameSteerConsumed:
 			if cbs.OnSteerConsumed != nil {
