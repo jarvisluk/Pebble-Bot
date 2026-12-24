@@ -181,6 +181,7 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 		}
 	}
 	now := time.Now().UTC()
+	skippedActive := false
 	for id, win := range winners {
 		switch win.kind {
 		case meshBotTrashTrashedKind:
@@ -191,6 +192,7 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 			_, active := h.lanes[id]
 			h.lanesMu.RUnlock()
 			if active {
+				skippedActive = true
 				continue
 			}
 			if existing, ok, err := h.store.GetTrashedBot(id); err == nil && ok {
@@ -234,7 +236,7 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 			}
 		}
 	}
-	if !maxHLC.IsZero() && maxHLC.Compare(h.meshBotTrashSyncCursor) > 0 {
+	if !skippedActive && !maxHLC.IsZero() && maxHLC.Compare(h.meshBotTrashSyncCursor) > 0 {
 		h.meshBotTrashSyncCursor = maxHLC
 	}
 }

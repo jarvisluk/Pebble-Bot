@@ -88,6 +88,7 @@ func (h *Hub) invalidateMeshEmbedPolicyCache() {
 		return
 	}
 	h.meshEmbedCacheMu.Lock()
+	h.meshEmbedCacheGen++
 	h.meshEmbedCache = meshEmbedPolicyCursorCache{}
 	h.meshEmbedCacheMu.Unlock()
 }
@@ -101,6 +102,7 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 		return MeshEmbeddingPolicy{}, false
 	}
 	h.meshEmbedCacheMu.Lock()
+	gen := h.meshEmbedCacheGen
 	cache := h.meshEmbedCache
 	if cache.evLog != evLog {
 		cache = meshEmbedPolicyCursorCache{evLog: evLog}
@@ -140,7 +142,7 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 		}
 	}
 	h.meshEmbedCacheMu.Lock()
-	if h.meshEmbedCache.evLog != evLog || maxHLC.Compare(h.meshEmbedCache.cursor) >= 0 {
+	if h.meshEmbedCacheGen == gen && (h.meshEmbedCache.evLog != evLog || maxHLC.Compare(h.meshEmbedCache.cursor) >= 0) {
 		h.meshEmbedCache = meshEmbedPolicyCursorCache{
 			evLog:  evLog,
 			cursor: maxHLC,

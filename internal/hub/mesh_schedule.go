@@ -158,6 +158,7 @@ func (h *Hub) invalidateMeshScheduleCache() {
 		return
 	}
 	h.meshSchedCacheMu.Lock()
+	h.meshSchedCacheGen++
 	h.meshSchedCache = meshScheduleCursorCache{}
 	h.meshSchedCacheMu.Unlock()
 }
@@ -171,6 +172,7 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 		return MeshDeviceSchedule{}, false
 	}
 	h.meshSchedCacheMu.Lock()
+	gen := h.meshSchedCacheGen
 	cache := h.meshSchedCache
 	if cache.evLog != evLog || cache.selfHostID != selfHostID {
 		cache = meshScheduleCursorCache{evLog: evLog, selfHostID: selfHostID}
@@ -206,7 +208,7 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 		}
 	}
 	h.meshSchedCacheMu.Lock()
-	if h.meshSchedCache.evLog != evLog || h.meshSchedCache.selfHostID != selfHostID || maxHLC.Compare(h.meshSchedCache.cursor) >= 0 {
+	if h.meshSchedCacheGen == gen && (h.meshSchedCache.evLog != evLog || h.meshSchedCache.selfHostID != selfHostID || maxHLC.Compare(h.meshSchedCache.cursor) >= 0) {
 		h.meshSchedCache = meshScheduleCursorCache{
 			evLog:      evLog,
 			selfHostID: selfHostID,

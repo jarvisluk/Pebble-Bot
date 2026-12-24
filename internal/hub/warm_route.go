@@ -84,6 +84,7 @@ func (h *Hub) invalidateBotHostAffinityCache(botID string) {
 		return
 	}
 	h.botHostAffinityMu.Lock()
+	h.botHostAffinityGen++
 	if botID == "" {
 		clear(h.botHostAffinityCache)
 	} else {
@@ -105,6 +106,7 @@ func (h *Hub) latestEventLogBotHostAffinity(botID string) (state.BotHostAffinity
 		return state.BotHostAffinity{}, false
 	}
 	h.botHostAffinityMu.Lock()
+	gen := h.botHostAffinityGen
 	entry := h.botHostAffinityCache[botID]
 	if entry.evLog != evLog {
 		entry = botHostAffinityCursorEntry{evLog: evLog}
@@ -145,15 +147,17 @@ func (h *Hub) latestEventLogBotHostAffinity(botID string) (state.BotHostAffinity
 		}
 	}
 	h.botHostAffinityMu.Lock()
-	if h.botHostAffinityCache == nil {
-		h.botHostAffinityCache = make(map[string]botHostAffinityCursorEntry)
-	}
-	if cur := h.botHostAffinityCache[botID]; cur.evLog != evLog || maxHLC.Compare(cur.cursor) >= 0 {
-		h.botHostAffinityCache[botID] = botHostAffinityCursorEntry{
-			evLog:  evLog,
-			cursor: maxHLC,
-			best:   best,
-			found:  found,
+	if h.botHostAffinityGen == gen {
+		if h.botHostAffinityCache == nil {
+			h.botHostAffinityCache = make(map[string]botHostAffinityCursorEntry)
+		}
+		if cur := h.botHostAffinityCache[botID]; cur.evLog != evLog || maxHLC.Compare(cur.cursor) >= 0 {
+			h.botHostAffinityCache[botID] = botHostAffinityCursorEntry{
+				evLog:  evLog,
+				cursor: maxHLC,
+				best:   best,
+				found:  found,
+			}
 		}
 	}
 	h.botHostAffinityMu.Unlock()

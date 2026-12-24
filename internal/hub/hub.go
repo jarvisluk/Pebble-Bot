@@ -461,10 +461,13 @@ type Hub struct {
 	meshBotTrashSyncCursor                                       eventlog.HLC
 	meshBotTrashSyncLog                                          *eventlog.Log
 	botHostAffinityMu                                            sync.Mutex
+	botHostAffinityGen                                           uint64
 	botHostAffinityCache                                         map[string]botHostAffinityCursorEntry
 	meshSchedCacheMu                                             sync.Mutex
+	meshSchedCacheGen                                            uint64
 	meshSchedCache                                               meshScheduleCursorCache
 	meshEmbedCacheMu                                             sync.Mutex
+	meshEmbedCacheGen                                            uint64
 	meshEmbedCache                                               meshEmbedPolicyCursorCache
 	meshSSH                                                      *mesh.SSHServer
 	meshTurnSrv                                                  *execplane.MeshTurnServer
