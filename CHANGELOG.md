@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.47] - 2026-12-24
+
+### Features
+- **sub-bot**: add real-time Context Ring across backend, Apple, Web, and Android (`af093aca`)
+- **update**: route bot update apply through approval card and fix Stage terminal token leakage (`ae769af1`)
+- **coordinator**: enforce non-blocking sub-bot dispatch and expose task_spawn in core/slim MCP (`4ead144a`)
+- **context**: sync 200K default context window across Web, Apple, and Android (`53d2fe6d`)
+- **vault**: add personal_info kind with customizable fields across backend, MCP, Web, Apple, and Android (`d407b957`)
+- **vault**: auto-trigger biometric unlock on Vault entry for Apple and Android (`a44fe7fd`)
+- **context**: default compact_context to after_turn, promote to slim MCP tools, and lower default window to 200K (`293241c9`)
+
+### Bug Fixes
+- **context**: backfill actual first-turn tokens for checkpoint and pebble_compact rotations (`6c7e9269`)
+- **test**: scrub inherited PEBBLE_* host env in TestMain across packages (`c706d75f`)
+- **apple**: eliminate macOS 26+ floating composer rectangular blur pocket and empty safeAreaBar leak (`17913360`)
+- **apple**: use scrollable HubMultilineTextEditor for long-text form fields (`e29c88eb`)
+- **pebbleapi**: align computer_use vault capabilities with MCP allowlist (`51eccc50`)
+- **native**: snapshot pre-fetch message IDs before bootstrap to prevent dropping in-flight SSE messages (`dce8a0db`)
+- **desktop**: sync Wails status/startup, harden desktop build verify, and polish upload auth/errors (`e5ce798f`)
+- **update**: detect Pebble Desktop targets and embed fast-verify version stamp (`33eacd3f`)
+- **vault**: expose vault tools to computer_use and pin checkout nodeId (`84affac7`)
+- **mcp**: keep core tool schema within 25000-byte ceiling after adding personal_info preset (`baaa21ea`)
+- **auth**: allow computer_use workers bound to remote mesh host targets (`3d8eef38`)
+- **hub**: avoid leaking internal coordinator wake prompts in hop-limit fallback receipts (`b4ffec8d`)
+- **hub**: promote final plain-text reply after mid-turn send_message work and align IM brevity prompt (`433dcaf3`)
+- **attachments**: harden upload resilience across server, tunnel, web, apple, and android (`6bf9a529`)
+- **secrets**: prefill known non-sensitive fields and Vault usernames on secret cards (`f72cdb6e`)
+- **live-activity**: prevent Dynamic Island expanded bottom clipping (`d817442f`)
+- **live-activity**: serialize APNs subBots fields and soften headline weight (`b1704b0f`)
+- **cards**: eliminate unexpected interactive card timeouts across all layers (`0a44d544`)
+
+### Performance
+- **android**: lock-free isoInstantCache, zero-regex compactToolLabel, and cut SSE JSON/Set allocations (`528d76c1`)
+- **apple**: zero-alloc SyntaxHighlighter keywords, avoid duplicate buildRaceCandidates, and O(1) DesktopView bot lookup (`d9695557`)
+- **web**: lazy-load CreateBotModal, ChatSettingsPopover, and conditional chat cards (`4423b04d`)
+- **storage**: optimize embedding scans/cosine similarity, RawBytes reconcile, and embedding indexes (`47fe414d`)
+- **hub**: eliminate redundant live prose builders, batch placement hydration, and cache per-call steer/SC lookups (`3b191ef3`)
+
+### Maintenance
+- **channel**: use RFC 3849 IPv6 documentation address in TestShouldUpgradePeerToDirectLANAsync (`c8ed070c`)
+- **sync**: sync stage chrome Apple mirrors from pebble-kit (`761a601c`)
+- **git**: remove accidental untracked worktree gitlink (`510f5cdc`)
+- **update**: compare Windows app binary paths via samePathOrFile on case-insensitive FS (`77a855c3`)
+- **deps**: bump pebble-kit to 155d00b (v0.7.2) (`c8af0c8a`)
+- **merge**: tighten PEBBLE.md within 1600-byte slim budget after merging origin/main (`c3bb5404`)
+
 ## [v0.3.40] - 2026-12-24
 
 ### Features
