@@ -98,7 +98,15 @@ struct RoutineEditor: View {
                             onError: { err = $0 }
                         )
                     }
-                    HubFormField(label: hub.t("rtPromptPh")) { TextField(hub.t("rtPromptPh"), text: $draft.prompt, axis: .vertical).lineLimit(3...12) }
+                    HubFormField(label: hub.t("rtPromptPh")) {
+                        HubMultilineTextEditor(
+                            text: $draft.prompt,
+                            placeholder: hub.t("rtPromptPh"),
+                            accessibilityLabel: hub.t("rtPromptPh"),
+                            minHeight: 112,
+                            maxHeight: 220
+                        )
+                    }
                     Toggle(hub.t("rtEnabled"), isOn: $draft.enabled).tint(p.sageInk)
                 }
                 if hub.vaultSupported || !draft.envRefs.isEmpty {

@@ -128,7 +128,16 @@ struct ActionCardSettingsView: View {
         case "textarea":
             VStack(alignment: .leading, spacing: 4) {
                 rowHeader(label: label)
-                TextField(label, text: stringBinding(for: item), axis: .vertical).textFieldStyle(.plain).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).lineLimit(3...6).padding(.horizontal, 10).padding(.vertical, 8).background(fieldSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                HubMultilineTextEditor(
+                    text: stringBinding(for: item),
+                    placeholder: label,
+                    accessibilityLabel: label,
+                    monospaced: true,
+                    minHeight: 92,
+                    maxHeight: 180,
+                    surface: fieldSurface,
+                    disabled: disabled
+                )
             }
         default:
             VStack(alignment: .leading, spacing: 4) {

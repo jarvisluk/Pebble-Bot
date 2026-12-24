@@ -1189,3 +1189,71 @@ func TestApplePlatformControlSizeAccessible(t *testing.T) {
 		t.Fatalf("expected 1 violation for .small platformControlSize, got %d: %v", len(got), got)
 	}
 }
+
+var reAppleVerticalAxisTextField = regexp.MustCompile(`\baxis\s*:\s*\.vertical\b`)
+
+func checkAppleMultilineEditorsAvoidVerticalTextField(rel, src string) []string {
+	rawLines := strings.Split(src, "\n")
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reAppleVerticalAxisTextField.MatchString(line) {
+			continue
+		}
+		if strings.Contains(rawLines[i], "nativecheck:allow") {
+			continue
+		}
+		// Inline submit-on-Enter composer bars (e.g. Ripple steer bar) intentionally use TextField(..., axis: .vertical).
+		if strings.Contains(line, ".onSubmit") {
+			continue
+		}
+		violations = append(violations, fmt.Sprintf("%s:%d: multiline form editor must use HubMultilineTextEditor (TextEditor-backed) instead of TextField(..., axis: .vertical) so unfocused macOS/iOS long text scrolls without truncation", rel, i+1))
+	}
+	return violations
+}
+
+func TestAppleMultilineFormUsesScrollableTextEditor(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	hubFormRaw, err := readFileCached(filepath.Join(root, "apps", "apple", "Pebble", "HubForm.swift"))
+	if err != nil {
+		t.Fatalf("read HubForm.swift: %v", err)
+	}
+	hubFormSrc := string(hubFormRaw)
+	for _, needle := range []string{
+		"struct HubMultilineTextEditor: View",
+		"TextEditor(text: $text)",
+		".scrollContentBackground(.hidden)",
+		".allowsHitTesting(false)",
+		".frame(height: editorHeight)",
+	} {
+		if !strings.Contains(hubFormSrc, needle) {
+			t.Fatalf("apps/apple/Pebble/HubForm.swift: HubMultilineTextEditor missing required invariant %q", needle)
+		}
+	}
+
+	var violations []string
+	for _, abs := range walkSourceFiles(t, root, filepath.Join("apps", "apple", "Pebble"), ".swift") {
+		raw, err := readFileCached(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			rel = abs
+		}
+		violations = append(violations, checkAppleMultilineEditorsAvoidVerticalTextField(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple multiline editor regressions:\n%s", strings.Join(violations, "\n"))
+	}
+
+	bad := `TextField("Prompt", text: $prompt, axis: .vertical).lineLimit(3...12)`
+	if got := checkAppleMultilineEditorsAvoidVerticalTextField("Mock.swift", bad); len(got) != 1 {
+		t.Fatalf("expected 1 violation for vertical axis TextField, got %d: %v", len(got), got)
+	}
+	okComposer := `TextField("Steer", text: $draft, axis: .vertical).lineLimit(1...4).onSubmit { send() }`
+	if got := checkAppleMultilineEditorsAvoidVerticalTextField("Mock.swift", okComposer); len(got) != 0 {
+		t.Fatalf("expected 0 violations for inline .onSubmit composer bar, got %d: %v", len(got), got)
+	}
+}

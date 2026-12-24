@@ -144,7 +144,7 @@ struct StageRippleView: View {
                         : addHarness.trimmingCharacters(in: .whitespacesAndNewlines)
                     HubMenuPicker(title: hub.t("taskHarnessLabel"), selection: Binding(get: { addHarness }, set: { next in guard next != addHarness else { return }; addHarness = next; addModel = ""; if !next.isEmpty { Task { _ = try? await hub.loadModels(next) } } }), options: [("", hub.t("taskFollowBot"))] + rippleHarnesses.map { ($0.id, $0.title) }, fallbackLabel: addHarness.isEmpty ? hub.t("taskFollowBot") : harnessLabelForSelection(addHarness, from: hub)); HubFormField(label: hub.t("taskModelLabel")) { if effectiveAddHarness.isEmpty { GlobalModelFieldRow(title: hub.t("taskModelLabel"), defaultHarness: hub.settings?.defaultHarness ?? rippleHarnesses.first?.id ?? "", harnesses: rippleHarnesses, text: $addModel, placeholder: hub.t("taskModelPh"), accentColor: pal.accent, onError: { addErr = $0 }) } else { ModelFieldRow(title: hub.t("taskModelLabel"), harness: effectiveAddHarness, text: $addModel, placeholder: hub.t("taskModelPh"), accentColor: pal.accent, onError: { addErr = $0 }) } }
                 }
-                Section { HubFormField(label: hub.t("rippleMemberBriefLabel")) { TextField(hub.t("rippleMemberBriefPh"), text: $addBrief, axis: .vertical).lineLimit(3...8) } }
+                Section { HubFormField(label: hub.t("rippleMemberBriefLabel")) { HubMultilineTextEditor(text: $addBrief, placeholder: hub.t("rippleMemberBriefPh"), accessibilityLabel: hub.t("rippleMemberBriefLabel"), minHeight: 96, maxHeight: 180) } }
             }.hubForm()
         }
     }

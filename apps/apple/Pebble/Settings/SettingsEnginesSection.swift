@@ -400,9 +400,14 @@ struct CustomAcpFormSheet: View {
                 }
                 Section {
                     HubFormField(label: hub.t("customAcpEnvLabel")) {
-                        TextField(hub.t("customAcpEnvPlaceholder"), text: $envText, axis: .vertical)
-                            .monoInput()
-                            .lineLimit(3...8)
+                        HubMultilineTextEditor(
+                            text: $envText,
+                            placeholder: hub.t("customAcpEnvPlaceholder"),
+                            accessibilityLabel: hub.t("customAcpEnvLabel"),
+                            monospaced: true,
+                            minHeight: 96,
+                            maxHeight: 180
+                        )
                     }
                 }
                 Section {

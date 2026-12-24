@@ -529,7 +529,7 @@ private struct VaultEditorSheet: View {
                         HubFormField(label: hub.t("vaultFieldPassword")) { SecureField(editingItem != nil ? hub.t("vaultFieldPasswordKeepPh") : "", text: $password) }
                         HubFormField(label: hub.t("vaultFieldTotp")) { TextField(hub.t("vaultFieldTotpPh"), text: $totpSecret).monoInput() }
                         HubMenuPicker(title: hub.t("vaultFieldOtpType"), selection: $otpType, options: [("totp", hub.t("vaultOtpTypeTotp")), ("hotp", hub.t("vaultOtpTypeHotp")), ("steam", hub.t("vaultOtpTypeSteam"))])
-                        HubFormField(label: hub.t("vaultFieldRecoveryCodes")) { TextEditor(text: $recoveryCodesText).monoInput().frame(minHeight: 72) }
+                        HubFormField(label: hub.t("vaultFieldRecoveryCodes")) { HubMultilineTextEditor(text: $recoveryCodesText, accessibilityLabel: hub.t("vaultFieldRecoveryCodes"), monospaced: true, minHeight: 88, maxHeight: 160) }
                     }
                     if category == .passkey {
                         HubFormField(label: hub.t("vaultFieldPasskeyRpId")) { TextField("github.com", text: $passkeyRpId).noAutocap().autocorrectionDisabled() }
@@ -541,12 +541,12 @@ private struct VaultEditorSheet: View {
                                 .controlSize(platformSwitchControlSize)
                         }
                         if editingItem != nil || !generatePasskey {
-                            HubFormField(label: hub.t("vaultFieldPasskeyPrivateKey")) { TextEditor(text: $passkeyPrivateKey).monoInput().frame(minHeight: 96) }
+                            HubFormField(label: hub.t("vaultFieldPasskeyPrivateKey")) { HubMultilineTextEditor(text: $passkeyPrivateKey, accessibilityLabel: hub.t("vaultFieldPasskeyPrivateKey"), monospaced: true, minHeight: 96, maxHeight: 180) }
                         }
                     }
                     if category == .os_password { HubMenuPicker(title: hub.t("vaultFieldTargetNode"), selection: $targetNodeId, options: nodeOptions); HubFormField(label: hub.t("vaultFieldUsername")) { TextField("", text: $username).noAutocap().autocorrectionDisabled() }; HubFormField(label: hub.t("vaultFieldPassword")) { SecureField(editingItem != nil ? hub.t("vaultFieldPasswordKeepPh") : "", text: $password) } }
-                    if category == .api_env { HubMenuPicker(title: hub.t("vaultFieldTargetNode"), selection: $targetNodeId, options: nodeOptions); HubFormField(label: hub.t("vaultFieldEnvText")) { TextEditor(text: $envText).monoInput().frame(minHeight: 96) } }
-                    if category == .ssh_key { if editingItem == nil { HubSegmentedPicker(selection: $sshGenerate, options: [(true, hub.t("vaultFieldSshModeGen")), (false, hub.t("vaultFieldSshModeImport"))]) }; if editingItem != nil || !sshGenerate { HubFormField(label: hub.t("vaultFieldPrivateKey")) { TextEditor(text: $privateKey).monoInput().frame(minHeight: 96) }; HubFormField(label: hub.t("vaultFieldPassphrase")) { SecureField("", text: $passphrase) } }; HubFormField(label: hub.t("vaultFieldUsername")) { TextField("ubuntu", text: $username).noAutocap().autocorrectionDisabled() }; HubFormField(label: hub.t("vaultFieldSshHost")) { TextField("10.0.0.2", text: $sshHost).noAutocap().autocorrectionDisabled() }; HubInlineField(label: hub.t("vaultFieldSshPort")) { TextField("22", text: $sshPort).monoInput() } }
+                    if category == .api_env { HubMenuPicker(title: hub.t("vaultFieldTargetNode"), selection: $targetNodeId, options: nodeOptions); HubFormField(label: hub.t("vaultFieldEnvText")) { HubMultilineTextEditor(text: $envText, placeholder: hub.t("vaultFieldEnvPh"), accessibilityLabel: hub.t("vaultFieldEnvText"), monospaced: true, minHeight: 96, maxHeight: 180) } }
+                    if category == .ssh_key { if editingItem == nil { HubSegmentedPicker(selection: $sshGenerate, options: [(true, hub.t("vaultFieldSshModeGen")), (false, hub.t("vaultFieldSshModeImport"))]) }; if editingItem != nil || !sshGenerate { HubFormField(label: hub.t("vaultFieldPrivateKey")) { HubMultilineTextEditor(text: $privateKey, accessibilityLabel: hub.t("vaultFieldPrivateKey"), monospaced: true, minHeight: 96, maxHeight: 180) }; HubFormField(label: hub.t("vaultFieldPassphrase")) { SecureField("", text: $passphrase) } }; HubFormField(label: hub.t("vaultFieldUsername")) { TextField("ubuntu", text: $username).noAutocap().autocorrectionDisabled() }; HubFormField(label: hub.t("vaultFieldSshHost")) { TextField("10.0.0.2", text: $sshHost).noAutocap().autocorrectionDisabled() }; HubInlineField(label: hub.t("vaultFieldSshPort")) { TextField("22", text: $sshPort).monoInput() } }
                     HubFormField(label: hub.t("vaultFieldNote")) { TextField("", text: $note) }
                 }
                 if category == .personal_info {
@@ -707,7 +707,15 @@ private struct VaultImportSheet: View {
                 Section {
                     Button { showFileImporter = true } label: { Label(filename.isEmpty ? hub.t("vaultImportFileBtn") : filename, systemImage: "doc") }
                     HubFormField(label: hub.t("vaultImportContentPh")) {
-                        TextEditor(text: $content).monoInput().frame(minHeight: 110).onChange(of: content) { _, _ in preview = nil }
+                        HubMultilineTextEditor(
+                            text: $content,
+                            placeholder: hub.t("vaultImportContentPh"),
+                            accessibilityLabel: hub.t("vaultImportContentPh"),
+                            monospaced: true,
+                            minHeight: 112,
+                            maxHeight: 200
+                        )
+                        .onChange(of: content) { _, _ in preview = nil }
                     }
                     HubFormField(label: hub.t("vaultImportPassphrase")) {
                         SecureField("", text: $passphrase).onChange(of: passphrase) { _, _ in preview = nil }

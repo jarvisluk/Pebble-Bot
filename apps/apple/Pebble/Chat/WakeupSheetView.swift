@@ -183,22 +183,13 @@ struct WakeupSheetView: View {
                 }
 
                 Section(hub.t("wakeupPromptLabel")) {
-                    ZStack(alignment: .topLeading) {
-                        if prompt.isEmpty {
-                            Text(hub.t("wakeupPromptPlaceholder"))
-                                .font(AppFont.font(.body))
-                                .foregroundStyle(p.mute)
-                                .padding(.top, 8)
-                                .padding(.leading, 4)
-                                .allowsHitTesting(false)
-                        }
-                        TextEditor(text: $prompt)
-                            .font(AppFont.font(.body))
-                            .foregroundStyle(p.text)
-                            .scrollContentBackground(.hidden)
-                            .frame(minHeight: 96)
-                            .accessibilityLabel(hub.t("wakeupPromptLabel"))
-                    }
+                    HubMultilineTextEditor(
+                        text: $prompt,
+                        placeholder: hub.t("wakeupPromptPlaceholder"),
+                        accessibilityLabel: hub.t("wakeupPromptLabel"),
+                        minHeight: 96,
+                        maxHeight: 180
+                    )
                 }
             }.hubForm()
         }

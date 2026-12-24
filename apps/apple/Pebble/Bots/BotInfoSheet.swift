@@ -283,9 +283,15 @@ struct BotInfoSheet: View {
             HubFormField(label: hub.t("botTag")) {
                 TextField(hub.t("botTag"), text: Binding(get: { editTag }, set: { editTag = clampBotTagInput($0) }), prompt: Text(hub.t("botTagPh")))
             }
-            TextField(hub.t("descOptional"), text: $editDesc, prompt: Text(hub.t("descPh")), axis: .vertical)
-                .lineLimit(1...6)
-                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+            HubFormField(label: hub.t("descOptional")) {
+                HubMultilineTextEditor(
+                    text: $editDesc,
+                    placeholder: hub.t("descPh"),
+                    accessibilityLabel: hub.t("descOptional"),
+                    minHeight: 68,
+                    maxHeight: 150
+                )
+            }
             DisclosureGroup(hub.t("appearance"), isExpanded: $appearOpen) {
                 BotAppearancePicker(botId: botId, index: index, avatar: $editAvatar, color: $editColor, accent: accent)
             }
@@ -361,6 +367,7 @@ struct BotInfoSheet: View {
                         .font(AppFont.font(.secondary, design: .monospaced))
                         .foregroundStyle(p.text)
                         .scrollContentBackground(.hidden)
+                        .scrollIndicators(.visible)
                         .padding(12)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if editInst.isEmpty {
