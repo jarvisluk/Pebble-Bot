@@ -13,7 +13,7 @@
 
 Schemas are served via `tools/list`:
 
-- Messaging & Coordination: `send_message`, `message_bot` (+ `ripple_post`/`ripple_read` in Ripples)
+- Messaging & Coordination: `send_message`, `message_bot`, `task_spawn` (+ `ripple_post`/`ripple_read` in Ripples)
 - Memory & Session Recall: `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `compact_context`, `expand_compact`, `list_sessions`
 - Attachments: `list_attachments`, `materialize_attachment`
 - Interactive UI & Control: `open_stage`, `send_card`, `desktop_task`, `request_takeover`

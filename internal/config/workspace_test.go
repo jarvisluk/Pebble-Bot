@@ -10,6 +10,10 @@ import (
 func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 	plat := PlatformInstructionsText()
 	for _, want := range []string{
+		"Non-Blocking Coordinator",
+		"Main chat = pure Q&A only",
+		"Dispatch ANY lookup/investigation/command/edit",
+		"`task_spawn`",
 		"Bot-First Execution",
 		"Complete every step your tools can handle first",
 		"Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval)",
