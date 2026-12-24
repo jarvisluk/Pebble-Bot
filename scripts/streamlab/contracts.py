@@ -307,6 +307,8 @@ def evaluate_perf_gate(
             f"anchorDriftMaxPx={summary.anchorDriftMaxPx} > {thresholds.maxAnchorDriftPx}"
         )
 
+    if summary.frameCount <= 0:
+        perf_issues.append("frames=0 (no telemetry frames captured)")
     if summary.frameCount > 0 and summary.avgFps < thresholds.minAvgFps:
         perf_issues.append(f"avgFps={summary.avgFps} < {thresholds.minAvgFps}")
     if summary.p95FrameMs > thresholds.maxP95FrameMs:

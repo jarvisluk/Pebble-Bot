@@ -310,6 +310,69 @@ class AndroidDriverTests(unittest.TestCase):
             self.assertTrue(all(c[1] == "predator" for c in ssh_cmds))
             self.assertTrue(any("ai.pebble.android" in c[2] for c in ssh_cmds))
 
+    def test_android_pass_launches_streamlab_intent_with_isolated_hub(self) -> None:
+        recorded_cmds: list[list[str]] = []
+
+        class _FakeProc:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=5):
+                return 0
+
+        def local_runner(cmd: list[str], binary: bool = False) -> subprocess.CompletedProcess:
+            recorded_cmds.append(cmd)
+            joined = " ".join(cmd)
+            if "devices -l" in joined:
+                return subprocess.CompletedProcess(cmd, 0, "List of devices attached\n127.0.0.1:5555 device model:redroid\n", "")
+            if "gfxinfo" in joined and "reset" in joined:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if "gfxinfo" in joined and "framestats" in joined:
+                return subprocess.CompletedProcess(cmd, 0, SAMPLE_FRAMESTATS, "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def fake_http(url: str, token: str, method: str = "GET", body=None):
+            if method == "POST":
+                return {"ok": True}
+            return {"liveTurn": {"active": False, "interimText": ""}}
+
+        with tempfile.TemporaryDirectory(prefix="pebble-and-launch-") as td:
+            tel = Path(td) / "android_streamlab.jsonl"
+            res = web_android_driver.run_android_pass(
+                "perf",
+                Path(td),
+                tel,
+                cases=["ST-01", "ST-02"],
+                android_host="local",
+                android_serial="127.0.0.1:5555",
+                android_pkg="ai.pebble.android.debug",
+                pebble_bin=Path(td) / "fake-pebble",
+                cmd_runner=local_runner,
+                popen_fn=lambda *a, **kw: _FakeProc(),
+                http_fn=fake_http,
+                wait_ready_fn=lambda *a, **kw: True,
+                sleep_fn=lambda _: None,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["launchedApp"])
+            joined_cmds = [" ".join(c) for c in recorded_cmds]
+            self.assertTrue(any("reverse tcp:" in c for c in joined_cmds))
+            self.assertTrue(any("am force-stop ai.pebble.android.debug" in c for c in joined_cmds))
+            start_cmds = [c for c in joined_cmds if "am start -W" in c]
+            self.assertEqual(len(start_cmds), 1)
+            self.assertIn("ai.pebble.android.debug/ai.pebble.android.MainActivity", start_cmds[0])
+            self.assertIn("streamlab_hub_url http://127.0.0.1:", start_cmds[0])
+            self.assertIn("streamlab_hub_token", start_cmds[0])
+            self.assertIn("streamlab_bot_id roundtrip-bot", start_cmds[0])
+            self.assertIn("streamlab_reset_state true", start_cmds[0])
+            # Reset before ST-01 and once between ST-01 and ST-02 = 2 resets
+            reset_cmds = [c for c in joined_cmds if "gfxinfo" in c and "reset" in c]
+            self.assertEqual(len(reset_cmds), 2)
+
+
 
 class FourPlatformIntegrationTests(unittest.TestCase):
     def test_run_cli_parses_web_and_android_args(self) -> None:
