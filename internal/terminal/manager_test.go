@@ -87,3 +87,45 @@ func TestManagerFindReusableAndList(t *testing.T) {
 	list := mgr.List("b1")
 	tbFailIf(t, len(list) != 1 || list[0].ID != s1.ID(), "unexpected list: %#v", list)
 }
+
+func TestBuildShellEnvStripsBotVarsAndSetsStageMarker(t *testing.T) {
+	t.Setenv("PEBBLE_BOT_ID", "leaked-bot")
+	t.Setenv("BOT_HUB_BOT_ID", "leaked-legacy-bot")
+	t.Setenv("PEBBLE_TASK_ID", "tsk_leaked")
+	t.Setenv("PEBBLE_TASK_KIND", "worker")
+	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_leaked_token")
+	t.Setenv("BOT_HUB_API_TOKEN", "pbl_s_leaked_legacy")
+	t.Setenv("PEBBLE_API_TOKEN_FILE", "/tmp/leaked.tok")
+	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
+	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "0")
+
+	env := buildShellEnv(CreateOptions{
+		BotID:      "ops",
+		TaskID:     "tsk_stage_42",
+		HubURL:     "http://127.0.0.1:3789/",
+		ConfigPath: "/etc/pebble/bots.json",
+	})
+	envMap := make(map[string]string, len(env))
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	for _, forbidden := range []string{
+		"PEBBLE_BOT_ID", "BOT_HUB_BOT_ID",
+		"PEBBLE_TASK_ID", "PEBBLE_TASK_KIND",
+		"PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN",
+		"PEBBLE_API_TOKEN_FILE", "BOT_HUB_API_TOKEN_FILE",
+		"PEBBLE_MCP_ROLE", "BOT_HUB_MCP_ROLE", "PEBBLE_MCP_TOOLSET",
+		"PEBBLE_COORDINATOR_CAN_APPROVE",
+	} {
+		if v, exists := envMap[forbidden]; exists {
+			t.Fatalf("stage terminal env must strip %s, got %q", forbidden, v)
+		}
+	}
+	tbFailIf(t, envMap["PEBBLE_STAGE_TERMINAL"] != "1", "expected PEBBLE_STAGE_TERMINAL=1, got %q", envMap["PEBBLE_STAGE_TERMINAL"])
+	tbFailIf(t, envMap["PEBBLE_STAGE_BOT_ID"] != "ops", "expected PEBBLE_STAGE_BOT_ID=ops, got %q", envMap["PEBBLE_STAGE_BOT_ID"])
+	tbFailIf(t, envMap["PEBBLE_STAGE_TASK_ID"] != "tsk_stage_42", "expected PEBBLE_STAGE_TASK_ID=tsk_stage_42, got %q", envMap["PEBBLE_STAGE_TASK_ID"])
+	tbFailIf(t, envMap["PEBBLE_URL"] != "http://127.0.0.1:3789", "expected PEBBLE_URL=http://127.0.0.1:3789, got %q", envMap["PEBBLE_URL"])
+	tbFailIf(t, envMap["PEBBLE_CONFIG"] != "/etc/pebble/bots.json", "expected PEBBLE_CONFIG=/etc/pebble/bots.json, got %q", envMap["PEBBLE_CONFIG"])
+}

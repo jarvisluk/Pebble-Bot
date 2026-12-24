@@ -8,7 +8,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -486,7 +488,8 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	taskID, deviceID = strings.TrimSpace(taskID), strings.TrimSpace(deviceID)
 	allowKey := scopedApprovalAllowKey(taskID, deviceID, req)
-	if h.isSessionAllowed(bot.ID, allowKey) {
+	allowSessionCache := !isHumanOnlyOnceApprovalRequest(req)
+	if allowSessionCache && h.isSessionAllowed(bot.ID, allowKey) {
 		var allowAlwaysID, fallbackID string
 		for _, opt := range req.Options {
 			if opt.Kind == "allow_once" && opt.ID != "session_allow" {
@@ -546,7 +549,7 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	}
 	select {
 	case resp := <-entry.ch:
-		zzIf(resp.Decision == "allow_always", func() { h.addSessionAllow(bot.ID, allowKey) })
+		zzIf(allowSessionCache && resp.Decision == "allow_always", func() { h.addSessionAllow(bot.ID, allowKey) })
 		zzIf(resp.Decision != "cancelled", func() { h.auditApproval(bot.ID, taskID, req, resp) })
 		return resp, nil
 	case <-ctx.Done():
@@ -590,6 +593,9 @@ func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, re
 	}
 	if isCrossBotApproval(item) {
 		return nil, fmt.Errorf("%w: cross-bot modification requires human approval", ErrForbidden)
+	}
+	if isUpdateApproval(item) {
+		return nil, fmt.Errorf("%w: runtime update requires human approval", ErrForbidden)
 	}
 	authorizedOwner := item.BotID == callerBotID
 	if !authorizedOwner && h.store != nil {
@@ -704,5 +710,193 @@ func (h *Hub) RequestCrossBotApproval(ctx context.Context, req CrossBotApprovalR
 			return fmt.Errorf("%w: cross-bot modification of bot %q denied by user: %s", ErrForbidden, targetID, reason)
 		}
 		return fmt.Errorf("%w: cross-bot modification of bot %q denied by user", ErrForbidden, targetID)
+	}
+}
+
+const (
+	UpdateApprovalToolName = "update_apply"
+	UpdateApprovalKind     = "update"
+)
+
+var (
+	ErrUpdateApprovalTimeout   = errors.New("update approval timed out")
+	ErrUpdateApprovalCancelled = errors.New("update approval cancelled")
+	updateApprovalTimeout      = 10 * time.Minute
+)
+
+func isUpdateApproval(item PendingApproval) bool {
+	return strings.EqualFold(strings.TrimSpace(item.ToolName), UpdateApprovalToolName) || strings.EqualFold(strings.TrimSpace(item.Kind), UpdateApprovalKind)
+}
+
+func isHumanOnlyOnceApprovalRequest(req harness.PermissionRequest) bool {
+	return strings.EqualFold(strings.TrimSpace(req.ToolName), UpdateApprovalToolName) || strings.EqualFold(strings.TrimSpace(req.Kind), UpdateApprovalKind)
+}
+
+type UpdateApprovalRequest struct {
+	CallerBotID     string
+	TaskID          string
+	DeviceID        string
+	Source          string // "local", "peer", or "release"
+	LocalPath       string
+	FromPeer        string
+	FromPeerName    string
+	Channel         string
+	Proxy           string
+	CurrentVersion  string
+	TargetVersion   string
+	SHA256          string
+	IdleSeconds     int
+	DrainTimeoutSec int
+	Force           bool
+	HostID          string
+	HostName        string
+	InstallKind     string
+	InstallPath     string
+}
+
+func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalRequest) error {
+	if h == nil {
+		return fmt.Errorf("%w: hub unavailable for update approval", ErrForbidden)
+	}
+	callerID := strings.TrimSpace(req.CallerBotID)
+	if callerID == "" {
+		return fmt.Errorf("%w: caller bot ID is required for update approval", ErrForbidden)
+	}
+	callerBot, ok := h.GetBot(callerID)
+	if !ok {
+		callerBot = config.BotConfig{ID: callerID, Name: callerID}
+	}
+	callerName := cmp.Or(strings.TrimSpace(callerBot.Name), callerID)
+	source := strings.ToLower(strings.TrimSpace(req.Source))
+	if source == "" {
+		switch {
+		case strings.TrimSpace(req.LocalPath) != "":
+			source = "local"
+		case strings.TrimSpace(req.FromPeer) != "":
+			source = "peer"
+		default:
+			source = "release"
+		}
+	}
+	hostID := strings.TrimSpace(req.HostID)
+	hostName := strings.TrimSpace(req.HostName)
+	hostLabel := hostName
+	if hostLabel != "" && hostID != "" && !strings.EqualFold(hostLabel, hostID) {
+		hostLabel = fmt.Sprintf("%s (%s)", hostLabel, hostID)
+	} else if hostLabel == "" {
+		hostLabel = cmp.Or(hostID, "local")
+	}
+	title := fmt.Sprintf("Apply Pebble runtime update on %s", hostLabel)
+	var lines []string
+	switch source {
+	case "local":
+		lines = append(lines, fmt.Sprintf("Source: local (%s)", strings.TrimSpace(req.LocalPath)))
+	case "peer":
+		peerLabel := cmp.Or(strings.TrimSpace(req.FromPeerName), strings.TrimSpace(req.FromPeer))
+		if peerLabel != "" && req.FromPeer != "" && !strings.EqualFold(peerLabel, req.FromPeer) {
+			peerLabel = fmt.Sprintf("%s (%s)", peerLabel, strings.TrimSpace(req.FromPeer))
+		}
+		lines = append(lines, fmt.Sprintf("Source: peer (%s)", peerLabel))
+	default:
+		ch := cmp.Or(strings.TrimSpace(req.Channel), "default")
+		lines = append(lines, fmt.Sprintf("Source: release (channel: %s)", ch))
+	}
+	curVer := strings.TrimSpace(req.CurrentVersion)
+	tgtVer := strings.TrimSpace(req.TargetVersion)
+	switch {
+	case curVer != "" && tgtVer != "":
+		lines = append(lines, fmt.Sprintf("Version: %s -> %s", curVer, tgtVer))
+	case tgtVer != "":
+		lines = append(lines, fmt.Sprintf("Version: %s", tgtVer))
+	case curVer != "":
+		lines = append(lines, fmt.Sprintf("Version: %s -> latest", curVer))
+	}
+	if sha := strings.TrimSpace(req.SHA256); sha != "" {
+		lines = append(lines, fmt.Sprintf("SHA256: %s", sha))
+	}
+	whenIdleText := "immediate (drain now)"
+	if req.IdleSeconds > 0 {
+		whenIdleText = fmt.Sprintf("%ds continuous idle", req.IdleSeconds)
+	}
+	if req.DrainTimeoutSec > 0 {
+		whenIdleText += fmt.Sprintf(" (timeout %ds)", req.DrainTimeoutSec)
+	}
+	lines = append(lines, fmt.Sprintf("When idle: %s", whenIdleText))
+	if req.Force {
+		lines = append(lines, "Force: true")
+	}
+	hostLine := fmt.Sprintf("Host: %s (%s/%s)", hostLabel, runtime.GOOS, runtime.GOARCH)
+	if kind := strings.TrimSpace(req.InstallKind); kind != "" {
+		hostLine += " [" + kind + "]"
+	}
+	lines = append(lines, hostLine)
+	if installPath := strings.TrimSpace(req.InstallPath); installPath != "" {
+		lines = append(lines, fmt.Sprintf("Target: %s", installPath))
+	}
+	reqLine := fmt.Sprintf("Requested by: %s (%s)", callerName, callerID)
+	if tid := strings.TrimSpace(req.TaskID); tid != "" {
+		reqLine += " [task " + tid + "]"
+	}
+	lines = append(lines, reqLine)
+
+	rawInput := map[string]any{
+		"callerBotId": callerID,
+		"source":      source,
+		"idleSeconds": req.IdleSeconds,
+		"whenIdle":    whenIdleText,
+		"force":       req.Force,
+		"hostId":      hostID,
+		"hostName":    hostName,
+		"os":          runtime.GOOS,
+		"arch":        runtime.GOARCH,
+	}
+	zzIf(strings.TrimSpace(req.TaskID) != "", func() { rawInput["taskId"] = strings.TrimSpace(req.TaskID) })
+	zzIf(strings.TrimSpace(req.LocalPath) != "", func() { rawInput["localPath"] = strings.TrimSpace(req.LocalPath) })
+	zzIf(strings.TrimSpace(req.FromPeer) != "", func() { rawInput["fromPeer"] = strings.TrimSpace(req.FromPeer) })
+	zzIf(strings.TrimSpace(req.Channel) != "", func() { rawInput["channel"] = strings.TrimSpace(req.Channel) })
+	zzIf(strings.TrimSpace(req.Proxy) != "", func() { rawInput["proxy"] = strings.TrimSpace(req.Proxy) })
+	zzIf(curVer != "", func() { rawInput["currentVersion"] = curVer })
+	zzIf(tgtVer != "", func() { rawInput["targetVersion"] = tgtVer })
+	zzIf(strings.TrimSpace(req.SHA256) != "", func() { rawInput["sha256"] = strings.TrimSpace(req.SHA256) })
+	zzIf(req.DrainTimeoutSec > 0, func() { rawInput["drainTimeoutSec"] = req.DrainTimeoutSec })
+	zzIf(strings.TrimSpace(req.InstallKind) != "", func() { rawInput["installKind"] = strings.TrimSpace(req.InstallKind) })
+	zzIf(strings.TrimSpace(req.InstallPath) != "", func() { rawInput["installPath"] = strings.TrimSpace(req.InstallPath) })
+
+	permReq := harness.PermissionRequest{
+		ToolName: UpdateApprovalToolName,
+		Kind:     UpdateApprovalKind,
+		Title:    title,
+		Summary:  strings.Join(lines, "\n"),
+		RawInput: rawInput,
+		Options:  harness.StandardPermissionOptions(false),
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	waitCtx := ctx
+	var cancel context.CancelFunc
+	if updateApprovalTimeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, updateApprovalTimeout)
+		defer cancel()
+	}
+	resumeTurnTimeout := h.PauseTurnTimeoutForTakeover(req.TaskID, callerID)
+	defer resumeTurnTimeout()
+	resp, err := h.RequestApprovalForTask(waitCtx, callerBot, req.TaskID, req.DeviceID, config.PermissionModeAsk, permReq)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("%w: runtime update request was not approved in time", ErrUpdateApprovalTimeout)
+		}
+		return fmt.Errorf("%w: runtime update approval cancelled: %v", ErrUpdateApprovalCancelled, err)
+	}
+	switch resp.Decision {
+	case "allow_once", "allow_always":
+		return nil
+	case "cancelled":
+		return fmt.Errorf("%w: runtime update approval was cancelled", ErrUpdateApprovalCancelled)
+	default:
+		if reason := strings.TrimSpace(resp.Reason); reason != "" {
+			return fmt.Errorf("%w: runtime update denied by user: %s", ErrForbidden, reason)
+		}
+		return fmt.Errorf("%w: runtime update denied by user", ErrForbidden)
 	}
 }

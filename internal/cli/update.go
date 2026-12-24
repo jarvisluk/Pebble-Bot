@@ -108,7 +108,7 @@ func requireAdminUpdateClient(c *pebbleapi.Client, subcmd string) error {
 		return err
 	}
 	if c.Policy().ScopedToken {
-		return fmt.Errorf("update %s requires admin credentials (scoped bot tokens cannot run offline or hub update commands)", subcmd)
+		return fmt.Errorf("update %s requires admin credentials (scoped bot tokens cannot run offline or admin update commands; use 'pebble update apply' to request human approval or authenticate as admin with --config/--token)", subcmd)
 	}
 	return nil
 }
@@ -593,9 +593,10 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 		return err
 	}
 	client := resolveClient(co, cwd)
-	if err := requireAdminUpdateClient(client, "apply"); err != nil {
+	if err := client.Check(pebbleapi.CapUpdate, "update"); err != nil {
 		return err
 	}
+	isScoped := client.Policy().ScopedToken
 	if c := strings.ToLower(strings.TrimSpace(*ch)); c != "" && c != update.ChannelStable && c != update.ChannelPrerelease {
 		return fmt.Errorf("invalid --channel %q (expected stable or prerelease)", *ch)
 	}
@@ -619,7 +620,40 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 		absFrom = filepath.Clean(resolved)
 	}
 	inBotTurn := strings.TrimSpace(os.Getenv("PEBBLE_BOT_ID")) != ""
-	effectiveNoWait := *noWait || inBotTurn
+	effectiveNoWait := *noWait || inBotTurn || isScoped
+	if isScoped {
+		if !*jsonOut {
+			fmt.Fprintln(stderr, "Requesting human approval in Pebble to apply update...")
+		}
+		reqBody := map[string]any{"version": strings.TrimSpace(*version), "channel": strings.TrimSpace(*ch), "proxy": strings.TrimSpace(*proxy), "localPath": absFrom, "fromPeer": strings.TrimSpace(*fromPeer), "idleSeconds": idleSec, "drainTimeoutSec": *timeoutSec, "force": *force}
+		raw, err := client.ApplyUpdate(ctx, reqBody)
+		if err != nil {
+			var httpErr *pebbleapi.HTTPStatusError
+			if !errors.As(err, &httpErr) {
+				return fmt.Errorf("update apply with a scoped bot token requires a running Pebble hub for human approval (offline fallback is disabled): %w", err)
+			}
+			return err
+		}
+		var st update.Status
+		if err := json.Unmarshal(raw, &st); err != nil {
+			return err
+		}
+		if *jsonOut {
+			b, _ := json.MarshalIndent(st, "", "  ")
+			_, err := fmt.Fprintln(stdout, string(b))
+			return err
+		}
+		if !update.IsApplyingState(st.State) {
+			fmt.Fprintf(stdout, "Pebble %s is already up to date\n", st.CurrentVersion)
+			return nil
+		}
+		if st.State == update.StateWaitingIdle && st.Drain != nil {
+			fmt.Fprintf(stdout, "Update approved and armed: %s -> v%s (waiting for %ds idle before restart)\n", st.CurrentVersion, st.TargetVersion, st.Drain.IdleSeconds)
+		} else {
+			fmt.Fprintf(stdout, "Update approved and started: %s -> v%s (state: %s)\n", st.CurrentVersion, st.TargetVersion, st.State)
+		}
+		return nil
+	}
 	_, hubAlive, authErr := fetchRunningHubUpdateStatus(ctx, co, cwd)
 	if authErr != nil {
 		return authErr
