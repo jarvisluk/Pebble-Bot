@@ -625,6 +625,18 @@ func matchComputerUseNodeTarget(deviceID, targetNode, selfHostID string) (allowe
 	}
 	return allowedNode, allowedSlot, true
 }
+func (s *HTTPServer) enforceComputerUseDeviceNodeID(p authPrincipal, rawNodeID string) (string, bool) {
+	allowedNode, allowedSlot := allowedComputerUseNodeAndSlot(p.DeviceID, s.selfHostID())
+	reqNodeRaw := strings.TrimSpace(rawNodeID)
+	if reqNodeRaw == "" || reqNodeRaw == "_default" {
+		return allowedNode, true
+	}
+	reqNode, reqSlot := allowedComputerUseNodeAndSlot(reqNodeRaw, s.selfHostID())
+	if reqNode != allowedNode || (reqSlot != "" && reqSlot != allowedSlot) {
+		return "", false
+	}
+	return reqNode, true
+}
 func splitBotRoute(reqPath string) (botID string, rest []string, ok bool) {
 	p := cleanAPIPath(reqPath)
 	const prefix = "/api/bots/"

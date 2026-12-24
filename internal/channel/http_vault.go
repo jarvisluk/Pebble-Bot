@@ -289,6 +289,12 @@ func (s *HTTPServer) handleVaultCheckout(w http.ResponseWriter, r *http.Request)
 		}
 		if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 			req.UseSSHAgent = false
+			nodeID, ok := s.enforceComputerUseDeviceNodeID(p, req.NodeID)
+			if !ok {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use worker cannot check out vault items for a different device"})
+				return
+			}
+			req.NodeID = nodeID
 		}
 	case principalExternalAgent:
 		actorKind = "external_agent"
