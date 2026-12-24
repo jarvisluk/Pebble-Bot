@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -421,5 +422,64 @@ func TestApplyPortableSettingsSyncsGlobalDefaultsAndDesktopWorker(t *testing.T) 
 	tbMust(t, err)
 	if reloaded.DefaultHarness != "agy" || reloaded.DefaultModel != "gemini-4-neon-high" || reloaded.DefaultModels["agy"] != "gemini-4-neon-xhigh" || reloaded.DesktopHarness != "claude" || reloaded.DesktopModel != "claude-sonnet-4-6" {
 		t.Fatalf("expected synced global defaults and desktop worker persisted to bots.json, got %+v", reloaded)
+	}
+}
+
+func TestSyncSingleBotPortableMetaConcurrentNoStaleRollback(t *testing.T) {
+	t.Parallel()
+	h, _ := newMeshSyncTestHub(t, `{"defaultHarness":"fake","bots":[{"id":"pebble","name":"Pebble","model":"m0"}]}`)
+	defer h.Close()
+
+	// Warm up portableMeta cache.
+	h.SyncSingleBotPortableMeta("pebble")
+
+	const iters = 30
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		maxSeen string
+	)
+	for i := 1; i <= iters; i++ {
+		model := fmt.Sprintf("m%d", i)
+		h.lanesMu.Lock()
+		h.cfg.Bots[0].Model = model
+		h.lanesMu.Unlock()
+
+		ready := make(chan struct{})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.syncSingleBotPortableMetaWithNotify("pebble", func() {
+				bundle := h.ExportPortableBotsBundle("local", []string{"pebble"})
+				var ts string
+				if len(bundle.Bots) > 0 {
+					ts = bundle.Bots[0].UpdatedAt
+				}
+				mu.Lock()
+				if ts == "" {
+					t.Errorf("expected non-empty BotMeta.UpdatedAt on cache ready")
+				} else if maxSeen != "" && ts < maxSeen {
+					t.Errorf("portableMeta timestamp regressed: got %s < maxSeen %s", ts, maxSeen)
+				} else if ts > maxSeen {
+					maxSeen = ts
+				}
+				mu.Unlock()
+				close(ready)
+			})
+		}()
+		<-ready
+	}
+	wg.Wait()
+
+	h.portableMetaMu.RLock()
+	cachedTS := h.portableMetaCached.Bots["pebble"].UpdatedAt
+	h.portableMetaMu.RUnlock()
+	if cachedTS < maxSeen {
+		t.Fatalf("in-memory portableMetaCached regressed: got %s < maxSeen %s", cachedTS, maxSeen)
+	}
+	storeMeta, err := h.store.LoadPortableMeta()
+	tbMust(t, err)
+	if storeMeta.Bots["pebble"].UpdatedAt < maxSeen {
+		t.Fatalf("persisted store portableMeta regressed: got %s < maxSeen %s", storeMeta.Bots["pebble"].UpdatedAt, maxSeen)
 	}
 }

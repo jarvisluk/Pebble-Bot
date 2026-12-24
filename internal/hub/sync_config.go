@@ -839,15 +839,18 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 		return
 	}
 	hostID := strings.TrimSpace(h.HostID())
-	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
 	digest := config.PortableBotDigest(bot)
 
-	applyToMeta := func(meta *state.PortableMetaState) {
+	applyToMeta := func(meta *state.PortableMetaState, nowStr string) {
 		if meta.Bots == nil {
 			meta.Bots = make(map[string]state.PortableBotMeta)
 		}
 		prev, existed := meta.Bots[id]
 		if existed && prev.Deleted {
+			return
+		}
+		// Never let a slower, older concurrent update regress a newer metadata revision.
+		if existed && prev.UpdatedAt != "" && prev.UpdatedAt > nowStr {
 			return
 		}
 		if prev.Schedules == nil {
@@ -886,9 +889,18 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 	}
 
 	// Update in-memory portableMeta cache first so fast peer push starts immediately.
+	// Generate a strictly monotonic timestamp under portableMetaMu so rapid back-to-back
+	// updates on the same host never collide or invert LWW ordering on peers.
 	h.portableMetaMu.Lock()
-	applyToMeta(&h.portableMetaCached)
+	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	if prev, ok := h.portableMetaCached.Bots[id]; ok && prev.UpdatedAt != "" && nowStr <= prev.UpdatedAt {
+		if prevT, err := time.Parse(state.FixedWidthUTCFormat, prev.UpdatedAt); err == nil {
+			nowStr = prevT.Add(time.Nanosecond).UTC().Format(state.FixedWidthUTCFormat)
+		}
+	}
+	applyToMeta(&h.portableMetaCached, nowStr)
 	h.setPortableMetaCacheLocked(h.portableMetaCached)
+	expectedGen := h.portableMetaGen
 	h.portableMetaMu.Unlock()
 	h.InvalidateAppliedPortableHashes()
 
@@ -897,12 +909,14 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 	}
 
 	st, err := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
-		applyToMeta(meta)
+		applyToMeta(meta, nowStr)
 		return nil
 	})
 	if err == nil {
 		h.portableMetaMu.Lock()
-		h.setPortableMetaCacheLocked(st)
+		if h.portableMetaGen == expectedGen {
+			h.setPortableMetaCacheLocked(st)
+		}
 		h.portableMetaMu.Unlock()
 	}
 	h.recordPortableEntitiesToEventLog([]config.BotConfig{bot}, nil)
