@@ -5,12 +5,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.statusBarsPadding; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items; import androidx.compose.foundation.lazy.rememberLazyListState; import ai.pebble.android.ui.theme.ScrollEdgeDivider; import ai.pebble.android.ui.theme.pebbleFieldColors; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import ai.pebble.android.ui.theme.scaledIconDp; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Badge; import androidx.compose.material3.BadgedBox; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold; import androidx.compose.material3.Surface; import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.pulltorefresh.PullToRefreshBox; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.nestedscroll.NestedScrollConnection; import androidx.compose.ui.input.nestedscroll.NestedScrollSource; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.IntOffset; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.zIndex; import ai.pebble.android.data.BotGroup; import ai.pebble.android.data.BotManualEntry; import ai.pebble.android.data.BotSortMode; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ResolvedBotItem; import ai.pebble.android.data.ResolvedManualItem; import ai.pebble.android.data.totalRoutineErrors
+import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.pulltorefresh.PullToRefreshBox; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.nestedscroll.NestedScrollConnection; import androidx.compose.ui.input.nestedscroll.NestedScrollSource; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.IntOffset; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.zIndex; import ai.pebble.android.data.ApkSelfUpdater; import ai.pebble.android.data.BotGroup; import ai.pebble.android.data.BotManualEntry; import ai.pebble.android.data.BotSortMode; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ClientApkUpdateState; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ResolvedBotItem; import ai.pebble.android.data.ResolvedManualItem; import ai.pebble.android.data.totalRoutineErrors
 import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.ui.chat.subBotHeaderSummary; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; private val BotListPlacementSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, onSelectBot: (String) -> Unit, onDeletedBot: (String) -> Unit, onOpenSettings: () -> Unit, onOpenRoutines: () -> Unit = onOpenSettings, onOpenDesktop: (String, String?) -> Unit, onOpenStandaloneDesktop: (String) -> Unit = { onOpenDesktop(it, null) }, onOpenStandaloneDesktopGrid: () -> Unit = {}, onOpenConnect: () -> Unit = {}, onCreateBot: (() -> Unit)? = null) {
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var query by remember { mutableStateOf("") }; var refreshing by remember { mutableStateOf(false) }; var sortMenuOpen by remember { mutableStateOf(false) }; var desktopMenuOpen by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var createGroupOpen by remember { mutableStateOf(false) }; var createGroupForBotId by remember { mutableStateOf<String?>(null) }; var renameGroupTarget by remember { mutableStateOf<BotGroup?>(null) }; var moveBotToGroupId by remember { mutableStateOf<String?>(null) }; var draggingKey by remember { mutableStateOf<String?>(null) }; var dragOffsetY by remember { mutableFloatStateOf(0f) }; var dropTargetGroupId by remember { mutableStateOf<String?>(null) }; var showDelayedConnecting by remember { mutableStateOf(false) }
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var query by remember { mutableStateOf("") }; var refreshing by remember { mutableStateOf(false) }; var sortMenuOpen by remember { mutableStateOf(false) }; var desktopMenuOpen by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var createGroupOpen by remember { mutableStateOf(false) }; var createGroupForBotId by remember { mutableStateOf<String?>(null) }; var renameGroupTarget by remember { mutableStateOf<BotGroup?>(null) }; var moveBotToGroupId by remember { mutableStateOf<String?>(null) }; var draggingKey by remember { mutableStateOf<String?>(null) }; var dragOffsetY by remember { mutableFloatStateOf(0f) }; var dropTargetGroupId by remember { mutableStateOf<String?>(null) }; var showDelayedConnecting by remember { mutableStateOf(false) }
     LaunchedEffect(store.connState == ConnState.CONNECTING, store.bots.isEmpty()) { if (store.connState != ConnState.CONNECTING) { showDelayedConnecting = false; return@LaunchedEffect }; delay(if (store.bots.isNotEmpty()) 2500L else 800L); if (store.connState == ConnState.CONNECTING) showDelayedConnecting = true }
     val resolved by remember(store) { derivedStateOf { val mode = store.sortMode; val currentBots = store.bots; val timestamps = if (mode == BotSortMode.RECENT) { buildMap<String, String>(currentBots.size) { for (b in currentBots) { store.last[b.id]?.createdAt?.let { put(b.id, it) } } } } else { emptyMap() }; store.botListLayout.resolve(bots = currentBots, lastTimestamps = timestamps, sortMode = mode, query = query) } }; ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null }); if (createGroupOpen) { BotGroupNameDialog(title = store.t("botGroupNew"), placeholder = store.t("botGroupNamePh"), initialValue = "", confirmLabel = store.t("create"), cancelLabel = store.t("cancel"), onDismiss = { createGroupOpen = false; createGroupForBotId = null }, onConfirm = { name -> store.createBotGroup(name, createGroupForBotId); createGroupOpen = false; createGroupForBotId = null }) }
     renameGroupTarget?.let { group -> BotGroupNameDialog(title = store.t("botGroupRename"), placeholder = store.t("botGroupNamePh"), initialValue = group.name, confirmLabel = store.t("save"), cancelLabel = store.t("cancel"), onDismiss = { renameGroupTarget = null }, onConfirm = { name -> store.renameBotGroup(group.id, name); renameGroupTarget = null }) }
@@ -86,7 +86,109 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
                 }
             }
         }
-        if (store.showCompatBanner) { item(key = "compat_notice", contentType = "banner") { val req = store.isClientUpgradeRequired; Surface(color = if (req) p.pink else p.s1, shape = PebbleDimens.rowShape, modifier = Modifier .fillMaxWidth() .padding(bottom = 4.dp)) { Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.compatBannerText, color = if (req) p.pinkInk else p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); TextButton(onClick = { store.onOpenExternalUrl?.invoke("https://github.com/jarvisluk/Pebble-Bot/releases/latest") }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) }; if (!req) { TextButton(onClick = { store.dismissCompatBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) } } } } } }
+        if (store.showCompatBanner) {
+            item(key = "compat_notice", contentType = "banner") {
+                val req = store.isClientUpgradeRequired
+                val apkState = store.clientApkUpdateState
+                val latestClientVer = store.latestClientUpdateVersion
+                Surface(color = if (req) p.pink else p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(text = store.compatBannerText, color = if (req) p.pinkInk else p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        when (apkState) {
+                            is ClientApkUpdateState.Downloading -> {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
+                            }
+                            is ClientApkUpdateState.ReadyToInstall -> {
+                                TextButton(onClick = { ApkSelfUpdater.launchInstall(context, apkState.apkFile) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("clientUpdateInstallBtn", mapOf("version" to apkState.version)), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            is ClientApkUpdateState.PermissionRequired -> {
+                                TextButton(onClick = {
+                                    store.refreshClientApkInstallPermission(context)
+                                    if (store.clientApkUpdateState is ClientApkUpdateState.PermissionRequired) {
+                                        runCatching { context.startActivity(apkState.settingsIntent) }
+                                    } else {
+                                        ApkSelfUpdater.launchInstall(context, apkState.apkFile)
+                                    }
+                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("clientUpdateAllowInstallBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            else -> {
+                                TextButton(onClick = {
+                                    if (latestClientVer.isNotEmpty()) {
+                                        store.downloadClientApkUpdate(context, latestClientVer)
+                                    } else {
+                                        store.onOpenExternalUrl?.invoke("https://github.com/jarvisluk/Pebble-Bot/releases/latest")
+                                    }
+                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        if (!req) {
+                            TextButton(onClick = { store.dismissCompatBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (store.showClientApkBanner) {
+            item(key = "client_apk_notice", contentType = "banner") {
+                val apkState = store.clientApkUpdateState
+                val latestClientVer = store.latestClientUpdateVersion
+                Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (apkState) {
+                            is ClientApkUpdateState.Downloading -> {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
+                                Text(text = store.t("clientUpdateDownloading", mapOf("version" to apkState.version, "progress" to apkState.progress)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            }
+                            is ClientApkUpdateState.ReadyToInstall -> {
+                                Text(text = store.t("clientUpdateNewerAvailable", mapOf("version" to apkState.version)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { ApkSelfUpdater.launchInstall(context, apkState.apkFile) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("clientUpdateInstallBtn", mapOf("version" to apkState.version)), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            is ClientApkUpdateState.PermissionRequired -> {
+                                Text(text = store.t("clientUpdatePermissionNeeded"), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    store.refreshClientApkInstallPermission(context)
+                                    if (store.clientApkUpdateState is ClientApkUpdateState.PermissionRequired) {
+                                        runCatching { context.startActivity(apkState.settingsIntent) }
+                                    } else {
+                                        ApkSelfUpdater.launchInstall(context, apkState.apkFile)
+                                    }
+                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("clientUpdateAllowInstallBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            is ClientApkUpdateState.Error -> {
+                                Text(text = apkState.message, color = p.danger, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { store.downloadClientApkUpdate(context, apkState.version) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("clientUpdateRetryBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                                TextButton(onClick = { store.dismissClientApkBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            is ClientApkUpdateState.Idle -> {
+                                Text(text = store.t("clientUpdateNewerAvailable", mapOf("version" to latestClientVer)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { store.downloadClientApkUpdate(context, latestClientVer) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                                TextButton(onClick = { store.dismissClientApkBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (store.showUpdateBanner) {
             val latest = store.updateStatus?.latest; val ver = latest?.tag?.takeIf { it.isNotBlank() } ?: "v${latest?.version.orEmpty()}"
             item(key = "update_notice", contentType = "banner") { Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier .fillMaxWidth() .padding(bottom = 4.dp)) { Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("updateBannerText", mapOf("version" to ver)), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); if (!latest?.url.isNullOrBlank()) { val releaseUrl = latest.url; TextButton(onClick = { store.onOpenExternalUrl?.invoke(releaseUrl) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("updateBannerView"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }; TextButton(onClick = { store.dismissUpdateBanner() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("dismiss"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) } } } }

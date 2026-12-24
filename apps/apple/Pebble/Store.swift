@@ -52,7 +52,7 @@ final class HubStore {
     var approvals: [PendingApproval] = [] { didSet { attentionRevision &+= 1; if approvals.count != oldValue.count { syncAppBadge() } } }
     var desktopTargets: [DesktopTarget] = [] { didSet { desktopTargetsRevision &+= 1 } }; var lanJoinRequests: [LANJoinRequestView] = []; var lastMeshInviteUsed: MeshInviteUsedEvent? = nil; var clusterActiveHostId: String = ""; var desktopClientSameHost: Bool? = nil; var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil); var usingStandby = false; var managedMode = false; var managedStatusText = ""
     var serverInfo: ServerInfo?
-    var unsupportedCaps: Set<String> = []; var dismissedCompatProto = 0
+    var unsupportedCaps: Set<String> = []; var dismissedCompatProto = 0; var dismissedCompatClientVer = ""
     var updateStatus: UpdateStatus?
     var updateChecking = false; var dismissedUpdateVersion = ""; var routines: [String: [RoutineItem]] = [:]; var tasks: [String: [BotTask]] = [:] { didSet { tasksRevision &+= 1 } }; var wakeupsByTarget: [String: [DeferredWakeup]] = [:]
     @ObservationIgnored var taskEvents: [String: [BotTaskEvent]] = [:]
@@ -139,7 +139,34 @@ final class HubStore {
     #endif
     private static let explicitOptInCaps: Set<String> = ["desktop.v2", "desktop.v2_hevc", "desktop.v2_remote_video"]
     func supports(_ cap: String) -> Bool { if unsupportedCaps.contains(cap) { return false }; if let info = serverInfo { return info.capabilities?.contains(cap) ?? false }; if Self.explicitOptInCaps.contains(cap) { return false }; return true }
-    func markUnsupported(_ cap: String) { unsupportedCaps.insert(cap) }; var isClientOutdated: Bool { (serverInfo?.protocolVersion ?? 0) > ClientProtocol.current }; var isClientUpgradeRequired: Bool { (serverInfo?.minClientProtocol ?? 1) > ClientProtocol.current }
+    func markUnsupported(_ cap: String) { unsupportedCaps.insert(cap) }
+    var requiredMinClientVersion: String {
+        (updateStatus?.latest?.compat?.minClientVersion ?? updateStatus?.latest?.minClientVersion ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    var isClientHardGatedByUpdate: Bool {
+        let minVer = requiredMinClientVersion
+        guard !minVer.isEmpty, isSemVerNewer(minVer, than: platformCurrentShortVersion) else { return false }
+        return updateStatus?.latest?.compat?.hardGate == true
+    }
+    var isHostVersionNewerThanClient: Bool {
+        guard let sv = serverInfo?.version?.trimmingCharacters(in: .whitespacesAndNewlines), !sv.isEmpty else { return false }
+        return isSemVerNewer(sv, than: platformCurrentShortVersion)
+    }
+    var clientUpdateTargetVersion: String {
+        let minVer = requiredMinClientVersion
+        if !minVer.isEmpty && isSemVerNewer(minVer, than: platformCurrentShortVersion) {
+            return minVer
+        }
+        if let sv = serverInfo?.version?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !sv.isEmpty,
+           isSemVerNewer(sv, than: platformCurrentShortVersion) {
+            return sv
+        }
+        return ""
+    }
+    var isClientOutdated: Bool { (serverInfo?.protocolVersion ?? 0) > ClientProtocol.current || isHostVersionNewerThanClient || (!requiredMinClientVersion.isEmpty && isSemVerNewer(requiredMinClientVersion, than: platformCurrentShortVersion)) }
+    var isClientUpgradeRequired: Bool { (serverInfo?.minClientProtocol ?? 1) > ClientProtocol.current || isClientHardGatedByUpdate }
     var isVersionMismatched: Bool {
         guard let info = serverInfo, let sv = info.version?.trimmingCharacters(in: .whitespacesAndNewlines), !sv.isEmpty else { return false }
         let cv = platformCurrentShortVersion.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,6 +176,11 @@ final class HubStore {
         return sParts[0] != cParts[0] || sParts[1] != cParts[1]
     }
     var showCompatBanner: Bool {
+        if isClientHardGatedByUpdate { return true }
+        let targetVer = clientUpdateTargetVersion
+        if !targetVer.isEmpty {
+            return dismissedCompatClientVer != targetVer
+        }
         guard let info = serverInfo else { return false }
         if info.protocolVersion > ClientProtocol.current { return isClientUpgradeRequired || dismissedCompatProto != info.protocolVersion }
         if info.protocolVersion > 0 && info.protocolVersion < ClientProtocol.current { return dismissedCompatProto != info.protocolVersion }
@@ -156,12 +188,20 @@ final class HubStore {
         return false
     }
     var compatBannerText: String {
+        let minVer = requiredMinClientVersion
+        let minNewer = !minVer.isEmpty && isSemVerNewer(minVer, than: platformCurrentShortVersion)
+        if isClientHardGatedByUpdate { return t("updateCompatHard", ["version": minVer]) }
+        if minNewer { return t("updateCompatSoft", ["version": minVer]) }
         if isClientUpgradeRequired { return t("clientUpgradeRequired") }
+        let targetVer = clientUpdateTargetVersion
+        if !targetVer.isEmpty { return t("clientUpdateNewerAvailable", ["version": targetVer]) }
         if isClientOutdated { return t("clientUpdateHint") }
         let sv = serverInfo?.version ?? "?"
         return t("serverVersionMismatchHint", ["client": platformCurrentShortVersion, "server": sv])
     }
     func dismissCompatBanner() {
+        let targetVer = clientUpdateTargetVersion
+        if !targetVer.isEmpty { dismissedCompatClientVer = targetVer }
         if let proto = serverInfo?.protocolVersion, proto != ClientProtocol.current { dismissedCompatProto = proto } else { dismissedCompatProto = -1 }
     }
     var effectiveHasUpdate: Bool { guard let st = updateStatus else { return false }; if st.hasUpdate { return true }; if let ver = st.latest?.version, !ver.isEmpty, !st.currentVersion.isEmpty { return isSemVerNewer(ver, than: st.currentVersion) }; return false }

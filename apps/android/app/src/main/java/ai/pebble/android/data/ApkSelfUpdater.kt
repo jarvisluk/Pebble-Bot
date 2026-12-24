@@ -14,22 +14,43 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 
 /**
  * Result of downloading, verifying, and staging a signed Android APK update.
  */
 sealed class ApkUpdateResult {
-    data class ReadyToInstall(val apkFile: File, val sha256: String, val signerFingerprints: Set<String>) : ApkUpdateResult()
+    data class ReadyToInstall(
+        val apkFile: File,
+        val sha256: String,
+        val signerFingerprints: Set<String>,
+        val source: String = "https",
+        val version: String = "",
+    ) : ApkUpdateResult()
     data class PermissionRequired(val settingsIntent: Intent, val apkFile: File) : ApkUpdateResult()
     data class Error(val code: String, val message: String) : ApkUpdateResult()
 }
 
+internal data class ApkDownloadCandidate(
+    val url: String,
+    val source: String,
+    val attachAuth: Boolean,
+    val allowHttp: Boolean,
+)
+
+private data class DownloadedApk(
+    val sha256: String,
+    val headerSha256: String,
+    val source: String,
+    val version: String,
+)
+
 /**
  * In-app signed APK self-updater:
- * 1. Downloads APK over HTTPS to cacheDir/updates/ (following redirects up to 5 hops).
- * 2. Verifies SHA-256 digest against expectedSha256 (when provided).
- * 3. Verifies APK signing certificate SHA-256 fingerprint matches the currently installed package.
+ * 1. Tries authenticated Mesh Host artifact endpoint first (when connected), then falls back to HTTPS GitHub Releases.
+ * 2. Verifies SHA-256 digest against expectedSha256 or X-Pebble-Update-SHA256 header (when provided).
+ * 3. ALWAYS verifies APK signing certificate SHA-256 fingerprint matches the currently installed package.
  * 4. Checks REQUEST_INSTALL_PACKAGES permission on API 26+ and returns guidance intent if needed.
  * 5. Launches system PackageInstaller via FileProvider ("${packageName}.fileprovider").
  */
@@ -37,6 +58,71 @@ object ApkSelfUpdater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 60_000
     private const val MAX_REDIRECTS = 5
+    private const val GITHUB_RELEASES_DOWNLOAD_BASE = "https://github.com/jarvisluk/Pebble-Bot/releases/download"
+
+    fun pickAndroidAbi(supportedAbis: Array<String>? = Build.SUPPORTED_ABIS): String {
+        val abis = supportedAbis?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }.orEmpty()
+        return when {
+            "arm64-v8a" in abis -> "arm64-v8a"
+            "armeabi-v7a" in abis -> "armeabi-v7a"
+            "x86_64" in abis -> "x86_64"
+            else -> "universal"
+        }
+    }
+
+    internal fun normalizeVersion(raw: String): String =
+        raw.trim().removePrefix("v").removePrefix("V")
+
+    internal fun normalizeSha256(raw: String?): String =
+        raw?.trim()?.lowercase()?.removePrefix("sha256:")?.takeIf { it.isNotEmpty() }.orEmpty()
+
+    internal fun isAllowedMeshUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return false
+        val parsed = runCatching { URL(trimmed) }.getOrNull() ?: return false
+        val scheme = parsed.protocol.lowercase()
+        return (scheme == "http" || scheme == "https") && !parsed.host.isNullOrBlank()
+    }
+
+    internal fun buildMeshArtifactUrl(
+        hostBaseUrl: String,
+        version: String,
+        abi: String = pickAndroidAbi(),
+    ): String? {
+        val cleanBase = hostBaseUrl.trim().trimEnd('/')
+        val cleanVer = normalizeVersion(version)
+        val cleanAbi = abi.trim().lowercase().ifEmpty { "universal" }
+        if (cleanBase.isEmpty() || cleanVer.isEmpty() || !isAllowedMeshUrl(cleanBase)) return null
+        val qVer = URLEncoder.encode(cleanVer, "UTF-8")
+        val qAbi = URLEncoder.encode(cleanAbi, "UTF-8")
+        return "$cleanBase/api/update/release-artifact?version=$qVer&os=android&arch=$qAbi&kind=apk"
+    }
+
+    internal fun buildHttpsFallbackUrl(
+        version: String,
+        abi: String = pickAndroidAbi(),
+    ): String? {
+        val cleanVer = normalizeVersion(version)
+        val cleanAbi = abi.trim().lowercase().ifEmpty { "universal" }
+        if (cleanVer.isEmpty()) return null
+        return "$GITHUB_RELEASES_DOWNLOAD_BASE/v$cleanVer/Pebble-Android-$cleanVer-$cleanAbi.apk"
+    }
+
+    internal fun resolveDownloadCandidates(
+        hostBaseUrl: String,
+        version: String,
+        abi: String = pickAndroidAbi(),
+        httpsFallbackUrl: String? = null,
+    ): List<ApkDownloadCandidate> = buildList {
+        buildMeshArtifactUrl(hostBaseUrl, version, abi)?.let { meshUrl ->
+            add(ApkDownloadCandidate(url = meshUrl, source = "mesh", attachAuth = true, allowHttp = true))
+        }
+        val explicitHttps = httpsFallbackUrl?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }
+        val fallback = explicitHttps ?: buildHttpsFallbackUrl(version, abi)
+        if (!fallback.isNullOrBlank()) {
+            add(ApkDownloadCandidate(url = fallback, source = "https", attachAuth = false, allowHttp = false))
+        }
+    }
 
     fun canRequestPackageInstalls(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -63,6 +149,12 @@ object ApkSelfUpdater {
         }
     }
 
+    fun launchInstall(context: Context, apkFile: File): Boolean =
+        runCatching {
+            context.startActivity(buildInstallIntent(context, apkFile))
+            true
+        }.getOrDefault(false)
+
     suspend fun downloadAndVerify(
         context: Context,
         downloadUrl: String,
@@ -73,26 +165,87 @@ object ApkSelfUpdater {
         if (uri == null || uri.scheme?.lowercase() != "https") {
             return@withContext ApkUpdateResult.Error("insecure_url", "APK download URL must use HTTPS.")
         }
+        downloadAndVerifySingleCandidate(
+            context = context,
+            candidate = ApkDownloadCandidate(url = downloadUrl, source = "https", attachAuth = false, allowHttp = false),
+            authToken = "",
+            version = "",
+            expectedSha256 = expectedSha256,
+            onProgress = onProgress,
+        )
+    }
 
+    suspend fun downloadAndVerifyFromMeshOrHttps(
+        context: Context,
+        hostBaseUrl: String,
+        authToken: String,
+        version: String,
+        abi: String = pickAndroidAbi(),
+        httpsFallbackUrl: String? = null,
+        expectedSha256: String? = null,
+        onProgress: ((Int) -> Unit)? = null,
+    ): ApkUpdateResult = withContext(Dispatchers.IO) {
+        val candidates = resolveDownloadCandidates(
+            hostBaseUrl = hostBaseUrl,
+            version = version,
+            abi = abi,
+            httpsFallbackUrl = httpsFallbackUrl,
+        )
+        if (candidates.isEmpty()) {
+            return@withContext ApkUpdateResult.Error("no_source", "No valid APK download source available.")
+        }
+
+        var lastError: ApkUpdateResult.Error? = null
+        for (candidate in candidates) {
+            val result = downloadAndVerifySingleCandidate(
+                context = context,
+                candidate = candidate,
+                authToken = authToken,
+                version = normalizeVersion(version),
+                expectedSha256 = expectedSha256,
+                onProgress = onProgress,
+            )
+            when (result) {
+                is ApkUpdateResult.ReadyToInstall, is ApkUpdateResult.PermissionRequired -> return@withContext result
+                is ApkUpdateResult.Error -> lastError = result
+            }
+        }
+        lastError ?: ApkUpdateResult.Error("download_failed", "APK download failed.")
+    }
+
+    private fun downloadAndVerifySingleCandidate(
+        context: Context,
+        candidate: ApkDownloadCandidate,
+        authToken: String,
+        version: String,
+        expectedSha256: String?,
+        onProgress: ((Int) -> Unit)?,
+    ): ApkUpdateResult {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val tmpFile = File(updatesDir, "pebble-update-${System.currentTimeMillis()}.apk.tmp")
         val targetFile = File(updatesDir, "pebble-update.apk")
 
-        try {
-            val sha256 = downloadHttpsFile(downloadUrl, tmpFile, onProgress)
-            if (!expectedSha256.isNullOrBlank()) {
-                val want = expectedSha256.trim().lowercase().removePrefix("sha256:")
-                if (sha256 != want) {
-                    tmpFile.delete()
-                    return@withContext ApkUpdateResult.Error("checksum_mismatch", "SHA-256 mismatch (got $sha256).")
-                }
+        return try {
+            val downloaded = downloadFile(
+                startUrl = candidate.url,
+                dest = tmpFile,
+                authToken = if (candidate.attachAuth) authToken else "",
+                allowHttp = candidate.allowHttp,
+                defaultSource = candidate.source,
+                defaultVersion = version,
+                onProgress = onProgress,
+            )
+            val wantSha = normalizeSha256(expectedSha256).ifEmpty { downloaded.headerSha256 }
+            if (wantSha.isNotEmpty() && downloaded.sha256 != wantSha) {
+                tmpFile.delete()
+                return ApkUpdateResult.Error("checksum_mismatch", "SHA-256 mismatch (got ${downloaded.sha256}).")
             }
 
             val installedSigs = signingCertFingerprints(context.packageManager, context.packageName)
             val archiveSigs = archiveSigningCertFingerprints(context.packageManager, tmpFile.absolutePath)
             if (installedSigs.isEmpty() || archiveSigs.isEmpty() || installedSigs.intersect(archiveSigs).isEmpty()) {
                 tmpFile.delete()
-                return@withContext ApkUpdateResult.Error(
+                return ApkUpdateResult.Error(
                     "signature_invalid",
                     "APK signing certificate does not match the installed application.",
                 )
@@ -105,38 +258,67 @@ object ApkSelfUpdater {
             }
 
             if (!canRequestPackageInstalls(context)) {
-                return@withContext ApkUpdateResult.PermissionRequired(buildInstallPermissionIntent(context), targetFile)
+                return ApkUpdateResult.PermissionRequired(buildInstallPermissionIntent(context), targetFile)
             }
-            ApkUpdateResult.ReadyToInstall(targetFile, sha256, archiveSigs)
+            ApkUpdateResult.ReadyToInstall(
+                apkFile = targetFile,
+                sha256 = downloaded.sha256,
+                signerFingerprints = archiveSigs,
+                source = downloaded.source,
+                version = downloaded.version,
+            )
         } catch (t: Throwable) {
             tmpFile.delete()
             ApkUpdateResult.Error("download_failed", t.message ?: "APK download failed.")
         }
     }
 
-    private fun downloadHttpsFile(startUrl: String, dest: File, onProgress: ((Int) -> Unit)?): String {
+    private fun downloadFile(
+        startUrl: String,
+        dest: File,
+        authToken: String,
+        allowHttp: Boolean,
+        defaultSource: String,
+        defaultVersion: String,
+        onProgress: ((Int) -> Unit)?,
+    ): DownloadedApk {
         var currentUrl = startUrl
         var redirects = 0
+        var attachAuth = authToken.isNotBlank()
         while (true) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
+                if (attachAuth) {
+                    setRequestProperty("Authorization", "Bearer ${authToken.trim()}")
+                }
             }
             try {
                 val code = conn.responseCode
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location") ?: error("Redirect missing Location header")
-                    val resolved = URL(URL(currentUrl), loc).toString()
-                    if (!resolved.startsWith("https://", ignoreCase = true)) {
+                    val resolvedUrl = URL(URL(currentUrl), loc)
+                    val resolved = resolvedUrl.toString()
+                    val scheme = resolvedUrl.protocol.lowercase()
+                    if (!allowHttp && scheme != "https") {
                         error("Redirect downgraded away from HTTPS")
+                    }
+                    if (allowHttp && scheme != "http" && scheme != "https") {
+                        error("Redirect used unsupported scheme")
+                    }
+                    if (resolvedUrl.host != URL(currentUrl).host || resolvedUrl.port != URL(currentUrl).port) {
+                        attachAuth = false
                     }
                     if (++redirects > MAX_REDIRECTS) error("Too many redirects")
                     currentUrl = resolved
                     continue
                 }
                 if (code !in 200..299) error("HTTP $code")
+                val headerSha256 = normalizeSha256(conn.getHeaderField("X-Pebble-Update-SHA256"))
+                val headerSource = conn.getHeaderField("X-Pebble-Update-Source")?.trim()?.takeIf { it.isNotEmpty() } ?: defaultSource
+                val headerVersion = conn.getHeaderField("X-Pebble-Update-Version")?.trim()?.let { normalizeVersion(it) }?.takeIf { it.isNotEmpty() } ?: defaultVersion
                 val total = conn.contentLengthLong
                 val digest = MessageDigest.getInstance("SHA-256")
                 var written = 0L
@@ -155,7 +337,12 @@ object ApkSelfUpdater {
                         }
                     }
                 }
-                return digest.digest().joinToString("") { "%02x".format(it) }
+                return DownloadedApk(
+                    sha256 = digest.digest().joinToString("") { "%02x".format(it) },
+                    headerSha256 = headerSha256,
+                    source = headerSource,
+                    version = headerVersion,
+                )
             } finally {
                 conn.disconnect()
             }
