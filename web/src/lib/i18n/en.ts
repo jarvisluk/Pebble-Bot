@@ -511,7 +511,7 @@ export const en: Record<string, string> = {
   ctxWarmBloatRotateLabel: 'Warm bloat rotation',
   ctxWindowAutoCompactDesc: 'Auto-compact is always active: passes thresholds through to harnesses with native auto-compact, or automatically triggers /compact or clean-start handoff otherwise.',
   ctxWindowAutoCompactTitle: 'Context Window & Auto-Compact',
-  ctxWindowHint: 'Leave empty for auto (400K, capped by smaller model limits), or set an explicit override (16K–4M).',
+  ctxWindowHint: 'Leave empty for auto (200K, capped by smaller model limits), or set an explicit override (16K–4M).',
   ctxWindowRangeErr: 'Context window must be an integer between 16,000 and 4,000,000.',
   ctxWindowTokensLabel: 'Context window (tokens)',
   customAcpAdd: 'Add Custom ACP',
