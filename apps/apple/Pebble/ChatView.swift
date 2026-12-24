@@ -382,7 +382,7 @@ struct ChatView: View {
         }
     }
     private func threadScrollBody(beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
-        let readUserMsgIds = computeReadUserMessageIds(messages: list, liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId])
+        let readUserMsgIds = hub.cachedReadUserMessageIds(for: botId, messages: list, liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId])
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)", targets: hub.terminalTargets) { code, target in
             Task {

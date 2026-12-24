@@ -546,7 +546,7 @@ struct MessageMediaGrid: View {
     var media: [MessageMedia]?
     var hideImages: Bool = false; var standalone: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
     var body: some View {
-        let all = media ?? []; let imageItems = hideImages ? [] : all.filter(\.isImage); let fileItems = all.filter { !$0.isImage }
+        let (rawImages, fileItems) = partitionMessageMedia(media); let imageItems = hideImages ? [] : rawImages
         if !imageItems.isEmpty {
             if standalone && imageItems.count == 1, let img = imageItems.first {
                 let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)

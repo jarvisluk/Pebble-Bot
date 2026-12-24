@@ -307,10 +307,33 @@ struct LiveToolChipView: View {
 
 @MainActor
 private final class LiveTurnDerivedMemo {
-    private var stepsKey: String = ""
+    private struct StepsKey: Equatable {
+        let lang: String
+        let turnId: String
+        let stepsCount: Int
+        let lastStepSeq: Int
+        let lastStepTool: String
+        let toolsCount: Int
+        let lastTool: String
+        let activeTool: String
+    }
+
+    private struct TimelineKey: Equatable {
+        let stepsKey: StepsKey
+        let segsCount: Int
+        let lastSegSeq: Int
+        let lastSegUtf8Count: Int
+        let segmentSeq: Int
+        let interimKind: String
+        let interimUtf8Count: Int
+        let textUtf8Count: Int
+        let interimTailHash: Int
+    }
+
+    private var stepsKey: StepsKey?
     private var sortedSteps: [LiveTurnStep] = []
     private var statusLabel: String = ""
-    private var timelineKey: String = ""
+    private var timelineKey: TimelineKey?
     private var timelineItems: [LiveTimelineItem] = []
 
     func resolveStepsAndLabel(
@@ -321,7 +344,16 @@ private final class LiveTurnDerivedMemo {
         let steps = live.steps ?? []
         let tools = live.tools ?? []
         let lastStep = steps.last
-        let key = "\(L.lang)|\(live.turnId)|\(steps.count)|\(lastStep?.seq ?? 0)|\(lastStep?.tool ?? "")|\(tools.count)|\(tools.last ?? "")|\(activeTool)"
+        let key = StepsKey(
+            lang: L.lang,
+            turnId: live.turnId,
+            stepsCount: steps.count,
+            lastStepSeq: lastStep?.seq ?? 0,
+            lastStepTool: lastStep?.tool ?? "",
+            toolsCount: tools.count,
+            lastTool: tools.last ?? "",
+            activeTool: activeTool
+        )
         if key == stepsKey {
             return (sortedSteps, statusLabel)
         }
@@ -343,11 +375,25 @@ private final class LiveTurnDerivedMemo {
     }
 
     func resolveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]) -> [LiveTimelineItem] {
+        guard let currentStepsKey = stepsKey else {
+            return buildLiveTimeline(for: live, preSortedSteps: preSortedSteps)
+        }
         let segs = live.segments ?? []
         let lastSeg = segs.last
         let interim = live.interimText ?? ""
         let text = live.text ?? ""
-        let key = "\(stepsKey)|\(segs.count)|\(lastSeg?.seq ?? 0)|\(lastSeg?.text.utf8.count ?? 0)|\(live.segmentSeq ?? 0)|\(live.interimKind ?? "")|\(interim.utf8.count)|\(text.utf8.count)|\(interim.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) })"
+        let tailHash = interim.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) }
+        let key = TimelineKey(
+            stepsKey: currentStepsKey,
+            segsCount: segs.count,
+            lastSegSeq: lastSeg?.seq ?? 0,
+            lastSegUtf8Count: lastSeg?.text.utf8.count ?? 0,
+            segmentSeq: live.segmentSeq ?? 0,
+            interimKind: live.interimKind ?? "",
+            interimUtf8Count: interim.utf8.count,
+            textUtf8Count: text.utf8.count,
+            interimTailHash: tailHash
+        )
         if key == timelineKey {
             return timelineItems
         }

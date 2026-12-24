@@ -1875,7 +1875,7 @@ func shouldDisplayAgentReply(at index: Int, in ordered: [ChatMessage]) -> Bool {
     let m = ordered[index]
     guard m.role == "agent_reply" else { return false }
     let hasTools = !(m.tools ?? []).isEmpty
-    let hasText = !m.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let hasText = !fastTrimWhitespace(m.body).isEmpty
     guard hasTools || hasText else { return false }
     let mTurn = m.turn ?? 0
     let mSession = m.sessionId ?? ""
