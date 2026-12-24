@@ -151,7 +151,7 @@ func (h *Hub) backfillPendingAutoCompact(lane *botLane, botID, sessionID, harnes
 	compactTurn = lane.lastCompactTurn
 	lane.compactMu.Unlock()
 	_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sessionID, harnessKind, compactTurn, rec.CompletedAt, postTok, false, lowGain)
-	h.broadcast(Event{Type: "message_updated", BotID: botID, Payload: updatedMsg})
+	h.publishUpdatedMessage(updatedMsg)
 }
 func (h *Hub) autoCompactCooldownBlocked(lane *botLane, sessionID, harnessKind string, turnNum, actualContextTokens int, now time.Time) bool {
 	if h.store != nil {

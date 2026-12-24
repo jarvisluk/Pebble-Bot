@@ -587,6 +587,11 @@ func (h *Hub) closeEventLogMirror() {
 		}
 	}
 }
+func (h *Hub) publishUpdatedMessage(updated state.ChatMessage) {
+	h.enqueueEventLogMessage(updated, false)
+	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
+	h.notifyLocalSyncChange("messages", updated.ID)
+}
 func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, costUSD float64, inTok, outTok int, cacheToks ...int) {
 	if msgID == "" || h.store == nil {
 		return
@@ -596,9 +601,7 @@ func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, 
 		return
 	}
 	h.InvalidateBotStatusCache(updated.BotID)
-	h.enqueueEventLogMessage(updated, false)
-	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
-	h.notifyLocalSyncChange("messages", updated.ID)
+	h.publishUpdatedMessage(updated)
 }
 func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 	if msgID == "" || h.store == nil {
@@ -609,9 +612,7 @@ func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 		return
 	}
 	h.InvalidateBotStatusCache(updated.BotID)
-	h.enqueueEventLogMessage(updated, false)
-	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
-	h.notifyLocalSyncChange("messages", updated.ID)
+	h.publishUpdatedMessage(updated)
 }
 func (h *Hub) appendInternalMessage(msg state.ChatMessage) state.ChatMessage {
 	if msg.Role = "internal"; h.store != nil {

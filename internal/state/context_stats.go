@@ -569,6 +569,13 @@ func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID stri
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+// estimateColdStartVarTokens converts persisted seed/memory character counts
+// into an approximate token count aligned with hub.estimateTextTokens
+// (ASCII/3.6 + non-ASCII*0.8, ~1/3 tok/char for typical mixed prose).
+func estimateColdStartVarTokens(seedChars, memChars int) int {
+	return (seedChars + memChars) / 3
+}
+
 func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 	if s == nil || s.db == nil {
 		return 0
@@ -598,7 +605,7 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 		for rows.Next() {
 			var actual, seedChars, memChars int
 			if rows.Scan(&actual, &seedChars, &memChars) == nil && actual > 0 {
-				varEst := (seedChars + memChars) / 3
+				varEst := estimateColdStartVarTokens(seedChars, memChars)
 				base := actual - varEst
 				zzIf(base < 1000, func() { base = actual / 2 })
 				zzIf(base > 0, func() { vals = append(vals, base) })
@@ -854,7 +861,7 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 					newSessID:   rec.NewSessionID,
 					actual:      rec.ActualFirstTurnContextTokens,
 				})
-				varEst := (rec.SeedChars + rec.MemorySnapshotChars) / 3
+				varEst := estimateColdStartVarTokens(rec.SeedChars, rec.MemorySnapshotChars)
 				base := rec.ActualFirstTurnContextTokens - varEst
 				if base < 1000 {
 					base = rec.ActualFirstTurnContextTokens / 2

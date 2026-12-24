@@ -701,8 +701,8 @@ func formatOmittedHandoffCatalog(sessionID string, totalOmitted int, omittedMsgs
 		}
 		summary := firstLineSummary(txt, handoffCatalogEntryMaxRune)
 		toolPart := ""
-		if len(m.Tools) > 0 {
-			toolPart = " | tools: " + strings.Join(m.Tools, ", ")
+		if summary := formatCompactToolSummary(m.Tools); summary != "" {
+			toolPart = " | tools: " + summary
 		}
 		idPart := ""
 		if m.ID != "" {

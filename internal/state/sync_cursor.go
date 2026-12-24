@@ -429,7 +429,21 @@ const importMessageUpsertSQL = `
 				WHEN messages.cache_hit_rate = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND messages.first_step_context_tokens = 0 AND excluded.cache_hit_rate != 0 THEN excluded.cache_hit_rate
 				ELSE messages.cache_hit_rate
 			END,
-			rotation_json             = CASE WHEN messages.rotation_json = '' AND excluded.rotation_json != '' THEN excluded.rotation_json ELSE messages.rotation_json END,
+			rotation_json             = CASE
+				WHEN messages.rotation_json = '' AND excluded.rotation_json != '' THEN excluded.rotation_json
+				WHEN messages.rotation_json != '' AND excluded.rotation_json != ''
+				  AND json_valid(excluded.rotation_json)
+				  AND (
+				    NOT json_valid(messages.rotation_json)
+				    OR (COALESCE(json_extract(messages.rotation_json, '$.actualFirstTurnContextTokens'), 0) <= 0
+				        AND COALESCE(json_extract(excluded.rotation_json, '$.actualFirstTurnContextTokens'), 0) > 0)
+				    OR (COALESCE(json_extract(messages.rotation_json, '$.completedAt'), '') = ''
+				        AND COALESCE(json_extract(excluded.rotation_json, '$.completedAt'), '') != ''
+				        AND COALESCE(json_extract(messages.rotation_json, '$.actualFirstTurnContextTokens'), 0) <= 0)
+				  )
+				  THEN excluded.rotation_json
+				ELSE messages.rotation_json
+			END,
 			reply_to_json             = CASE WHEN messages.reply_to_json = '' AND excluded.reply_to_json != '' THEN excluded.reply_to_json ELSE messages.reply_to_json END,
 			cold_reason               = CASE WHEN messages.cold_reason = '' AND excluded.cold_reason != '' THEN excluded.cold_reason ELSE messages.cold_reason END
 		WHERE
@@ -451,6 +465,16 @@ const importMessageUpsertSQL = `
 			(messages.cache_hit_rate < 0 AND excluded.cache_hit_rate >= 0) OR
 			(messages.cache_hit_rate = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND messages.first_step_context_tokens = 0 AND excluded.cache_hit_rate != 0) OR
 			(messages.rotation_json = '' AND excluded.rotation_json != '') OR
+			(messages.rotation_json != '' AND excluded.rotation_json != ''
+			  AND json_valid(excluded.rotation_json)
+			  AND (
+			    NOT json_valid(messages.rotation_json)
+			    OR (COALESCE(json_extract(messages.rotation_json, '$.actualFirstTurnContextTokens'), 0) <= 0
+			        AND COALESCE(json_extract(excluded.rotation_json, '$.actualFirstTurnContextTokens'), 0) > 0)
+			    OR (COALESCE(json_extract(messages.rotation_json, '$.completedAt'), '') = ''
+			        AND COALESCE(json_extract(excluded.rotation_json, '$.completedAt'), '') != ''
+			        AND COALESCE(json_extract(messages.rotation_json, '$.actualFirstTurnContextTokens'), 0) <= 0)
+			  )) OR
 			(messages.reply_to_json = '' AND excluded.reply_to_json != '') OR
 			(messages.cold_reason = '' AND excluded.cold_reason != '')
 	`

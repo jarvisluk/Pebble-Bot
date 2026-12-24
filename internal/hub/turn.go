@@ -787,8 +787,8 @@ func formatSeedMessageLine(m state.ChatMessage) string {
 		}
 	}
 	toolsSuffix := ""
-	if len(m.Tools) > 0 {
-		toolsSuffix = " [tools: " + strings.Join(m.Tools, ", ") + "]"
+	if summary := formatCompactToolSummary(m.Tools); summary != "" {
+		toolsSuffix = " [tools: " + summary + "]"
 	}
 	text := collapseLargeFencedBlocksForSeed(strings.TrimSpace(m.Text), seedFencedBlockMaxRunes)
 	text = truncateRunes(text, seedMessageMaxRunes)
@@ -798,7 +798,71 @@ func formatSeedMessageLine(m state.ChatMessage) string {
 	return fmt.Sprintf("- %s%s: %s", speaker, toolsSuffix, text)
 }
 
-const seedFencedBlockMaxRunes = 320
+const (
+	seedFencedBlockMaxRunes = 320
+	seedToolLabelMaxRunes   = 48
+	seedToolsMaxRunes       = 160
+)
+
+func formatCompactToolSummary(tools []string) string {
+	if len(tools) == 0 {
+		return ""
+	}
+	labels := make([]string, 0, len(tools))
+	seen := make(map[string]struct{}, len(tools))
+	for _, raw := range tools {
+		collapsed := strings.Join(strings.Fields(raw), " ")
+		if collapsed == "" {
+			continue
+		}
+		label := truncateRunes(collapsed, seedToolLabelMaxRunes)
+		if _, dup := seen[label]; dup {
+			continue
+		}
+		seen[label] = struct{}{}
+		labels = append(labels, label)
+	}
+	if len(labels) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	used := 0
+	included := 0
+	for i, label := range labels {
+		remainingAfter := len(labels) - i - 1
+		sep := ""
+		if included > 0 {
+			sep = ", "
+		}
+		// Reserve space for potential ", +N" suffix if more labels follow.
+		reserve := 0
+		if remainingAfter > 0 {
+			reserve = len(fmt.Sprintf(", +%d", remainingAfter))
+		}
+		need := utf8.RuneCountInString(sep) + utf8.RuneCountInString(label)
+		if included > 0 && used+need+reserve > seedToolsMaxRunes {
+			fmt.Fprintf(&out, ", +%d", len(labels)-included)
+			return out.String()
+		}
+		if included == 0 && need+reserve > seedToolsMaxRunes {
+			budget := seedToolsMaxRunes - reserve
+			if budget < 1 {
+				budget = seedToolsMaxRunes
+			}
+			out.WriteString(truncateRunes(label, budget))
+			included++
+			if remainingAfter > 0 {
+				fmt.Fprintf(&out, ", +%d", remainingAfter)
+			}
+			return out.String()
+		}
+		out.WriteString(sep)
+		out.WriteString(label)
+		used += need
+		included++
+	}
+	return out.String()
+}
 
 func collapseLargeFencedBlocksForSeed(s string, maxBlockRunes int) string {
 	if maxBlockRunes <= 0 || !strings.Contains(s, "```") {
@@ -1545,7 +1609,7 @@ func estimateTextTokens(s string) int {
 			nonASCIICount++
 		}
 	}
-	est := float64(asciiCount)/3.6 + float64(nonASCIICount)*1.3
+	est := float64(asciiCount)/3.6 + float64(nonASCIICount)*0.8
 	return int(math.Ceil(est))
 }
 func harnessColdStartTokens(harnessKind string) int {
@@ -3781,7 +3845,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if commitRes.CompletedRotation != nil && commitRes.CompletedRotation.DividerMsgUID != "" {
 				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(commitRes.CompletedRotation.DividerMsgUID, *commitRes.CompletedRotation); uErr == nil && ok {
-					h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+					h.publishUpdatedMessage(updatedMsg)
 				}
 			}
 			if usedRunnerd {
@@ -3837,7 +3901,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					coldResetRotRec.SavedTokens = coldResetRotRec.PrevContextTokens - postTok
 					coldResetRotRec.CompletedAt = h.now().UTC().Format(time.RFC3339Nano)
 					if updatedMsg, ok, uErr := h.store.CompleteContextRotationAndDivider(coldResetRotRec.ID, coldResetDividerID, coldResetRotRec); uErr == nil && ok {
-						h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+						h.publishUpdatedMessage(updatedMsg)
 					}
 				}
 			}
@@ -3848,7 +3912,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 				if postTok > 0 {
 					if updatedMsg, ok, uErr := h.store.BackfillPendingManualRotationAndDivider(bot.ID, sess.ID, postTok); uErr == nil && ok {
-						h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+						h.publishUpdatedMessage(updatedMsg)
 					}
 				}
 			}
