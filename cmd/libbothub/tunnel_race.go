@@ -1002,7 +1002,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 	var winner *raceDialOutcome
 	var lastErr error
 	var lastUnauthErr error
-	var errParts []string
+	var errEntries []mesh.RaceErrorEntry
 	received := 0
 	for received < totalWorkers {
 		var out raceDialOutcome
@@ -1050,20 +1050,15 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 			if isRaceProbeUnauthorizedError(out.err) {
 				lastUnauthErr = out.err
 			}
-			label := strings.TrimSpace(out.source)
-			if label != "" {
-				errParts = append(errParts, fmt.Sprintf("%s: %s", label, out.err.Error()))
-			} else {
-				errParts = append(errParts, out.err.Error())
-			}
+			errEntries = append(errEntries, mesh.RaceErrorEntry{Source: out.source, Err: out.err})
 		}
 	}
 	closeShared()
 	if lastUnauthErr != nil {
 		return raceDialOutcome{err: lastUnauthErr}
 	}
-	if len(errParts) > 0 {
-		return raceDialOutcome{err: errors.New(strings.Join(errParts, "; "))}
+	if len(errEntries) > 0 {
+		return raceDialOutcome{err: mesh.AggregateRaceErrors(errEntries, "all tunnel race candidates failed")}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("all tunnel race candidates failed")

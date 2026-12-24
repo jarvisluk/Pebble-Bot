@@ -62,25 +62,33 @@ public struct DesktopNetworkPathState: Equatable, Sendable {
     public static let cellularMaxHeight: Int = 1080
 
     public let isCellular: Bool
+    public let isCellularOnly: Bool
     public let isConstrained: Bool
     public let isExpensive: Bool
 
     public init(
         isCellular: Bool = false,
+        isCellularOnly: Bool = false,
         isConstrained: Bool = false,
         isExpensive: Bool = false
     ) {
         self.isCellular = isCellular
+        self.isCellularOnly = isCellularOnly
         self.isConstrained = isConstrained
         self.isExpensive = isExpensive
     }
 
     /// Extracts a `DesktopNetworkPathState` from a live `NWPath`.
     public static func from(path: NWPath) -> DesktopNetworkPathState {
+        let hasWiFiOrWired = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
         let cellular = path.usesInterfaceType(.cellular)
-            || (path.isExpensive && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet))
+            || (path.isExpensive && !hasWiFiOrWired)
+        let cellularOnly = path.status == .satisfied
+            && path.usesInterfaceType(.cellular)
+            && !hasWiFiOrWired
         return DesktopNetworkPathState(
             isCellular: cellular,
+            isCellularOnly: cellularOnly,
             isConstrained: path.isConstrained,
             isExpensive: path.isExpensive
         )
@@ -177,6 +185,10 @@ public final class DesktopNetworkPathMonitor: @unchecked Sendable {
 
     public var isCellular: Bool {
         state.isCellular
+    }
+
+    public var isCellularOnly: Bool {
+        state.isCellularOnly
     }
 
     public var isConstrained: Bool {

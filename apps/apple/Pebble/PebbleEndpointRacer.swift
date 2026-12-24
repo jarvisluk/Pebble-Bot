@@ -135,7 +135,7 @@ private final class RaceTierGate: @unchecked Sendable {
 /// - Fatal error (e.g. HTTP 401 unauthorized) fail-fast abort
 public enum PebbleEndpointRacer {
     public static let defaultCachedHeadStartMs: UInt64 = 25
-    public static let defaultLanStaggerMs: UInt64 = 60
+    public static let defaultLanStaggerMs: UInt64 = 180
     public static let defaultDirectTimeoutMs: Int = 1500
     public static let defaultLanProbeTimeoutSec: TimeInterval = 1.2
 
