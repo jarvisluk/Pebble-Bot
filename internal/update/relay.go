@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ const (
 	DefaultRelayCacheMaxBytes int64 = 512 << 20
 	relayCacheDirName               = "update-relay-cache"
 	relayCacheIndexFile             = "index.json"
+	sha256SumsCacheTTL              = 10 * time.Minute
 )
 
 type relayCacheEntry struct {
@@ -27,11 +29,23 @@ type relayCacheEntry struct {
 	FileName   string     `json:"fileName"`
 	Meta       BundleMeta `json:"meta"`
 	Size       int64      `json:"size"`
+	MTimeNano  int64      `json:"mtimeNano,omitempty"`
 	LastAccess int64      `json:"lastAccess"`
 }
 
 type relayCacheIndex struct {
 	Entries map[string]relayCacheEntry `json:"entries"`
+}
+
+type cachedSHA256Sums struct {
+	sums      map[string]string
+	expiresAt time.Time
+}
+
+type inflightSHA256Sums struct {
+	done chan struct{}
+	sums map[string]string
+	err  error
 }
 
 type inflightRelay struct {
@@ -231,27 +245,129 @@ func (m *Manager) PrepareReleaseArtifact(ctx context.Context, version, wantOS, w
 	}
 }
 
+func (m *Manager) ensureRelayIndexLocked(cacheDir string) *relayCacheIndex {
+	if m.relayIdx != nil && m.relayIdxDir == cacheDir {
+		return m.relayIdx
+	}
+	idx := loadRelayCacheIndex(cacheDir)
+	m.relayIdx = &idx
+	m.relayIdxDir = cacheDir
+	return m.relayIdx
+}
+
 func (m *Manager) lookupRelayCache(cacheDir, cacheKey string) (SelfBundle, bool) {
 	m.relayMu.Lock()
-	defer m.relayMu.Unlock()
-	idx := loadRelayCacheIndex(cacheDir)
+	idx := m.ensureRelayIndexLocked(cacheDir)
 	entry, ok := idx.Entries[cacheKey]
 	if !ok || entry.FileName == "" || entry.Size <= 0 {
+		m.relayMu.Unlock()
 		return SelfBundle{}, false
 	}
 	fullPath := filepath.Join(cacheDir, filepath.Base(entry.FileName))
 	info, err := os.Stat(fullPath)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != entry.Size {
 		delete(idx.Entries, cacheKey)
-		_ = saveRelayCacheIndex(cacheDir, idx)
+		_ = saveRelayCacheIndex(cacheDir, *idx)
+		m.relayMu.Unlock()
 		return SelfBundle{}, false
 	}
-	entry.LastAccess = time.Now().UnixNano()
-	idx.Entries[cacheKey] = entry
-	_ = saveRelayCacheIndex(cacheDir, idx)
+	mtimeNano := info.ModTime().UnixNano()
+	needVerify := entry.MTimeNano == 0 || entry.MTimeNano != mtimeNano
+	expectedSHA := entry.Meta.SHA256
 	meta := entry.Meta
+	if !needVerify {
+		entry.LastAccess = time.Now().UnixNano()
+		idx.Entries[cacheKey] = entry
+		m.relayMu.Unlock()
+		meta.Source = BundleSourceRelayCache
+		return SelfBundle{Meta: meta, FilePath: fullPath, ModTime: info.ModTime()}, true
+	}
+	m.relayMu.Unlock()
+
+	// Cold disk load (MTimeNano unset) or mtime changed: verify SHA-256 once before trusting fast index.
+	actualSHA, herr := hashFileSHA256(fullPath)
+	if herr != nil || (expectedSHA != "" && !strings.EqualFold(actualSHA, expectedSHA)) {
+		m.relayMu.Lock()
+		idx := m.ensureRelayIndexLocked(cacheDir)
+		delete(idx.Entries, cacheKey)
+		_ = saveRelayCacheIndex(cacheDir, *idx)
+		m.relayMu.Unlock()
+		return SelfBundle{}, false
+	}
+	m.relayMu.Lock()
+	idx = m.ensureRelayIndexLocked(cacheDir)
+	if cur, exists := idx.Entries[cacheKey]; exists {
+		cur.MTimeNano = mtimeNano
+		cur.LastAccess = time.Now().UnixNano()
+		idx.Entries[cacheKey] = cur
+		_ = saveRelayCacheIndex(cacheDir, *idx)
+	}
+	m.relayMu.Unlock()
 	meta.Source = BundleSourceRelayCache
 	return SelfBundle{Meta: meta, FilePath: fullPath, ModTime: info.ModTime()}, true
+}
+
+// FetchSHA256SumsCached fetches and parses SHA256SUMS.txt for (repo, tag) with a
+// short-TTL (10 min) in-memory cache and singleflight deduplication so fetching
+// multiple platform artifacts for the same release only hits upstream once.
+func (m *Manager) FetchSHA256SumsCached(ctx context.Context, client *http.Client, repo, targetTag string, fallbackURLs ...string) (map[string]string, error) {
+	key := repo + "|" + targetTag
+	now := time.Now()
+
+	m.sumsMu.Lock()
+	if entry, ok := m.sumsCache[key]; ok && now.Before(entry.expiresAt) {
+		sums := entry.sums
+		m.sumsMu.Unlock()
+		return sums, nil
+	}
+	if m.sumsInflight == nil {
+		m.sumsInflight = make(map[string]*inflightSHA256Sums)
+	}
+	if existing := m.sumsInflight[key]; existing != nil {
+		m.sumsMu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.sums, existing.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &inflightSHA256Sums{done: make(chan struct{})}
+	m.sumsInflight[key] = call
+	m.sumsMu.Unlock()
+
+	go func() {
+		dlCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		raw, err := m.checker.fetchReleaseAssetBytes(dlCtx, client, repo, targetTag, "SHA256SUMS.txt", maxSumsBytes, fallbackURLs...)
+		cancel()
+		var parsed map[string]string
+		if err == nil {
+			parsed = ParseSHA256Sums(string(raw))
+		}
+		m.sumsMu.Lock()
+		if err == nil {
+			if m.sumsCache == nil {
+				m.sumsCache = make(map[string]cachedSHA256Sums)
+			}
+			m.sumsCache[key] = cachedSHA256Sums{
+				sums:      parsed,
+				expiresAt: time.Now().Add(sha256SumsCacheTTL),
+			}
+		}
+		if m.sumsInflight[key] == call {
+			delete(m.sumsInflight, key)
+		}
+		call.sums, call.err = parsed, err
+		close(call.done)
+		m.sumsMu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		return call.sums, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (m *Manager) fetchAndCacheRelayArtifact(ctx context.Context, cacheDir, cacheKey, targetVer, targetTag, wantOS, wantArch, wantKind string) (SelfBundle, error) {
@@ -273,49 +389,33 @@ func (m *Manager) fetchAndCacheRelayArtifact(ctx context.Context, cacheDir, cach
 	defer cleanupClient()
 
 	repo := m.checker.effectiveRepo()
-	sumsRaw, err := m.checker.fetchReleaseAssetBytes(ctx, client, repo, targetTag, "SHA256SUMS.txt", maxSumsBytes, fallbackURLs...)
+	sums, err := m.FetchSHA256SumsCached(ctx, client, repo, targetTag, fallbackURLs...)
 	if err != nil {
 		return SelfBundle{}, err
 	}
-	sums := ParseSHA256Sums(string(sumsRaw))
 	assetName, expectedSHA, ok := SelectAssetForTarget(sums, targetVer, wantKind, wantOS, wantArch)
 	if !ok {
 		return SelfBundle{}, &CheckError{Code: ErrCodeAssetNotFound, Message: fmt.Sprintf("no release asset for %s (%s/%s) in %s", wantKind, wantOS, wantArch, targetTag)}
 	}
 
-	// Ensure tmp file is created inside cacheDir so rename is atomic on the same filesystem.
-	tmpFile, err := os.CreateTemp(cacheDir, ".relay-tmp-*")
-	if err != nil {
-		return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("create relay temp file: %v", err), Err: err}
-	}
-	tmpPath := tmpFile.Name()
-	_ = tmpFile.Close()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	format := RelayFormatForAsset(assetName, wantKind)
+	safeName := relayCacheFileName(targetVer, wantOS, wantArch, wantKind, expectedSHA, format)
+	finalPath := filepath.Join(cacheDir, safeName)
 
-	actualSHA, err := m.checker.downloadReleaseAssetToFile(ctx, client, repo, targetTag, assetName, tmpPath, maxDownloadBytes, nil, fallbackURLs...)
+	// Single-pass stream + SHA-256 hash + write directly to temp file inside cacheDir and atomic rename to finalPath.
+	actualSHA, err := m.checker.downloadReleaseAssetToFile(ctx, client, repo, targetTag, assetName, finalPath, maxDownloadBytes, nil, fallbackURLs...)
 	if err != nil {
 		return SelfBundle{}, err
 	}
 	if err := fetchutil.VerifySHA256(actualSHA, expectedSHA); err != nil {
+		_ = os.Remove(finalPath)
 		return SelfBundle{}, &CheckError{Code: ErrCodeChecksumMismatch, Message: fmt.Sprintf("SHA-256 mismatch for %s (expected %s, got %s)", assetName, expectedSHA, actualSHA)}
 	}
-	info, err := os.Stat(tmpPath)
+	info, err := os.Stat(finalPath)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		_ = os.Remove(finalPath)
 		return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: "downloaded relay artifact is invalid or empty", Err: err}
 	}
-
-	format := RelayFormatForAsset(assetName, wantKind)
-	safeName := relayCacheFileName(targetVer, wantOS, wantArch, wantKind, actualSHA, format)
-	finalPath := filepath.Join(cacheDir, safeName)
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("commit relay artifact to cache: %v", err), Err: err}
-	}
-	committed = true
 
 	meta := BundleMeta{
 		Version: targetVer,
@@ -330,16 +430,17 @@ func (m *Manager) fetchAndCacheRelayArtifact(ctx context.Context, cacheDir, cach
 
 	maxBytes := m.effectiveRelayCacheMaxBytes()
 	m.relayMu.Lock()
-	idx := loadRelayCacheIndex(cacheDir)
+	idx := m.ensureRelayIndexLocked(cacheDir)
 	idx.Entries[cacheKey] = relayCacheEntry{
 		Key:        cacheKey,
 		FileName:   safeName,
 		Meta:       meta,
 		Size:       info.Size(),
+		MTimeNano:  info.ModTime().UnixNano(),
 		LastAccess: time.Now().UnixNano(),
 	}
-	evictRelayCacheLRU(cacheDir, &idx, maxBytes, cacheKey)
-	_ = saveRelayCacheIndex(cacheDir, idx)
+	evictRelayCacheLRU(cacheDir, idx, maxBytes, cacheKey)
+	_ = saveRelayCacheIndex(cacheDir, *idx)
 	m.relayMu.Unlock()
 
 	return SelfBundle{Meta: meta, FilePath: finalPath, ModTime: info.ModTime()}, nil
@@ -445,11 +546,16 @@ func evictRelayCacheLRU(cacheDir string, idx *relayCacheIndex, maxBytes int64, k
 	}
 }
 
-// ClearRelayCache removes cached relayed artifacts and index from disk.
+// ClearRelayCache removes cached relayed artifacts and index from disk and memory.
 func (m *Manager) ClearRelayCache() error {
 	cacheDir := m.relayCacheDir()
 	m.relayMu.Lock()
-	defer m.relayMu.Unlock()
+	m.relayIdx = nil
+	m.relayIdxDir = ""
+	m.relayMu.Unlock()
+	m.sumsMu.Lock()
+	m.sumsCache = nil
+	m.sumsMu.Unlock()
 	return os.RemoveAll(cacheDir)
 }
 
@@ -458,7 +564,7 @@ func (m *Manager) RelayCacheSize() int64 {
 	cacheDir := m.relayCacheDir()
 	m.relayMu.Lock()
 	defer m.relayMu.Unlock()
-	idx := loadRelayCacheIndex(cacheDir)
+	idx := m.ensureRelayIndexLocked(cacheDir)
 	var total int64
 	for _, e := range idx.Entries {
 		total += e.Size

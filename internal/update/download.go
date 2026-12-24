@@ -168,12 +168,14 @@ func androidABIFromArch(goarch string) string {
 		return strings.ToLower(strings.TrimSpace(goarch))
 	}
 }
+
 var defaultDownloadHTTPTransport = &http.Transport{
 	Proxy:                 http.ProxyFromEnvironment,
-	MaxIdleConns:          16,
-	MaxIdleConnsPerHost:   4,
+	MaxIdleConns:          32,
+	MaxIdleConnsPerHost:   8,
 	ResponseHeaderTimeout: 30 * time.Second,
-	IdleConnTimeout:       30 * time.Second,
+	IdleConnTimeout:       60 * time.Second,
+	DisableCompression:    true,
 }
 
 func (c *Checker) downloadHTTPClient(proxyURL string) (*http.Client, func(), error) {
@@ -191,7 +193,7 @@ func (c *Checker) downloadHTTPClient(proxyURL string) (*http.Client, func(), err
 		return &http.Client{Transport: defaultDownloadHTTPTransport, Jar: nil, CheckRedirect: fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, nil)}, func() {}, nil
 	}
 	u, _ := url.Parse(cleanProxy)
-	tr := &http.Transport{Proxy: http.ProxyURL(u), ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 15 * time.Second}
+	tr := &http.Transport{Proxy: http.ProxyURL(u), MaxIdleConns: 16, MaxIdleConnsPerHost: 8, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second, DisableCompression: true}
 	return &http.Client{Transport: tr, Jar: nil, CheckRedirect: fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, nil)}, tr.CloseIdleConnections, nil
 }
 func (c *Checker) effectiveDownloadWebBase() string {

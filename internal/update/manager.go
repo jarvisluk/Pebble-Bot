@@ -164,6 +164,11 @@ type Manager struct {
 	relayMu                                   sync.Mutex
 	relayInflight                             map[string]*inflightRelay
 	relayCacheMaxBytes                        int64
+	relayIdx                                  *relayCacheIndex
+	relayIdxDir                               string
+	sumsMu                                    sync.Mutex
+	sumsCache                                 map[string]cachedSHA256Sums
+	sumsInflight                              map[string]*inflightSHA256Sums
 	wakeCh                                    chan struct{}
 	wg                                        sync.WaitGroup
 }
