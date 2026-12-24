@@ -32,12 +32,11 @@ on:
         type: boolean
 
 concurrency:
-  group: release-pr-main
+  group: auto-release-main
   cancel-in-progress: false
 
 permissions:
   contents: write
-  pull-requests: write
 
 jobs:
   release-pr:
@@ -57,10 +56,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Detect merged release, auto-release on threshold, or maintain Release PR
+      - name: Detect merged release or auto-release on threshold
         id: plan
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           FORCE_BUMP: ${{ inputs.force_bump || '' }}
           FORCE_AUTO_RELEASE: ${{ inputs.auto_release || false }}
@@ -127,11 +125,7 @@ jobs:
           SHOULD_AUTO="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["shouldAutoRelease"] else "false")' <<< "$PLAN_JSON")"
           RELEASABLE_COUNT="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["releasableCount"])' <<< "$PLAN_JSON")"
           BUMP="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["bump"])' <<< "$PLAN_JSON")"
-          REASON="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["reason"])' <<< "$PLAN_JSON")"
-          CUR_VER="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["currentVersion"])' <<< "$PLAN_JSON")"
-          CUR_BLD="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["currentBuild"])' <<< "$PLAN_JSON")"
           NEXT_VER="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["nextVersion"])' <<< "$PLAN_JSON")"
-          NEXT_BLD="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["nextBuild"])' <<< "$PLAN_JSON")"
           NEXT_TAG="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["nextTag"])' <<< "$PLAN_JSON")"
           FROM_REF="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["fromRef"] or "initial")' <<< "$PLAN_JSON")"
 
@@ -152,118 +146,58 @@ jobs:
             STAGE_PATHS+=(web/package-lock.json)
           fi
 
-          RELEASE_BRANCH="release-pr/main"
-
-          if [ "$SHOULD_AUTO" = "true" ]; then
-            if git rev-parse -q --verify "refs/tags/$NEXT_TAG" >/dev/null 2>&1; then
-              echo "Release tag $NEXT_TAG already exists; skipping duplicate auto-release"
-              {
-                echo "action=noop"
-                echo "tag=$NEXT_TAG"
-              } >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            BASE_SHA="$(git rev-parse HEAD)"
-            python3 scripts/version.py bump "$BUMP"
-            python3 scripts/version.py changelog --version "$NEXT_VER" --write CHANGELOG.md
-            python3 scripts/version.py check --expect-tag "$NEXT_TAG"
-
-            git add "${STAGE_PATHS[@]}"
-            if ! git diff --cached --quiet; then
-              git commit -m "chore(release): $NEXT_TAG"
-            fi
-
-            if git push origin HEAD:refs/heads/main; then
-              git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG"
-              git push origin "refs/tags/$NEXT_TAG"
-              echo "Auto-released $NEXT_TAG ($RELEASABLE_COUNT/$THRESHOLD releasable commits since $FROM_REF)"
-
-              EXISTING_PR="$(gh pr list --base main --head "$RELEASE_BRANCH" --state open --json number --jq '.[0].number // empty')"
-              if [ -n "$EXISTING_PR" ]; then
-                gh pr close "$EXISTING_PR" --comment "Superseded by automatic release $NEXT_TAG." || true
-              fi
-              git push origin --delete "$RELEASE_BRANCH" 2>/dev/null || true
-
-              {
-                echo "action=publish"
-                echo "tag=$NEXT_TAG"
-              } >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            git reset --hard "$BASE_SHA"
-            git fetch origin main
-            REMOTE_SHA="$(git rev-parse origin/main)"
-            if [ "$REMOTE_SHA" != "$BASE_SHA" ]; then
-              echo "Concurrent push detected on main ($BASE_SHA -> $REMOTE_SHA); deferring auto-release to the queued run"
-              {
-                echo "action=noop"
-                echo "tag="
-              } >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "WARNING: direct push to main failed (e.g. branch protection); falling back to Release PR" >&2
+          if [ "$SHOULD_AUTO" != "true" ]; then
+            echo "Below auto-release threshold ($RELEASABLE_COUNT/$THRESHOLD releasable commits since $FROM_REF); waiting for threshold or manual workflow_dispatch"
+            {
+              echo "action=noop"
+              echo "tag="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-          git fetch origin "$RELEASE_BRANCH" 2>/dev/null || true
-          git checkout -B "$RELEASE_BRANCH" main
+          if git rev-parse -q --verify "refs/tags/$NEXT_TAG" >/dev/null 2>&1; then
+            echo "Release tag $NEXT_TAG already exists; skipping duplicate auto-release"
+            {
+              echo "action=noop"
+              echo "tag=$NEXT_TAG"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
+          BASE_SHA="$(git rev-parse HEAD)"
           python3 scripts/version.py bump "$BUMP"
           python3 scripts/version.py changelog --version "$NEXT_VER" --write CHANGELOG.md
-          python3 scripts/version.py check
+          python3 scripts/version.py check --expect-tag "$NEXT_TAG"
 
           git add "${STAGE_PATHS[@]}"
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): $NEXT_TAG"
           fi
 
-          NEED_PUSH=1
-          if git rev-parse -q --verify "refs/remotes/origin/$RELEASE_BRANCH" >/dev/null 2>&1; then
-            REMOTE_TREE="$(git rev-parse "origin/$RELEASE_BRANCH^{tree}")"
-            LOCAL_TREE="$(git rev-parse "HEAD^{tree}")"
-            REMOTE_SUBJ="$(git log -1 --format=%s "origin/$RELEASE_BRANCH")"
-            if [ "$REMOTE_TREE" = "$LOCAL_TREE" ] && [ "$REMOTE_SUBJ" = "chore(release): $NEXT_TAG" ]; then
-              NEED_PUSH=0
-            fi
-          fi
-          if [ "$NEED_PUSH" = "1" ]; then
-            git push --force origin "HEAD:refs/heads/$RELEASE_BRANCH"
+          if git push origin HEAD:refs/heads/main; then
+            git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG"
+            git push origin "refs/tags/$NEXT_TAG"
+            echo "Auto-released $NEXT_TAG ($RELEASABLE_COUNT/$THRESHOLD releasable commits since $FROM_REF)"
+            {
+              echo "action=publish"
+              echo "tag=$NEXT_TAG"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-          NOTES_FILE="$RUNNER_TEMP/release-pr-notes.md"
-          BODY_FILE="$RUNNER_TEMP/release-pr-body.md"
-          python3 scripts/version.py changelog --to main --version "$NEXT_VER" --no-header > "$NOTES_FILE"
-          {
-            echo "## Release $NEXT_TAG"
-            echo ""
-            echo "- **Version**: \`$CUR_VER (build $CUR_BLD)\` -> \`$NEXT_VER (build $NEXT_BLD)\`"
-            echo "- **Bump**: \`$BUMP\` (\`$REASON\`, range: \`$FROM_REF..main\`)"
-            if [ "$THRESHOLD" -gt 0 ]; then
-              echo "- **Auto-release**: \`$RELEASABLE_COUNT / $THRESHOLD\` releasable commits since \`$FROM_REF\` (auto-publishes once threshold is reached, or merge this PR to release early)"
-            else
-              echo "- **Auto-release**: disabled (\`AUTO_RELEASE_THRESHOLD=0\`); merge this PR to publish"
-            fi
-            echo "- **Publish**: Merging this PR into \`main\` automatically creates tag \`$NEXT_TAG\` and triggers the multi-platform Release workflow."
-            echo ""
-            cat "$NOTES_FILE"
-          } > "$BODY_FILE"
-
-          EXISTING_PR="$(gh pr list --base main --head "$RELEASE_BRANCH" --state open --json number --jq '.[0].number // empty')"
-          if [ -n "$EXISTING_PR" ]; then
-            gh pr edit "$EXISTING_PR" --title "chore(release): $NEXT_TAG" --body-file "$BODY_FILE"
-            echo "Updated Release PR #$EXISTING_PR for $NEXT_TAG"
-          else
-            if ! gh pr create --base main --head "$RELEASE_BRANCH" --title "chore(release): $NEXT_TAG" --body-file "$BODY_FILE"; then
-              echo "ERROR: failed to create Release PR. Enable 'Allow GitHub Actions to create and approve pull requests' in Repository Settings -> Actions -> General -> Workflow permissions." >&2
-              exit 1
-            fi
+          git reset --hard "$BASE_SHA"
+          git fetch origin main
+          REMOTE_SHA="$(git rev-parse origin/main)"
+          if [ "$REMOTE_SHA" != "$BASE_SHA" ]; then
+            echo "Concurrent push detected on main ($BASE_SHA -> $REMOTE_SHA); deferring auto-release to the queued run"
+            {
+              echo "action=noop"
+              echo "tag="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-
-          {
-            echo "action=pr"
-            echo "tag=$NEXT_TAG"
-          } >> "$GITHUB_OUTPUT"
+          echo "ERROR: direct push to main failed (check branch protection or workflow write permissions)" >&2
+          exit 1
 
   publish-release:
     needs: release-pr
