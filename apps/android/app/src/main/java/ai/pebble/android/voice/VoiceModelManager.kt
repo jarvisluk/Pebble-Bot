@@ -143,6 +143,9 @@ class VoiceModelManager(
                                         throw CancellationException("Download cancelled")
                                     }
                                     val read = stream.read(buf)
+                                    if (!activeJobs.containsKey(modelId)) {
+                                        throw CancellationException("Download cancelled")
+                                    }
                                     if (read <= 0) break
                                     output.write(buf, 0, read)
                                     downloadedSoFar += read
@@ -206,10 +209,14 @@ class VoiceModelManager(
                 throw ce
             } catch (t: Throwable) {
                 tmpDir.deleteRecursively()
-                updateState(
-                    modelId,
-                    VoiceModelDownloadState.Error(t.message ?: "Download failed"),
-                )
+                if (!activeJobs.containsKey(modelId)) {
+                    updateState(modelId, VoiceModelDownloadState.Idle)
+                } else {
+                    updateState(
+                        modelId,
+                        VoiceModelDownloadState.Error(t.message ?: "Download failed"),
+                    )
+                }
             } finally {
                 activeJobs.remove(modelId)
             }

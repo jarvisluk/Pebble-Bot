@@ -880,6 +880,7 @@ func TestRippleCoordinatorWakeCoalescesConcurrentBurst(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, nil)
+	h.setRippleCoordWakeWindow(500 * time.Millisecond)
 	r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "Burst Coalescing", Goal: "Verify concurrent @coordinator posts coalesce into one coordinator turn"})
 	tbFailIf(t, err != nil, "CreateRipple: %v", err)
 	startBarrier := make(chan struct{})

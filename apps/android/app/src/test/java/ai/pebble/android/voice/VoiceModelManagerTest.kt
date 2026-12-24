@@ -188,8 +188,14 @@ class VoiceModelManagerTest {
         mgr.cancelDownload(testSpec.id)
         release.countDown()
 
+        val tmpDir = File(tempRoot, ".tmp_${testSpec.id}")
+        val deadline = System.currentTimeMillis() + 2000L
+        while (tmpDir.exists() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+
         assertEquals(VoiceModelDownloadState.Idle, mgr.states.value[testSpec.id])
-        assertFalse(File(tempRoot, ".tmp_${testSpec.id}").exists())
+        assertFalse(tmpDir.exists())
         assertFalse(mgr.isModelInstalled(testSpec.id))
     }
 

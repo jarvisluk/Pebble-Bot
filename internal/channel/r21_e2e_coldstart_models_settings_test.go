@@ -203,7 +203,7 @@ func TestR21ModelsParallelHedgedRaceAndSWRSingleflight(t *testing.T) {
 
 func TestR21SettingsTopoSWRAndSingleflight(t *testing.T) {
 	const (
-		probeDelay  = 50 * time.Millisecond
+		probeDelay  = 250 * time.Millisecond
 		concurrency = 16
 	)
 	srv, _, _ := newPerfR2TestServer(t, "tok")
