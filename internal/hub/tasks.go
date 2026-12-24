@@ -1913,7 +1913,7 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 }
 func (h *Hub) ListTasks(botID string, filter state.TaskListFilter) ([]state.BotTask, error) {
 	if strings.TrimSpace(botID) != "" {
-		if _, ok := h.GetBot(botID); !ok {
+		if !h.hasBot(botID) {
 			return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 		}
 	}

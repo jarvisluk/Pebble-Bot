@@ -171,6 +171,12 @@ func (h *Hub) Bots() []config.BotConfig {
 	}
 	return out
 }
+func (h *Hub) hasBot(botID string) bool {
+	h.lanesMu.RLock()
+	_, ok := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	return ok
+}
 func (h *Hub) GetBot(botID string) (config.BotConfig, bool) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -521,6 +527,9 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 	}
 }
 func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
+	return h.snapshotLaneLockedWithCaches(lane, nil, nil)
+}
+func (h *Hub) snapshotLaneLockedWithCaches(lane *botLane, defaultSC *config.SessionContextConfig, steerCache map[string]bool) botLaneSnapshot {
 	botCopy := lane.bot
 	botCopy.Schedules, botCopy.Env = nil, nil
 	if lane.bot.CoordinatorCanApprove != nil {
@@ -542,8 +551,23 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 		}
 		enabledRoutines = append(enabledRoutines, botRoutineRef{id: rid, hasWatch: strings.TrimSpace(sc.WatchCommand) != ""})
 	}
+	effectiveSC := defaultSC
+	if effectiveSC == nil || lane.bot.SessionContext != nil {
+		effectiveSC = lane.bot.EffectiveSessionContext(h.cfg)
+	}
+	var supportsSteer bool
+	if steerCache != nil {
+		if cached, ok := steerCache[botCopy.Harness]; ok {
+			supportsSteer = cached
+		} else {
+			supportsSteer = h.botSupportsSteer(botCopy)
+			steerCache[botCopy.Harness] = supportsSteer
+		}
+	} else {
+		supportsSteer = h.botSupportsSteer(botCopy)
+	}
 	queuedItems := lane.snapshotQueuedItems()
-	return botLaneSnapshot{bot: botCopy, isPrimary: h.isPrimaryBotLocked(lane.bot.ID), effectiveSC: lane.bot.EffectiveSessionContext(h.cfg), enabledRoutines: enabledRoutines, busy: lane.busy.Load(), compacting: lane.compacting.Load(), supportsSteer: h.botSupportsSteer(botCopy), queued: int64(len(queuedItems)), queueHeld: lane.queueHeld.Load(), queuedItems: queuedItems, live: lane.liveTurnSnapshot()}
+	return botLaneSnapshot{bot: botCopy, isPrimary: h.isPrimaryBotLocked(lane.bot.ID), effectiveSC: effectiveSC, enabledRoutines: enabledRoutines, busy: lane.busy.Load(), compacting: lane.compacting.Load(), supportsSteer: supportsSteer, queued: int64(len(queuedItems)), queueHeld: lane.queueHeld.Load(), queuedItems: queuedItems, live: lane.liveTurnSnapshot()}
 }
 func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 	return h.buildBotStatusWithActiveCount(snap, h.activeTaskCountForBot(snap.bot.ID))
@@ -621,9 +645,15 @@ func (h *Hub) Status(botID string) ([]BotStatus, error) {
 		snaps = []botLaneSnapshot{h.snapshotLaneLocked(lane)}
 	} else {
 		snaps = make([]botLaneSnapshot, 0, len(h.order))
+		var defaultSC *config.SessionContextConfig
+		var steerCache map[string]bool
+		if len(h.order) > 1 {
+			defaultSC = (config.BotConfig{}).EffectiveSessionContext(h.cfg)
+			steerCache = make(map[string]bool, 4)
+		}
 		for _, id := range h.order {
 			if lane := h.lanes[id]; lane != nil {
-				snaps = append(snaps, h.snapshotLaneLocked(lane))
+				snaps = append(snaps, h.snapshotLaneLockedWithCaches(lane, defaultSC, steerCache))
 			}
 		}
 	}

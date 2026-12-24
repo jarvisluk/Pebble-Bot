@@ -58,6 +58,8 @@ type LiveTurnStatus struct {
 	toolIndex                                                                        map[string]int
 	needNewline, proseSealed, thoughtSealed, sawTool, hasStreamedProse, thoughtDirty, proseDirty bool
 	textBuf, activeProseBuf, activeProseFullBuf, activeThoughtBuf                    strings.Builder
+	proseStartOffset                                                                 int
+	activeProseDiverged, activeProseFullDiverged                                     bool
 	activeProse, activeProseFull, lastSubstantiveProseFull                           string
 	lastSubstantiveProseSeq                                                          int64
 	pendingSegments                                                                  []LiveTurnSegment
@@ -171,13 +173,57 @@ func (l *LiveTurnStatus) syncThoughtLocked() {
 		l.InterimText = summary
 	}
 }
+func (l *LiveTurnStatus) activeProseStringLocked() string {
+	if l == nil {
+		return ""
+	}
+	if l.activeProseDiverged || l.activeProseBuf.Len() > 0 {
+		return l.activeProseBuf.String()
+	}
+	if l.proseStartOffset < l.textBuf.Len() {
+		return l.textBuf.String()[l.proseStartOffset:]
+	}
+	return ""
+}
+func (l *LiveTurnStatus) activeProseFullStringLocked() string {
+	if l == nil {
+		return ""
+	}
+	if l.activeProseFullDiverged || l.activeProseFullBuf.Len() > 0 {
+		return l.activeProseFullBuf.String()
+	}
+	return l.activeProseStringLocked()
+}
+func (l *LiveTurnStatus) materializeActiveProseLocked() {
+	if l.activeProseDiverged {
+		return
+	}
+	if l.activeProseBuf.Len() == 0 && l.proseStartOffset < l.textBuf.Len() {
+		src := l.textBuf.String()[l.proseStartOffset:]
+		l.activeProseBuf.Grow(max(512, len(src)))
+		l.activeProseBuf.WriteString(src)
+	}
+	l.activeProseDiverged = true
+}
+func (l *LiveTurnStatus) materializeActiveProseFullLocked() {
+	if l.activeProseFullDiverged {
+		return
+	}
+	if l.activeProseFullBuf.Len() == 0 {
+		if src := l.activeProseStringLocked(); src != "" {
+			l.activeProseFullBuf.Grow(max(512, len(src)))
+			l.activeProseFullBuf.WriteString(src)
+		}
+	}
+	l.activeProseFullDiverged = true
+}
 func (l *LiveTurnStatus) syncProseLocked() {
 	if l == nil || !l.proseDirty {
 		return
 	}
 	l.proseDirty = false
 	if l.InterimKind == "prose" {
-		l.InterimText = strings.TrimSpace(l.activeProseBuf.String())
+		l.InterimText = strings.TrimSpace(l.activeProseStringLocked())
 	}
 }
 func (l *LiveTurnStatus) syncTextLocked() {
@@ -188,11 +234,11 @@ func (l *LiveTurnStatus) syncTextLocked() {
 	if l.textBuf.Len() > 0 {
 		l.Text = l.textBuf.String()
 	}
-	if l.activeProseBuf.Len() > 0 {
-		l.activeProse = l.activeProseBuf.String()
+	if s := l.activeProseStringLocked(); s != "" {
+		l.activeProse = s
 	}
-	if l.activeProseFullBuf.Len() > 0 {
-		l.activeProseFull = l.activeProseFullBuf.String()
+	if s := l.activeProseFullStringLocked(); s != "" {
+		l.activeProseFull = s
 	}
 }
 func (l *LiveTurnStatus) clone() *LiveTurnStatus {
@@ -641,7 +687,7 @@ func (h *Hub) liveSealProse(lane *botLane) {
 		if lt.textBuf.Len() > 0 || lt.Text != "" {
 			lt.needNewline = true
 		}
-		if strings.TrimSpace(lt.activeProseBuf.String()) != "" {
+		if strings.TrimSpace(lt.activeProseStringLocked()) != "" {
 			lt.proseSealed = true
 		}
 	}
@@ -669,6 +715,9 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lt.activeProseBuf.Reset()
 		lt.activeProseFullBuf.Reset()
 		lt.activeThoughtBuf.Reset()
+		lt.proseStartOffset = lt.textBuf.Len()
+		lt.activeProseDiverged = lt.proseStartOffset >= liveTextMaxBytes
+		lt.activeProseFullDiverged = lt.activeProseDiverged
 		lt.resetFenceHoldbackLocked()
 		lt.thoughtDirty, lt.proseDirty, lt.proseSealed, lt.thoughtSealed = false, false, false, false
 		lt.SegmentSeq++
@@ -686,32 +735,86 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		curText := lt.textBuf.String()
 		zzSet(curText != "" && !strings.HasSuffix(curText, "\n") && !strings.HasPrefix(chunk, "\n"), &chunk, "\n"+chunk)
 	}
-	if lt.activeProseFullBuf.Cap() == 0 {
-		lt.activeProseFullBuf.Grow(max(512, len(chunk)))
-	}
-	lt.activeProseFullBuf.WriteString(chunk)
 	visibleChunk := lt.filterNextStepLiveChunkLocked(chunk)
-	if visibleChunk != "" {
-		if rem := liveTextMaxBytes - lt.textBuf.Len(); rem > 0 {
-			toWrite := visibleChunk
-			if len(toWrite) > rem {
-				toWrite = truncateUTF8(toWrite, rem)
-			}
-			if lt.textBuf.Cap() == 0 {
-				lt.textBuf.Grow(max(512, len(toWrite)))
-			}
-			lt.textBuf.WriteString(toWrite)
+	if !lt.activeProseFullDiverged && lt.activeProseFullBuf.Len() > 0 {
+		lt.activeProseFullDiverged = true
+	}
+	if !lt.activeProseDiverged && lt.activeProseBuf.Len() > 0 {
+		lt.activeProseDiverged = true
+	}
+	if visibleChunk != chunk || lt.inNextStepFence || lt.fenceHoldBuf.Len() > 0 {
+		lt.materializeActiveProseFullLocked()
+	}
+	if lt.activeProseFullDiverged {
+		if lt.activeProseFullBuf.Cap() == 0 {
+			lt.activeProseFullBuf.Grow(max(512, len(chunk)))
 		}
-		if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
-			toWrite := visibleChunk
-			if len(toWrite) > rem {
-				toWrite = truncateUTF8(toWrite, rem)
+		lt.activeProseFullBuf.WriteString(chunk)
+	}
+	if visibleChunk != "" {
+		if !lt.activeProseDiverged {
+			remText := liveTextMaxBytes - lt.textBuf.Len()
+			remProse := liveProseMaxBytes - (lt.textBuf.Len() - lt.proseStartOffset)
+			if len(visibleChunk) <= remText && len(visibleChunk) <= remProse {
+				if lt.textBuf.Cap() == 0 {
+					lt.textBuf.Grow(max(512, len(visibleChunk)))
+				}
+				lt.textBuf.WriteString(visibleChunk)
+				lt.proseDirty = true
+			} else {
+				// Buffer cap boundary reached: materialize separate builders before truncating.
+				lt.materializeActiveProseLocked()
+				if !lt.activeProseFullDiverged {
+					lt.materializeActiveProseFullLocked()
+					if lt.activeProseFullBuf.Cap() == 0 {
+						lt.activeProseFullBuf.Grow(max(512, len(chunk)))
+					}
+					lt.activeProseFullBuf.WriteString(chunk)
+				}
+				if remText > 0 {
+					toWrite := visibleChunk
+					if len(toWrite) > remText {
+						toWrite = truncateUTF8(toWrite, remText)
+					}
+					if lt.textBuf.Cap() == 0 {
+						lt.textBuf.Grow(max(512, len(toWrite)))
+					}
+					lt.textBuf.WriteString(toWrite)
+				}
+				if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
+					toWrite := visibleChunk
+					if len(toWrite) > rem {
+						toWrite = truncateUTF8(toWrite, rem)
+					}
+					if lt.activeProseBuf.Cap() == 0 {
+						lt.activeProseBuf.Grow(max(512, len(toWrite)))
+					}
+					lt.activeProseBuf.WriteString(toWrite)
+					lt.proseDirty = true
+				}
 			}
-			if lt.activeProseBuf.Cap() == 0 {
-				lt.activeProseBuf.Grow(max(512, len(toWrite)))
+		} else {
+			if rem := liveTextMaxBytes - lt.textBuf.Len(); rem > 0 {
+				toWrite := visibleChunk
+				if len(toWrite) > rem {
+					toWrite = truncateUTF8(toWrite, rem)
+				}
+				if lt.textBuf.Cap() == 0 {
+					lt.textBuf.Grow(max(512, len(toWrite)))
+				}
+				lt.textBuf.WriteString(toWrite)
 			}
-			lt.activeProseBuf.WriteString(toWrite)
-			lt.proseDirty = true
+			if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
+				toWrite := visibleChunk
+				if len(toWrite) > rem {
+					toWrite = truncateUTF8(toWrite, rem)
+				}
+				if lt.activeProseBuf.Cap() == 0 {
+					lt.activeProseBuf.Grow(max(512, len(toWrite)))
+				}
+				lt.activeProseBuf.WriteString(toWrite)
+				lt.proseDirty = true
+			}
 		}
 		if cap(lane.liveChunk) == 0 {
 			lane.liveChunk = make([]byte, 0, max(liveChunkFlushBytes, len(visibleChunk)))
@@ -759,6 +862,9 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.activeProseBuf.Reset()
 		lt.activeProseFullBuf.Reset()
 		lt.activeThoughtBuf.Reset()
+		lt.proseStartOffset = lt.textBuf.Len()
+		lt.activeProseDiverged = lt.proseStartOffset >= liveTextMaxBytes
+		lt.activeProseFullDiverged = lt.activeProseDiverged
 		lt.resetFenceHoldbackLocked()
 		lt.thoughtDirty, lt.proseDirty, lt.proseSealed, lt.thoughtSealed = false, false, false, false
 		lt.SegmentSeq++
@@ -934,7 +1040,10 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 		return nil
 	}
 	lt.syncThoughtLocked()
-	lt.syncProseLocked()
+	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
+	if lt.InterimKind != "prose" || segOrKindChanged || chunkLen == 0 {
+		lt.syncProseLocked()
+	}
 	if lt.textBuf.Len() > 0 && lt.textBuf.Len() != len(lt.Text) {
 		lt.Text = lt.textBuf.String()
 	}
@@ -953,7 +1062,6 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 		InterimOrder: lt.InterimOrder,
 		InterimKind:  lt.InterimKind,
 	}
-	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
 	interimChanged, includeInterimText := segOrKindChanged || lt.InterimText != lt.lastSentInterimText, false
 	if lt.InterimText != "" && interimChanged {
 		zzSet(lt.InterimKind == "thought" || segOrKindChanged || chunkLen == 0, &includeInterimText, true)
@@ -1022,7 +1130,7 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 		if lt.sawTool = true; lt.textBuf.Len() > 0 || lt.Text != "" {
 			lt.needNewline = true
 		}
-		if !lt.proseSealed && strings.TrimSpace(lt.activeProseBuf.String()) != "" {
+		if !lt.proseSealed && strings.TrimSpace(lt.activeProseStringLocked()) != "" {
 			lt.proseSealed = true
 		}
 		if !lt.thoughtSealed && lt.InterimKind == "thought" && strings.TrimSpace(lt.InterimText) != "" {

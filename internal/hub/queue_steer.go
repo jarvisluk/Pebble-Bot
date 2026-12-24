@@ -787,9 +787,27 @@ func (h *Hub) hydrateTasksQueueState(tasks []state.BotTask) {
 		return
 	}
 	var activeIDs []string
+	var lastHarness string
+	var lastSteer bool
+	var hasLastHarness bool
 	for i := range tasks {
 		t := &tasks[i]
-		if t.SupportsSteer = h.taskSupportsSteer(*t); skipTaskPendingDeliveriesLookup(t) {
+		if h != nil && h.registry != nil && (t.Kind == state.TaskKindWorker || t.Kind == state.TaskKindDesktop) && !(t.Kind == state.TaskKindDesktop && state.IsTaskTerminalStatus(t.Status)) && !h.isRemoteBrainTask(t) {
+			hk := h.resolveTaskHarness(*t)
+			if hk == "" {
+				t.SupportsSteer = false
+			} else if hasLastHarness && hk == lastHarness {
+				t.SupportsSteer = lastSteer
+			} else {
+				runner, err := h.registry.Get(hk)
+				lastHarness, hasLastHarness = hk, true
+				lastSteer = err == nil && harness.SupportsSteer(runner)
+				t.SupportsSteer = lastSteer
+			}
+		} else {
+			t.SupportsSteer = false
+		}
+		if skipTaskPendingDeliveriesLookup(t) {
 			t.Queued, t.QueuedItems, t.QueueHeld = 0, nil, false
 			continue
 		}

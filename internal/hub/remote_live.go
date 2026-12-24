@@ -279,11 +279,12 @@ func (h *Hub) ClearRemoteLiveBot(botID string) {
 	}
 	h.remoteLiveMu.Lock()
 	delete(h.remoteLiveBots, botID)
+	h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 	h.remoteLiveMu.Unlock()
 }
 
 func (h *Hub) lookupRemoteBotLive(botID string) (RemoteBotLiveState, bool) {
-	if h == nil || botID == "" {
+	if h == nil || botID == "" || h.remoteLiveBotCount.Load() == 0 {
 		return RemoteBotLiveState{}, false
 	}
 	now := h.now()
@@ -430,6 +431,7 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 			h.remoteLiveMu.Lock()
 			if cur := h.remoteLiveBots[botID]; cur != nil && strings.EqualFold(cur.state.OriginHost, origin) {
 				delete(h.remoteLiveBots, botID)
+				h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 			}
 			h.remoteLiveMu.Unlock()
 		}
@@ -471,10 +473,12 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 			state:     next,
 			expiresAt: now.Add(remoteBotLiveTTL),
 		}
+		h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 		shouldBroadcast = !quietIfUnchanged || changed
 	} else {
 		if cur != nil && strings.EqualFold(cur.state.OriginHost, origin) {
 			delete(h.remoteLiveBots, botID)
+			h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 			shouldBroadcast = true
 		}
 	}
@@ -575,6 +579,7 @@ func (h *Hub) ReconcileRemoteLiveHost(originHost string, activeBots []RemoteBotL
 			clearedBots = append(clearedBots, botID)
 		}
 	}
+	h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 	seenTasks := make(map[string]bool, len(activeTasks))
 	now := h.now()
 	if len(activeTasks) > 0 && h.remoteLiveTasks == nil {
@@ -620,6 +625,7 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 			reaped++
 		}
 	}
+	h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 	for taskID, entry := range h.remoteLiveTasks {
 		if entry == nil || now.After(entry.expiresAt) {
 			delete(h.remoteLiveTasks, taskID)
@@ -1664,6 +1670,7 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 			},
 		}
 		h.remoteLiveBots[botID] = entry
+		h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 	} else {
 		entry.state.OriginHost = origin
 		entry.state.Busy = true

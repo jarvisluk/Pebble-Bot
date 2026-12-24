@@ -647,19 +647,23 @@ func (h *Hub) preloadTaskPlacements(taskIDs []string) {
 	st := h.execPlaneState()
 	st.mu.Lock()
 	var missing []string
-	seen := make(map[string]struct{}, len(taskIDs))
+	var seen map[string]struct{}
 	for _, raw := range taskIDs {
 		tid := strings.TrimSpace(raw)
 		if tid == "" {
 			continue
 		}
+		if _, cached := st.taskPlacements[tid]; cached {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]struct{}, 8)
+		}
 		if _, dup := seen[tid]; dup {
 			continue
 		}
 		seen[tid] = struct{}{}
-		if _, cached := st.taskPlacements[tid]; !cached {
-			missing = append(missing, tid)
-		}
+		missing = append(missing, tid)
 	}
 	st.mu.Unlock()
 	if len(missing) == 0 {
@@ -763,17 +767,17 @@ func (h *Hub) resolvePlacementPeerDisplayName(peerID, recordedName string, isLoc
 	}
 	return id
 }
+var taskPlacementReasonReplacer = strings.NewReplacer("brain-hands split", "split execution", "Brain-Hands split", "Split execution", "Brain-Hands Split", "Split Execution", "routed brain to", "routed agent host to", "higher-tier brain peer", "higher-tier agent host", "brain peer", "agent host", "Brain peer", "Agent host", "brain tasks", "agent tasks", "hands target peer", "target device", "hands desktop peer", "target device", "hands peer", "target device", "Hands peer", "Target device")
+
 func sanitizeTaskPlacementReason(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	replacer := strings.NewReplacer("brain-hands split", "split execution", "Brain-Hands split", "Split execution", "Brain-Hands Split", "Split Execution", "routed brain to", "routed agent host to", "higher-tier brain peer", "higher-tier agent host", "brain peer", "agent host", "Brain peer", "Agent host", "brain tasks", "agent tasks", "hands target peer", "target device", "hands desktop peer", "target device", "hands peer", "target device", "Hands peer", "Target device")
-	return replacer.Replace(s)
+	return taskPlacementReasonReplacer.Replace(s)
 }
-func (h *Hub) BuildTaskPlacementView(taskID string) *state.TaskPlacementView {
-	rec, ok := h.getTaskPlacementRecord(taskID)
-	if !ok || rec.Decision.Mode == "" {
+func (h *Hub) buildTaskPlacementViewFromRecord(rec taskPlacementRecord) *state.TaskPlacementView {
+	if rec.Decision.Mode == "" {
 		return nil
 	}
 	d := rec.Decision
@@ -792,6 +796,13 @@ func (h *Hub) BuildTaskPlacementView(taskID string) *state.TaskPlacementView {
 	}
 	return &state.TaskPlacementView{Mode: string(d.Mode), AgentHostID: agentID, AgentHostName: h.resolvePlacementPeerDisplayName(agentID, d.BrainPeerName, agentIsLocal), TargetDeviceID: targetID, TargetDeviceName: h.resolvePlacementPeerDisplayName(targetID, d.HandsPeerName, targetIsLocal), Reason: sanitizeTaskPlacementReason(d.Reason)}
 }
+func (h *Hub) BuildTaskPlacementView(taskID string) *state.TaskPlacementView {
+	rec, ok := h.getTaskPlacementRecord(taskID)
+	if !ok || rec.Decision.Mode == "" {
+		return nil
+	}
+	return h.buildTaskPlacementViewFromRecord(rec)
+}
 func (h *Hub) HydrateTaskPlacement(t *state.BotTask) {
 	if h == nil || t == nil || t.Placement != nil || strings.TrimSpace(t.ID) == "" {
 		return
@@ -802,20 +813,72 @@ func (h *Hub) HydrateTasksPlacement(tasks []state.BotTask) {
 	if h == nil || len(tasks) == 0 {
 		return
 	}
-	ids := make([]string, 0, len(tasks))
+	st := h.execPlaneState()
+	var missing []string
+	var seen map[string]struct{}
+	type pendingView struct {
+		idx int
+		rec taskPlacementRecord
+	}
+	var toBuild []pendingView
+	st.mu.Lock()
 	for i := range tasks {
-		if tasks[i].Placement == nil && strings.TrimSpace(tasks[i].ID) != "" {
-			ids = append(ids, tasks[i].ID)
+		if tasks[i].Placement != nil {
+			continue
+		}
+		tid := strings.TrimSpace(tasks[i].ID)
+		if tid == "" {
+			continue
+		}
+		if entry, ok := st.taskPlacements[tid]; ok {
+			if entry.found && entry.rec.Decision.Mode != "" {
+				toBuild = append(toBuild, pendingView{idx: i, rec: entry.rec})
+			}
+			continue
+		}
+		if h.store != nil {
+			if seen == nil {
+				seen = make(map[string]struct{}, 8)
+			}
+			if _, dup := seen[tid]; !dup {
+				seen[tid] = struct{}{}
+				missing = append(missing, tid)
+			}
 		}
 	}
-	if len(ids) == 0 {
-		return
-	}
-	h.preloadTaskPlacements(ids)
-	for i := range tasks {
-		if tasks[i].Placement == nil && strings.TrimSpace(tasks[i].ID) != "" {
-			tasks[i].Placement = h.BuildTaskPlacementView(tasks[i].ID)
+	st.mu.Unlock()
+	if len(missing) > 0 {
+		if evByTask, err := h.store.GetLatestBotTaskEventsByType(missing, TaskEventPlacement); err == nil {
+			st.mu.Lock()
+			for _, tid := range missing {
+				if _, exists := st.taskPlacements[tid]; exists {
+					continue
+				}
+				if ev, ok := evByTask[tid]; ok {
+					if rec, parsed := parseTaskPlacementEvent(ev); parsed {
+						putTaskPlacementCacheLocked(st, tid, cachedTaskPlacement{rec: rec, found: true})
+						continue
+					}
+				}
+				putTaskPlacementCacheLocked(st, tid, cachedTaskPlacement{found: false})
+			}
+			st.mu.Unlock()
 		}
+		for i := range tasks {
+			if tasks[i].Placement != nil {
+				continue
+			}
+			tid := strings.TrimSpace(tasks[i].ID)
+			if tid == "" {
+				continue
+			}
+			if _, inMissing := seen[tid]; inMissing {
+				tasks[i].Placement = h.BuildTaskPlacementView(tid)
+			}
+		}
+	}
+	for i := range toBuild {
+		tasks[toBuild[i].idx].Placement = h.buildTaskPlacementViewFromRecord(toBuild[i].rec)
 	}
 }
 func buildSplitPlacementInstructions(rec taskPlacementRecord) string {
