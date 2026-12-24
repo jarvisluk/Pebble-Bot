@@ -360,11 +360,14 @@ func stageAndVerifyPeerBundle(ctx context.Context, bundlePath, format string, ta
 			cleanupStagedArtifact(stageDir, stagedPath)
 			return "", "", err
 		}
-		if binPath := findWindowsAppBinary(stagedPath); binPath != "" {
-			if _, err := verifyPebbleBinary(ctx, binPath, expectedVer); err != nil {
-				cleanupStagedArtifact(stageDir, stagedPath)
-				return "", "", err
-			}
+		binPath := findWindowsAppBinary(stagedPath)
+		if binPath == "" {
+			cleanupStagedArtifact(stageDir, stagedPath)
+			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: "pebble binary not found inside Windows app bundle"}
+		}
+		if _, err := verifyPebbleBinary(ctx, binPath, expectedVer); err != nil {
+			cleanupStagedArtifact(stageDir, stagedPath)
+			return "", "", err
 		}
 		return stageDir, stagedPath, nil
 	default:
