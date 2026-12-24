@@ -56,15 +56,6 @@ data class QuotaAlertsConfigDto(
     val accountAliases: Map<String, String> = emptyMap(),
 )
 
-@Serializable
-data class PushCategoriesDto(
-    val bot: Boolean = true,
-    val approvalsAndTakeover: Boolean = true,
-    val projectSync: Boolean = true,
-    val quota: Boolean = true,
-    val systemAndMesh: Boolean = true,
-)
-
 data class QuotaAlertAliasTarget(
     val key: String,
     val label: String,
@@ -99,32 +90,16 @@ private suspend fun PebbleStore.sendTestQuotaAlert() {
     api.call<Map<String, Boolean>>("/api/harnesses/quota/alerts/test", method = "POST")
 }
 
-private suspend fun PebbleStore.loadPushCategories(): PushCategoriesDto =
-    api.call("/api/push/categories")
-
-private suspend fun PebbleStore.savePushCategories(cats: PushCategoriesDto): PushCategoriesDto =
-    api.call(
-        "/api/push/categories",
-        method = "PUT",
-        body = mapOf(
-            "bot" to cats.bot,
-            "approvalsAndTakeover" to cats.approvalsAndTakeover,
-            "projectSync" to cats.projectSync,
-            "quota" to cats.quota,
-            "systemAndMesh" to cats.systemAndMesh,
-        ),
-    )
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuotaAlertsCard(
     store: PebbleStore,
     aliasTargets: List<QuotaAlertAliasTarget>,
+    onOpenNotifications: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     var cfg by remember { mutableStateOf(QuotaAlertsConfigDto()) }
-    var pushCats by remember { mutableStateOf(PushCategoriesDto()) }
     var loaded by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -134,8 +109,6 @@ fun QuotaAlertsCard(
         if (!store.isConnected) return@LaunchedEffect
         runCatching { store.loadQuotaAlertsConfig() }
             .onSuccess { cfg = it }
-        runCatching { store.loadPushCategories() }
-            .onSuccess { pushCats = it }
         loaded = true
     }
 
@@ -224,6 +197,25 @@ fun QuotaAlertsCard(
                 }
             }
 
+            CardDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = store.t("quotaAlertCategoriesHint"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onOpenNotifications != null) {
+                    TextButton(onClick = onOpenNotifications) {
+                        Text(store.t("quotaAlertOpenNotifications"), fontSize = PebbleFont.caption)
+                    }
+                }
+            }
+
             if (statusMessage.isNotEmpty()) {
                 Text(text = statusMessage, color = p.mute, fontSize = PebbleFont.caption)
             }
@@ -261,30 +253,6 @@ fun QuotaAlertsCard(
                         label = { Text(store.t("quotaAlertDailyCap"), fontSize = PebbleFont.caption) },
                         singleLine = true,
                     )
-                }
-
-                CardDivider()
-
-                Text(text = store.t("pushCategoriesTitle"), color = p.text, fontSize = PebbleFont.body)
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(store.t("pushCatBot"), color = p.text, fontSize = PebbleFont.body)
-                    Switch(checked = pushCats.bot, onCheckedChange = { pushCats = pushCats.copy(bot = it) })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(store.t("pushCatApprovals"), color = p.text, fontSize = PebbleFont.body)
-                    Switch(checked = pushCats.approvalsAndTakeover, onCheckedChange = { pushCats = pushCats.copy(approvalsAndTakeover = it) })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(store.t("pushCatProjectSync"), color = p.text, fontSize = PebbleFont.body)
-                    Switch(checked = pushCats.projectSync, onCheckedChange = { pushCats = pushCats.copy(projectSync = it) })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(store.t("pushCatQuota"), color = p.text, fontSize = PebbleFont.body)
-                    Switch(checked = pushCats.quota, onCheckedChange = { pushCats = pushCats.copy(quota = it) })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(store.t("pushCatSystem"), color = p.text, fontSize = PebbleFont.body)
-                    Switch(checked = pushCats.systemAndMesh, onCheckedChange = { pushCats = pushCats.copy(systemAndMesh = it) })
                 }
 
                 CardDivider()
@@ -378,10 +346,6 @@ fun QuotaAlertsCard(
                     }
                     Button(onClick = {
                         save(cfg)
-                        scope.launch {
-                            runCatching { store.savePushCategories(pushCats) }
-                                .onSuccess { pushCats = it }
-                        }
                         showAdvanced = false
                     }) {
                         Text(store.t("save"))

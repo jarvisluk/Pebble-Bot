@@ -26,6 +26,7 @@ interface QuotaTabProps {
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onOpenModels?: () => void;
+  onOpenNotifications?: () => void;
 }
 
 interface QuotaMachineTarget {
@@ -301,7 +302,7 @@ const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, lang, t }
   );
 };
 
-export const QuotaTab: React.FC<QuotaTabProps> = ({ active, subTab: controlledSubTab, onSubTabChange, selfHostId, selfDeviceName, nodes, clusterRefreshSeq = 0, lang, onToast, onOpenModels }) => {
+export const QuotaTab: React.FC<QuotaTabProps> = ({ active, subTab: controlledSubTab, onSubTabChange, selfHostId, selfDeviceName, nodes, clusterRefreshSeq = 0, lang, onToast, onOpenModels, onOpenNotifications }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [localSubTab, setLocalSubTab] = useState<QuotaSubTab>('buckets');
   const subTab = controlledSubTab ?? localSubTab;
@@ -616,6 +617,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, subTab: controlledSu
             .map((q) => ({ key: `${mv.machine.peerId}:${q.harnessId}`, label: `${mv.machine.name} · ${q.label || q.harnessId}` })),
         )}
         onToast={onToast}
+        onOpenNotifications={onOpenNotifications}
       />
 
       {loading && visibleMachines.every((mv) => !mv.resp) && (

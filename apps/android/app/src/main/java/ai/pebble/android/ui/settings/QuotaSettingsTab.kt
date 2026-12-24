@@ -545,6 +545,7 @@ fun QuotaSettingsTab(
                 .filter { it.harnessId != "grok" && it.harnessId != "dsh" && it.account.isNullOrBlank() }
                 .map { QuotaAlertAliasTarget(key = "${mv.machine.peerId}:${it.harnessId}", label = "${mv.machine.name} · ${it.label}") }
         },
+        onOpenNotifications = { router.requestSelectSettingsTab(SettingsTab.GENERAL) },
     )
 
     if (loading && visibleMachines.all { it.resp == null }) {

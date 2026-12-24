@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import type {
   BotStatus,
   ConfirmOptions,
@@ -10,8 +10,33 @@ import type {
   ThemePref,
   UIModeConfig,
 } from '../../types';
+import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { UIModeCard } from './UIModeCard';
+
+export interface PushCategoriesConfig {
+  bot: boolean;
+  approvalsAndTakeover: boolean;
+  projectSync: boolean;
+  quota: boolean;
+  systemAndMesh: boolean;
+}
+
+const DEFAULT_PUSH_CATS: PushCategoriesConfig = {
+  bot: true,
+  approvalsAndTakeover: true,
+  projectSync: true,
+  quota: true,
+  systemAndMesh: true,
+};
+
+const PUSH_CATEGORY_ITEMS: ReadonlyArray<{ field: keyof PushCategoriesConfig; labelKey: string }> = [
+  { field: 'bot', labelKey: 'pushCatBot' },
+  { field: 'approvalsAndTakeover', labelKey: 'pushCatApprovals' },
+  { field: 'projectSync', labelKey: 'pushCatProjectSync' },
+  { field: 'quota', labelKey: 'pushCatQuota' },
+  { field: 'systemAndMesh', labelKey: 'pushCatSystem' },
+];
 
 interface GeneralTabProps {
   lang: ResolvedLang;
@@ -52,7 +77,47 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onConfirm,
   onToast,
 }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
+  const [pushCats, setPushCats] = useState<PushCategoriesConfig>(DEFAULT_PUSH_CATS);
+  const [pushCatsLoaded, setPushCatsLoaded] = useState(false);
+  const [pushCatsSaving, setPushCatsSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api<PushCategoriesConfig>('/api/push/categories')
+      .then((cats) => {
+        if (cancelled) return;
+        if (cats && typeof cats === 'object') {
+          setPushCats({ ...DEFAULT_PUSH_CATS, ...cats });
+          setPushCatsLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPushCatsLoaded(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persistPushCats = useCallback(async (next: PushCategoriesConfig) => {
+    const prev = pushCats;
+    setPushCats(next);
+    setPushCatsSaving(true);
+    try {
+      const saved = await api<PushCategoriesConfig>('/api/push/categories', {
+        method: 'PUT',
+        body: next,
+      });
+      setPushCats({ ...DEFAULT_PUSH_CATS, ...saved });
+      onToast(t('pushCategoriesSaved'));
+    } catch {
+      setPushCats(prev);
+      onToast(t('pushCategoriesSaveFailed'));
+    } finally {
+      setPushCatsSaving(false);
+    }
+  }, [onToast, pushCats, t]);
 
   return (
     <div id="sTabGeneral" className="tab-pane tab-anim">
@@ -88,6 +153,44 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           </div>
         </section>
       </div>
+
+      {pushCatsLoaded && (
+        <div className="set-group" data-testid="notifications-card">
+          <div className="set-group-hd">
+            <h2>{t('notificationsSection')}</h2>
+          </div>
+          <section className="set-card set-card-rows">
+            <div className="set-row">
+              <div className="set-row-main">
+                <span className="set-row-lbl">{t('pushCategoriesTitle')}</span>
+                <span className="set-row-sub">{t('pushCategoriesHint')}</span>
+              </div>
+            </div>
+            {PUSH_CATEGORY_ITEMS.map(({ field, labelKey }) => {
+              const on = pushCats[field];
+              const switchId = `sPushCat_${field}`;
+              return (
+                <div className="set-row" key={field}>
+                  <div className="set-row-main">
+                    <label htmlFor={switchId} className="set-row-lbl">{t(labelKey)}</label>
+                  </div>
+                  <div className="set-row-ctrl">
+                    <button
+                      type="button"
+                      id={switchId}
+                      role="switch"
+                      aria-checked={on}
+                      className={`sw${on ? ' on' : ''}`}
+                      disabled={pushCatsSaving}
+                      onClick={() => void persistPushCats({ ...pushCats, [field]: !on })}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        </div>
+      )}
 
       <div className="set-group">
         <div className="set-group-hd">

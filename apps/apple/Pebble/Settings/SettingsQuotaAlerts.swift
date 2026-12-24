@@ -17,14 +17,6 @@ struct QuotaAlertsConfigDTO: Codable, Equatable {
     var accountAliases: [String: String]? = [:]
 }
 
-struct PushCategoriesDTO: Codable, Equatable {
-    var bot: Bool = true
-    var approvalsAndTakeover: Bool = true
-    var projectSync: Bool = true
-    var quota: Bool = true
-    var systemAndMesh: Bool = true
-}
-
 struct QuotaAlertAliasTarget: Identifiable {
     let key: String
     let label: String
@@ -46,25 +38,15 @@ extension HubStore {
         struct Ack: Codable { let ok: Bool }
         let _: Ack = try await callAPI("/api/harnesses/quota/alerts/test", method: "POST")
     }
-
-    func loadPushCategories() async throws -> PushCategoriesDTO {
-        try await callAPI("/api/push/categories")
-    }
-
-    func savePushCategories(_ cats: PushCategoriesDTO) async throws -> PushCategoriesDTO {
-        let data = try SharedJSONCodec.encode(cats)
-        let raw = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        return try await callAPI("/api/push/categories", method: "PUT", body: raw)
-    }
 }
 
 struct SettingsQuotaAlertsSection: View {
     @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     let aliasTargets: [QuotaAlertAliasTarget]
 
     @State private var cfg = QuotaAlertsConfigDTO()
-    @State private var pushCats = PushCategoriesDTO()
     @State private var loaded = false
     @State private var saving = false
     @State private var showAdvanced = false
@@ -139,6 +121,19 @@ struct SettingsQuotaAlertsSection: View {
             .help(hub.t("quotaAlertAdvanced"))
             .disabled(!loaded)
 
+            HStack(spacing: 10) {
+                Text(hub.t("quotaAlertCategoriesHint"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button(hub.t("quotaAlertOpenNotifications")) {
+                    router.selectSettingsTab(.general)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+            }
+
             if !statusMessage.isEmpty {
                 Text(statusMessage)
                     .font(AppFont.font(.caption))
@@ -150,19 +145,14 @@ struct SettingsQuotaAlertsSection: View {
             if let remote = try? await hub.loadQuotaAlertsConfig() {
                 cfg = remote
             }
-            if let cats = try? await hub.loadPushCategories() {
-                pushCats = cats
-            }
             loaded = true
         }
         .sheet(isPresented: $showAdvanced) {
             SettingsQuotaAlertsAdvancedSheet(
                 cfg: $cfg,
-                pushCats: $pushCats,
                 aliasTargets: aliasTargets,
                 onSave: {
                     await saveConfig()
-                    await savePushCategories()
                 },
                 onTest: { await sendTest() },
                 onClose: { showAdvanced = false }
@@ -186,12 +176,6 @@ struct SettingsQuotaAlertsSection: View {
         }
     }
 
-    private func savePushCategories() async {
-        if let saved = try? await hub.savePushCategories(pushCats) {
-            pushCats = saved
-        }
-    }
-
     private func sendTest() async {
         do {
             try await hub.sendTestQuotaAlert()
@@ -206,7 +190,6 @@ private struct SettingsQuotaAlertsAdvancedSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Binding var cfg: QuotaAlertsConfigDTO
-    @Binding var pushCats: PushCategoriesDTO
     let aliasTargets: [QuotaAlertAliasTarget]
     let onSave: () async -> Void
     let onTest: () async -> Void
@@ -231,14 +214,6 @@ private struct SettingsQuotaAlertsAdvancedSheet: View {
                                 .foregroundStyle(p.text2)
                         }
                     }
-                }
-
-                Section(header: Text(hub.t("pushCategoriesTitle"))) {
-                    Toggle(hub.t("pushCatBot"), isOn: $pushCats.bot)
-                    Toggle(hub.t("pushCatApprovals"), isOn: $pushCats.approvalsAndTakeover)
-                    Toggle(hub.t("pushCatProjectSync"), isOn: $pushCats.projectSync)
-                    Toggle(hub.t("pushCatQuota"), isOn: $pushCats.quota)
-                    Toggle(hub.t("pushCatSystem"), isOn: $pushCats.systemAndMesh)
                 }
 
                 Section(header: Text(hub.t("quotaAlertResetSoon"))) {

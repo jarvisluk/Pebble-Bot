@@ -3,7 +3,32 @@ import android.Manifest; import android.content.Intent; import android.os.Build;
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Slider; import androidx.compose.material3.SliderDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UIModeConfig; import ai.pebble.android.data.UIModeNodeOverride; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
-import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import java.time.Instant; import kotlin.math.roundToInt
+import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import java.time.Instant; import kotlin.math.roundToInt
+
+@Serializable
+data class PushCategoriesDto(
+    val bot: Boolean = true,
+    val approvalsAndTakeover: Boolean = true,
+    val projectSync: Boolean = true,
+    val quota: Boolean = true,
+    val systemAndMesh: Boolean = true,
+)
+
+private suspend fun PebbleStore.loadPushCategories(): PushCategoriesDto =
+    api.call("/api/push/categories")
+
+private suspend fun PebbleStore.savePushCategories(cats: PushCategoriesDto): PushCategoriesDto =
+    api.call(
+        "/api/push/categories",
+        method = "PUT",
+        body = mapOf(
+            "bot" to cats.bot,
+            "approvalsAndTakeover" to cats.approvalsAndTakeover,
+            "projectSync" to cats.projectSync,
+            "quota" to cats.quota,
+            "systemAndMesh" to cats.systemAndMesh,
+        ),
+    )
 
 @Composable
 fun GeneralSettingsTab(store: PebbleStore) {
@@ -11,8 +36,42 @@ fun GeneralSettingsTab(store: PebbleStore) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var notifGranted by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
+    var pushCats by remember { mutableStateOf(PushCategoriesDto()) }
+    var pushCatsLoaded by remember { mutableStateOf(false) }
+    var pushCatsSaving by remember { mutableStateOf(false) }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifGranted = granted || NotificationHelper.hasNotificationPermission(context)
+    }
+    LaunchedEffect(store.isConnected) {
+        if (!store.isConnected) {
+            pushCatsLoaded = false
+            return@LaunchedEffect
+        }
+        runCatching { store.loadPushCategories() }
+            .onSuccess {
+                pushCats = it
+                pushCatsLoaded = true
+            }
+            .onFailure {
+                pushCatsLoaded = false
+            }
+    }
+    fun savePushCategories(next: PushCategoriesDto) {
+        val prev = pushCats
+        pushCats = next
+        pushCatsSaving = true
+        scope.launch {
+            runCatching { store.savePushCategories(next) }
+                .onSuccess { saved ->
+                    pushCats = saved
+                    Toast.makeText(context, store.t("pushCategoriesSaved"), Toast.LENGTH_SHORT).show()
+                }
+                .onFailure {
+                    pushCats = prev
+                    Toast.makeText(context, store.t("pushCategoriesSaveFailed"), Toast.LENGTH_SHORT).show()
+                }
+            pushCatsSaving = false
+        }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -88,6 +147,48 @@ fun GeneralSettingsTab(store: PebbleStore) {
                     color = if (notifGranted) p.sageInk else p.mute,
                     fontSize = PebbleFont.secondary,
                 )
+            }
+            if (store.isConnected && pushCatsLoaded) {
+                CardDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = store.t("pushCategoriesTitle"),
+                        color = p.text2,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = store.t("pushCategoriesHint"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                    )
+                }
+                val categoryRows = listOf(
+                    Triple("pushCatBot", pushCats.bot) { v: Boolean -> pushCats.copy(bot = v) },
+                    Triple("pushCatApprovals", pushCats.approvalsAndTakeover) { v: Boolean -> pushCats.copy(approvalsAndTakeover = v) },
+                    Triple("pushCatProjectSync", pushCats.projectSync) { v: Boolean -> pushCats.copy(projectSync = v) },
+                    Triple("pushCatQuota", pushCats.quota) { v: Boolean -> pushCats.copy(quota = v) },
+                    Triple("pushCatSystem", pushCats.systemAndMesh) { v: Boolean -> pushCats.copy(systemAndMesh = v) },
+                )
+                categoryRows.forEach { (labelKey, checked, updater) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = store.t(labelKey),
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                        PebbleSwitch(
+                            checked = checked,
+                            enabled = !pushCatsSaving,
+                            onCheckedChange = { savePushCategories(updater(it)) },
+                        )
+                    }
+                }
             }
         }
     }

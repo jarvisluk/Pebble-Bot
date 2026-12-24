@@ -344,6 +344,10 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
     onSelectTab?.('bots');
   }, [onSelectTab]);
 
+  const handleOpenGeneralTab = useCallback(() => {
+    onSelectTab?.('general');
+  }, [onSelectTab]);
+
   const titleKey = TAB_TITLE_KEY[tab] || 'tabGeneral';
   const activePane = !hidden;
 
@@ -477,6 +481,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               lang={lang}
               onToast={onToast}
               onOpenModels={onSelectTab ? handleOpenModelsEngines : undefined}
+              onOpenNotifications={onSelectTab ? handleOpenGeneralTab : undefined}
             />
           )}
 

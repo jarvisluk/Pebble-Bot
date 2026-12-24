@@ -1,5 +1,25 @@
 import SwiftUI
 
+struct PushCategoriesDTO: Codable, Equatable {
+    var bot: Bool = true
+    var approvalsAndTakeover: Bool = true
+    var projectSync: Bool = true
+    var quota: Bool = true
+    var systemAndMesh: Bool = true
+}
+
+extension HubStore {
+    func loadPushCategories() async throws -> PushCategoriesDTO {
+        try await callAPI("/api/push/categories")
+    }
+
+    func savePushCategories(_ cats: PushCategoriesDTO) async throws -> PushCategoriesDTO {
+        let data = try SharedJSONCodec.encode(cats)
+        let raw = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        return try await callAPI("/api/push/categories", method: "PUT", body: raw)
+    }
+}
+
 struct SettingsGeneralTab: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -10,6 +30,9 @@ struct SettingsGeneralTab: View {
     @State private var chatDetailPendingTarget: String?
     @State private var chatDetailLastSnappedIdx: Int = -1
     @State private var chatDetailHapticSeq: Int = 0
+    @State private var pushCats = PushCategoriesDTO()
+    @State private var pushCatsLoaded = false
+    @State private var pushCatsSaving = false
 
     private static let chatDetailLevels: [(key: String, titleKey: String, descKey: String)] = [
         ("minimal", "chatDetailMinimal", "chatDetailMinimalDesc"),
@@ -108,7 +131,66 @@ struct SettingsGeneralTab: View {
             )
             .tint(p.sageInk)
             .task { await pm.refreshAuthorizationStatus() }
+            .task(id: hub.isConnected) { await loadPushCategoriesIfNeeded() }
             PlatformNotificationExtrasRows()
+            if hub.isConnected && pushCatsLoaded {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hub.t("pushCategoriesTitle"))
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(p.text2)
+                    Text(hub.t("pushCategoriesHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                }
+                pushCategoryToggle("pushCatBot", keyPath: \.bot)
+                pushCategoryToggle("pushCatApprovals", keyPath: \.approvalsAndTakeover)
+                pushCategoryToggle("pushCatProjectSync", keyPath: \.projectSync)
+                pushCategoryToggle("pushCatQuota", keyPath: \.quota)
+                pushCategoryToggle("pushCatSystem", keyPath: \.systemAndMesh)
+            }
+        }
+    }
+
+    private func pushCategoryToggle(_ titleKey: String, keyPath: WritableKeyPath<PushCategoriesDTO, Bool>) -> some View {
+        Toggle(
+            hub.t(titleKey),
+            isOn: Binding(
+                get: { pushCats[keyPath: keyPath] },
+                set: { nextVal in
+                    var next = pushCats
+                    next[keyPath: keyPath] = nextVal
+                    Task { await savePushCategories(next) }
+                }
+            )
+        )
+        .tint(p.sageInk)
+        .disabled(pushCatsSaving)
+    }
+
+    private func loadPushCategoriesIfNeeded() async {
+        guard hub.isConnected else {
+            pushCatsLoaded = false
+            return
+        }
+        if let remote = try? await hub.loadPushCategories() {
+            pushCats = remote
+            pushCatsLoaded = true
+        } else {
+            pushCatsLoaded = false
+        }
+    }
+
+    private func savePushCategories(_ next: PushCategoriesDTO) async {
+        let prev = pushCats
+        pushCats = next
+        pushCatsSaving = true
+        defer { pushCatsSaving = false }
+        do {
+            pushCats = try await hub.savePushCategories(next)
+            hub.showToast(hub.t("pushCategoriesSaved"))
+        } catch {
+            pushCats = prev
+            hub.showToast(hub.t("pushCategoriesSaveFailed"))
         }
     }
 
