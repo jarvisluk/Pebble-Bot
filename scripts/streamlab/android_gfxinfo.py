@@ -20,6 +20,7 @@ SCHEMA_VERSION = "pebble.streamlab.v1"
 PLATFORM = "android"
 DEFAULT_PACKAGE = "ai.pebble.android"
 DEFAULT_JANK_THRESHOLD_MS = 16.67
+MAX_VALID_FRAME_DELTA_MS = 10_000.0
 
 PROFILEDATA_MARKER = "---PROFILEDATA---"
 
@@ -42,9 +43,11 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
 def parse_framestats(raw_output: str) -> list[dict[str, Any]]:
     """Parse all `---PROFILEDATA---` sections from `dumpsys gfxinfo <pkg> framestats`.
 
-    Filters out invalid/paused frames where:
+    Filters out invalid/paused/sentinel frames where:
       - `Flags != 0`
-      - `FrameCompleted <= IntendedVsync`
+      - `IntendedVsync <= 0` or `FrameCompleted <= 0` or `FrameCompleted <= IntendedVsync`
+      - computed `frameDeltaMs <= 0` or `frameDeltaMs > MAX_VALID_FRAME_DELTA_MS`
+        (e.g. `INT64_MAX` or uninitialized software-clock sentinels)
       - required numeric columns are missing or non-integer
 
     Returns a list of dicts containing:
@@ -100,10 +103,12 @@ def parse_framestats(raw_output: str) -> list[dict[str, Any]]:
 
         if flags != 0:
             continue
-        if intended_ns <= 0 or completed_ns <= intended_ns:
+        if intended_ns <= 0 or completed_ns <= 0 or completed_ns <= intended_ns:
             continue
 
         delta_ms = (completed_ns - intended_ns) / 1_000_000.0
+        if delta_ms <= 0.0 or delta_ms > MAX_VALID_FRAME_DELTA_MS:
+            continue
         frames.append(
             {
                 "flags": flags,
