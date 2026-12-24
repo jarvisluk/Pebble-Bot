@@ -15,6 +15,7 @@ if str(STREAMLAB_DIR) not in sys.path:
     sys.path.insert(0, str(STREAMLAB_DIR))
 
 import apple_driver  # noqa: E402
+import chaos_proxy  # noqa: E402
 import contracts  # noqa: E402
 from orchestrator import (  # noqa: E402
     DEFAULT_CASES,
@@ -74,6 +75,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Android applicationId for gfxinfo (default: {web_android_driver.DEFAULT_ANDROID_PACKAGE})",
     )
     parser.add_argument("--pebble-bin", default="", help="Optional path to pebble binary (default: bin/pebble)")
+    parser.add_argument(
+        "--network-profile",
+        choices=chaos_proxy.VALID_NETWORK_PROFILES,
+        default="none",
+        help="Optional WAN chaos proxy profile: none|wan-relay|mobile-4g-stall|midstream-drop",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Emit pre-flight and dual-pass plan without launching apps")
     parser.add_argument("--run-id", default="", help="Optional explicit run identifier")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
@@ -207,9 +214,13 @@ def finalize_streamlab_report(
         "schema": contracts.SCHEMA_VERSION,
         "runId": result.get("runId", ""),
         "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "networkProfile": result.get("networkProfile", "none"),
         "passed": all_gate_passed,
         "platforms": perf_gate_platforms,
     }
+    proxy_stats = result.get("proxyStats")
+    if proxy_stats:
+        perf_gate_payload["proxyStats"] = proxy_stats
     perf_gate_path = perf_dir / "perf_gate.json"
     perf_gate_path.write_text(json.dumps(perf_gate_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -277,6 +288,7 @@ def execute_four_platform_passes(
     android_host: str = "predator",
     android_serial: str = "",
     android_pkg: str = web_android_driver.DEFAULT_ANDROID_PACKAGE,
+    network_profile: str = "none",
 ) -> dict[str, Any]:
     """Run real web, macOS, iOS Simulator, and Android dual-pass execution and finalize reports."""
     run_dir = Path(result["outDir"])
@@ -323,14 +335,20 @@ def execute_four_platform_passes(
                 pebble_bin,
                 telemetry_dir,
                 tel_file,
+                network_profile=network_profile,
             )
+            if mac_res["perf"].get("proxyStats"):
+                result.setdefault("proxyStats", {})["macos_perf"] = mac_res["perf"]["proxyStats"]
         if mode in ("dual", "visual"):
             mac_res["visual_burst"] = apple_driver.run_macos_pass(
                 "visual_burst",
                 macos_app,
                 pebble_bin,
                 visual_dir,
+                network_profile=network_profile,
             )
+            if mac_res["visual_burst"].get("proxyStats"):
+                result.setdefault("proxyStats", {})["macos_visual_burst"] = mac_res["visual_burst"]["proxyStats"]
         apple_execution["macos"] = mac_res
         platform_execution["macos"] = mac_res
 
@@ -439,6 +457,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             run_id=args.run_id or None,
         )
+        result["networkProfile"] = args.network_profile
         if args.execute and not args.dry_run:
             macos_app = Path(args.macos_app) if args.macos_app else (REPO_ROOT / "bin" / "Pebble.app")
             ios_app = Path(args.ios_app) if args.ios_app else None
@@ -457,6 +476,7 @@ def main(argv: list[str] | None = None) -> int:
                 android_host=args.android_host,
                 android_serial=args.android_serial,
                 android_pkg=args.android_pkg,
+                network_profile=args.network_profile,
             )
 
     if args.json:
