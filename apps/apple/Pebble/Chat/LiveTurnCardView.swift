@@ -145,7 +145,6 @@ private struct LiveProseBubbleView: View {
     }
 
     var body: some View {
-        let _ = (targetBox.text = text)
         let hasVisibleText = !fastTrimWhitespace(displayedText).isEmpty
         Group {
             if hasVisibleText {
@@ -166,6 +165,12 @@ private struct LiveProseBubbleView: View {
             } else {
                 Color.clear.frame(width: 0, height: 0)
             }
+        }
+        .onAppear {
+            targetBox.text = text
+        }
+        .onChange(of: text) { _, newValue in
+            targetBox.text = newValue
         }
         .task(id: "\(isStreaming)|\(reduceMotion)|\(windowVisible)") {
             if !isStreaming || reduceMotion || !windowVisible {
@@ -205,7 +210,8 @@ private struct LiveProseBubbleView: View {
                     reduceMotion: reduceMotion
                 )
                 carry = res.nextCarry
-                if res.displayed.utf8.count > prevUtf8 || res.displayed != displayedText {
+                let nextUtf8 = res.displayed.utf8.count
+                if nextUtf8 != prevUtf8 || (cursor.didReset && res.displayed != displayedText) {
                     if prevUtf8 == 0 {
                         riseOffset = 2.5
                         riseOpacity = 0.72
@@ -344,6 +350,16 @@ private final class LiveTurnDerivedMemo {
         let activeTool: String
     }
 
+    private struct StaticTimelineKey: Equatable {
+        let stepsKey: StepsKey
+        let segsCount: Int
+        let lastSegSeq: Int
+        let lastSegUtf8Count: Int
+        let segmentSeq: Int
+        let interimKind: String
+        let interimOrder: Int64
+    }
+
     private struct TimelineKey: Equatable {
         let stepsKey: StepsKey
         let segsCount: Int
@@ -359,8 +375,11 @@ private final class LiveTurnDerivedMemo {
     private var stepsKey: StepsKey?
     private var sortedSteps: [LiveTurnStep] = []
     private var statusLabel: String = ""
+    private var staticTimelineKey: StaticTimelineKey?
     private var timelineKey: TimelineKey?
     private var timelineItems: [LiveTimelineItem] = []
+    private var lastHasActiveTail: Bool = false
+    private var lastActiveTailUtf8Count: Int = 0
 
     func resolveStepsAndLabel(
         for live: LiveTurn,
@@ -409,13 +428,16 @@ private final class LiveTurnDerivedMemo {
         let interim = live.interimText ?? ""
         let text = live.text ?? ""
         let tailHash = interim.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) }
+        let segSeq = live.segmentSeq ?? 0
+        let interimKind = live.interimKind ?? ""
+        let lastSegUtf8Count = lastSeg?.text.utf8.count ?? 0
         let key = TimelineKey(
             stepsKey: currentStepsKey,
             segsCount: segs.count,
             lastSegSeq: lastSeg?.seq ?? 0,
-            lastSegUtf8Count: lastSeg?.text.utf8.count ?? 0,
-            segmentSeq: live.segmentSeq ?? 0,
-            interimKind: live.interimKind ?? "",
+            lastSegUtf8Count: lastSegUtf8Count,
+            segmentSeq: segSeq,
+            interimKind: interimKind,
             interimUtf8Count: interim.utf8.count,
             textUtf8Count: text.utf8.count,
             interimTailHash: tailHash
@@ -423,9 +445,57 @@ private final class LiveTurnDerivedMemo {
         if key == timelineKey {
             return timelineItems
         }
+        let interimOrder = (live.interimOrder ?? 0) > 0 ? (live.interimOrder ?? 0) : 0
+        let sKey = StaticTimelineKey(
+            stepsKey: currentStepsKey,
+            segsCount: segs.count,
+            lastSegSeq: lastSeg?.seq ?? 0,
+            lastSegUtf8Count: lastSegUtf8Count,
+            segmentSeq: segSeq,
+            interimKind: interimKind,
+            interimOrder: interimOrder
+        )
+        if sKey == staticTimelineKey && lastHasActiveTail && interimOrder == 0 && !timelineItems.isEmpty {
+            let trimmedInterim = fastTrimWhitespace(interim)
+            let activeText = trimmedInterim.isEmpty ? (segs.isEmpty ? fastTrimWhitespace(text) : "") : trimmedInterim
+            let activeUtf8Count = activeText.utf8.count
+            let isLikelyNoReply = activeUtf8Count <= 16 && isNoReplyMarker(activeText)
+            let mayDupLast = lastSeg != nil && activeUtf8Count == lastSegUtf8Count
+            if activeUtf8Count > 0 && activeUtf8Count >= lastActiveTailUtf8Count && !isLikelyNoReply && !mayDupLast {
+                let lastIdx = timelineItems.count - 1
+                switch timelineItems[lastIdx] {
+                case let .prose(id, seq, _, true, createdAt):
+                    timelineItems[lastIdx] = .prose(id: id, seq: seq, text: activeText, isStreaming: true, createdAt: createdAt)
+                    lastActiveTailUtf8Count = activeUtf8Count
+                    timelineKey = key
+                    return timelineItems
+                case let .thought(id, seq, _, true, createdAt):
+                    timelineItems[lastIdx] = .thought(id: id, seq: seq, text: activeText, isStreaming: true, createdAt: createdAt)
+                    lastActiveTailUtf8Count = activeUtf8Count
+                    timelineKey = key
+                    return timelineItems
+                default:
+                    break
+                }
+            }
+        }
         let items = buildLiveTimeline(for: live, preSortedSteps: preSortedSteps)
+        staticTimelineKey = sKey
         timelineKey = key
         timelineItems = items
+        if let tail = items.last {
+            switch tail {
+            case let .prose(_, _, tailText, true, _), let .thought(_, _, tailText, true, _):
+                lastHasActiveTail = true
+                lastActiveTailUtf8Count = tailText.utf8.count
+            default:
+                lastHasActiveTail = false
+                lastActiveTailUtf8Count = 0
+            }
+        } else {
+            lastHasActiveTail = false
+            lastActiveTailUtf8Count = 0
+        }
         return items
     }
 }

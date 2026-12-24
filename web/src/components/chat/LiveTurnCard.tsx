@@ -2,7 +2,9 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import type { BotStatus, ResolvedLang } from '../../types';
 import {
   buildLinearTimeline,
+  isNoReplyMarker,
   visibleLiveTimelineItems,
+  type LinearTimelineItem,
   type LiveTurnState,
   type LiveTurnToolStep,
 } from '../../lib/liveTurn';
@@ -296,13 +298,19 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       }
       const tailEl = tailRef.current;
       const tailHtml = streamParts?.tailHtml ?? '';
-      if (tailEl && tailHtml !== prevTailHtmlRef.current) {
+      const displayedLen = displayedText.length;
+      const htmlChanged = tailHtml !== prevTailHtmlRef.current;
+      const delta = displayedLen - prevLenRef.current;
+      if (!htmlChanged && delta <= 0) {
+        if (delta < 0) prevLenRef.current = displayedLen;
+        return;
+      }
+      if (tailEl && htmlChanged) {
         tailEl.innerHTML = tailHtml;
         prevTailHtmlRef.current = tailHtml;
       }
 
-      const delta = displayedText.length - prevLenRef.current;
-      prevLenRef.current = displayedText.length;
+      prevLenRef.current = displayedLen;
       if (delta <= 0 || !tailEl) return;
       if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
         return;
@@ -375,7 +383,111 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     prevTurnIdRef.current = liveTurn.turnId;
   }
 
-  const timeline = useMemo(() => buildLinearTimeline(liveTurn), [liveTurn]);
+  const staticTimeline = useMemo(
+    () =>
+      buildLinearTimeline({
+        ...liveTurn,
+        interimText: '',
+        text: '',
+      }),
+    [
+      liveTurn.turnId,
+      liveTurn.segments,
+      liveTurn.steps,
+      liveTurn.plan,
+      liveTurn.startedAt,
+      liveTurn.interimKind,
+      liveTurn.segmentSeq,
+      liveTurn.interimOrder,
+    ]
+  );
+
+  const timeline = useMemo(() => {
+    const activeText = liveTurn.interimText.trim();
+    const fallbackText = !activeText && staticTimeline.length === 0 ? liveTurn.text.trim() : '';
+    const tailText = activeText || fallbackText;
+    const tailKind: '' | 'prose' | 'thought' = activeText
+      ? liveTurn.interimKind || 'prose'
+      : fallbackText
+        ? 'prose'
+        : '';
+    if (!tailText || !tailKind || (tailKind === 'prose' && isNoReplyMarker(tailText))) {
+      return staticTimeline;
+    }
+
+    const baseLen = staticTimeline.length;
+    const lastBase = baseLen > 0 ? staticTimeline[baseLen - 1] : undefined;
+    if (
+      lastBase &&
+      lastBase.kind !== 'tool_burst' &&
+      lastBase.kind === tailKind &&
+      lastBase.text === tailText
+    ) {
+      return staticTimeline;
+    }
+
+    const tailOrder =
+      typeof liveTurn.interimOrder === 'number' &&
+      Number.isFinite(liveTurn.interimOrder) &&
+      liveTurn.interimOrder > 0
+        ? liveTurn.interimOrder
+        : 0;
+
+    if (baseLen > 0) {
+      let maxOrder = 0;
+      let allOrdered = true;
+      for (let i = 0; i < baseLen; i += 1) {
+        const item = staticTimeline[i];
+        if (item.kind !== 'tool_burst' && liveTurn.segmentSeq > 0 && item.seq === liveTurn.segmentSeq) {
+          return buildLinearTimeline(liveTurn);
+        }
+        if (item.order > maxOrder) maxOrder = item.order;
+        if (item.order <= 0) allOrdered = false;
+      }
+      if (allOrdered && maxOrder > 0 && tailOrder > 0 && tailOrder < maxOrder) {
+        return buildLinearTimeline(liveTurn);
+      }
+    }
+
+    const tailSeq = liveTurn.segmentSeq > 0 ? liveTurn.segmentSeq : baseLen + 1;
+    const baseId = `${tailKind}-${tailSeq}`;
+    let id = baseId;
+    if (baseLen > 0) {
+      let hasDup = false;
+      for (let i = 0; i < baseLen; i += 1) {
+        if (staticTimeline[i].id === baseId) {
+          hasDup = true;
+          break;
+        }
+      }
+      if (hasDup) {
+        const used = new Set<string>();
+        for (let i = 0; i < baseLen; i += 1) used.add(staticTimeline[i].id);
+        let n = 2;
+        while (used.has(`${baseId}-${n}`)) n += 1;
+        id = `${baseId}-${n}`;
+      }
+    }
+
+    const tailItem: LinearTimelineItem = {
+      id,
+      kind: tailKind,
+      seq: tailSeq,
+      order: tailOrder,
+      createdAt: liveTurn.startedAt || 0,
+      text: tailText,
+      isActive: true,
+    };
+    return baseLen === 0 ? [tailItem] : [...staticTimeline, tailItem];
+  }, [
+    staticTimeline,
+    liveTurn.interimText,
+    liveTurn.text,
+    liveTurn.interimKind,
+    liveTurn.segmentSeq,
+    liveTurn.interimOrder,
+    liveTurn.startedAt,
+  ]);
   const visibleTimeline = useMemo(
     () => visibleLiveTimelineItems(timeline, expanded),
     [timeline, expanded]

@@ -1086,14 +1086,38 @@ class EventStream {
     }
     private suspend fun readSseLoop(source: BufferedSource, cursor: SseCursorTracker, isStillActive: () -> Boolean, onReady: suspend () -> Unit, onResyncNeeded: suspend () -> Unit, onEvent: suspend (String, JsonObject) -> Unit) {
         var event = "message"; var eventId = ""
-        val dataLines = mutableListOf<String>()
+        val dataBuilder = StringBuilder(256)
+        var hasData = false
         while (isStillActive()) {
-            val rawLine = source.readUtf8Line() ?: break; val line = rawLine.removeSuffix("\r")
+            val rawLine = source.readUtf8Line() ?: break
+            val line = if (rawLine.endsWith('\r')) rawLine.substring(0, rawLine.length - 1) else rawLine
             when {
-                line.isEmpty() -> { if (event == "ready") { onReady() } else if (dataLines.isNotEmpty()) { val rawJson = if (dataLines.size == 1) dataLines[0] else dataLines.joinToString("\n"); val obj = runCatching { HubJson.parseToJsonElement(rawJson).jsonObject }.getOrNull(); if (obj != null) { val payload = (obj["payload"] as? JsonObject) ?: obj; val payloadSeq = (obj["seq"] as? JsonPrimitive)?.longOrNull ?: obj["seq"]?.asDisplayString()?.toLongOrNull(); val payloadEpoch = if (event == "resync_required") payload["epoch"]?.asDisplayString() else null; val payloadLatestSeq = if (event == "resync_required") ((payload["latestSeq"] as? JsonPrimitive)?.longOrNull ?: payload["latestSeq"]?.asDisplayString()?.toLongOrNull()) else null; val needsResync = cursor.observe(event = event, eventId = eventId, payloadSeq = payloadSeq, payloadEpoch = payloadEpoch, payloadLatestSeq = payloadLatestSeq); onEvent(event, payload); if (needsResync) { onResyncNeeded() } } }; event = "message"; eventId = ""; dataLines.clear() }
+                line.isEmpty() -> {
+                    if (event == "ready") {
+                        onReady()
+                    } else if (hasData) {
+                        val rawJson = dataBuilder.toString()
+                        val obj = runCatching { HubJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                        if (obj != null) {
+                            val payload = (obj["payload"] as? JsonObject) ?: obj
+                            val payloadSeq = (obj["seq"] as? JsonPrimitive)?.longOrNull ?: obj["seq"]?.asDisplayString()?.toLongOrNull()
+                            val payloadEpoch = if (event == "resync_required") payload["epoch"]?.asDisplayString() else null
+                            val payloadLatestSeq = if (event == "resync_required") ((payload["latestSeq"] as? JsonPrimitive)?.longOrNull ?: payload["latestSeq"]?.asDisplayString()?.toLongOrNull()) else null
+                            val needsResync = cursor.observe(event = event, eventId = eventId, payloadSeq = payloadSeq, payloadEpoch = payloadEpoch, payloadLatestSeq = payloadLatestSeq)
+                            onEvent(event, payload)
+                            if (needsResync) { onResyncNeeded() }
+                        }
+                    }
+                    event = "message"; eventId = ""; dataBuilder.setLength(0); hasData = false
+                }
                 line.startsWith(":") -> Unit
                 line.startsWith("id:") -> { val raw = line.substring(3).trim(); if (raw.isNotEmpty()) eventId = raw }
-                line.startsWith("event:") -> { event = line.substring(6).trim() }; line.startsWith("data:") -> { dataLines.add(line.substring(5).trimStart()) }
+                line.startsWith("event:") -> { event = line.substring(6).trim() }
+                line.startsWith("data:") -> {
+                    if (hasData) dataBuilder.append('\n')
+                    dataBuilder.append(line.substring(5).trimStart())
+                    hasData = true
+                }
             }
         }
     }

@@ -2552,12 +2552,23 @@ enum StreamDripPacer {
         var displayedUtf8Count: Int = 0
         var targetUtf8Count: Int = 0
         var targetCharCount: Int = 0
+        var targetFirstByte: UInt8 = 0
+        var targetLastByte: UInt8 = 0
+        var targetMidByte: UInt8 = 0
+        var didReset: Bool = false
 
         init(target: String = "") {
             self.target = target
             self.index = target.startIndex
-            self.targetUtf8Count = target.utf8.count
+            let utf8 = target.utf8
+            let count = utf8.count
+            self.targetUtf8Count = count
             self.targetCharCount = target.count
+            if count > 0 {
+                self.targetFirstByte = utf8[utf8.startIndex]
+                self.targetLastByte = utf8[utf8.index(utf8.startIndex, offsetBy: count - 1)]
+                self.targetMidByte = utf8[utf8.index(utf8.startIndex, offsetBy: count >> 1)]
+            }
         }
     }
 
@@ -2576,26 +2587,68 @@ enum StreamDripPacer {
             state.index = target.endIndex
             state.charOffset = state.targetCharCount
             state.displayedUtf8Count = state.targetUtf8Count
+            state.didReset = true
             return AdvanceResult(displayed: target, nextCarry: 0, done: true)
         }
-        let targetUtf8 = target.utf8.count
-        if targetUtf8 != state.targetUtf8Count || target != state.target {
-            if targetUtf8 >= state.targetUtf8Count && target.hasPrefix(state.target) {
-                let tailStart = target.utf8.index(target.utf8.startIndex, offsetBy: state.targetUtf8Count)
+        let targetUtf8View = target.utf8
+        let targetUtf8 = targetUtf8View.count
+        let prevUtf8 = state.targetUtf8Count
+        let prevTargetChanged: Bool
+        if targetUtf8 != prevUtf8 {
+            prevTargetChanged = true
+        } else if targetUtf8 == 0 {
+            prevTargetChanged = false
+        } else if targetUtf8View[targetUtf8View.startIndex] != state.targetFirstByte
+            || targetUtf8View[targetUtf8View.index(targetUtf8View.startIndex, offsetBy: targetUtf8 - 1)] != state.targetLastByte
+            || targetUtf8View[targetUtf8View.index(targetUtf8View.startIndex, offsetBy: targetUtf8 >> 1)] != state.targetMidByte {
+            prevTargetChanged = true
+        } else {
+            prevTargetChanged = (target != state.target)
+        }
+        if prevTargetChanged {
+            let isMonotonicAppend: Bool
+            if prevUtf8 == 0 {
+                isMonotonicAppend = true
+            } else if targetUtf8 > prevUtf8 {
+                let firstMatches = targetUtf8View[targetUtf8View.startIndex] == state.targetFirstByte
+                let prevLastMatches = targetUtf8View[targetUtf8View.index(targetUtf8View.startIndex, offsetBy: prevUtf8 - 1)] == state.targetLastByte
+                if !firstMatches || !prevLastMatches {
+                    isMonotonicAppend = false
+                } else if targetUtf8View[targetUtf8View.index(targetUtf8View.startIndex, offsetBy: prevUtf8 >> 1)] != state.targetMidByte {
+                    isMonotonicAppend = false
+                } else if prevUtf8 <= 128 {
+                    isMonotonicAppend = target.hasPrefix(state.target)
+                } else {
+                    isMonotonicAppend = true
+                }
+            } else {
+                isMonotonicAppend = false
+            }
+            if isMonotonicAppend {
+                let tailStart = targetUtf8View.index(targetUtf8View.startIndex, offsetBy: prevUtf8)
                 let addedChars = target[tailStart...].count
                 let newTargetCharCount = state.targetCharCount + addedChars
                 let prevDisplayedUtf8 = min(state.displayedUtf8Count, targetUtf8)
                 state.target = target
                 state.targetUtf8Count = targetUtf8
                 state.targetCharCount = newTargetCharCount
-                state.index = target.utf8.index(target.utf8.startIndex, offsetBy: prevDisplayedUtf8)
+                if targetUtf8 > 0 {
+                    state.targetFirstByte = targetUtf8View[targetUtf8View.startIndex]
+                    state.targetLastByte = targetUtf8View[targetUtf8View.index(targetUtf8View.startIndex, offsetBy: targetUtf8 - 1)]
+                    state.targetMidByte = targetUtf8View[targetUtf8View.index(targetUtf8View.startIndex, offsetBy: targetUtf8 >> 1)]
+                }
+                state.didReset = false
+                state.index = targetUtf8View.index(targetUtf8View.startIndex, offsetBy: prevDisplayedUtf8)
             } else {
                 state = CursorState(target: target)
                 state.index = target.endIndex
                 state.charOffset = state.targetCharCount
                 state.displayedUtf8Count = state.targetUtf8Count
+                state.didReset = true
                 return AdvanceResult(displayed: target, nextCarry: 0, done: true)
             }
+        } else {
+            state.didReset = false
         }
         let backlog = state.targetCharCount - state.charOffset
         if backlog <= 0 {

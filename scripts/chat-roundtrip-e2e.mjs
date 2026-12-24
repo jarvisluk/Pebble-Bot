@@ -1316,7 +1316,7 @@ async function runCaseTC03(cdp, opts) {
     if (metrics.p95FrameMs > 55) {
       failures.push(`p95FrameMs ${metrics.p95FrameMs}ms > 55ms`);
     }
-    if (metrics.textProgressFrames < 8) {
+    if (!opts.perfOnly && metrics.textProgressFrames < 8) {
       failures.push(`textProgressFrames ${metrics.textProgressFrames} < 8`);
     }
     if (metrics.maxLiveTextLen > 0 && maxGainRatio >= 0.75) {

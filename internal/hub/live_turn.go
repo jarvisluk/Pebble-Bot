@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const liveTextMaxBytes, liveInterimMaxBytes, liveProseMaxBytes, liveStepsMax, liveSegmentsMax, liveChunkFlushBytes, liveChunkFlushDelay = 64 << 10, 4 << 10, 64 << 10, 200, 40, 256, 8 * time.Millisecond
+const liveTextMaxBytes, liveInterimMaxBytes, liveProseMaxBytes, liveStepsMax, liveSegmentsMax, liveChunkFlushBytes, liveChunkFlushDelay, thoughtSyncMinDeltaBytes = 64 << 10, 4 << 10, 64 << 10, 200, 40, 256, 8 * time.Millisecond, 128
 
 type LiveTurnStep struct {
 	Seq       int64  `json:"seq"`
@@ -59,6 +59,7 @@ type LiveTurnStatus struct {
 	needNewline, proseSealed, thoughtSealed, sawTool, hasStreamedProse, thoughtDirty, proseDirty bool
 	textBuf, activeProseBuf, activeProseFullBuf, activeThoughtBuf                    strings.Builder
 	proseStartOffset                                                                 int
+	lastThoughtSyncLen                                                               int
 	activeProseDiverged, activeProseFullDiverged                                     bool
 	activeProse, activeProseFull, lastSubstantiveProseFull                           string
 	lastSubstantiveProseSeq                                                          int64
@@ -250,13 +251,20 @@ func (l *LiveTurnStatus) filterNextStepLiveChunkLocked(chunk string) string {
 	return out.String()
 }
 
-func (l *LiveTurnStatus) syncThoughtLocked() {
+func (l *LiveTurnStatus) syncThoughtLocked(force bool) {
 	if l == nil || !l.thoughtDirty {
 		return
 	}
-	if l.thoughtDirty = false; l.InterimKind != "thought" {
+	if l.InterimKind != "thought" {
+		l.thoughtDirty = false
 		return
 	}
+	bufLen := l.activeThoughtBuf.Len()
+	if !force && l.lastThoughtSyncLen > 0 && bufLen-l.lastThoughtSyncLen < thoughtSyncMinDeltaBytes {
+		return
+	}
+	l.thoughtDirty = false
+	l.lastThoughtSyncLen = bufLen
 	summary := extractThoughtSummary(l.activeThoughtBuf.String())
 	if summary != "" && summary != l.InterimText {
 		l.InterimText = summary
@@ -281,7 +289,11 @@ func (l *LiveTurnStatus) activeProseFullStringLocked() string {
 	if l.activeProseFullDiverged || l.activeProseFullBuf.Len() > 0 {
 		return l.activeProseFullBuf.String()
 	}
-	return l.activeProseStringLocked()
+	base := l.activeProseStringLocked()
+	if l.noReplyFilter.Holding() {
+		return base + l.noReplyFilter.holdBuf.String()
+	}
+	return base
 }
 func (l *LiveTurnStatus) materializeActiveProseLocked() {
 	if l.activeProseDiverged {
@@ -334,7 +346,7 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	if l == nil {
 		return nil
 	}
-	l.syncThoughtLocked()
+	l.syncThoughtLocked(true)
 	l.syncTextLocked()
 	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimOrder: l.InterimOrder, InterimKind: l.InterimKind, InterimText: l.InterimText, ContextTokens: l.ContextTokens, ContextWindowTokens: l.ContextWindowTokens, nextSeq: l.nextSeq, nextOrder: l.nextOrder, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
 	if len(l.Steps) > 0 {
@@ -575,7 +587,7 @@ func (h *Hub) endLiveTurn(lane *botLane) *LiveTurnStatus {
 	return snap
 }
 func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
-	l.syncThoughtLocked()
+	l.syncThoughtLocked(true)
 	l.syncTextLocked()
 	t := strings.TrimSpace(l.InterimText)
 	if t == "" || l.InterimKind == "" {
@@ -804,6 +816,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lt.activeProseBuf.Reset()
 		lt.activeProseFullBuf.Reset()
 		lt.activeThoughtBuf.Reset()
+		lt.lastThoughtSyncLen = 0
 		lt.proseStartOffset = lt.textBuf.Len()
 		lt.activeProseDiverged = lt.proseStartOffset >= liveTextMaxBytes
 		lt.activeProseFullDiverged = lt.activeProseDiverged
@@ -832,14 +845,17 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 	if !lt.activeProseDiverged && lt.activeProseBuf.Len() > 0 {
 		lt.activeProseDiverged = true
 	}
-	if visibleChunk != chunk || lt.inNextStepFence || lt.fenceHoldBuf.Len() > 0 || lt.noReplyFilter.Holding() {
-		lt.materializeActiveProseFullLocked()
-	}
 	if lt.activeProseFullDiverged {
 		if lt.activeProseFullBuf.Cap() == 0 {
 			lt.activeProseFullBuf.Grow(max(512, len(chunk)))
 		}
 		lt.activeProseFullBuf.WriteString(chunk)
+	} else if !lt.noReplyFilter.Holding() && (visibleChunk != unheldChunk || lt.inNextStepFence || lt.fenceHoldBuf.Len() > 0) {
+		lt.materializeActiveProseFullLocked()
+		if lt.activeProseFullBuf.Cap() == 0 {
+			lt.activeProseFullBuf.Grow(max(512, len(unheldChunk)))
+		}
+		lt.activeProseFullBuf.WriteString(unheldChunk)
 	}
 	if visibleChunk != "" {
 		if !lt.activeProseDiverged {
@@ -857,9 +873,9 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 				if !lt.activeProseFullDiverged {
 					lt.materializeActiveProseFullLocked()
 					if lt.activeProseFullBuf.Cap() == 0 {
-						lt.activeProseFullBuf.Grow(max(512, len(chunk)))
+						lt.activeProseFullBuf.Grow(max(512, len(unheldChunk)))
 					}
-					lt.activeProseFullBuf.WriteString(chunk)
+					lt.activeProseFullBuf.WriteString(unheldChunk)
 				}
 				if remText > 0 {
 					toWrite := visibleChunk
@@ -952,6 +968,7 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.activeProseBuf.Reset()
 		lt.activeProseFullBuf.Reset()
 		lt.activeThoughtBuf.Reset()
+		lt.lastThoughtSyncLen = 0
 		lt.proseStartOffset = lt.textBuf.Len()
 		lt.activeProseDiverged = lt.proseStartOffset >= liveTextMaxBytes
 		lt.activeProseFullDiverged = lt.activeProseDiverged
@@ -965,6 +982,7 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		preEvt = h.takeLiveChunkEventLocked(lane)
 		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
 		lt.activeThoughtBuf.Reset()
+		lt.lastThoughtSyncLen = 0
 		lt.thoughtDirty, lt.thoughtSealed = false, false
 		lt.SegmentSeq++
 		lt.nextOrder++
@@ -1129,13 +1147,10 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	if lt == nil || (chunkLen == 0 && !dirty) {
 		return nil
 	}
-	lt.syncThoughtLocked()
+	lt.syncThoughtLocked(false)
 	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
 	if lt.InterimKind != "prose" || segOrKindChanged || chunkLen == 0 {
 		lt.syncProseLocked()
-	}
-	if lt.textBuf.Len() > 0 && lt.textBuf.Len() != len(lt.Text) {
-		lt.Text = lt.textBuf.String()
 	}
 	if chunkLen == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
 		return nil
@@ -1165,7 +1180,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 		lt.lastSentInterimText = lt.InterimText
 	}
 	if len(lt.pendingSegments) > 0 {
-		payload.Segments, lt.pendingSegments = append([]LiveTurnSegment(nil), lt.pendingSegments...), nil
+		payload.Segments, lt.pendingSegments = lt.pendingSegments, nil
 	}
 	if chunkLen == 0 && !includeInterimText && len(payload.Segments) == 0 {
 		return nil
@@ -1190,7 +1205,7 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 	var toolPayload any
 	if tool != "" && lane.live != nil {
 		lt := lane.live
-		lt.syncThoughtLocked()
+		lt.syncThoughtLocked(true)
 		lt.syncProseLocked()
 		lt.nextSeq++
 		lt.nextOrder++
@@ -1228,7 +1243,7 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 		}
 		var deltaSegments []LiveTurnSegment
 		if len(lt.pendingSegments) > 0 {
-			deltaSegments, lt.pendingSegments = append([]LiveTurnSegment(nil), lt.pendingSegments...), nil
+			deltaSegments, lt.pendingSegments = lt.pendingSegments, nil
 		}
 		// Build payload directly under lane.liveMu without cloning full Steps/Segments/Text.
 		toolPayload = liveToolUsePayload(botID, tool, lt, deltaSegments)
@@ -1314,6 +1329,7 @@ type taskLiveStreamer struct {
 	timer                         *time.Timer
 	lastFlush                     time.Time
 	liveTextBuf                   strings.Builder
+	liveTextDirty                 bool
 	needNewline                   bool
 	noReplyFilter                 noReplyStreamFilter
 	toolOrder                     []string
@@ -1447,9 +1463,7 @@ func (s *taskLiveStreamer) appendVisibleChunkLocked(chunk string) {
 		} else {
 			s.liveTextBuf.WriteString(chunk)
 		}
-		if s.run != nil {
-			s.run.setLiveText(s.liveTextBuf.String())
-		}
+		s.liveTextDirty = true
 	}
 	s.pending = append(s.pending, chunk...)
 }
@@ -1507,6 +1521,10 @@ func (s *taskLiveStreamer) flushLocked() {
 	chunk := string(s.pending)
 	s.pending = nil
 	s.lastFlush = time.Now()
+	if s.run != nil && s.liveTextDirty {
+		s.run.setLiveText(s.liveTextBuf.String())
+		s.liveTextDirty = false
+	}
 	s.ops = append(s.ops, taskStreamOp{chunk: chunk, createdAt: s.hub.now().UnixMilli()})
 	s.signalWriter()
 }
@@ -1546,6 +1564,7 @@ func (s *taskLiveStreamer) RecordTool(toolName string) {
 	}
 	if s.run != nil {
 		s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
+		s.liveTextDirty = false
 	}
 	s.ops = append(s.ops, taskStreamOp{isTool: true, toolName: toolName, tools: append([]string(nil), s.formattedTools...), toolCount: s.toolTotal, createdAt: s.hub.now().UnixMilli()})
 	s.signalWriter()

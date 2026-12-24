@@ -188,6 +188,7 @@ func TestLiveTurnTextCapAndCoalescing(t *testing.T) {
 		h.liveAppendText(lane, strings.Repeat("x", 600))
 	}
 	lane.liveMu.Lock()
+	lane.live.syncTextLocked()
 	text := lane.live.Text
 	lane.liveMu.Unlock()
 	tbFailIf(t, len(text) > liveTextMaxBytes, "live text exceeded cap: %d", len(text))
@@ -1155,4 +1156,75 @@ func TestNoReplyStreamFilterUnit(t *testing.T) {
 	tbGotEq(t, f.Filter("No"), "", "short prefix held while ambiguous")
 	tbGotEq(t, f.FlushNonMarker(), "No", "short non-marker flushed on close/tool")
 }
+
+func TestLiveAppendTextNoReplyHoldDoesNotTriggerDoubleWrite(t *testing.T) {
+	t.Parallel()
+	m := &liveTurnMockHarness{}
+	h := newLiveTurnTestHub(t, m)
+	lane := h.lanes["alpha"]
+	h.startLiveTurn(lane, "sess-no-dbl", 1, h.now())
+
+	// Prefix "N" briefly holds in noReplyFilter, then disambiguates cleanly.
+	h.liveAppendText(lane, "N")
+	lane.liveMu.Lock()
+	tbFailIf(t, !lane.live.noReplyFilter.Holding(), "expected short prefix to be held")
+	tbFailIf(t, lane.live.activeProseFullDiverged, "holding alone must not mark activeProseFullDiverged")
+	tbFailIf(t, lane.live.activeProseFullBuf.Len() != 0, "holding alone must not allocate/write activeProseFullBuf")
+	lane.liveMu.Unlock()
+
+	h.liveAppendText(lane, "ote: ")
+	h.liveAppendText(lane, "stream continues normally without divergence.")
+	lane.liveMu.Lock()
+	tbFailIf(t, lane.live.activeProseFullDiverged, "normal reply after hold release must not double-write")
+	tbFailIf(t, lane.live.activeProseFullBuf.Len() != 0, "activeProseFullBuf should remain empty")
+	tbGotEq(t, lane.live.Text, "", "lt.Text should stay lazy until snapshot/sync")
+	lane.liveMu.Unlock()
+
+	snap := lane.liveTurnSnapshot()
+	tbGotEq(t, snap.Text, "Note: stream continues normally without divergence.", "snapshot text")
+	tbGotEq(t, snap.activeProseFull, "Note: stream continues normally without divergence.", "snapshot activeProseFull")
+
+	// Chunked NO_REPLY must still report full raw marker via activeProseFullStringLocked.
+	h.startLiveTurn(lane, "sess-no-reply-raw", 2, h.now())
+	h.liveAppendText(lane, "NO")
+	h.liveAppendText(lane, "_REPLY")
+	lane.liveMu.Lock()
+	tbFailIf(t, lane.live.activeProseFullDiverged, "held NO_REPLY should not duplicate into activeProseFullBuf")
+	tbGotEq(t, lane.live.activeProseFullStringLocked(), "NO_REPLY", "held NO_REPLY full prose")
+	tbGotEq(t, lane.live.textBuf.String(), "", "held NO_REPLY must not enter visible textBuf")
+	lane.liveMu.Unlock()
+}
+
+func TestSyncThoughtLockedThrottlesAndForceSyncs(t *testing.T) {
+	t.Parallel()
+	var lt LiveTurnStatus
+	lt.InterimKind = "thought"
+	lt.activeThoughtBuf.WriteString("Initial thought line")
+	lt.thoughtDirty = true
+
+	// First sync always executes even below threshold.
+	lt.syncThoughtLocked(false)
+	tbGotEq(t, lt.InterimText, "Initial thought line", "initial thought sync")
+	tbFailIf(t, lt.thoughtDirty, "thoughtDirty should clear after sync")
+
+	// Small append (<128B) is deferred when force=false.
+	lt.activeThoughtBuf.WriteString(" plus small delta")
+	lt.thoughtDirty = true
+	lt.syncThoughtLocked(false)
+	tbGotEq(t, lt.InterimText, "Initial thought line", "small delta should be throttled")
+	tbFailIf(t, !lt.thoughtDirty, "thoughtDirty must stay true when throttled")
+
+	// Force sync materializes exact content.
+	lt.syncThoughtLocked(true)
+	tbGotEq(t, lt.InterimText, "Initial thought line plus small delta", "force sync must flush exact thought")
+	tbFailIf(t, lt.thoughtDirty, "thoughtDirty should clear after force sync")
+
+	// Large append (>=128B) triggers automatic sync even when force=false.
+	lt.activeThoughtBuf.WriteString(" " + strings.Repeat("x", thoughtSyncMinDeltaBytes))
+	lt.thoughtDirty = true
+	lt.syncThoughtLocked(false)
+	tbFailIf(t, !strings.Contains(lt.InterimText, strings.Repeat("x", 16)), "large delta should trigger throttled sync")
+	tbFailIf(t, lt.thoughtDirty, "thoughtDirty should clear after large-delta sync")
+}
+
 

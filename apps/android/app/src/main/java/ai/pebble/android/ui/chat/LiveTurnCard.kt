@@ -485,6 +485,71 @@ private fun LiveProseTailDot(color: Color) {
     }
 }
 
+private fun isLikelyAppend(candidate: String, previous: String): Boolean {
+    val prevLen = previous.length
+    val candLen = candidate.length
+    if (candLen < prevLen) return false
+    if (prevLen == 0) return true
+    if (candLen == prevLen) return candidate.startsWith(previous)
+    if (candidate[0] != previous[0] ||
+        candidate[prevLen - 1] != previous[prevLen - 1] ||
+        candidate[prevLen ushr 1] != previous[prevLen ushr 1]
+    ) {
+        return false
+    }
+    return true
+}
+
+private fun splitStableMarkdownPrefix(text: String): Pair<String, String> {
+    val len = text.length
+    if (len < 4) return "" to text
+    var lastSafeBreak = -1
+    var inFence = false
+    var fenceChar = '\u0000'
+    var fenceLen = 0
+    var i = 0
+    while (i < len) {
+        var j = i
+        var spaces = 0
+        while (j < len && spaces < 3 && text[j] == ' ') {
+            j++
+            spaces++
+        }
+        if (j < len && (text[j] == '`' || text[j] == '~')) {
+            val ch = text[j]
+            var k = j
+            while (k < len && text[k] == ch) k++
+            val count = k - j
+            if (!inFence && count >= 3) {
+                inFence = true
+                fenceChar = ch
+                fenceLen = count
+            } else if (inFence && ch == fenceChar && count >= fenceLen) {
+                var m = k
+                while (m < len && (text[m] == ' ' || text[m] == '\t' || text[m] == '\r')) m++
+                if (m >= len || text[m] == '\n') {
+                    inFence = false
+                    fenceChar = '\u0000'
+                    fenceLen = 0
+                }
+            }
+        }
+        val nl = text.indexOf('\n', i)
+        if (nl < 0) break
+        if (!inFence && nl + 1 < len && text[nl + 1] == '\n') {
+            lastSafeBreak = nl
+        }
+        i = nl + 1
+    }
+    if (lastSafeBreak <= 0) return "" to text
+    val tailStart = lastSafeBreak + 2
+    if (tailStart >= len) return "" to text
+    val prefix = text.substring(0, lastSafeBreak)
+    val tail = text.substring(tailStart)
+    if (prefix.isBlank() || tail.isBlank()) return "" to text
+    return prefix to tail
+}
+
 @Composable
 private fun ProseTimelineBubble(
     text: String,
@@ -526,7 +591,7 @@ private fun ProseTimelineBubble(
         while (true) {
             val currentTarget = latestText
             if (currentTarget !== lastTarget) {
-                val isAppend = currentTarget.length >= lastTarget.length && currentTarget.startsWith(lastTarget)
+                val isAppend = isLikelyAppend(currentTarget, lastTarget)
                 lastTarget = currentTarget
                 if (!isAppend || currentTarget.length < displayedLen) {
                     displayedText = currentTarget
@@ -537,7 +602,7 @@ private fun ProseTimelineBubble(
             if (displayedLen >= lastTarget.length) {
                 // Sleep with zero Choreographer wakeups until the next SSE chunk updates latestText.
                 val nextTarget = snapshotFlow { latestText }.first { it !== lastTarget }
-                val isAppend = nextTarget.length >= lastTarget.length && nextTarget.startsWith(lastTarget)
+                val isAppend = isLikelyAppend(nextTarget, lastTarget)
                 lastTarget = nextTarget
                 if (!isAppend || nextTarget.length < displayedLen) {
                     displayedText = nextTarget
@@ -551,7 +616,7 @@ private fun ProseTimelineBubble(
             lastFrameNanos = frameNanos
             val target = latestText
             if (target !== lastTarget) {
-                val isAppend = target.length >= lastTarget.length && target.startsWith(lastTarget)
+                val isAppend = isLikelyAppend(target, lastTarget)
                 lastTarget = target
                 if (!isAppend || target.length < displayedLen) {
                     displayedText = target
@@ -604,7 +669,21 @@ private fun ProseTimelineBubble(
             modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MarkdownText(text = displayedText, useCache = !isStreaming)
+            if (isStreaming) {
+                val (stablePrefix, activeTail) = remember(displayedText) {
+                    splitStableMarkdownPrefix(displayedText)
+                }
+                if (stablePrefix.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MarkdownText(text = stablePrefix, useCache = true)
+                        MarkdownText(text = activeTail, useCache = false)
+                    }
+                } else {
+                    MarkdownText(text = displayedText, useCache = false)
+                }
+            } else {
+                MarkdownText(text = displayedText, useCache = true)
+            }
             if (isStreaming && !reducedMotion) {
                 LiveProseTailDot(color = p.mute)
             }

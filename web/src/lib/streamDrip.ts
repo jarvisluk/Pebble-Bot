@@ -91,6 +91,22 @@ export function shouldBypassDripAnimation(
   return Boolean(docHidden || reducedMotion);
 }
 
+function isLikelyMonotonicAppend(prev: string, next: string): boolean {
+  if (next === prev) return true;
+  const prevLen = prev.length;
+  if (next.length < prevLen) return false;
+  if (prevLen === 0) return true;
+  // O(1) boundary sampling avoids full O(N) startsWith scans on every streaming chunk
+  // while immediately falling back to exact reset/truncation when boundaries diverge.
+  if (next.charCodeAt(0) !== prev.charCodeAt(0)) return false;
+  if (next.charCodeAt(prevLen - 1) !== prev.charCodeAt(prevLen - 1)) return false;
+  if (prevLen > 2) {
+    const mid = prevLen >> 1;
+    if (next.charCodeAt(mid) !== prev.charCodeAt(mid)) return false;
+  }
+  return true;
+}
+
 export function useStreamDrip(targetText: string, isActive: boolean): string {
   const [displayed, setDisplayed] = useState(() =>
     !isActive || shouldBypassDripAnimation() ? targetText : ''
@@ -157,10 +173,14 @@ export function useStreamDrip(targetText: string, isActive: boolean): string {
 
     const prevTarget = prevTargetRef.current;
     prevTargetRef.current = targetText;
-    const isAppend =
-      targetText === prevTarget ||
-      (targetText.length >= prevTarget.length && targetText.startsWith(prevTarget));
-    if (!isAppend || targetText.length < displayedRef.current.length || !targetText.startsWith(displayedRef.current)) {
+    const displayedCur = displayedRef.current;
+    const isAppend = isLikelyMonotonicAppend(prevTarget, targetText);
+    const displayedValid =
+      targetText.length >= displayedCur.length &&
+      (isAppend && displayedCur.length <= prevTarget.length
+        ? true
+        : targetText.startsWith(displayedCur));
+    if (!isAppend || !displayedValid) {
       carryRef.current = 0;
       displayedRef.current = targetText;
       setDisplayed(targetText);
