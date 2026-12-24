@@ -2330,14 +2330,101 @@ func mergeLiveTurnSegments(existing: [LiveTurnSegment], incoming: [LiveTurnSegme
     if out.count > maxSegments { out = Array(out.suffix(maxSegments)) }
     return out
 }
+private let noReplyUpperBytes: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+    0x4E, 0x4F, 0x5F, 0x52, 0x45, 0x50, 0x4C, 0x59 // "NO_REPLY"
+)
+@inline(__always)
+private func isNoReplyTrimByte(_ b: UInt8) -> Bool {
+    switch b {
+    case 0x20, 0x09, 0x0D, 0x0A, 0x60, 0x2A, 0x5F, 0x22, 0x27, 0x2E, 0x21: // " \t\r\n`*_\"'.!"
+        return true
+    default:
+        return false
+    }
+}
+@inline(__always)
+private func noReplyTrimmedRange(_ utf8: String.UTF8View) -> (String.Index, String.Index) {
+    var start = utf8.startIndex
+    var end = utf8.endIndex
+    while start < end {
+        let b = utf8[start]
+        if isNoReplyTrimByte(b) {
+            start = utf8.index(after: start)
+        } else if b == 0xE3 {
+            let i1 = utf8.index(after: start)
+            if i1 < end, utf8[i1] == 0x80 {
+                let i2 = utf8.index(after: i1)
+                if i2 < end, utf8[i2] == 0x82 { // U+3002 "。"
+                    start = utf8.index(after: i2)
+                    continue
+                }
+            }
+            break
+        } else {
+            break
+        }
+    }
+    while end > start {
+        let prev = utf8.index(before: end)
+        let b = utf8[prev]
+        if isNoReplyTrimByte(b) {
+            end = prev
+        } else if b == 0x82, prev > start {
+            let prev2 = utf8.index(before: prev)
+            if utf8[prev2] == 0x80, prev2 > start {
+                let prev3 = utf8.index(before: prev2)
+                if utf8[prev3] == 0xE3 { // U+3002 "。"
+                    end = prev3
+                    continue
+                }
+            }
+            break
+        } else {
+            break
+        }
+    }
+    return (start, end)
+}
+@inline(__always)
+private func noReplyTargetByte(_ index: Int) -> UInt8 {
+    switch index {
+    case 0: return noReplyUpperBytes.0
+    case 1: return noReplyUpperBytes.1
+    case 2: return noReplyUpperBytes.2
+    case 3: return noReplyUpperBytes.3
+    case 4: return noReplyUpperBytes.4
+    case 5: return noReplyUpperBytes.5
+    case 6: return noReplyUpperBytes.6
+    default: return noReplyUpperBytes.7
+    }
+}
 func isNoReplyMarker(_ text: String) -> Bool {
-    let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n`*_\"'.。!")) // i18n:allow-cjk
-    return trimmed.caseInsensitiveCompare("NO_REPLY") == .orderedSame
+    let utf8 = text.utf8
+    let (start, end) = noReplyTrimmedRange(utf8)
+    guard utf8.distance(from: start, to: end) == 8 else { return false }
+    var idx = start
+    for i in 0..<8 {
+        var b = utf8[idx]
+        if b >= 0x61 && b <= 0x7A { b &-= 0x20 }
+        if b != noReplyTargetByte(i) { return false }
+        idx = utf8.index(after: idx)
+    }
+    return true
 }
 func isNoReplyMarkerOrPrefix(_ text: String) -> Bool {
-    let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n`*_\"'.。!")) // i18n:allow-cjk
-    guard !trimmed.isEmpty else { return true }
-    return "NO_REPLY".hasPrefix(trimmed.uppercased())
+    let utf8 = text.utf8
+    let (start, end) = noReplyTrimmedRange(utf8)
+    let len = utf8.distance(from: start, to: end)
+    if len == 0 { return true }
+    guard len <= 8 else { return false }
+    var idx = start
+    for i in 0..<len {
+        var b = utf8[idx]
+        if b >= 0x61 && b <= 0x7A { b &-= 0x20 }
+        if b != noReplyTargetByte(i) { return false }
+        idx = utf8.index(after: idx)
+    }
+    return true
 }
 func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil) -> [LiveTimelineItem] {
     let archivedSegments = live.sortedSegments

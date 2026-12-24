@@ -432,7 +432,8 @@ private final class LiveTurnDerivedMemo {
         let lastSeg = segs.last
         let interim = live.interimText ?? ""
         let text = live.text ?? ""
-        let tailHash = interim.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) }
+        let tailSource = interim.isEmpty ? text : interim
+        let tailHash = tailSource.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) }
         let segSeq = live.segmentSeq ?? 0
         let interimKind = live.interimKind ?? ""
         let lastSegUtf8Count = lastSeg?.text.utf8.count ?? 0

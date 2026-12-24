@@ -2,6 +2,31 @@ import Foundation
 struct PendingTurnChunkBatch {
     var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var chunk: String; var segSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var rawSegmentsData: Data?
 }
+@inline(__always)
+private func mergePendingTurnChunk(
+    _ existing: inout PendingTurnChunkBatch,
+    turnId: String,
+    sessionId: String?,
+    turnNum: Int?,
+    startedAt: Int64?,
+    chunk: String,
+    segSeq: Int?,
+    interimKind: String?,
+    interimText: String?,
+    interimOrder: Int64?,
+    rawSegmentsData: Data?
+) {
+    if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }
+    if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }
+    if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }
+    if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }
+    if !chunk.isEmpty { existing.chunk.append(chunk) }
+    if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }
+    if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }
+    if let interimText, !interimText.isEmpty { existing.interimText = interimText }
+    if let interimOrder, interimOrder > 0, (existing.interimOrder ?? 0) <= 0 { existing.interimOrder = interimOrder }
+    if let rawSegmentsData { existing.rawSegmentsData = rawSegmentsData }
+}
 extension HubStore {
     var totalBadgeCount: Int { computeAppBadgeCount(unread: unread, takeoverCount: takeovers.count, approvalCount: approvals.count, questionCount: questions.count, secretCount: secrets.count) }
     func syncAppBadge(force: Bool = false) {
@@ -426,8 +451,20 @@ extension HubStore {
                 if inSeq > curSeq {
                     flushPendingTurnChunks(for: bid)
                     applyTurnChunkBatch(botId: bid, batch: incomingBatch)
-                } else if var existing = pendingTurnChunks[bid] {
-                    if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }; if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }; if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }; if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }; if !chunk.isEmpty { existing.chunk += chunk }; if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }; if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }; if let interimText, !interimText.isEmpty { existing.interimText = interimText }; if let interimOrder, interimOrder > 0, (existing.interimOrder ?? 0) <= 0 { existing.interimOrder = interimOrder }; if let rawSegmentsData { existing.rawSegmentsData = rawSegmentsData }; pendingTurnChunks[bid] = existing
+                } else if pendingTurnChunks[bid] != nil {
+                    mergePendingTurnChunk(
+                        &pendingTurnChunks[bid]!,
+                        turnId: turnId,
+                        sessionId: sessionId,
+                        turnNum: turnNum,
+                        startedAt: startedAt,
+                        chunk: chunk,
+                        segSeq: segSeq,
+                        interimKind: interimKind,
+                        interimText: interimText,
+                        interimOrder: interimOrder,
+                        rawSegmentsData: rawSegmentsData
+                    )
                     scheduleTurnChunkFlush()
                 } else { pendingTurnChunks[bid] = incomingBatch; scheduleTurnChunkFlush() }
             } else {
