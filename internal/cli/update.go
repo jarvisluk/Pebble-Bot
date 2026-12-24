@@ -592,6 +592,9 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectSubBotTask("update apply"); err != nil {
+		return err
+	}
 	client := resolveClient(co, cwd)
 	if err := client.Check(pebbleapi.CapUpdate, "update"); err != nil {
 		return err

@@ -389,6 +389,9 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
+		if err := rejectSubBotTask("bot bootstrap"); err != nil {
+			return err
+		}
 		if *id == "" && fs.NArg() > 0 {
 			*id = fs.Arg(0)
 		}

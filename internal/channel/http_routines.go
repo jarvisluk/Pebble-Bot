@@ -196,6 +196,9 @@ func (s *HTTPServer) handleListRoutines(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"routines": out})
 }
 func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request) {
+	if !ensureCoordinatorScoped(w, r, "creating routines") {
+		return
+	}
 	botID := r.PathValue("id")
 	if s.rejectPrivateBotRoutines(w, r, botID) {
 		return
@@ -231,6 +234,9 @@ func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, status, dto)
 }
 func (s *HTTPServer) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {
+	if !ensureCoordinatorScoped(w, r, "updating routines") {
+		return
+	}
 	botID := r.PathValue("id")
 	if s.rejectPrivateBotRoutines(w, r, botID) {
 		return
@@ -258,6 +264,9 @@ func (s *HTTPServer) handleUpdateRoutine(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, dto)
 }
 func (s *HTTPServer) handleDeleteRoutine(w http.ResponseWriter, r *http.Request) {
+	if !ensureCoordinatorScoped(w, r, "deleting routines") {
+		return
+	}
 	botID := r.PathValue("id")
 	if s.rejectPrivateBotRoutines(w, r, botID) {
 		return
@@ -352,6 +361,9 @@ func (s *HTTPServer) handleAckAllRoutineErrors(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"acked": acked, "routines": out})
 }
 func (s *HTTPServer) handleRunRoutine(w http.ResponseWriter, r *http.Request) {
+	if !ensureCoordinatorScoped(w, r, "running routines") {
+		return
+	}
 	botID := r.PathValue("id")
 	if s.rejectPrivateBotRoutines(w, r, botID) {
 		return

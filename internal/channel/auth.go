@@ -861,7 +861,7 @@ func deviceTokenAllowsRequest(scopes []string, method, reqPath string) bool {
 	return false
 }
 func isCoordinatorOnlyScopedRoute(method, cp string) bool {
-	if _, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "ripples" && method == http.MethodPost {
+	if _, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && (rest[0] == "ripples" || rest[0] == "bootstrap") && method == http.MethodPost {
 		return true
 	}
 	if strings.HasPrefix(cp, "/api/ripples/") {
@@ -1046,8 +1046,19 @@ func scopedTokenDenialReasonForHost(p authPrincipal, method, reqPath, selfHostID
 	if p.TaskID != "" && isPrimaryBotManageRoute(method, cp) {
 		return fmt.Sprintf("sub-task token (taskId=%s) cannot manage bots on %s %s; delegate to the coordinator bot or Chief", p.TaskID, method, cp)
 	}
-	if targetBotID, ok := isBotCompactionOrRotateRoute(method, cp); ok && p.BotID != "" && targetBotID != p.BotID {
-		return fmt.Sprintf("bot token for %q cannot run compaction or rotation on bot %q", p.BotID, targetBotID)
+	if targetBotID, ok := isBotCompactionOrRotateRoute(method, cp); ok {
+		if p.TaskID != "" {
+			return fmt.Sprintf("sub-task token (taskId=%s) cannot run compaction or rotation on bot %q; delegate to the coordinator bot", p.TaskID, targetBotID)
+		}
+		if p.BotID != "" && targetBotID != p.BotID {
+			return fmt.Sprintf("bot token for %q cannot run compaction or rotation on bot %q", p.BotID, targetBotID)
+		}
+	}
+	if _, ok := isBotRoutineMutationRoute(method, cp); ok && p.TaskID != "" {
+		return fmt.Sprintf("sub-task token (taskId=%s) cannot mutate routines on %s %s; delegate to the coordinator bot", p.TaskID, method, cp)
+	}
+	if p.TaskID != "" && cp == "/api/update/apply" {
+		return fmt.Sprintf("sub-task token (taskId=%s) cannot trigger host updates (/api/update/apply); delegate to the coordinator bot or user", p.TaskID)
 	}
 	if strings.HasPrefix(cp, "/api/approvals/") && method == http.MethodPost {
 		if parts := strings.Split(strings.TrimPrefix(cp, "/api/approvals/"), "/"); len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "reply" {
@@ -1102,7 +1113,7 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 		return false
 	}
 	if targetBotID, ok := isBotCompactionOrRotateRoute(method, cp); ok {
-		return p.BotID != "" && targetBotID == p.BotID
+		return p.BotID != "" && targetBotID == p.BotID && p.TaskID == "" && !isWatchProbe
 	}
 	if isMCPRoute(method, cp) || isScopedProjectRoute(method, cp) {
 		return true
@@ -1135,10 +1146,8 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 			return true
 		}
 	}
-	if botID, ok := isBotRoutineMutationRoute(method, cp); ok && p.BotID != "" && !isWatchProbe {
-		if botID == p.BotID || p.TaskID == "" {
-			return true
-		}
+	if _, ok := isBotRoutineMutationRoute(method, cp); ok {
+		return p.BotID != "" && p.TaskID == "" && !isWatchProbe
 	}
 	if strings.HasPrefix(cp, "/api/tasks/") {
 		parts := strings.Split(strings.TrimPrefix(cp, "/api/tasks/"), "/")
@@ -1173,7 +1182,7 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 		return true
 	}
 	if isNodeCallRoute(method, cp) {
-		return true
+		return !isWatchProbe
 	}
 	switch cp {
 	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows", "/api/desktop/window/borrowed", "/api/terminals/targets", "/api/questions", "/api/secrets", "/api/models", "/api/harnesses/quota", "/api/cache-windows", "/api/context-stats", "/api/meta", "/api/status", "/api/health", "/api/info", "/api/mesh/peers", "/api/mesh/status", "/api/mesh/upgrade-status":
@@ -1181,7 +1190,7 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 	case "/api/desktop/task", "/api/desktop/takeover/request", "/api/desktop/window/borrow", "/api/desktop/window/return":
 		return method == http.MethodPost
 	case "/api/update/apply":
-		return method == http.MethodPost && !isWatchProbe && p.BotID != ""
+		return method == http.MethodPost && p.TaskID == "" && !isWatchProbe && p.BotID != ""
 	}
 	return false
 }

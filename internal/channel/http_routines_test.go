@@ -473,8 +473,8 @@ func TestCrossBotRoutineMutationAuthMatrix(t *testing.T) {
 			t.Fatalf("sub-task %s %s on teammate bot = %d %s, want 403", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
-	if rec := doReq(http.MethodPost, "/api/bots/alpha/routines", taskTok, `{"id":"alpha-sub","name":"Alpha Self","everyMinutes":20,"prompt":"self"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("sub-task POST own /api/bots/alpha/routines = %d %s, want 201", rec.Code, rec.Body.String())
+	if rec := doReq(http.MethodPost, "/api/bots/alpha/routines", taskTok, `{"id":"alpha-sub","name":"Alpha Self","everyMinutes":20,"prompt":"self"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("sub-task POST own /api/bots/alpha/routines = %d %s, want 403", rec.Code, rec.Body.String())
 	}
 	for _, tc := range []struct{ method, path, body string }{{http.MethodPost, "/api/bots/alpha/routines", `{"name":"CU","everyMinutes":10,"prompt":"no"}`}, {http.MethodPost, "/api/bots/beta/routines", `{"name":"CU","everyMinutes":10,"prompt":"no"}`}, {http.MethodPatch, "/api/bots/beta/routines/beta-watch", `{"name":"CU"}`}, {http.MethodDelete, "/api/bots/beta/routines/beta-watch", ""}} {
 		if rec := doReq(tc.method, tc.path, cuTok, tc.body); rec.Code != http.StatusForbidden {
