@@ -961,6 +961,7 @@ struct StageDesktopCanvas: View {
                                         Text(lbl).tag(tr.id)
                                     }
                                 }
+                                .labelsHidden()
                                 .accessibilityIdentifier(standalone ? "standalone.desktop.targets" : "stage.desktop.targets")
 
                                 if standalone, let onOpenAllScreens {
@@ -1051,6 +1052,7 @@ struct StageDesktopCanvas: View {
                                 }
                             }
                             .pickerStyle(.segmented)
+                            .labelsHidden()
 
                             if controlClient.displays.count > 1 {
                                 Picker(hub.t("deskSwitchDisplay"), selection: Binding(

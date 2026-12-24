@@ -248,6 +248,7 @@ private struct SettingsQuotaAlertsAdvancedSheet: View {
                         Text("30m").tag(30)
                         Text("60m").tag(60)
                     }
+                    .labelsHidden()
                     if cfg.resetSoonMinutes > 0 {
                         Toggle(hub.t("quotaAlertResetSoonOnlyLow"), isOn: $cfg.resetSoonOnlyWhenLow)
                     }

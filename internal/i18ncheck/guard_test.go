@@ -755,3 +755,165 @@ func TestCanonicalPlaceholderParity(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveActivityStringsParityAndRefs(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	entryRE := regexp.MustCompile(`(?m)^\s*"([^"]+)"\s*=\s*"((?:\\.|[^"])*)"\s*;`)
+	parseStrings := func(rel string) map[string]string {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		out := map[string]string{}
+		for _, m := range entryRE.FindAllStringSubmatch(string(raw), -1) {
+			out[m[1]] = m[2]
+		}
+		return out
+	}
+	en := parseStrings("apps/apple/PebbleLiveActivity/en.lproj/Localizable.strings")
+	zh := parseStrings("apps/apple/PebbleLiveActivity/zh-Hans.lproj/Localizable.strings")
+	for k := range en {
+		if _, ok := zh[k]; !ok {
+			t.Errorf("PebbleLiveActivity/zh-Hans.lproj/Localizable.strings missing key %q", k)
+		}
+	}
+	for k := range zh {
+		if _, ok := en[k]; !ok {
+			t.Errorf("PebbleLiveActivity/en.lproj/Localizable.strings missing key %q", k)
+		}
+	}
+	laRefRE := regexp.MustCompile(`"(la\.[A-Za-z0-9_.]+)"`)
+	if err := filepath.WalkDir(filepath.Join(root, "apps/apple"), func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if base := d.Name(); base == "Tests" || base == "DerivedData" || base == ".build" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if filepath.Ext(path) != ".swift" {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for _, m := range laRefRE.FindAllStringSubmatch(string(raw), -1) {
+			k := m[1]
+			if _, ok := en[k]; !ok {
+				t.Errorf("%s references %q missing from PebbleLiveActivity/en.lproj/Localizable.strings", filepath.ToSlash(rel), k)
+			}
+			if _, ok := zh[k]; !ok {
+				t.Errorf("%s references %q missing from PebbleLiveActivity/zh-Hans.lproj/Localizable.strings", filepath.ToSlash(rel), k)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk apps/apple: %v", err)
+	}
+}
+
+func TestAppleLocalizationResourcesNotExcluded(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble.xcodeproj/project.pbxproj"))
+	if err != nil {
+		t.Fatalf("read project.pbxproj: %v", err)
+	}
+	excRE := regexp.MustCompile(`(?s)membershipExceptions\s*=\s*\((.*?)\);`)
+	forbidden := []string{"strings-en.json", "strings-zh.json", "Localizable.strings", "InfoPlist.strings", "en.lproj", "zh-Hans.lproj"}
+	for _, m := range excRE.FindAllStringSubmatch(string(raw), -1) {
+		body := m[1]
+		for _, f := range forbidden {
+			if strings.Contains(body, f) {
+				t.Errorf("project.pbxproj membershipExceptions excludes localization resource %q", f)
+			}
+		}
+	}
+}
+
+func TestNoDuplicateSectionPickerLabels(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	// Flag a Section whose header key matches a Picker title inside it when .labelsHidden() is omitted.
+	reSecHead := regexp.MustCompile(`(?s)Section\s*\(\s*(?:header:\s*Text\()?\s*hub\.t\("([^"]+)"\)\s*\)?\s*\)?\s*\{`)
+	reSecTail := regexp.MustCompile(`(?s)header:\s*\{\s*Text\(\s*hub\.t\("([^"]+)"\)\s*\)\s*\}`)
+	rePicker := regexp.MustCompile(`(?s)\bPicker\s*\(\s*hub\.t\("([^"]+)"\)`)
+	checkBlock := func(rel, headerKey, block string) {
+		for _, pm := range rePicker.FindAllStringSubmatchIndex(block, -1) {
+			pKey := block[pm[2]:pm[3]]
+			if pKey != headerKey {
+				continue
+			}
+			// Advance past the Picker(...) argument list before locating its content closure.
+			parenPos := pm[1]
+			pDepth := 1
+			for parenPos < len(block) && pDepth > 0 {
+				if block[parenPos] == '(' {
+					pDepth++
+				} else if block[parenPos] == ')' {
+					pDepth--
+				}
+				parenPos++
+			}
+			braceStart := strings.IndexByte(block[parenPos:], '{')
+			if braceStart < 0 {
+				continue
+			}
+			pos := parenPos + braceStart
+			depth := 0
+			for pos < len(block) {
+				if block[pos] == '{' {
+					depth++
+				} else if block[pos] == '}' {
+					depth--
+					if depth == 0 {
+						pos++
+						break
+					}
+				}
+				pos++
+			}
+			modEnd := pos + 320
+			if modEnd > len(block) {
+				modEnd = len(block)
+			}
+			if !strings.Contains(block[pos:modEnd], ".labelsHidden()") {
+				t.Errorf("%s: Section and Picker both use %q without .labelsHidden()", rel, headerKey)
+			}
+		}
+	}
+	if err := filepath.WalkDir(filepath.Join(root, "apps/apple/Pebble"), func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".swift" {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		src := string(raw)
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		for _, m := range reSecHead.FindAllStringSubmatchIndex(src, -1) {
+			end := m[1] + 2000
+			if end > len(src) {
+				end = len(src)
+			}
+			checkBlock(rel, src[m[2]:m[3]], src[m[1]:end])
+		}
+		for _, m := range reSecTail.FindAllStringSubmatchIndex(src, -1) {
+			start := m[0] - 2000
+			if start < 0 {
+				start = 0
+			}
+			checkBlock(rel, src[m[2]:m[3]], src[start:m[0]])
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk apps/apple/Pebble: %v", err)
+	}
+}
