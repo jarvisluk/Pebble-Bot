@@ -70,6 +70,7 @@ object DesktopV2WireCore {
     const val ERR_SELF_CONTROL_BLOCKED = "self_control_blocked"
     const val ERR_CONTROL_HELD = "control_held"
     const val ERR_AUDIO_UNAVAILABLE = "audio_unavailable"
+    const val ERR_FFMPEG_MISSING = "ffmpeg_missing"
     const val ERR_PERMISSION_DENIED = "permission_denied"
     const val ERR_UNAUTHORIZED = "unauthorized"
     const val ERR_FORBIDDEN = "forbidden"
@@ -97,6 +98,7 @@ object DesktopV2WireCore {
         ERR_SELF_CONTROL_BLOCKED to "deskSelfControlBlocked",
         ERR_CONTROL_HELD to "deskControlHeld",
         ERR_AUDIO_UNAVAILABLE to "deskAudioUnavailable",
+        ERR_FFMPEG_MISSING to "deskFFmpegMissing",
     )
 
     private val TERMINAL_SESSION_CODES: Set<String> = setOf(
@@ -105,6 +107,7 @@ object DesktopV2WireCore {
         ERR_UNSUPPORTED_SLOT,
         ERR_PEER_VIEW_DISABLED,
         ERR_SELF_CONTROL_BLOCKED,
+        ERR_FFMPEG_MISSING,
         ERR_PERMISSION_DENIED,
         ERR_UNAUTHORIZED,
         ERR_FORBIDDEN,
@@ -129,6 +132,8 @@ object DesktopV2WireCore {
         ERR_TOO_MANY_VIEWERS,
         ERR_PEER_VIEW_DISABLED,
         ERR_SELF_CONTROL_BLOCKED,
+        ERR_FFMPEG_MISSING,
+        "ffmpeg is required",
         "declined tccs",
         "screen recording permission",
         "http 401",
@@ -334,6 +339,7 @@ object DesktopV2WireCore {
         ERR_TOO_MANY_VIEWERS -> "desktop_err_too_many_viewers"
         ERR_PEER_VIEW_DISABLED -> "desktop_err_peer_view_disabled"
         ERR_SELF_CONTROL_BLOCKED -> "desktop_err_self_control_blocked"
+        ERR_FFMPEG_MISSING -> "desktop_err_ffmpeg_missing"
         ERR_FATAL_ERROR -> "desktop_err_fatal"
         ERR_POLICY_VIOLATION -> "desktop_err_policy_violation"
         else -> "desktop_err_generic"
@@ -355,6 +361,7 @@ object DesktopV2WireCore {
             ERR_TOO_MANY_VIEWERS -> "Too many active viewers connected to the remote host."
             ERR_PEER_VIEW_DISABLED -> "Remote desktop viewing is disabled on this host."
             ERR_SELF_CONTROL_BLOCKED -> "Cannot connect a host to itself."
+            ERR_FFMPEG_MISSING -> "FFmpeg is required on this host to enable video streaming."
             ERR_FATAL_ERROR -> "Remote desktop stream failed with a fatal error."
             ERR_POLICY_VIOLATION -> "Connection rejected by remote host (policy violation)."
             else -> trimmedMsg.ifEmpty { cleanCode.ifEmpty { "Desktop stream error" } }

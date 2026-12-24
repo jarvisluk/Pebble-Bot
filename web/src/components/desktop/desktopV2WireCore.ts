@@ -706,6 +706,7 @@ export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> = {
   self_control_blocked: 'deskSelfControlBlocked',
   audio_unavailable: 'deskAudioUnavailable',
   control_held: 'deskControlHeld',
+  ffmpeg_missing: 'deskFFmpegMissing',
 };
 
 export function desktopErrorCodeToI18nKey(code?: string | null): string | null {
@@ -721,6 +722,7 @@ export const TERMINAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
   'unsupported_slot',
   'peer_view_disabled',
   'self_control_blocked',
+  'ffmpeg_missing',
   'asleep',
   'permission_denied',
   'unauthorized',
@@ -742,6 +744,7 @@ export const FATAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
   'too_many_viewers',
   'peer_view_disabled',
   'self_control_blocked',
+  'ffmpeg_missing',
   'policy_violation',
   'http_401',
   'http_403',
@@ -756,6 +759,8 @@ const FATAL_V2_MESSAGE_MARKERS: readonly string[] = [
   'too_many_viewers',
   'peer_view_disabled',
   'self_control_blocked',
+  'ffmpeg_missing',
+  'ffmpeg is required',
   'declined tccs',
   'screen recording permission',
   'http 401',
@@ -913,6 +918,7 @@ export function desktopV2ErrorMessageKey(code?: string | null): string {
     case 'too_many_viewers': return 'desktop_err_too_many_viewers';
     case 'peer_view_disabled': return 'desktop_err_peer_view_disabled';
     case 'self_control_blocked': return 'desktop_err_self_control_blocked';
+    case 'ffmpeg_missing': return 'desktop_err_ffmpeg_missing';
     case 'fatal_error': return 'desktop_err_fatal';
     case 'policy_violation': return 'desktop_err_policy_violation';
     default: return 'desktop_err_generic';
@@ -949,6 +955,8 @@ export function desktopV2HumanReadableError(
       return 'Remote desktop viewing is disabled on this host.';
     case 'self_control_blocked':
       return 'Cannot connect a host to itself.';
+    case 'ffmpeg_missing':
+      return 'FFmpeg is required on this host to enable video streaming.';
     case 'fatal_error':
       return 'Remote desktop stream failed with a fatal error.';
     case 'policy_violation':

@@ -857,14 +857,14 @@ fun evaluateDesktopHealth(input: DesktopHealthInput): DesktopHealthEval {
     val isLive = st == "live" || st == "connected" || st == "streaming" || st == "http" || st == "degraded_polling" || st == "degradedpolling"
 
     if (!isLive) {
-        val isErrOrRecon = st == "reconnecting" || st == "error" || st == "disconnected"
+        val isReconnecting = st == "reconnecting"
         return DesktopHealthEval(
             tier = DesktopHealthTier.RECONNECTING,
             bars = 0,
             mood = DesktopHealthMood.READ,
             outline = true,
             waitDot = false,
-            autoPop = isErrOrRecon,
+            autoPop = isReconnecting,
         )
     }
 

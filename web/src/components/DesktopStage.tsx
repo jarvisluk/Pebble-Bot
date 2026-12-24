@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveDesktopTarget,
   DesktopFrame,
@@ -33,7 +33,7 @@ import {
   type DesktopClipboardPayload,
   type DesktopQualityPreset,
 } from './desktop/desktopV2Protocol';
-import { DesktopHealthDock } from './desktop/DesktopHealthDock';
+import { DesktopHealthDock, type DesktopHealthDockLabels } from './desktop/DesktopHealthDock';
 import { appendHealthSample, type DesktopHealthSample } from './desktop/desktopHealthCore';
 import {
   DESKTOP_FUNCTION_KEYS,
@@ -938,6 +938,43 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     }
     return `${prefix}${connectionStatusShort}`;
   })();
+  const healthDockLabels = useMemo<DesktopHealthDockLabels>(
+    () => ({
+      smoothTitle: t('deskHealthSmoothTitle'),
+      jitterTitle: t('deskHealthJitterTitle'),
+      lagTitle: t('deskHealthLagTitle'),
+      reconnectingTitle: t('deskHealthReconnectingTitle'),
+      smoothCause: t('deskHealthSmoothCause'),
+      jitterCause: t('deskHealthJitterCause'),
+      lagCause: t('deskHealthLagCause'),
+      reconnectingCause: t('deskHealthReconnectingCause'),
+      reconnectingShort: t('deskHealthReconnectingShort'),
+      idleShort: t('deskHealthIdleShort'),
+      liveStreamFallback: t('deskHealthLiveFallback'),
+      waitingKeyframe: t('deskHealthWaitingKeyframe'),
+      peakLabel: t('deskHealthPeak'),
+      dropsLabel: t('deskHealthDrops'),
+      noDropsLabel: t('deskHealthNoDrops'),
+      controlsBtn: t('deskHealthControlsBtn'),
+      retryBtn: t('deskHealthRetryBtn'),
+      inspectBtn: t('deskHealthInspectBtn'),
+      dismissLabel: t('deskHealthDismissLabel'),
+      diagAriaLabel: t('deskHealthDiagAriaLabel'),
+      closeLabel: t('close'),
+      fpsLabel: t('deskHealthFps'),
+      latencyLabel: t('deskHealthLatency'),
+      bitrateLabel: t('deskHealthBitrate'),
+      drops30sLabel: t('deskHealthDrops30s'),
+      trend30sLabel: t('deskHealthTrend30s'),
+      smoothModeOnBtn: t('deskHealthSmoothModeOnBtn'),
+      lowerQualityBtn: t('deskHealthLowerQualityBtn'),
+      reconnectNowBtn: t('deskHealthReconnectNowBtn'),
+      refreshBtn: t('deskHealthRefreshBtn'),
+      openControlsLabel: t('deskOpenControls'),
+      openControlsSub: t('deskHealthOpenControlsSub'),
+    }),
+    [lang]
+  );
   const modeDetailsLabel = (() => {
     if (session.state === 'degraded_polling' || transportMode === 'polling') {
       return t('deskFrameModeShort');
@@ -1905,6 +1942,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
           ariaLabel={t('deskOpenControls')}
           title={t('deskControlCenter')}
           lang={lang}
+          labels={healthDockLabels}
           onOpenDrawer={() => setDrawerOpen(true)}
           onEdgeSideChange={setEdgeSidePersisted}
           onLongPressPill={() => setTypePopOpen(true)}

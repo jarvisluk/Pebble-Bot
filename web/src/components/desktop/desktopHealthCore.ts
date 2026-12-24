@@ -41,14 +41,14 @@ export function evaluateDesktopHealth(input: DesktopHealthInput): DesktopHealthE
   const isLive = st === 'live' || st === 'connected' || st === 'streaming' || st === 'http' || st === 'degraded_polling';
 
   if (!isLive) {
-    const isErrOrRecon = st === 'reconnecting' || st === 'error' || st === 'disconnected';
+    const isReconnecting = st === 'reconnecting';
     return {
       tier: 'reconnecting',
       bars: 0,
       mood: 'read',
       outline: true,
       waitDot: false,
-      autoPop: isErrOrRecon,
+      autoPop: isReconnecting,
     };
   }
 

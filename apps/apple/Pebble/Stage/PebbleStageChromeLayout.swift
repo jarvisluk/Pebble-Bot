@@ -1013,14 +1013,14 @@ public func evaluateDesktopHealth(_ input: DesktopHealthInput) -> DesktopHealthE
     let isLive = st == "live" || st == "connected" || st == "streaming" || st == "http" || st == "degraded_polling" || st == "degradedpolling"
 
     if !isLive {
-        let isErrOrRecon = st == "reconnecting" || st == "error" || st == "disconnected"
+        let isReconnecting = st == "reconnecting"
         return DesktopHealthEval(
             tier: .reconnecting,
             bars: 0,
             mood: .read,
             outline: true,
             waitDot: false,
-            autoPop: isErrOrRecon
+            autoPop: isReconnecting
         )
     }
 
