@@ -61,29 +61,29 @@ type BotDetail struct {
 	Instructions string `json:"instructions"`
 }
 type CreateBotRequest struct {
-	ID                    string   `json:"id"`
-	Name                  string   `json:"name"`
-	Tag                   string   `json:"tag,omitempty"`
-	Description           string   `json:"description,omitempty"`
-	Avatar                string   `json:"avatar,omitempty"`
-	Color                 string   `json:"color,omitempty"`
+	ID                    string            `json:"id"`
+	Name                  string            `json:"name"`
+	Tag                   string            `json:"tag,omitempty"`
+	Description           string            `json:"description,omitempty"`
+	Avatar                string            `json:"avatar,omitempty"`
+	Color                 string            `json:"color,omitempty"`
 	Harness               string            `json:"harness,omitempty"`
 	Model                 string            `json:"model,omitempty"`
 	ModelOptions          map[string]string `json:"modelOptions,omitempty"`
 	SubagentHarness       string            `json:"subagentHarness,omitempty"`
 	SubagentModel         string            `json:"subagentModel,omitempty"`
 	Instructions          string            `json:"instructions,omitempty"`
-	PrivateSessions       bool     `json:"privateSessions,omitempty"`
-	DesktopTarget         string   `json:"desktopTarget,omitempty"`
-	ProjectTarget         string   `json:"projectTarget,omitempty"`
-	BrowserMode           string   `json:"browserMode,omitempty"`
-	PermissionMode        string   `json:"permissionMode,omitempty"`
-	WorkspaceSandbox      bool     `json:"workspaceSandbox,omitempty"`
-	CoordinatorCanApprove *bool    `json:"coordinatorCanApprove,omitempty"`
-	AllowedProjects       []string `json:"allowedProjects,omitempty"`
-	EnvRefs               []string `json:"envRefs,omitempty"`
-	RequiresBins          []string `json:"requiresBins,omitempty"`
-	SetupCommand          string   `json:"setupCommand,omitempty"`
+	PrivateSessions       bool              `json:"privateSessions,omitempty"`
+	DesktopTarget         string            `json:"desktopTarget,omitempty"`
+	ProjectTarget         string            `json:"projectTarget,omitempty"`
+	BrowserMode           string            `json:"browserMode,omitempty"`
+	PermissionMode        string            `json:"permissionMode,omitempty"`
+	WorkspaceSandbox      bool              `json:"workspaceSandbox,omitempty"`
+	CoordinatorCanApprove *bool             `json:"coordinatorCanApprove,omitempty"`
+	AllowedProjects       []string          `json:"allowedProjects,omitempty"`
+	EnvRefs               []string          `json:"envRefs,omitempty"`
+	RequiresBins          []string          `json:"requiresBins,omitempty"`
+	SetupCommand          string            `json:"setupCommand,omitempty"`
 }
 type BotUpdate struct {
 	Name                  *string                      `json:"name,omitempty"`
@@ -200,6 +200,7 @@ type botStatusStats struct {
 	profile                          cachewindow.Profile
 	hasLastMessage                   bool
 	lastMessage                      state.ChatMessage
+	pendingWakeups                   []state.DeferredWakeup
 }
 type botLaneSnapshot struct {
 	bot                             config.BotConfig
@@ -259,6 +260,42 @@ func (h *Hub) InvalidateBotStatusCache(botID string) {
 	}
 	h.botStatsMu.Unlock()
 }
+func cloneDeferredWakeups(src []state.DeferredWakeup) []state.DeferredWakeup {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]state.DeferredWakeup, len(src))
+	for i := range src {
+		out[i] = src[i]
+		if len(src[i].WaitTargets) > 0 {
+			wt := make([]state.WakeupWaitTarget, len(src[i].WaitTargets))
+			copy(wt, src[i].WaitTargets)
+			out[i].WaitTargets = wt
+		}
+	}
+	return out
+}
+
+func (h *Hub) updateCachedBotPendingWakeups(botID string, pending []state.DeferredWakeup) {
+	if h == nil || botID == "" {
+		return
+	}
+	if len(pending) > 50 {
+		pending = pending[:50]
+	}
+	cloned := cloneDeferredWakeups(pending)
+	h.botStatsMu.Lock()
+	if cached, ok := h.botStats[botID]; ok {
+		cached.pendingWakeups = cloned
+		h.botStats[botID] = cached
+	}
+	if h.botStatsGen == nil {
+		h.botStatsGen = make(map[string]uint64)
+	}
+	h.botStatsGen[botID]++
+	h.botStatsMu.Unlock()
+}
+
 func (h *Hub) onActiveSessionEnsured(botID string, rec state.SessionRecord, harnessKind, botModel string) {
 	if h == nil || botID == "" {
 		return
@@ -468,6 +505,9 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 				}
 				stats.routineErrorCount = h.store.CountRoutineErrors(botID, routineIDs, watchIDs)
 			}
+			if list, err := h.store.ListPendingWakeupsReadOnly(state.WakeupTargetBot, botID, 50); err == nil && len(list) > 0 {
+				stats.pendingWakeups = cloneDeferredWakeups(list)
+			}
 			h.botStatsMu.Lock()
 			if h.botStatsAllGen == allGen && h.botStatsGen[botID] == botGen {
 				if h.botStats == nil {
@@ -512,9 +552,11 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 	var sessPtr *state.SessionRecord
 	var lastMsgPtr *state.ChatMessage
 	archivedCount, routineErrorCount := 0, 0
+	var pendingWakeups []state.DeferredWakeup
 	if h.store != nil {
 		stats := h.loadBotStatusStats(snap.bot.ID, snap.bot.Harness, snap.bot.Model, snap.enabledRoutines)
 		archivedCount, routineErrorCount = stats.archivedCount, stats.routineErrorCount
+		pendingWakeups = cloneDeferredWakeups(stats.pendingWakeups)
 		if stats.hasLastMessage {
 			cp := stats.lastMessage
 			lastMsgPtr = &cp
@@ -543,12 +585,6 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 			}
 			recCopy.ContextWindowTokens = effectiveContextWindowTokensForModel(snap.effectiveSC, modelForWindow, recCopy.LastContextWindowTokens)
 			sessPtr = &recCopy
-		}
-	}
-	var pendingWakeups []state.DeferredWakeup
-	if h.store != nil {
-		if list, err := h.store.ListPendingWakeupsReadOnly(state.WakeupTargetBot, snap.bot.ID, 50); err == nil && len(list) > 0 {
-			pendingWakeups = list
 		}
 	}
 	// snap.bot.AllowedProjects, EnvRefs, RequiresBins, SessionContext, CoordinatorCanApprove

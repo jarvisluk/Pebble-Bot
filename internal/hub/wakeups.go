@@ -766,6 +766,9 @@ func (h *Hub) recoverPendingWakeups() {
 				_, _, _ = h.fireWakeup(w.ID, state.WakeupStatusFired, "recovery_dependency_satisfied")
 				continue
 			}
+			if changed && w.TargetKind == state.WakeupTargetBot {
+				h.InvalidateBotStatusCache(w.TargetID)
+			}
 		}
 		if w.TimeoutAt != "" {
 			if t, err := parseWakeupTime(w.TimeoutAt); err == nil && !t.After(now) {
@@ -895,6 +898,9 @@ func (h *Hub) broadcastWakeupsUpdated(targetKind, targetID string) {
 		pending = []state.DeferredWakeup{}
 	}
 	ownerBotID := h.wakeupOwnerBotID(targetKind, targetID)
+	if targetKind == state.WakeupTargetBot && ownerBotID != "" {
+		h.updateCachedBotPendingWakeups(ownerBotID, pending)
+	}
 	h.broadcast(Event{
 		Type:  "wakeup_updated",
 		BotID: ownerBotID,

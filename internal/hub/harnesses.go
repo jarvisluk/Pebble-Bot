@@ -188,21 +188,21 @@ func (h *Hub) ModelDisplayNames(ctx context.Context, kind string) map[string]str
 func (h *Hub) WarmModelsCache(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, r := range h.registry.All() {
-		kind := r.Kind()
-		var installed bool
-		if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
-			installed, _ = bd.DetectBinary()
-		} else {
-			installed, _ = detectHarnessFunc(kind)
-		}
-		if !installed {
-			continue
-		}
 		wg.Add(1)
-		go func(k string) {
+		go func(runner harness.Harness) {
 			defer wg.Done()
-			_, _ = h.Models(ctx, k)
-		}(kind)
+			kind := runner.Kind()
+			var installed bool
+			if bd, ok := runner.(harness.BinaryDetector); ok && bd.IsCustom() {
+				installed, _ = bd.DetectBinary()
+			} else {
+				installed, _ = detectHarnessFunc(kind)
+			}
+			if !installed {
+				return
+			}
+			_, _ = h.Models(ctx, kind)
+		}(r)
 	}
 	wg.Wait()
 }
