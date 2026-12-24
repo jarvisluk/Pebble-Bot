@@ -161,7 +161,12 @@ extension HubStore {
             || msg.contains("broken pipe")
             || msg.contains("unexpected eof")
     }
-    private func buildRaceCandidates(profile: ServerProfile, fallbackCandidates: [(String, String)], includeDirectHint: Bool = true) -> [(link: String, token: String)] {
+    private func buildRaceCandidates(
+        profile: ServerProfile,
+        fallbackCandidates: [(String, String)],
+        includeDirectHint: Bool = true,
+        extraMeshLinks: [String] = []
+    ) -> [(link: String, token: String)] {
         var out: [(link: String, token: String)] = []
         var seen: [String: Int] = [:]
         func addCandidate(_ rawAddr: String, token: String, isExplicitToken: Bool) {
@@ -179,6 +184,9 @@ extension HubStore {
             }
             seen[norm.cleanAddress] = out.count
             out.append((norm.cleanAddress, effectiveTok))
+        }
+        for link in extraMeshLinks {
+            addCandidate(link, token: profile.token, isExplicitToken: false)
         }
         let hintKey = profileDirectHintKey(profile)
         for link in meshEntryHints(for: hintKey) {
@@ -383,12 +391,24 @@ extension HubStore {
                 : ""
         } ?? ""
 
-        let raceCandidates = buildRaceCandidates(profile: profile, fallbackCandidates: candidates)
-        let allKnownAddrs = [profile.address] + candidates.map(\.0) + raceCandidates.map(\.link)
-        let bonjourLANURLs = ephemeralPrefs ? [] : LANDiscoveryBrowser.matchingLANURLs(
+        let baseRaceCandidates = buildRaceCandidates(profile: profile, fallbackCandidates: candidates)
+        let allKnownAddrs = [profile.address] + candidates.map(\.0) + baseRaceCandidates.map(\.link)
+        let cachedLanPeers = ephemeralPrefs ? [] : LANDiscoveryBrowser.cachedPeersSnapshot()
+        let bonjourLANURLs = LANDiscoveryBrowser.matchingLANURLs(
             forProfileAddresses: allKnownAddrs,
-            cachedPeers: LANDiscoveryBrowser.cachedPeersSnapshot()
+            cachedPeers: cachedLanPeers
         )
+        let bonjourLANMeshLinks = LANDiscoveryBrowser.matchingLANMeshLinks(
+            forProfileAddresses: allKnownAddrs,
+            cachedPeers: cachedLanPeers
+        )
+        let raceCandidates = bonjourLANMeshLinks.isEmpty
+            ? baseRaceCandidates
+            : buildRaceCandidates(
+                profile: profile,
+                fallbackCandidates: candidates,
+                extraMeshLinks: bonjourLANMeshLinks
+            )
 
         var mixedCandidates: [PebbleEndpointRaceCandidate<RacedEndpointWinner>] = []
         var seenHTTP = Set<String>()
