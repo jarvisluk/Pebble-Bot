@@ -418,21 +418,21 @@ test('R21 composerFiles: dedupeAndNameFiles O(1) suffix map parity and speedup',
     baselineDedupeAndNameFiles(sample).map((f) => f.name),
   );
 
-  // Heavy duplicate filename burst (1200 collisions)
+  // Heavy duplicate filename burst (600 collisions keeps O(n^2) baseline fast with stable speedup margin)
   const burst = Array.from(
-    { length: 1200 },
+    { length: 600 },
     (_, i) => new File(['x'], 'screenshot.png', { type: 'image/png', lastModified: i + 1 }),
   );
   const gotNames = dedupeAndNameFiles(burst).map((f) => f.name);
   const expNames = baselineDedupeAndNameFiles(burst).map((f) => f.name);
   assert.deepEqual(gotNames, expNames);
 
-  const beforeMs = benchMedianMs(() => baselineDedupeAndNameFiles(burst), 5, 2, 3);
+  const beforeMs = benchMedianMs(() => baselineDedupeAndNameFiles(burst), 3, 1, 3);
   const afterMs = benchMedianMs(() => dedupeAndNameFiles(burst), 20, 3, 3);
-  const speedup = (beforeMs / 5) / (afterMs / 20);
+  const speedup = (beforeMs / 3) / (afterMs / 20);
   assert.ok(speedup >= 15, `expected >=15x speedup for dedupeAndNameFiles, got ${speedup.toFixed(1)}x`);
   console.log(
-    `[R21] dedupeAndNameFiles (1200 dups): before=${(beforeMs / 5).toFixed(4)}ms/op after=${(afterMs / 20).toFixed(4)}ms/op speedup=${speedup.toFixed(1)}x`,
+    `[R21] dedupeAndNameFiles (600 dups): before=${(beforeMs / 3).toFixed(4)}ms/op after=${(afterMs / 20).toFixed(4)}ms/op speedup=${speedup.toFixed(1)}x`,
   );
 });
 

@@ -130,12 +130,40 @@ export default function App() {
   const hasActiveRoutines = useMemo(() => bots.some((b) => (b.routineErrorCount || 0) > 0), [bots]);
   const visibleSettingsTabs = useMemo(() => getVisibleSettingsTabs({ uiMode: resolvedUiMode, hasActiveRoutines, desktopSharingActive: deskOpen }), [resolvedUiMode, hasActiveRoutines, deskOpen]);
   useEffect(() => { if (!visibleSettingsTabs.has(settingsTab)) setSettingsTab('general'); }, [visibleSettingsTabs, settingsTab]);
+  const sidebarLiveTurnsRef = useRef<Record<string, Pick<LiveTurnState, 'lastTool' | 'interimKind'>>>({});
+  const sidebarLiveTurns = useMemo(() => {
+    const prev = sidebarLiveTurnsRef.current;
+    const keys = Object.keys(liveTurnMap);
+    const prevKeys = Object.keys(prev);
+    let changed = keys.length !== prevKeys.length;
+    if (!changed) {
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        const cur = liveTurnMap[k];
+        const old = prev[k];
+        if (!old || old.lastTool !== cur.lastTool || old.interimKind !== cur.interimKind) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return prev;
+    const next: Record<string, Pick<LiveTurnState, 'lastTool' | 'interimKind'>> = {};
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      const cur = liveTurnMap[k];
+      const old = prev[k];
+      next[k] = old && old.lastTool === cur.lastTool && old.interimKind === cur.interimKind ? old : { lastTool: cur.lastTool, interimKind: cur.interimKind };
+    }
+    sidebarLiveTurnsRef.current = next;
+    return next;
+  }, [liveTurnMap]);
   if (unboxOpen) { return (<><Suspense fallback={null}><UnboxPage open initialStep={unboxStep} bots={bots} settings={settings} models={modelsMap} modelNames={modelNamesMap} lang={lang} onClose={() => setUnboxOpen(false)} onToast={showToast} onSettingsUpdated={setSettings} onLoadSettings={loadSettings} onLoadModels={loadModels} onReloadBots={loadBots} onBotUpdated={(st) => { setBots((prev) => prev.map((b) => (b.id === st.id ? { ...b, ...st } : b))); }} onResetModels={resetModels} /></Suspense>{toastMsg && <div className="toast">{toastMsg}</div>}</>); }
   return (
     <>
       <div id="app" className={`app${sideCollapsed ? ' side-collapsed' : ''}${view === 'settings' || viewTx.leaving === 'settings' ? ' in-settings' : ''}${deskOpen ? ' desk-open' : ''}`} style={sideWidth != null ? ({ '--side-w': `${sideWidth}px` } as React.CSSProperties) : undefined}>
         <Sidebar
-          open={mobileSideOpen} view={view} chatViewState={viewTx.stateOf('chat')} settingsViewState={viewTx.stateOf('settings')} viewDir={viewTx.dir} viewAnim={viewTx.animating} settingsTab={settingsTab} visibleSettingsTabs={visibleSettingsTabs} bots={bots} activeBotId={activeBotId} lastMessages={lastMap} unread={unreadMap} toolUse={toolMap} liveTurns={liveTurnMap} tasksMap={tasksMap} taskToolMap={taskToolMap} takeovers={takeovers} approvals={approvals} questions={questions} secrets={secrets} filter={filter} lang={lang} deskOpen={deskOpen || Boolean(standaloneDesktop)} desktopTargets={desktopTargets} selfHostId={serverInfo?.hostId} clientSameHost={serverInfo?.clientSameHost} connecting={!bootReady && !loginOpen} connError={loginOpen ? '' : bootError} onRetryConnect={retryBoot} compatNotice={compatNotice} updateNotice={updateNotice} filterInputRef={filterInputRef} onFilterChange={setFilter} onDismissCompatNotice={ compatNotice && !compatNotice.required ? handleDismissCompatNotice : undefined } onDismissUpdateNotice={updateNotice ? handleDismissUpdateNotice : undefined} onSelectBot={handleSidebarSelectBot} onOpenCreate={handleSidebarOpenCreate} onCollapse={handleSidebarCollapse}
+          open={mobileSideOpen} view={view} chatViewState={viewTx.stateOf('chat')} settingsViewState={viewTx.stateOf('settings')} viewDir={viewTx.dir} viewAnim={viewTx.animating} settingsTab={settingsTab} visibleSettingsTabs={visibleSettingsTabs} bots={bots} activeBotId={activeBotId} lastMessages={lastMap} unread={unreadMap} toolUse={toolMap} liveTurns={sidebarLiveTurns} tasksMap={tasksMap} taskToolMap={taskToolMap} takeovers={takeovers} approvals={approvals} questions={questions} secrets={secrets} filter={filter} lang={lang} deskOpen={deskOpen || Boolean(standaloneDesktop)} desktopTargets={desktopTargets} selfHostId={serverInfo?.hostId} clientSameHost={serverInfo?.clientSameHost} connecting={!bootReady && !loginOpen} connError={loginOpen ? '' : bootError} onRetryConnect={retryBoot} compatNotice={compatNotice} updateNotice={updateNotice} filterInputRef={filterInputRef} onFilterChange={setFilter} onDismissCompatNotice={ compatNotice && !compatNotice.required ? handleDismissCompatNotice : undefined } onDismissUpdateNotice={updateNotice ? handleDismissUpdateNotice : undefined} onSelectBot={handleSidebarSelectBot} onOpenCreate={handleSidebarOpenCreate} onCollapse={handleSidebarCollapse}
           onOpenDesktop={openQuickDesktop} onOpenStandaloneDesktop={handleSidebarOpenStandaloneDesktop} onOpenStandaloneDesktopGrid={handleSidebarOpenStandaloneDesktopGrid} onToggleSettings={handleSidebarToggleSettings} onOpenRoutines={handleSidebarOpenRoutines} onBackToChat={leaveSettings} settingsBackLabel={settingsReturnBot ? bots.find((b) => b.id === settingsReturnBot.botId)?.name : undefined} onSwitchSettingsTab={handleSidebarSwitchSettingsTab} onToggleUnread={handleSidebarToggleUnread} serverPinnedBots={settings?.pinnedBots} serverPinnedBotsUpdatedAt={settings?.pinnedBotsUpdatedAt} settingsLoaded={settings !== null} pinnedSyncInFlight={pinnedSyncInFlight} onSyncPinnedBots={syncPinnedBots}
         />
 
