@@ -34,14 +34,33 @@ func TestDetectHarnessCachedTTLAndInvalidation(t *testing.T) {
 	_, _ = DetectHarnessCached("claude")
 	tbGotEq(t, calls.Load(), 3, "expected 3rd lookPath call after InvalidateAuthCache, got %d")
 }
+func stubDetectHarnessForBench(b *testing.B) {
+	b.Helper()
+	b.Setenv("HOME", b.TempDir())
+	origLookPath, origExtraDirs := lookPathFunc, extraBinDirsFunc
+	b.Cleanup(func() {
+		lookPathFunc, extraBinDirsFunc = origLookPath, origExtraDirs
+		InvalidateDetectCache()
+	})
+	extraBinDirsFunc = func() []string { return nil }
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "claude" {
+			return "/usr/local/bin/claude", nil
+		}
+		return "", errors.New("not found")
+	}
+	InvalidateDetectCache()
+}
 func BenchmarkDetectHarnessUncached(b *testing.B) {
+	stubDetectHarnessForBench(b)
+	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = DetectHarness("claude")
 	}
 }
 func BenchmarkDetectHarnessCached(b *testing.B) {
-	InvalidateDetectCache()
+	stubDetectHarnessForBench(b)
 	_, _ = DetectHarnessCached("claude")
 	b.ResetTimer()
 	b.ReportAllocs()

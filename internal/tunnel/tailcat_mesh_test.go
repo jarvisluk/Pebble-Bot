@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bot-hub/internal/testenv"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bufio"
 	"bytes"
@@ -31,6 +32,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	testenv.ScrubHostEnv()
 	envknob.Setenv("IN_TS_TEST", "true")
 	netcheck.HookStartCaptivePortalDetection.SetForTest(func(ctx context.Context, c *netcheck.Client, dm *tailcfg.DERPMap, preferredDERP tailcfg.DERPRegionID, setCaptivePortal func(bool)) (done <-chan struct{}, stop func()) {
 		return syncs.ClosedChan(), func() {}

@@ -27,10 +27,26 @@ if (supportsTestIsolationNone) {
   nodeBaseArgs.push('--test-isolation=none');
 }
 
-const childEnv = {
-  ...process.env,
-  NODE_COMPILE_CACHE: compileCacheDir,
-};
+const proxyEnvKeys = new Set([
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+]);
+
+const childEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => {
+    if (key === 'PEBBLE_WEB_TEST_CONCURRENCY') return true;
+    if (key.startsWith('PEBBLE_') || key.startsWith('BOT_HUB_') || key.startsWith('PRD_')) {
+      return false;
+    }
+    if (proxyEnvKeys.has(key)) return false;
+    return true;
+  }),
+);
+childEnv.NODE_COMPILE_CACHE = compileCacheDir;
 
 function parseConcurrency() {
   const raw = process.env.PEBBLE_WEB_TEST_CONCURRENCY;
