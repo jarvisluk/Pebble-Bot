@@ -17,6 +17,14 @@ Recognizes scenario tags inside user prompt text:
   - [SCENARIO:LONG_SLOW_STREAM]
   - [SCENARIO:STRESS_STREAM]
   - [SCENARIO:STRESS_BURST40]
+  - [SCENARIO:NO_REPLY_DRIP]
+  - [SCENARIO:NO_REPLY_DRIP_BOLD]
+  - [SCENARIO:EMPTY_PROSE_TRANSITION]
+  - [SCENARIO:THINK_TOOL_COLLAPSE]
+  - [SCENARIO:CODE_TABLE_REFLOW]
+  - [SCENARIO:HANDOFF_DOUBLE_CHECK]
+  - [SCENARIO:CANCEL_MID_STREAM]
+  - [SCENARIO:HEAVY_BURST_120HZ]
 """
 
 from __future__ import annotations
@@ -28,7 +36,7 @@ import threading
 import time
 from typing import Any
 
-SCENARIO_RE = re.compile(r"\[SCENARIO:([A-Z_]+)\]")
+SCENARIO_RE = re.compile(r"\[SCENARIO:([A-Z0-9_]+)\]")
 SANITIZE_RE = re.compile(r"[^a-zA-Z0-9_\u4e00-\u9fff-]+")
 
 
@@ -81,8 +89,9 @@ class MockStreamAgent:
         title: str,
         status: str,
         kind: str = "read",
+        force_create: bool = False,
     ) -> None:
-        update_kind = "tool_call" if status == "in_progress" else "tool_call_update"
+        update_kind = "tool_call" if (force_create or status == "in_progress") else "tool_call_update"
         self._send(
             {
                 "jsonrpc": "2.0",
@@ -396,6 +405,169 @@ class MockStreamAgent:
             if self._sleep_cancelable(session_state, 0.02):
                 return
 
+    def _run_no_reply_drip(
+        self,
+        session_id: str,
+        session_state: dict[str, Any],
+        prompt_text: str,
+        force_bold: bool = False,
+    ) -> None:
+        use_bold = force_bold or ("VARIANT:BOLD" in prompt_text) or ("VARIANT:2" in prompt_text)
+        payload = "**NO_REPLY**\n" if use_bold else "NO_REPLY"
+        for ch in payload:
+            self._emit_message(session_id, ch)
+            if self._sleep_cancelable(session_state, 0.018):
+                return
+
+    def _run_empty_prose_transition(
+        self, session_id: str, session_state: dict[str, Any], turn: int, echo: str
+    ) -> None:
+        tc_id = f"tc-{turn}-empty-prose-1"
+        self._emit_tool(session_id, tc_id, "read_file", "pending", "read", force_create=True)
+        if self._sleep_cancelable(session_state, 0.045):
+            return
+        self._emit_tool(session_id, tc_id, "read_file", "completed", "read")
+        if self._sleep_cancelable(session_state, 0.025):
+            return
+
+        for ws_chunk in (" ", "\n", "  "):
+            self._emit_message(session_id, ws_chunk)
+            if self._sleep_cancelable(session_state, 0.02):
+                return
+
+        if self._sleep_cancelable(session_state, 0.12):
+            return
+
+        for text in (f"[TURN_{turn}_ECHO:{echo}] ", "工具已完成，", "短正文恢复。"):
+            self._emit_message(session_id, text)
+            if self._sleep_cancelable(session_state, 0.025):
+                return
+
+    def _run_think_tool_collapse(
+        self, session_id: str, session_state: dict[str, Any], turn: int, echo: str
+    ) -> None:
+        for i in range(1, 13):
+            self._emit_thought(
+                session_id,
+                f"思考步骤 {i:02d}/12：梳理跨端流式状态机与工具折叠边界条件。\n",
+            )
+            if self._sleep_cancelable(session_state, 0.015):
+                return
+
+        parallel_tools = [
+            (f"tc-{turn}-par-1", "read_file", "read"),
+            (f"tc-{turn}-par-2", "search_files", "search"),
+            (f"tc-{turn}-par-3", "bash", "execute"),
+        ]
+        for tc_id, title, kind in parallel_tools:
+            self._emit_tool(session_id, tc_id, title, "in_progress", kind)
+        if self._sleep_cancelable(session_state, 0.06):
+            return
+        for tc_id, title, kind in parallel_tools:
+            self._emit_tool(session_id, tc_id, title, "completed", kind)
+            if self._sleep_cancelable(session_state, 0.015):
+                return
+
+        body_chunks = [
+            f"[TURN_{turn}_ECHO:{echo}] ",
+            "### 并行工具执行汇总\n\n",
+            "3 个并行工具已全部完成，",
+            "思考过程与工具时间线应平稳收尾折叠。\n\n",
+            "- `read_file`: ok\n",
+            "- `search_files`: ok\n",
+            "- `bash`: ok\n\n",
+            "收尾完成。",
+        ]
+        for text in body_chunks:
+            self._emit_message(session_id, text)
+            if self._sleep_cancelable(session_state, 0.022):
+                return
+
+    def _run_code_table_reflow(
+        self, session_id: str, session_state: dict[str, Any], turn: int, echo: str
+    ) -> None:
+        code_chunks = [
+            f"[TURN_{turn}_ECHO:{echo}] ",
+            "### 代码块与表格重排测试\n\n```ts\n",
+            "export interface StreamSample {\n",
+            "  scenario: string;\n",
+            "  frameDeltaMs: number;\n",
+            "  liveChars: number;\n",
+            "}\n",
+            "export function isSmooth(ms: number): boolean {\n",
+            "  return ms <= 16.67;\n",
+            "}\n```\n\n",
+        ]
+        for text in code_chunks:
+            self._emit_message(session_id, text)
+            if self._sleep_cancelable(session_state, 0.025):
+                return
+
+        table_rows = [
+            "| Scenario | Metric | Target | Status |\n",
+            "|---|---|---:|:---:|\n",
+            "| CODE_TABLE_REFLOW | Open Fence Chunks | 8 | Pass |\n",
+            "| CODE_TABLE_REFLOW | Table Rows | 4 | Pass |\n",
+            "| CODE_TABLE_REFLOW | Horizontal Overflow | 0px | Pass |\n",
+            "| CODE_TABLE_REFLOW | Forbidden Leakage | 0 | Pass |\n\n",
+            "代码围栏与表格均已闭合。",
+        ]
+        for row in table_rows:
+            self._emit_message(session_id, row)
+            if self._sleep_cancelable(session_state, 0.025):
+                return
+
+    def _run_handoff_double_check(
+        self, session_id: str, session_state: dict[str, Any], turn: int, echo: str
+    ) -> None:
+        marker = f"HANDOFF_MARKER_T{turn}_{echo}"
+        for i in range(1, 17):
+            chunk = f"[{marker}#{i:02d}] chunk-{i:02d} "
+            if i == 1:
+                chunk = f"[TURN_{turn}_ECHO:{echo}] {chunk}"
+            if i % 4 == 0:
+                chunk += "\n"
+            self._emit_message(session_id, chunk)
+            if self._sleep_cancelable(session_state, 0.02):
+                return
+
+    def _run_cancel_mid_stream(
+        self, session_id: str, session_state: dict[str, Any], turn: int, echo: str
+    ) -> None:
+        self._emit_message(session_id, f"[TURN_{turn}_ECHO:{echo}] ")
+        for i in range(1, 61):
+            if session_state.get("cancelled"):
+                return
+            self._emit_message(session_id, f"cancel-chunk-{i:02d} ")
+            if i % 6 == 0:
+                self._emit_message(session_id, "\n")
+            if self._sleep_cancelable(session_state, 0.04):
+                return
+
+    def _run_heavy_burst_120hz(
+        self, session_id: str, session_state: dict[str, Any], turn: int, echo: str
+    ) -> None:
+        self._emit_message(session_id, f"[TURN_{turn}_ECHO:{echo}] ")
+        micro_template = "hz120-m{:03d} "
+        for i in range(1, 61):
+            self._emit_message(session_id, micro_template.format(i))
+            if self._sleep_cancelable(session_state, 0.004):
+                return
+
+        big_block_1 = ("BIG1-" + "streaming_frame_pacing_check_120hz_" * 20)[:600] + "\n\n"
+        self._emit_message(session_id, big_block_1)
+
+        if self._sleep_cancelable(session_state, 0.25):
+            return
+
+        for i in range(61, 121):
+            self._emit_message(session_id, micro_template.format(i))
+            if self._sleep_cancelable(session_state, 0.004):
+                return
+
+        big_block_2 = ("BIG2-" + "adaptive_drip_catchup_and_handoff_" * 20)[:600] + "\n"
+        self._emit_message(session_id, big_block_2)
+
     def _handle_prompt(self, req_id: Any, params: dict[str, Any]) -> None:
         session_id = str(params.get("sessionId") or "")
         with self._lock:
@@ -423,6 +595,22 @@ class MockStreamAgent:
             self._run_stress_stream(session_id, state, turn_num, echo)
         elif scenario == "STRESS_BURST40":
             self._run_stress_burst40(session_id, state, turn_num, echo)
+        elif scenario == "NO_REPLY_DRIP":
+            self._run_no_reply_drip(session_id, state, prompt_text, force_bold=False)
+        elif scenario == "NO_REPLY_DRIP_BOLD":
+            self._run_no_reply_drip(session_id, state, prompt_text, force_bold=True)
+        elif scenario == "EMPTY_PROSE_TRANSITION":
+            self._run_empty_prose_transition(session_id, state, turn_num, echo)
+        elif scenario == "THINK_TOOL_COLLAPSE":
+            self._run_think_tool_collapse(session_id, state, turn_num, echo)
+        elif scenario == "CODE_TABLE_REFLOW":
+            self._run_code_table_reflow(session_id, state, turn_num, echo)
+        elif scenario == "HANDOFF_DOUBLE_CHECK":
+            self._run_handoff_double_check(session_id, state, turn_num, echo)
+        elif scenario == "CANCEL_MID_STREAM":
+            self._run_cancel_mid_stream(session_id, state, turn_num, echo)
+        elif scenario == "HEAVY_BURST_120HZ":
+            self._run_heavy_burst_120hz(session_id, state, turn_num, echo)
         else:
             self._run_normal(session_id, state, turn_num, echo)
 

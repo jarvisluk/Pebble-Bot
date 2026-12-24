@@ -187,6 +187,8 @@ private struct LiveProseBubbleView: View {
                 lastTick = now
                 let currentTarget = targetBox.text
                 let prevUtf8 = displayedText.utf8.count
+                let telemetryEnabled = StreamTelemetryProbe.shared.isEnabled
+                let prevChars = telemetryEnabled ? displayedText.count : 0
                 let res = StreamDripPacer.advanceCursor(
                     state: &cursor,
                     target: currentTarget,
@@ -208,7 +210,25 @@ private struct LiveProseBubbleView: View {
                     } else {
                         displayedText = res.displayed
                     }
+                    if telemetryEnabled {
+                        let nextChars = res.displayed.count
+                        StreamTelemetryProbe.shared.recordFrame(
+                            deltaMs: dtMs,
+                            liveChars: nextChars,
+                            liveCharGain: max(0, nextChars - prevChars)
+                        )
+                    }
                 }
+            }
+        }
+        .onDisappear {
+            if StreamTelemetryProbe.shared.isEnabled {
+                StreamTelemetryProbe.shared.recordHandoff(
+                    liveChars: displayedText.count,
+                    blankAfterLive: displayedText.isEmpty && !targetBox.text.isEmpty,
+                    duplicate: false
+                )
+                StreamTelemetryProbe.shared.flush()
             }
         }
     }
