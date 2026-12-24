@@ -132,7 +132,23 @@ func (a *Agent) handleHubUpdateOffer(ctx context.Context, offer NodeUpdateOffer)
 			q.Set("arch", runtime.GOARCH)
 			q.Set("kind", target.Kind)
 			endpoint := fmt.Sprintf("%s/api/update/self-bundle?%s", baseURL, q.Encode())
-			return update.DownloadPeerBundleToFile(fctx, client, endpoint, token, destPath, 0, onProgress)
+			meta, sha, err := update.DownloadPeerBundleToFile(fctx, client, endpoint, token, destPath, 0, onProgress)
+			if err != nil && update.ErrorCodeOf(err) == update.ErrCodeBundleIncompatible && fctx.Err() == nil {
+				// Heterogeneous OS/Arch: try Hub release-artifact relay over Mesh before falling back to GitHub.
+				rq := url.Values{}
+				rq.Set("version", offer.Version)
+				rq.Set("os", runtime.GOOS)
+				rq.Set("arch", runtime.GOARCH)
+				rq.Set("kind", target.Kind)
+				relayEndpoint := fmt.Sprintf("%s/api/update/release-artifact?%s", baseURL, rq.Encode())
+				rmeta, rsha, rerr := update.DownloadPeerBundleToFile(fctx, client, relayEndpoint, token, destPath, 0, onProgress)
+				if rerr == nil {
+					return rmeta, rsha, nil
+				}
+				// Preserve bundle_incompatible so StartApplyFromPeer falls back to direct GitHub.
+				return update.BundleMeta{}, "", err
+			}
+			return meta, sha, err
 		},
 	})
 }

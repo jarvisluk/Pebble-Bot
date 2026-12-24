@@ -161,6 +161,9 @@ type Manager struct {
 	bundleMu                                  sync.RWMutex
 	bundleCache                               map[string]cachedSelfBundle
 	bundleInflight                            map[string]*inflightSelfBundle
+	relayMu                                   sync.Mutex
+	relayInflight                             map[string]*inflightRelay
+	relayCacheMaxBytes                        int64
 	wakeCh                                    chan struct{}
 	wg                                        sync.WaitGroup
 }

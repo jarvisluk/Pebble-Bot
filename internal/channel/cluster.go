@@ -47,9 +47,10 @@ type clusterHostView struct {
 	Commit              string                  `json:"commit,omitempty"`
 	InstallKind         string                  `json:"installKind,omitempty"`
 	MinPeerVersion      string                  `json:"minPeerVersion,omitempty"`
-	UpdateState         string                  `json:"updateState,omitempty"`
-	SelfBundleSupported bool                    `json:"selfBundleSupported,omitempty"`
-	CompatStatus        string                  `json:"compatStatus,omitempty"`
+	UpdateState            string                  `json:"updateState,omitempty"`
+	SelfBundleSupported    bool                    `json:"selfBundleSupported,omitempty"`
+	ArtifactRelaySupported bool                    `json:"artifactRelaySupported,omitempty"`
+	CompatStatus           string                  `json:"compatStatus,omitempty"`
 	CompatReason        string                  `json:"compatReason,omitempty"`
 	RequiredVersion     string                  `json:"requiredVersion,omitempty"`
 	Priority            int                     `json:"priority"`
@@ -399,7 +400,8 @@ type peerProbeResult struct {
 	installKind,
 	minPeerVersion,
 	updateState string
-	selfBundleSupported bool
+	selfBundleSupported    bool
+	artifactRelaySupported bool
 	meshPeerID          string
 	meshListenAddrs     []string
 	meshRelayAddr,
@@ -457,8 +459,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			Commit              string                  `json:"commit"`
 			InstallKind         string                  `json:"installKind"`
 			MinPeerVersion      string                  `json:"minPeerVersion"`
-			UpdateState         string                  `json:"updateState"`
-			SelfBundleSupported bool                    `json:"selfBundleSupported"`
+			UpdateState            string                  `json:"updateState"`
+			SelfBundleSupported    bool                    `json:"selfBundleSupported"`
+			ArtifactRelaySupported bool                    `json:"artifactRelaySupported"`
 			IsSelf              bool                    `json:"isSelf"`
 			Online              bool                    `json:"online"`
 			AllowPeerView       *bool                   `json:"allowPeerView"`
@@ -531,6 +534,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			}
 			if h.SelfBundleSupported {
 				res.selfBundleSupported = true
+			}
+			if h.ArtifactRelaySupported {
+				res.artifactRelaySupported = true
 			}
 			if h.AllowPeerView != nil {
 				v := *h.AllowPeerView
@@ -660,7 +666,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...)}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...)}
 		if pr.online {
 			obs.LastSeenAt = now
 			compat := protocol.EvaluatePeerCompat(pr.version, pr.minPeerVersion, selfVersion, protocol.MinPeerVersion)
@@ -785,7 +791,7 @@ func (s *HTTPServer) maybeAutoFollowPeerUpdate(
 	var (
 		bestPeer   config.SyncPeerConfig
 		bestObs    cluster.PeerObservation
-		bestNative bool
+		bestRank   int
 		foundBest  bool
 	)
 	for _, p := range peers {
@@ -804,25 +810,31 @@ func (s *HTTPServer) maybeAutoFollowPeerUpdate(
 			continue
 		}
 		nativeMatch := obs.SelfBundleSupported && canPeerServeNative(obs, runtime.GOOS, runtime.GOARCH, selfTarget.Kind)
+		peerRank := 0
+		if nativeMatch {
+			peerRank = 2
+		} else if obs.ArtifactRelaySupported {
+			peerRank = 1
+		}
 		if mgr.IsPeerVersionSkipped(candV.Normalized) {
-			if !nativeMatch || mgr.IsPeerVersionPermanentlyFailed(candV.Normalized) {
+			if peerRank == 0 || mgr.IsPeerVersionPermanentlyFailed(candV.Normalized) {
 				continue
 			}
 			mgr.ClearPeerFailure(candV.Normalized)
 		}
 		if !foundBest {
-			bestPeer, bestObs, bestNative, foundBest = p, obs, nativeMatch, true
+			bestPeer, bestObs, bestRank, foundBest = p, obs, peerRank, true
 			continue
 		}
 		bestV, _ := update.ParseVersion(bestObs.Version)
-		if (nativeMatch && !bestNative) || (nativeMatch == bestNative && update.Compare(candV, bestV) > 0) {
-			bestPeer, bestObs, bestNative = p, obs, nativeMatch
+		if peerRank > bestRank || (peerRank == bestRank && update.Compare(candV, bestV) > 0) {
+			bestPeer, bestObs, bestRank = p, obs, peerRank
 		}
 	}
 	if !foundBest {
 		return
 	}
-	log.Printf("[update] mesh auto-follow selected peer=%s version=%s native=%v (self=%s)", bestPeer.ID, bestObs.Version, bestNative, selfVer)
+	log.Printf("[update] mesh auto-follow selected peer=%s version=%s rank=%d (self=%s)", bestPeer.ID, bestObs.Version, bestRank, selfVer)
 	idleSec := update.DefaultPeerIdleSeconds
 	idleWait := s.peerAutoUpdateIdleOverride
 	if idleWait > 0 {
@@ -1076,6 +1088,7 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 		sh.writeString(obs.MinPeerVersion)
 		sh.writeString(obs.UpdateState)
 		sh.writeBool(obs.SelfBundleSupported)
+		sh.writeBool(obs.ArtifactRelaySupported)
 		sh.writeString(obs.CompatStatus)
 		sh.writeString(obs.CompatReason)
 		sh.writeString(obs.RequiredVersion)
@@ -1326,7 +1339,8 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 		InstallKind:         f.updStatus.InstallKind,
 		MinPeerVersion:      protocol.MinPeerVersion,
 		UpdateState:         f.updStatus.State,
-		SelfBundleSupported: f.updStatus.SelfUpdateSupported,
+		SelfBundleSupported:    f.updStatus.SelfUpdateSupported,
+		ArtifactRelaySupported: true,
 		CompatStatus:        protocol.CompatCompatible,
 		Priority:            f.selfPriority,
 		IsSelf:              true,
@@ -1382,7 +1396,8 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			InstallKind:         obs.InstallKind,
 			MinPeerVersion:      obs.MinPeerVersion,
 			UpdateState:         obs.UpdateState,
-			SelfBundleSupported: obs.SelfBundleSupported,
+			SelfBundleSupported:    obs.SelfBundleSupported,
+			ArtifactRelaySupported: obs.ArtifactRelaySupported,
 			CompatStatus:        obs.CompatStatus,
 			CompatReason:        obs.CompatReason,
 			RequiredVersion:     obs.RequiredVersion,

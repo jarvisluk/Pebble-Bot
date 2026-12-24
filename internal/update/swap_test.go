@@ -46,7 +46,12 @@ cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  pebble_0.5.0_l
 	}
 	winBin := filepath.Join(t.TempDir(), "pebble.exe")
 	got := detectInstallTargetFor(winBin, "windows")
-	tbFailIf(t, got.Supported || got.Reason != ReasonUnsupportedPlatform, "expected unsupported_platform for windows self-update target, got %+v", got)
+	tbFailIf(t, !got.Supported || got.Kind != InstallKindBinary, "expected supported binary target for windows self-update, got %+v", got)
+	winAppDir := filepath.Join(t.TempDir(), "PebbleDesktop")
+	tbMust(t, os.MkdirAll(filepath.Join(winAppDir, "resources"), 0o755))
+	winAppBin := filepath.Join(winAppDir, "pebble.exe")
+	gotApp := detectInstallTargetFor(winAppBin, "windows")
+	tbFailIf(t, !gotApp.Supported || gotApp.Kind != InstallKindWindowsApp, "expected supported windows_app target for windows desktop bundle, got %+v", gotApp)
 	if runtime.GOOS == "windows" {
 		tbFailNowIf(t, replaceCurrentProcess(winBin, nil, nil) == nil, "expected replaceCurrentProcess to return error on windows")
 	}

@@ -217,3 +217,153 @@ func spawnDetachedAppSwapHelper(stagedApp, targetApp, stageDir, logDir string, w
 	}
 	return nil
 }
+
+// WindowsSwapHelperOptions configures the detached Windows self-update swap helper.
+type WindowsSwapHelperOptions struct {
+	TargetPath      string
+	StagedPath      string
+	StageDir        string
+	StateDir        string
+	PreviousVersion string
+	NewVersion      string
+	WaitPIDs        []int
+	Relaunch        bool
+	WaitTimeout     time.Duration
+}
+
+var relaunchWindowsTargetFn = defaultRelaunchWindowsTarget
+
+func defaultRelaunchWindowsTarget(targetPath string, hadWaitPIDs bool) error {
+	zzIf(hadWaitPIDs, func() { time.Sleep(50 * time.Millisecond) })
+	launchPath := targetPath
+	if info, err := os.Stat(targetPath); err == nil && info.IsDir() {
+		for _, cand := range []string{"PebbleDesktop.exe", "pebble-desktop.exe", "Pebble.exe", "pebble.exe"} {
+			p := filepath.Join(targetPath, cand)
+			if ci, cerr := os.Stat(p); cerr == nil && !ci.IsDir() {
+				launchPath = p
+				break
+			}
+		}
+	}
+	cmd := exec.Command(launchPath)
+	configureDetachedProcess(cmd)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("relaunch windows target %q failed: %w", launchPath, err)
+	}
+	return nil
+}
+
+// ApplyWindowsSwapHelper waits for the specified PIDs to exit, moves the existing
+// Windows .exe or app directory to <target>.prev, moves the staged artifact into place,
+// writes a pending health marker for RollbackGuard, and optionally relaunches the target.
+func ApplyWindowsSwapHelper(opts WindowsSwapHelperOptions) error {
+	targetPath := strings.TrimSpace(opts.TargetPath)
+	stagedPath := strings.TrimSpace(opts.StagedPath)
+	stageDir := strings.TrimSpace(opts.StageDir)
+	if targetPath == "" || stagedPath == "" {
+		return errors.New("target and staged paths are required")
+	}
+	targetPath, stagedPath = filepath.Clean(targetPath), filepath.Clean(stagedPath)
+	if samePathOrFile(targetPath, stagedPath) {
+		return errors.New("staged path must differ from target path")
+	}
+	if _, err := os.Lstat(stagedPath); err != nil {
+		return fmt.Errorf("staged artifact missing: %w", err)
+	}
+	waitTimeout := opts.WaitTimeout
+	zzIf(waitTimeout <= 0, func() { waitTimeout = 20 * time.Second })
+	deadline := time.Now().Add(waitTimeout)
+	for _, pid := range opts.WaitPIDs {
+		if pid <= 1 || pid == os.Getpid() {
+			continue
+		}
+		for {
+			if !isProcessAlive(pid) {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				return fmt.Errorf("timed out waiting for process %d to exit before swapping windows target", pid)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	backupPath := targetPath + ".prev"
+	if err := os.RemoveAll(backupPath); err != nil {
+		return fmt.Errorf("remove stale backup failed: %w", err)
+	}
+	hadTarget := false
+	if _, err := os.Lstat(targetPath); err == nil {
+		hadTarget = true
+		if err := os.Rename(targetPath, backupPath); err != nil {
+			return fmt.Errorf("backup existing windows target failed: %w", err)
+		}
+	}
+	if err := os.Rename(stagedPath, targetPath); err != nil {
+		zzIf(hadTarget, func() { _ = os.Rename(backupPath, targetPath) })
+		return fmt.Errorf("replace windows target failed: %w", err)
+	}
+	if hadTarget && strings.TrimSpace(opts.StateDir) != "" {
+		_ = writePendingHealthMarker(strings.TrimSpace(opts.StateDir), pendingHealthMarker{
+			TargetPath:      targetPath,
+			BackupPath:      backupPath,
+			PreviousVersion: opts.PreviousVersion,
+			NewVersion:      opts.NewVersion,
+			StartedAt:       time.Now().UTC().Format(time.RFC3339),
+			Attempts:        0,
+		})
+	}
+	if opts.Relaunch {
+		if err := relaunchWindowsTargetFn(targetPath, len(opts.WaitPIDs) > 0); err != nil {
+			if hadTarget {
+				_ = os.Rename(targetPath, stagedPath)
+				_ = os.Rename(backupPath, targetPath)
+			}
+			return err
+		}
+	}
+	zzIf(stageDir != "", func() { _ = os.RemoveAll(filepath.Clean(stageDir)) })
+	return nil
+}
+
+func spawnDetachedWindowsSwapHelper(stagedPath, targetPath, stageDir, stateDir, prevVer, newVer string, waitPIDs []int) error {
+	helperBin := stagedPath
+	if info, err := os.Stat(stagedPath); err == nil && info.IsDir() {
+		helperBin = findWindowsAppBinary(stagedPath)
+		if helperBin == "" {
+			return &CheckError{Code: ErrCodeApplyFailed, Message: "staged windows app helper binary missing"}
+		}
+	}
+	if _, err := os.Stat(helperBin); err != nil {
+		return &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("staged helper binary missing: %v", err), Err: err}
+	}
+	args := []string{"update", "__apply-windows", "--target", targetPath, "--staged", stagedPath, "--relaunch"}
+	if stageDir != "" {
+		args = append(args, "--stage-dir", stageDir)
+	}
+	if stateDir != "" {
+		args = append(args, "--state-dir", stateDir)
+	}
+	if prevVer != "" {
+		args = append(args, "--prev-version", prevVer)
+	}
+	if newVer != "" {
+		args = append(args, "--new-version", newVer)
+	}
+	for _, pid := range waitPIDs {
+		zzIf(pid > 1, func() { args = append(args, "--wait-pid", fmt.Sprintf("%d", pid)) })
+	}
+	cmd := exec.Command(helperBin, args...)
+	configureDetachedProcess(cmd)
+	if cmd.Stdin = nil; stateDir != "" {
+		_ = os.MkdirAll(stateDir, 0o755)
+		if lf, err := os.OpenFile(filepath.Join(stateDir, "update-apply.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			cmd.Stdout, cmd.Stderr = lf, lf
+			defer lf.Close()
+		}
+	}
+	if err := cmd.Start(); err != nil {
+		return &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("start windows swap helper: %v", err), Err: err}
+	}
+	return nil
+}

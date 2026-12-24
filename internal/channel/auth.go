@@ -788,7 +788,11 @@ func externalAgentTokenAllowsRequest(method, reqPath string) bool {
 	return false
 }
 func isNodeBundleRoute(method, reqPath string) bool {
-	return method == http.MethodGet && cleanAPIPath(reqPath) == "/api/update/self-bundle"
+	if method != http.MethodGet {
+		return false
+	}
+	cp := cleanAPIPath(reqPath)
+	return cp == "/api/update/self-bundle" || cp == "/api/update/release-artifact"
 }
 func deviceTokenAllowsRequest(scopes []string, method, reqPath string) bool {
 	if len(scopes) == 0 {

@@ -251,3 +251,51 @@ func TestRemoteNodeCompatQuarantineAndAutoSelfUpdate(t *testing.T) {
 	nodeBytes, _ := os.ReadFile(nodeBin)
 	tbFailNowIf(t, !bytes.Equal(nodeBytes, hubBytes), "expected remote node binary to be replaced by Hub copy")
 }
+
+func TestReleaseArtifactEndpointAndUpdateOfferPush(t *testing.T) {
+	tbIf(runtime.GOOS == "windows", func() { t.Skip("unix-only test") })
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pebble")
+	writeChannelFakePebbleBinary(t, bin, "0.5.0", "relay123")
+	srv, _ := newTestServer(t, `{
+		"http": {
+			"host": "127.0.0.1",
+			"port": 0,
+			"apiToken": "admin-tok",
+			"deviceTokens": [{"id": "dt-node", "nodeId": "node-1", "token": "node-tok", "scopes": ["node"]}]
+		},
+		"bots": [{"id": "a", "name": "A", "harness": "opencode"}]
+	}`)
+	srv.SetUpdater(update.NewManager(update.Options{StateDir: filepath.Join(dir, "state"), CurrentVersion: "0.5.0", InstallTargetPath: bin}))
+
+	// Unauthenticated request must return 401.
+	unauthReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/update/release-artifact?version=0.5.0&os=%s&arch=%s&kind=binary", runtime.GOOS, runtime.GOARCH), nil)
+	unauthRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(unauthRec, unauthReq)
+	tbFailIf(t, unauthRec.Code != http.StatusUnauthorized, "expected 401 for unauthenticated release-artifact, got %d", unauthRec.Code)
+
+	// Authenticated node token gets fast-path self-bundle headers.
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/update/release-artifact?version=0.5.0&os=%s&arch=%s&kind=binary", runtime.GOOS, runtime.GOARCH), nil)
+	req.Host = "127.0.0.1:3789"
+	req.Header.Set("Authorization", "Bearer node-tok")
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	tbLazyF(t, rec.Code != http.StatusOK, "expected 200 on release-artifact fast path, got %d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	tbGotEq(t, rec.Header().Get(update.HeaderBundleVersion), "0.5.0", "version header = %q, want 0.5.0")
+	tbGotEq(t, rec.Header().Get(update.HeaderBundleSource), update.BundleSourceSelfBundle, "source header = %q, want self-bundle")
+	tbGotEq(t, rec.Header().Get(update.HeaderBundleFormat), update.BundleFormatBinary, "format header = %q, want binary")
+	tbFailIf(t, rec.Header().Get("ETag") == "", "expected ETag header on release-artifact")
+	tbFailIf(t, rec.Header().Get("Content-Length") == "", "expected Content-Length header on release-artifact")
+
+	// Cluster update-offer endpoint records peer observation immediately.
+	offerReq := httptest.NewRequest(http.MethodPost, "/api/cluster/update-offer", strings.NewReader(`{"hostId":"peer-x","version":"0.6.0","os":"linux","arch":"amd64","installKind":"binary","selfBundleSupported":true,"artifactRelaySupported":true}`))
+	offerReq.Host = "127.0.0.1:3789"
+	offerReq.Header.Set("Authorization", "Bearer admin-tok")
+	offerRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(offerRec, offerReq)
+	tbLazyF(t, offerRec.Code != http.StatusAccepted, "expected 202 on update-offer, got %d body=%s", func() []any { return []any{offerRec.Code, offerRec.Body.String()} })
+	srv.fleetObsMu.Lock()
+	obs, ok := srv.fleetPeerObs["peer-x"]
+	srv.fleetObsMu.Unlock()
+	tbFailIf(t, !ok || obs.Version != "0.6.0" || !obs.ArtifactRelaySupported, "expected peer-x observation to record 0.6.0 with artifactRelaySupported=true, got %+v (ok=%v)", obs, ok)
+}

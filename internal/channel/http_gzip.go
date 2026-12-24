@@ -149,7 +149,7 @@ func shouldSkipGzipRequest(r *http.Request) bool {
 		return true
 	}
 	switch {
-	case p == "/api/events", p == "/api/update/self-bundle", p == "/api/tailcat/qr.png", p == "/api/tailscale/qr.png", p == "/api/nodes/ws", strings.HasPrefix(p, "/api/media/"), strings.HasPrefix(p, "/api/desktop/"), strings.HasPrefix(p, "/api/peer/desktop/"), strings.HasPrefix(p, "/api/nodes/desktop/"), strings.HasPrefix(p, "/api/git/"), strings.HasPrefix(p, "/dav/"), strings.HasSuffix(p, "/files/raw"), strings.HasSuffix(p, "/ws"):
+	case p == "/api/events", p == "/api/update/self-bundle", p == "/api/update/release-artifact", p == "/api/tailcat/qr.png", p == "/api/tailscale/qr.png", p == "/api/nodes/ws", strings.HasPrefix(p, "/api/media/"), strings.HasPrefix(p, "/api/desktop/"), strings.HasPrefix(p, "/api/peer/desktop/"), strings.HasPrefix(p, "/api/nodes/desktop/"), strings.HasPrefix(p, "/api/git/"), strings.HasPrefix(p, "/dav/"), strings.HasSuffix(p, "/files/raw"), strings.HasSuffix(p, "/ws"):
 		return true
 	}
 	return false

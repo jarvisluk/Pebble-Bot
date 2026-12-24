@@ -8,7 +8,7 @@ import (
 	"sync"
 )
 
-const InstallKindBinary, InstallKindMacOSApp, InstallKindWindowsApp, ReasonDevBuild, ReasonNotWritable, ReasonUnsupportedPlatform = "binary", "macos_app", "windows_app", "dev_build", "not_writable", "unsupported_platform"
+const InstallKindBinary, InstallKindMacOSApp, InstallKindWindowsApp, InstallKindAPK, ReasonDevBuild, ReasonNotWritable, ReasonUnsupportedPlatform = "binary", "macos_app", "windows_app", "apk", "dev_build", "not_writable", "unsupported_platform"
 
 type InstallTarget struct {
 	Supported          bool
@@ -50,7 +50,7 @@ func resolveCleanExePath(raw string) string {
 }
 
 func detectInstallTargetFor(overridePath, goos string) InstallTarget {
-	if goos != "darwin" && goos != "linux" {
+	if goos != "darwin" && goos != "linux" && goos != "windows" {
 		return InstallTarget{Supported: false, Reason: ReasonUnsupportedPlatform}
 	}
 	explicit := strings.TrimSpace(overridePath)
@@ -74,10 +74,50 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 			return InstallTarget{Supported: true, Kind: InstallKindMacOSApp, Path: appPath}
 		}
 	}
+	if goos == "windows" {
+		if appDir, ok := extractWindowsAppBundlePath(exePath); ok {
+			if parentDir := filepath.Dir(appDir); !isDirWritable(parentDir) {
+				return InstallTarget{Supported: false, Kind: InstallKindWindowsApp, Path: appDir, Reason: ReasonNotWritable}
+			}
+			return InstallTarget{Supported: true, Kind: InstallKindWindowsApp, Path: appDir}
+		}
+	}
 	if parentDir := filepath.Dir(exePath); !isDirWritable(parentDir) {
 		return InstallTarget{Supported: false, Kind: InstallKindBinary, Path: exePath, Reason: ReasonNotWritable}
 	}
 	return InstallTarget{Supported: true, Kind: InstallKindBinary, Path: exePath}
+}
+
+func extractWindowsAppBundlePath(exePath string) (string, bool) {
+	cleaned := filepath.Clean(exePath)
+	info, err := os.Stat(cleaned)
+	if err == nil && info.IsDir() {
+		if hasWindowsAppBundleMarker(cleaned) {
+			return cleaned, true
+		}
+		return "", false
+	}
+	dir := filepath.Dir(cleaned)
+	base := strings.ToLower(filepath.Base(cleaned))
+	if base == "pebble.exe" || base == "bot-hub.exe" || base == "pebbledesktop.exe" {
+		if hasWindowsAppBundleMarker(dir) {
+			return dir, true
+		}
+		parent := filepath.Dir(dir)
+		if strings.EqualFold(filepath.Base(dir), "bin") && hasWindowsAppBundleMarker(parent) {
+			return parent, true
+		}
+	}
+	return "", false
+}
+
+func hasWindowsAppBundleMarker(dir string) bool {
+	for _, marker := range []string{"resources", "PebbleDesktop.exe", "pebble-desktop.exe", "WebView2Loader.dll"} {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 func isEphemeralGoBuildPath(p string) bool {
 	slash := filepath.ToSlash(p)

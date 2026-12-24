@@ -310,18 +310,28 @@ func (m *Manager) runPeerApply(ctx context.Context, id uint64, done chan struct{
 func stageAndVerifyPeerBundle(ctx context.Context, bundlePath, format string, target InstallTarget, expectedVer string, skipCodesign bool, policy codesignPolicy, directBinaryStaged bool) (stageDir, stagedPath string, err error) {
 	switch target.Kind {
 	case InstallKindBinary:
-		if format != BundleFormatBinary {
-			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("expected binary bundle format, got %q", format)}
-		}
-		if directBinaryStaged {
-			if err := os.Chmod(bundlePath, 0o755); err != nil {
-				return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		switch format {
+		case BundleFormatBinary:
+			if directBinaryStaged {
+				if err := os.Chmod(bundlePath, 0o755); err != nil {
+					return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+				}
+				stagedPath = bundlePath
+			} else {
+				if stagedPath, err = stageLocalBinary(bundlePath, target.Path); err != nil {
+					return "", "", err
+				}
 			}
-			stagedPath = bundlePath
-		} else {
-			if stagedPath, err = stageLocalBinary(bundlePath, target.Path); err != nil {
+		case BundleFormatTarGz:
+			if stagedPath, err = extractBinaryFromTarGz(bundlePath, filepath.Dir(target.Path)); err != nil {
 				return "", "", err
 			}
+		case BundleFormatZip:
+			if stagedPath, err = extractBinaryFromZip(bundlePath, filepath.Dir(target.Path)); err != nil {
+				return "", "", err
+			}
+		default:
+			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("expected binary, tar.gz, or zip bundle format, got %q", format)}
 		}
 		if _, err := verifyPebbleBinary(ctx, stagedPath, expectedVer); err != nil {
 			_ = os.Remove(stagedPath)
@@ -340,6 +350,21 @@ func stageAndVerifyPeerBundle(ctx context.Context, bundlePath, format string, ta
 		if _, err := verifyStagedMacOSApp(ctx, stagedPath, expectedVer, skipCodesign, policy); err != nil {
 			cleanupStagedArtifact(stageDir, stagedPath)
 			return "", "", err
+		}
+		return stageDir, stagedPath, nil
+	case InstallKindWindowsApp:
+		if format != BundleFormatZip {
+			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("expected zip bundle format for Windows app, got %q", format)}
+		}
+		if stageDir, stagedPath, err = extractWindowsAppFromZip(ctx, bundlePath, filepath.Dir(target.Path)); err != nil {
+			cleanupStagedArtifact(stageDir, stagedPath)
+			return "", "", err
+		}
+		if binPath := findWindowsAppBinary(stagedPath); binPath != "" {
+			if _, err := verifyPebbleBinary(ctx, binPath, expectedVer); err != nil {
+				cleanupStagedArtifact(stageDir, stagedPath)
+				return "", "", err
+			}
 		}
 		return stageDir, stagedPath, nil
 	default:

@@ -106,6 +106,9 @@ func SelectAssetForTarget(sums map[string]string, version, installKind, goos, go
 	if ver = strings.TrimPrefix(ver, "V"); ver == "" {
 		return "", "", false
 	}
+	goos = strings.ToLower(strings.TrimSpace(goos))
+	goarch = strings.ToLower(strings.TrimSpace(goarch))
+	installKind = strings.ToLower(strings.TrimSpace(installKind))
 	var candidates []string
 	switch installKind {
 	case InstallKindMacOSApp:
@@ -114,11 +117,33 @@ func SelectAssetForTarget(sums map[string]string, version, installKind, goos, go
 		candidates = []string{fmt.Sprintf("Pebble_%s_macos_%s.zip", ver, archLabel), fmt.Sprintf("Pebble_%s_macos_universal.zip", ver)}
 	case InstallKindWindowsApp:
 		candidates = []string{fmt.Sprintf("Pebble_%s_windows_desktop_%s.zip", ver, goarch), fmt.Sprintf("Pebble_%s_windows_%s.zip", ver, goarch)}
+	case InstallKindAPK:
+		abi := androidABIFromArch(goarch)
+		if abi != "" {
+			candidates = append(candidates, fmt.Sprintf("Pebble_%s_android_%s.apk", ver, abi))
+		}
+		if goarch != "" && goarch != abi {
+			candidates = append(candidates, fmt.Sprintf("Pebble_%s_android_%s.apk", ver, goarch))
+		}
+		if abi != "" {
+			candidates = append(candidates, fmt.Sprintf("pebble-%s-%s.apk", ver, abi))
+		}
+		if goarch != "" && goarch != abi {
+			candidates = append(candidates, fmt.Sprintf("pebble-%s-%s.apk", ver, goarch))
+		}
+		candidates = append(candidates,
+			fmt.Sprintf("Pebble_%s_android_universal.apk", ver),
+			fmt.Sprintf("Pebble_%s_android.apk", ver),
+			"universal.apk",
+		)
 	case InstallKindBinary:
 		ext := "tar.gz"
 		zzIf(goos == "windows", func() { ext = "zip" })
 		candidates = []string{fmt.Sprintf("pebble_%s_%s_%s.%s", ver, goos, goarch, ext)}
 	default:
+		if goos == "android" {
+			return SelectAssetForTarget(sums, ver, InstallKindAPK, goos, goarch)
+		}
 		return "", "", false
 	}
 	for _, name := range candidates {
@@ -127,6 +152,21 @@ func SelectAssetForTarget(sums map[string]string, version, installKind, goos, go
 		}
 	}
 	return "", "", false
+}
+
+func androidABIFromArch(goarch string) string {
+	switch strings.ToLower(strings.TrimSpace(goarch)) {
+	case "arm64", "arm64-v8a", "aarch64":
+		return "arm64-v8a"
+	case "amd64", "x86_64":
+		return "x86_64"
+	case "arm", "armeabi-v7a":
+		return "armeabi-v7a"
+	case "386", "x86":
+		return "x86"
+	default:
+		return strings.ToLower(strings.TrimSpace(goarch))
+	}
 }
 var defaultDownloadHTTPTransport = &http.Transport{
 	Proxy:                 http.ProxyFromEnvironment,

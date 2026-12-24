@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const BundleFormatBinary, BundleFormatZip, ErrCodeBundleIncompatible, HeaderBundleVersion, HeaderBundleCommit, HeaderBundleKind, HeaderBundleFormat, HeaderBundleSHA256, HeaderBundleOS, HeaderBundleArch = "binary", "zip", "bundle_incompatible", "X-Pebble-Update-Version", "X-Pebble-Update-Commit", "X-Pebble-Update-Kind", "X-Pebble-Update-Format", "X-Pebble-Update-SHA256", "X-Pebble-Update-OS", "X-Pebble-Update-Arch"
+const BundleFormatBinary, BundleFormatZip, BundleFormatTarGz, BundleFormatAPK, ErrCodeBundleIncompatible, HeaderBundleVersion, HeaderBundleCommit, HeaderBundleKind, HeaderBundleFormat, HeaderBundleSHA256, HeaderBundleOS, HeaderBundleArch, HeaderBundleSource, BundleSourceSelfBundle, BundleSourceRelayCache = "binary", "zip", "tar.gz", "apk", "bundle_incompatible", "X-Pebble-Update-Version", "X-Pebble-Update-Commit", "X-Pebble-Update-Kind", "X-Pebble-Update-Format", "X-Pebble-Update-SHA256", "X-Pebble-Update-OS", "X-Pebble-Update-Arch", "X-Pebble-Update-Source", "self-bundle", "relay-cache"
 
 type BundleMeta struct {
 	Version string `json:"version"`
@@ -31,6 +31,7 @@ type BundleMeta struct {
 	SHA256  string `json:"sha256"`
 	OS      string `json:"os"`
 	Arch    string `json:"arch"`
+	Source  string `json:"source,omitempty"`
 	Size    int64  `json:"size"`
 }
 type SelfBundle struct {
@@ -401,11 +402,11 @@ func DownloadPeerBundleToFile(ctx context.Context, client *http.Client, endpoint
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return BundleMeta{}, "", &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("peer bundle returned HTTP %d", resp.StatusCode)}
 	}
-	meta := BundleMeta{Version: strings.TrimSpace(resp.Header.Get(HeaderBundleVersion)), Commit: strings.TrimSpace(resp.Header.Get(HeaderBundleCommit)), Kind: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleKind))), Format: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleFormat))), SHA256: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleSHA256))), OS: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleOS))), Arch: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleArch))), Size: resp.ContentLength}
+	meta := BundleMeta{Version: strings.TrimSpace(resp.Header.Get(HeaderBundleVersion)), Commit: strings.TrimSpace(resp.Header.Get(HeaderBundleCommit)), Kind: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleKind))), Format: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleFormat))), SHA256: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleSHA256))), OS: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleOS))), Arch: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleArch))), Source: strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderBundleSource))), Size: resp.ContentLength}
 	if meta.SHA256 == "" || len(meta.SHA256) != 64 || !isHexString(meta.SHA256) {
 		return BundleMeta{}, "", &CheckError{Code: ErrCodeVerifyFailed, Message: "peer bundle response missing valid SHA-256 header"}
 	}
-	if meta.Format != BundleFormatBinary && meta.Format != BundleFormatZip {
+	if meta.Format != BundleFormatBinary && meta.Format != BundleFormatZip && meta.Format != BundleFormatTarGz && meta.Format != BundleFormatAPK {
 		return BundleMeta{}, "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("unsupported peer bundle format %q", meta.Format)}
 	}
 	if resp.ContentLength > maxBytes {

@@ -490,11 +490,145 @@ func verifyStagedMacOSApp(ctx context.Context, stagedApp, expectedVersion string
 	}
 	return ver, binErr
 }
+func isZipFile(p string) bool {
+	if strings.HasSuffix(strings.ToLower(p), ".zip") {
+		return true
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [4]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		return false
+	}
+	return magic[0] == 'P' && magic[1] == 'K' && (magic[2] == 3 || magic[2] == 5 || magic[2] == 7)
+}
+
+func extractBinaryFromZip(archivePath, destDir string) (string, error) {
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("invalid release zip archive: %v", err), Err: err}
+	}
+	defer zr.Close()
+	var chosen *zip.File
+	for _, zf := range zr.File {
+		if zf.FileInfo().IsDir() || zf.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		cleaned, ok := fetchutil.CleanArchivePath(zf.Name)
+		if !ok {
+			return "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("unsafe path %q in release zip archive", zf.Name)}
+		}
+		base := strings.ToLower(path.Base(cleaned))
+		if base == "pebble.exe" || base == "pebble" {
+			chosen = zf
+			if base == "pebble.exe" {
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		return "", &CheckError{Code: ErrCodeVerifyFailed, Message: "pebble binary not found inside release zip archive"}
+	}
+	rc, err := chosen.Open()
+	if err != nil {
+		return "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("open binary in zip failed: %v", err), Err: err}
+	}
+	defer rc.Close()
+	stagedPath := filepath.Join(destDir, ".pebble-update-"+randomHexToken(6))
+	if strings.EqualFold(path.Ext(chosen.Name), ".exe") {
+		stagedPath += ".exe"
+	}
+	n, werr := fetchutil.WriteFileLimited(stagedPath, rc, maxBinaryExtractBytes, 0o755, true, false)
+	if werr != nil {
+		if errors.Is(werr, fetchutil.ErrSizeExceeded) {
+			return "", &CheckError{Code: ErrCodeVerifyFailed, Message: "extracted binary exceeds maximum size"}
+		}
+		var fileErr *fetchutil.FileOpError
+		if errors.As(werr, &fileErr) && fileErr.Op == "create" {
+			return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("cannot stage binary in %s: %v", destDir, fileErr.Err), Err: fileErr.Err}
+		}
+		return "", &CheckError{Code: ErrCodeVerifyFailed, Message: werr.Error(), Err: werr}
+	}
+	if n <= 0 {
+		_ = os.Remove(stagedPath)
+		return "", &CheckError{Code: ErrCodeVerifyFailed, Message: "extracted binary is empty"}
+	}
+	return stagedPath, nil
+}
+
+func extractWindowsAppFromZip(ctx context.Context, archivePath, parentDir string) (stageDir, stagedApp string, err error) {
+	if err := precheckMacOSAppZip(archivePath); err != nil {
+		return "", "", err
+	}
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("invalid release zip archive: %v", err), Err: err}
+	}
+	defer zr.Close()
+	stageDir = filepath.Join(parentDir, ".pebble-app-update-"+randomHexToken(6))
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return "", "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("cannot create staging dir in %s: %v", parentDir, err), Err: err}
+	}
+	cleanup := func() { _ = os.RemoveAll(stageDir) }
+	for _, zf := range zr.File {
+		if ctx.Err() != nil {
+			cleanup()
+			return "", "", ctx.Err()
+		}
+		cleaned, ok := fetchutil.CleanArchivePath(zf.Name)
+		if !ok {
+			cleanup()
+			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("unsafe path %q in release zip archive", zf.Name)}
+		}
+		dst := filepath.Join(stageDir, filepath.FromSlash(cleaned))
+		if zf.FileInfo().IsDir() {
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				cleanup()
+				return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			cleanup()
+			return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		}
+		rc, err := zf.Open()
+		if err != nil {
+			cleanup()
+			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: err.Error(), Err: err}
+		}
+		mode := zf.Mode().Perm()
+		if mode == 0 {
+			mode = 0o644
+		}
+		_, werr := fetchutil.WriteFileLimited(dst, rc, maxBinaryExtractBytes, mode, false, false)
+		_ = rc.Close()
+		if werr != nil {
+			cleanup()
+			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: werr.Error(), Err: werr}
+		}
+	}
+	entries, _ := os.ReadDir(stageDir)
+	if len(entries) == 1 && entries[0].IsDir() {
+		return stageDir, filepath.Join(stageDir, entries[0].Name()), nil
+	}
+	return stageDir, stageDir, nil
+}
+
 func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, target InstallTarget, targetVer string, skipCodesign bool, policy codesignPolicy) (stageDir, stagedPath string, err error) {
 	switch target.Kind {
 	case InstallKindBinary:
-		if stagedPath, err = extractBinaryFromTarGz(archivePath, filepath.Dir(target.Path)); err != nil {
-			return "", "", err
+		if isZipFile(archivePath) {
+			if stagedPath, err = extractBinaryFromZip(archivePath, filepath.Dir(target.Path)); err != nil {
+				return "", "", err
+			}
+		} else {
+			if stagedPath, err = extractBinaryFromTarGz(archivePath, filepath.Dir(target.Path)); err != nil {
+				return "", "", err
+			}
 		}
 		if _, err := verifyPebbleBinary(ctx, stagedPath, targetVer); err != nil {
 			cleanupStagedArtifact("", stagedPath)
@@ -512,9 +646,31 @@ func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, targe
 			return "", "", err
 		}
 		return stageDir, stagedPath, nil
+	case InstallKindWindowsApp:
+		if stageDir, stagedPath, err = extractWindowsAppFromZip(ctx, archivePath, filepath.Dir(target.Path)); err != nil {
+			cleanupStagedArtifact(stageDir, stagedPath)
+			return "", "", err
+		}
+		if binPath := findWindowsAppBinary(stagedPath); binPath != "" {
+			if _, err := verifyPebbleBinary(ctx, binPath, targetVer); err != nil {
+				cleanupStagedArtifact(stageDir, stagedPath)
+				return "", "", err
+			}
+		}
+		return stageDir, stagedPath, nil
 	default:
 		return "", "", &CheckError{Code: ErrCodeSelfUpdateUnsupported, Message: "unsupported install target kind"}
 	}
+}
+
+func findWindowsAppBinary(appDir string) string {
+	for _, rel := range []string{"pebble.exe", filepath.Join("bin", "pebble.exe"), "pebble"} {
+		cand := filepath.Join(appDir, rel)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	return ""
 }
 func stageAndVerifyLocalArtifact(ctx context.Context, localPath string, target InstallTarget, skipCodesign bool, policy codesignPolicy) (stageDir, stagedPath, targetVer string, err error) {
 	cleaned := strings.TrimSpace(localPath)

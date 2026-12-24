@@ -1,10 +1,13 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/update"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,7 +61,14 @@ func (s *HTTPServer) updateManager() *update.Manager {
 			},
 		}
 	}
-	s.updater = update.NewManager(update.Options{StateDir: stateDir, CurrentVersion: protocol.AppVersion, Drain: drainHooks, OnChange: func(st update.Status) { zzIf(s.hub != nil, func() { s.hub.BroadcastUpdateStatus(st) }) }})
+	s.updater = update.NewManager(update.Options{StateDir: stateDir, CurrentVersion: protocol.AppVersion, Drain: drainHooks, OnChange: func(st update.Status) {
+		zzIf(s.hub != nil, func() { s.hub.BroadcastUpdateStatus(st) })
+		if st.State == update.StateAvailable && st.Latest != nil && strings.TrimSpace(st.Latest.Version) != "" {
+			s.notifyPeersAndNodesOfUpdate(st.Latest.Version)
+		} else if st.State == update.StateUpToDate && strings.TrimSpace(st.CurrentVersion) != "" {
+			s.notifyPeersAndNodesOfUpdate(st.CurrentVersion)
+		}
+	}})
 	return s.updater
 }
 func toUpdateDrainStatus(a hub.DrainActivity) update.DrainStatus {
@@ -88,6 +98,49 @@ func (s *HTTPServer) handleUpdateSelfBundle(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, status, payload)
 		return
 	}
+	streamUpdateBundle(w, r, bundle)
+}
+
+func (s *HTTPServer) handleUpdateReleaseArtifact(w http.ResponseWriter, r *http.Request) {
+	if s.bundleSem != nil {
+		select {
+		case s.bundleSem <- struct{}{}:
+			defer func() { <-s.bundleSem }()
+		default:
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "too many concurrent update bundle downloads; try again shortly", "code": update.ErrCodeBusy})
+			return
+		}
+	}
+	rawQ := r.URL.RawQuery
+	bundle, err := s.updateManager().PrepareReleaseArtifact(
+		r.Context(),
+		queryParamFast(rawQ, "version"),
+		queryParamFast(rawQ, "os"),
+		queryParamFast(rawQ, "arch"),
+		queryParamFast(rawQ, "kind"),
+	)
+	if err != nil {
+		code, status := update.ErrorCodeOf(err), http.StatusInternalServerError
+		switch code {
+		case update.ErrCodeBundleIncompatible, update.ErrCodeSelfUpdateUnsupported:
+			status = http.StatusConflict
+		case update.ErrCodeAssetNotFound:
+			status = http.StatusNotFound
+		case update.ErrCodeInvalidResponse:
+			status = http.StatusBadRequest
+		case update.ErrCodeNetwork, update.ErrCodeRateLimited:
+			status = http.StatusBadGateway
+		}
+		payload := map[string]any{"error": err.Error()}
+		zzIf(code != "", func() { payload["code"] = code })
+		writeJSON(w, status, payload)
+		return
+	}
+	streamUpdateBundle(w, r, bundle)
+}
+
+func streamUpdateBundle(w http.ResponseWriter, r *http.Request, bundle update.SelfBundle) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set(update.HeaderBundleVersion, bundle.Meta.Version)
@@ -97,6 +150,7 @@ func (s *HTTPServer) handleUpdateSelfBundle(w http.ResponseWriter, r *http.Reque
 	w.Header().Set(update.HeaderBundleSHA256, bundle.Meta.SHA256)
 	w.Header().Set(update.HeaderBundleOS, bundle.Meta.OS)
 	w.Header().Set(update.HeaderBundleArch, bundle.Meta.Arch)
+	zzIf(bundle.Meta.Source != "", func() { w.Header().Set(update.HeaderBundleSource, bundle.Meta.Source) })
 	if bundle.Meta.SHA256 != "" {
 		etag := `"` + bundle.Meta.SHA256 + `"`
 		w.Header().Set("ETag", etag)
@@ -150,6 +204,9 @@ func (s *HTTPServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	st := s.updateManager().CheckNow(ctx, body.Channel, body.Proxy)
+	if st.HasUpdate && st.Latest != nil && strings.TrimSpace(st.Latest.Version) != "" {
+		s.notifyPeersAndNodesOfUpdate(st.Latest.Version)
+	}
 	writeJSON(w, http.StatusOK, st)
 }
 func (s *HTTPServer) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
@@ -272,7 +329,22 @@ func (s *HTTPServer) startApplyFromPeerHost(ctx context.Context, peer config.Syn
 			q.Set("arch", runtime.GOARCH)
 			q.Set("kind", target.Kind)
 			endpoint := fmt.Sprintf("%s/api/update/self-bundle?%s", strings.TrimRight(base, "/"), q.Encode())
-			return update.DownloadPeerBundleToFile(fctx, cli, endpoint, tok, destPath, 0, onProgress)
+			meta, sha, err := update.DownloadPeerBundleToFile(fctx, cli, endpoint, tok, destPath, 0, onProgress)
+			if err != nil && update.ErrorCodeOf(err) == update.ErrCodeBundleIncompatible && fctx.Err() == nil {
+				// Heterogeneous OS/Arch: try peer release-artifact relay over Mesh before falling back to GitHub.
+				rq := url.Values{}
+				rq.Set("version", targetVer)
+				rq.Set("os", runtime.GOOS)
+				rq.Set("arch", runtime.GOARCH)
+				rq.Set("kind", target.Kind)
+				relayEndpoint := fmt.Sprintf("%s/api/update/release-artifact?%s", strings.TrimRight(base, "/"), rq.Encode())
+				rmeta, rsha, rerr := update.DownloadPeerBundleToFile(fctx, cli, relayEndpoint, tok, destPath, 0, onProgress)
+				if rerr == nil {
+					return rmeta, rsha, nil
+				}
+				return update.BundleMeta{}, "", err
+			}
+			return meta, sha, err
 		},
 	})
 }
@@ -315,4 +387,170 @@ func (s *HTTPServer) handleUpdateCancel(w http.ResponseWriter, _ *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+type clusterUpdateOfferPayload struct {
+	HostID                 string `json:"hostId,omitempty"`
+	Version                string `json:"version"`
+	Commit                 string `json:"commit,omitempty"`
+	OS                     string `json:"os,omitempty"`
+	Arch                   string `json:"arch,omitempty"`
+	InstallKind            string `json:"installKind,omitempty"`
+	SelfBundleSupported    bool   `json:"selfBundleSupported,omitempty"`
+	ArtifactRelaySupported bool   `json:"artifactRelaySupported,omitempty"`
+}
+
+func (s *HTTPServer) handleClusterUpdateOffer(w http.ResponseWriter, r *http.Request) {
+	var offer clusterUpdateOfferPayload
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&offer); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+	}
+	ver := strings.TrimSpace(offer.Version)
+	if ver == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "version is required"})
+		return
+	}
+	if _, ok := update.ParseVersion(ver); !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid version %q", ver)})
+		return
+	}
+	hostID := strings.TrimSpace(offer.HostID)
+	if hostID == "" {
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "ignored": true})
+		return
+	}
+	var peers []config.SyncPeerConfig
+	if s.hub != nil && s.hub.Config() != nil {
+		peers = append([]config.SyncPeerConfig(nil), s.hub.Config().Sync.Peers...)
+	}
+	s.fleetObsMu.Lock()
+	if s.fleetPeerObs == nil {
+		s.fleetPeerObs = make(map[string]cluster.PeerObservation)
+	}
+	obs := s.fleetPeerObs[hostID]
+	obs.HostID = hostID
+	obs.Online = true
+	obs.Version = ver
+	if offer.Commit != "" {
+		obs.Commit = strings.TrimSpace(offer.Commit)
+	}
+	if offer.OS != "" {
+		obs.OS = strings.TrimSpace(offer.OS)
+	}
+	if offer.Arch != "" {
+		obs.Arch = strings.TrimSpace(offer.Arch)
+	}
+	if offer.InstallKind != "" {
+		obs.InstallKind = strings.TrimSpace(offer.InstallKind)
+	}
+	obs.SelfBundleSupported = offer.SelfBundleSupported
+	obs.ArtifactRelaySupported = offer.ArtifactRelaySupported
+	obs.LastSeenAt = time.Now()
+	s.fleetPeerObs[hostID] = obs
+	obsCopy := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
+	for k, v := range s.fleetPeerObs {
+		obsCopy[k] = v
+	}
+	s.fleetObsMu.Unlock()
+
+	if len(peers) > 0 {
+		go s.maybeAutoFollowPeerUpdate(context.Background(), peers, obsCopy)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
+var (
+	lastNotifiedUpdateMu  sync.Mutex
+	lastNotifiedUpdateVer = map[*HTTPServer]string{}
+)
+
+func (s *HTTPServer) notifyPeersAndNodesOfUpdate(ver string) {
+	ver = strings.TrimSpace(ver)
+	if ver == "" {
+		return
+	}
+	v, ok := update.ParseVersion(ver)
+	if !ok {
+		return
+	}
+	norm := v.Normalized
+	lastNotifiedUpdateMu.Lock()
+	if lastNotifiedUpdateVer[s] == norm {
+		lastNotifiedUpdateMu.Unlock()
+		return
+	}
+	lastNotifiedUpdateVer[s] = norm
+	lastNotifiedUpdateMu.Unlock()
+
+	updSt := s.updateManager().Status()
+	if nr := s.nodes(); nr != nil {
+		offer := node.NodeUpdateOffer{
+			Version:                norm,
+			Commit:                 protocol.BuildCommit,
+			OS:                     runtime.GOOS,
+			Arch:                   runtime.GOARCH,
+			InstallKind:            updSt.InstallKind,
+			MinNodeVersion:         protocol.MinNodeVersion,
+			SelfBundleAvailable:    updSt.SelfUpdateSupported,
+			ArtifactRelaySupported: true,
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			nr.BroadcastUpdateAvailable(ctx, offer)
+		}()
+	}
+
+	if s.hub == nil || s.hub.Config() == nil || len(s.hub.Config().Sync.Peers) == 0 {
+		return
+	}
+	selfHostID := s.selfHostID()
+	payloadBytes, err := json.Marshal(clusterUpdateOfferPayload{
+		HostID:                 selfHostID,
+		Version:                norm,
+		Commit:                 protocol.BuildCommit,
+		OS:                     runtime.GOOS,
+		Arch:                   runtime.GOARCH,
+		InstallKind:            updSt.InstallKind,
+		SelfBundleSupported:    updSt.SelfUpdateSupported,
+		ArtifactRelaySupported: true,
+	})
+	if err != nil {
+		return
+	}
+	peers := append([]config.SyncPeerConfig(nil), s.hub.Config().Sync.Peers...)
+	go func() {
+		for _, p := range peers {
+			if p.ID == "" || p.ID == selfHostID {
+				continue
+			}
+			peer := p
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peer, 5*time.Second)
+				if err != nil {
+					return
+				}
+				defer cleanup()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/api/cluster/update-offer", bytes.NewReader(payloadBytes))
+				if err != nil {
+					return
+				}
+				req.Header.Set("Content-Type", "application/json")
+				if tok != "" {
+					req.Header.Set("Authorization", "Bearer "+tok)
+				}
+				req.Header.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
+				req.Header.Set(protocol.HeaderVersion, protocol.AppVersion)
+				if resp, err := cli.Do(req); err == nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+				}
+			}()
+		}
+	}()
 }

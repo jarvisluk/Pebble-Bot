@@ -238,9 +238,10 @@ type PeerObservation struct {
 	Arch                string          `json:"arch,omitempty"`
 	InstallKind         string          `json:"installKind,omitempty"`
 	MinPeerVersion      string          `json:"minPeerVersion,omitempty"`
-	UpdateState         string          `json:"updateState,omitempty"`
-	SelfBundleSupported bool            `json:"selfBundleSupported,omitempty"`
-	CompatStatus        string          `json:"compatStatus,omitempty"`
+	UpdateState            string          `json:"updateState,omitempty"`
+	SelfBundleSupported    bool            `json:"selfBundleSupported,omitempty"`
+	ArtifactRelaySupported bool            `json:"artifactRelaySupported,omitempty"`
+	CompatStatus           string          `json:"compatStatus,omitempty"`
 	CompatReason        string          `json:"compatReason,omitempty"`
 	RequiredVersion     string          `json:"requiredVersion,omitempty"`
 	Incompatible        bool            `json:"incompatible,omitempty"`

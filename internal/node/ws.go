@@ -35,13 +35,14 @@ type WSFrame struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 type NodeUpdateOffer struct {
-	Version             string `json:"version"`
-	Commit              string `json:"commit,omitempty"`
-	OS                  string `json:"os,omitempty"`
-	Arch                string `json:"arch,omitempty"`
-	InstallKind         string `json:"installKind,omitempty"`
-	MinNodeVersion      string `json:"minNodeVersion,omitempty"`
-	SelfBundleAvailable bool   `json:"selfBundleAvailable,omitempty"`
+	Version                string `json:"version"`
+	Commit                 string `json:"commit,omitempty"`
+	OS                     string `json:"os,omitempty"`
+	Arch                   string `json:"arch,omitempty"`
+	InstallKind            string `json:"installKind,omitempty"`
+	MinNodeVersion         string `json:"minNodeVersion,omitempty"`
+	SelfBundleAvailable    bool   `json:"selfBundleAvailable,omitempty"`
+	ArtifactRelaySupported bool   `json:"artifactRelaySupported,omitempty"`
 }
 type NodeUpdateStatusPayload struct {
 	State         string `json:"state"`

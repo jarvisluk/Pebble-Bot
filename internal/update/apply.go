@@ -652,6 +652,13 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 				m.failApply(id, aerr, draining)
 				return aerr
 			}
+		case InstallKindWindowsApp:
+			if err := ApplyWindowsSwapHelper(WindowsSwapHelperOptions{TargetPath: target.Path, StagedPath: stagedPath, StageDir: stageDir, Relaunch: false}); err != nil {
+				cleanupStaged()
+				aerr := &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+				m.failApply(id, aerr, draining)
+				return aerr
+			}
 		}
 		m.checker.SetCurrentVersion(targetVer)
 		m.mu.Lock()
@@ -666,6 +673,18 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 	var req RestartRequest
 	switch target.Kind {
 	case InstallKindBinary:
+		if runtime.GOOS == "windows" {
+			stateDir := ""
+			zzIf(m.statePath != "", func() { stateDir = filepath.Dir(m.statePath) })
+			targetPath, staged, sDir, prevVer := target.Path, stagedPath, stageDir, m.currentVersion
+			req = RestartRequest{
+				Kind: InstallKindBinary, TargetPath: targetPath, StagedPath: staged, StageDir: sDir, NewVersion: targetVer,
+				Exec: func() error {
+					return spawnDetachedWindowsSwapHelper(staged, targetPath, sDir, stateDir, prevVer, targetVer, []int{os.Getpid()})
+				},
+			}
+			break
+		}
 		backupPath, err := swapBinaryAtomic(stagedPath, target.Path)
 		if err != nil {
 			cleanupStaged()
@@ -703,6 +722,16 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 					waitPIDs = append(waitPIDs, ppid)
 				}
 				return spawnDetachedAppSwapHelper(staged, targetPath, sDir, logDir, waitPIDs)
+			},
+		}
+	case InstallKindWindowsApp:
+		stateDir := ""
+		zzIf(m.statePath != "", func() { stateDir = filepath.Dir(m.statePath) })
+		targetPath, staged, sDir, prevVer := target.Path, stagedPath, stageDir, m.currentVersion
+		req = RestartRequest{
+			Kind: InstallKindWindowsApp, TargetPath: targetPath, StagedPath: staged, StageDir: sDir, NewVersion: targetVer,
+			Exec: func() error {
+				return spawnDetachedWindowsSwapHelper(staged, targetPath, sDir, stateDir, prevVer, targetVer, []int{os.Getpid()})
 			},
 		}
 	}

@@ -531,6 +531,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/debug/speedtest", s.handleDebugSpeedtestGet)
 	mux.HandleFunc("POST /api/debug/speedtest", s.handleDebugSpeedtestPost)
 	mux.HandleFunc("GET /api/update/self-bundle", s.handleUpdateSelfBundle)
+	mux.HandleFunc("GET /api/update/release-artifact", s.handleUpdateReleaseArtifact)
+	mux.HandleFunc("POST /api/cluster/update-offer", s.handleClusterUpdateOffer)
 	mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
 	mux.HandleFunc("POST /api/update/cancel", s.handleUpdateCancel)
@@ -1074,7 +1076,7 @@ var statusRecorderPool = sync.Pool{
 var streamingAPIPathSubs = [...]string{
 	"/events", "/stream", "/video", "/audio", "/terminal", "/pty", "/ws",
 	"/desktop/v2", "/desktop/control", "/desktop/screen", "/debug/speedtest",
-	"/update/self-bundle",
+	"/update/self-bundle", "/update/release-artifact",
 }
 
 func isStreamingAPIPath(r *http.Request) bool {
@@ -1129,7 +1131,7 @@ func isStreamingAPIPath(r *http.Request) bool {
 				return true
 			}
 		case 'u':
-			if strings.HasPrefix(rem, "/update/self-bundle") {
+			if strings.HasPrefix(rem, "/update/self-bundle") || strings.HasPrefix(rem, "/update/release-artifact") {
 				return true
 			}
 		case 'v':
